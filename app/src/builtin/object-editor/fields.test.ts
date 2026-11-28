@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseIni } from "../../lib/formats/text";
-import { checkState, setListValue, shownValue, tickListValue, worldEditTypes, type EditorType } from "./fields";
+import { addListEntries, checkState, removeListEntries, setListValue, shownValue, tickListValue, worldEditTypes, type EditorType } from "./fields";
 
 const raceType: EditorType = { shape: "single", entries: [
   { value: "human", label: "Human", alts: [] }, { value: "nightelf", label: "Night Elf", alts: [] },
@@ -68,4 +68,16 @@ test("categories, tilesets and lightning effects get their lists from the World 
   assert.equal(tickListValue(sets, "L", ashen, true), "L,A");
   assert.equal(tickListValue(sets, "L,A", summer, false), "A");
   assert.equal(tickListValue(sets, "*", all, false), "");
+});
+
+test("adding to and removing from lists of several objects keeps each one's other entries and order", () => {
+  assert.equal(addListEntries("AHhb,AHds", ["AHbz"]), "AHhb,AHds,AHbz", "added at the end");
+  assert.equal(addListEntries("AHhb,AHbz", ["ahbz"]), "AHhb,AHbz", "none twice, whatever the case");
+  assert.equal(addListEntries("_", ["AHbz"]), "AHbz", "an empty list's marker is not an entry");
+  assert.equal(addListEntries("", ["A", "B", "A"]), "A,B", "the same one asked twice");
+  assert.equal(removeListEntries("AHhb, AHds,AHbz", ["ahds"]), "AHhb,AHbz", "the rest keeps its order");
+  assert.equal(removeListEntries("AHhb", ["AHds"]), "AHhb", "an object without it is unchanged");
+  assert.equal(removeListEntries("AHhb", ["AHhb"]), "", "the last one leaves an empty list");
+  // control: a plain string replace would not do this
+  assert.notEqual(addListEntries("A", ["B"]), "B");
 });
