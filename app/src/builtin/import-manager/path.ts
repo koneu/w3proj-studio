@@ -40,11 +40,17 @@ export async function stepPath<T extends { path: string; flags: number }>(fs: Pa
       if (fs.size(dst) !== undefined) throw new Error(`${dst} is in the project already; it isn't written over.`);
     }
   }
+  // A reference file the step moved (a model whose texture names changed with its textures' move) is listed at the path
+  // it has after the step; before the step's moves it lay at the move's source.
+  const before = (path: string) => step.moves.find((m) => m.file && lower(m.file.to) === lower(path))?.file?.from ?? path;
+  // Where a reference file is read now (before the moves) and written (after them).
+  const readAt = (r: PathStep<T>["refs"][number]) => (dir < 0 ? r.path : before(r.path));
+  const writeAt = (r: PathStep<T>["refs"][number]) => (dir < 0 ? before(r.path) : r.path);
   for (const r of step.refs) {
-    const want = dir < 0 ? r.after : r.before;
-    if (fs.size(r.path) === undefined) throw new Error(`${r.path} isn't in the project any more; it can't be ${verb}.`);
-    if (fs.isDirty(r.path)) throw new Error(`${r.path} has unsaved changes in an editor; save or close it first.`);
-    if (!sameBytes(await fs.readBytes(r.path), want)) throw new Error(`${r.path} changed since; its references aren't touched.`);
+    const want = dir < 0 ? r.after : r.before, at = readAt(r);
+    if (fs.size(at) === undefined) throw new Error(`${at} isn't in the project any more; it can't be ${verb}.`);
+    if (fs.isDirty(at)) throw new Error(`${at} has unsaved changes in an editor; save or close it first.`);
+    if (!sameBytes(await fs.readBytes(at), want)) throw new Error(`${at} changed since; its references aren't touched.`);
   }
   // The files first, then the references, then the list: a failure leaves the list saying where the files are.
   const moved: PathMove<T>[] = [], written: PathStep<T>["refs"] = [];
@@ -53,9 +59,9 @@ export async function stepPath<T extends { path: string; flags: number }>(fs: Pa
       if (m.file) await fs.rename(dir < 0 ? m.file.to : m.file.from, dir < 0 ? m.file.from : m.file.to);
       moved.push(m);
     }
-    for (const r of step.refs) { await fs.writeBytes(r.path, dir < 0 ? r.before : r.after); written.push(r); }
+    for (const r of step.refs) { await fs.writeBytes(writeAt(r), dir < 0 ? r.before : r.after); written.push(r); }
   } catch (e) {
-    for (const r of written) await fs.writeBytes(r.path, dir < 0 ? r.after : r.before).catch(() => {});
+    for (const r of written) await fs.writeBytes(writeAt(r), dir < 0 ? r.after : r.before).catch(() => {});
     for (const m of moved.reverse()) if (m.file) await fs.rename(dir < 0 ? m.file.from : m.file.to, dir < 0 ? m.file.to : m.file.from).catch(() => {});
     throw e;
   }

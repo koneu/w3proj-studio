@@ -108,3 +108,16 @@ test("an unplaced model imported for Reforged only is warned of on a map with Cl
     [...files, "map/war3mapImported/Night.mdx"]);
   assert.deepEqual((await pair.run()).map((f) => f.message), []);
 });
+
+test("a campaign project's import list (war3campaign.imp) is read too, and named in the warning's location", async () => {
+  const files = ["map/_HD.w3mod/war3campImported/Night.mdx"];
+  const imports = [{ flags: 13, path: "_HD.w3mod\\war3campImported\\Night.mdx" }];
+  const campaign = project({ "map/war3map.w3i.json": { supportedModes: 3 }, "map/war3campaign.imp.json": { files: imports } }, files);
+  const found = await campaign.run();
+  assert.deepEqual(found.map((f) => [f.location, f.message.slice(0, 40)]), [["war3campaign.imp", "war3campImported\\Night.mdx: imported for"]]);
+  // Control: the map's own list still says war3map.imp, and a list without the entry says nothing.
+  const own = project({ "map/war3map.w3i.json": { supportedModes: 3 }, "map/war3map.imp.json": { files: imports } }, files);
+  assert.deepEqual((await own.run()).map((f) => f.location), ["war3map.imp"]);
+  const none = project({ "map/war3map.w3i.json": { supportedModes: 3 }, "map/war3campaign.imp.json": { files: [] } }, files);
+  assert.deepEqual(await none.run(), []);
+});

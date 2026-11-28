@@ -79,3 +79,26 @@ test("Change path: a failed reference write puts the files and references back",
   assert.equal(t.all.has("map/a.blp"), false);
   assert.deepEqual(t.entry, { path: "new\\a.blp", flags: 7 });
 });
+
+test("Change path undo and redo: a reference file the step itself moved (a model whose texture names changed) is read and written where it lies then", async () => {
+  const t = setup();
+  // The step also moved map/a.blp's sibling: map/old/m.mdl -> map/new/m.mdl, its text changed after the move.
+  const m = { path: "new\\m.mdl", flags: 7 };
+  t.doc.files.push(m);
+  t.all.set("map/new/m.mdl", bytes("after"));
+  t.step.moves.push({ entry: m, before: { path: "old\\m.mdl", flags: 0 }, after: { path: "new\\m.mdl", flags: 7 }, file: { from: "map/old/m.mdl", to: "map/new/m.mdl" } });
+  t.step.refs.push({ path: "map/new/m.mdl", before: bytes("before"), after: bytes("after") });
+  await stepPath(t.fs, t.doc, t.step, -1);
+  assert.equal(text(t.all.get("map/old/m.mdl")), "before");
+  assert.equal(t.all.has("map/new/m.mdl"), false, "no stray file at the new path");
+  await stepPath(t.fs, t.doc, t.step, 1);
+  assert.equal(text(t.all.get("map/new/m.mdl")), "after");
+  assert.equal(t.all.has("map/old/m.mdl"), false);
+  // Control: edited since, it is refused.
+  const u = setup();
+  u.doc.files.push({ path: "new\\m.mdl", flags: 7 });
+  u.step.moves.push({ entry: u.doc.files[2], before: { path: "old\\m.mdl", flags: 0 }, after: { path: "new\\m.mdl", flags: 7 }, file: { from: "map/old/m.mdl", to: "map/new/m.mdl" } });
+  u.step.refs.push({ path: "map/new/m.mdl", before: bytes("before"), after: bytes("after") });
+  u.all.set("map/new/m.mdl", bytes("edited"));
+  await assert.rejects(stepPath(u.fs, u.doc, u.step, -1), /changed since/);
+});

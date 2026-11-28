@@ -5968,6 +5968,56 @@ async function importPathTab(page, found) {
   }
 }
 
+/** Change path on an imported model moves the textures it names in its old folder that nothing else uses, when asked
+ *  ("Move textures"): the files, the list entries and the model's own texture names follow, a texture a second model
+ *  names stays, and one undo takes it all back. The model is MDL text (the Import Manager reads its texture list). */
+async function importTextureMove(page, found) {
+  try {
+  const fail = (what) => found.push(`import texture move: ${what}`);
+  const k = await heightKit(page, "ImportTextureMove");
+  const dir = "map/war3mapImported/", moved = "map/war3mapImported/Moved/";
+  const mdl = (...tex) => `Version {\n\tFormatVersion 1000,\n}\nModel "M" {\n\tNumGeosets 0,\n}\nTextures ${tex.length} {\n${tex.map((t) => `\tBitmap { Image "${t}", }\n`).join("")}}\n`;
+  const entries = ["TmHero.mdl", "TmOther.mdl", "TmOwn.dds", "TmShared.dds"].map((n) => ({ flags: 21, path: `war3mapImported\\${n}` }));
+  await page.evaluate(`(async () => {
+    await w3.workspace.writeText(${lit(dir + "TmHero.mdl")}, ${lit(mdl("war3mapImported\\TmOwn.dds", "war3mapImported\\TmShared.dds"))});
+    await w3.workspace.writeText(${lit(dir + "TmOther.mdl")}, ${lit(mdl("war3mapImported\\TmShared.dds"))});
+    await w3.workspace.writeText(${lit(dir + "TmOwn.dds")}, "own");
+    await w3.workspace.writeText(${lit(dir + "TmShared.dds")}, "shared");
+    await w3.workspace.writeText("map/war3map.imp.json", ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: entries }))});
+    await w3.workspace.refresh();
+    window.__tmKept = w3.window.showInfo; window.__tmAsked = [];
+    w3.window.showInfo = async (m, ...actions) => { window.__tmAsked.push(m); return actions.includes("Move textures") ? "Move textures" : actions.includes("Update references") ? "Update references" : undefined; };
+  })()`);
+  const listed = () => { try { return k.read("war3map.imp.json").files.map((f) => f.path).sort(); } catch { return null; } };
+  const has = (p) => existsSync(join(k.root, ...p.split("/")));
+  try {
+    await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+    await settled(page);
+    const r = await page.evaluate(`w3.commands.execute("w3.imports.renamePath", "war3mapImported\\\\TmHero.mdl", "war3mapImported\\\\Moved\\\\TmHero.mdl").then(() => null, (e) => String(e))`);
+    if (r) return fail(`Change path failed: ${r}`);
+    if (!(await soon(() => has(moved + "TmOwn.dds") && !has(dir + "TmOwn.dds"), 20000))) return fail(`the texture only this model names didn't follow it (asked ${lit(await page.evaluate("window.__tmAsked"))})`);
+    if (!has(dir + "TmShared.dds") || has(moved + "TmShared.dds")) fail("a texture a second model names moved with the first");
+    const want = ["war3mapImported\\Moved\\TmHero.mdl", "war3mapImported\\Moved\\TmOwn.dds", "war3mapImported\\TmOther.mdl", "war3mapImported\\TmShared.dds"].sort();
+    if (!(await soon(() => JSON.stringify(listed()) === JSON.stringify(want), 10000))) fail(`the list holds ${lit(listed())}, not ${lit(want)}`);
+    const text = await page.evaluate(`w3.workspace.readText(${lit(moved + "TmHero.mdl")})`);
+    if (!text.includes("war3mapImported\\Moved\\TmOwn.dds") || !text.includes("war3mapImported\\TmShared.dds") || text.includes("war3mapImported\\TmOwn.dds")) fail(`the moved model's texture names: ${lit(text)}`);
+    const asked = await page.evaluate("window.__tmAsked");
+    if (asked.length !== 2 || !/1 texture .*TmOwn\.dds/.test(asked[0])) fail(`the questions were ${lit(asked)}`);
+    // One undo takes the model and its texture back, with the model's text as it was.
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    if (!(await soon(() => has(dir + "TmOwn.dds") && has(dir + "TmHero.mdl") && !has(moved + "TmOwn.dds") && !has(moved + "TmHero.mdl"), 20000))) return fail("undo left the files moved");
+    if (JSON.stringify(listed()) !== JSON.stringify(entries.map((e) => e.path).sort())) fail(`undo left the list ${lit(listed())}`);
+    if ((await page.evaluate(`w3.workspace.readText(${lit(dir + "TmHero.mdl")})`)) !== mdl("war3mapImported\\TmOwn.dds", "war3mapImported\\TmShared.dds")) fail("undo didn't give the model its texture names back");
+  } finally {
+    await page.evaluate(`(() => { if (window.__tmKept) w3.window.showInfo = window.__tmKept; })()`);
+    await page.evaluate(`w3.editors.closeAll()`);
+  }
+  await k.save();
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** The Import Manager sorts by a column (click again reverses) and filters by mode and type, with the count out of all,
  *  without touching the saved list; PNG and JPEG imports open in the Texture Viewer with their size. */
 async function importSortImages(page, found) {
@@ -21752,6 +21802,7 @@ async function run() {
         importListCleanup,
         importListWriteFail,
         importPathTab,
+        importTextureMove,
         importSortImages,
         importWarnings,
         importWriteOrder,
@@ -22114,6 +22165,7 @@ const CHECKS = [
   [luaNames, "Lua names"],
   [importArtReload, "import art reload"],
   [importPathTab, "import path tab"],
+  [importTextureMove, "import texture move"],
   [importSortImages, "import sort and images"],
   [importWriteOrder, "import write order"],
   [importListCleanup, "import list cleanup"],
