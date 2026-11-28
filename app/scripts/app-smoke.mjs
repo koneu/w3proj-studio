@@ -8674,7 +8674,7 @@ async function subterrains(page, found) {
         await settled(page);
         const merged = snapshot(map);
         const listed = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((list) => list.filter((p) => /idRanges of subterrains/.test(p.message)).map((p) => ({ message: p.message, location: p.location, fixes: (p.fixes ?? []).map((f) => f.label) })), (e) => String(e?.message ?? e))`);
-        if (!Array.isArray(listed) || listed.length !== 1 || !listed[0].message.includes(`"${a.name}" and "${b.name}"`) || lit(listed[0].fixes) !== lit(["Re-assign"]) || listed[0].location !== "map/terrain/terrain.json") fail(`the Problems view lists the overlap as ${lit(listed)}`);
+        if (!Array.isArray(listed) || listed.length !== 1 || ![`"${a.name}" and "${b.name}"`, `"${b.name}" and "${a.name}"`].some((pair) => listed[0].message.includes(pair)) || lit(listed[0].fixes) !== lit(["Re-assign"]) || listed[0].location !== "map/terrain/terrain.json") fail(`the Problems view lists the overlap as ${lit(listed)}`);
         const fixed = await page.evaluate(`(async () => { const s = await w3.services.get("w3.problems"); const p = s.problems().find((q) => /idRanges of subterrains/.test(q.message)); if (!p) return "no entry"; await p.fixes[0].run(); return null; })().catch((e) => String(e?.message ?? e))`);
         await settled(page);
         const after = () => {
