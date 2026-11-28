@@ -7,7 +7,7 @@
 
 import { parseSlk } from "../formats/text";
 import { jassToLua, LF_BREAK, RAW } from "./lua";
-import { betterTriggersHelpers } from "./bthelpers";
+import { betterTriggersHelpers, BT_GLOBALS, BT_GLOBALS_CALL } from "./bthelpers";
 import { ident } from "./names";
 import { headerPrintf } from "./printf";
 import { nameDepthOfField } from "../terrain/cameras";
@@ -91,7 +91,8 @@ export interface ScriptInput {
   soundLabel?: (label: string) => SoundLabel | undefined;
   /** Generate for war3map.lua (set by generateScript for Lua maps). */
   lua?: boolean;
-  /** A Lua map whose script has the Better Triggers helpers (bthelpers.ts): they're written after InitGlobals again. */
+  /** A Lua map whose script has the Better Triggers helpers (bthelpers.ts): they're written after InitGlobals again,
+   *  their `bt_` globals first among the globals and the `globals(function(_ENV) … end)` call before InitGlobals. */
   betterTriggers?: boolean;
 }
 
@@ -153,7 +154,7 @@ function globalLine(type: string, name: string, value?: string): string {
 
 export function globals(i: ScriptInput): string {
   const vars = i.triggers?.variables ?? [];
-  const lines = ["globals", ...(vars.length ? ["    // User-defined"] : [])];
+  const lines = ["globals", ...(i.lua && i.betterTriggers ? BT_GLOBALS.map((l) => RAW + l) : []), ...(vars.length ? ["    // User-defined"] : [])];
   for (const v of vars) {
     const t = jassType(i.data, v.type);
     lines.push(v.isArray ? globalLine(`${t} array`, `udg_${v.name}`) : globalLine(t, `udg_${v.name}`, declDefault(i, v.type)));
@@ -445,7 +446,8 @@ export function generateSections(i: ScriptInput): Map<string, string> {
   const techs = techSections(i);
   const sections = new Map([
     ["", header(i)],
-    ["Global Variables", banner("Global Variables") + globals(i) + initGlobals(i) + (i.lua && i.betterTriggers ? betterTriggersHelpers().map((l) => RAW + l + EOL).join("") : "")],
+    ["Global Variables", banner("Global Variables") + globals(i) + (i.lua && i.betterTriggers ? BT_GLOBALS_CALL.map((l) => RAW + l + EOL).join("") : "")
+      + initGlobals(i) + (i.lua && i.betterTriggers ? betterTriggersHelpers().map((l) => RAW + l + EOL).join("") : "")],
     ["Custom Script Code", customScript(i)],
     ["Random Groups", groups],
     ["Map Item Tables", mapItemTables(i)],

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { betterTriggersHelpers, hasBetterTriggersHelpers } from "./bthelpers";
+import { betterTriggersHelpers, BT_GLOBALS, BT_GLOBALS_CALL, hasBetterTriggersHelpers } from "./bthelpers";
 import { generateScript as generate, type ScriptInput } from "./jass";
 import { parseTriggerData } from "../triggers/triggerdata";
 import { lostFunctions } from "./guard";
@@ -31,6 +31,24 @@ test("a Lua script with the Better Triggers helpers gets them again after InitGl
   assert.ok(!hasBetterTriggersHelpers(generateScript({ info: info(false), betterTriggers: true })), "a JASS map never");
 });
 
+test("the helpers' bt_ globals come first among the globals and the globals(function(_ENV) … end) call before InitGlobals; not without the helpers", () => {
+  const vars = { variables: [{ name: "loopint", type: "integer", isArray: false, arraySize: 1, initialized: false, initialValue: "" }] };
+  const triggers = { version: 7, ...vars, items: [], categories: [], unknown: 0 } as unknown as ScriptInput["triggers"];
+  const lua = generateScript({ info: info(true), betterTriggers: true, triggers });
+  const lines = lua.split("\r\n");
+  const first = lines.indexOf("bt_genericFrameEvent = 0.00"), udg = lines.indexOf("udg_loopint = 0");
+  assert.equal(first, 0, "the script's first line");
+  assert.deepEqual(lines.slice(0, BT_GLOBALS.length), BT_GLOBALS);
+  assert.ok(udg > first, "before the variables");
+  const call = lines.indexOf("globals(function(_ENV)"), init = lines.indexOf("function InitGlobals()");
+  assert.ok(call > udg && init > call, "after the declarations, before InitGlobals");
+  assert.deepEqual(lines.slice(call, call + BT_GLOBALS_CALL.length), BT_GLOBALS_CALL);
+  // Control: the same map without the helpers, and a JASS map with the flag, have neither.
+  for (const s of [generateScript({ info: info(true), triggers }), generateScript({ info: info(false), betterTriggers: true, triggers })]) {
+    assert.ok(!s.includes("bt_genericFrameEvent") && !s.includes("globals(function"), "nothing of Better Triggers");
+  }
+});
+
 /** FOE (smoketest_maps), the Lua map saved with Better Triggers: its script's helper block is ours, line for line (but for
  *  the indented banner line after array2DLua and the next section's banner glued to the last `end`, as it has them). */
 test("Fires Over Eversong's helpers are the ones written", (ctx) => {
@@ -47,4 +65,11 @@ test("Fires Over Eversong's helpers are the ones written", (ctx) => {
   const ours = betterTriggersHelpers();
   while (ours[ours.length - 1] === "") ours.pop();
   assert.deepEqual(theirs, ours);
+  // Its bt_ globals open the script (after one empty line), and its globals call stands right before InitGlobals;
+  // both but for the spaces around each line.
+  const lines = script.split("\r\n").map((l) => l.trim());
+  assert.deepEqual(lines.slice(1, 1 + BT_GLOBALS.length), BT_GLOBALS);
+  const call = lines.indexOf(BT_GLOBALS_CALL[0]);
+  assert.deepEqual(lines.slice(call, call + BT_GLOBALS_CALL.length), BT_GLOBALS_CALL);
+  assert.ok(lines[call + BT_GLOBALS_CALL.length].startsWith("function InitGlobals"));
 });

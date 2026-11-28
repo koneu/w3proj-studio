@@ -14,6 +14,7 @@ const { parseTriggerData } = await mod("/triggers/triggerdata.ts");
 const W = await mod("/triggers/wtg.ts");
 const J = await mod("/script/jass.ts");
 const G = await mod("/script/guard.ts");
+const BT = await mod("/script/bthelpers.ts");
 const O = await mod("/script/objects.ts");
 const R = await mod("/triggers/refs.ts");
 const { checkLua, luaKnownNames, luaApiFrom } = await mod("/lua/check.ts");
@@ -154,6 +155,8 @@ for (const m of maps) {
     regions: json(d, "war3map.w3r")?.regions, cameras: json(d, "war3map.w3c")?.cameras, sounds: json(d, "war3map.w3s")?.sounds,
     // Sound lengths as the app takes them when it can't read the sound files: from the script there is.
     soundDuration: J.scriptSoundDurations(readMapText(scriptFile)), soundLabel: (l: string) => labels.get(l), string: (v: string) => wts?.resolve(v) ?? v,
+    // As the app decides it (builtin/map-script): a Lua map whose script has the Better Triggers helpers keeps them.
+    betterTriggers: info.scriptType === 1 && BT.hasBetterTriggersHelpers(readMapText(scriptFile)),
   };
   // The whole file, exactly (only sound durations are left out: they need the game's sound files).
   const whole = J.generateScript(input), file = readMapText(scriptFile);

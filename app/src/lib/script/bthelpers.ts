@@ -13,6 +13,18 @@ const EVENTS: [string, string][] = [
   ["SliderValueChanged", "SLIDER_VALUE_CHANGED"], ["DialogCancel", "DIALOG_CANCEL"], ["DialogAccept", "DIALOG_ACCEPT"],
 ];
 
+/** The globals the helpers use, first among the script's globals (before the variables' udg_ ones), and the
+ *  `globals(function(_ENV) … end)` call after all declarations, before InitGlobals: both as FOE's script has them, but
+ *  without the leading and trailing spaces its writer puts on every global line. Better Triggers writes them, not the
+ *  World Editor: no war3map.lua of the game's 49 Lua maps, the W3Champions maps or OriginZ has a `bt_` name or that
+ *  call, and FOE's whole script is in that writer's spelling (`function InitGlobals ()`, tab-indented bodies). The
+ *  helpers' `globals.bt_genericFrameEvent = …` lines write through it. */
+export const BT_GLOBALS = [
+  "bt_genericFrameEvent = 0.00", "bt_lastCreatedFrame = nil", "bt_triggerFrame = nil", "bt_triggerFramePlayer = nil",
+  "bt_triggerFrameEvent = nil", "bt_triggerFrameValue = 0.00", "bt_triggerFrameText = nil",
+];
+export const BT_GLOBALS_CALL = ["globals(function(_ENV)", "bt_genericFrameEvent = 0.0", "end)", ""];
+
 /** Whether a Lua script has the Better Triggers helpers (so the one made in its place keeps them). */
 export function hasBetterTriggersHelpers(script: string): boolean {
   return /^function (?:array2DLua|FrameAttachEvents)\b/m.test(script);
