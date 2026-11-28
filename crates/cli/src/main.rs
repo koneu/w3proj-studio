@@ -769,7 +769,8 @@ enum TerrainCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Fix creation numbers found twice (flat or split project). Without --apply only the plan is printed. 0 and
+    /// Fix creation numbers found twice (flat or split project), or overlapping id ranges (--ranges). Without --apply
+    /// only the plan is printed. 0 and
     /// 4294967295 (doodads, units) aren't numbers and are left alone; split and pack never renumber on their own.
     #[command(name = "fix-ids")]
     FixIds {
@@ -782,6 +783,12 @@ enum TerrainCmd {
         /// differ stay, still sharing the number, and are listed.
         #[arg(long)]
         delete_copies: bool,
+        /// Re-assign overlapping id ranges (a Git merge of two branches that each added a range block): the later
+        /// subterrain's range moves to a fresh block above every range, its objects get the numbers at the same place
+        /// there, and every reference follows (gg_unit_hfoo_0012 and the like in triggers and scripts, waygates).
+        /// Refused, saying why, when a reference could mean an object of either side.
+        #[arg(long, conflicts_with_all = ["renumber", "delete_copies"])]
+        ranges: bool,
         /// Write the files (without it nothing changes).
         #[arg(long)]
         apply: bool,
@@ -1103,10 +1110,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Terrain { cmd: TerrainCmd::Seams { project, json } } => return seams::run(&project, json, &extra),
         Cmd::Terrain { cmd: TerrainCmd::MergeHook { project, remove } } => return mergehook::run(&project, remove),
-        Cmd::Terrain { cmd: TerrainCmd::FixIds { project, renumber, delete_copies, apply, json } } => {
-            let mode = if renumber { Some("renumber") } else if delete_copies { Some("deleteCopies") } else { None };
+        Cmd::Terrain { cmd: TerrainCmd::FixIds { project, renumber, delete_copies, ranges, apply, json } } => {
+            let mode = if renumber { Some("renumber") } else if delete_copies { Some("deleteCopies") } else if ranges { Some("ranges") } else { None };
             let root = project.to_string_lossy().into_owned();
-            let v: serde_json::Value = backend::flatview::fix_ids(&root, mode, apply && mode.is_some(), &extra).map_err(|e: String| anyhow::anyhow!("fixing the creation numbers of {}: {e}", project.display()))?;
+            let v: serde_json::Value = match ranges {
+                true => backend::flatview::fix_ranges(&root, apply),
+                false => backend::flatview::fix_ids(&root, mode, apply && mode.is_some(), &extra),
+            }
+            .map_err(|e: String| anyhow::anyhow!("fixing the creation numbers of {}: {e}", project.display()))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {

@@ -8636,6 +8636,71 @@ async function subterrains(page, found) {
       }
     }
 
+    // Stage 8: a Git merge of two branches that each added a range block leaves two subterrains' idRanges overlapping
+    // and a creation number on two units (made here by hand, as the merge writes it). The Problems view lists the
+    // overlap with a Re-assign fix (crates/w3proj terrain_ids.rs ranges_plan): the later subterrain's block moves above
+    // every range, its peasant gets the number there and the custom script header's gg_unit_ name of it follows, the
+    // earlier one's footman and its name stay; Check Terrain IDs is clean and the entry is gone. It was one edit: Undo
+    // Last AI Edit puts every file back, and Re-assign Overlapping ID Ranges… by its command does it again.
+    {
+      await page.evaluate(`w3.editors.closeAll()`);
+      await settled(page);
+      const layoutPath = join(map, "terrain", "terrain.json");
+      const lay = JSON.parse(readFileSync(layoutPath, "utf8"));
+      const rangesOf = (s) => (Array.isArray(s.idRange[0]) ? s.idRange : [s.idRange]);
+      const top = Math.max(...lay.subterrains.flatMap((s) => rangesOf(s).map((r) => r[1])));
+      const block = Math.floor(top / 10000) * 10000 + 10000;
+      const [a, b] = lay.subterrains;
+      const unitsPath = (s) => join(map, "terrain", s.folder, "units.json");
+      // A unit as the files hold it, without the place in the flat list some keep (`order`).
+      const template = lay.subterrains.flatMap((s) => JSON.parse(readFileSync(unitsPath(s), "utf8")).units).map(({ order: _order, ...u }) => u)[0];
+      const header = ["header.j", "header.lua"].map((f) => join(map, "triggers", f)).find((f) => existsSync(f)) ?? join(map, "triggers", "header.j");
+      const comment = header.endsWith(".lua") ? "--" : "//";
+      if (!template) fail("the project has no placed unit to copy for the overlap stage");
+      else {
+        const centre = (s) => [lay.offset[0] + 128 * (s.x + s.w / 2), lay.offset[1] + 128 * (s.y + s.h / 2), 0];
+        const place = (s, id) => {
+          const doc = JSON.parse(readFileSync(unitsPath(s), "utf8"));
+          doc.units.push({ ...template, id, skinId: id, position: centre(s), editorId: block, waygate: -1 });
+          writeFileSync(unitsPath(s), JSON.stringify(doc, null, 2) + "\n");
+        };
+        place(a, "hfoo");
+        place(b, "hpea");
+        for (const s of [a, b]) s.idRange = [...rangesOf(s), [block, block + 9999]];
+        writeFileSync(layoutPath, JSON.stringify(lay, null, 2) + "\n");
+        const headerWas = existsSync(header) ? readFileSync(header, "utf8") : "";
+        writeFileSync(header, `${headerWas}${comment} gg_unit_hfoo_${block} gg_unit_hpea_${block}\n`);
+        await page.evaluate(`w3.workspace.refresh()`);
+        await settled(page);
+        const merged = snapshot(map);
+        const listed = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((list) => list.filter((p) => /idRanges of subterrains/.test(p.message)).map((p) => ({ message: p.message, location: p.location, fixes: (p.fixes ?? []).map((f) => f.label) })), (e) => String(e?.message ?? e))`);
+        if (!Array.isArray(listed) || listed.length !== 1 || !listed[0].message.includes(`"${a.name}" and "${b.name}"`) || lit(listed[0].fixes) !== lit(["Re-assign"]) || listed[0].location !== "map/terrain/terrain.json") fail(`the Problems view lists the overlap as ${lit(listed)}`);
+        const fixed = await page.evaluate(`(async () => { const s = await w3.services.get("w3.problems"); const p = s.problems().find((q) => /idRanges of subterrains/.test(q.message)); if (!p) return "no entry"; await p.fixes[0].run(); return null; })().catch((e) => String(e?.message ?? e))`);
+        await settled(page);
+        const after = () => {
+          const l = JSON.parse(readFileSync(layoutPath, "utf8"));
+          const byName = (n) => l.subterrains.find((s) => s.name === n);
+          const numbers = (s, id) => JSON.parse(readFileSync(unitsPath(s), "utf8")).units.filter((u) => u.id === id && u.editorId >= block).map((u) => u.editorId);
+          return { a: rangesOf(byName(a.name)), b: rangesOf(byName(b.name)), foot: numbers(a, "hfoo"), peasant: numbers(b, "hpea"), header: readFileSync(header, "utf8").split("\n").filter((x) => x.includes("gg_unit_")).join("|") };
+        };
+        const want = (fresh) => lit({ a: [...rangesOf(a)], b: [...rangesOf(b).slice(0, -1), [fresh, fresh + 9999]], foot: [block], peasant: [fresh], header: `${comment} gg_unit_hfoo_${block} gg_unit_hpea_${fresh}` });
+        if (fixed) fail(`the Problems view's Re-assign fix failed: ${fixed}`);
+        else if (lit(after()) !== want(block + 10000)) fail(`after Re-assign: ${lit(after())}, not ${want(block + 10000)}`);
+        const checked = await page.evaluate(`w3.commands.execute("w3.terrainLayout.checkIds", { quiet: true }).then((r) => ({ errors: r.errors, overlaps: r.overlaps.length, duplicates: r.duplicates.length }), (e) => String(e?.message ?? e))`);
+        if (lit(checked) !== lit({ errors: false, overlaps: 0, duplicates: 0 })) fail(`Check Terrain IDs after Re-assign: ${lit(checked)}`);
+        const left = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((list) => list.filter((p) => /idRanges|Creation number/.test(p.message)).map((p) => p.message))`);
+        if (left.length) fail(`after Re-assign the Problems view still lists ${lit(left)}`);
+        const undone = await tool("undo_last_edit").then(() => null, (e) => String(e.message ?? e));
+        await settled(page);
+        if (undone) fail(`Undo Last AI Edit of Re-assign: ${undone}`);
+        else if (differ(merged, snapshot(map)).length) fail(`Undo Last AI Edit of Re-assign left ${differ(merged, snapshot(map)).join(", ")} changed`);
+        const again = await run("w3.terrainLayout.fixRanges", { apply: true, quiet: true });
+        await settled(page);
+        if (again) fail(`Re-assign Overlapping ID Ranges… by its command: ${again}`);
+        else if (lit(after()) !== want(block + 10000)) fail(`after the command: ${lit(after())}, not ${want(block + 10000)}`);
+      }
+    }
+
     // Merge Subterrains is gone from the app (the split layout is the only one): no command by that name.
     if (await page.evaluate(`w3Workbench.commands.all().some((c) => c.id === "w3.terrainLayout.merge" || c.id === "w3.terrainLayout.split")`)) fail("the palette still has Merge Subterrains or Split Terrain into Subterrains");
     if (await page.evaluate(`w3.workspace.readText("map/war3map.w3e.txt")`) !== assembled) fail("the terrain read at the end isn't the one the subterrains held");
