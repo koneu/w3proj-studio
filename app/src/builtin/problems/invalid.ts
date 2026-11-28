@@ -29,6 +29,14 @@ export interface KnownTypes { known: Set<string>; inUnits: Set<string>; inDoodad
 export { campaignOf, findCampaign } from "../../lib/objects/campaign";
 import { findCampaign } from "../../lib/objects/campaign";
 
+/** The files that can hold a kind's custom objects: the map's, and its campaign's (`campaign`: the campaign project's
+ *  folder, where this is a chapter). */
+export function objectFilesOf(kind: string, campaign: string | null | undefined): string[] {
+  const files = [`map/war3map.${kind}.json`, `map/war3mapSkin.${kind}.json`, `map/war3campaign.${kind}.json`, `map/war3campaignSkin.${kind}.json`];
+  if (campaign) files.push(`${campaign}/map/war3campaign.${kind}.json`, `${campaign}/map/war3campaignSkin.${kind}.json`);
+  return files;
+}
+
 /** `read`: how an object file is read (readMapDocStrict, or the Problems run's shared copy of it). */
 export async function knownPlacedTypes(w3: W3Api, load: KindLoader = loadKind, read: (path: string) => Promise<unknown> = (path) => readMapDocStrict(w3, path)): Promise<KnownTypes> {
   // "sloc" is a start location: never unknown, never removed.
@@ -40,11 +48,7 @@ export async function knownPlacedTypes(w3: W3Api, load: KindLoader = loadKind, r
   // A chapter map also has its campaign's custom objects (the campaign project is two folders up).
   const campaign = await findCampaign(w3);
   const kinds = ["w3u", "w3t", "w3b", "w3d"];
-  const filesOf = (kind: string) => {
-    const files = [`map/war3map.${kind}.json`, `map/war3mapSkin.${kind}.json`, `map/war3campaign.${kind}.json`, `map/war3campaignSkin.${kind}.json`];
-    if (campaign) files.push(`${campaign}/map/war3campaign.${kind}.json`, `${campaign}/map/war3campaignSkin.${kind}.json`);
-    return files;
-  };
+  const filesOf = (kind: string) => objectFilesOf(kind, campaign);
   // Everything is read at once, and then gone through in order: the game's data and the files of each
   // kind, so a failure is the first one in that order, as when they were read one after another.
   const [loaded, docs] = await Promise.all([

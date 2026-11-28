@@ -15,6 +15,11 @@ import type { TriggerIssue } from "../../lib/triggers/validate";
 import { isTriggerLayoutPath, TRIGGERS_ROOT, wtgPath } from "../../lib/triggers/project";
 import type { FileKind } from "./lookup";
 import { RunScope } from "./runscope";
+import { gameJassEnv } from "../../lib/jass/env";
+import { lineLabel } from "../../lib/triggers/validate";
+import { textTriggers, type Eca } from "../../lib/triggers/wtg";
+import { capped, triggerTexts } from "./checks";
+import { badScriptCodes, badTriggerCodes, kindsText, type ScriptCode } from "./objectcodes";
 import { fixTriggerTree, treeProblem, type TreeIssue } from "./triggertree";
 
 const GITATTRIBUTES = ".gitattributes";
@@ -58,7 +63,7 @@ async function mapGlobals(s: RunScope, triggers: string[]): Promise<Set<string>>
 }
 
 /** Problems of Validate Map Triggers; a click shows the trigger, the line and the parameter. */
-function triggerProblems(issues: TriggerIssue[], what: string, limit = LIMIT, about = false): Problem[] {
+function triggerProblems(issues: (Omit<TriggerIssue, "kind" | "severity"> & { severity: Problem["severity"] })[], what: string, limit = LIMIT, about = false): Problem[] {
   const out = issues.slice(0, limit).map((i): Problem => ({
     severity: i.severity,
     message: `${i.where ? `${i.where}: ` : ""}${i.message}${i.trigger.enabled ? "" : " (disabled trigger)"}`,
@@ -69,6 +74,9 @@ function triggerProblems(issues: TriggerIssue[], what: string, limit = LIMIT, ab
   if (issues.length > limit) out.push({ severity: "warning", message: `… and ${issues.length - LIMIT} more ${what}` });
   return out;
 }
+
+/** A code check that couldn't run: an object file is there and can't be read, so its objects would all look unknown. */
+const notJudged = (what: string, e: unknown): Problem => ({ severity: "warning", message: `${what} weren't checked: ${errorText(e)}`, location: "map object data" });
 
 /** `scope`: what the checks of the current run share (see builtinChecks). */
 export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(w3, false)): ProblemCheck[] {
@@ -82,14 +90,15 @@ export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(
         if (!file) return [];
         const items = file.items.filter((i) => "ecas" in i && i.type !== 16);
         const triggers = items.map((i) => i.name);
-        // A disabled trigger isn't in the script: nothing breaks, it's just out of date.
+        // A disabled trigger isn't in the script: nothing breaks, it's just out of date. Told as information, as an
+        // editor shows code that never runs: dimmed, not a warning (a map's own disabled trigger can be old).
         const live = new Set(items.filter((i) => "ecas" in i && i.enabled).map((i) => i.name));
         const missing = missingRefs(triggerRefs(file), await mapGlobals(scope(), triggers), file.variables);
         return missing.map(({ ref, triggers: users }): Problem => {
           const gg = /^gg_([a-z]+)_(.*)$/.exec(ref);
           const what = gg ? `${WHAT[gg[1]] ?? "object"} ${gg[2]}` : `variable ${ref.slice(4)}`;
           const running = users.some((u) => live.has(u));
-          return { severity: running ? "error" : "warning", message: `${what} doesn't exist in this map${running ? "" : " (disabled trigger)"}`, location: users.length > 1 ? `${users[0]} and ${users.length - 1} more` : users[0],
+          return { severity: running ? "error" : "info", message: `${what} doesn't exist in this map${running ? "" : " (disabled trigger)"}`, location: users.length > 1 ? `${users[0]} and ${users.length - 1} more` : users[0],
             reveal: { command: "w3.triggers.reveal", args: [users[0]] } };
         });
       },
@@ -117,6 +126,76 @@ export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(
         // A trigger file that can't be read is the Trigger validation's to report.
         const issues = await scope().triggerIssues().catch(() => null);
         return triggerProblems((issues ?? []).filter((i) => i.kind === "noEvents"), "triggers nothing runs", 5000, true);
+      },
+    },
+    {
+      // A GUI parameter of a code type (unitcode, abilcode, …) that holds a code no object of that kind has.
+      id: "triggerCodes",
+      title: "Object codes in triggers",
+      async run() {
+        // A trigger file that can't be read is the Trigger validation's to report.
+        const file = await scope().triggers().catch(() => null);
+        if (!file) return [];
+        const data = await scope().triggerData();
+        let known;
+        try { known = await scope().objectIds(); } catch (e) { return [notJudged("Object codes in triggers", e)]; }
+        return triggerProblems(badTriggerCodes(file, data, known), "object codes");
+      },
+    },
+    {
+      // A rawcode that is the whole argument of a native's object-id parameter (CreateUnit's unitid, UnitAddAbility's
+      // abilityId, …) in the map header, custom script triggers and Custom Script actions. Gg_ and udg_ names in script
+      // are the map script's check (jass), which tells them at the file's line.
+      id: "scriptCodes",
+      title: "Object codes in custom script",
+      async run() {
+        const s = scope();
+        const read = await s.triggersAndTexts().catch(() => null);
+        if (!read) return [];
+        let known;
+        try { known = await s.objectIds(); } catch (e) { return [notJudged("Object codes in custom script", e)]; }
+        const info = await s.doc<{ scriptType?: number }>("map/war3map.w3i.json").catch(() => null);
+        // The natives are the game's, Lua's API has the same ones.
+        const env = await gameJassEnv((p) => w3.game.readText(p)).catch(() => null);
+        if (!env) return [];
+        const language = read.layout?.language ?? (info?.scriptType === 1 ? "lua" : "jass");
+        const out: Problem[] = [];
+        const say = (c: ScriptCode) => `line ${c.line}: ${c.call}, parameter ${c.param}: '${c.code}' isn't ${kindsText(c.kinds)} of the game or this map`;
+        const inFolders = w3.workspace.files().some((f) => f.path.toLowerCase() === TRIGGERS_ROOT) && read.layout;
+        if (inFolders && read.layout) {
+          for (const t of await triggerTexts(w3, read.layout)) {
+            for (const c of badScriptCodes(t.text, language === "lua" || /\.lua$/i.test(t.path), env.functions, known)) {
+              out.push({ severity: "warning", message: say(c), location: `${t.path}:${c.line}`, reveal: { command: "w3.text.revealAt", args: [t.path, c.offset] } });
+            }
+          }
+        } else if (read.custom) {
+          const header = read.custom.header;
+          if (header) for (const c of badScriptCodes(header, language === "lua", env.functions, known)) out.push({ severity: "warning", message: say(c), location: `custom script header:${c.line}` });
+          textTriggers(read.file).forEach((t, i) => {
+            const text = read.custom!.texts[i];
+            if (!text || !t.enabled || t.isComment || !t.isCustom) return;
+            for (const c of badScriptCodes(text, language === "lua", env.functions, known)) {
+              out.push({ severity: "warning", message: say(c), location: `${t.name}:${c.line}`, reveal: { command: "w3.triggers.reveal", args: [t.name, { id: t.id }] } });
+            }
+          });
+        }
+        // Custom Script actions of GUI triggers (enabled lines; a disabled trigger's as information).
+        for (const t of read.file.items) {
+          if (!("ecas" in t) || t.type !== 8 || t.isCustom || t.isComment) continue;
+          const walk = (list: Eca[], prefix: number[]) => list.forEach((e, i) => {
+            if (!e.enabled) return;
+            const path = [...prefix, i];
+            if (e.name === "CustomScriptCode" && e.params[0]?.type === 3) {
+              for (const c of badScriptCodes(e.params[0].value, language === "lua", env.functions, known)) {
+                out.push({ severity: t.enabled ? "warning" : "info", message: `${lineLabel(t, path)}: Custom Script, ${say(c)}${t.enabled ? "" : " (disabled trigger)"}`, location: t.name,
+                  reveal: { command: "w3.triggers.reveal", args: [t.name, { id: t.id, path, param: [0] }] } });
+              }
+            }
+            walk(e.children, path);
+          });
+          walk(t.ecas, []);
+        }
+        return capped(out, "object codes");
       },
     },
     {

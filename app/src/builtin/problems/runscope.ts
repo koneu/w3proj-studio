@@ -11,6 +11,7 @@ import { scriptsThatRun, validateTriggers, type TriggerIssue } from "../../lib/t
 import type { CustomTextFile, TriggerFile } from "../../lib/triggers/wtg";
 import { readTriggerFiles, wtgPath, type ProjectTriggers } from "../../lib/triggers/project";
 import { FileLookup } from "./checks";
+import { knownObjectIds, type KnownIds } from "./objectcodes";
 
 export class RunScope {
   private docs = new Map<string, Promise<unknown>>();
@@ -91,6 +92,15 @@ export class RunScope {
     };
     if (!this.share) return load();
     return (this.validation ??= load());
+  }
+
+  private ids: Promise<KnownIds> | null = null;
+
+  /** The ids of the game's and the map's objects of every kind, once per run (rejects where an object file is there and
+   *  can't be read). */
+  objectIds(): Promise<KnownIds> {
+    if (!this.share) return knownObjectIds(this.w3);
+    return (this.ids ??= knownObjectIds(this.w3));
   }
 
   /** The run's lookup of the map's and the game's files (made at first use). */
