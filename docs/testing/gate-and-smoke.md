@@ -124,3 +124,9 @@ tier reported that as files that crashed it.
 time), but prints in the order of the files. Projects in the folder (folders holding `w3proj.toml`) are
 left out with what they packed (`build/`, checkpoints): outputs, not maps of their own. **A hostile-input failure** names its seed; run it
 alone with `W3PROJ_ROBUSTNESS_SEED=<n>`.
+
+**Where a check's time goes.** `W3_SMOKE_TRACE=<ms> node scripts/app-smoke.mjs --no-build --only=<check>` (in `app/`) tells on stderr
+every page call, `until` wait, sleep (300 ms and up) and CLI call of the run that took that long. (2026-11-28, a quiet machine:
+the checks are mostly many page calls of 0.1 to 1 s of the app's own work, little of it waiting.) `campaignFieldFocus` imports a
+campaign packed from the mini map (8 s); the real one (Curse of the Forsaken, 50 s to 3 minutes beside a gate) runs
+with `W3_SMOKE_REAL_CAMPAIGN=1`.

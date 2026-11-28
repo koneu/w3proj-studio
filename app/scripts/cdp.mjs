@@ -2,23 +2,29 @@
 // smoke tests, for headless Edge and for the app's WebView2 alike.
 
 import { lit } from "./jslit.mjs";
-export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms) => new Promise((r) => setTimeout(() => { r(); if (ms >= 300) traceSlow(ms, "sleep"); }, ms));
 
 /** Waits for a check to come out true. One that throws counts as not yet: a file can be half
  *  written, a page still loading. The last error goes into the timeout's message. */
 export async function until(what, check, timeout = 60000) {
-  const end = Date.now() + timeout;
+  const start = Date.now(), end = start + timeout;
   let last = null;
   for (;;) {
     try {
       const v = await check();
-      if (v) return v;
+      if (v) { traceSlow(Date.now() - start, `until ${what}`); return v; }
     } catch (e) {
       last = e;
     }
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}${last ? `: ${last.message}` : ""}`);
     await sleep(100);
   }
+}
+
+/** W3_SMOKE_TRACE=<ms>: tells on stderr every page call and wait that took longer than that, to see where a check's time goes. */
+const TRACE_MS = Number(process.env.W3_SMOKE_TRACE) || 0;
+export function traceSlow(took, what) {
+  if (TRACE_MS && took >= TRACE_MS) process.stderr.write(`trace ${(took / 1000).toFixed(1)} s: ${what.replace(/\s+/g, " ").slice(0, 140)}\n`);
 }
 
 /** A page call's time limit: `promise`, or a failure naming the call once `ms` passed (0: no limit). A call that took
@@ -34,6 +40,7 @@ export async function timedCall(promise, ms, expression) {
   } finally {
     clearTimeout(timer);
     const took = Date.now() - start;
+    traceSlow(took, `call ${what}`);
     if (took > ms / 2 && took < ms) process.stderr.write(`slow page call: ${Math.round(took / 1000)} s of its ${ms / 1000} s: ${what}\n`);
   }
 }

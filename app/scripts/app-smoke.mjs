@@ -26,7 +26,7 @@
 // checks and then the list CHECKS; a part is a run of that list (part 1 after the project checks), cut so the parts
 // take about as long (smoke-parts.mjs). The gate says how many (tests/gate.mjs, SMOKE_PARTS, and why three).
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync as spawnSyncRaw } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, Socket } from "node:net";
@@ -34,7 +34,17 @@ import { networkInterfaces } from "node:os";
 import { inflateSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { connect, Hands, problems, sleep, until } from "./cdp.mjs";
+import { connect, Hands, problems, sleep, traceSlow, until } from "./cdp.mjs";
+
+/** spawnSync, told on stderr when slow under W3_SMOKE_TRACE=<ms> (cdp.mjs). */
+function spawnSync(file, args, options) {
+  const start = Date.now();
+  try {
+    return spawnSyncRaw(file, args, options);
+  } finally {
+    traceSlow(Date.now() - start, `spawn ${[basename(String(file)), ...(args ?? []).map((a) => basename(String(a)))].join(" ")}`);
+  }
+}
 import { launch } from "./webdriver.mjs";
 import { ensureCli, smokeId, startApp } from "./appctl.mjs";
 import { checkFresh, sourceFingerprint, staleAllowed, writeStamp } from "../../tests/binfresh.mjs";
@@ -8870,7 +8880,7 @@ async function unreadableChapter(page, found) {
  *  Skipped without the .w3n (W3PROJ_CORPUS, else smoketest_maps of the main checkout). */
 async function truncatedChapter(page, found) {
   const fail = (what) => found.push(`truncated chapter: ${what}`);
-  const w3n = join(process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps"), "campaign", "The Chosen Ones 1.0", "The Chosen Ones 1.0.w3n");
+  const w3n = join(process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps"), "campaign", "Curse of the Forsaken Classic v4.0.1.w3n");
   if (!existsSync(w3n)) { console.log(`truncated chapter: skipped, ${w3n} isn't there`); return; }
   const dir = join(work, "truncated-chapter");
   rmSync(dir, { recursive: true, force: true });
@@ -21182,23 +21192,23 @@ async function campaignFieldFocus(page, found) {
   const fail = (what) => found.push(`campaign number field focus: ${what}`);
   const num = ".camp-editor input.form-num";
   const state = () => page.evaluate(`(() => { const a = document.activeElement; return { num: !!a?.matches?.(".camp-editor input.form-num"), value: a?.value ?? null, dirty: w3.editors.isDirty("map/war3campaign.w3f.json") }; })()`);
-  // Types "7" into the first number field, Ctrl+S, and checks focus, the typed value and a clean tab.
-  const typeAndSave = async (label) => {
+  // Types a digit (7; the imported campaign has the first pass's 7 in it already, so 8 there) into the first number field, Ctrl+S, and checks focus, the typed value and a clean tab.
+  const typeAndSave = async (label, digit = "7") => {
     const hands = new Hands(page);
     await until("a number field", () => page.evaluate(`!!document.querySelector(${lit(num)})`), 20000);
     await settled(page);
     await hands.click(num);
     await hands.key("a", "KeyA", 65, 2);
-    await hands.type("7");
+    await hands.type(digit);
     const typed = await state();
-    if (!typed.num || typed.value !== "7") return fail(`${label}: typing into the number field: ${lit(typed)} (control)`);
+    if (!typed.num || typed.value !== digit) return fail(`${label}: typing into the number field: ${lit(typed)} (control)`);
     if (!typed.dirty) fail(`${label}: the campaign isn't marked as changed while a number is typed`);
     await hands.key("s", "KeyS", 83, 2);
     await settled(page);
     await sleep(500);
     const after = await state();
     if (!after.num) fail(`${label}: the number field lost focus after Ctrl+S (focus is on ${await page.evaluate(`document.activeElement?.tagName + "." + document.activeElement?.className`)})`);
-    else if (after.value !== "7") fail(`${label}: the number field shows ${lit(after.value)} after Ctrl+S, not what was typed`);
+    else if (after.value !== digit) fail(`${label}: the number field shows ${lit(after.value)} after Ctrl+S, not what was typed`);
     if (after.dirty) fail(`${label}: the campaign is still marked as changed after Ctrl+S`);
   };
   try {
@@ -21220,28 +21230,85 @@ async function campaignFieldFocus(page, found) {
     await page.evaluate(`w3.editors.closeAll()`);
     await settled(page);
 
-    // Second pass: a real .w3n (smoketest_maps), opened the way the app opens it (Welcome's "Import Map or Campaign…":
-    // w3.project.importMap with the file), not unpacked first.
+    // Second pass: a .w3n opened the way the app opens it (Welcome's "Import Map or Campaign…": w3.project.importMap with
+    // the file), not unpacked first, and with a chapter in it. Made small: this campaign's one chapter is the mini map,
+    // packed by the CLI. A real campaign (smoketest_maps) is the same file format but its import took 50 s to 3 minutes
+    // beside the gate's other steps and timed out twice in one gate: it is the third pass, only with
+    // W3_SMOKE_REAL_CAMPAIGN=1.
+    const one = join(work, "campaign-focus-chapters", "One.w3x"), small = join(work, "campaign-focus-small.w3n");
+    mkdirSync(dirname(one), { recursive: true });
+    // A copy: a pack writes the derived files into the project it packs, and the fixture stays as committed.
+    const mini = join(work, "campaign-focus-chapters", "mini");
+    rmSync(mini, { recursive: true, force: true });
+    cpSync(FIXTURE, mini, { recursive: true });
+    const chapter = spawnSync(cli, ["pack", mini, ...fixtureTriggerData(mini), "-o", one], { encoding: "utf8" });
+    if (chapter.status !== 0) return fail(`the chapter map doesn't pack: ${(chapter.stdout + chapter.stderr).slice(-300)}`);
+    const space = await smallCampaign(page, camp, one);
+    if (space) return fail(space);
+    const packedSmall = spawnSync(cli, ["pack", camp, ...fixtureTriggerData(camp), "-o", small], { encoding: "utf8" });
+    if (packedSmall.status !== 0) return fail(`the campaign with a chapter doesn't pack: ${(packedSmall.stdout + packedSmall.stderr).slice(-300)}`);
+    const importedSmall = await importCampaign(page, small, "campaign-focus-small");
+    if (importedSmall) return fail(importedSmall);
+    await page.evaluate(`w3.commands.execute("w3.campaign.open", "screen")`);
+    await typeAndSave("imported .w3n with a chapter", "8");
+    await page.evaluate(`w3.editors.closeAll()`);
+    await settled(page);
+    if (process.env.W3_SMOKE_REAL_CAMPAIGN !== "1") return;
+
+    // Third pass: a real .w3n (smoketest_maps).
     const w3n = join(process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps"), "campaign", "Curse of the Forsaken Classic v4.0.1.w3n");
     if (!existsSync(w3n)) { console.log(`campaign number field focus: real campaign skipped, ${w3n} isn't there`); return; }
-    const realDir = join(work, "campaign-focus-real");
-    rmSync(realDir, { recursive: true, force: true });
-    await page.evaluate(`w3.editors.closeAll()`);
-    await page.evaluate(`(() => { window.__cfKept = { folder: w3.window.pickFolder, input: w3.window.inputBox }; w3.window.pickFolder = async () => ${lit(work)}; w3.window.inputBox = async () => "campaign-focus-real"; })()`);
-    try {
-      // A real campaign's import: about 50 s beside the gate's other steps, and past the usual 60 s once (2026-11-28).
-      const imported = await page.evaluate(`w3.commands.execute("w3.project.importMap", ${lit(w3n)}).then(() => null, (e) => String(e))`, { timeout: 180000 });
-      if (imported) return fail(`importing the .w3n: ${imported}`);
-    } finally {
-      await page.evaluate(`(() => { const k = window.__cfKept; w3.window.pickFolder = k.folder; w3.window.inputBox = k.input; })()`);
-    }
-    await until("the real campaign", () => page.evaluate(`w3.workspace.project()?.root === ${lit(realDir)}`), 120000);
+    const importedReal = await importCampaign(page, w3n, "campaign-focus-real");
+    if (importedReal) return fail(importedReal);
     await page.evaluate(`w3.commands.execute("w3.campaign.open", "screen")`);
     await typeAndSave("real .w3n");
   } finally {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
+}
+
+/** campaignFieldFocus: the open campaign project `camp` gets the map file `one` as its chapter (the Campaign Editor's Add
+ *  map, its file picker answered), saved. Null, or what went wrong. */
+async function smallCampaign(page, camp, one) {
+  const chapterInfo = join(camp, "maps", "One.w3x", "map", "war3map.w3i.json");
+  await page.evaluate(`(() => { window.__cfKept = { pick: w3.window.pickFile }; w3.window.pickFile = async () => ${lit(one)}; })()`);
+  try {
+    const added = await page.evaluate(`w3.commands.execute("w3.campaign.addMap").then(() => null, (e) => String(e?.message ?? e))`);
+    if (added) return `Add map: ${added}`;
+  } finally {
+    await page.evaluate(`w3.window.pickFile = window.__cfKept.pick`);
+  }
+  try {
+    await until("the chapter project", () => existsSync(chapterInfo), 30000);
+  } catch {
+    return "Add map didn't unpack One.w3x under maps/";
+  }
+  await page.evaluate(`w3.editors.saveAll()`);
+  await settled(page);
+  return null;
+}
+
+/** campaignFieldFocus: imports the .w3n the way Welcome's "Import Map or Campaign…" does (its folder and name questions
+ *  answered) into `work`/`name`, and waits for that project to be open. Null, or what went wrong. */
+async function importCampaign(page, w3n, name) {
+  const dir = join(work, name);
+  rmSync(dir, { recursive: true, force: true });
+  await page.evaluate(`w3.editors.closeAll()`);
+  await page.evaluate(`(() => { window.__cfKept = { folder: w3.window.pickFolder, input: w3.window.inputBox }; w3.window.pickFolder = async () => ${lit(work)}; w3.window.inputBox = async () => ${lit(name)}; })()`);
+  try {
+    // A real campaign's import: about 50 s beside the gate's other steps, and past the usual 60 s once (2026-11-28).
+    const imported = await page.evaluate(`w3.commands.execute("w3.project.importMap", ${lit(w3n)}).then(() => null, (e) => String(e))`, { timeout: 180000 });
+    if (imported) return `importing ${basename(w3n)}: ${imported}`;
+  } finally {
+    await page.evaluate(`(() => { const k = window.__cfKept; w3.window.pickFolder = k.folder; w3.window.inputBox = k.input; })()`);
+  }
+  try {
+    await until(`the imported ${basename(w3n)}`, () => page.evaluate(`w3.workspace.project()?.root === ${lit(dir)}`), 120000);
+  } catch (e) {
+    return e.message;
+  }
+  return null;
 }
 
 /** A start location of a real map (cliff.w3m), clicked in the terrain view, Delete, Ctrl+Z: the start is back with the same
@@ -21295,10 +21362,13 @@ async function editorUndoStacks(page, found) {
     await steps("redo", 1);
     if (await name() !== "D") fail(`Object Editor: a new change kept a redo step (${lit(await name())})`);
     // 205 more states: 200 kept, the oldest reachable one is the sixth of them.
-    for (let i = 0; i < 205; i++) await rename(`n${i}`);
-    await steps("undo", 300);
+    // In one page call: a round trip each would be most of the time.
+    const renamed = await page.evaluate(`(async () => { for (let i = 0; i < 205; i++) { try { await w3.commands.execute("w3.objectEditor.objectAction", "w3u", "h000", "rename", "n" + i); } catch (e) { return String(e); } } return null; })()`);
+    if (renamed) return fail(`205 renames: ${renamed} (control)`);
+    // 205 undos: 200 reachable, five more that have nothing to undo.
+    await steps("undo", 205);
     if (await name() !== "n5") fail(`Object Editor: undoing all after 205 renames gave ${lit(await name())}, not n5 (200 states kept)`);
-    await steps("redo", 300);
+    await steps("redo", 205);
     if (await name() !== "n204") fail(`Object Editor: redoing all gave ${lit(await name())}`);
     await k.save();
     await page.evaluate(`w3.editors.closeAll()`);
@@ -21340,7 +21410,8 @@ async function editorUndoStacks(page, found) {
     if (await enabled() !== false) fail("Trigger Editor: a new change kept a redo step");
     await k.save();
     // 201 steps from the saved one: all undoable (no limit), back to the saved step.
-    for (let i = 0; i < 201; i++) await toggle();
+    const toggled = await page.evaluate(`(async () => { for (let i = 0; i < 201; i++) { try { await w3.commands.execute("w3.triggers.toggleTriggerEnabled"); } catch (e) { return String(e); } } return null; })()`);
+    if (toggled) return fail(`201 toggles: ${toggled} (control)`);
     await trigSteps("undo", 201);
     if (await tdirty()) fail("Trigger Editor: 201 undos after 201 toggles didn't reach the saved step (a step limit?)");
     await trigSteps("redo", 201);
