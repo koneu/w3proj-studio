@@ -12,6 +12,7 @@ import { DEFAULT_EXPORT, exportMinimap, exportPicture, pathingOverlay, type Expo
 import { minimapObjects } from "./minimapgen";
 import type { Placed } from "./objects";
 import { fixturePath } from "../../lib/testhelpers/testutil";
+import { iconPixel, iconWorld } from "../../lib/terrain/minimapicons";
 
 /** 17×17 corners, all one tile, no water; the playable area is the inner 8×8 tiles (margins 4). */
 function source(opts: { units?: Placed[]; regions?: Awaited<ReturnType<ExportSource["regions"]>> } = {}): ExportSource & { asked: string[] } {
@@ -82,6 +83,48 @@ test("without terrain the ground is black; pathing, units, regions and icons are
   assert.deepEqual(px(icons, 64, 48, 48), [255, 3, 3]);
   assert.deepEqual(px(icons, 64, 16, 16), [100, 200, 100]);
   assert.deepEqual(s.asked, ["pathing", "regions", "icons"]);
+});
+
+test("a partial load: the open part drawn from the editor, the rest from the stored minimap and its icons", async () => {
+  // Open: the west half (x < 0). The stored minimap (32 × 32, the playable area) one flat colour.
+  const STORED: Rgb = [9, 99, 199];
+  const picture = { width: 32, height: 32, rgba: new Uint8Array(32 * 32 * 4).map((_, i) => (i % 4 === 3 ? 255 : STORED[i % 4])) };
+  const white = [255, 255, 255] as Rgb;
+  const s = source({ units: [unit("ngol", -256, 256), unit("ngol", 256, 256), unit("hfoo", 320, -320, 1)] });
+  // Stored icons: a gold mine in the east (drawn) and one in the west, which the edit deleted (the open part's are live).
+  const stored = [{ type: 0 as const, x: 256, y: -256 }, { type: 0 as const, x: -256, y: -256 }];
+  const partial = { open: (x: number) => x < 0, picture, icons: stored };
+  const plain = await exportPicture(s, opts({ size: 64, doodads: false, icons: false }));
+  assert.deepEqual(px(plain, 64, 48, 40), [100, 200, 100], "the control: without it, everything as loaded");
+  s.partial = partial;
+  const part = await exportPicture(s, opts({ size: 64, doodads: false, icons: false }));
+  assert.deepEqual(px(part, 64, 16, 40), [100, 200, 100], "the open part as the editor has it");
+  assert.deepEqual(px(part, 64, 48, 40), STORED, "the rest as stored");
+  // Units over the stored picture, as loaded (the halo's).
+  const units = await exportPicture(s, opts({ size: 64, doodads: false, icons: false, units: true }));
+  assert.deepEqual(px(units, 64, 52, 52), [0, 66, 255]);
+  // Icons: the live gold mine in the open part, the stored one in the east; not the loaded east one's (the stored
+  // file has none there) nor the stored west one.
+  const icons = await exportPicture(s, opts({ size: 64, doodads: false, icons: true }));
+  assert.deepEqual(px(icons, 64, 16, 16), white, "live, open");
+  assert.deepEqual(px(icons, 64, 48, 48), white, "stored, closed");
+  assert.deepEqual(px(icons, 64, 48, 16), STORED, "loaded but not open: as stored (none)");
+  assert.deepEqual(px(icons, 64, 16, 48), [100, 200, 100], "stored but open: as the editor has it (deleted)");
+  // The whole map: the stored picture covers the playable area only; the border is drawn as loaded.
+  const whole = await exportPicture(s, opts({ size: 64, doodads: false, icons: false, playableOnly: false }));
+  assert.deepEqual(px(whole, 64, 40, 32), STORED);
+  assert.deepEqual(px(whole, 64, 62, 32), [100, 200, 100]);
+  // No stored minimap (absent or unreadable): drawn as loaded.
+  s.partial = { ...partial, picture: null };
+  assert.deepEqual(px(await exportPicture(s, opts({ size: 64, doodads: false, icons: false })), 64, 48, 40), [100, 200, 100]);
+});
+
+test("a stored icon's pixel goes back to its world point (iconPixel the other way round)", () => {
+  const a = { width: 17, height: 17, offsetX: -1024, offsetY: -1024, margins: [4, 4, 4, 4] };
+  for (const [x, y] of [[256, -256], [-500, 300], [0, 0]]) {
+    const [px, py] = iconPixel(a, x, y), [wx, wy] = iconWorld(a, px, py);
+    assert.ok(Math.abs(wx - x) <= 16 && Math.abs(wy - y) <= 16, `${x},${y} -> ${px},${py} -> ${wx},${wy}`);
+  }
 });
 
 test("the options start as the World Editor's", () => {

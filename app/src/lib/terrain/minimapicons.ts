@@ -48,6 +48,15 @@ export function iconPixel(a: IconArea, x: number, y: number): [number, number] {
   return [Math.trunc(px) >>> 0, Math.ceil(py) >>> 0];
 }
 
+/** The world point of a stored icon's minimap pixel (`iconPixel` the other way round, to the pixel's corner; an off-map
+ *  pixel stored wrapped as u32 comes back off the map). */
+export function iconWorld(a: IconArea, px: number, py: number): [number, number] {
+  const [ml, mr, mb, mt] = a.margins;
+  const pw = a.width - 1 - ml - mr, ph = a.height - 1 - mb - mt, s = 256 / Math.max(pw, ph);
+  const x = px | 0, y = py | 0;
+  return [((x - (256 - pw * s) / 2) / s + ml) * 128 + a.offsetX, ((256 - y - (256 - ph * s) / 2) / s + mb) * 128 + a.offsetY];
+}
+
 export function startColor(player: number): MinimapIcon["color"] {
   const [blue, green, red] = START_COLORS[Math.min(player, 24)] ?? START_COLORS[24];
   return { blue, green, red, alpha: 255 };
