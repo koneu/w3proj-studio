@@ -155,3 +155,50 @@ export function pasteBlock(file: TriggerFile, clip: { items: Item[]; variables: 
     return it;
   });
 }
+
+/** Whether an item can be one of several selected in the tree: not the map's root, and not a variable (its delete asks
+ *  about its uses, so it stays a one-by-one action). */
+export const pickable = (it: Item) => it.type !== 1 && it.type !== 64;
+
+/** What a click on `clicked` selects, `now` being selected with `anchor` the first of a range (as VS Code's explorer: Ctrl
+ *  takes the row in or out, Shift takes the rows from the anchor to it, in the order they are shown, `visible`). Null:
+ *  select that row alone (a plain click, or one that doesn't fit). Else the items and the lead (the one the actions
+ *  and Paste are relative to). */
+export function clickPick(visible: readonly Item[], now: ReadonlySet<Item>, anchor: Item | null, clicked: Item, how: { ctrl: boolean; shift: boolean }): { items: Set<Item>; lead: Item } | null {
+  if (!(how.ctrl || how.shift) || !anchor || !pickable(anchor) || !pickable(clicked)) return null;
+  const a = visible.indexOf(anchor), c = visible.indexOf(clicked);
+  if (c < 0 || (how.shift && a < 0)) return null;
+  let items: Set<Item>;
+  if (how.shift) items = new Set(visible.slice(Math.min(a, c), Math.max(a, c) + 1).filter(pickable));
+  else {
+    items = new Set([...now].filter(pickable));
+    if (!items.has(anchor)) items.add(anchor);
+    if (items.has(clicked)) items.delete(clicked); else items.add(clicked);
+  }
+  if (!items.size) return null;
+  return { items, lead: items.has(clicked) ? clicked : [...items][items.size - 1] };
+}
+
+/** The items to act on for a selection: those of `picked` still in the file, in file order, without any that lies inside
+ *  another picked folder (it goes with that folder). */
+export function pickedRoots(file: TriggerFile, picked: ReadonlySet<Item>): Item[] {
+  const live = file.items.filter((i) => picked.has(i) && pickable(i));
+  const structure = treeStructure(file);
+  const inside = new Set<Item>();
+  for (const it of live) for (const x of subtree(file, it, structure)) if (x !== it) inside.add(x);
+  return live.filter((i) => !inside.has(i));
+}
+
+/** Where several dragged items go when dropped on `target`: the one mode all of them take, or null (none of them may
+ *  hold the target). */
+export function dropModeAll(file: TriggerFile, drags: readonly Item[], target: Item, upper: boolean): DropMode | null {
+  if (!drags.length) return null;
+  const modes = drags.map((d) => dropMode(file, d, target, upper));
+  const first = modes[0];
+  return first && modes.every((m) => m === first) ? first : null;
+}
+
+/** Moves each of `drags` (in file order) into `target` or before it, keeping their order. */
+export function moveItems(file: TriggerFile, drags: readonly Item[], target: Item, mode: DropMode): void {
+  for (const d of drags) moveItem(file, d, target, mode);
+}

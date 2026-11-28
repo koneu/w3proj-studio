@@ -29,6 +29,24 @@ export function missingVariableNames(file: Pick<TriggerFile, "variables">, ecas:
   return usedVariableNames(ecas).filter((n) => !have.has(n.toLowerCase()));
 }
 
+/** A variable the lines use that `file` has with another type or array-ness than the copy carried. */
+export interface VariableClash { name: string; have: string; carried: string }
+
+const describeVariable = (v: Pick<Variable, "type" | "isArray">) => `${v.type}${v.isArray ? " array" : ""}`;
+
+/** The variables `ecas` use that exist in `file` (compared without case) but differ from the carried copy in type or
+ *  array-ness. A name the copy didn't carry can't be compared and isn't listed. */
+export function clashingVariables(file: Pick<TriggerFile, "variables">, carried: readonly Variable[], ecas: readonly Eca[]): VariableClash[] {
+  const used = new Set(usedVariableNames(ecas).map((n) => n.toLowerCase()));
+  const out: VariableClash[] = [];
+  for (const c of carried) {
+    if (!used.has(c.name.toLowerCase())) continue;
+    const mine = file.variables.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+    if (mine && (mine.type.toLowerCase() !== c.type.toLowerCase() || !!mine.isArray !== !!c.isArray)) out.push({ name: mine.name, have: describeVariable(mine), carried: describeVariable(c) });
+  }
+  return out;
+}
+
 /** Adds the carried variables `file` lacks and `names` asks for (Reforged files also list each as an item of a category,
  *  like the Variables table does). Returns the names added; one the file got meanwhile is left alone. Throws, changing
  *  nothing, when a Reforged file has no category to put them in. */

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { repoPath } from "../testhelpers/testutil";
-import { autoCreateOn, createVariables, missingVariableNames, usedVariableNames, variablesOf } from "./pastevars";
+import { autoCreateOn, clashingVariables, createVariables, missingVariableNames, usedVariableNames, variablesOf } from "./pastevars";
 import type { Eca, TriggerFile, Variable } from "./wtg";
 
 const v = (name: string, extra: Partial<Variable> = {}): Variable =>
@@ -67,4 +67,15 @@ test("triggers.autoCreateVariables: declared default true, unset is on, only an 
   assert.equal(autoCreateOn(undefined), true);
   assert.equal(autoCreateOn(true), true);
   assert.equal(autoCreateOn(false), false);
+});
+
+test("clashingVariables lists same-named variables of another type or array-ness, not equal ones or ones not carried", () => {
+  const carried = [v("score"), v("bonus", { type: "real", isArray: true }), v("slot")];
+  const dst = file(false, [v("SCORE", { type: "real" }), v("bonus", { type: "real", isArray: false }), v("slot")]);
+  const got = clashingVariables(dst, carried, lines);
+  assert.deepEqual(got, [{ name: "SCORE", have: "real", carried: "integer" }, { name: "bonus", have: "real", carried: "real array" }]);
+  assert.deepEqual(clashingVariables(file(false, []), carried, lines), []);
+  assert.deepEqual(clashingVariables(dst, [], lines), []);
+  // Control: matching variables clash with nothing.
+  assert.deepEqual(clashingVariables(file(false, carried), carried, lines), []);
 });

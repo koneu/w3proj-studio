@@ -18758,6 +18758,25 @@ async function triggerMultiSelect(page, found) {
     if (!(await said()).some((m) => /this map doesn't have: score, marks/.test(m))) fail("with the setting off, the warning doesn't name the variables");
     await page.evaluate(`w3.settings.set("triggers.autoCreateVariables", undefined)`);
 
+    // A variable the map has with another type: kept as it is, the paste says so and marks the line (auto-create on creates the missing marks).
+    await k.save();
+    await k.tool("add_trigger_variable", { name: "score", type: "real" });
+    await said();
+    await click(1);
+    await key("v", { ctrl: true });
+    const clashed = await said();
+    if ((await lines()) !== 7) fail(`Paste with a clashing variable gave ${await lines()} lines, not 7`);
+    if (!clashed.some((m) => /another type: score \(real here, integer in the copy\)/.test(m))) fail(`the paste doesn't name the clashing score: ${lit(clashed)}`);
+    if (clashed.some((m) => /another type:.*marks/.test(m))) fail("the paste named marks, which has no clash");
+    const warned = await page.evaluate(`[...document.querySelectorAll(".trig-eca")].flatMap((e, i) => (e.classList.contains("trig-warn") ? [i] : []))`);
+    if (!same(warned, [2])) fail(`the lines marked for a clash are ${lit(warned)}, not [2]`);
+    await k.save();
+    const clashVars = k.triggers().file.variables;
+    if (clashVars.find((v) => v.name === "score")?.type !== "real") fail("the paste changed the map's own score");
+    if (!clashVars.some((v) => v.name === "marks")) fail("auto-create didn't make the missing marks next to the clash");
+    await key("z", { ctrl: true });
+    if ((await lines()) !== 5 || (await count(".trig-eca.trig-warn")) !== 0) fail("one undo of the paste left lines or a clash mark");
+
     // Toggle Trigger Enabled by its command, one undo step.
     const enabled = () => page.evaluate(`[...document.querySelectorAll(".trig-flag")].find((l) => l.textContent.trim() === "Enabled")?.querySelector("input")?.checked`);
     if ((await enabled()) !== true) fail("the trigger doesn't start enabled");
@@ -18765,6 +18784,94 @@ async function triggerMultiSelect(page, found) {
     if ((await enabled()) !== false) fail("Toggle Trigger Enabled didn't turn the trigger off");
     await key("z", { ctrl: true });
     if ((await enabled()) !== true) fail("one undo of Toggle Trigger Enabled didn't turn it on");
+
+    // Dragging several selected lines: they move together, in their order, as one step.
+    await k.save();
+    const setLine = (n) => ({ kind: 2, name: "SetVariable", enabled: true, params: [{ type: 1, value: "score" }, { type: 3, value: String(n) }], children: [] });
+    await k.tool("create_script_trigger", { name: "TrA", script: "" });
+    await k.tool("create_script_trigger", { name: "TrB", script: "" });
+    await k.tool("create_script_trigger", { name: "TrC", script: "" });
+    await editTriggerTree(page, `for (const n of ["TrA", "TrB", "TrC"]) file.items.find((i) => i.name === n).isCustom = false; file.items.find((i) => i.name === "Multi").ecas = ${lit([1, 2, 3, 4, 5].map(setLine))}`);
+    await k.run("w3.triggers.reveal", "Multi");
+    await until("the five new lines", () => page.evaluate(`[...document.querySelectorAll(".trig-eca")].map((e) => e.textContent.trim()).join("|").includes("= 5")`), 20000).catch(() => fail("the editor doesn't show the five lines to drag"));
+    const order = () => page.evaluate(`[...document.querySelectorAll(".trig-eca")].map((e) => e.textContent.match(/= (\\d+)/)?.[1] ?? "?").join("")`);
+    const plain = (i, type) => page.evaluate(`(() => { const e = new Event(${lit(type)}, { bubbles: true, cancelable: true }); document.querySelectorAll(".trig-eca")[${i}].dispatchEvent(e); return e.defaultPrevented; })()`);
+    if ((await order()) !== "12345") fail(`the lines read ${await order()}, not 12345`);
+    await click(0); await click(1, { ctrl: true });
+    await plain(0, "dragstart");
+    const over = await plain(3, "dragover");
+    if (!over) fail("dragging two selected lines over a line didn't offer a drop");
+    await plain(3, "drop");
+    await plain(0, "dragend");
+    if ((await order()) !== "31245") fail(`dragging lines 1 and 2 before line 4 gave ${await order()}, not 31245`);
+    await expectActive("the dragged lines", [1, 2]);
+    await key("z", { ctrl: true });
+    if ((await order()) !== "12345") fail(`one undo of the drag gave ${await order()}, not 12345`);
+    // Dragging a line that isn't selected moves it alone; onto itself or into the selection nothing happens.
+    await click(1); await click(2, { ctrl: true });
+    await plain(4, "dragstart");
+    await plain(0, "drop");
+    if ((await order()) !== "51234") fail(`dragging the unselected line 5 first gave ${await order()}, not 51234`);
+    await plain(4, "dragend");
+    await key("z", { ctrl: true });
+    await click(1); await click(2, { ctrl: true });
+    await plain(1, "dragstart");
+    if (await plain(2, "dragover")) fail("a drop onto a dragged line was offered");
+    await plain(1, "dragend");
+
+    // The tree: Ctrl and Shift select several triggers; delete, copy and paste, enable and drag act on all, one step each.
+    await k.save();
+    const rowLabels = () => page.evaluate(`[...document.querySelectorAll(".trig-row .trig-label")].map((e) => e.textContent.trim())`);
+    const on = () => page.evaluate(`[...document.querySelectorAll(".trig-row.active .trig-label")].map((e) => e.textContent.trim())`);
+    const offRows = () => page.evaluate(`document.querySelectorAll(".trig-row.off").length`);
+    const row = (name, how = {}) => page.evaluate(`(() => { const el = [...document.querySelectorAll(".trig-row")].find((r) => r.querySelector(".trig-label")?.textContent.trim() === ${lit(name)});
+      if (!el) return false;
+      el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: ${!!how.ctrl}, shiftKey: ${!!how.shift} })); return true; })()`);
+    const rowKey = (name, how = {}) => page.evaluate(`(() => { const el = document.querySelector(".trig-row.active") ?? document.querySelector(".trig-row");
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: ${lit(name)}, ctrlKey: ${!!how.ctrl}, bubbles: true, cancelable: true })); })()`);
+    const expectRows = async (what, want) => { const got = await on(); if (!same(got, want)) fail(`${what}: selected rows ${lit(got)}, not ${lit(want)}`); };
+    const names0 = await rowLabels();
+    if (!["TrA", "TrB", "TrC"].every((n) => names0.includes(n))) { fail(`the tree lacks the triggers TrA to TrC: ${lit(names0)}`); return; }
+    await row("TrA"); await row("TrC", { shift: true });
+    await expectRows("a click and a Shift-click", ["TrA", "TrB", "TrC"]);
+    await row("TrB", { ctrl: true });
+    await expectRows("a Ctrl-click on a selected row", ["TrA", "TrC"]);
+    await k.run("w3.triggers.toggleTriggerEnabled");
+    if ((await offRows()) !== 2) fail(`Toggle Trigger Enabled on two triggers turned off ${await offRows()}`);
+    await rowKey("z", { ctrl: true });
+    if ((await offRows()) !== 0) fail("one undo of Toggle Trigger Enabled didn't turn both back on");
+    await row("TrA"); await row("TrC", { ctrl: true });
+    await rowKey("c", { ctrl: true });
+    await row("Multi");
+    await rowKey("v", { ctrl: true });
+    const pasted = await rowLabels();
+    if (pasted.length !== names0.length + 2) fail(`Paste of two triggers left ${pasted.length} rows, not ${names0.length + 2}`);
+    await expectRows("the triggers just pasted", pasted.filter((n) => /^Tr[AC] Copy/.test(n)));
+    await rowKey("z", { ctrl: true });
+    if ((await rowLabels()).length !== names0.length) fail("one undo of the Paste didn't take both triggers away");
+    await row("TrA"); await row("TrC", { ctrl: true });
+    await rowKey("Delete");
+    const left = await rowLabels();
+    if (left.length !== names0.length - 2 || left.includes("TrA") || left.includes("TrC") || !left.includes("TrB")) fail(`Delete of two triggers left ${lit(left)}`);
+    await rowKey("z", { ctrl: true });
+    if ((await rowLabels()).length !== names0.length) fail("one undo of the Delete didn't bring both triggers back");
+    // Drag both onto Multi: they follow it together (or into its folder), in order, one step.
+    await row("TrC"); await row("TrA", { ctrl: true });
+    const dragRow = (name, type) => page.evaluate(`(() => { const el = [...document.querySelectorAll(".trig-row")].find((r) => r.querySelector(".trig-label")?.textContent.trim() === ${lit(name)});
+      const e = new Event(${lit(type)}, { bubbles: true, cancelable: true }); el.dispatchEvent(e); return e.defaultPrevented; })()`);
+    await dragRow("TrA", "dragstart");
+    const offered = await dragRow("Multi", "dragover");
+    if (!offered) fail("dragging two selected triggers over another one didn't offer a drop");
+    else {
+      await dragRow("Multi", "drop");
+      const moved = await rowLabels();
+      const at = (n) => moved.indexOf(n);
+      if (!(at("TrA") >= 0 && at("TrA") < at("TrC") && Math.abs(at("TrA") - at("Multi")) <= 2 && Math.abs(at("TrC") - at("Multi")) <= 2)) fail(`after the drag the rows read ${lit(moved)}`);
+      await rowKey("z", { ctrl: true });
+      if (!same(await rowLabels(), names0)) fail("one undo of the drag didn't put the triggers back");
+    }
+    await dragRow("TrA", "dragend");
   } finally {
     await page.evaluate(`(() => { w3.window.showWarning = window.__mw.warn; w3.window.showInfo = window.__mw.info; w3.settings.set("triggers.autoCreateVariables", undefined); w3.editors.closeAll(); })()`);
   }

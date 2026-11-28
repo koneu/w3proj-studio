@@ -36,7 +36,8 @@ import { copyAs } from "../../lib/triggers/astext";
 import { checkJass } from "../../lib/jass/check";
 import { mapJass, projectJassEnv } from "../../lib/jass/env";
 import { readScriptFile } from "../../lib/script/guard";
-import { applyExpanded, childrenOf, collapsedOf, dropMode, moveItem, onlyFoldsUnsaved, pasteBlock, subtree, treeStructure, type DropMode } from "./tree";
+import { applyExpanded, childrenOf, clickPick, collapsedOf, dropModeAll, moveItem, moveItems, onlyFoldsUnsaved, pasteBlock, pickedRoots, subtree, treeStructure, type DropMode } from "./tree";
+import { clashingVariables, variablesOf } from "../../lib/triggers/pastevars";
 import { deleteVariable, nameField, nameFields, newVariable, renameVariable, variableParams, variablesTable, type NameField, type VariableHost } from "./variables";
 import { errorText } from "../../lib/oserror";
 import { applyRenames, countInText, countRenames, globalRenames, renameInText, type RenameCount } from "../../lib/triggers/rename";
@@ -100,7 +101,7 @@ class KindRegistry implements TriggersService {
 /** The commands bound to keys under this editor's context (extension.json): the view runs them itself. */
 const EDITOR_COMMANDS = new Set(["w3.triggers.selectAll", "w3.triggers.clearSelection", "w3.triggers.toggleFunctionEnabled",
   "w3.triggers.toggleTriggerEnabled", "w3.triggers.toggleTriggerInitiallyOn", "w3.triggers.rename"]);
-let treeClipboard: { items: Item[]; texts: (string | null)[]; variables: Variable[] } | null = null;
+let treeClipboard: { items: Item[]; texts: (string | null)[]; variables: Variable[]; used: Variable[] } | null = null;
 
 /** The open trigger editor (there is one war3map.wtg per project). */
 let openView: TriggerView | null = null;
@@ -991,6 +992,13 @@ class TriggerView {
     if (!this.handle.editable) throw new Error("This trigger file can't be changed here.");
     const it = this.find(this.selected);
     if (!it || !("ecas" in it) || it.type === 16 || (flag === "initiallyOn" && it.type !== 8)) throw new Error(flag === "enabled" ? "Select a trigger first." : "Select a trigger (not a script or comment) first.");
+    // Several selected: all of them take the opposite of the lead's setting, as one step.
+    const all = this.pickedItems().flatMap((x) => ("ecas" in x && x.type !== 16 && (flag === "enabled" || x.type === 8) ? [x] : []));
+    if (all.length > 1 && all.includes(it)) {
+      const set = flag === "enabled" ? !it.enabled : !it.initiallyOff;
+      this.edit(flag === "enabled" ? `${set ? "Enable" : "Disable"} ${all.length} triggers` : `Turn ${all.length} triggers initially ${set ? "off" : "on"}`, () => { for (const x of all) { if (flag === "enabled") x.enabled = set; else x.initiallyOff = set; } });
+      return;
+    }
     if (flag === "enabled") this.edit(it.enabled ? "Disable trigger" : "Enable trigger", () => { it.enabled = !it.enabled; });
     else this.edit(it.initiallyOff ? "Turn trigger initially on" : "Turn trigger initially off", () => { it.initiallyOff = !it.initiallyOff; });
   }
@@ -1203,6 +1211,7 @@ class TriggerView {
     const theirs = this.snapshot();
     // The files' state is the saved one; the changes kept over them are one step on top.
     this.history.clear();
+    this.picked.clear();
     if (merged) {
       put(merged.file, merged.texts, merged.header);
       this.history.push(label, { before: theirs, after: this.snapshot(), replaces: true });
@@ -1297,6 +1306,8 @@ class TriggerView {
   private edit(label: string, change: () => void, opts: { keepView?: boolean; replaces?: boolean } = {}) {
     // Text typed a moment ago is its own step, before this one (and not put back over it afterwards).
     this.flush();
+    // The items of a multi-selection are replaced by an undo, and move on an edit.
+    this.picked.clear();
     const before = this.snapshot();
     change();
     this.history.push(label, { before, after: this.snapshot(), ...(opts.replaces ? { replaces: true } : {}) });
@@ -1310,6 +1321,7 @@ class TriggerView {
     this.flush();
     const s = (dir < 0 ? this.history.undo() : this.history.redo())?.data;
     if (!s) return;
+    this.picked.clear();
     // The side left takes the tree as it is now (see above).
     if (s.replaces) applyExpanded((dir < 0 ? s.after : s.before).file, this.collapsed);
     this.restore(dir < 0 ? s.before : s.after, s.replaces);
@@ -1404,9 +1416,10 @@ class TriggerView {
       if (v) void deleteVariable(this.w3, this.vars, v, { cut }).then(() => { if (!this.file.variables.includes(v)) { this.selected = { kind: "variables" }; this.renderTree(); this.renderDetail(); } });
       return;
     }
-    this.edit(`Delete ${sel.name}`, () => {
-      // The item and what is in it, by the tree's structure: another category with the same id keeps its contents.
-      const gone = new Set<Item>(subtree(this.file, sel));
+    const roots = this.pickedItems();
+    this.edit(roots.length > 1 ? `Delete ${roots.length} items` : `Delete ${sel.name}`, () => {
+      // The items and what is in them, by the tree's structure: another category with the same id keeps its contents.
+      const gone = new Set<Item>(roots.flatMap((r) => subtree(this.file, r)));
       for (const it of gone) {
         if (this.file.reforged) this.file.counts[TYPE_INDEX[it.type]]?.deleted.push(it.id);
         if (it.type === 64) this.file.variables = this.file.variables.filter((v) => v.id !== it.id);
@@ -1433,8 +1446,9 @@ class TriggerView {
   private copyItem(cut: boolean) {
     const sel = this.find(this.selected);
     if (!sel || sel.type === 1) return;
-    const block = subtree(this.file, sel);
+    const block = this.pickedItems().flatMap((r) => subtree(this.file, r));
     treeClipboard = {
+      used: variablesOf(this.file, block.flatMap((it) => ("ecas" in it ? it.ecas : []))),
       items: structuredClone(block),
       texts: block.map((it) => ("ecas" in it ? this.texts.get(it) ?? null : null)),
       variables: structuredClone(this.file.variables.filter((v) => block.some((i) => i.type === 64 && i.id === v.id))),
@@ -1447,6 +1461,7 @@ class TriggerView {
     if (!clip || !this.handle.editable) return;
     // Variables live in Reforged files' tree only.
     if (!this.file.reforged && clip.items.some((i) => i.type === 64)) { void this.w3.window.showWarning("This trigger file keeps variables outside the tree; use the Variables table."); return; }
+    let roots: Item[] = [];
     this.edit("Paste", () => {
       const root = clip.items[0];
       const at = root.type === 64 ? this.variableCategory() : this.insertionPoint(root.type === 4 || root.type === 2);
@@ -1454,28 +1469,61 @@ class TriggerView {
       pasted.forEach((it, k) => { if ("ecas" in it) this.texts.set(it, clip.texts[k]); });
       this.collapsed.delete(at.parent);
       this.selected = { kind: "item", type: pasted[0].type, id: pasted[0].id };
+      roots = pasted.filter((it) => it.parent === at.parent);
     });
+    // Several pasted at once stay selected together.
+    if (roots.length > 1) { this.picked = new Set(roots); this.anchor = roots[0]; this.renderTree(); }
+    // A variable the map has with another type or array-ness is kept as it is (lines and variables of triggers are not carried).
+    const clashes = clashingVariables(this.file, clip.used, clip.items.flatMap((it) => ("ecas" in it ? it.ecas : [])));
+    if (clashes.length) void this.w3.window.showWarning(`The pasted triggers use variables this map has with another type: ${clashes.map((c) => `${c.name} (${c.have} here, ${c.carried} in the copy)`).join(", ")}. The map's variables are kept; check the pasted triggers.`);
   }
 
   // ---- drag and drop ----------------------------------------------------------------
-  private drop(drag: Item, target: Item, mode: DropMode) {
-    this.edit(`Move ${drag.name}`, () => {
-      moveItem(this.file, drag, target, mode);
+  private drop(drags: Item[], target: Item, mode: DropMode) {
+    this.edit(drags.length > 1 ? `Move ${drags.length} items` : `Move ${drags[0].name}`, () => {
+      moveItems(this.file, drags, target, mode);
       if (mode === "into") this.collapsed.delete(target.id);
     });
   }
-  private dragging: Item | null = null;
+  private dragging: Item[] | null = null;
+  /** The rows selected together (Ctrl/Shift-click, as VS Code's explorer), with `selected` one of them; an edit, undo or redo ends it. */
+  private picked = new Set<Item>();
+  /** Where a Shift-click's range starts. */
+  private anchor: Item | null = null;
+  /** The rows in the order they are shown (for ranges). */
+  private shown: Item[] = [];
+  /** The items an action works on: the selected rows (folders with their contents), else the one selected. */
+  private pickedItems(): Item[] {
+    const lead = this.find(this.selected);
+    if (!lead) return [];
+    if (this.picked.size > 1 && this.picked.has(lead)) { const r = pickedRoots(this.file, this.picked); if (r.length) return r; }
+    return [lead];
+  }
+  private rowClick(sel: Selection, e: MouseEvent) {
+    this.flush();
+    const it = sel.kind === "item" ? this.find(sel) : undefined;
+    const lead = this.find(this.selected);
+    const now = lead && this.picked.size > 1 && this.picked.has(lead) ? this.picked : new Set(lead ? [lead] : []);
+    const anchor = this.anchor && this.file.items.includes(this.anchor) ? this.anchor : lead ?? null;
+    const many = it ? clickPick(this.shown, now, anchor, it, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }) : null;
+    if (many) {
+      this.picked = many.items;
+      this.selected = { kind: "item", type: many.lead.type, id: many.lead.id };
+      if (!e.shiftKey) this.anchor = many.lead;
+    } else { this.picked.clear(); this.anchor = it ?? null; this.selected = sel; }
+    this.renderTree(); this.renderDetail(); this.el.focus();
+  }
   private dragHandlers(sel: Selection): Record<string, unknown> {
     const it = this.find(sel);
     if (!this.handle.editable || !it || it.type === 1) return {};
     const clear = () => this.tree.querySelectorAll(".drop-into, .drop-before").forEach((e) => e.classList.remove("drop-into", "drop-before"));
     const mode = (e: DragEvent) => {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      return this.dragging ? dropMode(this.file, this.dragging, it, e.clientY < r.top + r.height / 3) : null;
+      return this.dragging ? dropModeAll(this.file, this.dragging, it, e.clientY < r.top + r.height / 3) : null;
     };
     return {
       draggable: true,
-      ondragstart: (e: DragEvent) => { this.dragging = it; e.dataTransfer?.setData("text/plain", it.name); },
+      ondragstart: (e: DragEvent) => { this.dragging = this.picked.size > 1 && this.picked.has(it) ? this.pickedItems() : [it]; e.dataTransfer?.setData("text/plain", it.name); },
       ondragend: () => { this.dragging = null; clear(); },
       ondragover: (e: DragEvent) => {
         const m = mode(e);
@@ -1490,7 +1538,7 @@ class TriggerView {
         const m = mode(e), d = this.dragging;
         clear();
         this.dragging = null;
-        if (m && d) { this.selected = { kind: "item", type: d.type, id: d.id }; this.drop(d, it, m); }
+        if (m && d) { this.selected = { kind: "item", type: d[0].type, id: d[0].id }; this.drop(d, it, m); }
       },
     };
   }
@@ -1541,13 +1589,14 @@ class TriggerView {
   // ---- tree -------------------------------------------------------------------------
   private row(label: string, cls: string, depth: number, sel: Selection, opts: { toggle?: number; title?: string; off?: boolean; conflict?: boolean } = {}) {
     const s = this.selected;
-    const active = s.kind === sel.kind && (sel.kind !== "item" || (s.kind === "item" && s.type === sel.type && s.id === sel.id));
+    const here = sel.kind === "item" ? this.find(sel) : undefined;
+    const active = (s.kind === sel.kind && (sel.kind !== "item" || (s.kind === "item" && s.type === sel.type && s.id === sel.id))) || (!!here && this.picked.size > 1 && this.picked.has(here));
     const caret = opts.toggle !== undefined
       ? h("span.trig-caret", { onclick: (e: Event) => { e.stopPropagation(); this.toggle(opts.toggle!); } }, this.collapsed.has(opts.toggle) ? "▸" : "▾")
       : h("span.trig-caret");
     return h(`div.trig-row.${cls}${active ? ".active" : ""}${opts.off ? ".off" : ""}${opts.conflict ? ".trig-conflict" : ""}`, {
       style: { paddingLeft: `${6 + depth * 14}px` }, title: opts.title ?? "",
-      onclick: () => { this.flush(); this.selected = sel; this.renderTree(); this.renderDetail(); this.el.focus(); },
+      onclick: (e: MouseEvent) => this.rowClick(sel, e),
       ondblclick: () => { if (opts.toggle !== undefined) this.toggle(opts.toggle); },
       oncontextmenu: (e: MouseEvent) => this.menu(e, sel, opts.toggle),
       ...this.dragHandlers(sel),
@@ -1557,6 +1606,9 @@ class TriggerView {
   private menu(e: MouseEvent, sel: Selection, category?: number) {
     e.preventDefault();
     this.flush();
+    // A right-click inside the selected rows keeps them; elsewhere it selects that row alone.
+    const at = sel.kind === "item" ? this.find(sel) : undefined;
+    if (!(at && this.picked.size > 1 && this.picked.has(at))) this.picked.clear();
     this.selected = sel;
     this.renderTree();
     this.renderDetail();
@@ -1614,9 +1666,11 @@ class TriggerView {
     // While searching: only matches and the categories around them (expanded).
     const shown = q ? this.searchMatches(q, children) : null;
     if (shown && !shown.size) rows.push(h("div.trig-row.muted", {}, "No matches."));
+    this.shown = [];
     const walk = (parent: Item | null, depth: number) => {
       for (const it of children.get(parent) ?? []) {
         if (shown && !shown.has(it)) continue;
+        this.shown.push(it);
         const sel: Selection = { kind: "item", type: it.type, id: it.id };
         const key = this.conflicts.size ? this.keyOf(it) : null;
         const conflict = !!key && this.conflicts.has(key);
