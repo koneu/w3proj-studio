@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { generatePathing, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { heightAt, setGroundHeight, type Terrain } from "../../lib/terrain/w3e";
 import { planCliffs } from "./cliffs";
+import { rampClick } from "../../lib/terrain/cliffs";
 import { dropFallenSpecials, groundSlot, roughenCorners, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind } from "./aitools";
 import { mulberry32 } from "../../lib/testhelpers/testutil";
 
@@ -365,6 +366,33 @@ test("a ramp goes on a straight edge, and comes off again", () => {
   assert.equal(removed.length, 9);
   assert.equal(corner(t, 8, 12).ramp, false);
   assert.throws(() => setRamp(t, edge[0], edge[1], 2, true), /no ramp here/);
+});
+
+/** A 45-degree one-level cliff: level 3 where x + y >= 20, 2 elsewhere. */
+function diagonal(): Terrain {
+  const t = flat();
+  for (let y = 0; y < t.height; y++) for (let x = 0; x < t.width; x++) if (x + y >= 20) corner(t, x, y).layer = 3;
+  return t;
+}
+const rampsOf = (t: Terrain) => t.corners.flatMap((c, i) => (c.ramp ? [i] : []));
+
+test("a ramp on a diagonal cliff is the 3x3 block the Ramp tool builds, and comes off again", () => {
+  // The low step 10,9 (x + y = 19), clicked towards the cliff.
+  const click = [10.2 * 128, 9.2 * 128] as const;
+  const tool = diagonal();
+  assert.equal(rampClick(tool, click[0], click[1], { touch() {} }).done, "built", "control: the tool builds there");
+  assert.equal(rampsOf(tool).length, 9);
+  const t = diagonal();
+  const built = setRamp(t, click[0], click[1], 2, false);
+  assert.deepEqual(rampsOf(t), rampsOf(tool), "the cells the tool's click flags");
+  assert.deepEqual([...built].sort((a, b) => a - b), rampsOf(tool));
+  assert.throws(() => setRamp(t, click[0], click[1], 2, false), /already/);
+  assert.equal(setRamp(t, click[0], click[1], 2, true).length, 9);
+  assert.deepEqual(rampsOf(t), []);
+  // Away from a low step there's still nothing to build.
+  assert.throws(() => setRamp(diagonal(), 4 * 128, 4 * 128, 2, false), /terrain_info/);
+  // A step's high side: the tool builds nothing there either.
+  assert.throws(() => setRamp(diagonal(), 10.2 * 128, 10.2 * 128, 2, false), /terrain_info/);
 });
 
 test("in the pathing map a ramp can be walked up, and the cliff beside it can't", () => {

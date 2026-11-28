@@ -4055,6 +4055,20 @@ async function mapShapeTools(page, found) {
     await k.tool("undo_last_edit");
     const lowered = [await levelsAt(2432, 512), await levelsAt(-2816, -896)];
     if (lowered.some((l) => l.includes(4))) fail(`one undo after a mirrored set_cliff_level left ${lit(lowered)}`);
+    // set_ramp on a 45-degree cliff: a staircase of one-level steps (high where column + row >= 7), then a click at its
+    // low step 3,3 builds the Ramp tool's 3x3 block round it (9 of the 81 corners, 11%) in one edit; one undo takes it.
+    const stairX = 1280, stairY = 1792, stairArea = { left: stairX - 20, bottom: stairY - 20, right: stairX + 8 * 128 + 20, top: stairY + 8 * 128 + 20 };
+    const rampShare = async () => json(await k.tool("terrain_info", stairArea)).percent.ramps;
+    for (let i = 0; i <= 8; i++) await k.tool("set_cliff_level", { level: 3, left: stairX + i * 128 - 10, right: stairX + i * 128 + 10, bottom: stairY + Math.max(0, 7 - i) * 128 - 10, top: stairY + 9 * 128, shape: "box" });
+    if (await rampShare() !== 0) fail(`the staircase has ramps before any is built: ${await rampShare()}%`);
+    const away = await refused("set_ramp", { at: [stairX + 40, stairY + 40], width: 2 });
+    if (away === null) fail("set_ramp on the staircase's low ground, away from its cliff, built something");
+    await k.tool("set_ramp", { at: [stairX + 3 * 128 + 25, stairY + 3 * 128 + 25] });
+    const diag = await rampShare();
+    if (diag < 8 || diag > 14) fail(`set_ramp at a diagonal cliff's low step made ${diag}% ramp corners, not the 3x3 block (11%)`);
+    await k.tool("undo_last_edit");
+    if (await rampShare() !== 0) fail(`one undo after set_ramp on a diagonal cliff left ${await rampShare()}% ramp corners`);
+    for (let i = 0; i <= 8; i++) await k.tool("undo_last_edit");
     // fill_forest: with nothing reserved it refuses; with the two bases reserved, forest takes the rest and a way
     // stays free between them, the same on both halves.
     const nothing = await refused("fill_forest", { ids: ["LTlt"] });
