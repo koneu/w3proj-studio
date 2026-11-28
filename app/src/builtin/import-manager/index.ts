@@ -14,7 +14,7 @@ import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { FILTERS, nextSort, passes, sortRows, totals, typeOptions, type FilterValues, type RowFacts, type Sort, type SortKey } from "./view";
 import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, CUSTOM_PATH_FLAGS, entryCandidates, hasModeVersions, IMPORT_FOLDER, importPath, importRows, importTreePath, isJunkFile, kindOf, modeMove, newEntryFlags, pathForUse, projectPath, rowEntries, rowMoves, samePath, sidePathOf, SIDES, takenWithVersions, unlistedFiles, type ImportEntry, type ImportRow, type Side, type UseIn } from "../../lib/imports";
-import { bringsTextures, followingTextures, modelTextures, shownEntry, SIDE_NAME, SIDE_PREFER, versionsToAdd, versionToAdd } from "./versions";
+import { bringsTextures, followingTextures, modelTextures, shownEntry, SIDE_NAME, SIDE_PREFER, textureHeld, texturesToMove, versionsToAdd, versionToAdd } from "./versions";
 import type { FileInfo } from "../../extensions/api";
 import { decodeImage } from "../../lib/image/index.ts";
 import { ModelPreview } from "../../lib/model/preview";
@@ -413,9 +413,11 @@ class ImportView {
     this.select(done);
     if (error) throw new Error(`${done.length} of ${paths.length} imported, then: ${error}`);
     if (done.length > 1) void this.w3.window.showInfo(`Imported ${plural(done.length, "file")}${use === "reforged" ? " (models and textures for Reforged only)" : use === "de" ? " (models and textures for 3.0 only)" : ""}.`);
-    // A model for one graphics mode: the textures next to it on disk can go into the same mode's folder.
-    if (use !== "both" && !sources.some((s) => s.relative)) {
-      for (const [i, path] of done.entries()) if (bringsTextures(path)) await this.bringTextures(sources[i].src, path, use === "reforged" ? "reforged" : use === "de" ? "de" : "classic");
+    // A model for one graphics mode (also in a folder): the textures it names that the map doesn't hold yet and that lie next
+    // to it on disk can go into the same mode's folder, asked once for all the models.
+    if (use !== "both") {
+      const side: Side = use === "reforged" ? "reforged" : use === "de" ? "de" : "classic";
+      await this.bringTextures(done.flatMap((path, i) => (bringsTextures(path) ? [{ src: sources[i].src, model: path, side }] : [])));
     }
     if (use === "classic" && done.some(hasModeVersions)) {
       // A note, not a question: the import is done either way.
@@ -431,18 +433,26 @@ class ImportView {
   /** Asks whether the textures a model names that lie next to it on disk (`src`) go into the map with it, at the
    *  model's graphics mode's path (`reforged`: below _HD.w3mod\), and imports them. Textures whose path is taken stay
    *  out; a model that can't be read brings none. */
-  private async bringTextures(src: string, model: string, side: Side) {
-    let bytes: Uint8Array;
-    try { bytes = await this.w3.backend.readBytes(src); } catch { return; }
-    const textures = modelTextures(bytes);
-    if (!textures) return;
-    const dir = src.replace(/[\\/][^\\/]*$/, "");
-    const found = await followingTextures(dir, textures, (a) => sidePathOf(a, side),
-      (f) => this.w3.backend.invoke<boolean>("fs_exists", { path: f }).catch(() => false), (a) => this.taken(a));
-    if (!found.length || this.disposed) return;
+  private async bringTextures(models: { src: string; model: string; side: Side }[]) {
+    const found: { file: string; archive: string }[] = [];
+    let side: Side | undefined;
+    for (const m of models) {
+      let bytes: Uint8Array;
+      try { bytes = await this.w3.backend.readBytes(m.src); } catch { continue; }
+      const textures = modelTextures(bytes);
+      if (!textures) continue;
+      const dir = m.src.replace(/[\\/][^\\/]*$/, "");
+      const more = await followingTextures(dir, textures, (a) => sidePathOf(a, m.side),
+        (f) => this.w3.backend.invoke<boolean>("fs_exists", { path: f }).catch(() => false), (a) => this.taken(a) || found.some((f) => samePath(f.archive, a)),
+        (t) => textureHeld(t, m.side, (a) => this.taken(a)));
+      found.push(...more);
+      side = m.side;
+    }
+    if (!found.length || this.disposed || !side) return;
     const mode = SIDE_NAME[side];
     const names = found.map((t) => t.archive).join(", ");
-    const c = await this.w3.window.showInfo(`${model.split("\\").pop()} names ${plural(found.length, "texture")} found next to it: ${names}. Import ${found.length === 1 ? "it" : "them"} for ${mode} too?`, "Import textures", "Skip");
+    const who = models.length === 1 ? models[0].model.split("\\").pop() : plural(models.length, "model");
+    const c = await this.w3.window.showInfo(`${who} names ${plural(found.length, "texture")} the map doesn't hold, found next to ${models.length === 1 ? "it" : "them"}: ${names}. Import ${found.length === 1 ? "it" : "them"} for ${mode} too?`, "Import textures", "Skip");
     if (c !== "Import textures" || this.disposed || this.w3.workspace.project()?.root !== this.root) return;
     // Taken meanwhile (another action during the question): left out.
     const fresh = found.filter((t) => !this.taken(t.archive));
@@ -516,6 +526,9 @@ class ImportView {
       to = classicPathOf(moves[0].to);
       this.select([to]);
       if (samePath(from, to)) return;
+      // A model's textures in its old folder that nothing else uses can move with it.
+      await this.moveTextures(moves, step);
+      if (this.disposed || this.w3.workspace.project()?.root !== this.root) return;
       // What used the old path (object data, triggers, scripts, models) can follow.
       const refs = await findPathRefs(this.w3, from, projectPath(moves[0].to));
       const raw = refs.raw.length ? ` Not changeable (kept in binary form; re-sync the project to get text): ${refs.raw.map((p) => p.slice(4)).join(", ")}.` : "";
@@ -533,6 +546,70 @@ class ImportView {
       for (const [i, r] of refs.files.entries()) step.refs.push({ path: r.path, before: olds[i], after: await this.w3.workspace.readBytes(r.path) });
       void this.w3.window.showInfo(`Updated ${count} reference${count === 1 ? "" : "s"} to ${to}.`);
     });
+  }
+  /** After a model moved (`moves`, its versions; `step`: the undo step of it): offers to move the textures the model
+   *  names that sit in its old folder and are imports that no other file uses (texturesToMove, findPathRefs) to its new
+   *  folder, and renames them in the moved model. The moves and the model's old bytes join `step`: one undo. */
+  private async moveTextures(moves: { entry: ImportEntry; from: string; to: string }[], step: PathStep<ImportEntry>) {
+    const root = this.root;
+    const modelFiles = moves.map((m) => projectPath(m.to));
+    if (!bringsTextures(moves[0].to)) return;
+    const textures: { path: string; replaceableId: number }[] = [];
+    for (const f of modelFiles) {
+      try { textures.push(...(modelTextures(await this.w3.workspace.readBytes(f)) ?? [])); } catch { /* a version that can't be read names none */ }
+    }
+    const files = this.files();
+    const pathOf = (e: ImportEntry) => this.shownPath(e, this.fileOf(e, files));
+    const own = new Set(moves.map((m) => m.to.toLowerCase()));
+    const rows = this.rows(files);
+    const candidates = texturesToMove(textures, classicPathOf(moves[0].from), classicPathOf(moves[0].to),
+      (plain) => rows.find((r) => samePath(r.path, plain) || samePath(r.path, `${this.folder}\\${plain}`)));
+    const movable: typeof candidates = [];
+    for (const c of candidates) {
+      if (rowEntries(c.row).some((e) => own.has(pathOf(e).toLowerCase()))) continue;
+      const targets = rowMoves(c.row, c.to, pathOf);
+      if (targets.some((m) => this.taken(m.to))) continue;
+      const refs = await findPathRefs(this.w3, c.row.path, modelFiles[0]);
+      if (refs.raw.length || refs.files.some((r) => !modelFiles.some((f) => samePath(f, r.path)))) continue;
+      movable.push(c);
+    }
+    if (!movable.length || this.disposed || this.w3.workspace.project()?.root !== root) return;
+    const names = movable.map((c) => c.row.path).join(", ");
+    const pick = await this.w3.window.showInfo(`The model names ${plural(movable.length, "texture")} in its old folder that nothing else uses: ${names}. Move ${movable.length === 1 ? "it" : "them"} to the model's new folder too?`, "Move textures", "Leave them");
+    // Another project, or the step undone during the question: nothing is moved.
+    const last = this.history[this.at - 1];
+    if (pick !== "Move textures" || this.disposed || this.w3.workspace.project()?.root !== root || !last || !("path" in last) || last.path !== step) return;
+    const now = this.files();
+    const befores = await Promise.all(modelFiles.map(async (f) => (now.has(f.toLowerCase()) ? this.w3.workspace.readBytes(f) : null)));
+    for (const c of movable) {
+      // Taken meanwhile, or no longer in the list: left out.
+      if (!c.row.classic && !c.row.reforged && !c.row.de) continue;
+      const targets = rowMoves(c.row, c.to, pathOf);
+      if (targets.some((m) => this.taken(m.to)) || !targets.every((m) => this.list.files.includes(m.entry))) continue;
+      for (const m of targets) {
+        const f = this.fileOf(m.entry, now);
+        const before = { path: m.entry.path, flags: m.entry.flags };
+        try {
+          if (f) await this.moveFile(f.path, projectPath(m.to));
+        } finally {
+          // As Change path: a failed second move leaves the list saying where the first file went.
+          if (!f || this.files().has(projectPath(m.to).toLowerCase())) {
+            if (m.entry.path !== m.from) m.entry.flags = CUSTOM_PATH_FLAGS;
+            m.entry.path = m.to;
+            step.moves.push({ entry: m.entry, before, after: { path: m.entry.path, flags: m.entry.flags }, file: f ? { from: f.path, to: projectPath(m.to) } : undefined });
+          }
+        }
+      }
+      for (const [i, f] of modelFiles.entries()) {
+        if (befores[i]) await updatePathRefs(this.w3, { files: [{ path: f, count: 1 }], raw: [] }, c.named, c.renamed);
+      }
+    }
+    for (const [i, f] of modelFiles.entries()) {
+      const before = befores[i];
+      if (before) step.refs.push({ path: f, before, after: await this.w3.workspace.readBytes(f) });
+    }
+    await this.write();
+    this.render();
   }
   /** Moves one version of a row to another graphics mode (lib/imports.ts modeMove). What the map's data names is the
    *  plain path, which stays, so no references change. One step of Change path's undo. */
@@ -788,7 +865,7 @@ class ImportView {
       await this.write();
       this.select([add.path]);
       this.render();
-      if (bringsTextures(add.path)) await this.bringTextures(src, add.path, add.side);
+      if (bringsTextures(add.path)) await this.bringTextures([{ src, model: add.path, side: add.side }]);
       void this.w3.window.showInfo(`Added the ${mode} version: ${add.path}.`);
     });
   }
@@ -892,7 +969,7 @@ class ImportView {
     // Which graphics modes the next imports of models and textures are for.
     const USE_IN: [UseIn, string, string][] = [
       ["both", "Both graphics modes", "Models and textures go to their plain path: Classic and Reforged both read it"],
-      ["classic", "Classic only", "The plain path; Reforged reads it too until it has a Reforged version (Add Reforged Version…)"],
+      ["classic", "Classic (plain path)", "The plain path, which Classic reads. Reforged reads it too until the map has a _HD.w3mod\\ version of the file: nothing in the game's layers hides a plain file from Reforged (a file below _HD.w3mod\\ always wins there, so it can only replace it), so it can't be made Classic only. Add Reforged Version… gives Reforged its own"],
       ["reforged", "Reforged only", "Models and textures go below _HD.w3mod\\ (the object data names the plain path): only Reforged reads them"],
       ["de", "3.0 only", "Models and textures go below _DE.w3mod\\ (the object data names the plain path): only 3.0 reads them"]];
     const useIn = h("select.imp-use-in", { title: USE_IN.find((u) => u[0] === this.useIn)?.[2] ?? "",

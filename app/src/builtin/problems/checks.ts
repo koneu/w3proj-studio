@@ -916,18 +916,21 @@ async function classicModels(w3: W3Api, s: RunScope): Promise<Problem[]> {
   // Classic, where nothing stands in for it (placed objects with it are told of above), and on a map that supports no
   // Reforged mode at all, any Reforged version.
   const classic = supported.some((m) => !m.layer), reforged = supported.some((m) => m.layer);
-  for (const e of (await readJson<{ files?: ImportEntry[] }>(w3, "map/war3map.imp.json"))?.files ?? []) {
+  // The map's list and, in a campaign project, the campaign's (war3campaign.imp).
+  const importLists = [["map/war3map.imp.json", "war3map.imp"], ["map/war3campaign.imp.json", "war3campaign.imp"]] as const;
+  for (const [, listName, e] of (await Promise.all(importLists.map(async ([file, name]) =>
+    ((await readJson<{ files?: ImportEntry[] }>(w3, file))?.files ?? []).map((entry) => [file, name, entry] as const)))).flat()) {
     if (typeof e?.path !== "string" || !isReforgedPath(e.path) || kindOfImport(e.path) !== "Model") continue;
     const plain = classicPathOf(e.path), key = plainPath(plain);
     if (told.has(key)) continue;
     if (!reforged) {
-      out.push({ severity: "warning", location: "war3map.imp", message: `${e.path}: a Reforged version, but the map supports only Classic graphics: packed, never shown` });
+      out.push({ severity: "warning", location: listName, message: `${e.path}: a Reforged version, but the map supports only Classic graphics: packed, never shown` });
       continue;
     }
     if (!classic || files.inMapFor(plain, null) || stored.get(null)!.has(key.replace(/\\/g, "/"))) continue;
     told.add(key);
     out.push({
-      severity: "warning", location: "war3map.imp",
+      severity: "warning", location: listName,
       message: `${plain}: imported for Reforged only (${e.path}); Classic graphics have no model there, so what uses it is invisible in Classic`,
       fixes: [{ label: "Add Classic Version…", title: `Pick a Classic model on disk; it is stored as ${plain} beside the Reforged version`,
         run: () => w3.commands.execute("w3.imports.addVersion", e.path).then(() => {}) }],
