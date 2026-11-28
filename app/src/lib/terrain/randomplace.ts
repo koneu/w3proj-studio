@@ -4,6 +4,8 @@
 // Unit, Random Building and Random Item (ids uDNR, bDNR, iDNR), chosen when the game starts, either by level (an
 // item also by class) or from a random group of Map Properties (a group and its position).
 
+import { randomIdLabel } from "../objects/randomids";
+
 /** What a type allows (the terrain editor's TerrainObjectType). */
 export interface LookType { numVar: number; randScale: boolean; minScale: number; maxScale: number; fixedRot: number | null; kind?: string }
 
@@ -170,6 +172,14 @@ export function randomName(spec: RandomSpec, groups: readonly RandomGroup[] = []
 
 /** The positions of a group that hold this kind of object. */
 export const positionsFor = (g: RandomGroup, what: RandomWhat) => g.positions.flatMap((t, i) => (t === POSITION_OF[what] ? [i] : []));
+
+/** For Cycle Random Groups: the name of a random object a group's position holds as the line's id ("YYU3", "YYB/",
+ *  "YiI2", a "Z" item: cycledId returns them as they are and no type has a model for them), as the World Editor names it
+ *  (we-drive, 2026-11-28, random-group-special.w3m: its status bar names the cycled unit "Random Unit 0001" with the level
+ *  of the creep drawn, and draws a random creep, building or item of that kind). Undefined for a plain id. */
+export function cycledRandomLabel(id: string | undefined): string | undefined {
+  return id === undefined ? undefined : randomIdLabel(id);
+}
 
 /** For Cycle Random Groups: what a placed object from a random group is drawn as, with its group's `cycle`th line
  *  (wrapping; `cycle` may be negative). Undefined for other objects, an unknown group or an empty slot. */

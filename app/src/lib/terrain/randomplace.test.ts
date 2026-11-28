@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyRandom, autoCycleDelay, autoCycleLine, startAutoCycle, cycledId, levelBytes, levelOf, positionsFor, randomName, randomOf, placeAngle, randomWhatOf, rollLook, type LookOptions } from "./randomplace";
+import { applyRandom, autoCycleDelay, autoCycleLine, startAutoCycle, cycledId, cycledRandomLabel, levelBytes, levelOf, positionsFor, randomName, randomOf, placeAngle, randomWhatOf, rollLook, type LookOptions } from "./randomplace";
 
 const tree = { numVar: 10, randScale: true, minScale: 0.8, maxScale: 1.2, fixedRot: null };
 const plain: LookOptions = { variation: null, randomVariation: false, randomRotation: false, randomScale: "off" };
@@ -165,4 +165,16 @@ test("Auto Cycle Random Groups is a timer: every 3 s, a random line, stops when 
   // A tick that throws doesn't end the timer.
   let n = 0; const stop2 = startAutoCycle(() => { n++; throw new Error("x"); }, env);
   advance(3000); advance(3000); stop2(); assert.equal(n, 2);
+});
+
+test("Cycle Random Groups: a position holding a random object's id is named as the World Editor names it", () => {
+  const g = [{ number: 0, name: "Special", positions: [0, 1, 2], lines: [{ chance: 25, ids: ["hfoo", "hbar", "ckng"] }, { chance: 25, ids: ["YYU3", "YYB/", "YiI2"] }] }];
+  const at = (id: string, position: number, cycle: number) => cycledId({ id, randomType: 1, randomGroup: 0, randomPosition: position }, g, cycle);
+  // cycledId hands the id on as it is; the label names what the game picks from it.
+  assert.equal(cycledRandomLabel(at("uDNR", 0, 1)), "Random Level 3 Neutral Hostile Unit");
+  assert.equal(cycledRandomLabel(at("bDNR", 1, 1)), "Random Neutral Passive Building");
+  assert.equal(cycledRandomLabel(at("iDNR", 2, 1)), "Random Level 2 Permanent Item");
+  // A plain id and an empty cycle have no such name (the view shows them by their own name or as the question mark).
+  assert.equal(cycledRandomLabel(at("uDNR", 0, 0)), undefined);
+  assert.equal(cycledRandomLabel(undefined), undefined);
 });

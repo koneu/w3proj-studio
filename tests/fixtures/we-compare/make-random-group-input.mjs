@@ -12,7 +12,10 @@ import { join, resolve } from "node:path";
 import { addLookCameras, parseLook, resolveLook, terrainHead } from "../../../app/scripts/we-camera.mjs";
 import { requireFresh } from "../../binfresh.mjs";
 
-const [empty, cli, out] = process.argv.slice(2).map((p) => (p ? resolve(p) : p));
+const [empty, cli, out] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
+// A fourth argument "special" makes random-group-special.w3m: the lines hold the random objects' own ids (a random
+// creep of level 3, a random building, a random permanent item of level 2) as well as a footman.
+const SPECIAL = process.argv[5] === "special";
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
 if (!out) { console.error("usage: make-random-group-input.mjs <empty map> <w3proj cli> <out.w3m>"); process.exit(2); }
 const run = (...args) => {
@@ -20,7 +23,9 @@ const run = (...args) => {
   if (r.status !== 0) throw new Error(`w3proj ${args.join(" ")}: ${r.stderr}${r.stdout}`);
 };
 const LOOKS = ["0,0,2000"];
-const GROUP = { number: 0, name: "Three", positions: [0], lines: [{ chance: 34, ids: ["hfoo"] }, { chance: 33, ids: ["hkni"] }, { chance: 33, ids: ["hrif"] }] };
+const GROUP = SPECIAL
+  ? { number: 0, name: "Special", positions: [0], lines: [{ chance: 25, ids: ["hfoo"] }, { chance: 25, ids: ["YYU3"] }, { chance: 25, ids: ["YYB/"] }, { chance: 25, ids: ["YiI2"] }] }
+  : { number: 0, name: "Three", positions: [0], lines: [{ chance: 34, ids: ["hfoo"] }, { chance: 33, ids: ["hkni"] }, { chance: 33, ids: ["hrif"] }] };
 const scratch = mkdtempSync(join(tmpdir(), "we-compare-random-group-"));
 try {
   const dir = join(scratch, "p");

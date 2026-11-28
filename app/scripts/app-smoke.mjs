@@ -2717,13 +2717,30 @@ async function terrainTabKeys(page, found) {
   if (await selected()) fail("Escape on the Select tab didn't deselect the footman");
   await expectTab("Select", "Escape deselecting on the Select tab");
   await pick();
-  await press("t");
-  await expectTab("Terrain", "T with the footman selected");
+  // O is Studio's own key (the World Editor has none): the selection stays over it, and Escape deselects first.
+  await press("o");
+  await expectTab("Objects", "O with the footman selected");
+  if (!(await selected())) fail("O cleared the selection (it is no World Editor palette key)");
   await press("esc");
-  await expectTab("Terrain", "Escape with the footman selected (it deselects first)");
+  await expectTab("Objects", "Escape with the footman selected (it deselects first)");
+  if (await selected()) fail("Escape on the Objects tab didn't deselect the footman");
   await press("esc");
-  await expectTab("Select", "the second Escape on the Terrain tab");
-  if (await selected()) fail("Escape on the Terrain tab didn't deselect the footman");
+  await expectTab("Select", "the second Escape on the Objects tab");
+  // The World Editor's T, D, U, R and M clear the selection when they switch palette (we-drive 2026-11-28, tabkeys.ts):
+  // from the Select tab (the unit tests cover another tab and the open palette's own key); the tab button is no key.
+  for (const [name, tab, from] of [["t", "Terrain", "Select"], ["r", "Regions", "Select"], ["m", "Cameras", "Select"], ["u", "Objects", "Select"], ["d", "Objects", "Select"]]) {
+    await k.tab("Select");
+    await pick();
+    if (!(await selected())) return fail(`the footman wasn't selected before ${name.toUpperCase()} (control)`);
+    await press(name);
+    await expectTab(tab, `${name.toUpperCase()} with the footman selected`);
+    if (await selected()) fail(`${name.toUpperCase()} from the ${from} tab left the footman selected`);
+  }
+  await k.tab("Select");
+  await pick();
+  await k.tab("Terrain");
+  if (!(await selected())) fail("clicking the Terrain tab cleared the selection (the World Editor's key does, the mouse isn't measured)");
+  await k.tab("Select");
 
   // Typed into a field of the view's panel (the footman's position), the keys switch nothing.
   await pick();
@@ -16414,6 +16431,40 @@ async function placerAndCampaign(page, found) {
       await k.clearToasts();
     }
     if ((await page.evaluate(`w3.editors.unsavedPaths()`)).length) fail(`Cycle Random Groups left unsaved editors: ${await page.evaluate(`w3.editors.unsavedPaths()`)}`);
+    // A group position that holds a random object's own id (YYU3 a random level 3 creep, YYB/ a building, YiI2 a
+    // permanent item of level 2): the selection panel names it as the World Editor does while cycling (and the question
+    // mark before), here for a unit and a building (the item's name is in randomplace.test.ts).
+    {
+      const special = k.read("war3map.w3i.json");
+      special.unitTables = [...(special.unitTables ?? []), { number: 8, name: "Smoke Special", positions: [0, 1, 2], lines: [{ chance: 100, ids: ["YYU3", "YYB/", "YiI2"] }] }];
+      await page.evaluate(`w3.workspace.writeText("map/war3map.w3i.json", ${lit(JSON.stringify(special, null, 2))})`);
+      const panelLine = () => page.evaluate(`document.querySelector(".terrain-sel-cycle span:last-child")?.textContent ?? null`);
+      const spots = [["unit", 0, -512, -512, "Random Level 3 Neutral Hostile Unit"], ["building", 1, -256, -512, "Random Neutral Passive Building"]];
+      for (const [what, position, x, y] of spots) {
+        await random(`set(".random-what", ${lit(what)}); set(".random-by-group"); set(".random-group", "8"); set(".random-position", ${lit(String(position))})`);
+        await click(x, y);
+      }
+      await k.save();
+      const placedSpecial = k.units().filter((u) => u.randomType === 1 && u.randomGroup === 8);
+      if (placedSpecial.length !== spots.length) return fail(`group 8's objects placed: ${lit(placedSpecial.map((u) => [u.id, u.position]))}`);
+      await k.tab("Select");
+      await normalise();
+      for (const [what, , x, y, label] of spots) {
+        await k.look(x, y, { id: `${what[0]}DNR`, x, y });
+        if (await panelLine() !== "the question mark") fail(`the ${what} from group 8 says "${await panelLine()}" before cycling, not the question mark`);
+        await k.run("w3.terrain.cycleRandomGroupsNext");
+        await soon(async () => await panelLine() === label, 5000);
+        if (await panelLine() !== label) fail(`the ${what} from group 8 says "${await panelLine()}" while cycling, not ${label}`);
+        await k.run("w3.terrain.cycleRandomGroupsNext");
+        await k.run("w3.terrain.cycleRandomGroupsNext");
+        await soon(async () => await panelLine() === "the question mark", 5000);
+        if (await panelLine() !== "the question mark") fail(`the ${what} from group 8 says "${await panelLine()}" back at the question mark`);
+      }
+      // One undo step per placement; the group 7 unit placed before stays.
+      for (let i = 0; i < spots.length; i++) { await page.evaluate(`w3.commands.execute("workbench.undo")`); await settled(page); }
+      await k.tab("Objects");
+      await normalise();
+    }
     // Auto Cycle Random Groups is the editor's timer (every 3 s a random line, no input, placing has no part in
     // it): on, the drawn line (data-random-line) changes by itself; off, it stays (the control).
     const lineNow = () => page.evaluate(`document.querySelector("canvas.model-canvas")?.dataset.randomLine ?? null`);
