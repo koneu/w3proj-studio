@@ -16,6 +16,7 @@ macro_rules! print {
 // After the macros: its reports end quietly on a closed pipe too.
 mod rebuild;
 mod check;
+mod gamedata;
 mod seams;
 mod mergehook;
 mod triggers;
@@ -723,9 +724,9 @@ enum Cmd {
         /// Game install folder (the one containing .build.info).
         #[arg(long, global = true, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
         install: PathBuf,
-        /// Art set used to resolve plain paths: sd, hd or de.
-        #[arg(long, global = true, default_value = "sd")]
-        mode: String,
+        /// Art set used to resolve plain paths: sd, hd or de (default sd; `game model` shows all three).
+        #[arg(long, global = true)]
+        mode: Option<String>,
     },
 }
 
@@ -839,6 +840,71 @@ enum GameCmd {
         #[arg(long, value_delimiter = ',')]
         col: Vec<String>,
     },
+    /// One object (unit, item, ability, ...) with its name and every field that has a value: rawcode, display
+    /// name, type and the game's value (L1=.. L2=.. for a leveled field), as the Object Editor shows the defaults.
+    /// The art fields follow --mode (default sd). Needs Node.js, like `w3proj check`.
+    Object {
+        /// The object's id (hfoo, AHbz, ...; case-sensitive).
+        id: String,
+        /// Where to look: units, items, abilities, buffs, destructables, doodads, upgrades (default: wherever the id is).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Also the fields that have no value.
+        #[arg(long)]
+        all: bool,
+        /// The full data as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Object ids with their names, one per line (`id  kind  name`); --search keeps those whose id or name contains the text.
+    Objects {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What an object field is: name, type, table and column, range, and which objects use it (e.g. uhpm).
+    Field {
+        /// The field's rawcode (case-sensitive).
+        rawcode: String,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The model path(s) an object uses (per art set unless --mode is given) and the textures each model needs and
+    /// where the game stores them. Takes an object id or a model path (Units/Human/Footman/Footman.mdx).
+    Model {
+        target: String,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+impl GameCmd {
+    /// The object-data commands, which are answered by the app's code (gamedata.rs) rather than read here.
+    fn query(&self, mode: &Option<String>) -> Option<gamedata::Query> {
+        let q = |op, arg: Option<&String>, kind: &Option<String>, search: Option<&String>, all, json| gamedata::Query {
+            op,
+            arg: arg.cloned(),
+            kind: kind.clone(),
+            search: search.cloned(),
+            mode: mode.clone(),
+            all,
+            json,
+        };
+        match self {
+            GameCmd::Object { id, kind, all, json } => Some(q("object", Some(id), kind, None, *all, *json)),
+            GameCmd::Objects { kind, search, json } => Some(q("objects", None, kind, search.as_ref(), false, *json)),
+            GameCmd::Field { rawcode, kind, json } => Some(q("field", Some(rawcode), kind, None, false, *json)),
+            GameCmd::Model { target, kind, json } => Some(q("model", Some(target), kind, None, false, *json)),
+            _ => None,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -1228,7 +1294,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             );
         }
         Cmd::Game { cmd, install, mode } => {
-            let mode = casc::Mode::parse(&mode).context("--mode must be sd, hd or de")?;
+            if let Some(q) = cmd.query(&mode) {
+                return gamedata::run(&install, q, &extra).map(|()| ExitCode::SUCCESS);
+            }
+            let mode = casc::Mode::parse(mode.as_deref().unwrap_or("sd")).context("--mode must be sd, hd or de")?;
             let game = casc::GameData::open(&install)
                 .with_context(|| format!("opening game data in {}", install.display()))?;
             match cmd {
@@ -1280,6 +1349,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         anyhow::bail!("no row {} in {path}", ids.join(", "));
                     }
                 }
+                GameCmd::Object { .. } | GameCmd::Objects { .. } | GameCmd::Field { .. } | GameCmd::Model { .. } => unreachable!("answered above"),
                 GameCmd::Resolve { path } => match game.resolve(&path, mode, None) {
                     Some(full) => println!("{full}"),
                     None => anyhow::bail!("{path} not found in {mode:?} layers"),
