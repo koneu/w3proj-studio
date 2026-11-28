@@ -5,7 +5,7 @@
 // (resources, acquisition range, life and mana, colour, hero data, items,
 // waygates, item drops).
 
-import { dropFunctionOf, randomGroupSlot, randomItem } from "./drops";
+import { dropFunctionOf, FILTERED_RANDOM_ITEMS, randomGroupSlot, randomItem } from "./drops";
 
 const EOL = "\r\n";
 const SEP = "//===========================================================================";
@@ -82,15 +82,15 @@ const isItem = (i: UnitsInput, u: UnitJson) => u.id === RANDOM_ITEM || i.kindOf(
 const ITEM_TYPES = ["ANY", "PERMANENT", "CHARGED", "POWERUP", "ARTIFACT", "PURCHASABLE", "CAMPAIGN", "MISCELLANEOUS"];
 
 /** The expression or lines that put a random item's type into itemID. No map of the game's places one; World Editor
- *  2.0 (7003) writes ChooseRandomItemExWithFilter as in its item drops (drops.ts randomItem), older editors are
- *  taken to write their drops' form. */
+ *  2.0 (7003) writes ChooseRandomItemExWithFilter as in its item drops (drops.ts randomItem), other editors are
+ *  taken to write their drops' form (filtered from FILTERED_RANDOM_ITEMS on). */
 function pickRandomItem(it: UnitJson, editorVersion: number, groups?: readonly number[]): string[] {
   if (it.randomType === 1) return [`    set itemID = ${randomGroupSlot(groups, it.randomGroup ?? 0, it.randomPosition ?? 0)}`];
   if (it.randomType === 2) {
     return ["    call RandomDistReset(  )", ...(it.randomUnits ?? []).map((r) => `    call RandomDistAddItem( '${r.id}', ${r.chance} )`), "    set itemID = RandomDistChoose(  )"];
   }
   const type = ITEM_TYPES[it.randomClass ?? 0] ?? "ANY";
-  if (editorVersion >= 7003) {
+  if (editorVersion >= FILTERED_RANDOM_ITEMS) {
     const f = randomItemFilter(it.randomLevel);
     return [`    set itemID = ${randomItem(type, f.level, editorVersion, f.equipment, f.tag)}`];
   }

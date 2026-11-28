@@ -3,7 +3,7 @@
 // (ItemTable000003_DropItems) and per placed unit or destructable with its own
 // item sets, named after its position in the placement file
 // (Unit000114_DropItems). Each item set picks one item by chance; random items
-// ("YiI2") become ChooseRandomItemEx( type, level ).
+// ("YiI2") become ChooseRandomItemEx( type, level ), from 6140 on ChooseRandomItemExWithFilter.
 
 import { EQUIPMENT_TYPES, ITEM_CLASSES, ITEM_TAGS, parseRandomId, type ItemFilter } from "../objects/randomids";
 
@@ -16,15 +16,19 @@ const RANDOM_TYPES: Record<string, string> = {
   Y: "ANY", i: "PERMANENT", j: "CHARGED", k: "POWERUP", l: "ARTIFACT", m: "PURCHASABLE", n: "CAMPAIGN", o: "MISCELLANEOUS",
 };
 
-/** A random item of a class (ITEM_TYPE_<type>) and level (-1 any) picked when the script runs. World Editor 2.0
- *  (7003) writes ChooseRandomItemExWithFilter with any equipment and tag for every class and level, any class too
- *  (we-drive saves, 2026-11-09; the 7003 maps in smoketest_maps the same); the game's maps up to 6127 have
- *  ChooseRandomItemEx, any class included. None of 7000 to 7002 has a random item: the plain ChooseRandomItem
- *  for any class there is an older guess, kept. `equipment` and `tag` (EQUIPMENT_TYPE_<name>, ITEMTAG_TYPE_<name>):
- *  a placed random item's (units.ts randomItemFilter); a drop's id holds none. */
+/** The first editorVersion that writes ChooseRandomItemExWithFilter: the game's maps up to 6127 (Campaign_Reforged_TFT
+ *  HumanX03) have ChooseRandomItemEx, GnollWood_S2 (6140, Lua) and every 7003 map with random items the filtered form
+ *  (docs/testing/saved-data-rules.md, "Script forms by editor version"). */
+export const FILTERED_RANDOM_ITEMS = 6140;
+
+/** A random item of a class (ITEM_TYPE_<type>) and level (-1 any) picked when the script runs. From 6140 on
+ *  (FILTERED_RANDOM_ITEMS) ChooseRandomItemExWithFilter with any equipment and tag for every class and level, any
+ *  class too (World Editor 2.0, 7003: we-drive saves, 2026-11-09; the 6140 and 7003 maps the same); before it
+ *  ChooseRandomItemEx, any class included. `equipment` and `tag` (EQUIPMENT_TYPE_<name>, ITEMTAG_TYPE_<name>): a
+ *  placed random item's (units.ts randomItemFilter); a drop's id holds none. */
 export function randomItem(type: string, level: number | string, editorVersion: number, equipment = "ANY", tag = "ANY"): string {
-  if (editorVersion >= 7003) return `ChooseRandomItemExWithFilter( ITEM_TYPE_${type}, ${level}, EQUIPMENT_TYPE_${equipment}, ITEMTAG_TYPE_${tag} )`;
-  return type === "ANY" && editorVersion >= 7000 ? `ChooseRandomItem( ${level} )` : `ChooseRandomItemEx( ITEM_TYPE_${type}, ${level} )`;
+  if (editorVersion >= FILTERED_RANDOM_ITEMS) return `ChooseRandomItemExWithFilter( ITEM_TYPE_${type}, ${level}, EQUIPMENT_TYPE_${equipment}, ITEMTAG_TYPE_${tag} )`;
+  return `ChooseRandomItemEx( ITEM_TYPE_${type}, ${level} )`;
 }
 
 /** A random item's call with the equipment type and tag a "Z" id holds (randomids.ts; ANY for the "Y" form). */

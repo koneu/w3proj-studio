@@ -20,11 +20,16 @@ export interface DestructablesInput {
   globalName: (d: DestructableJson) => string;
   /** Generated globals the triggers use. */
   referenced: Set<string>;
-  /** war3map.w3i editorVersion: newer editors add pitch/roll (6117 seen) and a colour (7000). */
+  /** war3map.w3i editorVersion: newer editors add pitch/roll (PITCH_ROLL) and a colour (7000). */
   editorVersion?: number;
   /** The tint of a destructable type in the map's object data (lib/script/objects destructableTints); 255s without. */
   tint?: (id: string) => [number, number, number];
 }
+
+/** The first editorVersion that writes BlzCreate…WithSkinPitchRoll( …, angle, 0.000, 0.000, … ): 6117 wrote
+ *  BlzCreateDestructableZWithSkin without them (Tides of Darkness and Curse of the Forsaken's cinematics), the game's
+ *  6127 maps have them (docs/testing/saved-data-rules.md, "Script forms by editor version"). Nothing between was seen. */
+const PITCH_ROLL = 6127;
 
 /** Flag "fixed Z": the destructable keeps its height instead of following the ground. */
 const FIXED_Z = 0x4;
@@ -78,7 +83,7 @@ export function destructablesSection(i: DestructablesInput): string {
     .filter(({ d, index }) => scriptCreates(i, d, index))
     .sort((a, b) => (a.d.id < b.d.id ? -1 : a.d.id > b.d.id ? 1 : a.index - b.index));
   if (!placed.length) return "";
-  const ev = i.editorVersion ?? 0, pitchRoll = ev >= 6117, color = ev >= 7000;
+  const ev = i.editorVersion ?? 0, pitchRoll = ev >= PITCH_ROLL, color = ev >= 7000;
   const lines = ["function CreateAllDestructables takes nothing returns nothing", "    local destructable d", "    local trigger t", "    local real life"];
   for (const { d, index } of placed) {
     const g = i.globalName(d);

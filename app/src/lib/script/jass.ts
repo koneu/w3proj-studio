@@ -282,14 +282,20 @@ export function mapHeader(i: ScriptInput): string {
  *  maps the CRLF breaks end RAW lines and the LF ones go through jassToLua as LF_BREAK. */
 const headerLines = (i: ScriptInput, t: string) => (i.lua ? t.split(EOL).map((l) => RAW + l.replace(/\n/g, LF_BREAK) + EOL).join("") : t + EOL);
 
+/** The last editorVersion seen to write a music sound by its asset label (`set gg_snd_OrcDefeat = "OrcDefeat"`):
+ *  6117, Tides of Darkness, every music with a label; 7003 (FiresOverEversong, Lua) writes the file path of music
+ *  with a label. The game's maps between (6127 to 7003) have no music with a label: those keep the path
+ *  (docs/testing/saved-data-rules.md, "Script forms by editor version"). */
+const MUSIC_LABEL = 6117;
+
 export function sounds(i: ScriptInput): string {
   // Sections for objects the map doesn't have are left out.
   if (!i.sounds?.length) return "";
   const lines = ["function InitSounds takes nothing returns nothing"];
   for (const s of i.sounds ?? []) {
     const n = s.name;
-    // Music is only its file path.
-    if (s.flags & 8) { lines.push(`    set ${n} = ${str(s.file)}`); continue; }
+    // Music is only its file path; editors up to MUSIC_LABEL write its label instead, when it has one.
+    if (s.flags & 8) { lines.push(`    set ${n} = ${str(s.assetLabel && editorVersion(i) <= MUSIC_LABEL ? s.assetLabel : s.file)}`); continue; }
     const f = (bit: number) => ((s.flags & bit) !== 0 ? "true" : "false");
     lines.push(`    set ${n} = CreateSound( ${str(s.file)}, ${f(1)}, ${f(2)}, ${f(4)}, ${s.fadeInRate}, ${s.fadeOutRate}, ${str(s.eaxEffect)} )`);
     if (s.assetLabel && s.assetLabel !== "") lines.push(`    call SetSoundParamsFromLabel( ${n}, ${str(s.assetLabel)} )`);
