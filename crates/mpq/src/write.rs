@@ -11,6 +11,12 @@ use flate2::{write::ZlibEncoder, Compression};
 use crate::crypto::{self, HASH_FILE_KEY, HASH_NAME_A, HASH_NAME_B, HASH_TABLE_OFFSET};
 use crate::{attributes, flags, Error, Result};
 
+/// The hash table size the writer gives an archive of `files` entries (its (listfile) and (attributes) counted):
+/// room for a quarter more than the files, at least `min`, a power of two.
+pub fn hash_table_size_for(files: usize, min: u32) -> u32 {
+    (files as u32 * 4).div_ceil(3).max(1).max(min).next_power_of_two()
+}
+
 #[derive(Debug, Clone)]
 pub struct WriteOptions {
     /// Sector size is `512 << shift`. WC3's editor uses 3 (4 KiB).
@@ -105,10 +111,7 @@ impl ArchiveBuilder {
             blocks.push([pos, bytes.len() as u32, data.len() as u32, fl]);
         }
 
-        let needed = (self.files.len() as u32 * 4).div_ceil(3).max(1);
-        let size = needed
-            .max(self.options.min_hash_table_size)
-            .next_power_of_two();
+        let size = hash_table_size_for(self.files.len(), self.options.min_hash_table_size);
         let mut hash = vec![[u32::MAX; 4]; size as usize];
         for (i, (name, _)) in self.files.iter().enumerate() {
             let mut slot = (crypto::hash_string(name, HASH_TABLE_OFFSET) & (size - 1)) as usize;

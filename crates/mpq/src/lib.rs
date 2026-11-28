@@ -9,7 +9,7 @@ mod read;
 mod write;
 
 pub use read::{Archive, BlockEntry, HashEntry, Header, Slot};
-pub use write::{ArchiveBuilder, WriteOptions};
+pub use write::{hash_table_size_for, ArchiveBuilder, WriteOptions};
 
 pub mod flags {
     pub const IMPLODE: u32 = 0x0000_0100;

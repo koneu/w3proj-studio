@@ -457,8 +457,13 @@ pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> E
     let prefix = archive.prefix();
     let settings = ArchiveSettings {
         sector_size_shift: archive.header().sector_size_shift,
-        // A protector's made-up size (not a power of two, or absurd) isn't kept.
-        hash_table_size: Some(archive.header().hash_table_entries).filter(|n| n.is_power_of_two() && *n <= 1 << 20),
+        // Kept only when bigger than the table pack would make for these files anyway (the World Editor's are; a map
+        // Studio packed has the smallest, and its project stays as it was). A protector's made-up size (not a power
+        // of two, or absurd) isn't kept.
+        hash_table_size: Some(archive.header().hash_table_entries).filter(|n| {
+            let own = mpq::hash_table_size_for(archive.header().block_table_entries as usize, WriteOptions::default().min_hash_table_size);
+            n.is_power_of_two() && *n <= 1 << 20 && *n > own
+        }),
     };
     finish(files, unnamed, report, prefix, settings, codecs, extra)
 }
@@ -2217,6 +2222,8 @@ mod tests {
         ex.manifest.archive.hash_table_size = None;
         let small = Archive::from_bytes(pack_extracted(&ex, &codecs).unwrap()).unwrap();
         assert_eq!(small.header().hash_table_entries, 16);
+        // A map with the smallest table (as Studio packs) records none: its project's w3proj.toml stays as it was.
+        assert_eq!(extract_with(&small, &codecs, &[]).manifest.archive.hash_table_size, None);
         // Written to and read back from w3proj.toml.
         let text = toml::to_string(&ex.manifest.archive).unwrap();
         assert!(!text.contains("hash_table_size"), "{text}");
