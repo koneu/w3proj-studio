@@ -17,9 +17,11 @@ import { joinPath } from "../../lib/paths";
 import { ident } from "../../lib/script/jass";
 import { h } from "../../workbench/dom";
 import { checkMessages, lineProblems, markTexts, outsideErrors, placeErrors, type MarkedTexts, type OutsideError } from "./check";
+import { LiveSlow } from "./live";
 import { jassHelperFlags, runJassHelper } from "./run";
 import { jassHelperSwitches, readProjectMapExtra, type JassHelperSwitches } from "../../lib/formats/mapextra";
 import { vjassExports, vjassSymbols } from "./symbols";
+import { checkVjassSyntax } from "./syntax";
 
 /** vJASS source: libraries, scopes, structs, modules, interfaces, textmacros, block comments
  *  (not in a // comment: "//****" banners are plain JASS), //! directives. */
@@ -230,29 +232,40 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let flush = () => {};
         /** Marks the lines in the code editor (nothing with the plain textarea). */
         let setProblems = (_: { line: number; message: string }[]) => {};
+        /** The last fast check's findings, kept when JassHelper's marks replace them. */
+        let fastMarks: { line: number; message: string }[] = [];
+        /** Runs the check and shows it: the button's, and the idle run's (`live`: quiet when it can't run, dropped when typed on). */
+        const runCheck = async (live?: { text: string; stale: () => boolean }) => {
+          // One at a time: a second run's answer could come before the first's.
+          if (checking) return;
+          checking = true;
+          const text = ed.customText(t);
+          try {
+            if (live) {
+              // Off where JassHelper isn't there (no game, no jasshelper.exe): nothing to say about it.
+              if (!(await w3.backend.invoke<boolean>("fs_exists", { path: exe() }))) return;
+            } else { flush(); showOutside([]); }
+            status.textContent = live ? "Live check: compiling…" : "Compiling…";
+            const r = await checkText(ed, t);
+            if (live && (live.stale() || ed.customText(t) !== live.text)) { status.textContent = ""; return; }
+            status.textContent = live ? `Live check: ${r.status}` : r.status;
+            showOutside(r.outside);
+            publish(r.outside);
+            // Lines of an older text would mark the wrong ones.
+            if (ed.customText(t) !== text) status.textContent += " (The text has changed since.)";
+            else setProblems([...r.problems, ...fastMarks.filter((f) => !r.problems.some((p) => p.line === f.line))]);
+          } catch (e) {
+            if (live) { status.textContent = ""; return; }
+            status.textContent = e instanceof Error ? e.message : String(e); setProblems([]); publish([]);
+          } finally { checking = false; }
+        };
         const checkBtn = h("button.vjass-check", {
           title: "Compiles the map's script with this text in it, with JassHelper: the Trigger Editor's other texts and triggers as they are now (unsaved changes too), "
             + "and the globals the saved map makes (gg_ variables of placed objects, regions, cameras and sounds; udg_ variables). "
             + "Errors are told by this text's own lines; errors elsewhere in the map's script are named with where they are. "
-            + "A text that is switched off is checked as if it were on. Nothing is written.",
-          onclick: async () => {
-            // One at a time: a second run's answer could come before the first's.
-            if (checking) return;
-            checking = true;
-            flush();
-            status.textContent = "Compiling…";
-            showOutside([]);
-            const text = ed.customText(t);
-            try {
-              const r = await checkText(ed, t);
-              status.textContent = r.status;
-              showOutside(r.outside);
-              publish(r.outside);
-              // Lines of an older text would mark the wrong ones.
-              if (ed.customText(t) !== text) status.textContent += " (The text has changed since.)";
-              else setProblems(r.problems);
-            } catch (e) { status.textContent = e instanceof Error ? e.message : String(e); setProblems([]); publish([]); } finally { checking = false; }
-          },
+            + "A text that is switched off is checked as if it were on. Nothing is written. "
+            + "The same check runs by itself when typing has paused (setting vjass.liveCheck); the structure of the text is checked at every pause.",
+          onclick: () => { void runCheck(); },
         }, "Check with JassHelper");
         el.append(h("div.trig-section", {}, "vJASS"));
         const hint = h("p.muted.trig-hint", {}, t.type === 32
@@ -271,17 +284,30 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         el.append(box, h("div.trig-gui-toolbar", {}, checkBtn, status), outsideList, hint);
         // Completion from the map script as it would be generated now (the libraries' functions from the last JassHelper output).
         const map = mapJassOf(async () => (await w3.services.get<JassEnvService>(JASS_ENV_SERVICE)).map());
+        // The idle run (live.ts): off by the setting, in a read-only editor and where JassHelper isn't there (runCheck).
+        const live = new LiveSlow({
+          idleMs: () => Math.max(1, w3.settings.get<number>("vjass.liveCheckDelay") || 3) * 1000,
+          ready: () => !checking,
+          retryMs: 500,
+          run: async (text, stale) => { if (w3.settings.get<boolean>("vjass.liveCheck") !== false && ed.editable) await runCheck({ text, stale }); },
+        });
         const editor = code.create(box, {
           value: ed.customText(t) ?? "", language: "jass", readOnly: !ed.editable,
+          // The structure of the text, at every pause in typing (syntax.ts); a text that is switched off isn't in the map's script.
+          check: (text) => {
+            const found = t.enabled === false ? [] : checkVjassSyntax(text);
+            fastMarks = found.map((d) => ({ line: d.line, message: d.message }));
+            return found.map((d) => ({ from: d.from, to: d.to, message: d.message, severity: d.severity }));
+          },
           // The text's own declarations from the vJASS scanner; other texts' as they are now (saved or not,
           // libraries' public ones as Library_Name); the rest from the game and the map.
           symbols: async (text) => [...vjassSymbols(text), ...otherTexts(ed, t), ...(await map.symbols("").catch(() => []))],
           openLocation: (loc) => { if (loc.startsWith("trigger:")) ed.openTrigger(`gg_trg_${ident(loc.slice(8))}`); },
-          onChange: (v) => ed.edit("Edit script", () => ed.setCustomText(t, v), { keepView: true }),
+          onChange: (v) => { ed.edit("Edit script", () => ed.setCustomText(t, v), { keepView: true }); live.typed(v); },
         });
         flush = () => editor.flush();
         setProblems = (p) => editor.setProblems(p);
-        return { dispose: () => editor.dispose(), flush: () => editor.flush() };
+        return { dispose: () => { live.dispose(); editor.dispose(); }, flush: () => editor.flush() };
       },
     }));
   }).catch(() => {});
