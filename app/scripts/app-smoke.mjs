@@ -38,13 +38,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import { connect, Hands, problems, sleep, traceSlow, until } from "./cdp.mjs";
 
-/** spawnSync, told on stderr when slow under W3_SMOKE_TRACE=<ms> (cdp.mjs). */
+/** spawnSync, told on stderr when slow under W3_SMOKE_TRACE=<ms> (cdp.mjs). `args` may be left out: spawnSync(file, options). */
 function spawnSync(file, args, options) {
   const start = Date.now();
   try {
     return spawnSyncRaw(file, args, options);
   } finally {
-    traceSlow(Date.now() - start, `spawn ${[basename(String(file)), ...(args ?? []).map((a) => basename(String(a)))].join(" ")}`);
+    traceSlow(Date.now() - start, `spawn ${[basename(String(file)), ...(Array.isArray(args) ? args : []).map((a) => basename(String(a)))].join(" ")}`);
   }
 }
 import { launch } from "./webdriver.mjs";
