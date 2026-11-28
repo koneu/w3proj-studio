@@ -150,3 +150,9 @@ it), the names from their extension.json (commands, MCP tools, views, services) 
 checks whose code says those names; a change to a check's code or a helper picks those checks. Names nearly every
 check says are left out; a Rust change, or a file most extensions import, is reported as broad. It leans to more
 checks, and it is no proof: the gate runs them all.
+
+**Where a check's time goes.** `W3_SMOKE_TRACE=<ms> node scripts/app-smoke.mjs --no-build --only=<check>` (in `app/`) tells on stderr
+every page call, `until` wait, sleep (300 ms and up) and CLI call of the run that took that long. (2026-11-28, a quiet machine:
+the checks are mostly many page calls of 0.1 to 1 s of the app's own work, little of it waiting.) `campaignFieldFocus` imports a
+campaign packed from the mini map (8 s); the real one (Curse of the Forsaken, 50 s to 3 minutes beside a gate) runs
+with `W3_SMOKE_REAL_CAMPAIGN=1`.
