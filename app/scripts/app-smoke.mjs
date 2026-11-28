@@ -8809,8 +8809,8 @@ async function shadowLeftOut(page, found) {
  *     hides the other's outside change, and opening the project says they can't both go into the map archive.
  *  4. On Linux files an older version left with a `\` in their name (next to the project) are found when it opens, left
  *     alone when the user says so, and otherwise moved where they belong (a copy of what is there is deleted, a file that
- *     differs from what is there stays). Checkpoints go to build/checkpoints/recovered, which the next checkpoint's
- *     pruning leaves alone. */
+ *     differs from what is there stays). Checkpoints go to build/checkpoints/recovered, where the next checkpoint's
+ *     pruning counts them with the others. */
 async function dataSafety(page, found) {
   try {
   const fail = (what) => found.push(`data safety: ${what}`);
@@ -8933,7 +8933,7 @@ async function dataSafety(page, found) {
     const name = basename(root), parent = dirname(root);
     const stray = (file) => join(parent, [name, "build", "checkpoints", file].join(BS));
     const checkpoints = join(root, "build", "checkpoints");
-    // Stray checkpoints go to build/checkpoints/recovered, where the number kept doesn't prune them.
+    // Stray checkpoints go to build/checkpoints/recovered, where the number kept counts them with the others.
     const recovered = join(checkpoints, "recovered");
     const oldCheckpoint = `${name} 2020-01-01 10-00-00.w3x`;
     mkdirSync(recovered, { recursive: true });
@@ -8958,7 +8958,7 @@ async function dataSafety(page, found) {
     const question = said.find((m) => m.includes("left by an older version on Linux"));
     if (!question) fail(`opening a project with stray files said ${lit(said)}`);
     else if (!/3 files/.test(question) || !/1 file can be moved/.test(question) || !/1 file is a copy/.test(question) || !/1 file can't be moved/.test(question)) fail(`the question about stray files: ${question}`);
-    else if (!/Checkpoints go to build\/checkpoints\/recovered, which doesn't count toward the number kept/.test(question)) fail(`the question doesn't say where checkpoints go: ${question}`);
+    else if (!/Checkpoints go to build\/checkpoints\/recovered, where they count toward the number kept/.test(question)) fail(`the question doesn't say where checkpoints go: ${question}`);
     // "Leave them" must not move anything: time for a move that must not happen, nothing to wait for.
     await sleep(500);
     if (strays().length !== 3) fail(`"Leave them" changed the stray files: ${strays().join(", ")}`);
@@ -8973,7 +8973,7 @@ async function dataSafety(page, found) {
     if (read(join(recovered, "copy.w3x")) !== "same" || read(join(recovered, "clash.w3x")) !== "them") fail("a file where a stray belonged was changed");
     if (JSON.stringify(strays()) !== JSON.stringify([[name, "build", "checkpoints", "clash.w3x"].join(BS)])) fail(`after moving, the stray files left are ${lit(strays())}`);
     if (read(stray("clash.w3x")) !== "mine") fail("the stray that differs from what is there was changed");
-    // The next checkpoint with one kept: an old one in build/checkpoints goes (control), the recovered one stays.
+    // The next checkpoint with one kept: an old one in build/checkpoints goes (control), and the recovered one, older than it.
     const oldKept = `${name} 2020-01-02 10-00-00.w3x`;
     writeFileSync(join(checkpoints, oldKept), "old");
     // Packing refuses two names that differ only in case (section 3).
@@ -8987,13 +8987,79 @@ async function dataSafety(page, found) {
       await page.evaluate(`w3.settings.set("checkpoints.keep", ${keep === null ? "undefined" : JSON.stringify(keep)})`);
     }
     if (existsSync(join(checkpoints, oldKept))) fail("with checkpoints.keep = 1 the old checkpoint wasn't pruned (control)");
-    if (read(join(recovered, oldCheckpoint)) !== "stray") fail("the next checkpoint pruned the recovered stray checkpoint");
+    // Recovered checkpoints count toward the number kept like the others: the 2020 one is the oldest, so it goes too.
+    if (existsSync(join(recovered, oldCheckpoint))) fail("with checkpoints.keep = 1 the recovered checkpoint wasn't pruned with the others");
   } finally {
     if (existsSync(locked)) { chmodSync(locked, 0o755); rmSync(locked, { recursive: true, force: true }); }
     await page.evaluate(`(() => { if (window.__dataSafetyWarn) w3.window.showWarning = window.__dataSafetyWarn; window.__dataSafetyWarn = null; })()`);
   }
   } finally {
     await restoreWindow(page);
+  }
+}
+
+/** The Checkpoints view (w3.checkpoints.list) on a real project: two checkpoints with a file changed and one added
+ *  between them are listed, newest first, with their size and what changed since the one before; Compare with the
+ *  project now (a third change since) lists the files that differ and a click on one opens its diff (the checkpoint's
+ *  file against the working copy); Restore of the older one puts the files back, and removes the added one.
+ *  Controls: the oldest says "first checkpoint", an unchanged file isn't in the comparison. */
+async function checkpointsView(page, found) {
+  const fail = (what) => found.push(`checkpoints view: ${what}`);
+  let k;
+  try {
+    k = await heightKit(page, "CheckpointsView");
+    const { root } = k;
+    const file = (name) => join(root, "map", name);
+    const make = async () => {
+      await page.evaluate(`w3.workspace.refresh()`);
+      await page.evaluate(`w3.commands.execute("w3.checkpoints.create", { quiet: true })`);
+    };
+    await page.evaluate(`w3.editors.closeAll()`);
+    await k.save();
+    writeFileSync(file("cpa.txt"), "one\n");
+    await make();
+    await sleep(1100); // checkpoint names go by the second
+    writeFileSync(file("cpa.txt"), "two\n");
+    writeFileSync(file("cpb.txt"), "added\n");
+    await make();
+    writeFileSync(file("cpa.txt"), "three\n");
+    await page.evaluate(`w3.workspace.refresh()`);
+    await page.evaluate(`w3.commands.execute("w3.checkpoints.show")`);
+    const rows = `[...document.querySelectorAll(".scm-log-row")].filter((r) => r.querySelector("button[title^='Compare']"))`;
+    const texts = () => page.evaluate(`${rows}.map((r) => r.textContent)`);
+    await until("two checkpoints listed", async () => (await texts()).length === 2, 20000)
+      .catch(async () => fail(`the list has ${JSON.stringify(await texts())}`));
+    if ((await texts()).length !== 2) return;
+    // What changed since the one before (an unpack of each, in the background).
+    await until("the changes of the newest", async () => /1 changed, 1 added/.test((await texts())[0] ?? ""), 60000)
+      .catch(async () => fail(`the newest checkpoint's row says ${JSON.stringify(await texts())}, not "1 changed, 1 added"`));
+    if (!/first checkpoint/.test((await texts())[1] ?? "")) fail(`the oldest checkpoint's row says ${JSON.stringify(await texts())}`);
+    if (!/\d\s?(B|KB|MB)/.test((await texts())[0] ?? "")) fail(`no size in the row: ${JSON.stringify(await texts())}`);
+    // Compare the newest with the project now: only cpa.txt differs (two -> three); cpb.txt and the rest are the same.
+    await page.evaluate(`${rows}[0].querySelector("button[title^='Compare']").click()`);
+    const files = () => page.evaluate(`[...document.querySelectorAll(".cp-compare .scm-log-file")].map((r) => r.textContent)`);
+    await until("the comparison", async () => (await files()).length > 0, 60000).catch(() => {});
+    const listed = await files();
+    if (listed.length !== 1 || !/^Mmap\/cpa\.txt$/.test(listed[0] ?? "")) fail(`Compare lists ${JSON.stringify(listed)}, not only cpa.txt`);
+    await page.evaluate(`document.querySelector(".cp-compare .scm-log-file").click()`);
+    await until("the diff", () => page.evaluate(`w3.editors.activePath()?.startsWith("w3:diff:@dir=") && !!document.querySelector(".diff-pane .cm-mergeView")`), 20000)
+      .catch(async () => fail(`the click opened ${await page.evaluate(`w3.editors.activePath()`)}`));
+    const diff = await page.evaluate(`document.querySelector(".diff-pane")?.textContent ?? ""`);
+    if (!/two/.test(diff) || !/three/.test(diff) || !/checkpoint/.test(diff)) fail(`the diff shows ${JSON.stringify(diff.slice(0, 200))}, not two against three`);
+    await page.evaluate(`w3.editors.closeAll()`);
+    // Restore the oldest: cpa.txt as it was, cpb.txt gone. The question is answered "Restore".
+    await page.evaluate(`w3.window.showWarning = async () => "Restore"`);
+    await page.evaluate(`${rows}[1].querySelector("button[title^='Restore']").click()`);
+    await until("the files restored", () => Promise.resolve(existsSync(file("cpa.txt")) && readFileSync(file("cpa.txt"), "utf8") === "one\n" && !existsSync(file("cpb.txt"))), 60000)
+      .catch(() => fail(`after Restore cpa.txt is ${existsSync(file("cpa.txt")) ? JSON.stringify(readFileSync(file("cpa.txt"), "utf8")) : "missing"} and cpb.txt ${existsSync(file("cpb.txt")) ? "is still there" : "is gone"}`));
+    await settled(page);
+    // What was there is a checkpoint of its own now (three in all).
+    await until("the checkpoint made before the restore", async () => (await texts()).length === 3, 20000)
+      .catch(async () => fail(`after the restore the list has ${JSON.stringify(await texts())}`));
+  } finally {
+    await restoreWindow(page);
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await k?.reset().catch(() => {});
   }
 }
 
@@ -21154,6 +21220,7 @@ async function run() {
         campaignNumbersRefused,
         campaignPresets,
         chapterObjects,
+        checkpointsView,
         classicRefusal,
         cliCheck,
         cliffTypeList,
@@ -21533,6 +21600,7 @@ const CHECKS = [
   [terrainLayoutEditor, "terrainLayoutEditor"],
   [shadowLeftOut, "shadow left out"],
   [dataSafety, "data safety"],
+  [checkpointsView, "checkpoints view"],
   [unreadableChapter, "unreadable chapter"],
   [truncatedChapter, "truncated chapter"],
   [pathingImport, "pathing import"],
