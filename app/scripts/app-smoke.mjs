@@ -13,6 +13,7 @@
 //   node scripts/app-smoke.mjs --no-build runs what was built last
 //   node scripts/app-smoke.mjs --only=<check>[,<check>…]  those checks only, in one app (scripts/smoke-pick.mjs picks them from a change)
 //   W3_SMOKE_RESULT=<file>                writes which checks found problems there (JSON; the gate's --failed reads it)
+//   a run of its own waits its turn in the gates' queue (a batch gate runs alone); --no-queue or W3_GATE_QUEUE=0: not
 //   W3_APP_BIN=<app> W3_SMOKE_DIR=<own folder> node scripts/app-smoke.mjs --only=<check>   runs a prebuilt app (verify-build.mjs)
 //   node scripts/app-smoke.mjs --break    breaks a file on purpose: this run has to fail
 //   node scripts/app-smoke.mjs --only=placerAndCampaign --break-autocycle   Auto Cycle Random Groups stays off: that check alone fails
@@ -51,6 +52,7 @@ import { launch } from "./webdriver.mjs";
 import { ensureCli, smokeId, startApp } from "./appctl.mjs";
 import { checkFresh, sourceFingerprint, staleAllowed, writeStamp } from "../../tests/binfresh.mjs";
 import { chosenGamePath, gamePath, mainCheckout } from "../../tests/gamepath.mjs";
+import { withGateQueue } from "../../tests/gate-lib.mjs";
 import { lit } from "./jslit.mjs";
 import { MAX_PARTS, parsePart, splitParts } from "./smoke-parts.mjs";
 import { wineserverReport } from "../../tests/wineservers.mjs";
@@ -22903,8 +22905,16 @@ async function startDeleteUndoRound(page, map, stray, found) {
   }
 }
 
+// A run of its own (not one of a gate's steps, W3_GATE_STEP) takes a place in the gates' queue (the main checkout's
+// target/gate-queue, tests/gate-lib.mjs withGateQueue) as a gate that isn't exclusive: a batch gate, which runs alone,
+// waits for it and it for the gate; runs of other checkouts go on beside it, one of this checkout waits (they share
+// its folders). W3_GATE_QUEUE=0 or --no-queue: not queued. Shell wait loops on `pgrep -x node` don't work under Node 26
+// (its process is named node-MainThread), which is why this is here.
+const ownQueue = !process.env.W3_GATE_STEP && process.env.W3_GATE_QUEUE !== "0" && !process.argv.includes("--no-queue") && !buildOnly;
 try {
-  const found = await run();
+  const found = ownQueue
+    ? await withGateQueue(join(mainCheckout(repo), "target", "gate-queue"), { repo, exclusive: false }, (m) => console.log(`app smoke: ${m}`), () => run())
+    : await run();
   if (found === null) {
     console.log("app build ok");
     process.exit(0);

@@ -202,7 +202,8 @@ const bin = join(repo, "target", "release", `w3proj${exe}`);
 // different worktrees don't share it (two gates in one worktree share target/ anyway). The same
 // name each run, so no new folder is left in the user's settings per run.
 const smokeId = process.env.W3_SMOKE_ID ?? `dev.w3proj.studio.smoke.${basename(repo).replace(/[^A-Za-z0-9-]+/g, "-")}`;
-const smokeEnv = { W3PROJ_GAME: game, W3PROJ_BIN: bin, W3_SMOKE_ID: smokeId };
+// W3_GATE_STEP: the smoke runs are this gate's steps, inside its turn in the queue (app-smoke.mjs queues a run of its own).
+const smokeEnv = { W3PROJ_GAME: game, W3PROJ_BIN: bin, W3_SMOKE_ID: smokeId, W3_GATE_STEP: "1" };
 const hasGame = join(game, ".build.info");
 // How many apps the app smoke test's checks are dealt to (app-smoke.mjs --part=k/n, cut by app/scripts/smoke-parts.mjs
 // into runs of the same length). W3_SMOKE_PARTS: another number for this run. Three, because more didn't end the batch
