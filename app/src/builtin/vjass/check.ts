@@ -29,8 +29,8 @@ export interface MarkedTexts {
 
 /** The trigger file and custom texts to generate the checked script from: every text between its two marks, and the
  *  checked item switched on (a text that is off isn't in the map's script, and is checked as if it were on).
- *  `nonce`: part of the marks, so that nothing in a text can look like one. Nothing given is changed. */
-export function markTexts(triggers: TriggerFile, custom: CustomTextFile, item: TriggerItem, nonce: string): MarkedTexts {
+ *  `item` null: none is checked (every text is told as another). `nonce`: part of the marks, so that nothing in a text can look like one. Nothing given is changed. */
+export function markTexts(triggers: TriggerFile, custom: CustomTextFile, item: TriggerItem | null, nonce: string): MarkedTexts {
   const items = textTriggers(triggers);
   // Cut as the script is made before the marks go round a text: a zero byte would cut its end mark off.
   const own = compiledTexts(custom);
@@ -41,10 +41,11 @@ export function markTexts(triggers: TriggerFile, custom: CustomTextFile, item: T
     return `${MARK} ${nonce} ${k} begin\r\n${text}\r\n${MARK} ${nonce} ${k} end`;
   };
   return {
-    triggers: { ...triggers, items: triggers.items.map((i) => (i === item ? { ...item, enabled: true, isComment: 0 } : i)) },
+    triggers: { ...triggers, items: triggers.items.map((i) => (item && i === item ? { ...item, enabled: true, isComment: 0 } : i)) },
     custom: { ...custom, header: mark(own.header, 0), texts: items.map((_, k) => mark(own.texts[k] ?? null, k + 1)) },
     names: ["the map header", ...items.map((i) => `"${i.name}"`)],
-    own: items.indexOf(item) + 1,
+    // No checked text (the background compile): every error is outside it.
+    own: item ? items.indexOf(item) + 1 : -1,
     items: [null, ...items],
   };
 }
