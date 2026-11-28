@@ -4,7 +4,16 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { JASSHELPER_ATTEMPTS, runJassHelper, type RunIo, type ToolResult } from "./run";
+import { JASSHELPER_ATTEMPTS, jassHelperFlags, runJassHelper, type RunIo, type ToolResult } from "./run";
+
+test("the map's switches reach JassHelper as the World Editor passes them: only vJass off; the settings add theirs", () => {
+  // Debug mode and the optimizer on in the map: the editor's saved script has no debug lines and is inlined.
+  assert.deepEqual(jassHelperFlags({ debug: true, optimizer: false, vjass: true }, {}), []);
+  assert.deepEqual(jassHelperFlags({ debug: false, optimizer: true, vjass: false }, {}), ["--nopreprocessor"]);
+  assert.deepEqual(jassHelperFlags(undefined, {}), []);
+  assert.deepEqual(jassHelperFlags(undefined, { debug: true, optimize: false }), ["--debug", "--nooptimize"]);
+  assert.deepEqual(jassHelperFlags({ debug: false, optimizer: false, vjass: false }, { debug: true, optimize: true }), ["--nopreprocessor", "--debug"]);
+});
 
 /** A backend whose tool_run "runs" one scripted outcome per call: the files it writes into its folder and its result. */
 function fakeIo(runs: { files: Record<string, string>; result: ToolResult }[]) {

@@ -1,6 +1,7 @@
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { JASS_ENV_SERVICE, SCRIPT_LANGUAGES_SERVICE, TERRAIN_SERVICE, type ScriptLanguage, type ScriptLanguagesService, type TerrainService } from "../../extensions/services";
-import { provideJassEnv, type LiveHeld } from "./jassenv";
+import { provideJassEnv, readOwnScript, type LiveHeld } from "./jassenv";
+import { jassHelperSwitches, readProjectMapExtra } from "../../lib/formats/mapextra";
 import type { LiveScript } from "../../lib/jass/tables";
 import { soundDurationMs } from "../../lib/audio/duration";
 import { soundVariants } from "../../lib/audio/variants";
@@ -174,13 +175,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return tables;
   };
 
-  /** A script file the map imports (Scripts\common.j), as text; null when the map has none. One that is there but can't
-   *  be read rejects: it is never taken for the game's. */
-  const ownScript = async (archive: string): Promise<string | null> => {
-    const bytes = await readImported(w3, archive);
-    return bytes === null ? null : new TextDecoder().decode(bytes);
-  };
-
   // Read directly rather than from the file list, which lags behind fresh saves (New Map).
   const json = async <T>(p: string): Promise<T | null> => {
     // Projects made before a format got its JSON form keep the raw file until they're re-synced.
@@ -255,8 +249,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const textList = [custom?.header ?? "", ...(custom?.texts ?? []).map((t) => t ?? "")];
     const texts = textList.join("\n");
     const current = await readScriptFile(w3.workspace, path).catch(() => "");
+    // The map's JassHelper switches (war3mapExtra.txt), when it turns JassHelper on: the World Editor's save then runs
+    // JassHelper over a plain JASS map's script too (reformatted, calls inlined, `debug` lines dropped), so JassHelper's
+    // language compiles it here as well; every compile gets them (docs/testing/saved-data-rules.md "Map preferences").
+    const switches = info.scriptType === 1 || held ? undefined : jassHelperSwitches(await readProjectMapExtra((p) => w3.workspace.readText(p)));
     // `held`: the script before any language compiles it (ScriptLanguagesService.source).
-    const language = info.scriptType === 1 || held ? undefined : languages.find((l) => l.detect({ texts: textList, script: current }));
+    const language = info.scriptType === 1 || held ? undefined
+      : languages.find((l) => l.detect({ texts: textList, script: current })) ?? (switches ? languages.find((l) => l.jassHelper) : undefined);
     // Lua maps have no vJASS: their texts are Lua (FOE's has lines that read as vJASS, e.g. "module" tables).
     if (!language && !held && info.scriptType !== 1 && (VJASS_SOURCE.test(texts) || VJASS_OUTPUT.test(current))) {
       return { path, text: "", vjass: VJASS_OUTPUT.test(current) ? "its script was compiled from vJASS" : "its triggers contain vJASS" };
@@ -328,11 +327,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!language) return { path, text: script, flags, printf };
     if (opts.compile === false) return { path, text: "", deferred: language.title, flags };
     // The language's compiler gets the script as the World Editor hands it to JassHelper, with the map's own common.j
-    // (an imported Scripts\common.j) instead of the game's, as the editor does, where it is compatible (owncommon.ts).
-    const [gameCommon, blizzardJ, ownCommon] = await Promise.all([w3.game.readText("Scripts\\common.j"), w3.game.readText("Scripts\\Blizzard.j"), ownScript("Scripts\\common.j")]);
+    // and Blizzard.j instead of the game's, as the editor does, the common.j where it is compatible (owncommon.ts):
+    // the same files the editors' checks take (w3.jassEnv base: the map's imported file, else a chapter map's campaign's),
+    // but as saved: an open editor's unsaved text isn't in the map the compiled script goes into (its save makes the
+    // script again).
+    const own = (archive: string) => readOwnScript(w3, archive, () => null);
+    const [gameCommon, gameBlizzard, ownCommon, ownBlizzard] = await Promise.all([w3.game.readText("Scripts\\common.j"), w3.game.readText("Scripts\\Blizzard.j"),
+      own("Scripts\\common.j"), own("Scripts\\Blizzard.j")]);
     const common = commonJFor(gameCommon, ownCommon);
     // A failed compile names the map's file it didn't use: the errors may come from that.
-    const text = await language.compile({ script, commonJ: common.text, blizzardJ })
+    const text = await language.compile({ script, commonJ: common.text, blizzardJ: ownBlizzard ?? gameBlizzard, ...(switches ? { switches } : {}) })
       .catch((e: unknown) => { throw common.warning ? new Error(`${e instanceof Error ? e.message : String(e)} · ${common.warning}`) : e; });
     return { path, text, language: language.title, flags, printf, commonWarning: common.warning };
   };

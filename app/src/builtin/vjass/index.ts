@@ -17,7 +17,8 @@ import { joinPath } from "../../lib/paths";
 import { ident } from "../../lib/script/jass";
 import { h } from "../../workbench/dom";
 import { checkMessages, lineProblems, markTexts, outsideErrors, placeErrors, type MarkedTexts, type OutsideError } from "./check";
-import { runJassHelper } from "./run";
+import { jassHelperFlags, runJassHelper } from "./run";
+import { jassHelperSwitches, readProjectMapExtra, type JassHelperSwitches } from "../../lib/formats/mapextra";
 import { vjassExports, vjassSymbols } from "./symbols";
 
 /** vJASS source: libraries, scopes, structs, modules, interfaces, textmacros, block comments
@@ -60,19 +61,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   /** Runs JassHelper on a whole map script: its output, or what it wrote about its errors (logs/compileerrors.txt,
    *  and the script its failing step was reading). */
-  const run = async (script: string, commonJ: string, blizzardJ: string): Promise<{ output: string } | { log: string; current: string | null; dir: string }> => {
+  const run = async (script: string, commonJ: string, blizzardJ: string, switches?: JassHelperSwitches): Promise<{ output: string } | { log: string; current: string | null; dir: string }> => {
     const path = exe();
     if (!(await w3.backend.invoke<boolean>("fs_exists", { path }))) {
       throw new Error(`JassHelper not found (${path}). Set "vjass.jassHelper" to jasshelper.exe.`);
     }
-    const flags = [...(w3.settings.get<boolean>("vjass.debug") ? ["--debug"] : []), ...(w3.settings.get<boolean>("vjass.optimize") === false ? ["--nooptimize"] : [])];
+    const flags = jassHelperFlags(switches, { debug: w3.settings.get<boolean>("vjass.debug"), optimize: w3.settings.get<boolean>("vjass.optimize") });
     const seconds = w3.settings.get<number>("vjass.timeout");
     const idleMs = Math.max(5, typeof seconds === "number" && Number.isFinite(seconds) ? seconds : 60) * 1000;
     const io = { invoke: <T>(cmd: string, args?: Record<string, unknown>) => w3.backend.invoke<T>(cmd, args), writeText: (p: string, t: string) => w3.workspace.writeText(p, t), readText: (p: string) => w3.workspace.readText(p) };
     return runJassHelper(io, path, script, commonJ, blizzardJ, flags, idleMs);
   };
-  const compile = async (script: string, commonJ: string, blizzardJ: string): Promise<string> => {
-    const r = await run(script, commonJ, blizzardJ);
+  const compile = async (script: string, commonJ: string, blizzardJ: string, switches?: JassHelperSwitches): Promise<string> => {
+    const r = await run(script, commonJ, blizzardJ, switches);
     if ("output" in r) return r.output;
     // The log starts with the script's file name and ends with a count; the errors are between.
     const lines = r.log.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^logs[\\/]/i.test(l) && !/^\d+$/.test(l));
@@ -109,12 +110,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const nonce = Math.random().toString(36).slice(2);
     const texts = markTexts(ed.file, ed.customFile(), t, nonce);
     const languages = await w3.services.get<ScriptLanguagesService>(SCRIPT_LANGUAGES_SERVICE);
-    const [script, gameCommon, blizzardJ, mapCommon] = await Promise.all([
+    const [script, gameCommon, blizzardJ, mapCommon, extra] = await Promise.all([
       languages.source({ triggers: texts.triggers, custom: texts.custom }), w3.game.readText("Scripts\\common.j"), w3.game.readText("Scripts\\Blizzard.j"),
-      readImported(w3, "Scripts\\common.j")]);
+      readImported(w3, "Scripts\\common.j"), readProjectMapExtra((p) => w3.workspace.readText(p))]);
     // The map's own common.j instead of the game's where it is compatible, as when the script is generated (map-script).
     const common = commonJFor(gameCommon, mapCommon === null ? null : new TextDecoder().decode(mapCommon));
-    const r = await run(script, common.text, blizzardJ);
+    // With the map's JassHelper switches, as its compile gets them.
+    const r = await run(script, common.text, blizzardJ, jassHelperSwitches(extra));
     const warn = common.warning ? ` · ${common.warning}` : "";
     if ("output" in r) return { status: `JassHelper: no errors (compiled in the map's script).${warn}`, problems: [], outside: [] };
     const errors = placeErrors(r.log, script, r.current, nonce);
@@ -137,7 +139,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       id: "vjass",
       title: "vJASS (JassHelper)",
       detect: ({ texts, script }) => texts.some((t) => SOURCE.test(t)) || OUTPUT.test(script),
-      compile: ({ script, commonJ, blizzardJ }) => compile(script, commonJ, blizzardJ),
+      jassHelper: true,
+      compile: ({ script, commonJ, blizzardJ, switches }) => compile(script, commonJ, blizzardJ, switches),
     }));
   });
 

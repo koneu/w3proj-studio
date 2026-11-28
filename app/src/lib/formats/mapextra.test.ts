@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readMapExtra, writeMapExtra } from "./mapextra";
+import { jassHelperSwitches, readMapExtra, readProjectMapExtra, writeMapExtra } from "./mapextra";
 import { mulberry32 } from "../testhelpers/testutil";
 
 // The editor's own saves (branch map-settings-we, 2026-11-14): the JassHelper menu's switches one after another, then
@@ -67,6 +67,21 @@ test("any text: reading never throws, the same values give it back, and what is 
     assert.equal(back.jassHelper, wanted.jassHelper);
     assert.equal(back.debug, wanted.jassHelper ? wanted.debug : undefined, "the switches under JassHelper only with it on");
   }
+});
+
+test("JassHelper's switches count only with Enable JassHelper on, defaults filled in", () => {
+  assert.equal(jassHelperSwitches(readMapExtra("[MapExtraInfo]\nEnableJassHelperDebug=true\n")), undefined);
+  assert.equal(jassHelperSwitches(readMapExtra("[MapExtraInfo]\nEnableJassHelper=false\n")), undefined);
+  assert.deepEqual(jassHelperSwitches(readMapExtra(WE_JASSHELPER)), { debug: false, optimizer: false, vjass: true });
+  assert.deepEqual(jassHelperSwitches(readMapExtra("[MapExtraInfo]\nEnableJassHelper=true\nEnableJassHelperDebug=true\nEnableJassHelperOptimizer=true\nEnableJassHelperVJass=false\n")),
+    { debug: true, optimizer: true, vjass: false });
+});
+
+test("a project without war3mapExtra.txt has the defaults; one that can't be read rejects", async () => {
+  const notFound = async () => { throw new Error("map/war3mapExtra.txt: No such file or directory (os error 2)"); };
+  assert.deepEqual(await readProjectMapExtra(notFound), {});
+  await assert.rejects(readProjectMapExtra(async () => { throw new Error("Permission denied (os error 13)"); }), /couldn't be read \(Permission denied/);
+  assert.deepEqual(await readProjectMapExtra(async (p) => (p === "map/war3mapExtra.txt" ? WE_JASSHELPER : "")), { jassHelper: true });
 });
 
 test("keys and sections the editor doesn't know stay", () => {
