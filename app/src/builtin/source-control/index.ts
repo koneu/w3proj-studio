@@ -19,6 +19,8 @@ import { diffExtensions } from "./diffext";
 import { diffTrigger, diffVariables, triggerFileKind } from "./trigdiff";
 import { diffObjects, flatOfObjectFile, objectFileOf, type ObjectChange } from "./objdiff";
 import { errorText } from "../../lib/oserror";
+import { conflictStages, MERGE, registerMergeEditor } from "./mergeeditor";
+import { writeTextFile } from "../../lib/formats/wts";
 
 interface Status { branch: string; outer_repo: string; changes: Change[] }
 
@@ -167,6 +169,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   /** Throws changes away: there's no undo, so a checkpoint keeps what they were. */
   const discard = async (changes: Change[]) => {
+    // A file in conflict isn't thrown away by itself: one side (or the base) is checked out instead.
+    const conflicted = changes.filter((c) => c.status === "C");
+    if (conflicted.length) {
+      const asked = await w3.window.showWarning(`${conflicted.length === 1 ? conflicted[0].path : `${conflicted.length} files`} in conflict: discarding takes one version whole and drops the other. Which one stays? A checkpoint is made first, where they're enabled.`, "Current (ours)", "Incoming (theirs)", "Base", "Cancel");
+      const pick = asked === "Current (ours)" ? "ours" : asked === "Incoming (theirs)" ? "theirs" : asked === "Base" ? "base" : null;
+      if (pick) {
+        if (!(await checkpointBefore(w3, `Discard ${conflicted.length} conflict${conflicted.length === 1 ? "" : "s"}`))) return;
+        for (const c of conflicted) await w3.editors.close(c.path);
+        try {
+          for (const c of conflicted) { if (pick === "base") await takeBase(c.path); else await takeSide(git, pick, c.path); unticked.delete(c.path); }
+        } finally { await w3.workspace.refresh(); await refresh(); }
+      }
+      changes = changes.filter((c) => c.status !== "C");
+    }
     if (!changes.length) return;
     const what = changes.length === 1 ? changes[0].path : `${changes.length} changes`;
     const c = await w3.window.showWarning(`Discard ${what}? New files are deleted, the others go back to the last commit. A checkpoint is made first, where they're enabled.`, "Discard", "Cancel");
@@ -189,6 +205,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const withClosedEditors = async (run: () => Promise<void>) => {
     if (!(await w3.editors.closeAllAsking())) return;
     try { await run(); } finally { await w3.workspace.refresh(); await refresh(); }
+  };
+
+  /** Resolves a conflicted file by taking the common ancestor's version (stage 1); without one (both sides added the
+   *  file) there's nothing to go back to. */
+  const takeBase = async (path: string) => {
+    const r = root();
+    if (!r) return;
+    const stages = await conflictStages(git, path);
+    if (!stages.has("1")) throw new Error(`${path} has no common ancestor (both sides added it): take Current or Incoming.`);
+    const text = await w3.backend.invoke<string | null>("git_show", { root: r, path, rev: ":1", lossless: isLosslessPath(path) });
+    if (text === null) throw new Error(`${path} has no base version.`);
+    await writeTextFile(w3.workspace, path, text);
+    await git("add", "--", path);
   };
 
   /** Resolves a conflicted file by taking one side whole; the editor of that file is closed first. */
@@ -427,6 +456,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.scm.show", async () => { await w3.views.show("scm"); await refresh(); }),
     w3.commands.register("w3.scm.refresh", () => refresh()),
     w3.commands.register("w3.scm.diff", (path: string) => w3.editors.open(`${DIFF}${path}`, "w3.diff")),
+    w3.commands.register("w3.scm.resolve", (path?: string) => {
+      const p = path ?? w3.editors.activePath();
+      if (!p || p.startsWith("w3:")) throw new Error("Open a conflicted project file first.");
+      return w3.editors.open(`${MERGE}${p}`, "w3.merge");
+    }),
+    registerMergeEditor({ w3, root, git, refresh, failed }),
     w3.commands.register("w3.scm.diffActive", async () => {
       const p = w3.editors.activePath();
       if (!p || p.startsWith("w3:") || p.startsWith("game:") || isFullPath(p)) throw new Error("Open a project file first.");
@@ -499,7 +534,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const rows = [...status.changes].sort((a, b) => a.path.localeCompare(b.path)).map((c) => {
           const slash = c.path.lastIndexOf("/");
-          const open = () => w3.editors.open(`${DIFF}${c.path}`, "w3.diff").catch(failed);
+          const open = () => (c.status === "C" ? w3.editors.open(`${MERGE}${c.path}`, "w3.merge") : w3.editors.open(`${DIFF}${c.path}`, "w3.diff")).catch(failed);
           const tick = h("input.scm-tick", { type: "checkbox", checked: !unticked.has(c.path), title: "Part of the next commit",
             onclick: (e: MouseEvent) => e.stopPropagation(),
             onchange: () => { if (tick.checked) unticked.delete(c.path); else unticked.add(c.path); w3.views.refresh("w3.scm.changes"); } });
@@ -509,7 +544,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             oncontextmenu: (e: MouseEvent) => {
               e.preventDefault();
               w3.window.showContextMenu({ x: e.clientX, y: e.clientY }, [
-                { label: "Open Changes", run: open },
+                { label: c.status === "C" ? "Open in Merge Editor" : "Open Changes", run: open },
                 { label: "Open File", disabled: c.status === "D", run: () => w3.editors.open(c.path).catch(failed) },
                 "-",
                 ...(c.status === "C" ? [
@@ -517,7 +552,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                   { label: "Accept Incoming (theirs)", run: () => void resolveWith(c, "theirs").catch(failed) },
                   "-" as const,
                 ] : []),
-                { label: "Discard Changes…", disabled: c.status === "C", run: () => void discard([c]).catch(failed) },
+                { label: c.status === "C" ? "Discard Changes (choose a version)…" : "Discard Changes…", run: () => void discard([c]).catch(failed) },
               ]);
             },
           }, tick, h("span.scm-name", {}, c.path.slice(slash + 1)), ...objectLabel(c.path, c.status === "D"), h("small.muted", {}, slash > 0 ? ` ${c.path.slice(0, slash)}` : ""),

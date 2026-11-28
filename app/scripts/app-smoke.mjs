@@ -812,6 +812,94 @@ async function mcpGuides(page, found) {
   }
 }
 
+/** The merge editor: a real merge conflict (git, in a scratch project) in a text file, a JSON file of keyed entries and a
+ *  third file. The text file is solved per conflict (Accept Both, Accept Incoming), the JSON merges by entry (only the
+ *  entry both sides changed is a conflict; Accept Current), Complete Merge writes and stages each; discarding the third,
+ *  still conflicted file asks for a version and checks out the base. */
+async function sourceControlMerge(page, found) {
+  try {
+  const fail = (what) => found.push(`source control merge: ${what}`);
+  const folder = join(work, "scm-merge");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+  await mcpTool(page)("new_map", { name: "ScmMerge", width: 64, height: 64, folder });
+  const root = await page.evaluate(`w3.workspace.project().root`);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], { cwd: root, encoding: "utf8", env });
+  if (git("init", "-q", "-b", "main").status !== 0) return fail("git init failed");
+  mkdirSync(join(root, "merge"), { recursive: true });
+  const units = (list) => JSON.stringify({ format: "w3proj.units/1", units: list }, null, 2) + "\n";
+  const unit = (editorId, player = 0, extra = {}) => ({ id: "hfoo", editorId, player, ...extra });
+  const notes = (a, b) => `top\n${a}\nmiddle\nmore\nmore\n${b}\nend\n`;
+  const files = {
+    "merge/notes.txt": [notes("a0", "b0"), notes("a-ours", "b-ours"), notes("a-theirs", "b-theirs")],
+    "merge/units.json": [units([unit(1), unit(2), unit(3)]), units([unit(1, 5), unit(2, 0, { angle: 1 }), unit(3), unit(4)]), units([unit(1, 7), unit(2, 9), unit(5)])],
+    "merge/third.txt": ["base\n", "ours\n", "theirs\n"],
+  };
+  const put = (i) => { for (const [f, v] of Object.entries(files)) writeFileSync(join(root, f), v[i]); };
+  put(0);
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  git("switch", "-q", "-c", "other");
+  put(2);
+  git("commit", "-q", "-am", "theirs");
+  git("switch", "-q", "main");
+  put(1);
+  git("commit", "-q", "-am", "ours");
+  const merged = git("merge", "--no-edit", "other");
+  if (merged.status === 0) return fail("the scratch merge had no conflict");
+  const unmerged = () => git("ls-files", "-u").stdout.split("\n").filter(Boolean).map((l) => l.split("\t")[1]);
+  if (lit([...new Set(unmerged())].sort()) !== lit(["merge/notes.txt", "merge/third.txt", "merge/units.json"])) return fail(`the conflicts are ${lit(unmerged())}`);
+  await page.evaluate(`(() => {
+    window.__asked = [];
+    w3.window.showWarning = async (m) => { window.__asked.push(m); return /in conflict/.test(m) ? "Base" : /not resolved/.test(m) ? "Complete" : "Discard"; };
+  })()`);
+  await page.evaluate(`w3.workspace.refresh().then(() => w3.commands.execute("w3.scm.show"))`);
+  await page.evaluate(`w3.commands.execute("w3.scm.refresh")`);
+  const conflicts = () => page.evaluate(`document.querySelectorAll(".merge-conflict").length`);
+  const click = (n, cls) => page.evaluate(`document.querySelector('.merge-conflict[data-conflict="${n}"] .${cls}').click()`);
+  const resultText = () => page.evaluate(`document.querySelector(".merge-result .cm-content").textContent`);
+  const complete = async (path) => {
+    await page.evaluate(`document.querySelector(".merge-complete").click()`);
+    await until(`${path} staged`, () => !unmerged().includes(path), 15000).catch(() => fail(`Complete Merge left ${path} unmerged`));
+    await settled(page);
+  };
+
+  // The text file: two conflicts; Accept Both on the first, Accept Incoming on the second.
+  await page.evaluate(`w3.commands.execute("w3.scm.resolve", "merge/notes.txt")`);
+  await until("the merge editor", async () => (await conflicts()) === 2, 20000).catch(async () => fail(`the merge editor shows ${await conflicts()} conflicts for the text file, not 2`));
+  if (!/a0/.test(await resultText())) fail(`before any choice the Result doesn't hold the base: ${lit(await resultText())}`);
+  await click(0, "merge-both");
+  await click(1, "merge-theirs");
+  await until("the Result built from the choices", async () => /a-oursa-theirs/.test(await resultText()) && /b-theirs/.test(await resultText()), 10000).catch(async () => fail(`the Result is ${lit(await resultText())}`));
+  await complete("merge/notes.txt");
+  if (readFileSync(join(root, "merge/notes.txt"), "utf8") !== "top\na-ours\na-theirs\nmiddle\nmore\nmore\nb-theirs\nend\n") fail(`the text file holds ${lit(readFileSync(join(root, "merge/notes.txt"), "utf8"))}`);
+  if (git("diff", "--name-only", "--cached", "--", "merge/notes.txt").stdout.trim() === "" && git("status", "--porcelain", "--", "merge/notes.txt").stdout.startsWith("UU")) fail("the text file isn't staged");
+
+  // The JSON file: by entry, one conflict (unit 1's player); unit 2's fields, 4 and 5 merge on their own.
+  await page.evaluate(`w3.commands.execute("w3.scm.resolve", "merge/units.json")`);
+  await until("the merge editor for JSON", async () => (await conflicts()) === 1, 20000).catch(async () => fail(`the merge editor shows ${await conflicts()} conflicts for the JSON file, not 1 (entries not merged by id?)`));
+  if (!/merged by entry/.test(await page.evaluate(`document.querySelector(".merge-pane .diff-head").textContent`))) fail("the JSON file wasn't merged by entry");
+  await click(0, "merge-ours");
+  await until("the Result with Current", async () => /"editorId": 5/.test(await resultText()), 10000).catch(async () => fail(`the JSON Result is ${lit(await resultText())}`));
+  await complete("merge/units.json");
+  let out;
+  try { out = JSON.parse(readFileSync(join(root, "merge/units.json"), "utf8")); } catch (e) { return fail(`the merged JSON doesn't parse: ${e.message}`); }
+  const summary = out.units.map((u) => `${u.editorId}:${u.player}:${u.angle ?? ""}`).join(",");
+  if (summary !== "1:5:,2:9:1,5:0:,4:0:") fail(`the merged units are ${summary}`);
+
+  // Discarding the file that's still in conflict asks which version stays, and takes the base (control: nothing else asked).
+  await page.evaluate(`w3.commands.execute("w3.scm.discardAll")`);
+  await until("the conflict resolved by discarding", () => !unmerged().length, 20000).catch(() => fail("Discard on a conflicted file left it unmerged"));
+  await settled(page);
+  if (readFileSync(join(root, "merge/third.txt"), "utf8") !== "base\n") fail(`discarding with Base left ${lit(readFileSync(join(root, "merge/third.txt"), "utf8"))}`);
+  if (!(await page.evaluate(`window.__asked.some((m) => /in conflict/.test(m))`))) fail("discarding a conflicted file asked no question about the version");
+  } finally {
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
 /** Source Control's history and branches in a scratch repository of 260 tiny commits (made with git fast-import in the
  *  project folder): the first page is 200, Load more adds the rest, the search finds by message, author and path (and says
  *  "No matches."), and branches are renamed and deleted: the current one and an unmerged one only after a question. */
@@ -21191,6 +21279,7 @@ async function run() {
         soundEditorKeys,
         soundNumbersRefused,
         sourceControlHistory,
+        sourceControlMerge,
         specialDoodads,
         staleEditors,
         startDeleteUndo,
@@ -21387,6 +21476,7 @@ const CHECKS = [
   [tilesInPlace, "terrain in place"],
   [tileCleanup, "tile cleanup"],
   [sourceControlHistory, "source control history"],
+  [sourceControlMerge, "source control merge"],
   [objectsWhileOpening, "objects while opening"],
   [testMapWithoutGame, "test map"],
   [heightsPreserve, "height tools (heightsPreserve)"],
