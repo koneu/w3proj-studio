@@ -21,7 +21,7 @@ import { SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { heldPan, wheelPivot, zoomPivotRow, zoomStep } from "./wheelzoom";
 import { toolWaterRefusal } from "./toollimits";
 import { givenNumber, placedValueProblem } from "./values";
-import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, resetFixedHeight, savedUnitZ, unitGround, unitZTolerance, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitLooks, unitSwims } from "./objheights";
+import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, resetFixedHeight, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitLooks, unitSwims } from "./objheights";
 import { fitsSnapped, insetBy, strictlyInside, pasteSkipText, scaledNudge, waterLimitHits, waterLimitText, type Bounds, type PasteSkips } from "./limits";
 import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
@@ -38,7 +38,7 @@ import { entryIds, renamedEntry } from "../../lib/terrain/entryids";
 import { cliffList, defaultCliffToAdd, planCliffs, weDefaultCliffType, type CliffType } from "./cliffs";
 import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, unusedTiles } from "./tilecleanup";
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
-import { loadSkins, ObjectLoader, objectsInRect, placement, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type Placed, type Skin, type Stray } from "./objects";
+import { loadSkins, ObjectLoader, objectsInRect, placement, readTypeModel, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type Placed, type Skin, type Stray } from "./objects";
 import { autoCycleLine, cycledId, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
 import { DEFAULT_EXPORT, exportMinimap, exportPicture, type ExportOptions, type ExportSource } from "./minimapexport";
 import { MINIMAP_SIZE, minimapFrame } from "./minimap";
@@ -62,10 +62,10 @@ import { SaveMark, Stale, saveSnapshot, serial } from "./savemark";
 import { RebuildJobs } from "./rebuildjob";
 import { isUprooted, MELEE_MAP, meleeFlagsAfter, placedText, splitOwners, type MeleeInfo } from "../../lib/terrain/owner";
 import { savedUnitsLayout } from "../../lib/terrain/tftflag";
-import { afterPlacedEdit, storedFlags } from "./placedsave";
+import { addStartLocations, doodadLightsOf, groundUnits, lightless, settlePlacedEdit, startsAddedText, startsNotOpenText, startsWanted, storedFlags, type ModelOf, type SaveRulesIo } from "./placedsave";
 import { editorUnitsVersion, UPGRADED_UNITS_VERSIONS } from "../../lib/terrain/unitsversion";
-import { editorDooVersion, lightBlocks, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../../lib/terrain/dooversion";
-import { meleeAfterSave, meleeFiles, MINES, newStartPlaces, readMeleeFacts, savedMelee, startsPastPlayable, startSurroundings, surroundingsFrom, validStartPlace, type StartSurroundings } from "../../lib/terrain/meleesave";
+import { editorDooVersion, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../../lib/terrain/dooversion";
+import { meleeAfterSave, meleeFiles, MINES, readMeleeFacts, savedMelee, startsPastPlayable, startSurroundings, surroundingsFrom, validStartPlace, type StartSurroundings } from "../../lib/terrain/meleesave";
 import { jsonPathOf, mapStrings, readMapDoc, readMapDocStrict, requireProject, stringNumbersTaken, terrainFacts } from "../../lib/formats/mapdoc";
 import { addLocaleStrings, isLocaleWts } from "../../lib/formats/localewts";
 import { readWts, StringTable, writeWts } from "../../lib/formats/wts";
@@ -113,7 +113,7 @@ import { readTerrainBytes, TERRAIN_PATHS, terrainPath, writeTerrainBytes } from 
 import { cornersOpen, DERIVED_CLOSED_KEY, editableAt, loadOpenState, notOpenText, OPEN as OPEN_CORNER, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
 import { specialsAfterCliffs } from "../../lib/terrain/specialfit";
 import { pictureTarget } from "./picturetarget";
-import { applyAllyPriorities, playersWithoutStart, startLocations, syncPlayers, type PlayerInfo, type StartPlayer } from "../../lib/terrain/startlocations";
+import { applyAllyPriorities, startLocations, syncPlayers, type PlayerInfo, type StartPlayer } from "../../lib/terrain/startlocations";
 import { pushMoveEdit, refuseShift } from "./moveedit";
 import { CAMP_RANGE, changeAllOf, changeEach, commonFields, fieldsFor, notOffered, propChangesOf, propSnapshot, restoreProps, skinOfEntry, type Drops, type PropChange, type PropContext, type TypeFacts } from "./unitprops";
 import { loadFactsData, loadStartGold, typeFacts, type FactsData } from "./typefacts";
@@ -512,6 +512,49 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return key;
   };
 
+  /** What an AI tool's edit of a placement file is settled by (placedsave.ts settlePlacedEdit): the saved project's
+   *  ground, types and models, the same whether the terrain editor is open; the models' lights through its loader where
+   *  it is (the same files, read and parsed once there). `read`: the edit's. */
+  const placedSaveIo = (open: ((x: number, y: number) => boolean) | null, read: (path: string) => Promise<string | null>): SaveRulesIo => {
+    const terrainFile = projectTerrain(w3);
+    let terrain: Promise<Terrain | null> | null = null;
+    let objects: ReturnType<SaveRulesIo["objects"]> | null = null;
+    const loadTerrain = () => terrain ??= (async () => {
+      if (!terrainFile) return null;
+      const bytes = await readTerrainBytes(terrainFile, {
+        readText: async () => { const text = await read(terrainFile); if (text === null) throw new Error("no terrain"); return text; },
+        readBytes: () => w3.workspace.readBytes(terrainFile),
+      });
+      return applyTilesetWater(w3, parseW3e(bytes));
+    })().catch(() => null);
+    const loadObjects = () => objects ??= (async () => {
+      const [skins, { bases, art, unread }] = await Promise.all([loadSkins(w3), mapObjectData(w3)]);
+      const all = withObjectArt(skins, art);
+      return {
+        skinOf: (p: Placed) => all.get(p.id) ?? all.get(bases.get(p.id) ?? ""),
+        // The map's own unit data that can't be read may change a type's movement type: heights stay then (as the view's).
+        unitMovesKnown: !unread.some((p) => /\.w3u\.json$/i.test(p)),
+      };
+    })();
+    // A project file (an import) before the game's, in the terrain's tileset, as the view's loader reads them.
+    const modelOf: ModelOf = async (skin, variation) => {
+      const tileset = (await loadTerrain())?.tileset;
+      return readTypeModel(skin, variation, (p) => readFile(w3, { path: terrainFile ?? "map/war3map.w3e" }, p, tileset));
+    };
+    return {
+      open,
+      groundOnSave: switchedOn(w3, "terrain.units.groundOnSave", SWITCH_DEFAULTS["terrain.units.groundOnSave"]),
+      terrain: loadTerrain,
+      objects: loadObjects,
+      lights: async (list) => {
+        const editor = ownEditor();
+        if (editor) return editor.handle.objects.doodadLights([...list]);
+        return doodadLightsOf(list, (await loadObjects()).skinOf, modelOf);
+      },
+      surroundings: async (t) => startSurroundings(meleeFiles(w3), t, await read(jsonPathOf(w3, "war3map.doo")).catch(() => null)),
+    };
+  };
+
   /** One edit of a placement file. Units: the map stops being a melee map in the same edit (one undo step) when the
    *  World Editor's save would take it off (lib/terrain/meleesave: a player's unit or item, custom gameplay constants,
    *  a start location under water, …), whatever the tool (placing, moving, a new owner, replacing types), and becomes
@@ -526,6 +569,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (infoProblem) throw new Error(infoLockText(infoProblem));
     const open = await openAreaTest(w3);
     let before: Placed[] = [];
+    let starts: Awaited<ReturnType<typeof settlePlacedEdit>> | null = null;
     const name = key === "units" ? "war3mapUnits.doo" : "war3map.doo", path = jsonPathOf(w3, name);
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     return edits.edit(title, async (read) => {
@@ -546,7 +590,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // A partial load (Open Subterrains…): an object placed, moved or removed outside the open subterrains refuses the
       // whole edit here, saying where, rather than the backend's write refusing it after the tool's work.
       const was = open ? new Map(list.map((e) => [e, [e.position[0], e.position[1]] as const])) : null;
-      await change({ name, key, doc, list, json: true, dirty: false, idLayout });
+      const file: PlacedFile = { name, key, doc, list, json: true, dirty: false, idLayout };
+      await change(file);
       if (open && was) {
         const now = new Set(list);
         const moved = list.find((e) => { const p = was.get(e); return (!p || p[0] !== e.position[0] || p[1] !== e.position[1]) && !open(e.position[0], e.position[1]); });
@@ -557,16 +602,21 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // And what it writes is what the editor holds after reading it again (a replaced barrel's life as a doodad's): a
       // save then writes the same, which leaves the edit's undo possible.
       if (editor) await editor.handle.objects.openRules(list);
-      // In the version the open editor's save writes (version 13), for the same reason.
-      ownEditor()?.handle.objects.saveVersion(doc, key);
-      // The players and the w3i's flags, as the terrain view's save settles them (placedsave.ts).
+      // The rest as the terrain view's save writes it, open or not (placedsave.ts settlePlacedEdit): starts for the
+      // players without one, Units on the Ground on Save, the players and the w3i's flags, version 13 with the doodads'
+      // model lights. All from the saved project; the models' lights through the open view's loader where there is one.
       const infoPath = "map/war3map.w3i.json", infoText = key === "units" ? await read(infoPath).catch(() => null) : null;
-      const infoAfter = await afterPlacedEdit({ key, doc, list, infoText, startsBefore,
-        flagsAfter: async (info, placed) => (await savedMelee(meleeFiles(w3), info, placed)).flags });
+      const settled = await settlePlacedEdit({ key, doc, list, file, infoText, startsBefore,
+        flagsAfter: async (info, placed) => (await savedMelee(meleeFiles(w3), info, placed)).flags }, placedSaveIo(open, read));
+      const infoAfter = settled.infoText;
+      starts = settled;
       const files = [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: placedText(doc) }) }];
       if (infoAfter !== null) files.push({ path: infoPath, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path: infoPath, text: infoAfter }) });
       return files;
-    }, async () => {
+    }, async (undoing) => {
+      // Told as the terrain view's save tells them (it would add the same starts); not again by the edit's undo.
+      if (!undoing && starts?.startsNotOpen.length) void w3.window.showWarning(startsNotOpenText(starts.startsNotOpen));
+      if (!undoing && starts?.startsAdded.length) void w3.window.showInfo(startsAddedText(starts.startsAdded, starts.surroundingsRead));
       // Doodads block pathing and cast shadows. With no editor open the ground is the project's, as the rebuild finds it.
       if (key === "doodads") return rebuildSoon(() => ({ doodads: before }));
       // Units are on the minimap (start locations, gold mines) and their file is one the record of the derived files
@@ -3340,24 +3390,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The doodads file in the World Editor's version, where a save may change it (dooUpgradeDue); a doodad an
          *  undo put back after an earlier save upgraded the file gets the fields too. */
         const upgradeDoodads = (f: PlacedFile, lights?: DoodadLights) => { if (!partial) editorDooVersion(f.doc, lights); };
-        /** Whether a doodad has no lights of its own: the World Editor's save gives it its model's (dooversion.ts). */
-        const lightless = (d: Placed) => { const x = (d as unknown as { extras?: unknown }).extras; return x === undefined || (Array.isArray(x) && x.length === 0); };
-        /** The light blocks of the models of `f`'s doodads without lights of their own (dooversion.ts lightBlocks), in
-         *  the art the view draws (as the World Editor's save in its mode): the models as the view loads them. A doodad
-         *  whose type or model can't be read gets none (null), and keeps its []. */
-        const doodadLights = async (f: PlacedFile): Promise<DoodadLights> => {
-          const known = new Map<string, number[][] | null>();
-          const keyOf = (d: Readonly<Record<string, unknown>>) => `${String(d.id)}|${Number(d.variation) || 0}`;
-          const due = new Map<string, Placed>();
-          for (const d of f.list) if (lightless(d)) due.set(keyOf(d as unknown as Record<string, unknown>), d);
-          await Promise.all([...due].map(async ([key, d]) => {
-            const skin = skinOf(d);
-            if (!skin) return;
-            const gpu = await loader.modelFor(skin, Number(d.variation) || 0).catch(() => null);
-            if (gpu) known.set(key, lightBlocks(gpu.model.lights));
-          }));
-          return (d) => known.get(keyOf(d)) ?? null;
-        };
+        /** The light blocks of the models of the doodads without lights of their own (placedsave.ts doodadLightsOf), in
+         *  the art the view draws (as the World Editor's save in its mode): the models as the view loads them. */
+        const doodadLightsIn = (list: readonly Placed[]): Promise<DoodadLights> =>
+          doodadLightsOf(list, skinOf, (skin, variation) => loader.modelFor(skin, variation).then((gpu) => gpu.model));
+        const doodadLights = (f: PlacedFile) => doodadLightsIn(f.list);
         /** Units on the Ground on Save (objheights.ts savedUnitZ; setting terrain.units.groundOnSave): every object of
          *  war3mapUnits.doo goes to the height the World Editor's save writes for it, a ship in water to the surface,
          *  anything else to the ground the editor works out for its type (unitGround: a building on the highest of the
@@ -3369,21 +3406,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const groundUnitsForSave = (): boolean => {
           if (!unitsFile || !objCtx || !unitMovesKnown) return false;
           if (!switchedOn(w3, "terrain.units.groundOnSave", SWITCH_DEFAULTS["terrain.units.groundOnSave"])) return false;
-          let changed = false;
-          for (const p of unitsFile.list) {
-            if (p.id !== "sloc" && !skinOf(p)) continue;
-            // A partial load: what lies outside the open subterrains is read-only (the backend refuses its change).
-            if (!inOpenArea(p)) continue;
-            const [x, y, z] = p.position;
-            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-            const skin = skinOf(p), moveType = skin?.moveType;
-            const ground = unitGround(terrain, x, y, p.angle, skin);
-            const want = savedUnitZ(moveType, ground ?? heightAt(terrain, x, y), waterSurfaceAt(terrain, x, y));
-            if (Math.abs(want - z) <= unitZTolerance(ground !== null)) continue;
-            p.position = [x, y, want];
-            changed = true;
-          }
-          return changed;
+          // A partial load: what lies outside the open subterrains is read-only (the backend refuses its change).
+          return groundUnits(unitsFile.list, terrain, skinOf, inOpenArea);
         };
         const snapsDoodads = () => switchedOn(w3, "terrain.doodads.snapOnLoad", SWITCH_DEFAULTS["terrain.doodads.snapOnLoad"]);
         const fixesDoodads = () => switchedOn(w3, "terrain.doodads.fixOnLoad", SWITCH_DEFAULTS["terrain.doodads.fixOnLoad"]);
@@ -5369,7 +5393,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               for (const e of entries) if (isDoodadType(e.id)) settleDoodad(e as typeof e & { flags?: number }, rules, (x, y) => groundFor(e.id, x, y), what);
             },
             openRules: (entries) => openRules(entries as Placed[]),
-            saveVersion: (doc, key) => { if (!partial) (key === "doodads" ? editorDooVersion : editorUnitsVersion)(doc); },
+            doodadLights: async (entries) => { await objectsPlaced.catch(() => {}); return doodadLightsIn(entries as Placed[]); },
             backdrop: (kind, x, y) => isBackdrop(kind, x, y, playableEdge, wholeMap(handle)),
             update: () => {
               objectsTouched = true;
@@ -7120,8 +7144,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             // start deleted since the open or the last save removes its player instead (syncPlayers); a w3i without
             // players gets none, as in the editor.
             let startsAdded: number[] = [];
-            const wantStarts = (): StartPlayer[] => edgeInfo && unitsFile && Array.isArray(edgeInfo.players)
-              ? playersWithoutStart(edgeInfo.players, startLocations(unitsFile.list), savedStarts) : [];
+            const wantStarts = (): StartPlayer[] => edgeInfo && unitsFile ? startsWanted(edgeInfo.players, unitsFile.list, savedStarts) : [];
             if (edgeInfo && unitsFile && wantStarts().length) {
               const uf = unitsFile;
               const around = await startSurroundings(meleeFiles(w3), terrain, dooFile ? JSON.stringify(dooFile.doc) : null).catch(() => null);
@@ -7129,24 +7152,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               // counts, and a file read again waits for the next save.
               const want = unitsFile === uf && !disposed ? wantStarts() : [];
               if (want.length) {
-                const places = newStartPlaces(terrain, want, uf.list, around, playableArea(edgeInfo, terrain));
-                // A partial load: a start that would land outside the open subterrains isn't added (the save would be
+                // As the editor's save writes the starts it adds (all-starts.json; placedsave.ts addStartLocations). A
+                // partial load: a start that would land outside the open subterrains isn't added (the save would be
                 // refused); the save of the whole map adds it.
-                const notOpen = [...places].filter(([, [x, y]]) => !inOpenArea({ position: [x, y] }));
-                for (const [player] of notOpen) places.delete(player);
-                if (notOpen.length) void w3.window.showWarning(`No start location added for ${notOpen.length === 1 ? "player" : "players"} ${notOpen.map(([p]) => p + 1).join(", ")}: the place found is outside the open subterrains. Open them all (Open Subterrains…) and save to add ${notOpen.length === 1 ? "it" : "them"}.`);
-                for (const [player, [x, y]] of places) {
-                  // As the editor's save writes the starts it adds (all-starts.json): the player's number as the
-                  // variation, level 0. Its hit points and mana 0 Studio's save writes as -1, as the editor's next save
-                  // does (owner.ts savedUnitValues).
-                  const e = newEntry(uf, "sloc", [x, y, heightAt(terrain, x, y)], player) as ReturnType<typeof newEntry> & Record<string, unknown>;
-                  e.variation = player;
-                  if ("level" in e) e.level = 0;
-                  uf.list.push(e);
+                const { added, notOpen } = addStartLocations(uf, terrain, want, around, edgeInfo, inOpenArea);
+                if (notOpen.length) void w3.window.showWarning(startsNotOpenText(notOpen));
+                startsAdded = added;
+                if (added.length) {
+                  objectsTouched = true;
+                  void w3.window.showInfo(startsAddedText(added, !!around));
                 }
-                startsAdded = [...places.keys()];
-                objectsTouched = true;
-                void w3.window.showInfo(`Added start locations for ${startsAdded.length === 1 ? "player" : "players"} ${startsAdded.map((p) => p + 1).join(", ")}, as the World Editor's save gives every player of the map one: each at the valid place nearest to where the map's players file has it${around ? "" : " (the ground's pathing couldn't be read: at that place itself)"}.`);
               }
             }
             if (objectsTouched) await settleMoved();

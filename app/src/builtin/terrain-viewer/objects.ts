@@ -431,6 +431,19 @@ const reforgedRequest = (skin: Skin, variation: number): { reforged?: string } =
   return reforged ? { reforged } : {};
 };
 
+/** The files a placed type's model is read from (ObjectLoader.modelFor): its variation's, the type's file without a
+ *  number, the 3.0 art's stand-in. */
+export function typeModelPaths(skin: Skin, variation: number): { path: string; plain?: string; reforged?: string } {
+  return { path: modelPath(skin, variation), plain: plainModelPath(skin), ...reforgedRequest(skin, variation) };
+}
+
+/** A placed type's model read as the terrain view's loader reads it (typeModelPaths, readModel), without the GPU: for
+ *  what a save takes from it with no view open (placedsave.ts doodadLightsOf). */
+export function readTypeModel(skin: Skin, variation: number, read: (path: string) => Promise<Uint8Array>): Promise<Model> {
+  const { path, plain, reforged } = typeModelPaths(skin, variation);
+  return readModel([path, plain, reforged], read);
+}
+
 /** The model to read when a variation's file isn't stored: the type's file without a number. The classic game
  *  keeps some types of several variations in one file (the City wall endcap YSw5: numVar 2, but only
  *  CityWallEndcap.mdx in War3.w3mod; the numbered files are Reforged's), which the World Editor's SD view shows. */
@@ -765,7 +778,7 @@ export class ObjectLoader {
   /** The GPU model for a placed type (shared with the batches; for previews). */
   modelFor(skin: Skin, variation: number): Promise<ModelGpu> {
     const replaceable = skinTextures(skin);
-    return this.lease(this.model({ path: modelPath(skin, variation), plain: plainModelPath(skin), ...reforgedRequest(skin, variation), replaceable, props: skin.animProps, instances: [] }));
+    return this.lease(this.model({ ...typeModelPaths(skin, variation), replaceable, props: skin.animProps, instances: [] }));
   }
 
   /** Loads each requested model; failed ones are reported by index. The batches keep the order of
