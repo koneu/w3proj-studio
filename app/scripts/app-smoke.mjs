@@ -6094,6 +6094,8 @@ async function importTextureMove(page, found) {
     // One undo takes the model and its texture back, with the model's text as it was.
     await page.evaluate(`w3.commands.execute("workbench.undo")`);
     if (!(await soon(() => has(dir + "TmOwn.dds") && has(dir + "TmHero.mdl") && !has(moved + "TmOwn.dds") && !has(moved + "TmHero.mdl"), 20000))) return fail("undo left the files moved");
+    // The list is written after the files move back: waited for too.
+    await soon(() => JSON.stringify(listed()) === JSON.stringify(entries.map((e) => e.path).sort()), 20000);
     if (JSON.stringify(listed()) !== JSON.stringify(entries.map((e) => e.path).sort())) fail(`undo left the list ${lit(listed())}`);
     if ((await page.evaluate(`w3.workspace.readText(${lit(dir + "TmHero.mdl")})`)) !== mdl("war3mapImported\\TmOwn.dds", "war3mapImported\\TmShared.dds")) fail("undo didn't give the model its texture names back");
   } finally {
@@ -21890,8 +21892,8 @@ async function run() {
         importListCleanup,
         importListWriteFail,
         importPathTab,
-        importTextureMove,
         importSortImages,
+        importTextureMove,
         importWarnings,
         importWriteOrder,
         inOrderOffMain,
