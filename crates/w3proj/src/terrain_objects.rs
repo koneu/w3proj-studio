@@ -698,26 +698,45 @@ pub(crate) fn assemble_with(
     near: &dyn Fn([f64; 4]) -> bool,
     get: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<Flats> {
-    assemble_inner(heads, subs, offset, take, near, get, false)
+    assemble_inner(heads, subs, offset, take, &|_, a| near(a), get, false, None)
+}
+
+/// The flat file of `kind` (which `heads` must have) made of the entries of the subterrains `read(i)` names that
+/// `keep(i, area)` keeps (`area` as for `assemble_with`): a pick of objects from some subterrains' files, whatever
+/// their owner (`crate::terrain_open::reach_doodads`).
+pub(crate) fn assemble_picked(
+    heads: &Heads,
+    subs: &[Subterrain],
+    offset: [f32; 2],
+    kind: Kind,
+    read: &dyn Fn(usize) -> bool,
+    keep: &dyn Fn(usize, [f64; 4]) -> bool,
+    get: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let mut flats = assemble_inner(heads, subs, offset, &|i| read(i).then_some(false), keep, get, false, Some(kind))?;
+    flats.remove(&kind).ok_or_else(|| Error::Project(format!("the subterrains hold no {}", kind.name())))
 }
 
 /// `assemble` of every subterrain that lets creation numbers found twice through (what fixing them reads).
 pub(crate) fn assemble_twice_ok(heads: &Heads, subs: &[Subterrain], get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Flats> {
-    assemble_inner(heads, subs, [0.0, 0.0], &|_| Some(true), &|_| true, get, true)
+    assemble_inner(heads, subs, [0.0, 0.0], &|_| Some(true), &|_, _| true, get, true, None)
 }
 
+/// `near` gets the subterrain an entry is read from too; `only`: that kind alone, else every kind `heads` has.
+#[allow(clippy::too_many_arguments)]
 fn assemble_inner(
     heads: &Heads,
     subs: &[Subterrain],
     offset: [f32; 2],
     take: &dyn Fn(usize) -> Option<bool>,
-    near: &dyn Fn([f64; 4]) -> bool,
+    near: &dyn Fn(usize, [f64; 4]) -> bool,
     get: &dyn Fn(&str) -> Option<Vec<u8>>,
     twice_ok: bool,
+    only: Option<Kind>,
 ) -> Result<Flats> {
     let mut out = BTreeMap::new();
     let version = doodads_version(heads);
-    for kind in KINDS.into_iter().filter(|k| heads.has(*k)) {
+    for kind in KINDS.into_iter().filter(|k| heads.has(*k) && only.is_none_or(|o| o == *k)) {
         let mut per_list: Vec<Vec<Item>> = lists(kind).iter().map(|_| Vec::new()).collect();
         let mut seen: HashMap<u32, String> = HashMap::new();
         let listed = heads.twice.get(&kind);
@@ -728,7 +747,7 @@ fn assemble_inner(
             for (li, mut items) in read_sub(kind, &path, &bytes, version)?.into_iter().enumerate() {
                 if !whole {
                     let list = lists(kind)[li];
-                    items.retain(|it| area(kind, list, &it.entry, offset).is_ok_and(near));
+                    items.retain(|it| area(kind, list, &it.entry, offset).is_ok_and(|a| near(si, a)));
                 }
                 for item in &items {
                     if let SortKey::Number(n) = item.key {
