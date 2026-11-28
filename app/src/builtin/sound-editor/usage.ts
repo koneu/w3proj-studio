@@ -29,11 +29,16 @@ export async function readSoundUsageInput(w3: W3Api): Promise<SoundUsageInput> {
   const read = path ? await readTriggerFiles(w3.workspace, path, async () => parseTriggerData(await w3.game.readText("UI\\TriggerData.txt"))) : null;
   const triggers = read?.file ?? null;
   const custom = read?.custom ?? null;
+  const layout = read?.layout ?? null;
   const scripts: NonNullable<SoundUsageInput["scripts"]> = [];
   if (custom) {
-    scripts.push({ where: "Custom script header", text: custom.header });
-    const names = triggers ? textTriggers(triggers).map((t) => t.name) : [];
-    custom.texts.forEach((text, i) => scripts.push({ where: names[i] ? `Custom text of ${names[i]}` : `Custom text ${i + 1}`, text }));
+    // In the layout the header and the texts are files (a trigger's first line is its metadata): a use opens there.
+    scripts.push({ where: "Custom script header", text: custom.header, ...(layout?.headerFile ? { file: layout.headerFile } : {}) });
+    const items = triggers ? textTriggers(triggers) : [];
+    custom.texts.forEach((text, i) => {
+      const f = items[i] && layout ? layout.files[triggers!.items.indexOf(items[i])] : null;
+      scripts.push({ where: items[i]?.name ? `Custom text of ${items[i].name}` : `Custom text ${i + 1}`, text, ...(f ? { file: f, fileOffset: 1 } : {}) });
+    });
   }
   for (const f of ["map/war3map.j", "map/war3map.lua"]) {
     // Any encoding: an old map's script in its code page names its sounds all the same.
@@ -53,8 +58,9 @@ export async function findSoundUsages(w3: W3Api, name: string): Promise<number> 
   if (!uses.length) { void w3.window.showInfo(`The sound ${short} is not used by any trigger, script or region${note}.`); return 0; }
   const pick = await w3.window.quickPick(uses.map((u) => ({ label: describeUse(u), description: u.kind, value: u })), { placeholder: `${uses.length} use${uses.length === 1 ? "" : "s"} of ${short}${note}` });
   const u = pick?.value;
-  if (u?.kind === "trigger") await w3.commands.execute("w3.triggers.reveal", u.where).catch(() => undefined);
-  else if (u?.kind === "script" && u.where.startsWith("map/")) await w3.editors.open(u.where);
+  if (u?.kind === "trigger") await w3.commands.execute("w3.triggers.reveal", u.where, u.path ? { id: u.id, path: u.path } : undefined).catch(() => undefined);
+  else if (u?.kind === "script" && u.file) await w3.commands.execute("w3.text.revealLine", u.file, u.fileLine ?? 1).catch(() => undefined);
+  else if (u?.kind === "script" && u.where.startsWith("map/")) await w3.commands.execute("w3.text.revealLine", u.where, u.line ?? 1).catch(() => w3.editors.open(u.where));
   return uses.length;
 }
 

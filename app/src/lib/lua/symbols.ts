@@ -76,36 +76,114 @@ const VALUES = new Set(["math.huge", "math.maxinteger", "math.mininteger", "math
 /** Warcraft III's Lua leaves io out (the game's sandbox): offered, but said so. */
 const NOT_IN_GAME = new Set(["io"]);
 
-/** What a text declares: functions, with their parameters inside them, locals and globals. */
+/** Where a function ends: the first `end` at its own indentation after its header (or on the header's line
+ *  when it closes there). `ends` maps an indentation to the positions of the `end`s at it, ascending. */
+function closeOf(code: string, ends: Map<string, number[]>, indent: string, from: number): number {
+  const eol = code.indexOf("\n", from);
+  const line = code.slice(from, eol < 0 ? code.length : eol);
+  const same = /\bend\b/.exec(line);
+  if (same) return from + same.index + 3;
+  const list = ends.get(indent);
+  if (!list) return code.length;
+  let lo = 0, hi = list.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] < from) lo = mid + 1; else hi = mid; }
+  return lo < list.length ? list[lo] + 3 : code.length;
+}
+
+/** What a text declares: functions, with their parameters inside them, locals and globals. Table fields carry
+ *  the scope of the local table they belong to; `self` inside a method stands for the method's table. */
 export function luaDeclarations(text: string): JassSymbol[] {
   const out: JassSymbol[] = [];
   const seen = new Set<string>();
   const add = (s: JassSymbol) => { const key = `${s.name}@${s.scope?.[0] ?? ""}`; if (!seen.has(key)) { seen.add(key); out.push(s); } };
   // Comments and strings don't declare anything: blanked, keeping every offset.
   const code = text.replace(/--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (m) => m.replace(/[^\n]/g, " "));
+  const ends = new Map<string, number[]>();
+  for (const m of code.matchAll(/^([ \t]*)end\b/gm)) { const l = ends.get(m[1]); if (l) l.push(m.index + m[1].length); else ends.set(m[1], [m.index + m[1].length]); }
+  // Every function, named or not: its range, parameters and (for a method) its table.
+  interface Fn { from: number; to: number; params: string[]; owner?: string; parent?: Fn }
+  const fns: Fn[] = [];
+  const paramsOf = (list: string) => list.split(",").map((x) => x.trim()).filter((x) => /^[A-Za-z_]\w*$/.test(x));
+  const declare = (fn: Fn) => {
+    fns.push(fn);
+    const scope: [number, number] = [fn.from, fn.to];
+    for (const p of fn.params) add({ name: p, kind: "param", detail: p === "self" && fn.owner ? `parameter self (method of ${fn.owner})` : `parameter ${p}`, scope });
+  };
   for (const m of code.matchAll(/^([ \t]*)(local[ \t]+)?function[ \t]+([\w.:]+)[ \t]*\(([^)]*)\)/gm)) {
-    const at = m.index + m[0].indexOf(m[3]);
-    add({ name: m[3], kind: "function", detail: `function ${m[3]}(${m[4].trim()})`, at });
-    // Its body runs to the "end" at the function's own indentation.
-    const close = new RegExp(`^${m[1]}end\\b`, "m").exec(code.slice(m.index + m[0].length));
-    const scope: [number, number] = [m.index, close ? m.index + m[0].length + close.index + 3 : code.length];
-    for (const p of m[4].split(",").map((s) => s.trim()).filter((s) => /^[A-Za-z_]\w*$/.test(s))) add({ name: p, kind: "param", detail: `parameter ${p}`, scope });
+    const name = m[3];
+    add({ name, kind: "function", detail: `function ${name}(${m[4].trim()})`, at: m.index + m[0].indexOf(name) });
+    const params = paramsOf(m[4]);
+    const fn: Fn = { from: m.index, to: closeOf(code, ends, m[1], m.index + m[0].length), params };
+    const colon = name.lastIndexOf(":");
+    if (colon > 0) { fn.owner = name.slice(0, colon); fn.params = ["self", ...params]; }
+    else if (name.includes(".") && params[0] === "self") fn.owner = name.slice(0, name.lastIndexOf("."));
+    declare(fn);
   }
+  // Anonymous functions: `T.m = function(self) ... end` is a method of T.
+  for (const m of code.matchAll(/(?:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)[ \t]*=[ \t]*)?\bfunction[ \t]*\(([^)]*)\)/g)) {
+    const params = paramsOf(m[2]);
+    const lineStart = code.lastIndexOf("\n", m.index) + 1;
+    const indent = /^[ \t]*/.exec(code.slice(lineStart, m.index))![0];
+    const fn: Fn = { from: m.index, to: closeOf(code, ends, indent, m.index + m[0].length), params };
+    if (m[1] && params[0] === "self") fn.owner = m[1].slice(0, m[1].lastIndexOf("."));
+    declare(fn);
+  }
+  fns.sort((x, y) => x.from - y.from);
+  const open: Fn[] = [];
+  for (const f of fns) {
+    while (open.length && open[open.length - 1].to < f.from) open.pop();
+    f.parent = open[open.length - 1];
+    open.push(f);
+  }
+  // The innermost function around an offset (ascending offsets, a stack of open ones).
+  const stack: Fn[] = [];
+  let next = 0;
+  const innermost = (pos: number): Fn | undefined => {
+    while (next < fns.length && fns[next].from <= pos) stack.push(fns[next++]);
+    while (stack.length && stack[stack.length - 1].to < pos) stack.pop();
+    return stack[stack.length - 1];
+  };
+  // Locals by name, with the function they sit in (none: the file's top level).
+  const localsOf = new Map<string, { at: number; fn?: Fn }[]>();
+  const localAt: { name: string; at: number }[] = [];
   for (const m of code.matchAll(/^[ \t]*local[ \t]+(?!function\b)([A-Za-z_][\w \t,]*)/gm)) {
     let at = m.index + m[0].indexOf(m[1]);
     for (const name of m[1].split(",")) {
       const n = name.trim();
-      if (/^[A-Za-z_]\w*$/.test(n)) add({ name: n, kind: "local", detail: `local ${n}`, at: at + name.indexOf(n) });
+      if (/^[A-Za-z_]\w*$/.test(n)) { const pos = at + name.indexOf(n); add({ name: n, kind: "local", detail: `local ${n}`, at: pos }); localAt.push({ name: n, at: pos }); }
       at += name.length + 1;
     }
   }
+  for (const l of localAt) { const fn = innermost(l.at); const list = localsOf.get(l.name); const e = { at: l.at, fn }; if (list) list.push(e); else localsOf.set(l.name, [e]); }
+  stack.length = 0; next = 0;
   for (const m of code.matchAll(/^([A-Za-z_]\w*)[ \t]*=[^=]/gm)) add({ name: m[1], kind: "global", detail: `global ${m[1]}`, at: m.index });
   // Table fields: `t.x = 1`, `a.b.c = 2` (also indented, e.g. `self.x = 1` in a function). A field a function
   // declaration already named keeps that declaration.
   for (const m of code.matchAll(/^[ \t]*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)[ \t]*=[^=]/gm)) {
-    add({ name: m[1], kind: "global", detail: `field ${m[1]}`, at: m.index + m[0].indexOf(m[1]) });
+    const at = m.index + m[0].indexOf(m[1]);
+    const dot = m[1].indexOf(".");
+    const root = m[1].slice(0, dot);
+    const fn = innermost(at);
+    // The root is a parameter of an enclosing function, or a local declared in one: the field lives there only.
+    let scope: [number, number] | undefined;
+    let owner: string | undefined;
+    for (let f: Fn | undefined = fn; f; f = f.parent) {
+      if (f.params.includes(root)) { scope = [f.from, f.to]; owner = root === "self" ? f.owner : undefined; break; }
+      const hit = localsOf.get(root)?.some((l) => l.fn === f && l.at < at);
+      if (hit) { scope = [f.from, f.to]; break; }
+    }
+    if (owner) add({ name: `${owner}${m[1].slice(dot)}`, kind: "global", detail: `field ${owner}${m[1].slice(dot)}`, at });
+    else add({ name: m[1], kind: "global", detail: `field ${m[1]}`, at, ...(scope ? { scope } : {}) });
   }
   return out;
+}
+
+/** `self` (or `self.a`) inside a method stands for the method's table: the base with that table's name, as
+ *  the symbols visible there say; the base itself elsewhere. */
+export function luaResolveSelf(visibleSymbols: { name: string; kind: string; detail: string }[], base: string): string {
+  if (base !== "self" && !base.startsWith("self.")) return base;
+  const owner = visibleSymbols.find((s) => s.name === "self" && s.kind === "param")?.detail.match(/method of (\S+)\)/)?.[1];
+  return owner ? owner + base.slice(4) : base;
 }
 
 /** The dotted name under `pos` in Lua text, up to the end of the part the cursor is on: `math.floor` for a

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { emptyEnv } from "../jass/check";
-import { luaDeclarations, luaDottedAt, luaMemberBase, luaMembers, luaSpot, luaSymbols } from "./symbols";
+import { luaDeclarations, luaDottedAt, luaMemberBase, luaMembers, luaResolveSelf, luaSpot, luaSymbols } from "./symbols";
 
 test("members after a table's name: math.fl offers floor, a text's tables their functions", () => {
   assert.equal(luaMemberBase("local x = math.fl"), "math");
@@ -116,4 +116,28 @@ test("hover name: the dotted name up to the part under the mouse", () => {
   // The declarations carry what hover shows for it.
   const sym = luaSymbols(emptyEnv(), text).find((s) => s.name === "math.floor");
   assert.equal(sym?.detail, "Lua: math.floor");
+});
+
+test("table fields respect scope: a local table's fields only in its function, self in a method is its table", () => {
+  const text = [
+    "G = {}", "G.g = 1", "local top = {}", "top.t = 1",
+    "function one()", "  local t = {}", "  t.a = 1", "  local function inner()", "    t.b = 2", "  end", "end",
+    "function two(t)", "  t.c = 3", "end",
+    "function three()", "  local t = {}", "  t.d = 4", "end",
+    "function G:m()", "  self.x = 1", "  self.y = 2", "end",
+    "G.run = function(self)", "  self.z = 3", "end", ""].join("\n");
+  const symbols = luaSymbols(emptyEnv(), text);
+  const at = (needle: string) => text.indexOf(needle);
+  const vis = (pos: number) => symbols.filter((s) => !s.scope || (pos >= s.scope[0] && pos <= s.scope[1]));
+  const names = (pos: number, base: string) => luaMembers(vis(pos), luaResolveSelf(vis(pos), base)).map((m) => m.name).sort();
+  assert.deepEqual(names(at("t.a = 1"), "t"), ["a", "b"]);
+  assert.deepEqual(names(at("t.b = 2"), "t"), ["a", "b"]); // a nested function sees it
+  assert.deepEqual(names(at("t.c = 3"), "t"), ["c"]);
+  assert.deepEqual(names(at("t.d = 4"), "t"), ["d"]);
+  assert.deepEqual(names(at("G.g = 1"), "t"), []); // outside any function
+  assert.deepEqual(names(at("G.g = 1"), "top"), ["t"]); // a top-level local: everywhere
+  assert.deepEqual(names(at("G.g = 1"), "G"), ["g", "m", "run", "x", "y", "z"]);
+  assert.deepEqual(names(at("self.x = 1"), "self"), ["g", "m", "run", "x", "y", "z"]);
+  assert.deepEqual(names(at("self.z = 3"), "self"), ["g", "m", "run", "x", "y", "z"]);
+  assert.deepEqual(names(at("t.c = 3"), "self"), []); // not in a method
 });
