@@ -11080,6 +11080,30 @@ async function typedFieldSave(page, found) {
     await until("the redone speed", async () => (await speedShown()) === "432", 5000).catch(async () => fail(`Redo after the undo shows Max Unit Speed ${lit(await speedShown())}, not 432`));
     if (await dirty(miscPath)) fail("Redo back to the saved Gameplay Constants left the tab unsaved");
 
+    // A number list is rows: add, type, reorder, save; the file keeps the World Editor's text (game-settings/numlist.ts).
+    const upkeep = `[...document.querySelectorAll(".gs-row")].find((r) => r.title.startsWith("Misc › UpkeepUsage "))`;
+    const upkeepOnDisk = () => (/^UpkeepUsage=(.*?)\r?$/m.exec(misc()) ?? [])[1];
+    await until("the Upkeep rows", () => mark(`${upkeep}?.querySelector(".gs-numlist > button")`), 20000);
+    await hands.click("[data-smoke=typed]");
+    await typeAndSave("the first upkeep number", `${upkeep}?.querySelector(".gs-numrow input")`, "200", miscPath);
+    await until("one upkeep number saved", () => upkeepOnDisk() === "200", 5000).catch(() => fail(`one upkeep number saved as ${lit(upkeepOnDisk())}, not 200`));
+    await settled(page);
+    await until("the Upkeep add button", () => mark(`${upkeep}?.querySelector(".gs-numlist > button")`), 20000);
+    await hands.click("[data-smoke=typed]");
+    await typeAndSave("the second upkeep number", `[...${upkeep}.querySelectorAll(".gs-numrow input")][1]`, "250", miscPath);
+    await until("two upkeep numbers saved", () => upkeepOnDisk() === "200,250", 5000).catch(() => fail(`two upkeep numbers saved as ${lit(upkeepOnDisk())}, not 200,250`));
+    await settled(page);
+    await until("the second row's up button", () => mark(`[...${upkeep}.querySelectorAll(".gs-numrow")][1]?.querySelector("button[title='Move up']")`), 20000);
+    await hands.click("[data-smoke=typed]");
+    await settled(page);
+    await hands.chord("Ctrl+S");
+    await until("the reordered list saved", () => upkeepOnDisk() === "250,200", 5000).catch(() => fail(`the reordered upkeep list saved as ${lit(upkeepOnDisk())}, not 250,200`));
+    // A number over the field's range (300) isn't stored: the file keeps the last valid list.
+    await typeAndSave("an upkeep number over 300", `${upkeep}?.querySelector(".gs-numrow input")`, "999");
+    await settled(page);
+    if (upkeepOnDisk() !== "250,200") fail(`999 as an upkeep number (the range ends at 300) saved ${lit(upkeepOnDisk())}`);
+    if (!(await page.evaluate(`!!(${upkeep})?.querySelector(".gs-numrow input.invalid")`))) fail("999 as an upkeep number isn't marked as invalid");
+
     // ---- The Sound Editor: a sound's volume ----
     const w3s = "map/war3map.w3s.json";
     await page.evaluate(`w3.editors.closeAll()`);
