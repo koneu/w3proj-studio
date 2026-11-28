@@ -153,6 +153,21 @@ test("missing Map Properties art opens Map Properties at its section", async () 
   ]);
 });
 
+test("Game Interface art: the game's key types say which values are files; a tile list of an extended editor is none", async () => {
+  const slk = `ID;P\nC;X1;Y1;K"field"\nC;X2;Y1;K"type"\nC;Y2;X1;K"IdleArt"\nC;Y2;X2;K"icon"\nC;Y3;X1;K"TileList"\nC;Y3;X2;K"string"\nE\n`;
+  const files = { "map/war3mapSkin.txt": "[CustomSkin]\nIdleArt=ReplaceableTextures\\Missing\nTileList=Tiles\\Custom.tga,Tiles\\Other.blp\n" };
+  const run2 = async (f: Record<string, string>, meta: boolean) => {
+    const w3 = app(f);
+    w3.game.readText = async (p: string) => { if (meta && p.includes("SkinMetaData")) return slk; throw new Error(`no ${p}`); };
+    return mapChecks(w3, () => new RunScope(w3)).find((c) => c.id === "interfaceArt")!.run();
+  };
+  const typed = await run2(files, true);
+  assert.deepEqual(typed.map((p) => p.location), ["Game Interface › CustomSkin › idleart"], "an icon without extension is checked, the string-typed list is not");
+  // Control: without the table the extension decides, and the tile list is reported.
+  const plain = await run2(files, false);
+  assert.deepEqual(plain.map((p) => p.location), ["Game Interface › CustomSkin › tilelist", "Game Interface › CustomSkin › tilelist"]);
+});
+
 test("terrain tiles: a cliff type the game lacks is an error when a corner uses it, nothing when none does; a list past 15 entries is a warning", async () => {
   const SLK = (id: string, rows: string[]) => `ID;P\nC;X1;Y1;K"${id}"\n${rows.map((r, i) => `C;Y${i + 2};X1;K"${r}"`).join("\n")}\nE\n`;
   const corner = (cliffTexture: number) => ({ height: 0, water: 0, texture: 0, variation: 0, cliffVariation: 0, cliffTexture, layer: 2, ramp: false, blight: false, hasWater: false, boundary: false, rawHeight: 0, rawWater: 0, texExtra: 0 });

@@ -22,21 +22,58 @@ function pattern(path: string): RegExp {
   return new RegExp(`(?<![\\w\\\\/.-])${body}${end}(?![\\w.])`, "gi");
 }
 
+/** Where a bare model name (no folder, no extension: "Hero") counts: only as the whole value of a model-typed field.
+ *  `modelFields`: the ids of the object data fields whose type is a model ("umdl", "dfil", …), lower case. */
+export interface RefOptions { modelFields?: ReadonlySet<string> }
+
+/** The two places a whole field value stands: object data JSON (a mod's "field" then its "value") and INI-style text. */
+function bareForms(from: string, opts?: RefOptions): { re: RegExp; sep: string }[] {
+  if (!opts?.modelFields?.size || !MODEL.test(from) || /[\\/]/.test(from)) return [];
+  const name = from.replace(MODEL, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ids = [...opts.modelFields].map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return [
+    { re: new RegExp(`("field"\\s*:\\s*"(?:${ids})"[^{}]*?"value"\\s*:\\s*")${name}(")`, "gi"), sep: "\\\\" },
+    { re: new RegExp(`(^[ \\t]*(?:${ids})[ \\t]*=[ \\t]*)${name}([ \\t]*$)`, "gim"), sep: "\\" },
+  ];
+}
+
 /** Number of references to `from` in a text. */
-export function countPathRefs(text: string, from: string): number {
-  return text.match(pattern(from))?.length ?? 0;
+export function countPathRefs(text: string, from: string, opts?: RefOptions): number {
+  return (text.match(pattern(from))?.length ?? 0) + bareForms(from, opts).reduce((n, f) => n + (text.match(f.re)?.length ?? 0), 0);
 }
 
 /** The text with every reference to `from` changed to `to` (in the reference's separator
  *  style; a model keeps the extension it was referenced with, or stays without one). */
-export function replacePathRefs(text: string, from: string, to: string): string {
+export function replacePathRefs(text: string, from: string, to: string, opts?: RefOptions): string {
   const model = MODEL.test(from) && MODEL.test(to);
+  if (model) {
+    for (const f of bareForms(from, opts)) text = text.replace(f.re, (_m, pre: string, post: string) => pre + to.replace(MODEL, "").split(/[\\/]/).join(f.sep) + post);
+  }
   return text.replace(pattern(from), (...m: unknown[]) => {
     const groups = (m.slice(1, -2) as (string | undefined)[]).filter((g) => g !== undefined);
     const sep = groups.find((g) => g === "\\\\" || g === "\\" || g === "/") ?? "\\";
     const target = model ? to.replace(MODEL, "") + (groups.find((g) => MODEL.test(g)) ?? "") : to;
     return target.split(/[\\/]/).join(sep);
   });
+}
+
+/** Lines (1-based) of a script (JASS or Lua) that seem to build the path of `from` by joining pieces, which isn't
+ *  followed: a line with no whole reference, a `+` (JASS) or `..` (Lua) next to a string literal that holds the path's
+ *  folder or its name without extension. A guess that errs toward listing; the lines are only shown. */
+export function builtPathLines(text: string, from: string): number[] {
+  const flat = (s: string) => s.replace(/\\\\|\//g, "\\").toLowerCase();
+  const stem = flat(from.replace(/\.[^.\\/]*$/, ""));
+  const slash = stem.lastIndexOf("\\");
+  const folder = slash > 0 ? stem.slice(0, slash + 1) : "";
+  const out: number[] = [];
+  text.split(/\r\n|\r|\n/).forEach((line, i) => {
+    if (!/\+|\.\./.test(line) || countPathRefs(line, from) > 0) return;
+    for (const m of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+      const lit = flat(m[1]);
+      if (lit && (lit.includes(stem) || (folder && lit.includes(folder)))) { out.push(i + 1); return; }
+    }
+  });
+  return out;
 }
 
 /** The same archive path (case and separators aside; models with either extension). */

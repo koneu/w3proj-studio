@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countPathRefs, mentionedPaths, replacePathRefs, samePathRef } from "./pathrefs";
+import { builtPathLines, countPathRefs, mentionedPaths, replacePathRefs, samePathRef } from "./pathrefs";
 
 test("JSON (escaped backslashes), keeping the reference's case of the rest", () => {
   const json = '{"field":"umdl","value":"war3mapImported\\\\Hero.mdl"},{"field":"uico","value":"War3mapImported\\\\BTNHero.blp"}';
@@ -53,4 +53,29 @@ test("mentionedPaths: whole references, the path without its extension, never th
   assert.deepEqual([...mentionedPaths(json, paths)].sort(), ["war3mapImported\\Hero.mdx", "war3mapImported\\fx\\Boom.blp"].sort());
   assert.deepEqual([...mentionedPaths(json, paths, "war3mapImported\\Hero.mdx")], ["war3mapImported\\fx\\Boom.blp"], "its own file doesn't count for an import");
   assert.deepEqual([...mentionedPaths("nothing here", paths)], []);
+});
+
+test("a bare model name counts only as the whole value of a model-typed field", () => {
+  const opts = { modelFields: new Set(["umdl", "dfil"]) };
+  const json = '{"mods":[{"field":"umdl","type":"string","level":0,"data":0,"value":"Hero"},{"field":"unam","type":"string","level":0,"data":0,"value":"Hero"},{"field":"dfil","value":"Hero 2"}]}';
+  assert.equal(countPathRefs(json, "Hero.mdx", opts), 1);
+  assert.equal(replacePathRefs(json, "Hero.mdx", "Units\\Knight.mdx", opts),
+    '{"mods":[{"field":"umdl","type":"string","level":0,"data":0,"value":"Units\\\\Knight"},{"field":"unam","type":"string","level":0,"data":0,"value":"Hero"},{"field":"dfil","value":"Hero 2"}]}');
+  // INI lines: the key decides; free text and other keys stay.
+  assert.equal(replacePathRefs("dfil=Hero\r\nTip=Hero\r\nText=the dfil=Hero", "Hero.mdx", "Fx\\Box.mdx", opts), "dfil=Fx\\Box\r\nTip=Hero\r\nText=the dfil=Hero");
+  // Controls: without the field list, or for a path with a folder, nothing new is found.
+  assert.equal(countPathRefs(json, "Hero.mdx"), 0);
+  assert.equal(countPathRefs('{"field":"umdl","value":"Other\\\\Hero"}', "Hero.mdx", opts), 0);
+});
+
+test("scripts: lines that build the path from pieces are listed, whole literals are not", () => {
+  const jass = [
+    'call AddSpecialEffect("war3mapImported\\\\fx\\\\Boom.mdx", x, y)',
+    'call AddSpecialEffect("war3mapImported\\\\fx\\\\" + name + ".mdx", x, y)',
+    'set s = "war3mapImported\\\\fx\\\\Boom" + suffix',
+    'local p = "war3mapImported\\\\fx\\\\" .. name',
+    'call Display("Boom" + "now")',
+  ].join("\n");
+  assert.deepEqual(builtPathLines(jass, "war3mapImported\\fx\\Boom.mdx"), [2, 4]); // line 3 holds the whole model path without extension: that one is updated
+  assert.deepEqual(builtPathLines(jass, "Other\\Thing.mdx"), []);
 });
