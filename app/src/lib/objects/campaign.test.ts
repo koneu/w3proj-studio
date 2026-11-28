@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { W3Api } from "../../extensions/api";
-import { isCampaignObjectFile, readCampaignObjects } from "./campaign";
+import { isCampaignObjectFile, readCampaignMisc, readCampaignObjects } from "./campaign";
 import { isScriptInput } from "../script/guard";
 
 /** The app's API over a campaign folder's files: a value of null is there but unreadable. */
@@ -61,4 +61,10 @@ test("the map script's inputs: a chapter's campaign's unit, item, ability and de
   assert.ok(!isScriptInput("/c/map/war3campaign.w3u.json", undefined), "not a chapter");
   assert.ok(!isScriptInput("/d/map/war3campaign.w3u.json", "/c"), "another campaign's");
   assert.ok(isScriptInput("map/war3map.w3u.json", undefined), "the map's own as before");
+});
+
+test("a campaign's Gameplay Constants: the file's text, none when absent, an error when unreadable", async () => {
+  assert.equal(await readCampaignMisc(disk({ "/c/map/war3campaignMisc.txt": "[Misc]\nMaxHeroLevel=30\n" }), "/c"), "[Misc]\nMaxHeroLevel=30\n");
+  assert.equal(await readCampaignMisc(disk({}), "/c"), null, "absent: sets nothing");
+  await assert.rejects(readCampaignMisc(disk({ "/c/map/war3campaignMisc.txt": null }), "/c"), /can't be read/, "unreadable is not absent");
 });

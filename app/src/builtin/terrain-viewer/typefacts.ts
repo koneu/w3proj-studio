@@ -7,7 +7,7 @@ import type { W3Api } from "../../extensions/api";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { loadKind } from "../../lib/objects/metadata";
 import { ABILITY_FUNC_FILES, abilityOrders, specialUnits, type ObjectFile } from "../../lib/script/objects";
-import { findCampaign, readCampaignObjects } from "../../lib/objects/campaign";
+import { findCampaign, readCampaignMisc, readCampaignObjects } from "../../lib/objects/campaign";
 import { objectMods, readMapJson } from "./pathmap";
 import { startGoldOf, type GoldObjectFile } from "./placement";
 import type { SkillInfo, TypeFacts } from "./unitprops";
@@ -79,11 +79,12 @@ export function typeFacts(id: string, kind: string, d: FactsData): TypeFacts {
   return facts;
 }
 
-/** The gameplay constants the panel uses: the map's own over the game's. */
-export function heroConstants(gameMisc: string, mapMisc: string | null): HeroConstants {
+/** The gameplay constants the panel uses: the map's own over its campaign's (a chapter map's) over the game's. */
+export function heroConstants(gameMisc: string, mapMisc: string | null, campaignMisc: string | null = null): HeroConstants {
   const game = parseIni(gameMisc).get("Misc"), map = mapMisc ? parseIni(mapMisc).get("Misc") : undefined;
+  const camp = campaignMisc ? parseIni(campaignMisc).get("Misc") : undefined;
   const get = (k: string, or: number) => {
-    const v = Number(map?.get(k) ?? game?.get(k));
+    const v = Number(map?.get(k) ?? camp?.get(k) ?? game?.get(k));
     return Number.isFinite(v) && v > 0 ? v : or;
   };
   return { maxHeroLevel: Math.floor(get("maxherolevel", 10)), levelSkip: Math.floor(get("heroabilitylevelskip", 2)), hpPerStr: get("strhitpointbonus", 25), manaPerInt: get("intmanabonus", 15) };
@@ -104,6 +105,9 @@ export async function loadFactsData(w3: W3Api): Promise<FactsData> {
   const orders = abilityOrders(await Promise.all(ABILITY_FUNC_FILES.map((f) => w3.game.readText(f).then(parseIni).catch(() => new Map()))));
   const files = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
   const mapMisc = files.has("map/war3mapmisc.txt") ? await w3.workspace.readText("map/war3mapMisc.txt").catch(() => null) : null;
+  // A chapter map's campaign sets constants under the map's own (throws when that can't be told or read).
+  const campaign = await findCampaign(w3);
+  const campaignMisc = campaign ? await readCampaignMisc(w3, campaign) : null;
   const codes = new Map(abilityRows.map((r) => [r.alias, r.code || r.alias]));
   const mods = mergeMods(unitMods, skinMods);
   const value = (kind: typeof units, own: typeof mods, id: string, field: string, level: number) => {
@@ -120,7 +124,7 @@ export async function loadFactsData(w3: W3Api): Promise<FactsData> {
     abilityCode: (id) => { const base = abilityMods.get(id)?.base ?? id; return codes.get(base) ?? base; },
     abilityBase: (id) => abilityMods.get(id)?.base ?? id,
     goldMines: special.goldMines, waygates: special.waygates, toggleable: new Set(orders.keys()),
-    ...heroConstants(gameMisc, mapMisc),
+    ...heroConstants(gameMisc, mapMisc, campaignMisc),
   };
 }
 

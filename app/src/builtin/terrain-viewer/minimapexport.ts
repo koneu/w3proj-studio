@@ -38,6 +38,10 @@ export const DEFAULT_EXPORT: ExportOptions = {
   terrain: true, water: true, blight: false, pathing: false, doodads: true, units: false, regions: false, icons: false, playableOnly: true, size: 256, smooth: true,
 };
 
+/** What the minimap panel draws: Export Minimap's defaults with units, preview icons and blight on (the panel shows the
+ *  whole picture of the playable area, blighted ground included). */
+export const PANEL_EXPORT: ExportOptions = { ...DEFAULT_EXPORT, units: true, icons: true, blight: true, playableOnly: true };
+
 /** What the picture is made of, from the open terrain editor. */
 export interface ExportSource {
   /** The margins, the ground's and water's colours, the doodads with a minimap colour (minimapgen's minimapBase). */

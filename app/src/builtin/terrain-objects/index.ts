@@ -350,7 +350,8 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
         return null;
       });
       const groups = (info?.unitTables ?? []).map((g) => ({ ...g, name: strings(g.name) }));
-      const spec = await askRandom(ed.host, groups, lastRandom);
+      const objects = await w3.services.get<ObjectsService>(OBJECTS_SERVICE);
+      const spec = await askRandom(ed.host, groups, lastRandom, (title, kinds) => objects.pick(ed.host, { title, kinds }).then((r) => (r ? { id: r.id, label: r.label ?? r.name } : undefined)));
       if (spec) {
         lastRandom = spec;
         const id = RANDOM_IDS[spec.what];

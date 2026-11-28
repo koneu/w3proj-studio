@@ -13,8 +13,9 @@ import { parseIni } from "../formats/text";
 export const LIMIT_CONSTANTS = ["MaxUnitSpeed", "MinUnitSpeed", "MaxBldgSpeed", "MinBldgSpeed"] as const;
 export type LimitConstant = (typeof LIMIT_CONSTANTS)[number];
 
-/** A constant's value and where it comes from: the map's war3mapMisc.txt, or the game's files. */
-export interface ConstantValue { value: number; from: "map" | "game" }
+/** A constant's value and where it comes from: the map's war3mapMisc.txt, its campaign's war3campaignMisc.txt, or the
+ *  game's files. */
+export interface ConstantValue { value: number; from: "map" | "campaign" | "game" }
 /** The constants as the map has them. A constant missing here isn't known (the map's value isn't a number, or
  *  the game's files couldn't be read): nothing is said about it then. */
 export type GameplayLimits = Partial<Record<LimitConstant, ConstantValue>>;
@@ -37,12 +38,13 @@ const numberOf = (raw: string) => {
   return Number.isFinite(n) ? n : undefined;
 };
 
-/** The effective constants: the map's war3mapMisc.txt first (`map`, null when the map has none), then the game's
+/** The effective constants: the map's war3mapMisc.txt first (`map`, null when the map has none), then its campaign's
+ *  (`campaign`, a chapter map's; null when there is none), then the game's
  *  files in the order given (the first that has a value wins, as for the Gameplay Constants editor: MiscGame.txt,
  *  then MiscData.txt). A value the map sets but that isn't a number leaves the constant unknown: what the game
  *  makes of it isn't known, and the game's default would be a guess. */
-export function readGameplayLimits(map: string | null, game: readonly string[]): GameplayLimits {
-  const own = misc(map), defaults = game.map(misc);
+export function readGameplayLimits(map: string | null, game: readonly string[], campaign: string | null = null): GameplayLimits {
+  const own = misc(map), camp = misc(campaign), defaults = game.map(misc);
   const out: GameplayLimits = {};
   for (const name of LIMIT_CONSTANTS) {
     const key = name.toLowerCase();
@@ -50,6 +52,12 @@ export function readGameplayLimits(map: string | null, game: readonly string[]):
     if (mine !== undefined) {
       const value = numberOf(mine);
       if (value !== undefined) out[name] = { value, from: "map" };
+      continue;
+    }
+    const theirs = camp?.get(key);
+    if (theirs !== undefined) {
+      const value = numberOf(theirs);
+      if (value !== undefined) out[name] = { value, from: "campaign" };
       continue;
     }
     for (const d of defaults) {
@@ -84,7 +92,7 @@ export function constantWarning(field: string, value: number | string, set: bool
     if (o && Number.isFinite(n) && n > 0) return { value: n, setByMap: o.set, says: `the unit's Speed ${own === "umas" ? "Maximum" : "Minimum"} (${own})` };
     const c = limits[constant];
     if (!c) return null;
-    return { value: c.value, setByMap: c.from === "map", says: `Gameplay Constants: ${LABELS[constant]}, ${c.from === "map" ? "set by this map" : "the game's default"}` };
+    return { value: c.value, setByMap: c.from !== "game", says: `Gameplay Constants: ${LABELS[constant]}, ${c.from === "map" ? "set by this map" : c.from === "campaign" ? "set by this map's campaign" : "the game's default"}` };
   };
   const max = side("umas", building ? "MaxBldgSpeed" : "MaxUnitSpeed");
   if (max && speed > max.value) {

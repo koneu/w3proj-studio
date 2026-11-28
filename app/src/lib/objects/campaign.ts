@@ -66,3 +66,14 @@ export function isCampaignObjectFile(path: string, campaign: string | undefined)
   const base = campaign.replace(/\\/g, "/").replace(/\/+$/, "");
   return /^[a-z]:/i.test(base) ? dir.toLowerCase() === base.toLowerCase() : dir === base;
 }
+
+/** A campaign's Gameplay Constants (map/war3campaignMisc.txt in the campaign project), which its chapter maps use
+ *  under their own war3mapMisc.txt and over the game's. Null when the campaign has none; throws, naming it, when
+ *  it's there but can't be read (an unreadable file must not pass for one that sets nothing). */
+export async function readCampaignMisc(w3: W3Api, campaign: string): Promise<string | null> {
+  const path = joinPath(campaign, "map/war3campaignMisc.txt");
+  try { return await w3.workspace.readText(path); } catch (e) {
+    if (isNotFoundError(e)) return null;
+    throw new Error(`${path} is there but can't be read (${e instanceof Error ? e.message : String(e)}).`);
+  }
+}
