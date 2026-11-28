@@ -47,7 +47,7 @@ export const isAbsolute = (p: string) => /^[a-z]:[\\/]/i.test(p) || /^[\\/]{2}/.
 
 /** A map file's JSON document ("map/x.json"), also from the raw file of older projects. */
 export { readMapDoc };
-const capped = (list: Problem[], what: string): Problem[] =>
+export const capped = (list: Problem[], what: string): Problem[] =>
   list.length > LIMIT ? [...list.slice(0, LIMIT), { severity: "warning", message: `… and ${list.length - LIMIT} more ${what}` }] : list;
 
 /** A kind's object files: the map's and the campaign's, each with its skin file. */
