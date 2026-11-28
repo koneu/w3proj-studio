@@ -510,6 +510,12 @@ enum Cmd {
         /// still gives the same bytes. Without it the map has one entry fewer (the game loads it either way).
         #[arg(long)]
         attributes: bool,
+        /// List every language's string table (`_Locales\deDE.w3mod\war3map.wts`, a campaign's war3campaign.wts) that
+        /// the import list doesn't name in the packed map's import list (flags 21), so a World Editor save keeps it (its
+        /// save drops a file the list doesn't name); the project's own war3map.imp stays as it is. Off by default:
+        /// Blizzard's maps don't list theirs. w3proj.toml `[pack] list_locale_tables = true` does the same.
+        #[arg(long)]
+        list_locale_tables: bool,
         /// Pack pathing, shadows and the minimap as they are, even when the terrain or doodads
         /// changed since they were made (the app makes them again a moment after an edit).
         #[arg(long)]
@@ -1005,7 +1011,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("  kept the project's {s}: only its export header changed");
             }
         }
-        Cmd::Pack { project, output, keep_unused_strings, attributes, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
+        Cmd::Pack { project, output, keep_unused_strings, attributes, list_locale_tables, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
             check_trigger_data(&trigger_data)?;
             check_derived(&project, force_stale, allow_terrain_only_derived)?;
             // The placed objects as the app's Pack Map leaves them, before the script reads them.
@@ -1033,7 +1039,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             check_script(&project, allow_stale_script)?;
             // The game's TriggerData (read only for a project with map/triggers/) checks the GUI functions.
             let codecs = with_trigger_data(Registry::for_project(&project, &extra)?, &lazy_game(&game), &trigger_data);
-            let options = w3proj::PackOptions { prune: !keep_unused_strings, attributes };
+            let options = w3proj::PackOptions { prune: !keep_unused_strings, attributes, list_locale_tables };
             let r = w3proj::pack_with(&project, output.as_deref(), &codecs, options)
                 .with_context(|| format!("packing {}", project.display()))?;
             if let Some(s) = &r.strings {
@@ -1047,6 +1053,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 if !s.dropped.is_empty() {
                     println!("left {} unused string(s) out of war3map.wts: {}", s.dropped.len(), list(&s.dropped));
                 }
+            }
+            for t in &r.listed_locale_tables {
+                println!("listed a language's string table in the packed import list: {t}");
             }
             for w in &r.warnings {
                 eprintln!("warning: {w}");
