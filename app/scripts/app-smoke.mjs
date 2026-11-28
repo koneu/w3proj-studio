@@ -9345,6 +9345,63 @@ async function workbenchState(page, found) {
       if (Math.abs((await page.evaluate(width)) - before) > 2) fail(`a double click didn't put the default width back (${await page.evaluate(width)}, default ${before})`);
     }
 
+    // ---- 2b. The terrain camera, the side bar, the Import Manager's place: closed with the project, back on reopen ----
+    {
+      const T = "map/war3map.w3e.txt";
+      const cam = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(${lit(T)})?.state().camera ?? null)()`);
+      const near = (a, b) => a && b && Math.abs(a.distance - b.distance) < 1 && Math.abs(a.yaw - b.yaw) < 1e-3 && Math.abs(a.pitch - b.pitch) < 1e-3 && a.target.every((n, i) => Math.abs(n - b.target[i]) < 1);
+      const reopen = async (between) => {
+        const root = await page.evaluate(`w3.workspace.project().root`);
+        await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.close(); })()`);
+        await between();
+        await page.evaluate(`w3.workspace.open(${lit(root)})`);
+        await settled(page);
+      };
+      await page.evaluate(`w3.editors.open(${lit(T)})`);
+      await until("the terrain camera", async () => !!(await cam()), 30000);
+      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(${lit(T)})(1000, 500))()`);
+      for (let i = 0; i < 4; i++) await page.evaluate(`w3.commands.execute("w3.terrain.camera.zoomIn")`);
+      const moved = await cam();
+      // The side bar: another container, 333 wide, its first view collapsed, scrolled.
+      const side = await page.evaluate(`(() => { const v = w3Workbench.views; const c = v.containers.find((c) => c.id !== "explorer" && [...v.views.values()].some((x) => x.contribution.container === c.id)); return c?.id ?? null; })()`);
+      if (!side) fail("no second view container to remember");
+      else {
+        await page.evaluate(`(async () => { const v = w3Workbench.views; await v.showContainer(${lit(side)}); v.sidebar.style.width = "333px";
+          v.sidebar.querySelector(".view-header").click(); const spacer = document.createElement("div"); spacer.style.cssText = "height: 4000px; flex: none"; v.sidebar.append(spacer); v.sidebar.scrollTop = 500; })()`);
+        const layoutKey = `"w3.layout:" + ${storeKey}.slice("w3.openEditors:".length)`;
+        await soon(() => page.evaluate(`JSON.parse(localStorage.getItem(${layoutKey}) ?? "null")?.scroll?.[${lit(side)}] === 500`), 5000);
+        const keptLayout = await page.evaluate(`JSON.parse(localStorage.getItem(${layoutKey}) ?? "null")`);
+        if (keptLayout?.container !== side || keptLayout?.width !== 333 || !keptLayout?.collapsed?.length || keptLayout?.scroll?.[side] !== 500) fail(`the side bar stored ${lit(keptLayout)}`);
+        await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+        await until("the Import Manager", () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.providerId === "w3.importManager" && typeof t.instance?.viewState?.().scroll === "number")`), 20000)
+          .catch(() => fail("the Import Manager doesn't give its list's place as a view state"));
+        await page.evaluate(`w3.editors.open(${lit(T)})`);
+        await until("the terrain tab active", () => page.evaluate(`w3.editors.activePath() === ${lit(T)}`), 20000);
+        // Another camera in the storage, as if the last session had left it there: it must win over this session's.
+        const other = { target: [300, 200, 0], distance: 2600, yaw: 1.2, pitch: 0.9 };
+        // The key as the open project has it: the project is closed when the camera is put in the storage.
+        const key = await page.evaluate(storeKey);
+        await reopen(async () => {
+          await page.evaluate(`(() => { const s = JSON.parse(localStorage.getItem(${lit(key)})); s.tabs = s.tabs.map((t) => t.path === ${lit(T)} ? { ...t, view: { camera: ${lit(other)} } } : t); s.active = ${lit(T)}; localStorage.setItem(${lit(key)}, JSON.stringify(s)); })()`);
+          // The side bar changed while no project is open: that isn't remembered, and the project's own comes back.
+          await page.evaluate(`(async () => { const v = w3Workbench.views; await v.showContainer("explorer"); v.sidebar.style.width = "200px"; })()`);
+        });
+        await until("the terrain camera back", async () => !!(await cam()), 30000);
+        const back = await cam();
+        if (!near(back, { ...other, target: other.target })) fail(`the terrain camera came back as ${lit(back)}, not ${lit(other)}`);
+        if (near(back, moved)) fail("the terrain camera is the one of the same session, not the stored one");
+        const layout = await page.evaluate(`(() => { const v = w3Workbench.views; return { ...v.layout(), shown: !v.sidebar.hidden }; })()`);
+        if (layout.container !== side) fail(`the side bar shows ${layout.container}, not ${side}`);
+        if (layout.width !== 333) fail(`the side bar is ${layout.width} wide, not 333`);
+        if (!layout.collapsed.length) fail("the collapsed view came back open");
+        if (!layout.shown) fail("the side bar came back hidden");
+        const wasOpen = await page.evaluate(`w3Workbench.editors.tabs.some((t) => t.path === ${lit(T)})`);
+        if (!wasOpen) fail("the terrain tab didn't come back");
+        await page.evaluate(`(() => { const v = w3Workbench.views; for (const x of v.views.values()) x.collapsed = false; })()`);
+        await page.evaluate(`w3Workbench.views.showContainer("explorer", true)`);
+      }
+    }
+
     // ---- 3. Another graphics mode: the model viewer opens again, the text editor doesn't ----
     if (!game) return fail("the graphics mode part needs W3PROJ_GAME");
     await page.evaluate(`w3.settings.set("game.graphicsMode", "hd")`);

@@ -1,5 +1,8 @@
 import type { Disposable, ViewContainerContribution, ViewContribution, ViewProvider } from "../extensions/api";
 import { copyButton, disposable, h } from "./dom";
+import { restoreScroll, watchScroll } from "../lib/scrollrestore";
+import { scrollOf } from "../lib/viewstate";
+import type { SideLayout } from "./viewmemory";
 
 interface ViewState {
   contribution: ViewContribution;
@@ -18,10 +21,57 @@ export class ViewService {
   private containers: ViewContainerContribution[] = [];
   private views = new Map<string, ViewState>();
   private active: string | null = null;
+  /** The side bar's scroll per container as last seen or remembered. */
+  private scrolls = new Map<string, number>();
+  /** Set while a remembered layout is applied: what that moves isn't a change by the user. */
+  private applying = false;
+  /** Called after the user changed the side bar's container, width, collapsed views or scroll. */
+  onLayoutChange: () => void = () => {};
   activate: (event: string) => Promise<void> = async () => {};
   run: (command: string) => void = () => {};
   /** The gear's tooltip: the command's title with the key it has now. */
   settingsTitle: () => string = () => "Open Settings";
+
+  constructor() {
+    watchScroll(this.sidebar, (top) => { if (this.active && !this.applying) { this.scrolls.set(this.active, top); this.onLayoutChange(); } });
+    if (typeof ResizeObserver !== "undefined") {
+      let last = -1;
+      new ResizeObserver(() => {
+        const w = this.sidebar.hidden ? last : this.sidebar.offsetWidth;
+        if (w !== last && last >= 0 && !this.applying) this.onLayoutChange();
+        last = w;
+      }).observe(this.sidebar);
+    }
+  }
+
+  /** The side bar as it is now, for remembering it per project. */
+  layout(): SideLayout {
+    const width = this.sidebar.style.width.endsWith("px") ? Math.round(parseFloat(this.sidebar.style.width)) : this.sidebar.hidden ? 0 : this.sidebar.offsetWidth;
+    if (this.active && !this.sidebar.hidden) this.scrolls.set(this.active, this.sidebar.scrollTop);
+    return {
+      container: this.active ?? undefined,
+      hidden: !!this.sidebar.hidden,
+      width: width >= 100 ? width : undefined,
+      collapsed: [...this.views.values()].filter((v) => v.collapsed).map((v) => v.contribution.id),
+      scroll: Object.fromEntries(this.scrolls),
+    };
+  }
+
+  /** Puts a remembered layout back (see layout()): the container, its width, collapsed views and scroll. */
+  async applyLayout(l: SideLayout) {
+    this.applying = true;
+    try {
+      if (l.width) this.sidebar.style.width = `${l.width}px`;
+      if (l.collapsed) for (const v of this.views.values()) v.collapsed = l.collapsed.includes(v.contribution.id);
+      for (const [k, top] of Object.entries(l.scroll ?? {})) { const n = scrollOf(top); if (n !== undefined) this.scrolls.set(k, n); }
+      const id = l.container && this.containers.some((c) => c.id === l.container) ? l.container : this.active;
+      if (id) await this.showContainer(id, true);
+      if (l.hidden) this.toggleSidebar(false);
+      this.renderActivityBar();
+    } finally {
+      this.applying = false;
+    }
+  }
 
   contributeContainer(c: ViewContainerContribution) {
     this.containers.push(c);
@@ -53,13 +103,16 @@ export class ViewService {
 
   toggleSidebar(show = this.sidebar.hidden) {
     this.sidebar.hidden = !show;
+    if (!this.applying) this.onLayoutChange();
   }
 
-  async showContainer(id: string) {
-    if (this.active === id && !this.sidebar.hidden && this.sidebar.childElementCount) {
+  async showContainer(id: string, force = false) {
+    if (!force && this.active === id && !this.sidebar.hidden && this.sidebar.childElementCount) {
       this.renderActivityBar();
       return;
     }
+    if (this.active && !this.sidebar.hidden && this.sidebar.childElementCount) this.scrolls.set(this.active, this.sidebar.scrollTop);
+    const changed = this.active !== id || this.sidebar.hidden;
     this.active = id;
     this.sidebar.hidden = false;
     const container = this.containers.find((c) => c.id === id);
@@ -69,7 +122,7 @@ export class ViewService {
       ...views.map((v) => {
         const header = h(
           "div.view-header",
-          { onclick: () => { v.collapsed = !v.collapsed; section.classList.toggle("collapsed", v.collapsed); } },
+          { onclick: () => { v.collapsed = !v.collapsed; section.classList.toggle("collapsed", v.collapsed); this.onLayoutChange(); } },
           h("span.twistie", {}, "▾"),
           h("span.view-title", {}, v.contribution.title.toUpperCase()),
           v.actions,
@@ -79,6 +132,9 @@ export class ViewService {
       }),
     );
     this.renderActivityBar();
+    if (changed && !this.applying) this.onLayoutChange();
+    if (changed) this.sidebar.scrollTop = 0;
+    restoreScroll(this.sidebar, this.scrolls.get(id));
     for (const v of views) {
       if (!v.provider) await this.activate(`onView:${v.contribution.id}`);
       // Rendered when it was registered: an extension's mistake here mustn't stop the other views.

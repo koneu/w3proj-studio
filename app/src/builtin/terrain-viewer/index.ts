@@ -27,6 +27,7 @@ import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
 import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, regionColors, nextGrid, toggleGrid, viewOfBox, viewOfMap, type Box, type GridSize, type RegionBox } from "./viewcmds";
 import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet } from "./viewmodes";
+import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { textureCandidates } from "../../lib/model/texpath";
@@ -5621,7 +5622,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const carried = lastView?.key === viewKey ? lastView : null;
         /** Set once the editor is closed: a load that ends afterwards selects nothing. */
         let disposed = false;
-        if (carried) handle.setView(carried.view);
+        // The camera the tab was last open with (its viewState, kept per project: also across sessions), else the one
+        // the editor closed with in this session; the two are the same unless the first was stored by an older session.
+        const remembered = cameraOf(doc.viewState);
+        if (remembered) handle.setView(remembered);
+        else if (carried) handle.setView(carried.view);
         // The objects selected when it last closed, once they are loaded, unless something was selected meanwhile.
         if (carried?.selection.length) {
           void firstLoad.then(() => {
@@ -7178,6 +7183,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (artMode() !== openedMode) void reopenForArt(doc.path);
 
         const editorApi = {
+          // The camera, kept with the project's open tabs (a camera a tool sets after the open replaces it).
+          viewState: () => { const v = handle.view(); return { camera: { target: v.target, distance: v.distance, yaw: v.yaw, pitch: v.pitch } }; },
           restoresOnOpen: editable,
           restoreFailed,
           backup: () => {
