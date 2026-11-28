@@ -1371,6 +1371,126 @@ async function closeTerrainSettings(page) {
   await until("the terrain editor in front", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 10000);
 }
 
+/** Terrain Settings' w3e version and default corner (settings.ts; the terrain editor's setW3eVersion, setDefaultCorner).
+ *  On a copy of the mini map (version 11) whose north row is made alike and split with a subterrain over the two rows
+ *  south of it (`w3proj terrain split --rect`), so those 5 corners lie in no subterrain and are the default corner:
+ *  Set with another ground tile and height sets them (one undo step: Undo, saved, gives the old default back, Redo the
+ *  new), and the save writes it into terrain.json's defaultCorner; a value out of range, and water bits the save's
+ *  map-edge marks would undo, are refused with no step and nothing unsaved. Version 11 to 12 is saved as w3eVersion 12 and the file's version, kept on reopening, and 12 back to
+ *  11 gives the same terrain as before. A new map (one subterrain over everything) says why its default corner fills
+ *  nothing, with no Set. */
+async function terrainSettingsEdit(page, found) {
+  const fail = (what) => found.push(`terrain settings edit: ${what}`);
+  const TXT = "map/war3map.w3e.txt";
+  const root = join(work, "settings-edit");
+  rmSync(root, { recursive: true, force: true });
+  cpSync(FIXTURE, root, { recursive: true });
+  const w3eFile = join(root, "map", "war3map.w3e.txt");
+  // The north row of every grid alike (height 0, tile 0, variation 1; its water bits and flags are 0 already, and the
+  // save's map-edge marks never mark the top row). The mini map's camera bounds put every other corner past the
+  // playable map, which the save marks.
+  const text = readDiskFile(w3eFile, "utf8")
+    .replace("[height]\n0*4 -12\n", "[height]\n0*5\n")
+    .replace("[texture]\n12012\n", "[texture]\n00000\n")
+    .replace("[variation]\nins16\n", "[variation]\n11111\n");
+  writeFileSync(w3eFile, text);
+  const split = spawnSync(cli, ["terrain", "split", root, "--rect", "south:0,0,5,2"], { encoding: "utf8" });
+  if (split.status !== 0) { fail(`w3proj terrain split: ${split.stderr}`); return; }
+  const layout = () => JSON.parse(readDiskFile(join(root, "map", "terrain", "terrain.json"), "utf8"));
+  const terrainText = () => readMapFile(w3eFile, "utf8");
+  const dc0 = layout().defaultCorner;
+  if (lit([dc0.texture, dc0.variation, dc0.height]) !== lit([0, 1, 0])) fail(`the split's default corner is ${lit(dc0)} (control)`);
+  const reopen = async () => {
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(root)}); await w3.editors.open(${lit(TXT)}); })()`);
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)} && !!document.querySelector(".terrain-tab")`), 30000);
+    await settled(page);
+    await openTerrainSettings(page);
+    await until("the default corner's Set", () => page.evaluate(`!!document.querySelector("[data-settings=set-default-corner]")`), 20000);
+  };
+  const field = (key) => `document.querySelector('[data-corner-field="${key}"]')`;
+  const setCorner = (values) => page.evaluate(`(() => {
+    for (const [k, v] of Object.entries(${lit(values)})) document.querySelector('[data-corner-field="' + k + '"]').value = String(v);
+    document.querySelector("[data-settings=set-default-corner]").click();
+  })()`);
+  const save = async () => { await settled(page); await page.evaluate(`w3.editors.saveAll()`); await settled(page); };
+  const run = (id) => page.evaluate(`w3.commands.execute(${lit(id)})`);
+  const dirty = () => page.evaluate(`w3.editors.isDirty(${lit(TXT)})`);
+  const toasts = () => page.evaluate(`[...document.querySelectorAll(".notification, .toast")].map((e) => e.textContent).join(" | ")`);
+  // The north row's tiles in the assembled terrain.
+  const northTiles = () => /\[texture\]\n(\S+)\n/.exec(terrainText())?.[1];
+  try {
+    await reopen();
+    // Refused: a cliff level past 15. No undo step, nothing unsaved.
+    await setCorner({ layer: 16 });
+    await settled(page);
+    if (await dirty()) fail("a refused default corner (cliff level 16) marked the terrain as changed");
+    await until("the refusal", async () => /Cliff level must be a whole number from 0 to 15/.test(await toasts()), 10000).catch(async () => fail(`cliff level 16 wasn't refused with its reason: ${(await toasts()).slice(0, 300)}`));
+    await page.evaluate(`document.querySelectorAll(".notification, .toast").forEach((e) => e.remove())`);
+    await until("the tab drawn again", () => page.evaluate(`${field("layer")}?.value === "2"`), 10000).catch(() => {});
+    // Refused: water bit 1 on the top row, which the save's map-edge marks clear.
+    await setCorner({ waterBits: 1 });
+    await settled(page);
+    if (await dirty()) fail("water bits the save would clear marked the terrain as changed");
+    await until("the refusal", async () => /the save gives these corners water bits 0/.test(await toasts()), 10000).catch(async () => fail(`water bit 1 on the top row wasn't refused with its reason: ${(await toasts()).slice(0, 300)}`));
+    await page.evaluate(`document.querySelectorAll(".notification, .toast").forEach((e) => e.remove())`);
+    await until("the tab drawn again", () => page.evaluate(`${field("waterBits")}?.value === "0"`), 10000).catch(() => {});
+    // Set: tile 2, height 40 (10 world units).
+    await setCorner({ texture: 2, height: 40 });
+    await until("the change shown", () => page.evaluate(`!!document.querySelector("[data-corner-unsaved]")`), 10000)
+      .catch(async () => fail(`Set left no unsaved default corner (dirty ${await dirty()})`));
+    if (!(await dirty())) fail("Set didn't mark the terrain as changed");
+    await save();
+    let dc = layout().defaultCorner;
+    if (lit([dc.texture, dc.height, dc.variation]) !== lit([2, 40, 1])) fail(`the save wrote the default corner ${lit(dc)}, not tile 2 at height 40`);
+    if (northTiles() !== "22222") fail(`the north row's tiles are ${northTiles()} after the save, not 2`);
+    if (await dirty()) fail("the terrain is still changed after the save");
+    // Undo in the tab (the terrain editor's), saved: the old default; Redo: the new one again.
+    await run("workbench.undo");
+    await save();
+    dc = layout().defaultCorner;
+    if (lit([dc.texture, dc.height]) !== lit([0, 0])) fail(`Undo saved the default corner ${lit(dc)}, not the split's`);
+    await run("workbench.redo");
+    await save();
+    dc = layout().defaultCorner;
+    if (lit([dc.texture, dc.height]) !== lit([2, 40])) fail(`Redo saved the default corner ${lit(dc)}`);
+
+    // The version: 11 to 12, saved.
+    const before = terrainText();
+    if (!before.startsWith("W3E version 11\n")) fail(`the mini map's terrain isn't version 11 (control): ${before.slice(0, 20)}`);
+    await page.evaluate(`(() => { const s = document.querySelector("[data-settings=w3e-version]"); s.value = "12"; s.dispatchEvent(new Event("change")); })()`);
+    await until("version 12 unsaved", () => dirty(), 10000).catch(() => fail("version 12 didn't mark the terrain as changed"));
+    await save();
+    if (layout().w3eVersion !== 12) fail(`terrain.json's w3eVersion is ${layout().w3eVersion} after saving version 12`);
+    if (terrainText() !== before.replace("W3E version 11", "W3E version 12")) fail("version 12 changed more than the version line of the terrain");
+    // Reopened: 12 and the default corner as saved.
+    await reopen();
+    const shown = await page.evaluate(`({ version: document.querySelector("[data-settings=w3e-version]")?.value, texture: ${field("texture")}?.value, height: ${field("height")}?.value })`);
+    if (lit(shown) !== lit({ version: "12", texture: "2", height: "40" })) fail(`reopened, the tab shows ${lit(shown)}`);
+    // Back to 11: the terrain as before.
+    await page.evaluate(`(() => { const s = document.querySelector("[data-settings=w3e-version]"); s.value = "11"; s.dispatchEvent(new Event("change")); })()`);
+    await until("version 11 unsaved", () => dirty(), 10000).catch(() => fail("version 11 didn't mark the terrain as changed"));
+    await save();
+    if (terrainText() !== before) fail("11 to 12 to 11 didn't give the terrain back as it was");
+    if (layout().w3eVersion !== 11) fail(`terrain.json's w3eVersion is ${layout().w3eVersion} after saving version 11`);
+
+    // A new map: one subterrain over everything, so the default corner fills nothing: said, no Set.
+    const folder = join(work, "settings-edit-new");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+    await mcpTool(page)("new_map", { name: "SettingsEdit", width: 32, height: 32, folder });
+    await until("the new map's terrain editor", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)}`), 20000);
+    await openTerrainSettings(page);
+    await until("the default corner", () => page.evaluate(`!!document.querySelector("[data-settings=default-corner]")`), 20000)
+      .catch(() => fail("a new map's Terrain Settings has no default corner"));
+    const said = await page.evaluate(`({ refused: document.querySelector("[data-corner-refused]")?.textContent ?? null, set: !!document.querySelector("[data-settings=set-default-corner]") })`);
+    if (!/fills none/.test(said.refused ?? "") || said.set) fail(`a new map's default corner says ${lit(said)}`);
+  } finally {
+    await page.evaluate(`w3.editors.close("w3:terrain-settings")`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** A new map for a terrain check, with its terrain editor open on the Terrain tab, and a tool group of the check's own that
  *  counts the terrain editors made: an edit taken in place keeps the one there. */
 async function terrainMap(page, name) {
@@ -20720,6 +20840,7 @@ async function run() {
         terrainLayoutEditor,
         terrainModelTexture,
         terrainSelectCameras,
+        terrainSettingsEdit,
         terrainTabKeys,
         terrainWiring,
         testMapWithoutGame,
@@ -20897,6 +21018,7 @@ const CHECKS = [
   [mcpGuides, "MCP guides"],
   [waterPathing, "water pathing"],
   [tileTemplate, "tile template"],
+  [terrainSettingsEdit, "terrain settings edit"],
   [tilesetUnreadable, "tileset unreadable"],
   [tilesInPlace, "terrain in place"],
   [tileCleanup, "tile cleanup"],

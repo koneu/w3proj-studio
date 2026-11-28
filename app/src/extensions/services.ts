@@ -190,6 +190,19 @@ export interface TerrainView {
   fov: number;
 }
 
+/** A split terrain's default corner as the Terrain Settings tab shows it. */
+export interface DefaultCornerState {
+  /** As map/terrain/terrain.json has it (saved). */
+  saved: import("../lib/terrain/defaultcorner").CornerFields;
+  /** As the open terrain has it: the one value of its corners outside every subterrain (the saved one when there are
+   *  none); null when they differ (a save then refuses). */
+  current: import("../lib/terrain/defaultcorner").CornerFields | null;
+  /** How many corners lie outside every subterrain. */
+  uncovered: number;
+  /** Why it can't be changed now, or null. */
+  refused: string | null;
+}
+
 export interface TerrainEditorHandle {
   /** The terrain being edited (live; see lib/terrain/w3e). */
   readonly terrain: import("../lib/terrain/w3e").Terrain;
@@ -309,6 +322,16 @@ export interface TerrainEditorHandle {
   /** The tileset Map Properties (war3map.w3i) names (null without map info), and setting it there. */
   mapTileset(): Promise<string | null>;
   setMapTileset(id: string): Promise<void>;
+  /** Changes the w3e version the save writes (11 or 12); one undo step. Refused with the reason where 11 can't hold
+   *  the map (lib/terrain/w3e.ts w3eVersionProblem; a split terrain's default corner too), with subterrains closed, or
+   *  read-only. */
+  setW3eVersion(version: number): Promise<void>;
+  /** A split terrain's default corner (lib/terrain/defaultcorner.ts); null for a flat one. */
+  defaultCorner(): Promise<DefaultCornerState | null>;
+  /** Sets every corner outside all subterrains to `fields`, which the save then stores as the default corner; one undo
+   *  step (none when they are that already). Refused with the reason (`DefaultCornerState.refused`, a field out of its
+   *  range, a ground tile not in the list). */
+  setDefaultCorner(fields: import("../lib/terrain/defaultcorner").CornerFields): Promise<void>;
   /** Index of the slot drawn as a ground tile type, adding it to the map's list if needed (null when the list is full).
    *  With the w3e flag "custom tilesets" 0 a slot is drawn by the tileset's own list, not the file's (drawnGroundTiles). */
   ensureGroundTile(id: string): Promise<number | null>;

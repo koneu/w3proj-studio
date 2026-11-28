@@ -531,6 +531,23 @@ export function waterSurfaceAt(t: Terrain, wx: number, wy: number): number | nul
   return surface > heightAt(t, wx, wy) ? surface : null;
 }
 
+/** Why `t` can't be saved as w3e version `to`, or null. 12 holds everything 11 does (its texture word is wider), so
+ *  11 to 12 always works and only the corners' layout in the file changes (7 bytes each in 11, 8 in 12); 12 to 11 needs
+ *  every corner's ground tile in 4 bits (0–15), no texture bits (bits 10–15 of 12's texture word, `texExtra`) and at
+ *  most 16 ground tiles. The same rules as crates/w3proj/src/w3e.rs `version_problem` (its corpus test turns every
+ *  map's terrain into the other version and back byte for byte). */
+export function w3eVersionProblem(t: Pick<Terrain, "groundTiles" | "corners" | "width">, to: number): string | null {
+  if (to === 12) return null;
+  if (to !== 11) return `there is no w3e version ${to} (11 or 12)`;
+  if (t.groundTiles.length > MAX_GROUND_LIST) return `the map has ${t.groundTiles.length} ground tiles and version 11 holds ${MAX_GROUND_LIST}: remove some first`;
+  const at = (i: number) => `${i % Math.max(1, t.width)}, ${Math.floor(i / Math.max(1, t.width))}`;
+  const tex = t.corners.findIndex((c) => c.texture > 15);
+  if (tex >= 0) return `corner ${at(tex)} has ground tile ${t.corners[tex].texture} and version 11 names 0 to 15`;
+  const bits = t.corners.findIndex((c) => c.texExtra !== 0);
+  if (bits >= 0) return `corner ${at(bits)} has texture bits ${t.corners[bits].texExtra} and version 11 has no room for them`;
+  return null;
+}
+
 /** Why a terrain can't be written as it is, or null: a corner field past the bits the file gives it, or not a whole
  *  number, would be cut to those bits by the writer and come back as another value. */
 export function w3eWriteProblem(t: Terrain): string | null {
