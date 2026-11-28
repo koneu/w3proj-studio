@@ -5,6 +5,7 @@ pub mod attributes;
 pub mod crypto;
 mod huffman;
 mod huffman_tables;
+pub mod name;
 mod read;
 mod write;
 

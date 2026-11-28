@@ -78,15 +78,16 @@ impl ArchiveBuilder {
         self.files
             .sort_by_key(|(n, _)| n.to_ascii_uppercase());
         if self.options.listfile {
+            // Each name in the bytes it stands for (`name::name_bytes`): one read in another code page goes back as it was.
             let list = self
                 .files
                 .iter()
                 .filter(|(n, _)| !n.starts_with('('))
-                .map(|(n, _)| n.as_str())
+                .map(|(n, _)| crate::name::name_bytes(n))
                 .collect::<Vec<_>>()
-                .join("\r\n");
+                .join(&b"\r\n"[..]);
             self.files.retain(|(n, _)| !n.eq_ignore_ascii_case("(listfile)"));
-            self.files.push(("(listfile)".into(), list.into_bytes()));
+            self.files.push(("(listfile)".into(), list));
         }
         if self.options.attributes {
             self.files.retain(|(n, _)| !n.eq_ignore_ascii_case(attributes::NAME));

@@ -37,8 +37,10 @@ fn normalize(b: u8) -> u8 {
     }
 }
 
+/// The hash of a name over the bytes it stands for (`name::name_bytes`: a name read in another code page hashes as
+/// its original bytes).
 pub fn hash_string(name: &str, hash_type: u32) -> u32 {
-    hash_bytes(name.as_bytes(), hash_type)
+    hash_bytes(&crate::name::name_bytes(name), hash_type)
 }
 
 pub fn hash_bytes(name: &[u8], hash_type: u32) -> u32 {
