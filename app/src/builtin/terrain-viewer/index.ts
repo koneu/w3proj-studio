@@ -61,6 +61,7 @@ import { hasPathSize, presetFixedRot, snapSize, type PathSize } from "./doodadgr
 import { savedFlags } from "./doodadrules";
 import { doodadNudgeSteps, placedNudgeSteps, doodadPose, doodadTurn, fixAsOpened, settleDoodad, snapAsOpened, unitAnglesAsOpened, type DoodadRuleSource, type OpenRuleSource } from "./doodadedit";
 import { applyOpenRulesToProject, openRuleSourceOf } from "./openrules";
+import { readHaloSnaps } from "./halosnap";
 import { SaveMark, Stale, saveSnapshot, serial } from "./savemark";
 import { RebuildJobs } from "./rebuildjob";
 import { isUprooted, MELEE_MAP, meleeFlagsAfter, placedText, splitOwners, type MeleeInfo } from "../../lib/terrain/owner";
@@ -410,6 +411,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       if (done.doodadsBefore && w3.workspace.project()?.root === root) await w3.commands.execute("w3.terrain.rebuildFromFiles", done.doodadsBefore, root);
       return { ...done, doodadsBefore: null };
     }),
+    // Not in the manifest: the Problems check of doodads in a seam's halo that Snap Doodads on Load moves (halosnap.ts). Reads only.
+    w3.commands.register("w3.terrain.haloSnaps", () => readHaloSnaps(w3, switchedOn(w3, "terrain.doodads.snapOnLoad", SWITCH_DEFAULTS["terrain.doodads.snapOnLoad"]))),
     // After a resize or its undo: a rebuild still due was planned for the terrain that was just replaced.
     w3.commands.register("w3.terrain.dropRebuild", () => {
       rebuilds.drop();

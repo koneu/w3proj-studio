@@ -20,6 +20,8 @@ import { MANIFEST_FILE, MELEE_SETTINGS, applySeverity, disabledIds, isDisabled, 
 import { DEFAULT_UNIT_SIZE } from "../builtin/terrain-viewer/pathcheck";
 import { meleePlaces, meleeReport, pathReport, projectWalkSource, type WalkSource } from "../builtin/terrain-viewer/meleefacts";
 import { mapObjectData, readFile } from "../builtin/terrain-viewer/projectfiles";
+import { readHaloSnaps } from "../builtin/terrain-viewer/halosnap";
+import { SWITCH_DEFAULTS, switchedOn } from "../builtin/terrain-viewer/switches";
 import { graphicsModeOf } from "../builtin/problems/mode";
 import * as problemsExtension from "../builtin/problems/index";
 import * as pathingExtension from "../builtin/terrain-pathing/index";
@@ -81,6 +83,8 @@ export async function check(job: CheckJob): Promise<CheckReport> {
   const h = headless([problemsManifest, terrainManifest, pathingManifest] as ExtensionManifest[], job.settings);
   const { w3, workspace, messages } = h;
   await workspace.open(job.root);
+  // The terrain view isn't activated here; the one command of it a check asks for (the halo snaps check) is its code on the files.
+  w3.commands.register("w3.terrain.haloSnaps", () => readHaloSnaps(w3, switchedOn(w3, "terrain.doodads.snapOnLoad", SWITCH_DEFAULTS["terrain.doodads.snapOnLoad"])));
   const report: CheckReport = { rows: [], ignored: 0, ignoreError: null, sections: [], disabled: [], graphicsMode: graphicsModeOf(w3.settings.get("game.graphicsMode")), messages };
   const rows = report.rows;
   const cfg = await readChecksConfig(() => w3.workspace.readText(MANIFEST_FILE), () => w3.backend.invoke<boolean>("fs_exists", { path: w3.workspace.resolve(MANIFEST_FILE) }));

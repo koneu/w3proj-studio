@@ -88,7 +88,7 @@ function chapter(opts: Options = {}) {
     statusBar: { add: () => ({ text: "", tooltip: "", dispose() {} }) },
     services: { provide: (id: string, impl: unknown) => { services.set(id, impl); return none; } },
     mcp: { registerTool: (name: string, f: (args: unknown) => Promise<unknown>) => { tools.set(name, f); return none; } },
-    commands: { register: () => none },
+    commands: { register: () => none, execute: async () => null },
     views: { register: () => none, refresh() {}, show: async () => {} },
     window: { showError() {}, showInfo() {} },
   } as unknown as W3Api;

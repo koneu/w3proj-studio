@@ -15,13 +15,14 @@ import { checkSeams, seamLines, seamSummary, type SeamReport } from "../../lib/t
 import { joinPlan, nameProblem, parseRect, placePlan, planText, renamePlan, type PlannedSubterrain, type SubRect } from "../../lib/terrain/subterrainplan";
 import { deleteSub, draftOf, planOf } from "../../lib/terrain/layoutdraft";
 import { layoutPicture, slotColor, type Rgb } from "../../lib/terrain/layoutpicture";
-import { drawnGroundTiles, parseW3e } from "../../lib/terrain/w3e";
+import { drawnGroundTiles, parseW3e, type Terrain } from "../../lib/terrain/w3e";
 import { readTerrainBytes, terrainPath } from "../../lib/terrain/w3etext";
 import { ownGroundTiles } from "../../lib/terrain/tilesets";
 import { parseSlk } from "../../lib/formats/text";
 import { decodeImage } from "../../lib/image/index";
 import { smallestMipColor } from "../../lib/image/mipcolor";
 import { h } from "../../workbench/dom";
+import { isOverview, loadOverviews, type OverviewResult } from "./overview";
 import { LAYOUT_DOC, layoutEditor, type LayoutEditorState, type LayoutOps, type LayoutPicture, type LayoutPreview, type LayoutState } from "./editor";
 
 /** The project's layout file when its terrain is split. */
@@ -533,6 +534,12 @@ async function readTerrain(w3: W3Api) {
  *  colour per slot without the game). */
 async function layoutPictureOf(w3: W3Api): Promise<LayoutPicture> {
   const t = await readTerrain(w3);
+  const colorOf = await groundColors(w3, t);
+  return { width: t.width, height: t.height, rgba: layoutPicture(t, colorOf) };
+}
+
+/** A colour per ground slot of `t`: its texture's smallest mip level, a made-up one without the game. */
+export async function groundColors(w3: W3Api, t: Terrain): Promise<(slot: number) => Rgb> {
   const rows = await w3.game.readText("TerrainArt\\Terrain.slk").then(parseSlk, () => [] as Record<string, string>[]);
   const byId = new Map(rows.map((r) => [r.tileID, r]));
   const drawn = drawnGroundTiles(t, ownGroundTiles(rows, t.tileset));
@@ -542,7 +549,7 @@ async function layoutPictureOf(w3: W3Api): Promise<LayoutPicture> {
     const path = `${row.dir}\\${row.file}.blp`;
     try { return smallestMipColor(decodeImage(await w3.game.read(path, { shared: true }), path)); } catch { return null; }
   }));
-  return { width: t.width, height: t.height, rgba: layoutPicture(t, (slot) => colors[slot] ?? slotColor(slot)) };
+  return (slot) => colors[slot] ?? slotColor(slot);
 }
 
 /** What `plan` would do (the backend's preview); its refusal as the error, worded as the change's. */
@@ -706,6 +713,7 @@ function renderView(w3: W3Api, el: HTMLElement) {
     const rows: HTMLElement[] = [];
     const summary = s.error ? `The choice can't be read: ${s.error}` : `${openSummary(s)}${s.partial ? " · closed ones aren't read, drawn or saved" : ""}`;
     rows.push(h("div.muted.subterrain-summary", {}, summary));
+    const slots = new Map<string, { canvas: HTMLCanvasElement; counts: HTMLElement }>();
     const choose = (names: string[]) => void setOpenSubterrains(w3, names).catch((e) => w3.window.showError(errorText(e)));
     for (const x of s.subterrains) {
       const box = h("input", { type: "checkbox", checked: x.open, title: x.open ? `Close ${x.name}` : `Open ${x.name}` }) as HTMLInputElement;
@@ -716,10 +724,15 @@ function renderView(w3: W3Api, el: HTMLElement) {
         if (!names.size) { box.checked = true; void w3.window.showWarning("At least one subterrain stays open."); return; }
         choose([...names]);
       });
+      const canvas = h("canvas.subterrain-overview", { width: 1, height: 1, hidden: true }) as HTMLCanvasElement;
+      const counts = h("span.muted.subterrain-counts", {}, "");
+      slots.set(x.name, { canvas, counts });
       rows.push(h("label.tree-row.subterrain-row", { title: `${x.name}: corners ${x.x}–${x.x + x.w - 1}, ${x.y}–${x.y + x.h - 1}` },
         box,
+        canvas,
         h("span.tree-label", {}, x.name),
-        h("span.muted", {}, ` ${x.w}×${x.h} · ${sizeText(x.bytes)}${x.halo ? " · halo" : ""}`)));
+        h("span.muted", {}, ` ${x.w}×${x.h} · ${sizeText(x.bytes)}${x.halo ? " · halo" : ""}`),
+        counts));
     }
     rows.push(h("div.tree-row", {},
       h("button.link-inline", { onclick: () => choose(s.subterrains.map((y) => y.name)) }, "Open all"),
@@ -728,6 +741,24 @@ function renderView(w3: W3Api, el: HTMLElement) {
     rows.push(h("div.tree-row", {},
       h("button.link-inline", { title: "Edit Terrain Layout: draw, resize, rename, join, delete or cut into rows and columns", onclick: () => void w3.commands.execute("w3.terrainLayout.edit").catch((e) => w3.window.showError(errorText(e))) }, "Edit Terrain Layout…")));
     body.replaceChildren(...rows);
+    // The pictures and counts come from the files, closed subterrains too, and are cached in build/overview/.
+    const shown = (all: Map<string, OverviewResult>) => {
+      if (!body.isConnected) return;
+      for (const [name, slot] of slots) {
+        const o = all.get(name);
+        if (!o) continue;
+        if (!isOverview(o)) { slot.counts.textContent = ` · ${o.error}`; continue; }
+        slot.counts.textContent = ` · ${o.counts.units} units, ${o.counts.doodads} doodads, ${o.counts.regions} regions`;
+        if (o.width && o.height) {
+          slot.canvas.width = o.width;
+          slot.canvas.height = o.height;
+          slot.canvas.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(o.rgba), o.width, o.height), 0, 0);
+          slot.canvas.hidden = false;
+        }
+      }
+    };
+    if (overviews?.root === root) shown(overviews.all);
+    void loadOverviews(w3, groundColors).then((all) => { if (w3.workspace.project()?.root === root) { overviews = { root, all }; shown(all); } }, () => {});
   };
   if (cached) paint(cached);
   void openState(w3, "Subterrains").then((s) => { viewState = { root, state: s }; paint(s); }, (e) => body.replaceChildren(h("div.view-empty", {}, errorText(e))));
@@ -735,6 +766,8 @@ function renderView(w3: W3Api, el: HTMLElement) {
 
 /** What the subterrains view showed last, for the next paint to start from. */
 let viewState: { root: string; state: OpenState } | undefined;
+/** The overviews shown last (a repaint starts from them). */
+let overviews: { root: string; all: Map<string, OverviewResult> } | undefined;
 
 /** The Terrain Layout editor's id. */
 export const LAYOUT_EDITOR = "w3.terrainLayout.editor";

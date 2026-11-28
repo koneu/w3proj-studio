@@ -115,7 +115,7 @@ export interface OpenRulesIo {
   pathing(bases: ReadonlyMap<string, string>): Promise<PathingData>;
 }
 
-const appIo = (w3: W3Api): OpenRulesIo => ({
+export const appOpenRulesIo = (w3: W3Api): OpenRulesIo => ({
   objects: async () => {
     const [skins, { bases, art, unread }] = await Promise.all([loadSkins(w3), mapObjectData(w3)]);
     return { skins: withObjectArt(skins, art), bases, unread };
@@ -129,7 +129,7 @@ const appIo = (w3: W3Api): OpenRulesIo => ({
  *  goes by the rules too) and only while project `root` is open. A file that is there but can't be read is left as it
  *  is (said in `notes`); so is everything when the terrain or the types can't be read. */
 export async function applyOpenRulesToProject(w3: W3Api, root: string, rules: { snap: boolean; fix: boolean },
-  io: OpenRulesIo = appIo(w3)): Promise<ProjectOpenRules> {
+  io: OpenRulesIo = appOpenRulesIo(w3)): Promise<ProjectOpenRules> {
   const done: ProjectOpenRules = { snapped: 0, fixed: 0, units: 0, doodadsBefore: null, unitsWritten: false, notes: [] };
   const still = () => w3.workspace.project()?.root === root;
   if (!rules.snap && !rules.fix) return done;

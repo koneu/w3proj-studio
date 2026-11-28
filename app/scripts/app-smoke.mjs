@@ -8866,6 +8866,74 @@ async function subterrains(page, found) {
       if (cliSeams.status !== 0 || !/no seam issues: 6 seams/.test(cliSeams.stdout)) fail(`\`w3proj terrain seams\`: exit ${cliSeams.status}, ${(cliSeams.stdout + cliSeams.stderr).trim().slice(-300)}`);
     }
 
+    // Stage 5: the Subterrains view shows each subterrain's overview picture and its counts (units, doodads, regions),
+    // cached in build/overview/ and made again only for the subterrain whose files changed; the Problems check lists a
+    // doodad stored off its grid in a neighbour's halo (a planted barrel in nw beside ne), not one far from any seam.
+    {
+      const rows = () => page.evaluate(`[...document.querySelectorAll(".subterrain-row")].map((r) => ({ name: r.querySelector(".tree-label")?.textContent, counts: r.querySelector(".subterrain-counts")?.textContent ?? "", lit: (() => { const c = r.querySelector("canvas.subterrain-overview"); if (!c || c.hidden) return -1; const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 30) n++; return n; })() }))`);
+      const fileCount = (s, f, key) => { try { return JSON.parse(readFileSync(join(map, "terrain", s.folder, f), "utf8"))[key].length; } catch { return 0; } };
+      const want = (s) => ` · ${fileCount(s, "units.json", "units")} units, ${fileCount(s, "doodads.json", "doodads")} doodads, ${fileCount(s, "regions.json", "regions")} regions`;
+      const current = JSON.parse(readFileSync(join(map, "terrain", "terrain.json"), "utf8")).subterrains;
+      const cacheOf = (s) => join(root, "build", "overview", `${s.folder}.json`);
+      await page.evaluate(`w3.views.show("w3.terrainLayout.subterrains")`);
+      const shownAll = async () => (await rows()).length === current.length && (await rows()).every((r) => r.counts && r.lit !== -1);
+      await until("the overviews in the Subterrains view", shownAll, 30000).catch(async () => fail(`the Subterrains view shows no pictures and counts: ${lit(await rows())}`));
+      for (const r of await rows()) {
+        const s = current.find((c) => c.name === r.name);
+        if (!s) { fail(`the view lists ${lit(r.name)}, not one of ${lit(current.map((c) => c.name))}`); continue; }
+        if (r.counts !== want(s)) fail(`${r.name}'s counts read ${lit(r.counts)}, the files hold ${lit(want(s))}`);
+        if (r.lit < 1) fail(`${r.name}'s overview picture is black (${r.lit} lit pixels)`);
+        if (!existsSync(cacheOf(s))) fail(`no build/overview/${s.folder}.json was written`);
+      }
+      if (!/^build\/$/m.test(readFileSync(join(root, ".gitignore"), "utf8"))) fail(".gitignore doesn't ignore build/ (the overview cache lives there)");
+      // A unit placed in sw: its counts change (and its cache is made again), ne's cache file is left as it was.
+      const sw = current.find((c) => c.name === "sw"), neSub = current.find((c) => c.name === "ne");
+      const cacheBefore = { sw: readFileSync(cacheOf(sw), "utf8"), ne: readFileSync(cacheOf(neSub), "utf8") };
+      await tool("place_objects", { objects: [{ id: "hfoo", x: at(sw.x + 3, 0), y: at(sw.y + 3, 1), player: 1 }], ignoreRoom: true });
+      await tool("save_project");
+      await settled(page);
+      await page.evaluate(`w3.views.refresh("w3.terrainLayout.subterrains")`);
+      await until("sw's counts after the unit", async () => (await rows()).find((r) => r.name === "sw")?.counts === want(sw), 30000)
+        .catch(async () => fail(`after a unit in sw the view reads ${lit((await rows()).find((r) => r.name === "sw")?.counts)}, the files hold ${lit(want(sw))}`));
+      if (readFileSync(cacheOf(sw), "utf8") === cacheBefore.sw) fail("sw's overview cache wasn't made again after its files changed");
+      if (readFileSync(cacheOf(neSub), "utf8") !== cacheBefore.ne) fail("ne's overview cache was written again though ne's files didn't change");
+
+      // The halo check. Planted straight into the subterrains' files and taken out again: the barrel LTbr has a 2×2
+      // pathing texture, so its grid is 64n + 32. One in nw beside ne's edge (in ne's halo) and, as the control, one in sw
+      // far from any seam, both at 10 past a grid line.
+      const nwSub = current.find((c) => c.name === "nw");
+      const nwFile = join(map, "terrain", nwSub.folder, "doodads.json"), swFile = join(map, "terrain", sw.folder, "doodads.json");
+      const kept = { nw: readFileSync(nwFile, "utf8"), sw: readFileSync(swFile, "utf8") };
+      const plant = (file, text, x, y, editorId) => {
+        const doc = JSON.parse(text);
+        doc.doodads.push({ id: "LTbr", skinId: "LTbr", variation: 0, position: [x, y, 0], angle: 0, scale: [1, 1, 1], flags: 3, life: 100, editorId });
+        writeFileSync(file, JSON.stringify(doc, null, 2));
+      };
+      const plantedNw = nwSub.idRange[1] - 5, plantedSw = sw.idRange[1] - 5;
+      try {
+        plant(nwFile, kept.nw, at(neSub.x - 1, 0) + 10, at(neSub.y + 8, 1) + 10, plantedNw);
+        plant(swFile, kept.sw, at(sw.x + 2, 0) + 10, at(sw.y + 2, 1) + 10, plantedSw);
+        await page.evaluate(`w3.workspace.refresh()`);
+        const listed = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((list) => list.filter((p) => /snaps to/.test(p.message)).map((p) => ({ message: p.message, location: p.location, fixes: (p.fixes ?? []).map((f) => f.label) })), (e) => String(e?.message ?? e))`);
+        if (typeof listed === "string") fail(`the Problems run failed: ${listed}`);
+        else {
+          const hit = listed.filter((p) => p.message.includes(`#${plantedNw} of subterrain "nw"`));
+          if (hit.length !== 1) fail(`the barrel in nw's halo of ne gave ${hit.length} reports: ${lit(listed)}`);
+          else {
+            if (!/stored at \(-?[\d.]+, -?[\d.]+\) but snaps to \(-?[\d.]+, -?[\d.]+\)/.test(hit[0].message) || !/"ne"/.test(hit[0].message)) fail(`the halo report lacks the places or the neighbour: ${hit[0].message}`);
+            if (!hit[0].location?.startsWith(`map/terrain/${nwSub.folder}/doodads.json[`)) fail(`the halo report's location is ${lit(hit[0].location)}`);
+            if (lit(hit[0].fixes) !== lit(["Snap Doodads"])) fail(`with every subterrain open the halo report's fixes are ${lit(hit[0].fixes)}`);
+          }
+          if (listed.some((p) => p.message.includes(`#${plantedSw} of subterrain "sw"`))) fail(`the barrel in sw far from a seam is reported: ${lit(listed)}`);
+        }
+      } finally {
+        writeFileSync(nwFile, kept.nw);
+        writeFileSync(swFile, kept.sw);
+        await page.evaluate(`w3.workspace.refresh()`).catch(() => {});
+        await settled(page);
+      }
+    }
+
     // Stage 5: Rename, Join, Resize and New Subterrain by their commands. The map stays the same (the flat files read the
     // same, `w3proj pack` gives the same map), the folders follow the names, the editor reopens on it unsaved-free; a
     // resize that would drop corners is refused with nothing written.

@@ -46,6 +46,9 @@ export function hasTriggerTextRule(text: string): boolean {
 /** At most this many problems per check (the rest is summarised). */
 const LIMIT = 200;
 
+/** One answer of the terrain view's w3.terrain.haloSnaps (terrain-viewer halosnap.ts HaloSnap): a doodad in a seam's halo that Snap Doodads on Load moves. */
+interface HaloSnap { subterrain: string; folder: string; halos: string[]; index: number; id: string; editorId: number | null; from: [number, number]; to: [number, number]; crosses: string | null }
+
 const WHAT: Record<string, string> = { rct: "region", cam: "camera", snd: "sound", trg: "trigger", unit: "placed unit", item: "placed item", dest: "placed destructable", doodad: "placed doodad" };
 
 /** The map's generated globals. */
@@ -386,6 +389,31 @@ export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(
           about: `${o.a}:${o.aRange[0]}:${o.b}:${o.bRange[0]}`,
           fixes,
         }));
+      },
+    },
+    {
+      id: "haloSnaps",
+      title: "Doodads off the grid at a seam",
+      async run() {
+        const root = w3.workspace.project()?.root;
+        if (!root) return [];
+        // Doodads in a neighbour's halo that Snap Doodads on Load moves (terrain-viewer halosnap.ts): drawn on the grid
+        // while this subterrain is closed and the neighbour open, stored off it. A flat project, or the setting off: none.
+        const found = await w3.commands.execute<HaloSnap[] | null>("w3.terrain.haloSnaps");
+        if (!found?.length) return [];
+        // The one fix, Snap Doodads on Load on the placement files, writes every subterrain's file: only when all are open.
+        const state = await w3.backend.invoke<{ partial: boolean } | null>("terrain_open_state", { root }).catch(() => null);
+        const fixes = state && !state.partial ? [{ label: "Snap Doodads", title: "Puts every doodad of the map on its grid, as packing does; written into the subterrains' files", run: async () => { await w3.commands.execute("w3.terrain.openRulesForPack"); } }] : undefined;
+        const at = (p: [number, number]) => `(${Math.round(p[0] * 100) / 100}, ${Math.round(p[1] * 100) / 100})`;
+        const out = found.slice(0, LIMIT).map((d): Problem => ({
+          severity: "warning",
+          message: `Doodad ${d.id}${d.editorId !== null ? ` #${d.editorId}` : ""} of subterrain "${d.subterrain}" is stored at ${at(d.from)} but snaps to ${at(d.to)}${d.crosses ? `, into subterrain "${d.crosses}"` : ""}: with ${d.halos.map((h) => `"${h}"`).join(" or ")} open and "${d.subterrain}" closed, the view draws it there and the file keeps the old place.${fixes ? "" : " Open all subterrains to fix it."}`,
+          location: `map/terrain/${d.folder}/doodads.json[${d.index}]`,
+          about: `${d.subterrain}:${d.editorId ?? d.index}:${d.id}`,
+          fixes,
+        }));
+        if (found.length > LIMIT) out.push({ severity: "warning", message: `… and ${found.length - LIMIT} more doodads in halos that snap` });
+        return out;
       },
     },
   ];
