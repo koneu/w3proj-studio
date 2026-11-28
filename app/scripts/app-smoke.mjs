@@ -12573,6 +12573,14 @@ async function moduleFunctionsChecks(page, found) {
     put(join(u, "map", "war3map.w3r.json"), regions);
     const script = join(u, "map", "war3map.j");
     writeFileSync(script, `${readFileSync(script, "utf8")}\nfunction SmokeHonk takes nothing returns nothing\n    call StartSound( gg_snd_scripted )\nendfunction\n`);
+    // The custom header and a GUI trigger's Custom Script action name it too.
+    const header = join(u, "map", "triggers", "header.j");
+    writeFileSync(header, `${readFileSync(header, "utf8")}// gg_snd_scripted\n`);
+    const initGui = join(u, "map", "triggers", "Foo_Setup", "Foo_Init.gui.json");
+    const headerLine = readFileSync(header, "utf8").split("\n").length - 1;
+    const gui = json(initGui), guiBefore = json(initGui);
+    gui.ecas.push({ kind: 2, name: "CustomScriptCode", enabled: true, params: [{ type: 3, value: "call Foo()\ncall StartSound(gg_snd_scripted)" }], children: [] });
+    put(initGui, gui);
     await openProject(u);
     const names = () => page.evaluate(`(async () => { const s = await w3.services.get("w3.sounds"); return (s.liveSounds() ?? []).map((x) => x.name).join(); })()`);
     const stored = () => json(join(u, "map", "war3map.w3s.json")).sounds.map((x) => x.name).join();
@@ -12602,14 +12610,24 @@ async function moduleFunctionsChecks(page, found) {
     await answer({});
     await run("w3.sounds.removeUnused");
     if ((await asked()).length) fail("Remove Unused Sounds asked with nothing unused");
-    // Find Usages for a script-only sound names the script line.
-    await page.evaluate(`(() => { const q = w3.window.quickPick; window.__d.picked = null; w3.window.quickPick = async (items, o) => { window.__d.picked = { items: items.map((i) => i.label), placeholder: o?.placeholder }; return undefined; }; })()`);
-    const found3 = await page.evaluate(`w3.commands.execute("w3.sounds.findUsages", "gg_snd_scripted").then((n) => n, (e) => String(e))`);
-    const picked = await page.evaluate(`window.__d.picked`);
-    if (found3 !== 1 || !/^map\/war3map\.j, line \d+$/.test(picked?.items?.[0] ?? "")) fail(`Find Usages of a script-only sound: ${lit(found3)} ${lit(picked)}`);
+    // Find Usages for a script-only sound names the script line, the Custom Script line, and the header's line.
+    await page.evaluate(`(() => { const q = w3.window.quickPick; window.__d.picked = null; window.__d.want = ""; w3.window.quickPick = async (items, o) => { window.__d.picked = { items: items.map((i) => i.label), placeholder: o?.placeholder }; return items.find((i) => i.label.startsWith(window.__d.want)); }; })()`);
+    const usages = async (want) => {
+      await page.evaluate(`window.__d.want = ${lit(want)}`);
+      const n = await page.evaluate(`w3.commands.execute("w3.sounds.findUsages", "gg_snd_scripted").then((n) => n, (e) => String(e))`);
+      return [n, await page.evaluate(`window.__d.picked?.items ?? null`)];
+    };
+    const [found3, labels] = await usages("trigger Foo Init");
+    if (found3 !== 3 || labels?.join("|") !== `trigger Foo Init, Custom Script, line 2|Custom script header, line ${headerLine}|map/war3map.j, line ${/line (\d+)$/.exec(labels?.[2] ?? "")?.[1]}`) fail(`Find Usages of a script-only sound: ${lit(found3)} ${lit(labels)}`);
+    if (!(await soon(() => page.evaluate(`w3.editors.activePath() === "map/triggers"`), 20000))) fail(`a Custom Script use opened ${await page.evaluate(`w3.editors.activePath()`)}, not the trigger editor`);
+    await usages("Custom script header");
+    if (!(await soon(() => page.evaluate(`w3.editors.activePath() === "map/triggers/header.j"`), 20000))) fail(`the header's use opened ${await page.evaluate(`w3.editors.activePath()`)}`);
+    else if (!(await soon(async () => (await page.evaluate(`document.querySelector('.statusbar-item[data-id="w3.textEditor.cursor"]')?.textContent ?? ""`)).startsWith(`Ln ${headerLine},`), 10000))) fail("the header's use opened at another line than its own");
     // The hand-written function in the script makes the save ask about regenerating it: not what is tested here.
     await page.evaluate(`document.querySelectorAll(".toast[data-asks]").forEach((t) => t.querySelector(".toast-close")?.click())`);
     await page.evaluate(`w3.editors.closeAll()`);
+    // The made-up TriggerData the fixture packs with has no Custom Script action: back to the fixture's trigger.
+    put(initGui, guiBefore);
     verify(u, "unused-sounds");
   }
 
@@ -14680,6 +14698,31 @@ async function luaNames(page, found) {
     const names = (run?.problems ?? []).filter((p) => /^Unknown function /.test(p.message)).map((p) => `${p.severity} ${p.location}: ${p.message}`);
     if (!names.includes("warning map/triggers/Lua_Names.lua:3: Unknown function NoSuchLuaFunction")) fail(`the unknown call isn't a warning at the file's line 3: ${lit(names)}`);
     if (names.length !== 1) fail(`other names are reported too: ${lit(names)}`);
+    // Completion after `t.` offers the fields of the local table of that function only, and `self.` in a method its table's.
+    const scopes = [
+      `-- @w3proj {"type":32,"name":"Lua Scopes"}`,
+      "Lua_Scopes_T = {}",
+      "function Lua_Scopes_One()", "  local t = {}", "  t.alpha = 1", "  t.", "end",
+      "function Lua_Scopes_Two()", "  local t = {}", "  t.beta = 1", "end",
+      "function Lua_Scopes_T:run()", "  self.gamma = 1", "  self.", "end", ""].join("\n");
+    await page.evaluate(`(async () => { await w3.workspace.writeText("map/triggers/Lua_Scopes.lua", ${lit(scopes)}); await w3.workspace.refresh(); })()`);
+    const offered = async (line, col) => {
+      await page.evaluate(`w3.commands.execute("w3.text.revealLine", "map/triggers/Lua_Scopes.lua", ${line})`);
+      await until("the Lua text", () => page.evaluate(`!!document.querySelector(".cm-content")`), 20000);
+      return page.evaluate(`(async () => {
+        const view = document.querySelector(".cm-content").cmTile.root.view;
+        const pos = view.state.doc.line(${line}).from + ${col};
+        view.dispatch({ selection: { anchor: pos } });
+        view.focus();
+        document.querySelector(".cm-content").dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", keyCode: 32, ctrlKey: true, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 1500));
+        return [...document.querySelectorAll(".cm-tooltip-autocomplete li .cm-completionLabel")].map((e) => e.textContent).sort().join();
+      })()`);
+    };
+    const inOne = await offered(6, 4);
+    if (inOne !== "alpha") fail(`t. in the first function offers ${lit(inOne)}, not alpha`);
+    const inSelf = await offered(14, 7);
+    if (inSelf !== "gamma,run") fail(`self. in a method offers ${lit(inSelf)}, not gamma,run`);
   } finally {
     if (confirm) await page.evaluate(`(() => { w3.window.confirm = window.__luaNamesConfirm; delete window.__luaNamesConfirm; })()`).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});

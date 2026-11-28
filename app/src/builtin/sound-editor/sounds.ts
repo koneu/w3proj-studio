@@ -2,7 +2,6 @@
 // the World Editor writes them, and the game's sound labels (UI\SoundInfo), and where a map uses its sounds.
 
 import { triggerRefs } from "../../lib/triggers/refs";
-import { customScriptParams } from "../../lib/triggers/rename";
 import type { TriggerFile } from "../../lib/triggers/wtg";
 
 /** A war3map.w3s entry (format definition "sounds", v3). */
@@ -158,8 +157,14 @@ export interface SoundUse {
   kind: "trigger" | "script" | "region";
   /** A trigger's or region's name, or a script's file/part ("war3map.j", "Custom script header"). */
   where: string;
-  /** The 1-based line in a script text. */
+  /** The 1-based line in a script text (a Custom Script action's text for a trigger). */
   line?: number;
+  /** A trigger use in a Custom Script action: the trigger's id and the action's place in it (see w3.triggers.reveal). */
+  id?: number;
+  path?: number[];
+  /** A script text kept in a project file (the custom header, a trigger's custom text): the file, and the line in it. */
+  file?: string;
+  fileLine?: number;
 }
 
 /** What names the map's sounds besides the sound list: the GUI triggers (parameters and Custom Script actions), script
@@ -168,7 +173,7 @@ export interface SoundUsageInput {
   triggers?: TriggerFile | null;
   /** Script texts; `generated`: the map script as the generator writes it (its sound declarations and InitSounds
    *  don't count as use). */
-  scripts?: { where: string; text: string | null; generated?: boolean }[];
+  scripts?: { where: string; text: string | null; generated?: boolean; /** The project file holding the text, and how many lines it has before it. */ file?: string; fileOffset?: number }[];
   regions?: { name: string; sound?: string }[];
 }
 
@@ -195,23 +200,28 @@ export function soundUsages(names: readonly string[], input: SoundUsageInput): M
   const add = (ref: string, use: SoundUse) => {
     for (const n of byLower.get(ref.toLowerCase()) ?? []) {
       const list = out.get(n)!;
-      if (!list.some((u) => u.kind === use.kind && u.where === use.where && u.line === use.line)) list.push(use);
+      if (!list.some((u) => u.kind === use.kind && u.where === use.where && u.line === use.line && u.path?.join() === use.path?.join())) list.push(use);
     }
   };
-  const scan = (text: string | null, where: string, kind: SoundUse["kind"], lines: boolean) => {
+  const scan = (text: string | null, where: string, kind: SoundUse["kind"], extra: (line: number) => Partial<SoundUse>) => {
     if (!text) return;
-    const rows = lines ? text.split("\n") : [text];
-    rows.forEach((row, i) => { for (const m of row.matchAll(/(?<![A-Za-z0-9_])gg_snd_\w+/g)) add(m[0], lines ? { kind, where, line: i + 1 } : { kind, where }); });
+    text.split("\n").forEach((row, i) => { for (const m of row.matchAll(/(?<![A-Za-z0-9_])gg_snd_\w+/g)) add(m[0], { kind, where, line: i + 1, ...extra(i + 1) }); });
   };
   const file = input.triggers;
   if (file) {
     for (const [ref, users] of triggerRefs(file)) if (ref.startsWith("gg_snd_")) for (const t of users) add(ref, { kind: "trigger", where: t });
     for (const it of file.items) {
       if (!("ecas" in it) || it.type === 16) continue;
-      for (const p of customScriptParams({ ...file, items: [it] })) scan(p.value, it.name, "trigger", false);
+      type E = { name: string; params: { value: string }[]; children: E[] };
+      const walk = (list: E[], above: number[]) => list.forEach((e, i) => {
+        const path = [...above, i];
+        if (e.name === "CustomScriptCode" && e.params[0]) scan(e.params[0].value, it.name, "trigger", () => ({ id: it.id, path }));
+        walk(e.children, path);
+      });
+      walk(it.ecas as E[], []);
     }
   }
-  for (const s of input.scripts ?? []) scan(s.generated && s.text ? withoutSoundSetup(s.text) : s.text, s.where, "script", true);
+  for (const s of input.scripts ?? []) scan(s.generated && s.text ? withoutSoundSetup(s.text) : s.text, s.where, "script", (line) => s.file ? { file: s.file, fileLine: line + (s.fileOffset ?? 0) } : {});
   for (const r of input.regions ?? []) if (r.sound) add(r.sound, { kind: "region", where: r.name });
   return out;
 }
@@ -224,5 +234,5 @@ export function unusedSounds(names: readonly string[], input: SoundUsageInput): 
 
 /** A use as a line of text. */
 export function describeUse(u: SoundUse): string {
-  return u.kind === "trigger" ? `trigger ${u.where}` : u.kind === "region" ? `region ${u.where} (ambient sound)` : `${u.where}${u.line ? `, line ${u.line}` : ""}`;
+  return u.kind === "trigger" ? `trigger ${u.where}${u.path ? `, Custom Script, line ${u.line}` : ""}` : u.kind === "region" ? `region ${u.where} (ambient sound)` : `${u.where}${u.line ? `, line ${u.line}` : ""}`;
 }

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { soundUsages, unusedSounds, withoutSoundSetup, type SoundUsageInput } from "./sounds";
+import { describeUse, soundUsages, unusedSounds, withoutSoundSetup, type SoundUsageInput } from "./sounds";
 import type { TriggerFile } from "../../lib/triggers/wtg";
 
 const eca = (name: string, params: { type: number; value: string }[]) => ({ kind: 2, name, enabled: true, params, children: [] });
@@ -41,7 +41,7 @@ test("used, unused and script-only sounds", () => {
   };
   const uses = soundUsages(NAMES, input);
   assert.deepEqual(uses.get("gg_snd_Bell"), [{ kind: "trigger", where: "Ring" }]);
-  assert.deepEqual(uses.get("gg_snd_Wind"), [{ kind: "trigger", where: "Custom" }]);
+  assert.deepEqual(uses.get("gg_snd_Wind"), [{ kind: "trigger", where: "Custom", line: 1, id: 1, path: [0] }]);
   // Only in script text (not in a trigger): used.
   assert.deepEqual(uses.get("gg_snd_Horn"), [{ kind: "script", where: "map/war3map.j", line: 10 }]);
   // Whole identifiers only: gg_snd_Rain_old and gg_snd_Rain2 are other names.
@@ -59,4 +59,28 @@ test("a region's ambient sound is a use; case and a missing trigger file don't m
 test("control: with the setup lines kept (not generated), nothing would be unused", () => {
   const kept: SoundUsageInput = { scripts: [{ where: "map/war3map.j", text: SCRIPT }] };
   assert.deepEqual(unusedSounds(["gg_snd_Bell"], kept), []);
+});
+
+test("a Custom Script use names the action and the line in it; header and custom texts name their file and its line", () => {
+  const nested = { ...eca("IfThenElse", []), children: [eca("CustomScriptCode", [{ type: 3, value: "// a\ncall StartSound(gg_snd_Wind)" }])] };
+  const input: SoundUsageInput = {
+    triggers: file(trigger("Deep", [eca("DoNothing", []), nested as unknown as ReturnType<typeof eca>])),
+    scripts: [
+      { where: "Custom script header", text: "x\ncall StartSound(gg_snd_Rain)", file: "map/triggers/header.j" },
+      { where: "Custom text of Deep", text: "call StartSound(gg_snd_Rain)", file: "map/triggers/Deep.j", fileOffset: 1 },
+      { where: "Custom text 3", text: "call StartSound(gg_snd_Rain)" },
+    ],
+  };
+  const uses = soundUsages(NAMES, input);
+  assert.deepEqual(uses.get("gg_snd_Wind"), [{ kind: "trigger", where: "Deep", line: 2, id: 1, path: [1, 0] }]);
+  assert.equal(describeUse(uses.get("gg_snd_Wind")![0]), "trigger Deep, Custom Script, line 2");
+  assert.deepEqual(uses.get("gg_snd_Rain"), [
+    { kind: "script", where: "Custom script header", line: 2, file: "map/triggers/header.j", fileLine: 2 },
+    { kind: "script", where: "Custom text of Deep", line: 1, file: "map/triggers/Deep.j", fileLine: 2 },
+    { kind: "script", where: "Custom text 3", line: 1 },
+  ]);
+  // Control: a disabled trigger's use still counts (kept on purpose).
+  const off = file(trigger("Off", [eca("CustomScriptCode", [{ type: 3, value: "gg_snd_Wind" }])]));
+  (off.items[0] as { enabled: boolean }).enabled = false;
+  assert.equal(soundUsages(NAMES, { triggers: off }).get("gg_snd_Wind")!.length, 1);
 });

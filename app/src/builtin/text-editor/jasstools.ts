@@ -9,7 +9,7 @@ import { type Extension } from "@codemirror/state";
 import { EditorView, hoverTooltip, keymap, showPanel, type Panel } from "@codemirror/view";
 import type { CodeSymbol, CompletionItem, CompletionRequest } from "../../extensions/services";
 import { codeSpot, paramOf } from "../../lib/jass/callsite";
-import { luaDottedAt, luaMemberBase, luaMembers, luaSpot } from "../../lib/lua/symbols";
+import { luaDottedAt, luaMemberBase, luaMembers, luaResolveSelf, luaSpot } from "../../lib/lua/symbols";
 import { focusAfterClick, h } from "../../workbench/dom";
 
 const COMPLETION_TYPE: Record<string, string> = {
@@ -137,7 +137,8 @@ export function symbolTools(symbols: (text: string) => Promise<CodeSymbol[]>, op
         // Lua: a table's members after its name and a dot (`math.fl`: math.floor); right after the dot too.
         const base = language === "lua" ? luaMemberBase(before) : null;
         if (base !== null) {
-          const members = luaMembers(visible(await symbols(text), ctx.pos), base);
+          const here = visible(await symbols(text), ctx.pos);
+          const members = luaMembers(here, luaResolveSelf(here, base));
           if (!members.length) return null;
           return {
             from: word ? word.from : ctx.pos, validFor: /^\w*$/,
