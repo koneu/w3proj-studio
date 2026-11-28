@@ -394,6 +394,46 @@ test("a full range: the next block above every range, recorded in terrain.json b
   assert.equal((await checkTerrainIds(w3, { quiet: true })).errors, false);
 });
 
+test("a kind the map had no file of at the split (regions, units): the first save goes into the subterrains by position and range, never beside the layout; reopened it reads as the flat project's after the same saves", async () => {
+  const roots = { split: project("newkinds"), flat: project("newkinds-flat") };
+  const regionTemplate = JSON.parse(readFileSync(join(roots.flat, "map", "war3map.w3r.json"), "utf8")).regions[0];
+  const unitsText = readFileSync(join(roots.flat, "map", "war3mapUnits.doo.json"), "utf8");
+  for (const root of Object.values(roots)) for (const f of ["war3map.w3r.json", "war3mapUnits.doo.json"]) rmSync(join(root, "map", f));
+  const w3 = await open(roots.split), flatW3 = await open(roots.flat);
+  await splitTerrain(w3, { layout: "2x2", quiet: true });
+  const terrainJson = () => JSON.parse(readFileSync(join(roots.split, "map", "terrain", "terrain.json"), "utf8"));
+  assert.deepEqual(Object.keys(terrainJson().objects), ["doodads"], "the split knows doodads only");
+  // The first region, in the north-east, numbered as the regions editor numbers it, saved as it saves (canonical JSON).
+  const layout = await loadIdLayout(w3);
+  const index = nextRegionIndex([], layout, [200, 100]);
+  assert.equal(index, 40000, "from ne's range");
+  const regionsDoc = { format: "w3proj.regions/1", version: 5, regions: [{ ...regionTemplate, left: 192, bottom: 64, right: 320, top: 192, name: "First", index }] };
+  for (const x of [w3, flatW3]) {
+    const root = x.workspace.project()!.root;
+    const text = await x.backend.invoke<string>("codec_canonicalize", { root, path: "map/war3map.w3r.json", text: JSON.stringify(regionsDoc) });
+    await x.workspace.writeText("map/war3map.w3r.json", text);
+    // The first units file (the map's footman), then a unit placed in the north-east.
+    await x.workspace.writeText("map/war3mapUnits.doo.json", unitsText);
+  }
+  assert.deepEqual(await placeUnits(w3, [NE]), [40000]);
+  assert.deepEqual(await placeUnits(flatW3, [NE]), [3], "the control: the flat project numbers past the footman");
+  for (const f of ["war3map.w3r.json", "war3mapUnits.doo.json"]) assert.ok(!existsSync(join(roots.split, "map", f)), `map/${f} written beside the layout`);
+  assert.deepEqual(Object.keys(terrainJson().objects), ["doodads", "units", "regions"]);
+  const regionsIn = (sub: string) => JSON.parse(readFileSync(join(roots.split, "map", "terrain", sub, "regions.json"), "utf8")).regions.map((r: { name: string }) => r.name);
+  assert.deepEqual([regionsIn("ne"), regionsIn("sw")], [["First"], []]);
+  assert.deepEqual(subUnits(roots.split, "ne"), [40000]);
+  assert.deepEqual(subUnits(roots.split, "sw"), [2]);
+  // Opened again: the regions and units as written, the same as the flat project's (with its own number for the unit).
+  const again = await open(roots.split);
+  const regions = await again.workspace.readText("map/war3map.w3r.json");
+  assert.equal(regions, await flatW3.workspace.readText("map/war3map.w3r.json"));
+  const units = JSON.parse(await again.workspace.readText("map/war3mapUnits.doo.json"));
+  const flatUnits = JSON.parse(await flatW3.workspace.readText("map/war3mapUnits.doo.json"));
+  flatUnits.units[1].editorId = 40000;
+  assert.deepEqual(units, flatUnits);
+  assert.equal((await checkTerrainIds(again, { quiet: true })).errors, false);
+});
+
 test("two branches placing in different subterrains merge without a duplicate number; in the same one they collide (the control)", async () => {
   const a = await splitProject("branch-a"), b = await splitProject("branch-b");
   assert.deepEqual(await placeUnits(a.w3, [SW]), [10000]);
