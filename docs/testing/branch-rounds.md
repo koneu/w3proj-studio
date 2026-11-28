@@ -94,7 +94,7 @@ Vertically Ctrl+NumPad +, Horizontally Ctrl+NumPad -, Rotate Paste 90 CW Ctrl+Nu
 | Space | brush to selection brush and back | Select tab, from there the tab before (Select the Last Selection lost its key) |
 | Escape | brush to selection brush; with a selection nothing | ends paste, pick, area, placing, facing; else deselects; else from a tab to the Select tab |
 
-What differs: Studio keeps the selection over a tab switch, and its Escape deselects (as the open point asked; the World
+Measured again 2026-11-28 (branch terrain-cycle-tabs, SD, a unit selected on the Unit palette, status bar "Selection:"): T, D, R and M each leave "Selection: None" (in the new palette; U afterwards doesn't bring the unit back), U on the Unit palette keeps the selection. Studio's key path now clears it when T, D, U, R or M take the view to another tab (tabkeys.ts `tabKeyClearsSelection`; O, Space, the tab buttons and the palette commands keep it; Studio's D and U share the Objects tab, so from there neither clears). What differs: Studio's Escape deselects (as the open point asked; the World
 Editor's keys override Studio's bindings: the user's decision, 2026-11-20).
 Studio: app-smoke `terrainTabKeys` (the keys in the hidden window, typed into a field they do nothing), unit tests
 `tabkeys.test.ts`, `selectionkeys.test.ts`.

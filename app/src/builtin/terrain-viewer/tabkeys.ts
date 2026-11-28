@@ -44,6 +44,21 @@ export function tabTarget(commands: readonly string[], active: string | null, la
   return undefined;
 }
 
+/** The World Editor's own palette keys (T, D, U, R, M; O is Studio's). Measured with we-drive (branch
+ *  terrain-cycle-tabs, 2026-11-28, SD): with a unit selected each of T, D, R and M leaves "Selection: None" in its
+ *  palette (and U afterwards doesn't bring the selection back), but U on the Unit palette keeps it. */
+const CLEARING_COMMANDS: readonly string[] = ["w3.terrain.tab.terrain", "w3.terrain.tab.doodads", "w3.terrain.tab.units", "w3.terrain.tab.regions", "w3.terrain.tab.cameras"];
+
+/** Whether the key (what it is bound to, the winner first) clears the selection as the World Editor's palette key does:
+ *  it is one of T, D, U, R, M and takes the view to another tab than `active` (null: Select). Pressing the key of the
+ *  palette that is open changes nothing; Studio's D and U share the Objects tab, so from there neither clears. O (no key
+ *  of the World Editor's) and Space (the Select tab) keep the selection. */
+export function tabKeyClearsSelection(commands: readonly string[], active: string | null, target: string | null | undefined): boolean {
+  if (target === undefined || target === active) return false;
+  const first = commands.find((c) => c === SELECT_TOGGLE_COMMAND || c in TAB_COMMANDS);
+  return first !== undefined && CLEARING_COMMANDS.includes(first);
+}
+
 /** What Escape does once nothing before it took it (picking a point, the paste, the area drawn, the open tab's own
  *  placing or selected region or camera): ends facing the pointer, else clears the selected objects, else goes from a
  *  tab to the Select tab; on the Select tab with nothing selected, nothing. */

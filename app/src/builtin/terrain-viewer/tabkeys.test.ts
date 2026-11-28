@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { hasTabKey, lateCancel, SELECT_TOGGLE_COMMAND, TAB_COMMANDS, TAB_KEY_COMMANDS, tabTarget } from "./tabkeys";
+import { hasTabKey, lateCancel, SELECT_TOGGLE_COMMAND, TAB_COMMANDS, TAB_KEY_COMMANDS, tabKeyClearsSelection, tabTarget } from "./tabkeys";
 import { CANCEL_COMMAND, KEY_COMMANDS, runsAsCommand } from "./selectionkeys";
 import { commandsFor, defaultBindings, eventChord } from "../../lib/keybindings";
 import { repoPath } from "../../lib/testhelpers/testutil";
@@ -95,4 +95,24 @@ test("Escape: facing first, then the selection, then from a tab to the Select ta
   assert.equal(lateCancel({ facing: false, selected: 0, tab: "objects" }), "selectTab");
   assert.equal(lateCancel({ facing: false, selected: 2, tab: null }), "selection");
   assert.equal(lateCancel({ facing: false, selected: 0, tab: null }), "none");
+});
+
+test("T, D, U, R and M clear the selection when they switch palette, as the World Editor's do (we-drive 2026-11-28)", () => {
+  const clears = (key: string, active: string | null, m: Mods = {}) => {
+    const ids = bound(key, m);
+    return tabKeyClearsSelection(ids, active, tabTarget(ids, active, null, has));
+  };
+  // From the Select tab and from another tab.
+  for (const [key, from] of [["t", null], ["d", null], ["u", "terrain"], ["r", "objects"], ["m", "regions"], ["t", "cameras"]] as const) assert.ok(clears(key, from), `${key} from ${from}`);
+  // The palette that is open: no switch, no clearing (the World Editor's U on the Unit palette kept the selection).
+  assert.equal(clears("t", "terrain"), false);
+  assert.equal(clears("d", "objects"), false);
+  assert.equal(clears("u", "objects"), false);
+  assert.equal(clears("m", "cameras"), false);
+  // Studio's O and Space are not the World Editor's palette keys; other keys do nothing.
+  assert.equal(clears("o", "terrain"), false);
+  assert.equal(clears(" ", "terrain", { code: "Space" }), false);
+  assert.equal(clears("x", null), false);
+  // A tab the view hasn't: it goes nowhere, so nothing is cleared.
+  assert.equal(tabKeyClearsSelection(bound("t"), "objects", undefined), false);
 });

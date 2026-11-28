@@ -39,7 +39,7 @@ import { cliffList, defaultCliffToAdd, planCliffs, weDefaultCliffType, type Clif
 import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, unusedTiles } from "./tilecleanup";
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
 import { loadSkins, ObjectLoader, objectsInRect, placement, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type Placed, type Skin, type Stray } from "./objects";
-import { autoCycleLine, cycledId, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
+import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
 import { DEFAULT_EXPORT, exportMinimap, exportPicture, type ExportOptions, type ExportSource } from "./minimapexport";
 import { MINIMAP_SIZE, minimapFrame } from "./minimap";
 import { MinimapPanel, viewOutline } from "./minimappanel";
@@ -78,7 +78,7 @@ import { MOTIF_KINDS, MOTIF_NOTES, type MotifKind, type Motifs } from "./meleemo
 import motifs from "./meleemotifs.json";
 import { encodePng } from "../../lib/image/png";
 import { meleeFacts as meleeFactsOf, meleeReport, pathReport, walkGrid as gridOf, withNeighbour as neighbourOf, type WalkSource } from "./meleefacts";
-import { hasTabKey, lateCancel, SELECT_TOGGLE_COMMAND, TAB_COMMANDS, tabTarget } from "./tabkeys";
+import { hasTabKey, lateCancel, SELECT_TOGGLE_COMMAND, TAB_COMMANDS, tabKeyClearsSelection, tabTarget } from "./tabkeys";
 import { AREA_COMMAND, borderFlags, CANCEL_COMMAND, CLIPBOARD_COMMANDS, DELETE_COMMAND, FACE_COMMAND, FIXED_HEIGHT, HELD_COMMANDS, joinSteps, KEY_COMMANDS, MOUSE_CONTROLS, mouseControlOf, OBJECT_EDITOR_COMMAND, OUTSIDE_PLAYABLE, RECALL_COMMAND, runsAsCommand, scaled, selectionEditOf, turnOf, type SelectionKey } from "./selectionkeys";
 import { listCommandOf } from "../../lib/terrain/objectlist";
 import { resetVariations } from "../../lib/terrain/variation";
@@ -2814,7 +2814,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let groupCycle = 0;
         let randomGroups: RandomGroup[] = [];
         /** The line is also on the canvas (data-random-line), for the smoke tests. */
-        const setGroupCycle = (n: number) => { groupCycle = n; canvas.dataset.randomLine = String(n); };
+        /** The selection panel's line for a selected random-group object: what the cycle puts there now. */
+        let cycleLine: { el: HTMLElement; pl: Placed } | null = null;
+        const cycleText = (pl: Placed): string => {
+          const id = groupCycle > 0 ? cycledId(pl as Placed & { randomType?: number }, randomGroups, groupCycle - 1) : undefined;
+          return id === undefined ? "the question mark" : cycledRandomLabel(id) ?? id;
+        };
+        const setGroupCycle = (n: number) => { groupCycle = n; canvas.dataset.randomLine = String(n); if (cycleLine) cycleLine.el.textContent = cycleText(cycleLine.pl); };
         /** What a placed unit or item is drawn as: a random group's line while cycling, else its skin (the World Editor
          *  draws a footman with a knight's skin as the knight: we-drive, 2026-11-10), else its own type. */
         const shownAs = (p: Placed) => (groupCycle > 0 ? cycledId(p as Placed & { randomType?: number }, randomGroups, groupCycle - 1) : undefined)
@@ -4577,6 +4583,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           pendingSel = null;
           selected = inst;
           const p = inst.pick!, pl = p.placed;
+          cycleLine = (pl as Placed & { randomType?: number }).randomType === 1 && /^[uib]DNR$/.test(p.id) ? { el: h("span", {}, ""), pl } : null;
+          if (cycleLine) cycleLine.el.textContent = cycleText(pl);
           const iconEl = h("img.terrain-sel-icon", { alt: "", hidden: true });
           void w3.services.get<ObjectsService>(OBJECTS_SERVICE).then((s) => s.icon(p.kind, p.id))
             .then((src) => { if (src) { iconEl.src = src; iconEl.hidden = false; } }).catch(() => { /* no icon */ });
@@ -4614,6 +4622,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           selInfo.replaceChildren(
             h("div.terrain-sel-title", {}, iconEl, nameEl),
             row("Type", `${KIND_LABELS[p.kind] ?? p.kind} · ${p.id}${p.base ? ` ← ${p.base}` : ""}`),
+            ...(cycleLine?.pl === pl ? [h("div.terrain-sel-row.terrain-sel-cycle", {}, h("span.muted", {}, "Cycle shows"), cycleLine.el)] : []),
             // Near the top, where it's found: what it drops (a creep's loot is what one looks for most).
             dropsSlot([pl]),
             ...(editable ? [
@@ -4659,6 +4668,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const was = selectedEntries();
           if (was.length) lastSelected = was;
           selected = null;
+          cycleLine = null;
           group = [];
           selInfo.className = "terrain-selection muted";
           selInfo.replaceChildren(areaMode ? "Drag over the ground to select an area." : `Click a unit, item, doodad or destructable, or drag a box around several.${withAreaKey(" Hold {key} and drag for an area.") || " The Area button selects ground."}`);
@@ -6659,6 +6669,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const tab = tabTarget(ids, activeGroup, lastTab, (id) => groupInsts.has(id));
             if (!repeat && tab !== undefined) {
               if (facing) endFacing(false);
+              // The World Editor's T, D, U, R and M clear the selection when they switch palette (tabkeys.ts).
+              if (tabKeyClearsSelection(ids, activeGroup, tab)) clearSelection();
               showTab(tab);
             }
             return true;
