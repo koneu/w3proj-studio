@@ -469,6 +469,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** The view when a terrain editor last closed: an edit from elsewhere (a new map size, an undone resize) reopens it.
    *  Its camera and the selected objects (found again by id and creation number, else spot) come back. */
   let lastView: { key: string; view: TerrainView; selection: PlacedRef[] } | null = null;
+  // Closing the project ends what this session carries: its reopen takes the camera stored with its tabs (viewState).
+  ctx.subscriptions.push(w3.workspace.onDidChange(() => { if (!w3.workspace.project()) lastView = null; }));
 
   /** Refuses an AI tool that looks at the whole map (check_melee, check_path, …) while subterrains are closed (Open
    *  Subterrains…): its answer would leave them out. `w3proj check` checks the whole map whatever is open. */
@@ -5622,9 +5624,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const carried = lastView?.key === viewKey ? lastView : null;
         /** Set once the editor is closed: a load that ends afterwards selects nothing. */
         let disposed = false;
-        // The camera the editor closed with in this session (a reopen after a file changed, a mode switch), else the one
-        // the tab was last open with (its viewState, kept per project across sessions): the stored one can be older than
-        // the closing view within a session.
+        // The camera the editor closed with while the project stayed open (a reopen after a file changed, a mode switch),
+        // else the one the tab was last open with (its viewState, kept per project across sessions and project closes):
+        // the stored one can be older than the closing view while the project is open.
         const remembered = cameraOf(doc.viewState);
         if (carried) handle.setView(carried.view);
         else if (remembered) handle.setView(remembered);
