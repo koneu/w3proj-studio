@@ -9033,6 +9033,83 @@ async function textEditorTabs(page, found) {
   }
 }
 
+/** The trigger editor's JASS check and completion know what the open editors hold, saved or not (the w3.jassEnv service):
+ *  1. functions typed into a trigger in the Trigger Editor and not saved yet: known to another
+ *     trigger's custom script (the saved war3map.j has neither), and completion offers them;
+ *  2. a unit placed in the terrain editor and not saved yet: its gg_ global is known (the saved script has no such unit).
+ *  The names the open editors don't hold stay unknown (control). */
+async function jassLiveNames(page, found) {
+  const fail = (what) => found.push(`jass live names: ${what}`);
+  const k = await heightKit(page, "JassLive");
+  const onDisk = () => (existsSync(scriptOnDisk(k.root)) ? readFileSync(scriptOnDisk(k.root), "latin1") : "");
+  const rows = () => page.evaluate(`[...document.querySelectorAll(".cm-diag-row")].map((r) => r.textContent)`);
+  const settle = () => new Promise((r) => setTimeout(r, 2500));
+  const reveal = async (name) => {
+    await page.evaluate(`w3.commands.execute("w3.triggers.reveal", ${lit(name)})`);
+    await until(`the trigger ${name}`, () => page.evaluate(`document.querySelector("input.trig-name")?.value === ${lit(name)} && !!document.querySelector(".trig-code .cm-content")`), 20000);
+    // The check runs after a pause: the rows are final once the list has settled for a moment.
+    await settle();
+    return rows();
+  };
+  /** Types a trigger's whole script into its code editor, as a user would (an unsaved change of the Trigger Editor). */
+  const typeScript = async (text) => {
+    await page.evaluate(`(() => { const v = document.querySelector(".trig-code .cm-content").cmTile.root.view; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: ${lit(text)} } }); })()`);
+    await settle();
+  };
+  try {
+    await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__liveGroup = s.registerToolGroup({ id: "smoke-live", title: "smoke-live", order: 999, create: (ed) => { window.__liveEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
+    await until("the terrain editor handle", () => page.evaluate(`!!window.__liveEd`), 20000);
+    const caller = (extra = "") => `function InitTrig_Live_Caller takes nothing returns nothing\n    call SmokeLiveFn()\n    call InitTrig_Live_Fn()\n${extra}endfunction\n`;
+    await k.tool("create_script_trigger", { name: "Live Fn", script: "// nothing yet\n" });
+    await k.tool("create_script_trigger", { name: "Live Caller", script: caller() });
+    await k.save();
+    await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+    await until("the Trigger Editor", () => page.evaluate(`w3.editors.activePath() === "map/triggers"`), 30000);
+    const before = await reveal("Live Caller");
+    if (!before.some((r) => r.includes("SmokeLiveFn")) || !before.some((r) => r.includes("InitTrig_Live_Fn"))) return fail(`before the other trigger has the functions the rows say ${lit(before)} (control)`);
+
+    // 1. Functions typed into another trigger and not saved: not in the script on disk, known to this trigger's check.
+    await reveal("Live Fn");
+    await typeScript("function SmokeLiveFn takes nothing returns nothing\nendfunction\nfunction InitTrig_Live_Fn takes nothing returns nothing\nendfunction\n");
+    if (!(await page.evaluate(`w3.editors.isDirty("map/triggers")`))) return fail(`the typed script left the Trigger Editor saved (unsaved: ${lit(await page.evaluate(`w3.editors.unsavedPaths()`))}) (control)`);
+    if (/function SmokeLiveFn\b/.test(onDisk())) return fail("the script on disk already has the typed function (control)");
+    const after = await reveal("Live Caller");
+    if (after.some((r) => /SmokeLiveFn|InitTrig_Live_Fn/.test(r))) fail(`with the functions typed in the other trigger and not saved the rows say ${lit(after)}`);
+    const offered = await page.evaluate(`(async () => (await (await w3.services.get("w3.jassEnv")).map()).env.functions.has("SmokeLiveFn"))()`);
+    if (!offered) fail("the live name table has no SmokeLiveFn");
+
+    // 2. A unit placed in the terrain editor and not saved: its global.
+    await page.evaluate(`w3.editors.open("map/war3map.w3e.txt")`);
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    const placed = await page.evaluate(`(() => {
+      const ed = window.__liveEd;
+      const e = ed.objects.create("w3u", "hfoo", { x: 256, y: 0, player: 0, angle: 0 });
+      if (typeof e === "string") return { error: e };
+      ed.objects.insert([e]);
+      ed.pushEdit({ undo: () => ed.objects.remove([e]), redo: () => ed.objects.insert([e]), terrain: false, objects: true });
+      return { editorId: e.editorId };
+    })()`);
+    if (placed.error) return fail(`placing the footman: ${placed.error}`);
+    const global = `gg_unit_hfoo_${String(placed.editorId).padStart(4, "0")}`;
+    if (!(await page.evaluate(`w3.editors.isDirty("map/war3map.w3e.txt")`))) return fail("the placed footman left the terrain editor saved (control)");
+    if (onDisk().includes(global)) return fail(`the script on disk already has ${global} (control)`);
+    // The name table has the unit at once, before any check asks for it (the terrain editor's edit made a new one).
+    const tableHas = () => page.evaluate(`(async () => (await (await w3.services.get("w3.jassEnv")).map()).env.globals.has(${lit(global)}))()`);
+    if (!(await tableHas())) fail(`the name table doesn't have ${global} after the unit was placed`);
+    await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+    await until("the Trigger Editor again", () => page.evaluate(`w3.editors.activePath() === "map/triggers"`), 30000);
+    await reveal("Live Caller");
+    await typeScript(caller(`    call KillUnit(${global})\n    call KillUnit(gg_unit_hfoo_9999)\n`));
+    const placedRows = await rows();
+    if (placedRows.some((r) => r.includes(global))) fail(`the unsaved unit's ${global} is reported: ${lit(placedRows)}`);
+    if (!placedRows.some((r) => r.includes("gg_unit_hfoo_9999"))) fail(`a unit nobody placed isn't reported: ${lit(placedRows)} (control)`);
+  } finally {
+    await page.evaluate(`window.__liveGroup?.dispose?.(); window.__liveEd = undefined`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The text editor's JASS check is against the map's own Scripts\common.j where it ships one: a native only that file
  *  declares is unknown without it (control) and known with it. Unit tests: lib/jass/env.test.ts. */
 async function textEditorOwnCommon(page, found) {
@@ -9041,10 +9118,10 @@ async function textEditorOwnCommon(page, found) {
   rmSync(dir, { recursive: true, force: true });
   cpSync(FIXTURE, dir, { recursive: true });
   const rows = () => page.evaluate(`[...document.querySelectorAll(".cm-diag-row")].map((r) => r.textContent)`);
-  const openAndRead = async () => {
+  const openAndRead = async (shows = "SmokeOwnNative") => {
     await page.evaluate(`w3.editors.closeAll()`);
     await page.evaluate(`w3.editors.open("own.j", "w3.textEditor")`);
-    await until("the text editor", () => page.evaluate(`document.querySelector(".cm-content")?.textContent.includes("SmokeOwnNative") ?? false`), 20000);
+    await until("the text editor", () => page.evaluate(`document.querySelector(".cm-content")?.textContent.includes(${lit(shows)}) ?? false`), 20000);
     // The check runs after a pause: the rows are final once the list has settled for a moment.
     await new Promise((r) => setTimeout(r, 2500));
     return rows();
@@ -9063,6 +9140,41 @@ async function textEditorOwnCommon(page, found) {
     await page.evaluate(`w3.workspace.filesReady().then(() => null, (e) => String(e))`);
     const withOwn = await openAndRead();
     if (withOwn.some((r) => r.includes("SmokeOwnNative"))) fail(`with the map's own common.j the call is still reported: ${lit(withOwn)}`);
+
+    // The common.j's text as its open editor holds it (unsaved) counts: a native typed there and not saved is known to
+    // the other file's check. Control: the same call is unknown while the text isn't typed.
+    writeFileSync(join(dir, "own.j"), "function SmokeOwn takes nothing returns nothing\n    call SmokeOwnNative()\n    call SmokeUnsavedNative()\nendfunction\n");
+    await page.evaluate(`w3.workspace.refresh()`);
+    const untyped = await openAndRead();
+    if (!untyped.some((r) => r.includes("Unknown function SmokeUnsavedNative")) || untyped.some((r) => r.includes("SmokeOwnNative"))) return fail(`before the text is typed, the rows say ${lit(untyped)} (control)`);
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`w3.editors.open("map/Scripts/common.j", "w3.textEditor")`);
+    await until("the common.j", () => page.evaluate(`w3.editors.activePath() === "map/Scripts/common.j" && !!document.querySelector(".cm-content")?.cmTile`), 20000);
+    await page.evaluate(`(() => { const v = document.querySelector(".cm-content").cmTile.root.view; v.dispatch({ changes: { from: v.state.doc.length, insert: "native SmokeUnsavedNative takes nothing returns nothing\\r\\n" } }); })()`);
+    if (!(await page.evaluate(`w3.editors.isDirty("map/Scripts/common.j")`))) return fail("the typed native left the common.j saved (control)");
+    await page.evaluate(`w3.editors.open("own.j", "w3.textEditor")`);
+    await until("own.j", () => page.evaluate(`[...document.querySelectorAll(".cm-content")].some((c) => c.textContent.includes("SmokeUnsavedNative()"))`), 20000);
+    await new Promise((r) => setTimeout(r, 2500));
+    const typed = await rows();
+    if (typed.some((r) => r.includes("SmokeUnsavedNative") || r.includes("SmokeOwnNative"))) fail(`with the native typed in the open common.j (unsaved) the call is still reported: ${lit(typed)}`);
+    await page.evaluate(`w3.editors.closeAll()`);
+
+    // A chapter map without its own common.j has its campaign's: <campaign>/map/Scripts/common.j.
+    const camp = join(work, "text-own-common-campaign");
+    rmSync(camp, { recursive: true, force: true });
+    const chapter = join(camp, "maps", "Chapter 1.w3x");
+    cpSync(FIXTURE, chapter, { recursive: true });
+    mkdirSync(join(camp, "map", "Scripts"), { recursive: true });
+    writeFileSync(join(camp, "map", "war3campaign.w3f.json"), "{}");
+    writeFileSync(join(chapter, "own.j"), "function SmokeOwn takes nothing returns nothing\n    call SmokeCampNative()\nendfunction\n");
+    await page.evaluate(`w3.workspace.open(${lit(chapter)}).then(() => null, (e) => String(e?.message ?? e))`);
+    await page.evaluate(`w3.workspace.filesReady().then(() => null, (e) => String(e))`);
+    const noCamp = await openAndRead("SmokeCampNative");
+    if (!noCamp.some((r) => r.includes("Unknown function SmokeCampNative"))) fail(`a chapter map whose campaign has no common.j: ${lit(noCamp)} (control)`);
+    writeFileSync(join(camp, "map", "Scripts", "common.j"), `${common}\r\nnative SmokeCampNative takes nothing returns nothing\r\n`);
+    const withCamp = await openAndRead("SmokeCampNative");
+    if (withCamp.some((r) => r.includes("SmokeCampNative"))) fail(`with the campaign's common.j the call is still reported (Problems sees it): ${lit(withCamp)}`);
+    rmSync(camp, { recursive: true, force: true });
   } finally {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await page.evaluate(`w3.workspace.close()`).catch(() => {});
@@ -17749,6 +17861,35 @@ async function vjassCheck(page, found) {
     const tip = await page.evaluate(`document.querySelector("button.vjass-check").title`);
     if (/text alone/.test(tip) || !/map's script/.test(tip)) fail(`the check's tooltip says: ${tip}`);
 
+    // A unit placed in the terrain editor and not saved yet: its gg_ global is in the checked script too (the check
+    // compiles what the open editors hold). Control: the text names a unit nobody placed first, and is Undeclared.
+    const usesGlobal = (g) => `library C initializer Init\r\n    private function Init takes nothing returns nothing\r\n        call KillUnit(${g})\r\n    endfunction\r\nendlibrary\r\n`;
+    await k.tool("create_script_trigger", { name: "Uses Live", script: usesGlobal("gg_unit_hfoo_9999") });
+    const none = await check("Uses Live");
+    if (!/gg_unit_hfoo_9999/.test(none)) fail(`a text naming a unit nobody placed (control): ${none}`);
+    await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__vjLiveGroup = s.registerToolGroup({ id: "smoke-vj-live", title: "smoke-vj-live", order: 999, create: (ed) => { window.__vjLiveEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
+    await until("the terrain editor handle", () => page.evaluate(`!!window.__vjLiveEd`), 20000);
+    const unsavedUnit = await page.evaluate(`(() => {
+      const ed = window.__vjLiveEd;
+      const e = ed.objects.create("w3u", "hfoo", { x: 512, y: 0, player: 0, angle: 0 });
+      if (typeof e === "string") return { error: e };
+      ed.objects.insert([e]);
+      ed.pushEdit({ undo: () => ed.objects.remove([e]), redo: () => ed.objects.insert([e]), terrain: false, objects: true });
+      return { editorId: e.editorId };
+    })()`);
+    await page.evaluate(`window.__vjLiveGroup?.dispose?.()`).catch(() => {});
+    if (unsavedUnit.error) return fail(`placing the unsaved footman: ${unsavedUnit.error}`);
+    const liveGlobal = `gg_unit_hfoo_${String(unsavedUnit.editorId).padStart(4, "0")}`;
+    if (readFileSync(scriptOnDisk(k.root), "latin1").includes(liveGlobal) || !(await page.evaluate(`w3.editors.isDirty("map/war3map.w3e.txt")`))) return fail(`${liveGlobal} is in the saved script or the terrain editor is saved (control)`);
+    // The text typed to name the new unit (unsaved too); then the check.
+    await page.evaluate(`w3.commands.execute("w3.triggers.reveal", "Uses Live")`);
+    await until("the Uses Live text", () => page.evaluate(`document.querySelector("input.trig-name")?.value === "Uses Live" && !!document.querySelector(".trig-code .cm-content")`), 20000);
+    await page.evaluate(`(() => { const v = document.querySelector(".trig-code .cm-content").cmTile.root.view; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: ${lit(usesGlobal(liveGlobal))} } }); })()`);
+    const live = await pressCheck();
+    if (!/^JassHelper: no errors/.test(live)) fail(`a text naming the unsaved unit's ${liveGlobal}: ${live}`);
+    // Saved, so the MCP tools below can edit again; the unit stays on the map.
+    await k.save();
+
     // Control: the same text alone, as the check compiled it before, has both errors (one per run: JassHelper stops
     // at the first step that fails). Each run in a new folder; a run that wrote neither its output nor its errors did no
     // work (seen through Proton with another JassHelper in the prefix, 2026-11-14) and is made again, as the app does
@@ -21120,6 +21261,7 @@ async function run() {
         inOrderOffMain,
         itemDrops,
         itemTablesAccess,
+        jassLiveNames,
         keybindings,
         keyChords,
         lightNumbersRefused,
@@ -21550,6 +21692,7 @@ const CHECKS = [
   [startDeleteUndo, "start delete and undo"],
   [editorUndoStacks, "editor undo stacks"],
   [contextLoss, "context loss"],
+  [jassLiveNames, "jass live names"],
   [textEditorOwnCommon, "text editor own common.j"],
   [textEditorTabs, "text editor Tab keys"],
   [playerSyncRefused, "player sync refused"],

@@ -6,7 +6,7 @@
 // custom script, …). The files round-trip byte-exactly through lib/triggers.
 
 import type { ExtensionContext, MenuItem, W3Api } from "../../extensions/api";
-import { CODE_EDITOR_SERVICE, OBJECTS_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type FollowedRenames, type ObjectsService, type TriggerEditorHandle, type TriggerKind, type TriggerLocation, type TriggersService } from "../../extensions/services";
+import { CODE_EDITOR_SERVICE, JASS_ENV_SERVICE, type JassEnvService, OBJECTS_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type FollowedRenames, type ObjectsService, type TriggerEditorHandle, type TriggerKind, type TriggerLocation, type TriggersService } from "../../extensions/services";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
 import { checkStringIds, compactStringIds, readWts, renumberStringRefs, StringTable } from "../../lib/formats/wts";
 import { adjustStringTables, isLocaleWts, localeOnlyNumbers } from "../../lib/formats/localewts";
@@ -34,8 +34,7 @@ import { idKey, mergeReload, sameTree, type Merged, type ReloadSide } from "./re
 import { copyText, errorView, h, widthSash } from "../../workbench/dom";
 import { copyAs } from "../../lib/triggers/astext";
 import { checkJass } from "../../lib/jass/check";
-import { mapJass, projectJassEnv } from "../../lib/jass/env";
-import { readScriptFile } from "../../lib/script/guard";
+import { mapJassOf } from "../../lib/jass/env";
 import { applyExpanded, childrenOf, clickPick, collapsedOf, dropModeAll, moveItem, moveItems, onlyFoldsUnsaved, pasteBlock, pickedRoots, subtree, treeStructure, type DropMode } from "./tree";
 import { clashingVariables, variablesOf } from "../../lib/triggers/pastevars";
 import { deleteVariable, nameField, nameFields, newVariable, renameVariable, variableParams, variablesTable, type NameField, type VariableHost } from "./variables";
@@ -71,6 +70,7 @@ class KindRegistry implements TriggersService {
   all() { return [...this.kinds].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0)); }
   onChange(l: () => void) { this.listeners.add(l); return () => this.listeners.delete(l); }
   liveTriggers() { return openView?.file ?? null; }
+  liveCustom() { return openView?.customFile() ?? null; }
   /** Told by the open editor after each edit, undo and redo, and when it closes. */
   readonly edits = new Listeners();
   onDidEdit(listener: () => void) { return this.edits.add(listener); }
@@ -1751,7 +1751,7 @@ class TriggerView {
         const box = h("div.trig-code");
         this.detail.replaceChildren(...heading, box);
         // JASS headers are checked like the map script they open (its own functions in order).
-        const map = mapJass((p) => this.w3.game.readText(p), readScriptFile(this.w3.workspace, "map/war3map.j").catch(() => null), () => projectJassEnv(this.w3));
+        const map = mapJassOf(async () => (await this.w3.services.get<JassEnvService>(JASS_ENV_SERVICE)).map());
         const jass = this.handle.language === "jass";
         const check = jass ? async (text: string) => checkJass(text, await map.without(text)) : undefined;
         const shownFrom = this.header ?? "";

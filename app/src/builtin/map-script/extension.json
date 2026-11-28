@@ -5,7 +5,8 @@
   "description": "Writes war3map.j (or war3map.lua for Lua maps) from the map's data like the World Editor does on save: triggers, variables, regions, cameras, sounds, placed units and destructables, item tables, player and force setup. Runs when one of those files is saved, or on command.",
   "activationEvents": ["onStartup"],
   "contributes": {
-    "services": [{ "id": "w3.scriptLanguages", "description": "Script languages written in trigger texts that compile to JASS (vJASS, Zinc, cJass, Wurst …): register." }],
+    "services": [{ "id": "w3.jassEnv", "description": "The names JASS checks and completion use, from the editors' live state: unsaved triggers, placed objects, regions and cameras, an open or a campaign's common.j. base(), map(), onDidChange()." },
+      { "id": "w3.scriptLanguages", "description": "Script languages written in trigger texts that compile to JASS (vJASS, Zinc, cJass, Wurst …): register." }],
     "mcpTools": [
       {"name":"build_script","description":"Rebuilds the map script from triggers and objects now, and checks it: the errors, each with its line, the code there and the trigger it's from. Always use after writing or changing a script. This checks grammar and types, not what the game will do.","inputSchema":{"type":"object","required":[],"properties":{}}},
       {"name":"search_script_api","description":"Looks up the game's script functions, types and constants, with their exact signatures, so nothing has to be guessed. Names are the same in JASS and Lua.","readOnly":true,"inputSchema":{"type":"object","required":["filter"],"properties":{"filter":{"type":"string","description":"Part of a name, not case sensitive, like Hashtable or SpecialEffect."},"kind":{"type":"string","enum":["native","function","global","constant","type"]},"limit":{"type":"integer","description":"At most this many (default 80)."}}}}
