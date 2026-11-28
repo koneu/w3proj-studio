@@ -74,6 +74,9 @@ export interface MinimapInput {
   units?: { x: number; y: number; rgb: Rgb }[];
   /** Regions (world rectangles), filled see-through and outlined, over the smoothed picture. */
   regions?: { left: number; bottom: number; right: number; top: number; rgb: Rgb }[];
+  /** A partial load (Open Subterrains…): a pixel's colour (RGB) from the stored picture where the map isn't loaded,
+   *  drawn over the ground and doodads there (units, regions and icons go over it); null where the picture is drawn. */
+  stored?: (px: number, py: number) => ArrayLike<number> | null;
   /** Preview icons (gold mines, neutral buildings, start locations) at world points, `tint` multiplied in. */
   icons?: { x: number; y: number; image: { width: number; height: number; rgba: ArrayLike<number> }; tint?: Rgb }[];
 }
@@ -366,23 +369,34 @@ export function renderMinimap(input: MinimapInput): Uint8ClampedArray {
       continue;
     }
   }
+  // The grain: over the smoothed picture, as the editor's isn't softened. (Units, drawn after it, never get it.)
+  if (P.groundNoise > 0) {
+    for (let i = 0; i < N * N; i++) {
+      if (!grain[i]) continue;
+      const f = 1 + P.groundNoise * (2 * grainAt(i % N, Math.floor(i / N)) - 1);
+      for (let k = 0; k < 3; k++) img[i * 3 + k] *= f;
+    }
+  }
+
+  // A partial load: the stored picture where the map isn't loaded (it has its grain already).
+  if (input.stored) {
+    for (let py = 0; py < N; py++) {
+      for (let px = 0; px < N; px++) {
+        if (!drawn(px, py)) continue;
+        const c = input.stored(px, py);
+        if (c) img.set([c[0], c[1], c[2]], (py * N + px) * 3);
+      }
+    }
+  }
+
   // Units: squares a little wider than the doodads' dots, at least a pixel.
   const half = Math.max(0.5, rad * 1.2);
   for (const u of input.units ?? []) {
     const [cx, cy] = at(u.x, u.y);
     for (let y = Math.floor(cy - half); y < Math.ceil(cy + half); y++) {
       for (let x = Math.floor(cx - half); x < Math.ceil(cx + half); x++) {
-        if (x >= 0 && y >= 0 && x < N && y < N && drawn(x, y)) { img.set(u.rgb, (y * N + x) * 3); grain[y * N + x] = 0; }
+        if (x >= 0 && y >= 0 && x < N && y < N && drawn(x, y)) img.set(u.rgb, (y * N + x) * 3);
       }
-    }
-  }
-
-  // The grain: over the smoothed picture, as the editor's isn't softened.
-  if (P.groundNoise > 0) {
-    for (let i = 0; i < N * N; i++) {
-      if (!grain[i]) continue;
-      const f = 1 + P.groundNoise * (2 * grainAt(i % N, Math.floor(i / N)) - 1);
-      for (let k = 0; k < 3; k++) img[i * 3 + k] *= f;
     }
   }
 

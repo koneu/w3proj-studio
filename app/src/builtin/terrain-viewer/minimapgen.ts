@@ -12,7 +12,8 @@ import { importedPath, modeNames } from "../../lib/imports";
 import { loadSkins, modelPath, plainModelPath, reforgedModelPath, type Placed, type Skin } from "./objects";
 import { objectMods, pathOverrides, readMapJson } from "./pathmap";
 import { loadKind } from "../../lib/objects/metadata";
-import { minimapIcons, type MinimapIcon } from "../../lib/terrain/minimapicons";
+import { iconWorld, minimapIcons, type MinimapIcon } from "../../lib/terrain/minimapicons";
+import type { PartialPicture } from "./minimapexport";
 import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { maxPlayers } from "../../lib/terrain/startlocations";
 import { ModeCache, trackImports } from "../../lib/modecache";
@@ -301,6 +302,30 @@ export async function minimapBase(w3: W3Api, terrain: Terrain, doodads: Placed[]
     tileColor: (id) => colors.get(id) ?? [128, 128, 128],
     cliffColor: (id) => cliffColors.get(id) ?? null,
   };
+}
+
+/** A partial load's picture outside the open part (minimapexport's PartialPicture): the stored war3mapMap.blp and
+ *  war3map.mmp's icons as they are. A file that is absent or can't be read gives none (the picture shows what is
+ *  loaded there); nothing is written. `open`: whether a world point lies in the open part. */
+export async function partialPicture(w3: W3Api, terrain: Pick<Terrain, "width" | "height" | "offsetX" | "offsetY">, margins: readonly number[],
+  open: (x: number, y: number) => boolean): Promise<PartialPicture> {
+  const listed = (p: string) => w3.workspace.files().some((f) => f.path.toLowerCase() === p);
+  let picture: PartialPicture["picture"] = null;
+  if (listed("map/war3mapmap.blp")) {
+    picture = await w3.workspace.readBytes("map/war3mapMap.blp").then((b) => {
+      const mip = decodeImage(b, "war3mapMap.blp").mip(0);
+      return { width: mip.width, height: mip.height, rgba: mip.rgba };
+    }).catch(() => null);
+  }
+  const doc = await readMapJson<{ icons?: unknown }>(w3, "war3map.mmp").catch(() => null);
+  const area = { width: terrain.width, height: terrain.height, offsetX: terrain.offsetX, offsetY: terrain.offsetY, margins };
+  const icons = (Array.isArray(doc?.icons) ? doc.icons as MinimapIcon[] : [])
+    .filter((i) => (i?.type === 0 || i?.type === 1 || i?.type === 2) && Number.isFinite(i.x) && Number.isFinite(i.y))
+    .map((i) => {
+      const [x, y] = iconWorld(area, i.x, i.y);
+      return { type: i.type as 0 | 1 | 2, x, y, tint: i.type === 2 && i.color ? [i.color.red, i.color.green, i.color.blue] as Rgb : undefined };
+    });
+  return { open, picture, icons };
 }
 
 /** WorldEditData.txt's keys for the preview icons: gold mine, neutral building, start location. */

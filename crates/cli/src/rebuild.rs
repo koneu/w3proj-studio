@@ -830,6 +830,10 @@ impl Server {
             }
             "derived_sources" => to_json(w3proj::derived::sources_open(Path::new(root()?)).map_err(backend::err)?),
             "terrain_open_state" => to_json(backend::flatview::open_state(root()?)?),
+            "terrain_reach_doodads" => {
+                let reach = args.get("reach").and_then(Value::as_f64).ok_or("missing argument reach")?;
+                to_json(backend::flatview::reach_doodads(root()?, reach)?)
+            }
             "terrain_set_open" => {
                 self.writable(&Path::new(root()?).join("build").to_string_lossy())?;
                 let names: Vec<String> = args.get("names").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();

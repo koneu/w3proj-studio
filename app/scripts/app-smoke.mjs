@@ -8642,10 +8642,52 @@ async function subterrains(page, found) {
       await tool("place_objects", { objects: [{ id: "hfoo", ...haloAt, player: 1 }], ignoreRoom: true });
       await tool("save_project");
       await settled(page);
+      // The minimap panel of a partial open: the closed subterrains as the stored minimap has them (not the editor's
+      // default-filled ground), the open one from the editor, so an edit there shows. sw painted with another tile and
+      // saved first (the minimap is made again), the panel's colour in the middle of sw and of ne read (the median of
+      // 7×7 pixels: the view's outline crosses some).
+      await page.evaluate(`w3.settings.set("terrain.minimap.panel", undefined, "user")`);
+      // The shown panel (another terrain editor's, in a tab behind, isn't laid out).
+      const panelAt = (fx, fy) => page.evaluate(`(() => { const c = [...document.querySelectorAll(".terrain-minimap-canvas")].filter((e) => e.offsetParent && !e.closest("[hidden]")).pop(); if (!c) return null;
+        const d = c.getContext("2d").getImageData(Math.round(c.width * ${fx}) - 3, Math.round(c.height * ${fy}) - 3, 7, 7).data, ch = [[], [], []];
+        for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) ch[k].push(d[i + k]);
+        return ch.map((v) => v.sort((a, b) => a - b)[24]); })()`);
+      const apart = (a, b) => (a && b ? Math.max(...a.map((v, i) => Math.abs(v - b[i]))) : Infinity);
+      const swPanel = () => panelAt(0.25, 0.75), nePanel = () => panelAt(0.75, 0.25);
+      const swGround = await until("the minimap panel", swPanel, 20000).catch(() => null);
+      const swRect = layout.subterrains.find((s) => s.name === "sw");
+      // Grass, which the map's list has: another colour than the dirt the new map is made of.
+      const grass = layout.ground.find((t) => /grs$/i.test(t)) ?? layout.ground[layout.ground.length - 1];
+      await tool("paint_terrain", { tile: grass, left: at(swRect.x + 6, 0), bottom: at(swRect.y + 6, 1), right: at(swRect.x + 26, 0), top: at(swRect.y + 26, 1) });
+      await tool("save_project");
+      await settled(page);
+      // Whole, the panel follows the AI tool's paint (it kept the old picture until the editor opened again).
+      let swSaved = null;
+      await until("the panel's sw painted", async () => { swSaved = await swPanel(); return apart(swSaved, swGround) > 30; }, 20000)
+        .catch(() => fail(`painting sw with every subterrain open left the minimap panel's sw at ${lit(swSaved)} (before ${lit(swGround)})`));
+      const neSaved = await nePanel();
       const opened = await run("w3.terrainLayout.openSubterrains", { names: ["ne"] });
       if (opened) fail(`Open Subterrains (ne) failed: ${opened}`);
       await editorUp();
       await settled(page);
+      {
+        // sw closed: as the stored minimap has it, grass, not the editor's default-filled ground (the dirt it had).
+        let sw = null;
+        await until("the partial panel's sw as stored", async () => { sw = await swPanel(); return apart(sw, swGround) > 30; }, 20000).catch(() => {});
+        const neWas = await nePanel();
+        // An edit in the open ne, saved as every edit here is: the panel's ne changes; sw stays.
+        await tool("paint_terrain", { tile: grass, left: at(ne.x + 6, 0), bottom: at(ne.y + 6, 1), right: at(ne.x + 26, 0), top: at(ne.y + 26, 1) });
+        await tool("save_project");
+        await settled(page);
+        let neNow = null;
+        await until("the partial panel's ne after the edit", async () => { neNow = await nePanel(); return apart(neNow, neWas) > 30; }, 20000).catch(() => {});
+        const swAfter = await swPanel();
+        const seen = `sw: ${lit(swGround)} at first, ${lit(swSaved)} painted and saved, ${lit(sw)} with only ne open, ${lit(swAfter)} after the edit in ne; ne: ${lit(neSaved)}, ${lit(neWas)}, ${lit(neNow)}`;
+        console.log(`  minimap panel colours: ${seen}`);
+        if (apart(sw, swGround) <= 30) fail(`with only ne open the minimap panel shows the closed sw as the editor's default-filled ground, not as the stored minimap has it (${seen})`);
+        if (apart(neNow, neWas) <= 30) fail(`a paint in the open ne didn't change the minimap panel there (${seen})`);
+        if (apart(swAfter, sw) > 20) fail(`the edit in ne changed the panel's closed sw (${seen})`);
+      }
       const badge = await page.evaluate(`document.querySelector(".terrain-partial-badge:not([hidden])")?.textContent ?? null`);
       if (!/1 of 4 subterrains open/.test(badge ?? "")) fail(`the partial terrain editor's badge says ${lit(badge)}`);
       const closedLabels = await page.evaluate(`[...document.querySelectorAll(".terrain-label.subterrain-closed")].map((e) => e.textContent).sort()`);

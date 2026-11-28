@@ -11,7 +11,7 @@ import { startColor } from "../../lib/terrain/minimapicons";
 import type { Terrain } from "../../lib/terrain/w3e";
 import { h } from "../../workbench/dom";
 import { keyOf } from "../../lib/keys";
-import { renderMinimap, type MinimapInput, type Rgb } from "./minimap";
+import { minimapFrame, renderMinimap, type MinimapInput, type Rgb } from "./minimap";
 import type { Placed } from "./objects";
 
 export interface ExportOptions {
@@ -53,6 +53,36 @@ export interface ExportSource {
   iconImage(type: 0 | 1 | 2): Promise<{ width: number; height: number; rgba: Uint8Array } | null>;
   /** The look of the minimap (settings terrain.minimap.*). */
   params: MinimapInput["params"];
+  /** A partial load (Open Subterrains…): the open part is drawn from the editor, the rest comes from the stored minimap. */
+  partial?: PartialPicture;
+}
+
+/** What a partial load's picture takes from the stored minimap outside the open part. */
+export interface PartialPicture {
+  /** Whether a world point lies in the open part (drawn from the editor's state, units and icons from its objects). */
+  open(x: number, y: number): boolean;
+  /** war3mapMap.blp decoded (the playable area, square); null when there is none or it can't be read (drawn as loaded). */
+  picture: { width: number; height: number; rgba: ArrayLike<number> } | null;
+  /** war3map.mmp's icons at world points: those outside the open part are drawn as stored. */
+  icons: { type: 0 | 1 | 2; x: number; y: number; tint?: Rgb }[];
+}
+
+/** The stored picture's colour at each pixel of a picture of `size` (the whole map or the playable area) outside the
+ *  open part; null inside it, off the stored picture, or where there is none. */
+function storedAt(src: ExportSource, part: PartialPicture, size: number, wholeMap: boolean): MinimapInput["stored"] {
+  const pic = part.picture;
+  if (!pic || pic.width !== pic.height || pic.width < 1) return undefined;
+  const t = src.base.terrain, margins = src.base.margins;
+  const out = minimapFrame(t, margins, size, wholeMap), from = minimapFrame(t, margins, pic.width);
+  const [left, top, w, h] = from.box;
+  return (px, py) => {
+    const [x, y] = out.toWorld(px + 0.5, py + 0.5);
+    if (part.open(x, y)) return null;
+    const [sx, sy] = from.toPixel(x, y).map(Math.floor);
+    if (sx < left || sy < top || sx >= left + w || sy >= top + h) return null;
+    const i = (sy * pic.width + sx) * 4;
+    return [pic.rgba[i], pic.rgba[i + 1], pic.rgba[i + 2]];
+  };
 }
 
 /** The pathing map's colours: unwalkable ground red, deep water blue, shallow water light blue, unbuildable yellow. */
@@ -80,6 +110,8 @@ export async function exportPicture(src: ExportSource, o: ExportOptions): Promis
     show: { terrain: o.terrain, water: o.water, blight: o.blight },
     wholeMap: !o.playableOnly,
   };
+  const part = src.partial;
+  if (part) input.stored = storedAt(src, part, o.size, !o.playableOnly);
   if (o.pathing) {
     const p = await src.pathing();
     input.overlay = { rgba: pathingOverlay(p.cells), width: p.width, height: p.height };
@@ -91,13 +123,20 @@ export async function exportPicture(src: ExportSource, o: ExportOptions): Promis
   if (o.icons) {
     const kindOf = await src.iconKind();
     const images = await Promise.all(([0, 1, 2] as const).map((t) => src.iconImage(t)));
-    input.icons = src.units.flatMap((u) => {
+    // A partial load: the open part's from its objects, the rest as war3map.mmp has them (the halo's objects are
+    // loaded but drawn as stored too, so none comes twice).
+    const live = part ? src.units.filter((u) => part.open(u.position[0], u.position[1])) : src.units;
+    input.icons = live.flatMap((u) => {
       const type = u.id === "sloc" ? 2 : kindOf(u);
       const image = type === null ? null : images[type];
       if (!image) return [];
       const c = type === 2 ? startColor(u.player ?? 0) : null;
       return [{ x: u.position[0], y: u.position[1], image, tint: c ? [c.red, c.green, c.blue] as Rgb : undefined }];
     });
+    for (const i of part?.icons ?? []) {
+      const image = images[i.type];
+      if (image && !part!.open(i.x, i.y)) input.icons.push({ x: i.x, y: i.y, image, tint: i.tint });
+    }
   }
   return renderMinimap(input);
 }

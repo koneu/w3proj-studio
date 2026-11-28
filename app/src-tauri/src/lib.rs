@@ -356,6 +356,15 @@ async fn terrain_open_state(root: String) -> CmdResult<Value> {
         .map_err(err)?
 }
 
+/// The doodads reaching into a partial load's open part from beyond its halo (`backend::flatview::reach_doodads`): a
+/// flat war3map.doo.json text, or null.
+#[tauri::command]
+async fn terrain_reach_doodads(root: String, reach: f64) -> CmdResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::reach_doodads(&root, reach)?).map_err(err))
+        .await
+        .map_err(err)?
+}
+
 /// Open Subterrains…: opens these subterrains (`backend::flatview::set_open`); the new state.
 #[tauri::command]
 async fn terrain_set_open(root: String, names: Vec<String>) -> CmdResult<Value> {
@@ -1438,6 +1447,7 @@ pub fn run() {
             objects_check,
             triggers_fix,
             terrain_open_state,
+            terrain_reach_doodads,
             terrain_set_open,
             objects_canonicalize,
             objects_export,
