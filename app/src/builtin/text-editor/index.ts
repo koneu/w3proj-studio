@@ -18,6 +18,7 @@ import { hasRawBytes } from "../../lib/formats/lossless";
 import { isLosslessPath, readTextFile, writeTextFile, wtsStrayLines } from "../../lib/formats/wts";
 import { luaSymbols } from "../../lib/lua/symbols";
 import { gameJassEnv, jassSymbols } from "../../lib/jass/env";
+import { replaceBetween } from "./replace";
 import { symbolTools } from "./jasstools";
 import { linter, lineDiagnostics } from "./lint";
 import { errorView, h } from "../../workbench/dom";
@@ -296,6 +297,23 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           viewState: (): TextViewState => ({ anchor: view.state.selection.main.anchor, head: view.state.selection.main.head, top: topLine }),
           undo: () => { undo(view); },
           redo: () => { redo(view); },
+          // Its own file saved by something else (the triggers following a renamed region, say) while nothing here is
+          // unsaved: taken as one edit, so the undo history and the cursor stay. Anything odd: opened again.
+          async reloadFile(path) {
+            if (path !== doc.path.toLowerCase() || view.state.sliceDoc() !== saved) return false;
+            let nextStored: string;
+            try { nextStored = await readTextFile(io, doc.path); } catch { return false; }
+            const shown = codec.show(nextStored);
+            const now = view.state.sliceDoc();
+            // Typed while it was being read: left to the usual way.
+            if (lineEnding(shown) !== eol || now !== saved) return false;
+            const change = replaceBetween(now, shown);
+            if (change) view.dispatch({ changes: change });
+            stored = nextStored;
+            saved = shown;
+            doc.setDirty(false);
+            return true;
+          },
           backup: () => (doc.readOnly ? null : view.state.sliceDoc()),
           restoreBackup: (text: string) => { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }); },
           async save() {

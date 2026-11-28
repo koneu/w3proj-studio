@@ -126,7 +126,14 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   /** The Trigger Editor's service, for following renames at once (TriggersService.followRenames). */
   let triggerService: TriggersService | null = null;
   void w3.services.get<TriggersService>(TRIGGERS_SERVICE).then((s) => { triggerService = s; }, () => {});
-  const follow = (renamed: [string, string][]) => (renamed.length && triggerService ? triggerService.followRenames("cam", renamed, "Rename cameras in triggers") : null);
+  /** What the open Trigger Editor follows of one edit (by object, not name): its undo and redo go with the edit's. */
+  const follow = (before: Camera[], after: Camera[]) => {
+    const f = names.follow(before, after);
+    const handle = f.pairs.length && triggerService ? triggerService.followRenames("cam", f.pairs, "Rename cameras in triggers") : null;
+    if (!handle) return null;
+    f.took();
+    return { undo: () => { handle.undo(); f.undo(); }, redo: () => { handle.redo(); f.redo(); } };
+  };
   const read = async () => {
     const files = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
     const root = w3.workspace.project()?.root;
@@ -211,7 +218,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
     const set = (v: Camera[], sel: Camera[]) => { doc.cameras = v; select(sel); unsaved = true; renderPanel(); render(); };
     set(after, chosen);
     // An open Trigger Editor takes renamed cameras' gg_cam_ names at once, and back with undo.
-    const triggers = follow(names.renamedBetween(before, after));
+    const triggers = follow(before, after);
     const at = chosen.map((c) => after.indexOf(c));
     const pick = (list: Camera[]) => at.map((i) => list[i]).filter((c): c is Camera => !!c);
     ed.pushEdit({
@@ -600,7 +607,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
       const root = w3.workspace.project()!.root;
       const text = JSON.stringify({ format: "w3proj.cameras/1", ...doc });
       // The renames this save makes, taken with the text it writes.
-      const saved = doc.cameras, renamed = names.renamed(saved);
+      const saved = doc.cameras, renamed = names.renamedAtSave(saved);
       if (asJson) {
         const canonical = await w3.backend.invoke<string>("codec_canonicalize", { root, path: `${FILE}.json`, text });
         await w3.workspace.writeText(`${FILE}.json`, canonical);
@@ -610,7 +617,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
       if (doc.cameras === saved) unsaved = false;
       names.saved(saved);
       // The triggers follow the saved names (GUI parameters; script text after a question).
-      if (renamed.length) await renameInTriggers(w3, "cam", renamed, "cameras");
+      if (renamed.pending.length || renamed.followed.length) await renameInTriggers(w3, "cam", renamed.pending, "cameras", renamed.followed);
     },
     async reloadFile(path) {
       if (!path.startsWith(FILE)) return false;

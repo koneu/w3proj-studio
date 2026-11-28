@@ -18227,8 +18227,9 @@ async function triggersAndAi(page, found) {
     list = await listProblems();
     if (refsProblems(list).length) fail(`after renaming the region, References in triggers reports ${refsProblems(list).map((p) => p.message).join(" | ")}`);
 
-    // ---- The same with the Trigger Editor open and nothing unsaved in it: its GUI parameters follow at once, undo and
-    // redo in the terrain editor take them along, and the save asks about the script and saves both ------------------------
+    // ---- The same with the Trigger Editor open and nothing unsaved in it: its GUI parameters and, after the question, its
+    // script text follow at once, undo and redo in the terrain editor take them along, and the save asks nothing and saves
+    // both; a new region with the renamed one's old name keeps its own references ----------------------------------------
     await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
     const held = () => page.evaluate(`(async () => JSON.stringify((await w3.services.get("w3.triggers")).liveTriggers()))()`);
     // The Trigger Editor open with the triggers it holds.
@@ -18243,6 +18244,9 @@ async function triggersAndAi(page, found) {
     const follows = async (name) => {
       const other = name === "Smoke_Arch" ? "Smoke_Door" : "Smoke_Arch";
       if (!(await soon(async () => { const now = await held(); return now.includes(`gg_rct_${name}`) && !now.includes(`gg_rct_${other}`); }, 5000))) fail(`the open Trigger Editor didn't come to hold gg_rct_${name} instead of gg_rct_${other}`);
+      // The script text too (header, custom text, Custom Script action): the rename's own question was answered.
+      const texts = () => page.evaluate(`(async () => JSON.stringify((await w3.services.get("w3.triggers")).liveCustom()))()`);
+      if (!(await soon(async () => { const now = await texts(); return now.includes(`gg_rct_${name}`) && !now.includes(`gg_rct_${other}`); }, 5000))) fail(`the open Trigger Editor's script text didn't come to hold gg_rct_${name} instead of gg_rct_${other}`);
       await settled(page);
     };
     const r2 = await renameRegion("Smoke Door", "Smoke Arch", false);
@@ -18250,7 +18254,10 @@ async function triggersAndAi(page, found) {
     await follows("Smoke_Arch");
     await holds("Smoke_Arch", "right after the region's rename");
     if (!(await trigDirty())) fail("the Trigger Editor's follow of the region's new name isn't an unsaved change");
-    if ((await warned()).length) fail("renaming the region asked before the save");
+    // The question comes with the rename, and the files still have the old name: nothing is saved yet.
+    const askedFollow = await warned();
+    if (askedFollow.length !== 1 || !/gg_rct_Smoke_Door appears 2 times in custom script/.test(askedFollow[0] ?? "")) fail(`renaming the region with the Trigger Editor open asked ${lit(askedFollow)}`);
+    if (!/RemoveRect\(gg_rct_Smoke_Door\)/.test(wct())) fail("the region's rename reached the script files before any save");
     await page.evaluate(`w3.commands.execute("workbench.undo")`);
     await follows("Smoke_Door");
     await holds("Smoke_Door", "after undoing the region's rename");
@@ -18261,10 +18268,30 @@ async function triggersAndAi(page, found) {
     await page.evaluate(`(async () => { await w3.editors.open("map/war3map.w3e.txt"); await w3.commands.execute("workbench.save"); })()`);
     await settled(page);
     const askedOpen = await warned();
-    if (askedOpen.length !== 1 || !/gg_rct_Smoke_Door appears 2 times in custom script/.test(askedOpen[0] ?? "")) fail(`saving the renamed region with the Trigger Editor open asked ${lit(askedOpen)}`);
+    if (askedOpen.length) fail(`saving the renamed region with the Trigger Editor open asked again: ${lit(askedOpen)}`);
     if (await trigDirty()) fail("the open Trigger Editor wasn't saved after taking the region's new name");
     const archWtg = JSON.stringify(wtgFile());
     if ((archWtg.match(/gg_rct_Smoke_Arch/g) ?? []).length !== 2 || /RemoveRect\(gg_rct_Smoke_Door\)/.test(wct())) fail("the region's references didn't follow its new name through the open Trigger Editor");
+    // Another region given the renamed one's old name: the references made to it afterwards are its own, not renamed at the save.
+    // (Made first: the tools add no region while the terrain editor has unsaved changes.)
+    await k.tool("add_region", { name: "Smoke Extra", left: 512, bottom: 512, right: 768, top: 768 });
+    const r3 = await renameRegion("Smoke Arch", "Smoke Bow", false);
+    if (r3) fail(r3);
+    if (!(await soon(async () => (await held()).includes("gg_rct_Smoke_Bow"), 5000))) fail("the open Trigger Editor didn't follow the region's rename to Smoke Bow");
+    await settled(page);
+    await warned();
+    const r4 = await renameRegion("Smoke Extra", "Smoke Arch", false);
+    if (r4) fail(r4);
+    await page.evaluate(`w3.editors.save("map/triggers")`);
+    await settled(page);
+    await editTriggerTree(page, `file.items.find((i) => i.name === "Gate Watch").ecas.push(${lit(line(2, "RemoveRect", [p1("gg_rct_Smoke_Arch")]))})`);
+    await settled(page);
+    await page.evaluate(`(async () => { await w3.editors.open("map/war3map.w3e.txt"); await w3.commands.execute("workbench.save"); })()`);
+    await settled(page);
+    await warned();
+    const bowWtg = JSON.stringify(wtgFile());
+    if ((bowWtg.match(/gg_rct_Smoke_Bow/g) ?? []).length !== 2 || (bowWtg.match(/gg_rct_Smoke_Arch/g) ?? []).length !== 1) fail(`with another region now named Smoke Arch the references are ${(bowWtg.match(/gg_rct_Smoke_\w+/g) ?? []).join(" ")}, not 2 Bow and the new region's one Arch`);
+    if (/gg_rct_Smoke_Arch/.test(wct()) || !/RemoveRect\(gg_rct_Smoke_Bow\)/.test(wct())) fail("the script text didn't follow the renamed region to Smoke Bow");
     await page.evaluate(`w3.editors.closeAll()`);
 
     // ---- A sound renamed in the Sound Editor: saved, its gg_snd_ parameter and script uses follow (w3.triggers.renameGlobals)

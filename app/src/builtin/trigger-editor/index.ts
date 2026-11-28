@@ -79,22 +79,42 @@ class KindRegistry implements TriggersService {
     if (!view || !view.editable) return null;
     const forward = globalRenames(kind, pairs);
     const back = globalRenames(kind, pairs.map(([a, b]) => [b, a]));
-    const first = view.followGlobals(label, forward);
-    if (first === null) return null;
-    // The step this handle did last and which way it went: on top of the history it's taken back in place, right
+    // The steps this handle did and which way each went: on top of the history a step is taken back in place, right
     // after it (undone) it's done again; otherwise the Trigger Editor was edited since, and it's a new step.
-    let last = first, lastForward = true;
-    const go = (toForward: boolean) => {
-      if (openView !== view) return;
+    // The GUI parameters at once; the script text (a second step) after the question about it.
+    interface Step { id: number; forward: boolean; scripts: boolean }
+    const steps: Step[] = [];
+    let undone = false;
+    const run = (s: Step, toForward: boolean) => {
       // Text typed a moment ago becomes its step first: else the checks below look at the step before it.
       view.flush();
-      if (view.isState(last) && lastForward !== toForward) { view.step(-1); return; }
-      if (view.isNext(last) && lastForward === toForward) { view.step(1); return; }
-      const id = view.followGlobals(label, toForward ? forward : back);
-      if (id !== null) { last = id; lastForward = toForward; }
+      if (view.isState(s.id) && s.forward !== toForward) { view.step(-1); return; }
+      if (view.isNext(s.id) && s.forward === toForward) { view.step(1); return; }
+      const id = view.followGlobals(label, toForward ? forward : back, s.scripts);
+      if (id !== null) { s.id = id; s.forward = toForward; }
     };
+    const go = (toForward: boolean) => {
+      if (openView !== view) return;
+      undone = !toForward;
+      for (const s of toForward ? steps : [...steps].reverse()) run(s, toForward);
+    };
+    const gui = view.followGlobals(label, forward, false);
+    if (gui !== null) steps.push({ id: gui, forward: true, scripts: false });
+    const uses = view.countGlobals(forward).script;
+    if (gui === null && !uses) return null;
+    if (uses) {
+      void (async () => {
+        const yes = await this.askScripts?.(forward, uses);
+        // The question was open while the editor closed, was edited or the rename was undone: the script is left alone.
+        if (!yes || openView !== view || undone || view.closed) return;
+        const id = view.followGlobals(label, forward, true);
+        if (id !== null) steps.push({ id, forward: true, scripts: true });
+      })();
+    }
     return { undo: () => go(false), redo: () => go(true) };
   }
+  /** Asks whether script text changes too (set by activate). */
+  askScripts?: (renames: ReadonlyMap<string, string>, uses: number) => Promise<boolean>;
 }
 
 /** Copied tree items with their contents, custom text and variables (shared by all maps). */
@@ -214,6 +234,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
   );
   const kinds = new KindRegistry();
+  kinds.askScripts = (renames, uses) => askScripts(w3, renames, uses);
   const open = () => w3.commands.execute("w3.triggers.open").catch((e) => w3.window.showError(String(e)));
   // A custom text's or script item's own file (map/triggers/…/Name.j or .lua) in the text editor: highlighted in its
   // language, with its functions listed, not checked as plain JASS (its text uses the map's generated globals and the
@@ -247,9 +268,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // Renamed regions, cameras and the like (`kind` "rct", "cam"; `pairs` [old name, new name]) in the
     // triggers: GUI parameters always, script text after a question. In the open Trigger Editor as one undo
     // step (saved at once if it had nothing unsaved), else in the files. What changed; null without triggers.
-    w3.commands.register("w3.triggers.renameGlobals", async (kind: unknown, pairs: unknown, what?: unknown) => {
+    w3.commands.register("w3.triggers.renameGlobals", async (kind: unknown, pairs: unknown, what?: unknown, followed?: unknown) => {
       if (typeof kind !== "string" || !Array.isArray(pairs)) throw new Error("w3.triggers.renameGlobals takes a kind and [old, new] name pairs.");
-      return renameGlobals(w3, kind, pairs as [string, string][], typeof what === "string" ? what : "objects");
+      return renameGlobals(w3, kind, pairs as [string, string][], typeof what === "string" ? what : "objects", Array.isArray(followed) ? followed as [string, string][] : []);
     }),
     // Rename or delete a trigger or variable from elsewhere (the Object Manager), as the Trigger Editor does by hand: it
     // opens at it, and the change is an unsaved undo step there. Delete asks first. True when it was done.
@@ -568,18 +589,23 @@ async function askScripts(w3: W3Api, renames: ReadonlyMap<string, string>, uses:
 }
 
 /** See w3.triggers.renameGlobals. */
-async function renameGlobals(w3: W3Api, kind: string, pairs: [string, string][], what: string, tries = 0): Promise<(RenameCount & { inEditor: boolean }) | null> {
-  const renames = globalRenames(kind, pairs);
+async function renameGlobals(w3: W3Api, kind: string, pairs: [string, string][], what: string, followed: [string, string][] = [], tries = 0): Promise<(RenameCount & { inEditor: boolean }) | null> {
   const root = w3.workspace.project()?.root;
+  const view = openView;
+  // `followed`: the open Trigger Editor took these when the objects were renamed (script text included, if it was
+  // asked and agreed): it's saved with the objects. Without an editor to hold them they are renamed in the files like the rest.
+  if (view && view.editable && followed.length && root) {
+    if (view.dirty && view.unsavedOnlyFollows()) await view.persist();
+  } else pairs = [...pairs, ...followed];
+  const renames = globalRenames(kind, pairs);
   if (!root || !renames.size) return null;
   const label = `Rename ${what} in triggers`;
   const same = () => w3.workspace.project()?.root === root;
-  const view = openView;
   if (view && view.editable) {
     const withScripts = await askScripts(w3, renames, view.countGlobals(renames).script);
     // The editor closed or another project opened during the question: start again with what is there now.
     if (!same()) return null;
-    if (openView !== view) return tries < 2 ? renameGlobals(w3, kind, pairs, what, tries + 1) : null;
+    if (openView !== view) return tries < 2 ? renameGlobals(w3, kind, pairs, what, [], tries + 1) : null;
     // What followed the renames at once (followRenames) is saved with them, as is this step.
     const clean = view.unsavedOnlyFollows();
     const n = view.renameGlobals(label, renames, withScripts);
@@ -592,7 +618,7 @@ async function renameGlobals(w3: W3Api, kind: string, pairs: [string, string][],
   // No trigger file listed is "no triggers to rename" only once the list has every file (right after an open it may not).
   await w3.workspace.filesReady();
   if (!same()) return null;
-  if (openView) return tries < 2 ? renameGlobals(w3, kind, pairs, what, tries + 1) : null;
+  if (openView) return tries < 2 ? renameGlobals(w3, kind, pairs, what, [], tries + 1) : null;
   const path = wtgPath(w3.workspace.files());
   if (!path) return null;
   // A file that is there and can't be read stops here: it isn't written over.
@@ -604,7 +630,7 @@ async function renameGlobals(w3: W3Api, kind: string, pairs: [string, string][],
   const withScripts = await askScripts(w3, renames, would.script);
   if (!same()) return null;
   // The Trigger Editor opened during the question: it holds the triggers now.
-  if (openView) return tries < 2 ? renameGlobals(w3, kind, pairs, what, tries + 1) : null;
+  if (openView) return tries < 2 ? renameGlobals(w3, kind, pairs, what, [], tries + 1) : null;
   // Read again: the files may have changed during the question.
   const { file, custom, layout } = await read();
   const texts = custom ? [{ get: () => custom.header, set: (t: string) => { custom.header = t; } }, ...custom.texts.map((_, k) => ({ get: () => custom.texts[k], set: (t: string) => { custom.texts[k] = t; } }))] : [];
@@ -1083,10 +1109,12 @@ class TriggerView {
   /** Steps that followed objects renamed elsewhere (followGlobals). */
   private follows = new Set<number>();
   /** Renamed objects' globals in the GUI parameters only, as one undo step that followed another editor
-   *  (TriggersService.followRenames). The step's id; null when no parameter names them (no step). */
-  followGlobals(label: string, renames: ReadonlyMap<string, string>): number | null {
-    if (!this.handle.editable || this.disposed || !renames.size || !this.countGlobals(renames).gui) return null;
-    this.edit(label, () => { applyRenames(this.file, this.vars.scripts(), renames, false); });
+   *  (TriggersService.followRenames); `withScripts` takes the script text too. The step's id; null when nothing names them (no step). */
+  followGlobals(label: string, renames: ReadonlyMap<string, string>, withScripts = false): number | null {
+    if (!this.handle.editable || this.disposed || !renames.size) return null;
+    const would = this.countGlobals(renames);
+    if (!would.gui && !(withScripts && would.script)) return null;
+    this.edit(label, () => { applyRenames(this.file, this.vars.scripts(), renames, withScripts); });
     this.follows.add(this.state);
     return this.state;
   }
