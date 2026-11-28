@@ -122,12 +122,14 @@ pub fn is_meta(name: &str) -> bool {
     META_FILES.iter().any(|m| m.eq_ignore_ascii_case(name))
 }
 
+/// `(listfile)`'s names. Each keeps its bytes (`mpq::name::decode_name`): old maps saved on a Windows with another
+/// code page (CP949, GBK, CP1251, CP1252) list names that aren't UTF-8, and the archive hashes the bytes.
 pub fn parse_listfile(bytes: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(bytes)
-        .split(['\r', '\n', ';'])
-        .map(str::trim)
+    bytes
+        .split(|b| matches!(b, b'\r' | b'\n' | b';'))
+        .map(<[u8]>::trim_ascii)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
+        .map(mpq::name::decode_name)
         .collect()
 }
 
@@ -147,11 +149,11 @@ pub fn parse_imp(bytes: &[u8]) -> Vec<String> {
         let Some(n) = bytes[p..].iter().position(|&b| b == 0) else {
             break;
         };
-        if let Ok(s) = std::str::from_utf8(&bytes[p..p + n]) {
-            out.push(s.to_string());
-            out.push(format!("war3mapImported\\{s}"));
-            out.push(format!("war3campImported\\{s}"));
-        }
+        // In its bytes, like (listfile)'s names (`parse_listfile`).
+        let s = mpq::name::decode_name(&bytes[p..p + n]);
+        out.push(format!("war3mapImported\\{s}"));
+        out.push(format!("war3campImported\\{s}"));
+        out.push(s);
         p += n + 1;
     }
     out

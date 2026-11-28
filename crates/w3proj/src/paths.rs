@@ -15,6 +15,11 @@ fn must_escape(c: char) -> bool {
 }
 
 fn push_escaped(out: &mut String, c: char) {
+    // A byte of a name that isn't UTF-8 (`mpq::name`): escaped as itself.
+    if let Some(b) = mpq::name::raw_byte(c) {
+        out.push_str(&format!("%{b:02X}"));
+        return;
+    }
     let mut buf = [0u8; 4];
     for b in c.encode_utf8(&mut buf).bytes() {
         out.push_str(&format!("%{b:02X}"));
@@ -28,7 +33,7 @@ fn escape_component(comp: &str) -> String {
     let n = comp.chars().count();
     for (i, c) in comp.chars().enumerate() {
         let trailing = i + 1 == n && (c == '.' || c == ' ');
-        if must_escape(c) || trailing || (reserved && i == 0) {
+        if must_escape(c) || trailing || (reserved && i == 0) || mpq::name::raw_byte(c).is_some() {
             push_escaped(&mut out, c);
         } else {
             out.push(c);
@@ -89,7 +94,8 @@ fn percent_decode(s: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    // Bytes that aren't UTF-8 (a name from an archive in another code page) stay those bytes (`mpq::name`).
+    mpq::name::decode_name(&out)
 }
 
 #[cfg(test)]
@@ -153,8 +159,24 @@ mod tests {
         assert_eq!(to_archive_name("%zz%"), "%zz%");
         // A multi-byte character right after a % isn't cut in half.
         assert_eq!(to_archive_name("%é1"), "%é1");
-        // Bytes that aren't UTF-8 together: replaced, never a panic.
-        assert_eq!(to_archive_name("%FF"), "\u{FFFD}");
+        // Bytes that aren't UTF-8 together: kept as those bytes (`mpq::name`), never a panic.
+        assert_eq!(mpq::name::name_bytes(&to_archive_name("%FF")).as_ref(), b"\xFF");
+    }
+
+    /// A name read from an archive in another code page (CP949 "효과", CP1251 "Тест") is written as `%XX` of its
+    /// bytes: ASCII on disk, valid on every file system, and the same bytes again when packed.
+    #[test]
+    fn code_page_names_are_escaped_as_their_bytes() {
+        let cp949 = mpq::name::decode_name(b"war3mapImported\\\xC8\xBF\xB0\xFA.mdx");
+        assert_eq!(rt(&cp949), "war3mapImported/%C8%BF%B0%FA.mdx");
+        let cp1251 = mpq::name::decode_name(b"\xD2\xE5\xF1\xF2\\a.blp");
+        assert_eq!(rt(&cp1251), "%D2%E5%F1%F2/a.blp");
+        // GBK's trail byte may be 0x5C, the separator: still the same bytes back.
+        let gbk = mpq::name::decode_name(b"\x95\\x.tga");
+        assert_eq!(mpq::name::name_bytes(&to_archive_name(&rt(&gbk))).as_ref(), b"\x95\\x.tga");
+        // A real private-use character keeps its UTF-8.
+        let real = mpq::name::decode_name("\u{F780}.blp".as_bytes());
+        assert_eq!(rt(&real), "%EF%9E%80.blp");
     }
 
     #[test]

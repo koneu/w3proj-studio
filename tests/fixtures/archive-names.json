@@ -13,10 +13,15 @@
     { "path": "a%3Ab%3F.txt", "archive": "a:b?.txt" },
     { "path": "%63on.txt", "archive": "con.txt" },
     { "path": "trailing%2E", "archive": "trailing." },
-    { "path": "été/中.txt", "archive": "été\\中.txt" }
+    { "path": "été/中.txt", "archive": "été\\中.txt" },
+    { "path": "war3mapImported/%C8%BF%B0%FA.mdx", "archive": "war3mapImported\\.mdx" },
+    { "path": "%D2%E5%F1%F2/a.blp", "archive": "\\a.blp" },
+    { "path": "%EF%9E%80.blp", "archive": ".blp" }
   ],
   "toArchive": [
     { "path": "%EF%BB%BFescaped.txt", "archive": "﻿escaped.txt" },
-    { "path": "war3mapImported/%EF%BB%BF%25.txt", "archive": "war3mapImported\\﻿%.txt" }
+    { "path": "war3mapImported/%EF%BB%BF%25.txt", "archive": "war3mapImported\\﻿%.txt" },
+    { "path": "war3mapImported/ȿ%B0%FA.mdx", "archive": "war3mapImported\\.mdx" },
+    { "path": "%FF", "archive": "" }
   ]
 }
