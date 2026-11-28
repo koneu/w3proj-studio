@@ -641,6 +641,16 @@ w3proj game info                               # build, locale, layer order
 w3proj game ls footman                         # stored files containing "footman"
 w3proj game --mode hd resolve Units/Human/Footman/Footman.mdx
 w3proj game cat Units/UnitMetaData.slk
+
+# object data without knowing the SLK layouts (the app's own object data code, run in Node.js like `rebuild`;
+# short lines for grep, --json for everything; --kind units|items|abilities|buffs|destructables|doodads|upgrades
+# when an id is in several kinds; --mode sd|hd|de picks the art set, sd by default)
+w3proj game objects --search footman           # hfoo  units  Footman        (id, kind, name; --kind narrows)
+w3proj game object hfoo                        # unam  Name  string  Footman   (rawcode, name, type, game value)
+w3proj game object AHbz --all                  # amcs  Mana Cost  int  L1=75 L2=75 L3=75   (--all: fields without value too)
+w3proj game field uhpm                         # what a field is: name, type, table.column, range, who uses it
+w3proj game model hfoo                         # model path per sd/hd/de, its textures and where the game stores them
+w3proj game model Units/Human/Footman/Footman.mdx --mode hd --json
 ```
 
 `w3proj rebuild` is for edits made without the app (by hand, by an AI editing the text files): it makes the derived
