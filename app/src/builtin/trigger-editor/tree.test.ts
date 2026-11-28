@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { writeWtg, type TriggerFile } from "../../lib/triggers/wtg";
-import { applyExpanded, childrenOf, collapsedOf, moveItem, onlyFoldsUnsaved, subtree, treeStructure } from "./tree";
+import { applyExpanded, childrenOf, clickPick, collapsedOf, dropModeAll, moveItem, moveItems, onlyFoldsUnsaved, pickedRoots, subtree, treeStructure } from "./tree";
 
 const file = (reforged = true): TriggerFile => ({
   reforged, version: 7, unknown: 0, counts: reforged ? Array.from({ length: 8 }, () => ({ count: 0, deleted: [] })) : [], variables: [],
@@ -99,4 +99,53 @@ test("only folds unsaved: toggles at the saved state, nothing typed", () => {
   assert.equal(onlyFoldsUnsaved({ ...s, state: 4 }), false);
   assert.equal(onlyFoldsUnsaved({ ...s, pendingName: true }), false);
   assert.equal(onlyFoldsUnsaved({ ...s, toggles: 0 }), false);
+});
+
+// Several selected triggers: ctrl and shift clicks, what acts, drag.
+const trig = (id: number, name: string, parent: number) => ({ type: 8, id, name, description: "", isComment: 0, enabled: true, isCustom: false, initiallyOff: false, runOnInit: false, parent, ecas: [] }) as TriggerFile["items"][number];
+const multi = (): TriggerFile => {
+  const f = file();
+  f.items = [f.items[0], f.items[1], trig(10, "A", 2), trig(11, "B", 2), trig(12, "C", 2), f.items[2], trig(13, "D", 3)];
+  return f;
+};
+const by = (f: TriggerFile, n: string) => f.items.find((i) => i.name === n)!;
+const names = (s: Iterable<{ name: string }>) => [...s].map((i) => i.name);
+
+test("Ctrl takes a row in or out, Shift takes the range from the anchor, both as the rows are shown", () => {
+  const f = multi(), shown = f.items.slice(1);
+  const [A, B, C, D] = ["A", "B", "C", "D"].map((n) => by(f, n));
+  const shift = clickPick(shown, new Set([A]), A, C, { ctrl: false, shift: true })!;
+  assert.deepEqual(names(shift.items), ["A", "B", "C"]);
+  assert.equal(shift.lead, C);
+  const ctrl = clickPick(shown, shift.items, A, D, { ctrl: true, shift: false })!;
+  assert.deepEqual(names(ctrl.items), ["A", "B", "C", "D"]);
+  const out = clickPick(shown, ctrl.items, A, B, { ctrl: true, shift: false })!;
+  assert.deepEqual(names(out.items), ["A", "C", "D"]);
+  assert.notEqual(out.lead, B);
+  // A plain click, the map root and a variable are not taken in; the last row out leaves nothing to hold.
+  assert.equal(clickPick(shown, new Set([A]), A, B, { ctrl: false, shift: false }), null);
+  assert.equal(clickPick(shown, new Set([A]), A, f.items[0], { ctrl: true, shift: false }), null);
+  assert.equal(clickPick(shown, new Set([A]), A, A, { ctrl: true, shift: false }), null);
+});
+
+test("picked folders take their contents, and a row inside a picked folder is not a second root", () => {
+  const f = multi();
+  const roots = pickedRoots(f, new Set([by(f, "Open"), by(f, "A"), by(f, "D")]));
+  assert.deepEqual(names(roots), ["Open", "D"]);
+  assert.deepEqual(names(pickedRoots(f, new Set([by(f, "C"), by(f, "A")]))), ["A", "C"]);
+});
+
+test("dragging several: one mode for all, order kept, a target inside the drag refused", () => {
+  const f = multi();
+  const [A, C, D] = ["A", "C", "D"].map((n) => by(f, n));
+  const closed = by(f, "Closed");
+  assert.equal(dropModeAll(f, [A, C], closed, false), "into");
+  assert.equal(dropModeAll(f, [A, C], by(f, "B"), false), "before");
+  assert.equal(dropModeAll(f, [A, by(f, "Open")], closed, false), "into"); // a folder and a trigger take the same mode
+  assert.equal(dropModeAll(f, [by(f, "Open"), D], by(f, "B"), false), null); // B is inside Open
+  assert.equal(dropModeAll(f, [], closed, false), null);
+  moveItems(f, [A, C], closed, "into");
+  assert.deepEqual(names(subtree(f, closed)), ["Closed", "D", "A", "C"]);
+  assert.equal(A.parent, 3);
+  assert.equal(C.parent, 3);
 });

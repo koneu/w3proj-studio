@@ -13,7 +13,7 @@ import {
 import { branchLabels, paramParts, paramText } from "../../lib/triggers/display";
 import { keyOf } from "../../lib/keys";
 import { ACTION, CONDITION, EVENT } from "../../lib/triggers/triggerdata";
-import { autoCreateOn, createVariables, missingVariableNames, variablesOf } from "../../lib/triggers/pastevars";
+import { autoCreateOn, clashingVariables, createVariables, missingVariableNames, usedVariableNames, variablesOf } from "../../lib/triggers/pastevars";
 import type { Eca, Param, TriggerItem, Variable } from "../../lib/triggers/wtg";
 import { copyText, h } from "../../workbench/dom";
 import { copyAs } from "../../lib/triggers/astext";
@@ -46,6 +46,8 @@ type Sel = { path: number[]; branch?: number } | { section: number };
 const selection = new Map<number, Sel>();
 /** A line and parameter shown for a found problem (Problems), per trigger, until the next selection. */
 const flagged = new Map<number, TriggerLocation>();
+/** Pasted lines that use a variable the map has with another type or array-ness: why, shown on the line until it goes. */
+const clashWarnings = new WeakMap<Eca, string>();
 const SECTIONS = [[EVENT, "Events"], [CONDITION, "Conditions"], [ACTION, "Actions"]] as const;
 const KIND_NAMES = ["Event", "Condition", "Action"];
 type DropAt = { path: number[] } | { path: number[]; branch: number } | { section: number };
@@ -319,6 +321,8 @@ class GuiView {
     const to = this.target(kind);
     if (typeof to === "string") { void this.w3.window.showWarning(`Can't paste a ${KIND_NAMES[kind].toLowerCase()} here. ${to}`); return; }
     const missing = missingVariableNames(this.ed.file, clip.ecas);
+    // A variable the map has with another type or array-ness stays as it is: the lines are flagged, whatever the setting.
+    const clashes = clashingVariables(this.ed.file, clip.variables, clip.ecas);
     // On unless set to false. The World Editor's box is off on its first start; Studio deliberately differs (decision 2026-11-20).
     const auto = missing.length > 0 && autoCreateOn(this.w3.settings.get<boolean>("triggers.autoCreateVariables"));
     let created: string[] = [], refused = "";
@@ -334,25 +338,35 @@ class GuiView {
         if (to.group === undefined) delete c.group; else c.group = to.group;
         return c;
       });
+      if (clashes.length) {
+        const by = new Map(clashes.map((c) => [c.name.toLowerCase(), c]));
+        const flag = (e: Eca) => {
+          const own = usedVariableNames([{ ...e, children: [] }]).flatMap((n) => by.get(n.toLowerCase()) ?? []);
+          if (own.length) clashWarnings.set(e, own.map((c) => `${c.name} is ${c.have} in this map, ${c.carried} where it was copied from`).join("; "));
+          e.children.forEach(flag);
+        };
+        ecas.forEach(flag);
+      }
       to.list.splice(to.index, 0, ...ecas);
       selection.set(this.t.id, { path: to.path });
       setMulti(this.t, ecas.map((_, i) => [...to.path.slice(0, -1), to.path[to.path.length - 1] + i]));
     });
     if (created.length) void this.w3.window.showInfo(`Created the variable${created.length > 1 ? "s" : ""} ${created.join(", ")} for the pasted lines.`);
+    if (clashes.length) void this.w3.window.showWarning(`The pasted lines use variables this map has with another type: ${clashes.map((c) => `${c.name} (${c.have} here, ${c.carried} in the copy)`).join(", ")}. The map's variables are kept; check the marked lines.`);
     const left = missing.filter((n) => !created.some((c) => c.toLowerCase() === n.toLowerCase()));
     if (left.length) void this.w3.window.showWarning(`The pasted lines use variables this map doesn't have: ${left.join(", ")}.${refused ? ` ${refused}` : auto ? " The copy didn't carry them." : " Turn on the setting triggers.autoCreateVariables to create them with the lines."}`);
   }
 
   // ---- drag and drop ----------------------------------------------------------------
   /** Where a dragged line can land: before a line, at the end of a branch, or of a section. */
-  private dragFrom: number[] | null = null;
+  private dragFrom: number[][] | null = null;
   private canDrop(to: DropAt): boolean {
-    const from = this.dragFrom;
-    const src = from ? this.locate(from) : null;
-    if (!from || !src || !this.ed.editable) return false;
+    const dragged = this.dragFrom;
+    const src = dragged?.length ? this.locate(dragged[0]) : null;
+    if (!dragged || !src || !this.ed.editable) return false;
     const path = "section" in to ? [] : to.path;
     // Not into itself.
-    if (path.length >= from.length && from.every((v, i) => path[i] === v)) return false;
+    if (dragged.some((from) => path.length >= from.length && from.every((v, i) => path[i] === v))) return false;
     const k = src.eca.kind;
     if ("section" in to) return to.section === k;
     const at = this.locate(to.path);
@@ -361,10 +375,12 @@ class GuiView {
     return at.eca.kind === k;
   }
   private dropAt(to: DropAt) {
-    const from = this.dragFrom!;
-    this.edit("Move", () => {
-      const src = this.locate(from)!;
-      const eca = src.eca;
+    const dragged = this.dragFrom!;
+    // The lines before any of them moves, in list order (they are one set: one list, one kind or branch).
+    const srcs = dragged.flatMap((p) => this.locate(p) ?? []).sort((a, b) => a.index - b.index);
+    if (!srcs.length) return;
+    this.edit(srcs.length > 1 ? `Move ${srcs.length} lines` : "Move", () => {
+      const ecas = srcs.map((x) => x.eca);
       let list: Eca[], anchor: Eca | null = null, group: number | undefined, after: () => number;
       if ("section" in to) {
         list = this.t.ecas;
@@ -381,12 +397,17 @@ class GuiView {
         group = to.path.length > 1 ? at.eca.group : undefined;
         after = () => list.indexOf(anchor!);
       }
-      src.list.splice(src.index, 1);
-      if (group === undefined) delete eca.group; else eca.group = group;
-      list.splice(after(), 0, eca);
-      const path = this.pathOf(eca);
-      if (path) selection.set(this.t.id, { path });
+      for (const x of [...srcs].reverse()) x.list.splice(x.index, 1);
+      for (const eca of ecas) if (group === undefined) delete eca.group; else eca.group = group;
+      list.splice(after(), 0, ...ecas);
+      const paths = ecas.flatMap((e) => { const p = this.pathOf(e); return p ? [p] : []; });
+      if (paths.length) { selection.set(this.t.id, { path: paths[0] }); setMulti(this.t, paths); }
     });
+  }
+  /** What a drag from the line at `path` takes: the selected lines when it is one of them, else it alone. */
+  private draggedSet(path: number[]): number[][] {
+    const chosen = this.chosen();
+    return chosen.length > 1 && chosen.some((c) => c.path.join() === path.join()) ? chosen.map((c) => c.path) : [path];
   }
   /** The path of an ECA object in this trigger. */
   private pathOf(target: Eca): number[] | null {
@@ -407,7 +428,7 @@ class GuiView {
     return {
       ...(dragPath ? {
         draggable: true,
-        ondragstart: (e: DragEvent) => { e.stopPropagation(); this.dragFrom = dragPath; e.dataTransfer?.setData("text/plain", "eca"); },
+        ondragstart: (e: DragEvent) => { e.stopPropagation(); this.dragFrom = this.draggedSet(dragPath); e.dataTransfer?.setData("text/plain", "eca"); },
         ondragend: () => { this.dragFrom = null; clear(); },
       } : {}),
       ondragover: (e: DragEvent) => {
@@ -515,8 +536,9 @@ class GuiView {
     const active = !!s && "path" in s && s.branch === undefined && (s.path.join() === path.join() || this.chosen().some((c) => c.path.join() === path.join()));
     // The line of a found problem: marked itself when the problem isn't one parameter's.
     const flag = flagged.get(this.t.id), onFlag = !!flag && flag.path.join() === path.join();
-    const line = h(`div.trig-eca.trig-pick${e.enabled ? "" : ".off"}${active ? ".active" : ""}${onFlag && !flag?.param ? ".trig-flagged" : ""}`, {
-      title: e.name, onclick: (ev: MouseEvent) => this.click(ev, path), oncontextmenu: (ev: MouseEvent) => this.menu(ev, { path }),
+    const clash = clashWarnings.get(e);
+    const line = h(`div.trig-eca.trig-pick${e.enabled ? "" : ".off"}${active ? ".active" : ""}${onFlag && !flag?.param ? ".trig-flagged" : ""}${clash ? ".trig-warn" : ""}`, {
+      title: clash ? `${e.name}: ${clash}` : e.name, onclick: (ev: MouseEvent) => this.click(ev, path), oncontextmenu: (ev: MouseEvent) => this.menu(ev, { path }),
       ...this.dnd({ path }, path),
     }, img, h("span", {}, ...(cat && !cat.hideName ? [`${cat.name} - `] : []), ...this.sentence(e.kind, e.name, e.params, onFlag ? [] : null)));
     if (!isBlock(e) && !e.children.length) return line;
