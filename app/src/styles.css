@@ -256,6 +256,9 @@ code { font-family: var(--mono); font-size: 12px; }
 .badge { font-size: 10px; padding: 0 5px; border-radius: 8px; background: var(--bg-hover); margin-left: auto; }
 .badge.user, .badge.project { background: #3d4a2a; }
 .badge.obj-conflict { background: #6b4f1d; }
+/* A chapter's override of a campaign object: magenta, as the World Editor shows a modified campaign object. */
+.obj-item.obj-overrides code, .obj-item.obj-overrides > span:not(.badge) { color: #d070d0; }
+.badge.obj-override-badge { background: #6a2f6a; }
 .obj-conflict-note { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 10px; margin-bottom: 10px; background: #4a3a18; border-radius: 4px; }
 .obj-conflict-note span { flex: 1; min-width: 200px; }
 .state { font-size: 10px; color: var(--fg-muted); }

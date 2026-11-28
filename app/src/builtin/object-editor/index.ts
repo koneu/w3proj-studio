@@ -40,6 +40,7 @@ import { editorSuffix, labelWithSuffix, type MapObject } from "./objectinfo";
 import { standardGroups } from "./standard";
 import { listWindow, WINDOW_ABOVE } from "./listwindow";
 import { isCampaignFiles, registerObjectTools } from "./tools";
+import { campaignCounterpart, inheritedMod, inheritedValue, removeEmptyOverrides, setOverrideField, virtualOverride } from "./campaignoverride";
 import { isSkinField, listedPath, skinChanged, skinPathOf, skinWatches, skinWritable, splitSkin, withLists } from "./skin";
 
 // Mirrors w3proj::objdata's JSON (format "w3proj.objects/1").
@@ -338,6 +339,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const m = mods.find((m) => /nam$/.test(m.field) && m.type === "string");
             if (m) return codec.show(stripColors(resolveStr(m.value) ?? (kd ? kd.westring(String(m.value)) : String(m.value))));
           }
+          // An override without a name of its own has the campaign's.
+          const theirs = campaignOf(o);
+          if (theirs) {
+            const m = modLists(theirs).flatMap((l) => l.mods).find((m) => /nam$/.test(m.field) && m.type === "string");
+            if (m) return codec.show(stripColors(campaignStr(m.value) ?? String(m.value)));
+          }
           return stripColors(baseName(o));
         };
         /** The list's label: the name with the Editor Suffix (own value, else the game's). */
@@ -351,7 +358,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const campaignListed = (): Obj[] => {
           if (!campaign) return [];
           const own = new Set(file.custom.map((o) => o.id));
-          return [...(campaign.custom as Obj[]).filter((o) => o.id && !own.has(o.id)), ...(campaign.original as Obj[])];
+          const ownBases = new Set(file.original.map((o) => o.base));
+          return [...(campaign.custom as Obj[]).filter((o) => o.id && !own.has(o.id)), ...(campaign.original as Obj[]).filter((o) => !ownBases.has(o.base))];
         };
         const campaignName = (o: Obj) => {
           for (const { mods } of modLists(o)) {
@@ -360,23 +368,26 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
           return stripColors(baseName(o));
         };
-        /** The campaign object shown (read-only); the map's selection is empty meanwhile. */
-        let campaignShown: Obj | null = null;
-        /** As the World Editor: a campaign object edited in a chapter is saved as a copy in the chapter's own object
-         *  data (same id); the campaign's file stays as it is, and in this map's view the copy replaces it. The
-         *  campaign's text references are written out as text, the chapter has no such strings. */
-        const copyCampaignObject = (o: Obj) => {
-          if (doc.readOnly) return;
-          const copy = structuredClone(o);
-          for (const { mods } of modLists(copy)) {
-            for (const m of mods) if (m.type === "string") m.value = campaignStr(m.value) ?? m.value;
-          }
-          const mine = o.id ? file.custom.find((c) => c.id === o.id) : file.original.find((c) => c.base === o.base);
-          if (!mine) (o.id ? file.custom : file.original).push(copy);
-          select(mine ?? copy);
-          markDirty([]);
-          renderDetail();
+        /** The campaign's object a chapter object overrides (the same id; for a game object, the same base). */
+        const campaignOf = (o: Obj): Obj | undefined => (campaign ? campaignCounterpart(campaign as never, o as never) as Obj | undefined : undefined);
+        /** As the World Editor: a campaign object edited in a chapter is saved in the chapter's own object data as an
+         *  override (same id and base) holding only the fields changed; the campaign's file stays as it is. Until its
+         *  first change the override is only shown (virtualCustom, or `untouched` for a game object): looking at a
+         *  campaign object changes nothing. */
+        const virtualCustom = new Map<string, Obj>();
+        const overrideOf = (co: Obj): Obj => {
+          if (!co.id) return file.original.find((x) => x.base === co.base) ?? standardOf(co.base);
+          const mine = file.custom.find((c) => c.id === co.id);
+          if (mine) return mine;
+          let o = virtualCustom.get(co.id);
+          if (!o) virtualCustom.set(co.id, (o = virtualOverride(file.version, co) as Obj));
+          return o;
         };
+        /** What the campaign's own object says of a field, as text: its strings read out of the campaign's table. */
+        const campaignResolve = (v: string) => campaignStr(v);
+        /** A field's value in an object without a modification of its own: the campaign's, else the game's. */
+        const inheritedOf = (o: Obj, f: FieldMeta, level: number): number | string | undefined =>
+          inheritedValue(campaignOf(o) as never, f.id, level, campaignResolve, kd!.defaultValue(o.base, f, level));
         /** The object data as it is here now, for other modules (ObjectsService.liveObjects). */
         const liveNow = (): LiveObjectData => ({
           custom: file.custom, original: file.original,
@@ -391,7 +402,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (!o) untouched.set(base, (o = file.version >= 3 ? { base, mods: [] } : { base, end: base, mods: [] }));
           return o;
         };
-        const isUntouched = (o: Obj) => untouched.get(o.base) === o;
+        const isUntouched = (o: Obj) => untouched.get(o.base) === o || (!!o.id && virtualCustom.get(o.id) === o);
 
         /** The object the tab had selected when it was last open (its viewState), if the file still has it. */
         const remembered = ((): Obj | undefined => {
@@ -407,7 +418,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const select = (o: Obj | null) => {
           selected = o;
           selection = new Set(o ? [o] : []);
-          campaignShown = null;
         };
         /** Objects in list order (for Shift ranges and ordered multi views). */
         let visible: Obj[] = [];
@@ -441,17 +451,30 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             untouched.delete(base);
             if (!file.original.some((x) => x.base === base)) file.original.push(o);
           }
+          for (const [id, o] of virtualCustom) {
+            if (!hasMods(o)) continue;
+            virtualCustom.delete(id);
+            if (!file.custom.some((x) => x.id === id)) file.custom.push(o);
+          }
+        };
+        /** An override of a campaign object that has no field left goes (it stays selected, as it was before the first edit). */
+        const dropEmptyOverrides = () => {
+          for (const o of removeEmptyOverrides(file as never, campaign as never) as Obj[]) {
+            if (o.id) virtualCustom.set(o.id, o);
+            else untouched.set(o.base, o);
+          }
         };
         /** `touched`: the objects changed in place (their text is compared with the one before); adding, removing and
          *  replacing objects need no mention. Without it every object is looked at, which costs the whole file. */
-        const markDirty = (touched?: Touched<Obj>) => { adoptStandard(); record(touched); doc.setDirty(isDirty()); };
+        const markDirty = (touched?: Touched<Obj>) => { dropEmptyOverrides(); adoptStandard(); record(touched); doc.setDirty(isDirty()); };
         /** The file's own entry of a standard object replaces the one only shown (a paste or an import brought it). */
         const dropStale = () => {
           for (const o of [...selection]) {
             if (!isUntouched(o)) continue;
-            const mine = file.original.find((x) => x.base === o.base);
+            const mine = o.id ? file.custom.find((x) => x.id === o.id) : file.original.find((x) => x.base === o.base);
             if (!mine) continue;
-            untouched.delete(o.base);
+            if (o.id) virtualCustom.delete(o.id);
+            else untouched.delete(o.base);
             selection.delete(o);
             selection.add(mine);
             if (selected === o) selected = mine;
@@ -474,6 +497,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           for (const key of keys) {
             const base = key.startsWith("o:") ? key.slice(2) : null;
             if (base && !file.original.some((o) => o.base === base)) all.push(standardOf(base));
+            // An override whose first change is undone is only shown again.
+            const id = key.startsWith("c:") ? key.slice(2) : null;
+            const co = id ? (campaign?.custom as Obj[] | undefined)?.find((c) => c.id === id) : undefined;
+            if (co && !file.custom.some((o) => o.id === id)) all.push(overrideOf(co));
           }
           selection = new Set(all.filter((o) => keys.has(objectKey(o))));
           selected = all.find((o) => objectKey(o) === anchor) ?? [...selection][0] ?? all[0] ?? null;
@@ -636,17 +663,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const ownIcon = ICON_FIELD[kind] ? modLists(o).flatMap((l) => l.mods).find((m) => m.field === ICON_FIELD[kind] && typeof m.value === "string")?.value : undefined;
           // The icon is the base's while the object has none of its own: the game data and the graphics mode decide it.
           const clash = !ofCampaign && conflicts.has(objectKey(o));
-          const shows = JSON.stringify([ofCampaign, o.id ?? null, o.base, name, base, ownIcon ?? null, !!kd, w3.settings.get<string>("game.graphicsMode") ?? "", clash]);
+          // The chapter's own object that replaces one of its campaign's (the World Editor shows these in magenta).
+          const overrides = !ofCampaign && !!campaignOf(o);
+          const shows = JSON.stringify([ofCampaign, overrides, o.id ?? null, o.base, name, base, ownIcon ?? null, !!kd, w3.settings.get<string>("game.graphicsMode") ?? "", clash]);
           let row = rows.get(o);
           if (row?.shows !== shows) {
-            const el = h(`div.obj-item${ofCampaign ? ".obj-campaign" : ""}`, ofCampaign
-              ? { title: o.id ? "A custom object of the campaign" : "A game object the campaign changes", onclick: () => { select(null); campaignShown = o; renderDetail(); } }
-              : { onclick: (e: MouseEvent) => clickItem(o, e), oncontextmenu: (e: MouseEvent) => itemMenu(o, e) },
+            const el = h(`div.obj-item${ofCampaign ? ".obj-campaign" : ""}${overrides ? ".obj-overrides" : ""}`, ofCampaign
+              ? { title: `${o.id ? "A custom object" : "A game object the campaign changes"}${o.id ? " of the campaign" : ""}: changing a field gives this map its own override`, onclick: () => { select(overrideOf(o)); renderDetail(); } }
+              : { onclick: (e: MouseEvent) => clickItem(o, e), oncontextmenu: (e: MouseEvent) => itemMenu(o, e), ...(overrides ? { title: "Overrides the campaign's object in this map (only the fields changed)" } : {}) },
             ICON_FIELD[kind] ? itemIcon(o) : null,
             h("code", {}, o.id ?? o.base),
             o.id ? h("small", { title: base }, `← ${o.base}`) : null,
             h("span", {}, name),
             ofCampaign ? h("span.badge", {}, "campaign") : null,
+            overrides ? h("span.badge.obj-override-badge", {}, "overrides campaign") : null,
             clash ? h("span.badge.obj-conflict", { title: "Changed outside while you had unsaved edits to it" }, "changed outside") : null);
             rows.set(o, (row = { shows, el }));
           }
@@ -724,14 +754,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             : undefined;
           visible = [...standard, ...custom];
           const out: Entry[] = [head("standard", `Modified standard (${standard.length})`, { action: cleanUp }), ...standard.map((o) => () => rowOf(o, own(o), false, selection.has(o)))];
-          // A chapter map's campaign's objects: shown to look at, edited in the campaign (or as a copy in this map).
+          // A chapter map's campaign's objects: a change to a field makes this map's own override (the World Editor does the same).
           // After the standard ones and before the map's own custom ones, as the World Editor's chapter Object Editor
           // puts its "Campaign Units" after the standard races and before "Custom Units".
           if (campaignError) out.push(head("campaign-error", "Campaign: its object data can't be read", { title: campaignError, cls: ".obj-campaign-error" }));
           else if (campaign) {
             const theirs = named((o) => labelOf(o, campaignName(o), campaignStr)), items = listed(campaignListed(), theirs, named(campaignName));
-            out.push(head("campaign", `Campaign (${items.length})`, { title: `The campaign's ${kindInfo?.label.toLowerCase() ?? "objects"} (war3campaign.${kind}): this map has them too. They're edited in the campaign.` }),
-              ...items.map((o) => () => rowOf(o, theirs(o), true, campaignShown === o)));
+            out.push(head("campaign", `Campaign (${items.length})`, { title: `The campaign's ${kindInfo?.label.toLowerCase() ?? "objects"} (war3campaign.${kind}): this map has them too. Changing a field of one gives this map its own override of it (the campaign's stays).` }),
+              ...items.map((o) => () => rowOf(o, theirs(o), true, !!selected && selection.size === 1 && isUntouched(selected) && objectKey(selected) === objectKey(o))));
           }
           out.push(head("custom", `Custom (${custom.length})`), ...custom.map((o) => () => rowOf(o, own(o), false, selection.has(o))));
           out.push(...standardRows(visible));
@@ -962,23 +992,24 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (!kd) return 1;
           const lf = LEVEL_FIELD[kind];
           const override = lf ? findMod(o, lf, 0)?.m.value : undefined;
-          return Math.max(1, Number(override ?? kd.levels(o.base)) || 1);
+          const theirs = lf && override === undefined ? inheritedMod(campaignOf(o) as never, lf, 0)?.value : undefined;
+          return Math.max(1, Number(override ?? theirs ?? kd.levels(o.base)) || 1);
         };
 
         /** Current value of a field: the modification, else the inherited one. */
         const effective = (o: Obj, f: FieldMeta, level: number): string => {
           const found = findMod(o, f.id, level);
-          return String(found ? found.m.value : (kd!.defaultValue(o.base, f, level) ?? ""));
+          return String(found ? found.m.value : (inheritedOf(o, f, level) ?? ""));
         };
         /** Sets a field; creates a modification only if it differs from the inherited value. */
         const setValue = (o: Obj, f: FieldMeta, level: number, v: number | string) => {
-          const found = findMod(o, f.id, level);
-          if (found) { found.m.value = v; return; }
-          if (String(v) === String(kd!.defaultValue(o.base, f, level) ?? "")) return;
-          const mod: Mod = { field: f.id, type: f.valueType, value: v };
-          if (optInts) { mod.level = level; mod.data = f.data; }
-          else if (level) mod.level = level;
-          primaryMods(o).push(mod);
+          // An override of a campaign object keeps only what differs from the campaign's (campaignoverride.ts).
+          setOverrideField(o as never, campaignOf(o) as never, f.id, level, v, inheritedOf(o, f, level), () => {
+            const mod: Mod = { field: f.id, type: f.valueType, value: v };
+            if (optInts) { mod.level = level; mod.data = f.data; }
+            else if (level) mod.level = level;
+            return mod as never;
+          });
         };
         const resetValue = (o: Obj, f: FieldMeta, level: number) => {
           const found = findMod(o, f.id, level);
@@ -1139,7 +1170,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const overConstant = (o: Obj, f: FieldMeta, level: number) => {
           if (!kd || kind !== "w3u") return null;
           const found = findMod(o, f.id, level);
-          const value = found ? found.m.value : (kd.defaultValue(o.base, f, level) ?? "");
+          const value = found ? found.m.value : (inheritedOf(o, f, level) ?? "");
           const warning = constantWarning(f.id, value, !!found, gameplayLimits, (id) => {
             const other = kd!.fieldById.get(id);
             if (!other) return undefined;
@@ -1222,7 +1253,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const fieldRow = (o: Obj, f: FieldMeta, level: number, levels: number) => {
           const found = findMod(o, f.id, level);
-          const def = kd!.defaultValue(o.base, f, level);
+          const def = inheritedOf(o, f, level);
           const inherited = !found;
           const current = found ? found.m.value : (def ?? (f.valueType === "string" ? "" : 0));
           const commit = (v: number | string) => {
@@ -1239,7 +1270,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             h("td", {}, withRange(valueEditor(f.valueType, f.type, current, inherited, commit), f, [o], level)),
             h("td", {}, found
               ? h("button.icon-button", {
-                  title: def !== undefined ? `Reset to inherited value: ${def}` : "Remove modification",
+                  title: def !== undefined ? `Reset to ${campaignOf(o) ? "the campaign's" : "inherited"} value: ${def}` : "Remove modification",
                   onclick: () => { found.mods.splice(found.mods.indexOf(found.m), 1); markDirty([o]); renderDetail(); },
                 }, "↺")
               : null),
@@ -1368,71 +1399,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
           return h("div.obj-preview-controls", {}, ...out);
         };
-        /** A campaign object, to look at: its fields as the campaign sets them (the game's where it doesn't), no editing.
-         *  "Edit in the Campaign" opens the campaign project's Object Editor at it. */
-        const renderCampaignObject = (o: Obj) => {
-          const shown = (v: unknown) => stripColors(campaignStr(v) ?? String(v));
-          const rows: HTMLElement[] = [];
-          const known = new Set<Mod>();
-          if (kd) {
-            const lf = LEVEL_FIELD[kind];
-            const levels = Math.max(1, Number((lf ? findMod(o, lf, 0)?.m.value : undefined) ?? kd.levels(o.base)) || 1);
-            const q = fieldFilter.toLowerCase();
-            for (const f of kd.fieldsFor(o.base)) {
-              for (const lv of f.repeat > 0 ? Array.from({ length: levels }, (_, i) => i + 1) : [0]) {
-                const found = findMod(o, f.id, lv);
-                if (found) known.add(found.m);
-                if (modifiedOnly && !found) continue;
-                if (q && !`${f.label} ${f.id}`.toLowerCase().includes(q)) continue;
-                const value = found ? found.m.value : (kd.defaultValue(o.base, f, lv) ?? "");
-                rows.push(h(`tr${found ? ".modified" : ""}`, {},
-                  h("td", { title: `${f.category} · ${f.type}` }, h("span.obj-field-label", {}, f.label), h("code", {}, f.id)),
-                  h("td.muted", {}, f.repeat > 0 && levels > 1 ? String(lv) : ""),
-                  h("td.obj-campaign-value", { title: found ? "Set by the campaign" : "The game's value" }, shown(value))));
-              }
-            }
-          }
-          // Fields the table didn't show (unknown ones, or without the game's data).
-          for (const m of modLists(o).flatMap((l) => l.mods).filter((m) => !known.has(m))) {
-            rows.push(h("tr.modified", {}, h("td", {}, h("code", {}, m.field)), h("td.muted", {}, m.level ? String(m.level) : ""), h("td.obj-campaign-value", {}, shown(m.value))));
-          }
-          const what = o.id ? `${o.id} (based on ${o.base}${baseName(o) ? ` · ${stripColors(baseName(o))}` : ""})` : o.base;
-          detailEl.replaceChildren(
-            h("div.obj-detail-header", {},
-              h("h2", {}, campaignName(o) || "(unnamed)"),
-              h("code", {}, what),
-              h("button.obj-copy-to-map", {
-                title: "Makes a copy of this object in this map's own object data (the campaign's stays as it is) and edits that",
-                disabled: doc.readOnly,
-                onclick: () => copyCampaignObject(o),
-              }, "Edit a Copy in This Map"),
-              h("button.obj-edit-in-campaign", {
-                title: "Opens the campaign project (this map closes) and its Object Editor at this object",
-                onclick: () => void w3.commands.execute("w3.objectEditor.openInCampaign", kind, o.id ?? o.base).catch(failed),
-              }, "Edit in the Campaign…")),
-            h("div.muted.obj-campaign-note", {}, `${o.id ? "A custom object" : "A change to a game object"} of the campaign (war3campaign.${kind}): every chapter map has it. `
-              + "It's edited in the campaign; an object of the same id in this map replaces it here."),
-            h("div.obj-detail-toolbar", {},
-              fieldSearch,
-              h("label", {}, h("input", { type: "checkbox", checked: modifiedOnly, onchange: (e: Event) => { modifiedOnly = (e.target as HTMLInputElement).checked; renderDetail(); } }), " Modified only")),
-            rows.length
-              ? h("table.obj-table.obj-campaign-table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Field"), h("th", {}, "Lvl"), h("th", {}, "Value"))), h("tbody", {}, ...rows))
-              : h("div.muted", {}, modifiedOnly ? "No modified fields." : "No fields match."));
-        };
         /** Values of the shown object past the World Editor's range. */
         let overCount = 0;
         const renderDetailInner = () => {
           // Edits can change names and the clean-up count in the list too.
-          // Choosing one of the map's objects (also Ctrl+click, an undo) leaves the campaign's.
-          if (selection.size) campaignShown = null;
           dropStale();
           renderList();
           const scroll = detailEl.scrollTop;
-          if (campaignShown) {
-            renderCampaignObject(campaignShown);
-            detailEl.scrollTop = scroll;
-            return;
-          }
           if (!selected) {
             detailEl.replaceChildren(h("div.muted", {}, kd ? `No ${kindInfo?.label.toLowerCase() ?? "objects"} yet — use "+ New".` : "No objects in this file."));
             return;
@@ -1486,9 +1459,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             h("div.obj-detail-header", {},
               h("h2", {}, nameOf(o) || "(unnamed)"),
               h("code", {}, o.id ? `${o.id} (based on ${o.base}${baseName(o) ? ` · ${stripColors(baseName(o))}` : ""})` : o.base),
-              isUntouched(o)
-                ? h("span.muted.obj-standard-note", {}, "Standard object: changing a field adds it to this map.")
-                : h("button", { title: "Delete key also removes the selection", onclick: removeSelection }, "Remove object"),
+              campaignOf(o)
+                ? h("span.muted.obj-campaign-note", {}, isUntouched(o)
+                  ? `${o.id ? "A custom object" : "A change to a game object"} of the campaign (war3campaign.${kind}): changing a field gives this map its own override (only the changed fields); the campaign's stays.`
+                  : "Overrides the campaign's object in this map: the fields set here win, the others are the campaign's. The campaign's own stays.")
+                : isUntouched(o)
+                  ? h("span.muted.obj-standard-note", {}, "Standard object: changing a field adds it to this map.")
+                  : undefined,
+              campaignOf(o) && !isUntouched(o) ? h("button", { title: "Delete key also removes the selection", onclick: removeSelection }, "Remove override") : null,
+              !campaignOf(o) && !isUntouched(o) ? h("button", { title: "Delete key also removes the selection", onclick: removeSelection }, "Remove object") : null,
+              campaignOf(o) ? h("button.obj-edit-in-campaign", {
+                title: "Opens the campaign project (this map closes) and its Object Editor at this object: a change there reaches every chapter",
+                onclick: () => void w3.commands.execute("w3.objectEditor.openInCampaign", kind, o.id ?? o.base).catch(failed),
+              }, "Edit in the Campaign…") : null,
             ),
             conflictNote(o),
             kd ? h("div.obj-detail-toolbar", {},
@@ -1774,11 +1757,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           renderList();
           renderDetail();
           if (o) return;
-          // A custom object of a chapter map's campaign: shown as the campaign has it (edited in the campaign).
+          // A custom object of a chapter map's campaign: shown with the campaign's values; a change makes the override.
           const fromCampaign = (campaign?.custom as Obj[] | undefined)?.find((c) => c.id === id);
           if (fromCampaign) {
-            campaignShown = fromCampaign;
-            status.textContent = `${id}: a custom object of the campaign — "Edit in the Campaign…" opens it there.`;
+            select(overrideOf(fromCampaign));
+            status.textContent = `${id}: a custom object of the campaign — a change gives this map its own override; "Edit in the Campaign…" changes it for every chapter.`;
             renderList();
             renderDetail();
             return;

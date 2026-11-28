@@ -17847,7 +17847,9 @@ async function campaignPresets(page, found) {
 
 /** A chapter map's campaign objects (war3campaign.w3u in the campaign project two folders up) outside the terrain view:
  *  the generated war3map.j has the colour only the campaign gives a unit; the chapter's Object Editor lists the campaign's
- *  objects with their names from war3campaign.wts, shows one to look at only (Delete leaves the files alone), and the
+ *  objects with their names from war3campaign.wts, shows one with the campaign's values (Delete leaves the files alone; an
+ *  edit of a field makes the chapter's override of it: same id and base, only the changed fields, as the World Editor
+ *  does; setting fields back drops them and the empty override; war3campaign.w3u stays), and the
  *  object browser of other modules (triggers) has it with a "campaign" badge; "Edit in the Campaign…" opens the campaign
  *  project's Object Editor at it, where a rename goes into war3campaign.wts on save; a campaign colour changed meanwhile
  *  reaches the chapter's script when the chapter opens again. W3_SMOKE_CHAPTER ("campaign|maps/Chapter.w3x") also
@@ -17931,7 +17933,7 @@ async function chapterObjects(page, found) {
       listed: [...document.querySelectorAll(".obj-item.obj-campaign")].map((e) => e.textContent),
       heading: document.querySelector(".obj-detail h2")?.textContent,
       inputs: document.querySelectorAll(".obj-detail .obj-table input, .obj-detail .obj-table select").length,
-      colour: [...document.querySelectorAll(".obj-detail tr")].find((r) => r.textContent.includes("utco"))?.querySelector(".obj-campaign-value")?.textContent,
+      colour: [...document.querySelectorAll(".obj-detail tr")].find((r) => r.querySelector("td code")?.textContent === "utco")?.querySelector("input,select")?.value,
       groups: [...document.querySelectorAll(".obj-list .obj-group > span:first-child")].map((e) => e.textContent.replace(/ \\(\\d+\\)$/, "")),
     }))()`);
     // After the standard objects and before the map's own, as the World Editor's "Campaign Units" after the standard
@@ -17939,8 +17941,8 @@ async function chapterObjects(page, found) {
     if (view.groups.join(", ") !== "Modified standard, Campaign, Custom, Standard") fail(`the chapter's Object Editor lists its groups as ${lit(view.groups)}`);
     if (!view.listed.some((t) => t.includes("c001") && t.includes("Campaign Grunt"))) fail(`the campaign group lists ${lit(view.listed)}`);
     if (view.heading !== "Campaign Grunt") fail(`the campaign object is headed ${lit(view.heading)}`);
-    if (view.inputs) fail(`the campaign object has ${view.inputs} fields to edit in the chapter`);
-    if (view.colour !== "24") fail(`the campaign object's team colour shows ${lit(view.colour)}`);
+    if (!view.inputs) fail("the campaign object has no fields to edit in the chapter");
+    if (view.colour !== "24") fail(`the campaign object's team colour shows ${lit(view.colour)}, not the campaign's 24`);
     // Delete with the campaign object shown: nothing is removed, nothing changes.
     if (!(await page.evaluate(`!!document.querySelector(".obj-list")`))) fail("the Object Editor has no .obj-list to send Delete to (the check below would pass for nothing)");
     await page.evaluate(`document.querySelector(".obj-list")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }))`);
@@ -18004,24 +18006,53 @@ async function chapterObjects(page, found) {
     await until("the chapter's script made again", () => colourOf(script(), "c001") === "3", 30000)
       .catch(() => fail(`after the campaign changed, the chapter's script colours c001 ${colourOf(script(), "c001") ?? "not at all"}, not 3`));
 
-    // ---- a campaign object edited in the chapter is saved as a copy in the chapter; the campaign's file stays ----
+    // ---- a campaign object edited in the chapter: the first edit makes the chapter's override of it (the World Editor's:
+    // same id and base, only the changed fields, measured in docs/testing/saved-data-rules.md); the campaign's file stays ----
     {
       const campaignFile = readFileSync(join(camp, "map", "war3campaign.w3u.json"), "utf8");
+      const chapterUnits = join(chapter, "map", "war3map.w3u.json");
       const openErr2 = await run("w3.objectEditor.open", "w3u", "c001");
-      if (openErr2) return fail(`opening the Object Editor at c001 (copy): ${openErr2}`);
-      await until("the copy button", () => page.evaluate(`!!document.querySelector(".obj-copy-to-map")`), 30000)
-        .catch(() => fail("the campaign object has no Edit a Copy in This Map button"));
-      await page.evaluate(`document.querySelector(".obj-copy-to-map")?.click()`);
-      await until("the copy edited", () => page.evaluate(`!document.querySelector(".obj-copy-to-map") && !!document.querySelector(".obj-detail .obj-table input")`), 15000)
-        .catch(() => fail("after Edit a Copy the object isn't editable in the chapter"));
-      await page.evaluate(`w3.editors.saveAll()`);
-      await settled(page);
-      // The object's fields are in war3map.w3u, its name (a Skin field) in war3mapSkin.w3u; the campaign was renamed above.
-      const mine = json(join(chapter, "map", "war3map.w3u.json")).custom.find((o) => o.id === "c001");
-      const skin = json(join(chapter, "map", "war3mapSkin.w3u.json")).custom.find((o) => o.id === "c001");
-      if (mine?.mods.find((m) => m.field === "utco")?.value !== 3) fail(`the copy of c001 isn't in the chapter's war3map.w3u with the campaign's colour: ${lit(mine)}`);
-      else if (skin?.mods.find((m) => m.field === "unam")?.value !== "Campaign Warrior") fail(`the copy's name in war3mapSkin.w3u is ${lit(skin?.mods.find((m) => m.field === "unam")?.value)}, not the campaign's text`);
-      if (readFileSync(join(camp, "map", "war3campaign.w3u.json"), "utf8") !== campaignFile) fail("Edit a Copy changed war3campaign.w3u");
+      if (openErr2) return fail(`opening the Object Editor at c001 (override): ${openErr2}`);
+      const input = (field) => `[...document.querySelectorAll(".obj-detail tr")].find((r) => r.querySelector("td code")?.textContent === ${lit(field)})?.querySelector("input,select")`;
+      await until("the campaign object's fields", () => page.evaluate(`!!(${input("uhpm")}) && !!document.querySelector(".obj-edit-in-campaign")`), 30000)
+        .catch(() => fail("the campaign object's fields aren't editable in the chapter"));
+      {
+        if (await page.evaluate(`!!document.querySelector(".obj-copy-to-map")`)) fail("the old Edit a Copy in This Map button is still there");
+        // Looking changed nothing.
+        if (await page.evaluate(`w3.editors.isDirty("map/war3map.w3u.json")`)) fail("showing the campaign object made the chapter's unit data dirty");
+        const set = (field, value) => page.evaluate(`(() => { const i = ${input(field)}; i.focus(); i.value = ${lit(String(value))}; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+        const value = (field) => page.evaluate(`(${input(field)})?.value`);
+        const hp0 = await value("uhpm"), mv0 = await value("umvs"), colour0 = await value("utco");
+        if (colour0 !== "3") fail(`the campaign object's colour shows ${lit(colour0)} before the edit, not the campaign's 3`);
+        const stored = () => (existsSync(chapterUnits) ? json(chapterUnits).custom.find((o) => o.id === "c001") : undefined);
+        const fields = (o) => (o?.sets ? o.sets.flatMap((x) => x.mods) : o?.mods ?? []).map((m) => `${m.field}=${m.value}`).sort().join(",");
+        await set("uhpm", 777);
+        await page.evaluate(`w3.editors.saveAll()`);
+        await settled(page);
+        let mine = stored();
+        if (mine?.base !== "hfoo" || fields(mine) !== "uhpm=777") fail(`the first edit of c001 in the chapter saved ${lit(mine)}, not an override of hfoo with only uhpm`);
+        if ((await value("utco")) !== "3") fail(`after the edit the other fields don't read as the campaign's: colour ${lit(await value("utco"))}`);
+        if (!(await page.evaluate(`[...document.querySelectorAll(".obj-item.obj-overrides")].some((e) => e.textContent.includes("c001"))`))) fail("the chapter's override of c001 isn't marked in the list");
+        if (await page.evaluate(`[...document.querySelectorAll(".obj-item.obj-campaign")].some((e) => e.textContent.includes("c001"))`)) fail("c001 is still listed as the campaign's alone after the override");
+        // A later edit of another field adds it; the first stays.
+        await set("umvs", 333);
+        await page.evaluate(`w3.editors.saveAll()`);
+        await settled(page);
+        mine = stored();
+        if (fields(mine) !== "uhpm=777,umvs=333") fail(`a second edit made the override ${lit(fields(mine))}`);
+        // Back to the campaign's / the game's values: the fields go, and with the last one the override.
+        await set("uhpm", hp0);
+        await page.evaluate(`w3.editors.saveAll()`);
+        await settled(page);
+        mine = stored();
+        if (fields(mine) !== "umvs=333") fail(`after setting hit points back, the override is ${lit(fields(mine))}`);
+        await set("umvs", mv0);
+        await page.evaluate(`w3.editors.saveAll()`);
+        await settled(page);
+        if (stored()) fail(`with no field left the override is still saved: ${lit(stored())}`);
+        if (!(await page.evaluate(`[...document.querySelectorAll(".obj-item.obj-campaign")].some((e) => e.textContent.includes("c001"))`))) fail("without its override c001 isn't listed as the campaign's again");
+      }
+      if (readFileSync(join(camp, "map", "war3campaign.w3u.json"), "utf8") !== campaignFile) fail("editing the campaign object in the chapter changed war3campaign.w3u");
     }
   } finally {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
