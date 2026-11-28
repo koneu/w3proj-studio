@@ -15,8 +15,8 @@ test("the question names what can be moved, what is a copy and what stays; with 
   assert.match(q.message, /4 files of this project have a "\\" in their name/);
   assert.match(q.message, /2 files can be moved where they belong; 1 file is a copy/);
   assert.match(q.message, /1 file can't be moved/);
-  // Moved checkpoints are kept apart from the ones pruned (strays.rs, checkpoints.ts): said, and not the old warning.
-  assert.match(q.message, /Checkpoints go to build\/checkpoints\/recovered, which doesn't count toward the number kept \(checkpoints\.keep\): nothing removes them/);
+  // Moved checkpoints are pruned with the others (strays.rs, checkpoints.ts): said.
+  assert.match(q.message, /Checkpoints go to build\/checkpoints\/recovered, where they count toward the number kept \(checkpoints\.keep\) like the others/);
   assert.doesNotMatch(q.message, /oldest beyond it are removed/);
   assert.doesNotMatch(strayQuestion([{ ...stray("a.w3x", "move"), rel: "map/a.w3x" }])!.message, /checkpoints\.keep/);
   assert.deepEqual(q.actions, ["Move and delete copies", "Leave them", "Show list"]);

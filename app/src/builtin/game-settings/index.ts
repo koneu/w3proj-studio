@@ -14,6 +14,7 @@ import { lookupWestring, parseIni, parseSlk, westring } from "../../lib/formats/
 import { readWts, StringTable, writeWts, WtsCutError, wtsCuts } from "../../lib/formats/wts";
 import { h } from "../../workbench/dom";
 import { settingsFiles, settingsOf } from "./files";
+import { checkNumber, listValue, moveItem, parseNumList, type ListType } from "./numlist";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 
 type Mode = "misc" | "skin";
@@ -272,6 +273,7 @@ class SettingsView {
     if (f.type === "unitList" && this.objects && this.editable) {
       return this.objects.objectField(this.el, { kinds: ["w3u"], list: true, current: value, onCommit: (v) => this.set(f, v, current) });
     }
+    if ((f.type === "intList" || f.type === "unrealList") && this.editable) return this.numberList(f, f.type, value, (v) => this.set(f, v, current));
     const numeric = ["int", "real", "unreal"].includes(f.type);
     const input = h("input.gs-input", {
       type: numeric ? "number" : "text", value: this.shown(value), readOnly: !this.editable, step: f.type === "int" ? "1" : "any",
@@ -283,6 +285,34 @@ class SettingsView {
     });
     const pick = this.picker(f, value, (v) => this.set(f, v, current));
     return pick ? h("span.gs-picked", {}, input, ...pick) : input;
+  }
+
+  /** A list of numbers as rows (one number each, add, remove, reorder). An entry that fails its range stays marked and
+   *  nothing is stored until every entry is valid; the rows meanwhile are the editor's own. */
+  private numberList(f: Field, type: ListType, value: string, commit: (v: string) => void): HTMLElement {
+    let items = parseNumList(value);
+    const box = h("span.gs-numlist", { title: "One number per row; the list is saved comma-separated" });
+    const store = () => {
+      const r = listValue(items, type, f.min, f.max);
+      if ("value" in r) { if (r.value !== value.trim()) commit(r.value); }
+      return r;
+    };
+    const draw = () => {
+      box.replaceChildren(...items.map((s, i) => {
+        const input = h("input.gs-cell", { value: s, title: checkNumber(s, type, f.min, f.max) ?? "" });
+        const mark = () => { const e = checkNumber(input.value, type, f.min, f.max); input.classList.toggle("invalid", e !== null); input.title = e ?? ""; };
+        mark();
+        input.addEventListener("input", mark);
+        input.addEventListener("change", () => { items[i] = input.value; mark(); store(); });
+        const btn = (t: string, title: string, on: () => void, off = false) => h("button.icon-button", { title, disabled: off, onclick: on }, t);
+        return h("span.gs-numrow", {}, input,
+          btn("↑", "Move up", () => { items = moveItem(items, i, -1); store(); draw(); }, i === 0),
+          btn("↓", "Move down", () => { items = moveItem(items, i, 1); store(); draw(); }, i === items.length - 1),
+          btn("✕", "Remove", () => { items.splice(i, 1); store(); draw(); }, items.length <= 1));
+      }), h("button", { title: "Add a number after the last one", onclick: () => { items.push(items[items.length - 1] ?? (f.min && /^-?\d/.test(f.min) ? f.min : "0")); store(); draw(); } }, "+ Add"));
+    };
+    draw();
+    return box;
   }
 
   /** A choose button for art and sound fields, with a small picture for images. */

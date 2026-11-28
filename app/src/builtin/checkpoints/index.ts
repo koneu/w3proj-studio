@@ -6,7 +6,8 @@
 import type { ExtensionContext, ProjectInfo, W3Api } from "../../extensions/api";
 import { joinPath } from "../../lib/paths";
 import { checkpointErrorText } from "./errortext";
-import { checkpointName, checkpointState, newestFirst, recoveredOf, toPrune } from "./checkpoints";
+import { formatBytes, h } from "../../workbench/dom";
+import { changesBetween, changeSummary, checkpointName, checkpointState, fingerprint, inCheckpoint, newestFirst, recoveredOf, toPrune, type Changes, type Manifest } from "./checkpoints";
 
 const FOLDER = "build/checkpoints";
 /** The checkpoint folder of a project, or a checkpoint in it. */
@@ -14,8 +15,19 @@ const inFolder = (root: string, name = "") => joinPath(root, FOLDER, name);
 /** How often the state is looked at; the setting decides when a checkpoint is made. */
 const POLL = 20_000;
 
+const VIEW = "w3.checkpoints.list";
+/** Where a checkpoint is unpacked to read its files: `SCRATCH` for its fingerprints (emptied again at once), `COMPARE`
+ *  for the one Compare shows: the checkpoint in `THEN`, the project as it is packed now in `NOW` (both unpacked the same
+ *  way, so files are in the same layout whatever the project's own: the diffs read these; replaced by the next Compare).
+ *  All below build/ (not part of the project's files). */
+const SCRATCH = "build/checkpoints/.scratch", COMPARE = "build/checkpoints/.compare";
+const THEN = `${COMPARE}/checkpoint`, NOW = `${COMPARE}/now`;
+/** What the diff editor of Source Control (w3.diff) opens to show a file of two folders of the project side by side. */
+const diffOf = (path: string) => `w3:diff:@dir=${THEN}|${NOW}|${path}`;
+
 export function activate(w3: W3Api, ctx: ExtensionContext) {
   const out = w3.output.channel("Project");
+  const redraw = () => w3.views.refresh(VIEW);
   /** The checkpoint being made, if one is. */
   let running: Promise<string> | null = null;
   /** The last checkpoint's file: names go by the second, and a second one in the same second waits for the next. */
@@ -43,7 +55,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     await w3.backend.invoke("project_pack", { root: project.root, output: target }).catch((e) => { throw new Error(checkpointErrorText(e, name)); });
     const keep = w3.settings.get<number>("checkpoints.keep") ?? 10;
     // A checkpoint being restored stays, however old: it's read after this one is made.
-    const old = toPrune(await list(project.root), keep).filter((f) => !restoring.has(`${project.root}|${f}`));
+    // Recovered ones count like the others (oldest first, by their name's time or their file's last write).
+    const names = await list(project.root);
+    const strays = new Map((await recoveredList(project.root, names)).map((c) => [c.name, c.known ? c.time : null] as const));
+    const old = toPrune(names, keep, (n) => strays.get(n) ?? null).filter((f) => !restoring.has(`${project.root}|${f}`));
     let removed = 0;
     // The project may have been changed meanwhile: its own root, not the current one. The new
     // checkpoint exists already, so an old one that can't go is only said.
@@ -55,6 +70,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         out.append(`checkpoint ${f} couldn't be removed: ${checkpointErrorText(e, f)}`);
       }
     }
+    redraw();
     out.append(`checkpoint ${name}${removed ? ` (${removed} old one${removed === 1 ? "" : "s"} removed)` : ""}`);
     return name;
   };
@@ -125,6 +141,165 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       return stamp ? { name: c.name, time: stamp.modified, known: true } : { name: c.name, time: 0, known: false };
     }))).sort((a, b) => b.time - a.time);
 
+  type Row = { name: string; time: number; known: boolean; recovered: boolean };
+  /** The checkpoints of a project as the list shows them: the regular ones newest first, then the recovered ones. */
+  const rows = async (root: string): Promise<Row[]> => {
+    const names = await list(root);
+    return [
+      ...newestFirst(names).map((c) => ({ name: c.name, time: c.time, known: true, recovered: false })),
+      ...(await recoveredList(root, names)).map((c) => ({ name: c.name, time: c.time, known: c.known, recovered: true })),
+    ];
+  };
+  const labelOf = (r: Row) => (r.known ? new Date(r.time).toLocaleString() : "unknown time");
+  const failed = (e: unknown) => void w3.window.showError(e instanceof Error ? e.message : String(e));
+
+  // One unpack at a time: they share the two folders.
+  let exclusiveQueue: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(job: () => Promise<T>): Promise<T> => {
+    const r = exclusiveQueue.then(job, job);
+    exclusiveQueue = r.catch(() => {});
+    return r;
+  };
+  const removeFolder = async (root: string, rel: string) => {
+    for (const f of await w3.workspace.listFolder(joinPath(root, rel)).catch(() => [] as string[])) {
+      await w3.backend.invoke("fs_delete", { root, path: joinPath(root, rel, f) }).catch(() => {});
+    }
+  };
+  /** The checkpoint's files, unpacked as a project would be (what Restore would write), into a folder of the project. */
+  const unpackInto = async (root: string, name: string, rel: string) => {
+    await removeFolder(root, rel);
+    await w3.backend.invoke("project_unpack", { map: inFolder(root, name), dir: joinPath(root, rel), allowIncomplete: true, refuseDeletes: false, install: w3.settings.get<string>("game.installDir") });
+  };
+  type Stamp = { size: number; modified: number; hash?: string | null };
+  const prints = async (files: string[], at: (file: string) => string): Promise<Manifest> => {
+    const found: Manifest = {};
+    let next = 0;
+    await Promise.all(Array.from({ length: 8 }, async () => {
+      while (next < files.length) {
+        const f = files[next++];
+        const st = await w3.backend.invoke<Stamp | null>("fs_stat_hashed", { path: at(f) }).catch(() => null);
+        if (st) found[f] = fingerprint(st);
+      }
+    }));
+    return found;
+  };
+  const manifestOfFolder = async (root: string, rel: string) =>
+    prints((await w3.workspace.listFolder(joinPath(root, rel))).filter(inCheckpoint), (f) => joinPath(root, rel, f));
+
+  /** A checkpoint never changes, so what it holds is looked up once. */
+  const manifests = new Map<string, Promise<Manifest>>();
+  const manifestOf = (root: string, name: string): Promise<Manifest> => {
+    const key = `${root}|${name}`;
+    let m = manifests.get(key);
+    if (!m) {
+      m = exclusive(async () => {
+        await unpackInto(root, name, SCRATCH);
+        try { return await manifestOfFolder(root, SCRATCH); } finally { await removeFolder(root, SCRATCH); }
+      });
+      manifests.set(key, m);
+      m.catch(() => manifests.delete(key));
+    }
+    return m;
+  };
+
+  let gen = 0;
+  /** Starts the "what changed since the one before" lines of the list that is drawn (once per drawing). */
+  let fillChanges: (() => void) | null = null;
+  let started = false;
+  let shownRoot: string | null = w3.workspace.project()?.root ?? null;
+  /** The last Compare: the files that differ from the project, as of when it was made. */
+  let compared: { root: string; name: string; label: string; changes: Changes } | null = null;
+
+  const compare = async (project: ProjectInfo, r: Row) => {
+    const root = project.root;
+    // The project as the pack makes it, unpacked as the checkpoint is: the same layout on both sides, however the
+    // project keeps its files (flat or split terrain, one file or many per object kind). What isn't saved isn't in it.
+    const [before, now] = await w3.window.withProgress(`Comparing with ${labelOf(r)}`, () => exclusive(async () => {
+      await removeFolder(root, COMPARE);
+      const packed = `${COMPARE}/now.w3x`;
+      await w3.backend.invoke("project_pack", { root, output: joinPath(root, packed) }).catch((e) => { throw new Error(`Not compared: the project doesn't pack: ${e instanceof Error ? e.message : String(e)}`); });
+      try {
+        await unpackInto(root, r.name, THEN);
+        await w3.backend.invoke("project_unpack", { map: joinPath(root, packed), dir: joinPath(root, NOW), allowIncomplete: true, refuseDeletes: false, install: w3.settings.get<string>("game.installDir") });
+      } finally {
+        await w3.backend.invoke("fs_delete", { root, path: joinPath(root, packed) }).catch(() => {});
+      }
+      return [await manifestOfFolder(root, THEN), await manifestOfFolder(root, NOW)] as const;
+    }));
+    if (w3.workspace.project()?.root !== root) throw new Error("Not compared: another project was opened meanwhile.");
+    compared = { root, name: r.name, label: labelOf(r), changes: changesBetween(before, now) };
+    await w3.views.show("checkpoints");
+    redraw();
+  };
+
+  const draw = async (el: HTMLElement, project: ProjectInfo, my: number) => {
+    const all = await rows(project.root);
+    const sizes = await Promise.all(all.map((r) => w3.backend.invoke<{ size: number } | null>("fs_stat", { path: inFolder(project.root, r.name) }).then((s) => s?.size ?? null, () => null)));
+    if (my !== gen) return;
+    const lines = new Map<string, HTMLElement>();
+    const regular = all.filter((r) => !r.recovered);
+    const list = h("div.tree", {}, ...all.map((r, i) => {
+      const changes = h("small.muted", {}, r.recovered ? "recovered" : "");
+      lines.set(r.name, changes);
+      return h("div.scm-log-row", { title: r.name },
+        h("span.scm-log-subject", {}, labelOf(r)),
+        sizes[i] === null ? null : h("small.muted", {}, formatBytes(sizes[i]!)),
+        changes,
+        h("button.icon-button", { title: "Compare with the project as saved now: the files that differ, each opening a diff", onclick: () => void compare(project, r).catch(failed) }, "⇄"),
+        h("button.icon-button", { title: "Restore the project to this checkpoint (a checkpoint of what is there now is made first)", onclick: () => void restoreFlow(r.name).catch(failed) }, "↩"));
+    }));
+    const c = compared && compared.root === project.root ? compared : null;
+    const changed = (c?.changes.changed.length ?? 0) + (c?.changes.added.length ?? 0) + (c?.changes.removed.length ?? 0);
+    const panel = !c ? [] : [
+      h("div.scm-branch", {}, h("span", {}, `${c.label} ↔ now: ${changeSummary(c.changes)}`),
+        h("button.icon-button", { title: "Close the comparison", onclick: () => { compared = null; redraw(); } }, "✕")),
+      h("div.tree.cp-compare", {}, ...([["M", c.changes.changed], ["A", c.changes.added], ["D", c.changes.removed]] as const).flatMap(([mark, paths]) => paths.map((path) =>
+        h("div.scm-log-file", { title: mark === "A" ? "Not in the checkpoint: new since" : mark === "D" ? "In the checkpoint, gone now" : "Differs", onclick: () => void w3.editors.open(diffOf(path), "w3.diff").catch(failed) },
+          h("span.scm-status", {}, mark), h("span.scm-log-name", {}, path))))),
+      changed ? null : h("div.view-empty", {}, "The project's map files are as in this checkpoint."),
+    ];
+    el.replaceChildren(...panel.filter((x) => x !== null), list, ...(all.length ? [] : [h("div.view-empty", {}, "No checkpoints yet. One is made every few minutes while there are saved changes.")]));
+    fillChanges = () => {
+      if (started || my !== gen) return;
+      started = true;
+      void (async () => {
+        for (let i = 0; i < regular.length && my === gen; i++) {
+          const line = lines.get(regular[i].name)!;
+          const older = regular[i + 1];
+          if (!older) { line.textContent = "first checkpoint"; continue; }
+          try {
+            const [a, b] = await Promise.all([manifestOf(project.root, older.name), manifestOf(project.root, regular[i].name)]);
+            if (my === gen) line.textContent = changeSummary(changesBetween(a, b));
+          } catch { if (my === gen) line.textContent = "changes unknown"; }
+        }
+      })();
+    };
+    if (el.offsetParent !== null) fillChanges();
+  };
+
+  /** Restore of the project to a checkpoint: asked about, editors closed (unsaved ones asked about), then replaced. */
+  const restoreFlow = async (named?: string) => {
+    const project = w3.workspace.project();
+    if (!project) throw new Error("Open or import a project first.");
+    const all = await rows(project.root);
+    if (!all.length) { void w3.window.showInfo("This project has no checkpoints yet."); return; }
+    const chosen = named === undefined
+      ? await w3.window.quickPick(all.map((r) => r.recovered
+        ? { label: `${r.known ? labelOf(r) : "unknown time"} (recovered)`, description: r.name, detail: "Moved here from a stray file; counts toward the checkpoints kept like the others.", value: r.name }
+        : { label: labelOf(r), description: r.name, value: r.name }), { placeholder: "Restore the project to…" })
+        .then((p) => (p?.value ? { name: p.value, label: p.label } : null))
+      : (() => { const r = all.find((x) => x.name === named); return r ? { name: r.name, label: labelOf(r) } : null; })();
+    if (named !== undefined && !chosen) throw new Error(`There's no checkpoint "${named}".`);
+    if (!chosen) return;
+    const c = await w3.window.showWarning(`Restore the project to ${chosen.label}? Its map files are replaced by that version; a checkpoint of what's there now is made first. Unsaved edits are asked about.`, "Restore", "Cancel");
+    if (c !== "Restore") return;
+    await settle();
+    if (!(await w3.editors.closeAllAsking())) return;
+    await restore(project, chosen.name);
+    compared = null;
+    redraw();
+  };
+
   const timer = setInterval(() => void tick().catch(() => {}), POLL);
   ctx.subscriptions.push(
     w3.mcp.registerTool("list_checkpoints", async () => {
@@ -160,7 +335,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await restore(project, found.name);
       return `Restored the checkpoint of ${when}. undo_last_edit can't go back past this.`;
     }),
-    { dispose: () => clearInterval(timer) },
+    { dispose: () => { clearInterval(timer); gen++; } },
     // `quiet` (other extensions, before something drastic): no message afterwards. Returns once a
     // checkpoint made for this call exists, also when an automatic one was running.
     w3.commands.register("w3.checkpoints.create", async (opts?: { quiet?: boolean }) => {
@@ -176,28 +351,41 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const newest = project ? newestFirst(await list(project.root))[0] : undefined;
       return newest ? inFolder(project!.root, newest.name) : null;
     }),
-    w3.commands.register("w3.checkpoints.restore", async () => {
+    w3.commands.register("w3.checkpoints.restore", (name?: unknown) => restoreFlow(typeof name === "string" ? name : undefined)),
+    w3.commands.register("w3.checkpoints.compare", async (name?: unknown) => {
       const project = w3.workspace.project();
       if (!project) throw new Error("Open or import a project first.");
-      const names = await list(project.root);
-      const all = newestFirst(names);
-      const recovered = await recoveredList(project.root, names);
-      if (!all.length && !recovered.length) { void w3.window.showInfo("This project has no checkpoints yet."); return; }
-      const pick = await w3.window.quickPick([
-        ...all.map((c) => ({ label: new Date(c.time).toLocaleString(), description: c.name, value: c.name })),
-        ...recovered.map((c) => ({
-          label: `${c.known ? new Date(c.time).toLocaleString() : "unknown time"} (recovered)`,
-          description: c.name,
-          detail: "Moved here from a stray file; not counted toward the checkpoints kept, never removed.",
-          value: c.name,
-        })),
-      ], { placeholder: "Restore the project to…" });
-      if (!pick?.value) return;
-      const c = await w3.window.showWarning(`Restore the project to ${pick.label}? Its map files are replaced by that version; a checkpoint of what's there now is made first. Unsaved edits are asked about.`, "Restore", "Cancel");
-      if (c !== "Restore") return;
-      await settle();
-      if (!(await w3.editors.closeAllAsking())) return;
-      await restore(project, pick.value);
+      const all = await rows(project.root);
+      let r = typeof name === "string" ? all.find((x) => x.name === name) : undefined;
+      if (typeof name === "string" && !r) throw new Error(`There's no checkpoint "${name}".`);
+      if (!r) {
+        const pick = await w3.window.quickPick(all.map((x) => ({ label: labelOf(x), description: x.name, value: x.name })), { placeholder: "Compare the project now with…" });
+        r = pick?.value ? all.find((x) => x.name === pick.value) : undefined;
+      }
+      if (r) await compare(project, r);
+    }),
+    w3.commands.register("w3.checkpoints.show", () => w3.views.show("checkpoints")),
+    w3.views.register(VIEW, {
+      actions: [{ icon: "+", title: "Create Checkpoint", command: "w3.checkpoints.create" }],
+      render(el) {
+        const my = ++gen;
+        started = false;
+        const project = w3.workspace.project();
+        if (!project) { el.append(h("div.view-empty", {}, "Open a project to see its checkpoints.")); return; }
+        el.append(h("div.view-empty", {}, "Reading checkpoints…"));
+        void draw(el, project, my).catch((e) => {
+          if (my === gen) el.replaceChildren(h("div.view-empty", {}, `Couldn't list the checkpoints: ${e instanceof Error ? e.message : String(e)}`));
+        });
+      },
+      shown() { fillChanges?.(); },
+    }),
+    w3.workspace.onDidChange(() => {
+      // Another project: its checkpoints, and a comparison of the old one means nothing.
+      const root = w3.workspace.project()?.root ?? null;
+      if (root === shownRoot) return;
+      shownRoot = root;
+      compared = null;
+      redraw();
     }),
   );
 }

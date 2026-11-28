@@ -1,4 +1,5 @@
 import type { EditorDocument, ExtensionContext, W3Api } from "../../extensions/api";
+import { cameraOf } from "../../lib/viewstate";
 import { errorView, formatBytes, h } from "../../workbench/dom";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { parseModel } from "../../lib/model/mdl";
@@ -226,6 +227,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
         // ---- camera controls -------------------------------------------------------------
         const initial = { yaw: renderer.yaw, pitch: renderer.pitch, distance: renderer.distance, target: [...renderer.target] as typeof renderer.target };
+        const remembered = cameraOf(doc.viewState);
+        if (remembered) Object.assign(renderer, { yaw: remembered.yaw, pitch: remembered.pitch, distance: remembered.distance, target: [...remembered.target] });
         const resetCamera = () => Object.assign(renderer, { ...initial, target: [...initial.target] });
         let drag: { x: number; y: number; button: number } | null = null;
         canvas.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -278,6 +281,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         raf = requestAnimationFrame(tick);
 
         return {
+          viewState: () => ({ camera: { target: [...renderer.target], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch } }),
           dispose: () => {
             cancelAnimationFrame(raf);
             window.removeEventListener("mousemove", onMove);

@@ -13,7 +13,7 @@ import { BusyQueue } from "../../lib/busyqueue";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { FILTERS, nextSort, passes, sortRows, totals, typeOptions, type FilterValues, type RowFacts, type Sort, type SortKey } from "./view";
-import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, CUSTOM_PATH_FLAGS, entryCandidates, hasModeVersions, IMPORT_FOLDER, importPath, importRows, importTreePath, isJunkFile, kindOf, modeMove, newEntryFlags, pathForUse, projectPath, rowEntries, rowMoves, samePath, sidePathOf, SIDES, takenWithVersions, unlistedFiles, type ImportEntry, type ImportRow, type Side, type UseIn } from "../../lib/imports";
+import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, CUSTOM_PATH_FLAGS, entryCandidates, hasModeVersions, IMPORT_FOLDER, importPath, importRows, importTreePath, isMapFile, isJunkFile, kindOf, modeMove, newEntryFlags, pathForUse, projectPath, rowEntries, rowMoves, samePath, sidePathOf, SIDES, takenWithVersions, unlistedFiles, type ImportEntry, type ImportRow, type Side, type UseIn } from "../../lib/imports";
 import { bringsTextures, followingTextures, modelTextures, shownEntry, SIDE_NAME, SIDE_PREFER, versionsToAdd, versionToAdd } from "./versions";
 import type { FileInfo } from "../../extensions/api";
 import { decodeImage } from "../../lib/image/index.ts";
@@ -25,6 +25,7 @@ import { stepPath, type PathFs, type PathStep } from "./path";
 import { listWriter } from "./listwrite";
 import { findCampaign } from "../../lib/objects/campaign";
 import { editMapDoc } from "../../extensions/mcpdocs";
+import { restoreScroll } from "../../lib/scrollrestore";
 import { readMapDocStrict } from "../../lib/formats/mapdoc";
 import { addImport, describeImports, emptyImports, importTarget, removeImport, type ToolImportsDoc } from "./tools";
 import { cleanedList, cleanupIsEmpty, cleanupSummary, entriesWithoutFile, entryGameNames, importCleanup, type ImportCleanup } from "../../lib/importcleanup";
@@ -140,6 +141,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       if (typeof path !== "string" || typeof to !== "string" || !to.trim()) throw new Error("Name the import and its new path.");
       await withRow(w3, path, (view, row) => view.changePathOf(row, to));
     }),
+    // The Explorer moved a file of map/ (project paths): when the import list holds it, Change path does the move (the
+    // entry and the file, one undo step, with the Update references question). "unlisted": not an import, nothing done.
+    w3.commands.register("w3.imports.moveFile", async (from: string, to: string): Promise<"moved" | "failed" | "unlisted"> => {
+      if (typeof from !== "string" || typeof to !== "string") throw new Error("Name the file and its new path.");
+      const { folder, doc } = await importFacts();
+      const arch = archivePath(from);
+      const listed = /^map\//i.test(from) && !isMapFile(arch) && doc.files.some((e) => samePath(classicPathOf(e.path), classicPathOf(arch)) || samePath(classicPathOf(`${folder}\\${e.path}`), classicPathOf(arch)));
+      if (!listed) return "unlisted";
+      await w3.commands.execute("w3.imports.open");
+      if (!openView?.isListOf(w3.workspace.project()?.root)) throw new Error("The Import Manager can't change this project's list.");
+      const view = openView;
+      const row = view.selectPath(archivePath(from));
+      return (await view.changePathOf(row, archivePath(to))) ? "moved" : "failed";
+    }),
     w3.commands.register("w3.imports.removePath", async (path: string) => {
       if (typeof path !== "string" || !path) throw new Error("Name the import to remove.");
       await withRow(w3, path, (view, row) => view.removeRows([row]));
@@ -171,12 +186,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         });
         const campaign = /war3campaign\.imp(\.json)?$/i.test(doc.path);
         const view = new ImportView(w3, el, list, write, !doc.readOnly, campaign ? CAMPAIGN_IMPORT_FOLDER : IMPORT_FOLDER);
+        view.pendingScroll = (doc.viewState as { scroll?: number } | null | undefined)?.scroll;
+        view.render();
         const stop = w3.workspace.onDidChange(() => view.render());
         // The preview shows the version of the graphics mode set.
         const stopMode = w3.settings.onDidChange((key) => { if (key === "game.graphicsMode") view.modeChanged(); });
         if (!doc.readOnly) openView = view;
         // Replace File is the one change here with a way back (the others act on the files at once, as there).
-        return { save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { view.disposed = true; view.dropModelPreview(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
+        return { viewState: () => ({ scroll: view.scrollTop() }), save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { view.disposed = true; view.stopScroll(); view.dropModelPreview(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
       },
     }),
   );
@@ -933,14 +950,22 @@ class ImportView {
       : sel.length ? this.detail(sel[0], files)
       : h("p.muted", {}, "Select a file to change its path, open, export or remove it. Ctrl and Shift select several.");
 
-    this.el.replaceChildren(h("div.imp-main", {}, toolbar,
+    const main = h("div.imp-main", {}, toolbar,
       listed.length ? table : h("p.muted", {}, q || Object.values(this.filters).some(Boolean) ? "No imported file matches." : "No imported files yet."),
       ...(unlisted.length ? [h("h3", {}, `Files in the map that aren't listed (${unlisted.length})`),
         h("p.muted", {}, "They are packed into the map, but the World Editor's Import Manager doesn't show them."),
         h("div.imp-unlisted", {}, ...unlisted.map((p) => h("div.imp-unlisted-row", {}, h("span.imp-path", {}, p),
-          ...(this.editable ? [h("button", { onclick: () => this.register(p) }, "Add to list")] : []))))] : [])),
-    h("div.imp-detail", {}, detail));
+          ...(this.editable ? [h("button", { onclick: () => this.register(p) }, "Add to list")] : []))))] : []));
+    this.el.replaceChildren(main, h("div.imp-detail", {}, detail));
+    // The list's place as its tab last had it (viewState), put back once the rows are there.
+    if (this.pendingScroll !== undefined) { this.stopScroll(); this.stopScroll = restoreScroll(main, this.pendingScroll); this.pendingScroll = undefined; }
   }
+
+  /** The list's scroll position (the tab's viewState). */
+  scrollTop(): number { return Math.round(this.el.querySelector<HTMLElement>(".imp-main")?.scrollTop ?? this.pendingScroll ?? 0); }
+  /** Where the list scrolls to when it is next drawn. */
+  pendingScroll: number | undefined;
+  stopScroll: () => void = () => {};
 
   /** A column header that sorts by its column; clicking it again reverses. */
   private sortHeader(key: SortKey, label: string): HTMLElement {

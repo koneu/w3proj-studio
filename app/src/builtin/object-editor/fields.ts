@@ -110,6 +110,20 @@ export function setListValue(old: string, value: string, alts: string[], on: boo
   return (on ? [...rest, value] : rest).join(",");
 }
 
+/** A comma list with entries added at the end: ones it already has (any case) are not added twice, the others keep their place. */
+export function addListEntries(old: string, add: string[]): string {
+  const items = listItems(old);
+  const have = new Set(items.map((s) => s.toLowerCase()));
+  for (const a of add) if (a && !have.has(a.toLowerCase())) { have.add(a.toLowerCase()); items.push(a); }
+  return items.join(",");
+}
+
+/** A comma list without the given entries (any case); the rest keeps its order. */
+export function removeListEntries(old: string, remove: string[]): string {
+  const gone = new Set(remove.map((s) => s.toLowerCase()));
+  return listItems(old).filter((s) => !gone.has(s.toLowerCase())).join(",");
+}
+
 /** setListValue for an editor type's entry: one that stands alone ("*") replaces the list when ticked and
  *  leaves it when another entry is. */
 export function tickListValue(t: EditorType, old: string, e: EditorType["entries"][number], on: boolean): string {
@@ -172,7 +186,7 @@ export function typeEditor(t: EditorType, current: number | string, numeric: boo
 
 /** An object code (one) or a list of them, chosen in the object browser. */
 export function objectEditor(objects: ObjectsService, host: HTMLElement, kinds: string[], list: boolean, current: number | string,
-  onCommit: (v: string) => void, mixed = false): HTMLElement {
+  onCommit: (v: string) => void, mixed: boolean | { values: string[]; each(change: (old: string) => number | string): void } = false): HTMLElement {
   const ids = String(current).split(",").map((s) => s.trim()).filter((s) => s && s !== "_");
   const pick = async () => (await objects.pick(host, { title: list ? "Add" : "Choose", kinds }))?.id;
   const chip = (id: string, i: number) => {
@@ -183,6 +197,32 @@ export function objectEditor(objects: ObjectsService, host: HTMLElement, kinds: 
     return h("span.obj-chip", { title: id }, name,
       h("button.icon-button", { title: list ? "Remove from the list" : "Clear", onclick: () => onCommit(ids.filter((_, j) => j !== i).join(",")) }, "×"));
   };
+  if (mixed && typeof mixed === "object" && list) {
+    const m = mixed;
+    const union = [...new Set(m.values.flatMap(listItems))];
+    const names = new Map<string, string>();
+    const remove = h("select.obj-select", { title: "Take an entry out of every selected object that has it", onchange: () => {
+      const id = remove.value;
+      if (id) m.each((old) => removeListEntries(old, [id]));
+    } }, h("option", { value: "" }, "Remove from all…"), ...union.map((id) => h("option", { value: id }, id)));
+    for (const id of union) void objects.name(id, kinds).then((n) => {
+      if (!n) return;
+      names.set(id, n);
+      const o = [...remove.options].find((x) => x.value === id);
+      if (o) o.textContent = `${n} (${id})`;
+    });
+    return h("div.obj-chips", {},
+      h("span.muted", {}, "mixed"),
+      h("button.obj-chip-add", { title: "Adds the entry at the end of every selected object's list (none twice)", onclick: async () => {
+        const id = await pick();
+        if (id) m.each((old) => addListEntries(old, [id]));
+      } }, "Add to all…"),
+      remove,
+      h("button.obj-chip-add", { title: "Replaces the list of all selected objects", onclick: async () => {
+        const id = await pick();
+        if (id) onCommit(id);
+      } }, "Set all…"));
+  }
   return h("div.obj-chips", {},
     ...ids.map(chip),
     mixed ? h("span.muted", {}, "mixed") : null,
