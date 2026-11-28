@@ -17451,6 +17451,20 @@ async function vjassCheck(page, found) {
     const elsewhere = await check("Uses A");
     if (!/outside this text/.test(elsewhere) || !/in "Lib A", line 3: Undeclared function NoSuchFunction/.test(elsewhere) || /^JassHelper: Line/.test(elsewhere)) fail(`with an error in the other library, the check says: ${elsewhere}`);
 
+    // The same error is a row under the status naming its file and line (the file's frontmatter line counted), and an
+    // entry of the Problems view; a click on the row opens the file at that line.
+    const rows = await page.evaluate(`[...document.querySelectorAll(".vjass-check-row")].map((e) => e.textContent)`);
+    if (!rows.some((r) => /^map\/triggers\/.+:4: Undeclared function NoSuchFunction/.test(r))) fail(`the error in the other library isn't listed with its file and line: ${lit(rows)}`);
+    const listedProblem = () => page.evaluate(`w3.services.get("w3.problems").then((p) => p.problems().filter((x) => /NoSuchFunction/.test(x.message)).map((x) => x.location))`);
+    await until("the error in the Problems view", async () => (await listedProblem()).some((l) => /^map\/triggers\/.+:4$/.test(l)), 60000)
+      .catch(async () => fail(`the error in the other library isn't a Problems entry: ${lit(await listedProblem())}`));
+    await k.hands.click(".vjass-check-row");
+    // The trigger editor's own code editor stays in the page, hidden: only a shown line counts.
+    const shownActive = () => page.evaluate(`[...document.querySelectorAll(".cm-activeLine")].filter((e) => e.offsetParent !== null).map((e) => e.textContent)`);
+    await until("the file of the other library", async () => (await shownActive()).some((l) => l.includes("NoSuchFunction")), 20000)
+      .catch(async () => fail(`clicking the listed error didn't open its file at its line: ${lit(await shownActive())}`));
+    await page.evaluate(`w3.commands.execute("w3.triggers.reveal", "Uses A")`);
+
     // A line typed and not saved: checked as typed, its error by the text's own line (its sixth; step 1
     // fails before Lib A's error is reached). Left unsaved: closing drops it.
     await page.evaluate(`w3.commands.execute("w3.triggers.reveal", "Uses A")`);

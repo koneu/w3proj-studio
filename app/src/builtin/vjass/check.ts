@@ -23,6 +23,8 @@ export interface MarkedTexts {
   names: string[];
   /** The checked text. */
   own: number;
+  /** The trigger items of the texts, null for the header (to find their files). */
+  items: (TriggerItem | null)[];
 }
 
 /** The trigger file and custom texts to generate the checked script from: every text between its two marks, and the
@@ -43,6 +45,7 @@ export function markTexts(triggers: TriggerFile, custom: CustomTextFile, item: T
     custom: { ...custom, header: mark(own.header, 0), texts: items.map((_, k) => mark(own.texts[k] ?? null, k + 1)) },
     names: ["the map header", ...items.map((i) => `"${i.name}"`)],
     own: items.indexOf(item) + 1,
+    items: [null, ...items],
   };
 }
 
@@ -158,6 +161,32 @@ function placeCompiled(cur: string[], n: number, inLines: string[], inRanges: Ra
   }
   const line = same.length === 1 ? same[0] : same.length > 1 && same.length === all ? same[before] : undefined;
   return line === undefined ? { text: range.text, ...(code ? { code } : {}) } : { text: range.text, line };
+}
+
+/** An error outside the checked text, with where to open it. */
+export interface OutsideError {
+  message: string;
+  /** Project path of the file (map/triggers/<file>); null: no file to open (the generated script, a text not saved as a file yet). */
+  path: string | null;
+  /** The line in that file as an editor shows it (the frontmatter line counted), when it could be told. */
+  line?: number;
+  /** Where it is, as a person says it: the text's name, "the map header" or "the generated script". */
+  where: string;
+  code?: string;
+}
+
+/** The errors that aren't in the checked text, by file and line. `files`: the project path of each text (MarkedTexts
+ *  order; null where it has none yet); `front`: how many lines a file has before the text (its frontmatter). */
+export function outsideErrors(errors: CheckError[], texts: Pick<MarkedTexts, "names" | "own">, files: (string | null)[], front: (path: string) => number): OutsideError[] {
+  const out: OutsideError[] = [];
+  for (const e of errors) {
+    if (e.text === texts.own) continue;
+    const code = e.code ? { code: e.code } : {};
+    if (e.text === null) { out.push({ message: e.message, path: null, where: "the generated script", ...code }); continue; }
+    const path = files[e.text] ?? null;
+    out.push({ message: e.message, path, where: texts.names[e.text] ?? "another text", ...(path && e.line ? { line: e.line + front(path) } : {}), ...code });
+  }
+  return out;
 }
 
 /** What the check says: the checked text's errors first (by its own lines), then the others with where they are.

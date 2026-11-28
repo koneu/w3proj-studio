@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { generateScript, type ScriptInput } from "../../lib/script/jass";
 import { parseTriggerData } from "../../lib/triggers/triggerdata";
 import type { CustomTextFile, TriggerFile, TriggerItem } from "../../lib/triggers/wtg";
-import { checkMessages, lineProblems, markTexts, placeErrors, splitLine } from "./check";
+import { checkMessages, lineProblems, markTexts, outsideErrors, placeErrors, splitLine } from "./check";
 
 const data = parseTriggerData(`
 [TriggerTypes]
@@ -151,4 +151,26 @@ test("placeErrors takes the alternative shapes too, and lineProblems keeps the c
   assert.deepEqual(errors[0], { message: "Bad thing", text: 1, line: 2 });
   assert.deepEqual(lineProblems(errors, 1), [{ line: 2, message: "Bad thing" }]);
   assert.deepEqual(lineProblems(errors, 2), []);
+});
+
+test("outsideErrors names the file and line of an error in another trigger, in the header and in the generated script", () => {
+  const marked = markTexts(triggers, custom, usesA, NONCE);
+  const input = script(marked.triggers, marked.custom);
+  const generated = lineOf(input, "function main takes nothing returns nothing");
+  const log = `logs\\currentmapscript.j\r\nJASSHelper - Step 1 (textmacros, libraries, scopes)\r\nLine ${lineOf(input, "library B requires A")}: In the checked text\r\n`
+    + `Line ${lineOf(input, "library A") + 1}: In Lib A\r\nLine ${lineOf(input, "function Head takes nothing returns nothing")}: In the header\r\nLine ${generated}: In main\r\n4\r\n`;
+  const errors = placeErrors(log, input, input, NONCE);
+  // Files by text: header, Gui (none), Uses A, Lib A, Plain; the files have a frontmatter line each, the header none.
+  const files = ["map/triggers/header.j", null, "map/triggers/uses_a.j", "map/triggers/scripts/lib_a.j", "map/triggers/plain.j"];
+  const out = outsideErrors(errors, marked, files, (f) => (f.endsWith("header.j") ? 0 : 1));
+  assert.deepEqual(out, [
+    { message: "In Lib A", path: "map/triggers/scripts/lib_a.j", line: 3, where: '"Lib A"' },
+    { message: "In the header", path: "map/triggers/header.j", line: 2, where: "the map header" },
+    { message: "In main", path: null, where: "the generated script", code: "function main takes nothing returns nothing" },
+  ]);
+  // A text that has no file yet (not saved): named, nothing to open.
+  assert.deepEqual(outsideErrors(errors, marked, files.map(() => null), () => 1).map((e) => [e.path, e.line, e.where]),
+    [[null, undefined, '"Lib A"'], [null, undefined, "the map header"], [null, undefined, "the generated script"]]);
+  // The checked text's own errors aren't in the list.
+  assert.ok(out.every((e) => e.message !== "In the checked text"));
 });

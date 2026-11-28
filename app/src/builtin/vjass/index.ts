@@ -6,8 +6,9 @@
 // (New ▸, and how trigger texts with vJASS are shown).
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
-import { CODE_EDITOR_SERVICE, SCRIPT_LANGUAGES_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type CodeSymbol, type ScriptLanguagesService, type TriggerEditorHandle,
-  type TriggersService } from "../../extensions/services";
+import { CODE_EDITOR_SERVICE, PROBLEMS_SERVICE, SCRIPT_LANGUAGES_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type CodeSymbol, type Problem, type ProblemsService,
+  type ScriptLanguagesService, type TriggerEditorHandle, type TriggersService } from "../../extensions/services";
+import { hasFrontmatter } from "../../lib/triggers/textcheck";
 import type { TriggerItem } from "../../lib/triggers/wtg";
 import { mapJass, projectJassEnv } from "../../lib/jass/env";
 import { readScriptFile } from "../../lib/script/guard";
@@ -16,7 +17,7 @@ import { readImported } from "../../lib/imports";
 import { joinPath } from "../../lib/paths";
 import { ident } from "../../lib/script/jass";
 import { h } from "../../workbench/dom";
-import { checkMessages, lineProblems, markTexts, placeErrors } from "./check";
+import { checkMessages, lineProblems, markTexts, outsideErrors, placeErrors, type MarkedTexts, type OutsideError } from "./check";
 import { runJassHelper } from "./run";
 import { vjassExports, vjassSymbols } from "./symbols";
 
@@ -79,9 +80,32 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     throw new Error(`JassHelper: ${lines.slice(0, 8).join(" · ")} (files in ${r.dir})`);
   };
 
+  /** The errors of the last check that are outside the checked text: the Problems view lists them until the next check. */
+  let lastOutside: { root: string | null; errors: OutsideError[] } = { root: null, errors: [] };
+  const outsideProblem = (e: OutsideError): Problem => ({
+    severity: "error", message: `${e.message}${e.code ? ` (at: ${e.code})` : ""}`, location: e.path ? `${e.path}${e.line ? `:${e.line}` : ""}` : e.where,
+    about: `jasshelper:${e.path ?? e.where}`,
+    ...(e.path ? { reveal: { command: "w3.text.revealLine", args: [e.path, e.line ?? 1] } } : {}),
+  });
+  void w3.services.get<ProblemsService>(PROBLEMS_SERVICE).then((p) => {
+    ctx.subscriptions.push(p.registerCheck({
+      id: "jasshelper", title: "JassHelper check",
+      run: async () => (lastOutside.root === (w3.workspace.project()?.root ?? null) ? lastOutside.errors.map(outsideProblem) : []),
+    }));
+  }).catch(() => {});
+  /** Each text's file in the project (map/triggers/…), as saved; null where there is none. */
+  const textFiles = async (texts: MarkedTexts): Promise<(string | null)[]> => {
+    const layout = await w3.workspace.readTriggers().catch(() => null);
+    if (!layout) return texts.items.map(() => null);
+    return texts.items.map((item) => {
+      if (!item) return layout.headerFile;
+      const i = layout.file.items.findIndex((x) => x.id === item.id && x.type === item.type && x.name === item.name);
+      return i >= 0 ? layout.files[i] : null;
+    });
+  };
   /** "Check with JassHelper": the map's script as it would be generated with the editor's triggers and texts as they
    *  are now, compiled, and what JassHelper says about it by the checked text's lines (check.ts). */
-  const checkText = async (ed: TriggerEditorHandle, t: TriggerItem): Promise<{ status: string; problems: { line: number; message: string }[] }> => {
+  const checkText = async (ed: TriggerEditorHandle, t: TriggerItem): Promise<{ status: string; problems: { line: number; message: string }[]; outside: OutsideError[] }> => {
     if (!ed.file.items.includes(t)) throw new Error("This trigger is no longer in the map.");
     const nonce = Math.random().toString(36).slice(2);
     const texts = markTexts(ed.file, ed.customFile(), t, nonce);
@@ -93,14 +117,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const common = commonJFor(gameCommon, mapCommon === null ? null : new TextDecoder().decode(mapCommon));
     const r = await run(script, common.text, blizzardJ);
     const warn = common.warning ? ` · ${common.warning}` : "";
-    if ("output" in r) return { status: `JassHelper: no errors (compiled in the map's script).${warn}`, problems: [] };
+    if ("output" in r) return { status: `JassHelper: no errors (compiled in the map's script).${warn}`, problems: [], outside: [] };
     const errors = placeErrors(r.log, script, r.current, nonce);
     const { own, others } = checkMessages(errors, texts);
     const list = (lines: string[]) => `${lines.slice(0, 8).join(" · ")}${lines.length > 8 ? ` · and ${lines.length - 8} more` : ""}`;
     // Only this text's errors that have a line of their own are marked; the rest (other texts, the generated script) stay in the status line.
     const problems = lineProblems(errors, texts.own);
-    if (own.length) return { status: `JassHelper: ${list(own)}${others.length ? ` · Also outside this text: ${list(others)}` : ""}${warn}`, problems };
-    return { status: `JassHelper stopped at errors outside this text, before it was through with this one: ${list(others)} (files in ${r.dir})${warn}`, problems };
+    const files = await textFiles(texts);
+    const heads = new Map<string, number>();
+    for (const f of new Set(files)) {
+      if (f && errors.some((e) => e.text !== null && files[e.text] === f)) heads.set(f, await w3.workspace.readText(f).then((x) => (hasFrontmatter(x, /\.lua$/i.test(f)) ? 1 : 0)).catch(() => 0));
+    }
+    const outside = outsideErrors(errors, texts, files, (f) => heads.get(f) ?? 0);
+    if (own.length) return { status: `JassHelper: ${list(own)}${others.length ? ` · Also outside this text: ${list(others)}` : ""}${warn}`, problems, outside };
+    return { status: `JassHelper stopped at errors outside this text, before it was through with this one: ${list(others)} (files in ${r.dir})${warn}`, problems, outside };
   };
 
   void w3.services.get<ScriptLanguagesService>(SCRIPT_LANGUAGES_SERVICE).then((s) => {
@@ -143,6 +173,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       },
       render(el, t, ed) {
         const status = h("span.muted.vjass-check-status");
+        // The errors outside this text: a row each, a click opens the file at the line.
+        const outsideList = h("div.vjass-check-outside");
+        const showOutside = (errors: OutsideError[]) => {
+          outsideList.replaceChildren(...errors.map((e) => h("button.vjass-check-row", {
+            title: e.path ? `Open ${e.path}${e.line ? ` at line ${e.line}` : ""}` : `In ${e.where}: nothing to open`, disabled: !e.path,
+            onclick: () => { if (e.path) void w3.commands.execute("w3.text.revealLine", e.path, e.line ?? 1); },
+          }, `${e.path ? `${e.path}${e.line ? `:${e.line}` : ""}` : e.where}: ${e.message}${e.code ? ` (at: ${e.code})` : ""}`)));
+        };
+        /** The Problems view's entries of this run replace those of the last. */
+        const publish = (errors: OutsideError[]) => {
+          const had = lastOutside.errors.length > 0;
+          lastOutside = { root: w3.workspace.project()?.root ?? null, errors };
+          if (had || errors.length) void w3.services.get<ProblemsService>(PROBLEMS_SERVICE).then((p) => p.run()).catch(() => {});
+        };
         let checking = false;
         /** Commits what the code editor still holds back while typing pauses: the check is of the text as shown. */
         let flush = () => {};
@@ -159,14 +203,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             checking = true;
             flush();
             status.textContent = "Compiling…";
+            showOutside([]);
             const text = ed.customText(t);
             try {
               const r = await checkText(ed, t);
               status.textContent = r.status;
+              showOutside(r.outside);
+              publish(r.outside);
               // Lines of an older text would mark the wrong ones.
               if (ed.customText(t) !== text) status.textContent += " (The text has changed since.)";
               else setProblems(r.problems);
-            } catch (e) { status.textContent = e instanceof Error ? e.message : String(e); setProblems([]); } finally { checking = false; }
+            } catch (e) { status.textContent = e instanceof Error ? e.message : String(e); setProblems([]); publish([]); } finally { checking = false; }
           },
         }, "Check with JassHelper");
         el.append(h("div.trig-section", {}, "vJASS"));
@@ -179,11 +226,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             // Also called by the host before a save (TriggerKind.render's flush): nothing when the text is unchanged.
             onchange: () => { if (area.value !== (ed.customText(t) ?? "")) ed.edit("Edit script", () => ed.setCustomText(t, area.value)); },
           });
-          el.append(area, h("div.trig-gui-toolbar", {}, checkBtn, status), hint);
+          el.append(area, h("div.trig-gui-toolbar", {}, checkBtn, status), outsideList, hint);
           return;
         }
         const box = h("div.trig-code");
-        el.append(box, h("div.trig-gui-toolbar", {}, checkBtn, status), hint);
+        el.append(box, h("div.trig-gui-toolbar", {}, checkBtn, status), outsideList, hint);
         // Completion from the map script as last generated (JassHelper's output: libraries' functions too).
         const map = mapJass((p) => w3.game.readText(p), readScriptFile(w3.workspace, "map/war3map.j").catch(() => null), () => projectJassEnv(w3));
         const editor = code.create(box, {
