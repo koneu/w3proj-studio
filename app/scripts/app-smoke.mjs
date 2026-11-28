@@ -18484,11 +18484,13 @@ async function worldEditorReal(page, found) {
  *  the text is compiled inside the map's script, so a library that requires another text's library and names a placed
  *  unit's global has no errors, where the same text alone has two (the control: what the check did before). An error
  *  in another text is told with that text's name and line; a line typed and not saved is checked too, and its error
- *  told by the text's own line. Needs the game (W3PROJ_GAME). */
+ *  told by the text's own line. A chapter map's compile takes its campaign's Scripts\common.j. Needs the game
+ *  (W3PROJ_GAME). */
 async function vjassCheck(page, found) {
   const fail = (what) => found.push(`vJASS check: ${what}`);
   if (!game) { fail("needs W3PROJ_GAME"); return; }
   try {
+    await vjassChapterCommon(page, fail);
     const k = await heightKit(page, "VjassCheck");
     // A tracked script: a save doesn't compile it either (pack, Regenerate Map Script… and build_script do; scriptGenerated
     // covers the generated one).
@@ -18630,6 +18632,37 @@ async function vjassCheck(page, found) {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
+}
+
+/** vjassCheck's first step: a chapter map's compile takes its campaign's Scripts\common.j, as the editors' checks do
+ *  (w3.jassEnv): a library calling a native only that file declares compiles. Control: without the campaign's file
+ *  JassHelper refuses it. */
+async function vjassChapterCommon(page, fail) {
+    const c = await heightKit(page, "VjassChapter");
+    await settled(page);
+    const camp = join(work, "vjass-campaign"), chapter = join(camp, "maps", "Chapter.w3x");
+    rmSync(camp, { recursive: true, force: true });
+    cpSync(c.root, chapter, { recursive: true });
+    mkdirSync(join(camp, "map", "Scripts"), { recursive: true });
+    writeFileSync(join(camp, "map", "war3campaign.w3f.json"), "{}");
+    try {
+      await page.evaluate(`w3.commands.execute("w3.project.open", ${lit(chapter)})`);
+      await until("the chapter map open", () => page.evaluate(`w3.workspace.project()?.root === ${lit(chapter)}`), 30000);
+      await settled(page);
+      await c.tool("create_script_trigger", { name: "Camp Lib", script: "library CampLib initializer Init\r\n    private function Init takes nothing returns nothing\r\n        call SmokeCampNative()\r\n    endfunction\r\nendlibrary\r\n" });
+      await settled(page);
+      const build = () => c.tool("build_script", {}, { timeout: 300000 }).then(() => null, (e) => String(e?.message ?? e));
+      const refused = await build();
+      if (!refused || !/SmokeCampNative/.test(refused)) fail(`a chapter whose campaign has no common.j compiled a call of a native only a common.j of its own declares (control): ${lit(refused)}`);
+      writeFileSync(join(camp, "map", "Scripts", "common.j"), `${await page.evaluate(`w3.game.readText("Scripts\\\\common.j")`)}\r\nnative SmokeCampNative takes nothing returns nothing\r\n`);
+      const built = await build();
+      const chapterScript = existsSync(scriptOnDisk(chapter)) ? readFileSync(scriptOnDisk(chapter), "latin1") : "";
+      if (built || !/LIBRARY_CampLib\s*=\s*true/.test(chapterScript) || !chapterScript.includes("SmokeCampNative()")) {
+        fail(`with its campaign's common.j declaring the native, the chapter's script wasn't compiled: ${lit(built)}`);
+      }
+    } finally {
+      rmSync(camp, { recursive: true, force: true });
+    }
 }
 
 /** A map script changed by hand inside the functions the generator writes (main) isn't overwritten by the next save: it
@@ -18813,7 +18846,8 @@ async function scriptQuestionsOnSwitch(page, found) {
  *  changes outside the app). 2. Regenerate Map Script… on a tracked (kept) script names the function it would lose and
  *  changes nothing on Cancel; agreed, a checkpoint first, then the script moves out of map/ into the store and is made
  *  again. 3. A vJASS text: a save doesn't wait for JassHelper, which compiles the generated script in the background a few
- *  seconds later (a failed run is a Problems entry with file and line); Regenerate Map Script… compiles at once (with the game). */
+ *  seconds later (a failed run is a Problems entry with file and line); Regenerate Map Script… compiles at once (with the game). 4. A plain JASS map with Enable JassHelper
+ *  (war3mapExtra.txt): Regenerate Map Script… compiles it too, and its script is JassHelper's. */
 async function scriptGenerated(page, found) {
   try {
   const fail = (what) => found.push(`script generated: ${what}`);
@@ -18903,6 +18937,32 @@ async function scriptGenerated(page, found) {
       const r = await page.evaluate(`w3.commands.execute("w3.script.regenerate").then((r) => r ?? null, (e) => ({ error: String(e) }))`, { timeout: 300000 });
       if (r?.written !== true) fail(`Regenerate Map Script… on the vJASS map: ${lit(r)} ${lit((await log()).slice(-300))}`);
       if ((await state())?.freshness !== "fresh") fail(`after Regenerate Map Script… the script doesn't follow its sources: ${lit(await state())}`);
+    }
+
+    // ---- 4. A plain JASS map whose preferences turn JassHelper on (war3mapExtra.txt): as the World Editor's save, its
+    //      script goes through JassHelper too (inlined, `debug` lines dropped with the map's debug mode on, as the editor's
+    //      do); a save of the preferences is a save of the script's sources, and doesn't run JassHelper ------------------
+    const j = await heightKit(page, "ScriptGeneratedJassHelper");
+    const jStore = join(j.root, "build", "derived", "war3map.j");
+    const jState = () => page.evaluate(`w3.backend.invoke("script_state", { root: ${lit(j.root)} })`);
+    const plain = "function SmokeTwice takes integer x returns integer\r\n    return x * 2\r\nendfunction\r\n\r\nfunction SmokePlain takes nothing returns nothing\r\n    debug call BJDebugMsg(\"smoke debug\")\r\n    call BJDebugMsg(I2S(SmokeTwice(3)))\r\nendfunction\r\n";
+    await j.tool("create_script_trigger", { name: "Smoke Plain", script: plain });
+    await settled(page);
+    await settle();
+    const jBefore = existsSync(jStore) ? readFileSync(jStore, "utf8") : "";
+    if (!jBefore.includes("debug call BJDebugMsg(\"smoke debug\")") || /INLINED!!/.test(jBefore)) fail(`without Enable JassHelper the plain text isn't in the script as written (control): ${lit(jBefore.slice(-300))}`);
+    const jLogged = (await log()).length;
+    await page.evaluate(`w3.workspace.writeText("map/war3mapExtra.txt", "[MapExtraInfo]\\nEnableJassHelper=true\\nEnableJassHelperDebug=true\\n")`);
+    await settle();
+    const jSaid = (await log()).slice(jLogged);
+    if (!/not made now: its triggers are compiled with vJASS \(JassHelper\)/.test(jSaid)) fail(`saving war3mapExtra.txt with Enable JassHelper on: ${lit(jSaid.slice(-400))}`);
+    if ((await jState())?.freshness !== "stale") fail(`after Enable JassHelper was saved the script follows its sources: ${lit(await jState())}`);
+    if (game) {
+      const r = await page.evaluate(`w3.commands.execute("w3.script.regenerate").then((r) => r ?? null, (e) => ({ error: String(e) }))`, { timeout: 300000 });
+      const jMade = existsSync(jStore) ? readFileSync(jStore, "utf8") : "";
+      if (r?.written !== true) fail(`Regenerate Map Script… on the plain map with Enable JassHelper: ${lit(r)} ${lit((await log()).slice(-300))}`);
+      else if (!/INLINED!!/.test(jMade) || jMade.includes("smoke debug") || !/function SmokePlain takes nothing returns nothing/.test(jMade)) fail(`the plain map's script wasn't JassHelper's (inlined, debug lines dropped): ${lit(jMade.slice(-600))}`);
+      if ((await jState())?.freshness !== "fresh") fail(`after Regenerate Map Script… the plain map's script doesn't follow its sources: ${lit(await jState())}`);
     }
   } finally {
     await page.evaluate(`(() => { if (window.__sgWarn) w3.window.showWarning = window.__sgWarn; delete window.__sgWarn; })()`).catch(() => {});

@@ -778,9 +778,13 @@ export interface ScriptLanguage {
   /** Whether the map uses the language: the trigger texts (map header first) and the current
    *  map script (e.g. a compiler's output markers). */
   detect(opts: { texts: string[]; script: string }): boolean;
+  /** The language is JassHelper: it also compiles a plain JASS map whose map preferences turn JassHelper on
+   *  (war3mapExtra.txt EnableJassHelper), as the World Editor's save does. */
+  jassHelper?: boolean;
   /** The generated script (trigger texts as written) turned into plain JASS. Throws with the
-   *  compiler's messages when it fails. */
-  compile(opts: { script: string; commonJ: string; blizzardJ: string }): Promise<string>;
+   *  compiler's messages when it fails. `switches`: the map's JassHelper switches (war3mapExtra.txt), when the map
+   *  turns JassHelper on. */
+  compile(opts: { script: string; commonJ: string; blizzardJ: string; switches?: import("../lib/formats/mapextra").JassHelperSwitches }): Promise<string>;
   /** Told after each background compile of the generated script (not pack's or a request's): `null` when it worked,
    *  else what it threw. The language can list the errors where they are (the Problems view). */
   compiled?(error: unknown): Promise<void>;

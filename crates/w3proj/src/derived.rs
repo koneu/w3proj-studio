@@ -380,9 +380,13 @@ pub fn sync_script_store(project: &Path, script: Option<(&str, &[u8])>) -> Resul
 }
 
 /// Whether a file name under `map/` is one the map script is made from (guard.ts SCRIPT_INPUTS: the map's info, object
-/// data, placed objects, regions, cameras, sounds, strings, raw or as JSON; any case).
+/// data, placed objects, regions, cameras, sounds, strings, raw or as JSON; the map preferences, whose Enable JassHelper
+/// decides whether JassHelper compiles the script; any case).
 fn is_script_input(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
+    if l == "war3mapextra.txt" {
+        return true;
+    }
     let l = l.strip_suffix(".json").unwrap_or(&l);
     const EXT: [&str; 14] = ["wtg", "wct", "wts", "w3i", "w3r", "w3c", "w3s", "w3l", "doo", "w3e", "w3u", "w3t", "w3a", "w3b"];
     match l.split_once('.') {
@@ -959,6 +963,21 @@ mod tests {
         assert!(record_script_now(&dir).is_err());
         assert_eq!(fs::read(dir.join(STAMP_FILE)).unwrap(), b"{ not json");
         assert!(matches!(check_script(&dir).unwrap(), Freshness::Unreadable(_)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The map preferences decide whether JassHelper compiles the script (Enable JassHelper): a changed war3mapExtra.txt
+    /// makes the generated script stale, as guard.ts SCRIPT_INPUTS has it.
+    #[test]
+    fn the_map_preferences_are_a_source_of_the_script() {
+        let dir = project("script-extra");
+        fs::create_dir_all(dir.join("map/triggers")).unwrap();
+        fs::write(dir.join("map/triggers/triggers.json"), "{}").unwrap();
+        fs::write(dir.join("map/war3mapExtra.txt"), "").unwrap();
+        record_script_now(&dir).unwrap();
+        assert_eq!(check_script(&dir).unwrap(), Freshness::Fresh);
+        fs::write(dir.join("map/war3mapExtra.txt"), "[MapExtraInfo]\nEnableJassHelper=true\n").unwrap();
+        assert_eq!(check_script(&dir).unwrap(), Freshness::Stale(vec!["war3mapextra.txt".into()]));
         let _ = fs::remove_dir_all(&dir);
     }
 
