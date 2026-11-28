@@ -24,7 +24,9 @@
 //! Placed objects (war3map.doo.json, war3mapUnits.doo.json) and regions (war3map.w3r.json) go into
 //! the subterrains by position (`terrain_objects`); what those files hold besides their lists is in
 //! `terrain.json` (`dooHeader`, `objects`). A kind whose flat file isn't there (or is kept raw) has no
-//! files in the subterrains and no entry in `objects`; a raw one stays in `map/` as it is.
+//! files in the subterrains and no entry in `objects`; a raw one stays in `map/` as it is. The first write of a kind
+//! that isn't there (`write_flat`, `adopt_kind`) puts it into the subterrains, as does the next write of one an older
+//! version left flat beside the layout.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -1160,7 +1162,10 @@ pub fn relayout(files: &mut BTreeMap<String, Vec<u8>>, plan: &[Planned]) -> Resu
     flatten(&mut flat)?;
     let pathing = crate::terrain_pathing::assemble(&old, &|p| files.get(p).cloned())?;
     let t = w3e::terrain_from_text(&flat[FLAT_FILE])?;
-    let (flats, _) = flat_object_files(&flat)?;
+    let (mut flats, _) = flat_object_files(&flat)?;
+    // A flat object file beside the layout (a kind the subterrains don't hold) stays where it is: the next write of
+    // that kind moves it in (`adopt_kind`). Sliced in here it would be on disk twice, and an undo would lose it.
+    flats.retain(|k, _| old.objects.has(*k));
     let mut new = slice_terrain(&t, subs, old.default_corner, old.doo_header.clone(), &flats, Some(&old.objects.twice))?;
     if let Some(json) = pathing {
         let layout = Layout::parse(&new[LAYOUT_FILE])?;
@@ -1566,6 +1571,14 @@ static FLAT_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// subterrain that differ from each other, content that doesn't parse or come back the same.
 pub fn write_flat(map_dir: &Path, name: &str, bytes: &[u8]) -> Result<Vec<String>> {
     let _one = FLAT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    // An object kind the subterrains don't hold yet (the map had none at split time, or an older version left its flat
+    // file beside the layout): it goes into the subterrains now (`adopt_kind`), whatever is open.
+    if let Some(kind) = KINDS.into_iter().find(|k| k.flat() == name) {
+        let layout = layout_of(map_dir)?;
+        if !layout.objects.has(kind) {
+            return adopt_kind(map_dir, layout, kind, bytes);
+        }
+    }
     // Some subterrains closed: only the open ones' files are written (crate::terrain_open::write_flat).
     if let Some((mut layout, p)) = partial_of(map_dir)? {
         let files = crate::terrain_open::write_flat(map_dir, &mut layout, &p, name, bytes)?;
@@ -1630,6 +1643,145 @@ fn followed_default(t: &Terrain, subs: &[Subterrain], old: Corner) -> Corner {
         Some(first) if first != old && uncovered.all(|c| c == first) => first,
         _ => old,
     }
+}
+
+/// Whether the flat object file `name` of a split project's `map/` folder is one of a kind its subterrains don't hold
+/// yet, so that a write of it goes into them (`write_flat`, `adopt_kind`) rather than beside the layout: false for any
+/// other name, a flat project, a layout that can't be read (the write says why) and a kind kept raw (`map/war3map.w3r`
+/// and the like stay where they are).
+pub fn adopts(map_dir: &Path, name: &str) -> Result<bool> {
+    let Some(kind) = KINDS.into_iter().find(|k| k.flat().eq_ignore_ascii_case(name)) else { return Ok(false) };
+    if !is_split_on_disk(map_dir)? {
+        return Ok(false);
+    }
+    let Ok(layout) = layout_of(map_dir) else { return Ok(false) };
+    let raw = map_dir.join(kind.raw()).try_exists().map_err(|e| Error::Project(format!("map/{} can't be checked: {e}", kind.raw())))?;
+    Ok(!layout.objects.has(kind) && !raw)
+}
+
+/// The first write of an object kind the split project's subterrains don't hold (`write_flat`): the flat content
+/// `bytes` is cut into every subterrain by position (`terrain_objects::slice`, the rules of the kinds there were), the
+/// kind joins `terrain.json`'s `objects` (and `dooHeader` follows the placement files), a new creation number above
+/// every id range records its range as any write does. A flat file of the kind still beside the layout (written by an
+/// older version) goes once its content is in the subterrains: the numbers it held twice stay allowed, a new duplicate
+/// is refused. The other kinds and the ground aren't touched, so it works with subterrains closed too. Nothing is
+/// written when it refuses (a kind kept raw, content that doesn't parse or come back the same). The paths written.
+fn adopt_kind(map_dir: &Path, mut layout: Layout, kind: Kind, bytes: &[u8]) -> Result<Vec<String>> {
+    let raw = map_dir.join(kind.raw());
+    if raw.try_exists().map_err(|e| Error::Project(format!("map/{} can't be checked: {e}", kind.raw())))? {
+        return Err(Error::Project(format!("map/{} is kept raw: its {} can't go into map/{DIR}/", kind.raw(), kind.name())));
+    }
+    let flat_path = map_dir.join(kind.flat());
+    let legacy = match fs::read(&flat_path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(Error::Project(format!("map/{} can't be read: {e}", kind.flat()))),
+    };
+    let offset = layout.head.offset;
+    let subs_before = layout.subterrains.clone();
+    let old: HashSet<u32> = match &legacy {
+        Some(b) => objects::flat_numbers(kind, b, offset)?.into_iter().map(|(n, _, _)| n).collect(),
+        None => HashSet::new(),
+    };
+    let new: Vec<(u32, usize)> = objects::flat_numbers(kind, bytes, offset)?
+        .into_iter()
+        .filter(|(n, _, _)| !old.contains(n))
+        .map(|(n, x, y)| (n, objects::owner(&layout.subterrains, offset, x, y)))
+        .collect();
+    crate::terrain_ids::record_new(&mut layout.subterrains, new);
+    // The numbers the old flat file already held twice are the map's own (as an import's); none other may be.
+    let mut kept = layout.objects.twice.clone();
+    kept.remove(&kind);
+    if let Some(b) = &legacy {
+        let (h, _) = objects::slice(&Flats::from([(kind, b.clone())]), &subs_before, offset, None)?;
+        if let Some(t) = h.twice.get(&kind) {
+            kept.insert(kind, t.clone());
+        }
+    }
+    let (heads, mut files) = objects::slice(&Flats::from([(kind, bytes.to_vec())]), &layout.subterrains, offset, Some(&kept))?;
+    let before = layout.objects.clone();
+    match kind {
+        Kind::Doodads => layout.objects.doodads = heads.doodads.clone(),
+        Kind::Units => layout.objects.units = heads.units.clone(),
+        Kind::Regions => layout.objects.regions = heads.regions,
+    }
+    match heads.twice.get(&kind) {
+        Some(t) => layout.objects.twice.insert(kind, t.clone()),
+        None => layout.objects.twice.remove(&kind),
+    };
+    layout.doo_header = layout.objects.doo_header().or(layout.doo_header);
+    files.insert(LAYOUT_FILE.to_string(), layout.to_json()?);
+    // Never store what can't be read back as it was: the new kind gives `bytes` again, every other kind what it gave.
+    let disk = read_layout_files(map_dir)?;
+    let read = Layout::parse(&files[LAYOUT_FILE])?;
+    let get_new = |p: &str| files.get(p).or_else(|| disk.get(p)).cloned();
+    let get_old = |p: &str| disk.get(p).cloned();
+    let merged = objects::assemble_twice_ok(&read.objects, &read.subterrains, &get_new)?;
+    let was = objects::assemble_twice_ok(&before, &subs_before, &get_old)?;
+    if !merged.get(&kind).is_some_and(|m| objects::same(bytes, m)) {
+        return Err(Error::Format(format!("map/{} doesn't come back from the subterrains as it was (it isn't in the form unpack writes?), so it can't go into them (nothing was written)", kind.flat())));
+    }
+    for (k, b) in &was {
+        if merged.get(k) != Some(b) {
+            return Err(Error::Format(format!("map/{} wouldn't come back the same once the {} join the subterrains (nothing was written)", k.flat(), kind.name())));
+        }
+    }
+    let written = write_changed(map_dir, &files)?;
+    if legacy.is_some() {
+        fs::remove_file(&flat_path).map_err(|e| Error::Project(format!("map/{} is in map/{DIR}/ now but can't be removed: {e}", kind.flat())))?;
+    }
+    Ok(written)
+}
+
+/// Deletes the flat object file `name` of a split project, as a flat project's file is deleted (an undo of the first
+/// region's add, say): its kind leaves `terrain.json`'s `objects` and every subterrain's file of it goes (`dooHeader`
+/// stays). Refused, nothing changed, for the terrain, with subterrains closed (their objects would go unseen) and when
+/// the project can't be read. The paths removed (relative to `map/`).
+pub fn delete_flat(map_dir: &Path, name: &str) -> Result<Vec<String>> {
+    let _one = FLAT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(kind) = KINDS.into_iter().find(|k| k.flat() == name) else {
+        return Err(Error::Project(format!("map/{name} isn't a file of its own: the project's terrain is split, and it is made from map/{DIR}/")));
+    };
+    if let Some((_, p)) = partial_of(map_dir)? {
+        return Err(Error::Project(format!(
+            "map/{name} can't be deleted while {} of the {} subterrains are closed: their {} would go unseen. Open them with Open Subterrains… first",
+            p.closed_count(),
+            p.open.len(),
+            kind.name()
+        )));
+    }
+    let mut layout = layout_of(map_dir)?;
+    // The project as it reads now: the other kinds must read the same afterwards.
+    let before = read_flat_files(map_dir)?;
+    if !layout.objects.has(kind) {
+        return Err(Error::Project(format!("map/{name} isn't there")));
+    }
+    match kind {
+        Kind::Doodads => layout.objects.doodads = None,
+        Kind::Units => layout.objects.units = None,
+        Kind::Regions => layout.objects.regions = None,
+    }
+    layout.objects.twice.remove(&kind);
+    let json = layout.to_json()?;
+    let read = Layout::parse(&json)?;
+    let disk = read_layout_files(map_dir)?;
+    let after = objects::assemble(&read.objects, &read.subterrains, &|p| if p == LAYOUT_FILE { Some(json.clone()) } else { disk.get(p).cloned() })?;
+    for k in KINDS.into_iter().filter(|k| *k != kind && read.objects.has(*k)) {
+        if after.get(&k) != before.get(k.flat()) {
+            return Err(Error::Format(format!("map/{} wouldn't read the same without the {} (nothing was changed)", k.flat(), kind.name())));
+        }
+    }
+    write_changed(map_dir, &BTreeMap::from([(LAYOUT_FILE.to_string(), json)]))?;
+    let mut removed = Vec::new();
+    for s in &layout.subterrains {
+        let rel = s.object_path(kind);
+        match fs::remove_file(crate::paths::join_rel(map_dir, &rel)) {
+            Ok(()) => removed.push(rel),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::Project(format!("map/{rel} can't be removed: {e}"))),
+        }
+    }
+    Ok(removed)
 }
 
 /// A terrain after Map Size (`change`: tiles added to the west, east, south and north, negative cut), as the app's
@@ -3140,6 +3292,151 @@ mod tests {
         assert_eq!(resized(&main, [-8, 0, -4, 0]).unwrap(), vec![r("main", 0, 0, 57, 61)]);
         // Nothing left is refused (control: a canvas of 0 corners leaves no rectangle).
         assert!(resized_canvas(&grid, [65, 65], [0, 65], [-65, 0]).is_err());
+    }
+
+    /// The mini map's terrain and placed objects (tests/fixtures/mini-map), flat.
+    fn mini_flat() -> Files {
+        let mini = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/mini-map/map");
+        FLAT_NAMES.iter().map(|n| (n.to_string(), fs::read(mini.join(n)).unwrap())).collect()
+    }
+
+    /// A split project whose map had no file of a kind when it was split gains its first object of that kind: the
+    /// write goes into every subterrain by position, with the id-range rules, never beside the layout; read back and
+    /// packed, the object files are the flat project's bytes. A flat file of the kind that an older version left beside
+    /// the layout is read as before, stays where it is through a relayout, and goes in on the next write of it (the
+    /// numbers it held twice still allowed, a new duplicate refused). With subterrains closed too; a kind kept raw stays.
+    #[test]
+    fn a_kind_new_after_the_split_goes_into_the_subterrains() {
+        let codecs = crate::codec::Registry::default();
+        let flat = mini_flat();
+        let t = w3e::terrain_from_text(&flat[FLAT_FILE]).unwrap();
+        let base = std::env::temp_dir().join(format!("w3proj-terrain-newkind-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        // The map without that kind's file, unpacked and split 2×2.
+        let setup = |name: &str, without: Kind| -> std::path::PathBuf {
+            let dir = base.join(name);
+            crate::project::create(&dir, None).unwrap();
+            let mut files = flat.clone();
+            files.remove(without.flat());
+            write_changed(&dir.join("map"), &files).unwrap();
+            split_project(&dir, &grid_2x2(t.width, t.height)).unwrap();
+            assert!(!layout_of(&dir.join("map")).unwrap().objects.has(without));
+            dir
+        };
+        let encode = |kind: Kind, json: &[u8]| codecs.for_project_path(kind.flat()).unwrap().1.encode(kind.raw(), json).unwrap();
+        // The object files as `w3proj pack` puts them into the map.
+        let packed = |dir: &Path| -> BTreeMap<Kind, Vec<u8>> {
+            let (_, _, files) = crate::project::read_project(dir).unwrap();
+            KINDS.into_iter().filter(|k| files.contains_key(k.flat())).map(|k| (k, encode(k, &files[k.flat()]))).collect()
+        };
+        let pretty = |v: &Value| (serde_json::to_string_pretty(v).unwrap() + "\n").into_bytes();
+        for kind in KINDS {
+            let dir = setup(kind.name(), kind);
+            let map_dir = dir.join("map");
+            let layout = layout_of(&map_dir).unwrap();
+            let ne = layout.subterrains.iter().find(|s| s.name == "ne").unwrap().clone();
+            assert!(adopts(&map_dir, kind.flat()).unwrap() && !adopts(&map_dir, "war3map.w3c.json").unwrap());
+            assert!(!flat_views(&map_dir).unwrap().unwrap().iter().any(|v| v.name == kind.flat()), "absent until written");
+            // The map's own objects of the kind, and for units one more in the north-east numbered above every range
+            // (as Studio's allocator does once a subterrain's ranges are full).
+            let mut doc: Value = serde_json::from_slice(&flat[kind.flat()]).unwrap();
+            if kind == Kind::Units {
+                let mut extra = doc["units"][0].clone();
+                let at = |c: usize, i: usize| f64::from(t.offset[i]) + 128.0 * (c as f64 + 0.5);
+                extra["position"] = serde_json::json!([at(ne.x + 1, 0), at(ne.y + 1, 1), 0.0]);
+                extra["editorId"] = 50003.into();
+                doc["units"].as_array_mut().unwrap().push(extra);
+            }
+            let content = pretty(&doc);
+            let written = write_flat(&map_dir, kind.flat(), &content).unwrap();
+            let files_of_kind: Vec<String> = layout.subterrains.iter().map(|s| s.object_path(kind)).collect();
+            for f in files_of_kind.iter().chain([&LAYOUT_FILE.to_string()]) {
+                assert!(written.contains(f), "{}: {f} not in {written:?}", kind.name());
+            }
+            assert!(!map_dir.join(kind.flat()).exists(), "{} written beside the layout", kind.flat());
+            let after = layout_of(&map_dir).unwrap();
+            assert!(after.objects.has(kind) && after.doo_header.is_some());
+            if kind == Kind::Units {
+                let ne_units: Value = serde_json::from_slice(&fs::read(map_dir.join(ne.object_path(kind))).unwrap()).unwrap();
+                assert!(ne_units["units"].as_array().unwrap().iter().any(|u| u["editorId"] == 50003), "the unit in the north-east is in ne's file");
+                assert_eq!(after.subterrains.iter().find(|s| s.name == "ne").unwrap().id_ranges, [[40000, 49999], [50000, 59999]]);
+            }
+            assert!(objects::same(&read_flat(&map_dir, kind.flat()).unwrap(), &content));
+            assert!(flat_views(&map_dir).unwrap().unwrap().iter().any(|v| v.name == kind.flat()));
+            assert!(write_flat(&map_dir, kind.flat(), &content).unwrap().is_empty(), "the same again: nothing written");
+            // Packed: every object file is the flat project's.
+            let mut want = flat.clone();
+            want.insert(kind.flat().to_string(), content.clone());
+            let want: BTreeMap<Kind, Vec<u8>> = KINDS.into_iter().map(|k| (k, encode(k, &want[k.flat()]))).collect();
+            assert_eq!(packed(&dir), want, "{}", kind.name());
+            // Deleted again (an undo of the add): the kind leaves the subterrains, the others read as they did.
+            let others: BTreeMap<Kind, Vec<u8>> = packed(&dir).into_iter().filter(|(k, _)| *k != kind).collect();
+            assert_eq!(delete_flat(&map_dir, kind.flat()).unwrap(), files_of_kind);
+            assert!(!layout_of(&map_dir).unwrap().objects.has(kind) && files_of_kind.iter().all(|f| !map_dir.join(f).exists()));
+            assert_eq!(packed(&dir), others);
+            assert!(adopts(&map_dir, kind.flat()).unwrap());
+        }
+        // The terrain can't be deleted; nor a kind while subterrains are closed (their objects would go unseen).
+        let dir = base.join(Kind::Doodads.name());
+        assert!(delete_flat(&dir.join("map"), FLAT_FILE).unwrap_err().to_string().contains("isn't a file of its own"));
+        crate::terrain_open::store(&dir, &layout_of(&dir.join("map")).unwrap(), &["ne".into()]).unwrap();
+        let before = read_layout_files(&dir.join("map")).unwrap();
+        assert!(delete_flat(&dir.join("map"), "war3mapUnits.doo.json").unwrap_err().to_string().contains("closed"));
+        assert_eq!(read_layout_files(&dir.join("map")).unwrap(), before);
+
+        // A flat file left beside the layout by an older version: read as before, kept by a relayout, moved in by the
+        // next write of it.
+        let dir = setup("legacy", Kind::Regions);
+        let map_dir = dir.join("map");
+        let mut doc: Value = serde_json::from_slice(&flat["war3map.w3r.json"]).unwrap();
+        let mut twin = doc["regions"][0].clone();
+        twin["name"] = "Twin".into();
+        doc["regions"].as_array_mut().unwrap().push(twin);
+        let legacy = pretty(&doc);
+        fs::write(map_dir.join("war3map.w3r.json"), &legacy).unwrap();
+        assert_eq!(packed(&dir)[&Kind::Regions], encode(Kind::Regions, &legacy));
+        let layout = layout_of(&map_dir).unwrap();
+        let rects: Vec<String> = layout.subterrains.iter().map(|s| format!("{}{}:{},{},{},{}", if s.name == "sw" { "south_west=" } else { "" }, s.name, s.x, s.y, s.w, s.h)).collect();
+        relayout_project(&dir, &plan(&rects.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+        assert_eq!(fs::read(map_dir.join("war3map.w3r.json")).unwrap(), legacy, "a relayout leaves the flat file as it is");
+        assert!(!layout_of(&map_dir).unwrap().objects.has(Kind::Regions));
+        assert_eq!(packed(&dir)[&Kind::Regions], encode(Kind::Regions, &legacy), "the project still reads after the relayout");
+        // A new duplicate (index 7 twice) is refused, nothing written; the old one (index 0) is the map's own.
+        let mut dup = doc.clone();
+        for name in ["A", "B"] {
+            let mut r = doc["regions"][0].clone();
+            r["name"] = name.into();
+            r["index"] = 7.into();
+            dup["regions"].as_array_mut().unwrap().push(r);
+        }
+        let before = read_layout_files(&map_dir).unwrap();
+        assert!(write_flat(&map_dir, "war3map.w3r.json", &pretty(&dup)).unwrap_err().to_string().contains('7'));
+        assert_eq!(read_layout_files(&map_dir).unwrap(), before, "a refused write changes nothing");
+        assert!(map_dir.join("war3map.w3r.json").exists());
+        doc["regions"][1]["name"] = "Renamed".into();
+        let renamed = pretty(&doc);
+        write_flat(&map_dir, "war3map.w3r.json", &renamed).unwrap();
+        assert!(!map_dir.join("war3map.w3r.json").exists(), "moved into the subterrains");
+        let layout = layout_of(&map_dir).unwrap();
+        assert_eq!(layout.objects.twice.get(&Kind::Regions).map(|s| s.iter().copied().collect::<Vec<_>>()), Some(vec![0]));
+        assert_eq!(packed(&dir)[&Kind::Regions], encode(Kind::Regions, &renamed));
+
+        // Subterrains closed (only ne open): the first units still go into every subterrain's file.
+        let dir = setup("partial", Kind::Units);
+        let map_dir = dir.join("map");
+        crate::terrain_open::store(&dir, &layout_of(&map_dir).unwrap(), &["ne".into()]).unwrap();
+        write_flat(&map_dir, "war3mapUnits.doo.json", &flat["war3mapUnits.doo.json"]).unwrap();
+        assert!(!map_dir.join("war3mapUnits.doo.json").exists() && layout_of(&map_dir).unwrap().objects.has(Kind::Units));
+        fs::remove_file(crate::terrain_open::path(&dir)).unwrap();
+        assert_eq!(packed(&dir)[&Kind::Units], encode(Kind::Units, &flat["war3mapUnits.doo.json"]));
+
+        // A kind kept raw stays where it is: not adopted, a write into the layout refused.
+        let dir = setup("raw", Kind::Regions);
+        let map_dir = dir.join("map");
+        fs::write(map_dir.join("war3map.w3r"), b"raw").unwrap();
+        assert!(!adopts(&map_dir, "war3map.w3r.json").unwrap());
+        assert!(write_flat(&map_dir, "war3map.w3r.json", &flat["war3map.w3r.json"]).unwrap_err().to_string().contains("kept raw"));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

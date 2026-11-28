@@ -292,7 +292,7 @@ pub fn write_view(path: &Path, bytes: &[u8]) -> CmdResult<Option<Stamp>> {
         Some(View::Derived(real) | View::Script(real)) => Some(write_derived(path, &real, bytes)?),
         Some(View::Pathing(project)) => Some(write_pathing(&project, bytes)?),
         Some(View::Objects(o)) => Some(o.write(bytes)?),
-        None => None,
+        None => write_adopted(path, bytes)?,
     })
 }
 
@@ -332,10 +332,14 @@ pub fn exists_view(path: &Path) -> CmdResult<Option<bool>> {
 }
 
 /// Deletes a file of a split project that stands for others: a derived file in the store, the Pathing tool's file (every
-/// subterrain's `pathing.txt`). A flat file can't be deleted (`refuse_moving`). False for any other file (the caller
+/// subterrain's `pathing.txt`), a placed-object kind's flat file (`w3proj::terrain_layout::delete_flat`: the kind leaves
+/// the subterrains). The terrain's flat file can't be deleted (`refuse_moving`). False for any other file (the caller
 /// deletes it).
 pub fn delete_view(path: &Path) -> CmdResult<bool> {
     match view_of(path)? {
+        // A placed-object kind goes from the subterrains, as its file goes from a flat project (an undo of the first
+        // region's add); the terrain can't be deleted.
+        Some(View::Flat(f)) if f.name != layout::FLAT_FILE => layout::delete_flat(&f.map_dir, f.name).map(|_| true).map_err(|e| format!("map/{} wasn't deleted: {e}", f.name)),
         Some(View::Flat(_)) => refuse_moving(path).map(|_| true),
         Some(View::Derived(real) | View::Script(real)) => std::fs::remove_file(&real).map(|_| true).map_err(|e| stored_err(path, &real, &e)),
         Some(View::Pathing(project)) => {
@@ -385,9 +389,32 @@ fn join_rel(base: &std::path::Path, rel: &str) -> std::path::PathBuf {
 /// from one of them in `also`. Refused, nothing written, when the content can't be kept in the layout.
 pub fn write_flat(f: &Flat, bytes: &[u8]) -> CmdResult<Stamp> {
     let written = layout::write_flat(&f.map_dir, f.name, bytes).map_err(|e| format!("map/{} wasn't saved into map/terrain/: {e}", f.name))?;
+    Ok(stamped(f, &written))
+}
+
+/// The first write of a placed-object kind a split project's subterrains don't hold yet (`layout::adopts`: the map
+/// had none of it when it was split, or an older version left the flat file beside the layout): the content goes into
+/// the subterrains (`w3proj::terrain_layout::write_flat`), not beside them as a flat file. The stamp as for `write_flat`;
+/// None for any other file (the caller writes it).
+fn write_adopted(path: &Path, bytes: &[u8]) -> CmdResult<Option<Stamp>> {
+    let Some(file) = path.file_name().and_then(|n| n.to_str()) else { return Ok(None) };
+    let Some(name) = FLAT_NAMES.iter().find(|n| n.eq_ignore_ascii_case(file)) else { return Ok(None) };
+    let Some(map_dir) = path.parent() else { return Ok(None) };
+    if !split_map_dir(map_dir)? || !layout::adopts(map_dir, name).map_err(err)? {
+        return Ok(None);
+    }
+    let written = layout::write_flat(map_dir, name, bytes).map_err(|e| format!("map/{name} wasn't saved into map/terrain/: {e}"))?;
+    // The kind is the layout's now: the flat file stands for its subterrains' files.
+    let f = flat_of(path)?.ok_or_else(|| format!("map/{name} was saved into map/terrain/ but isn't read from there"))?;
+    Ok(Some(stamped(&f, &written)))
+}
+
+/// The stamp of the flat file `f` after a write into the layout's files `written` (relative to `map/`): with every file
+/// written and every other flat file made from one of them in `also`.
+fn stamped(f: &Flat, written: &[String]) -> Stamp {
     let mut also = Vec::new();
     // Written, so a stamp that can't be read back is unknown, not an error (`stamp_or_unknown`).
-    for rel in &written {
+    for rel in written {
         let at = join_rel(&f.map_dir, rel);
         also.push(Also::of(&at, &crate::stamp_or_unknown(|| crate::stamp_of(&at))));
     }
@@ -401,7 +428,7 @@ pub fn write_flat(f: &Flat, bytes: &[u8]) -> CmdResult<Stamp> {
     }
     let mut stamp = f.stamp();
     stamp.also = also;
-    Ok(stamp)
+    stamp
 }
 
 /// Adds the flat files of every split `map/` folder below `root` to a project's file list (`walk_project`), unless a
@@ -1010,6 +1037,43 @@ mod tests {
         let again = crate::stat(&w3e).unwrap();
         assert_eq!((again.size, again.modified), (w3e_stamp.size, w3e_stamp.modified));
         let _ = fs::remove_dir_all(flat.parent().unwrap());
+    }
+
+    /// A placed-object kind the map had no file of when it was split (here the regions): before its first write it isn't
+    /// there; the app's write of it goes into the subterrains (named in `also`), not beside the layout, and it reads
+    /// back, is listed and stats as the layout's from then on. A camera file isn't the layout's: written as it is.
+    #[test]
+    fn a_kind_new_after_the_split_is_written_into_the_subterrains() {
+        let dir = std::env::temp_dir().join(format!("w3proj-backend-flat-newkind-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/mini-map"), &dir);
+        let w3r_bytes = fs::read(dir.join("map/war3map.w3r.json")).unwrap();
+        fs::remove_file(dir.join("map/war3map.w3r.json")).unwrap();
+        layout::split_project(&dir, &layout::grid_2x2(5, 3)).unwrap();
+        let w3r = dir.join("map/war3map.w3r.json");
+        assert!(!crate::exists(&w3r).unwrap() && read_bytes(&w3r).is_err(), "no regions yet");
+        let stamp = crate::write_bytes(&w3r, &w3r_bytes).unwrap();
+        assert!(!w3r.exists(), "written beside the layout");
+        let also: Vec<String> = stamp.also.iter().map(|a| a.path.replace('\\', "/")).collect();
+        assert!(also.iter().any(|p| p.ends_with("terrain/terrain.json")) && also.iter().filter(|p| p.ends_with("regions.json")).count() == 4, "{also:?}");
+        assert!(crate::exists(&w3r).unwrap());
+        let (want, got): (serde_json::Value, serde_json::Value) = (serde_json::from_slice(&w3r_bytes).unwrap(), serde_json::from_slice(&read_bytes(&w3r).unwrap()).unwrap());
+        assert_eq!(want, got);
+        let s = crate::stat(&w3r).unwrap();
+        assert_eq!((s.size, s.modified), (stamp.size, stamp.modified));
+        let (listed, _) = crate::walk_project(&dir, false).unwrap();
+        assert!(listed.iter().any(|f| f.path == "map/war3map.w3r.json"));
+        // Deleted (the MCP undo of the first region's add deletes the file it made): the regions leave the subterrains.
+        assert!(delete_view(&w3r).unwrap());
+        assert!(!crate::exists(&w3r).unwrap() && !dir.join("map/terrain/ne/regions.json").exists());
+        assert!(refuse_moving(&dir.join("map/war3map.w3e.txt")).is_err() && delete_view(&dir.join("map/war3map.w3e.txt")).is_err(), "the terrain is never deleted");
+        // Cameras stay out of the layout (docs/terrain-subterrains-spec.md section 4): their file is written as it is.
+        let w3c = dir.join("map/war3map.w3c.json");
+        let cams = fs::read(&w3c).unwrap();
+        fs::remove_file(&w3c).unwrap();
+        crate::write_bytes(&w3c, &cams).unwrap();
+        assert_eq!(fs::read(&w3c).unwrap(), cams);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The split command (the Terrain Layout editor's Split Terrain of a project still flat): a split the canvas can't keep

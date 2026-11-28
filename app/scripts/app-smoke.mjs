@@ -8522,6 +8522,67 @@ async function subterrains(page, found) {
       await page.evaluate(`document.querySelectorAll(".notification, .toast").forEach((e) => e.remove())`);
     }
 
+    // Stage 7: a kind the map had no file of when it was split (the regions, taken out of the layout as a map without a
+    // war3map.w3r splits): the first region (add_region) goes into the subterrain holding its minimum corner, numbered
+    // from its range, never beside the layout as map/war3map.w3r.json; the project packs with it, the placed-object files
+    // byte for byte the ones of the same project merged flat (`w3proj terrain merge`); the AI undo takes the kind out.
+    {
+      const layoutPath = join(map, "terrain", "terrain.json");
+      const text = readFileSync(layoutPath, "utf8");
+      const lay = JSON.parse(text);
+      const regionsOf = (s) => join(map, "terrain", s.folder, "regions.json");
+      const had = lay.subterrains.flatMap((s) => (existsSync(regionsOf(s)) ? JSON.parse(readFileSync(regionsOf(s), "utf8")).regions : []));
+      const without = text.replace(/,\n {4}"regions": \{[^}]*\}/, "");
+      if (had.length || without === text || !lay.objects?.regions) fail(`the project's regions can't be taken out for the check (${had.length} regions, objects ${lit(lay.objects)})`);
+      else {
+        writeFileSync(layoutPath, without);
+        for (const s of lay.subterrains) rmSync(regionsOf(s));
+        await page.evaluate(`w3.workspace.refresh()`);
+        await settled(page);
+        const absent = await page.evaluate(`w3.workspace.readText("map/war3map.w3r.json").then(() => false, () => true)`);
+        if (!absent) fail("with the regions out of the layout map/war3map.w3r.json still reads (control)");
+        const ne = lay.subterrains.find((s) => s.name === "north_east");
+        const left = lay.offset[0] + 128 * (ne.x + 2), bottom = lay.offset[1] + 128 * (ne.y + 2);
+        const added = await tool("add_region", { name: "First", left, bottom, right: left + 256, top: bottom + 256 }).then(() => null, (e) => String(e.message ?? e));
+        if (added) fail(`add_region in the split project without regions: ${added}`);
+        await settled(page);
+        if (existsSync(join(map, "war3map.w3r.json"))) fail("the first region was saved beside the subterrains as map/war3map.w3r.json");
+        const after = JSON.parse(readFileSync(layoutPath, "utf8"));
+        if (!after.objects?.regions) fail(`terrain.json's objects after the first region: ${lit(after.objects)}`);
+        const missing = after.subterrains.filter((s) => !existsSync(regionsOf(s))).map((s) => s.name);
+        if (missing.length) fail(`after the first region these subterrains have no regions.json: ${lit(missing)}`);
+        const neRegions = existsSync(regionsOf(ne)) ? JSON.parse(readFileSync(regionsOf(ne), "utf8")).regions : [];
+        const ranges = Array.isArray(ne.idRange[0]) ? ne.idRange : [ne.idRange];
+        if (neRegions.length !== 1 || neRegions[0].name !== "First" || !ranges.some(([lo, hi]) => neRegions[0].index >= lo && neRegions[0].index <= hi)) fail(`north_east's regions.json holds ${lit(neRegions)}, not the region First numbered from ${lit(ranges)}`);
+        // Packed (derived files as they are: the pathing and minimap aren't the point), and the same project merged flat.
+        const flags = ["--keep-script", "--allow-terrain-only-derived", "--allow-stale-script"];
+        const splitMap = join(folder, "subterrains-first-region.w3x"), flatCopy = join(folder, "subterrains-first-region-flat"), flatMap = join(folder, "subterrains-first-region-flat.w3x");
+        rmSync(flatCopy, { recursive: true, force: true });
+        cpSync(root, flatCopy, { recursive: true });
+        const merged = spawnSync(cli, ["terrain", "merge", flatCopy], { encoding: "utf8" });
+        if (merged.status !== 0) fail(`\`w3proj terrain merge\` of a copy: ${(merged.stdout + merged.stderr).trim().slice(-300)}`);
+        else if (!existsSync(join(flatCopy, "map", "war3map.w3r.json"))) fail("the merged copy has no map/war3map.w3r.json");
+        // The flat copy keeps its derived files in map/, taken as they are with --force-stale.
+        for (const [proj, out, more] of [[root, splitMap, []], [flatCopy, flatMap, ["--force-stale"]]]) {
+          const r = spawnSync(cli, ["pack", proj, ...fixtureTriggerData(proj), "-o", out, ...flags, ...more], { encoding: "utf8" });
+          if (r.status !== 0) fail(`\`w3proj pack\` of ${proj} after the first region: ${(r.stdout + r.stderr).trim().slice(-300)}`);
+        }
+        if (existsSync(splitMap) && existsSync(flatMap)) {
+          for (const f of ["war3map.w3r", "war3map.doo", "war3mapUnits.doo"]) {
+            const [a, b] = [splitMap, flatMap].map((m) => spawnSync(cli, ["cat", m, f], { maxBuffer: 1 << 26 }));
+            if (a.status !== 0 || !a.stdout.length) fail(`no ${f} in the split project's map`);
+            else if (!a.stdout.equals(b.stdout)) fail(`the split project's ${f} isn't the flat project's`);
+          }
+        }
+        // The AI undo of the add (the edit made the file, so its undo deletes it): the regions leave the subterrains.
+        const undone = await tool("undo_last_edit").then(() => null, (e) => String(e.message ?? e));
+        if (undone) fail(`undo_last_edit of the first region: ${undone}`);
+        await settled(page);
+        const back = JSON.parse(readFileSync(layoutPath, "utf8"));
+        if (back.objects?.regions || after.subterrains.some((s) => existsSync(regionsOf(s))) || existsSync(join(map, "war3map.w3r.json"))) fail(`after the undo the regions are still there (objects ${lit(back.objects)})`);
+      }
+    }
+
     // Merge Subterrains is gone from the app (the split layout is the only one): no command by that name.
     if (await page.evaluate(`w3Workbench.commands.all().some((c) => c.id === "w3.terrainLayout.merge" || c.id === "w3.terrainLayout.split")`)) fail("the palette still has Merge Subterrains or Split Terrain into Subterrains");
     if (await page.evaluate(`w3.workspace.readText("map/war3map.w3e.txt")`) !== assembled) fail("the terrain read at the end isn't the one the subterrains held");
