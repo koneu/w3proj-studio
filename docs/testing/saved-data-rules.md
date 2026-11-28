@@ -92,7 +92,12 @@ Enforce Camera Boundaries), which "Use Editor Preference" falls back to; the reg
 the file when it opens a map (the menu shows a map's debug mode ticked) and writes it from what it holds. In this
 build the switches hardly reach the script: JassHelper on reformats it and inlines (with or without the optimizer),
 `debug call` lines are dropped with debug mode on too (from the file and toggled in the menu), the optimizer changed
-nothing on a small map, and vJass off left the editor's formatting with the inlining.
+nothing on a small map, and vJass off left the editor's formatting with the inlining. The game's jasshelper.exe alone
+(branch fix/compile-env, 2026-11-28, through Proton): `--debug` keeps the `debug` lines and doesn't inline, `--nooptimize`
+doesn't inline, `--nopreprocessor` keeps the script's formatting and inlines. So the editor passes only vJass off
+(`--nopreprocessor`), never its debug mode or optimizer; Frostwolf Clan (EnableJassHelperDebug=true) agrees: none of its
+texts' 30 `debug` lines is in its saved war3map.j. Studio: a plain JASS map with Enable JassHelper gets its script
+compiled by JassHelper too, and every compile takes the map's switches that way (vjass/run.ts `jassHelperFlags`).
 
 **Which common.j the editor checks against** (branch fix/we-common-j-experiment, 2026-11-23, SD; `node
 tests/we-compare/common-j-we.mjs`, inputs `tests/fixtures/we-specs/make-common-j.mjs`: flat.w3x with a custom text

@@ -13,6 +13,7 @@
 //   node scripts/app-smoke.mjs --no-build runs what was built last
 //   node scripts/app-smoke.mjs --only=<check>[,<check>…]  those checks only, in one app (scripts/smoke-pick.mjs picks them from a change)
 //   W3_SMOKE_RESULT=<file>                writes which checks found problems there (JSON; the gate's --failed reads it)
+//   a run of its own waits its turn in the gates' queue (a batch gate runs alone); --no-queue or W3_GATE_QUEUE=0: not
 //   W3_APP_BIN=<app> W3_SMOKE_DIR=<own folder> node scripts/app-smoke.mjs --only=<check>   runs a prebuilt app (verify-build.mjs)
 //   node scripts/app-smoke.mjs --break    breaks a file on purpose: this run has to fail
 //   node scripts/app-smoke.mjs --only=placerAndCampaign --break-autocycle   Auto Cycle Random Groups stays off: that check alone fails
@@ -51,6 +52,7 @@ import { launch } from "./webdriver.mjs";
 import { ensureCli, smokeId, startApp } from "./appctl.mjs";
 import { checkFresh, sourceFingerprint, staleAllowed, writeStamp } from "../../tests/binfresh.mjs";
 import { chosenGamePath, gamePath, mainCheckout } from "../../tests/gamepath.mjs";
+import { withGateQueue } from "../../tests/gate-lib.mjs";
 import { lit } from "./jslit.mjs";
 import { MAX_PARTS, parsePart, splitParts } from "./smoke-parts.mjs";
 import { wineserverReport } from "../../tests/wineservers.mjs";
@@ -809,6 +811,94 @@ async function mcpGuides(page, found) {
   }
   } finally {
     await restoreWindow(page);
+  }
+}
+
+/** The merge editor: a real merge conflict (git, in a scratch project) in a text file, a JSON file of keyed entries and a
+ *  third file. The text file is solved per conflict (Accept Both, Accept Incoming), the JSON merges by entry (only the
+ *  entry both sides changed is a conflict; Accept Current), Complete Merge writes and stages each; discarding the third,
+ *  still conflicted file asks for a version and checks out the base. */
+async function sourceControlMerge(page, found) {
+  try {
+  const fail = (what) => found.push(`source control merge: ${what}`);
+  const folder = join(work, "scm-merge");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+  await mcpTool(page)("new_map", { name: "ScmMerge", width: 64, height: 64, folder });
+  const root = await page.evaluate(`w3.workspace.project().root`);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], { cwd: root, encoding: "utf8", env });
+  if (git("init", "-q", "-b", "main").status !== 0) return fail("git init failed");
+  mkdirSync(join(root, "merge"), { recursive: true });
+  const units = (list) => JSON.stringify({ format: "w3proj.units/1", units: list }, null, 2) + "\n";
+  const unit = (editorId, player = 0, extra = {}) => ({ id: "hfoo", editorId, player, ...extra });
+  const notes = (a, b) => `top\n${a}\nmiddle\nmore\nmore\n${b}\nend\n`;
+  const files = {
+    "merge/notes.txt": [notes("a0", "b0"), notes("a-ours", "b-ours"), notes("a-theirs", "b-theirs")],
+    "merge/units.json": [units([unit(1), unit(2), unit(3)]), units([unit(1, 5), unit(2, 0, { angle: 1 }), unit(3), unit(4)]), units([unit(1, 7), unit(2, 9), unit(5)])],
+    "merge/third.txt": ["base\n", "ours\n", "theirs\n"],
+  };
+  const put = (i) => { for (const [f, v] of Object.entries(files)) writeFileSync(join(root, f), v[i]); };
+  put(0);
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  git("switch", "-q", "-c", "other");
+  put(2);
+  git("commit", "-q", "-am", "theirs");
+  git("switch", "-q", "main");
+  put(1);
+  git("commit", "-q", "-am", "ours");
+  const merged = git("merge", "--no-edit", "other");
+  if (merged.status === 0) return fail("the scratch merge had no conflict");
+  const unmerged = () => git("ls-files", "-u").stdout.split("\n").filter(Boolean).map((l) => l.split("\t")[1]);
+  if (lit([...new Set(unmerged())].sort()) !== lit(["merge/notes.txt", "merge/third.txt", "merge/units.json"])) return fail(`the conflicts are ${lit(unmerged())}`);
+  await page.evaluate(`(() => {
+    window.__asked = [];
+    w3.window.showWarning = async (m) => { window.__asked.push(m); return /in conflict/.test(m) ? "Base" : /not resolved/.test(m) ? "Complete" : "Discard"; };
+  })()`);
+  await page.evaluate(`w3.workspace.refresh().then(() => w3.commands.execute("w3.scm.show"))`);
+  await page.evaluate(`w3.commands.execute("w3.scm.refresh")`);
+  const conflicts = () => page.evaluate(`document.querySelectorAll(".merge-conflict").length`);
+  const click = (n, cls) => page.evaluate(`document.querySelector('.merge-conflict[data-conflict="${n}"] .${cls}').click()`);
+  const resultText = () => page.evaluate(`document.querySelector(".merge-result .cm-content").textContent`);
+  const complete = async (path) => {
+    await page.evaluate(`document.querySelector(".merge-complete").click()`);
+    await until(`${path} staged`, () => !unmerged().includes(path), 15000).catch(() => fail(`Complete Merge left ${path} unmerged`));
+    await settled(page);
+  };
+
+  // The text file: two conflicts; Accept Both on the first, Accept Incoming on the second.
+  await page.evaluate(`w3.commands.execute("w3.scm.resolve", "merge/notes.txt")`);
+  await until("the merge editor", async () => (await conflicts()) === 2, 20000).catch(async () => fail(`the merge editor shows ${await conflicts()} conflicts for the text file, not 2`));
+  if (!/a0/.test(await resultText())) fail(`before any choice the Result doesn't hold the base: ${lit(await resultText())}`);
+  await click(0, "merge-both");
+  await click(1, "merge-theirs");
+  await until("the Result built from the choices", async () => /a-oursa-theirs/.test(await resultText()) && /b-theirs/.test(await resultText()), 10000).catch(async () => fail(`the Result is ${lit(await resultText())}`));
+  await complete("merge/notes.txt");
+  if (readFileSync(join(root, "merge/notes.txt"), "utf8") !== "top\na-ours\na-theirs\nmiddle\nmore\nmore\nb-theirs\nend\n") fail(`the text file holds ${lit(readFileSync(join(root, "merge/notes.txt"), "utf8"))}`);
+  if (git("diff", "--name-only", "--cached", "--", "merge/notes.txt").stdout.trim() === "" && git("status", "--porcelain", "--", "merge/notes.txt").stdout.startsWith("UU")) fail("the text file isn't staged");
+
+  // The JSON file: by entry, one conflict (unit 1's player); unit 2's fields, 4 and 5 merge on their own.
+  await page.evaluate(`w3.commands.execute("w3.scm.resolve", "merge/units.json")`);
+  await until("the merge editor for JSON", async () => (await conflicts()) === 1, 20000).catch(async () => fail(`the merge editor shows ${await conflicts()} conflicts for the JSON file, not 1 (entries not merged by id?)`));
+  if (!/merged by entry/.test(await page.evaluate(`document.querySelector(".merge-pane .diff-head").textContent`))) fail("the JSON file wasn't merged by entry");
+  await click(0, "merge-ours");
+  await until("the Result with Current", async () => /"editorId": 5/.test(await resultText()), 10000).catch(async () => fail(`the JSON Result is ${lit(await resultText())}`));
+  await complete("merge/units.json");
+  let out;
+  try { out = JSON.parse(readFileSync(join(root, "merge/units.json"), "utf8")); } catch (e) { return fail(`the merged JSON doesn't parse: ${e.message}`); }
+  const summary = out.units.map((u) => `${u.editorId}:${u.player}:${u.angle ?? ""}`).join(",");
+  if (summary !== "1:5:,2:9:1,5:0:,4:0:") fail(`the merged units are ${summary}`);
+
+  // Discarding the file that's still in conflict asks which version stays, and takes the base (control: nothing else asked).
+  await page.evaluate(`w3.commands.execute("w3.scm.discardAll")`);
+  await until("the conflict resolved by discarding", () => !unmerged().length, 20000).catch(() => fail("Discard on a conflicted file left it unmerged"));
+  await settled(page);
+  if (readFileSync(join(root, "merge/third.txt"), "utf8") !== "base\n") fail(`discarding with Base left ${lit(readFileSync(join(root, "merge/third.txt"), "utf8"))}`);
+  if (!(await page.evaluate(`window.__asked.some((m) => /in conflict/.test(m))`))) fail("discarding a conflicted file asked no question about the version");
+  } finally {
+    await restoreWindow(page).catch(() => {});
   }
 }
 
@@ -5968,6 +6058,58 @@ async function importPathTab(page, found) {
   }
 }
 
+/** Change path on an imported model moves the textures it names in its old folder that nothing else uses, when asked
+ *  ("Move textures"): the files, the list entries and the model's own texture names follow, a texture a second model
+ *  names stays, and one undo takes it all back. The model is MDL text (the Import Manager reads its texture list). */
+async function importTextureMove(page, found) {
+  try {
+  const fail = (what) => found.push(`import texture move: ${what}`);
+  const k = await heightKit(page, "ImportTextureMove");
+  const dir = "map/war3mapImported/", moved = "map/war3mapImported/Moved/";
+  const mdl = (...tex) => `Version {\n\tFormatVersion 1000,\n}\nModel "M" {\n\tNumGeosets 0,\n}\nTextures ${tex.length} {\n${tex.map((t) => `\tBitmap { Image "${t}", }\n`).join("")}}\n`;
+  const entries = ["TmHero.mdl", "TmOther.mdl", "TmOwn.dds", "TmShared.dds"].map((n) => ({ flags: 21, path: `war3mapImported\\${n}` }));
+  await page.evaluate(`(async () => {
+    await w3.workspace.writeText(${lit(dir + "TmHero.mdl")}, ${lit(mdl("war3mapImported\\TmOwn.dds", "war3mapImported\\TmShared.dds"))});
+    await w3.workspace.writeText(${lit(dir + "TmOther.mdl")}, ${lit(mdl("war3mapImported\\TmShared.dds"))});
+    await w3.workspace.writeText(${lit(dir + "TmOwn.dds")}, "own");
+    await w3.workspace.writeText(${lit(dir + "TmShared.dds")}, "shared");
+    await w3.workspace.writeText("map/war3map.imp.json", ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: entries }))});
+    await w3.workspace.refresh();
+    window.__tmKept = w3.window.showInfo; window.__tmAsked = [];
+    w3.window.showInfo = async (m, ...actions) => { window.__tmAsked.push(m); return actions.includes("Move textures") ? "Move textures" : actions.includes("Update references") ? "Update references" : undefined; };
+  })()`);
+  const listed = () => { try { return k.read("war3map.imp.json").files.map((f) => f.path).sort(); } catch { return null; } };
+  const has = (p) => existsSync(join(k.root, ...p.split("/")));
+  try {
+    await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+    await settled(page);
+    const r = await page.evaluate(`w3.commands.execute("w3.imports.renamePath", "war3mapImported\\\\TmHero.mdl", "war3mapImported\\\\Moved\\\\TmHero.mdl").then(() => null, (e) => String(e))`);
+    if (r) return fail(`Change path failed: ${r}`);
+    if (!(await soon(() => has(moved + "TmOwn.dds") && !has(dir + "TmOwn.dds"), 20000))) return fail(`the texture only this model names didn't follow it (asked ${lit(await page.evaluate("window.__tmAsked"))})`);
+    if (!has(dir + "TmShared.dds") || has(moved + "TmShared.dds")) fail("a texture a second model names moved with the first");
+    const want = ["war3mapImported\\Moved\\TmHero.mdl", "war3mapImported\\Moved\\TmOwn.dds", "war3mapImported\\TmOther.mdl", "war3mapImported\\TmShared.dds"].sort();
+    if (!(await soon(() => JSON.stringify(listed()) === JSON.stringify(want), 10000))) fail(`the list holds ${lit(listed())}, not ${lit(want)}`);
+    const text = await page.evaluate(`w3.workspace.readText(${lit(moved + "TmHero.mdl")})`);
+    if (!text.includes("war3mapImported\\Moved\\TmOwn.dds") || !text.includes("war3mapImported\\TmShared.dds") || text.includes("war3mapImported\\TmOwn.dds")) fail(`the moved model's texture names: ${lit(text)}`);
+    const asked = await page.evaluate("window.__tmAsked");
+    if (asked.length !== 2 || !/1 texture .*TmOwn\.dds/.test(asked[0])) fail(`the questions were ${lit(asked)}`);
+    // One undo takes the model and its texture back, with the model's text as it was.
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    if (!(await soon(() => has(dir + "TmOwn.dds") && has(dir + "TmHero.mdl") && !has(moved + "TmOwn.dds") && !has(moved + "TmHero.mdl"), 20000))) return fail("undo left the files moved");
+    // The list is written after the files move back: waited for too.
+    await soon(() => JSON.stringify(listed()) === JSON.stringify(entries.map((e) => e.path).sort()), 20000);
+    if (JSON.stringify(listed()) !== JSON.stringify(entries.map((e) => e.path).sort())) fail(`undo left the list ${lit(listed())}`);
+    if ((await page.evaluate(`w3.workspace.readText(${lit(dir + "TmHero.mdl")})`)) !== mdl("war3mapImported\\TmOwn.dds", "war3mapImported\\TmShared.dds")) fail("undo didn't give the model its texture names back");
+  } finally {
+    await page.evaluate(`(() => { if (window.__tmKept) w3.window.showInfo = window.__tmKept; })()`);
+    await page.evaluate(`w3.editors.closeAll()`);
+  }
+  await k.save();
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** The Import Manager sorts by a column (click again reverses) and filters by mode and type, with the count out of all,
  *  without touching the saved list; PNG and JPEG imports open in the Texture Viewer with their size. */
 async function importSortImages(page, found) {
@@ -8557,10 +8699,52 @@ async function subterrains(page, found) {
       await tool("place_objects", { objects: [{ id: "hfoo", ...haloAt, player: 1 }], ignoreRoom: true });
       await tool("save_project");
       await settled(page);
+      // The minimap panel of a partial open: the closed subterrains as the stored minimap has them (not the editor's
+      // default-filled ground), the open one from the editor, so an edit there shows. sw painted with another tile and
+      // saved first (the minimap is made again), the panel's colour in the middle of sw and of ne read (the median of
+      // 7×7 pixels: the view's outline crosses some).
+      await page.evaluate(`w3.settings.set("terrain.minimap.panel", undefined, "user")`);
+      // The shown panel (another terrain editor's, in a tab behind, isn't laid out).
+      const panelAt = (fx, fy) => page.evaluate(`(() => { const c = [...document.querySelectorAll(".terrain-minimap-canvas")].filter((e) => e.offsetParent && !e.closest("[hidden]")).pop(); if (!c) return null;
+        const d = c.getContext("2d").getImageData(Math.round(c.width * ${fx}) - 3, Math.round(c.height * ${fy}) - 3, 7, 7).data, ch = [[], [], []];
+        for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) ch[k].push(d[i + k]);
+        return ch.map((v) => v.sort((a, b) => a - b)[24]); })()`);
+      const apart = (a, b) => (a && b ? Math.max(...a.map((v, i) => Math.abs(v - b[i]))) : Infinity);
+      const swPanel = () => panelAt(0.25, 0.75), nePanel = () => panelAt(0.75, 0.25);
+      const swGround = await until("the minimap panel", swPanel, 20000).catch(() => null);
+      const swRect = layout.subterrains.find((s) => s.name === "sw");
+      // Grass, which the map's list has: another colour than the dirt the new map is made of.
+      const grass = layout.ground.find((t) => /grs$/i.test(t)) ?? layout.ground[layout.ground.length - 1];
+      await tool("paint_terrain", { tile: grass, left: at(swRect.x + 6, 0), bottom: at(swRect.y + 6, 1), right: at(swRect.x + 26, 0), top: at(swRect.y + 26, 1) });
+      await tool("save_project");
+      await settled(page);
+      // Whole, the panel follows the AI tool's paint (it kept the old picture until the editor opened again).
+      let swSaved = null;
+      await until("the panel's sw painted", async () => { swSaved = await swPanel(); return apart(swSaved, swGround) > 30; }, 20000)
+        .catch(() => fail(`painting sw with every subterrain open left the minimap panel's sw at ${lit(swSaved)} (before ${lit(swGround)})`));
+      const neSaved = await nePanel();
       const opened = await run("w3.terrainLayout.openSubterrains", { names: ["ne"] });
       if (opened) fail(`Open Subterrains (ne) failed: ${opened}`);
       await editorUp();
       await settled(page);
+      {
+        // sw closed: as the stored minimap has it, grass, not the editor's default-filled ground (the dirt it had).
+        let sw = null;
+        await until("the partial panel's sw as stored", async () => { sw = await swPanel(); return apart(sw, swGround) > 30; }, 20000).catch(() => {});
+        const neWas = await nePanel();
+        // An edit in the open ne, saved as every edit here is: the panel's ne changes; sw stays.
+        await tool("paint_terrain", { tile: grass, left: at(ne.x + 6, 0), bottom: at(ne.y + 6, 1), right: at(ne.x + 26, 0), top: at(ne.y + 26, 1) });
+        await tool("save_project");
+        await settled(page);
+        let neNow = null;
+        await until("the partial panel's ne after the edit", async () => { neNow = await nePanel(); return apart(neNow, neWas) > 30; }, 20000).catch(() => {});
+        const swAfter = await swPanel();
+        const seen = `sw: ${lit(swGround)} at first, ${lit(swSaved)} painted and saved, ${lit(sw)} with only ne open, ${lit(swAfter)} after the edit in ne; ne: ${lit(neSaved)}, ${lit(neWas)}, ${lit(neNow)}`;
+        console.log(`  minimap panel colours: ${seen}`);
+        if (apart(sw, swGround) <= 30) fail(`with only ne open the minimap panel shows the closed sw as the editor's default-filled ground, not as the stored minimap has it (${seen})`);
+        if (apart(neNow, neWas) <= 30) fail(`a paint in the open ne didn't change the minimap panel there (${seen})`);
+        if (apart(swAfter, sw) > 20) fail(`the edit in ne changed the panel's closed sw (${seen})`);
+      }
       const badge = await page.evaluate(`document.querySelector(".terrain-partial-badge:not([hidden])")?.textContent ?? null`);
       if (!/1 of 4 subterrains open/.test(badge ?? "")) fail(`the partial terrain editor's badge says ${lit(badge)}`);
       const closedLabels = await page.evaluate(`[...document.querySelectorAll(".terrain-label.subterrain-closed")].map((e) => e.textContent).sort()`);
@@ -18355,11 +18539,13 @@ async function worldEditorReal(page, found) {
  *  the text is compiled inside the map's script, so a library that requires another text's library and names a placed
  *  unit's global has no errors, where the same text alone has two (the control: what the check did before). An error
  *  in another text is told with that text's name and line; a line typed and not saved is checked too, and its error
- *  told by the text's own line. Needs the game (W3PROJ_GAME). */
+ *  told by the text's own line. A chapter map's compile takes its campaign's Scripts\common.j. Needs the game
+ *  (W3PROJ_GAME). */
 async function vjassCheck(page, found) {
   const fail = (what) => found.push(`vJASS check: ${what}`);
   if (!game) { fail("needs W3PROJ_GAME"); return; }
   try {
+    await vjassChapterCommon(page, fail);
     const k = await heightKit(page, "VjassCheck");
     // A tracked script: a save doesn't compile it either (pack, Regenerate Map Script… and build_script do; scriptGenerated
     // covers the generated one).
@@ -18501,6 +18687,37 @@ async function vjassCheck(page, found) {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
+}
+
+/** vjassCheck's first step: a chapter map's compile takes its campaign's Scripts\common.j, as the editors' checks do
+ *  (w3.jassEnv): a library calling a native only that file declares compiles. Control: without the campaign's file
+ *  JassHelper refuses it. */
+async function vjassChapterCommon(page, fail) {
+    const c = await heightKit(page, "VjassChapter");
+    await settled(page);
+    const camp = join(work, "vjass-campaign"), chapter = join(camp, "maps", "Chapter.w3x");
+    rmSync(camp, { recursive: true, force: true });
+    cpSync(c.root, chapter, { recursive: true });
+    mkdirSync(join(camp, "map", "Scripts"), { recursive: true });
+    writeFileSync(join(camp, "map", "war3campaign.w3f.json"), "{}");
+    try {
+      await page.evaluate(`w3.commands.execute("w3.project.open", ${lit(chapter)})`);
+      await until("the chapter map open", () => page.evaluate(`w3.workspace.project()?.root === ${lit(chapter)}`), 30000);
+      await settled(page);
+      await c.tool("create_script_trigger", { name: "Camp Lib", script: "library CampLib initializer Init\r\n    private function Init takes nothing returns nothing\r\n        call SmokeCampNative()\r\n    endfunction\r\nendlibrary\r\n" });
+      await settled(page);
+      const build = () => c.tool("build_script", {}, { timeout: 300000 }).then(() => null, (e) => String(e?.message ?? e));
+      const refused = await build();
+      if (!refused || !/SmokeCampNative/.test(refused)) fail(`a chapter whose campaign has no common.j compiled a call of a native only a common.j of its own declares (control): ${lit(refused)}`);
+      writeFileSync(join(camp, "map", "Scripts", "common.j"), `${await page.evaluate(`w3.game.readText("Scripts\\\\common.j")`)}\r\nnative SmokeCampNative takes nothing returns nothing\r\n`);
+      const built = await build();
+      const chapterScript = existsSync(scriptOnDisk(chapter)) ? readFileSync(scriptOnDisk(chapter), "latin1") : "";
+      if (built || !/LIBRARY_CampLib\s*=\s*true/.test(chapterScript) || !chapterScript.includes("SmokeCampNative()")) {
+        fail(`with its campaign's common.j declaring the native, the chapter's script wasn't compiled: ${lit(built)}`);
+      }
+    } finally {
+      rmSync(camp, { recursive: true, force: true });
+    }
 }
 
 /** A map script changed by hand inside the functions the generator writes (main) isn't overwritten by the next save: it
@@ -18684,7 +18901,8 @@ async function scriptQuestionsOnSwitch(page, found) {
  *  changes outside the app). 2. Regenerate Map Script… on a tracked (kept) script names the function it would lose and
  *  changes nothing on Cancel; agreed, a checkpoint first, then the script moves out of map/ into the store and is made
  *  again. 3. A vJASS text: a save doesn't wait for JassHelper, which compiles the generated script in the background a few
- *  seconds later (a failed run is a Problems entry with file and line); Regenerate Map Script… compiles at once (with the game). */
+ *  seconds later (a failed run is a Problems entry with file and line); Regenerate Map Script… compiles at once (with the game). 4. A plain JASS map with Enable JassHelper
+ *  (war3mapExtra.txt): Regenerate Map Script… compiles it too, and its script is JassHelper's. */
 async function scriptGenerated(page, found) {
   try {
   const fail = (what) => found.push(`script generated: ${what}`);
@@ -18774,6 +18992,32 @@ async function scriptGenerated(page, found) {
       const r = await page.evaluate(`w3.commands.execute("w3.script.regenerate").then((r) => r ?? null, (e) => ({ error: String(e) }))`, { timeout: 300000 });
       if (r?.written !== true) fail(`Regenerate Map Script… on the vJASS map: ${lit(r)} ${lit((await log()).slice(-300))}`);
       if ((await state())?.freshness !== "fresh") fail(`after Regenerate Map Script… the script doesn't follow its sources: ${lit(await state())}`);
+    }
+
+    // ---- 4. A plain JASS map whose preferences turn JassHelper on (war3mapExtra.txt): as the World Editor's save, its
+    //      script goes through JassHelper too (inlined, `debug` lines dropped with the map's debug mode on, as the editor's
+    //      do); a save of the preferences is a save of the script's sources, and doesn't run JassHelper ------------------
+    const j = await heightKit(page, "ScriptGeneratedJassHelper");
+    const jStore = join(j.root, "build", "derived", "war3map.j");
+    const jState = () => page.evaluate(`w3.backend.invoke("script_state", { root: ${lit(j.root)} })`);
+    const plain = "function SmokeTwice takes integer x returns integer\r\n    return x * 2\r\nendfunction\r\n\r\nfunction SmokePlain takes nothing returns nothing\r\n    debug call BJDebugMsg(\"smoke debug\")\r\n    call BJDebugMsg(I2S(SmokeTwice(3)))\r\nendfunction\r\n";
+    await j.tool("create_script_trigger", { name: "Smoke Plain", script: plain });
+    await settled(page);
+    await settle();
+    const jBefore = existsSync(jStore) ? readFileSync(jStore, "utf8") : "";
+    if (!jBefore.includes("debug call BJDebugMsg(\"smoke debug\")") || /INLINED!!/.test(jBefore)) fail(`without Enable JassHelper the plain text isn't in the script as written (control): ${lit(jBefore.slice(-300))}`);
+    const jLogged = (await log()).length;
+    await page.evaluate(`w3.workspace.writeText("map/war3mapExtra.txt", "[MapExtraInfo]\\nEnableJassHelper=true\\nEnableJassHelperDebug=true\\n")`);
+    await settle();
+    const jSaid = (await log()).slice(jLogged);
+    if (!/not made now: its triggers are compiled with vJASS \(JassHelper\)/.test(jSaid)) fail(`saving war3mapExtra.txt with Enable JassHelper on: ${lit(jSaid.slice(-400))}`);
+    if ((await jState())?.freshness !== "stale") fail(`after Enable JassHelper was saved the script follows its sources: ${lit(await jState())}`);
+    if (game) {
+      const r = await page.evaluate(`w3.commands.execute("w3.script.regenerate").then((r) => r ?? null, (e) => ({ error: String(e) }))`, { timeout: 300000 });
+      const jMade = existsSync(jStore) ? readFileSync(jStore, "utf8") : "";
+      if (r?.written !== true) fail(`Regenerate Map Script… on the plain map with Enable JassHelper: ${lit(r)} ${lit((await log()).slice(-300))}`);
+      else if (!/INLINED!!/.test(jMade) || jMade.includes("smoke debug") || !/function SmokePlain takes nothing returns nothing/.test(jMade)) fail(`the plain map's script wasn't JassHelper's (inlined, debug lines dropped): ${lit(jMade.slice(-600))}`);
+      if ((await jState())?.freshness !== "fresh") fail(`after Regenerate Map Script… the plain map's script doesn't follow its sources: ${lit(await jState())}`);
     }
   } finally {
     await page.evaluate(`(() => { if (window.__sgWarn) w3.window.showWarning = window.__sgWarn; delete window.__sgWarn; })()`).catch(() => {});
@@ -21821,6 +22065,7 @@ async function run() {
         importListWriteFail,
         importPathTab,
         importSortImages,
+        importTextureMove,
         importWarnings,
         importWriteOrder,
         inOrderOffMain,
@@ -21900,6 +22145,7 @@ async function run() {
         soundEditorKeys,
         soundNumbersRefused,
         sourceControlHistory,
+        sourceControlMerge,
         specialDoodads,
         staleEditors,
         startDeleteUndo,
@@ -22096,6 +22342,7 @@ const CHECKS = [
   [tilesInPlace, "terrain in place"],
   [tileCleanup, "tile cleanup"],
   [sourceControlHistory, "source control history"],
+  [sourceControlMerge, "source control merge"],
   [objectsWhileOpening, "objects while opening"],
   [testMapWithoutGame, "test map"],
   [heightsPreserve, "height tools (heightsPreserve)"],
@@ -22184,6 +22431,7 @@ const CHECKS = [
   [luaNames, "Lua names"],
   [importArtReload, "import art reload"],
   [importPathTab, "import path tab"],
+  [importTextureMove, "import texture move"],
   [importSortImages, "import sort and images"],
   [importWriteOrder, "import write order"],
   [importListCleanup, "import list cleanup"],
@@ -22787,8 +23035,16 @@ async function startDeleteUndoRound(page, map, stray, found) {
   }
 }
 
+// A run of its own (not one of a gate's steps, W3_GATE_STEP) takes a place in the gates' queue (the main checkout's
+// target/gate-queue, tests/gate-lib.mjs withGateQueue) as a gate that isn't exclusive: a batch gate, which runs alone,
+// waits for it and it for the gate; runs of other checkouts go on beside it, one of this checkout waits (they share
+// its folders). W3_GATE_QUEUE=0 or --no-queue: not queued. Shell wait loops on `pgrep -x node` don't work under Node 26
+// (its process is named node-MainThread), which is why this is here.
+const ownQueue = !process.env.W3_GATE_STEP && process.env.W3_GATE_QUEUE !== "0" && !process.argv.includes("--no-queue") && !buildOnly;
 try {
-  const found = await run();
+  const found = ownQueue
+    ? await withGateQueue(join(mainCheckout(repo), "target", "gate-queue"), { repo, exclusive: false }, (m) => console.log(`app smoke: ${m}`), () => run())
+    : await run();
   if (found === null) {
     console.log("app build ok");
     process.exit(0);

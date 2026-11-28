@@ -19,6 +19,8 @@
 // Reading takes keys case-insensitively; writing puts the known keys in the editor's order and keeps any other line
 // (a key this build doesn't know) after them, as it was. A file whose values don't change is returned as it is.
 
+import { errorText, isNotFoundError } from "../oserror";
+
 export const MAP_EXTRA_PATH = "map/war3mapExtra.txt";
 const SECTION = "MapExtraInfo";
 
@@ -43,6 +45,16 @@ export interface MapExtra {
   skyModel?: number;
   /** Prefs > Time of Day: 0 not fixed, 1 dawn, 2 noon, 3 dusk, 4 midnight. */
   timeOfDay?: number;
+}
+
+/** The JassHelper menu's switches of a map that turns JassHelper on, each as the menu shows it (defaults filled in). */
+export interface JassHelperSwitches { debug: boolean; optimizer: boolean; vjass: boolean }
+
+/** The map's JassHelper switches; undefined when the map doesn't turn JassHelper on (the switches don't count then:
+ *  the editor writes them only with it on). */
+export function jassHelperSwitches(extra: MapExtra): JassHelperSwitches | undefined {
+  if (extra.jassHelper !== true) return undefined;
+  return { debug: extra.debug === true, optimizer: extra.optimizer === true, vjass: extra.vjass !== false };
 }
 
 /** Prefs > Time of Day's choices, by their stored number. */
@@ -85,6 +97,17 @@ export function readMapExtra(text: string): MapExtra {
     else (out as Record<string, unknown>)[field] = value;
   }
   return out;
+}
+
+/** A project's preferences, read with `readText` (the workspace's): {} when the map has no war3mapExtra.txt. One that is
+ *  there but can't be read rejects: it is never taken for the defaults (whether JassHelper compiles the script hangs on it). */
+export async function readProjectMapExtra(readText: (path: string) => Promise<string>): Promise<MapExtra> {
+  let text: string;
+  try { text = await readText(MAP_EXTRA_PATH); } catch (e) {
+    if (isNotFoundError(e)) return {};
+    throw new Error(`${MAP_EXTRA_PATH} couldn't be read (${errorText(e)}), so whether the map turns JassHelper on isn't known`);
+  }
+  return readMapExtra(text);
 }
 
 /** The lines the editor writes for these values: defaults left out, the JassHelper switches only with it on. */

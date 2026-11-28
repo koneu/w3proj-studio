@@ -1,5 +1,6 @@
 // One JassHelper run on a whole map script, in a new temp folder (tool_run, toolrun.rs).
 
+import type { JassHelperSwitches } from "../../lib/formats/mapextra";
 import { joinPath } from "../../lib/paths";
 
 /** What a run needs from the app: the backend, file access and a pause. */
@@ -12,6 +13,21 @@ export interface RunIo {
 export interface ToolResult { code: number; stdout: string; stderr: string; killed?: string }
 /** Its output, or what it wrote about its errors (logs/compileerrors.txt, and the script its failing step was reading). */
 export type RunResult = { output: string } | { log: string; current: string | null; dir: string };
+
+/** JassHelper's command line switches for a compile: the map's JassHelper switches (war3mapExtra.txt; none when the map
+ *  doesn't turn JassHelper on) as the World Editor passes them, then the settings vjass.debug and vjass.optimize.
+ *  Measured (docs/testing/saved-data-rules.md "Map preferences"; the game's jasshelper.exe, 2026-11-28): --debug keeps
+ *  the `debug` lines and stops the inlining, --nooptimize stops the inlining, --nopreprocessor keeps the script's own
+ *  formatting and still inlines. The editor's saves inline with its optimizer off and drop `debug` lines with debug mode
+ *  on (Frostwolf Clan: EnableJassHelperDebug=true, none of its texts' 30 `debug` lines in the saved script), and keep the
+ *  formatting with vJass off: so only vJass reaches JassHelper (off: --nopreprocessor), debug mode and the optimizer don't. */
+export function jassHelperFlags(map: JassHelperSwitches | undefined, settings: { debug?: boolean; optimize?: boolean }): string[] {
+  return [
+    ...(map && !map.vjass ? ["--nopreprocessor"] : []),
+    ...(settings.debug === true ? ["--debug"] : []),
+    ...(settings.optimize === false ? ["--nooptimize"] : []),
+  ];
+}
 
 /** How often a run that wrote no result at all is made. */
 export const JASSHELPER_ATTEMPTS = 3;

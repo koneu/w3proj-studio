@@ -533,6 +533,66 @@ pub fn of_map_dir(map_dir: &Path, layout: &Layout) -> Result<Option<Partial>> {
     Partial::new(layout, &c)
 }
 
+/// The farthest `reach_doodads` looks (world units, 64 tiles): a larger request is refused rather than reading most of
+/// a big map's closed subterrains.
+pub const MAX_REACH: f64 = 8192.0;
+
+/// Of a partial load, the doodads and special doodads that lie outside it but within `reach` world units of an open
+/// subterrain's rectangle (`[left - reach, right + reach]` across, as `Partial::near` measures): everything from a
+/// subterrain that isn't open, except the halo's entries the load holds already. What may reach into the open part from
+/// further out than the halo picks by position (a large pathing texture, a long shadow), so the derived files' open
+/// part comes out as a full open's (the app's `writeDerived`). As a flat `war3map.doo.json`; None when the layout holds
+/// no doodads. Only the doodad files of the subterrains whose rectangle lies within `reach` are read, nothing else of
+/// a closed one; one that is missing or can't be read is an error.
+pub(crate) fn reach_doodads(map_dir: &Path, layout: &Layout, p: &Partial, reach: f64) -> Result<Option<Vec<u8>>> {
+    if !(0.0..=MAX_REACH).contains(&reach) {
+        return Err(Error::Project(format!("the reach is {reach} world units: it is 0 to {MAX_REACH}")));
+    }
+    if !layout.objects.has(objects::Kind::Doodads) {
+        return Ok(None);
+    }
+    let (ox, oy) = (p.offset[0] as f64, p.offset[1] as f64);
+    let world = |s: &Subterrain| [ox + 128.0 * s.x as f64, oy + 128.0 * s.y as f64, ox + 128.0 * (s.x + s.w) as f64, oy + 128.0 * (s.y + s.h) as f64];
+    let open: Vec<[f64; 4]> = layout.subterrains.iter().zip(&p.open).filter(|(_, o)| **o).map(|(s, _)| world(s)).collect();
+    // A point within reach lies in `[left - reach, right + reach)`, as `near` takes a grown rectangle.
+    let within = |a: [f64; 4]| open.iter().any(|r| a[0] < r[2] + reach && a[2] >= r[0] - reach && a[1] < r[3] + reach && a[3] >= r[1] - reach);
+    let read: Vec<bool> = layout
+        .subterrains
+        .iter()
+        .zip(&p.open)
+        .map(|(s, o)| {
+            let w = world(s);
+            !o && open.iter().any(|r| w[0] < r[2] + reach && r[0] - reach < w[2] && w[1] < r[3] + reach && r[1] - reach < w[3])
+        })
+        .collect();
+    let mut files = BTreeMap::new();
+    for (s, _) in layout.subterrains.iter().zip(&read).filter(|(_, r)| **r) {
+        let rel = s.object_path(objects::Kind::Doodads);
+        if let Some(b) = read_sub_file(map_dir, &rel)? {
+            files.insert(rel, b);
+        }
+    }
+    // The halo's entries the load has (`read_flat_files`) aren't given again.
+    let keep = |i: usize, a: [f64; 4]| within(a) && !(p.halo[i] && p.near(a));
+    let bytes = objects::assemble_picked(&layout.objects, &layout.subterrains, layout.offset(), objects::Kind::Doodads, &|i| read[i], &keep, &|rel| files.get(rel).cloned())?;
+    Ok(Some(bytes))
+}
+
+/// `reach_doodads` of a project (`project`'s choice and layout): None for a flat project, one with every subterrain
+/// open, or a layout without doodads.
+pub fn reach_doodads_of(project: &Path, reach: f64) -> Result<Option<Vec<u8>>> {
+    let map_dir = project.join(crate::project::MAP_DIR);
+    if !tl::is_split_on_disk(&map_dir)? {
+        return Ok(None);
+    }
+    let bytes = fs::read(map_dir.join(tl::DIR).join("terrain.json")).map_err(|e| Error::Project(format!("map/{} can't be read: {e}", tl::LAYOUT_FILE)))?;
+    let layout = Layout::parse(&bytes)?;
+    match of_map_dir(&map_dir, &layout)? {
+        Some(p) => reach_doodads(&map_dir, &layout, &p, reach),
+        None => Ok(None),
+    }
+}
+
 /// What the app's Subterrains view and the terrain editor are told (`terrain_open_state`).
 #[derive(serde::Serialize, Debug)]
 pub struct State {
@@ -758,6 +818,44 @@ mod tests {
         let mut names: Vec<&str> = regions["regions"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["R0", "R1", "R3"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The doodads reaching into the open part from beyond the halo (`reach_doodads`): with a0 open and a reach of 1024,
+    /// every doodad of the full map within 1024 of a0's rectangle is either in the partial load or given here, never in
+    /// both; a2 and b2 (beyond the reach: their doodad files folders, so reading them fails) aren't read. The control:
+    /// the partial load alone lacks some of them.
+    #[test]
+    fn reach_doodads_give_what_the_halo_leaves_out_within_reach() {
+        let dir = project("reach");
+        let positions = |bytes: &[u8]| -> Vec<(f64, f64)> {
+            let mut v: Vec<(f64, f64)> = json_of(bytes)["doodads"].as_array().unwrap().iter().map(|d| (d["position"][0].as_f64().unwrap(), d["position"][1].as_f64().unwrap())).collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v
+        };
+        let full = positions(&tl::read_flat(&map(&dir), "war3map.doo.json").unwrap());
+        assert_eq!(reach_doodads_of(&dir, 1024.0).unwrap(), None, "everything open: nothing to add");
+        for sub in ["a2", "b2"] {
+            let p = map(&dir).join("terrain").join(sub).join("doodads.json");
+            fs::remove_file(&p).unwrap();
+            fs::create_dir_all(p.join("x")).unwrap();
+        }
+        open(&dir, &["a0"]);
+        let loaded = positions(&tl::read_flat(&map(&dir), "war3map.doo.json").unwrap());
+        let extra_bytes = reach_doodads_of(&dir, 1024.0).unwrap().unwrap();
+        let extra = positions(&extra_bytes);
+        assert_eq!(json_of(&extra_bytes)["format"], "w3proj.doodads/1");
+        let want: Vec<(f64, f64)> = full.iter().copied().filter(|(x, y)| *x < 2048.0 && *y < 2048.0).collect();
+        assert!(!extra.is_empty() && extra.iter().all(|(x, y)| (*x >= 1280.0 || *y >= 1280.0) && *x < 2048.0 && *y < 2048.0), "{extra:?}");
+        assert!(want.iter().any(|p| !loaded.contains(p)), "the control: the halo alone lacks some");
+        let mut both: Vec<(f64, f64)> = loaded.iter().chain(&extra).copied().collect();
+        both.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(both, want, "the load and the reach: each doodad within reach once");
+        // Reach 0: nothing beyond the halo's own; one past the limit is refused.
+        assert!(positions(&reach_doodads_of(&dir, 0.0).unwrap().unwrap()).is_empty());
+        assert!(reach_doodads_of(&dir, MAX_REACH * 2.0).unwrap_err().to_string().contains("the reach"));
+        // A reach into a2 reads its file: the folder in its place is an error, not an empty list.
+        assert!(reach_doodads_of(&dir, 1100.0).is_err(), "a2's doodads can't be read");
         let _ = fs::remove_dir_all(dir);
     }
 
