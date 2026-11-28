@@ -9,7 +9,8 @@ import { keyOf } from "../../lib/keys";
 import { ModelPreview } from "../../lib/model/preview";
 import { SOUND_INFO } from "../../lib/script/jass";
 import { h } from "../../workbench/dom";
-import { findListed, folderTree, foldersOf, inFolder, labelFiles, storedSound, type Folder } from "./browse";
+import { findListed, folderTree, foldersOf, inFolder, labelFiles, mapSoundTables, pickVariation, storedSound, type Folder } from "./browse";
+import { readImported } from "../../lib/imports";
 
 const MAX_ROWS = 300;
 export type FileKind = "model" | "image";
@@ -84,10 +85,28 @@ interface PickOptions {
   w3?: W3Api;
 }
 
+let gameRows: Promise<Record<string, string>[]> | null = null;
+/** The rows of the game's sound tables (UI\SoundInfo\*.slk). Read once. */
+export function gameSoundRows(w3: W3Api): Promise<Record<string, string>[]> {
+  gameRows ??= Promise.all(SOUND_INFO.map((n) => w3.game.readText(`UI\\SoundInfo\\${n}.slk`).catch(() => ""))).then((t) => t.flatMap((x) => parseSlk(x)));
+  gameRows.catch(() => { gameRows = null; });
+  return gameRows;
+}
+
+/** The rows of the sound tables the map brings itself (they replace the game's file of that name, or add labels). A
+ *  table that can't be read adds nothing. Not kept: the map's files change. */
+export async function mapSoundRows(w3: W3Api): Promise<Record<string, string>[]> {
+  const rows: Record<string, string>[] = [];
+  for (const archive of mapSoundTables(w3.workspace.files().map((f) => f.path))) {
+    const bytes = await readImported(w3, archive).catch(() => null);
+    if (bytes) rows.push(...parseSlk(new TextDecoder().decode(bytes)));
+  }
+  return rows;
+}
+
 /** Plays sound labels one at a time; `stop` silences it. */
-export function soundPlayer(w3: W3Api) {
+export function soundPlayer(w3: W3Api, random: () => number = Math.random) {
   let audio: HTMLAudioElement | null = null, url: string | null = null;
-  let tables: Promise<Map<string, string>> | null = null;
   const stop = () => {
     audio?.pause();
     audio = null;
@@ -96,12 +115,23 @@ export function soundPlayer(w3: W3Api) {
   };
   const play = async (label: string) => {
     stop();
-    tables ??= Promise.all(SOUND_INFO.map((n) => w3.game.readText(`UI\\SoundInfo\\${n}.slk`).catch(() => ""))).then((t) => labelFiles(t.flatMap((x) => parseSlk(x))));
-    const file = (await tables).get(label);
-    if (!file) throw new Error(`${label} has no sound file.`);
-    const path = storedSound(file, await loadGameFiles(w3));
-    if (!path) throw new Error(`${file} isn't in the game's files.`);
-    const bytes = await w3.game.read(path, { shared: true });
+    // The map's rows first: its table of a label wins over the game's.
+    const files = labelFiles([...await mapSoundRows(w3), ...await gameSoundRows(w3)]).get(label);
+    if (!files) throw new Error(`${label} has no sound file.`);
+    // A press plays any one of the label's variations.
+    const file = pickVariation(files, random);
+    let bytes: Uint8Array | null = null, path = file;
+    for (const ext of ["", ".wav", ".mp3", ".flac", ".ogg"]) {
+      const name = ext ? file.replace(/\.\w+$/, ext) : file;
+      bytes = await readImported(w3, name).catch(() => null);
+      if (bytes) { path = name; break; }
+    }
+    if (!bytes) {
+      const stored = storedSound(file, await loadGameFiles(w3));
+      if (!stored) throw new Error(`${file} isn't in the map's imports or the game's files.`);
+      path = stored;
+      bytes = await w3.game.read(stored, { shared: true });
+    }
     const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
     const type = ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac";
     url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
