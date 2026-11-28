@@ -204,7 +204,7 @@ export function editParam(ed: TriggerEditorHandle, type: string, current: Param,
       // A value already there that is doubtful says so when the tab opens.
       void showWarning();
       // A message the game shows gets the colour tools (the preview starts white, as the game's message text).
-      return [isMessageType(data, type) ? withColorTools(input, { defaultColor: "FFFFFF" }) : input, note, h("div.newmap-buttons", {}, h("button.primary", { onclick: () => void take() }, "OK"))];
+      return [isMessageType(data, type) ? withColorTools(input, { context: "dialogue" }) : input, note, h("div.newmap-buttons", {}, h("button.primary", { onclick: () => void take() }, "OK"))];
     } });
     const body = h("div.trig-dialog-body");
     const bar = h("div.picker-tabs");
