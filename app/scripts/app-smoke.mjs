@@ -533,6 +533,11 @@ async function terrainWiring(page, found) {
   const made = (await json("create_object", { kind: "units", base: "hfoo" })).id;
   const first = await json("place_objects", { objects: [{ id: made, x: 0, y: 0, player: 1 }], ignoreRoom: true }).catch((e) => ({ error: e.message }));
   if (first.placed !== 1 || first.skipped?.length) fail(`a unit made by create_object, placed at once: ${lit(first)}`);
+  // The dummy preset against the game's own tables: every field of it is a unit field there, and the unit is placeable.
+  const dummy = await json("create_object", { kind: "units", base: "hfoo", preset: "dummy" }).catch((e) => ({ error: e.message }));
+  if (dummy.set?.length !== 16) fail(`create_object's dummy preset set ${dummy.set?.length ?? 0} of its 16 fields: ${lit(dummy)}`);
+  const dummyPlaced = dummy.id && await json("place_objects", { objects: [{ id: dummy.id, x: 256, y: 0, player: 1 }], ignoreRoom: true }).catch((e) => ({ error: e.message }));
+  if (dummy.id && dummyPlaced?.placed !== 1) fail(`the dummy unit couldn't be placed: ${lit(dummyPlaced)}`);
 
   // A footprint changed in the object data is seen with the editor still open. A big building stands
   // in the way of a second one; once its footprint is made small, the second fits.
@@ -2069,7 +2074,8 @@ async function heightsUniform(page, found) {
 /** Three things of the terrain viewer that only the real app shows:
  *  - the Camera Objects layer draws a camera made in the Cameras tab before it is saved (the layer against itself off,
  *    and the file on disk still without it, show it's the unsaved one);
- *  - terrain_screenshot, in a project with two terrain files, takes the tab in front and doesn't switch to the other;
+ *  - terrain_screenshot, in a project with two terrain files, takes the tab in front and doesn't switch to the other,
+ *    and pictures the other behind it without bringing it to the front;
  *  - a click on an object without a model (drawn as the World Editor's checkered cube) selects it, as a selection box does. */
 async function terrainSelectCameras(page, found) {
   try {
@@ -2199,11 +2205,17 @@ async function terrainSelectCameras(page, found) {
   await settled(page);
   await k.tool("terrain_screenshot", { maxSize: 64 }).catch((e) => fail(e.message));
   if ((await active()) !== TXT) fail(`terrain_screenshot switched from the text terrain's tab to ${await active()}`);
-  // With file: the project's terrain (the binary copy outside map/ isn't one of its terrain files) comes to the front.
+  // With file: the project's terrain (the binary copy outside map/ isn't one of its terrain files), open behind the
+  // tab in front, is pictured where it is: the user's tab stays in front, and the other stays hidden.
   await page.evaluate(`w3.editors.open(${lit(BIN)}, "w3.terrainViewer")`);
   await until(`the editor of ${BIN} in front`, async () => (await active()) === BIN, 30000);
+  const onScreen = () => page.evaluate(`[...document.querySelectorAll("canvas")].filter((c) => c.getBoundingClientRect().right > 0 && c.clientWidth > 0).length`);
+  const before = await onScreen();
+  // (A tab that couldn't be laid out off screen refuses: "isn't visible".)
   await k.tool("terrain_screenshot", { maxSize: 64, file: TXT }).catch((e) => fail(`with file: ${e.message}`));
-  if ((await active()) !== TXT) fail(`terrain_screenshot of ${TXT} left ${await active()} in front`);
+  if ((await active()) !== BIN) fail(`terrain_screenshot of ${TXT} behind ${BIN} brought ${await active()} to the front`);
+  const after = await onScreen();
+  if (after !== before) fail(`after the picture of the tab behind, ${after} canvases are on screen, ${before} before`);
   const wrong = await k.tool("terrain_screenshot", { maxSize: 64, file: "map/war3map.j" }).then(() => null, (e) => e.message);
   if (!wrong || !/terrain files/.test(wrong)) fail(`terrain_screenshot of a file that isn't terrain: ${wrong ?? "a picture"}`);
   await page.evaluate(`w3.editors.closeAll()`);

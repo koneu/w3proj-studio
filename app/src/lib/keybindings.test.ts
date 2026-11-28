@@ -37,6 +37,9 @@ test("a key event's chord: Cmd is Ctrl, the number pad's digits, the arrows, Web
   assert.equal(eventChord(ev("8", { code: "Digit8" })), "8");
   assert.equal(eventChord(ev("ArrowUp", { code: "Numpad8" })), "up", "Num Lock off");
   assert.equal(eventChord(ev("+", { code: "NumpadAdd", shiftKey: true })), "+");
+  // The World Editor turns a selection with numpad / and *: the terrain view's "/" and "*" bindings take them.
+  assert.equal(eventChord(ev("/", { code: "NumpadDivide" })), "/");
+  assert.equal(eventChord(ev("*", { code: "NumpadMultiply" })), "*");
   assert.equal(eventChord(ev(" ", { code: "Space" })), "space");
   assert.equal(eventChord(ev("Unidentified", { code: "Tab", ctrlKey: true, shiftKey: true })), "ctrl+shift+tab");
   assert.equal(eventChord(ev("Unidentified", { code: "NumpadAdd", ctrlKey: true, altKey: true })), "ctrl+alt++");

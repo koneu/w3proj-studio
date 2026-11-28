@@ -206,12 +206,18 @@ pub struct Manifest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveSettings {
     pub sector_size_shift: u16,
+    /// The hash table size of the map this was unpacked from: pack makes its table at least this big, so the packed
+    /// map is about the size the World Editor's save was (a table holds 16 bytes a slot; the editor's are often far
+    /// bigger than the files need). Without it the table is the smallest that fits the files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash_table_size: Option<u32>,
 }
 
 impl Default for ArchiveSettings {
     fn default() -> Self {
         ArchiveSettings {
             sector_size_shift: 3,
+            hash_table_size: None,
         }
     }
 }
@@ -449,7 +455,12 @@ pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> E
     }
 
     let prefix = archive.prefix();
-    finish(files, unnamed, report, prefix, archive.header().sector_size_shift, codecs, extra)
+    let settings = ArchiveSettings {
+        sector_size_shift: archive.header().sector_size_shift,
+        // A protector's made-up size (not a power of two, or absurd) isn't kept.
+        hash_table_size: Some(archive.header().hash_table_entries).filter(|n| n.is_power_of_two() && *n <= 1 << 20),
+    };
+    finish(files, unnamed, report, prefix, settings, codecs, extra)
 }
 
 /// One named file of a map into the project's files, through the first codec that reads it back
@@ -584,7 +595,7 @@ fn finish(
     unnamed: BTreeMap<String, Vec<u8>>,
     mut report: UnpackReport,
     prefix: &[u8],
-    sector_size_shift: u16,
+    archive: ArchiveSettings,
     codecs: &Registry,
     extra: &[String],
 ) -> Extracted {
@@ -648,7 +659,7 @@ fn finish(
     let manifest = Manifest {
         format: FORMAT_VERSION,
         map: header,
-        archive: ArchiveSettings { sector_size_shift },
+        archive,
         pack: PackSettings { output: None, raw },
     };
     Extracted {
@@ -705,8 +716,7 @@ pub fn extract_dir(dir: &Path, codecs: &Registry) -> Result<Extracted> {
             Err(e) => report.errors.push((name, e.to_string())),
         }
     }
-    let shift = ArchiveSettings::default().sector_size_shift;
-    Ok(finish(files, BTreeMap::new(), report, &[], shift, codecs, &[]))
+    Ok(finish(files, BTreeMap::new(), report, &[], ArchiveSettings::default(), codecs, &[]))
 }
 
 fn is_map_name(name: &str) -> bool {
@@ -1451,6 +1461,7 @@ pub fn build_archive(manifest: &Manifest, prefix: &[u8], files: BTreeMap<String,
 pub fn build_archive_with(manifest: &Manifest, prefix: &[u8], files: BTreeMap<String, Vec<u8>>, attributes: bool) -> Result<Vec<u8>> {
     let mut builder = ArchiveBuilder::new(WriteOptions {
         sector_size_shift: manifest.archive.sector_size_shift,
+        min_hash_table_size: manifest.archive.hash_table_size.unwrap_or(WriteOptions::default().min_hash_table_size),
         attributes,
         ..WriteOptions::default()
     });
@@ -2189,6 +2200,31 @@ mod tests {
         b.add("war3map.j", b"function main takes nothing returns nothing\nendfunction\n".to_vec());
         let bytes = b.write(b"HM3W\0\0\0\0").unwrap();
         Archive::from_bytes(bytes).unwrap()
+    }
+
+    #[test]
+    fn pack_keeps_the_hash_table_size_of_the_map_it_was_unpacked_from() {
+        let codecs = Registry::with_formats(&[]).unwrap();
+        let mut b = ArchiveBuilder::new(WriteOptions { min_hash_table_size: 1024, ..WriteOptions::default() });
+        b.add("war3map.j", b"function main takes nothing returns nothing\nendfunction\n".to_vec());
+        let ar = Archive::from_bytes(b.write(b"").unwrap()).unwrap();
+        assert_eq!(ar.header().hash_table_entries, 1024);
+        let mut ex = extract_with(&ar, &codecs, &[]);
+        assert_eq!(ex.manifest.archive.hash_table_size, Some(1024));
+        let kept = Archive::from_bytes(pack_extracted(&ex, &codecs).unwrap()).unwrap();
+        assert_eq!(kept.header().hash_table_entries, 1024);
+        // The key taken out of w3proj.toml: the smallest table that fits.
+        ex.manifest.archive.hash_table_size = None;
+        let small = Archive::from_bytes(pack_extracted(&ex, &codecs).unwrap()).unwrap();
+        assert_eq!(small.header().hash_table_entries, 16);
+        // Written to and read back from w3proj.toml.
+        let text = toml::to_string(&ex.manifest.archive).unwrap();
+        assert!(!text.contains("hash_table_size"), "{text}");
+        ex.manifest.archive.hash_table_size = Some(1024);
+        let text = toml::to_string(&ex.manifest.archive).unwrap();
+        assert!(text.contains("hash_table_size = 1024"), "{text}");
+        let back: ArchiveSettings = toml::from_str(&text).unwrap();
+        assert_eq!(back.hash_table_size, Some(1024));
     }
 
     #[test]

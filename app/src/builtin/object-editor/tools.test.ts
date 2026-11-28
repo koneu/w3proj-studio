@@ -109,6 +109,17 @@ test("in a campaign project the tools work on war3campaign.*, never war3map.*", 
   assert.equal(Object.keys(p.files).some((f) => /war3map\.w3u/.test(f)), false, "no war3map.w3u written in the campaign");
 });
 
+test("create_object's dummy preset sets the game's dummy-unit values the base has, and is for units only", async () => {
+  const p = project(CAMP, campaignFiles());
+  const made = await p.call("create_object", { kind: "units", base: "hfoo", preset: "dummy" }) as { id: string; set: { field: string; value: unknown }[] };
+  // The made-up tables know uabi of the preset's fields: Locust only.
+  assert.deepEqual(made.set.map((f) => [f.field, f.value]), [["uabi", "Aloc"]]);
+  const o = p.doc("map/war3campaign.w3u.json").custom.find((c: { id: string }) => c.id === made.id);
+  assert.deepEqual(o.mods.find((m: { field: string }) => m.field === "uabi").value, "Aloc");
+  await assert.rejects(p.call("create_object", { kind: "items", base: "hfoo", preset: "dummy" }), /for units/);
+  await assert.rejects(p.call("create_object", { kind: "units", base: "hfoo", preset: "ghost" }), /isn't known/);
+});
+
 test("in a chapter map the campaign's objects are listed and shown, marked as the campaign's", async () => {
   const p = project(CHAPTER, campaignFiles({ [`${CHAPTER}/map/war3map.w3u.json`]: objects([{ id: "h000", base: "hbar", mods: [] }]) }));
   const listed = await p.call("list_objects", { kind: "units" }) as { items: { id: string; name: string; campaign?: boolean }[] };

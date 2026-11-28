@@ -203,6 +203,25 @@ test("the natural: on foot, on the level, forward", () => {
   assert.ok(checkMelee(high).findings.some((x) => x.rule === "natural" && /another cliff level/.test(x.message)));
 });
 
+test("a team map's natural is held against the game's team maps, not the 1v1 ladder", () => {
+  const route = (from: number, to: Point, length: number) => ({ name: "To a mine", points: [] as Point[], from, to, length });
+  // Four starts: two more on the other axis.
+  const team = (routes: ReturnType<typeof route>[]) => {
+    const f = map([unit("sloc", 0, 5000, { player: 2, acquisition: 0, drops: false }), unit("sloc", 0, -5000, { player: 3, acquisition: 0, drops: false })]);
+    return { ...f, routes };
+  };
+  const naturals = (f: MeleeFacts) => checkMelee(f).findings.filter((x) => x.rule === "natural").map((x) => x.message);
+  // 3,500 to walk, 1.5 times the straight line: fine on a team map, both warned on a 1v1 ladder map.
+  const fine = team([route(0, [-5000, 2333], 3500)]);
+  assert.deepEqual(naturals(fine), []);
+  assert.ok(naturals({ ...map(), routes: [route(0, [-5000, 2333], 3500)] }).some((m) => /winds/.test(m)));
+  const short = naturals(team([route(0, [-5000, 2650], 2650)]));
+  assert.ok(short.some((m) => /2650 to walk.*team maps 9 in 10 starts have 3,700 to 7,000/.test(m)), short.join(" | "));
+  assert.ok(!short.some((m) => /Ladder/.test(m)));
+  const winding = naturals(team([route(0, [-5000, 2000], 4500)]));
+  assert.ok(winding.some((m) => /winds: 2\.25.*up to 1\.75/.test(m)), winding.join(" | "));
+});
+
 test("a base above the usual ground is worth a reason", () => {
   const f = { ...map(), levelAt: () => 4, commonLevel: 2 };
   assert.ok(checkMelee(f).findings.some((x) => x.rule === "base height" && x.severity === "warning"));

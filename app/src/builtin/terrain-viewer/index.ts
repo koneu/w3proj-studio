@@ -125,6 +125,7 @@ import { beginResize, resizeHistory, settleWithin } from "../../lib/terrain/resi
 import { withAllSubterrainsOpen } from "../../lib/terrain/openall";
 import { PendingWork } from "../../lib/settle";
 import { cameraBounds, camerasAfterResize, applyResizePathing, doodadStays, infoAfterResize, planPathingOverrides, playableSize, resizeGrid, resizedCameraZoom, resizeProblem, resizeSpecials, resizeTerrain, startAfterResize, unitHalf, unitStays, worldRect, type Sides } from "../../lib/terrain/resize";
+import { layOutOffscreen } from "./picturetarget";
 
 /** Failures already shown, by message: one cause that fails many small reads is said once. */
 const reported = new Set<string>();
@@ -790,25 +791,39 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (edge && !inArea(x, y, edge)) (entry as Placed & { flags?: number }).flags = ((entry as Placed & { flags?: number }).flags ?? 2) | OUTSIDE_PLAYABLE;
   };
 
+  /** terrain_screenshot's picture of an editor that is there. */
+  const terrainPicture = async (editor: OpenedEditor, args: Record<string, unknown>, hide: ReturnType<typeof hiddenInPicture>) => {
+    const area = await readArea(w3, args);
+    const size = typeof args.maxSize === "number" && args.maxSize > 0 ? args.maxSize : 1280;
+    const angle = args.view === "angled" || args.view === "low" ? args.view : "top";
+    let colors = null;
+    if (args.overlay === "heights") colors = heightColors(editor.handle.terrain);
+    if (args.overlay === "pathing") {
+      const [pathing, standing, destructables] = await Promise.all([editor.handle.pathing(), editor.handle.objects.standing(), editor.handle.objects.destructables()]);
+      colors = { rgba: pathingColors(pathing.cells, standing, destructables), width: pathing.width, height: pathing.height };
+    }
+    const data = await editor.screenshot(size, area, angle, colors, hide);
+    const image = { type: "image", data, mimeType: "image/png" };
+    return area ? [image, { type: "text", text: `Shows ${area.name ?? "the area"} (x ${area.left} to ${area.right}, y ${area.bottom} to ${area.top}), outlined, with north up.` }] : image;
+  };
+
   ctx.subscriptions.push(
     w3.mcp.registerTool("terrain_screenshot", async (args) => {
       const hide = hiddenInPicture(args.hide);
-      // A project can have two terrain files: the picture is of the one asked for, else the one in front, never a hidden tab.
+      // A project can have two terrain files: the picture is of the one asked for, else the one in front, else an open one.
       const project = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
       const path = pictureTarget(args.file, w3.editors.activePath(), TERRAIN_PATHS.filter((p) => project.has(p)), (p) => !!editorOf(p));
-      const editor = await liveEditor("edit", path ?? undefined);
-      const area = await readArea(w3, args);
-      const size = typeof args.maxSize === "number" && args.maxSize > 0 ? args.maxSize : 1280;
-      const angle = args.view === "angled" || args.view === "low" ? args.view : "top";
-      let colors = null;
-      if (args.overlay === "heights") colors = heightColors(editor.handle.terrain);
-      if (args.overlay === "pathing") {
-        const [pathing, standing, destructables] = await Promise.all([editor.handle.pathing(), editor.handle.objects.standing(), editor.handle.objects.destructables()]);
-        colors = { rgba: pathingColors(pathing.cells, standing, destructables), width: pathing.width, height: pathing.height };
+      // An open terrain tab is pictured where it is, behind the user's tab if need be; one that has to be opened
+      // first comes to the front for that, and the tab the user had in front is shown again after.
+      const front = w3.editors.activePath();
+      const open = path ? editorOf(path) : null;
+      if (open) await open.ready();
+      const editor = open ?? await liveEditor("edit", path ?? undefined);
+      try {
+        return await terrainPicture(editor, args, hide);
+      } finally {
+        if (front && w3.editors.activePath() !== front && w3.editors.openPaths().includes(front)) await w3.editors.open(front);
       }
-      const data = await editor.screenshot(size, area, angle, colors, hide);
-      const image = { type: "image", data, mimeType: "image/png" };
-      return area ? [image, { type: "text", text: `Shows ${area.name ?? "the area"} (x ${area.left} to ${area.right}, y ${area.bottom} to ${area.top}), outlined, with north up.` }] : image;
     }),
     w3.mcp.registerTool("replace_objects", async (args) => {
       const swaps = args.swaps as Record<string, string> | undefined;
@@ -6837,7 +6852,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           ]);
           clearTimeout(timer);
           if (!inTime) void w3.window.showWarning(`Some models or textures were still loading after ${PICTURE_WAIT_MS / 1000} seconds: the terrain picture leaves them out.`);
-          if (!canvas.clientWidth) throw new Error("The terrain editor isn't visible.");
+          // A tab behind another one is laid out off screen for the picture, at the editor area's size: the user's tab
+          // stays in front.
+          const unhide = layOutOffscreen(canvas);
+          try {
+            if (!canvas.clientWidth) throw new Error("The terrain editor isn't visible.");
+            return pictureNow(area, angle, colors, hide, size);
+          } finally {
+            unhide();
+          }
+        };
+        const pictureNow = (area: Area | null, angle: ViewAngle, colors: { rgba: Uint8Array; width: number; height: number } | null, hide: ReturnType<typeof hiddenInPicture>, size: number) => {
           if (glDead) throw new Error("The terrain editor's 3D view stopped (the graphics device was reset): save, then open the editor again.");
           const before = handle.view();
           if (area) {

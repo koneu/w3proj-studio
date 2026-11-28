@@ -18,6 +18,7 @@ import { triggerRefs } from "../../lib/triggers/refs";
 import { parseTriggerData } from "../../lib/triggers/triggerdata";
 import { textTriggers, type CustomTextFile, type TriggerFile } from "../../lib/triggers/wtg";
 import { readTriggerFiles, TRIGGERS_ROOT, wtgPath } from "../../lib/triggers/project";
+import { dummyFieldsFor, type DummyField } from "./dummyunit";
 import { addCustomObject, fieldLevel, fieldValue, NEGATIVE_REALS_SETTING, objectToEdit, rawOnlySkin, removeObject, setObjectField, type EditFile } from "./objectedit";
 import { changedFields, gameFields, gameObjectList, mapObjectList, modelPacks, OBJECT_KINDS, objectName, type MapObject, type MapObjects } from "./objectinfo";
 import { campaignObjects, stripColors } from "./service";
@@ -276,8 +277,11 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
       });
       return changed ? `Changed ${list.length} field${list.length === 1 ? "" : "s"} of ${String(id)}.` : "It already had those values.";
     }),
-    w3.mcp.registerTool("create_object", async ({ kind, base, name }) => {
+    w3.mcp.registerTool("create_object", async ({ kind, base, name, preset }) => {
+      if (preset !== undefined && preset !== "dummy") throw new Error(`preset "${String(preset)}" isn't known: the one there is "dummy".`);
+      if (preset === "dummy" && kind !== "units") throw new Error("The dummy preset is for units.");
       let made = "";
+      let presetSet: DummyField[] = [];
       const prefix = objectPrefix(w3);
       await editObjects(`Create an object from ${String(base)}`, kind, async (file, ext, data, campaign) => {
         const from = String(base);
@@ -302,8 +306,17 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
           const f = data.fieldsFor(from).find((x) => /nam$/.test(x.id) && x.valueType === "string");
           if (f) setObjectField(o, ext, f, f.repeat > 0 ? 1 : 0, name, undefined);
         }
+        if (preset === "dummy") {
+          const fields = new Map(data.fieldsFor(from).map((f) => [f.id, f]));
+          presetSet = dummyFieldsFor(new Set(fields.keys())).set;
+          for (const d of presetSet) {
+            const f = fields.get(d.field)!;
+            const at = f.repeat > 0 ? 1 : 0;
+            setObjectField(o, ext, f, at, fieldValue(f, d.value), data.defaultValue(from, f, at));
+          }
+        }
       });
-      return { id: made };
+      return presetSet.length ? { id: made, set: presetSet.map((d) => ({ field: d.field, value: d.value, why: d.why })) } : { id: made };
     }),
     w3.mcp.registerTool("delete_object", async ({ kind, id }) => {
       const prefix = objectPrefix(w3), root = w3.workspace.project()?.root;

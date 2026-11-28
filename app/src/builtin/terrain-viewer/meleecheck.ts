@@ -102,6 +102,15 @@ const OPEN_GROUND = [8, 36] as const;
  *  over the game's 34 two-player maps. */
 const TREES_PLAYABLE = 800;
 /** How much walks to a mine may differ between starts. */
+/** The natural on team maps (more than two starts): every start of the game's own 4-, 6- and 8-player melee maps
+ *  (164 maps, 972 starts, measured 2026-11-28 with this check; numbers only). Warned past the 5th and 95th
+ *  percentile; the text gives the middle 80 %. */
+const TEAM_NATURAL = {
+  warnWalk: [3250, 7600] as const,
+  walkText: "On the game's team maps 9 in 10 starts have 3,700 to 7,000.",
+  warnWinding: 2.0,
+  windingText: "On the game's team maps 9 in 10 starts have up to 1.75.",
+};
 const WALK_GAP = 400;
 /** Real maps are symmetric to within about this. */
 const FAIR = 300;
@@ -192,6 +201,8 @@ export function checkMelee(f: MeleeFacts) {
       nearestCamp: field.length ? Math.round(near(s, field.map((c) => c.centre))) : null,
       nearestTree: f.trees.length ? treeNear : null,
       treesWithin1000: f.trees.filter((t) => dist(t, s) < 1000).length,
+      /** The way to the natural (the nearest mine walked to), on foot and in a straight line; null without one. */
+      natural: null as { walk: number; straight: number } | null,
     };
   });
 
@@ -303,8 +314,12 @@ export function checkMelee(f: MeleeFacts) {
     const near = f.routes.filter((r) => r.from === i && r.to && r.length !== undefined).sort((a, b) => (a.length as number) - (b.length as number))[0];
     if (!near?.to || near.length === undefined) return;
     const straight = dist(s, near.to), walk = near.length;
-    if (walk < 3300 || walk > 7000) add("natural", "warning", `The natural is ${Math.round(walk)} to walk from the start. Ladder maps have 3,900 to 6,500.`, near.to);
-    if (walk / straight > 1.25) add("natural", "warning", `The way to the natural winds: ${(walk / straight).toFixed(2)} times the straight line. On ladder maps it's 1.02 to 1.10.`, near.to);
+    perStart[i].natural = { walk: Math.round(walk), straight: Math.round(straight) };
+    // Team maps (more than two starts) by their own measure: the game's are far less alike than the 1v1 ladder's.
+    const team = starts.length > 2;
+    const [shortest, longest] = team ? TEAM_NATURAL.warnWalk : [3300, 7000];
+    if (walk < shortest || walk > longest) add("natural", "warning", `The natural is ${Math.round(walk)} to walk from the start. ${team ? TEAM_NATURAL.walkText : "Ladder maps have 3,900 to 6,500."}`, near.to);
+    if (walk / straight > (team ? TEAM_NATURAL.warnWinding : 1.25)) add("natural", "warning", `The way to the natural winds: ${(walk / straight).toFixed(2)} times the straight line. ${team ? TEAM_NATURAL.windingText : "On ladder maps it's 1.02 to 1.10."}`, near.to);
     if (f.levelAt && f.levelAt(s[0], s[1]) !== f.levelAt(near.to[0], near.to[1])) add("natural", "warning", "The natural is on another cliff level than its base. On all six ladder maps it's the same.", near.to);
     if (starts.length === 2) {
       const enemy = starts[1 - i], toward = Math.atan2(enemy[1] - s[1], enemy[0] - s[0]), to = Math.atan2(near.to[1] - s[1], near.to[0] - s[0]);

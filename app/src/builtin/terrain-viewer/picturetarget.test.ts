@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pictureTarget } from "./picturetarget";
+import { layOutOffscreen, pictureTarget, type Box } from "./picturetarget";
 
 const BOTH = ["map/war3map.w3e", "map/war3map.w3e.txt"];
 const open = (...paths: string[]) => (p: string) => paths.includes(p);
@@ -24,4 +24,20 @@ test("pictureTarget: the file asked for wins; one that isn't a terrain file of t
   assert.throws(() => pictureTarget("map/war3map.w3e.txt", null, ["map/war3map.w3e"], open()), /terrain files: map\/war3map\.w3e\./);
   assert.throws(() => pictureTarget("map/war3map.j", null, BOTH, open()), /terrain files/);
   assert.throws(() => pictureTarget(3, null, BOTH, open()), /terrain files/);
+});
+
+test("a tab behind another is laid out off screen at its area's size for the picture, then put back", () => {
+  const area: Box = { hidden: false, parentElement: null, clientWidth: 900, clientHeight: 600, style: { cssText: "" } };
+  const tab: Box = { hidden: true, parentElement: area, clientWidth: 0, clientHeight: 0, style: { cssText: "color: red" } };
+  const canvas: Box = { hidden: false, parentElement: { hidden: false, parentElement: tab, clientWidth: 0, clientHeight: 0, style: { cssText: "" } }, clientWidth: 0, clientHeight: 0, style: { cssText: "" } };
+  const back = layOutOffscreen(canvas);
+  assert.equal(tab.hidden, false);
+  assert.match(tab.style.cssText, /^color: red;position:fixed;left:-1900px;top:0;width:900px;height:600px/);
+  back();
+  assert.equal(tab.hidden, true);
+  assert.equal(tab.style.cssText, "color: red");
+  // On screen: nothing to do.
+  const shown: Box = { hidden: false, parentElement: area, clientWidth: 900, clientHeight: 600, style: { cssText: "" } };
+  layOutOffscreen(shown)();
+  assert.equal(shown.style.cssText, "");
 });
