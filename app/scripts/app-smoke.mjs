@@ -16775,6 +16775,63 @@ async function terrainModelTexture(page, found) {
   }
 }
 
+/** The model viewer reads a model's textures in the open map's tileset (some are the tileset's own, `_Tilesets/<letter>.w3mod`):
+ *  the Waterfall's WaterFallBig texture in a project of tileset A is read with "A" and is not the file read for no tileset. The control:
+ *  the same project with tileset L (which has no own copy) reads it with "L". */
+async function modelViewerTileset(page, found) {
+  const fail = (what) => found.push(`model viewer tileset: ${what}`);
+  if (!game) { fail("needs W3PROJ_GAME"); return; }
+  const original = (await page.evaluate(`w3.settings.inspect("game.graphicsMode").user`)) ?? undefined;
+  const model = "map/war3mapImported/waterfall.mdx", water = "ReplaceableTextures/Water/War3_WaterFallBig_Diff_0000.dds";
+  const run = async (letter) => {
+    const dir = join(work, `model-viewer-tileset-${letter}`);
+    rmSync(dir, { recursive: true, force: true });
+    cpSync(FIXTURE, dir, { recursive: true });
+    const w3e = join(dir, "map", "war3map.w3e.txt");
+    writeFileSync(w3e, readMapFile(w3e, "utf8").replace(/^tileset \w/m, `tileset ${letter}`));
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(dir)}); })()`);
+    await until("the project", () => page.evaluate(`w3.workspace.project()?.root === ${lit(dir)}`));
+    await page.evaluate(`w3Workbench.game.reload()`);
+    await page.evaluate(`(async () => { const b = await w3Workbench.game.read("Doodads/Terrain/CliffDoodad/Waterfall/Waterfall.mdx"); await w3.workspace.writeBytes(${lit(model)}, b); await w3.workspace.refresh(); })()`);
+    await page.evaluate(`(() => {
+      const g = w3Workbench.game;
+      delete g.read;
+      const orig = g.read;
+      window.__tsLog = [];
+      g.read = function (p, ts, ...a) {
+        const r = orig.call(this, p, ts, ...a);
+        r.then(() => window.__tsLog.push([p, ts ?? null, 1]), () => window.__tsLog.push([p, ts ?? null, 0]));
+        return r;
+      };
+    })()`);
+    await page.evaluate(`w3.editors.open(${lit(model)}, "w3.modelViewer")`);
+    const dots = (c) => page.evaluate(`document.querySelectorAll(".model-list .model-dot${c}").length`);
+    await until("the model viewer's texture list", async () => (await dots("")) > 0 && (await dots(".pending")) === 0, 30000)
+      .catch(() => fail(`tileset ${letter}: the textures didn't finish loading`));
+    const all = await page.evaluate(`window.__tsLog.filter(([p]) => /waterfallbig_diff_0000/i.test(p))`);
+    if (process.env.W3_DEBUG_TS) console.log(letter, JSON.stringify(all), await page.evaluate(`document.querySelector(".model-list")?.innerText`));
+    return page.evaluate(`window.__tsLog.filter(([p, , ok]) => ok && /waterfallbig_diff_0000/i.test(p)).map(([p, ts]) => ts)`);
+  };
+  try {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "hd")`);
+    const a = await run("A");
+    if (!a.length || a.some((t) => t !== "A")) fail(`tileset A: the WaterFallBig texture was read with ${JSON.stringify(a)}, not "A"`);
+    // The tileset's file is another file than the one read for no tileset (or none is stored for no tileset).
+    const differs = await page.evaluate(`(async () => {
+      const g = w3Workbench.game, path = ${lit(water)};
+      const own = await g.read(path, "A"), plain = await g.read(path).catch(() => null);
+      return !plain || own.length !== plain.length || own.some((v, i) => v !== plain[i]);
+    })()`);
+    if (!differs) fail("the WaterFallBig texture of tileset A is the same file as the one read for no tileset: the step proves nothing");
+    const l = await run("L");
+    if (!l.length || l.some((t) => t !== "L")) fail(`control, tileset L: the WaterFallBig texture was read with ${JSON.stringify(l)}, not "L"`);
+  } finally {
+    await page.evaluate(`delete w3Workbench.game.read`);
+    await page.evaluate(`w3.settings.set("game.graphicsMode", ${lit(original)})`);
+    await page.evaluate(`w3.editors.closeAll()`);
+  }
+}
+
 /** Convert to a Classic model refuses a model that fails the Classic check (classiccheck.ts, run page-side in the built
  *  app): the game's model is served without its geosets, nothing is written. The control: served as it is, the same
  *  conversion goes through. */
@@ -21843,6 +21900,7 @@ async function run() {
         techtreeRandomLevels,
         terrainLayoutEditor,
         terrainModelTexture,
+        modelViewerTileset,
         terrainSelectCameras,
         terrainSettingsEdit,
         terrainTabKeys,
@@ -22161,6 +22219,7 @@ const CHECKS = [
   [modelViewerTextures, "model viewer textures"],
   [shadowTextureOrder, "shadow texture order"],
   [terrainModelTexture, "terrain model texture"],
+  [modelViewerTileset, "model viewer tileset"],
   [classicRefusal, "classic refusal"],
   [objectCopy, "object copy"],
   [verify3Steps, "verify 3 steps"],
