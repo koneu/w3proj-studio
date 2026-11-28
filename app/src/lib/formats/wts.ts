@@ -401,6 +401,24 @@ export function appendStrings(text: string, blocks: readonly NewString[], eol: s
   return out;
 }
 
+/** war3map.wts with the comments of the blocks in `comments` replaced: a block's `//` lines between its STRING line and
+ *  its `{` give way to the one comment given (`// comment`), or to none for null. The header's number keeps its
+ *  digits; the text and everything else stays byte for byte. */
+export function setStringComments(text: string, comments: ReadonlyMap<number, string | null>, eol: string): string {
+  if (!comments.size) return text;
+  let out = "", at = 0;
+  for (const b of scan(text)) {
+    if (!comments.has(b.num)) continue;
+    const brace = text.lastIndexOf("{", b.head.end - 1);
+    const comment = comments.get(b.num);
+    const head = `${text.slice(b.head.at, b.head.digitsEnd)}${eol}${comment ? `// ${comment}${eol}` : ""}`;
+    if (text.slice(b.head.at, brace) === head) continue;
+    out += text.slice(at, b.head.at) + head;
+    at = brace;
+  }
+  return out + text.slice(at);
+}
+
 /** war3map.wts without the blocks of `nums`: each goes from its STRING header up to the next header (or the end of the
  *  file), so the blank line after it goes too. Everything else stays byte for byte. */
 export function removeStrings(text: string, nums: ReadonlySet<number>): string {

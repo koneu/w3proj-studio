@@ -64,12 +64,22 @@ another tool, and both are played maps, so the game shows literal object texts.
 
 ## Studio's Move Texts against it
 
-`moveTexts` on the same input (input a's project): the same fields and order, new numbers after the highest, the
-comments. It differs in five things: (1) it never reuses a loaded string by text (h002's tip got 23, string 20 was
-dropped); (2) a reference stays the number it was, also where two fields share it (h001's ides stays 12); (3) it keeps
-a reused string's own comment; (4) fields stay in the file they were in (no move into the Skin files), and h003's main
-"Main Name" becomes a string of its own; (5) a reference the table lacks stays. None of these shows in the game: every
-field resolves to the same text.
+Since branch feat/movetexts-rest (2026-11-28) `moveTexts` does what the editor's save does with the object texts:
+strings claimed by text, the editor's comment on every claimed string, every moved field in the kind's Skin file (one
+made where the map has none; the main object stays, without the field), the Skin file's field where both have it, a
+reference the table lacks dropped from both files and not counted for the new numbers. Its war3map.wts for inputs a
+and b equals the editor's save byte for byte (`tests/fixtures/we-specs/object-texts-{a,b}.we.wts`, we-drive --mode sd
+on 2026-11-28; unit tests "input a/b of the World Editor test" in `lib/formats/movetexts.test.ts`); the Skin files hold
+the fields in the editor's order. What it still does its own way, unmeasured or on purpose:
+
+- a reference to a string an earlier drop recorded (`.w3proj/pruned-strings.json`) keeps that text (packing would put
+  the string back), as a new string;
+- a kind whose Skin file is kept raw (bytes, not the project's JSON) keeps its fields in the main file, as references;
+- the players' and forces' names: a reference stays (and holds its string); a literal takes an unclaimed string with
+  its text, else a new one (the editor's reuse there is not measured);
+- the triggers' StringExt literals always get new strings (as measured on 2026-11-13); the trigger folders are read
+  whatever their files' layout. A raw war3map.wtg (a project unpacked without the game's TriggerData.txt) is still
+  skipped with a note: it can only be read with that data, and the command's undoable edit writes text files only.
 
 ## Plain or TRIGSTR: what the difference is
 
@@ -89,5 +99,4 @@ that does the move on a copy was not built: the move is TypeScript (`lib/formats
 `localewts.ts` and the triggers' StringExt types from TriggerData.txt) and packing is Rust (`pack_bytes_with` reads the
 project folder; no way to hand it changed files). Either a Rust port of the move (a second copy to keep in step, as
 `crates/w3proj/src/wts.rs` is for pruning) or a headless task plus packing from a temporary copy (which breaks
-`is_chapter_project`, copies the imports, and needs Node and the game at pack time) would be needed, and neither gives
-the editor's bytes, as the five differences above show.
+`is_chapter_project`, copies the imports, and needs Node and the game at pack time) would be needed.

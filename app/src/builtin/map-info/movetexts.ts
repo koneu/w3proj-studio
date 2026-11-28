@@ -82,10 +82,10 @@ export async function moveTextsToStringTable(w3: W3Api): Promise<MoveTextsOutcom
       const doc = await readJson<TextObjectFile>(`${f.path}.json`);
       if (doc) objects.push({ path: `${f.path}.json`, kind: f.kind, skin: f.skin, doc });
     }
-    // The triggers: only with the game's parameter types, and only a file the codec's writer gives back as it is (so
-    // nothing but the moved texts changes in it).
-    // The trigger folders (map/triggers/) are read in one call; saved, only the files of the items whose texts moved
-    // change (the backend's plan writes no file whose content stays).
+    // The triggers: only with the game's parameter types. The trigger folders (map/triggers/) are read in one call,
+    // however their files are laid out; saved, only the files of the items whose texts moved change (the backend's plan
+    // writes no file whose content stays). A raw war3map.wtg stays as it is (listed in `raw`): it reads only with the
+    // game's TriggerData.txt, and this edit writes text files.
     let triggers: { path: string; doc: TriggerFile; data: TriggerData } | null = null;
     let layout: ProjectTriggers | null = null;
     triggersSkipped = undefined;
@@ -107,8 +107,10 @@ export async function moveTextsToStringTable(w3: W3Api): Promise<MoveTextsOutcom
     // Numbers an earlier drop took stay taken (a reference may come back); a record that can't be read stops here.
     const record = await readPrunedStrings(w3);
     if (w3.workspace.project()?.root !== root) throw new Error("The project changed meanwhile; nothing was changed.");
+    // A kind whose Skin file is kept raw gets no Skin file of the project's form next to it: its fields stay put.
+    const noSkin = new Set(objectFiles.filter((f) => f.skin && files.has(f.path.toLowerCase()) && !files.has(`${f.path}.json`.toLowerCase())).map((f) => f.kind));
     result = moveTexts({
-      wts, locales, info, objects, triggers, otherTexts: [], otherRefs, reserved: record.keys(),
+      wts, locales, info, objects, triggers, otherTexts: [], otherRefs, reserved: record.keys(), recorded: record, noSkin,
       describe: (kind, field) => {
         const f = data.get(kind)?.fieldById.get(field);
         return f && f.field && f.label ? { field: f.field, label: f.label } : undefined;

@@ -1,0 +1,70 @@
+﻿STRING 1
+{
+Player 1
+}
+
+STRING 2
+{
+Force 1
+}
+
+STRING 7
+// Units: h006 (Six), Tip (Tooltip - Basic)
+{
+Existing Tip
+}
+
+STRING 8
+// Units: h008 (Twice), Name (Name)
+{
+Twice
+}
+
+STRING 15
+// Units: h008 (Twice), Tip (Tooltip - Basic)
+{
+Twice
+}
+
+STRING 16
+// Units: h005 (Five), Name (Name)
+{
+Five
+}
+
+STRING 17
+// Units: h004 (Four), Name (Name)
+{
+Four
+}
+
+STRING 18
+// Units: h006 (Six), Name (Name)
+{
+Six
+}
+
+STRING 19
+// Units: h007 (Seven), Name (Name)
+{
+Seven
+}
+
+STRING 20
+// Units: h007 (Seven), Tip (Tooltip - Basic)
+{
+Existing Tip
+}
+
+STRING 21
+// Units: h008 (Twice), Ubertip (Tooltip - Extended)
+{
+Twice
+}
+
+STRING 22
+// Items: I000 (Player 1), Name (Name)
+{
+Player 1
+}
+

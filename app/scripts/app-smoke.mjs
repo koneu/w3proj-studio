@@ -15948,10 +15948,15 @@ async function moveTextsToTable(page, found) {
     const deWts = deBefore + weWts.slice(1);
     const de = readFileSync(join(dir, DE), "utf8");
     if (de !== deWts) fail(`the German table isn't its own strings and the new ones: ${lit(de.slice(0, 300))}`);
-    const values = (name) => Object.fromEntries(JSON.parse(readFileSync(file(name), "utf8")).custom[0].mods.map((m) => [m.field, m.value]));
+    // The moved fields in the kind's Skin file (made by the move, as the World Editor's save has them), the rest in the
+    // main file.
+    const values = (name) => Object.fromEntries(readMapJson(dir, name).custom[0].mods.map((m) => [m.field, m.value]));
     const u = values("war3map.w3u.json"), a = values("war3map.w3a.json");
-    if (u.unam !== "TRIGSTR_006" || u.uhot !== "TRIGSTR_010" || u.umdl !== "units\\human\\Footman\\Footman" || u.ua1p !== "ground,enemies") fail(`war3map.w3u after the move: ${lit(u)}`);
-    if (a.anam !== "TRIGSTR_011" || a.ansf !== "TRIGSTR_014" || a.atar !== "air,ground") fail(`war3map.w3a after the move: ${lit(a)}`);
+    const us = values("war3mapSkin.w3u.json"), as = values("war3mapSkin.w3a.json");
+    if (JSON.stringify(u) !== JSON.stringify({ umdl: "units\\human\\Footman\\Footman", ua1p: "ground,enemies" })) fail(`war3map.w3u after the move: ${lit(u)}`);
+    if (us.unam !== "TRIGSTR_006" || us.uhot !== "TRIGSTR_010" || "umdl" in us) fail(`war3mapSkin.w3u after the move: ${lit(us)}`);
+    if (JSON.stringify(a) !== JSON.stringify({ atar: "air,ground" })) fail(`war3map.w3a after the move: ${lit(a)}`);
+    if (as.anam !== "TRIGSTR_011" || as.ansf !== "TRIGSTR_014") fail(`war3mapSkin.w3a after the move: ${lit(as)}`);
     const infoAfter = JSON.parse(readFileSync(file("war3map.w3i.json"), "utf8"));
     if (infoAfter.players[0].name !== "TRIGSTR_003" || infoAfter.forces[0].name !== "TRIGSTR_004" || infoAfter.name !== info.name || infoAfter.author !== info.author) fail(`war3map.w3i after the move: ${lit([infoAfter.players[0].name, infoAfter.forces[0].name, infoAfter.name, infoAfter.author])}`);
     const files1 = snapshot(mapDir);
