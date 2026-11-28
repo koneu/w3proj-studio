@@ -43,7 +43,7 @@ import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, un
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
 import { loadSkins, ObjectLoader, objectsInRect, placement, readTypeModel, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type Placed, type Skin, type Stray } from "./objects";
 import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
-import { DEFAULT_EXPORT, exportMinimap, exportPicture, type ExportOptions, type ExportSource } from "./minimapexport";
+import { PANEL_EXPORT, exportMinimap, exportPicture, type ExportOptions, type ExportSource } from "./minimapexport";
 import { MINIMAP_SIZE, minimapFrame } from "./minimap";
 import { MinimapPanel, viewOutline } from "./minimappanel";
 import { buildMinimap, clearTileColors, iconKinds, minimapBase, minimapIconImage, minimapSettings, partialPicture } from "./minimapgen";
@@ -6456,8 +6456,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (!minimapPanel.shown) return;
           const seq = ++minimapSeq;
           const src = await exportSource();
-          // Units and icons on, as the panel always had them (Export Minimap's defaults have them off).
-          const rgba = await exportPicture(src, { ...DEFAULT_EXPORT, units: true, icons: true, size: MINIMAP_SIZE, playableOnly: true });
+          const rgba = await exportPicture(src, { ...PANEL_EXPORT, size: MINIMAP_SIZE });
           // A later refresh, or the panel turned off, wins.
           if (seq !== minimapSeq || !minimapPanel.shown) return;
           minimapMargins = src.base.margins;

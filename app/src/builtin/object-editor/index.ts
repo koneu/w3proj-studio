@@ -13,7 +13,7 @@ import { withColorTools } from "../../extensions/colortools";
 import { loadKind, nextFreeId, type FieldMeta, type KindData, type ValueType } from "../../lib/objects/metadata";
 import { pickBaseObject } from "./picker";
 import { campaignObjects, iconLoader, imageLoader, objectsService, soundLabels, stripColors } from "./service";
-import { findCampaign } from "../../lib/objects/campaign";
+import { findCampaign, readCampaignMisc } from "../../lib/objects/campaign";
 import { importedPathFor } from "../../lib/imports";
 import { joinPath } from "../../lib/paths";
 import { fieldSound, soundSets } from "./browse";
@@ -600,8 +600,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // A file that is there but can't be read isn't "no overrides": the game's defaults could be wrong for it.
           const map = listed ? await w3.workspace.readText(MAP_CONSTANTS).then((t) => ({ text: t }), () => null) : { text: null };
           const game = await Promise.all(GAME_CONSTANT_FILES.map((p) => w3.game.readText(p).catch(() => "")));
+          // A chapter map's campaign's constants sit under the map's; one that can't be found out or read is "unknown", like the map's.
+          const campaignText = await findCampaign(w3).then((c) => (c ? readCampaignMisc(w3, c) : null)).then((t) => ({ text: t }), () => null);
           if (closed || seq !== limitsRead) return;
-          const next = map ? readGameplayLimits(map.text, game) : {};
+          const next = map && campaignText ? readGameplayLimits(map.text, game, campaignText.text) : {};
           if (JSON.stringify(next) === JSON.stringify(gameplayLimits)) return;
           gameplayLimits = next;
           renderDetail();

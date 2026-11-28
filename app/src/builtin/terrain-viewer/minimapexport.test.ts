@@ -8,7 +8,7 @@ import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { parseW3e, type Terrain } from "../../lib/terrain/w3e";
 import { w3eFromText } from "../../lib/terrain/w3etext";
 import { renderMinimap, type MinimapInput, type Rgb } from "./minimap";
-import { DEFAULT_EXPORT, exportMinimap, exportPicture, pathingOverlay, type ExportOptions, type ExportSource } from "./minimapexport";
+import { DEFAULT_EXPORT, PANEL_EXPORT, exportMinimap, exportPicture, pathingOverlay, type ExportOptions, type ExportSource } from "./minimapexport";
 import { minimapObjects } from "./minimapgen";
 import type { Placed } from "./objects";
 import { fixturePath } from "../../lib/testhelpers/testutil";
@@ -156,6 +156,16 @@ test("Include Blight colours blighted ground in the tileset's blight colour", as
   assert.deepEqual(await west({}), [100, 200, 100], "off by default");
   const east = px(await exportPicture(s, opts({ size: 64, doodads: false, blight: true })), 64, 60, 32);
   assert.deepEqual(east, [100, 200, 100], "unblighted ground keeps its colour");
+});
+
+test("the minimap panel's options draw blight; Export Minimap's defaults don't", async () => {
+  const s = source();
+  s.terrain.corners.forEach((c, i) => { (c as { blight?: boolean }).blight = i % 17 < 8; });
+  s.base = { ...s.base, blightColor: [60, 50, 40] };
+  const west = (o: ExportOptions) => exportPicture(s, { ...o, size: 64, doodads: false }).then((p) => px(p, 64, 4, 32));
+  assert.deepEqual(await west(PANEL_EXPORT), [60, 50, 40], "the panel shows the blight");
+  assert.deepEqual(await west(DEFAULT_EXPORT), [100, 200, 100], "control: the export's default doesn't");
+  assert.ok(PANEL_EXPORT.units && PANEL_EXPORT.icons && PANEL_EXPORT.playableOnly, "units and icons stay on");
 });
 
 test("smoothing softens the edges", async () => {

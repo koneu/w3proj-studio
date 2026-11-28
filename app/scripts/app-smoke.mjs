@@ -17718,6 +17718,45 @@ async function placerAndCampaign(page, found) {
     // They have a model (the question mark), not an unknown id.
     const warns = await page.evaluate(`[...document.querySelectorAll(".model-warn")].map((e) => e.textContent).join(" | ")`);
     if (/[ui]DNR/.test(warns)) fail(`the random objects are reported: ${warns}`);
+    // The dialog's Own table (Use Custom Table): types from the object browser with their chances, placed as a random
+    // unit with its own table (what Unit Properties' Random Unit tab makes afterwards). Empty, it is refused (control).
+    {
+      await page.evaluate(`document.querySelector(".terrain-place-random").click()`);
+      await until("the Random dialog", () => page.evaluate(`!!document.querySelector(".random-dialog")`), 10000);
+      const dlg = (js) => page.evaluate(`(() => { const d = document.querySelector(".random-dialog"); ${js} })()`);
+      await dlg(`d.querySelector(".random-what").value = "unit"; d.querySelector(".random-what").dispatchEvent(new Event("change")); const r = d.querySelector(".random-by-table"); r.checked = true; r.dispatchEvent(new Event("change"));`);
+      await dlg(`d.querySelector(".newmap-buttons button.primary").click();`);
+      if (!(await page.evaluate(`!!document.querySelector(".random-dialog") && /at least one/.test(document.querySelector(".random-dialog .newmap-error")?.textContent ?? "")`))) fail("an empty own table was not refused in the Random dialog");
+      const addType = async (id) => {
+        await dlg(`d.querySelector(".random-add").click();`);
+        await until("the object browser for the table", () => page.evaluate(`document.querySelectorAll(".picker-rows > *").length > 5`), 20000);
+        // The browser opens under the dialog's overlay for a real click: typed and chosen through the page.
+        await page.evaluate(`(() => { const e = document.querySelector("input.picker-search"); e.value = ${lit(id)}; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+        const row = `[...document.querySelectorAll(".picker-rows > .picker-row")].find((r) => r.querySelector("code")?.textContent === ${lit(id)})`;
+        await until(`${id} in the browser`, () => page.evaluate(`!!${row}`), 10000);
+        await page.evaluate(`${row}.click()`);
+        await until("the table's line", () => page.evaluate(`!document.querySelector(".picker-overlay:not(.random-overlay)") && document.querySelectorAll(".random-dialog .random-chance").length > 0`), 10000);
+      };
+      try {
+        await addType("hfoo");
+        await dlg(`const c = d.querySelector(".random-chance"); c.value = "60"; c.dispatchEvent(new Event("change"));`);
+        await addType("hkni");
+        const shown = await page.evaluate(`[...document.querySelectorAll(".random-dialog .random-chance")].map((e) => e.value)`);
+        if (lit(shown) !== lit(["60", "40"])) fail(`the own table's chances are ${lit(shown)}, not 60 and 40 (the second takes what's left)`);
+        await dlg(`d.querySelector(".newmap-buttons button.primary").click();`);
+        await settled(page);
+        await click(256, -512);
+        await k.save();
+        const own = k.units().find((u) => u.id === "uDNR" && u.randomType === 2);
+        if (!own || lit(own.randomUnits.map((u) => [u.id, u.chance])) !== lit([["hfoo", 60], ["hkni", 40]])) fail(`the random unit with its own table: ${lit(own && [own.randomType, own.randomUnits])}`);
+        await page.evaluate(`w3.commands.execute("workbench.undo")`);
+        await settled(page);
+        await k.save();
+      } catch (e) {
+        fail(`own table in the Random dialog: ${e.message}`);
+        await page.evaluate(`document.querySelectorAll(".picker-overlay").forEach((e) => e.remove())`);
+      }
+    }
     // Cycle Random Groups: the group's lines, then the question mark again. The map opened on a random line (Auto Cycle
     // is on by default): go round to the question mark first.
     const normalise = async () => {
@@ -18035,6 +18074,22 @@ async function chapterObjects(page, found) {
       for (let i = 0; i < 3; i++) await tool("undo_last_edit").catch((e) => fail(`undo_last_edit (${i + 1} of 3) in the chapter: ${e.message}`));
       const left = JSON.parse(await tool("list_objects", { kind: "units" }).catch(() => JSON.stringify({ error: "list_objects failed" })));
       if (left.error || left.items?.some((o) => o.id === made)) fail(`after the three undos the chapter still lists the object made for the test: ${lit(left.error ?? made)}`);
+    }
+
+    // ---- the campaign's Gameplay Constants under the chapter's object facts: a hero level past the game's 10 ----
+    {
+      const tool = mcpTool(page);
+      const hero = () => tool("place_objects", { objects: [{ id: "Hpal", x: 128, y: 64, player: 1, properties: { level: 20 } }], ignoreRoom: true }).then((r) => ({ r }), (e) => ({ error: e.message }));
+      await page.evaluate(`w3.editors.closeAll()`);
+      await settled(page);
+      const without = await hero();
+      if (!without.error || !/level/i.test(without.error)) { fail(`a level 20 hero with no campaign constants (game maximum 10) wasn't refused for its level: ${lit(without)}`); if (!without.error) await tool("undo_last_edit").catch(() => {}); }
+      put(join(camp, "map", "war3campaignMisc.txt"), "[Misc]\r\nMaxHeroLevel=30\r\n");
+      await page.evaluate(`w3.editors.closeAll()`);
+      const withIt = await hero();
+      if (withIt.error) fail(`with the campaign's MaxHeroLevel=30 a level 20 hero was refused: ${withIt.error}`);
+      else await tool("undo_last_edit").catch((e) => fail(`undo of the level 20 hero: ${e.message}`));
+      rmSync(join(camp, "map", "war3campaignMisc.txt"), { force: true });
     }
 
     // ---- the chapter's Object Editor ----

@@ -75,3 +75,13 @@ test("an unknown constant says nothing; other fields have no such limit", () => 
   assert.equal(constantWarning("umvs", 9999, true, {}, lookup({})), null);
   assert.equal(constantWarning("ulev", 9999, true, LIMITS, lookup({})), null);
 });
+
+test("a chapter map's campaign Gameplay Constants sit between the map's and the game's", () => {
+  const camp = "[Misc]\nMaxUnitSpeed=450\nMinUnitSpeed=60\n";
+  const l = readGameplayLimits("[Misc]\nMaxUnitSpeed=500\n", GAME, camp);
+  assert.deepEqual(l.MaxUnitSpeed, { value: 500, from: "map" }, "the map's own wins");
+  assert.deepEqual(l.MinUnitSpeed, { value: 60, from: "campaign" });
+  assert.deepEqual(l.MaxBldgSpeed, { value: 400, from: "game" }, "what neither sets is the game's");
+  assert.equal(readGameplayLimits("", GAME, "[Misc]\nMaxUnitSpeed=fast\n").MaxUnitSpeed, undefined, "a campaign value that isn't a number leaves it unknown");
+  assert.deepEqual(readGameplayLimits(null, GAME, null).MinUnitSpeed, { value: 150, from: "game" }, "control: no campaign");
+});

@@ -123,3 +123,12 @@ test("a type changed in both war3map.w3u and war3mapSkin.w3u keeps the fields of
   assert.equal(m.get("h002")?.base, "hkni");
   assert.equal(main.get("h001")?.mods.has("umdl"), false, "the inputs aren't changed");
 });
+
+test("a chapter map's campaign constants sit between the map's and the game's", () => {
+  const game = "[Misc]\nMaxHeroLevel=10\nHeroAbilityLevelSkip=2\nStrHitPointBonus=25\nIntManaBonus=15\n";
+  const base = { maxHeroLevel: 10, levelSkip: 2, hpPerStr: 25, manaPerInt: 15 };
+  const camp = "[Misc]\nMaxHeroLevel=30\nHeroAbilityLevelSkip=3\n";
+  assert.deepEqual(heroConstants(game, null, camp), { ...base, maxHeroLevel: 30, levelSkip: 3 });
+  assert.deepEqual(heroConstants(game, "[Misc]\nMaxHeroLevel=25\n", camp), { ...base, maxHeroLevel: 25, levelSkip: 3 }, "the map's own wins");
+  assert.deepEqual(heroConstants(game, null, null), base, "control: no campaign");
+});
