@@ -5,10 +5,10 @@
 // items (Reforged, wtg type 32) are code that isn't a trigger ("Custom Script").
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
-import { CODE_EDITOR_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type TriggerEditorHandle, type TriggersService } from "../../extensions/services";
+import { CODE_EDITOR_SERVICE, JASS_ENV_SERVICE, TRIGGERS_SERVICE, type JassEnvService, type CodeEditorService, type TriggerEditorHandle, type TriggersService } from "../../extensions/services";
 import type { TriggerItem } from "../../lib/triggers/wtg";
 import { checkJass } from "../../lib/jass/check";
-import { gameJassEnv, mapJass, projectJassEnv } from "../../lib/jass/env";
+import { gameJassEnv, mapJassOf } from "../../lib/jass/env";
 import { readScriptFile } from "../../lib/script/guard";
 import { checkLua } from "../../lib/lua/check";
 import { mapLuaNames } from "../../lib/lua/env";
@@ -44,8 +44,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         el.append(box, hint);
         // Typing is committed after a pause (one undo step each) without redrawing the editor.
         // JASS is checked against the game's scripts and the map script's declarations
-        // (war3map.j as last generated; this trigger's own global may be newer).
-        const map = mapJass((p) => w3.game.readText(p), readScriptFile(w3.workspace, "map/war3map.j").catch(() => null), () => projectJassEnv(w3));
+        // (the map script as the open editors would generate it now: unsaved triggers, placed objects, regions).
+        const map = mapJassOf(async () => (await w3.services.get<JassEnvService>(JASS_ENV_SERVICE)).map());
         const own = `gg_trg_${ident(t.name)}`;
         // Lua names are checked against the game's API, war3map.lua as last generated (without it, e.g. a map
         // never built, names aren't judged: the triggers' functions would be missing) and the custom texts as the

@@ -481,6 +481,8 @@ export interface TriggersService {
   /** The open Trigger Editor's triggers and variables as it holds them now (unsaved changes included); null when
    *  none is open (the saved file is what there is then). The editor's own object: read it, don't change it. */
   liveTriggers(): import("../lib/triggers/wtg").TriggerFile | null;
+  /** The open Trigger Editor's custom texts (map header, one per text trigger) as it holds them now; null when none is open. A copy. */
+  liveCustom(): import("../lib/triggers/wtg").CustomTextFile | null;
   /** After every edit, undo and redo in the open Trigger Editor, and when it closes. */
   onDidEdit(listener: () => void): { dispose(): void };
   /** Objects renamed in another editor (`kind` "rct", "cam", …; `pairs` [old name, new name]) in the open Trigger
@@ -537,6 +539,10 @@ export interface CodeEditorService {
   /** Claims files for a language in the text editor: by file extension (".vj") or by content
    *  (a .j file written in vJASS). Applies to files opened afterwards; the first claim wins. */
   registerFileLanguage(language: FileLanguage): { dispose(): void };
+  /** The text an open text editor of the project file holds now (unsaved changes included); null when none is open. */
+  openText(path: string): string | null;
+  /** When the text of an open text editor changed (its path), and when one closes. */
+  onDidChangeText(listener: (path: string) => void): { dispose(): void };
 }
 export interface FileLanguage {
   id: string;
@@ -751,6 +757,19 @@ export interface ScriptLanguagesService {
 }
 
 export const SCRIPT_LANGUAGES_SERVICE = "w3.scriptLanguages";
+
+/** "w3.jassEnv", provided by Map Script: the names the editors' JASS checks and completion use, as live as the editors
+ *  are (unsaved triggers, placed objects, regions and cameras of the open editors; an open Scripts\common.j's text; a
+ *  chapter map's campaign's common.j). Rebuilt when something changed and one asks, after the changes paused. */
+export interface JassEnvService {
+  /** The game's common.j and Blizzard.j, or the map's own (imported, an open editor's text, a chapter's campaign's). */
+  base(warn?: (message: string) => void): Promise<import("../lib/jass/check").JassEnv>;
+  /** The base plus what the map script declares as generated from the editors' state now, and each function's trigger. */
+  map(): Promise<{ env: import("../lib/jass/check").JassEnv; triggers: Map<string, string> }>;
+  /** Something the tables are made from changed (the next question gets a new table). */
+  onDidChange(listener: () => void): { dispose(): void };
+}
+export const JASS_ENV_SERVICE = "w3.jassEnv";
 
 export interface ScriptLanguage {
   id: string;

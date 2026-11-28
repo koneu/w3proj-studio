@@ -7,11 +7,10 @@
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { CODE_EDITOR_SERVICE, PROBLEMS_SERVICE, SCRIPT_LANGUAGES_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type CodeSymbol, type Problem, type ProblemsService,
-  type ScriptLanguagesService, type TriggerEditorHandle, type TriggersService } from "../../extensions/services";
+  JASS_ENV_SERVICE, type JassEnvService, type ScriptLanguagesService, type TriggerEditorHandle, type TriggersService } from "../../extensions/services";
 import { hasFrontmatter } from "../../lib/triggers/textcheck";
 import type { TriggerItem } from "../../lib/triggers/wtg";
-import { mapJass, projectJassEnv } from "../../lib/jass/env";
-import { readScriptFile } from "../../lib/script/guard";
+import { mapJassOf } from "../../lib/jass/env";
 import { commonJFor } from "../../lib/jass/owncommon";
 import { readImported } from "../../lib/imports";
 import { joinPath } from "../../lib/paths";
@@ -267,8 +266,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         }
         const box = h("div.trig-code");
         el.append(box, h("div.trig-gui-toolbar", {}, checkBtn, status), outsideList, hint);
-        // Completion from the map script as last generated (JassHelper's output: libraries' functions too).
-        const map = mapJass((p) => w3.game.readText(p), readScriptFile(w3.workspace, "map/war3map.j").catch(() => null), () => projectJassEnv(w3));
+        // Completion from the map script as it would be generated now (the libraries' functions from the last JassHelper output).
+        const map = mapJassOf(async () => (await w3.services.get<JassEnvService>(JASS_ENV_SERVICE)).map());
         const editor = code.create(box, {
           value: ed.customText(t) ?? "", language: "jass", readOnly: !ed.editable,
           // The text's own declarations from the vJASS scanner; other texts' as they are now (saved or not,
