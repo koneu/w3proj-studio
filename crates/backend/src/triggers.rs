@@ -346,7 +346,8 @@ fn saved_tree(save: &Save, existing: Option<&Tree>) -> CmdResult<Tree> {
     let names: Vec<String> = tf.variables.iter().map(|v| v.name.clone()).collect();
     tree.counts = existing.and_then(|e| e.counts.clone());
     // The import's duplicates as the files list them (a save never lists a new one; the files keep those still twice).
-    tree.imported_twice = existing.map(|e| e.imported_twice.clone()).unwrap_or_default();
+    // Files from before the record list none: what they hold twice is the import's, and this save records it.
+    tree.imported_twice = Some(existing.map(Tree::listed_twice).unwrap_or_default());
     tree.variable_order = match existing {
         Some(e) if e.variable_order.is_some() => {
             let before: BTreeSet<&str> = e.vars.iter().map(|v| v.v.name.as_str()).collect();
@@ -402,7 +403,9 @@ pub fn plan(root: &str, formats: &[PathBuf], save: &Save, create: bool) -> CmdRe
         let base = path.rsplit('/').next().unwrap_or(path);
         // An order.txt or _category.json that isn't there reads as the one the layout would write.
         let same_as_read = canon.get(path) == Some(bytes) && (disk.contains_key(path) || base == "order.txt" || base == "_category.json");
-        if same_as_read || disk.get(path) == Some(bytes) {
+        // triggers.json from before the import's duplicate ids were recorded: this save records them.
+        let unrecorded = path == tl::ROOT_FILE && old.is_some_and(|t| t.imported_twice.is_none());
+        if (same_as_read && !unrecorded) || disk.get(path) == Some(bytes) {
             continue;
         }
         plan.write.insert(format!("{PREFIX}{path}"), bytes.clone());
@@ -731,11 +734,20 @@ mod tests {
         // Listed as the import's (triggers.json importedTwice): a save keeps the list (the ids in memory are unique).
         let rootjson = p.path().join("map/triggers/triggers.json");
         let text = std::fs::read_to_string(&rootjson).unwrap();
-        let listed = format!("{},\n  \"{}\": {{\"folders\":[{}]}}\n}}\n", text.strip_suffix("\n}\n").unwrap(), tl::TWICE_KEY, id(&init));
+        let empty = format!(",\n  \"{}\": {{}}\n}}\n", tl::TWICE_KEY);
+        assert!(text.ends_with(&empty), "{text}");
+        let listed = text.replace(&empty, &format!(",\n  \"{}\": {{\"folders\":[{}]}}\n}}\n", tl::TWICE_KEY, id(&init)));
         std::fs::write(&rootjson, &listed).unwrap();
         let r = read(&root, &[]).unwrap().unwrap();
         unchanged(&r);
         write(&root, &[], &save_of(&r), false).unwrap();
+        assert_eq!(std::fs::read_to_string(&rootjson).unwrap(), listed);
+        // A project from before the record (no key): the first save writes it, with the ids held twice now.
+        let old = text.replace(&empty, "\n}\n");
+        std::fs::write(&rootjson, &old).unwrap();
+        let r = read(&root, &[]).unwrap().unwrap();
+        let w = write(&root, &[], &save_of(&r), false).unwrap();
+        assert_eq!(w.written, ["map/triggers/triggers.json"], "only the record is new");
         assert_eq!(std::fs::read_to_string(&rootjson).unwrap(), listed);
     }
 

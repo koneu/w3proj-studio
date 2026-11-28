@@ -209,8 +209,9 @@ pub struct Tree {
     pub variable_order: Option<Vec<String>>,
     /// `importedTwice`: the stored ids the imported map held more than once, per group. Check Trigger Tree accepts a
     /// duplicate of a listed id and reports any other; written back only while the tree still holds it twice
-    /// (`Tree::kept_twice`).
-    pub imported_twice: Twice,
+    /// (`Tree::kept_twice`). None: `triggers.json` has no such key (a project unpacked before the record existed):
+    /// every id held twice now counts as imported (`Tree::listed_twice`), and the next write records them.
+    pub imported_twice: Option<Twice>,
     pub script: ScriptMode,
     pub nodes: Vec<Node>,
     pub vars: Vec<Var>,
@@ -467,7 +468,7 @@ pub fn from_binary(tf: &TriggerFile, w: &Wct) -> Result<Tree> {
         root,
         counts: tf.reforged.then(|| tf.counts.clone()),
         variable_order: None,
-        imported_twice: Twice::default(),
+        imported_twice: None,
         script: ScriptMode::Kept,
         nodes,
         vars,
@@ -476,7 +477,7 @@ pub fn from_binary(tf: &TriggerFile, w: &Wct) -> Result<Tree> {
     if tree.tree_order() != table {
         tree.variable_order = Some(table);
     }
-    tree.imported_twice = tree.held_twice();
+    tree.imported_twice = Some(tree.held_twice());
     Ok(tree)
 }
 
@@ -505,9 +506,19 @@ impl Tree {
         out
     }
 
-    /// The `importedTwice` ids it still holds more than once: what `triggers.json` keeps (a list never gains one).
+    /// The ids whose duplicates count as the import's: the `importedTwice` list; without one (a project from before
+    /// the record), every id it holds twice now.
+    pub fn listed_twice(&self) -> Twice {
+        match &self.imported_twice {
+            Some(t) => t.clone(),
+            None => self.held_twice(),
+        }
+    }
+
+    /// The listed ids it still holds more than once: what `triggers.json` keeps (a list never gains one, but a project
+    /// without one gets its present duplicates recorded).
     pub fn kept_twice(&self) -> Twice {
-        self.imported_twice.and(&self.held_twice())
+        self.listed_twice().and(&self.held_twice())
     }
 
     /// The variable table in tree order: variables in the order of their nodes, then those without one as listed.
@@ -1232,10 +1243,8 @@ pub fn to_files(tree: &Tree, lang: Lang, existing: Option<&Tree>) -> Result<BTre
     if let Some(o) = &tree.variable_order {
         m.insert("variableOrder".into(), o.clone().into());
     }
-    let twice = tree.kept_twice();
-    if !twice.is_empty() {
-        m.insert(TWICE_KEY.into(), twice.to_value());
-    }
+    // Always there, `{}` when empty: a missing key means a project from before the record (`Tree::imported_twice`).
+    m.insert(TWICE_KEY.into(), tree.kept_twice().to_value());
     w.put(ROOT_JSON.into(), root_json(&m));
     if let Some(Some(h)) = &tree.header {
         w.put(format!("header{}", lang.ext()), text_file(h));
@@ -1654,8 +1663,8 @@ pub fn from_files_noted(files: &BTreeMap<String, Vec<u8>>) -> Result<(Tree, Vec<
         None => None,
     };
     let imported_twice = match o.get(TWICE_KEY) {
-        Some(t) => Twice::parse(t, &shown)?,
-        None => Twice::default(),
+        Some(t) => Some(Twice::parse(t, &shown)?),
+        None => None,
     };
     // The header: header.j or header.lua; none: no text.
     let headers: Vec<&str> = HEADERS.iter().copied().filter(|h| ours.contains_key(h)).collect();
@@ -2374,10 +2383,10 @@ mod tests {
         let root = text(&files, ROOT_FILE);
         assert!(root.contains("\"importedTwice\": {\"folders\":[33554435],\"items\":[50331648],\"variables\":[100663296,100663297]}\n"), "{root}");
         assert_eq!(crate::trigger_check::check(&files, Some(Lang::Jass)), Vec::new(), "the import's own duplicates are accepted");
-        // Control: a map without duplicates has no list.
-        assert_eq!(from_binary(&tf, &w).unwrap().imported_twice.items, BTreeSet::from([trig_id]));
+        // Control: a map without duplicates has an empty one.
+        assert_eq!(from_binary(&tf, &w).unwrap().imported_twice.unwrap().items, BTreeSet::from([trig_id]));
         let (single, single_w) = classic();
-        assert!(!text(&to_files(&from_binary(&single, &single_w).unwrap(), Lang::Jass, None).unwrap(), ROOT_FILE).contains(TWICE_KEY));
+        assert!(text(&to_files(&from_binary(&single, &single_w).unwrap(), Lang::Jass, None).unwrap(), ROOT_FILE).contains("\"importedTwice\": {}\n"), "a map without duplicates: the key, empty");
         // C deleted (a save): the items' id is no longer twice, so the list loses it; the others stay.
         let (mut tree, _) = from_files(&files).unwrap();
         let c = tree.nodes.iter().position(|n| matches!(&n.kind, Kind::Trigger { t, .. } if t.name == "C")).unwrap();
@@ -2389,7 +2398,7 @@ mod tests {
         let mut back = after.clone();
         back.insert("triggers/Initialization/C.gui.json".into(), files["triggers/Initialization/C.gui.json"].clone());
         let (t, _) = from_files(&back).unwrap();
-        assert!(t.imported_twice.items.is_empty() && t.kept_twice().items.is_empty());
+        assert!(t.imported_twice.as_ref().unwrap().items.is_empty() && t.kept_twice().items.is_empty());
         assert!(crate::trigger_check::check(&back, Some(Lang::Jass)).iter().any(|i| i.code == "duplicateId"));
         // Reading: sorted on write, an id listed twice or not a number is refused, an unknown group too.
         let with = |v: &str| {
@@ -2400,7 +2409,7 @@ mod tests {
         };
         let f = with("{\"items\":[50331648,7],\"folders\":[]}");
         let (t, _) = from_files(&f).unwrap();
-        assert_eq!(t.imported_twice.items, BTreeSet::from([7, trig_id]));
+        assert_eq!(t.imported_twice.as_ref().unwrap().items, BTreeSet::from([7, trig_id]));
         assert!(text(&to_files(&t, Lang::Jass, Some(&t)).unwrap(), ROOT_FILE).contains("\"importedTwice\": {\"items\":[50331648]}"), "7 isn't twice, the folders' id isn't listed: kept only what is");
         for (bad, why) in [("{\"items\":[7,7]}", "lists 7 twice"), ("{\"items\":[-1]}", "not a whole number"), ("{\"items\":7}", "isn't a list"), ("{\"nodes\":[]}", "unknown field \"nodes\""), ("[]", "not a JSON object")] {
             let e = from_files(&with(bad)).unwrap_err().to_string();

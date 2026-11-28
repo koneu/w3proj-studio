@@ -18,7 +18,8 @@
 //!
 //! The ids an imported map held twice are accepted: World Editor maps have categories that share an id (16 campaign
 //! maps). Unpack lists them in `triggers.json` (`importedTwice`, `trigger_layout::Twice`), and only a duplicate the
-//! list doesn't name is reported. Fixes are on request only (`fix`), never on pack: Renumber (the later item of a
+//! list doesn't name is reported (a project from before the list has no key: what it holds twice counts as listed,
+//! `Tree::listed_twice`, until a write records it). Fixes are on request only (`fix`), never on pack: Renumber (the later item of a
 //! stored id loses it, and pack gives it a free one), Order (order.txt written as the tree is read), Collapse (the
 //! later of two alike definitions goes).
 
@@ -372,7 +373,7 @@ fn unlisted(files: &BTreeMap<String, Vec<u8>>, tree: &Tree, lang: Lang, out: &mu
 /// triggers, comments and script items another; variables a third), in tree order, except ids `triggers.json` lists
 /// as the import's (`importedTwice`): (node indices, variable indices).
 fn later_duplicates(tree: &Tree) -> (Vec<usize>, Vec<usize>) {
-    let listed = &tree.imported_twice;
+    let listed = &tree.listed_twice();
     let mut nodes = Vec::new();
     let mut folders: HashSet<u32> = HashSet::new();
     let mut items: HashSet<u32> = HashSet::new();
@@ -698,11 +699,49 @@ mod tests {
         assert!(check(&BTreeMap::new(), Some(Lang::Jass)).is_empty(), "no layout, nothing to check");
     }
 
-    /// triggers.json with `"importedTwice": <json>` (the list unpack writes for an import's own duplicate ids).
+    /// triggers.json with `"importedTwice": <json>` (the list unpack writes for an import's own duplicate ids) in place
+    /// of the fixture's empty one.
     fn listed(f: &mut BTreeMap<String, Vec<u8>>, json: &str) {
         let root = text(f, tl::ROOT_FILE);
-        let body = root.strip_suffix("\n}\n").unwrap_or_else(|| panic!("{root}"));
-        set(f, tl::ROOT_FILE, &format!("{body},\n  \"{}\": {json}\n}}\n", tl::TWICE_KEY));
+        let empty = format!("\"{}\": {{}}", tl::TWICE_KEY);
+        assert!(root.contains(&empty), "{root}");
+        set(f, tl::ROOT_FILE, &root.replace(&empty, &format!("\"{}\": {json}", tl::TWICE_KEY)));
+    }
+
+    /// A project unpacked before the record (no `importedTwice` key): what it holds twice counts as imported, so it
+    /// still packs; the first write of triggers.json records those ids, and from then on a merge's duplicate is refused.
+    #[test]
+    fn a_project_from_before_the_record_packs_and_gets_it_on_the_next_write() {
+        let mut f = fixture();
+        let cat = |f: &BTreeMap<String, Vec<u8>>, d: &str| text(f, &format!("triggers/{d}/_category.json"));
+        let init_id = id_of(&cat(&f, "Initialization"));
+        let sys = cat(&f, "Systems");
+        set(&mut f, "triggers/Systems/_category.json", &sys.replace(&format!("\"id\":{}", id_of(&sys)), &format!("\"id\":{init_id}")));
+        let root = text(&f, tl::ROOT_FILE);
+        let old = root.replace(",\n  \"importedTwice\": {}\n}\n", "\n}\n");
+        assert!(old != root && !old.contains(tl::TWICE_KEY), "{root}");
+        set(&mut f, tl::ROOT_FILE, &old);
+        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new(), "the old project's shared folder id is the import's");
+        tl::assemble(&f, Lang::Jass, None).unwrap();
+        assert!(fix(&f, Lang::Jass, &[Fix::Renumber]).unwrap().is_empty());
+        // The next write of the tree records it.
+        let (tree, _) = tl::from_files(&f).unwrap();
+        assert!(tree.imported_twice.is_none());
+        let written = tl::to_files(&tree, Lang::Jass, Some(&tree)).unwrap();
+        let root = text(&written, tl::ROOT_FILE);
+        assert!(root.contains(&format!("\"importedTwice\": {{\"folders\":[{init_id}]}}\n")), "{root}");
+        set(&mut f, tl::ROOT_FILE, &root);
+        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new());
+        // Then a trigger merged in with an existing one's id is a new duplicate: reported and refused.
+        let gui = text(&f, "triggers/Initialization/Melee_Initialization.gui.json");
+        set(&mut f, "triggers/Systems/Boss_Spawn.gui.json", &gui.replace("\"name\": \"Melee Initialization\"", "\"name\": \"Boss Spawn\""));
+        let o = text(&f, "triggers/Systems/order.txt");
+        set(&mut f, "triggers/Systems/order.txt", &format!("{o}Boss_Spawn.gui.json\n"));
+        assert_eq!(codes(&check(&f, Some(Lang::Jass))), ["duplicateId"]);
+        assert!(tl::assemble(&f, Lang::Jass, None).unwrap_err().to_string().contains("the item \"Boss Spawn\" has the id"));
+        // Control: without the record the same merge would be taken for the import's.
+        set(&mut f, tl::ROOT_FILE, &old);
+        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new());
     }
 
     fn id_of(s: &str) -> String {

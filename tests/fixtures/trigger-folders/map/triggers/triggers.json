@@ -20,5 +20,6 @@
   "variableOrder": [
     "Counter",
     "BossHP"
-  ]
+  ],
+  "importedTwice": {}
 }

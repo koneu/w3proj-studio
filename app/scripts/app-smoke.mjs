@@ -15652,7 +15652,7 @@ async function triggerTree(page, found) {
   writeFileSync(catFile("Systems/Sub"), `${JSON.stringify({ ...catJson("Systems/Sub"), id: initId })}\n`);
   const subText = readFileSync(catFile("Systems/Sub"), "utf8");
   const rootFile = join(trig, "triggers.json");
-  writeFileSync(rootFile, readFileSync(rootFile, "utf8").replace(/\n}\n$/, `,\n  "importedTwice": {"folders":[${initId}]}\n}\n`));
+  writeFileSync(rootFile, readFileSync(rootFile, "utf8").replace(`"importedTwice": {}`, `"importedTwice": {"folders":[${initId}]}`));
   mkdirSync(join(trig, "Merged"), { recursive: true });
   writeFileSync(catFile("Merged"), `${JSON.stringify({ type: 4, id: systemsId, name: "Merged", isComment: 0, expanded: 1 })}\n`);
   writeFileSync(join(trig, "order.txt"), `${readFileSync(join(trig, "order.txt"), "utf8")}Merged\n`);
