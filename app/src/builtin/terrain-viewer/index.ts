@@ -92,7 +92,7 @@ import { areaBetween, changeArea, centreOf, fragmentOf, groundOf, tileOf, ground
 import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
 import { checkWaterArgs, entryLook, restoreEntry, replaceableBy, replaceableKinds, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replacePlaced, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, viewOfArea, type Dressing, type ViewAngle, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, boundaryRefuses, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape } from "./aitools";
-import { changedTypes, changesImports, changesObjectData, changesPathing, DebouncedReload, importScope } from "./filewatch";
+import { changedTypes, changesImports, changesObjectData, changesPathing, changesViewData, DebouncedReload, importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, roomCells, roomForReplaced, swapsOf, variationAfter, type ReplaceRequest, type ReplaceTypes } from "./replace";
 import { bounds } from "../../lib/model/renderer";
 import type { McpToolHandler } from "../../extensions/api";
@@ -2325,7 +2325,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         }, () => !disposed);
         const reloadLighting = () => void viewWork.track(startLighting());
         // Saved lighting, map properties (light environment) or lighting models change the light.
-        const stopLightWatch = w3.workspace.onDidSave((p) => { if (/war3map\.w3[li](\.json)?$|\.mdl$/i.test(p)) reloadLighting(); });
+        const onLightFile = (p: string) => { if (/war3map\.w3[li](\.json)?$|\.mdl$/i.test(p)) reloadLighting(); };
+        const stopLightWatch = w3.workspace.onDidSave(onLightFile);
         reloadLighting();
 
         // ---- editing ------------------------------------------------------------------
@@ -3060,7 +3061,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }, SHADOW_EDIT_DELAY);
         };
         // Saving (or a rebuild after a tool's edit) wrote the shadow map: it's what's stored now.
-        const stopShadowSaves = w3.workspace.onDidSave((path) => { if (path.toLowerCase() === "map/war3map.shd") void viewWork.track(viewShadows.reloadBaked()); });
+        const onShadowFile = (path: string) => { if (path.toLowerCase() === "map/war3map.shd") void viewWork.track(viewShadows.reloadBaked()); };
+        const stopShadowSaves = w3.workspace.onDidSave(onShadowFile);
         const stopShadowSetting = w3.settings.onDidChange((key) => {
           if (key !== "terrain.shadows.visible" && key !== "terrain.gameView") return;
           renderer.showShadows = shadowsShown();
@@ -3288,7 +3290,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             throw e;
           }
         },(e) => void w3.window.showError(`The placed objects couldn't be loaded again after the save: ${(e as Error).message ?? e}`));
-        const stopObjectWatch = w3.workspace.onDidSave((p) => {
+        const onObjectFile = (p: string) => {
           if (projectObjects && /(^|\/)war3map\.w3i(\.json)?$/i.test(p)) void viewWork.track(reloadRaces());
           if (projectObjects && groupCycle > 0 && /(^|\/)war3map\.w3i(\.json)?$/i.test(p)) void viewWork.track(readRandomGroups().then((g) => { if (g && !disposed) { randomGroups = g; return rebuildObjects(); } }));
           // The properties panel reads its lists and the types' facts anew.
@@ -3302,7 +3304,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           importsChanged ||= imported;
           pathingChanged ||= changesPathing(p);
           objectReload.schedule();
-        });
+        };
+        const stopObjectWatch = w3.workspace.onDidSave(onObjectFile);
         /** Player id → race (war3map.w3i), for the start buildings the start locations show. A file that can't
          *  be read keeps the races last read: they only change what is drawn. */
         let startRaces = new Map<number, number>();
@@ -7260,7 +7263,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // under it meanwhile.
           if (superseded) return Promise.resolve(true);
           // Imported art changed on disk: the loaded models and textures go and the objects are drawn anew (no undo or selection change).
+          if (projectObjects && path !== doc.path.toLowerCase() && changesViewData(path)) {
+            // Map properties, lighting, strings, object data, baked shadows saved by something else: as after our own save.
+            onObjectFile(path); onLightFile(path); onShadowFile(path);
+            return objectReload.settled().then(() => true);
+          }
           if (projectObjects && path !== doc.path.toLowerCase() && changesImports(path)) {
+            onLightFile(path);
             importsChanged = true;
             objectReload.schedule();
             return objectReload.settled().then(() => true);
@@ -7304,9 +7313,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           redo,
           reloadFile,
           // Imported art only redraws (no undo or selection change): fine with unsaved edits.
-          reloadsWithEdits: (path: string) => projectObjects && path !== doc.path.toLowerCase() && changesImports(path),
+          reloadsWithEdits: (path: string) => projectObjects && path !== doc.path.toLowerCase() && terrainViewDependsOn(path),
           // Saved by something else (an AI tool), they'd go stale here, and be written back so.
-          watchesPath: (key: string) => projectObjects && changesImports(key),
+          watchesPath: (key: string) => projectObjects && terrainViewDependsOn(key),
           watches: ["map/war3map.doo.json", "map/war3mapUnits.doo.json", "map/war3map.w3r.json", "map/war3map.w3c.json"],
           // One save at a time, each taking its own snapshot: a later write can't be overtaken by an older one.
           save: editable ? serial(async () => {

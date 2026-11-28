@@ -12,6 +12,22 @@ export function changesImports(path: string): boolean {
   return /^map\/war3map\.imp(\.json)?$/.test(l) || (l.startsWith("map/") && /\.(mdx|mdl|blp|dds|tga)$/.test(l));
 }
 
+/** Files besides the terrain, objects and imports that the terrain view draws from or reads its lists from: map
+ *  properties (w3i: races, light environment), lighting, strings, object data, the baked shadows and the models the
+ *  lighting uses. A change of one from outside (git, another editor, an AI tool) is taken in place. */
+export function changesViewData(path: string): boolean {
+  const l = path.replace(/\\/g, "/").toLowerCase();
+  if (l.startsWith("build/")) return false;
+  return /(^|\/)war3(map|campaign)(skin)?\.w3[iluatbdhq](\.json)?$/.test(l) || /(^|\/)war3map\.wts(\.json)?$/.test(l)
+    || /(^|\/)war3mapmisc\.txt$/.test(l) || l === "map/war3map.shd";
+}
+
+/** Whether the terrain view's editor is built from this project file besides its own and the placed-object files
+ *  (`war3map.doo`, `war3mapUnits.doo`, regions, cameras): what an outside change reloads it for. */
+export function terrainViewDependsOn(path: string): boolean {
+  return changesImports(path) || changesViewData(path);
+}
+
 /** Which project and which imports (by name) are there: what the caches made from the game's files are valid for, as a
  *  map's import under a game path is read in place of the game's file. Differs when another project is open or an import
  *  was added, removed or renamed (one changed in place isn't kept by the caches, see lib/modecache.ts trackImports). */

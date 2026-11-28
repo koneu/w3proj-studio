@@ -225,6 +225,9 @@ export class Workbench {
   /** The project whose remembered side bar is in place (null: none yet). */
   private layoutRoot: string | null = null;
 
+  /** The check for changes made outside the app (the focus and the live watcher run it); set by start(). */
+  outsideCheck: (() => Promise<void>) | null = null;
+
   async start() {
     const paths = await invoke<{ settings: string; user_extensions: string }>("app_paths");
     await this.settings.load(paths.settings);
@@ -245,28 +248,52 @@ export class Workbench {
     // A file saved inside the app reopens (or flags) other editors showing it.
     this.workspace.onDidSave.on((p) => void this.workspace.pending.track(this.editors.fileSaved(p)).catch(() => {}));
 
-    // Files changed outside the app (git checkout, another editor) are noticed when the window
-    // gets the focus back: the file list refreshes and their open editors reload.
-    let checking = false;
-    window.addEventListener("focus", async () => {
-      // keybindings.json edited in another program: its keys apply now.
-      void this.keybindings.reloadIfChanged().catch((e) => this.log.append(`reading keybindings.json failed: ${e}`));
-      if (checking || !this.workspace.project()) return;
+    // Files changed outside the app (git checkout, another editor, an AI tool) are noticed when the window gets the
+    // focus back and, while it has it, when the live watcher on the project folder reports them (watcher.rs): the file
+    // list refreshes and their open editors reload. A report that comes during a check runs another after it.
+    let checking = false, again = false;
+    const checkOutside = async () => {
+      if (checking) { again = true; return; }
+      if (!this.workspace.project()) return;
       checking = true;
       try {
-        const changed = await this.workspace.externalChanges();
-        if (!changed.size) return;
-        this.log.append(`${changed.size} file(s) changed outside the app`);
-        const kept = await this.editors.reload(changed);
-        if (kept.length) {
-          void this.notifications.show("warning", `Changed on disk while you have unsaved edits: ${kept.join(", ")}. Saving overwrites the file; close without saving to load it again.`, []);
-        }
+        do {
+          again = false;
+          const changed = await this.workspace.externalChanges();
+          if (!changed.size) continue;
+          this.log.append(`${changed.size} file(s) changed outside the app`);
+          const kept = await this.editors.reload(changed);
+          if (kept.length) {
+            void this.notifications.show("warning", `Changed on disk while you have unsaved edits: ${kept.join(", ")}. Saving overwrites the file; close without saving to load it again.`, []);
+          }
+        } while (again);
       } catch (e) {
         this.log.append(`checking for external changes failed: ${e}`);
       } finally {
         checking = false;
       }
+    };
+    window.addEventListener("focus", () => {
+      // keybindings.json edited in another program: its keys apply now.
+      void this.keybindings.reloadIfChanged().catch((e) => this.log.append(`reading keybindings.json failed: ${e}`));
+      void checkOutside();
     });
+    this.outsideCheck = checkOutside;
+    void listen<{ root: string }>("w3://project-changed", (e) => {
+      if (e.root === this.workspace.project()?.root) void checkOutside();
+    }).catch((e) => this.log.append(`live file watching is unavailable, changes are noticed when the window gets the focus: ${e}`));
+    // The watcher follows the open project; where it can't be made the focus check stays the only one.
+    let watchedRoot: string | null = null;
+    const followProject = () => {
+      const root = this.workspace.project()?.root ?? null;
+      if (root === watchedRoot) return;
+      watchedRoot = root;
+      void (root ? invoke("project_watch", { root }) : invoke("project_unwatch")).catch((e) => {
+        if (root) this.log.append(`live file watching is unavailable for this project, changes are noticed when the window gets the focus: ${e}`);
+      });
+    };
+    this.workspace.onDidChange.on(followProject);
+    followProject();
 
     // Projects can ship their own extensions in .w3proj/extensions. Then the project's tabs
     // from last time are opened again. The last project may already be open (reopened by an

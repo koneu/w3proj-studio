@@ -140,3 +140,13 @@ test("a save during a run gets its own run, and the wait covers both", async (t)
   await w;
   assert.deepEqual(order, ["start 1", "end 1", "start 2", "end 2"]);
 });
+
+test("which saved files the terrain view is built from besides its own and the placed objects", async () => {
+  const { changesViewData, terrainViewDependsOn } = await import("./filewatch");
+  for (const p of ["map/war3map.w3i.json", "map/war3map.w3l.json", "map/war3map.w3u.json", "map/war3mapSkin.w3t.json", "map/war3map.w3a", "map/war3map.wts.json", "map/war3mapMisc.txt", "map/war3map.shd", "MAP\\war3map.W3I"]) {
+    assert.equal(changesViewData(p), true, p);
+    assert.equal(terrainViewDependsOn(p), true, p);
+  }
+  assert.equal(terrainViewDependsOn("map/Hero.mdx"), true, "imports too");
+  for (const p of ["map/war3map.doo.json", "map/war3map.w3e.txt", "map/war3map.w3e", "map/war3map.w3r.json", "build/war3map.w3u.json", "map/war3map.j", "map/war3map.w3u.bak"]) assert.equal(terrainViewDependsOn(p), false, p);
+});

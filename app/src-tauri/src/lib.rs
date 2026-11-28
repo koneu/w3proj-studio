@@ -16,6 +16,7 @@ mod mcpclients;
 mod proton;
 mod strays;
 mod toolrun;
+mod watcher;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -1484,6 +1485,8 @@ pub fn run() {
             git_size,
             tool_temp_dir,
             watched_maps,
+            watcher::project_watch,
+            watcher::project_unwatch,
             game_find,
             game_maps_folder,
             game_info,
@@ -1503,6 +1506,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Watches::default())
+        .manage(watcher::ProjectWatch::default())
         .manage(Game::default())
         .manage(FastGame::default())
         .manage(mcp::Mcp::default())
