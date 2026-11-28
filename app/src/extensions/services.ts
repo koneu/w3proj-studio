@@ -486,10 +486,10 @@ export interface TriggersService {
   /** After every edit, undo and redo in the open Trigger Editor, and when it closes. */
   onDidEdit(listener: () => void): { dispose(): void };
   /** Objects renamed in another editor (`kind` "rct", "cam", …; `pairs` [old name, new name]) in the open Trigger
-   *  Editor's GUI parameters at once, as an unsaved undo step there (`label`); script text waits for the objects'
-   *  save (w3.triggers.renameGlobals asks about it then). The handle's undo and redo go with the other editor's:
-   *  they take the step back or do it again, as a new step when the Trigger Editor was edited since. null when no
-   *  changeable Trigger Editor is open or no GUI parameter names the old names. */
+   *  Editor's GUI parameters at once, as an unsaved undo step there (`label`); script text naming them (custom text,
+   *  header, Custom Script actions) follows as a second step once the question about it is answered. The handle's undo
+   *  and redo go with the other editor's: they take the steps back or do them again, as new steps when the Trigger
+   *  Editor was edited since. null when no changeable Trigger Editor is open or nothing in it names the old names. */
   followRenames(kind: string, pairs: [string, string][], label: string): FollowedRenames | null;
 }
 
