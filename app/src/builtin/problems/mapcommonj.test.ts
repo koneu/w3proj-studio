@@ -30,7 +30,7 @@ function project(files: Record<string, string | Error>) {
       resolve: (p: string) => `/p/${p}`,
       readText: async (p: string) => text(p),
       readBytes: async (p: string) => new TextEncoder().encode(text(p)),
-      onDidChange: () => ({ dispose() {} }),
+      onDidChange: () => ({ dispose() {} }), onDidSave: () => ({ dispose() {} }),
     },
     backend: {
       // No war3campaign.w3f above: not a chapter map.

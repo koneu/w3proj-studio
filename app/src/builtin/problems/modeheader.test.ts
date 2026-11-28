@@ -28,7 +28,7 @@ test("the header shows the graphics mode the last run used, and nothing before a
     let view!: { render(el: unknown): void };
     const none = { dispose() {} };
     const w3 = {
-      workspace: { project: () => ({ root: "/p", name: "p", manifest: {}, default_output: "" }), files: () => [], unreadable: () => [], filesReady: async () => {}, onDidChange: () => none },
+      workspace: { project: () => ({ root: "/p", name: "p", manifest: {}, default_output: "" }), files: () => [], unreadable: () => [], filesReady: async () => {}, onDidChange: () => none, onDidSave: () => none, },
       settings: { get: (k: string) => (k === "game.graphicsMode" ? mode : undefined) },
       statusBar: { add: () => ({ text: "", tooltip: "", dispose() {} }) },
       services: { provide: () => none },

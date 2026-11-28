@@ -3158,6 +3158,43 @@ async function problemsIgnore(page, found) {
   }
 }
 
+/** The Problems list follows the project: once it has run, a trigger saved without events appears without pressing Run,
+ *  and saving the tree without it clears it again; with problems.autoRun off nothing reruns (the check's run count, a
+ *  User Timing measure, stays) and the list keeps what it had. */
+async function problemsLive(page, found) {
+  try {
+  const fail = (what) => found.push(`problems live: ${what}`);
+  await heightKit(page, "ProblemsLive");
+  const trigger = (id, name) => ({ type: 8, name, description: "", isComment: 0, id, enabled: true, isCustom: false, initiallyOff: false, runOnInit: false, parent: 0,
+    ecas: [{ kind: 2, name: "PauseGame", enabled: true, params: [{ type: 0, value: "ConvertBoolean" }], children: [] }] });
+  const tree = (names) => ({ reforged: true, version: 7, counts: [], unknown: 2, variables: [], items: names.map((n, i) => trigger(50331649 + i, n)) });
+  const has = () => page.evaluate(`[...document.querySelectorAll(".problem-row")].some((r) => r.textContent.includes("Live Smoke"))`);
+  const runs = () => page.evaluate(`performance.getEntriesByName("problems:triggerNoEvents").length`);
+  try {
+    await writeTriggerTree(page, tree([]));
+    await page.evaluate(`w3.views.show("problems")`);
+    await page.evaluate(`w3.commands.execute("w3.problems.run")`);
+    await settled(page);
+    if (await has()) return fail("a report of Live Smoke before it exists");
+    await writeTriggerTree(page, tree(["Live Smoke"]));
+    await until("the report without pressing Run", has, 30000).catch(() => fail("a saved trigger without events isn't listed by itself"));
+    await writeTriggerTree(page, tree([]));
+    await until("the report gone without pressing Run", async () => !(await has()), 30000).catch(() => fail("the fixed and saved trigger is still listed"));
+    await page.evaluate(`w3.settings.set("problems.autoRun", false)`);
+    const before = await runs();
+    await writeTriggerTree(page, tree(["Live Smoke"]));
+    await sleep(6000);
+    if ((await runs()) !== before) fail("with problems.autoRun off the checks ran again");
+    if (await has()) fail("with problems.autoRun off the list changed by itself");
+  } finally {
+    await page.evaluate(`w3.settings.set("problems.autoRun", undefined)`);
+    await page.evaluate(`w3.editors.closeAll()`);
+  }
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** Map Properties › Techtree & Tables: a random group's positions get random objects by level from their Random… choice
  *  (a level 3 creep, the World Editor's "YYU3"; a permanent level 2 item, "YiI2"), an item table's item a random item, and
  *  the per-player grid makes an object available again to player 1. Saved: war3map.w3i holds the ids, the script picks
@@ -20641,6 +20678,7 @@ async function run() {
         playerStarts: (p, f) => playerStarts(p, f, project),
         playerSyncRefused,
         problemsIgnore,
+        problemsLive,
         realMapSave,
         rebuildCli,
         replaceUndoLife,
@@ -20900,6 +20938,7 @@ const CHECKS = [
   [techtreeRandomLevels, "techtree random levels"],
   [triggersAndAi, "triggers and AI"],
   [problemsIgnore, "problems ignore"],
+  [problemsLive, "problems live"],
   [staleEditors, "stale editors"],
   [scriptGuard, "script guard"],
   [vjassCheck, "vJASS check"],

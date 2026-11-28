@@ -99,7 +99,7 @@ function fakeApp(more: { overlay?: Record<string, string>; game?: Record<string,
       resolve: (p: string) => join(root, p),
       readText: async (p: string) => { count(`readText ${p}`); return text(p); },
       readBytes: async (p: string) => { count(`readBytes ${p}`); return new TextEncoder().encode(text(p)); },
-      onDidChange: () => none,
+      onDidChange: () => none, onDidSave: () => none,
     },
     backend: {
       invoke: async (command: string, args: Record<string, unknown> = {}) => {

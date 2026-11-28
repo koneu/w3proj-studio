@@ -67,7 +67,7 @@ function project(modes: number, ids: string[], w3d?: unknown, more: Record<strin
       resolve: (p: string) => `/proj/${p}`,
       readText: async (p: string) => { if (p in text) return text[p]; throw new Error(`no ${p}`); },
       readBytes: async (p: string) => { throw new Error(`no ${p}`); },
-      onDidChange: () => none,
+      onDidChange: () => none, onDidSave: () => none,
     },
     backend: { invoke: async (command: string) => { if (command === "fs_exists") return false; throw new Error(`${command}: not in this test`); } },
     game: {
