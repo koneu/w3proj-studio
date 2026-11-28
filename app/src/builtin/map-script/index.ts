@@ -9,6 +9,7 @@ import { isScriptInput, KEPT_SCRIPT_WORDS, lostFunctions, readScriptFile, SCRIPT
 import { isNotFoundError } from "../../lib/oserror";
 import { h } from "../../workbench/dom";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { createRegen } from "./regen";
 import { changesToA, eachChangeLastFirst } from "./linediff";
 import { getChunks, goToNextChunk, goToPreviousChunk, MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
@@ -383,6 +384,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** No tracked map script at all: neither war3map.j nor war3map.lua is in map/ (one that is there but can't be read
    *  counts as there). */
   const noTrackedScript = async () => (await Promise.all(SCRIPT_FILES.map(readScript))).every((t) => t === null);
+  /** A vJASS map while no extension compiles it: said once per project, with what to do. The script stays as it is. */
+  const tellNoLanguage = (vjass: string, file: string) => {
+    const root = w3.workspace.project()?.root ?? "";
+    if (warned.has(root)) return;
+    warned.add(root);
+    void w3.window.showWarning(`This map uses vJASS (${vjass}), so ${file} isn't regenerated from the triggers: changed triggers don't reach the map script. `
+      + 'The extension "vJASS (JassHelper)" is off: turn it on in the Extensions view, or compile the script in the World Editor.');
+  };
   /** The script as the map's data makes it now, replacing what is there, for the project at `root` only (a question
    *  answered after switching projects must not reach the next one). A checkpoint first: what it replaces exists
    *  nowhere else (where they're enabled; a failed one asks before going on). */
@@ -422,9 +431,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (printf?.length) out.append(`${reason}: ${file}: ${printfIssuesText(printf)}`);
         if (commonWarning) out.append(`${reason}: ${file}: ${commonWarning}`);
         if (deferred) {
-          out.append(generated
-            ? `${reason}: ${file} not made now: its triggers are compiled with ${deferred}, which runs on pack and on Regenerate Map Script…, never on a save; until then the generated script doesn't follow the triggers`
-            : `${reason}: ${file} not compiled now: ${deferred} runs on pack, on Regenerate Map Script… and on Check with JassHelper, never on an open or a save; the kept script stays as it is`);
+          // A generated script follows its triggers in the background (regen: debounced, one JassHelper run at a time).
+          // A kept one stays as it is (user decision 2026-11-22): pack, Regenerate Map Script… and build_script compile it.
+          if (generated && root) {
+            regen.request({ root, reason, language: deferred });
+            out.append(`${reason}: ${file} not made now: its triggers are compiled with ${deferred} in the background shortly after the last change (a few seconds); until then the generated script doesn't follow the triggers`);
+          } else {
+            out.append(`${reason}: ${file} not compiled now: ${deferred} runs on pack, on Regenerate Map Script… and on Check with JassHelper, never on an open or a save; the kept script stays as it is`);
+          }
           return false;
         }
         /** The record of what the generated script was made from (nothing for a kept one). Not recorded: `w3proj pack`
@@ -440,13 +454,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (generated && w3.workspace.files().some((f) => f.path.toLowerCase() === other)) await w3.workspace.delete(other);
         };
         if (vjass) {
-          out.append(`${reason}: ${file} not written: ${vjass}, and no script language extension compiles it (vJASS: enable "vJASS (JassHelper)"); the script stays as it is.`);
-          const root = w3.workspace.project()?.root ?? "";
-          if (!warned.has(root)) {
-            warned.add(root);
-            void w3.window.showWarning(`This map uses vJASS (${vjass}), so ${file} isn't regenerated from the triggers: changed triggers don't reach the map script. ` +
-              "Enable the vJASS (JassHelper) extension, or compile it in the World Editor.");
-          }
+          out.append(`${reason}: ${file} not written: ${vjass}, and no script language extension compiles it (in the app: turn on "vJASS (JassHelper)" in the Extensions view; \`w3proj rebuild\` never runs JassHelper, it only says so); the script stays as it is.`);
+          tellNoLanguage(vjass, file);
           return false;
         }
         const current = await readScript(path);
@@ -517,6 +526,25 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return running;
   };
 
+  /** The background compile of a generated script (vJASS): the same `write` as pack's, in the same queue, so a run never
+   *  overlaps another write. What the compiler says about its errors goes to it (ScriptLanguage.compiled: the Problems view). */
+  const regen = createRegen(1500, async ({ root, reason, language }) => {
+    if (w3.workspace.project()?.root !== root || !w3.settings.get<boolean>("script.generateOnSave")) return;
+    const lang = languages.find((l) => l.title === language);
+    try {
+      await write(`${reason}, in the background`, false, root);
+      if (w3.workspace.project()?.root === root) await lang?.compiled?.(null);
+    } catch (e) {
+      if (w3.workspace.project()?.root !== root) return;
+      await lang?.compiled?.(e).catch(() => {});
+      const key = `compile-failed:${root}`;
+      if (warned.has(key)) return;
+      warned.add(key);
+      void w3.window.showWarning(`The map script couldn't be compiled with ${language} after the last save, so it is stale: ${e instanceof Error ? e.message : String(e)} (Problems lists the errors with their files)`);
+    }
+  });
+  ctx.subscriptions.push({ dispose: () => regen.cancel() });
+
   // Saves come in bursts (a map save writes several files): wait for the last one.
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** The file that started the waiting, while a run is due. */
@@ -584,9 +612,24 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const project = w3.workspace.project();
     if (project === openProject) return;
     openProject = project;
+    regen.cancel();
     questions.abort();
     questions = new AbortController();
-    if (project) void adopt("opened").then(() => refreshChapter(project.root)).then(() => refreshGenerated(project.root));
+    if (project) void adopt("opened").then(() => refreshChapter(project.root)).then(() => refreshGenerated(project.root)).then(() => noticeNoLanguage(project.root));
+  };
+  /** A vJASS map opened while no language extension is on: told at once, not at the first save. Only the texts and the
+   *  script are looked at (no generation); with any extension registered the language's own detection decides in write. */
+  const noticeNoLanguage = async (root: string) => {
+    try {
+      if (languages.length || w3.workspace.project()?.root !== root) return;
+      const layout = await w3.workspace.readTriggers().catch(() => null);
+      const custom = layout?.custom ? compiledTexts(layout.custom) : null;
+      const texts = [custom?.header ?? "", ...(custom?.texts ?? []).map((t) => t ?? "")].join("\n");
+      const lua = (await json<{ scriptType?: number }>("map/war3map.w3i"))?.scriptType === 1;
+      const script = await readScriptFile(w3.workspace, scriptPath(false)).catch(() => "");
+      if (lua || w3.workspace.project()?.root !== root || languages.length) return;
+      if (VJASS_SOURCE.test(texts) || VJASS_OUTPUT.test(script)) tellNoLanguage(VJASS_OUTPUT.test(script) ? "its script was compiled from vJASS" : "its triggers contain vJASS", scriptPath(false).slice(4));
+    } catch { /* a notice only */ }
   };
   /** A generated script that doesn't follow its sources when the project opens (a fresh clone has none, a pull changed
    *  the triggers) is made again, as a save would (vJASS isn't compiled: on pack and on request). Nothing for a kept

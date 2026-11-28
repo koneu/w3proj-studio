@@ -762,6 +762,9 @@ export interface ScriptLanguage {
   /** The generated script (trigger texts as written) turned into plain JASS. Throws with the
    *  compiler's messages when it fails. */
   compile(opts: { script: string; commonJ: string; blizzardJ: string }): Promise<string>;
+  /** Told after each background compile of the generated script (not pack's or a request's): `null` when it worked,
+   *  else what it threw. The language can list the errors where they are (the Problems view). */
+  compiled?(error: unknown): Promise<void>;
 }
 
 export interface ProblemCheck {

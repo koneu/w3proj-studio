@@ -18422,8 +18422,8 @@ async function scriptQuestionsOnSwitch(page, found) {
  *  in map/, and a save makes it again and records its sources, which `w3proj pack` accepts (and refuses once a source
  *  changes outside the app). 2. Regenerate Map Script… on a tracked (kept) script names the function it would lose and
  *  changes nothing on Cancel; agreed, a checkpoint first, then the script moves out of map/ into the store and is made
- *  again. 3. A vJASS text: a save doesn't run JassHelper on a generated script (it says so, the script stays stale);
- *  Regenerate Map Script… compiles it (with the game). */
+ *  again. 3. A vJASS text: a save doesn't wait for JassHelper, which compiles the generated script in the background a few
+ *  seconds later (a failed run is a Problems entry with file and line); Regenerate Map Script… compiles at once (with the game). */
 async function scriptGenerated(page, found) {
   try {
   const fail = (what) => found.push(`script generated: ${what}`);
@@ -18486,20 +18486,32 @@ async function scriptGenerated(page, found) {
     if ((await state())?.freshness !== "fresh") fail(`after the switch the script doesn't follow its sources: ${lit(await state())}`);
     if (checkpoints() <= before) fail("the switch made no checkpoint first");
 
-    // ---- 3. vJASS: a save doesn't compile a generated script; Regenerate Map Script… does ------------------------------
+    // ---- 3. vJASS: a save compiles a generated script in the background, nothing pressed ------------------------------
     const lib = "library SmokeGen initializer Init\r\n    private function Init takes nothing returns nothing\r\n    endfunction\r\nendlibrary\r\n";
     const logged = (await log()).length;
     await k.tool("create_script_trigger", { name: "Smoke Gen", script: lib });
     await settled(page);
     await settle();
     const said = (await log()).slice(logged);
-    if (!/not made now: its triggers are compiled with vJASS/.test(said)) fail(`saving a vJASS text in a generated project: ${lit(said.slice(-400))}`);
-    if ((await state())?.freshness !== "stale") fail(`after a vJASS save the generated script follows its sources: ${lit(await state())}`);
+    if (!/not made now: its triggers are compiled with vJASS[^\n]*in the background/.test(said)) fail(`saving a vJASS text in a generated project: ${lit(said.slice(-400))}`);
     if (game) {
+      // The save didn't wait for JassHelper (stale right after), the script follows by itself a few seconds later.
+      if ((await state())?.freshness !== "stale") fail(`right after a vJASS save the generated script follows its sources: ${lit(await state())}`);
+      await until("the background JassHelper run", async () => (await state())?.freshness === "fresh", 240000)
+        .catch(async () => fail(`a vJASS save didn't regenerate the script by itself: ${lit(await state())} ${lit((await log()).slice(-400))}`));
+      if (!/LIBRARY_SmokeGen\s*=\s*true/.test(readFileSync(store, "utf8"))) fail("the script regenerated in the background wasn't compiled with JassHelper");
+      // A broken library: the next background run fails, its error is a Problems entry with file and line.
+      await k.tool("set_trigger_script", { name: "Smoke Gen", script: lib.replace("endfunction", "call NoSuchSmokeFunction()\r\n    endfunction") });
+      await settled(page);
+      const listed = () => page.evaluate(`w3.services.get("w3.problems").then((p) => p.run().then(() => p.problems().filter((x) => /NoSuchSmokeFunction/.test(x.message)).map((x) => x.location)))`);
+      await until("the background run's error in the Problems view", async () => (await listed()).some((l) => /^map\/triggers\/.+:\d+$/.test(l)), 240000)
+        .catch(async () => fail(`a failed background compile isn't in the Problems view: ${lit(await listed())} ${lit((await log()).slice(-400))}`));
+      // Regenerate Map Script… still compiles at once (it fails on the broken text, so mend it first).
+      await k.tool("set_trigger_script", { name: "Smoke Gen", script: lib });
+      await settled(page);
       await page.evaluate(`window.__sgAnswer = null`);
       const r = await page.evaluate(`w3.commands.execute("w3.script.regenerate").then((r) => r ?? null, (e) => ({ error: String(e) }))`, { timeout: 300000 });
       if (r?.written !== true) fail(`Regenerate Map Script… on the vJASS map: ${lit(r)} ${lit((await log()).slice(-300))}`);
-      else if (!/LIBRARY_SmokeGen\s*=\s*true/.test(readFileSync(store, "utf8"))) fail("the regenerated script wasn't compiled with JassHelper");
       if ((await state())?.freshness !== "fresh") fail(`after Regenerate Map Script… the script doesn't follow its sources: ${lit(await state())}`);
     }
   } finally {
