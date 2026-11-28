@@ -9,7 +9,11 @@
 //   --serial       one step at a time, in the order of the table (to compare, or to read one log)
 //   --jobs=<n>     how many cores' worth of steps run together (default: twice the cores)
 //   --only=<ids>   only these steps (ids as in the table below, comma separated) and the steps they come after:
-//                  to run a failed step again without the rest. Not a gate result: the tiers are.
+//                  to run a failed step again without the rest. Its results are added to the last run's
+//                  (target/gate-last.json), which says whether all of that run's steps have passed now.
+//   --failed       runs again what failed in the last run (target/gate-last.json): the failed steps, and of a
+//                  failed app smoke part only its failed checks (all in one app). The answer is the last run's
+//                  steps with these results in: GATE_EXIT=0 once all have passed. Says which files changed since.
 //   --no-queue     don't wait for another gate on this machine (or W3_GATE_QUEUE=0)
 //   --update-floor raise the coverage floors to what was measured
 //
@@ -48,7 +52,7 @@ import { availableParallelism, freemem } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Locks, schedule } from "./gate-scheduler.mjs";
-import { assertInTable, checkFloors, gamePrefixBusy, installSignalHandlers, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "./gate-lib.mjs";
+import { assertInTable, checkFloors, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, gamePrefixBusy, installSignalHandlers, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "./gate-lib.mjs";
 import { wineserverReport } from "./wineservers.mjs";
 import { gamePath } from "./gamepath.mjs";
 
@@ -221,8 +225,10 @@ let gameBusy = null;
 const smokeParts = Array.from({ length: SMOKE_PARTS }, (_, i) => ({
   id: `appsmoke${i + 1}`, name: `the real app on a scratch project (part ${i + 1}/${SMOKE_PARTS})`, tier: "corpus", weight: 2, mem: SMOKE_PART_MEM, priority: 1, after: ["cli", "appbuild"],
   // The command is made when the step starts: whether the game runs is known by then.
-  run: (ctx) => shell(`node scripts/app-smoke.mjs --part=${i + 1}/${SMOKE_PARTS} --no-build`, { cwd: app, env: smokeEnv })(ctx),
+  run: (ctx) => shell(`node scripts/app-smoke.mjs --part=${i + 1}/${SMOKE_PARTS} --no-build`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_RESULT: smokeResultFile(`appsmoke${i + 1}`) } })(ctx),
 }));
+/** Where a smoke step writes which of its checks failed (app-smoke.mjs W3_SMOKE_RESULT); set once the log folder is known. */
+const smokeResultFile = (id) => join(logDir, `${id}.result.json`);
 const update = args.includes("--update-floor") ? " --update-floor" : "";
 
 // Steps, in the order they are started when they can be. `weight`: about how many cores it keeps
@@ -276,8 +282,40 @@ const tiers = {
   all: ["commit", "coverage", "corpus"],
 };
 const tierArg = args.find((a) => !a.startsWith("--"));
-const only = args.find((a) => a.startsWith("--only="))?.slice(7).split(",").filter(Boolean);
-const tier = only ? "only" : (tierArg ?? "commit");
+// The last run's result (mergeResults): what --failed runs again, and what --only adds to.
+const lastFile = join(repo, "target", "gate-last.json");
+const lastRecord = (() => { try { return JSON.parse(readFileSync(lastFile, "utf8")); } catch { return null; } })();
+const failedMode = args.includes("--failed");
+let rerunChecks = [];
+let onlyFromFailed = null;
+if (failedMode) {
+  if (tierArg !== undefined || args.some((a) => a.startsWith("--only="))) {
+    console.error("--failed takes no tier and no --only: it runs again what failed in the last run");
+    process.exit(2);
+  }
+  if (!lastRecord) {
+    console.error(`--failed: no earlier result (${relative(repo, lastFile)}): run a tier first, e.g. node tests/gate.mjs batch`);
+    console.log("GATE_EXIT=1");
+    process.exit(1);
+  }
+  const plan = rerunPlan(lastRecord, smokeParts.map((s) => s.id));
+  rerunChecks = plan.checks;
+  onlyFromFailed = [...plan.steps, ...(plan.checks.length ? [FAILED_CHECKS_STEP] : [])];
+  if (!onlyFromFailed.length) {
+    console.log(`--failed: nothing failed in the last run (${lastRecord.tier}, ${lastRecord.at})`);
+    console.log("GATE_EXIT=0");
+    process.exit(0);
+  }
+}
+if (rerunChecks.length) {
+  steps.push({
+    id: FAILED_CHECKS_STEP, name: `the app smoke test's failed checks (${rerunChecks.join(", ")})`, tier: "corpus", weight: 2, mem: SMOKE_PART_MEM, priority: 1, after: ["cli", "appbuild"],
+    run: (ctx) => shell(`node scripts/app-smoke.mjs --only=${rerunChecks.join(",")} --no-build`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_RESULT: smokeResultFile(FAILED_CHECKS_STEP) } })(ctx),
+  });
+  table.push(FAILED_CHECKS_STEP);
+}
+const only = onlyFromFailed ?? args.find((a) => a.startsWith("--only="))?.slice(7).split(",").filter(Boolean);
+const tier = failedMode ? "failed" : only ? "only" : (tierArg ?? "commit");
 if (only ? tierArg !== undefined : !tiers[tier]) {
   console.error(only ? `--only names its steps: not with a tier ("${tierArg}")` : `no tier "${tier}": ${Object.keys(tiers).join(", ")}`);
   process.exit(2);
@@ -307,6 +345,32 @@ const logDir = join(logRoot, `${tier}-${process.pid}`);
 // A run of the last day with this process id (they come round again) left its logs here: not this run's.
 rmSync(logDir, { recursive: true, force: true });
 mkdirSync(logDir, { recursive: true });
+
+/** What the checkout holds now as a git tree (tracked and untracked files, not ignored ones): what a result is of. */
+function contentTree() {
+  const git = (argv, env = {}) => spawnSync("git", argv, { cwd: repo, encoding: "utf8", env: { ...process.env, ...env } });
+  const index = join(logDir, "tree-index");
+  try {
+    const real = git(["rev-parse", "--git-path", "index"]).stdout.trim();
+    const from = resolve(repo, real);
+    if (existsSync(from)) writeFileSync(index, readFileSync(from));
+    const env = { GIT_INDEX_FILE: index };
+    if (git(["add", "-A"], env).status !== 0) return null;
+    const tree = git(["write-tree"], env);
+    return tree.status === 0 ? tree.stdout.trim() : null;
+  } finally {
+    rmSync(index, { force: true });
+  }
+}
+/** The files that differ between the trees `olds` and `tree`. */
+function changedSince(olds, tree) {
+  const files = new Set();
+  for (const old of olds) {
+    const r = spawnSync("git", ["diff", "--name-only", old, tree], { cwd: repo, encoding: "utf8" });
+    for (const f of r.stdout.split(/\r?\n/).filter(Boolean)) files.add(f);
+  }
+  return [...files].sort();
+}
 
 // ---- scheduling ------------------------------------------------------------------------------
 
@@ -411,7 +475,7 @@ if (queued) {
   await runSteps(null);
 }
 
-console.log(`\n--- gate: ${only ? `only ${chosen.map((s) => s.id).join(", ")} (not a tier: no gate result)` : tier}`);
+console.log(`\n--- gate: ${failedMode ? `again what failed: ${chosen.map((s) => s.id).join(", ")}` : only ? `only ${chosen.map((s) => s.id).join(", ")}` : tier}`);
 for (const s of chosen) if (!done.has(s.id)) done.set(s.id, { ok: false, seconds: 0 }); // never ran: a failure, not a gap
 const results = table.filter((id) => done.has(id)).map((id) => ({ name: steps.find((s) => s.id === id).name, ...done.get(id) }));
 for (const r of results) console.log(`${r.ok ? "pass" : "FAIL"}  ${String(r.seconds).padStart(4)}s  ${r.name}`);
@@ -420,7 +484,30 @@ const smokeFailed = table.some((id) => id.startsWith("appsmoke") && done.get(id)
 if (gameBusy && smokeFailed) console.log(`note: the game or Battle.net ran in the game's prefix: if ${PREFIX_CHECKS.join(" or ")} is what failed, close them and run that part again`);
 console.log(failed ? `${failed} of ${results.length} FAILED` : `all ${results.length} passed`);
 console.log(`total ${Math.round((Date.now() - started) / 1000)}s`);
-const code = failed ? 1 : 0;
+let code = failed ? 1 : 0;
+// The record: a tier's run starts it, --only and --failed add to it (with the tree each result is of).
+{
+  const ran = Object.fromEntries(chosen.map((s) => [s.id, done.get(s.id)]));
+  const smoke = {};
+  for (const s of chosen) {
+    if (!s.id.startsWith("appsmoke")) continue;
+    try { smoke[s.id] = JSON.parse(readFileSync(smokeResultFile(s.id), "utf8")); } catch { smoke[s.id] = null; }
+  }
+  const tree = contentTree();
+  const record = mergeResults(lastRecord, { tier, fresh: !only, ran, smoke, tree, at: new Date().toISOString() });
+  writeFileSync(lastFile, JSON.stringify(record, null, 2) + "\n");
+  if (only) {
+    const v = recordVerdict(record);
+    const since = v.trees.filter((t) => t !== tree);
+    const changed = since.length ? changedSince(since, tree) : [];
+    console.log(v.ok
+      ? `gate result: the ${record.tier} run of ${record.at} has passed now, every step (with this run's results in)`
+      : `gate result: the ${record.tier} run of ${record.at} still has failed steps: ${v.failed.join(", ")}`);
+    if (changed.length) console.log(`  files changed since some of its steps passed (they weren't run again): ${changed.slice(0, 20).join(", ")}${changed.length > 20 ? `, and ${changed.length - 20} more` : ""}`);
+    // --failed answers for the whole run; --only keeps its own exit code (its steps).
+    if (failedMode) code = v.ok ? 0 : 1;
+  }
+}
 // Wine servers a run of ours left behind: reported, never killed (the prefix may be the user's).
 for (const line of wineserverReport([repo, mainCheckout()])) console.log(line);
 console.log(`GATE_EXIT=${code}`);

@@ -11,6 +11,8 @@
 //
 //   node scripts/app-smoke.mjs            builds if needed, then runs
 //   node scripts/app-smoke.mjs --no-build runs what was built last
+//   node scripts/app-smoke.mjs --only=<check>[,<check>…]  those checks only, in one app (scripts/smoke-pick.mjs picks them from a change)
+//   W3_SMOKE_RESULT=<file>                writes which checks found problems there (JSON; the gate's --failed reads it)
 //   W3_APP_BIN=<app> W3_SMOKE_DIR=<own folder> node scripts/app-smoke.mjs --only=<check>   runs a prebuilt app (verify-build.mjs)
 //   node scripts/app-smoke.mjs --break    breaks a file on purpose: this run has to fail
 //   node scripts/app-smoke.mjs --only=placerAndCampaign --break-autocycle   Auto Cycle Random Groups stays off: that check alone fails
@@ -20690,9 +20692,16 @@ async function run() {
         worldEditorReal,
         worldEditorSync,
       };
-      if (!Object.hasOwn(onlyChecks, only)) throw new Error(`no check "${only}" for --only: ${Object.keys(onlyChecks).join(", ")}, graphics`);
-      await onlyChecks[only](page, found).catch((e) => found.push(`${only}: ${e.message}`));
-      await leftOpen(page, only, found);
+      // Several, comma separated, run one after the other in this app (the gate's --failed reruns a part's failed checks so).
+      const names = only.split(",").filter(Boolean);
+      const unknownOnly = names.filter((n) => !Object.hasOwn(onlyChecks, n));
+      if (unknownOnly.length || !names.length) throw new Error(`no check "${unknownOnly.join(", ") || only}" for --only: ${Object.keys(onlyChecks).join(", ")}, graphics`);
+      for (const name of names) {
+        const before = found.length;
+        await onlyChecks[name](page, found).catch((e) => found.push(`${name}: ${e.message}`));
+        await leftOpen(page, name, found);
+        failedChecks.note(name, found.length - before);
+      }
       found.push(...problems(page.events));
       return found;
     }
@@ -20998,6 +21007,18 @@ const CHECKS = [
   [inOrderOffMain, "in order off main"],
 ];
 
+/** Which checks found problems, for W3_SMOKE_RESULT: the gate's --failed runs those again instead of the whole part.
+ *  A problem found outside a check (the project checks, the page's errors) is "unattributed": then the part reruns. */
+const failedChecks = {
+  names: [], attributed: 0,
+  note(name, problems) { if (problems > 0) { this.names.push(name); this.attributed += problems; } },
+  /** Written where W3_SMOKE_RESULT says, once the run ended normally (a run that crashed writes none: all of it reruns). */
+  write(found) {
+    if (!process.env.W3_SMOKE_RESULT) return;
+    writeFileSync(process.env.W3_SMOKE_RESULT, JSON.stringify({ failedChecks: this.names, unattributed: found.length - this.attributed }) + "\n");
+  },
+};
+
 /** The checks of `part` of `parts` (all of them without a part), one after the other. Returns how many maps newMaps
  *  made (null when it isn't among them). */
 async function runChecks(page, found, project, part, parts) {
@@ -21011,9 +21032,11 @@ async function runChecks(page, found, project, part, parts) {
   if (unknown.length) throw new Error(`--skip: no check ${unknown.join(", ")}`);
   for (const [check, label, wants] of mine) {
     if (skip.includes(check.name)) { console.log(`${label}: skipped (--skip)`); continue; }
+    const before = found.length;
     const got = await (wants === "project" ? check(page, found, project) : check(page, found)).catch((e) => { found.push(`${label}: ${e.message}`); return null; });
     if (check === newMaps) made = got;
     await leftOpen(page, check.name, found);
+    failedChecks.note(check.name, found.length - before);
   }
   return made;
 }
@@ -21447,6 +21470,8 @@ try {
     process.exit(0);
   }
   for (const p of found) console.error(`FAIL ${p}`);
+  failedChecks.write(found);
+  if (failedChecks.names.length) console.log(`failed checks: ${failedChecks.names.join(",")}`);
   console.log(found.length ? `${found.length} problems` : "app smoke ok");
   // Wine servers left running from this repository (reported, never killed: the prefix may be the user's).
   for (const line of wineserverReport([repo, mainCheckout(repo)])) console.log(line);

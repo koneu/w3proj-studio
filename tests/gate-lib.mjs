@@ -418,3 +418,62 @@ export function missingDeps(appDir, exists = existsSync) {
   const lacking = need.filter((n) => !exists(join(bin, n)));
   return lacking.length === 0 ? null : `app/node_modules is missing or incomplete (no ${lacking.join(", ")}): run \`npm ci\` in app/ (also in every new git worktree), then run the gate again`;
 }
+
+// ---- the last result, and --failed ----------------------------------------------------------------------------------
+// After every run the gate keeps its result in target/gate-last.json: a tier's run (batch, commit, …) starts a new one,
+// --only and --failed add their steps' results to it. `--failed` runs again what failed there: a failed app smoke part
+// whose problems all came from named checks reruns only those checks (one app, `app-smoke.mjs --only=a,b`), any other
+// failed step whole. The record says which tree each result is of, so a rerun after a fix says what changed since.
+
+/** The step that reruns the smoke parts' failed checks. */
+export const FAILED_CHECKS_STEP = "appsmokefailed";
+
+/**
+ * What `--failed` runs from the record `last` ({ steps: {id: {ok}}, smoke: {partId: {failedChecks, unattributed}} }):
+ * `steps`, the failed steps to run whole (a smoke part too when it has no result file, or a problem outside its checks),
+ * and `checks`, the failed checks of the other failed parts (empty: no check step).
+ */
+export function rerunPlan(last, smokeIds) {
+  const steps = [], checks = new Set();
+  for (const [id, r] of Object.entries(last.steps ?? {})) {
+    if (r.ok) continue;
+    if (id === FAILED_CHECKS_STEP) continue; // its checks are those of the parts that are still failing
+    const smoke = last.smoke?.[id];
+    if (smokeIds.includes(id) && smoke && smoke.unattributed === 0 && smoke.failedChecks.length) smoke.failedChecks.forEach((c) => checks.add(c));
+    else steps.push(id);
+  }
+  return { steps, checks: [...checks] };
+}
+
+/**
+ * The record after a run: a tier's run (`fresh`) replaces it, --only and --failed add to it. `ran`: {id: {ok, seconds}}
+ * of this run; `smoke`: the result files of the smoke steps this run ran ({id: {failedChecks, unattributed}}, or null
+ * where none was written); `tree`: what this run checked. Each step keeps the tree its result is of.
+ */
+export function mergeResults(last, { tier, fresh, ran, smoke, tree, at }) {
+  const out = fresh || !last ? { tier, at, steps: {}, smoke: {} } : structuredClone(last);
+  for (const [id, r] of Object.entries(ran)) {
+    if (id === FAILED_CHECKS_STEP) continue;
+    out.steps[id] = { ok: r.ok, seconds: r.seconds, tree };
+    if (Object.hasOwn(smoke, id)) out.smoke[id] = smoke[id];
+  }
+  if (Object.hasOwn(ran, FAILED_CHECKS_STEP)) {
+    const rerun = smoke[FAILED_CHECKS_STEP];
+    // The parts whose failed checks this run had: what's still failing of each, by the rerun's own result.
+    for (const [id, part] of Object.entries(out.smoke)) {
+      if (out.steps[id]?.ok !== false || !part || part.unattributed !== 0 || !part.failedChecks.length) continue;
+      const still = rerun ? part.failedChecks.filter((c) => rerun.failedChecks.includes(c)) : part.failedChecks;
+      // A problem the rerun couldn't put on a check (or no result at all) leaves the part to run whole next time.
+      const unattributed = !rerun || rerun.unattributed > 0 ? 1 : 0;
+      out.smoke[id] = { failedChecks: still, unattributed };
+      if (!still.length && !unattributed && ran[FAILED_CHECKS_STEP].ok) out.steps[id] = { ok: true, seconds: ran[FAILED_CHECKS_STEP].seconds, tree, rerunChecks: part.failedChecks };
+    }
+  }
+  return out;
+}
+
+/** The record's verdict: every step of its tier passed (whatever tree each was of), and the trees it holds. */
+export function recordVerdict(record) {
+  const steps = Object.entries(record.steps);
+  return { ok: steps.length > 0 && steps.every(([, r]) => r.ok), failed: steps.filter(([, r]) => !r.ok).map(([id]) => id), trees: [...new Set(steps.map(([, r]) => r.tree).filter(Boolean))] };
+}

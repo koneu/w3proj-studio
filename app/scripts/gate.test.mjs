@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertInTable, cgroupHeadroomMb, cgroupPath, checkFloors, gamePrefixBusy, memAvailableMb, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "../../tests/gate-lib.mjs";
+import { assertInTable, cgroupHeadroomMb, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, cgroupPath, checkFloors, gamePrefixBusy, memAvailableMb, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "../../tests/gate-lib.mjs";
 
 // The tests run bundled elsewhere, so the repository is found from app/, where `npm test` starts.
 const repo = join(process.cwd(), "..");
@@ -471,4 +471,45 @@ test("processLines finds a real process by the name it runs under", { skip: proc
   // Control: once it is gone the list doesn't have it.
   await new Promise((r) => fake.once("exit", r));
   assert.equal(processLines().includes("Battle.net.exe 30"), false);
+});
+
+test("--failed: a smoke part whose problems are all on named checks reruns those checks; anything else whole", () => {
+  const smokeIds = ["appsmoke1", "appsmoke2", "appsmoke3"];
+  const last = {
+    tier: "batch", at: "t0",
+    steps: { tsc: { ok: true }, tstestcorpus: { ok: false }, appsmoke1: { ok: false }, appsmoke2: { ok: false }, appsmoke3: { ok: true } },
+    smoke: { appsmoke1: { failedChecks: ["byHand", "newMaps"], unattributed: 0 }, appsmoke2: { failedChecks: ["x"], unattributed: 1 }, appsmoke3: { failedChecks: [], unattributed: 0 } },
+  };
+  assert.deepEqual(rerunPlan(last, smokeIds), { steps: ["tstestcorpus", "appsmoke2"], checks: ["byHand", "newMaps"] });
+  // A part without a result file (it crashed) runs whole.
+  assert.deepEqual(rerunPlan({ steps: { appsmoke1: { ok: false } }, smoke: { appsmoke1: null } }, smokeIds), { steps: ["appsmoke1"], checks: [] });
+  assert.deepEqual(rerunPlan({ steps: { tsc: { ok: true } } }, smokeIds), { steps: [], checks: [] });
+});
+
+test("the record: a tier run starts it, a rerun adds to it, the checks' rerun clears the parts it covered", () => {
+  const first = mergeResults(null, {
+    tier: "batch", fresh: true, tree: "A", at: "t0",
+    ran: { tsc: { ok: true, seconds: 5 }, tstestcorpus: { ok: false, seconds: 9 }, appsmoke1: { ok: false, seconds: 700 }, appsmoke2: { ok: true, seconds: 700 } },
+    smoke: { appsmoke1: { failedChecks: ["byHand", "newMaps"], unattributed: 0 }, appsmoke2: { failedChecks: [], unattributed: 0 } },
+  });
+  assert.deepEqual(recordVerdict(first), { ok: false, failed: ["tstestcorpus", "appsmoke1"], trees: ["A"] });
+  // One check still fails: the part stays failed, with only that check left.
+  const half = mergeResults(first, {
+    tier: "failed", fresh: false, tree: "B", at: "t1",
+    ran: { tstestcorpus: { ok: true, seconds: 8 }, [FAILED_CHECKS_STEP]: { ok: false, seconds: 60 } },
+    smoke: { [FAILED_CHECKS_STEP]: { failedChecks: ["newMaps"], unattributed: 0 } },
+  });
+  assert.equal(half.tier, "batch");
+  assert.deepEqual(recordVerdict(half), { ok: false, failed: ["appsmoke1"], trees: ["A", "B"] });
+  assert.deepEqual(half.smoke.appsmoke1, { failedChecks: ["newMaps"], unattributed: 0 });
+  assert.deepEqual(rerunPlan(half, ["appsmoke1", "appsmoke2"]), { steps: [], checks: ["newMaps"] });
+  // Then it passes: the whole run has passed.
+  const all = mergeResults(half, { tier: "failed", fresh: false, tree: "B", at: "t2", ran: { [FAILED_CHECKS_STEP]: { ok: true, seconds: 30 } }, smoke: { [FAILED_CHECKS_STEP]: { failedChecks: [], unattributed: 0 } } });
+  assert.equal(recordVerdict(all).ok, true);
+  assert.deepEqual(all.steps.appsmoke1.rerunChecks, ["newMaps"]);
+  // A rerun with a problem outside its checks (or none written) leaves the part to run whole.
+  const odd = mergeResults(first, { tier: "failed", fresh: false, tree: "B", at: "t1", ran: { [FAILED_CHECKS_STEP]: { ok: false, seconds: 30 } }, smoke: { [FAILED_CHECKS_STEP]: null } });
+  assert.deepEqual(rerunPlan(odd, ["appsmoke1"]), { steps: ["tstestcorpus", "appsmoke1"], checks: [] });
+  // A new tier run replaces the record.
+  assert.deepEqual(Object.keys(mergeResults(all, { tier: "commit", fresh: true, tree: "C", at: "t3", ran: { tsc: { ok: true, seconds: 5 } }, smoke: {} }).steps), ["tsc"]);
 });

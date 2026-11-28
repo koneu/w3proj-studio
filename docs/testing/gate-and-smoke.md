@@ -124,3 +124,29 @@ tier reported that as files that crashed it.
 time), but prints in the order of the files. Projects in the folder (folders holding `w3proj.toml`) are
 left out with what they packed (`build/`, checkpoints): outputs, not maps of their own. **A hostile-input failure** names its seed; run it
 alone with `W3PROJ_ROBUSTNESS_SEED=<n>`.
+
+## After a red gate: run again only what failed
+
+Every gate run leaves its result in `target/gate-last.json` (per checkout): a tier's run (`batch`, `commit`, …) starts
+a new record, `--only` and `--failed` add their steps' results to it, each with the git tree it is of.
+
+- `node tests/gate.mjs --failed` runs again what failed in the record. A failed app smoke part whose problems all
+  came from named checks (app-smoke.mjs writes them to `W3_SMOKE_RESULT`) reruns only those checks, together in one
+  app (`app-smoke.mjs --only=a,b`), after the CLI and the app build; any other failed step runs whole, and so does a
+  smoke part with a problem outside its checks (the project checks, page errors) or without a result file (it
+  crashed). It answers for the whole record: `GATE_EXIT=0` once every step has passed, with the files changed since
+  the steps that passed earlier (those weren't run again; GitHub CI still runs everything).
+- `node tests/gate.mjs --only=<ids>` adds its steps to the record too and says whether the record has passed now; its
+  exit code stays its own steps'.
+
+A flaky check or a fix in one area costs a minute or two instead of another full gate.
+
+## Between gates: the smoke checks a change touches
+
+`node scripts/smoke-pick.mjs [<base>]` (in app/) lists the app smoke checks that what changed since `<base>` (default
+`dev`, committed or not) touches, and the command that runs them in one app; `--run` runs them, `--files a b` asks
+for given files. It finds them without a table: the extensions behind a changed file (it, and the files that import
+it), the names from their extension.json (commands, MCP tools, views, services) used near the changed code, and the
+checks whose code says those names; a change to a check's code or a helper picks those checks. Names nearly every
+check says are left out; a Rust change, or a file most extensions import, is reported as broad. It leans to more
+checks, and it is no proof: the gate runs them all.
