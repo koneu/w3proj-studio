@@ -1600,6 +1600,148 @@ fn the_merge_hook_checks_the_seams_after_a_merge() {
     assert!(ok(&["terrain", "merge-hook", s(&project), "--remove"]).contains("removed") && !hook.exists());
 }
 
+/// `w3proj terrain fix-ids --ranges` after a real Git merge: from one base, branch x adds the block 50000–59999 to sw's
+/// idRange and places a footman 50000 there (the custom script header names gg_unit_hfoo_50000); branch y adds the same
+/// block to se and places a peasant 50000, a waygate 50001 leading to its new region 50000 and a tree 50000 there (a
+/// custom-text trigger and the kept map script name them). The merge is clean, and leaves the ranges overlapping and
+/// creation number 50000 twice: `terrain check` lists both, pack refuses. The plan writes nothing; --apply moves se's
+/// block to 60000–69999, renumbers y's objects and their references (the waygate too), leaves x's and every name that
+/// only looks alike as they were; the project then checks clean and packs. When both sides placed a footman 50000 that
+/// a script names, the fix is refused, saying which reference it can't place, and nothing is written.
+#[test]
+fn fix_ids_ranges_reassigns_a_merge_s_overlapping_ranges_and_every_reference_follows() {
+    let dir = workdir("fix_ranges");
+    let repo = dir.join("repo");
+    let project = repo.join("project");
+    let map = dir.join("first.w3x");
+    pack(&fixture(), &map);
+    unpack_flat(&map, &project);
+    let mut args = vec!["terrain", "split", s(&project)];
+    for r in GRID {
+        args.extend(["--rect", r]);
+    }
+    ok(&args);
+    let git = |args: &[&str]| -> Output {
+        let o = Command::new("git")
+            .args(["-c", "user.name=w3proj test", "-c", "user.email=test@example.invalid", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("git runs");
+        assert!(o.status.success(), "git {args:?}: {}", text(&o));
+        o
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    let base = String::from_utf8_lossy(&git(&["rev-parse", "HEAD"]).stdout).trim().to_string();
+    let m = project.join("map");
+    let read = |rel: &str| fs::read_to_string(m.join(rel)).unwrap();
+    let write = |rel: &str, text: &str| fs::write(m.join(rel), text).unwrap();
+    let json = |rel: &str| -> serde_json::Value { serde_json::from_str(&read(rel)).unwrap() };
+    // An object as the fixture's: type, position, creation number.
+    let units_of = |rel: &str| json(rel)["units"].as_array().cloned().unwrap_or_default();
+    let template = units_of("terrain/sw/units.json").into_iter().chain(units_of("terrain/se/units.json")).chain(units_of("terrain/nw/units.json")).chain(units_of("terrain/ne/units.json")).next().expect("the fixture has a unit");
+    let placed = |id: &str, x: f64, n: u32| {
+        let mut u = template.clone();
+        u["id"] = id.into();
+        u["skinId"] = id.into();
+        u["position"] = serde_json::json!([x, 0.0, 0.0]);
+        u["editorId"] = n.into();
+        u
+    };
+    let add = |rel: &str, list: &str, entries: Vec<serde_json::Value>| {
+        let mut doc = json(rel);
+        doc[list].as_array_mut().unwrap().extend(entries);
+        write(rel, &serde_json::to_string_pretty(&doc).unwrap());
+    };
+    // A subterrain's idRange line, as the app records a new block.
+    let add_block = |sub: &str, from: &str, to: &str| {
+        let layout = read("terrain/terrain.json");
+        let at = layout.find(&format!("\"name\": \"{sub}\"")).unwrap();
+        let line = layout[at..].find(from).unwrap() + at;
+        write("terrain/terrain.json", &format!("{}{to}{}", &layout[..line], &layout[line + from.len()..]));
+    };
+    // sw lies at x -128..128, se at 128..512 (offset -128, corners 2 and 3 wide).
+    let header = read("triggers/header.j");
+    let script = read("triggers/Foo_Setup/Foo_Script.j");
+    let main_script = read("war3map.j");
+    let branch_x = |name: &str| {
+        git(&["checkout", "-q", "-b", name, &base]);
+        add_block("sw", "\"idRange\": [10000, 19999]", "\"idRange\": [[10000, 19999], [50000, 59999]]");
+        add("terrain/sw/units.json", "units", vec![placed("hfoo", -100.0, 50000)]);
+        write("triggers/header.j", &format!("{header}// x: gg_unit_hfoo_50000\n"));
+        git(&["commit", "-q", "-am", name]);
+    };
+    branch_x("x");
+    git(&["checkout", "-q", "-b", "y", &base]);
+    add_block("se", "\"idRange\": [20000, 29999]", "\"idRange\": [[20000, 29999], [50000, 59999]]");
+    let mut gate = placed("nwgt", 400.0, 50001);
+    gate["waygate"] = 50000.into();
+    add("terrain/se/units.json", "units", vec![placed("hpea", 300.0, 50000), gate]);
+    let region = serde_json::json!({ "left": 200.0, "bottom": -32.0, "right": 260.0, "top": 32.0, "name": "Gate", "index": 50000, "weather": "0x00000000", "sound": "", "color": { "blue": 255, "green": 128, "red": 128, "alpha": 255 } });
+    add("terrain/se/regions.json", "regions", vec![region]);
+    let tree = serde_json::json!({ "id": "LTlt", "variation": 0, "position": [350.0, 0.0, 0.0], "angle": 0.0, "scale": [1.0, 1.0, 1.0], "skinId": "LTlt", "flags": 2, "life": 100, "itemTable": -1, "itemSets": [], "editorId": 50000 });
+    add("terrain/se/doodads.json", "doodads", vec![tree]);
+    // References to y's objects, and names that only look alike (another number, part of a longer word, another type).
+    write("triggers/Foo_Setup/Foo_Script.j", &format!("{script}// y: gg_unit_hpea_50000 gg_unit_nwgt_50001 gg_dest_LTlt_50000, call KillUnit(gg_unit_hpea_50000)\n// alike: gg_unit_hpea_500001 xgg_unit_hpea_50000 gg_unit_hpea_50000x gg_unit_hfoo_50000 gg_rct_Gate\n"));
+    write("war3map.j", &format!("{main_script}// gg_unit_hpea_50000\n"));
+    git(&["commit", "-q", "-am", "y"]);
+    git(&["checkout", "-q", "x"]);
+    git(&["merge", "--no-edit", "-q", "y"]);
+    let ranges = |sub: &str| -> serde_json::Value { json("terrain/terrain.json")["subterrains"].as_array().unwrap().iter().find(|s| s["name"] == sub).unwrap()["idRange"].clone() };
+    assert_eq!(ranges("sw"), serde_json::json!([[10000, 19999], [50000, 59999]]), "the merge took both blocks");
+    assert_eq!(ranges("se"), serde_json::json!([[20000, 29999], [50000, 59999]]));
+    let o = w3proj(&["terrain", "check", s(&project)]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("the idRanges of \"se\" and \"sw\" overlap") && text(&o).contains("creation number 50000 (units)"), "{}", text(&o));
+    let out = dir.join("merged.w3x");
+    let pack_args = |out: &Path| -> Vec<String> { ["pack", s(&project), "-o", s(out), "--force-stale", "--allow-terrain-only-derived"].map(String::from).to_vec() };
+    let packed = |out: &Path| w3proj(&pack_args(out).iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(!packed(&out).status.success(), "pack refuses the overlapping ranges");
+    let before = files(&project);
+    let plan = ok(&["terrain", "fix-ids", s(&project), "--ranges"]);
+    assert!(plan.contains("\"se\": range 50000–59999 (overlapping \"sw\"'s) moves to 60000–69999") && plan.contains("--apply"), "{plan}");
+    assert_eq!(files(&project), before, "a plan wrote something");
+    let said = ok(&["terrain", "fix-ids", s(&project), "--ranges", "--apply"]);
+    assert!(said.contains("4 objects renumbered, 6 references follow"), "{said}");
+    let after = files(&project);
+    let changed: Vec<&String> = after.keys().filter(|k| before.get(*k) != after.get(*k)).collect();
+    assert_eq!(changed, ["map/terrain/se/doodads.json", "map/terrain/se/regions.json", "map/terrain/se/units.json", "map/terrain/terrain.json", "map/triggers/Foo_Setup/Foo_Script.j", "map/war3map.j"]);
+    assert_eq!(ranges("se"), serde_json::json!([[20000, 29999], [60000, 69999]]));
+    assert_eq!(ranges("sw"), serde_json::json!([[10000, 19999], [50000, 59999]]), "the first subterrain keeps its range");
+    let se: Vec<(String, u64, i64)> = units_of("terrain/se/units.json").iter().map(|u| (u["id"].as_str().unwrap().to_string(), u["editorId"].as_u64().unwrap(), u["waygate"].as_i64().unwrap())).collect();
+    assert_eq!(se, [("hpea".to_string(), 60000, -1), ("nwgt".to_string(), 60001, 60000)]);
+    assert_eq!(json("terrain/se/regions.json")["regions"][0]["index"], 60000);
+    assert_eq!(json("terrain/se/doodads.json")["doodads"][0]["editorId"], 60000);
+    assert_eq!(units_of("terrain/sw/units.json").iter().filter(|u| u["editorId"] == 50000).count(), 1, "x's footman keeps 50000");
+    assert_eq!(read("triggers/header.j"), format!("{header}// x: gg_unit_hfoo_50000\n"));
+    assert_eq!(read("triggers/Foo_Setup/Foo_Script.j"), format!("{script}// y: gg_unit_hpea_60000 gg_unit_nwgt_60001 gg_dest_LTlt_60000, call KillUnit(gg_unit_hpea_60000)\n// alike: gg_unit_hpea_500001 xgg_unit_hpea_50000 gg_unit_hpea_50000x gg_unit_hfoo_50000 gg_rct_Gate\n"));
+    assert_eq!(read("war3map.j"), format!("{main_script}// gg_unit_hpea_60000\n"));
+    ok(&["terrain", "check", s(&project)]);
+    let fixed = dir.join("fixed.w3x");
+    let o = packed(&fixed);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(ok(&["terrain", "fix-ids", s(&project), "--ranges"]).contains("no id ranges overlap"), "run again: nothing to do");
+
+    // Both sides placed a footman 50000 that a script names: which one a name means can't be told, so nothing changes.
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "fixed"]);
+    branch_x("x2");
+    git(&["checkout", "-q", "-b", "y2", &base]);
+    add_block("se", "\"idRange\": [20000, 29999]", "\"idRange\": [[20000, 29999], [50000, 59999]]");
+    add("terrain/se/units.json", "units", vec![placed("hfoo", 300.0, 50000)]);
+    write("triggers/Foo_Setup/Foo_Script.j", &format!("{script}// y2: gg_unit_hfoo_50000\n"));
+    git(&["commit", "-q", "-am", "y2"]);
+    git(&["checkout", "-q", "x2"]);
+    git(&["merge", "--no-edit", "-q", "y2"]);
+    let before = files(&project);
+    let o = w3proj(&["terrain", "fix-ids", s(&project), "--ranges", "--apply"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("refused") && text(&o).contains("map/triggers/header.j: gg_unit_hfoo_50000 could mean the object of either side") && text(&o).contains("Foo_Script.j"), "{}", text(&o));
+    assert_eq!(files(&project), before, "a refused fix wrote something");
+}
+
 /// `w3proj cat <project> <file>` prints a file under map/ as the app reads it: a split project's flat files assembled
 /// from map/terrain/ (the very bytes of the packed map's text form, i.e. of the flat project it was unpacked from), a
 /// derived file from build/derived/, any other file as it is; a file that is nowhere fails. A map archive still works.

@@ -986,6 +986,83 @@ pub(crate) fn sub_numbers(heads: &Heads, subs: &[Subterrain], get: &dyn Fn(&str)
     Ok(out)
 }
 
+// ---- re-assigning overlapping id ranges (crate::terrain_ids::ranges_plan) ----
+
+/// An entry of a subterrain's own list (special doodads have no number and aren't listed), as `ranges_plan` needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubEntry {
+    pub kind: Kind,
+    /// The subterrain's index in `subterrains[]`.
+    pub sub: usize,
+    /// Its index in the file's list.
+    pub index: usize,
+    /// Its creation number (assigned or not, `assigned`).
+    pub number: u32,
+    /// Its type (a region: its name).
+    pub id: String,
+    /// A unit's `waygate`: the creation number (`index`) of the region it leads to; None when it leads nowhere (-1).
+    pub waygate: Option<u32>,
+}
+
+/// Every entry of the subterrains' own lists of the kinds `heads` has (`get`: path relative to `map/` → bytes), numbers
+/// found twice included. A missing or unreadable file is an error.
+pub(crate) fn sub_entries(heads: &Heads, subs: &[Subterrain], get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<SubEntry>> {
+    let version = doodads_version(heads);
+    let mut out = Vec::new();
+    for kind in KINDS.into_iter().filter(|k| heads.has(*k)) {
+        for (i, s) in subs.iter().enumerate() {
+            let path = s.object_path(kind);
+            let bytes = get(&path).ok_or_else(|| Error::Format(format!("map/{path} is missing: subterrain \"{}\" has no {} file", s.name, kind.name())))?;
+            let lists = read_sub(kind, &path, &bytes, version)?;
+            for (index, item) in lists.into_iter().next().unwrap_or_default().into_iter().enumerate() {
+                let SortKey::Number(number) = item.key else { continue };
+                let id = item.entry.get(if kind == Kind::Regions { "name" } else { "id" }).and_then(Value::as_str).unwrap_or_default().to_string();
+                let waygate = match kind {
+                    Kind::Units => item.entry.get("waygate").and_then(Value::as_i64).and_then(|w| u32::try_from(w).ok()),
+                    _ => None,
+                };
+                out.push(SubEntry { kind, sub: i, index, number, id, waygate });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A subterrain's file of `kind` with new creation numbers (`renumber`: index in its own list → number) and units' new
+/// waygates (`waygates`: index → region number), its own list sorted again by creation number (alike numbers keep their
+/// place; every entry keeps its `order`). Everything else stays as it was.
+pub(crate) fn sub_rewritten(kind: Kind, path: &str, bytes: &[u8], heads: &Heads, renumber: &BTreeMap<usize, u32>, waygates: &BTreeMap<usize, u32>) -> Result<Vec<u8>> {
+    let version = doodads_version(heads);
+    let field = number_field(kind, version);
+    let mut lists_read = read_sub(kind, path, bytes, version)?;
+    let bad = |m: String| Error::Format(format!("map/{path}: {m}"));
+    let key = list_key(kind, List::Main);
+    let main = lists_read.first_mut().ok_or_else(|| bad(format!("lacks \"{key}\"")))?;
+    for (&i, &n) in renumber {
+        let item = main.get_mut(i).ok_or_else(|| bad(format!("{key}[{i}] isn't there")))?;
+        match field {
+            "trailer" => *item.entry.get_mut("trailer").and_then(Value::as_array_mut).and_then(|t| t.first_mut()).ok_or_else(|| bad(format!("{key}[{i}] has no trailer")))? = n.into(),
+            f => {
+                item.entry.insert(f.into(), n.into());
+            }
+        }
+        item.key = SortKey::Number(n);
+    }
+    for (&i, &w) in waygates {
+        let item = main.get_mut(i).ok_or_else(|| bad(format!("{key}[{i}] isn't there")))?;
+        if kind != Kind::Units || !item.entry.contains_key("waygate") {
+            return Err(bad(format!("{key}[{i}] has no waygate")));
+        }
+        item.entry.insert("waygate".into(), w.into());
+    }
+    main.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut doc = Map::new();
+    for (&list, items) in lists(kind).iter().zip(lists_read) {
+        doc.insert(list_key(kind, list).into(), Value::Array(items.into_iter().map(|it| with_order(it.order, it.entry)).collect()));
+    }
+    Ok(pretty(&Value::Object(doc)))
+}
+
 // ---- creation numbers found twice (crate::terrain_ids::fix_plan) ----
 
 /// One of the objects of a flat file's list that share a creation number.

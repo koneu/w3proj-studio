@@ -286,5 +286,28 @@ export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(
         return out;
       },
     },
+    {
+      id: "idRanges",
+      title: "Overlapping id ranges",
+      async run() {
+        const root = w3.workspace.project()?.root;
+        if (!root) return [];
+        // Check Terrain IDs' report (terrain_ids.rs check): a flat project has no ranges; one that can't be read is
+        // another check's to tell.
+        const report = await w3.backend.invoke<{ overlaps: { a: string; aRange: [number, number]; b: string; bRange: [number, number] }[] }>("terrain_check", { root }).catch(() => null);
+        if (!report?.overlaps.length) return [];
+        const fixes = [{ label: "Re-assign", title: "The later subterrain's range moves to a fresh block; its objects get the numbers there, and triggers, scripts and waygates naming them follow", run: async () => { await w3.commands.execute("w3.terrainLayout.fixRanges", { apply: true }); } }];
+        const span = (r: [number, number]) => `${r[0]}–${r[1]}`;
+        return report.overlaps.slice(0, LIMIT).map((o): Problem => ({
+          severity: "error",
+          message: o.a === o.b
+            ? `Two idRanges of subterrain "${o.a}" overlap (${span(o.aRange)} and ${span(o.bRange)}). Pack refuses it.`
+            : `The idRanges of subterrains "${o.a}" and "${o.b}" overlap (${span(o.aRange)} and ${span(o.bRange)}), as a merge of two branches that each added a range leaves them. Pack refuses it.`,
+          location: "map/terrain/terrain.json",
+          about: `${o.a}:${o.aRange[0]}:${o.b}:${o.bRange[0]}`,
+          fixes,
+        }));
+      },
+    },
   ];
 }

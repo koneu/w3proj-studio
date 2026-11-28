@@ -136,7 +136,7 @@ export async function checkTerrainIds(w3: W3Api, arg?: { quiet?: boolean }): Pro
   const twice = report.duplicates.length, overlaps = report.overlaps.length;
   if (report.errors) {
     out.show();
-    void w3.window.showError(`Check Terrain IDs: ${[twice ? `${twice} creation number${twice === 1 ? "" : "s"} found twice` : "", overlaps ? `${overlaps} overlapping id range${overlaps === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")}. The Subterrains output lists them${twice ? "; Fix Duplicate Creation Numbers… renumbers them or deletes exact copies" : ""}.`);
+    void w3.window.showError(`Check Terrain IDs: ${[twice ? `${twice} creation number${twice === 1 ? "" : "s"} found twice` : "", overlaps ? `${overlaps} overlapping id range${overlaps === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")}. The Subterrains output lists them${overlaps ? "; Re-assign Overlapping ID Ranges… moves the later ranges (re-assign them first)" : twice ? "; Fix Duplicate Creation Numbers… renumbers them or deletes exact copies" : ""}.`);
   } else {
     const kept = report.kept?.length ?? 0;
     const twiceText = kept ? `${kept} kept twice as the imported map has ${kept === 1 ? "it" : "them"} (the Subterrains output lists them)` : "none twice";
@@ -226,6 +226,76 @@ export async function fixCreationIds(w3: W3Api, arg?: { mode?: FixMode; dryRun?:
   out.clear();
   for (const line of chosen.lines) out.append(line);
   if (!arg?.quiet) void w3.window.showInfo(`${what}: ${n}${chosen.stillTwice ? `; ${chosen.stillTwice} objects still share a number (they differ: Renumber fixes them)` : ""}.`);
+  return chosen;
+}
+
+/** What re-assigning overlapping id ranges does (terrain_ids.rs RangePlan, backend flatview.rs fix_ranges). */
+export interface RangePlan {
+  overlaps: IdCheck["overlaps"];
+  joined: [string, [number, number][]][];
+  moves: { subterrain: string; from: [number, number]; to: [number, number]; overlapped: string }[];
+  renumbered: { kind: string; file: string; id: string; from: number; to: number }[];
+  /** Generated globals (gg_unit_hfoo_0012, …) rewritten in a file, and units' waygates (region numbers). */
+  references: { file: string; from: string; to: string; count: number }[];
+  waygates: { file: string; from: string; to: string; count: number }[];
+  stillTwice: number;
+  notes: string[];
+  files: { path: string; text: string }[];
+  lines: string[];
+}
+
+/** Re-assign Overlapping ID Ranges…: after a Git merge of two branches that each added a range block, the later
+ *  subterrain's overlapping range moves to a fresh block above every range, its objects get the numbers at the same
+ *  place there, and what names them follows (gg_unit_…/gg_item_…/gg_dest_… in triggers and scripts, units' waygates).
+ *  The plan is shown first and nothing changes without the answer (`arg.apply` answers yes; `arg.dryRun` only gives the
+ *  plan: MCP, app-smoke). Refused while anything is unsaved, and by the backend (saying why: a reference that could mean
+ *  either side's object, a file it can't rewrite, subterrains closed). The files are written as one edit (Undo takes it
+ *  back). Resolves with the plan carried out (or shown), null when cancelled or nothing overlaps. */
+export async function fixIdRanges(w3: W3Api, arg?: { apply?: boolean; dryRun?: boolean; quiet?: boolean }): Promise<RangePlan | null> {
+  const what = "Re-assign Overlapping ID Ranges";
+  const project = w3.workspace.project();
+  if (!project) throw new Error(`${what}: no project is open.`);
+  const root = project.root;
+  const plan = async () => {
+    try {
+      return await w3.backend.invoke<RangePlan>("terrain_fix_ranges", { root });
+    } catch (e) {
+      throw new Error(`${what}: ${errorText(e).replace(/\.?$/, ".")}${/nothing was changed/i.test(errorText(e)) ? "" : " Nothing was changed."}`);
+    }
+  };
+  const found = await plan();
+  if (!found.overlaps.length) {
+    if (!arg?.quiet) void w3.window.showInfo(`${what}: no id ranges overlap.`);
+    return arg?.dryRun ? found : null;
+  }
+  if (arg?.dryRun) return found;
+  const unsaved = w3.editors.unsavedPaths();
+  if (unsaved.length) throw new Error(`${what}: save or discard the changes in ${unsaved.join(", ")} first.`);
+  const out = w3.output.channel("Subterrains");
+  const refsOf = (p: RangePlan) => [...p.references, ...p.waygates].reduce((n, r) => n + r.count, 0);
+  const refs = refsOf(found);
+  if (!arg?.apply) {
+    out.clear();
+    for (const line of found.lines) out.append(line);
+    out.show();
+    const GO = "Re-assign";
+    const pick = await w3.window.showWarning(
+      `${found.overlaps.length} id range${found.overlaps.length === 1 ? "s overlap" : " overlaps"} (the Subterrains output lists the plan): ` +
+      `${found.moves.length} range${found.moves.length === 1 ? "" : "s"} move${found.moves.length === 1 ? "s" : ""}, ${found.renumbered.length} object${found.renumbered.length === 1 ? "" : "s"} get new numbers, ` +
+      `${refs} reference${refs === 1 ? "" : "s"} in triggers, scripts and waygates follow. Undo takes it back.`, GO, "Cancel");
+    if (pick !== GO) return null;
+  }
+  // The answer took a while: the project, what is unsaved and the plan, as they are now.
+  if (w3.workspace.project()?.root !== root) throw new Error(`${what}: the project changed meanwhile; nothing was changed.`);
+  if (w3.editors.unsavedPaths().length) throw new Error(`${what}: save or discard the changes in ${w3.editors.unsavedPaths().join(", ")} first.`);
+  const chosen = await plan();
+  if (!chosen.files.length) return chosen;
+  const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
+  await edits.edit(`${what} (${chosen.renumbered.length} renumbered)`, async () => chosen.files);
+  if (w3.workspace.project()?.root === root) await w3.workspace.refresh();
+  out.clear();
+  for (const line of chosen.lines) out.append(line);
+  if (!arg?.quiet) void w3.window.showInfo(`${what}: ${chosen.moves.length} moved, ${chosen.joined.length} joined, ${chosen.renumbered.length} renumbered, ${refsOf(chosen)} references followed${chosen.stillTwice ? `; ${chosen.stillTwice} creation numbers are still found twice (Fix Duplicate Creation Numbers… renumbers them)` : ""}.`);
   return chosen;
 }
 
@@ -687,6 +757,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.terrainLayout.checkIds", shown(w3, (arg?: { quiet?: boolean }) => checkTerrainIds(w3, arg))),
     w3.mcp.registerTool("change_subterrains", (args) => changeSubterrainsTool(w3, args)),
     w3.commands.register("w3.terrainLayout.fixIds", shown(w3, (arg?: { mode?: FixMode; dryRun?: boolean; quiet?: boolean }) => fixCreationIds(w3, arg))),
+    w3.commands.register("w3.terrainLayout.fixRanges", shown(w3, (arg?: { apply?: boolean; dryRun?: boolean; quiet?: boolean }) => fixIdRanges(w3, arg))),
     w3.mcp.registerTool("fix_creation_ids", async ({ mode, apply }) => {
       if (mode !== undefined && mode !== "renumber" && mode !== "deleteCopies") throw new Error("mode must be \"renumber\" or \"deleteCopies\" (or left out to list the numbers found twice).");
       if (apply === true && mode === undefined) throw new Error("apply needs a mode: \"renumber\" or \"deleteCopies\".");

@@ -801,6 +801,7 @@ impl Server {
             "terrain_check" => to_json(backend::flatview::check(root()?)?),
             // The plan only: the caller writes its files.
             "terrain_fix_ids" => to_json(backend::flatview::fix_ids(root()?, args.get("mode").and_then(Value::as_str), false, &self.formats)?),
+            "terrain_fix_ranges" => to_json(backend::flatview::fix_ranges(root()?, false)?),
             "terrain_whole" => to_json(backend::flatview::whole(root()?)?),
             // The trigger tree in one call each way, as the app reads and saves it (backend::triggers).
             "triggers_read" => to_json(backend::triggers::read(root()?, &self.formats)?),
