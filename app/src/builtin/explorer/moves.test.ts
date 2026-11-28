@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { planMoves, takenOnDisk } from "./moves";
+import { copyName, planCopies, planDrops, planMoves, takenOnDisk } from "./moves";
 
 const none = () => false;
 
@@ -51,4 +51,38 @@ test("takenOnDisk asks the disk, not the file list", async () => {
   assert.equal(await takenOnDisk(moves, async () => false), null);
   // Can't be told: not free.
   assert.match((await takenOnDisk(moves, async () => { throw new Error("denied"); }))!, /b\/x\.txt can't be checked: denied/);
+});
+
+test("copy names are VS Code's: name copy.ext, name copy 2.ext", () => {
+  assert.equal(copyName("a.txt", () => false), "a copy.txt");
+  assert.equal(copyName("a.txt", (n) => n === "a copy.txt"), "a copy 2.txt");
+  assert.equal(copyName("a.tar.gz", () => false), "a.tar copy.gz");
+  assert.equal(copyName(".hidden", () => false), ".hidden copy");
+  assert.equal(copyName("v1.2", () => false, true), "v1.2 copy");
+  assert.equal(copyName("noext", (n) => n === "noext copy"), "noext copy 2");
+});
+
+test("copying into another folder keeps the name; a name in use gets the copy name", () => {
+  const has = new Set(["other/a.txt"]);
+  const exists = (p: string) => has.has(p);
+  assert.deepEqual(planCopies(["docs/a.txt", "docs/b.txt"], "other", exists).moves, [["docs/a.txt", "other/a copy.txt"], ["docs/b.txt", "other/b.txt"]]);
+  // Into its own folder: beside the original.
+  assert.deepEqual(planCopies(["other/a.txt"], "other", exists).moves, [["other/a.txt", "other/a copy.txt"]]);
+  // Two sources with one name.
+  assert.deepEqual(planCopies(["x/a.txt", "y/a.txt"], "z", exists).moves, [["x/a.txt", "z/a.txt"], ["y/a.txt", "z/a copy.txt"]]);
+  // Case: another case counts as taken.
+  assert.deepEqual(planCopies(["docs/A.TXT"], "other", exists, () => false).moves, [["docs/A.TXT", "other/A.TXT"]]);
+});
+
+test("a folder is copied with what's in it, not into itself; map and the manifest stay", () => {
+  assert.deepEqual(planCopies(["docs", "docs/a.txt"], "other", none).moves, [["docs", "other/docs"]]);
+  assert.match(planCopies(["docs"], "docs/sub", none).problem ?? "", /into itself/);
+  assert.match(planCopies(["map"], "other", none).problem ?? "", /can't be copied/);
+  assert.deepEqual(planCopies(["docs"], "other", (p) => p === "other/docs", (p) => p === "docs").moves, [["docs", "other/docs copy"]]);
+});
+
+test("files dropped from outside take their names, or the copy name", () => {
+  const exists = (p: string) => p === "map/a.blp";
+  assert.deepEqual(planDrops(["a.blp", "b.blp", "b.blp"], "map", exists), ["map/a copy.blp", "map/b.blp", "map/b copy.blp"]);
+  assert.deepEqual(planDrops(["x"], "", exists), ["x"]);
 });
