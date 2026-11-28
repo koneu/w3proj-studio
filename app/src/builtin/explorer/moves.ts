@@ -83,3 +83,16 @@ export function planDrops(names: string[], folder: string, exists: (path: string
     return to;
   });
 }
+
+/** A plan's moves as what they come to on disk: each file under a moved folder, and each folder (the moved one and
+ *  the ones in it, empty ones too, parents first) with its new path. A folder left empty by a move stays where it is
+ *  (as in VS Code), so a moved folder's old place is removed by the caller after its files went. */
+export function expandMoves(moves: readonly (readonly [from: string, to: string])[], files: string[], folders: string[]): { files: [string, string][]; dirs: [string, string][] } {
+  const at = (p: string, from: string) => p.toLowerCase() === from.toLowerCase() || p.toLowerCase().startsWith(`${from.toLowerCase()}/`);
+  const out = { files: [] as [string, string][], dirs: [] as [string, string][] };
+  for (const [from, to] of moves) {
+    for (const f of files) if (at(f, from)) out.files.push([f, to + f.slice(from.length)]);
+    for (const d of folders.filter((d) => at(d, from)).sort((a, b) => a.length - b.length)) out.dirs.push([d, to + d.slice(from.length)]);
+  }
+  return out;
+}

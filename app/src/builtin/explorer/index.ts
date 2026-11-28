@@ -7,7 +7,7 @@ import { openTarget, realFiles, virtualOver } from "../../lib/projectview";
 import { formatBytes, h } from "../../workbench/dom";
 import { IMPORT_FOLDER, archivePath, unlistedFiles } from "../../lib/imports";
 import { takeDropped } from "./dropped";
-import { planCopies, planDrops, planMoves, takenOnDisk } from "./moves";
+import { expandMoves, planCopies, planDrops, planMoves, takenOnDisk } from "./moves";
 
 interface Node {
   name: string;
@@ -137,13 +137,23 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const edited = touched(moves.map(([from]) => from));
     const busy = unsaved(edited);
     if (busy.length) throw new Error(`Save or close ${busy.join(", ")} first.`);
-    // One file of the import list moved inside map/: the Import Manager's Change path does it, with its question about
-    // the references and its undo step.
-    if (moves.length === 1 && /^map\//i.test(moves[0][0]) && /^map\//i.test(moves[0][1]) && !isFolder(moves[0][0])) {
-      const [from, to] = moves[0];
-      const done = await w3.commands.execute<string>("w3.imports.moveFile", from, to);
-      if (done !== "unlisted") {
-        if (done === "moved") { if (folder) expanded.add(folder); selected = new Set([to]); anchor = null; }
+    // Inside map/: what is on the import list moves as one Change path of the Import Manager (the entries, the files,
+    // one question about the references, one undo step); the rest of it follows plainly.
+    if (moves.every(([from, to]) => /^map\//i.test(from) && /^map\//i.test(to))) {
+      const { files: pairs, dirs } = expandMoves(moves, realFiles(w3.workspace.files()).map((f) => f.path), w3.workspace.folders());
+      const { done, ok } = pairs.length ? await w3.commands.execute<{ done: string[]; ok: boolean }>("w3.imports.moveFiles", pairs) : { done: [], ok: true };
+      if (!ok) { w3.views.refresh("w3.explorer.files"); return; }
+      if (done.length) {
+        const doneKeys = new Set(done.map((p) => p.toLowerCase()));
+        const rest = pairs.filter(([f]) => !doneKeys.has(f.toLowerCase()));
+        for (const f of edited) if (!doneKeys.has(f.toLowerCase())) await w3.editors.close(f);
+        for (const [from, to] of rest) await w3.workspace.rename(from, to);
+        // A moved folder: its empty folders go along, and its old place goes once emptied (a folder left by a move otherwise stays).
+        for (const [, to] of dirs) if (!isFolder(to)) await w3.workspace.createFolder(to);
+        for (const [from] of dirs.slice().reverse()) if (isFolder(from) && !filesUnder(from).length) await w3.workspace.removeFolder(from);
+        if (folder) expanded.add(folder);
+        selected = new Set(moves.map(([, to]) => to));
+        anchor = null;
         w3.views.refresh("w3.explorer.files");
         return;
       }
@@ -252,10 +262,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const caseOnly = to.toLowerCase() === path.toLowerCase();
     const reopen = files.filter((f) => w3.editors.activePath() === f);
     for (const f of edited) if (!files.includes(f)) await w3.editors.close(f);
-    for (const f of files) {
-      await w3.editors.close(f);
+    for (const f of files) await w3.editors.close(f);
+    // A folder moves whole (the old place doesn't stay behind, a move leaves emptied folders).
+    if (isDir && !caseOnly) await w3.workspace.rename(path, to);
+    else for (const f of files) {
       if (caseOnly) await w3.workspace.rename(f, `${f}.renaming`);
       await w3.workspace.rename(caseOnly ? `${f}.renaming` : f, target(f));
+    }
+    // Case only: the folders under the old spelling are empty now (removing one that isn't fails, and stays).
+    if (isDir && caseOnly) {
+      const old = w3.workspace.folders().filter((d) => (d === path || d.startsWith(`${path}/`)) && d !== to && !d.startsWith(`${to}/`));
+      for (const d of old.sort((x, y) => y.length - x.length)) await w3.workspace.removeFolder(d).catch(() => {});
     }
     if (isDir && expanded.has(path)) expanded.add(to);
     selectOnly(to);

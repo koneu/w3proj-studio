@@ -6,7 +6,7 @@
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { formatBytes, h } from "../../workbench/dom";
-import { findPathRefs, updatePathRefs } from "./references";
+import { findPathRefsOf, updatePathRefs } from "./references";
 import { clickSelection } from "../../lib/selection";
 import { keyOf } from "../../lib/keys";
 import { BusyQueue } from "../../lib/busyqueue";
@@ -154,6 +154,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const view = openView;
       const row = view.selectPath(archivePath(from));
       return (await view.changePathOf(row, archivePath(to))) ? "moved" : "failed";
+    }),
+    // Several files moved inside map/ by the Explorer (project paths, [from, to] each): the listed ones move as one
+    // Change path. `done`: the ones handled (the rest is the caller's); empty when none is listed or it failed.
+    w3.commands.register("w3.imports.moveFiles", async (pairs: [string, string][]): Promise<{ done: string[]; ok: boolean }> => {
+      if (!Array.isArray(pairs)) throw new Error("Name the files and their new paths.");
+      const { folder, doc } = await importFacts();
+      const listed = pairs.some(([from]) => {
+        const arch = archivePath(from);
+        return /^map\//i.test(from) && !isMapFile(arch) && doc.files.some((e) => samePath(classicPathOf(e.path), classicPathOf(arch)) || samePath(classicPathOf(`${folder}\\${e.path}`), classicPathOf(arch)));
+      });
+      if (!listed) return { done: [], ok: true };
+      await w3.commands.execute("w3.imports.open");
+      if (!openView?.isListOf(w3.workspace.project()?.root)) throw new Error("The Import Manager can't change this project's list.");
+      return openView.moveFilesOf(pairs);
     }),
     w3.commands.register("w3.imports.removePath", async (path: string) => {
       if (typeof path !== "string" || !path) throw new Error("Name the import to remove.");
@@ -502,54 +516,92 @@ class ImportView {
       const pathOf = (e: ImportEntry) => this.shownPath(e, this.fileOf(e, files));
       const moves = rowMoves(row, to, pathOf).filter((m) => !samePath(m.from, m.to));
       if (!to || !moves.length) return;
-      if (moves.some((m) => m.to.split("\\").some((part) => part === ".." || part === ""))) throw new Error("Not a valid path.");
-      // A move onto the row's own other path (the case of a name changed) isn't a clash.
-      const own = new Set(moves.map((m) => m.from.toLowerCase()));
-      const clash = moves.find((m) => !own.has(m.to.toLowerCase()) && this.taken(m.to));
-      if (clash) throw new Error(`${clash.to} is already in the map.`);
-      let changed = false;
-      const step: PathStep<ImportEntry> = { moves: [], refs: [] };
-      try {
-        for (const m of moves) {
-          const f = this.fileOf(m.entry, files);
-          const before = { path: m.entry.path, flags: m.entry.flags };
-          if (f) await this.moveFile(f.path, projectPath(m.to));
-          // A standard-path entry (name inside the import folder) now has a path of its own.
-          if (m.entry.path !== m.from) m.entry.flags = CUSTOM_PATH_FLAGS;
-          m.entry.path = m.to;
-          step.moves.push({ entry: m.entry, before, after: { path: m.entry.path, flags: m.entry.flags }, file: f ? { from: f.path, to: projectPath(m.to) } : undefined });
-          changed = true;
-        }
-      } finally {
-        // Also after a failed second move: the list says where the first file went.
-        if (changed) {
-          this.history.splice(this.at, this.history.length, { path: step });
-          this.at = this.history.length;
-          await this.write();
-        }
-      }
-      // The data names the plain path, whichever versions moved.
-      const from = classicPathOf(moves[0].from);
-      to = classicPathOf(moves[0].to);
-      this.select([to]);
-      if (samePath(from, to)) return;
-      // What used the old path (object data, triggers, scripts, models) can follow.
-      const refs = await findPathRefs(this.w3, from, projectPath(moves[0].to));
-      const raw = refs.raw.length ? ` Not changeable (kept in binary form; re-sync the project to get text): ${refs.raw.map((p) => p.slice(4)).join(", ")}.` : "";
-      if (!refs.files.length) {
-        void this.w3.window.showInfo(`Moved. Nothing in the map's text files or models used the old path.${raw}`);
-        return;
-      }
-      const count = refs.files.reduce((n, r) => n + r.count, 0);
-      const list = refs.files.map((r) => `${r.path.slice(4)} (${r.count})`).join(", ");
-      const pick = await this.w3.window.showInfo(`Moved. ${count} reference${count === 1 ? "" : "s"} to the old path in ${list}.${raw}`, "Update references", "Keep them");
-      if (pick !== "Update references") return;
-      // The files as they were, for undo (bytes: exactly, whatever the editors would make of them).
-      const olds = await Promise.all(refs.files.map((r) => this.w3.workspace.readBytes(r.path)));
-      await updatePathRefs(this.w3, refs, from, to);
-      for (const [i, r] of refs.files.entries()) step.refs.push({ path: r.path, before: olds[i], after: await this.w3.workspace.readBytes(r.path) });
-      void this.w3.window.showInfo(`Updated ${count} reference${count === 1 ? "" : "s"} to ${to}.`);
+      await this.movePaths(moves, files);
     });
+  }
+  /** The Explorer moved files inside map/ (project paths, [from, to] each): the ones on the list move as one Change
+   *  path (one undo step, one Update references question for all); `done` names those; the rest isn't touched. */
+  async moveFilesOf(pairs: [string, string][]): Promise<{ done: string[]; ok: boolean }> {
+    const done: string[] = [];
+    const ok = await this.run("Change path", async () => {
+      const files = this.files();
+      const key = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+      const moves: { entry: ImportEntry; from: string; to: string }[] = [];
+      for (const [from, to] of pairs) {
+        const hit = this.list.files.filter((e) => { const f = this.fileOf(e, files); return f && key(f.path) === key(from); });
+        for (const entry of hit) moves.push({ entry, from: this.shownPath(entry, this.fileOf(entry, files)), to: archivePath(to) });
+        if (hit.length) done.push(from);
+      }
+      const real = moves.filter((m) => !samePath(m.from, m.to));
+      if (real.length) await this.movePaths(real, files);
+    });
+    return { done: ok ? done : [], ok };
+  }
+  /** Moves entries and their files (`from` as the entry is shown), then offers to change what refers to them. One undo step. */
+  private async movePaths(moves: { entry: ImportEntry; from: string; to: string }[], files: Map<string, FileInfo>) {
+    if (moves.some((m) => m.to.split("\\").some((part) => part === ".." || part === ""))) throw new Error("Not a valid path.");
+    // A move onto the row's own other path (the case of a name changed) isn't a clash.
+    const own = new Set(moves.map((m) => m.from.toLowerCase()));
+    const seen = new Set<string>();
+    for (const m of moves) {
+      if (seen.has(m.to.toLowerCase())) throw new Error(`${m.to} would be taken twice.`);
+      seen.add(m.to.toLowerCase());
+    }
+    const clash = moves.find((m) => !own.has(m.to.toLowerCase()) && this.taken(m.to));
+    if (clash) throw new Error(`${clash.to} is already in the map.`);
+    let changed = false;
+    const step: PathStep<ImportEntry> = { moves: [], refs: [] };
+    try {
+      for (const m of moves) {
+        const f = this.fileOf(m.entry, files);
+        const before = { path: m.entry.path, flags: m.entry.flags };
+        if (f) await this.moveFile(f.path, projectPath(m.to));
+        // A standard-path entry (name inside the import folder) now has a path of its own.
+        if (m.entry.path !== m.from) m.entry.flags = CUSTOM_PATH_FLAGS;
+        m.entry.path = m.to;
+        step.moves.push({ entry: m.entry, before, after: { path: m.entry.path, flags: m.entry.flags }, file: f ? { from: f.path, to: projectPath(m.to) } : undefined });
+        changed = true;
+      }
+    } finally {
+      // Also after a failed second move: the list says where the first file went.
+      if (changed) {
+        this.history.splice(this.at, this.history.length, { path: step });
+        this.at = this.history.length;
+        await this.write();
+      }
+    }
+    // The data names the plain path, whichever versions moved.
+    const renames: { from: string; to: string; file: string }[] = [];
+    for (const m of moves) {
+      const r = { from: classicPathOf(m.from), to: classicPathOf(m.to), file: projectPath(m.to) };
+      if (!samePath(r.from, r.to) && !renames.some((x) => samePath(x.from, r.from))) renames.push(r);
+    }
+    this.select([...new Set(renames.map((r) => r.to))].concat(renames.length ? [] : [classicPathOf(moves[0].to)]));
+    if (!renames.length) return;
+    // What used the old paths (object data, triggers, scripts, models) can follow.
+    const found = new Map<string, number>();
+    const raws = new Set<string>();
+    const all = await findPathRefsOf(this.w3, renames.map((r) => ({ from: r.from, skip: r.file })));
+    const per = renames.map((r, i) => ({ r, refs: all[i] }));
+    for (const { refs } of per) {
+      for (const x of refs.files) found.set(x.path, (found.get(x.path) ?? 0) + x.count);
+      for (const x of refs.raw) raws.add(x);
+    }
+    const raw = raws.size ? ` Not changeable (kept in binary form; re-sync the project to get text): ${[...raws].map((p) => p.slice(4)).join(", ")}.` : "";
+    if (!found.size) {
+      void this.w3.window.showInfo(`Moved. Nothing in the map's text files or models used the old path${renames.length === 1 ? "" : "s"}.${raw}`);
+      return;
+    }
+    const count = [...found.values()].reduce((n, c) => n + c, 0);
+    const list = [...found].map(([p, c]) => `${p.slice(4)} (${c})`).join(", ");
+    const pick = await this.w3.window.showInfo(`Moved. ${count} reference${count === 1 ? "" : "s"} to the old path${renames.length === 1 ? "" : "s"} in ${list}.${raw}`, "Update references", "Keep them");
+    if (pick !== "Update references") return;
+    // The files as they were, for undo (bytes: exactly, whatever the editors would make of them).
+    const paths = [...found.keys()];
+    const olds = await Promise.all(paths.map((p) => this.w3.workspace.readBytes(p)));
+    for (const { r, refs } of per) if (refs.files.length) await updatePathRefs(this.w3, refs, r.from, r.to);
+    for (const [i, p] of paths.entries()) step.refs.push({ path: p, before: olds[i], after: await this.w3.workspace.readBytes(p) });
+    void this.w3.window.showInfo(`Updated ${count} reference${count === 1 ? "" : "s"} to ${renames.length === 1 ? renames[0].to : `${renames.length} paths`}.`);
   }
   /** Moves one version of a row to another graphics mode (lib/imports.ts modeMove). What the map's data names is the
    *  plain path, which stays, so no references change. One step of Change path's undo. */

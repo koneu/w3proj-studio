@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { copyName, planCopies, planDrops, planMoves, takenOnDisk } from "./moves";
+import { copyName, expandMoves, planCopies, planDrops, planMoves, takenOnDisk } from "./moves";
 
 const none = () => false;
 
@@ -85,4 +85,18 @@ test("files dropped from outside take their names, or the copy name", () => {
   const exists = (p: string) => p === "map/a.blp";
   assert.deepEqual(planDrops(["a.blp", "b.blp", "b.blp"], "map", exists), ["map/a copy.blp", "map/b.blp", "map/b copy.blp"]);
   assert.deepEqual(planDrops(["x"], "", exists), ["x"]);
+});
+
+test("expandMoves lists each file and folder of a moved folder, parents first, and a moved file alone", () => {
+  const files = ["map/a/x.txt", "map/a/sub/y.txt", "map/b.txt", "map/ab/z.txt"];
+  const folders = ["map", "map/a", "map/a/sub", "map/a/empty", "map/ab"];
+  const r = expandMoves([["map/a", "map/to/a"], ["map/b.txt", "map/to/b.txt"]], files, folders);
+  assert.deepEqual(r.files, [["map/a/x.txt", "map/to/a/x.txt"], ["map/a/sub/y.txt", "map/to/a/sub/y.txt"], ["map/b.txt", "map/to/b.txt"]]);
+  assert.deepEqual(r.dirs, [["map/a", "map/to/a"], ["map/a/sub", "map/to/a/sub"], ["map/a/empty", "map/to/a/empty"]]);
+});
+
+test("expandMoves matches in any case, not a folder that only starts with the same letters", () => {
+  const r = expandMoves([["map/A", "map/t/A"]], ["map/a/x.txt", "map/ab/y.txt"], ["map/a", "map/ab"]);
+  assert.deepEqual(r.files, [["map/a/x.txt", "map/t/A/x.txt"]]);
+  assert.deepEqual(r.dirs, [["map/a", "map/t/A"]]);
 });
