@@ -109,6 +109,12 @@ function parseValue(type: ValueType, text: string, allowNegative: boolean): numb
   return n;
 }
 
+/** The object lists' keys (Delete, Ctrl+A, Ctrl+C, Ctrl+V): commands bound under this context (extension.json). */
+export const LIST_CONTEXT = "objectList";
+export const LIST_COMMANDS = { remove: "w3.objects.list.remove", selectAll: "w3.objects.list.selectAll", copy: "w3.objects.list.copy", paste: "w3.objects.list.paste" } as const;
+/** The list a key last went to: what the commands above act on. */
+let listKeyTarget: Record<string, () => unknown> | null = null;
+
 /** Whether Shift is down (updated on every key and mouse press). */
 let shiftHeld = false;
 
@@ -169,6 +175,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   });
   /** Open editors by document path: show an object (filter the list to it and select it). */
   const focusers = new Map<string, (id: string) => void>();
+  // The list keys' commands act on the list a key last went to.
+  for (const id of Object.values(LIST_COMMANDS)) {
+    ctx.subscriptions.push(w3.commands.register(id, () => {
+      if (!listKeyTarget) throw new Error("Select objects in an Object Editor list first.");
+      return listKeyTarget[id]();
+    }));
+  }
   /** Object to show once an editor that is being opened has loaded. */
   let pendingFocus: { path: string; id: string } | null = null;
   /** Open editors by document path: rename and remove an object as the editor does (its undo step, its question). */
@@ -885,19 +898,28 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           markDirty([]); renderDetail();
         };
         listEl.tabIndex = 0;
+        // The list's keys are commands bound under this context (extension.json), so they can be rebound: Select All,
+        // Copy, Paste and Remove act on the list that has the focus (the last one a key went to).
+        const selectAllObjects = () => {
+          // The map's own objects, not the game's hundreds; among standard ones only, those shown.
+          const own = visible.filter((o) => !isUntouched(o));
+          selection = new Set(selected && isUntouched(selected) ? visible.filter(isUntouched) : own);
+          if (!selected || !selection.has(selected)) selected = [...selection][0] ?? null;
+          renderDetail();
+        };
+        const listKeys: Record<string, () => unknown> = {
+          [LIST_COMMANDS.remove]: () => removeSelection(),
+          [LIST_COMMANDS.selectAll]: selectAllObjects,
+          [LIST_COMMANDS.copy]: copySelection,
+          [LIST_COMMANDS.paste]: () => paste(),
+        };
+        addKeyContext(listEl, LIST_CONTEXT);
         listEl.addEventListener("keydown", (e) => {
-          const key = keyOf(e);
-          if (key === "Delete") { e.preventDefault(); removeSelection(); }
-          else if (key === "a" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            // The map's own objects, not the game's hundreds; among standard ones only, those shown.
-            const own = visible.filter((o) => !isUntouched(o));
-            selection = new Set(selected && isUntouched(selected) ? visible.filter(isUntouched) : own);
-            if (!selected || !selection.has(selected)) selected = [...selection][0] ?? null;
-            renderDetail();
-          }
-          else if (key === "c" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); copySelection(); }
-          else if (key === "v" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void paste(); }
+          const command = w3.keybindings.commandsFor(e).find((c) => c in listKeys);
+          if (!command) return;
+          e.preventDefault();
+          listKeyTarget = listKeys;
+          w3.commands.execute(command).catch((err) => void w3.window.showError(String((err as Error).message ?? err)));
         });
 
         const hasMods = (o: Obj) => modLists(o).some((l) => l.mods.length > 0);
@@ -1962,7 +1984,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // The selected object, kept with the project's open tabs.
           viewState: () => ({ scroll: Math.round(listEl.scrollTop), ...(selected ? (file.custom.includes(selected) ? { custom: selected.id } : { original: selected.base }) : {}) }),
           dispose: () => {
-            closed = true; stopScroll(); listSize.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); preview?.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
+            closed = true; stopScroll(); listSize.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); if (listKeyTarget === listKeys) listKeyTarget = null; preview?.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
             // Closed: the saved file is what there is again.
             if (liveData.get(doc.path)?.data === liveNow) { liveData.delete(doc.path); edits.fire(kind); }
           },

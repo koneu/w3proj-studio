@@ -50,7 +50,17 @@
         ]
       }
     ],
+    "keybindings": [
+      { "key": "delete", "command": "w3.objects.list.remove", "when": "objectList && !inputFocus" },
+      { "key": "ctrl+a", "command": "w3.objects.list.selectAll", "when": "objectList && !inputFocus" },
+      { "key": "ctrl+c", "command": "w3.objects.list.copy", "when": "objectList && !inputFocus" },
+      { "key": "ctrl+v", "command": "w3.objects.list.paste", "when": "objectList && !inputFocus" }
+    ],
     "commands": [
+      { "id": "w3.objects.list.remove", "title": "Object Editor: Remove Selected Objects", "category": "Object Editor" },
+      { "id": "w3.objects.list.selectAll", "title": "Object Editor: Select All Objects", "category": "Object Editor" },
+      { "id": "w3.objects.list.copy", "title": "Object Editor: Copy Selected Objects", "category": "Object Editor" },
+      { "id": "w3.objects.list.paste", "title": "Object Editor: Paste Objects", "category": "Object Editor" },
       { "id": "w3.objects.exportAll", "when": "project", "menu": "File:3:1", "title": "Export All Object Data…", "category": "Object Editor" },
       { "id": "w3.objects.importAll", "when": "project", "menu": "File:3:2", "title": "Import Object Data (.w3o)…", "category": "Object Editor" },
       {

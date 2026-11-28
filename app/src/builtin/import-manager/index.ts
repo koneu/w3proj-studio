@@ -8,7 +8,6 @@ import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { formatBytes, h } from "../../workbench/dom";
 import { findPathRefsOf, updatePathRefs } from "./references";
 import { clickSelection } from "../../lib/selection";
-import { keyOf } from "../../lib/keys";
 import { BusyQueue } from "../../lib/busyqueue";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
@@ -115,6 +114,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
     // Archive paths of files in the map folder into the import list (the Problems view's "Add to import list").
     w3.commands.register("w3.imports.add", (paths: string[]) => addQueue(() => addToList(w3, paths))),
+    w3.commands.register(SELECT_ALL_COMMAND, async () => {
+      if (!openView) throw new Error("Open the Import Manager first.");
+      openView.selectAll();
+    }),
+    w3.commands.register(REMOVE_COMMAND, async () => {
+      if (!openView) throw new Error("Open the Import Manager first.");
+      openView.removeSelected();
+    }),
     w3.commands.register("w3.imports.replace", async () => {
       if (!openView) throw new Error("Open the Import Manager and select a file first.");
       await openView.replaceSelected();
@@ -272,6 +279,11 @@ const samePlan = (a: ImportCleanup, b: ImportCleanup) => a.drop.length === b.dro
 /** Whether `list` holds exactly `entries` (the same objects, in order). */
 const sameEntries = (list: readonly ImportEntry[], entries: readonly ImportEntry[]) => list.length === entries.length && list.every((e, i) => e === entries[i]);
 
+/** The keys of the list (Ctrl+A, Delete): commands bound under this context (extension.json). */
+export const IMPORT_CONTEXT = "importManager";
+export const SELECT_ALL_COMMAND = "w3.imports.selectAll";
+export const REMOVE_COMMAND = "w3.imports.removeSelected";
+
 class ImportView {
   /** Selected rows (ImportRow.key: a file and its Reforged version are one row); render() drops what the filter hides,
    *  so that actions only ever touch rows that can be seen. */
@@ -308,24 +320,33 @@ class ImportView {
     el.classList.add("imp-editor");
     el.tabIndex = -1;
     addKeyContext(el, UNDO_CONTEXT);
+    addKeyContext(el, IMPORT_CONTEXT);
     el.addEventListener("keydown", (e) => {
       // The filter field keeps its own keys (Ctrl+Z there takes back what was typed).
       if ((e.target as HTMLElement).closest("input, textarea, select")) return;
-      const key = keyOf(e).toLowerCase();
       // Replace File's undo and redo, as the title bar's buttons.
       const step = undoStepOf(w3.keybindings.commandsFor(e));
       if (step) {
         e.preventDefault();
         this.step(step === "undo" ? -1 : 1);
-      } else if (key === "a" && (e.ctrlKey || e.metaKey)) {
+        return;
+      }
+      // Select All and Delete are commands bound under this editor's context (extension.json), so they can be rebound.
+      const own = w3.keybindings.commandsFor(e).find((c) => c === SELECT_ALL_COMMAND || c === REMOVE_COMMAND);
+      if (own) {
         e.preventDefault();
-        this.selected = new Set(this.shown.map((r) => r.key));
-        this.render();
-      } else if (key === "delete" && this.editable && this.selected.size) {
-        this.remove(this.shown.filter((r) => this.selected.has(r.key)));
+        w3.commands.execute(own).catch((err) => w3.window.showError(String((err as Error).message ?? err)));
       }
     });
     this.render();
+  }
+
+  selectAll() {
+    this.selected = new Set(this.shown.map((r) => r.key));
+    this.render();
+  }
+  removeSelected() {
+    if (this.editable && this.selected.size) this.remove(this.shown.filter((r) => this.selected.has(r.key)));
   }
 
   /** Project files by lower-case project path, with sizes. */

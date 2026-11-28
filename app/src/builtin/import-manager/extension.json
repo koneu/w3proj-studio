@@ -16,7 +16,13 @@
       { "id": "w3.imports.addVersion", "when": "project", "title": "Import Manager: Add Reforged or Classic Version…", "category": "Module" },
       { "id": "w3.imports.addDeVersion", "when": "project", "title": "Import Manager: Add 3.0 Version…", "category": "Module" },
       { "id": "w3.imports.cleanUp", "when": "project", "title": "Import Manager: Clean Up Import List…", "category": "Module" },
+      { "id": "w3.imports.selectAll", "title": "Import Manager: Select All", "category": "Module" },
+      { "id": "w3.imports.removeSelected", "title": "Import Manager: Remove Selected from Import List", "category": "Module" },
       { "id": "w3.imports.add", "when": "project", "title": "Import Manager: Add to Import List", "category": "Module", "hidden": true }
+    ],
+    "keybindings": [
+      { "key": "ctrl+a", "command": "w3.imports.selectAll", "when": "importManager && !inputFocus" },
+      { "key": "delete", "command": "w3.imports.removeSelected", "when": "importManager && !inputFocus" }
     ]
   }
 }
