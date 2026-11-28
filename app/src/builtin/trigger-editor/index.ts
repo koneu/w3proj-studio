@@ -100,7 +100,11 @@ class KindRegistry implements TriggersService {
 /** Copied tree items with their contents, custom text and variables (shared by all maps). */
 /** The commands bound to keys under this editor's context (extension.json): the view runs them itself. */
 const EDITOR_COMMANDS = new Set(["w3.triggers.selectAll", "w3.triggers.clearSelection", "w3.triggers.toggleFunctionEnabled",
-  "w3.triggers.toggleTriggerEnabled", "w3.triggers.toggleTriggerInitiallyOn", "w3.triggers.rename"]);
+  "w3.triggers.toggleTriggerEnabled", "w3.triggers.toggleTriggerInitiallyOn", "w3.triggers.rename",
+  "w3.triggers.deleteItem", "w3.triggers.copyItem", "w3.triggers.cutItem", "w3.triggers.pasteItem"]);
+/** Of those, the ones that act on the tree's items (not on the trigger's contents): they take the key only when the tree
+ *  was clicked last, else Ctrl+C of a line's text stays the line's. */
+const TREE_COMMANDS = new Set(["w3.triggers.copyItem", "w3.triggers.cutItem", "w3.triggers.pasteItem"]);
 let treeClipboard: { items: Item[]; texts: (string | null)[]; variables: Variable[]; used: Variable[] } | null = null;
 
 /** The open trigger editor (there is one war3map.wtg per project). */
@@ -280,6 +284,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     ...(["enabled", "initiallyOn"] as const).map((f) => w3.commands.register(f === "enabled" ? "w3.triggers.toggleTriggerEnabled" : "w3.triggers.toggleTriggerInitiallyOn", async () => {
       if (!openView) throw new Error("Open the Trigger Editor first.");
       openView.toggleTriggerFlag(f);
+    })),
+    ...(["deleteItem", "copyItem", "cutItem", "pasteItem"] as const).map((n) => w3.commands.register(`w3.triggers.${n}`, async () => {
+      if (!openView) throw new Error("Open the Trigger Editor first.");
+      openView.runItemCommand(`w3.triggers.${n}`);
     })),
     w3.commands.register("w3.triggers.rename", async () => {
       if (!openView) throw new Error("Open the Trigger Editor first.");
@@ -822,18 +830,18 @@ class TriggerView {
     if (this.area === "detail" && this.body?.keyDown?.(e)) { e.preventDefault(); return; }
     // Keys bound to the editor's own commands (Select All, Toggle Function Enabled, Rename, …): the workbench leaves keys bound
     // under the context of this element to it.
-    const own = this.w3.keybindings.commandsFor(e).find((c) => EDITOR_COMMANDS.has(c));
+    const own = this.w3.keybindings.commandsFor(e).find((c) => EDITOR_COMMANDS.has(c) && (this.area === "tree" || !TREE_COMMANDS.has(c)));
     if (own) { e.preventDefault(); this.run(own); return; }
-    if (keyOf(e) === "Delete" && this.handle.editable) { e.preventDefault(); this.deleteSelected(); return; }
     const step = undoStepOf(this.w3.keybindings.commandsFor(e));
-    if (step) { e.preventDefault(); this.step(step === "undo" ? -1 : 1); return; }
-    if (!(e.ctrlKey || e.metaKey)) return;
-    const k = keyOf(e).toLowerCase();
-    if (this.area === "tree" && (k === "c" || k === "x" || k === "v")) {
-      e.preventDefault();
-      if (k === "v") this.pasteItems(); else this.copyItem(k === "x");
-    }
+    if (step) { e.preventDefault(); this.step(step === "undo" ? -1 : 1); }
   };
+
+  /** The tree's keys as commands (Delete, Copy, Cut, Paste; extension.json). */
+  runItemCommand(command: string) {
+    if (command === "w3.triggers.deleteItem") { if (this.handle.editable) this.deleteSelected(); }
+    else if (command === "w3.triggers.pasteItem") this.pasteItems();
+    else this.copyItem(command === "w3.triggers.cutItem");
+  }
 
   constructor(private w3: W3Api, private el: HTMLElement, private kinds: KindRegistry, public file: TriggerFile,
     private custom: CustomTextFile | null, data: TriggerData, display: DisplayContext, editable: boolean,

@@ -14642,6 +14642,45 @@ async function keybindings(page, found) {
     if (up2.grid === up.grid || up2.camera.distance !== up.camera.distance) fail(`a second Wheel Up: grid ${up.grid} → ${up2.grid}, distance ${up.camera.distance} → ${up2.camera.distance}`);
     if (!(down.camera.distance > up.camera.distance)) fail(`Wheel Down didn't zoom out: ${up.camera.distance} → ${down.camera.distance}`);
 
+    // The Import Manager's Ctrl+A is the command w3.imports.selectAll (bound under importManager): rebound to Ctrl+J, Ctrl+A
+    // no longer selects and Ctrl+J does. The list is made for this and taken away after.
+    {
+      const IMP = "map/war3map.imp.json";
+      const had = await page.evaluate(`w3.workspace.files().some((f) => f.path.toLowerCase() === ${lit(IMP)})`);
+      if (had) fail("the project already has an import list, so the Import Manager step is left out");
+      else {
+        try {
+          await writeFile("[]\n");
+          await page.evaluate(`w3.editors.closeAll()`);
+          await page.evaluate(`w3.workspace.writeText(${lit(IMP)}, ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 21, path: "war3mapImported\\KeysA.txt" }, { flags: 21, path: "war3mapImported\\KeysB.txt" }] }))}).then(() => w3.workspace.refresh())`);
+          const open = async () => {
+            await page.evaluate(`w3.editors.close(${lit(IMP)})`);
+            await page.evaluate(`void w3.commands.execute("w3.imports.open")`);
+            await until("the Import Manager's rows", () => page.evaluate(`document.querySelectorAll(".imp-editor:not([hidden]) tr.imp-row").length === 2`), 20000);
+          };
+          const active = () => page.evaluate(`document.querySelectorAll(".imp-editor:not([hidden]) tr.imp-row.active").length`);
+          const impKey = async (chord) => { await page.evaluate(`document.querySelector(".imp-editor:not([hidden])")?.focus()`); await k.hands.chord(chord); await settled(page); };
+          await open();
+          if ((await active()) !== 0) fail("the Import Manager starts with rows selected (control)");
+          await impKey("Ctrl+A");
+          if ((await active()) !== 2) fail(`Ctrl+A in the Import Manager selected ${await active()} of 2 rows`);
+          await writeFile(JSON.stringify([
+            { key: "ctrl+a", command: "-w3.imports.selectAll" }, { key: "ctrl+j", command: "w3.imports.selectAll", when: "importManager && !inputFocus" },
+          ]));
+          await open();
+          await impKey("Ctrl+A");
+          if ((await active()) !== 0) fail("Ctrl+A still selects all after keybindings.json took it away from Select All");
+          await impKey("Ctrl+J");
+          if ((await active()) !== 2) fail(`Ctrl+J (bound to Select All) selected ${await active()} of 2 rows`);
+        } catch (e) {
+          fail(`the Import Manager keys: ${e.message}`);
+        } finally {
+          await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+          await page.evaluate(`w3.workspace.delete(${lit(IMP)}).then(() => w3.workspace.refresh())`).catch((e) => fail(`taking the made import list away: ${e.message}`));
+        }
+      }
+    }
+
     // The shared click (cdp.mjs Hands.reach): a toast that only tells something over the target is closed and the click
     // lands; one that asks something makes the click fail, naming it. A button of the test's own, under the toasts.
     await k.clearToasts();
