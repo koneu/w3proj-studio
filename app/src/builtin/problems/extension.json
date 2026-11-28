@@ -17,6 +17,12 @@
       { "id": "w3.problems.setMelee", "when": "project", "title": "Set Melee Checks (on, off, auto)", "category": "Project", "hidden": true },
       { "id": "w3.problems.open", "title": "Open File", "category": "Project", "hidden": true }
     ],
+    "configuration": {
+      "title": "Problems",
+      "properties": {
+        "problems.autoRun": { "type": "boolean", "default": true, "description": "Run the checks again by themselves a moment after a project file is saved or files change on disk, once the Problems list has been used. Off: only Check Project for Problems and Build run them." }
+      }
+    },
     "mcpTools": [
       { "name": "list_problems", "description": "Checks the open project and lists what's wrong: script errors, missing files, broken references. A check that couldn't run is listed as an error with the check's name as its location. Reports the project ignores on purpose (.w3proj/problems-ignore.json) aren't listed, only counted in a last entry; there is nothing to fix in them.", "readOnly": true }
     ]

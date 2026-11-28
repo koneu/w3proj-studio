@@ -16,7 +16,11 @@ import { deleteInvalid } from "./invalid";
 import { mapChecks } from "./mapchecks";
 import { resultsStale } from "./projectkey";
 import { RunScope } from "./runscope";
+import { AutoRun } from "./autorun";
 import { countProblems, describeCounts } from "../../lib/problemcount";
+
+/** Quiet time after the last save before the checks run again by themselves. */
+const AUTO_RUN_DELAY_MS = 1500;
 
 interface Group { check: ProblemCheck; problems: Problem[]; error?: string }
 
@@ -87,7 +91,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     problems: all,
   };
   /** Starts a run, or joins the one going on (which may be for the project open when it started). */
-  const start = () => {
+  /** The run going on was started by itself (a save), not asked for: the view doesn't show "Checking…" for it. */
+  let quietRun = false;
+  /** What the view shows, as text: a run that finds the same leaves the view as it is (scroll, selection). */
+  const shownKey = () => JSON.stringify([ran, ranFor, ranMode, ignoreBad, configBad, groups.map((g) => [g.check.id, g.error ?? null, g.problems.map((p) => [p.severity, p.message, p.location ?? null, p.about ?? null, (p.fixes ?? []).map((f) => f.label)])]), ignoredCount()]);
+  const start = (quiet = false) => {
+    if (running && quietRun && !quiet) { quietRun = false; w3.views.refresh("w3.problems.list"); }
+    if (!running) quietRun = quiet;
+    const before = running ? null : shownKey();
     running ??= (async () => {
       const root = w3.workspace.project()?.root ?? null;
       if (!root) { groups = []; return { root, adopted: false, problems: [], ignored: 0, ignoreError: null, checks: [] }; }
@@ -132,9 +143,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       scope = new RunScope(w3, false);
       // Redrawn once the run is over (its button shows "Checking…" while running).
       running = null;
-      w3.views.refresh("w3.problems.list");
+      if (!quietRun || shownKey() !== before) w3.views.refresh("w3.problems.list");
+      quietRun = false;
     });
-    w3.views.refresh("w3.problems.list");
+    if (!quietRun) w3.views.refresh("w3.problems.list");
     return running;
   };
   /** A run for the project open now: the one going on may have been started for the project open
@@ -145,9 +157,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
    *  going on may have read them before, so the caller waits for it and a run of its own follows; callers meanwhile
    *  share that one. */
   let next: Promise<Awaited<ReturnType<typeof start>>> | null = null;
-  const startAfter = () => {
-    if (!running) return start();
-    next ??= running.then(() => undefined, () => undefined).then(() => { next = null; return start(); });
+  const startAfter = (quiet = false) => {
+    if (!running) return start(quiet);
+    next ??= running.then(() => undefined, () => undefined).then(() => { next = null; return start(quiet); });
     return next;
   };
   const runCurrent = async () => {
@@ -157,6 +169,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       if (r.root === root || tries >= 2) return r;
     }
   };
+  // The list follows the project: a save, or files changed on disk, run the checks again after a quiet moment.
+  // `problems.autoRun` turns it off. Only once a run was asked for (the view was used), and only for the project
+  // those results are for.
+  const auto = new AutoRun({
+    delay: AUTO_RUN_DELAY_MS,
+    enabled: () => w3.settings.get<boolean>("problems.autoRun") !== false && ran && !!w3.workspace.project(),
+    run: () => startAfter(true).then(() => undefined),
+  });
+  const autoPath = (p: string) => !/^(build|\.w3proj|\.git)\//i.test(p.replace(/\\/g, "/"));
+  ctx.subscriptions.push({ dispose: () => auto.dispose() });
+  ctx.subscriptions.push(w3.workspace.onDidSave((p) => { if (autoPath(p)) auto.request(); }));
   ctx.subscriptions.push(w3.services.provide(PROBLEMS_SERVICE, service));
   ctx.subscriptions.push(w3.mcp.registerTool("list_problems", async () => {
     const root = w3.workspace.project()?.root ?? null;
@@ -242,6 +265,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.problems.toggleIgnored", () => { showIgnored = !showIgnored; w3.views.refresh("w3.problems.list"); }),
     w3.commands.register("w3.problems.open", async (path: string) => { await w3.editors.open(path); }),
     w3.workspace.onDidChange(() => {
+      auto.request();
       // Another map or project: the found problems of the previous one must not show.
       if (ran && resultsStale(ranFor, w3.workspace.project()?.root ?? null)) {
         ran = false; groups = []; ranFor = null;

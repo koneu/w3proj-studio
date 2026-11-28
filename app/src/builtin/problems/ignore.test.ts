@@ -70,7 +70,7 @@ function harness(files: Record<string, string>, problems: Problem[]) {
       resolve: (p: string) => `/p/${p}`,
       readText: async (p: string) => { if (p in files) return files[p]; throw new Error(`no ${p}`); },
       writeText: async (p: string, t: string) => { writes.push(p); files[p] = t; },
-      onDidChange: () => none,
+      onDidChange: () => none, onDidSave: () => none,
     },
     backend: { invoke: async (c: string, a: { path: string }) => { if (c === "fs_exists") return a.path.slice(3) in files; throw new Error(c); } },
     statusBar: { add: () => ({ text: "", tooltip: "", dispose() {} }) },

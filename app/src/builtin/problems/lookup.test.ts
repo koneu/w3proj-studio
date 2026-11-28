@@ -59,7 +59,7 @@ function chapter(opts: Options = {}) {
       resolve: (p: string) => `${open?.root}/${p}`,
       readText: async (p: string) => { if (p in docs) return docs[p]; throw new Error(`no ${p}`); },
       readBytes: async (p: string) => { const b = opts.own?.[p]; if (b) return b; throw new Error(`no ${p}`); },
-      onDidChange: () => none,
+      onDidChange: () => none, onDidSave: () => none,
     },
     backend: {
       invoke: async (command: string, args: Record<string, unknown> = {}) => {

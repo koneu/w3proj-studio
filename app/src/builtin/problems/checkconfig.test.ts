@@ -45,7 +45,7 @@ function harness(files: Record<string, string>, ids: string[]) {
       project: () => ({ root: "/p", name: "p", manifest: {}, default_output: "" }), files: () => [], filesReady: async () => {}, unreadable: () => [],
       resolve: (p: string) => `/p/${p}`,
       readText: async (p: string) => { if (p in files) return files[p]; throw new Error(`no ${p}`); },
-      writeText: async (p: string, t: string) => { files[p] = t; }, onDidChange: () => none,
+      writeText: async (p: string, t: string) => { files[p] = t; }, onDidChange: () => none, onDidSave: () => none,
     },
     backend: { invoke: async (c: string, a: { path: string }) => { if (c === "fs_exists") return a.path.slice(3) in files; throw new Error(c); } },
     statusBar: { add: () => ({ text: "", tooltip: "", dispose() {} }) },

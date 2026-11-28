@@ -33,7 +33,7 @@ function jassCheck(script: Uint8Array) {
         try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes(p)); } catch (e) { if (e instanceof TypeError) throw new Error("NOT_UTF8"); throw e; }
       },
       readBytes: async (p: string) => bytes(p),
-      onDidChange: () => ({ dispose() {} }),
+      onDidChange: () => ({ dispose() {} }), onDidSave: () => ({ dispose() {} }),
     },
     backend: { invoke: async (command: string) => { if (command === "fs_exists") return false; throw new Error(`${command}: not in this test`); } },
     game: { readText: async (p: string) => { if (p === "Scripts\\common.j") return GAME_COMMON; if (p === "Scripts\\Blizzard.j") return ""; throw new Error(`no ${p}`); } },
