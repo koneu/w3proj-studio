@@ -9598,8 +9598,10 @@ async function workbenchState(page, found) {
       const side = await page.evaluate(`(() => { const v = w3Workbench.views; const c = v.containers.find((c) => c.id !== "explorer" && [...v.views.values()].some((x) => x.contribution.container === c.id)); return c?.id ?? null; })()`);
       if (!side) fail("no second view container to remember");
       else {
+        // The width before, put back at the end with the spacer gone: later checks click by screen position.
+        const widthBefore = await page.evaluate(`w3Workbench.views.sidebar.style.width`);
         await page.evaluate(`(async () => { const v = w3Workbench.views; await v.showContainer(${lit(side)}); v.sidebar.style.width = "333px";
-          v.sidebar.querySelector(".view-header").click(); const spacer = document.createElement("div"); spacer.style.cssText = "height: 4000px; flex: none"; v.sidebar.append(spacer); v.sidebar.scrollTop = 500; })()`);
+          v.sidebar.querySelector(".view-header").click(); const spacer = document.createElement("div"); spacer.className = "smoke-spacer"; spacer.style.cssText = "height: 4000px; flex: none"; v.sidebar.append(spacer); v.sidebar.scrollTop = 500; })()`);
         const layoutKey = `"w3.layout:" + ${storeKey}.slice("w3.openEditors:".length)`;
         await soon(() => page.evaluate(`JSON.parse(localStorage.getItem(${layoutKey}) ?? "null")?.scroll?.[${lit(side)}] === 500`), 5000);
         const keptLayout = await page.evaluate(`JSON.parse(localStorage.getItem(${layoutKey}) ?? "null")`);
@@ -9631,6 +9633,8 @@ async function workbenchState(page, found) {
         if (!wasOpen) fail("the terrain tab didn't come back");
         await page.evaluate(`(() => { const v = w3Workbench.views; for (const x of v.views.values()) x.collapsed = false; })()`);
         await page.evaluate(`w3Workbench.views.showContainer("explorer", true)`);
+        await page.evaluate(`(() => { const v = w3Workbench.views; v.sidebar.querySelectorAll(".smoke-spacer").forEach((e) => e.remove()); v.sidebar.scrollTop = 0; v.sidebar.style.width = ${lit(widthBefore)}; })()`);
+        await settled(page);
       }
     }
 
