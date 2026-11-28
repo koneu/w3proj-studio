@@ -1,0 +1,118 @@
+﻿STRING 1
+{
+Player 1
+}
+
+STRING 2
+{
+Force 1
+}
+
+STRING 7
+// Units: h001 (Dup Text), Tip (Tooltip - Basic)
+{
+Existing Tip
+}
+
+STRING 12
+// Units: h002 (Shared Text), Name (Name)
+{
+Shared Text
+}
+
+STRING 20
+// Units: h002 (Shared Text), Tip (Tooltip - Basic)
+{
+Same As Literal
+}
+
+STRING 21
+// Units: hfoo (Plain Footman), Name (Name)
+{
+Plain Footman
+}
+
+STRING 22
+// Units: hfoo (Plain Footman), Tip (Tooltip - Basic)
+{
+Skin Footman Tip
+}
+
+STRING 23
+// Units: h000 (Dup Text), Name (Name)
+{
+Dup Text
+}
+
+STRING 24
+// Units: h000 (Dup Text), Tip (Tooltip - Basic)
+{
+Dup Text
+}
+
+STRING 25
+// Units: h000 (Dup Text), Hotkey (Hotkey)
+{
+Q
+}
+
+STRING 26
+// Units: h000 (Dup Text), EditorSuffix (Name - Editor Suffix)
+{
+Skin Suffix
+}
+
+STRING 27
+// Units: h001 (Dup Text), Name (Name)
+{
+Dup Text
+}
+
+STRING 28
+// Units: h001 (Dup Text), Description (Description)
+{
+Shared Text
+}
+
+STRING 29
+// Units: h001 (Dup Text), Ubertip (Tooltip - Extended)
+{
+See TRIGSTR_007 here
+}
+
+STRING 30
+// Units: h003 (Skin Name), Name (Name)
+{
+Skin Name
+}
+
+STRING 31
+// Items: I000 (Dup Text), Name (Name)
+{
+Dup Text
+}
+
+STRING 32
+// Abilities: A000 (Abil Name), Name (Name)
+{
+Abil Name
+}
+
+STRING 33
+// Abilities: A000 (Abil Name), Tip (Tooltip - Normal)
+{
+Lvl
+}
+
+STRING 34
+// Abilities: A000 (Abil Name), Tip (Tooltip - Normal)
+{
+Lvl
+}
+
+STRING 35
+// Abilities: A000 (Abil Name), Tip (Tooltip - Normal)
+{
+Lvl
+}
+

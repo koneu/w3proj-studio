@@ -6,7 +6,8 @@
 //   name in both the main and the Skin file, Skin-only fields, an item, an ability's tip on three levels, an empty tip;
 // - b: a literal with string 7's text before the unit that refers to 7, three literals for two strings of the same text
 //   (8, 15), units in the file as h005 before h004, a reference the table lacks (50), an item named as player 1.
-// Packed with --keep-unused-strings, so the table holds what is written here.
+// Packed with --keep-unused-strings, so the table holds what is written here. The editor's war3map.wts of each
+// (we-drive --mode sd, 2026-11-28) is object-texts-a.we.wts and -b.we.wts here, for app/src/lib/formats/movetexts.test.ts.
 //
 //   node tests/fixtures/we-specs/make-object-texts.mjs <w3proj cli> <game folder> [--out DIR] [--allow-stale]
 import { spawnSync } from "node:child_process";

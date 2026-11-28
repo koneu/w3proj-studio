@@ -65,8 +65,12 @@ test("dropped strings are recorded before the table is written, and a later stri
   assert.equal(table1.get(2), undefined);
   assert.equal(table1.get(5), undefined);
 
-  // A string added afterwards (another literal) numbers after the recorded ones.
-  p.files.set(W3U, units("Rifleman"));
+  // The name moved into the Skin file the move made; the main file kept the object.
+  assert.deepEqual(JSON.parse(p.files.get("map/war3mapSkin.w3u.json")!).custom[0].mods, [{ field: "unam", type: "string", value: "TRIGSTR_006" }]);
+  assert.deepEqual(JSON.parse(p.files.get(W3U)!).custom[0].mods, []);
+
+  // A string added afterwards (another literal, where the name is now) numbers after the recorded ones.
+  p.files.set("map/war3mapSkin.w3u.json", units("Rifleman"));
   const second = await moveTextsToStringTable(p.w3);
   assert.equal(second.moved, 1);
   const table2 = new StringTable(p.files.get(WTS)!);

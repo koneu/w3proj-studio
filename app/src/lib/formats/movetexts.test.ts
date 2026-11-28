@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LOCALE_WTS, moveTexts, refsIn, stringRef, type MoveTextsInput, type TextObjectFile } from "./movetexts";
+import { LOCALE_WTS, moveTexts, refsIn, stringRef, type MoveTextsInput, type TextObject, type TextObjectFile } from "./movetexts";
 import { StringTable, removeStrings } from "./wts";
+import { readFixture } from "../testhelpers/testutil";
 import { parseTriggerData } from "../triggers/triggerdata";
 import type { Eca, Param, TriggerFile, TriggerItem } from "../triggers/wtg";
 
@@ -72,17 +73,19 @@ test("the World Editor's strings: the same numbers, comments and texts, the old 
   assert.deepEqual(r.kept, []);
 });
 
-test("the moved fields refer to their strings; the rest stays literal", () => {
+test("the moved fields refer to their strings, in the kind's Skin file; the rest stays literal in the main file", () => {
   const r = moveTexts(input());
-  const u = r.objects.find((f) => f.path === "map/war3map.w3u.json")!.doc;
-  const values = Object.fromEntries(u.custom![0].mods!.map((m) => [m.field, m.value]));
-  assert.deepEqual(values, {
-    unam: "TRIGSTR_006", utip: "TRIGSTR_007", utub: "TRIGSTR_008", upro: "TRIGSTR_009", uhot: "TRIGSTR_010",
-    umdl: "units\\human\\Footman\\Footman", urac: "human", ua1p: "ground,enemies", uhpm: 500,
-  });
-  assert.equal(u.original![0].mods![0].value, "TRIGSTR_005");
-  const a = r.objects.find((f) => f.path === "map/war3map.w3a.json")!.doc.custom![0].mods!;
-  assert.deepEqual(a.map((m) => m.value), ["TRIGSTR_011", "TRIGSTR_012", "TRIGSTR_013", "TRIGSTR_014", "air,ground"]);
+  const doc = (path: string) => r.objects.find((f) => f.path === path)!.doc;
+  const values = (o: { mods?: { field: string; value: unknown }[] }) => Object.fromEntries(o.mods!.map((m) => [m.field, m.value]));
+  const u = doc("map/war3map.w3u.json"), us = doc("map/war3mapSkin.w3u.json");
+  assert.deepEqual(values(u.custom![0]), { umdl: "units\\human\\Footman\\Footman", urac: "human", ua1p: "ground,enemies", uhpm: 500 });
+  // The Skin file is made, with the objects (base, id) and the main file's format and version.
+  assert.deepEqual([us.format, us.version, us.custom![0].base, us.custom![0].id], ["w3proj.objects/1", 3, "hfoo", "h000"]);
+  assert.deepEqual(values(us.custom![0]), { unam: "TRIGSTR_006", utip: "TRIGSTR_007", utub: "TRIGSTR_008", upro: "TRIGSTR_009", uhot: "TRIGSTR_010" });
+  assert.deepEqual([u.original![0].mods, us.original![0].mods![0].value], [[], "TRIGSTR_005"]);
+  assert.deepEqual(doc("map/war3map.w3a.json").custom![0].mods!.map((m) => m.value), ["air,ground"]);
+  assert.deepEqual(doc("map/war3mapSkin.w3a.json").custom![0].mods!.map((m) => [m.field, m.level, m.value]),
+    [["anam", 0, "TRIGSTR_011"], ["atp1", 1, "TRIGSTR_012"], ["aub1", 1, "TRIGSTR_013"], ["ansf", 0, "TRIGSTR_014"]]);
   // The map's own texts stay literal: name, author, description, suggested players, loading screen, prologue.
   const i = r.info as ReturnType<typeof info>;
   assert.deepEqual([i.players[0].name, i.forces[0].name], ["TRIGSTR_003", "TRIGSTR_004"]);
@@ -98,9 +101,14 @@ test("the input stays as it was", () => {
   assert.deepEqual({ info: given.info, objects: given.objects }, copy);
 });
 
+/** A result's object files as the input of another run. */
+const asInput = (objects: { path: string; doc: TextObjectFile }[]) =>
+  objects.map((f) => ({ path: f.path, kind: f.path.match(/w3[utbdahq]/)![0], skin: /Skin|\.skin$/.test(f.path), doc: f.doc }));
+
 test("a second run changes nothing", () => {
   const r = moveTexts(input());
-  const again = moveTexts(input({ wts: r.wts, info: r.info, objects: r.objects.map((f) => ({ path: f.path, kind: f.path.includes("w3a") ? "w3a" : "w3u", skin: false, doc: f.doc })) }));
+  assert.equal(r.objects.length, 4);
+  const again = moveTexts(input({ wts: r.wts, info: r.info, objects: asInput(r.objects) }));
   assert.deepEqual([again.wts, again.info, again.objects, again.added, again.dropped], [null, null, [], [], []]);
 });
 
@@ -132,30 +140,93 @@ test("strings something still refers to stay; the others go", () => {
   const objects = [{ path: "map/war3mapSkin.w3u.json", kind: "w3u", skin: true, doc: { original: [], custom: [{ base: "hfoo", id: "h001", mods: [{ field: "unam", type: "string", value: "TRIGSTR_004" }] }] } }];
   const r = moveTexts({ wts, info: null, objects, otherTexts: ["DisplayText(\"TRIGSTR_001\")"], otherRefs: [2] });
   assert.deepEqual([r.added, r.dropped], [[], [3]]);
-  assert.equal(r.wts, wts.replace("STRING 3\r\n{\r\nNobody's\r\n}\r\n\r\n", ""));
+  // String 4 stays, its comment the World Editor's (the object's name is its text).
+  assert.equal(r.wts, wts.replace("STRING 3\r\n{\r\nNobody's\r\n}\r\n\r\n", "").replace("h001 (x)", "h001 (In object data)"));
   // Nothing to move, nothing to drop: no new file.
   assert.equal(moveTexts({ wts: r.wts, info: null, objects, otherTexts: ["TRIGSTR_001"], otherRefs: [2] }).wts, null);
 });
 
-test("empty texts and references stay as they are", () => {
+test("empty texts stay literal; a player's or force's reference keeps its string, which no object then takes", () => {
   const doc = { original: [], custom: [{ base: "hfoo", id: "h000", mods: [{ field: "utip", type: "string", value: "" }, { field: "unam", type: "string", value: "TRIGSTR_001" }] }] };
-  const r = moveTexts({ wts: "STRING 1\n{\nNamed\n}\n", info: { players: [{ name: "" }], forces: [{ name: "TRIGSTR_001" }] }, objects: [{ path: "u", kind: "w3u", skin: false, doc }], otherTexts: [] });
-  assert.deepEqual([r.wts, r.info, r.objects], [null, null, []]);
+  const r = moveTexts({ wts: "STRING 1\n{\nNamed\n}\n", info: { players: [{ name: "" }], forces: [{ name: "TRIGSTR_001" }] }, objects: [{ path: "map/war3map.w3u.json", kind: "w3u", skin: false, doc }], otherTexts: [] });
+  assert.deepEqual([r.info, r.added, r.dropped], [null, [2], []]);
+  assert.equal(r.wts, "STRING 1\n{\nNamed\n}\n\nSTRING 2\n// Units: h000 (Named), Name (Name)\n{\nNamed\n}\n\n");
+  const skin = r.objects.find((f) => f.path === "map/war3mapSkin.w3u.json")!.doc;
+  assert.deepEqual(skin.custom![0].mods!.map((m) => m.value), ["", "TRIGSTR_002"]);
+  // The control: without the force's claim, the unit keeps string 1 (and its comment is the editor's).
+  const free = moveTexts({ wts: "STRING 1\n{\nNamed\n}\n", info: null, objects: [{ path: "map/war3map.w3u.json", kind: "w3u", skin: false, doc }], otherTexts: [] });
+  assert.deepEqual([free.added, free.wts], [[], "STRING 1\n// Units: h000 (Named), Name (Name)\n{\nNamed\n}\n"]);
 });
 
-test("the Skin file's fields move too, after the main file's, with the Skin file's name in the comment", () => {
-  const main = { original: [], custom: [{ base: "hfoo", id: "h000", mods: [{ field: "unam", type: "string", value: "Main name" }, { field: "uhpm", type: "int", value: 5 }] }] };
-  const skin = { original: [], custom: [{ base: "hfoo", id: "h000", mods: [{ field: "unam", type: "string", value: "Skin name" }, { field: "utip", type: "string", value: "Skin tip" }] }, { base: "hkni", id: "h001", mods: [{ field: "utip", type: "string", value: "Knight tip" }] }] };
+test("the Skin file's fields move too, after the main file's, with the Skin file's name in the comment; the main one's same field is lost", () => {
+  const main = { original: [], custom: [{ base: "hfoo", id: "h000", mods: [{ field: "unam", type: "string", value: "Main name" }, { field: "uhpm", type: "int", value: 5 }, { field: "ides", type: "string", value: "Main desc" }] }] };
+  const skin = { original: [], custom: [{ base: "hfoo", id: "h000", mods: [{ field: "umdl", type: "string", value: "x.mdl" }, { field: "unam", type: "string", value: "Skin name" }, { field: "utip", type: "string", value: "Skin tip" }] }, { base: "hkni", id: "h001", mods: [{ field: "utip", type: "string", value: "Knight tip" }] }] };
   const r = moveTexts({
     wts: null, info: null, otherTexts: [],
     objects: [{ path: "s", kind: "w3u", skin: true, doc: skin }, { path: "m", kind: "w3u", skin: false, doc: main }],
     baseName: (kind, base) => (kind === "w3u" && base === "hkni" ? "Knight" : undefined),
   });
   const t = new StringTable(r.wts!);
-  assert.deepEqual([...t.entries()], [[1, "Main name"], [2, "Skin name"], [3, "Skin tip"], [4, "Knight tip"]]);
+  // The order the World Editor reads them in: the main file's fields (the Skin name in the main name's place), then the
+  // Skin file's own.
+  assert.deepEqual([...t.entries()], [[1, "Skin name"], [2, "Main desc"], [3, "Skin tip"], [4, "Knight tip"]]);
   assert.match(r.wts!, /^﻿STRING 1\r\n\/\/ Units: h000 \(Skin name\), Name \(Name\)\r\n/);
   assert.match(r.wts!, /STRING 4\r\n\/\/ Units: h001 \(Knight\), Tip \(Tooltip - Basic\)\r\n/);
   assert.deepEqual(r.objects.map((f) => f.path).sort(), ["m", "s"]);
+  const doc = (p: string) => r.objects.find((f) => f.path === p)!.doc.custom!;
+  assert.deepEqual(doc("m")[0].mods, [{ field: "uhpm", type: "int", value: 5 }]);
+  // The Skin object's other fields first, then the moved ones in the order they are read (as the World Editor's Skin file).
+  assert.deepEqual(doc("s")[0].mods!.map((m) => [m.field, m.value]), [["umdl", "x.mdl"], ["unam", "TRIGSTR_001"], ["ides", "TRIGSTR_002"], ["utip", "TRIGSTR_003"]]);
+  assert.deepEqual(doc("s")[1].mods!.map((m) => m.value), ["TRIGSTR_004"]);
+});
+
+test("a kind whose Skin file can't be written keeps its fields where they are, as references", () => {
+  const main = { original: [], custom: [{ base: "hfoo", id: "h000", mods: [{ field: "unam", type: "string", value: "Main name" }] }] };
+  const r = moveTexts({ wts: null, info: null, otherTexts: [], objects: [{ path: "map/war3map.w3u.json", kind: "w3u", skin: false, doc: main }], noSkin: new Set(["w3u"]) });
+  assert.deepEqual(r.objects.map((f) => [f.path, f.doc.custom![0].mods![0].value]), [["map/war3map.w3u.json", "TRIGSTR_001"]]);
+});
+
+test("strings are claimed by text, lowest number first, each once; a reference stands for its text; new strings aren't shared", () => {
+  // Input b of the World Editor test (docs/testing/object-text-strings.md): 7 "Existing Tip", 8 and 15 "Twice".
+  const wts = "﻿" + block(1, "Player 1") + block(2, "Force 1") + block(7, "Existing Tip") + block(8, "Twice") + block(15, "Twice");
+  const doc = objFile([
+    { base: "hfoo", id: "h006", mods: [str("unam", "Six"), str("utip", "Existing Tip")] },
+    { base: "hfoo", id: "h007", mods: [str("unam", "Seven"), str("utip", "TRIGSTR_007")] },
+    { base: "hfoo", id: "h008", mods: [str("unam", "Twice"), str("utip", "Twice"), str("utub", "Twice")] },
+  ]);
+  const r = moveTexts({ wts, info: { players: [{ name: "TRIGSTR_001" }], forces: [{ name: "TRIGSTR_002" }] }, objects: [{ path: "map/war3map.w3u.json", kind: "w3u", skin: false, doc }], otherTexts: [] });
+  const skin = r.objects.find((f) => f.path === "map/war3mapSkin.w3u.json")!.doc.custom!;
+  assert.deepEqual(skin.map((o) => o.mods!.map((m) => m.value)), [
+    ["TRIGSTR_016", "TRIGSTR_007"], ["TRIGSTR_017", "TRIGSTR_018"], ["TRIGSTR_008", "TRIGSTR_015", "TRIGSTR_019"],
+  ]);
+  const t = new StringTable(r.wts!);
+  assert.deepEqual([t.get(18), t.get(19)], ["Existing Tip", "Twice"]);
+  // A string an outside text refers to (the script) keeps it; no object takes it by text.
+  const held = moveTexts({ wts, info: null, objects: [{ path: "map/war3map.w3u.json", kind: "w3u", skin: false, doc }], otherTexts: ["SetPlayerName(\"TRIGSTR_008\")"] });
+  const heldSkin = held.objects.find((f) => f.path === "map/war3mapSkin.w3u.json")!.doc.custom!;
+  assert.deepEqual(heldSkin[2].mods!.map((m) => m.value), ["TRIGSTR_015", "TRIGSTR_019", "TRIGSTR_020"]);
+});
+
+test("a reference to a string the table lacks goes from both files; one to a recorded string keeps its text", () => {
+  const main = objFile([{ base: "hfoo", id: "h004", mods: [str("unam", "Four"), str("ides", "TRIGSTR_050"), str("utip", "TRIGSTR_030")] }]);
+  const skin = objFile([{ base: "hfoo", id: "h004", mods: [str("utub", "TRIGSTR_051")] }]);
+  const r = moveTexts({ wts: "﻿" + block(15, "Kept"), info: null, otherTexts: ["TRIGSTR_015"], recorded: new Map([[30, "Recorded tip"]]), reserved: [30],
+    objects: [{ path: "map/war3map.w3u.json", kind: "w3u", skin: false, doc: main }, { path: "map/war3mapSkin.w3u.json", kind: "w3u", skin: true, doc: skin }] });
+  // New numbers after the highest string and recorded one, not after the dropped references.
+  assert.deepEqual(r.added, [31, 32]);
+  const s = r.objects.find((f) => f.path === "map/war3mapSkin.w3u.json")!.doc.custom![0].mods!;
+  assert.deepEqual(s.map((m) => [m.field, m.value]), [["unam", "TRIGSTR_031"], ["utip", "TRIGSTR_032"]]);
+  assert.equal(new StringTable(r.wts!).get(32), "Recorded tip");
+  assert.deepEqual(r.objects.find((f) => f.path === "map/war3map.w3u.json")!.doc.custom![0].mods, []);
+});
+
+test("a string claimed by a field gets the World Editor's comment in place of the map's own", () => {
+  const wts = "﻿STRING 7\r\n// my own comment\r\n// two lines\r\n{\r\nExisting Tip\r\n}\r\n\r\nSTRING 0009\r\n{\r\nOrphan\r\n}\r\n";
+  const doc = objFile([{ base: "hfoo", id: "h001", mods: [str("unam", "TRIGSTR_009"), str("utip", "TRIGSTR_007")] }]);
+  const r = moveTexts({ wts, info: null, otherTexts: [], objects: [{ path: "map/war3map.w3u.json", kind: "w3u", skin: false, doc }] });
+  assert.equal(r.wts, "﻿STRING 7\r\n// Units: h001 (Orphan), Tip (Tooltip - Basic)\r\n{\r\nExisting Tip\r\n}\r\n\r\n"
+    + "STRING 0009\r\n// Units: h001 (Orphan), Name (Name)\r\n{\r\nOrphan\r\n}\r\n");
+  assert.deepEqual([r.added, r.dropped], [[], []]);
 });
 
 test("every level gets its own string, under the same comment; flagged sets too", () => {
@@ -164,7 +235,9 @@ test("every level gets its own string, under the same comment; flagged sets too"
   ] }] }] };
   const r = moveTexts({ wts: null, info: null, otherTexts: [], objects: [{ path: "a", kind: "w3a", skin: false, doc }], describe: (_k, f) => (f === "atp1" ? { field: "Tip", label: "Tooltip - Normal" } : undefined) });
   assert.equal((r.wts!.match(/\/\/ Abilities: A001 \(AHhb\), Tip \(Tooltip - Normal\)\r\n/g) ?? []).length, 2);
-  assert.deepEqual(r.objects[0].doc.custom![0].sets![0].mods.map((m) => m.value), ["TRIGSTR_001", "TRIGSTR_002"]);
+  const skin = r.objects.find((f) => f.path === "a.skin")!.doc.custom![0];
+  assert.deepEqual(skin.sets!.map((s) => [s.flag, s.mods.map((m) => m.value)]), [[0, ["TRIGSTR_001", "TRIGSTR_002"]]]);
+  assert.deepEqual(r.objects.find((f) => f.path === "a")!.doc.custom![0].sets, [{ flag: 0, mods: [] }]);
 });
 
 test("a text of several lines keeps them; one the game would cut stays literal", () => {
@@ -173,7 +246,7 @@ test("a text of several lines keeps them; one the game would cut stays literal",
   ] }] };
   const r = moveTexts({ wts: null, info: null, otherTexts: [], objects: [{ path: "u", kind: "w3u", skin: false, doc }] });
   assert.equal(new StringTable(r.wts!).get(1), "Line one\r\nLine two");
-  assert.deepEqual(r.objects[0].doc.custom![0].mods!.map((m) => m.value), ["TRIGSTR_001", "Cut\n} here"]);
+  assert.deepEqual(r.objects.find((f) => f.path === "u.skin")!.doc.custom![0].mods!.map((m) => m.value), ["TRIGSTR_001", "Cut\n} here"]);
   assert.equal(r.kept.length, 1);
   assert.match(r.kept[0].where, /h000 utip/);
 });
@@ -350,8 +423,9 @@ test("an upgrade's comment names the game's upgrade, also when the map renames i
     up(3, "Name (Name)", "Upg Two"), up(4, "class (Class)", "melee"), up(5, "effect1 (Effect 1)", "ratx"),
     up(6, "effect2 (Effect 2)", "rats"), up(7, "effect3 (Effect 3)", "rmov"), up(8, "effect4 (Effect 4)", "rhpx"),
   ]));
-  assert.deepEqual(r.objects[0].doc.custom![0].mods!.map((m) => m.value),
-    ["TRIGSTR_003", "orc", "BTNFootman.blp", "TRIGSTR_004", "TRIGSTR_005", "TRIGSTR_006", "TRIGSTR_007", "TRIGSTR_008", "AHhb", "hbla"]);
+  const values = (p: string) => r.objects.find((f) => f.path === p)!.doc.custom![0].mods!.map((m) => m.value);
+  assert.deepEqual(values("q"), ["orc", "BTNFootman.blp", "AHhb", "hbla"]);
+  assert.deepEqual(values("q.skin"), ["TRIGSTR_003", "TRIGSTR_004", "TRIGSTR_005", "TRIGSTR_006", "TRIGSTR_007", "TRIGSTR_008"]);
   // Without the game's name, the base's id.
   const bare = moveTexts({ wts: WTS, info: null, objects: [{ path: "q", kind: "w3q", skin: false, doc }], otherTexts: [], otherRefs: [1, 2] });
   assert.match(bare.wts!, /\/\/ Upgrades: R001 \(Rhme\), Name \(Name\)\r\n/);
@@ -494,6 +568,74 @@ test("triggers: their references keep strings, a text the game would cut stays l
   // Without trigger data for a function, its literals stay (no type, no move).
   const unknown = moveTexts({ wts, info: null, objects: [], otherTexts: [], triggers: { path: "t", doc, data: parseTriggerData("") } });
   assert.deepEqual([unknown.triggers, unknown.added, unknown.dropped], [null, [], [2]]);
+});
+
+// The World Editor test of claims, comments and the Skin files (docs/testing/object-text-strings.md): the inputs of
+// tests/fixtures/we-specs/make-object-texts.mjs, and war3map.wts of the editor's save of each (we-drive --mode sd, open
+// and save, 2026-11-28), byte for byte.
+const fixtureTable = (rows: [number, string, string?][]) =>
+  "﻿" + rows.map(([n, text, comment]) => [`STRING ${n}`, ...(comment ? [comment] : []), "{", text, "}", ""].join("\r\n")).join("\r\n") + "\r\n";
+const PLAYERS: [number, string][] = [[1, "Player 1"], [2, "Force 1"]];
+const FLAT_INFO = () => ({ players: [{ name: "TRIGSTR_001" }], forces: [{ name: "TRIGSTR_002" }] });
+const unitFiles = (main: TextObjectFile, skin?: TextObjectFile): MoveTextsInput["objects"] => [
+  { path: "map/war3map.w3u.json", kind: "w3u", skin: false, doc: main },
+  ...(skin ? [{ path: "map/war3mapSkin.w3u.json", kind: "w3u", skin: true, doc: skin }] : []),
+];
+
+test("input a of the World Editor test: its war3map.wts byte for byte, the fields in the Skin files", () => {
+  const objects: MoveTextsInput["objects"] = [
+    ...unitFiles(objFile([
+      { base: "hfoo", id: "h002", mods: [str("unam", "TRIGSTR_012"), str("utip", "Same As Literal")] },
+      { base: "hfoo", id: "h000", mods: [str("unam", "Dup Text"), str("utip", "Dup Text"), str("uhot", "Q")] },
+      { base: "hfoo", id: "h001", mods: [str("unam", "Dup Text"), str("utip", "TRIGSTR_007"), str("ides", "TRIGSTR_012"), str("utub", "See TRIGSTR_007 here")] },
+      { base: "hfoo", id: "h003", mods: [str("unam", "Main Name"), { field: "uhpm", type: "int", value: 500 }] },
+    ], [{ base: "hfoo", mods: [str("unam", "Plain Footman")] }]), objFile([
+      { base: "hfoo", id: "h000", mods: [str("unsf", "Skin Suffix")] },
+      { base: "hfoo", id: "h003", mods: [str("unam", "Skin Name")] },
+    ], [{ base: "hfoo", mods: [str("utip", "Skin Footman Tip")] }])),
+    { path: "map/war3map.w3a.json", kind: "w3a", skin: false, doc: objFile([{ base: "AHhb", id: "A000", mods: [
+      str("anam", "Abil Name", 0), str("atp1", "Lvl", 1), str("atp1", "Lvl", 2), str("atp1", "Lvl", 3), str("aub1", "", 1),
+    ] }]) },
+    { path: "map/war3map.w3t.json", kind: "w3t", skin: false, doc: objFile([{ base: "ratc", id: "I000", mods: [str("unam", "Dup Text")] }]) },
+  ];
+  const wts = fixtureTable([...PLAYERS, [7, "Existing Tip", "// my own comment"], [9, "Orphan"], [12, "Shared Text"], [20, "Same As Literal"]]);
+  const r = moveTexts({ wts, info: FLAT_INFO(), objects, otherTexts: [] });
+  assert.equal(r.wts, readFixture("we-specs", "object-texts-a.we.wts"));
+  assert.deepEqual(r.dropped, [9]);
+  // The editor's object files: every moved field in the Skin file in the order read, the main objects without them.
+  const doc = (p: string) => r.objects.find((f) => f.path === p)!.doc;
+  const fields = (o: TextObject) => (o.mods ?? []).map((m) => `${m.field}${m.level ? m.level : ""}=${String(m.value)}`);
+  assert.deepEqual(doc("map/war3map.w3u.json").custom!.map(fields), [[], [], [], ["uhpm=500"]]);
+  assert.deepEqual(doc("map/war3mapSkin.w3u.json").original!.map(fields), [["unam=TRIGSTR_021", "utip=TRIGSTR_022"]]);
+  assert.deepEqual(doc("map/war3mapSkin.w3u.json").custom!.map((o) => [o.id, ...fields(o)]), [
+    ["h000", "unam=TRIGSTR_023", "utip=TRIGSTR_024", "uhot=TRIGSTR_025", "unsf=TRIGSTR_026"],
+    ["h003", "unam=TRIGSTR_030"],
+    ["h002", "unam=TRIGSTR_012", "utip=TRIGSTR_020"],
+    ["h001", "unam=TRIGSTR_027", "utip=TRIGSTR_007", "ides=TRIGSTR_028", "utub=TRIGSTR_029"],
+  ]);
+  assert.deepEqual(doc("map/war3mapSkin.w3a.json").custom!.map(fields), [["anam=TRIGSTR_032", "atp11=TRIGSTR_033", "atp12=TRIGSTR_034", "atp13=TRIGSTR_035", "aub11="]]);
+  // A second run changes nothing.
+  const again = moveTexts({ wts: r.wts, info: FLAT_INFO(), objects: asInput(r.objects), otherTexts: [] });
+  assert.deepEqual([again.wts, again.objects, again.added, again.dropped], [null, [], [], []]);
+});
+
+test("input b of the World Editor test: its war3map.wts byte for byte", () => {
+  const objects: MoveTextsInput["objects"] = [
+    ...unitFiles(objFile([
+      { base: "hfoo", id: "h005", mods: [str("unam", "Five")] },
+      { base: "hfoo", id: "h004", mods: [str("unam", "Four"), str("ides", "TRIGSTR_050")] },
+      { base: "hfoo", id: "h006", mods: [str("unam", "Six"), str("utip", "Existing Tip")] },
+      { base: "hfoo", id: "h007", mods: [str("unam", "Seven"), str("utip", "TRIGSTR_007")] },
+      { base: "hfoo", id: "h008", mods: [str("unam", "Twice"), str("utip", "Twice"), str("utub", "Twice")] },
+    ])),
+    { path: "map/war3map.w3t.json", kind: "w3t", skin: false, doc: objFile([{ base: "ratc", id: "I000", mods: [str("unam", "Player 1")] }]) },
+  ];
+  const wts = fixtureTable([...PLAYERS, [7, "Existing Tip"], [8, "Twice"], [15, "Twice"]]);
+  const r = moveTexts({ wts, info: FLAT_INFO(), objects, otherTexts: [] });
+  assert.equal(r.wts, readFixture("we-specs", "object-texts-b.we.wts"));
+  // h004's reference to the missing string 50 is gone from both files.
+  const h004 = (p: string) => r.objects.find((f) => f.path === p)!.doc.custom![1];
+  assert.deepEqual([h004("map/war3map.w3u.json").mods, h004("map/war3mapSkin.w3u.json").mods!.map((m) => [m.field, m.value])], [[], [["unam", "TRIGSTR_017"]]]);
 });
 
 test("references as the World Editor writes them, and as they're found", () => {
