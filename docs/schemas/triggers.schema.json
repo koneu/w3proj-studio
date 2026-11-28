@@ -40,10 +40,21 @@
         }
       }
     },
-    "variableOrder": { "description": "imported maps only: the variable table's order, where it differs from the tree's", "type": "array", "items": { "type": "string" } }
+    "variableOrder": { "description": "imported maps only: the variable table's order, where it differs from the tree's", "type": "array", "items": { "type": "string" } },
+    "importedTwice": {
+      "description": "imported maps only: the stored ids the imported map held more than once, per group (sorted; a group without any is left out). Check Trigger Tree accepts these and reports any other id held twice; a save keeps an id only while it is still held twice",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "folders": { "$ref": "#/$defs/ids", "description": "categories and library folders" },
+        "items": { "$ref": "#/$defs/ids", "description": "triggers, comments and script items" },
+        "variables": { "$ref": "#/$defs/ids", "description": "variables (a variable node's id is its variable's)" }
+      }
+    }
   },
   "$defs": {
     "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "ids": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/u32" } },
     "text": { "description": "a name or value war3map.wtg stores: no zero character", "type": "string", "pattern": "^[^\\u0000]*$" }
   }
 }

@@ -6,10 +6,8 @@
 //! - errors, which pack refuses: unresolved conflict markers; a file that can't be read (malformed JSON or
 //!   frontmatter, an unknown field, a file the layout doesn't know); a variable defined twice differently; names that
 //!   differ only in case in one folder (they can't both be checked out on Windows or macOS); a script file in the
-//!   other language.
-//! - an error pack only tells (`Issue::stops_pack`): two triggers, comments or script items, or two variables, with
-//!   the same stored id (a copied file, both sides of a rename/rename merge). Pack writes ids back as they are, as for
-//!   any import.
+//!   other language; two folders, two triggers/comments/script items or two variables with the same stored id that
+//!   the import didn't have twice (a copied file, both sides of a merge adding an item).
 //! - warnings: order.txt entries that name nothing there or come twice, files and folders order.txt doesn't list
 //!   (they come after the listed ones, alphabetically), a variable defined twice alike (one is kept), two triggers
 //!   whose names give one `gg_trg_` global, a custom-text trigger that defines another's `InitTrig_` but not its own
@@ -18,12 +16,13 @@
 //!   the `InitTrig_` of a trigger kept in another file, JSON of a GUI trigger under a script extension, a script whose
 //!   text is in the other language than its extension. Reported only; none has a safe automatic repair.
 //!
-//! Folders' ids are never reported: World Editor maps have categories that share an id (16 campaign maps), and those
-//! are kept as imported. Fixes are on request only (`fix`), never on pack: Renumber (the later item of a stored id
-//! loses it, and pack gives it a free one), Order (order.txt written as the tree is read), Collapse (the later of two
-//! alike definitions goes).
+//! The ids an imported map held twice are accepted: World Editor maps have categories that share an id (16 campaign
+//! maps). Unpack lists them in `triggers.json` (`importedTwice`, `trigger_layout::Twice`), and only a duplicate the
+//! list doesn't name is reported. Fixes are on request only (`fix`), never on pack: Renumber (the later item of a
+//! stored id loses it, and pack gives it a free one), Order (order.txt written as the tree is read), Collapse (the
+//! later of two alike definitions goes).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -92,10 +91,10 @@ pub struct Issue {
 }
 
 impl Issue {
-    /// Whether pack refuses it: every error but a stored id found twice, which pack writes back as it is (as an
-    /// import's own would be; the World Editor's maps are packed as they were unpacked) and only tells.
+    /// Whether pack refuses it: every error (a stored id found twice too: the import's own duplicates aren't reported,
+    /// `importedTwice`, so one that is reported is new).
     pub fn stops_pack(&self) -> bool {
-        self.severity == Severity::Error && self.code != "duplicateId"
+        self.severity == Severity::Error
     }
 }
 
@@ -369,26 +368,32 @@ fn unlisted(files: &BTreeMap<String, Vec<u8>>, tree: &Tree, lang: Lang, out: &mu
     }
 }
 
-/// The nodes and variables that hold a stored id an earlier one holds too (triggers, comments and script items share
-/// one set, variables another; folders aren't looked at), in tree order: (node index or None, variable index or None).
+/// The nodes and variables that hold a stored id an earlier one of their group holds too (folders are one group;
+/// triggers, comments and script items another; variables a third), in tree order, except ids `triggers.json` lists
+/// as the import's (`importedTwice`): (node indices, variable indices).
 fn later_duplicates(tree: &Tree) -> (Vec<usize>, Vec<usize>) {
+    let listed = &tree.imported_twice;
     let mut nodes = Vec::new();
-    let mut seen: HashMap<u32, usize> = HashMap::new();
+    let mut folders: HashSet<u32> = HashSet::new();
+    let mut items: HashSet<u32> = HashSet::new();
     for (i, n) in tree.nodes.iter().enumerate() {
-        if let (Kind::Trigger { .. }, Some(id)) = (&n.kind, n.id) {
-            if seen.insert(id, i).is_some() {
+        let (seen, kept) = match &n.kind {
+            Kind::Folder { .. } => (&mut folders, &listed.folders),
+            Kind::Trigger { .. } => (&mut items, &listed.items),
+            Kind::Var { .. } => continue,
+        };
+        if let Some(id) = n.id {
+            if !seen.insert(id) && !kept.contains(&id) {
                 nodes.push(i);
             }
         }
     }
     let mut vars = Vec::new();
-    if tree.reforged {
-        let mut seen: HashMap<u32, usize> = HashMap::new();
-        for (k, v) in tree.vars.iter().enumerate() {
-            if let Some(id) = v.id {
-                if seen.insert(id, k).is_some() {
-                    vars.push(k);
-                }
+    let mut seen: HashSet<u32> = HashSet::new();
+    for (k, v) in tree.vars.iter().enumerate() {
+        if let Some(id) = v.id {
+            if !seen.insert(id) && !listed.variables.contains(&id) {
+                vars.push(k);
             }
         }
     }
@@ -404,19 +409,30 @@ fn node_name(tree: &Tree, i: usize) -> String {
 
 fn duplicate_ids(tree: &Tree, defs: &[Def], out: &mut Vec<Issue>) {
     let (nodes, vars) = later_duplicates(tree);
-    let first_with = |id: u32, before: usize| tree.nodes[..before].iter().position(|n| matches!(n.kind, Kind::Trigger { .. }) && n.id == Some(id));
+    let folder = |n: &tl::Node| matches!(n.kind, Kind::Folder { .. });
+    // A folder's id is in its _category.json.
+    let file_of = |n: &tl::Node| match n.file.as_deref().unwrap_or("") {
+        f if folder(n) => format!("{PREFIX}{f}/{CATEGORY}"),
+        f => format!("{PREFIX}{f}"),
+    };
     for i in nodes {
         let n = &tree.nodes[i];
         let id = n.id.unwrap_or(0);
-        let file = format!("{PREFIX}{}", n.file.as_deref().unwrap_or(""));
-        let other = first_with(id, i).map(|j| format!("map/{PREFIX}{}", tree.nodes[j].file.as_deref().unwrap_or(""))).unwrap_or_default();
+        let first = tree.nodes[..i].iter().find(|o| folder(o) == folder(n) && o.id == Some(id));
+        let other = first.map(|o| format!("map/{}", file_of(o))).unwrap_or_default();
         let line = matches!(&n.kind, Kind::Trigger { t, .. } if tl::is_script(t)).then_some(1);
+        let what = if folder(n) { "folder" } else { "item" };
         out.push(issue(
             Severity::Error,
             "duplicateId",
-            &file,
+            &file_of(n),
             line,
-            format!("\"{}\" has the id {id:#x}, as {other} has: two items can't share one (a copied file, or both sides of a merge); Renumber gives this one a new id on pack", node_name(tree, i)),
+            format!(
+                "the {what} \"{}\" has the id {id:#x}, as {other} has: two can't share one unless the imported map had them so (map/{} {}); a copied file, or both sides of a merge adding one? Renumber gives this one a new id on pack",
+                node_name(tree, i),
+                tl::ROOT_FILE,
+                tl::TWICE_KEY
+            ),
             Some(Fix::Renumber),
         ));
     }
@@ -431,7 +447,12 @@ fn duplicate_ids(tree: &Tree, defs: &[Def], out: &mut Vec<Issue>) {
             "duplicateId",
             &file,
             line,
-            format!("the variable {} has the id {id:#x}, as the variable {other} has; Renumber gives it a new id on pack", v.v.name),
+            format!(
+                "the variable {} has the id {id:#x}, as the variable {other} has: two can't share one unless the imported map had them so (map/{} {}); Renumber gives it a new id on pack",
+                v.v.name,
+                tl::ROOT_FILE,
+                tl::TWICE_KEY
+            ),
             Some(Fix::Renumber),
         ));
     }
@@ -677,17 +698,62 @@ mod tests {
         assert!(check(&BTreeMap::new(), Some(Lang::Jass)).is_empty(), "no layout, nothing to check");
     }
 
-    /// The fixture's categories share an id (as World Editor maps' do): kept, not reported. Two triggers that share one
-    /// (a file copied, both sides of a rename merged) are; Renumber takes the later one's id, the earlier keeps it.
+    /// triggers.json with `"importedTwice": <json>` (the list unpack writes for an import's own duplicate ids).
+    fn listed(f: &mut BTreeMap<String, Vec<u8>>, json: &str) {
+        let root = text(f, tl::ROOT_FILE);
+        let body = root.strip_suffix("\n}\n").unwrap_or_else(|| panic!("{root}"));
+        set(f, tl::ROOT_FILE, &format!("{body},\n  \"{}\": {json}\n}}\n", tl::TWICE_KEY));
+    }
+
+    fn id_of(s: &str) -> String {
+        s.split("\"id\":").nth(1).unwrap().split([',', '}']).next().unwrap().trim().to_string()
+    }
+
+    /// Two folders that share an id (as World Editor maps' categories do) are the import's when triggers.json lists the
+    /// id (`importedTwice`): accepted. Unlisted, they are a new duplicate (a merge's): an error at the later folder's
+    /// _category.json that pack refuses, and Renumber takes the later folder's id; the files still pack after it.
     #[test]
-    fn shared_ids_folders_kept_items_reported_and_renumbered() {
+    fn folders_sharing_an_id_kept_when_imported_else_reported_refused_and_renumbered() {
         let mut f = fixture();
         let cat = |f: &BTreeMap<String, Vec<u8>>, d: &str| text(f, &format!("triggers/{d}/_category.json"));
-        let id_of = |s: &str| s.split("\"id\":").nth(1).unwrap().split([',', '}']).next().unwrap().trim().to_string();
         let init_id = id_of(&cat(&f, "Initialization"));
         let sys = cat(&f, "Systems");
         set(&mut f, "triggers/Systems/_category.json", &sys.replace(&format!("\"id\":{}", id_of(&sys)), &format!("\"id\":{init_id}")));
-        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new(), "folders sharing an id are the import's");
+        let issues = check(&f, Some(Lang::Jass));
+        assert_eq!(codes(&issues), ["duplicateId"], "{issues:#?}");
+        let dup = &issues[0];
+        assert_eq!((dup.severity, dup.file.as_str(), dup.line, dup.fix), (Severity::Error, "map/triggers/Systems/_category.json", None, Some(Fix::Renumber)));
+        assert!(dup.message.starts_with("the folder \"Systems\" has the id ") && dup.message.contains("map/triggers/Initialization/_category.json"), "{}", dup.message);
+        assert!(dup.stops_pack());
+        let e = tl::assemble(&f, Lang::Jass, None).unwrap_err().to_string();
+        assert!(e.contains("isn't packed") && e.contains("the folder \"Systems\" has the id"), "{e}");
+        let changes = fix(&f, Lang::Jass, &[Fix::Renumber]).unwrap();
+        assert_eq!(changes.keys().collect::<Vec<_>>(), ["triggers/Systems/_category.json"], "only the later folder is written");
+        let after = applied(&f, &changes);
+        assert!(!cat(&after, "Systems").contains("\"id\""), "{}", cat(&after, "Systems"));
+        assert_eq!(check(&after, Some(Lang::Jass)), Vec::new());
+        let (wtg, _, _) = tl::assemble(&after, Lang::Jass, None).unwrap();
+        let data = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/TriggerData.txt")).unwrap();
+        let back = crate::wtg::parse(&wtg, &crate::triggerdata::TriggerData::parse(&data)).unwrap();
+        let folder_ids: Vec<u32> = back.items.iter().filter_map(|i| if let crate::wtg::Item::Category(c) = i { (c.ty != 1).then_some(c.id) } else { None }).collect();
+        assert_eq!(folder_ids.iter().collect::<BTreeSet<_>>().len(), folder_ids.len(), "pack gave Systems a fresh id: {folder_ids:x?}");
+        // Listed as the import's: accepted, packed as they are, and a fix changes nothing.
+        listed(&mut f, &format!("{{\"folders\":[{init_id}]}}"));
+        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new(), "folders sharing an id the import had");
+        tl::assemble(&f, Lang::Jass, None).unwrap();
+        assert!(fix(&f, Lang::Jass, &[Fix::Renumber]).unwrap().is_empty());
+        // Listed in another group (the items'): still the folders' new duplicate.
+        let mut g = fixture();
+        set(&mut g, "triggers/Systems/_category.json", &sys.replace(&format!("\"id\":{}", id_of(&sys)), &format!("\"id\":{init_id}")));
+        listed(&mut g, &format!("{{\"items\":[{init_id}]}}"));
+        assert_eq!(codes(&check(&g, Some(Lang::Jass))), ["duplicateId"]);
+    }
+
+    /// Two triggers that share an id the import didn't have twice (a file copied, both sides of a merge adding one)
+    /// are reported and refused; Renumber takes the later one's id, the earlier keeps it. Listed, they are accepted.
+    #[test]
+    fn shared_ids_items_and_variables_reported_unless_imported_and_renumbered() {
+        let mut f = fixture();
         // The GUI trigger copied into Systems under another file name.
         let gui = text(&f, "triggers/Initialization/Melee_Initialization.gui.json");
         assert!(gui.contains("\"id\""), "the fixture's trigger has an id: {gui}");
@@ -703,6 +769,26 @@ mod tests {
         assert!(!text(&after, "triggers/Systems/Melee_Copy.gui.json").contains("\"id\""));
         assert_eq!(text(&after, "triggers/Initialization/Melee_Initialization.gui.json"), gui, "the first keeps its id and its bytes");
         assert!(!codes(&check(&after, Some(Lang::Jass))).contains(&"duplicateId"));
+        // Two branches that each added a trigger and got the same id (each synced from a World Editor save), merged:
+        // reported at the later one, refused by pack; listed as the import's, accepted and packed.
+        let mut f = fixture();
+        let other = gui.replace("\"name\": \"Melee Initialization\"", "\"name\": \"Boss Spawn\"");
+        assert_ne!(other, gui);
+        set(&mut f, "triggers/Systems/Boss_Spawn.gui.json", &other);
+        let o = text(&f, "triggers/Systems/order.txt");
+        set(&mut f, "triggers/Systems/order.txt", &format!("{o}Boss_Spawn.gui.json\n"));
+        let issues = check(&f, Some(Lang::Jass));
+        assert_eq!(codes(&issues), ["duplicateId"], "{issues:#?}");
+        assert!(issues[0].message.starts_with("the item \"Boss Spawn\" has the id 0x3000000, as map/triggers/Initialization/Melee_Initialization.gui.json has"), "{}", issues[0].message);
+        let e = tl::assemble(&f, Lang::Jass, None).unwrap_err().to_string();
+        assert!(e.contains("map/triggers/Systems/Boss_Spawn.gui.json: the item \"Boss Spawn\""), "{e}");
+        let fixed = applied(&f, &fix(&f, Lang::Jass, &[Fix::Renumber]).unwrap());
+        assert_eq!(check(&fixed, Some(Lang::Jass)), Vec::new());
+        tl::assemble(&fixed, Lang::Jass, None).unwrap();
+        let id = id_of(&gui);
+        listed(&mut f, &format!("{{\"items\":[{id}]}}"));
+        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new());
+        tl::assemble(&f, Lang::Jass, None).unwrap();
         // A variable's id twice: reported at its line.
         let mut f = fixture();
         let vars = text(&f, "triggers/variables.json");
@@ -714,8 +800,11 @@ mod tests {
         let issues = check(&f, Some(Lang::Jass));
         let dup = issues.iter().find(|i| i.code == "duplicateId").unwrap_or_else(|| panic!("{issues:#?}"));
         assert_eq!((dup.file.as_str(), dup.line), ("map/triggers/variables.json", Some(vars.lines().count() + 1)));
+        assert!(tl::assemble(&f, Lang::Jass, None).is_err());
         let after = applied(&f, &fix(&f, Lang::Jass, &[Fix::Renumber]).unwrap());
         assert!(!codes(&check(&after, Some(Lang::Jass))).contains(&"duplicateId"), "{:?}", check(&after, Some(Lang::Jass)));
+        listed(&mut f, &format!("{{\"variables\":[{vid}]}}"));
+        assert!(!codes(&check(&f, Some(Lang::Jass))).contains(&"duplicateId"));
     }
 
     /// Two variables.json defining one name: alike is a warning that Collapse takes back to one; different is an error

@@ -15433,7 +15433,9 @@ async function triggerFolders(page, found) {
 
 /** Check Trigger Tree and the per-file diagnostics in the real app, on the mini map with the trigger-folders fixture's
  *  tree as a merge leaves it: a GUI trigger copied into another folder (its stored id twice, order.txt not listing
- *  it) and a custom text calling a function nothing defines. The command lists the id as an error at the copy, the
+ *  it), a folder another branch added with an existing folder's id, a folder id the import had twice (listed in
+ *  triggers.json importedTwice: never reported, never renumbered) and a custom text calling a function nothing
+ *  defines. The command lists both new ids as errors at the later holders, each with Renumber, the
  *  Map script check lists the text's problem at its own file and line; a click opens the file there; Renumber and Fix
  *  order.txt (buttons in the Problems view) write only the files they are about, and the next run has them gone.
  *  A fix waits for the map script due before it and after it (EditLog.settle); an open or a save never runs JassHelper
@@ -15458,6 +15460,18 @@ async function triggerTree(page, found) {
   writeFileSync(join(trig, "Systems", "Stray_Copy.j"), "function InitTrig_Setup_Players takes nothing returns nothing\nendfunction\n");
   const order = join(trig, "Systems", "order.txt"), orderText = `${readFileSync(order, "utf8")}Stray_Copy.j\n`;
   writeFileSync(order, orderText);
+  // Folder ids held twice: Sub shares Initialization's as the imported map had it (triggers.json importedTwice lists
+  // it), and a folder "Merged" that another branch added got Systems' (a merge's, not listed).
+  const catFile = (d) => join(trig, ...d.split("/"), "_category.json");
+  const catJson = (d) => JSON.parse(readFileSync(catFile(d), "utf8"));
+  const initId = catJson("Initialization").id, systemsId = catJson("Systems").id;
+  writeFileSync(catFile("Systems/Sub"), `${JSON.stringify({ ...catJson("Systems/Sub"), id: initId })}\n`);
+  const subText = readFileSync(catFile("Systems/Sub"), "utf8");
+  const rootFile = join(trig, "triggers.json");
+  writeFileSync(rootFile, readFileSync(rootFile, "utf8").replace(/\n}\n$/, `,\n  "importedTwice": {"folders":[${initId}]}\n}\n`));
+  mkdirSync(join(trig, "Merged"), { recursive: true });
+  writeFileSync(catFile("Merged"), `${JSON.stringify({ type: 4, id: systemsId, name: "Merged", isComment: 0, expanded: 1 })}\n`);
+  writeFileSync(join(trig, "order.txt"), `${readFileSync(join(trig, "order.txt"), "utf8")}Merged\n`);
   const row = (text) => `[...document.querySelectorAll(".problem-row")].find((r) => r.textContent.includes(${lit(text)}))`;
   // Clicks the fix and answers with its button right after the click (the view is drawn again at once): null if there
   // was none.
@@ -15486,7 +15500,11 @@ async function triggerTree(page, found) {
     // ---- The command: the trigger folders' group of a Problems run ----
     const group = await page.evaluate(`w3.commands.execute("w3.problems.checkTriggerTree")`);
     const listed = (group?.problems ?? []).map((p) => `${p.severity} ${p.location}: ${p.message}`);
-    if (!listed.some((l) => l.startsWith("error map/triggers/Systems/Melee_Copy.gui.json: \"Melee Initialization\" has the id 0x3000000"))) fail(`the id held twice isn't listed at the copy: ${lit(listed)}`);
+    if (!listed.some((l) => l.startsWith("error map/triggers/Systems/Melee_Copy.gui.json: the item \"Melee Initialization\" has the id 0x3000000"))) fail(`the id held twice isn't listed at the copy: ${lit(listed)}`);
+    if (!listed.some((l) => l.startsWith(`error map/triggers/Merged/_category.json: the folder "Merged" has the id 0x${systemsId.toString(16)}, as map/triggers/Systems/_category.json has`))) fail(`the folder id a merge made twice isn't listed at the later folder: ${lit(listed)}`);
+    if (listed.some((l) => l.includes("Sub/_category.json") || l.includes("folder \"Sub\""))) fail(`the folder id the import had twice (importedTwice) is listed: ${lit(listed)}`);
+    const idFixes = (group?.problems ?? []).filter((p) => /has the id/.test(p.message)).map((p) => (p.fixes ?? []).map((f) => f.label).join());
+    if (JSON.stringify(idFixes) !== JSON.stringify(["Renumber", "Renumber"])) fail(`the ids held twice offer the fixes ${lit(idFixes)}, not Renumber each`);
     if (!listed.some((l) => l.startsWith("warning map/triggers/Systems/order.txt: Melee_Copy.gui.json isn't listed"))) fail(`the file order.txt doesn't list isn't: ${lit(listed)}`);
     if (!listed.some((l) => l.startsWith("warning map/triggers/Systems/Stray_Copy.j: has no frontmatter and defines InitTrig_Setup_Players"))) fail(`the file without frontmatter that copies a trigger's function isn't listed: ${lit(listed)}`);
     const all = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.problems().map((p) => ({ message: p.message, location: p.location ?? null })))`);
@@ -15497,7 +15515,7 @@ async function triggerTree(page, found) {
     await page.evaluate(`${row("NoSuchSmokeFunction")}?.click()`);
     if (!(await soon(() => page.evaluate(`w3.editors.activePath() === "map/triggers/Initialization/Setup_Players.j"`), 20000))) fail(`a click on the text's problem opened ${await page.evaluate(`w3.editors.activePath()`)}`);
     else if (!(await soon(async () => (await cursor()).startsWith("Ln 3,"), 10000))) fail(`the text's file opened at ${lit(await cursor())}, not at line 3`);
-    await page.evaluate(`${row("has the id")}?.click()`);
+    await page.evaluate(`${row("\"Melee Initialization\" has the id")}?.click()`);
     if (!(await soon(() => page.evaluate(`w3.editors.activePath() === "map/triggers/Systems/Melee_Copy.gui.json"`), 20000))) fail(`a click on the id's problem opened ${await page.evaluate(`w3.editors.activePath()`)}`);
     await page.evaluate(`w3.editors.closeAll()`);
     // ---- Fixes, on request: only their files change ----
@@ -15505,6 +15523,10 @@ async function triggerTree(page, found) {
     if (await clicked("has the id", "Renumber")) {
       if (readFileSync(copy, "utf8").includes("\"id\"")) fail(`Renumber left the copy's id (Map Script: ${await scriptLog()})`);
       if (readFileSync(join(trig, "Initialization", "Melee_Initialization.gui.json"), "utf8") !== original) fail("Renumber changed the first trigger's file");
+      if ("id" in catJson("Merged")) fail(`Renumber left the merged folder's id: ${readFileSync(catFile("Merged"), "utf8")}`);
+      if (catJson("Systems").id !== systemsId) fail("Renumber changed the first folder's id");
+      if (readFileSync(catFile("Systems/Sub"), "utf8") !== subText) fail("Renumber changed the folder whose id the import had twice");
+      if (!readFileSync(rootFile, "utf8").includes(`"importedTwice": {"folders":[${initId}]}`)) fail(`after Renumber triggers.json reads ${lit(readFileSync(rootFile, "utf8"))}`);
       if (!(await page.evaluate(`!${row("has the id")} && !!${row("isn't listed")}`))) fail("after Renumber the Problems view still lists the id (or lost the order.txt warning)");
     }
     if (await clicked("isn't listed", "Fix order.txt")) {

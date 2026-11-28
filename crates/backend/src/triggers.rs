@@ -304,7 +304,7 @@ fn stored_ids(tree: &Tree) -> HashSet<(char, u32)> {
 
 /// The tree a save holds, with the ids the files are to store: an in-memory id goes back to the stored one
 /// (`Save::stored`), one the files on disk store stays, any other (a new item's) isn't stored. Counters, the script
-/// mode and the variable table's order come from the tree on disk.
+/// mode, the variable table's order and the import's duplicate ids come from the tree on disk.
 fn saved_tree(save: &Save, existing: Option<&Tree>) -> CmdResult<Tree> {
     let mut tf = save.file.clone();
     // A variable and its node share their id and folder.
@@ -345,6 +345,8 @@ fn saved_tree(save: &Save, existing: Option<&Tree>) -> CmdResult<Tree> {
     }
     let names: Vec<String> = tf.variables.iter().map(|v| v.name.clone()).collect();
     tree.counts = existing.and_then(|e| e.counts.clone());
+    // The import's duplicates as the files list them (a save never lists a new one; the files keep those still twice).
+    tree.imported_twice = existing.map(|e| e.imported_twice.clone()).unwrap_or_default();
     tree.variable_order = match existing {
         Some(e) if e.variable_order.is_some() => {
             let before: BTreeSet<&str> = e.vars.iter().map(|v| v.v.name.as_str()).collect();
@@ -721,8 +723,20 @@ mod tests {
         let unique: HashSet<u32> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "{ids:?}");
         assert_eq!(r.stored.len(), 1, "{:?}", r.stored);
-        let plan = plan(&root, &[], &save_of(&r), false).unwrap();
-        assert!(plan.write.is_empty() && plan.delete.is_empty(), "{:?} {:?}", plan.write.keys(), plan.delete);
+        let unchanged = |r: &Read| {
+            let plan = plan(&root, &[], &save_of(r), false).unwrap();
+            assert!(plan.write.is_empty() && plan.delete.is_empty(), "{:?} {:?}", plan.write.keys(), plan.delete);
+        };
+        unchanged(&r);
+        // Listed as the import's (triggers.json importedTwice): a save keeps the list (the ids in memory are unique).
+        let rootjson = p.path().join("map/triggers/triggers.json");
+        let text = std::fs::read_to_string(&rootjson).unwrap();
+        let listed = format!("{},\n  \"{}\": {{\"folders\":[{}]}}\n}}\n", text.strip_suffix("\n}\n").unwrap(), tl::TWICE_KEY, id(&init));
+        std::fs::write(&rootjson, &listed).unwrap();
+        let r = read(&root, &[]).unwrap().unwrap();
+        unchanged(&r);
+        write(&root, &[], &save_of(&r), false).unwrap();
+        assert_eq!(std::fs::read_to_string(&rootjson).unwrap(), listed);
     }
 
     /// Saved unchanged: no file is touched and no stat goes back to the app.
