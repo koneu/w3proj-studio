@@ -167,6 +167,44 @@ pub(crate) fn write(t: &Terrain) -> Vec<u8> {
     out
 }
 
+/// Most ground tiles a version 11 file can name (a corner's texture is 4 bits there, 6 in version 12).
+pub(crate) const MAX_GROUND_V11: usize = 16;
+
+/// Why `t` can't be written as version `to`, or None. Version 12 holds everything 11 does (the texture word is wider),
+/// so 11 to 12 always works; 12 to 11 needs every corner's texture in 4 bits (0–15), no texture bits (bits 10–15 of the
+/// version 12 texture word, which 11 has no room for) and at most 16 ground tiles. The same rules as the app's
+/// `w3eVersionProblem` (app/src/lib/terrain/w3e.ts).
+pub(crate) fn version_problem(t: &Terrain, to: u32) -> Option<String> {
+    match to {
+        12 => None,
+        11 => {
+            if t.ground.len() > MAX_GROUND_V11 {
+                return Some(format!("it has {} ground tiles and version 11 holds {MAX_GROUND_V11}", t.ground.len()));
+            }
+            let at = |i: usize| format!("{}, {}", i % t.width.max(1), i / t.width.max(1));
+            if let Some(i) = t.corners.iter().position(|c| c.texture > 15) {
+                return Some(format!("corner {} has ground tile {} and version 11 names 0 to 15", at(i), t.corners[i].texture));
+            }
+            if let Some(i) = t.corners.iter().position(|c| c.texture_bits != 0) {
+                return Some(format!("corner {} has texture bits {} and version 11 has no room for them", at(i), t.corners[i].texture_bits));
+            }
+            None
+        }
+        _ => Some(format!("there is no version {to} (11 or 12)")),
+    }
+}
+
+/// The file `bytes` as version `to` (the corners as they are, only their layout changes); the same bytes when it is
+/// that version already. Refused with the reason when `to` can't hold the terrain (`version_problem`).
+pub fn with_version(bytes: &[u8], to: u32) -> Result<Vec<u8>> {
+    let mut t = parse(bytes)?;
+    if let Some(why) = version_problem(&t, to) {
+        return Err(err(format!("can't be version {to}: {why}")));
+    }
+    t.version = to;
+    Ok(write(&t))
+}
+
 /// A grid field: how it's read from and written to a corner, and whether it's a number grid.
 struct Field {
     name: &'static str,
@@ -582,6 +620,46 @@ mod tests {
             assert_eq!(from_text(text.as_bytes()).unwrap(), b, "{n} cliff types");
             assert_eq!(parse(&b).unwrap().corners[2].cliff_texture, 2);
         }
+    }
+
+    /// 11 to 12 and back gives the same bytes (and so does 12 to 11 to 12 where 11 holds the corners); only the corner
+    /// layout changes: 7 bytes each in 11, 8 in 12.
+    #[test]
+    fn version_round_trips() {
+        let (v11, v12) = (sample(11, &[7]), sample(12, &[7]));
+        assert_eq!(with_version(&v11, 12).unwrap(), v12);
+        assert_eq!(with_version(&v12, 11).unwrap(), v11);
+        assert_eq!(with_version(&with_version(&v11, 12).unwrap(), 11).unwrap(), v11);
+        assert_eq!(with_version(&v12, 12).unwrap(), v12, "the same version: the same bytes");
+        assert_eq!(v12.len() - v11.len(), 5 * 3, "one byte more per corner");
+        let (a, b) = (parse(&v11).unwrap(), parse(&with_version(&v11, 12).unwrap()).unwrap());
+        assert!(a.corners == b.corners && a.ground == b.ground && a.trailer == b.trailer);
+    }
+
+    /// 12 to 11 is refused, naming why, where 11 can't hold the map: a texture past 15, texture bits, more than 16
+    /// ground tiles. 13 isn't a version.
+    #[test]
+    fn version_11_refuses_what_it_cant_hold() {
+        let base = parse(&sample(12, &[])).unwrap();
+        let refused = |t: &Terrain, what: &str| {
+            let e = with_version(&write(t), 11).unwrap_err().to_string();
+            assert!(e.contains(what), "{e}");
+        };
+        let mut t = base.clone();
+        t.corners[6].texture = 16;
+        refused(&t, "corner 1, 1 has ground tile 16");
+        let mut t = base.clone();
+        t.corners[2].texture_bits = 1;
+        refused(&t, "corner 2, 0 has texture bits 1");
+        let mut t = base.clone();
+        t.ground = vec![*b"Ldrt"; 17];
+        refused(&t, "17 ground tiles");
+        // Control: 16 tiles and texture 15 fit.
+        let mut t = base.clone();
+        t.ground = vec![*b"Ldrt"; 16];
+        t.corners[6].texture = 15;
+        assert_eq!(parse(&with_version(&write(&t), 11).unwrap()).unwrap().corners[6].texture, 15);
+        assert!(with_version(&write(&base), 13).is_err());
     }
 
     #[test]

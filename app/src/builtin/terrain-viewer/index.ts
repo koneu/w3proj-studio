@@ -15,7 +15,7 @@ import type { EditorDocument, ExtensionContext, W3Api } from "../../extensions/a
 import { customTilesFlag, TILESETS } from "../../lib/terrain/tilesets";
 import { errorText, isNotFoundError } from "../../lib/oserror";
 import { fromBase64, parseTerrainBackup, toBase64, type TerrainBackup } from "../../lib/hotexit";
-import { OBJECTS_SERVICE, PROBLEMS_SERVICE, type ProblemsService, TERRAIN_SERVICE, type ObjectsService, type TerrainEditorHandle, type TerrainToolGroupInstance } from "../../extensions/services";
+import { OBJECTS_SERVICE, PROBLEMS_SERVICE, type ProblemsService, TERRAIN_SERVICE, type ObjectsService, type TerrainEditorHandle, type TerrainToolGroupInstance, type DefaultCornerState } from "../../extensions/services";
 import { TerrainToolRegistry, type HeightCommands, type ViewCommands, type WholeMapGround } from "./toolhost";
 import { SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { heldPan, wheelPivot, zoomPivotRow, zoomStep } from "./wheelzoom";
@@ -106,7 +106,8 @@ import { judgedHidden, playerRaces, StartJudge, startPreviewHidden, startPreview
 import { DAY_SECONDS, stepHour } from "./daycycle";
 import { lightAt, type SceneLight } from "../../lib/model/dnclight";
 import { BLIGHT_TEXTURE, TerrainRenderer, type Marker, type ObjectBatch, type ObjectInstance } from "./renderer";
-import { onBoundary, maxGroundTiles, drawnGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, groundHeight, markMapEdge, validComplements, heightAt, parseW3e, setGroundHeight, waterSurfaceAt, writeW3e, type Corner, type Terrain } from "../../lib/terrain/w3e";
+import { onBoundary, maxGroundTiles, drawnGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, groundHeight, markMapEdge, validComplements, heightAt, parseW3e, setGroundHeight, waterSurfaceAt, w3eVersionProblem, writeW3e, type Corner, type Terrain } from "../../lib/terrain/w3e";
+import { cornerFields, cornerFieldsProblem, cornerFromFields, edgeMarkProblem, parseLayoutFacts, sameFields, uncoveredCorners, type LayoutFacts } from "../../lib/terrain/defaultcorner";
 import { keyOf as eventKey } from "../../lib/keys";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { readTerrainBytes, TERRAIN_PATHS, terrainPath, writeTerrainBytes } from "../../lib/terrain/w3etext";
@@ -453,6 +454,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const lostViews = new Set<string>();
   const VIEW_LOST = "The terrain editor's 3D view stopped (the graphics device was reset): save, then reopen the editor. Nothing is edited there until then.";
   /** A palette change a partial open refuses (spec "Working on Part of the Map": the palettes are global). */
+  /** A split terrain's layout file (docs/terrain-subterrains-spec.md). */
+  const LAYOUT_JSON = "map/terrain/terrain.json";
   const PARTIAL_PALETTE = "Only some subterrains are open: the tileset and the ground tile and cliff lists are the whole map's, so they can only be added to here. Open all subterrains (Open Subterrains…) to reorder, remove or change the tileset.";
   const refuseLostView = (path: string | null | undefined) => { if (path && lostViews.has(path)) throw new Error(VIEW_LOST); };
   /** The editor of the project's own terrain, which is the only one that writes into the project. */
@@ -5236,6 +5239,29 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The view's far and near clipping (the World Editor's own when the map opens): the renderer's far plane. */
         const viewClipping = new ViewClipping();
         const clipChanged = () => { renderer.farZ = viewClipping.current().farZ; redraw(); };
+        /** A split terrain's terrain.json as the default corner needs it (lib/terrain/defaultcorner.ts); null for a flat
+         *  one. One that is there but can't be read is an error, never a flat terrain. */
+        const readLayoutFacts = async (): Promise<LayoutFacts | null> => {
+          if (!w3.workspace.files().some((f) => f.path.toLowerCase() === LAYOUT_JSON)) return null;
+          return parseLayoutFacts(await w3.workspace.readText(LAYOUT_JSON));
+        };
+        /** Why the default corner can't be changed here now, or null. */
+        const defaultCornerRefusal = (facts: LayoutFacts): string | null => {
+          if (!editable) return lockedText ?? "This terrain is read-only";
+          if (partial) return "Only some subterrains are open: the closed ones are filled from the default corner while they are closed. Open all subterrains (Open Subterrains…) to change it";
+          if (facts.corners[0] !== terrain.width || facts.corners[1] !== terrain.height) return "map/terrain/terrain.json is for another canvas size than the open terrain: save it first";
+          if (!uncoveredCorners(terrain.width, terrain.height, facts.subterrains).length) return "Every corner lies in a subterrain, so the default corner fills none and changing it would change nothing in the map";
+          return null;
+        };
+        const defaultCornerState = async (): Promise<DefaultCornerState | null> => {
+          const facts = await readLayoutFacts();
+          if (!facts) return null;
+          const same = facts.corners[0] === terrain.width && facts.corners[1] === terrain.height;
+          const idx = same ? uncoveredCorners(terrain.width, terrain.height, facts.subterrains) : [];
+          const first = idx.length ? cornerFields(terrain.corners[idx[0]]) : facts.defaultCorner;
+          const current = idx.every((i) => sameFields(cornerFields(terrain.corners[i]), first)) ? first : null;
+          return { saved: facts.defaultCorner, current, uncovered: idx.length, refused: defaultCornerRefusal(facts) };
+        };
         const handle: TerrainEditorHandle = {
           terrain, editable, redraw, host: el, resizeMap, resizeRemovals,
           restored: (group) => kept?.groups[group] ?? null,
@@ -5273,6 +5299,47 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             return id;
           },
           setMapTileset: (id) => editDoc("war3map.w3i", (d) => { if (d.tileset === id) return false; d.tileset = id; }),
+          setW3eVersion: async (version) => {
+            if (version === terrain.version) return;
+            if (!editable) throw new Error(lockedText ?? "This terrain is read-only.");
+            if (partial) throw new Error("Only some subterrains are open: the closed ones' corners aren't loaded, so it can't be told whether the other version holds them. Open all subterrains (Open Subterrains…) first.");
+            // A split terrain's default corner has to fit too (terrain.json's check): the value its uncovered corners have now.
+            const dc = await defaultCornerState();
+            if (disposed) return;
+            if (version === terrain.version) return;
+            // The terrain as the save writes it (with the flag 0 the tileset's own list, and the cliffs' ground tiles).
+            const problem = w3eVersionProblem(savedTerrain(terrain, ownTiles?.get(terrain.tileset), cliffGroundOf(terrain)), version)
+              ?? (version === 11 && dc?.current && (dc.current.texture > 15 || dc.current.textureBits !== 0) ? `the default corner (map/terrain/terrain.json) has ground tile ${dc.current.texture} and texture bits ${dc.current.textureBits}, version 11 holds tiles 0 to 15 and no texture bits` : null);
+            if (problem) throw new Error(`The terrain can't be w3e version ${version}: ${problem}.`);
+            const before = terrain.version;
+            pushEdit({ undo: () => { terrain.version = before; }, redo: () => { terrain.version = version; }, terrain: true, objects: false });
+            terrain.version = version;
+            redraw();
+          },
+          defaultCorner: defaultCornerState,
+          setDefaultCorner: async (fields) => {
+            const facts = await readLayoutFacts();
+            // The map-edge marks the save writes (from the w3i, as the save reads it).
+            const edgeInfo = await readMapDoc<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json").catch(() => null);
+            // Everything below is worked out after the reads, with no await: the editor as it is now.
+            if (disposed) return;
+            if (!facts) throw new Error("The terrain isn't split into subterrains (there is no map/terrain/terrain.json), so it has no default corner.");
+            const refused = defaultCornerRefusal(facts);
+            if (refused) throw new Error(`${refused}.`);
+            const idx = uncoveredCorners(terrain.width, terrain.height, facts.subterrains);
+            const problem = cornerFieldsProblem(fields, terrain) ?? edgeMarkProblem(terrain, edgeInfo?.cameraComplements, idx, fields);
+            if (problem) throw new Error(`Not a default corner: ${problem}.`);
+            const after = cornerFromFields(fields, terrain);
+            if (idx.every((i) => sameFields(cornerFields(terrain.corners[i]), fields))) return;
+            const before = idx.map((i) => ({ ...terrain.corners[i] }));
+            const put = (value: (k: number) => Corner) => idx.forEach((i, k) => Object.assign(terrain.corners[i], value(k)));
+            put(() => after);
+            pushEdit({ undo: () => put((k) => before[k]), redo: () => put(() => after), terrain: true, objects: false });
+            void replanCliffs();
+            renderer.terrainChanged();
+            refloat();
+            redraw();
+          },
           // The own lists first: until they are read a slot would be looked up by the file's list.
           ensureGroundTile: async (id) => { await ownReady; return ensureTile(id); },
           paletteGroundTiles: async () => {

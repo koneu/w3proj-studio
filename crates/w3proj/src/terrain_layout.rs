@@ -1561,8 +1561,9 @@ static FLAT_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Writes the flat file `name` (one of `FLAT_NAMES`) of a split project: the files it stands for as they are now with
 /// `bytes` in its place, sliced into the project's subterrains (`terrain.json` keeps them, its default corner and
 /// objects' header follow the content). Only files whose bytes changed are written; the paths written (relative to
-/// `map/`). Nothing is written when the content can't go into the layout as it is: a corner outside every subterrain
-/// that isn't the default, another canvas size, content that doesn't parse or come back the same.
+/// `map/`). The corners outside every subterrain all holding one new value is a new default corner
+/// (`followed_default`). Nothing is written when the content can't go into the layout as it is: corners outside every
+/// subterrain that differ from each other, content that doesn't parse or come back the same.
 pub fn write_flat(map_dir: &Path, name: &str, bytes: &[u8]) -> Result<Vec<String>> {
     let _one = FLAT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     // Some subterrains closed: only the open ones' files are written (crate::terrain_open::write_flat).
@@ -1592,7 +1593,8 @@ pub fn write_flat(map_dir: &Path, name: &str, bytes: &[u8]) -> Result<Vec<String
     let t = w3e::terrain_from_text(&files[FLAT_FILE])?;
     let flats: Flats = KINDS.into_iter().filter(|k| layout.objects.has(*k)).map(|k| (k, files[k.flat()].clone())).collect();
     if [t.width, t.height] == layout.corners() && t.offset == layout.head.offset {
-        let sliced = slice_terrain(&t, layout.subterrains, layout.default_corner, layout.doo_header, &flats, Some(&layout.objects.twice))?;
+        let default_corner = followed_default(&t, &layout.subterrains, layout.default_corner);
+        let sliced = slice_terrain(&t, layout.subterrains, default_corner, layout.doo_header, &flats, Some(&layout.objects.twice))?;
         return write_changed(map_dir, &sliced);
     }
     // Map Size: the canvas grows or shrinks; what no subterrain holds any more goes. The layout's files as on disk
@@ -1609,6 +1611,25 @@ pub fn write_flat(map_dir: &Path, name: &str, bytes: &[u8]) -> Result<Vec<String
         }
     }
     Ok(written)
+}
+
+/// The default corner a write of the whole terrain `t` over the same canvas stores: the one value the corners outside
+/// every subterrain of `subs` all hold now, which is how the default corner changes (the Terrain Settings tab sets those
+/// corners; they are what the default corner stands for), else `old`: no corner is uncovered (the default fills none),
+/// or the uncovered corners differ, which `slice_terrain` then refuses.
+fn followed_default(t: &Terrain, subs: &[Subterrain], old: Corner) -> Corner {
+    let mut covered = vec![false; t.corners.len()];
+    for s in subs {
+        for row in s.y..(s.y + s.h).min(t.height) {
+            let (a, b) = (row * t.width + s.x.min(t.width), row * t.width + (s.x + s.w).min(t.width));
+            covered[a..b].fill(true);
+        }
+    }
+    let mut uncovered = t.corners.iter().zip(&covered).filter(|(_, c)| !**c).map(|(corner, _)| *corner);
+    match uncovered.next() {
+        Some(first) if first != old && uncovered.all(|c| c == first) => first,
+        _ => old,
+    }
 }
 
 /// A terrain after Map Size (`change`: tiles added to the west, east, south and north, negative cut), as the app's
@@ -2446,6 +2467,64 @@ mod tests {
             assert_eq!(&fs::read(map_dir.join(name)).unwrap(), bytes, "{name}");
         }
         assert_eq!(crate::derived::check(&dir).unwrap(), crate::derived::Freshness::Fresh);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The Terrain Settings tab's two edits as a save writes them: the corners outside every subterrain all set to one
+    /// new value make it the default corner (terrain.json alone changes, and reading gives it back); the w3e version
+    /// changes terrain.json's w3eVersion and, with no texture bits, no subterrain file. Uncovered corners that differ
+    /// are still refused, with nothing written.
+    #[test]
+    fn write_flat_takes_a_new_default_corner_and_version() {
+        let dir = std::env::temp_dir().join(format!("w3proj-terrain-default-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut t = terrain(12, false);
+        let uncovered = |x: usize, y: usize| x >= 6 || y >= 5;
+        let fill = t.corners[t.width * t.height - 1];
+        for i in 0..t.corners.len() {
+            if uncovered(i % t.width, i / t.width) {
+                t.corners[i] = fill;
+            }
+        }
+        let mut files = flat_files(&t);
+        files.remove("war3map.j");
+        split(&mut files, &[rect("left:0,0,3,5"), rect("mid:3,0,3,5")]).unwrap();
+        write_changed(&dir, &files).unwrap();
+        let layout_now = || Layout::parse(&fs::read(dir.join(LAYOUT_FILE)).unwrap()).unwrap();
+        assert_eq!(layout_now().default_corner, fill);
+
+        let new_fill = Corner { height: 0x2000 + 40, texture: 2, variation: 3, layer: 3, cliff_texture: 1, ..fill };
+        let mut edited = t.clone();
+        for i in 0..edited.corners.len() {
+            if uncovered(i % t.width, i / t.width) {
+                edited.corners[i] = new_fill;
+            }
+        }
+        let text = w3e::terrain_text(&edited).unwrap();
+        assert_eq!(write_flat(&dir, FLAT_FILE, &text).unwrap(), [LAYOUT_FILE]);
+        assert_eq!(layout_now().default_corner, new_fill);
+        assert_eq!(read_flat(&dir, FLAT_FILE).unwrap(), text);
+        // Back (Undo, saved): the old default again.
+        write_flat(&dir, FLAT_FILE, &w3e::terrain_text(&t).unwrap()).unwrap();
+        assert_eq!(layout_now().default_corner, fill);
+
+        // Control: one uncovered corner other than the rest is refused, nothing written.
+        let before = read_layout_files(&dir).unwrap();
+        let mut odd = edited.clone();
+        *odd.corners.last_mut().unwrap() = fill;
+        let e = write_flat(&dir, FLAT_FILE, &w3e::terrain_text(&odd).unwrap()).unwrap_err().to_string();
+        assert!(e.contains("differs from defaultCorner"), "{e}");
+        assert_eq!(read_layout_files(&dir).unwrap(), before);
+
+        // Version 12 to 11 and back: terrain.json's w3eVersion only (the corners hold no texture bits).
+        let mut v11 = t.clone();
+        v11.version = 11;
+        assert_eq!(write_flat(&dir, FLAT_FILE, &w3e::terrain_text(&v11).unwrap()).unwrap(), [LAYOUT_FILE]);
+        assert_eq!(layout_now().head.version, 11);
+        assert_eq!(assemble(&read_layout_files(&dir).unwrap()).unwrap(), w3e::with_version(&w3e::write(&t), 11).unwrap());
+        assert_eq!(write_flat(&dir, FLAT_FILE, &w3e::terrain_text(&t).unwrap()).unwrap(), [LAYOUT_FILE]);
+        assert_eq!(read_layout_files(&dir).unwrap(), before, "12 to 11 to 12: the same files");
         let _ = fs::remove_dir_all(&dir);
     }
 

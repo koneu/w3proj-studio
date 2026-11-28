@@ -1,13 +1,14 @@
 // The Terrain Settings tab ("Edit Tileset / Terrain Settings"): what the terrain's header defines, in one place: the
 // tileset (and Map Properties' entry for it), a tileset's tiles as a template, the ground tiles in their slots (draw
-// order, adding, removing, cleaning up), the cliff types, and the facts that aren't changed here (canvas, w3e version,
-// a split terrain's default corner). It works on the project's open terrain editor, as its palette did: every change
+// order, adding, removing, cleaning up), the cliff types, the w3e version (11 or 12), a split terrain's default corner,
+// and the facts that aren't changed here (canvas, layout). It works on the project's open terrain editor, as its palette did: every change
 // is one of that editor's undo steps and is saved with the terrain (a flat project's war3map.w3e.txt, a split one's
 // terrain.json alike). With only some subterrains open the lists can only be appended to (the editor refuses the rest).
 
 import type { EditorInstance, W3Api } from "../../extensions/api";
-import { TERRAIN_SERVICE, type TerrainEditorHandle, type TerrainService } from "../../extensions/services";
+import { TERRAIN_SERVICE, type DefaultCornerState, type TerrainEditorHandle, type TerrainService } from "../../extensions/services";
 import { MAX_CLIFF_TYPES } from "../../lib/terrain/cliffs";
+import { CORNER_FIELDS, sameFields, type CornerFields } from "../../lib/terrain/defaultcorner";
 import { maxGroundTiles } from "../../lib/terrain/w3e";
 import { TILESETS } from "../../lib/terrain/tilesets";
 import { h } from "../../workbench/dom";
@@ -42,6 +43,45 @@ export function settingsEditor(w3: W3Api, el: HTMLElement, deps: SettingsDeps): 
 
   /** A list edit the editor may refuse: the reason as a warning (nothing changed then). */
   const tryIt = (f: () => void) => { try { f(); } catch (e) { void w3.window.showWarning((e as Error).message ?? String(e)); } void render(); };
+  /** The same for an edit that reads a file first. */
+  const tryAsync = (p: Promise<unknown>) => void p.then(() => render(), (e: unknown) => { void w3.window.showWarning((e as Error).message ?? String(e)); void render(); });
+
+  /** A split terrain's default corner: its fields, editable while some corners lie outside every subterrain. */
+  function renderDefaultCorner(ed: TerrainEditorHandle, dc: DefaultCornerState | { error: string }): HTMLElement {
+    const panel = h("div.terrain-settings-corner", { "data-settings": "default-corner" }, h("h3", {}, "Default corner"));
+    if ("error" in dc) {
+      panel.append(h("div.terrain-settings-locked", {}, `map/terrain/terrain.json can't be read: ${dc.error}`));
+      return panel;
+    }
+    const shown = dc.current ?? dc.saved;
+    panel.append(h("div.muted", {}, dc.uncovered
+      ? `What the ${dc.uncovered.toLocaleString()} corners outside every subterrain are: they aren't stored, the map holds them as this corner (map/terrain/terrain.json). Setting it sets those corners; one undo step, saved with the terrain.`
+      : "What a corner outside every subterrain is (map/terrain/terrain.json). Every corner lies in a subterrain here, so it fills none; Map Size gives a new strip that differs from it a subterrain of its own."));
+    if (!dc.current) panel.append(h("div.terrain-settings-locked", {}, "The corners outside the subterrains differ from each other: a save refuses until they are one value again (Set gives them one)."));
+    else if (!sameFields(dc.current, dc.saved)) panel.append(h("div.muted", { "data-corner-unsaved": "" }, "Changed, not saved yet."));
+    const fields = CORNER_FIELDS.filter((f) => f.key !== "textureBits" || ed.terrain.version === 12);
+    const inputs = new Map<keyof CornerFields, HTMLInputElement>();
+    const grid = h("div.terrain-settings-corner-fields", {}, ...fields.map((f) => {
+      const input = h("input", { type: "number", min: String(f.min), max: String(f.max), step: "1", value: String(shown[f.key]), disabled: !!dc.refused, "data-corner-field": f.key }) as HTMLInputElement;
+      inputs.set(f.key, input);
+      return h("label.terrain-settings-fact", {}, h("span.terrain-settings-key", {}, f.label), input);
+    }));
+    panel.append(grid);
+    if (dc.refused) {
+      panel.append(h("div.muted", { "data-corner-refused": "" }, `${dc.refused}.`));
+      return panel;
+    }
+    panel.append(h("div.terrain-tilemgr-row", {}, h("button", {
+      "data-settings": "set-default-corner",
+      title: "Set the corners outside every subterrain to these values; one undo step",
+      onclick: () => {
+        const next = { ...shown };
+        for (const [k, input] of inputs) next[k] = input.value.trim() === "" ? NaN : Number(input.value);
+        tryAsync(ed.setDefaultCorner(next));
+      },
+    }, "Set")));
+    return panel;
+  }
 
   async function render() {
     const my = ++seq;
@@ -55,11 +95,13 @@ export function settingsEditor(w3: W3Api, el: HTMLElement, deps: SettingsDeps): 
       return;
     }
     const terrain = ed.terrain;
-    const [names, sets, mapSet, layout] = await Promise.all([
+    const [names, sets, mapSet, layout, corner] = await Promise.all([
       deps.tileNames(),
       ed.tilesets().catch(() => [] as { id: string; name: string; tiles: string[] }[]),
       ed.mapTileset().catch(() => null),
       readLayoutFile(w3),
+      // A terrain.json that can't be read: said in the section, not taken for a flat terrain.
+      ed.defaultCorner().catch((e: unknown) => ({ error: String((e as Error).message ?? e) })),
     ]);
     // A newer render (an edit meanwhile, the editor gone) draws its own.
     if (my !== seq || disposed || deps.editor() !== ed) return;
@@ -68,16 +110,22 @@ export function settingsEditor(w3: W3Api, el: HTMLElement, deps: SettingsDeps): 
     const sections: HTMLElement[] = [h("h2", {}, "Tileset & Terrain Settings")];
 
     // ---- facts ----
-    const facts: [string, string][] = [
+    const versionSelect = h("select", {
+      "data-settings": "w3e-version",
+      title: !ed.editable ? "This terrain is read-only" : ed.partial ? "Open all subterrains to change the version" : "The w3e version the save writes: 12 is the current World Editor's (its save turns 11 into 12), 11 the classic one (16 ground tiles); one undo step",
+      disabled: !ed.editable || ed.partial,
+      onchange: () => tryAsync(ed.setW3eVersion(Number(versionSelect.value))),
+    }, ...[11, 12].map((v) => h("option", { value: String(v), selected: v === terrain.version }, `${v} (${v === 12 ? "Reforged" : "classic"})`)));
+    const facts: [string, string | HTMLElement][] = [
       ["Tileset", `${nameOf(terrain.tileset)} (${terrain.tileset})`],
       ["Canvas", `${terrain.width - 1} × ${terrain.height - 1} tiles (${terrain.width} × ${terrain.height} corners), corner 0,0 at ${terrain.offsetX}, ${terrain.offsetY}. Map Size changes it.`],
-      ["w3e version", `${terrain.version} (up to ${maxGroundTiles(terrain)} ground tiles, ${MAX_CLIFF_TYPES} cliff types)`],
+      ["w3e version", h("span", {}, versionSelect, ` up to ${maxGroundTiles(terrain)} ground tiles, ${MAX_CLIFF_TYPES} cliff types`)],
       ["Custom tile list", terrain.customTilesetsRaw === 0 ? "no: the tileset's own tiles" : "yes"],
       ["Layout", layout ? `split into ${layout.subterrains} subterrains (map/terrain/terrain.json)${ed.partial ? ", some closed" : ""}` : "flat (map/war3map.w3e.txt)"],
     ];
-    if (layout?.defaultCorner) facts.push(["Default corner", `${Object.entries(layout.defaultCorner).map(([k, v]) => `${k} ${v}`).join(", ")}: what corners outside every subterrain are (set by the split)`]);
-    sections.push(h("div.terrain-settings-facts", {}, ...facts.map(([k, v]) => h("div.terrain-settings-fact", { "data-fact": k }, h("span.terrain-settings-key", {}, k), h("span", {}, v)))));
+    sections.push(h("div.terrain-settings-facts", {}, ...facts.map(([k, v]) => h("div.terrain-settings-fact", { "data-fact": k }, h("span.terrain-settings-key", {}, k), typeof v === "string" ? h("span", {}, v) : v))));
     if (locked) sections.push(h("div.terrain-settings-locked", {}, `${locked}.`));
+    if (corner) sections.push(renderDefaultCorner(ed, corner));
 
     // ---- tileset, template, Map Properties ----
     const tilesetSelect = h("select", { title: locked || "The terrain's tileset: water, default lighting and blight follow (the ground tiles stay; see Template)", disabled: !!locked,
@@ -286,12 +334,12 @@ export function settingsEditor(w3: W3Api, el: HTMLElement, deps: SettingsDeps): 
   };
 }
 
-/** A split terrain's terrain.json as far as the tab shows it (null: flat, or it can't be read). */
-async function readLayoutFile(w3: W3Api): Promise<{ subterrains: number; defaultCorner: Record<string, unknown> | null } | null> {
+/** A split terrain's terrain.json as far as the facts show it (null: flat, or it can't be read). */
+async function readLayoutFile(w3: W3Api): Promise<{ subterrains: number } | null> {
   if (!w3.workspace.files().some((f) => f.path.toLowerCase() === "map/terrain/terrain.json")) return null;
   try {
-    const doc = JSON.parse(await w3.workspace.readText("map/terrain/terrain.json")) as { subterrains?: unknown[]; defaultCorner?: Record<string, unknown> };
-    return { subterrains: doc.subterrains?.length ?? 0, defaultCorner: doc.defaultCorner ?? null };
+    const doc = JSON.parse(await w3.workspace.readText("map/terrain/terrain.json")) as { subterrains?: unknown[] };
+    return { subterrains: doc.subterrains?.length ?? 0 };
   } catch {
     return null;
   }
