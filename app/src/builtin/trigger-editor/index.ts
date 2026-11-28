@@ -19,7 +19,7 @@ import { checkpointIfOn } from "../../lib/checkpoint";
 import { parseIni } from "../../lib/formats/text";
 import { decodeImage } from "../../lib/image/index.ts";
 import { ecaText, type DisplayContext } from "../../lib/triggers/display";
-import { mapStrings, projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
+import { isStringRefRawFile, mapStrings, projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
 import { addScriptTrigger, addVariable, variableArgs, exportedTriggers, mapFileName, removeVariable, findTrigger, isScript, removeTrigger, scriptWarning, triggerDetail, triggerList } from "./triggerinfo";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { ident } from "../../lib/script/jass";
@@ -615,8 +615,9 @@ async function renameGlobals(w3: W3Api, kind: string, pairs: [string, string][],
 const WTS = "map/war3map.wts";
 /** The map's files that hold text, where TRIGSTR_ references can be (object data, map info, triggers, scripts, …). */
 const TEXT_FILE = /^map\/.*\.(json|j|lua|txt|fdf|toc)$/i;
-/** The map's own files kept raw (no codec): binary, so a reference in them can't be renumbered as text. */
-const RAW_MAP_FILE = /^map\/war3(map|campaign)[^/]*$/i;
+/** The map's own files kept raw (no codec), a language's folder's too (mapdoc isStringRefRawFile): binary, so a
+ *  reference in them can't be renumbered as text. */
+const isRawMapFile = isStringRefRawFile;
 
 /** The terrain editor's files: they hold no string references (its w3i changes edit the file as it is then). */
 const TERRAIN_FILE = /^map\/war3map\.w3e(\.txt)?$/i;
@@ -628,7 +629,7 @@ const TERRAIN_FILE = /^map\/war3map\.w3e(\.txt)?$/i;
 async function forgetStringHistory(w3: W3Api) {
   const kept: string[] = [];
   // The trigger folders are one document, the Trigger Editor's (no file of the list is its path).
-  const paths = w3.workspace.files().map((f) => f.path).filter((p) => (TEXT_FILE.test(p) || RAW_MAP_FILE.test(p)) && !TERRAIN_FILE.test(p));
+  const paths = w3.workspace.files().map((f) => f.path).filter((p) => (TEXT_FILE.test(p) || isRawMapFile(p)) && !TERRAIN_FILE.test(p));
   if (w3.workspace.files().some((f) => f.path.toLowerCase() === TRIGGERS_ROOT)) paths.push(TRIGGERS_DIR);
   for (const p of paths) {
     if ((await w3.editors.reopen(p)) > 0) kept.push(p);
@@ -688,7 +689,7 @@ async function adjustStringIds(w3: W3Api, given: unknown): Promise<number> {
   // A raw map file can't be changed as text: a reference in it would be left pointing at another string.
   const raw: string[] = [];
   for (const f of w3.workspace.files()) {
-    if (!RAW_MAP_FILE.test(f.path) || TEXT_FILE.test(f.path) || f.path.toLowerCase() === WTS) continue;
+    if (!isRawMapFile(f.path) || TEXT_FILE.test(f.path) || /\.wts$/i.test(f.path)) continue;
     const bytes = await w3.workspace.readBytes(f.path);
     if (new TextDecoder("latin1").decode(bytes).includes("TRIGSTR_")) raw.push(f.path);
   }

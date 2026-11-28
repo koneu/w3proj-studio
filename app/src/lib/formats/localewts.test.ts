@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixturePath } from "../testhelpers/testutil";
-import { addLocaleStrings, adjustStringTables, localeNumbers, localeOnlyNumbers, renumberLocaleTables } from "./localewts";
+import { addLocaleStrings, adjustStringTables, isLocaleCampaignWts, isLocaleWts, localeNumbers, localeOnlyNumbers, localeTablesOf, renumberLocaleTables } from "./localewts";
 import { compactStringIds, renumberWts, StringTable } from "./wts";
 
 // [Refactored] Cache fixture texts once at module load instead of calling readFileSync 8 times across 5 tests.
@@ -106,4 +106,20 @@ test("new strings: added in the table's own line ends, a number it has with the 
   assert.equal(addLocaleStrings(DE_PATH, de, blocks), de, "a second time: nothing to add");
   assert.throws(() => addLocaleStrings(DE_PATH, DE, [{ num: 30, text: "something else" }]), /string 30 is in .*deDE.* already, with another text/);
   assert.equal(addLocaleStrings(DE_PATH, DE, []), DE);
+});
+
+test("a campaign's war3campaign.wts has languages' tables of its own; a map's tools never take them, nor the other way round", () => {
+  const paths = ["map/war3campaign.wts", "map/_Locales/deDE.w3mod/war3campaign.wts", "map\\_locales\\FRFR.W3MOD\\WAR3CAMPAIGN.WTS",
+    DE_PATH, "map/_Locales/deDE.w3mod/war3campaign.w3f", "map/_Locales/war3campaign.wts", "maps/c1/map/_Locales/deDE.w3mod/war3campaign.wts"];
+  assert.deepEqual(localeTablesOf("map/war3campaign.wts", paths), [paths[1], paths[2]]);
+  assert.deepEqual(localeTablesOf("MAP\\War3Map.wts", paths), [DE_PATH]);
+  assert.equal(isLocaleCampaignWts(DE_PATH), false);
+  assert.equal(isLocaleWts(paths[1]), false);
+  assert.throws(() => localeTablesOf("map/_Locales/deDE.w3mod/war3map.wts", paths), /isn't a map's or a campaign's string table/);
+  // The campaign's tables follow the same rules: renumbered with the campaign's table, their own numbers kept free.
+  const campaign = block(1, "Kampagne") + block(2, "Kapitel eins") + block(9, "nur deutsch");
+  const r = adjustStringTables(block(1, "Campaign") + block(2, "Chapter one"), [{ path: paths[1], wts: campaign }], new Map([[2, 3]]));
+  assert.deepEqual(entries(r.locales[0].wts), [[1, "Kampagne"], [3, "Kapitel eins"], [9, "nur deutsch"]]);
+  assert.throws(() => adjustStringTables(block(1, "Campaign") + block(2, "Chapter one"), [{ path: paths[1], wts: campaign }], new Map([[2, 9]])),
+    /String 9 is in map\/_Locales\/deDE\.w3mod\/war3campaign\.wts but not in/);
 });

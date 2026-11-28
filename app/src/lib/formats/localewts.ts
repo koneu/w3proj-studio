@@ -13,14 +13,40 @@
 // table 1-3 plus a German-only 50, listed in war3map.imp; 1 moved to 4 and 2 to 50, saved): the German table was byte
 // for byte the same, so the player's name (now TRIGSTR_004) had no German string and the force's (TRIGSTR_050) showed
 // the German-only "nur deutsch". Its dialog lists war3map.wts's strings only and let 2 take the German-only 50.
+// A campaign's war3campaign.wts has languages' tables of its own (`_Locales/deDE.w3mod/war3campaign.wts`), under the
+// same rules; localeTablesOf picks a table's own, so a map's tools never touch a campaign's and the other way round.
+// Today's campaign tools only change strings that are there (the Campaign Editor, the campaign's Object Editor), which
+// leaves translations alone; mapdoc stringNumbersTaken numbers past a campaign's tables when given its table.
 
 import { appendStrings, checkStringIds, renumberWts, StringTable, type NewString } from "./wts";
 
 /** A language's string table in the project (`map/_Locales/deDE.w3mod/war3map.wts`), any case. */
 export const LOCALE_WTS = /^map\/_locales\/[^/]+\.w3mod\/war3map\.wts$/i;
+/** A language's copy of a campaign's string table (`map/_Locales/deDE.w3mod/war3campaign.wts`), any case: the
+ *  campaign's own texts (its name, chapters, the campaign's object data) by number, as a map's tables are. */
+export const LOCALE_CAMPAIGN_WTS = /^map\/_locales\/[^/]+\.w3mod\/war3campaign\.wts$/i;
 
-/** Whether a project path is a language's string table (either slash). */
+/** Whether a project path is a language's string table of a map, war3map.wts's (either slash). */
 export const isLocaleWts = (path: string) => LOCALE_WTS.test(path.replace(/\\/g, "/"));
+/** Whether a project path is a language's string table of a campaign, war3campaign.wts's (either slash). */
+export const isLocaleCampaignWts = (path: string) => LOCALE_CAMPAIGN_WTS.test(path.replace(/\\/g, "/"));
+
+/** The string table whose languages' tables are wanted: a map's or a campaign's (`map/war3map.wts`,
+ *  `map/war3campaign.wts`, any case, either slash); null for any other path. */
+export function wtsKind(main: string): "map" | "campaign" | null {
+  const p = main.replace(/\\/g, "/").toLowerCase();
+  return p === "map/war3map.wts" ? "map" : p === "map/war3campaign.wts" ? "campaign" : null;
+}
+
+/** The languages' tables of `main` (map/war3map.wts or map/war3campaign.wts) among `paths`, in their order: a campaign's
+ *  war3campaign.wts has its own (`_Locales/x.w3mod/war3campaign.wts`), which a map's tools never touch, and the other
+ *  way round. Throws for another `main`. */
+export function localeTablesOf(main: string, paths: Iterable<string>): string[] {
+  const kind = wtsKind(main);
+  if (!kind) throw new Error(`${main} isn't a map's or a campaign's string table.`);
+  const is = kind === "map" ? isLocaleWts : isLocaleCampaignWts;
+  return [...paths].filter(is);
+}
 
 /** The line ends new blocks get: the table's own, CRLF for a new table or one of a single line (as the editor writes). */
 export const wtsEol = (wts: string | null) => (wts === null || wts.includes("\r\n") || !wts.includes("\n") ? "\r\n" : "\n");
