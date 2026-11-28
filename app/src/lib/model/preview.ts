@@ -13,6 +13,7 @@ import { neverStoredLast, textureCandidates } from "./texpath";
 import { ModelRenderer, poseStill, standClock, type Clock } from "./renderer";
 import type { Model } from "./mdx";
 import { parseAnimProps } from "./stand";
+import { projectTileset } from "../terrain/projecttileset";
 
 /** Models a preview keeps on its WebGL context at most, and the bytes of them (vertices and texture files, about
  *  what the GPU holds: a Reforged building's textures are 40 MB). */
@@ -21,7 +22,7 @@ const KEEP_BYTES = 256 * 1024 * 1024;
 
 /** A model on the preview's context: its renderer, the replaceable textures it was last given (as JSON), about how
  *  many bytes it holds, and its texture reads' round (a later one drops what an earlier one still brings). */
-interface Kept { renderer: ModelRenderer; replaceable: string; bytes: number; round: number }
+interface Kept { renderer: ModelRenderer; replaceable: string; bytes: number; round: number; tileset: string | undefined }
 
 const div = (cls: string) => Object.assign(document.createElement("div"), { className: cls });
 
@@ -151,6 +152,12 @@ export class ModelPreview {
       this.use(kept);
       this.note.title = mdx!;
       if (kept.replaceable !== JSON.stringify(this.replaceable)) this.loadTextures(kept);
+      // The map's tileset may have changed since: its textures are read again for the new one.
+      void projectTileset(this.w3).then((t) => {
+        if (this.disposed || this.token !== token || kept.tileset === t || this.kept.get(mdx!) !== kept) return;
+        kept.tileset = t;
+        this.loadTextures(kept);
+      });
       this.publish();
       return;
     }
@@ -167,7 +174,7 @@ export class ModelPreview {
 
   /** The map's import of a path, else the game's file (Reforged .tif/.blp textures ship as .dds). In Reforged (the
    *  graphics mode set, or `prefer`) the map's Reforged version (`_HD.w3mod\…`) comes first, as the game reads it. */
-  private async read(path: string): Promise<Uint8Array> {
+  private async read(path: string, tileset: string | undefined): Promise<Uint8Array> {
     const variants = /\.(blp|tif|tiff|tga|png|jpg)$/i.test(path) ? textureCandidates(path) : [path];
     for (const name of ownNames(variants, previewMode(this.opts.prefer, this.w3.settings.get<string>("game.graphicsMode")))) {
       // Under its name on disk, whatever the case asked for (as the game finds it).
@@ -181,13 +188,16 @@ export class ModelPreview {
       : this.opts.prefer === "reforged" || this.opts.prefer === "de" ? ["War3.w3mod:_DE.w3mod:", "War3.w3mod:_HD.w3mod:"] : [];
     const tries = neverStoredLast(variants.flatMap((v) => [...layers.map((l) => l + v.replace(/\\/g, "/")), v]));
     for (const v of tries) {
-      try { return await this.w3.game.read(v, { shared: true }); } catch (e) { last = e; }
+      try { return await this.w3.game.read(v, { tileset, shared: true }); } catch (e) { last = e; }
     }
     throw last;
   }
 
   private async load(mdx: string, token: number) {
-    const model = parseModel(await this.read(mdx));
+    // The open map's tileset: some textures are the tileset's own (`_Tilesets/<letter>.w3mod`).
+    const tileset = await projectTileset(this.w3);
+    if (this.token !== token) return;
+    const model = parseModel(await this.read(mdx, tileset));
     if (this.token !== token) return;
     // Past KEEP_MODELS (or their bytes) the model shown longest ago is freed, object by object. Only if that fails
     // does the context go with all that is on it (what renewContext always did).
@@ -202,7 +212,7 @@ export class ModelPreview {
     } catch { this.renewContext(); }
     const r = new ModelRenderer(this.canvas, model);
     r.showGrid = false;
-    const kept: Kept = { renderer: r, replaceable: "", bytes: own, round: 0 };
+    const kept: Kept = { renderer: r, replaceable: "", bytes: own, round: 0, tileset };
     this.kept.set(mdx, kept);
     this.use(kept);
     this.loadTextures(kept);
@@ -225,7 +235,7 @@ export class ModelPreview {
     kept.replaceable = JSON.stringify(replaceable);
     r.texturePaths(replaceable).forEach((p, i) => {
       if (!p) return;
-      this.read(p).then((buf) => {
+      this.read(p, kept.tileset).then((buf) => {
         // Still kept (its context is there), and no other textures asked for since.
         if (this.kept.get(this.keyOf(kept)) !== kept || kept.round !== round) return;
         kept.bytes += buf.byteLength;

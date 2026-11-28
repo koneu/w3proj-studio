@@ -9,12 +9,13 @@ import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { ModelRenderer, TEAM_COLORS, type Clock } from "../../lib/model/renderer";
 import { errorText } from "../../lib/oserror";
 import { readImportedFor } from "../../lib/imports";
+import { projectTileset } from "../../lib/terrain/projecttileset";
 
 const FILTER_NAMES = ["none", "transparent", "blend", "additive", "add alpha", "modulate", "modulate 2x"];
 
 /** Where a model's textures are looked up: the model's own layer, the
- *  project (for imported models), then the game's layer resolution. */
-function textureLoader(w3: W3Api, doc: EditorDocument) {
+ *  project (for imported models), then the game's layer resolution, in the open map's `tileset` (some textures are the tileset's own). */
+function textureLoader(w3: W3Api, doc: EditorDocument, tileset?: string) {
   const gamePath = doc.path.startsWith("game:") ? doc.path.slice(5) : null;
   // "War3.w3mod:_HD.w3mod:Units/…/X.mdx" → "War3.w3mod:_HD.w3mod:"
   const layer = gamePath ? gamePath.slice(0, gamePath.lastIndexOf(":") + 1) : null;
@@ -34,7 +35,7 @@ function textureLoader(w3: W3Api, doc: EditorDocument) {
     }
     let failed: unknown;
     for (const v of variants(path)) {
-      try { return await w3.game.read(v, { shared: true }); } catch (e) { failed = e; }
+      try { return await w3.game.read(v, { tileset, shared: true }); } catch (e) { failed = e; }
     }
     throw failed;
   };
@@ -163,9 +164,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const frameLabel = h("span.model-frame.muted");
 
         // ---- side panel --------------------------------------------------------------
+        /** The editor was closed: a texture list still being made is dropped. */
+        let gone = false;
         const texList = h("div.model-list");
         const loadTextures = async () => {
-          const load = textureLoader(w3, doc);
+          const tileset = await projectTileset(w3);
+          if (gone) return;
+          const load = textureLoader(w3, doc, tileset);
           const paths = renderer.texturePaths();
           texList.replaceChildren(...model.textures.map((t, i) => {
             const label = t.replaceableId === 1 ? "team colour" : t.replaceableId === 2 ? "team glow" : paths[i] ?? `replaceable #${t.replaceableId}`;
@@ -283,6 +288,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         return {
           viewState: () => ({ camera: { target: [...renderer.target], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch } }),
           dispose: () => {
+            gone = true;
             cancelAnimationFrame(raf);
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
