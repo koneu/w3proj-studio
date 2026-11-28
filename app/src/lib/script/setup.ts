@@ -171,7 +171,10 @@ export function mainSection(i: SetupInput): string {
   if (tint && i.info.flags & WATER_TINT) lines.push(`    call SetWaterBaseColor( ${tint[2]}, ${tint[1]}, ${tint[0]}, ${tint[3]} )`);
   const w = i.info.water;
   if (w) {
-    lines.push(`    call SetHDWaterParamsEx( 0, 0, 0, ${w.overrideColor ? "true" : "false"}, ${w.wavesVertexDisplacement}, ${w.minOpacity}, ${w.maxOpacity}, ${w.reflectivity}, ${w.emissivity}, ${w.edgeSoftness}, ${w.wavesNormalMapStrength}, ${w.environmentMapReflectivity} )`);
+    // The override colour is stored as 0xAARRGGBB (blue in the first byte, as the w3i's other colours): red, green and
+    // blue lead the call. SilverpineSprint (7003): -13487541, 0xFF32324B, wrote `50, 50, 75, true`; 0 writes 0, 0, 0, false.
+    const c = w.overrideColor | 0, rgb = [(c >>> 16) & 255, (c >>> 8) & 255, c & 255];
+    lines.push(`    call SetHDWaterParamsEx( ${rgb.join(", ")}, ${c ? "true" : "false"}, ${w.wavesVertexDisplacement}, ${w.minOpacity}, ${w.maxOpacity}, ${w.reflectivity}, ${w.emissivity}, ${w.edgeSoftness}, ${w.wavesNormalMapStrength}, ${w.environmentMapReflectivity} )`);
   }
   if (weather) {
     const c = i.info.cameraComplements ?? [0, 0, 0, 0];

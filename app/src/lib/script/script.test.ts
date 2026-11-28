@@ -546,10 +546,11 @@ test("a placed random item picks its type when the map starts, and is no unit", 
   has(s, "        call BlzCreateItemWithSkin( itemID, 100.0, 200.0, itemID )");
   hasNot(s, "'iDNR'");
   hasNot(unitsSection({ units: placed, kindOf, referenced: new Set() }), "iDNR");
-  // Any level and class; newer editors' plain form; a group's position; a list.
+  // Any level and class; the filtered form from 6140 on, as the drops; a group's position; a list.
   has(items([unit({ id: "iDNR", randomType: 0, randomLevel: "ffffff", randomClass: 0 })]), "    set itemID = ChooseRandomItemEx( ITEM_TYPE_ANY, -1 )");
-  has(items([unit({ id: "iDNR", randomType: 0, randomLevel: "020000", randomClass: 0 })], 7000), "    set itemID = ChooseRandomItem( 2 )");
-  has(items([unit({ id: "iDNR", randomType: 0, randomLevel: "020000", randomClass: 7 })], 7000), "    set itemID = ChooseRandomItemEx( ITEM_TYPE_MISCELLANEOUS, 2 )");
+  has(items([unit({ id: "iDNR", randomType: 0, randomLevel: "020000", randomClass: 0 })], 6127), "    set itemID = ChooseRandomItemEx( ITEM_TYPE_ANY, 2 )");
+  has(items([unit({ id: "iDNR", randomType: 0, randomLevel: "020000", randomClass: 0 })], 6140), "    set itemID = ChooseRandomItemExWithFilter( ITEM_TYPE_ANY, 2, EQUIPMENT_TYPE_ANY, ITEMTAG_TYPE_ANY )");
+  has(items([unit({ id: "iDNR", randomType: 0, randomLevel: "020000", randomClass: 7 })], 7000), "    set itemID = ChooseRandomItemExWithFilter( ITEM_TYPE_MISCELLANEOUS, 2, EQUIPMENT_TYPE_ANY, ITEMTAG_TYPE_ANY )");
   has(items([unit({ id: "iDNR", randomType: 1, randomGroup: 4, randomPosition: 1 })]), "    set itemID = gg_rg_004[1]");
   const list = items([unit({ id: "iDNR", randomType: 2, randomUnits: [{ id: "ratc", chance: 60 }] })]);
   has(list, "    call RandomDistAddItem( 'ratc', 60 )");
@@ -672,7 +673,11 @@ test("destructables by version, height and state", () => {
   has(dests([dest()]), "    set gg_dest_x = BlzCreateDestructableWithSkin( 'LTlt', 1.0, 2.0, 0.000, 1.000, 2, 'LTlt' )");
   has(dests([dest({ flags: 4 })]), "    set gg_dest_x = BlzCreateDestructableZWithSkin( 'LTlt', 1.0, 2.0, 3.0, 0.000, 1.000, 2, 'LTlt' )");
   has(dests([dest({ life: 0 })]), "    set gg_dest_x = BlzCreateDeadDestructableWithSkin( 'LTlt', 1.0, 2.0, 0.000, 1.000, 2, 'LTlt' )");
-  has(dests([dest()], { editorVersion: 6117 }), "    set gg_dest_x = BlzCreateDestructableWithSkinPitchRoll( 'LTlt', 1.0, 2.0, 0.000, 0.000, 0.000, 1.000, 2, 'LTlt' )");
+  // 6117 (Curse of the Forsaken's CinematicWrathgate) without pitch and roll, the game's 6127 maps with them.
+  has(dests([dest({ flags: 4 })], { editorVersion: 6117 }), "    set gg_dest_x = BlzCreateDestructableZWithSkin( 'LTlt', 1.0, 2.0, 3.0, 0.000, 1.000, 2, 'LTlt' )");
+  has(dests([dest()], { editorVersion: 6117 }), "    set gg_dest_x = BlzCreateDestructableWithSkin( 'LTlt', 1.0, 2.0, 0.000, 1.000, 2, 'LTlt' )");
+  has(dests([dest({ flags: 4 })], { editorVersion: 6127 }), "    set gg_dest_x = BlzCreateDestructableZWithSkinPitchRoll( 'LTlt', 1.0, 2.0, 3.0, 0.000, 0.000, 0.000, 1.000, 2, 'LTlt' )");
+  has(dests([dest()], { editorVersion: 6127 }), "    set gg_dest_x = BlzCreateDestructableWithSkinPitchRoll( 'LTlt', 1.0, 2.0, 0.000, 0.000, 0.000, 1.000, 2, 'LTlt' )");
   const v7 = dests([dest()], { editorVersion: 7000 });
   assert.ok(v7.includes("WithSkinPitchRollColor(") && v7.includes("ConvertPlayerColor(24)"));
   has(v7, "    call SetDestructableVertexColor( gg_dest_x, 255, 255, 255, 255 )");
@@ -712,7 +717,12 @@ test("random items and empty slots", () => {
   const f = (id: string, version = 0) => dropFunction("X", [[{ id, chance: 100 }]], version);
   has(f("YiI2"), "        call RandomDistAddItem( ChooseRandomItemEx( ITEM_TYPE_PERMANENT, 2 ), 100 )");
   has(f("YYI/"), "        call RandomDistAddItem( ChooseRandomItemEx( ITEM_TYPE_ANY, -1 ), 100 )");
-  has(f("YYI3", 7000), "        call RandomDistAddItem( ChooseRandomItem( 3 ), 100 )");
+  // The game's maps: HumanX03 (6127) wrote ChooseRandomItemEx( ITEM_TYPE_CHARGED, 3 ), GnollWood_S2 (6140) and every
+  // 7003 map the filtered form, ITEM_TYPE_ANY included (docs/testing/saved-data-rules.md).
+  has(f("YjI3", 6127), "        call RandomDistAddItem( ChooseRandomItemEx( ITEM_TYPE_CHARGED, 3 ), 100 )");
+  has(f("YYI3", 6127), "        call RandomDistAddItem( ChooseRandomItemEx( ITEM_TYPE_ANY, 3 ), 100 )");
+  has(f("YjI3", 6140), "        call RandomDistAddItem( ChooseRandomItemExWithFilter( ITEM_TYPE_CHARGED, 3, EQUIPMENT_TYPE_ANY, ITEMTAG_TYPE_ANY ), 100 )");
+  has(f("YYI3", 7000), "        call RandomDistAddItem( ChooseRandomItemExWithFilter( ITEM_TYPE_ANY, 3, EQUIPMENT_TYPE_ANY, ITEMTAG_TYPE_ANY ), 100 )");
   has(f("0x00000000"), "        call RandomDistAddItem( -1, 100 )");
 });
 
@@ -957,6 +967,16 @@ test("weather, fog and water tint are written only when the map switches them on
   has(mainSection(setup({ fog, flags: 0x2000 })), "    call SetTerrainFogEx( 0, 100.0, 2000.0, 0.500, 0.000, 0.502, 1.000 )");
   hasNot(mainSection(setup({ waterTint: [1, 2, 3, 4] })), "SetWaterBaseColor");
   has(mainSection(setup({ waterTint: [1, 2, 3, 4], flags: 0x10000 })), "    call SetWaterBaseColor( 3, 2, 1, 4 )");
+  // SetHDWaterParamsEx follows the w3i's water block (version 39, editors from 6127 on), SetPlayerRaceSkin the players'
+  // HUD skin (editors from 6140 on; 6127's version 39 has none): an older map's w3i has neither, as its editor wrote
+  // neither line (docs/testing/saved-data-rules.md). The values are the block's, in its order.
+  hasNot(mainSection(setup({})), "SetHDWaterParamsEx");
+  const water = { overrideColor: 0, wavesVertexDisplacement: 20, minOpacity: 0, maxOpacity: 100, reflectivity: 10, emissivity: 0, edgeSoftness: 50, wavesNormalMapStrength: 100, environmentMapReflectivity: 100 };
+  has(mainSection(setup({ water })), "    call SetHDWaterParamsEx( 0, 0, 0, false, 20, 0, 100, 10, 0, 50, 100, 100 )");
+  // An override colour leads as red, green, blue (SilverpineSprint, 7003: -13487541 is 0xFF32324B).
+  has(mainSection(setup({ water: { ...water, overrideColor: -13487541 } })), "    call SetHDWaterParamsEx( 50, 50, 75, true, 20, 0, 100, 10, 0, 50, 100, 100 )");
+  has(mainSection(setup({ water: { ...water, overrideColor: 0x00102030 } })), "    call SetHDWaterParamsEx( 16, 32, 48, true, 20, 0, 100, 10, 0, 50, 100, 100 )");
+  hasNot(playersSection(setup({})), "SetPlayerRaceSkin");
   hasNot(mainSection(setup({ weather: "0x00000000" })), "AddWeatherEffect");
   const w = mainSection(setup({ weather: "RAhr", cameraComplements: [6, 6, 4, 8] }));
   has(w, "    set we = AddWeatherEffect( Rect(-2304.0,-1792.0,2304.0,2304.0), 'RAhr' )");
@@ -1056,6 +1076,16 @@ test("an unlabelled sound with channel -1 sets channel 0", () => {
 test("music is only its file path", () => {
   has(soundSection({ flags: 8 }), '    set gg_snd_S = "Sound\\\\x.wav"');
   assert.ok(generateSections(input({ sounds: [sound({ flags: 8 })] as never })).get("Global Variables")!.includes(`${"string".padEnd(24)}gg_snd_S`));
+});
+
+test("music with a label: its label up to 6117, its file path later", () => {
+  // Tides of Darkness (6117): `set gg_snd_OrcDefeat = "OrcDefeat"`; FiresOverEversong (7003) the path of music with a label.
+  const music = (editorVersion: number) => soundSection({ flags: 8 | 6, assetLabel: "OrcDefeat" }, { info: { ...info(), editorVersion } });
+  has(music(6117), '    set gg_snd_S = "OrcDefeat"');
+  has(music(6127), '    set gg_snd_S = "Sound\\\\x.wav"');
+  has(music(7003), '    set gg_snd_S = "Sound\\\\x.wav"');
+  // Without a label the path, whatever the version.
+  has(soundSection({ flags: 8 }, { info: { ...info(), editorVersion: 6117 } }), '    set gg_snd_S = "Sound\\\\x.wav"');
 });
 
 test("a labelled sound writes only what the label doesn't set", () => {
