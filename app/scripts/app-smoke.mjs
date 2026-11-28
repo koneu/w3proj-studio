@@ -16375,6 +16375,27 @@ async function objectChoiceLists(page, found, root) {
     if (!music.includes("HumanDefeat · HumanDefeat.flac") || music.length > 12) fail(`the music found by "defeat" is ${music.slice(0, 5).join(", ")} (${music.length})`);
     await hands.key("Escape", "Escape", 27);
     await page.evaluate(`w3.editors.closeAll()`);
+    // A sound label the map defines itself (a table it imports into UI/SoundInfo) is in the label picker beside the game's.
+    const slk = ["ID;PWXL;N;E", "C;X1;Y1;K\"SoundName\"", "C;X2;Y1;K\"FileNames\"", "C;X1;Y2;K\"SmokeMapLabel\"", "C;X2;Y2;K\"war3mapImported\\Smoke1.wav,war3mapImported\\Smoke2.wav\"", "E", ""].join("\r\n");
+    const slkPath = "map/UI/SoundInfo/SmokeLabels.slk";
+    try {
+      await page.evaluate(`w3.workspace.writeText(${lit(slkPath)}, ${lit(slk)})`);
+      await page.evaluate(`void w3.services.get("w3.objects").then((o) => o.pickSoundLabel(document.body, { title: "Choose a sound label", current: "" }))`);
+      await until("the label list's rows", () => page.evaluate(`document.querySelectorAll(".picker-browse .picker-row").length > 0`), 30000);
+      await page.evaluate(`(() => { const s = document.querySelector(".picker-browse .picker-search"); s.value = "SmokeMapLabel"; s.dispatchEvent(new Event("input")); })()`);
+      const mine = await page.evaluate(`[...document.querySelectorAll(".picker-browse .picker-row .picker-name")].map((n) => n.textContent)`);
+      if (!mine.includes("SmokeMapLabel")) fail(`the map's own sound label isn't in the picker: ${mine.slice(0, 5).join(", ") || "no rows"}`);
+      await page.evaluate(`w3.editors.closeAll()`);
+      await hands.key("Escape", "Escape", 27);
+      await page.evaluate(`void w3.services.get("w3.objects").then((o) => o.pickSoundLabel(document.body, { title: "Choose a sound label", current: "" }))`);
+      await until("the label list again", () => page.evaluate(`document.querySelectorAll(".picker-browse .picker-row").length > 0`), 30000);
+      await page.evaluate(`(() => { const s = document.querySelector(".picker-browse .picker-search"); s.value = "FootmanYes"; s.dispatchEvent(new Event("input")); })()`);
+      const game = await page.evaluate(`[...document.querySelectorAll(".picker-browse .picker-row .picker-name")].map((n) => n.textContent)`);
+      if (!game.includes("FootmanYes")) fail(`the game's sound labels are missing beside the map's (control): ${game.slice(0, 5).join(", ") || "no rows"}`);
+    } finally {
+      await hands.key("Escape", "Escape", 27).catch(() => {});
+      await page.evaluate(`w3.workspace.delete(${lit(slkPath)})`).catch(() => {});
+    }
     // A doodad: its category is one choice, its tilesets are boxes, "All tilesets" among them.
     await openObject("w3d", "APms", "/^Category/");
     await until("the category's choices", () => page.evaluate(`!!${row("/^Category/")}?.querySelector("select.obj-select")`), 30000);

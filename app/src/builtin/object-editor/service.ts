@@ -8,11 +8,10 @@ import { loadKind, type KindData } from "../../lib/objects/metadata";
 import { loadEditorTypes, objectEditor } from "./fields";
 import { parseSlk } from "../../lib/formats/text";
 import { musicChoices } from "./choices";
-import { pickChoice, pickFile, pickLabel } from "./filepicker";
+import { gameSoundRows, mapSoundRows, pickChoice, pickFile, pickLabel } from "./filepicker";
 import { pickObject } from "./picker";
 import { firstShownModel } from "./previewart";
 import { ModelPreview } from "../../lib/model/preview";
-import { parseSoundLabels, SOUND_INFO } from "../../lib/script/jass";
 import { decodeImage } from "../../lib/image/index.ts";
 import { levelFor } from "../../lib/model/gltexture";
 import { readWts, StringTable } from "../../lib/formats/wts";
@@ -155,12 +154,10 @@ export function iconLoader(w3: W3Api) {
   };
 }
 
-/** The game's sound labels, sorted. Read once. */
-let labels: Promise<string[]> | null = null;
-export function soundLabels(w3: W3Api): Promise<string[]> {
-  labels ??= Promise.all(SOUND_INFO.map((n) => w3.game.readText(`UI\\SoundInfo\\${n}.slk`).catch(() => ""))).then((t) => [...parseSoundLabels(t).keys()].sort((a, b) => a.localeCompare(b)));
-  labels.catch(() => { labels = null; });
-  return labels;
+/** The sound labels: the game's and the map's own (tables it imports into UI\SoundInfo), sorted. */
+export async function soundLabels(w3: W3Api): Promise<string[]> {
+  const names = new Set([...await mapSoundRows(w3), ...await gameSoundRows(w3)].map((r) => r.SoundName).filter(Boolean));
+  return [...names].sort((a, b) => a.localeCompare(b));
 }
 
 /** What a remembering browser was left at; null for nothing or nonsense. */

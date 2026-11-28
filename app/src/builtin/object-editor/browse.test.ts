@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fieldSound, findListed, folderTree, foldersOf, inFolder, labelFiles, soundSets, storedSound } from "./browse";
+import { fieldSound, findListed, folderTree, foldersOf, inFolder, labelFiles, mapSoundTables, pickVariation, soundSets, storedSound } from "./browse";
 
 const paths = ["Units\\Human\\Footman\\Footman.mdl", "Units\\Human\\Knight\\Knight.mdl", "units\\Orc\\Grunt\\Grunt.mdl", "Doodads\\Rock.mdl", "war3mapImported\\x.mdl", "Top.mdl"];
 
@@ -60,14 +60,39 @@ test("a sound field with nothing to play says so", () => {
   assert.equal(fieldSound("string", "Footman", LABELS), null, "other fields aren't sound");
 });
 
-test("a label plays its first file, and the first row of a label counts", () => {
+test("a label has all its files as variations, and the first row of a label counts", () => {
   const files = labelFiles([
     { SoundName: "Roar", FileNames: "Abilities/Roar1.wav, Abilities/Roar2.wav" },
     { SoundName: "Roar", FileNames: "Other.wav" },
     { SoundName: "Mute", FileNames: "" },
   ]);
-  assert.equal(files.get("Roar"), "Abilities\\Roar1.wav");
+  assert.deepEqual(files.get("Roar"), ["Abilities\\Roar1.wav", "Abilities\\Roar2.wav"]);
   assert.ok(!files.has("Mute"));
+});
+
+test("a map's table comes before the game's: its label wins, and it can add labels", () => {
+  const map = [{ SoundName: "Roar", FileNames: "war3mapImported\\MyRoar.wav" }, { SoundName: "MyLabel", FileNames: "a.wav,b.wav" }];
+  const game = [{ SoundName: "Roar", FileNames: "Abilities\\Roar1.wav,Abilities\\Roar2.wav" }, { SoundName: "Other", FileNames: "o.wav" }];
+  const files = labelFiles([...map, ...game]);
+  assert.deepEqual(files.get("Roar"), ["war3mapImported\\MyRoar.wav"]);
+  assert.deepEqual(files.get("MyLabel"), ["a.wav", "b.wav"]);
+  assert.deepEqual(files.get("Other"), ["o.wav"]);
+});
+
+test("the map's sound tables are the imported SLKs of UI\\SoundInfo, whatever their case and separator", () => {
+  assert.deepEqual(mapSoundTables(["map/war3map.w3e", "map/UI/SoundInfo/UnitAckSounds.slk", "map/ui/soundinfo/Mine.SLK", "map/UI/SoundInfo/x.txt", "map/Units/UnitData.slk", "UI/SoundInfo/Outside.slk"]),
+    ["UI\\SoundInfo\\Mine.SLK".replace("UI", "ui").replace("SoundInfo", "soundinfo"), "UI\\SoundInfo\\UnitAckSounds.slk"].sort((a, b) => a.localeCompare(b)));
+});
+
+test("a press plays any of a label's variations, each with equal chance", () => {
+  const v = ["a1", "a2", "a3", "a4"];
+  assert.equal(pickVariation(v, () => 0), "a1");
+  assert.equal(pickVariation(v, () => 0.26), "a2");
+  assert.equal(pickVariation(v, () => 0.99), "a4");
+  assert.equal(pickVariation(v, () => 1), "a4", "never past the end");
+  assert.equal(pickVariation(["only"]), "only");
+  const seen = new Set(Array.from({ length: 200 }, () => pickVariation(v)));
+  assert.equal(seen.size, 4);
 });
 
 test("a sound is found whatever its extension, and by bare name", () => {

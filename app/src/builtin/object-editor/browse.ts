@@ -68,14 +68,30 @@ export function fieldSound(metaType: string, value: string, labels: readonly str
 const AUDIO = /\.(wav|mp3|flac|ogg)$/i;
 const stem = (path: string) => path.toLowerCase().replace(AUDIO, "");
 
-/** Each label's first file, from the rows of UI\SoundInfo\*.slk. */
+/** Each label's files (its variations), from the rows of UI\SoundInfo\*.slk: the first row of a label counts. */
 export function labelFiles(rows: readonly Record<string, string>[]) {
-  const out = new Map<string, string>();
+  const out = new Map<string, string[]>();
   for (const r of rows) {
-    const first = r.FileNames?.split(",")[0]?.trim().replace(/\//g, "\\");
-    if (r.SoundName && first && !out.has(r.SoundName)) out.set(r.SoundName, first);
+    const files = (r.FileNames ?? "").split(",").map((f) => f.trim().replace(/\//g, "\\")).filter(Boolean);
+    if (r.SoundName && files.length && !out.has(r.SoundName)) out.set(r.SoundName, files);
   }
   return out;
+}
+
+/** One of a label's variations, as the game picks: any of them with equal chance. `random` is 0 up to (not including) 1. */
+export function pickVariation(files: readonly string[], random: () => number = Math.random) {
+  return files[Math.min(files.length - 1, Math.floor(random() * files.length))];
+}
+
+/** The archive paths of the SLK tables the map itself brings into UI\SoundInfo (an import replaces the game's file
+ *  of that name, as for any other game file; any other table there is read too). `paths`: the project's file paths. */
+export function mapSoundTables(paths: readonly string[]) {
+  const out: string[] = [];
+  for (const p of paths) {
+    const m = /^map\/(UI[\\/]SoundInfo[\\/][^\\/]+\.slk)$/i.exec(p);
+    if (m) out.push(m[1].replace(/\//g, "\\"));
+  }
+  return out.sort((a, b) => a.localeCompare(b));
 }
 
 /** The stored file a label's entry means: tables name a file with any sound extension, and
