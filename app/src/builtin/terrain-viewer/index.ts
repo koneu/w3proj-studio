@@ -5622,11 +5622,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const carried = lastView?.key === viewKey ? lastView : null;
         /** Set once the editor is closed: a load that ends afterwards selects nothing. */
         let disposed = false;
-        // The camera the tab was last open with (its viewState, kept per project: also across sessions), else the one
-        // the editor closed with in this session; the two are the same unless the first was stored by an older session.
+        // The camera the editor closed with in this session (a reopen after a file changed, a mode switch), else the one
+        // the tab was last open with (its viewState, kept per project across sessions): the stored one can be older than
+        // the closing view within a session.
         const remembered = cameraOf(doc.viewState);
-        if (remembered) handle.setView(remembered);
-        else if (carried) handle.setView(carried.view);
+        if (carried) handle.setView(carried.view);
+        else if (remembered) handle.setView(remembered);
         // The objects selected when it last closed, once they are loaded, unless something was selected meanwhile.
         if (carried?.selection.length) {
           void firstLoad.then(() => {
