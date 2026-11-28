@@ -193,7 +193,12 @@ export function parseSpec(raw, specDir, vars = {}, label = "spec", { differsWith
   if (studio.settings !== undefined && !isObject(studio.settings)) throw new Error(`${where}: studio.settings is an object`);
   const compare = (raw.compare ?? []).map((c, i) => {
     const e = typeof c === "string" ? { file: c } : c;
-    if (!isObject(e) || typeof e.file !== "string" || !e.file || /[\\/]/.test(e.file)) throw new Error(`${where}: compare[${i}] is a file name of the map (no folders)`);
+    // A file in a folder of the map (`_Locales\deDE.w3mod\war3map.wts`) is read from the saved archive by its name: its
+    // bytes only (the unpack's forms are the root's files).
+    const inFolder = isObject(e) && typeof e.file === "string" && e.as === "bytes" && /^[^\\/]+(\\[^\\/]+)+$/.test(e.file);
+    if (!isObject(e) || typeof e.file !== "string" || !e.file || (/[\\/]/.test(e.file) && !inFolder)) {
+      throw new Error(`${where}: compare[${i}] is a file name of the map (no folders; an archive path with \\ only "as": "bytes")`);
+    }
     if (e.as !== undefined && !KINDS.includes(e.as)) throw new Error(`${where}: compare[${i}].as is one of ${KINDS.join(", ")}`);
     if (e.expect !== undefined && !["match", "differs"].includes(e.expect)) throw new Error(`${where}: compare[${i}].expect is match or differs`);
     if (e.tolerance !== undefined) checkTolerance(e.tolerance, `${where}: compare[${i}].tolerance`);

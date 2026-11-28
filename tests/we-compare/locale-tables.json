@@ -1,0 +1,14 @@
+[
+  {
+    "name": "locale-tables-listed",
+    "description": "Languages' string tables and the import list (branch locale-rest, 2026-11-28; docs/testing/saved-data-rules.md \"Languages' string tables\"): flat.w3x with a German and a French copy of war3map.wts, war3map.imp naming only the French one (make-locale-tables.mjs). The World Editor's save drops a _Locales table its import list doesn't name and keeps a listed one byte for byte, its entry too (we-drive on locale-tables-unlisted.w3x and locale-tables-listed.w3x). Studio packs it with w3proj.toml's [pack] list_locale_tables = true (the backend's list_locale_tables, which setting pack.listLocaleTables and w3proj pack --list-locale-tables turn on too): the packed war3map.imp names the German table, and the editor's save of that map keeps it",
+    "input": { "map": "${REPO}/target/locale-tables/locale-tables-unlisted.w3x", "make": "make-locale-tables.mjs" },
+    "we": { "from": "studio", "steps": [] },
+    "studio": { "steps": [{ "eval": "const t = await w3.workspace.readText('w3proj.toml'); if (!t.includes('[pack]')) throw new Error('w3proj.toml has no [pack] table'); await w3.workspace.writeText('w3proj.toml', t.replace('[pack]', '[pack]\\nlist_locale_tables = true'));" }] },
+    "compare": [
+      { "file": "_Locales\\deDE.w3mod\\war3map.wts", "as": "bytes" },
+      { "file": "_Locales\\frFR.w3mod\\war3map.wts", "as": "bytes" },
+      { "file": "war3map.imp", "as": "parsed" }
+    ]
+  }
+]

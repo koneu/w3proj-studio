@@ -11,7 +11,7 @@ pub(crate) const OWNED: &[(&str, &[&str])] = &[
     ("format", &[]),
     ("map", &["name", "flags", "max_players", "unknown"]),
     ("archive", &["sector_size_shift", "hash_table_size"]),
-    ("pack", &["output", "raw"]),
+    ("pack", &["output", "raw", "list_locale_tables"]),
 ];
 
 /// The manifest text `old` with the owned keys set as in `new` (the manifest written from the
@@ -112,7 +112,7 @@ mod tests {
             format: 1,
             map: Some(MapHeader { name: "n".into(), flags: 1, max_players: 2, unknown: 3 }),
             archive: ArchiveSettings { sector_size_shift: 3, hash_table_size: None },
-            pack: PackSettings { output: Some("o.w3x".into()), raw: vec!["r".into()] },
+            pack: PackSettings { output: Some("o.w3x".into()), raw: vec!["r".into()], list_locale_tables: true },
         };
         toml::to_string_pretty(&m).unwrap()
     }
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn the_same_values_written_differently_are_no_change() {
-        let old = "format = 0x1 # hex\n[map]\nname = 'n'\nflags = 1\nmax_players = 2\nunknown = 3\n[archive]\nsector_size_shift = 3\n[pack]\noutput = \"o.w3x\"\nraw = [ 'r', ]\n";
+        let old = "format = 0x1 # hex\n[map]\nname = 'n'\nflags = 1\nmax_players = 2\nunknown = 3\n[archive]\nsector_size_shift = 3\n[pack]\noutput = \"o.w3x\"\nraw = [ 'r', ]\nlist_locale_tables = true\n";
         assert_eq!(merge(old, &full()).unwrap(), None);
     }
 

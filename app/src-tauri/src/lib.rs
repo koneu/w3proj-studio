@@ -185,12 +185,14 @@ fn project_create(dir: String, name: String, flags: u32, max_players: u32, campa
 
 /// Packs the project (`w3proj::pack`). `attributes`: the map (and its chapter maps) gets an (attributes) as
 /// `w3proj pack --attributes` writes it (setting pack.attributes); left out, the output is as without it.
+/// `list_locale_tables`: the packed import lists name the languages' string tables they don't, as
+/// `w3proj pack --list-locale-tables` (setting pack.listLocaleTables; w3proj.toml's `[pack] list_locale_tables` too).
 #[tauri::command]
-async fn project_pack(app: AppHandle, root: String, output: Option<String>, attributes: Option<bool>) -> CmdResult<Value> {
+async fn project_pack(app: AppHandle, root: String, output: Option<String>, attributes: Option<bool>, list_locale_tables: Option<bool>) -> CmdResult<Value> {
     let user_formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let codecs = Registry::for_project(Path::new(&root), &user_formats).map_err(err)?;
-        let r = pack_project(Path::new(&root), output.as_deref().map(Path::new), &codecs, attributes).map_err(err)?;
+        let r = pack_project(Path::new(&root), output.as_deref().map(Path::new), &codecs, attributes, list_locale_tables).map_err(err)?;
         serde_json::to_value(&r).map_err(err)
     })
     .await
@@ -198,9 +200,10 @@ async fn project_pack(app: AppHandle, root: String, output: Option<String>, attr
 }
 
 /// `project_pack`'s packing: the project's files as they are (the app pruned its strings first), through the CLI's own
-/// `w3proj::pack_with`, so `attributes` gives the (attributes) of `w3proj pack --attributes`.
-fn pack_project(root: &Path, output: Option<&Path>, codecs: &Registry, attributes: Option<bool>) -> w3proj::Result<w3proj::PackReport> {
-    let options = w3proj::PackOptions { attributes: attributes.unwrap_or(false), ..Default::default() };
+/// `w3proj::pack_with`, so `attributes` gives the (attributes) of `w3proj pack --attributes` (and `list_locale_tables`
+/// the import lists of `--list-locale-tables`).
+fn pack_project(root: &Path, output: Option<&Path>, codecs: &Registry, attributes: Option<bool>, list_locale_tables: Option<bool>) -> w3proj::Result<w3proj::PackReport> {
+    let options = w3proj::PackOptions { attributes: attributes.unwrap_or(false), list_locale_tables: list_locale_tables.unwrap_or(false), ..Default::default() };
     w3proj::pack_with(root, output, codecs, options)
 }
 
@@ -1955,17 +1958,17 @@ mod pack_tests {
     fn without_the_setting_the_app_packs_as_before_and_with_it_writes_the_clis_attributes() {
         let (root, codecs) = (fixture(), registry());
         let before = packed("before.w3x", |o| w3proj::pack(&root, Some(o), &codecs));
-        let unset = packed("unset.w3x", |o| pack_project(&root, Some(o), &codecs, None));
-        let off = packed("off.w3x", |o| pack_project(&root, Some(o), &codecs, Some(false)));
+        let unset = packed("unset.w3x", |o| pack_project(&root, Some(o), &codecs, None, None));
+        let off = packed("off.w3x", |o| pack_project(&root, Some(o), &codecs, Some(false), Some(false)));
         assert!(unset == before, "with no attributes asked for, the app's pack isn't byte for byte what it was");
         assert!(off == before, "with attributes off, the app's pack isn't byte for byte what it was");
         let none = mpq::Archive::from_bytes(before.clone()).unwrap();
         assert!(none.read(mpq::attributes::NAME).is_err(), "a default pack has an (attributes)");
 
-        // `w3proj pack --attributes --keep-unused-strings` (main.rs: PackOptions { prune: false, attributes }).
-        let cli_options = w3proj::PackOptions { prune: false, attributes: true };
+        // `w3proj pack --attributes --keep-unused-strings` (main.rs: PackOptions { prune: false, attributes, list_locale_tables }).
+        let cli_options = w3proj::PackOptions { prune: false, attributes: true, list_locale_tables: false };
         let cli = packed("cli.w3x", |o| w3proj::pack_with(&root, Some(o), &codecs, cli_options));
-        let on = packed("on.w3x", |o| pack_project(&root, Some(o), &codecs, Some(true)));
+        let on = packed("on.w3x", |o| pack_project(&root, Some(o), &codecs, Some(true), None));
         assert!(on != before, "control: the pack with (attributes) is another archive");
         assert!(on == cli, "the app's pack with (attributes) isn't the CLI's");
         let archive = mpq::Archive::from_bytes(on).unwrap();

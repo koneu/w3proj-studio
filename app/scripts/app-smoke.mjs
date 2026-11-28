@@ -6962,6 +6962,61 @@ async function packAttributes(page, found) {
   }
 }
 
+/** Setting pack.listLocaleTables (off by default): with a German string table (`_Locales/deDE.w3mod/war3map.wts`) the
+ *  import list doesn't name, Pack Release .w3x packs the list as the project has it; on, the packed war3map.imp names
+ *  the table (flags 21) and the map is the archive `w3proj pack --list-locale-tables` writes, byte for byte; the project's
+ *  own import list is left as it was either way. */
+async function packLocaleTables(page, found) {
+  try {
+  const fail = (what) => found.push(`pack locale tables: ${what}`);
+  const k = await heightKit(page, "PackLocaleTables");
+  const table = join(k.root, "map", "_Locales", "deDE.w3mod", "war3map.wts");
+  mkdirSync(dirname(table), { recursive: true });
+  writeFileSync(table, "STRING 1\r\n{\r\nDeutsch\r\n}\r\n");
+  await page.evaluate(`w3.workspace.refresh()`);
+  await k.save();
+  const impFile = join(k.root, "map", "war3map.imp.json");
+  const impBefore = existsSync(impFile) ? readFileSync(impFile) : null;
+  const built = resolve(k.root, await page.evaluate(`w3.workspace.project().default_output`));
+  const appPack = async () => {
+    rmSync(built, { force: true });
+    await page.evaluate(`void w3.commands.execute("w3.project.pack")`);
+    await until("the build", () => existsSync(built), 60000);
+    await settled(page);
+    return readFileSync(built);
+  };
+  const cliPack = (name, extra) => {
+    const out = join(work, name);
+    const r = spawnSync(cli, ["pack", k.root, "-o", out, "--keep-unused-strings", "--keep-script", "--game", "none", ...extra], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`w3proj pack ${extra.join(" ")}: ${(r.stdout + r.stderr).slice(-300)}`);
+    return readFileSync(out);
+  };
+  const impOf = (map) => {
+    const r = spawnSync(cli, ["cat", map, "war3map.imp"], { maxBuffer: 1 << 26 });
+    return r.status === 0 ? r.stdout.toString("latin1") : "";
+  };
+  const TABLE = "_Locales\\deDE.w3mod\\war3map.wts";
+  if ((await k.setting("pack.listLocaleTables")) !== false) fail(`pack.listLocaleTables isn't off by default: ${lit(await k.setting("pack.listLocaleTables"))}`);
+  const off = await appPack();
+  if (impOf(built).includes(TABLE)) fail("with the setting off, the packed import list names the German table");
+  if (!off.equals(cliPack("pack-locale-cli-off.w3x", []))) fail("with the setting off, the app's pack isn't the archive `w3proj pack` writes");
+
+  await page.evaluate(`w3.settings.set("pack.listLocaleTables", true)`);
+  const on = await appPack();
+  const imp = impOf(built);
+  if (!imp.includes(`\x15${TABLE}\0`)) fail(`with the setting on, the packed import list doesn't name the German table with flags 21: ${lit(imp)}`);
+  if (!on.equals(cliPack("pack-locale-cli-on.w3x", ["--list-locale-tables"]))) fail("with the setting on, the app's pack isn't the archive `w3proj pack --list-locale-tables` writes");
+  const impAfter = existsSync(impFile) ? readFileSync(impFile) : null;
+  if (String(impAfter) !== String(impBefore)) fail("packing with the setting on changed the project's own import list");
+  const verify = spawnSync(cli, ["verify", "-q", built, "--game", "none"], { encoding: "utf8" });
+  if (verify.status !== 0) fail(`the app's pack with the table listed doesn't verify: ${(verify.stdout + verify.stderr).slice(-300)}`);
+  } finally {
+    await page.evaluate(`w3.settings.set("pack.listLocaleTables", undefined)`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** Adjust Cliff Levels and Reset Height Field on the whole map, by their commands: each one undo step, what stands on the
  *  ground follows it, a doodad with a height of its own stays (as in the World Editor), a shift past level 0 stops every
  *  corner there (as the World Editor does), and undoing gives every file back byte for byte. */
@@ -21305,6 +21360,19 @@ async function niceToHaves(page, found) {
         for (const [f, t] of [[deFile, de], [frFile, fr]]) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, t); }
         await page.evaluate(`w3.workspace.refresh()`);
         await settled(page);
+        // A language's raw map file that refers to a string (the game reads it in place of the map's) can't be renumbered:
+        // refused, naming it, nothing written.
+        const rawInfo = join(mapDir, "_Locales", "deDE.w3mod", "war3map.w3i");
+        writeFileSync(rawInfo, Buffer.from("\x1c\0\0\0TRIGSTR_001\0", "latin1"));
+        await page.evaluate(`w3.workspace.refresh()`);
+        await settled(page);
+        const withRaw = snapshot(mapDir);
+        const onRaw = await run("w3.triggers.adjustStringIds", [[1, 41]]);
+        if (!/_Locales\/deDE\.w3mod\/war3map\.w3i is kept raw and refers to strings/.test(onRaw.e ?? "")) fail(`Adjust with a language's raw war3map.w3i naming string 1: ${lit(onRaw)}`);
+        for (const [f, h] of snapshot(mapDir)) if (withRaw.get(f) !== h) fail(`the refused Adjust (a language's raw file) changed ${f}`);
+        rmSync(rawInfo);
+        await page.evaluate(`w3.workspace.refresh()`);
+        await settled(page);
         const held = snapshot(mapDir);
         const onGerman = await run("w3.triggers.adjustStringIds", [[1, 40]]);
         if (!/String 40 is in map\/_Locales\/deDE\.w3mod\/war3map\.wts but not in war3map\.wts/.test(onGerman.e ?? "")) fail(`Adjust onto a German-only number: ${lit(onGerman)}`);
@@ -21803,6 +21871,7 @@ async function run() {
         objectValueRange,
         oldLocalFiles,
         packAttributes,
+        packLocaleTables,
         paletteMouse,
         pasteWaitsForSizes,
         pathingImport,
@@ -22041,6 +22110,7 @@ const CHECKS = [
   [artModeReload, "art mode reload"],
   [wholeMapGround, "whole-map ground"],
   [packAttributes, "pack attributes"],
+  [packLocaleTables, "pack locale tables"],
   [destructableFlags, "destructable flags"],
   [areaLevels, "area levels"],
   [areaReplaceCt0, "area replace (custom tilesets 0)"],
