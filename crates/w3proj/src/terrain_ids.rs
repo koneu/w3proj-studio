@@ -846,6 +846,26 @@ pub fn ranges_plan(project: &Path) -> Result<RangePlan> {
         after.insert(path.clone(), new.clone());
         plan.files.insert(format!("{}/{path}", crate::project::MAP_DIR), new);
     }
+    // The numbers terrain.json keeps twice (the imported map had them so) follow the objects holding them: a listed
+    // number stays listed while two objects still hold it, and its new number is listed when two moved objects took it.
+    let mut held: BTreeMap<(Kind, u32), usize> = BTreeMap::new();
+    let mut new_of: BTreeMap<(Kind, u32), std::collections::BTreeSet<u32>> = BTreeMap::new();
+    for e in &entries {
+        let n = new_number(e);
+        *held.entry((e.kind, n.unwrap_or(e.number))).or_default() += 1;
+        if let Some(n) = n {
+            new_of.entry((e.kind, e.number)).or_default().insert(n);
+        }
+    }
+    for (kind, listed) in layout.objects.twice.iter_mut() {
+        let mut kept = std::collections::BTreeSet::new();
+        for &n in listed.iter() {
+            let candidates = std::iter::once(n).chain(new_of.get(&(*kind, n)).into_iter().flatten().copied());
+            kept.extend(candidates.filter(|c| held.get(&(*kind, *c)).is_some_and(|h| *h >= 2)));
+        }
+        *listed = kept;
+    }
+    layout.objects.twice.retain(|_, listed| !listed.is_empty());
     layout.subterrains = subs;
     let json = layout.to_json()?;
     after.insert(tl::LAYOUT_FILE.to_string(), json.clone());
@@ -1178,6 +1198,23 @@ mod tests {
         assert_eq!(plan.joined, [("w".to_string(), vec![[10000, 24999]])]);
         assert!(plan.moves.is_empty() && plan.renumbered.is_empty());
         assert_eq!(plan.files.keys().collect::<Vec<_>>(), ["map/terrain/terrain.json"]);
+        let _ = std::fs::remove_dir_all(&root);
+
+        // The numbers an imported map held twice (581 on three doodads of the moved subterrain, wowr4.6's pattern)
+        // stay listed under their new number, so the project still checks clean and merges.
+        let (root, _) = stacked_twins("ranges-twice");
+        tl::split_project(&root, &["e:2,0,3,3".parse().unwrap(), "w:0,0,2,3".parse().unwrap()]).unwrap();
+        let path = root.join("map/terrain/terrain.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"importedTwice\": [581]"), "{text}");
+        std::fs::write(&path, text.replace("\"idRange\": [10000, 19999]", "\"idRange\": [[0, 9999], [10000, 19999]]").replace("\"idRange\": [20000, 29999]", "\"idRange\": [[0, 9999], [20000, 29999]]")).unwrap();
+        let plan = ranges_plan(&root).unwrap();
+        assert_eq!(plan.moves.iter().map(|m| (m.subterrain.as_str(), m.to)).collect::<Vec<_>>(), [("w", [30000, 39999])]);
+        write_plan_files(&root, &plan.files).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"importedTwice\": [30581]"));
+        let r = check(&root).unwrap();
+        assert!(!r.has_errors() && r.kept.len() == 1 && r.kept[0].number == 30581, "{:?}", r.lines());
+        tl::merge_project(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
 
         // A raw trigger file naming a moved number: refused, nothing written.
