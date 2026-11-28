@@ -4642,6 +4642,74 @@ async function objectEditorMerge(page, found) {
   }
 }
 
+/** Object Editor, several objects selected whose lists differ: "Add to all…" puts a picked entry at the end of each list
+ *  (none twice), "Remove from all…" takes one out of each, each is one undo step, and an art field's Browse… sets the
+ *  picked file on all of them. */
+async function objectEditorMultiLists(page, found) {
+  const fail = (what) => found.push(`object editor multi lists: ${what}`);
+  const k = await heightKit(page, "ObjectMultiLists");
+  const hands = new Hands(page);
+  try {
+    const a = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Multi A" })).id;
+    const b = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Multi B" })).id;
+    await k.tool("set_object_fields", { kind: "units", id: a, changes: [{ field: "uabi", value: "AHhb,AHds" }, { field: "umdl", value: "Units\\Human\\Footman\\Footman" }] });
+    await k.tool("set_object_fields", { kind: "units", id: b, changes: [{ field: "uabi", value: "AHds,AHbz" }, { field: "umdl", value: "Units\\Human\\Peasant\\Peasant" }] });
+    await k.save();
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u")`);
+    await until("both objects in the list", () => page.evaluate(`/Custom \\(2\\)/.test(document.querySelector(".obj-list")?.textContent ?? "")`), 30000).catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`document.querySelector(".obj-list")?.textContent ?? "no list"`)} ${lit(await k.toasts())}`); });
+    // The list shows few rows in the hidden window; Ctrl+A takes the map's own objects, these two.
+    await until("the object list", () => page.evaluate(`!!document.querySelector(".obj-item")`), 60000);
+    await page.evaluate(`document.querySelector(".obj-item").closest("[tabindex]").dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true }))`);
+    const row = (code) => `[...document.querySelectorAll(".obj-multi-block tr")].find((r) => r.querySelector("td code")?.textContent === ${lit(code)})`;
+    await until("the multi-selection's abilities", () => page.evaluate(`!!(${row("uabi")})`), 30000).catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`(document.querySelector(".obj-multi-ids")?.textContent ?? "no multi header") + " | " + [...document.querySelectorAll(".obj-multi-title")].map((x) => x.textContent).join(";") + " | " + document.querySelector(".obj-item")?.closest("[tabindex]")?.className + " | " + (() => { const l = document.querySelector(".obj-list"); return [l.clientHeight, l.scrollHeight, l.children.length, l.textContent.slice(0, 200)].join("/"); })()`)}`); });
+    const button = (code, text) => page.evaluate(`(() => { const r = ${row(code)}; r.scrollIntoView({ block: "center" }); [...r.querySelectorAll("button")].find((x) => x.textContent === ${lit(text)}).click(); })()`);
+    // Models and art are kept in the Skin file (see skin.ts), the abilities in the main one.
+    const stored = (id, field) => { const o = k.read(field === "umdl" ? "war3mapSkin.w3u.json" : "war3map.w3u.json").custom.find((x) => x.id === id); return (o?.sets ? o.sets.flatMap((s) => s.mods) : o?.mods ?? []).find((m) => m.field === field)?.value; };
+    const pickFirst = async (search, files) => {
+      const rows = files ? ".picker-browse .picker-row" : ".picker-rows > .picker-row";
+      await until("the picker's rows", () => page.evaluate(`document.querySelectorAll(${lit(rows)}).length > 0`), 30000);
+      if (search) {
+        await page.evaluate(`(() => { const s = document.querySelector(".picker-search"); s.value = ${lit(search)}; s.dispatchEvent(new Event("input")); })()`);
+        await until("the search's row", () => page.evaluate(`document.querySelector(${lit(rows)})?.textContent.includes(${lit(search)})`), 10000);
+      }
+      await hands.click(`${rows}:nth-child(1) ${files ? ".picker-name" : "code"}`);
+      if (files) await hands.key("Enter", "Enter", 13);
+      await until("the picker closed", () => page.evaluate(`!document.querySelector(".picker-overlay")`), 10000);
+    };
+    const undo = () => page.evaluate(`w3.commands.execute("workbench.undo")`);
+    // Add to all…: AHbz is B's already (not twice), A's gets it at the end.
+    await button("uabi", "Add to all…");
+    await pickFirst("AHbz");
+    await k.save();
+    if (stored(a, "uabi") !== "AHhb,AHds,AHbz" || stored(b, "uabi") !== "AHds,AHbz") fail(`Add to all gave ${lit([stored(a, "uabi"), stored(b, "uabi")])}`);
+    await undo();
+    await k.save();
+    if (stored(a, "uabi") !== "AHhb,AHds" || stored(b, "uabi") !== "AHds,AHbz") fail(`one undo left ${lit([stored(a, "uabi"), stored(b, "uabi")])}`);
+    // Remove from all…: AHds goes from both, A keeps AHhb, B keeps AHbz.
+    await page.evaluate(`(() => { const s = ${row("uabi")}.querySelector("select"); s.value = "AHds"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await k.save();
+    if (stored(a, "uabi") !== "AHhb" || stored(b, "uabi") !== "AHbz") fail(`Remove from all gave ${lit([stored(a, "uabi"), stored(b, "uabi")])}`);
+    await undo();
+    await k.save();
+    if (stored(a, "uabi") !== "AHhb,AHds" || stored(b, "uabi") !== "AHds,AHbz") fail(`undo of the removal left ${lit([stored(a, "uabi"), stored(b, "uabi")])}`);
+    // Browse… on the model: the picked file is every object's.
+    await until("the model field", () => page.evaluate(`!!(${row("umdl")})`), 30000);
+    await button("umdl", "Browse…");
+    await pickFirst("", true);
+    await k.save();
+    const [ma, mb] = [stored(a, "umdl"), stored(b, "umdl")];
+    if (!ma || ma !== mb || /Footman|Peasant/i.test(String(ma))) fail(`Browse set ${lit([ma, mb])}: ${lit(k.read("war3mapSkin.w3u.json").custom.map((o) => o.sets ?? o.mods))}`);
+    await undo();
+    await k.save();
+    if (!/Footman/i.test(String(stored(a, "umdl"))) || !/Peasant/i.test(String(stored(b, "umdl")))) fail(`one undo of Browse left ${lit([stored(a, "umdl"), stored(b, "umdl")])}`);
+  } finally {
+    await hands.key("Escape", "Escape", 27).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** Map Properties keeps its undo history when the terrain editor saves (the terrain file is one it watches, for its tileset
  *  hint): an edit made and saved, then a sculpt saved in the terrain editor, still undoes. */
 async function mapInfoUndoKept(page, found) {
@@ -20869,6 +20937,7 @@ async function run() {
         objectCopy,
         objectEditorColorTools,
         objectEditorMerge,
+        objectEditorMultiLists,
         objectEditorRawSkin,
         objectEditorWtsWriteFail,
         objectFilePicker: (p, f) => objectFilePicker(p, f, project),
@@ -21147,6 +21216,7 @@ const CHECKS = [
   [triggerParamColorTools, "trigger parameter colour tools"],
   [explorerRealFiles, "explorer real files"],
   [objectEditorMerge, "object editor merge"],
+  [objectEditorMultiLists, "object editor multi lists"],
   [hotExit, "hot exit"],
   [unitEditRederives, "unit edit rederives"],
   [triggerCodeWarning, "trigger code warning"],
