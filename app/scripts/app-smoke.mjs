@@ -1145,6 +1145,58 @@ async function atmosphereTools(page, found) {
   }
 }
 
+/** Part of water pathing (its project, the terrain tab closed): remove_objects, which needs no editor, writes what the
+ *  terrain view's save writes, the same with the tab closed as open (placedsave.ts settlePlacedEdit). Stored with no
+ *  editor open: a lamp post (YOlp) without lights of its own and a footman off the ground. Removing another doodad and
+ *  another unit gives the lamp its model's lights and the footman its ground, in the same files either way. */
+async function placedEditsOpenOrClosed(page, tool, fail) {
+  const read = (p) => page.evaluate(`w3.workspace.readText(${lit(p)})`);
+  const write = (p, text) => page.evaluate(`w3.workspace.writeText(${lit(p)}, ${lit(text)})`);
+  const tab = () => page.evaluate(`w3.editors.activePath()`);
+  const DOO = "map/war3map.doo.json", UNITS = "map/war3mapUnits.doo.json";
+  // Variation 0: its model (LanternPost0.mdx) has a light in SD and HD, variation 1's has none.
+  await tool("place_objects", { objects: [{ id: "YOlp", x: 512, y: 512, variation: 0 }, { id: "LPwb", x: 1024, y: -1024 }], ignoreRoom: true });
+  await tool("place_objects", { objects: [{ id: "hfoo", x: 256, y: 256, player: 1 }, { id: "hfoo", x: -256, y: -256, player: 1 }], ignoreRoom: true });
+  await page.evaluate(`w3.editors.closeAll()`);
+  await settled(page);
+  const lamp = (doc) => doc.doodads.find((d) => d.id === "YOlp");
+  const footman = (doc) => doc.units.find((u) => u.id === "hfoo" && Math.round(u.position[0]) === 256);
+  const doo = JSON.parse(await read(DOO)), units = JSON.parse(await read(UNITS));
+  if (!lamp(doo)) return fail("the placed lamp post isn't in war3map.doo");
+  if (!lamp(doo).extras?.length) fail(`a lamp post placed with the tab open has no lights of its model (extras ${JSON.stringify(lamp(doo).extras)})`);
+  lamp(doo).extras = [];
+  const ground = footman(units)?.position[2];
+  if (ground === undefined) return fail("the placed footman isn't in war3mapUnits.doo");
+  footman(units).position[2] = ground + 300;
+  await write(DOO, JSON.stringify(doo));
+  await write(UNITS, JSON.stringify(units));
+  await settled(page);
+  const stored = [await read(DOO), await read(UNITS)];
+  const removeBoth = async () => {
+    await tool("remove_objects", { kind: "doodads", left: 900, bottom: -1150, right: 1150, top: -900 });
+    await tool("remove_objects", { kind: "units", left: -400, bottom: -400, right: -100, top: -100 });
+    return [JSON.parse(await read(DOO)), JSON.parse(await read(UNITS))];
+  };
+  const [closedDoo, closedUnits] = await removeBoth();
+  if (await tab()) fail(`remove_objects opened ${await tab()}`);
+  await tool("undo_last_edit");
+  await tool("undo_last_edit");
+  if (await read(DOO) !== stored[0] || await read(UNITS) !== stored[1]) return fail("undo_last_edit didn't put the placement files back");
+  await page.evaluate(`w3.commands.execute("w3.terrain.open")`);
+  await until("the terrain editor", () => page.evaluate(`!!w3.editors.activePath()`), 20000);
+  await settled(page);
+  const [openDoo, openUnits] = await removeBoth();
+  await page.evaluate(`w3.editors.closeAll()`);
+  await settled(page);
+  for (const [how, d, u] of [["closed", closedDoo, closedUnits], ["open", openDoo, openUnits]]) {
+    if (!lamp(d)?.extras?.length) fail(`remove_objects with the tab ${how} left the lamp post without its model's lights, as the terrain view's save gives them`);
+    if (Math.abs((footman(u)?.position[2] ?? NaN) - ground) > 0.01) fail(`remove_objects with the tab ${how} left the footman at ${footman(u)?.position[2]}, not on the ground at ${ground} (Units on the Ground on Save)`);
+    if (d.version !== 13 || u.version !== 13) fail(`remove_objects with the tab ${how} wrote versions ${d.version} and ${u.version}, not 13`);
+  }
+  if (JSON.stringify(openUnits) !== JSON.stringify(closedUnits)) fail("remove_objects wrote another war3mapUnits.doo with the tab open than closed");
+  if (JSON.stringify(lamp(openDoo)?.extras) !== JSON.stringify(lamp(closedDoo)?.extras)) fail(`the lamp post's lights differ with the tab open (${JSON.stringify(lamp(openDoo)?.extras)}) and closed (${JSON.stringify(lamp(closedDoo)?.extras)})`);
+}
+
 /** Water set by the tool reaches the pathing map: units walk through the shallow rim of a lake, not
  *  across its deep middle. War3map.wpm is rewritten by the app a moment after the edit, and has to be
  *  right when the project is saved and packed straight after. */
@@ -1210,6 +1262,7 @@ async function waterPathing(page, found) {
   }, 20000).catch(() => {});
   if (!freed) fail("the pathing map wasn't rebuilt after a doodad was removed with the terrain tab closed");
   if (await tab()) fail(`the rebuild after an edit with the terrain tab closed opened ${await tab()}`);
+  await placedEditsOpenOrClosed(page, tool, fail);
 
   // A commit straight after a tool's edit takes the rebuilt pathing map with it: nothing of the project is left uncommitted.
   const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) } });
