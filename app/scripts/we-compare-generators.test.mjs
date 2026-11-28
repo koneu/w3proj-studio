@@ -46,7 +46,9 @@ function runAsync(script, args, cwd) {
   });
 }
 
-/** Every file of the map's unpacked project (name -> bytes) but the minimap and the shadow map (Studio now writes war3map.shd, the committed maps were made before). */
+/** Every file of the map's unpacked project (name -> bytes) but the minimap and the shadow map (Studio now writes war3map.shd, the committed maps were made before).
+ *  w3proj.toml without its hash table size: that is how the archive was laid out (the committed maps were saved by the
+ *  World Editor, whose tables are bigger), not what the map holds. */
 function unpacked(cli, map, into) {
   const r = spawnSync(cli, ["unpack", map, into, "--game", "none"], { encoding: "utf8" });
   assert.equal(r.status, 0, `unpack ${map}: ${r.stderr}`);
@@ -55,6 +57,7 @@ function unpacked(cli, map, into) {
     for (const n of readdirSync(d)) {
       const p = join(d, n);
       if (statSync(p).isDirectory()) walk(p, `${prefix}${n}/`);
+      else if (prefix + n === "w3proj.toml") files[prefix + n] = Buffer.from(readFileSync(p, "utf8").replace(/^hash_table_size = \d+\r?\n/m, ""));
       else if (n !== "war3mapMap.blp" && n !== "war3map.shd") files[prefix + n] = readFileSync(p);
     }
   };
