@@ -826,6 +826,10 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .trig-var-del { padding: 0 6px; }
 .trig-vars-actions { margin-top: 8px; }
 .trig-gui-toolbar { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0 6px; }
+.vjass-check-outside { display: flex; flex-direction: column; gap: 2px; margin: 0 0 6px; }
+.vjass-check-row { text-align: left; background: none; border: 0; padding: 2px 4px; color: var(--vscode-errorForeground, #f48771); cursor: pointer; }
+.vjass-check-row:disabled { cursor: default; opacity: 0.8; }
+.vjass-check-row:not(:disabled):hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,.2)); text-decoration: underline; }
 .trig-pick { cursor: pointer; border-radius: 3px; }
 .trig-pick:hover { background: var(--bg-hover); }
 .trig-pick.active { background: #37414f; }
