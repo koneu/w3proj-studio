@@ -7,7 +7,7 @@ import type { ExtensionContext, ProjectInfo, W3Api } from "../../extensions/api"
 import { joinPath } from "../../lib/paths";
 import { checkpointErrorText } from "./errortext";
 import { formatBytes, h } from "../../workbench/dom";
-import { changesBetween, changeSummary, checkpointName, checkpointState, fingerprint, inCheckpoint, newestFirst, recoveredOf, toPrune, type Changes, type Manifest } from "./checkpoints";
+import { changesBetween, changeSummary, checkpointName, checkpointState, COMPLETE, EXTRA, extrasOf, fingerprint, inCheckpoint, isExtra, newestFirst, recoveredOf, toPrune, type Changes, type Manifest } from "./checkpoints";
 
 const FOLDER = "build/checkpoints";
 /** The checkpoint folder of a project, or a checkpoint in it. */
@@ -34,10 +34,30 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   let last = "";
   /** Checkpoints being restored ("root|name", how many restores of it run): no pruning removes them meanwhile. */
   const restoring = new Map<string, number>();
-  /** Projects told that their automatic checkpoints fail. */
-  const warned = new Set<string>();
+  /** Set by "Don't show again this session" on the warning that automatic checkpoints fail. */
+  let muted = false;
 
   const list = async (root: string) => w3.workspace.listFolder(inFolder(root)).catch(() => [] as string[]);
+
+  /** The files of the project that a checkpoint keeps beside its pack (isExtra), as paths of the project. A folder that is
+   *  absent has none; one that can't be read is an error, never "none": a checkpoint that took it for empty would
+   *  later restore by deleting what is there. */
+  const projectExtras = async (root: string): Promise<string[]> => {
+    const found: string[] = [];
+    for (const dir of [".w3proj", "unnamed", "maps"]) {
+      const at = joinPath(root, dir);
+      if (!(await w3.workspace.exists(at))) continue;
+      for (const f of await w3.workspace.listFolder(at)) if (isExtra(`${dir}/${f}`)) found.push(`${dir}/${f}`);
+    }
+    return found;
+  };
+  const extraDir = (root: string, name: string) => inFolder(root, `${name}${EXTRA}`);
+  const removeExtras = async (root: string, name: string) => {
+    const prefix = `${name}${EXTRA}/`;
+    for (const n of (await list(root)).filter((x) => x.startsWith(prefix))) {
+      await w3.backend.invoke("fs_delete", { root, path: inFolder(root, n) });
+    }
+  };
 
   /** Pathing, shadows and the minimap still due from a terrain edit belong in a checkpoint. A failure never stops one. */
   const settle = () => w3.commands.execute("w3.terrain.settle").catch(() => {});
@@ -53,6 +73,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     last = `${project.root}|${name}`;
     const target = inFolder(project.root, name);
     await w3.backend.invoke("project_pack", { root: project.root, output: target }).catch((e) => { throw new Error(checkpointErrorText(e, name)); });
+    // Beside the pack: what it can't hold. Without them it isn't a checkpoint of the whole state, so it goes again.
+    try {
+      for (const f of await projectExtras(project.root)) {
+        await w3.backend.invoke("fs_copy", { from: joinPath(project.root, f), to: joinPath(extraDir(project.root, name), f) });
+      }
+      await w3.backend.invoke("fs_write_text", { path: joinPath(extraDir(project.root, name), COMPLETE), text: "" });
+    } catch (e) {
+      await removeExtras(project.root, name).catch(() => {});
+      await w3.backend.invoke("fs_delete", { root: project.root, path: target }).catch(() => {});
+      throw new Error(`${checkpointErrorText(e, name)} (.w3proj/ and unnamed/ couldn't be kept with it)`);
+    }
     const keep = w3.settings.get<number>("checkpoints.keep") ?? 10;
     // A checkpoint being restored stays, however old: it's read after this one is made.
     // Recovered ones count like the others (oldest first, by their name's time or their file's last write).
@@ -65,6 +96,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     for (const f of old) {
       try {
         await w3.backend.invoke("fs_delete", { root: project.root, path: inFolder(project.root, f) });
+        await removeExtras(project.root, f);
         removed++;
       } catch (e) {
         out.append(`checkpoint ${f} couldn't be removed: ${checkpointErrorText(e, f)}`);
@@ -103,14 +135,27 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (checkpointState(w3.workspace.files(), newest, Date.now(), minutes * 60_000, megabytes * 1024 * 1024) !== "due") return;
     await create(project, false).catch((e) => {
       out.append(e instanceof Error ? e.message : String(e));
-      if (warned.has(project.root)) return;
-      warned.add(project.root);
-      void w3.window.showWarning(`Automatic checkpoints of this project fail: ${e instanceof Error ? e.message : String(e)}`);
+      // Every time it fails, until the user says it's enough for this session.
+      if (muted) return;
+      void w3.window.showWarning(`Automatic checkpoint failed: ${e instanceof Error ? e.message : String(e)}`, "Don't show again this session")
+        .then((c) => { if (c) muted = true; }, () => {});
     });
   };
 
-  /** Replaces the project's map files with a checkpoint's; what's there now is kept as one first. */
-  const restore = async (project: ProjectInfo, name: string) => {
+  /** Puts `.w3proj/` and `unnamed/` back as the checkpoint kept them: what the project has now and the checkpoint doesn't
+   *  is removed, the rest overwritten. Null when done, else a note (an older checkpoint kept none: they stay as they are). */
+  const restoreExtras = async (root: string, name: string): Promise<string | null> => {
+    const kept = extrasOf(await list(root), name);
+    if (!kept.complete) return ".w3proj/ and unnamed/ were left as they are: this checkpoint was made before checkpoints kept them.";
+    const now = await projectExtras(root);
+    for (const f of now.filter((x) => !kept.files.includes(x))) await w3.backend.invoke("fs_delete", { root, path: joinPath(root, f) });
+    for (const f of kept.files) await w3.backend.invoke("fs_copy", { from: joinPath(extraDir(root, name), f), to: joinPath(root, f) });
+    return null;
+  };
+
+  /** Replaces the project's map files with a checkpoint's (and `.w3proj/`, `unnamed/`); what's there now is kept as one
+   *  first. A note for the user when something wasn't brought back, else null. */
+  const restore = async (project: ProjectInfo, name: string): Promise<string | null> => {
     // The editors closed after a question: the user may have opened another project meanwhile.
     const still = () => {
       if (w3.workspace.project()?.root !== project.root) throw new Error("Not restored: another project was opened meanwhile.");
@@ -126,6 +171,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // Asked already ("its files are replaced"), and what goes is in the checkpoint just made.
       await w3.commands.execute("w3.project.syncFromMap", inFolder(project.root, name), { replace: true })
         .catch((e) => { throw new Error(checkpointErrorText(e, name).replace("Checkpoint failed:", "Not restored:")); });
+      still();
+      return await restoreExtras(project.root, name).catch((e) => {
+        throw new Error(`The map is restored, but .w3proj/ and unnamed/ could not be: ${e instanceof Error ? e.message : String(e)}. The checkpoint made just before holds what was there.`);
+      });
     } finally {
       const n = (restoring.get(key) ?? 1) - 1;
       if (n > 0) restoring.set(key, n); else restoring.delete(key);
@@ -234,11 +283,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   const draw = async (el: HTMLElement, project: ProjectInfo, my: number) => {
     const all = await rows(project.root);
-    const sizes = await Promise.all(all.map((r) => w3.backend.invoke<{ size: number } | null>("fs_stat", { path: inFolder(project.root, r.name) }).then((s) => s?.size ?? null, () => null)));
+    const names = await list(project.root);
+    const sizeOf = (path: string) => w3.backend.invoke<{ size: number } | null>("fs_stat", { path }).then((s) => s?.size ?? null, () => null);
+    // The pack and what is kept beside it.
+    const sizes = await Promise.all(all.map(async (r) => {
+      const pack = await sizeOf(inFolder(project.root, r.name));
+      if (pack === null) return null;
+      const extra = await Promise.all(extrasOf(names, r.name).files.map((f) => sizeOf(joinPath(extraDir(project.root, r.name), f))));
+      return extra.reduce<number>((n, s) => n + (s ?? 0), pack);
+    }));
     if (my !== gen) return;
     const lines = new Map<string, HTMLElement>();
     const regular = all.filter((r) => !r.recovered);
-    const list = h("div.tree", {}, ...all.map((r, i) => {
+    const tree = h("div.tree", {}, ...all.map((r, i) => {
       const changes = h("small.muted", {}, r.recovered ? "recovered" : "");
       lines.set(r.name, changes);
       return h("div.scm-log-row", { title: r.name },
@@ -258,7 +315,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           h("span.scm-status", {}, mark), h("span.scm-log-name", {}, path))))),
       changed ? null : h("div.view-empty", {}, "The project's map files are as in this checkpoint."),
     ];
-    el.replaceChildren(...panel.filter((x) => x !== null), list, ...(all.length ? [] : [h("div.view-empty", {}, "No checkpoints yet. One is made every few minutes while there are saved changes.")]));
+    el.replaceChildren(...panel.filter((x) => x !== null), tree, ...(all.length ? [] : [h("div.view-empty", {}, "No checkpoints yet. One is made every few minutes while there are saved changes.")]));
     fillChanges = () => {
       if (started || my !== gen) return;
       started = true;
@@ -295,9 +352,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (c !== "Restore") return;
     await settle();
     if (!(await w3.editors.closeAllAsking())) return;
-    await restore(project, chosen.name);
+    const note = await restore(project, chosen.name);
     compared = null;
     redraw();
+    if (note) void w3.window.showInfo(note);
   };
 
   const timer = setInterval(() => void tick().catch(() => {}), POLL);
@@ -332,8 +390,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       }
       await settle();
       await w3.editors.closeAll();
-      await restore(project, found.name);
-      return `Restored the checkpoint of ${when}. undo_last_edit can't go back past this.`;
+      const note = await restore(project, found.name);
+      return `Restored the checkpoint of ${when}. undo_last_edit can't go back past this.${note ? ` Note: ${note}` : ""}`;
     }),
     { dispose: () => { clearInterval(timer); gen++; } },
     // `quiet` (other extensions, before something drastic): no message afterwards. Returns once a

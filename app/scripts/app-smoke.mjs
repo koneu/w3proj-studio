@@ -9012,11 +9012,15 @@ async function checkpointsView(page, found) {
     const file = (name) => join(root, "map", name);
     const make = async () => {
       await page.evaluate(`w3.workspace.refresh()`);
-      await page.evaluate(`w3.commands.execute("w3.checkpoints.create", { quiet: true })`);
+      const said = await page.evaluate(`w3.commands.execute("w3.checkpoints.create", { quiet: true }).then(() => null, (e) => String(e?.message ?? e))`);
+      if (said) throw new Error(`the checkpoint failed: ${said}`);
     };
     await page.evaluate(`w3.editors.closeAll()`);
     await k.save();
     writeFileSync(file("cpa.txt"), "one\n");
+    // What a packed map can't hold: a notes file, kept beside the checkpoint (a pathing override is checked below, in a flat project).
+    mkdirSync(join(root, ".w3proj", "notes"), { recursive: true });
+    writeFileSync(join(root, ".w3proj", "notes", "cp.txt"), "one");
     await make();
     await sleep(1100); // checkpoint names go by the second
     writeFileSync(file("cpa.txt"), "two\n");
@@ -9049,13 +9053,45 @@ async function checkpointsView(page, found) {
     await page.evaluate(`w3.editors.closeAll()`);
     // Restore the oldest: cpa.txt as it was, cpb.txt gone. The question is answered "Restore".
     await page.evaluate(`w3.window.showWarning = async () => "Restore"`);
+    writeFileSync(join(root, ".w3proj", "notes", "later.txt"), "later");
+    writeFileSync(join(root, ".w3proj", "notes", "cp.txt"), "changed");
     await page.evaluate(`${rows}[1].querySelector("button[title^='Restore']").click()`);
     await until("the files restored", () => Promise.resolve(existsSync(file("cpa.txt")) && readFileSync(file("cpa.txt"), "utf8") === "one\n" && !existsSync(file("cpb.txt"))), 60000)
       .catch(() => fail(`after Restore cpa.txt is ${existsSync(file("cpa.txt")) ? JSON.stringify(readFileSync(file("cpa.txt"), "utf8")) : "missing"} and cpb.txt ${existsSync(file("cpb.txt")) ? "is still there" : "is gone"}`));
+    // A notes file changed after the checkpoint is back as it was, and one made after it is gone.
+    await until("the formats restored", () => Promise.resolve(!existsSync(join(root, ".w3proj", "notes", "later.txt")) && readFileSync(join(root, ".w3proj", "notes", "cp.txt"), "utf8") === "one"), 60000)
+      .catch(() => fail(`after Restore notes/cp.txt is ${JSON.stringify(readFileSync(join(root, ".w3proj", "notes", "cp.txt"), "utf8"))} and notes/later.txt ${existsSync(join(root, ".w3proj", "notes", "later.txt")) ? "is still there" : "is gone"}`));
     await settled(page);
     // What was there is a checkpoint of its own now (three in all).
     await until("the checkpoint made before the restore", async () => (await texts()).length === 3, 20000)
       .catch(async () => fail(`after the restore the list has ${JSON.stringify(await texts())}`));
+    // A flat project: its pathing override (.w3proj/pathing.json) changed after a checkpoint is back as it was, an
+    // unnamed/ file with it, and a file made after the checkpoint is gone. The checkpoint holds them beside its pack.
+    const flat = join(work, "checkpoint-flat");
+    rmSync(flat, { recursive: true, force: true });
+    cpSync(FIXTURE, flat, { recursive: true });
+    mkdirSync(join(flat, ".w3proj"), { recursive: true });
+    mkdirSync(join(flat, "unnamed"), { recursive: true });
+    writeFileSync(join(flat, ".w3proj", "pathing.json"), "override A");
+    writeFileSync(join(flat, "unnamed", "u.bin"), "unnamed A");
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`w3.workspace.open(${lit(flat)}).then(() => null, (e) => String(e?.message ?? e))`);
+    await page.evaluate(`w3.workspace.filesReady().then(() => null, (e) => String(e))`);
+    const made = await page.evaluate(`w3.commands.execute("w3.checkpoints.create", { quiet: true }).then(() => null, (e) => String(e?.message ?? e))`);
+    if (made) return fail(`the flat project's checkpoint failed: ${made}`);
+    const newest = await page.evaluate(`w3.commands.execute("w3.checkpoints.newest")`);
+    if (!newest) return fail("the flat project got no checkpoint");
+    const beside = readdirSync(`${newest}.extra`, { recursive: true }).map(String).sort().join();
+    if (!/\.complete/.test(beside) || !/pathing\.json/.test(beside) || !/u\.bin/.test(beside)) fail(`the checkpoint keeps ${beside} beside its pack`);
+    writeFileSync(join(flat, ".w3proj", "pathing.json"), "override B, made after the checkpoint");
+    writeFileSync(join(flat, ".w3proj", "later.json"), "later");
+    rmSync(join(flat, "unnamed", "u.bin"));
+    await page.evaluate(`w3.commands.execute("w3.checkpoints.restore", ${lit(basename(newest))}).then(() => null, (e) => String(e?.message ?? e))`);
+    const text = (f) => (existsSync(f) ? readFileSync(f, "utf8") : null);
+    await until("the override restored", () => Promise.resolve(text(join(flat, ".w3proj", "pathing.json")) === "override A"), 30000)
+      .catch(() => fail(`after Restore the pathing override is ${lit(text(join(flat, ".w3proj", "pathing.json")))}, not override A`));
+    if (text(join(flat, "unnamed", "u.bin")) !== "unnamed A") fail("the unnamed/ file isn't back");
+    if (existsSync(join(flat, ".w3proj", "later.json"))) fail("a file made after the checkpoint is still in .w3proj/");
   } finally {
     await restoreWindow(page);
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
