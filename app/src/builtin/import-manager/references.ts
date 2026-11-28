@@ -5,6 +5,7 @@
 
 import type { W3Api } from "../../extensions/api";
 import { countPathRefs, replacePathRefs, samePathRef } from "../../lib/formats/pathrefs";
+import { contains, IMPORT_LISTS, RAW_DATA, TEXT } from "../../lib/importrefs";
 import { renameTextures, parseMdx } from "../../lib/model/mdx";
 
 export interface PathRefs {
@@ -13,12 +14,6 @@ export interface PathRefs {
   /** Binary map data files mentioning the path (not changed). */
   raw: string[];
 }
-
-const TEXT = /\.(json|txt|j|lua|wts|mdl|fdf|toc|ai|slk)$/i;
-/** The import lists themselves are changed by the Import Manager. */
-const IMPORT_LISTS = /^map\/war3(map|campaign)\.imp(\.json)?$/i;
-/** Binary map data with paths in it: object data, map info, sounds, triggers. */
-const RAW_DATA = /^map\/war3(map|mapskin|campaign)\.(w3[utbdahqis]|wtg|wct|w3f)$/i;
 
 /** References to `from` (an archive path) in the project's map files, except `skip` (the
  *  moved file itself). */
@@ -62,12 +57,3 @@ async function modelRefs(w3: W3Api, path: string, from: string): Promise<number>
   }
 }
 
-/** Case-insensitive (ASCII) byte search. */
-function contains(hay: Uint8Array, needle: Uint8Array): boolean {
-  const lower = (b: number) => (b >= 65 && b <= 90 ? b + 32 : b);
-  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
-    for (let k = 0; k < needle.length; k++) if (lower(hay[i + k]) !== needle[k]) continue outer;
-    return true;
-  }
-  return false;
-}

@@ -14590,7 +14590,10 @@ async function triggerTree(page, found) {
   const setupText = readFileSync(setup, "utf8");
   // Line 3 of the file (the frontmatter is line 1).
   writeFileSync(setup, setupText.replace(/(function Trig_Setup_Players_Actions takes nothing returns nothing)(\r?\n)/, "$1$2    call NoSuchSmokeFunction()$2"));
-  const order = join(trig, "Systems", "order.txt"), orderText = readFileSync(order, "utf8");
+  // A file made outside Studio (no frontmatter) that defines the function of Setup Players, listed in order.txt: a copy of it.
+  writeFileSync(join(trig, "Systems", "Stray_Copy.j"), "function InitTrig_Setup_Players takes nothing returns nothing\nendfunction\n");
+  const order = join(trig, "Systems", "order.txt"), orderText = `${readFileSync(order, "utf8")}Stray_Copy.j\n`;
+  writeFileSync(order, orderText);
   const row = (text) => `[...document.querySelectorAll(".problem-row")].find((r) => r.textContent.includes(${lit(text)}))`;
   // Clicks the fix and answers with its button right after the click (the view is drawn again at once): null if there
   // was none.
@@ -14621,6 +14624,7 @@ async function triggerTree(page, found) {
     const listed = (group?.problems ?? []).map((p) => `${p.severity} ${p.location}: ${p.message}`);
     if (!listed.some((l) => l.startsWith("error map/triggers/Systems/Melee_Copy.gui.json: \"Melee Initialization\" has the id 0x3000000"))) fail(`the id held twice isn't listed at the copy: ${lit(listed)}`);
     if (!listed.some((l) => l.startsWith("warning map/triggers/Systems/order.txt: Melee_Copy.gui.json isn't listed"))) fail(`the file order.txt doesn't list isn't: ${lit(listed)}`);
+    if (!listed.some((l) => l.startsWith("warning map/triggers/Systems/Stray_Copy.j: has no frontmatter and defines InitTrig_Setup_Players"))) fail(`the file without frontmatter that copies a trigger's function isn't listed: ${lit(listed)}`);
     const all = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.problems().map((p) => ({ message: p.message, location: p.location ?? null })))`);
     const text = all.find((p) => p.message === "Unknown function NoSuchSmokeFunction");
     if (text?.location !== "map/triggers/Initialization/Setup_Players.j:3") fail(`the custom text's problem is at ${lit(text?.location ?? all.filter((p) => /NoSuch/.test(p.message)))}, not at its file's line 3`);
@@ -18971,6 +18975,37 @@ async function objectManagerLive(page, found) {
     await run("w3.objectManager.refresh");
     for (const [filter, want, what] of [["hkni", { detail: "hkni" }, "the knight"], [`${unit} ←`, "Om Live Unit", "the custom unit"], ["Om Live Trigger", "Om Live Trigger", "the trigger"],
       ["OmLiveVar", "OmLiveVar", "the variable"], ["omlive", "omlive", "the sound"], ["Om Live", "Om Live Region", "the region"]]) await rows(filter, want, true, `the Object Manager doesn't list ${what} after saving`);
+
+    // ---- Unused only: variables, regions and imports as well as custom objects. A custom script text uses one variable and
+    // one region (saved); an import the sound names is used, another nothing names is not. ----
+    {
+      await k.tool("add_trigger_variable", { name: "UnusedProbeUsed", type: "integer" });
+      await k.tool("add_trigger_variable", { name: "UnusedProbeFree", type: "integer" });
+      await k.tool("add_region", { name: "Probe Used", left: 256, bottom: 256, right: 320, top: 320 });
+      await k.tool("add_region", { name: "Probe Free", left: 384, bottom: 256, right: 448, top: 320 });
+      await k.tool("create_script_trigger", { name: "Unused Probe", script: "function Trig_Unused_Probe_Actions takes nothing returns nothing\n    set udg_UnusedProbeUsed = 1\n    call RemoveRect(gg_rct_Probe_Used)\nendfunction\n" });
+      await page.evaluate(`(async () => {
+        await w3.workspace.writeText("map/war3map.imp.json", ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 13, path: "war3mapImported\\omlive.wav" }, { flags: 13, path: "war3mapImported\\probe_free.blp" }] }))});
+        await w3.workspace.writeBytes("map/war3mapImported/omlive.wav", new Uint8Array([1, 2, 3]));
+        await w3.workspace.writeBytes("map/war3mapImported/probe_free.blp", new Uint8Array([4, 5, 6]));
+        await w3.workspace.refresh();
+      })()`);
+      await k.save();
+      await run("w3.objectManager.refresh");
+      await page.evaluate(`w3.views.show("objectManager")`);
+      const unusedRows = async () => {
+        await page.evaluate(`(() => { const s = document.querySelector(".om-search"); if (s && s.value) { s.value = ""; s.dispatchEvent(new Event("input")); } const b = document.querySelector(".om-filter input"); if (b && !b.checked) b.click(); })()`);
+        return page.evaluate(`[...document.querySelectorAll(".om-row")].filter((r) => r.querySelector(".om-unused")).map((r) => r.querySelector(".tree-label")?.textContent)`);
+      };
+      const want = ["UnusedProbeFree", "Probe Free", "war3mapImported\\probe_free.blp", "OmLiveVar", "Om Live Region", "Om Live Unit"], not = ["UnusedProbeUsed", "Probe Used", "war3mapImported\\omlive.wav", "Om Live Trigger"];
+      let got = [];
+      await until("the unused rows", async () => (got = await unusedRows()).includes("Probe Free") && got.includes("Unused Probe") === false, 15000).catch(() => {});
+      for (const l of want) if (!got.includes(l)) fail(`Unused only doesn't list ${l} (it lists ${lit(got)})`);
+      for (const l of not) if (got.includes(l)) fail(`Unused only lists ${l}, which something uses`);
+      const tip = await page.evaluate(`document.querySelector(".om-filter")?.title ?? ""`);
+      if (!/Variables, regions and cameras/.test(tip) || !/Imports/.test(tip)) fail(`the filter's tooltip doesn't say what counts: ${lit(tip)}`);
+      await page.evaluate(`(() => { const b = document.querySelector(".om-filter input"); if (b?.checked) b.click(); })()`);
+    }
 
     // ---- A placed unit, deleted in the terrain editor (Delete key), undone, redone; the editor closed unsaved. ----------
     await page.evaluate(`w3.editors.open("map/war3map.w3e.txt")`);

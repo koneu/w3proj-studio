@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ProjectGuard, buildTree, editCommand, groupActions, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, triggersUsing, usedIds, type MapContents, type Node } from "./data";
+import { ProjectGuard, buildTree, editCommand, groupActions, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf, guiWords, type MapContents, type Node } from "./data";
 
 const ids = new Set(["Xs01", "Y01q", "h000"]);
 
@@ -261,4 +261,68 @@ test("used objects: what only unused objects name is unused too", () => {
   const used = usedIds(all, (id) => id === "h000", users);
   assert.deepEqual([...used].sort(), ["A000", "A001", "B000", "h000", "h001"]);
   assert.deepEqual([...usedIds(all, () => false, new Map())], []);
+});
+
+/** The rows with a `useKey`, marked as index.ts marks them: by `usedKey` against the map's uses. */
+function unusedLabels(extra: Partial<MapContents>, uses: Parameters<typeof usedKey>[1]): string[] {
+  const tree = buildTree(contents({ cameras: [{ name: "Intro", targetX: 0, targetY: 0 }, { name: "Cut", targetX: 0, targetY: 0 }], regions: [
+    { name: "Gate", left: 0, right: 1, bottom: 0, top: 1 }, { name: "Rain", left: 0, right: 1, bottom: 0, top: 1, weather: "0x52524E31", sound: "" },
+    { name: "Hum", left: 0, right: 1, bottom: 0, top: 1, weather: "0x00000000", sound: "gg_snd_x" }, { name: "Spare", left: 0, right: 1, bottom: 0, top: 1, weather: "0x00000000", sound: "" }] , ...extra }));
+  markUnused(tree, (key) => (key.includes(":") ? usedKey(key, uses) : true));
+  const out: string[] = [];
+  const walk = (ns: Node[]) => { for (const n of ns) { if (n.unused) out.push(n.label); walk(n.children ?? []); } };
+  walk(tree);
+  return out;
+}
+
+test("Unused only: variables, regions and cameras no text names; a region with weather or a sound is in use", () => {
+  const vars = [{ name: "Count", type: "integer" }, { name: "Kept", type: "integer" }, { name: "Other", type: "integer" }] as never;
+  const triggers = { ...contents().triggers!, variables: vars };
+  const words = wordsOf("call SetCount(udg_count) set GG_RCT_gate = null function F() call x(gg_cam_Intro)");
+  assert.deepEqual(unusedLabels({ triggers }, { words, imports: new Set() }), ["Spare", "Cut", "Kept", "Other"]);
+  // Names are told case-insensitively; a variable counts as udg_<name>, not as its bare word.
+  assert.equal(usedKey("var:Count", { words: wordsOf("count"), imports: null }), false);
+  assert.equal(usedKey("var:Count", { words: wordsOf("UDG_COUNT"), imports: null }), true);
+  // A text that couldn't be read: nothing is unused.
+  assert.deepEqual(unusedLabels({ triggers }, { words: null, imports: null }), []);
+});
+
+test("Unused only: the map script's own declarations and initialisers don't count as use", () => {
+  const jass = "globals\n  integer udg_Count = 0\n  rect gg_rct_Gate = null\nendglobals\nfunction InitGlobals takes nothing returns nothing\n  set udg_Count = 0\nendfunction\nfunction CreateRegions takes nothing returns nothing\n  set gg_rct_Gate = Rect(0., 0., 1., 1.)\nendfunction\nfunction Mine takes nothing returns nothing\n  call RemoveRect(gg_rct_Spare)\nendfunction\n";
+  const w = wordsOf(scriptUses(jass));
+  assert.deepEqual([w.has("udg_count"), w.has("gg_rct_gate"), w.has("gg_rct_spare")], [false, false, true]);
+  const lua = "function InitGlobals()\n  udg_Count = 0\nend\nfunction CreateCameras()\n  gg_cam_Intro = CreateCameraSetup()\nend\nfunction Mine()\n  print(udg_Kept)\nend\n";
+  const l = wordsOf(scriptUses(lua));
+  assert.deepEqual([l.has("udg_count"), l.has("gg_cam_intro"), l.has("udg_kept")], [false, false, true]);
+});
+
+test("Unused only: GUI parameters name variables (as udg_), regions and Custom Script text; initial values count", () => {
+  const eca = (params: unknown[], children: unknown[] = []) => ({ kind: 2, name: "X", enabled: true, params, children });
+  const file = { ...contents().triggers!, variables: [{ name: "A", type: "string", initialValue: "udg_chained" }] as never, items: [
+    { type: 8, name: "T", description: "", isComment: 0, id: 0, enabled: true, isCustom: false, initiallyOff: false, runOnInit: false, parent: -1, ecas: [
+      eca([{ type: 1, value: "Count" }, { type: 3, value: "x", call: { name: "f", params: [{ type: 1, value: "gg_rct_Gate" }] } }], [eca([{ type: 3, value: "call Foo(gg_cam_Intro)" }, { type: 1, value: "Arr", index: { type: 1, value: "Idx" } }])]),
+    ] } as never,
+  ] };
+  const w = guiWords(file);
+  for (const k of ["udg_count", "gg_rct_gate", "gg_cam_intro", "udg_arr", "udg_idx", "udg_chained"]) assert.ok(w.has(k), k);
+  assert.equal(w.has("udg_other"), false);
+});
+
+test("Unused only: imports by their path; none when the references couldn't be read", () => {
+  const imports = ["war3mapImported\\a.mdx", "war3mapImported\\b.blp"];
+  const used = new Set(["war3mapimported\\a.mdx"]);
+  assert.deepEqual(unusedLabels({ imports }, { words: new Set(), imports: used }).filter((l) => l.startsWith("war3map")), ["war3mapImported\\b.blp"]);
+  assert.deepEqual(unusedLabels({ imports }, { words: new Set(), imports: null }).filter((l) => l.startsWith("war3map")), []);
+});
+
+test("Unused only: each kind's mark says what was looked at", () => {
+  const tree = buildTree(contents({ imports: ["a.blp"], cameras: [{ name: "Intro", targetX: 0, targetY: 0 }] }));
+  const all: Node[] = [];
+  const walk = (ns: Node[]) => { for (const n of ns) { all.push(n); walk(n.children ?? []); } };
+  walk(tree);
+  const why = (k: string) => unusedWhy(all.find((n) => n.useKey?.startsWith(k))!, false);
+  assert.match(why("var:"), /variable's initial value/);
+  assert.match(why("rct:"), /weather effect or ambient sound/);
+  assert.match(why("cam:"), /gg_cam_/);
+  assert.match(why("imp:"), /path/);
 });

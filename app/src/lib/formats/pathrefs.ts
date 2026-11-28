@@ -44,3 +44,23 @@ export function samePathRef(a: string, b: string): boolean {
   const norm = (p: string) => p.replace(/\//g, "\\").toLowerCase().replace(/\.mdl$/, ".mdx");
   return norm(a) === norm(b);
 }
+
+/** Which of `paths` (archive paths) a text mentions: as a whole reference (`countPathRefs`), or, to err on the side of
+ *  "used", as its folder and name without the extension (object data may name a texture so). `self`: a path the text
+ *  doesn't count for (the file that is that import). */
+export function mentionedPaths(text: string, paths: Iterable<string>, self?: string): Set<string> {
+  const out = new Set<string>();
+  const low = text.toLowerCase();
+  // One text, many paths: a path whose file name isn't in the text at all is no reference (cheap), the rest is looked at.
+  let flat: string | undefined;
+  for (const p of paths) {
+    if (self !== undefined && samePathRef(p, self)) continue;
+    const stem = p.replace(/\.[^.\\/]*$/, "");
+    const name = stem.split(/[\\/]/).pop()!.toLowerCase();
+    if (!name || !low.includes(name)) continue;
+    if (countPathRefs(text, p) > 0) { out.add(p); continue; }
+    flat ??= low.replace(/\\\\|\//g, "\\");
+    if (stem.includes("\\") || stem.includes("/")) { if (flat.includes(stem.replace(/\//g, "\\").toLowerCase())) out.add(p); }
+  }
+  return out;
+}

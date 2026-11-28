@@ -13,7 +13,10 @@
 //! - warnings: order.txt entries that name nothing there or come twice, files and folders order.txt doesn't list
 //!   (they come after the listed ones, alphabetically), a variable defined twice alike (one is kept), two triggers
 //!   whose names give one `gg_trg_` global, a custom-text trigger that defines another's `InitTrig_` but not its own
-//!   (the map's data is sound; the generated script is what breaks, and the script checks tell that).
+//!   (the map's data is sound; the generated script is what breaks, and the script checks tell that), and files
+//!   made outside Studio (no frontmatter) that look like they belong elsewhere (`outside`): a script item that defines
+//!   the `InitTrig_` of a trigger kept in another file, JSON of a GUI trigger under a script extension, a script whose
+//!   text is in the other language than its extension. Reported only; none has a safe automatic repair.
 //!
 //! Folders' ids are never reported: World Editor maps have categories that share an id (16 campaign maps), and those
 //! are kept as imported. Fixes are on request only (`fix`), never on pack: Renumber (the later item of a stored id
@@ -76,7 +79,8 @@ impl Fix {
 pub struct Issue {
     pub severity: Severity,
     /// What kind of issue: conflict, malformed, variableConflict, variableTwice, duplicateId, orderMissing, orderTwice,
-    /// orderNotVariable, orderUnlisted, variablePlacedTwice, caseCollision, nameCollision, initTrig, language.
+    /// orderNotVariable, orderUnlisted, variablePlacedTwice, caseCollision, nameCollision, initTrig, language,
+    /// misplacedInitTrig, guiExport, contentLanguage.
     pub code: &'static str,
     /// The file (a project path, `map/triggers/…`).
     pub file: String,
@@ -295,6 +299,7 @@ pub fn check(files: &BTreeMap<String, Vec<u8>>, lang: Option<Lang>) -> Vec<Issue
     unlisted(files, &tree, lang.unwrap_or_else(|| tree.lang_hint()), &mut out);
     duplicate_ids(&tree, &defs, &mut out);
     names(&tree, &mut out);
+    outside(files, &tree, &mut out);
     if let Some(lang) = lang {
         language(&tree, lang, &mut out);
     }
@@ -477,6 +482,79 @@ fn names(tree: &Tree, out: &mut Vec<Issue>) {
                     ));
                 }
             }
+        }
+    }
+}
+
+/// Script files made outside Studio (no frontmatter) that look like they belong elsewhere. Only what the text itself
+/// shows for certain, each a warning without a fix (what to do with the file is the user's call):
+/// - `misplacedInitTrig`: a script item (read as one because it doesn't define its own `InitTrig_<file name>`) that
+///   defines the `InitTrig_` of an enabled trigger kept in another file: a copy or a stray half of that trigger, whose
+///   function the map script would then define twice;
+/// - `guiExport`: the text is one JSON object with an `ecas` list, a GUI trigger's file under a script extension;
+/// - `contentLanguage`: a `.lua` file with a JASS `function <name> takes` line, or a `.j`/`.vjass` file with a Lua
+///   `function <name>(` line (JASS has no parentheses there), whatever the map's language is.
+fn outside(files: &BTreeMap<String, Vec<u8>>, tree: &Tree, out: &mut Vec<Issue>) {
+    for (i, n) in tree.nodes.iter().enumerate() {
+        let (Kind::Trigger { t, text: Some(text) }, Some(file)) = (&n.kind, n.file.as_ref()) else { continue };
+        let Some(lang) = Lang::of_file(file) else { continue };
+        let Some(bytes) = files.get(&format!("{PREFIX}{file}")) else { continue };
+        if !matches!(tl::split_frontmatter(bytes, lang == Lang::Lua), Ok((None, _))) {
+            continue;
+        }
+        let path = format!("{PREFIX}{file}");
+        if t.ty == 32 {
+            for x in init_trigs(text) {
+                let other = tree.nodes.iter().enumerate().find(|(j, o)| {
+                    *j != i && matches!(&o.kind, Kind::Trigger { t: u, .. } if u.ty == 8 && u.enabled && u.is_comment == 0 && ident(&u.name) == x)
+                });
+                if let Some((_, o)) = other {
+                    out.push(issue(
+                        Severity::Warning,
+                        "misplacedInitTrig",
+                        &path,
+                        None,
+                        format!("has no frontmatter and defines InitTrig_{x}, the function of the trigger in map/{PREFIX}{}: a copy or a stray part of it? As a script item it would define that function twice; delete it, or merge it into that trigger", o.file.as_deref().unwrap_or("")),
+                        None,
+                    ));
+                    break;
+                }
+            }
+        }
+        let trimmed = text.trim_start_matches('\u{feff}').trim();
+        if trimmed.starts_with('{') && serde_json::from_str::<serde_json::Value>(trimmed).is_ok_and(|v| v.get("ecas").is_some_and(|e| e.is_array())) {
+            out.push(issue(
+                Severity::Warning,
+                "guiExport",
+                &path,
+                Some(1),
+                "has no frontmatter and its text is a GUI trigger's JSON (an \"ecas\" list): it belongs in a .gui.json file, as the script it would be read as is no code".into(),
+                None,
+            ));
+        }
+        let other = text.lines().any(|l| {
+            let l = l.trim_start();
+            match lang {
+                Lang::Lua => l.strip_prefix("function ").is_some_and(|r| r.split_whitespace().nth(1) == Some("takes") && r.contains("returns")),
+                Lang::Jass => l.strip_prefix("function ").is_some_and(|r| {
+                    let name: String = r.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    !name.is_empty() && r.trim_start()[name.len()..].starts_with('(')
+                }),
+            }
+        });
+        if other {
+            let (is, wants) = match lang {
+                Lang::Lua => ("JASS", ".j"),
+                Lang::Jass => ("Lua", ".lua"),
+            };
+            out.push(issue(
+                Severity::Warning,
+                "contentLanguage",
+                &path,
+                None,
+                format!("has no frontmatter and its text is {is} code, but the extension isn't {wants}: it is read as the other language; rename it"),
+                None,
+            ));
         }
     }
 }
@@ -735,6 +813,50 @@ mod tests {
         assert_eq!(codes(&issues), ["initTrig"], "{issues:#?}");
         assert!(issues[0].message.contains("InitTrig_Old_Name") && issues[0].message.contains("InitTrig_Setup_Players"));
         assert_eq!(codes(&check(&fixture(), Some(Lang::Lua))).iter().filter(|c| **c == "language").count(), 4, "the header and three script files");
+    }
+
+    /// Files made outside Studio (no frontmatter) that look misplaced: each told once, as a warning without a fix; the
+    /// same text with its frontmatter, or a plain helper script, isn't.
+    #[test]
+    fn files_without_frontmatter_that_look_misplaced() {
+        let order_for = |f: &mut BTreeMap<String, Vec<u8>>, name: &str| {
+            let o = text(f, "triggers/Systems/order.txt");
+            set(f, "triggers/Systems/order.txt", &format!("{o}{name}\n"));
+        };
+        // A copy of Setup Players' function under another name: a second definition of it.
+        let mut f = fixture();
+        set(&mut f, "triggers/Systems/Copy.j", "function InitTrig_Setup_Players takes nothing returns nothing\nendfunction\n");
+        order_for(&mut f, "Copy.j");
+        let issues = check(&f, Some(Lang::Jass));
+        assert_eq!(codes(&issues), ["misplacedInitTrig"], "{issues:#?}");
+        assert_eq!((issues[0].severity, issues[0].file.as_str(), issues[0].fix), (Severity::Warning, "map/triggers/Systems/Copy.j", None));
+        assert!(issues[0].message.contains("map/triggers/Initialization/Setup_Players.j"), "{}", issues[0].message);
+        // Control: a helper that defines nothing of a trigger's, and the same file under the trigger's own name.
+        set(&mut f, "triggers/Systems/Copy.j", "function Helper takes nothing returns nothing\nendfunction\n");
+        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new());
+        // A GUI trigger's JSON under a script extension.
+        let gui = text(&fixture(), "triggers/Initialization/Melee_Initialization.gui.json");
+        let mut f = fixture();
+        set(&mut f, "triggers/Systems/Export.j", &gui);
+        order_for(&mut f, "Export.j");
+        let issues = check(&f, Some(Lang::Jass));
+        assert_eq!(codes(&issues), ["guiExport"], "{issues:#?}");
+        assert_eq!((issues[0].file.as_str(), issues[0].line, issues[0].fix), ("map/triggers/Systems/Export.j", Some(1), None));
+        // Lua code in a .j file and JASS code in a .lua file, in either kind of map.
+        let mut f = fixture();
+        set(&mut f, "triggers/Systems/Lua_Code.j", "function Hello()\n  print(1)\nend\n");
+        set(&mut f, "triggers/Systems/Jass_Code.lua", "function Hello takes nothing returns nothing\nendfunction\n");
+        order_for(&mut f, "Lua_Code.j");
+        order_for(&mut f, "Jass_Code.lua");
+        let issues = check(&f, None);
+        let mut got: Vec<(&str, &str)> = issues.iter().map(|i| (i.code, i.file.as_str())).collect();
+        got.sort();
+        assert_eq!(got, [("contentLanguage", "map/triggers/Systems/Jass_Code.lua"), ("contentLanguage", "map/triggers/Systems/Lua_Code.j")], "{issues:#?}");
+        // Control: the same Lua text with a frontmatter line is Studio's own file, and told by nothing here.
+        let mut f = fixture();
+        set(&mut f, "triggers/Systems/Lua_Code.j", "// @w3proj {\"type\":32,\"name\":\"Lua Code\"}\nfunction Hello()\n  print(1)\nend\n");
+        order_for(&mut f, "Lua_Code.j");
+        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new());
     }
 
     #[test]

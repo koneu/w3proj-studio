@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countPathRefs, replacePathRefs, samePathRef } from "./pathrefs";
+import { countPathRefs, mentionedPaths, replacePathRefs, samePathRef } from "./pathrefs";
 
 test("JSON (escaped backslashes), keeping the reference's case of the rest", () => {
   const json = '{"field":"umdl","value":"war3mapImported\\\\Hero.mdl"},{"field":"uico","value":"War3mapImported\\\\BTNHero.blp"}';
@@ -45,4 +45,12 @@ test("models without an extension (doodad and destructable object data)", () => 
 test("samePathRef", () => {
   assert.ok(samePathRef("war3mapImported/Hero.MDL", "War3mapImported\\hero.mdx"));
   assert.ok(!samePathRef("a\\b.blp", "a\\c.blp"));
+});
+
+test("mentionedPaths: whole references, the path without its extension, never the file itself", () => {
+  const paths = ["war3mapImported\\Hero.mdx", "war3mapImported\\fx\\Boom.blp", "war3mapImported\\Spare.blp", "Hero.blp"];
+  const json = '{"umdl":"war3mapImported\\\\Hero.mdl","art":"war3mapImported\\\\fx\\\\Boom","x":"Hero.blp.bak"}';
+  assert.deepEqual([...mentionedPaths(json, paths)].sort(), ["war3mapImported\\Hero.mdx", "war3mapImported\\fx\\Boom.blp"].sort());
+  assert.deepEqual([...mentionedPaths(json, paths, "war3mapImported\\Hero.mdx")], ["war3mapImported\\fx\\Boom.blp"], "its own file doesn't count for an import");
+  assert.deepEqual([...mentionedPaths("nothing here", paths)], []);
 });

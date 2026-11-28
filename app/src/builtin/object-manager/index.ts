@@ -18,9 +18,11 @@ import { readScriptFile } from "../../lib/script/guard";
 import type { MenuItem } from "../../extensions/api";
 import { h } from "../../workbench/dom";
 import {
-  ProjectGuard, buildTree, editCommand, groupActions, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, triggersUsing, usedIds,
+  ProjectGuard, buildTree, editCommand, groupActions, guiWords, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf,
   type KindData, type MapContents, type Node as TreeNode, type Target,
 } from "./data";
+import { mentionedPaths } from "../../lib/formats/pathrefs";
+import { usedImports } from "../../lib/importrefs";
 
 const VIEW = "w3.objectManager.tree";
 /** The editors whose unsaved state the rows follow (by editor id). */
@@ -30,6 +32,13 @@ const REBUILD_DELAY = 1000;
 
 /** The open editors the rows take their entries from (unsaved changes included); null: the saved files. */
 interface LiveSources { terrain: TerrainService | null; triggers: TriggersService | null; sounds: SoundsService | null; objects: ObjectsService | null }
+/** What "Unused only" lists (the filter's tooltip); each row says it again in its own "unused" mark. */
+const UNUSED_FILTER = [
+  "Custom objects no placed object, trigger or script uses, and no object that is used itself.",
+  "Variables, regions and cameras no GUI trigger, custom script, header or map script names (udg_ / gg_rct_ / gg_cam_), and no other variable's initial value; a region with a weather effect or ambient sound is in use.",
+  "Imports no object field, sound, trigger, script, map info, model texture or other file names by path.",
+  "Script text counts as saved. A word that merely looks like a name counts as use.",
+].join("\n");
 const KINDS: [string, string][] = [["w3u", "Units"], ["w3t", "Items"], ["w3b", "Destructables"], ["w3d", "Doodads"], ["w3a", "Abilities"], ["w3h", "Buffs"], ["w3q", "Upgrades"]];
 
 export function activate(w3: W3Api, ctx: ExtensionContext) {
@@ -90,7 +99,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const users = objectRefs(c.objects, customIds, c.nameOf);
         const mentioned = new Set(c.texts.flatMap((t) => idsInText(t, customIds)));
         const used = usedIds(customIds, (id) => mentioned.has(id) || refs.has(id), users);
-        const unusedCount = markUnused(tree, (id) => used.has(id));
+        // Custom objects by their id; variables, regions, cameras and imports by their "kind:" key (data.ts usedKey).
+        const unusedCount = markUnused(tree, (key) => (key.includes(":") ? !c.uses || usedKey(key, c.uses) : used.has(key)));
         result = { tree, refs, users, unusedCount, summary: mapSummary(c) };
       } catch (e) {
         failed = String((e as Error).message ?? e);
@@ -322,7 +332,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               h("span.tree-icon", {}, kids.length ? (isOpen ? "▾" : "▸") : ""),
               h("span.tree-label", {}, n.label),
               n.detail ? h("span.om-detail", {}, n.detail) : null,
-              n.unused ? h("span.om-unused", { title: users.has(n.ref ?? "") ? "Only unused objects use it" : "Nothing uses it: no placed object, other object, trigger or script" }, "unused") : null,
+              n.unused ? h("span.om-unused", { title: unusedWhy(n, users.has(n.ref ?? "")) }, "unused") : null,
               used ? h("span.om-used", { title: "Triggers using it" }, `ϟ${used}`) : null));
               if (kids.length && isOpen) walk(kids, depth + 1, key);
             }
@@ -361,7 +371,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         el.append(h("div.om-view", {}, h("div.om-toolbar", {}, search,
           h("button.icon-button.om-summary-button", { title: "Map Summary: what the map holds, counted per kind", onclick: showSummary }, "Σ"),
           h("button.icon-button", { title: "Refresh", onclick: () => void load(true) }, "⟳")),
-          h("label.om-filter", { title: "Custom objects no placed object, trigger or script uses, and no object that is used itself" }, unusedBox, ` Unused only (${unusedCount})`),
+          h("label.om-filter", { title: UNUSED_FILTER }, unusedBox, ` Unused only (${unusedCount})`),
           error ? h("div.view-empty", {}, `Couldn't read the map: ${error}`) : null, rows, info));
       },
     }),
@@ -392,11 +402,15 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
   // With the Skin file's fields and objects (names, art live there in Reforged maps), as the Object Editor shows them.
   for (const [ext] of KINDS) savedKinds.set(ext, await cached(`kind:${ext}`, () => (objects ? objects.savedObjects(ext).catch(() => null) : json<KindData>(`war3map.${ext}`))) as KindData | null);
   const wtg = wtgPath(w3.workspace.files());
-  const savedTriggers = wtg
-    ? await cached(`wtg:${wtg}`, () => readTriggerFiles(w3.workspace, wtg, async () => parseTriggerData(await w3.game.readText("UI\\TriggerData.txt", { background: true }))).then((r) => r.file, () => null))
+  const savedRead = wtg
+    ? await cached(`wtg:${wtg}`, () => readTriggerFiles(w3.workspace, wtg, async () => parseTriggerData(await w3.game.readText("UI\\TriggerData.txt", { background: true }))).then((r) => ({ file: r.file, custom: r.custom }), () => null))
     : null;
+  const savedTriggers = savedRead?.file ?? null;
   const imp = await json<{ files: { path: string }[] }>("war3map.imp");
-  const script = await cached("script", () => readScriptFile(w3.workspace, "map/war3map.j").catch(() => readScriptFile(w3.workspace, "map/war3map.lua")).catch(() => ""));
+  // A script that is there but can't be read is not "no script": nothing is called unused then (script null).
+  const hasScript = w3.workspace.files().some((f) => /^map\/war3map\.(j|lua)$/i.test(f.path));
+  const scriptRead = await cached("script", () => readScriptFile(w3.workspace, "map/war3map.j").catch(() => readScriptFile(w3.workspace, "map/war3map.lua")).catch(() => (hasScript ? null : "")));
+  const script = scriptRead ?? "";
   const w3i = await json<{ name?: string; playableWidth?: number; playableHeight?: number; tileset?: string }>("war3map.w3i");
   const strings = await cached("wts", async () => new StringTable(await readWts(w3.workspace, "map/war3map.wts").catch(() => "")));
   const savedUnits = await json<{ units: MapContents["units"] }>("war3mapUnits.doo");
@@ -420,6 +434,22 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
   const kindIds = new Map(custom.map((k) => [k.ext, new Set([...(kds.get(k.ext)?.baseIds ?? []), ...k.ids.map((o) => o.id)])]));
   const kindOf = (id: string) => (kindIds.get("w3t")?.has(id) ? "w3t" : kindIds.get("w3b")?.has(id) ? "w3b" : kindIds.get("w3u")?.has(id) ? "w3u" : "w3d");
   const texts = [script, JSON.stringify(units), JSON.stringify(doodads), JSON.stringify(w3i)];
+  // What variables, regions and cameras are named by: the saved script and custom texts (their words kept with the
+  // files read), the open Trigger Editor's GUI triggers. Unreadable triggers or script: unknown, nothing is unused.
+  const unreadableTriggers = !!wtg && !savedRead;
+  const textWords = await cached(`words:${wtg}`, async () => wordsOf(scriptUses(script), savedRead?.custom ? wordsOf([savedRead.custom.header ?? "", ...savedRead.custom.texts.map((t) => t ?? "")].join("\n")) : undefined));
+  const words = scriptRead === null || unreadableTriggers ? null : guiWords(triggers, new Set(textWords));
+  const importPaths = (imp?.files ?? []).map((f) => f.path);
+  let importsUsed: Set<string> | null = null;
+  if (importPaths.length) {
+    try {
+      const files = await cached(`imports-used:${importPaths.join("|")}`, () => usedImports(w3, importPaths));
+      const live = [JSON.stringify(objectData), JSON.stringify(sounds), JSON.stringify(triggers), ...texts];
+      importsUsed = new Set(files);
+      for (const t of live) for (const p of mentionedPaths(t, importPaths.filter((x) => !importsUsed!.has(x)))) importsUsed.add(p);
+      importsUsed = new Set([...importsUsed].map((p) => p.toLowerCase()));
+    } catch { importsUsed = null; }
+  }
 
   // Names of every id shown (looked up once); a custom object's name as its open Object Editor shows it.
   const ids = new Set<string>([...units.map((u) => u.id), ...doodads.map((d) => d.id), ...custom.flatMap((k) => k.ids.map((o) => o.id))]);
@@ -434,5 +464,6 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
     sounds, triggers, imports: (imp?.files ?? []).map((f) => f.path), objects: objectData,
     // Item drops of placed objects and the map's item tables and techtree name ids too.
     texts,
+    uses: { words, imports: importPaths.length ? importsUsed : new Set() },
   };
 }

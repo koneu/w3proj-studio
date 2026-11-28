@@ -83,6 +83,8 @@ export interface Node {
   children?: Node[];
   /** A custom object: tells whether it's used anywhere (see markUnused). */
   custom?: boolean;
+  /** A variable, region, camera or import: what `usedKey` is asked about it (see markUnused). Absent: not told. */
+  useKey?: string;
   /** Nothing uses it. */
   unused?: boolean;
   /** A region or camera (renamed and deleted in its terrain tab). */
@@ -165,13 +167,80 @@ export function usedIds(ids: ReadonlySet<string>, direct: (id: string) => boolea
 
 /** Marks custom objects nothing uses, returning how many. `isUsed` should rather say yes: this
  *  invites deleting what it lists. */
-export function markUnused(nodes: Node[], isUsed: (ref: string) => boolean): number {
+export function markUnused(nodes: Node[], isUsed: (key: string) => boolean): number {
   let n = 0;
   for (const node of nodes) {
-    if (node.custom && node.ref) { node.unused = !isUsed(node.ref); if (node.unused) n++; }
+    const key = node.custom && node.ref ? node.ref : node.useKey;
+    if (key) { node.unused = !isUsed(key); if (node.unused) n++; }
     if (node.children) n += markUnused(node.children, isUsed);
   }
   return n;
+}
+
+/** What the map's texts use, for the Unused only filter of variables, regions, cameras and imports. */
+export interface Uses {
+  /** Lower-case words of everything that can name them: GUI triggers' parameters (a variable's name as udg_<name>),
+   *  custom texts and the header, the map script without what the generator writes for every global (globals blocks,
+   *  InitGlobals, CreateRegions, CreateCameras), other variables' initial values. null: a text couldn't be read, so
+   *  none of them is called unused. */
+  words: ReadonlySet<string> | null;
+  /** Lower-case archive paths of the imports a file or the objects, sounds and triggers refer to; null: couldn't be
+   *  told, so none is called unused. */
+  imports: ReadonlySet<string> | null;
+}
+
+/** The lower-case words (letters, digits, _) of a text. */
+export function wordsOf(text: string, into = new Set<string>()): Set<string> {
+  for (const w of text.match(/[A-Za-z0-9_]+/g) ?? []) into.add(w.toLowerCase());
+  return into;
+}
+
+/** A map script's text without what the generator (or the World Editor) writes for every global: the globals blocks and
+ *  the bodies of InitGlobals, CreateRegions and CreateCameras (JASS, and Lua where the function ends at the line start). */
+export function scriptUses(script: string): string {
+  return script
+    .replace(/^[ \t]*globals\b[\s\S]*?^[ \t]*endglobals\b/gim, "")
+    .replace(/^[ \t]*function[ \t]+(?:InitGlobals|CreateRegions|CreateCameras)\b[\s\S]*?^[ \t]*endfunction\b/gim, "")
+    .replace(/^function[ \t]+(?:InitGlobals|CreateRegions|CreateCameras)[ \t]*\([\s\S]*?^end\b/gm, "");
+}
+
+/** The words of the GUI triggers' parameters (any text in them counts: a Custom Script line, a preset, a variable), and
+ *  a variable parameter as udg_<name>; and of the variables' initial values. */
+export function guiWords(file: TriggerFile | null, into = new Set<string>()): Set<string> {
+  if (!file) return into;
+  type P = { type: number; value: string; call?: { params: P[] }; index?: P };
+  type E = { params: P[]; children: E[] };
+  const param = (p: P) => {
+    wordsOf(String(p.value ?? ""), into);
+    if (p.type === 1 && p.value && !p.value.startsWith("gg_")) into.add(`udg_${p.value.toLowerCase()}`);
+    p.call?.params.forEach(param);
+    if (p.index) param(p.index);
+  };
+  const walk = (e: E) => { e.params.forEach(param); e.children.forEach(walk); };
+  for (const it of file.items) if ("ecas" in it) (it.ecas as unknown as E[]).forEach(walk);
+  for (const v of file.variables) wordsOf(v.initialValue ?? "", into);
+  return into;
+}
+
+/** Whether what a `useKey` names ("var:<name>", "rct:<gg_rct_ name>", "cam:<gg_cam_ name>", "imp:<lower-case path>") is used. */
+export function usedKey(key: string, u: Uses): boolean {
+  const at = key.indexOf(":"), kind = key.slice(0, at), name = key.slice(at + 1);
+  switch (kind) {
+    case "var": return !u.words || u.words.has(`udg_${name.toLowerCase()}`);
+    case "rct": case "cam": return !u.words || u.words.has(name.toLowerCase());
+    case "imp": return u.imports === null || u.imports.has(name);
+    default: return true;
+  }
+}
+
+/** Why a row is called unused (its tooltip): what was looked at. */
+export function unusedWhy(n: Node, hasOtherUsers: boolean): string {
+  const kind = n.useKey?.slice(0, 3);
+  if (kind === "var") return "Nothing uses it: no GUI trigger, custom script or map script text, and no other variable's initial value, names it";
+  if (kind === "rct") return "Nothing uses it: no GUI trigger or script text names its gg_rct_ global, and it has no weather effect or ambient sound";
+  if (kind === "cam") return "Nothing uses it: no GUI trigger or script text names its gg_cam_ global";
+  if (kind === "imp") return "Nothing uses it: no object field, sound, trigger, script, info, model or other file names its path (with or without the extension)";
+  return hasOtherUsers ? "Only unused objects use it" : "Nothing uses it: no placed object, other object, trigger or script";
 }
 
 export interface MapContents {
@@ -181,7 +250,8 @@ export interface MapContents {
   kindOf: (id: string) => string;
   nameOf: (id: string) => string;
   custom: { ext: string; label: string; ids: { id: string; base: string }[] }[];
-  regions: { name: string; left: number; right: number; bottom: number; top: number }[];
+  /** `weather` (an id, "0x00000000" for none) and `sound`: a region with either is in use. */
+  regions: { name: string; left: number; right: number; bottom: number; top: number; weather?: string; sound?: string }[];
   cameras: { name: string; targetX: number; targetY: number }[];
   sounds: { name: string; file: string; flags: number }[];
   triggers: TriggerFile | null;
@@ -190,6 +260,8 @@ export interface MapContents {
   objects: { ext: string; label: string; objects: ObjectEntry[] }[];
   /** Texts that can mention object ids: the map script, placed objects, map info. */
   texts: string[];
+  /** What variables, regions, cameras and imports are checked against (see `Uses`); absent: none is called unused. */
+  uses?: Uses;
   /** Map Properties' name (its text), playable size and tileset, for the summary; null without war3map.w3i. */
   info?: { name: string; playableWidth: number; playableHeight: number; tileset: string } | null;
 }
@@ -244,6 +316,9 @@ export function placedPath(tree: readonly Node[], ref: PlacedRef): string[] | nu
   return i < 0 ? null : rows[i].keys;
 }
 
+/** A region that does something itself: a weather effect or an ambient sound plays in it. */
+const effect = (r: { weather?: string; sound?: string }) => /[1-9a-f]/i.test(String(r.weather ?? "").replace(/^0x/i, "")) || !!r.sound;
+
 export function buildTree(c: MapContents): Node[] {
   const OBJECT_EDITOR = (ext: string): GroupOpen => ({ label: "Open Object Editor", command: "w3.objectEditor.open", args: [ext] });
   const TAB = (group: ListItem["group"], label: string): GroupOpen => ({ label, command: "w3.terrain.groupItemAction", args: [group, null, "select"] });
@@ -278,10 +353,10 @@ export function buildTree(c: MapContents): Node[] {
       children: k.ids.map((o): Node => ({ label: `${c.nameOf(o.id)}`, detail: `${o.id} ← ${o.base}`, ref: o.id, custom: true, target: { kind: "object", ext: k.ext, id: o.id } })),
     })) },
     { label: `Regions (${c.regions.length})`, opens: TAB("regions", "Open Regions Tab"), children: c.regions.map((r): Node => ({
-      label: r.name, ref: `gg_rct_${ident(r.name)}`, target: { kind: "point", x: (r.left + r.right) / 2, y: (r.bottom + r.top) / 2 }, item: { group: "regions", name: r.name },
+      label: r.name, ref: `gg_rct_${ident(r.name)}`, ...(effect(r) ? {} : { useKey: `rct:gg_rct_${ident(r.name)}` }), target: { kind: "point", x: (r.left + r.right) / 2, y: (r.bottom + r.top) / 2 }, item: { group: "regions", name: r.name },
     })) },
     { label: `Cameras (${c.cameras.length})`, opens: TAB("cameras", "Open Cameras Tab"), children: c.cameras.map((cam): Node => ({
-      label: cam.name, ref: `gg_cam_${ident(cam.name)}`, target: { kind: "point", x: cam.targetX, y: cam.targetY }, item: { group: "cameras", name: cam.name },
+      label: cam.name, ref: `gg_cam_${ident(cam.name)}`, useKey: `cam:gg_cam_${ident(cam.name)}`, target: { kind: "point", x: cam.targetX, y: cam.targetY }, item: { group: "cameras", name: cam.name },
     })) },
     { label: `Sounds and music (${c.sounds.length})`, opens: { label: "Open Sound Editor", command: "w3.sounds.open", args: [] }, children: c.sounds.map((s): Node => ({
       label: s.name.replace(/^gg_snd_/, ""), detail: s.flags & 8 ? "music" : s.file, ref: s.name, target: { kind: "sounds", name: s.name, file: s.file },
@@ -289,10 +364,10 @@ export function buildTree(c: MapContents): Node[] {
     { label: `Triggers (${triggerItems.length})`, opens: { label: "Open Trigger Editor", command: "w3.triggers.open", args: [] },
       children: triggerItems.map((t): Node => ({ label: t.name, ref: `gg_trg_${ident(t.name)}`, target: { kind: "trigger", name: t.name } })) },
     { label: `Variables (${c.triggers?.variables.length ?? 0})`, opens: { label: "Open Variables", command: "w3.triggers.variables", args: [] }, children: (c.triggers?.variables ?? []).map((v): Node => ({
-      label: v.name, detail: `${v.type}${v.isArray ? "[]" : ""}`, ref: `udg:${v.name}`, target: { kind: "variables", name: v.name },
+      label: v.name, detail: `${v.type}${v.isArray ? "[]" : ""}`, ref: `udg:${v.name}`, useKey: `var:${v.name}`, target: { kind: "variables", name: v.name },
     })) },
     { label: `Imported files (${c.imports.length})`, opens: { label: "Open Import Manager", command: "w3.imports.open", args: [] },
-      children: c.imports.map((p): Node => ({ label: p, target: { kind: "imports", path: p } })) },
+      children: c.imports.map((p): Node => ({ label: p, useKey: `imp:${p.toLowerCase()}`, target: { kind: "imports", path: p } })) },
   ];
   return groups;
 }

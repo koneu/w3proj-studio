@@ -1,0 +1,52 @@
+// Which imports the map's files refer to (the Object Manager's Unused only filter, and the same file kinds the Import
+// Manager's reference search (builtin/import-manager/references.ts) looks in).
+
+import type { W3Api } from "../extensions/api";
+import { mentionedPaths, samePathRef } from "./formats/pathrefs";
+import { projectPath } from "./imports";
+import { parseMdx } from "./model/mdx";
+
+export const TEXT = /\.(json|txt|j|lua|wts|mdl|fdf|toc|ai|slk)$/i;
+
+/** The import lists themselves are changed by the Import Manager. */
+export const IMPORT_LISTS = /^map\/war3(map|campaign)\.imp(\.json)?$/i;
+/** Binary map data with paths in it: object data, map info, sounds, triggers. */
+export const RAW_DATA = /^map\/war3(map|mapskin|campaign)\.(w3[utbdahqis]|wtg|wct|w3f)$/i;
+
+/** Which of the imports (archive paths) some project file refers to: the same files `findPathRefs` looks in (text files,
+ *  the texture paths of .mdx models, binary map data), each read once for all the imports. A file doesn't count for
+ *  its own import. A file that can't be read counts as referring to every import it could (err on the side of used). */
+export async function usedImports(w3: W3Api, imports: readonly string[]): Promise<Set<string>> {
+  const used = new Set<string>();
+  const rest = () => imports.filter((p) => !used.has(p));
+  for (const f of w3.workspace.files()) {
+    if (!rest().length) break;
+    const p = f.path;
+    if (!p.toLowerCase().startsWith("map/") || IMPORT_LISTS.test(p)) continue;
+    const self = imports.find((i) => projectPath(i).toLowerCase() === p.toLowerCase());
+    try {
+      if (TEXT.test(p)) {
+        for (const i of mentionedPaths(await w3.workspace.readText(p), rest(), self)) used.add(i);
+      } else if (/\.mdx$/i.test(p)) {
+        const textures = parseMdx(await w3.workspace.readBytes(p)).textures.map((t) => t.path);
+        for (const i of rest()) if (i !== self && textures.some((t) => samePathRef(t, i))) used.add(i);
+      } else if (RAW_DATA.test(p)) {
+        const bytes = await w3.workspace.readBytes(p);
+        for (const i of rest()) if (i !== self && contains(bytes, new TextEncoder().encode(i.toLowerCase().replace(/\.(mdx|mdl)$/, "")))) used.add(i);
+      }
+    } catch {
+      for (const i of rest()) if (i !== self) used.add(i);
+    }
+  }
+  return used;
+}
+
+/** Case-insensitive (ASCII) byte search. */
+export function contains(hay: Uint8Array, needle: Uint8Array): boolean {
+  const lower = (b: number) => (b >= 65 && b <= 90 ? b + 32 : b);
+  outer: for (let i = 0; i + needle.length <= hay.length; i++) {
+    for (let k = 0; k < needle.length; k++) if (lower(hay[i + k]) !== needle[k]) continue outer;
+    return true;
+  }
+  return false;
+}
