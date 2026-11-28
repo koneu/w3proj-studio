@@ -8,6 +8,7 @@ import { constantWarning, GAME_CONSTANT_FILES, MAP_CONSTANTS, readGameplayLimits
 import { OBJECTS_SERVICE, type LiveObjectData } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
 import { h } from "../../workbench/dom";
+import { restoreScroll } from "../../lib/scrollrestore";
 import { withColorTools } from "../../extensions/colortools";
 import { loadKind, nextFreeId, type FieldMeta, type KindData, type ValueType } from "../../lib/objects/metadata";
 import { pickBaseObject } from "./picker";
@@ -1809,6 +1810,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         });
         renderList();
         renderDetail();
+        // The list scrolled back to where the tab last had it (its viewState), unless an object is asked for below.
+        const stopScroll = pendingFocus?.path === doc.path ? () => {} : restoreScroll(listEl, (doc.viewState as { scroll?: unknown } | null | undefined)?.scroll);
         if (pendingFocus?.path === doc.path) {
           focusObject(pendingFocus.id);
           pendingFocus = null;
@@ -1955,9 +1958,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           focus: () => search.focus(),
           // The selected object, kept with the project's open tabs.
-          viewState: () => (selected ? (file.custom.includes(selected) ? { custom: selected.id } : { original: selected.base }) : null),
+          viewState: () => ({ scroll: Math.round(listEl.scrollTop), ...(selected ? (file.custom.includes(selected) ? { custom: selected.id } : { original: selected.base }) : {}) }),
           dispose: () => {
-            closed = true; listSize.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); preview?.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
+            closed = true; stopScroll(); listSize.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); preview?.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
             // Closed: the saved file is what there is again.
             if (liveData.get(doc.path)?.data === liveNow) { liveData.delete(doc.path); edits.fire(kind); }
           },

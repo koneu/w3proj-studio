@@ -25,6 +25,7 @@ import { stepPath, type PathFs, type PathStep } from "./path";
 import { listWriter } from "./listwrite";
 import { findCampaign } from "../../lib/objects/campaign";
 import { editMapDoc } from "../../extensions/mcpdocs";
+import { restoreScroll } from "../../lib/scrollrestore";
 import { readMapDocStrict } from "../../lib/formats/mapdoc";
 import { addImport, describeImports, emptyImports, importTarget, removeImport, type ToolImportsDoc } from "./tools";
 import { cleanedList, cleanupIsEmpty, cleanupSummary, entriesWithoutFile, entryGameNames, importCleanup, type ImportCleanup } from "../../lib/importcleanup";
@@ -171,12 +172,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         });
         const campaign = /war3campaign\.imp(\.json)?$/i.test(doc.path);
         const view = new ImportView(w3, el, list, write, !doc.readOnly, campaign ? CAMPAIGN_IMPORT_FOLDER : IMPORT_FOLDER);
+        view.pendingScroll = (doc.viewState as { scroll?: number } | null | undefined)?.scroll;
+        view.render();
         const stop = w3.workspace.onDidChange(() => view.render());
         // The preview shows the version of the graphics mode set.
         const stopMode = w3.settings.onDidChange((key) => { if (key === "game.graphicsMode") view.modeChanged(); });
         if (!doc.readOnly) openView = view;
         // Replace File is the one change here with a way back (the others act on the files at once, as there).
-        return { save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { view.disposed = true; view.dropModelPreview(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
+        return { viewState: () => ({ scroll: view.scrollTop() }), save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { view.disposed = true; view.stopScroll(); view.dropModelPreview(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
       },
     }),
   );
@@ -933,14 +936,22 @@ class ImportView {
       : sel.length ? this.detail(sel[0], files)
       : h("p.muted", {}, "Select a file to change its path, open, export or remove it. Ctrl and Shift select several.");
 
-    this.el.replaceChildren(h("div.imp-main", {}, toolbar,
+    const main = h("div.imp-main", {}, toolbar,
       listed.length ? table : h("p.muted", {}, q || Object.values(this.filters).some(Boolean) ? "No imported file matches." : "No imported files yet."),
       ...(unlisted.length ? [h("h3", {}, `Files in the map that aren't listed (${unlisted.length})`),
         h("p.muted", {}, "They are packed into the map, but the World Editor's Import Manager doesn't show them."),
         h("div.imp-unlisted", {}, ...unlisted.map((p) => h("div.imp-unlisted-row", {}, h("span.imp-path", {}, p),
-          ...(this.editable ? [h("button", { onclick: () => this.register(p) }, "Add to list")] : []))))] : [])),
-    h("div.imp-detail", {}, detail));
+          ...(this.editable ? [h("button", { onclick: () => this.register(p) }, "Add to list")] : []))))] : []));
+    this.el.replaceChildren(main, h("div.imp-detail", {}, detail));
+    // The list's place as its tab last had it (viewState), put back once the rows are there.
+    if (this.pendingScroll !== undefined) { this.stopScroll(); this.stopScroll = restoreScroll(main, this.pendingScroll); this.pendingScroll = undefined; }
   }
+
+  /** The list's scroll position (the tab's viewState). */
+  scrollTop(): number { return Math.round(this.el.querySelector<HTMLElement>(".imp-main")?.scrollTop ?? this.pendingScroll ?? 0); }
+  /** Where the list scrolls to when it is next drawn. */
+  pendingScroll: number | undefined;
+  stopScroll: () => void = () => {};
 
   /** A column header that sorts by its column; clicking it again reverses. */
   private sortHeader(key: SortKey, label: string): HTMLElement {
