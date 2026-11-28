@@ -69,6 +69,7 @@ export function provideJassEnv(w3: W3Api, script: (held: LiveHeld | null) => Pro
   const service: JassEnvService = {
     base: async (warn) => { await hook(); return tables.base(warn); },
     map: async () => { await hook(); return tables.map(); },
+    liveScript: async () => { await hook(); return (await tables.map()).live ?? null; },
     onDidChange: (l) => tables.onDidChange(l),
   };
   return {

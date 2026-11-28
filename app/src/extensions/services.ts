@@ -522,12 +522,27 @@ export interface MapInfoService {
    *  holds it now, unsaved changes included; null when no editor of that project is open or its war3mapExtra.txt
    *  couldn't be read (the saved file is what there is then). */
   liveEnforceTerrainLimits(root: string): boolean | null;
+  /** The map info (war3map.w3i JSON: name, size, tileset, …) of the project at `root` as its open Map Properties editor
+   *  holds it now, unsaved changes included (the name as text, not a string table reference); null when no editor of
+   *  that project is open. A copy. */
+  liveInfo(root: string): Record<string, unknown> | null;
   /** After every edit, undo and redo in an open Map Properties editor, and when one closes. */
   onDidEdit(listener: () => void): { dispose(): void };
 }
 export interface LiveItemTable { number: number; name: string; sets: { id: string; chance: number }[][] }
 
 export const MAP_INFO_SERVICE = "w3.mapInfo";
+
+/** "w3.imports", provided by the Import Manager: the map's import list as the open editor holds it. */
+export interface ImportsService {
+  /** The paths (archive paths, as listed) of the map's import list of the project at `root` as its open Import Manager
+   *  holds it now (changes not yet written included); null when none is open (the saved war3map.imp is what there is
+   *  then), and for a campaign's list. */
+  liveImports(root: string): string[] | null;
+  /** After every change of the list, undo and redo in the open Import Manager, and when it closes. */
+  onDidEdit(listener: () => void): { dispose(): void };
+}
+export const IMPORTS_SERVICE = "w3.imports";
 
 /** Code editors (CodeMirror with the app's languages and theme) for other extensions' views. */
 export const CODE_EDITOR_SERVICE = "w3.codeEditor";
@@ -766,6 +781,10 @@ export interface JassEnvService {
   base(warn?: (message: string) => void): Promise<import("../lib/jass/check").JassEnv>;
   /** The base plus what the map script declares as generated from the editors' state now, and each function's trigger. */
   map(): Promise<{ env: import("../lib/jass/check").JassEnv; triggers: Map<string, string> }>;
+  /** The map script as the editors' live state generates it now (JASS, before any language compiles it); null when
+   *  there is none to make (no project, a Lua map, a generation error). `vjass`: its texts are vJASS, so the saved,
+   *  compiled script holds more than this. */
+  liveScript(): Promise<{ text: string; vjass: boolean } | null>;
   /** Something the tables are made from changed (the next question gets a new table). */
   onDidChange(listener: () => void): { dispose(): void };
 }

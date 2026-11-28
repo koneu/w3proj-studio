@@ -85,3 +85,13 @@ test("a script that can't be made leaves the saved names, and the next change ge
   t.changed();
   assert.deepEqual(await messages(t, CALL("InitTrig_New")), []);
 });
+
+test("the table hands out the live script it was made from (JassEnvService.liveScript); none when the saved script is used", async () => {
+  const t = new JassTables(sources(), 0);
+  assert.deepEqual((await t.map()).live, { text: LIVE, vjass: false });
+  // Control: with no live script the table is the saved one and has none.
+  assert.equal((await new JassTables(sources({ live: null }), 0).map()).live ?? null, null);
+  // A vJASS one is handed out too (its saved script holds more: the caller decides).
+  const vj = { text: LIVE, vjass: true };
+  assert.deepEqual((await new JassTables(sources({ live: vj }), 0).map()).live, vj);
+});

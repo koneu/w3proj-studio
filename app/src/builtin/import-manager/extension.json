@@ -9,6 +9,7 @@
       {"name":"remove_import","description":"Takes a file off the map's import list, as one edit; with deleteFile its file is deleted from the map folder too (otherwise it is still packed into the map). What names the file (models, object data, triggers) is not changed: list_problems shows it. Needs the setting mcp.writeTools; undo_last_edit puts the entry back, not a deleted file.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"The import's path, as list_imports gives it."},"deleteFile":{"type":"boolean","description":"Also delete the file. Default false."}}}},
       {"name":"list_imports","description":"The map's import list (a campaign project: the campaign's): each entry's path, the project file it stands for and its size, or missing: true when the project has no such file; unlisted names the files in the map folder that no entry stands for (packed into the map all the same).","readOnly":true}
     ],
+    "services": [{ "id": "w3.imports", "description": "The map's import list as the open Import Manager holds it (changes not yet written included): liveImports, onDidEdit." }],
     "editors": [{ "id": "w3.importManager", "title": "Import Manager", "patterns": ["war3map.imp.json", "war3map.imp", "war3campaign.imp.json", "war3campaign.imp"] }],
     "commands": [
       { "id": "w3.imports.open", "when": "project", "menu": "Module:1:5", "title": "Import Manager", "category": "Module", "keybinding": "f9" },

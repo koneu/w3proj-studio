@@ -5,6 +5,8 @@
 // written right after (so the two never disagree).
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
+import { IMPORTS_SERVICE, type ImportsService } from "../../extensions/services";
+import { Listeners } from "../../lib/listeners";
 import { formatBytes, h } from "../../workbench/dom";
 import { findPathRefs, findPathRefsOf, updatePathRefs } from "./references";
 import { clickSelection } from "../../lib/selection";
@@ -51,7 +53,16 @@ const REMOVE_ONLY = "Remove from list", REMOVE_AND_DELETE = "Remove and delete f
 /** The open Import Manager that can change files (for its commands). */
 let openView: ImportView | null = null;
 
+/** ImportsService.onDidEdit's listeners, and the open editors' lists (the project's map list only, newest last). */
+const importEdits = new Listeners();
+const openLists: { root: string; list: ImportsDoc }[] = [];
+
 export function activate(w3: W3Api, ctx: ExtensionContext) {
+  const service: ImportsService = {
+    liveImports: (root) => { const o = openLists.filter((e) => e.root === root).at(-1); return o ? o.list.files.map((f) => f.path) : null; },
+    onDidEdit: (listener) => importEdits.add(listener),
+  };
+  ctx.subscriptions.push(w3.services.provide(IMPORTS_SERVICE, service));
   /** What the import tools go by: the project's list (the campaign's in a campaign project), its folder and its files. */
   const importFacts = async () => {
     await projectWithFiles(w3);
@@ -196,7 +207,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           : JSON.parse(raw ? await w3.backend.invoke<string>("codec_decode", { root, path: doc.path }) : await doc.readText());
         list.files ??= [];
         // Written after every change (the files on disk have changed already), one write at a time (listwrite.ts).
-        const write = listWriter({
+        const writeList = listWriter({
           snapshot: () => JSON.stringify(list),
           persist: async (text) => {
             if (raw) await w3.backend.invoke("codec_write", { root, path: doc.path, text: JSON.stringify({ format: "w3proj.imports/1", ...JSON.parse(text) }) });
@@ -205,8 +216,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           setDirty: (d) => doc.setDirty(d),
         });
+        // Every change of the list is written (and told to the Object Manager and the like).
+        const write = Object.assign(() => { const r = writeList(); importEdits.fire(); return r; }, { save: writeList.save });
         const campaign = /war3campaign\.imp(\.json)?$/i.test(doc.path);
         const view = new ImportView(w3, el, list, write, !doc.readOnly, campaign ? CAMPAIGN_IMPORT_FOLDER : IMPORT_FOLDER);
+        const listed = { root, list };
+        if (!campaign) openLists.push(listed);
         view.pendingScroll = (doc.viewState as { scroll?: number } | null | undefined)?.scroll;
         view.render();
         const stop = w3.workspace.onDidChange(() => view.render());
@@ -214,7 +229,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const stopMode = w3.settings.onDidChange((key) => { if (key === "game.graphicsMode") view.modeChanged(); });
         if (!doc.readOnly) openView = view;
         // Replace File is the one change here with a way back (the others act on the files at once, as there).
-        return { viewState: () => ({ scroll: view.scrollTop() }), save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { view.disposed = true; view.stopScroll(); view.dropModelPreview(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
+        return { viewState: () => ({ scroll: view.scrollTop() }), save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { const at = openLists.indexOf(listed); if (at >= 0) { openLists.splice(at, 1); importEdits.fire(); } view.disposed = true; view.stopScroll(); view.dropModelPreview(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
       },
     }),
   );

@@ -175,7 +175,7 @@ let requestedAnchor: string | null = null;
 /** Section shown last (an editor opened again after another save keeps it). */
 let lastSection: SectionId = "description";
 /** An open Map Properties editor: its project, showing a section (scrolled to an anchor), adding an item table. */
-interface OpenEditor { root: string; show(s: SectionId, anchor?: string): void; createItemTable(): { number: number; name: string }; itemTables(): LiveItemTable[]; enforceTerrainLimits(): boolean | null }
+interface OpenEditor { root: string; show(s: SectionId, anchor?: string): void; createItemTable(): { number: number; name: string }; itemTables(): LiveItemTable[]; enforceTerrainLimits(): boolean | null; info(): Record<string, unknown> }
 const openEditors = new Set<OpenEditor>();
 /** MapInfoService.onDidEdit's listeners. */
 const edits = new Listeners();
@@ -187,6 +187,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const service: MapInfoService = {
     liveItemTables: (root) => [...openEditors].filter((e) => e.root === root).at(-1)?.itemTables() ?? null,
     liveEnforceTerrainLimits: (root) => [...openEditors].filter((e) => e.root === root).at(-1)?.enforceTerrainLimits() ?? null,
+    liveInfo: (root) => [...openEditors].filter((e) => e.root === root).at(-1)?.info() ?? null,
     onDidEdit: (listener) => edits.add(listener),
   };
   ctx.subscriptions.push(w3.services.provide(MAP_INFO_SERVICE, service));
@@ -855,6 +856,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }),
           // An unreadable war3mapExtra.txt isn't edited here: what it says is unknown.
           enforceTerrainLimits: () => (prefs.error ? null : extra.enforceTerrainLimits === true),
+          info: () => {
+            const copy = JSON.parse(JSON.stringify(info)) as Record<string, unknown>;
+            // The map's name as the editor shows it (its string table text).
+            const ref = typeof copy.name === "string" ? StringTable.ref(copy.name) : null;
+            if (ref !== null && strings?.has(ref)) copy.name = strings.get(ref)!;
+            return copy;
+          },
         };
         openEditors.add(controller);
         // The game's labels come in later. The techtree doesn't use them: drawn again, it would lose what was scrolled to.
