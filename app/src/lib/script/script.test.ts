@@ -147,6 +147,27 @@ test("the map's custom script header goes under a second banner after the object
   assert.equal(empty.split("//*  Custom Script Code").length, 2);
 });
 
+test("with script items and a header, the items fill the first banner and the header the second, before a custom-text trigger", () => {
+  // As the Tides of Darkness chapters have it (editorVersion 6117, JassHelper's output of the World Editor's script:
+  // WC2Orc05, 08S, 12, 13, 14 and Final, 18 to 26 script items each and a header, 08S's with text): the script items
+  // under the banner after the globals, the header under the second one after the cameras, then the triggers.
+  const custom = { reforged: true, version: 1, comment: "", header: "// the header", texts: ["function Lib takes nothing returns nothing\r\nendfunction", "function InitTrig_C takes nothing returns nothing\r\nendfunction"] };
+  const regions = [{ name: "R", index: 0, left: 0, bottom: 0, right: 1, top: 1, weather: "", sound: "" }];
+  const triggers = wtg([trigger("Lib", [], { type: 32, isCustom: true }), trigger("C", [], { isCustom: true })]);
+  const script = generateScript(input({ triggers, custom, regions }));
+  const stars = "//" + "*".repeat(75);
+  const first = script.indexOf("//*  Custom Script Code"), second = script.indexOf("//*  Custom Script Code", first + 1);
+  const item = script.indexOf([stars, "//*  Lib", "function Lib takes nothing returns nothing"].join(EOL));
+  const head = script.indexOf(["//*  Custom Script Code", "//*", stars, "// the header", stars].join(EOL));
+  assert.ok(first > script.indexOf("endglobals") && item > first && item < script.indexOf("function CreateRegions"), script);
+  assert.ok(second > script.indexOf("function CreateRegions") && head === second, script);
+  assert.ok(script.indexOf("//*  Triggers") > head && script.indexOf("function InitTrig_C") > script.indexOf("//*  Triggers"), script);
+  // war3map.lua, which has no banners: the same order of the texts.
+  const lua = generateScript(input({ info: info({ scriptType: 1 }), triggers, custom, regions }));
+  const at = (s: string) => lua.indexOf(s);
+  assert.ok(at("function Lib takes") > 0 && at("function Lib takes") < at("function CreateRegions()") && at("function CreateRegions()") < at("// the header") && at("// the header") < at("function InitTrig_C takes"), lua);
+});
+
 test("banners read as the World Editor writes them", () => {
   assert.equal(banner("Cameras").split(EOL)[2], "//*  Cameras");
 });
