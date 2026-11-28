@@ -1204,3 +1204,5 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .terrain-settings-fact { display: flex; gap: 8px; }
 .terrain-settings-key { width: 130px; flex-shrink: 0; color: var(--fg-muted); }
 .terrain-settings-locked { margin-bottom: 10px; padding: 4px 6px; border-radius: 3px; background: rgba(229, 192, 123, 0.14); max-width: 640px; }
+.gs-numlist { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.gs-numrow { display: inline-flex; align-items: center; }
