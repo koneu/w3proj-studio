@@ -8933,7 +8933,7 @@ async function unreadableChapter(page, found) {
  *  Skipped without the .w3n (W3PROJ_CORPUS, else smoketest_maps of the main checkout). */
 async function truncatedChapter(page, found) {
   const fail = (what) => found.push(`truncated chapter: ${what}`);
-  const w3n = join(process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps"), "campaign", "Curse of the Forsaken Classic v4.0.1.w3n");
+  const w3n = join(process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps"), "campaign", "The Chosen Ones 1.0", "The Chosen Ones 1.0.w3n");
   if (!existsSync(w3n)) { console.log(`truncated chapter: skipped, ${w3n} isn't there`); return; }
   const dir = join(work, "truncated-chapter");
   rmSync(dir, { recursive: true, force: true });
