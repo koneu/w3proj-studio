@@ -1628,6 +1628,45 @@ async function tilesInPlace(page, found) {
   }
 }
 
+/** A file written by something else while Studio keeps the focus (git, another editor, an AI tool writing files) is seen at
+ *  once by the live watcher on the project folder (src-tauri/src/watcher.rs): the open terrain view takes a placed doodad
+ *  added to war3map.doo.json in place. No focus event is sent: the focus check isn't what notices it. */
+async function liveWatch(page, found) {
+  try {
+  const fail = (what) => found.push(`live watch: ${what}`);
+  const k = await terrainMap(page, "LiveWatch");
+  try {
+    await k.tool("place_objects", { objects: [{ id: "LTlt", x: 0, y: 0 }], ignoreRoom: true });
+    await k.save();
+    const count = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).placedObjects()?.doodads?.length ?? -1)()`);
+    const before = await count();
+    if (before < 1) { fail(`the view holds ${before} doodads after the placement (control)`); return; }
+    const file = join(k.root, "map", "war3map.doo.json");
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    // One number for the entry, in both fields where it has both (editorId; trailer[0] in version 13): no other doodad has it.
+    const numberOf = (d) => (Array.isArray(d.trailer) && d.trailer.length > 1 ? d.trailer[0] : d.editorId);
+    const top = Math.max(...doc.doodads.map(numberOf)) + 1;
+    const extra = { ...structuredClone(doc.doodads[0]), position: [512, 512, doc.doodads[0].position[2]] };
+    if (Array.isArray(extra.trailer) && extra.trailer.length > 1) extra.trailer[0] = top;
+    if (extra.editorId > 0) extra.editorId = top;
+    doc.doodads.push(extra);
+    const made = await k.made();
+    await writeMapFile(page, file, JSON.stringify(doc, null, 2));
+    await until("the doodad from outside in the view", async () => (await count()) === before + 1, 15000)
+      .catch(async () => fail(`the view holds ${await count()} doodads after another program added one, not ${before + 1}`));
+    if ((await k.made()) !== made) fail("the change from outside opened the terrain editor again instead of taking it in place");
+    // Control: a write inside build/ is not the map's (the watcher leaves it out), so nothing is reported for it.
+    mkdirSync(join(k.root, "build"), { recursive: true });
+    const seen = await page.evaluate(`(async () => { let n = 0; const un = await w3.backend.listen("w3://project-changed", () => n++); await w3.backend.invoke("fs_write_text", { path: ${lit(join(k.root, "build", "x.txt"))}, text: "x" }).catch(() => {}); await new Promise((r) => setTimeout(r, 1500)); un.dispose(); return n; })()`).catch(() => -1);
+    if (seen > 0) fail(`a write below build/ was reported as a change (${seen})`);
+  } finally {
+    await k.done();
+  }
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** The Terrain Settings tab's ground tiles: Remove unused takes out the tiles no corner or cliff uses, Clean up removes a used one too with the tile chosen
  *  in its place, and Remove Unused Tiles on Save does it on save (off unless chosen). One undo step each. */
 async function tileCleanup(page, found) {
@@ -21764,6 +21803,7 @@ async function run() {
         lightNumbersRefused,
         lightSideBar,
         lightTangents,
+        liveWatch,
         luaNames,
         mapInfoColorTools,
         mapInfoUndoKept,
@@ -22025,6 +22065,7 @@ const CHECKS = [
   [terrainSettingsEdit, "terrain settings edit"],
   [tilesetUnreadable, "tileset unreadable"],
   [tilesInPlace, "terrain in place"],
+  [liveWatch, "live watch"],
   [tileCleanup, "tile cleanup"],
   [sourceControlHistory, "source control history"],
   [objectsWhileOpening, "objects while opening"],
