@@ -1122,6 +1122,18 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .diff-view { flex: 1; min-height: 0; overflow: auto; }
 .diff-view .cm-mergeView { min-height: 100%; }
 .diff-view .cm-editor { font-family: var(--mono); }
+.merge-pane .merge-sides { flex: 1 1 35%; min-height: 80px; overflow: auto; }
+.merge-pane .merge-sides .cm-editor { font-family: var(--mono); }
+.merge-pane .merge-result { flex: 1 1 35%; min-height: 80px; overflow: auto; }
+.merge-pane .merge-result .cm-editor { font-family: var(--mono); min-height: 100%; }
+.merge-labels { display: flex; gap: 12px; padding: 2px 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-size: 11px; opacity: 0.8; }
+.merge-conflicts { max-height: 30%; overflow: auto; flex: 0 1 auto; }
+.merge-conflict { padding: 4px 12px; border-bottom: 1px solid var(--border); }
+.merge-conflict-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.merge-conflict-body { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.merge-text { margin: 0; max-height: 120px; overflow: auto; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
+.merge-resolved { opacity: 0.75; }
+.merge-conflict button.active { outline: 1px solid var(--accent, #3794ff); }
 .diff-objects { max-height: 35%; overflow: auto; border-bottom: 1px solid var(--border); padding: 4px 12px; }
 .diff-objects:empty { display: none; }
 .diff-objects-head { font-weight: bold; padding: 2px 0 4px; }
