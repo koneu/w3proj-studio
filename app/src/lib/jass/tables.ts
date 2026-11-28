@@ -22,7 +22,7 @@ export interface TableSources {
   saved(): Promise<string | null>;
 }
 
-export interface MapTable { env: JassEnv; triggers: Map<string, string> }
+export interface MapTable { env: JassEnv; triggers: Map<string, string>; /** The live script it was made from (null: the saved one or none). */ live?: LiveScript | null }
 
 export class JassTables {
   private version = 0;
@@ -75,11 +75,11 @@ export class JassTables {
     let live: LiveScript | null = null;
     try { live = await this.sources.script(); } catch { live = null; }
     if (live && live.text) {
-      if (!live.vjass) return { env: envFrom([live.text], base, ["map"]), triggers: triggerOfFunctions(live.text) };
+      if (!live.vjass) return { env: envFrom([live.text], base, ["map"]), triggers: triggerOfFunctions(live.text), live };
       // vJASS texts: the libraries' own functions are in the saved script JassHelper made; the rest is live.
       const saved = await this.sources.saved().catch(() => null);
       const parent = saved ? envFrom([saved], base, ["map"]) : base;
-      return { env: envFrom([live.text], parent, ["map"]), triggers: new Map([...(saved ? triggerOfFunctions(saved) : []), ...triggerOfFunctions(live.text)]) };
+      return { env: envFrom([live.text], parent, ["map"]), triggers: new Map([...(saved ? triggerOfFunctions(saved) : []), ...triggerOfFunctions(live.text)]), live };
     }
     const saved = await this.sources.saved().catch(() => null);
     return saved ? { env: envFrom([saved], base, ["map"]), triggers: triggerOfFunctions(saved) } : { env: base, triggers: new Map() };

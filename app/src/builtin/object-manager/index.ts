@@ -5,7 +5,8 @@
 
 import type { Disposable, ExtensionContext, W3Api } from "../../extensions/api";
 import {
-  OBJECTS_SERVICE, SOUNDS_SERVICE, TERRAIN_SERVICE, TRIGGERS_SERVICE, type ObjectsService, type SoundsService, type TerrainService, type TriggersService,
+  IMPORTS_SERVICE, JASS_ENV_SERVICE, MAP_INFO_SERVICE, OBJECTS_SERVICE, SOUNDS_SERVICE, TERRAIN_SERVICE, TRIGGERS_SERVICE,
+  type ImportsService, type JassEnvService, type MapInfoService, type ObjectsService, type SoundsService, type TerrainService, type TriggersService,
 } from "../../extensions/services";
 import { loadKind } from "../../lib/objects/metadata";
 import { DueTimer, PendingWork, whileRunning } from "../../lib/settle";
@@ -26,18 +27,18 @@ import { usedImports } from "../../lib/importrefs";
 
 const VIEW = "w3.objectManager.tree";
 /** The editors whose unsaved state the rows follow (by editor id). */
-const TERRAIN_EDITOR = "w3.terrainViewer", TRIGGER_EDITOR = "w3.triggerEditor", SOUND_EDITOR = "w3.soundEditor", OBJECT_EDITOR = "w3.objectEditor";
+const TERRAIN_EDITOR = "w3.terrainViewer", TRIGGER_EDITOR = "w3.triggerEditor", SOUND_EDITOR = "w3.soundEditor", OBJECT_EDITOR = "w3.objectEditor", IMPORT_EDITOR = "w3.importManager", INFO_EDITOR = "w3.mapInfo";
 /** How long the rows wait after a change before they're built again (changes meanwhile wait with them). */
 const REBUILD_DELAY = 1000;
 
 /** The open editors the rows take their entries from (unsaved changes included); null: the saved files. */
-interface LiveSources { terrain: TerrainService | null; triggers: TriggersService | null; sounds: SoundsService | null; objects: ObjectsService | null }
+interface LiveSources { terrain: TerrainService | null; triggers: TriggersService | null; sounds: SoundsService | null; objects: ObjectsService | null; imports: ImportsService | null; info: MapInfoService | null }
 /** What "Unused only" lists (the filter's tooltip); each row says it again in its own "unused" mark. */
 const UNUSED_FILTER = [
   "Custom objects no placed object, trigger or script uses, and no object that is used itself.",
   "Variables, regions and cameras no GUI trigger, custom script, header or map script names (udg_ / gg_rct_ / gg_cam_), and no other variable's initial value; a region with a weather effect or ambient sound is in use.",
   "Imports no object field, sound, trigger, script, map info, model texture or other file names by path.",
-  "Script text counts as saved. A word that merely looks like a name counts as use.",
+  "Unsaved changes count: open editors' triggers, scripts, imports and Map Properties. A word that merely looks like a name counts as use.",
 ].join("\n");
 const KINDS: [string, string][] = [["w3u", "Units"], ["w3t", "Items"], ["w3b", "Destructables"], ["w3d", "Doodads"], ["w3a", "Abilities"], ["w3h", "Buffs"], ["w3q", "Upgrades"]];
 
@@ -132,7 +133,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   /** The editors' services, each once one of its editors was in front (asked for only then: getting one can start its
    *  extension). What they hold, unsaved changes included, is the rows'; their edits, undo, redo and closing rebuild them. */
-  const live: LiveSources = { terrain: null, triggers: null, sounds: null, objects: null };
+  const live: LiveSources = { terrain: null, triggers: null, sounds: null, objects: null, imports: null, info: null };
   const hooked = new Map<string, Promise<void>>(), stops: Disposable[] = [];
   /** The menu's commands still running (a rename waiting for its editor): what w3.objectManager.settle waits for. */
   const actions = new PendingWork();
@@ -159,6 +160,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     [TRIGGER_EDITOR]: () => hook<TriggersService>(TRIGGERS_SERVICE, (s) => { live.triggers = s; return s.onDidEdit(reload); }),
     [SOUND_EDITOR]: () => hook<SoundsService>(SOUNDS_SERVICE, (s) => { live.sounds = s; return s.onDidEdit(reload); }),
     [OBJECT_EDITOR]: () => hook<ObjectsService>(OBJECTS_SERVICE, (s) => { live.objects = s; return s.onDidEdit(reload); }),
+    [IMPORT_EDITOR]: () => hook<ImportsService>(IMPORTS_SERVICE, (s) => { live.imports = s; return s.onDidEdit(reload); }),
+    [INFO_EDITOR]: () => hook<MapInfoService>(MAP_INFO_SERVICE, (s) => { live.info = s; return s.onDidEdit(reload); }),
   };
 
   const go = async (t: Target) => {
@@ -407,11 +410,14 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
     : null;
   const savedTriggers = savedRead?.file ?? null;
   const imp = await json<{ files: { path: string }[] }>("war3map.imp");
+  // The open editors' (unsaved) import list and map info, taken together with the other live parts below.
+  const jass = live.triggers?.liveTriggers() ? await w3.services.get<JassEnvService>(JASS_ENV_SERVICE).catch(() => null) : null;
+  const liveScript = jass ? await jass.liveScript().catch(() => null) : null;
   // A script that is there but can't be read is not "no script": nothing is called unused then (script null).
   const hasScript = w3.workspace.files().some((f) => /^map\/war3map\.(j|lua)$/i.test(f.path));
   const scriptRead = await cached("script", () => readScriptFile(w3.workspace, "map/war3map.j").catch(() => readScriptFile(w3.workspace, "map/war3map.lua")).catch(() => (hasScript ? null : "")));
   const script = scriptRead ?? "";
-  const w3i = await json<{ name?: string; playableWidth?: number; playableHeight?: number; tileset?: string }>("war3map.w3i");
+  const savedW3i = await json<{ name?: string; playableWidth?: number; playableHeight?: number; tileset?: string }>("war3map.w3i");
   const strings = await cached("wts", async () => new StringTable(await readWts(w3.workspace, "map/war3map.wts").catch(() => "")));
   const savedUnits = await json<{ units: MapContents["units"] }>("war3mapUnits.doo");
   const savedDoodads = await json<{ doodads: MapContents["doodads"] }>("war3map.doo");
@@ -424,6 +430,9 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
   const lists = await live.terrain?.listedObjects().catch(() => null);
 
   // From here on what the open editors hold, taken together (nothing else runs in between), else the saved files.
+  const w3i = (live.info?.liveInfo(root) as typeof savedW3i | null | undefined) ?? savedW3i;
+  const liveImports = live.imports?.liveImports(root) ?? null;
+  const liveCustom = live.triggers?.liveCustom() ?? null;
   const placed = live.terrain?.placedObjects() ?? null;
   const units = [...((placed?.units as MapContents["units"] | null | undefined) ?? savedUnits?.units ?? [])];
   const doodads = [...((placed?.doodads as MapContents["doodads"] | null | undefined) ?? savedDoodads?.doodads ?? [])];
@@ -437,16 +446,22 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
   // What variables, regions and cameras are named by: the saved script and custom texts (their words kept with the
   // files read), the open Trigger Editor's GUI triggers. Unreadable triggers or script: unknown, nothing is unused.
   const unreadableTriggers = !!wtg && !savedRead;
-  const textWords = await cached(`words:${wtg}`, async () => wordsOf(scriptUses(script), savedRead?.custom ? wordsOf([savedRead.custom.header ?? "", ...savedRead.custom.texts.map((t) => t ?? "")].join("\n")) : undefined));
-  const words = scriptRead === null || unreadableTriggers ? null : guiWords(triggers, new Set(textWords));
-  const importPaths = (imp?.files ?? []).map((f) => f.path);
+  const customWords = (c: { header?: string | null; texts: (string | null | undefined)[] } | null | undefined) => (c ? wordsOf([c.header ?? "", ...c.texts.map((t) => t ?? "")].join("\n")) : undefined);
+  // The saved script's and custom texts' words are kept with the files read; the open Trigger Editor's texts, and the
+  // script generated from its state (unless vJASS: the saved, compiled script holds more), are looked at afresh.
+  const savedScriptWords = await cached("words:script", async () => wordsOf(scriptUses(script)));
+  const savedCustomWords = await cached(`words:custom:${wtg}`, async () => customWords(savedRead?.custom) ?? new Set<string>());
+  const textWords = new Set(liveScript && !liveScript.vjass ? wordsOf(scriptUses(liveScript.text)) : savedScriptWords);
+  for (const w of (liveCustom ? customWords(liveCustom) : savedCustomWords) ?? []) textWords.add(w);
+  const words = scriptRead === null || unreadableTriggers ? null : guiWords(triggers, textWords);
+  const importPaths = liveImports ?? (imp?.files ?? []).map((f) => f.path);
   let importsUsed: Set<string> | null = null;
   if (importPaths.length) {
     try {
       const files = await cached(`imports-used:${importPaths.join("|")}`, () => usedImports(w3, importPaths));
-      const live = [JSON.stringify(objectData), JSON.stringify(sounds), JSON.stringify(triggers), ...texts];
+      const mentions = [JSON.stringify(objectData), JSON.stringify(sounds), JSON.stringify(triggers), ...texts, ...(liveScript ? [liveScript.text] : []), ...(liveCustom ? [JSON.stringify(liveCustom)] : [])];
       importsUsed = new Set(files);
-      for (const t of live) for (const p of mentionedPaths(t, importPaths.filter((x) => !importsUsed!.has(x)))) importsUsed.add(p);
+      for (const t of mentions) for (const p of mentionedPaths(t, importPaths.filter((x) => !importsUsed!.has(x)))) importsUsed.add(p);
       importsUsed = new Set([...importsUsed].map((p) => p.toLowerCase()));
     } catch { importsUsed = null; }
   }
@@ -461,7 +476,7 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
     units, doodads, kindOf, nameOf: (id) => names.get(id) ?? id, custom,
     regions: (lists?.regions as MapContents["regions"] | null | undefined) ?? savedRegions?.regions ?? [],
     cameras: (lists?.cameras as MapContents["cameras"] | null | undefined) ?? savedCameras?.cameras ?? [],
-    sounds, triggers, imports: (imp?.files ?? []).map((f) => f.path), objects: objectData,
+    sounds, triggers, imports: importPaths, objects: objectData,
     // Item drops of placed objects and the map's item tables and techtree name ids too.
     texts,
     uses: { words, imports: importPaths.length ? importsUsed : new Set() },

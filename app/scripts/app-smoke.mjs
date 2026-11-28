@@ -20088,7 +20088,56 @@ async function objectManagerLive(page, found) {
       for (const l of want) if (!got.includes(l)) fail(`Unused only doesn't list ${l} (it lists ${lit(got)})`);
       for (const l of not) if (got.includes(l)) fail(`Unused only lists ${l}, which something uses`);
       const tip = await page.evaluate(`document.querySelector(".om-filter")?.title ?? ""`);
-      if (!/Variables, regions and cameras/.test(tip) || !/Imports/.test(tip)) fail(`the filter's tooltip doesn't say what counts: ${lit(tip)}`);
+      if (!/Variables, regions and cameras/.test(tip) || !/Imports/.test(tip) || !/Unsaved changes count/.test(tip) || /counts as saved/.test(tip)) fail(`the filter's tooltip doesn't say what counts: ${lit(tip)}`);
+
+      // ---- Unsaved changes in the Import Manager, Map Properties and the Trigger Editor show without saving. ----
+      const summary = async () => (await run("w3.objectManager.summary")).r ?? [];
+      const unusedNow = async (label, present, why) => {
+        let got = [];
+        const ok = await until(why, async () => ((got = await unusedRows()).includes(label)) === present, 15000).then(() => true, () => false);
+        if (!ok) fail(`${why} (unused rows: ${lit(got)})`);
+      };
+      // An import taken off the list in the open Import Manager: no longer a row.
+      await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+      await until("the Import Manager", () => page.evaluate(`/war3map\\.imp/.test(w3.editors.activePath() ?? "")`), 20000).catch(() => fail("the Import Manager didn't open"));
+      await page.evaluate(`(() => { window.__omImpKept = { pick: w3.window.showWarning }; w3.window.showWarning = async (m, ...b) => b[0]; return true; })()`);
+      const rm = await run("w3.imports.removePath", "war3mapImported\\probe_free.blp");
+      if (rm.e) fail(`removing an import in the Import Manager: ${rm.e}`);
+      else {
+        await unusedNow("war3mapImported\\probe_free.blp", false, "after an import was removed in the open Import Manager the Object Manager still lists it as an unused import");
+        await run("workbench.undo");
+        await unusedNow("war3mapImported\\probe_free.blp", true, "after undoing the removal the Object Manager doesn't list the import again");
+      }
+      await page.evaluate(`(() => { if (window.__omImpKept) w3.window.showWarning = window.__omImpKept.pick; })()`);
+      // A map name typed in Map Properties (not saved): the Map Summary has it.
+      const nameBox = `(() => { const l = [...document.querySelectorAll(".map-info label.form-row")].find((x) => x.querySelector(".form-label")?.textContent === "Name"); return l?.querySelector("input, textarea"); })()`;
+      const typeName = (v) => page.evaluate(`(() => { const e = ${nameBox}; if (!e) return false; e.value = ${lit(v)}; e.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+      await page.evaluate(`w3.commands.execute("w3.mapInfo.open", "description")`);
+      await until("Map Properties' name box", async () => await page.evaluate(`${nameBox} != null`), 20000).catch(() => fail("Map Properties has no name box"));
+      const oldName = await page.evaluate(`${nameBox}?.value ?? ""`);
+      await typeName("Om Live Map Name");
+      if (!(await soon(() => page.evaluate(`w3.editors.isDirty("map/war3map.w3i.json")`)))) fail("typing the map name left Map Properties unchanged (the next checks need an unsaved change)");
+      if (!(await until("the name", async () => (await summary()).some(([a, b]) => a === "Map Name" && b === "Om Live Map Name"), 15000).then(() => true, () => false))) {
+        fail(`the Map Summary doesn't show the map name typed in Map Properties (unsaved): ${lit(await summary())}`);
+      }
+      await typeName(oldName);
+      if (!(await until("the old name", async () => !(await summary()).some(([a, b]) => a === "Map Name" && b === "Om Live Map Name"), 15000).then(() => true, () => false))) fail("after the name was typed back in Map Properties the Map Summary still has the other");
+      await k.save();
+      // A trigger's script typed to use one variable and no longer the other (Trigger Editor, not saved).
+      const original = "function Trig_Unused_Probe_Actions takes nothing returns nothing\n    set udg_UnusedProbeUsed = 1\n    call RemoveRect(gg_rct_Probe_Used)\nendfunction\n";
+      const typeScript = async (text) => {
+        await page.evaluate(`w3.commands.execute("w3.triggers.reveal", "Unused Probe")`);
+        await until("the trigger's code", () => page.evaluate(`document.querySelector("input.trig-name")?.value === "Unused Probe" && !!document.querySelector(".trig-code .cm-content")`), 20000).catch(() => fail("the Trigger Editor didn't show the Unused Probe trigger"));
+        await page.evaluate(`(() => { const v = document.querySelector(".trig-code .cm-content").cmTile.root.view; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: ${lit(text)} } }); })()`);
+      };
+      await typeScript("function Trig_Unused_Probe_Actions takes nothing returns nothing\n    set udg_UnusedProbeFree = 1\nendfunction\n");
+      await unusedNow("UnusedProbeFree", false, "a trigger script using a variable (unsaved) still leaves it listed as unused");
+      await unusedNow("UnusedProbeUsed", true, "a trigger script no longer using a variable (unsaved) doesn't list it as unused");
+      await unusedNow("Probe Used", true, "a trigger script no longer using a region (unsaved) doesn't list it as unused");
+      await typeScript(original);
+      await unusedNow("UnusedProbeFree", true, "after the trigger script was typed back the variable isn't unused again");
+      await unusedNow("UnusedProbeUsed", false, "after the trigger script was typed back the other variable is still unused");
+      await k.save();
       await page.evaluate(`(() => { const b = document.querySelector(".om-filter input"); if (b?.checked) b.click(); })()`);
     }
 
