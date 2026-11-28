@@ -13,7 +13,7 @@ import { BusyQueue } from "../../lib/busyqueue";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { FILTERS, nextSort, passes, sortRows, totals, typeOptions, type FilterValues, type RowFacts, type Sort, type SortKey } from "./view";
-import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, CUSTOM_PATH_FLAGS, entryCandidates, hasModeVersions, IMPORT_FOLDER, importPath, importRows, importTreePath, isJunkFile, kindOf, modeMove, newEntryFlags, pathForUse, projectPath, rowEntries, rowMoves, samePath, sidePathOf, SIDES, takenWithVersions, unlistedFiles, type ImportEntry, type ImportRow, type Side, type UseIn } from "../../lib/imports";
+import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, CUSTOM_PATH_FLAGS, entryCandidates, hasModeVersions, IMPORT_FOLDER, importPath, importRows, importTreePath, isMapFile, isJunkFile, kindOf, modeMove, newEntryFlags, pathForUse, projectPath, rowEntries, rowMoves, samePath, sidePathOf, SIDES, takenWithVersions, unlistedFiles, type ImportEntry, type ImportRow, type Side, type UseIn } from "../../lib/imports";
 import { bringsTextures, followingTextures, modelTextures, shownEntry, SIDE_NAME, SIDE_PREFER, versionsToAdd, versionToAdd } from "./versions";
 import type { FileInfo } from "../../extensions/api";
 import { decodeImage } from "../../lib/image/index.ts";
@@ -140,6 +140,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.imports.renamePath", async (path: string, to: string) => {
       if (typeof path !== "string" || typeof to !== "string" || !to.trim()) throw new Error("Name the import and its new path.");
       await withRow(w3, path, (view, row) => view.changePathOf(row, to));
+    }),
+    // The Explorer moved a file of map/ (project paths): when the import list holds it, Change path does the move (the
+    // entry and the file, one undo step, with the Update references question). "unlisted": not an import, nothing done.
+    w3.commands.register("w3.imports.moveFile", async (from: string, to: string): Promise<"moved" | "failed" | "unlisted"> => {
+      if (typeof from !== "string" || typeof to !== "string") throw new Error("Name the file and its new path.");
+      const { folder, doc } = await importFacts();
+      const arch = archivePath(from);
+      const listed = /^map\//i.test(from) && !isMapFile(arch) && doc.files.some((e) => samePath(classicPathOf(e.path), classicPathOf(arch)) || samePath(classicPathOf(`${folder}\\${e.path}`), classicPathOf(arch)));
+      if (!listed) return "unlisted";
+      await w3.commands.execute("w3.imports.open");
+      if (!openView?.isListOf(w3.workspace.project()?.root)) throw new Error("The Import Manager can't change this project's list.");
+      const view = openView;
+      const row = view.selectPath(archivePath(from));
+      return (await view.changePathOf(row, archivePath(to))) ? "moved" : "failed";
     }),
     w3.commands.register("w3.imports.removePath", async (path: string) => {
       if (typeof path !== "string" || !path) throw new Error("Name the import to remove.");

@@ -4541,6 +4541,104 @@ async function explorerRealFiles(page, found) {
   }
 }
 
+/** The Explorer's drag and drop: Ctrl+drag copies (name copy.ext on a clash), files dropped from the operating system
+ *  are written into the folder (into map/ with an import entry), and moving an import inside map/ goes through the
+ *  Import Manager's Change path: references follow on request, as one undo step. The OS drop is simulated: a "drop"
+ *  event with a DataTransfer holding File objects, fired at the row (the webview gives no disk path either). */
+async function explorerDrag(page, found) {
+  const fail = (what) => found.push(`explorer drag: ${what}`);
+  const k = await heightKit(page, "ExplorerDrag");
+  try {
+    const rows = () => page.evaluate(`[...document.querySelectorAll(".sidebar .tree-row")].map((r) => r.title.split(" — ")[0])`);
+    const paths = () => page.evaluate(`w3.workspace.files().map((f) => f.path)`);
+    const imports = async () => JSON.parse(await page.evaluate(`w3.workspace.readText("map/war3map.imp.json")`)).files.map((f) => f.path);
+    await page.evaluate(`(async () => {
+      await w3.workspace.writeText("map/war3mapImported/Ref.txt", "ref");
+      await w3.workspace.writeText("map/war3map.imp.json", ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 21, path: "war3mapImported\\Ref.txt" }] }))});
+      await w3.workspace.writeText("map/User.txt", "uses war3mapImported\\\\Ref.txt here");
+      await w3.workspace.writeText("docs/a.txt", "a");
+      await w3.workspace.writeText("docs/keep.txt", "k");
+      await w3.workspace.refresh();
+    })()`);
+    await settled(page);
+    if (!(await rows()).includes("map")) await page.evaluate(`document.querySelectorAll("button.activity")[0].click()`);
+    await until("docs listed", async () => (await rows()).includes("docs"), 10000);
+    const row = (path) => `[...document.querySelectorAll(".sidebar .tree-row")].find((x) => x.title.split(" — ")[0] === ${lit(path)})`;
+    await page.evaluate(`(() => { const r = ${row("docs")}; r?.dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
+    await until("docs/a.txt listed", async () => (await rows()).includes("docs/a.txt"), 10000);
+    // Drags a row onto another, as the browser does: dragstart on the source, drop on the target (ctrl for a copy).
+    const drag = (from, to, ctrl) => page.evaluate(`(() => {
+      const dt = new DataTransfer(), src = ${row(from)}, dst = ${to ? row(to) : `document.querySelector(".sidebar .tree")`};
+      if (!src || !dst) return false;
+      src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, ctrlKey: ${!!ctrl}, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, ctrlKey: ${!!ctrl}, dataTransfer: dt }));
+      src.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: dt }));
+      return true;
+    })()`);
+    await page.evaluate(`(() => { window.__errs = []; window.__warned = null; window.__warnAnswer = "Move"; window.__keptWarn = w3.window.showWarning; w3.window.showWarning = async (m) => { window.__warned = m; return window.__warnAnswer; }; window.__origErr = w3.window.showError; w3.window.showError = (m) => { window.__errs.push(m); }; })()`);
+    // 1. Ctrl+drag copies; a second one finds the name taken.
+    if (!(await drag("docs/a.txt", "map"))) return fail("no rows to drag");
+    await until("moved", async () => (await paths()).includes("map/a.txt"), 10000).catch(() => fail("control: a plain drag didn't move docs/a.txt into map/"));
+    await drag("map/a.txt", "docs", true);
+    await until("copied", async () => (await paths()).includes("docs/a.txt"), 10000).catch(() => fail("Ctrl+drag didn't copy"));
+    if (!(await paths()).includes("map/a.txt")) fail("Ctrl+drag moved instead of copying");
+    await drag("map/a.txt", "docs", true);
+    await until("a second copy", async () => (await paths()).includes("docs/a copy.txt"), 10000).catch(async () => fail(`a copy onto a taken name made ${lit((await paths()).filter((p) => p.startsWith("docs")))}, not docs/a copy.txt`));
+    if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
+    // A copy into map/ is on the import list (a plain move isn't: it only changes where the file is).
+    await drag("docs/keep.txt", "map", true);
+    await until("copy in map", async () => (await paths()).includes("map/keep.txt"), 10000).catch(() => fail("Ctrl+drag into map/ didn't copy"));
+    await until("its import entry", async () => (await imports()).some((p) => /keep\.txt$/i.test(p)), 10000).catch(async () => fail(`a file copied into map/ isn't on the import list: ${lit(await imports())}`));
+    if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
+    // 2. A drop from the operating system.
+    const osDrop = (target, names) => page.evaluate(`(() => {
+      const dt = new DataTransfer();
+      for (const n of ${lit(names)}) dt.items.add(new File([new TextEncoder().encode("from outside " + n)], n));
+      const dst = ${target ? row(target) : `document.querySelector(".sidebar .tree")`};
+      dst.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return true;
+    })()`);
+    await osDrop("docs", ["Outside.txt", "a.txt"]);
+    await until("os files in docs", async () => (await paths()).includes("docs/Outside.txt"), 10000).catch(async () => fail(`a file dropped from outside wasn't written (errors ${lit(await page.evaluate(`window.__errs`))}, types ${lit(await page.evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(["x"], "x.txt")); return [[...dt.types], dt.items.length, dt.files.length, typeof dt.items[0]?.webkitGetAsEntry]; })()`))})`));
+    if (!(await paths()).includes("docs/a copy 2.txt")) fail(`a dropped file with a taken name: ${lit((await paths()).filter((p) => p.startsWith("docs")))}`);
+    if ((await imports()).some((p) => /Outside/i.test(p))) fail("a file dropped outside map/ got an import entry");
+    if ((await page.evaluate(`w3.workspace.readText("docs/Outside.txt")`)) !== "from outside Outside.txt") fail("the dropped file's content is wrong");
+    await osDrop("map", ["Dropped.blp"]);
+    await until("os file in map", async () => (await paths()).includes("map/Dropped.blp"), 10000).catch(() => fail("a file dropped on map wasn't written"));
+    await until("its import entry", async () => (await imports()).some((p) => /Dropped\.blp$/i.test(p)), 10000).catch(async () => fail(`no import entry for the file dropped on map/: ${lit(await imports())}`));
+    // 3. Moving an import inside map/ goes through Change path; references follow, one undo step.
+    await page.evaluate(`(() => { window.__askedInfo = []; window.__keptInfo = w3.window.showInfo; w3.window.showInfo = async (m, ...a) => { window.__askedInfo.push(m); return a.includes("Update references") ? "Update references" : undefined; }; })()`);
+    await page.evaluate(`(() => { const r = ${row("map/war3mapImported")}; if (r && !${row("map/war3mapImported/Ref.txt")}) r.dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
+    await until("Ref.txt listed", async () => (await rows()).includes("map/war3mapImported/Ref.txt"), 10000);
+    await drag("map/war3mapImported/Ref.txt", "map");
+    await until("Ref.txt moved", async () => (await paths()).includes("map/Ref.txt"), 20000).catch(() => fail("the import wasn't moved inside map/"));
+    // The question comes after the move, once the references are looked for.
+    await until("the references question", () => page.evaluate(`window.__askedInfo.some((m) => /reference/i.test(m))`), 20000).catch(() => {});
+    await until("the reference updated", async () => !/war3mapImported/.test(await page.evaluate(`w3.workspace.readText("map/User.txt")`)), 20000).catch(() => {});
+    const asked = await page.evaluate(`window.__askedInfo`);
+    if (!asked.some((m) => /reference/i.test(m))) fail(`no question about references: ${lit(asked)}`);
+    if (!(await imports()).includes("Ref.txt")) fail(`the import entry didn't follow: ${lit(await imports())}`);
+    const user = await page.evaluate(`w3.workspace.readText("map/User.txt")`);
+    if (!/Ref\.txt here/.test(user) || /war3mapImported/.test(user)) fail(`the reference wasn't updated: ${lit(user)}`);
+    await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+    await settled(page);
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    await until("undo moves it back", async () => (await paths()).includes("map/war3mapImported/Ref.txt"), 20000).catch(() => fail("one undo didn't move the import back"));
+    if (!/war3mapImported/.test(await page.evaluate(`w3.workspace.readText("map/User.txt")`))) fail("one undo didn't restore the reference");
+    // A file that isn't an import: the old warning, nothing moves when it's declined.
+    await page.evaluate(`(() => { window.__warned = null; window.__warnAnswer = "Cancel"; })()`);
+    await drag("map/User.txt", "docs");
+    await until("the warning", () => page.evaluate(`!!window.__warned`), 10000).catch(() => fail("moving a non-import out of map/ didn't warn"));
+    if (!(await paths()).includes("map/User.txt")) fail("a declined move moved the file");
+    if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
+  } finally {
+    await page.evaluate(`(() => { if (window.__origErr) w3.window.showError = window.__origErr; if (window.__keptInfo) w3.window.showInfo = window.__keptInfo; if (window.__keptWarn) w3.window.showWarning = window.__keptWarn; delete window.__errs; delete window.__origErr; delete window.__keptInfo; delete window.__keptWarn; delete window.__warned; delete window.__warnAnswer; w3.editors.closeAll(); })()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** Hot exit: the unsaved changes of the text, object, trigger and terrain editors (a placed unit, a painted tile and a
  *  new region) are kept in build/unsaved/ and, after Studio goes without closing them (here: the tabs are dropped past
  *  the snapshots, as a crash leaves them), offered back, restored as unsaved changes and saved. A save or a close
@@ -21244,6 +21342,7 @@ async function run() {
         editorExtras,
         editorTabRaces: (p, f) => editorTabRaces(p, f, project),
         editorUndoStacks,
+        explorerDrag,
         explorerRealFiles,
         fastGameTransfer,
         flatProjectOpens,
@@ -21571,6 +21670,7 @@ const CHECKS = [
   [objectListSuffix, "object list suffix"],
   [objectPickerSuffix, "object picker suffix"],
   [triggerParamColorTools, "trigger parameter colour tools"],
+  [explorerDrag, "explorer drag"],
   [explorerRealFiles, "explorer real files"],
   [objectEditorMerge, "object editor merge"],
   [hotExit, "hot exit"],
