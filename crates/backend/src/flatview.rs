@@ -743,6 +743,14 @@ pub fn open_state(root: &str) -> CmdResult<Option<w3proj::terrain_open::State>> 
     w3proj::terrain_open::state(Path::new(root)).map_err(err)
 }
 
+/// "terrain_reach_doodads": of a partial load, the doodads outside it within `reach` world units of an open subterrain
+/// (`w3proj::terrain_open::reach_doodads`), as a flat `war3map.doo.json` text: what the derived files' open part needs
+/// besides the load. None for a flat project, everything open, or no doodads.
+pub fn reach_doodads(root: &str, reach: f64) -> CmdResult<Option<String>> {
+    let bytes = w3proj::terrain_open::reach_doodads_of(Path::new(root), reach).map_err(err)?;
+    bytes.map(|b| String::from_utf8(b).map_err(err)).transpose()
+}
+
 /// "terrain_set_open" (Open Subterrains…): opens `names` (every subterrain removes `build/open-subterrains.json`, the
 /// default); the new state. Refused for a flat project, no names, or a name the layout doesn't have.
 pub fn set_open(root: &str, names: &[String]) -> CmdResult<Option<w3proj::terrain_open::State>> {

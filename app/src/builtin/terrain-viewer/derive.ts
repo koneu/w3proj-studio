@@ -104,6 +104,26 @@ export async function updateMinimapIcons(w3: W3Api, t: Terrain, units: Placed[],
   }
 }
 
+/** How far beyond the open subterrains (world units, 16 tiles) a partial load's derived files take doodads from: past
+ *  the halo, which picks by position (2 corners), a doodad still reaches in by its pathing texture (the game's largest,
+ *  48 × 16 cells, about 810 from its middle) or its shadow (a model 1000 high at the default sun's 30 degrees, about
+ *  1750 long). Every doodad within it counts, whatever its type: their pathing and shadows are made anyway, and only
+ *  the open part's are kept. */
+export const REACH = 2048;
+
+/** The doodads and special doodads a partial load's derived files take besides the load's own (terrain_reach_doodads). */
+export interface ReachDoodads { doodads: Placed[]; specials: SpecialDoodad[] }
+
+/** The doodads outside a partial load within `REACH` of an open subterrain (crates/w3proj terrain_open.rs
+ *  reach_doodads): none for a flat project or with every subterrain open. Throws when they can't be read. */
+export async function reachDoodads(w3: W3Api, root: string): Promise<ReachDoodads> {
+  const text = await w3.backend.invoke<string | null>("terrain_reach_doodads", { root, reach: REACH });
+  if (text == null) return { doodads: [], specials: [] };
+  const doc = JSON.parse(text) as Record<string, unknown>;
+  if (!Array.isArray(doc.doodads)) throw new Error("the doodads near the open subterrains aren't a doodad file");
+  return { doodads: doc.doodads as Placed[], specials: specialsOf(doc) };
+}
+
 export interface DeriveSources {
   /** The terrain and doodads to derive from. */
   now: Terrain;
@@ -155,8 +175,24 @@ async function writeDerivedNow(w3: W3Api, s: DeriveSources) {
   const root = w3.workspace.project()?.root;
   const sources = root && !s.unsaved ? await w3.backend.invoke<Record<string, string>>("derived_sources", { root }).catch(() => null) : null;
   let failed = false;
+  // A partial load: the doodads that reach into the open part from beyond the halo (a large pathing texture, a long
+  // shadow) count too, in the shadows' before and after alike (they aren't edited here). Without them the open part's
+  // cells at the seam would lose their pathing and shadows, so pathing and shadows wait when they can't be read.
+  let reach: ReachDoodads = { doodads: [], specials: [] };
+  if (s.partial && root && (cfg<boolean>("pathing.regenerate") || cfg<boolean>("shadows.update"))) {
+    try {
+      reach = await reachDoodads(w3, root);
+    } catch (e) {
+      w3.window.showError(`Pathing (war3map.wpm) and shadows (war3map.shd) weren't updated: the doodads near the open subterrains couldn't be read (${errorText(e)}).`);
+      return;
+    }
+    if (gone()) return;
+  }
+  const doodads = reach.doodads.length ? [...s.doodads, ...reach.doodads] : s.doodads;
+  const baseDoodads = reach.doodads.length ? [...s.baseDoodads, ...reach.doodads] : s.baseDoodads;
+  const specials = reach.specials.length ? [...s.specials, ...reach.specials] : s.specials;
   if (cfg<boolean>("pathing.regenerate")) try {
-    const { wpm: made, missing, fellBack } = await buildPathingMap(w3, s.now, s.doodads, s.read, cfg<number>("pathing.deepWater"), s.specials);
+    const { wpm: made, missing, fellBack } = await buildPathingMap(w3, s.now, doodads, s.read, cfg<number>("pathing.deepWater"), specials);
     await s.filterPathing(made);
     // A partial load: outside the open subterrains the stored cells stay (absent is made whole; unreadable throws).
     const listed = s.partial && w3.workspace.files().some((f) => f.path.toLowerCase() === "map/war3map.wpm");
@@ -180,10 +216,10 @@ async function writeDerivedNow(w3: W3Api, s: DeriveSources) {
     const statsBefore: ShadowStats = { wanted: 0, unreadable: 0, failed: failedModels };
     const statsAfter: ShadowStats = { wanted: 0, unreadable: 0, failed: failedModels };
     // The special doodads aren't edited: the same for both.
-    const specials = await readSpecialShadows(w3, s.specials, s.skins, s.read);
-    const before = await predictShadows(s.baseTerrain, s.baseDoodads, s.skins, s.baseOf, s.read, sun, undefined, () => graphicsMode(w3), statsBefore, specials);
-    const after = await predictShadows(s.now, s.doodads, s.skins, s.baseOf, s.read, sun, undefined, () => graphicsMode(w3), statsAfter, specials);
-    const verdicts = [shadowVerdict(statsBefore, s.baseDoodads.length, doodadTypes(s.skins)), shadowVerdict(statsAfter, s.doodads.length, doodadTypes(s.skins))];
+    const specialCasts = await readSpecialShadows(w3, specials, s.skins, s.read);
+    const before = await predictShadows(s.baseTerrain, baseDoodads, s.skins, s.baseOf, s.read, sun, undefined, () => graphicsMode(w3), statsBefore, specialCasts);
+    const after = await predictShadows(s.now, doodads, s.skins, s.baseOf, s.read, sun, undefined, () => graphicsMode(w3), statsAfter, specialCasts);
+    const verdicts = [shadowVerdict(statsBefore, baseDoodads.length, doodadTypes(s.skins)), shadowVerdict(statsAfter, doodads.length, doodadTypes(s.skins))];
     const refused = verdicts.find((v) => !v.write);
     if (refused) {
       // The stored file stays as it is: an update from unreadable models would take the baked doodad shadows out.

@@ -12,8 +12,8 @@
       "title": "vJASS (JassHelper)",
       "properties": {
         "vjass.jassHelper": { "type": "string", "scope": "user", "default": "", "description": "jasshelper.exe to use. Empty: the one in the game folder (game.installDir\\_retail_\\x86_64\\JassHelper)." },
-        "vjass.debug": { "type": "boolean", "default": false, "description": "Debug mode (--debug): keeps debug statements and adds checks, like the World Editor's JassHelper > Enable debug mode." },
-        "vjass.optimize": { "type": "boolean", "default": true, "description": "Optimizer (off: --nooptimize), like the World Editor's JassHelper > Enable optimizer." },
+        "vjass.debug": { "type": "boolean", "default": false, "description": "Debug mode (--debug) on every compile: keeps debug statements and adds checks. The map's own JassHelper > Enable debug mode doesn't do this: the World Editor's JassHelper drops them with it on too." },
+        "vjass.optimize": { "type": "boolean", "default": true, "description": "Optimizer (off: --nooptimize, no inlining) on every compile. The map's own JassHelper > Enable optimizer doesn't switch it: the World Editor's JassHelper inlines with it off too." },
         "vjass.timeout": { "type": "number", "default": 60, "description": "Seconds JassHelper may go without progress before it is ended and the compile fails (at least 5)." }
       }
     }

@@ -44,7 +44,7 @@ import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type Random
 import { DEFAULT_EXPORT, exportMinimap, exportPicture, type ExportOptions, type ExportSource } from "./minimapexport";
 import { MINIMAP_SIZE, minimapFrame } from "./minimap";
 import { MinimapPanel, viewOutline } from "./minimappanel";
-import { buildMinimap, clearTileColors, iconKinds, minimapBase, minimapIconImage, minimapSettings } from "./minimapgen";
+import { buildMinimap, clearTileColors, iconKinds, minimapBase, minimapIconImage, minimapSettings, partialPicture } from "./minimapgen";
 import { openGroups } from "./opengroups";
 import { askNewMap, createMap, loadTilesets, mapChoices, playableOf, type NewMapPreset } from "./newmap";
 import { compileExpr, compileFilter, evalFor, type ObjVars } from "./massedit";
@@ -6944,8 +6944,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const rf = (p: string) => readFile(w3, doc, p);
           // Copies: the picture is of the moment it was asked for, whatever is edited while it is drawn.
           const doodads = [...(dooFile?.list ?? [])], units = [...(unitsFile?.list ?? [])];
+          const base = await minimapBase(w3, terrain, doodads, rf);
+          // A partial load: outside the open subterrains the stored minimap and its icons (the editor has the
+          // closed ones default-filled); the open part from the editor's state, so its edits show.
+          const mask = partial;
+          const open = (x: number, y: number) => editableAt(mask, terrain.offsetX, terrain.offsetY, x, y);
           return {
-            base: await minimapBase(w3, terrain, doodads, rf),
+            base,
+            ...(mask ? { partial: await partialPicture(w3, terrain, base.margins, open) } : {}),
             terrain, units,
             pathing: () => handle.pathing({ filtered: true }),
             // The Region Editor's, unsaved edits included, as the Regions layer draws them.
@@ -7120,6 +7126,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             notifyGroups({ terrain: true, objects: false } as Edit);
             void replanCliffs();
             renderer.terrainChanged();
+            // The minimap panel drew the ground as it was (an AI tool's paint showed only after a reopen).
+            minimapPanelSoon();
             redraw();
             return true;
           }

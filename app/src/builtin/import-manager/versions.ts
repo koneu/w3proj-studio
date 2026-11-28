@@ -2,7 +2,7 @@
 // `<path>`): which version a row can still get, which file of a row is shown in a mode, and the textures a model added
 // for one mode brings along from next to it on disk. Pure, so tests need no app.
 
-import { newEntryFlags, sidePathOf, type ImportEntry, type ImportRow, type Side } from "../../lib/imports";
+import { newEntryFlags, ownNames, sidePathOf, type ImportEntry, type ImportRow, type Side } from "../../lib/imports";
 import { parseModel } from "../../lib/model/mdl";
 
 /** What a side is called in the Import Manager. */
@@ -63,10 +63,11 @@ export function modelTextures(bytes: Uint8Array): { path: string; replaceableId:
 
 /** The textures of a model (`textures` as the model names them) to bring along with it: the colour textures (not
  *  replaceable, not empty) that lie next to it on disk (`exists`, first of textureSpots) and whose path in the map
- *  (`target`: the mode's path of the texture) isn't taken. One per texture path; in the model's order. */
+ *  (`target`: the mode's path of the texture) isn't taken, and that the map doesn't hold already (`held`, textureHeld).
+ *  One per texture path; in the model's order. */
 export async function followingTextures(
   dir: string, textures: { path: string; replaceableId: number }[], target: (archive: string) => string,
-  exists: (file: string) => Promise<boolean>, taken: (archive: string) => boolean,
+  exists: (file: string) => Promise<boolean>, taken: (archive: string) => boolean, held?: (texture: string) => boolean,
 ): Promise<{ file: string; archive: string }[]> {
   const out: { file: string; archive: string }[] = [];
   const seen = new Set<string>();
@@ -75,12 +76,48 @@ export async function followingTextures(
     const key = t.path.replace(/\//g, "\\").toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    // The map already has it for the model's mode: satisfied, nothing to offer from disk.
+    if (held?.(t.path)) continue;
     for (const spot of textureSpots(dir, t.path)) {
       if (!(await exists(spot.file))) continue;
       const archive = target(spot.archive);
       if (!taken(archive)) out.push({ file: spot.file, archive });
       break;
     }
+  }
+  return out;
+}
+
+/** The graphics mode (modeNames) a side's model is read in. */
+const SIDE_MODE: Record<Side, string> = { classic: "sd", reforged: "hd", de: "de" };
+
+/** Whether the map already holds a texture a model of `side` names, as that side's mode would read it (`taken`: an
+ *  archive path the map has, as list entry or file): the texture's own version for the mode, else the plain one, and
+ *  for a .blp/.tif/.tga name the .dds the game reads instead. A model whose textures the map holds is satisfied: its
+ *  textures aren't offered from disk (and no second copy goes below `_HD.w3mod\` beside a plain one). */
+export function textureHeld(texture: string, side: Side, taken: (archive: string) => boolean): boolean {
+  const name = texture.replace(/\//g, "\\");
+  const variants = /\.(blp|tif|tga)$/i.test(name) ? [name, name.replace(/\.\w+$/, ".dds")] : [name];
+  return ownNames(variants, SIDE_MODE[side]).some((n) => taken(n));
+}
+
+/** The textures a model names (`textures` as parseModel lists them) that sit in the model's own folder (`fromPlain`, the
+ *  model's plain path) and that the import list holds (`rowOf`: the row of a plain path, also under another extension),
+ *  with the path each gets when the model moves to `toPlain`: the same name in the model's new folder (`to`: its file's, `renamed`: as the model names it from then on, `named`: as it names it now). One per row;
+ *  nothing when the folder stays. Textures elsewhere stay where they are. */
+export function texturesToMove(textures: { path: string; replaceableId: number }[], fromPlain: string, toPlain: string,
+  rowOf: (plain: string) => ImportRow | undefined): { row: ImportRow; to: string; named: string; renamed: string }[] {
+  const dirOf = (p: string) => p.replace(/\//g, "\\").replace(/[^\\]*$/, "");
+  const fromDir = dirOf(fromPlain), toDir = dirOf(toPlain);
+  if (fromDir.toLowerCase() === toDir.toLowerCase()) return [];
+  const out: { row: ImportRow; to: string; named: string; renamed: string }[] = [];
+  for (const t of textures) {
+    if (t.replaceableId || !t.path) continue;
+    const name = t.path.replace(/\//g, "\\");
+    if (dirOf(name).toLowerCase() !== fromDir.toLowerCase()) continue;
+    const row = rowOf(name) ?? (/\.(blp|tif|tga)$/i.test(name) ? rowOf(name.replace(/\.\w+$/, ".dds")) : undefined);
+    if (!row || out.some((o) => o.row.key === row.key)) continue;
+    out.push({ row, to: `${toDir}${row.path.replace(/^.*\\/, "")}`, named: name, renamed: `${toDir}${name.replace(/^.*\\/, "")}` });
   }
   return out;
 }
