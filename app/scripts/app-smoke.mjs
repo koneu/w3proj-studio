@@ -1583,7 +1583,7 @@ async function terrainMap(page, name) {
 }
 
 /** An AI tool's edit that adds a ground tile is taken by the open terrain editor in place, as its other edits are; a map
- *  size change opens the editor again, with the camera and the selected object as they were. */
+ *  size change makes the editor again in its tab, with the camera and the selected object as they were. */
 async function tilesInPlace(page, found) {
   try {
   const fail = (what) => found.push(`terrain in place: ${what}`);
@@ -1600,7 +1600,7 @@ async function tilesInPlace(page, found) {
     if (live !== k.ground().join(" ")) fail(`the editor's tile list is ${live}, the map's ${k.ground().join(" ")}`);
     if (!(await page.evaluate(`!window.__smokeEd.host.isConnected ? false : true`))) fail("the editor taken in place isn't on screen");
 
-    // Another size: the editor opens again. The selected unit and the camera stay.
+    // Another size: the editor is made again (in its tab). The selected unit and the camera stay.
     await k.tool("place_objects", { objects: [{ id: "hfoo", x: 256, y: 256, player: 1 }], ignoreRoom: true });
     await k.tool("save_project");
     await page.evaluate(`w3.commands.execute("w3.terrain.showPoint", 256, 256, { id: "hfoo" })`);
@@ -1707,6 +1707,30 @@ async function tileCleanup(page, found) {
     if (err) fail(`Remove Unused Ground Tiles: ${err}`);
     await k.save();
     if (k.ground().join(" ") !== used.join(" ")) fail(`the command left ${k.ground().join(" ")}`);
+
+    // The AI tool clean_up_tiles: a dry run says what goes and changes nothing; the edit does it; undo_last_edit takes it
+    // back. The tile list is full again first (the command undone and saved).
+    await k.undo();
+    await k.save();
+    if (k.ground().join(" ") !== full.join(" ")) { fail(`undoing the command didn't bring the tiles back (control): ${k.ground().join(" ")}`); return; }
+    const cliffLine = () => /^cliffs(.*)$/m.exec(readFileSync(k.w3e, "utf8"))?.[1].trim().split(" ").filter(Boolean) ?? [];
+    const fileBefore = readFileSync(k.w3e, "utf8"), cliffsBefore = cliffLine();
+    const dry = JSON.parse(await k.tool("clean_up_tiles", { dryRun: true }));
+    if (readFileSync(k.w3e, "utf8") !== fileBefore) fail("clean_up_tiles with dryRun changed war3map.w3e.txt");
+    const unused = full.filter((t) => !used.includes(t));
+    if (lit(dry?.removedTiles) !== lit(unused) || lit(dry?.groundTiles) !== lit(used)) fail(`clean_up_tiles dryRun: ${lit(dry)}, the unused tiles are ${unused.join(" ")}`);
+    const done = JSON.parse(await k.tool("clean_up_tiles", {}));
+    await until("the cleaned-up list on disk", () => k.ground().join(" ") === used.join(" "), 10000).catch(() => fail(`clean_up_tiles left ${k.ground().join(" ")}, the map uses ${used.join(" ")}`));
+    if (lit(done?.removedTiles) !== lit(dry?.removedTiles) || lit(done?.removedCliffTypes) !== lit(dry?.removedCliffTypes)) fail(`clean_up_tiles did ${lit(done)}, its dry run said ${lit(dry)}`);
+    if (lit(cliffLine()) !== lit(done?.cliffTypes) || lit(done?.cliffTypes) !== lit(dry?.cliffTypes)) fail(`the cliff list is ${cliffLine().join(" ")} on disk, the tool says ${lit(done?.cliffTypes)}, its dry run ${lit(dry?.cliffTypes)}`);
+    // The removed tiles' cliff types go with them (applyTileList), then those nothing uses: none is left, all were there.
+    if (!(done?.removedCliffTypes ?? []).every((c) => cliffsBefore.includes(c) && !cliffLine().includes(c))) fail(`the cliff list went from ${cliffsBefore.join(" ")} to ${cliffLine().join(" ")}, removing ${lit(done?.removedCliffTypes)}`);
+    await until("the editor's list", async () => (await page.evaluate(`window.__smokeEd.terrain.groundTiles.join(" ")`)) === used.join(" "), 10000)
+      .catch(async () => fail(`the terrain editor shows ${await page.evaluate(`window.__smokeEd.terrain.groundTiles.join(" ")`)} after clean_up_tiles`));
+    const again = JSON.parse(await k.tool("clean_up_tiles", { dryRun: true }));
+    if (again?.removedTiles?.length || again?.removedCliffTypes?.length) fail(`a second clean-up would still remove ${lit(again)}`);
+    await k.tool("undo_last_edit");
+    await until("the undone clean-up", () => readFileSync(k.w3e, "utf8") === fileBefore, 10000).catch(() => fail(`undo_last_edit didn't put war3map.w3e.txt back: ground ${k.ground().join(" ")}, cliffs ${cliffLine().join(" ")}`));
   } finally {
     await page.evaluate(`w3.editors.close("w3:terrain-settings")`).catch(() => {});
     await k.done();
@@ -7502,11 +7526,15 @@ async function resizeUndoChecks(page, found) {
   };
   const differ = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k));
   const size = () => { const w3e = readMapFile(join(root, "map", "war3map.w3e.txt"), "utf8"); return w3e.length; };
-  /** The editor on the file is open again and drawn. The one seen last is marked: a stage without the mark is the
-   *  editor opened since (each resize, undo and redo closes the editor and opens it again). */
-  const markEditor = () => page.evaluate(`(() => { const s = document.querySelector(".model-stage"); if (s) s.dataset.smokeSeen = "1"; })()`);
-  const editorUp = async () => {
-    await until("the editor to open again", () => page.evaluate(`(() => { const s = document.querySelector(".model-stage"); return w3.editors.activePath() === "map/war3map.w3e.txt" && !!s && !s.dataset.smokeSeen && !!s.querySelector("canvas") && !!document.querySelector(".terrain-tab"); })()`), 30000);
+  /** The editor on the file is made again and drawn. The one seen last is marked: a stage without the mark is the
+   *  editor made since (each resize, undo and redo makes it again in its tab). Its tab's pane is marked too: each one
+   *  must be made in the same tab, not in a tab closed and opened again. `front`: the tab in front afterwards (the Map
+   *  Size tab stays in front after its Apply); the terrain editor is brought forward after that for the keys. */
+  const markEditor = () => page.evaluate(`(() => { const s = document.querySelector(".model-stage"); if (s) { s.dataset.smokeSeen = "1"; s.closest(".editor-pane").dataset.smokePane = "1"; } })()`);
+  const editorUp = async (front = "map/war3map.w3e.txt") => {
+    await until("the editor to be made again", () => page.evaluate(`(() => { const s = document.querySelector(".model-stage"); return w3.editors.activePath() === ${lit(front)} && !!s && !s.dataset.smokeSeen && !!s.querySelector("canvas") && !!document.querySelector(".terrain-tab"); })()`), 30000);
+    if (!(await page.evaluate(`document.querySelector(".model-stage").closest(".editor-pane").dataset.smokePane === "1"`))) fail("the terrain editor's tab was closed and opened again (its pane lost the mark), not made again in place");
+    if (front !== "map/war3map.w3e.txt") await page.evaluate(`w3.editors.open("map/war3map.w3e.txt", "w3.terrainViewer")`);
     await settled(page);
     await markEditor();
   };
@@ -7589,7 +7617,7 @@ async function resizeUndoChecks(page, found) {
   const question = await page.evaluate(`window.__warned[0] ?? ""`);
   if (!/Shrink the map\? This removes 3072 tiles of terrain .* and 1 object /.test(question)) fail(`the shrink asked "${question}"`);
   if (!/checkpoint/.test(question) || !/Ctrl\+Z/.test(question)) fail(`the shrink question doesn't say how it is taken back: "${question}"`);
-  await editorUp();
+  await editorUp("w3:terrain-mapsize");
   const shrunk = await settledState();
   if (doodadIds().includes("LPwb")) fail("the shrink didn't remove the doodad outside (control)");
   if (!differ(grown, shrunk).includes("war3map.doo.json")) fail("the shrink didn't change the doodads (control)");
@@ -7616,7 +7644,7 @@ async function resizeUndoChecks(page, found) {
   await run("w3.terrainMapSize.edit");
   await until("the Map Size tab shown", () => page.evaluate(`!!document.querySelector(".mapsize-buttons button.primary")?.offsetParent`), 10000);
   await hands.click(".mapsize-buttons button.primary");
-  await editorUp();
+  await editorUp("w3:terrain-mapsize");
   const raced = await settledState();
   await page.evaluate(`window.__warned.length = 0`);
   await ctrl("z", "KeyZ", 90, false);
@@ -21727,14 +21755,40 @@ async function mapSizeUi(page, found) {
     if (before.tiles[0] !== 64 || before.wpm[0] !== 256 || before.wpm[1] !== 256) return fail(`a new 64 x 64 map is ${lit(before)} (control)`);
     // The question before a resize is answered "Apply" (put back by the finally).
     await page.evaluate(`(() => { window.__sizeAsk = w3.window.showWarning; w3.window.showWarning = async () => "Apply"; })()`);
+    // The terrain editor's tab, in front now, is marked (its pane, its tab, its drawn stage): made again in place, the tab
+    // and pane keep the mark and the stage inside is a new one; closed and opened again, the mark would be gone.
+    const TERRAIN_TAB = `document.querySelector(".tab[data-smoke-kept]")`;
+    const tabs = () => page.evaluate(`[...document.querySelectorAll(".tab")].map((t) => t.title)`);
+    const marked = await page.evaluate(`(() => {
+      const stage = document.querySelector(".editor-pane:not([hidden]) .model-stage"), pane = stage?.closest(".editor-pane"), tab = document.querySelector(".tab.active");
+      if (w3.editors.activePath() !== "map/war3map.w3e.txt" || !stage || !pane || !tab) return false;
+      stage.dataset.smokeOld = "1"; pane.dataset.smokeKept = "1"; tab.dataset.smokeKept = "1";
+      return true;
+    })()`);
+    if (!marked) return fail(`the terrain editor's tab wasn't found to mark (control; in front: ${await page.evaluate(`w3.editors.activePath()`)})`);
     await page.evaluate(`w3.commands.execute("w3.terrainMapSize.edit")`);
     await until("the Map Size tab", () => page.evaluate(`document.querySelectorAll(".mapsize-num").length > 1`), 10000);
     await page.evaluate(`(() => { const i = document.querySelectorAll(".mapsize-num")[0]; i.value = "32"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
     await settled(page);
+    const tabsBefore = await tabs();
+    const nowText = () => page.evaluate(`document.querySelector(".mapsize-info")?.textContent ?? ""`);
+    if (!/^Now 64 × 64 tiles/.test(await nowText())) fail(`the Map Size tab says "${await nowText()}" before (control)`);
     await hands.click(".mapsize-buttons button.primary");
     const grew = await soon(async () => { await settled(page); const s = size(); return s.tiles[0] * s.tiles[1] > 64 * 64; }, 30000);
     if (!grew) return fail(`Apply left the map at ${lit(size())}`);
     await settled(page);
+    // The editor made again in its tab: a new stage with its canvas inside the marked pane, the Map Size tab still in front.
+    const inPlace = () => page.evaluate(`(() => {
+      const pane = document.querySelector(".editor-pane[data-smoke-kept]"), stage = pane?.querySelector(".model-stage");
+      return { pane: !!pane, newStage: !!stage && !stage.dataset.smokeOld && !!stage.querySelector("canvas"), oldStage: !!document.querySelector(".model-stage[data-smoke-old]"), tab: !!${TERRAIN_TAB}?.dataset.smokeKept, active: w3.editors.activePath() };
+    })()`);
+    await until("the terrain editor made again", async () => (await inPlace()).newStage, 30000).catch(() => {});
+    const kept = await inPlace();
+    if (!kept.pane || !kept.tab) fail(`the resize closed the terrain editor's tab and opened a new one (the marked pane ${kept.pane ? "is" : "isn't"} there, the marked tab ${kept.tab ? "is" : "isn't"})`);
+    else if (!kept.newStage || kept.oldStage) fail(`the terrain editor wasn't made again in its tab: ${lit(kept)}`);
+    if (kept.active !== "w3:terrain-mapsize") fail(`after Apply the tab in front is ${kept.active}, not the Map Size tab it was applied in`);
+    if (lit(await tabs()) !== lit(tabsBefore)) fail(`the tabs were ${lit(tabsBefore)} and are ${lit(await tabs())} after the resize`);
+    await until("the Map Size tab on the new size", async () => /^Now 96 × 64 tiles/.test(await nowText()), 10000).catch(async () => fail(`the Map Size tab says "${await nowText()}" after the resize, not the new size (its panel isn't the new editor's)`));
     const after = size();
     const area = after.tiles[0] * after.tiles[1];
     if (area !== 96 * 64) fail(`+32 tiles on one side made ${after.tiles.join(" x ")} tiles, wanted 96 x 64 on one of the axes`);

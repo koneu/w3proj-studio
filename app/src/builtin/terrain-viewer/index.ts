@@ -36,6 +36,8 @@ import { parseIni, parseSlk } from "../../lib/formats/text";
 import { loadKind } from "../../lib/objects/metadata";
 import { entryIds, renamedEntry } from "../../lib/terrain/entryids";
 import { cliffList, defaultCliffToAdd, planCliffs, weDefaultCliffType, type CliffType } from "./cliffs";
+import { inPlaceProvider, type InPlaceHost } from "./inplace";
+import { cleanUpTiles, type TileCleanup } from "./cleantiles";
 import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, unusedTiles } from "./tilecleanup";
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
 import { loadSkins, ObjectLoader, objectsInRect, placement, readTypeModel, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type Placed, type Skin, type Stray } from "./objects";
@@ -411,6 +413,24 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.terrain.dropRebuild", () => {
       rebuilds.drop();
     }),
+    // Not in the manifest: Map Size's undo and redo. `write` rewrites the map's files and resolves with what it did, or
+    // null when it wrote nothing (no step, or the answer was no). The terrain editor of `path` holds still meanwhile
+    // (supersede) and is made again in its tab afterwards, or opened when none is. After a failure it is made again too:
+    // what was written is unknown, and nothing of it was unsaved (the callers refuse unsaved documents).
+    w3.commands.register("w3.terrain.rewriteInPlace", async (path: string, write: () => Promise<unknown>) => {
+      const editor = editorOf(path);
+      const release = editor ? await editor.supersede() : null;
+      let r: unknown;
+      try {
+        r = await write();
+      } catch (e) {
+        if (editor) await rebuildEditor(path).catch(() => {});
+        throw e;
+      }
+      if (r === null || r === undefined) { release?.(); return null; }
+      await rebuildEditor(path);
+      return r;
+    }),
   );
 
   interface OpenedEditor {
@@ -432,9 +452,22 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     /** Map Size inside the resize lock already held (handle.resizeMap takes it): for the editor a partial one reopened
      *  on the whole map to resize it (resizeAllOpen). */
     resizeHeld: (change: Sides, complements: Sides) => Promise<{ removed: number }>;
+    /** Holds the editor still while something else rewrites the map's files (Map Size's undo and redo): it saves,
+     *  derives and takes file changes no more, as during its own resize. A save of it still running ends first. The
+     *  result gives it back (when nothing was written after all). */
+    supersede: () => Promise<() => void>;
   }
   /** The open terrain editors by document path: a game map's read-only one is another entry. */
   const openedBy = new Map<string, OpenedEditor>();
+  /** The terrain editors' tabs by document path, whose editor a resize makes again in place (inplace.ts). */
+  const inPlace = new Map<string, InPlaceHost>();
+  /** The map's files were rewritten at another size: the editor of `path` is made again in its tab, or opened when none
+   *  is (as before a resize, which opened it). */
+  const rebuildEditor = async (path: string) => {
+    const host = inPlace.get(path);
+    if (host && !host.disposed) await host.rebuild();
+    else await w3.editors.open(path, "w3.terrainViewer");
+  };
   /** The graphics mode set (game.graphicsMode): the art a terrain editor reads when it opens. */
   const artMode = () => w3.settings.get<string>("game.graphicsMode") ?? "hd";
   /** Another graphics mode was chosen: a terrain editor shows the art of the one it opened with (models, ground,
@@ -951,6 +984,48 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await handle.setMapTileset(set.id);
       await w3.editors.saveAll();
       return { ...plan, groundTiles: t.groundTiles };
+    }),
+    w3.mcp.registerTool("clean_up_tiles", async ({ tiles, cliffs, replace, dryRun }) => {
+      for (const [name, v] of [["tiles", tiles], ["cliffs", cliffs], ["dryRun", dryRun]] as const) {
+        if (v !== undefined && typeof v !== "boolean") throw new Error(`${name} must be true or false.`);
+      }
+      if (replace !== undefined && (typeof replace !== "object" || replace === null || Array.isArray(replace) || !Object.values(replace).every((v) => typeof v === "string"))) {
+        throw new Error("replace must name ground tiles, like {\"Lgrs\": \"Ldrt\"}: Lgrs goes, its corners and cliffs get Ldrt.");
+      }
+      requireProject(w3);
+      const path = projectTerrain(w3);
+      if (!path) throw new Error("This project has no war3map.w3e.");
+      if (!isTerrainText(path)) throw new Error("This project keeps its terrain raw, so it can't be edited here.");
+      // A dry run only reads; the change itself is refused on a lost view, read-only and with subterrains closed.
+      const { handle, locked } = await liveEditor("read");
+      // The game's cliff types: which ground tile each belongs to (the art fields aren't needed here).
+      const types = new Map<string, CliffType>((await cliffKinds()).map((k) => [k.cliffID, { cliffID: k.cliffID, groundTile: k.groundTile, cliffModelDir: "", rampModelDir: "", texDir: "", texFile: "" }]));
+      const own = new Map((await handle.tilesets().catch(() => [])).map((s) => [s.id, s.tiles] as const));
+      const opts = { tiles: tiles !== false, cliffs: cliffs !== false, replace: new Map(Object.entries((replace ?? {}) as Record<string, string>)) };
+      const plan = (t: Terrain) => cleanUpTiles(t, types, opts, own.get(t.tileset));
+      // As saved: the change is made on the file (and refused while the editor has unsaved edits).
+      if (dryRun === true) return { ...plan(parseW3e(w3eFromText(await w3.workspace.readText(path)))), dryRun: true };
+      refuseLostView(path);
+      if (locked) throw new Error(locked);
+      if (handle.partial) throw new Error(PARTIAL_PALETTE);
+      const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
+      let done: TileCleanup | null = null, before: RebuildFrom | null = null;
+      const changed = await edits.edit("Clean up ground tiles and cliff types", async (read) => {
+        const text = await read(path);
+        if (text === null) throw new Error("This project has no war3map.w3e.");
+        const bytes = w3eFromText(text), terrain = parseW3e(bytes);
+        done = plan(terrain);
+        if (!done.removedTiles.length && !done.removedCliffTypes.length) return [];
+        const doo = await read("map/war3map.doo.json");
+        before = { terrain: parseW3e(bytes), doodads: doo === null ? [] : ((JSON.parse(doo) as { doodads?: Placed[] }).doodads ?? []) };
+        // With the flag 0 the tileset's own list, and the cliffs' ground tiles, as the World Editor's save writes it.
+        return [{ path, text: w3eToText(writeW3e(savedTerrain(terrain, own.get(terrain.tileset), cliffGroundInUse(terrain, types)))) }];
+      }, async () => {
+        // A replaced tile can change pathing (a tile's own flags) and the minimap's colours.
+        const from = before;
+        if (from) rebuildSoon(() => from);
+      });
+      return { ...done!, changed, undo: "undo_last_edit takes it back." };
     }),
     w3.mcp.registerTool("resize_map", async ({ left, right, bottom, top, border, dryRun }) => {
       const side = (n: unknown) => (n === undefined ? 0 : n);
@@ -1942,7 +2017,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await w3.editors.open(ITEM_DROPS_DOC, "w3.itemDrops");
     }),
 
-    w3.editors.registerProvider("w3.terrainViewer", {
+    // A map resize makes the editor again inside its tab (inplace.ts): the tab and its instance stay.
+    w3.editors.registerProvider("w3.terrainViewer", inPlaceProvider(inPlace, {
       async resolve(el, doc) {
         let terrain: Terrain;
         /** The terrain as last saved: the baseline for updating shadows. */
@@ -5011,13 +5087,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             return whole.resizeHeld(change, complements);
           });
         };
-        /** Set when a resize starts writing the map's files: from then on this editor holds the old map, and is closed and
-         *  opened again on the new one (resizeLocked). It saves nothing, takes no destructable flags or file changes and
-         *  derives nothing meanwhile: a save of its old terrain landing among the resize's writes put the old size back
+        /** Set when a resize starts writing the map's files: from then on this editor holds the old map, and is made
+         *  again on the new one in its tab (resizeLocked, inplace.ts; record.supersede for Map Size's undo and redo). It
+         *  saves nothing, takes no destructable flags or file changes and derives nothing meanwhile: a save of its old terrain landing among the resize's writes put the old size back
          *  over the new one (on a split terrain the resize then failed on the pathing overrides' size and was rolled back;
          *  on a flat one the terrain stayed old under a resized w3i). */
         let superseded = false;
-        const SUPERSEDED = "The map is being resized: this terrain editor opens again on the new size, then saves.";
+        const SUPERSEDED = "The map is being resized: this terrain editor is made again on the new size, then saves.";
         /** The files a resize rewrites that are in the project but can't be read (absent ones are fine). */
         const resizeReadProblems = async (): Promise<string[]> => {
           const out: string[] = [];
@@ -5070,10 +5146,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // waiting for it finds the editor of the new files, not this one closing.
           const reopen = async () => {
             try {
-              await w3.editors.close(doc.path);
               // A rebuild still planned is for the terrain this editor had.
               await w3.commands.execute("w3.terrain.dropRebuild").catch(() => {});
-              await w3.editors.open(doc.path, "w3.terrainViewer");
+              // Made again in its tab (inplace.ts), which stays where it is and in front or not as it was.
+              await rebuildEditor(doc.path);
             } catch (e) {
               void w3.window.showError(`The terrain editor couldn't be opened again: ${(e as Error).message ?? e}`);
             }
@@ -6667,13 +6743,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // Undo/redo anywhere in the editor (toolbars, panels), except while typing: Undo and Redo's keys (Ctrl+Z, Ctrl+Y,
         // Ctrl+Shift+Z by default), which the workbench leaves to the editor (undoKeys).
         addKeyContext(el, UNDO_CONTEXT);
-        el.addEventListener("keydown", (e) => {
+        // Removed on dispose: the tab's element outlives this editor when a resize makes it again in place (inplace.ts).
+        const undoKeys = (e: KeyboardEvent) => {
           if (glDead) return;
           const t = e.target as HTMLElement;
           if (t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && !["checkbox", "range", "button"].includes((t as HTMLInputElement).type))) return;
           const step = undoStepOf(w3.keybindings.commandsFor(e));
           if (step) { e.preventDefault(); if (step === "redo") redo(); else undo(); }
-        });
+        };
+        el.addEventListener("keydown", undoKeys);
         /** The key commands after a tab's own keys (`ids` as earlyKeys'): Escape's last steps, the tab keys (T, D, U, R, M,
          *  O, Space), Select the Last Selection, Ctrl+F1, the View keys and any other
          *  command bound here, facing the pointer, deleting, the selection's keys, and last the camera's (as the World
@@ -7024,6 +7102,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const record: OpenedEditor = {
           root: w3.workspace.project()?.root ?? "",
           handle, ready, screenshot: takeScreenshot, locked: lockedText, partial, resizeHeld: resizeLocked,
+          supersede: async () => {
+            const was = superseded;
+            superseded = true;
+            // A save of it still running ends first (the save queue: this one is refused when its turn comes).
+            await editorApi.save?.().catch(() => {});
+            return () => { if (!disposed) superseded = was; };
+          },
           // Tools change the files: what's open is the result already.
           derive: async (from) => {
             await ready();
@@ -7413,6 +7498,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             window.removeEventListener("mouseup", onUp);
             window.removeEventListener("keyup", areaKeyUp);
             window.removeEventListener("blur", areaKeyLost);
+            el.removeEventListener("keydown", undoKeys);
             stopKeyTitles.dispose();
             glWatch.dispose();
             if (glDead) lostViews.delete(doc.path);
@@ -7429,6 +7515,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         handed = true;
         return editorApi;
       },
-    }),
+    }, (el, e) => el.append(errorView(`The terrain editor couldn't be made again: ${errorText(e)}`)))),
   );
 }

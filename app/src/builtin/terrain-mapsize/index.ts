@@ -3,14 +3,15 @@
 // unplayable border; the map shows what stays playable (clear), the border
 // (shaded) and what would be cut off (red). Applying goes through the
 // terrain editor host (handle.resizeMap), which rewrites the map's files and
-// reopens the editor. The files a resize rewrites are kept for the session
-// (lib/terrain/resizeundo), so Ctrl+Z in the reopened editor, or Undo Resize,
-// puts them back, and Redo Resize does it again.
+// makes the editor again in its tab (terrain-viewer/inplace.ts). The files a
+// resize rewrites are kept for the session (lib/terrain/resizeundo), so
+// Ctrl+Z in the terrain editor, or Undo Resize, puts them back, and Redo Resize
+// does it again.
 
 import type { EditorInstance, ExtensionContext, W3Api } from "../../extensions/api";
 import { TERRAIN_SERVICE, type TerrainEditorHandle, type TerrainService, type TerrainToolGroupInstance } from "../../extensions/services";
 import { COORD_LIMIT, playableSize, resizedSize, resizeProblem, SIZE_STEP, type Sides } from "../../lib/terrain/resize";
-import { resizeHistory, resizeLoss, settleWithin, warnsAboutUnsaved, workspaceIO } from "../../lib/terrain/resizeundo";
+import { resizeHistory, resizeLoss, settleWithin, warnsAboutUnsaved, workspaceIO, type ResizeRecord } from "../../lib/terrain/resizeundo";
 import { h } from "../../workbench/dom";
 import { errorText } from "../../lib/oserror";
 import { KEPT_SCRIPT_WORDS } from "../../lib/script/guard";
@@ -30,7 +31,7 @@ function withdrawScriptWarnings(shownBefore: ReadonlySet<unknown> | undefined) {
   }
 }
 
-/** Undo or redo the last map resize: the kept files are written back and the editor opens again on them.
+/** Undo or redo the last map resize: the kept files are written back and the editor is made again on them in its tab.
  *  It runs after every resize, undo and redo before it (one lock), and after the derived files
  *  (pathing, shadows, minimap, script) of the last edit are written, which would land on the old files otherwise. */
 function stepResize(w3: W3Api, which: "undo" | "redo", quiet: boolean): () => Promise<boolean> {
@@ -62,18 +63,19 @@ function stepResize(w3: W3Api, which: "undo" | "redo", quiet: boolean): () => Pr
         (await w3.window.showWarning(`${word} the map resize? ${changed.length} file${changed.length === 1 ? " has" : "s have"} changed since (${changed.slice(0, 4).join(", ")}${changed.length > 4 ? ", …" : ""}); those changes are lost.`, `${word} anyway`, "Cancel")) === `${word} anyway`;
       // The kept files are the whole map's at its other size: with subterrains closed they are written with every one
       // opened for it, which are closed again afterwards (lib/terrain/openall.ts).
-      const done = await withAllSubterrainsOpen(w3, `${word} Resize`, async () => {
-        const r = await resizeHistory[which](workspaceIO(w3.workspace), project.root, ask);
-        if (!r) return null;
-        await w3.workspace.refresh();
-        await w3.editors.close(r.editor);
-        // What was still due was for the terrain that was just replaced.
-        await w3.commands.execute("w3.terrain.dropRebuild").catch(() => {});
-        await w3.commands.execute("w3.script.settle").catch(() => {});
-        withdrawScriptWarnings(r.shownBefore);
-        await w3.editors.open(r.editor, "w3.terrainViewer");
-        return r;
-      });
+      const done = await withAllSubterrainsOpen(w3, `${word} Resize`, () =>
+        // The terrain editor holds still while the files are written, then is made again in its tab (terrain viewer's
+        // rewriteInPlace), or opened when it wasn't.
+        w3.commands.execute<ResizeRecord | null>("w3.terrain.rewriteInPlace", next.editor, async () => {
+          const r = await resizeHistory[which](workspaceIO(w3.workspace), project.root, ask);
+          if (!r) return null;
+          await w3.workspace.refresh();
+          // What was still due was for the terrain that was just replaced.
+          await w3.commands.execute("w3.terrain.dropRebuild").catch(() => {});
+          await w3.commands.execute("w3.script.settle").catch(() => {});
+          withdrawScriptWarnings(r.shownBefore);
+          return r;
+        }));
       if (!done) return false;
       void w3.window.showInfo(`Map resize ${which === "undo" ? "undone" : "redone"}.`);
       return true;
@@ -124,7 +126,7 @@ const editors = new Set<TerrainEditorHandle>();
 const editorsChanged = new Set<() => void>();
 
 /** The Map Size tab: the panel for the project's open terrain editor, made again when that editor is replaced (a resize
- *  reopens it). */
+ *  makes it again in its tab). */
 function mapSizeTab(w3: W3Api, el: HTMLElement, editor: () => TerrainEditorHandle | null, openEditor: () => Promise<void>): EditorInstance {
   const root = h("div.mapsize-tab", { tabindex: "-1" });
   el.append(root);
