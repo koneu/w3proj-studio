@@ -5,7 +5,9 @@ import { clickSelection } from "../../lib/selection";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { openTarget, realFiles, virtualOver } from "../../lib/projectview";
 import { formatBytes, h } from "../../workbench/dom";
-import { planMoves, takenOnDisk } from "./moves";
+import { IMPORT_FOLDER, archivePath, unlistedFiles } from "../../lib/imports";
+import { takeDropped } from "./dropped";
+import { planCopies, planDrops, planMoves, takenOnDisk } from "./moves";
 
 interface Node {
   name: string;
@@ -135,9 +137,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const edited = touched(moves.map(([from]) => from));
     const busy = unsaved(edited);
     if (busy.length) throw new Error(`Save or close ${busy.join(", ")} first.`);
+    // One file of the import list moved inside map/: the Import Manager's Change path does it, with its question about
+    // the references and its undo step.
+    if (moves.length === 1 && /^map\//i.test(moves[0][0]) && /^map\//i.test(moves[0][1]) && !isFolder(moves[0][0])) {
+      const [from, to] = moves[0];
+      const done = await w3.commands.execute<string>("w3.imports.moveFile", from, to);
+      if (done !== "unlisted") {
+        if (done === "moved") { if (folder) expanded.add(folder); selected = new Set([to]); anchor = null; }
+        w3.views.refresh("w3.explorer.files");
+        return;
+      }
+    }
     // A file's place in map/ is its path inside the map: what refers to it doesn't follow.
     if (moves.some(([from, to]) => /^map\//i.test(from) || /^map\//i.test(to))) {
-      const c = await w3.window.showWarning(`Move ${moves.length === 1 ? moves[0][0] : `${moves.length} items`} to ${folder || "the project's top"}? Inside map/ this changes the path in the map, and what refers to it doesn't follow (the Import Manager's Change path does).`, "Move", "Cancel");
+      const c = await w3.window.showWarning(`Move ${moves.length === 1 ? moves[0][0] : `${moves.length} items`} to ${folder || "the project's top"}? Inside map/ this changes the path in the map, and what refers to it doesn't follow (the Import Manager's Change path does, for the files on its list).`, "Move", "Cancel");
       if (c !== "Move") return;
     }
     const reopen = files.filter((f) => w3.editors.activePath() === f);
@@ -151,6 +164,75 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const m = moves.find(([from]) => f === from || f.toLowerCase().startsWith(`${from.toLowerCase()}/`));
       if (m) await w3.editors.open(m[1] + f.slice(m[0].length));
     }
+  };
+  /** What was written to `targets` (project paths): the ones in map/ that the game would use go on the import list,
+   *  as the Import Manager's add does it. */
+  const listImports = async (targets: string[]) => {
+    await w3.workspace.refresh();
+    const mine = new Set(targets.filter((t) => /^map\//i.test(t)).map((t) => t.toLowerCase()));
+    if (!mine.size) return;
+    const fresh = unlistedFiles(w3.workspace.files().map((f) => f.path), [], IMPORT_FOLDER).filter((p) => mine.has(p.toLowerCase()));
+    if (fresh.length) await w3.commands.execute("w3.imports.add", fresh.map((p) => archivePath(p)));
+  };
+  const reveal = (folder: string, targets: string[]) => {
+    for (const t of targets) for (let i = t.indexOf("/"); i > 0; i = t.indexOf("/", i + 1)) expanded.add(t.slice(0, i));
+    if (folder) expanded.add(folder);
+    selected = new Set(targets);
+    anchor = null;
+    w3.views.refresh("w3.explorer.files");
+  };
+  /** Ctrl+drag: copies what's dragged into a folder. A name in use gets VS Code's "name copy.ext". */
+  const copyInto = async (paths: string[], folder: string) => {
+    const root = w3.workspace.project()?.root;
+    await listedProject(root);
+    const isDirP = (p: string) => isFolder(p);
+    const exists = (p: string) => isDirP(p) || w3.workspace.files().some((f) => f.path.toLowerCase() === p.toLowerCase());
+    const { moves: copies, problem } = planCopies(paths, folder, exists, isDirP);
+    if (problem) throw new Error(problem);
+    if (!copies.length) return;
+    const taken = await takenOnDisk(copies, (p) => w3.workspace.exists(p));
+    if (taken) throw new Error(taken);
+    const pairs: [string, string][] = [];
+    const dirs: string[] = [];
+    for (const [from, to] of copies) {
+      if (isDirP(from)) dirs.push(to);
+      for (const d of w3.workspace.folders()) if (d.toLowerCase().startsWith(`${from.toLowerCase()}/`)) dirs.push(to + d.slice(from.length));
+      for (const f of filesUnder(from)) pairs.push([f, to + f.slice(from.length)]);
+    }
+    for (const d of dirs) await w3.workspace.createFolder(d);
+    const { error } = pairs.length ? await w3.workspace.copyMany(pairs) : { error: null };
+    if (w3.workspace.project()?.root !== root) return;
+    if (error) throw new Error(error);
+    await listImports(pairs.map(([, to]) => to));
+    reveal(folder, copies.map(([, to]) => to));
+  };
+  /** Files and folders dropped from the operating system's file manager: copied into the folder; a name in use gets
+   *  the "copy" name. Inside map/ they go on the import list. */
+  const dropFromOs = async (dt: DataTransfer, folder: string) => {
+    const root = w3.workspace.project()?.root;
+    // Taken before any await: the drop's entries are gone after the event.
+    const found = await takeDropped(dt);
+    await listedProject(root);
+    if (!found.length) return;
+    const tops = [...new Set(found.map((d) => d.rel.split("/")[0]))];
+    const exists = (p: string) => isFolder(p) || w3.workspace.files().some((f) => f.path.toLowerCase() === p.toLowerCase());
+    const targets = planDrops(tops, folder, exists);
+    const placed = new Map(tops.map((t, i) => [t, targets[i]]));
+    const taken = await takenOnDisk([...placed.values()].map((to) => ["", to] as [string, string]), (p) => w3.workspace.exists(p));
+    // A name in use on disk only (a file the list lacks): refuse rather than write over it.
+    if (taken) throw new Error(taken);
+    const written: string[] = [];
+    for (const d of found) {
+      const top = d.rel.split("/")[0];
+      const to = placed.get(top)! + d.rel.slice(top.length);
+      if (!d.file) { await w3.workspace.createFolder(to); continue; }
+      if (w3.workspace.project()?.root !== root) throw new Error("The project changed meanwhile; the rest wasn't copied.");
+      await w3.workspace.writeBytes(to, new Uint8Array(await d.file.arrayBuffer()));
+      written.push(to);
+    }
+    if (w3.workspace.project()?.root !== root) return;
+    await listImports(written);
+    reveal(folder, [...placed.values()]);
   };
   const rename = async (path: string, isDir: boolean) => {
     const files = filesUnder(path);
@@ -295,17 +377,22 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const tree = buildTree([...realFiles(w3.workspace.files()), ...extra], w3.workspace.folders());
     shown = [];
     const clearDrop = () => { for (const x of list.querySelectorAll(".drop-target")) x.classList.remove("drop-target"); list.classList.remove("drop-target"); };
+    // Ctrl while dragging copies (Alt on a Mac), as in VS Code.
+    const copying = (e: DragEvent) => (/Mac/i.test(navigator.platform) ? e.altKey : e.ctrlKey);
+    const fromOs = (e: DragEvent) => !dragging.length && !!e.dataTransfer && Array.from(e.dataTransfer.types ?? []).includes("Files");
     const drop = (e: DragEvent, folder: string) => {
       e.preventDefault();
       e.stopPropagation();
       clearDrop();
+      if (fromOs(e)) { dropFromOs(e.dataTransfer!, folder).catch(fail); return; }
       const paths = dragging;
       dragging = [];
-      if (paths.length) moveInto(paths, folder).catch(fail);
+      if (paths.length) (copying(e) ? copyInto : moveInto)(paths, folder).catch(fail);
     };
+    const over = (e: DragEvent) => { if (e.dataTransfer) e.dataTransfer.dropEffect = fromOs(e) || copying(e) ? "copy" : "move"; };
     const list: HTMLElement = h("div.tree", { tabindex: 0, onkeydown: keyDown,
       // Between the rows: the project's top.
-      ondragover: (e: DragEvent) => { if (!dragging.length) return; e.preventDefault(); clearDrop(); list.classList.add("drop-target"); },
+      ondragover: (e: DragEvent) => { if (!dragging.length && !fromOs(e)) return; e.preventDefault(); over(e); clearDrop(); list.classList.add("drop-target"); },
       ondragleave: (e: DragEvent) => { if (e.target === list) list.classList.remove("drop-target"); },
       ondrop: (e: DragEvent) => drop(e, ""),
     });
@@ -326,13 +413,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             ondragstart: (e: DragEvent) => {
               if (!selected.has(child.path)) selectOnly(child.path);
               dragging = [...selected];
+              if (e.dataTransfer) e.dataTransfer.effectAllowed = "copyMove";
               e.dataTransfer?.setData("text/plain", child.path);
             },
             ondragend: () => { dragging = []; clearDrop(); },
             ondragover: (e: DragEvent) => {
-              if (!dragging.length) return;
+              if (!dragging.length && !fromOs(e)) return;
               e.preventDefault();
               e.stopPropagation();
+              over(e);
               clearDrop();
               row.classList.add("drop-target");
             },

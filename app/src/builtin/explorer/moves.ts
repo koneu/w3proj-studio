@@ -40,3 +40,46 @@ export async function takenOnDisk(moves: readonly (readonly [from: string, to: s
   }
   return null;
 }
+
+/** VS Code's name for a copy beside its original: "a copy.txt", then "a copy 2.txt" (a folder: "docs copy"). A dot at
+ *  the start of a name isn't an extension. `taken`: whether a name is in use (any case). */
+export function copyName(name: string, taken: (name: string) => boolean, isDir = false): string {
+  const dot = isDir ? -1 : name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : "";
+  for (let n = 1; ; n++) {
+    const candidate = `${stem} copy${n > 1 ? ` ${n}` : ""}${ext}`;
+    if (!taken(candidate)) return candidate;
+  }
+}
+
+/** What copying `paths` (project paths) into `folder` makes: [from, to] pairs. A name in use (on disk or by another
+ *  copy of this plan) gets VS Code's "copy" name, so nothing is written over. `dirs`: which paths are folders. */
+export function planCopies(paths: string[], folder: string, exists: (path: string) => boolean, dirs: (path: string) => boolean = () => false): MovePlan {
+  const inside = (p: string, dir: string) => p.toLowerCase().startsWith(`${dir.toLowerCase()}/`);
+  const roots = paths.filter((p) => !paths.some((q) => q !== p && inside(p, q)));
+  const copies: [string, string][] = [];
+  const used = new Set<string>();
+  for (const from of roots) {
+    if (FIXED.has(from.toLowerCase())) return { moves: [], problem: `${from} can't be copied.` };
+    if (from.toLowerCase() === folder.toLowerCase() || inside(folder, from)) return { moves: [], problem: `${from} can't be copied into itself.` };
+    const name = from.slice(from.lastIndexOf("/") + 1);
+    const at = (n: string) => (folder ? `${folder}/${n}` : n);
+    const taken = (n: string) => exists(at(n)) || used.has(at(n).toLowerCase());
+    const to = at(taken(name) ? copyName(name, taken, dirs(from)) : name);
+    used.add(to.toLowerCase());
+    copies.push([from, to]);
+  }
+  return { moves: copies, problem: null };
+}
+
+/** The project path each name dropped from outside gets in `folder`: its own name, or the "copy" name when taken. */
+export function planDrops(names: string[], folder: string, exists: (path: string) => boolean): string[] {
+  const used = new Set<string>();
+  return names.map((name) => {
+    const at = (n: string) => (folder ? `${folder}/${n}` : n);
+    const taken = (n: string) => exists(at(n)) || used.has(at(n).toLowerCase());
+    const to = at(taken(name) ? copyName(name, taken) : name);
+    used.add(to.toLowerCase());
+    return to;
+  });
+}
