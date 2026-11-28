@@ -4,7 +4,7 @@
 import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { distanceToLine, inArea, type Area } from "../../lib/terrain/area";
 import { NO_BUILD as CELL_NO_BUILD, NO_WALK as CELL_NO_WALK } from "../../lib/terrain/pathing";
-import { dryIfAbove, matchCliffTypes, MAX_CLIFF_TYPES, toggleRamp } from "../../lib/terrain/cliffs";
+import { diagonalStepBlock, dryIfAbove, matchCliffTypes, MAX_CLIFF_TYPES, rampClick, toggleRamp } from "../../lib/terrain/cliffs";
 import { specialsAfterCliffs, type SpecialTexture } from "../../lib/terrain/specialfit";
 import { flattenWaterRim } from "../../lib/terrain/waterrim";
 import { defaultCliffToAdd, weDefaultCliffType, type CliffLook } from "./cliffs";
@@ -399,6 +399,9 @@ export function setRamp(t: Terrain, x: number, y: number, width: number, remove:
   if (!onRamp && remove) throw new Error("There's no ramp here.");
   const log = new Touched();
   const problem = toggleRamp(t, x, y, Math.round(width / 2), log);
+  // A diagonal cliff has no straight edge: where the click is at a low step of one, what the Ramp tool builds there
+  // (the World Editor's 3x3 block round the step; width doesn't matter). A removal went above, as for any ramp.
+  if (problem && !remove && diagonalStepBlock(t, x, y) && rampClick(t, x, y, log).done === "built") return [...log.corners];
   if (problem) throw new Error(`${problem.replace(/^Click (a|the)/, "It needs $1").replace("(try a smaller Size)", "(try a smaller width)")} terrain_info shows the cliff levels.`);
   return [...log.corners];
 }

@@ -263,6 +263,30 @@ export function toggleRamp(t: Terrain, wx: number, wy: number, halfWidth: number
 
 }
 
+/** The low corner of a diagonal cliff's step (high beside it along x and along y, and between them), clicked inside
+ *  the tile of those four corners: the 3×3 block round it, all its corners on the two levels; else null. (we-drive
+ *  2026-11-18, the status bar's Point under the pointer on diamond.w3x: its low step 27,28 built from 27.16,28.09,
+ *  27.17,28.22 and 27.34,28.03, not from 26.93,28.01, 26.98,28.15 or 27.15,27.96.) rampClick takes it when no line
+ *  fits; MCP set_ramp asks for it to tell a diagonal cliff. */
+export function diagonalStepBlock(t: Terrain, wx: number, wy: number): [number, number][] | null {
+  const cx = Math.round((wx - t.offsetX) / 128), cy = Math.round((wy - t.offsetY) / 128);
+  const at = (x: number, y: number) => (x >= 0 && y >= 0 && x < t.width && y < t.height ? t.corners[y * t.width + x] : null);
+  const c = at(cx, cy);
+  if (!c) return null;
+  const gx = (wx - t.offsetX) / 128 - cx, gy = (wy - t.offsetY) / 128 - cy;
+  // Half a world unit of slack: the editor built for the low step 28,27 from 27.998, 27.27 (0.3 short of it in x), not
+  // from 28.198, 26.995 (0.6 short in y); below the status bar's reading, so the edge is no sharper than that.
+  const towards = (dx: number, dy: number) => gx * dx + gy * dy >= -0.5 / 128;
+  const up = (dx: number, dy: number) => at(cx + dx, cy + dy)?.layer === c.layer + 1;
+  for (const sx of [1, -1]) for (const sy of [1, -1]) {
+    if (!up(sx, 0) || !up(0, sy) || !up(sx, sy) || !towards(sx, 0) || !towards(0, sy)) continue;
+    const box: [number, number][] = [];
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) box.push([cx + i, cy + j]);
+    if (box.every(([x, y]) => { const l = at(x, y)?.layer; return l === c.layer || l === c.layer + 1; })) return box;
+  }
+  return null;
+}
+
 /** What a click of the Ramp tool did: built (or added to) a ramp, took one off, or nothing (`problem` says why, if
  *  there's something to say). */
 export interface RampClick { done: "built" | "removed" | "none"; problem?: string }
@@ -323,22 +347,9 @@ export function rampClick(t: Terrain, wx: number, wy: number, stroke: CornerLog,
     const l = line(cx - dx, cy - dy, [dx, dy]);
     if (l) found.push(l);
   }
-  // The low corner of a diagonal cliff's step (high beside it along x and along y, and between them), clicked inside
-  // the tile of those four corners: the 3×3 block round it, all its corners on the two levels. (we-drive 2026-11-18,
-  // the status bar's Point under the pointer on diamond.w3x: its low step 27,28 built from 27.16,28.09, 27.17,28.22 and
-  // 27.34,28.03, not from 26.93,28.01, 26.98,28.15 or 27.15,27.96.)
-  const gx = (wx - t.offsetX) / 128 - cx, gy = (wy - t.offsetY) / 128 - cy;
-  // Half a world unit of slack: the editor built for the low step 28,27 from 27.998, 27.27 (0.3 short of it in x), not
-  // from 28.198, 26.995 (0.6 short in y); below the status bar's reading, so the edge is no sharper than that.
-  const towards = (dx: number, dy: number) => gx * dx + gy * dy >= -0.5 / 128;
   if (!found.length) {
-    const up = (dx: number, dy: number) => at(cx + dx, cy + dy)?.layer === c.layer + 1;
-    for (const sx of [1, -1]) for (const sy of [1, -1]) {
-      if (found.length || !up(sx, 0) || !up(0, sy) || !up(sx, sy) || !towards(sx, 0) || !towards(0, sy)) continue;
-      const box: [number, number][] = [];
-      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) box.push([cx + i, cy + j]);
-      if (box.every(([x, y]) => { const l = at(x, y)?.layer; return l === c.layer || l === c.layer + 1; })) found.push(box);
-    }
+    const box = diagonalStepBlock(t, wx, wy);
+    if (box) found.push(box);
   }
   if (!found.length) {
     if (remove) return { done: "none" };
