@@ -10,6 +10,7 @@ import { Listeners } from "../../lib/listeners";
 import { h } from "../../workbench/dom";
 import { restoreScroll } from "../../lib/scrollrestore";
 import { withColorTools } from "../../extensions/colortools";
+import { objectFieldContext } from "../../lib/text/colorcontext";
 import { loadKind, nextFreeId, type FieldMeta, type KindData, type ValueType } from "../../lib/objects/metadata";
 import { pickBaseObject } from "./picker";
 import { campaignObjects, iconLoader, imageLoader, objectsService, soundLabels, stripColors } from "./service";
@@ -1067,7 +1068,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         /** Editor for one field value. `mixed`: the differing values of a multi-selection, and
          *  how to change each object's own one (flags and lists tick per object). */
-        const valueEditor = (type: ValueType, metaType: string, current: number | string, inherited: boolean, onCommit: (v: number | string) => void, mixed?: string[], each?: MixedValues["each"]) => {
+        const valueEditor = (type: ValueType, metaType: string, current: number | string, inherited: boolean, onCommit: (v: number | string) => void, mixed?: string[], each?: MixedValues["each"], fieldId?: string) => {
+          const context = fieldId ? objectFieldContext(fieldId) : undefined;
           if (metaType === "bool") {
             const box = h("input", { type: "checkbox", checked: !mixed && Number(current) === 1, onchange: () => onCommit(box.checked ? 1 : 0) });
             if (mixed) box.indeterminate = true;
@@ -1085,7 +1087,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 wts.set(ref, typed); markDirty([]); renderDetail();
               },
             });
-            return h("div.obj-value-cell", {}, withColorTools(input, { commit: true, defaultColor: "FFFFFF" }), h("div.obj-resolved", {}, h("code", {}, `TRIGSTR_${ref}`), " · map string"));
+            return h("div.obj-value-cell", {}, withColorTools(input, { commit: true, context }), h("div.obj-resolved", {}, h("code", {}, `TRIGSTR_${ref}`), " · map string"));
           }
           // Object codes and lists of them: the object browser; the value types of UnitEditorData:
           // a choice, a list or flags.
@@ -1124,7 +1126,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               onCommit(v);
             },
           });
-          return h("div.obj-value-cell", {}, type === "string" && metaType === "string" && !mixed ? withColorTools(input, { commit: true }) : input, resolved ? h("div.obj-resolved", {}, codec.show(stripColors(resolved))) : null,
+          return h("div.obj-value-cell", {}, type === "string" && metaType === "string" && !mixed ? withColorTools(input, { commit: true, context }) : input, resolved ? h("div.obj-resolved", {}, codec.show(stripColors(resolved))) : null,
             browseButton(metaType, mixed ? "" : String(current), onCommit, mixed ? each : undefined), labelButton(metaType, mixed ? "" : String(current), onCommit), choiceButton(metaType, mixed ? "" : String(current), onCommit),
             mixed ? null : playButton(metaType, String(current)),
             mixed ? null : artPreview(metaType, String(current)));
@@ -1238,7 +1240,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               h("span.obj-field-label", {}, f.label),
               h("code", {}, f.id)),
             h("td.muted", {}, levels > 1 ? String(level) : ""),
-            h("td", {}, withRange(valueEditor(f.valueType, f.type, current, inherited, commit), f, [o], level)),
+            h("td", {}, withRange(valueEditor(f.valueType, f.type, current, inherited, commit, undefined, undefined, f.id), f, [o], level)),
             h("td", {}, found
               ? h("button.icon-button", {
                   title: def !== undefined ? `Reset to inherited value: ${def}` : "Remove modification",
@@ -1279,7 +1281,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                   h("tr.modified", {},
                     h("td", {}, h("code", {}, m.field)),
                     h("td.muted", {}, `${m.type}${m.level !== undefined ? ` · lvl ${m.level}` : ""}`),
-                    h("td", {}, valueEditor(m.type, m.type, m.value, false, (v) => { m.value = v; markDirty([o]); })),
+                    h("td", {}, valueEditor(m.type, m.type, m.value, false, (v) => { m.value = v; markDirty([o]); }, undefined, undefined, m.field)),
                     h("td", {}, h("button.icon-button", { title: "Remove modification", onclick: () => {
                       for (const l of modLists(o)) { const i = l.mods.indexOf(m); if (i >= 0) l.mods.splice(i, 1); }
                       markDirty([o]); renderDetail();
@@ -1544,7 +1546,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const row = h(`tr${anyModified ? ".modified" : ""}${over ? ".obj-over" : ""}`, {},
               h("td", { title: `${f.category} · ${f.type}` }, h("span.obj-field-label", {}, f.label), h("code", {}, f.id)),
               h("td.muted", {}, level ? String(level) : ""),
-              h("td", {}, withRange(valueEditor(f.valueType, f.type, isSame ? values[0] : "", !anyModified, commit, isSame ? undefined : values, each), f, objs, level)),
+              h("td", {}, withRange(valueEditor(f.valueType, f.type, isSame ? values[0] : "", !anyModified, commit, isSame ? undefined : values, each, f.id), f, objs, level)),
               h("td", {}, anyModified
                 ? h("button.icon-button", { title: "Reset all selected to their inherited values", onclick: () => { for (const o of objs) resetValue(o, f, level); markDirty(objs); renderDetail(); } }, "↺")
                 : null));

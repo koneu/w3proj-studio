@@ -3,11 +3,14 @@
 // game shows it. The field itself stays plain text; the tags stay visible in it.
 
 import { insertBreak, type BreakForm, PLAYER_COLORS, plainText, removeColor, renderColorTags, wrapColor, type Edit } from "../lib/text/colortags";
+import { contextColor, type TextContext } from "../lib/text/colorcontext";
 import { h } from "../workbench/dom";
 
 export interface ColorToolsOptions {
   /** Colour of the text without a colour tag in the preview (RRGGBB). */
   defaultColor?: string;
+  /** Where the game shows this text: its colour without a tag (lib/text/colorcontext.ts). `defaultColor` wins. */
+  context?: TextContext;
   /** Also fire `change` after each edit made with the toolbar (for fields that commit on it). */
   commit?: boolean;
   /** The line break this field stores: `|n` (string table, object data; the default) or a real line break (texts the
@@ -102,7 +105,7 @@ export function withColorTools(field: HTMLInputElement | HTMLTextAreaElement, op
   const paint = () => {
     const tagged = /\|[cCrRnN]/.test(field.value) || /[\r\n]/.test(field.value);
     preview.hidden = !tagged;
-    if (tagged) renderColorTags(field.value, preview, opts.defaultColor ?? "FFFFFF");
+    if (tagged) renderColorTags(field.value, preview, opts.defaultColor ?? (opts.context ? contextColor(opts.context) : "FFFFFF"));
     preview.setAttribute("aria-label", plainText(field.value));
   };
   field.addEventListener("input", paint);

@@ -829,7 +829,7 @@ class SoundEditor {
         ? h("textarea.snd-dialogue-text", { value: shown, readOnly: ro, rows: 3, onchange })
         : h("input.snd-speaker-name", { type: "text", value: shown, readOnly: ro, onchange });
       // The dialogue text and the speaker name are shown to the player (subtitles): colour tools, committed on each use.
-      return h("div.form-stack", {}, ro ? control : withColorTools(control, { commit: true }), keyNote(key()));
+      return h("div.form-stack", {}, ro ? control : withColorTools(control, { commit: true, context: "dialogue" }), keyNote(key()));
     };
     return [row("Speaker name", field("speaker")), row("Text", field("text"))];
   }

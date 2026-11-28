@@ -3795,6 +3795,14 @@ async function mapInfoColorTools(page, found) {
   await page.evaluate(`(() => { const e = ${field}; e.value = "Hello world"; e.dispatchEvent(new Event("input", { bubbles: true })); e.dataset.smokeColor = "name"; })()`);
   const picked = await colorButtonStaysOpen(page, k.hands, `[data-smoke-color="name"]`, fail);
   if (picked !== null && picked !== "|cff12AB34Hello|r world") fail(`the picked colour gave ${lit(picked)}`);
+  // The preview draws an untagged text in the colour of the game's frame: the loading screen's title gold and its text
+  // white, the map name white (lib/text/colorcontext.ts; UI/FrameDef/Glue/Loading.fdf).
+  await page.evaluate(`w3.commands.execute("w3.mapInfo.open", "loading")`);
+  await until("the loading screen texts", () => page.evaluate(`document.querySelectorAll(".map-info .map-info-loading-text").length >= 3`), 10000);
+  for (const [i, want] of [[0, "rgb(252, 211, 18)"], [1, "rgb(252, 211, 18)"], [2, "rgb(255, 255, 255)"]]) {
+    const got = await page.evaluate(`(() => { const e = document.querySelectorAll(".map-info .map-info-loading-text")[${i}]; e.value = "Text|nmore"; e.dispatchEvent(new Event("input", { bubbles: true })); return e.closest(".color-tools").querySelector(".color-tools-preview span")?.style.color ?? null; })()`);
+    if (got !== want) fail(`loading screen text ${i} draws untagged text in ${lit(got)}, not ${want}`);
+  }
   void before;
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
@@ -3985,6 +3993,18 @@ async function objectEditorColorTools(page, found) {
         await page.evaluate(`w3.commands.execute("workbench.undo")`);
         if (!(await soon(async () => (await value()) === "Hello world"))) fail(`undo of the picked ${label} colour left ${lit(await value())}`);
       }
+    }
+    // The preview draws an untagged text in the colour the game uses where it shows it (lib/text/colorcontext.ts): a
+    // tooltip and a name white, the description of the info panel gold. Typed without a change event: nothing is saved.
+    for (const [code, want] of [["utip", "rgb(255, 255, 255)"], ["unam", "rgb(255, 255, 255)"], ["ides", "rgb(252, 211, 18)"]]) {
+      // The filter matches "sides1" too: the box of the row whose code is exactly this one.
+      await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
+      await until("the unit's fields", () => page.evaluate(`!!document.querySelector("input.obj-field-search") && document.querySelectorAll(${lit(cell)}).length >= 1`), 30000);
+      await retype(k.hands, "input.obj-field-search", code);
+      const box = `[...document.querySelectorAll(".obj-table tr")].find((r) => r.querySelector("code")?.textContent === ${lit(code)})?.querySelector(${lit("input:not(.color-tools-picker)")})`;
+      await until(`the ${code} field`, () => page.evaluate(`!!${box}`), 5000);
+      const got = await page.evaluate(`(() => { const e = ${box}; e.value = "Text|nmore"; e.dispatchEvent(new Event("input", { bubbles: true })); return e.closest(".color-tools").querySelector(".color-tools-preview span")?.style.color ?? null; })()`);
+      if (got !== want) fail(`the ${code} preview draws untagged text in ${lit(got)}, not ${want} (the game's colour)`);
     }
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }

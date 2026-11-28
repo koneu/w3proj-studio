@@ -1,6 +1,7 @@
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { h } from "../../workbench/dom";
 import { withColorTools } from "../../extensions/colortools";
+import type { TextContext } from "../../lib/text/colorcontext";
 import { parseIni, parseSlk, westring } from "../../lib/formats/text";
 import { textCodec, UnencodableError } from "../../lib/formats/codepage";
 import { importStrings, readWts, StringTable, writeWts, wtsBytes, WtsCutError, wtsCutLines, wtsText } from "../../lib/formats/wts";
@@ -427,7 +428,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           h("label.form-row", {}, h("span.form-label", {}, label), h("div.form-control", {}, control, hint ? h("small.muted", {}, hint) : null));
 
         /** String field; TRIGSTR references edit the string table text. `disabled`: shown greyed with why. */
-        const text = (get: () => string, set: (s: string) => void, opts: { multiline?: boolean; plain?: boolean; disabled?: string; cls?: string } = {}) => {
+        const text = (get: () => string, set: (s: string) => void, opts: { multiline?: boolean; plain?: boolean; disabled?: string; cls?: string; context?: TextContext } = {}) => {
           const ref = StringTable.ref(get());
           const viaTable = ref !== null && strings?.has(ref);
           const raw = viaTable ? strings!.get(ref!)! : get();
@@ -473,7 +474,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           });
           input.addEventListener("blur", () => { visit = {}; });
           // Texts the game shows get the colour tools; paths and ids (plain) don't.
-          const shown = opts.plain ? input : withColorTools(input, { lineBreak: viaTable ? "|n" : "\n" });
+          const shown = opts.plain ? input : withColorTools(input, { lineBreak: viaTable ? "|n" : "\n", context: opts.context });
           return viaTable
             ? h("div.form-stack", {}, shown, cut, h("small.muted", { title: "Stored in war3map.wts" }, `string table · ${get()}`))
             : shown;
@@ -572,10 +573,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const renderers: Record<SectionId, () => Node[]> = {
           description: () => [
             section_("Map",
-              row("Name", text(() => info.name, (s) => { info.name = s; })),
+              row("Name", text(() => info.name, (s) => { info.name = s; }, { context: "description" })),
               row("Author", text(() => info.author, (s) => { info.author = s; })),
               row("Suggested players", text(() => info.suggestedPlayers, (s) => { info.suggestedPlayers = s; })),
-              row("Description", text(() => info.description, (s) => { info.description = s; }, { multiline: true })),
+              row("Description", text(() => info.description, (s) => { info.description = s; }, { multiline: true, context: "description" })),
             ),
             section_("Map facts",
               row("Tileset", h("div.form-stack", {},
@@ -606,9 +607,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 const note = body.querySelector<HTMLElement>(".map-info-loading-unused");
                 if (note) note.hidden = !off;
               }, { plain: true })) : null,
-              row("Title", text(() => info.loadingScreen.title, (s) => { info.loadingScreen.title = s; }, { disabled: unused, cls: "map-info-loading-text" })),
-              row("Subtitle", text(() => info.loadingScreen.subtitle, (s) => { info.loadingScreen.subtitle = s; }, { disabled: unused, cls: "map-info-loading-text" })),
-              row("Text", text(() => info.loadingScreen.text, (s) => { info.loadingScreen.text = s; }, { multiline: true, disabled: unused, cls: "map-info-loading-text" })),
+              row("Title", text(() => info.loadingScreen.title, (s) => { info.loadingScreen.title = s; }, { disabled: unused, cls: "map-info-loading-text", context: "loadingTitle" })),
+              row("Subtitle", text(() => info.loadingScreen.subtitle, (s) => { info.loadingScreen.subtitle = s; }, { disabled: unused, cls: "map-info-loading-text", context: "loadingTitle" })),
+              row("Text", text(() => info.loadingScreen.text, (s) => { info.loadingScreen.text = s; }, { multiline: true, disabled: unused, cls: "map-info-loading-text", context: "loadingText" })),
               h("small.muted.map-info-loading-unused", { hidden: !unused }, LOADING_TEXTS_UNUSED),
               info.loadingScreen.crestRace !== undefined
                 ? row("Crest race", num("crestRace"))
