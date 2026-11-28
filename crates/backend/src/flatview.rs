@@ -836,6 +836,25 @@ pub fn fix_ids(root: &str, mode: Option<&str>, write: bool, formats: &[std::path
     Ok(v)
 }
 
+/// "Re-assign Overlapping ID Ranges…" (`terrain_fix_ranges`, as `w3proj terrain fix-ids --ranges`): after a merge that
+/// left id ranges overlapping, the later subterrain's range gets a fresh place, its objects the numbers there, and every
+/// reference (generated globals in triggers and scripts, waygates) follows (`w3proj::terrain_ids::ranges_plan`).
+/// `files`: the new files (relative to the project) and their text. Nothing is written here unless `write` (the CLI);
+/// the app writes them as one undoable edit. A refusal is an error saying why.
+pub fn fix_ranges(root: &str, write: bool) -> CmdResult<serde_json::Value> {
+    let plan = w3proj::terrain_ids::ranges_plan(Path::new(root)).map_err(err)?;
+    let mut files = Vec::new();
+    for (path, bytes) in &plan.files {
+        files.push(serde_json::json!({ "path": path, "text": String::from_utf8(bytes.clone()).map_err(err)? }));
+    }
+    let written = if write { w3proj::terrain_ids::write_plan_files(Path::new(root), &plan.files).map_err(err)? } else { Vec::new() };
+    let mut v = serde_json::to_value(&plan).map_err(err)?;
+    v["files"] = files.into();
+    v["lines"] = plan.lines().into();
+    v["written"] = written.into();
+    Ok(v)
+}
+
 /// One subterrain's rectangle (`terrain_whole`).
 #[derive(Serialize, Debug, PartialEq)]
 pub struct SubterrainRect {

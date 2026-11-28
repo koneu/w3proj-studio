@@ -1,6 +1,7 @@
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openTarget, realFiles, virtualTab } from "../lib/projectview";
 import { adoptOldTabKeys, tabsKey } from "./tabmemory";
+import { layoutKey, readLayout, writeLayout } from "./viewmemory";
 import { timeLimit } from "./timelimit";
 import { convertFlatTerrain } from "./layoutconvert";
 import { followGraphicsMode } from "./graphicsmode";
@@ -210,9 +211,19 @@ export class Workbench {
         try { if (key) localStorage.setItem(key, JSON.stringify(state)); } catch { /* not remembered */ }
       },
     };
+    // The side bar (container, width, collapsed views, scroll) is remembered per project as well, once this project's
+    // own has been put back: until then the side bar still shows the last project's.
+    this.views.onLayoutChange = () => {
+      const root = this.workspace.project()?.root;
+      if (!root || this.layoutRoot !== root) return;
+      try { localStorage.setItem(layoutKey(root), writeLayout(this.views.layout())); } catch { /* not remembered */ }
+    };
     this.registerCoreCommands();
     this.registerKeybindings();
   }
+
+  /** The project whose remembered side bar is in place (null: none yet). */
+  private layoutRoot: string | null = null;
 
   async start() {
     const paths = await invoke<{ settings: string; user_extensions: string }>("app_paths");
@@ -271,6 +282,7 @@ export class Workbench {
     };
     const openedProject = async (root: string) => {
       this.editors.projectOpened();
+      this.layoutRoot = null;
       // Tabs saved under another spelling of this folder (8.3 short name) move to the key it has now,
       // before anything (the extension scan) can open or close a tab. Storing is off until restore().
       await adoptOldTabKeys(localStorage, root, (p) => timeLimit(invoke<string>("path_normalize", { path: p }), 2000)).catch(() => 0);
@@ -280,6 +292,12 @@ export class Workbench {
         await this.host.fire("*");
       } catch (e) {
         this.log.append(`could not scan project extensions: ${e}`);
+      }
+      if (this.workspace.project()?.root === root) {
+        let saved: string | null = null;
+        try { saved = localStorage.getItem(layoutKey(root)); } catch { /* nothing remembered */ }
+        if (saved) await this.views.applyLayout(readLayout(saved)).catch((e) => this.log.append(`could not restore the side bar: ${e}`));
+        if (this.workspace.project()?.root === root) this.layoutRoot = root;
       }
       if (this.workspace.project()?.root === root) await this.editors.restore().catch((e) => this.log.append(`could not restore tabs: ${e}`));
       // Not waited for: the question stays until it is answered.

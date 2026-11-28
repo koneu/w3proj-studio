@@ -25,8 +25,8 @@ export function checkpointTime(name: string): number | null {
 }
 
 /** The checkpoints among `names` (paths below build/checkpoints, `/` between folders), newest first. Only files
- *  directly in the folder are checkpoints: what is in a folder below (recovered/: strays an older version left)
- *  is never counted toward the number kept, nor pruned. */
+ *  directly in the folder are checkpoints here: what is in a folder below (recovered/: strays an older version left)
+ *  is `recoveredOf`; `toPrune` counts both. */
 export function newestFirst(names: string[]): { name: string; time: number }[] {
   return names.flatMap((name) => {
     if (/[\\/]/.test(name)) return [];
@@ -40,7 +40,7 @@ export const RECOVERED = "recovered";
 
 /** The recovered checkpoints among `names` (files directly in recovered/, as `names` has them), with the time their
  *  name carries, null when it carries none (a stray may be named anything): the caller falls back to the file's
- *  last write. Offered to restore only; newestFirst and toPrune never see them. */
+ *  last write. newestFirst doesn't list them; toPrune counts them with the others. */
 export function recoveredOf(names: string[]): { name: string; time: number | null }[] {
   return names.flatMap((name) => {
     const parts = name.split(/[\\/]/);
@@ -49,10 +49,46 @@ export function recoveredOf(names: string[]): { name: string; time: number | nul
   });
 }
 
-/** The checkpoints to delete so that `keep` remain. */
-export function toPrune(names: string[], keep: number): string[] {
-  return newestFirst(names).slice(Math.max(1, keep)).map((c) => c.name);
+/** The checkpoints to delete so that `keep` remain, oldest first. Recovered ones (strays an older version left, in
+ *  recovered/) count like the others; `strayTime` gives a recovered one's time when its name carries none (the file's
+ *  last write), and one without any time is the oldest. `protect`: names that are never returned (a checkpoint being
+ *  restored), though they still count toward `keep`. */
+export function toPrune(names: string[], keep: number, strayTime: (name: string) => number | null = () => null, protect: ReadonlySet<string> = new Set()): string[] {
+  const all = [
+    ...newestFirst(names),
+    ...recoveredOf(names).map((c) => ({ name: c.name, time: c.time ?? strayTime(c.name) ?? 0 })),
+  ].sort((a, b) => b.time - a.time);
+  return all.slice(Math.max(1, keep)).map((c) => c.name).filter((n) => !protect.has(n)).reverse();
 }
+
+/** What a checkpoint holds of the project's files: path -> a fingerprint (size and hash) of its contents. */
+export type Manifest = Record<string, string>;
+
+export interface Changes { added: string[]; changed: string[]; removed: string[] }
+
+/** The files that differ between two manifests: `added` are in `after` only, `removed` in `before` only. Sorted. */
+export function changesBetween(before: Manifest, after: Manifest): Changes {
+  const out: Changes = { added: [], changed: [], removed: [] };
+  for (const [path, print] of Object.entries(after)) {
+    if (!(path in before)) out.added.push(path);
+    else if (before[path] !== print) out.changed.push(path);
+  }
+  for (const path of Object.keys(before)) if (!(path in after)) out.removed.push(path);
+  for (const list of Object.values(out)) list.sort();
+  return out;
+}
+
+/** "2 changed, 1 added, 3 removed", or "no changes". */
+export function changeSummary(c: Changes): string {
+  const parts = ([["changed", c.changed], ["added", c.added], ["removed", c.removed]] as const).filter(([, l]) => l.length).map(([w, l]) => `${l.length} ${w}`);
+  return parts.length ? parts.join(", ") : "no changes";
+}
+
+/** Whether a project file is part of what a checkpoint holds: the map's files (map/) and a campaign's maps (maps/). */
+export const inCheckpoint = (path: string): boolean => /^maps?\//.test(path);
+
+/** A fingerprint of a file from its stamp (`fs_stat_hashed`). Without a hash (unreadable) the time stands in. */
+export const fingerprint = (s: { size: number; modified: number; hash?: string | null }): string => `${s.size}:${s.hash ?? `t${s.modified}`}`;
 
 export type CheckpointState = "due" | "unchanged" | "wait" | "too large";
 
@@ -63,4 +99,26 @@ export function checkpointState(files: FileInfo[], newest: number | null, now: n
   if (newest === null) return files.length ? "due" : "unchanged";
   if (!files.some((f) => f.modified > newest)) return "unchanged";
   return now - newest >= interval ? "due" : "wait";
+}
+
+/** What a packed map can't hold but belongs to the map's state: the project's `.w3proj/` (pathing overrides, formats,
+ *  settings...) and `unnamed/`, also a campaign chapter's (`maps/<chapter>/`). A checkpoint keeps them beside the pack, in
+ *  a folder named `<checkpoint><EXTRA>` with the same relative paths, and a `COMPLETE` file written last. */
+export const EXTRA = ".extra";
+export const COMPLETE = ".complete";
+/** `.w3proj/` content that is no state of the map: caches that are rebuilt, backups a restore must not take away, and the user's own extensions. */
+const NOT_STATE = /^\.w3proj\/(derived|replaced-scripts|extensions)(\/|$)/;
+
+/** Whether a path of the project (relative, `/`) is kept with a checkpoint. */
+export function isExtra(path: string): boolean {
+  const own = path.replace(/^maps\/[^/]+\//, "");
+  return (/^\.w3proj\/./.test(own) && !NOT_STATE.test(own)) || /^unnamed\/./.test(own);
+}
+
+/** The files of checkpoint `name` kept beside it (relative to the project, from the folder listing `names`), and whether
+ *  it is complete. An older checkpoint has none, and isn't complete: it says nothing about what was there. */
+export function extrasOf(names: string[], name: string): { files: string[]; complete: boolean } {
+  const prefix = `${name}${EXTRA}/`;
+  const inside = names.filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length));
+  return { files: inside.filter(isExtra), complete: inside.includes(COMPLETE) };
 }

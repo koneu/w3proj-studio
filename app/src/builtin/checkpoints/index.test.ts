@@ -53,7 +53,7 @@ const project = (root: string) => ({ root, default_output: `${root}\\build\\Map.
 /** `existing`: checkpoint files already in C:\one\build\checkpoints. `keep`: the setting. */
 /** `busy`: the map keeps changing and a checkpoint is due at every look (interval 0). */
 /** `modified`: last writes fs_stat gives, by name below build/checkpoints (others: no such file). */
-function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolean; busy?: boolean; modified?: Record<string, number> } = {}) {
+function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolean; failCopy?: boolean; busy?: boolean; answer?: string; modified?: Record<string, number> } = {}) {
   let current: ProjectInfo | null = project("C:\\one");
   const files: FileInfo[] = [{ path: "map/war3map.w3e", size: 10, modified: Date.now() + (opts.busy ? 3_600_000 : 0) }];
   const log: string[] = [];
@@ -61,6 +61,8 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
   const tools = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
   /** Checkpoint files on disk, by full path. */
   const disk = new Set((opts.existing ?? []).map((n) => joinPath(FOLDER, n)));
+  /** Other files by full path (the project's, and what is kept beside a checkpoint), with their text. */
+  const files2 = new Map<string, string>();
   /** project_pack calls wait on these when set, in order. */
   const packGates: Gate[] = [];
   /** listFolder waits on this when set. */
@@ -75,15 +77,18 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
   let offered: { label: string; description?: string; value: string }[] = [];
   let tick: (() => void) | null = null;
   const none = { dispose() {} };
+  const warnings: { m: string; b: string[] }[] = [];
   const w3 = {
     output: { channel: () => ({ append: (s: string) => log.push(`out ${s}`) }) },
     workspace: {
       project: () => current,
       files: () => files,
+      onDidChange: () => none,
+      exists: async (path: string) => [...files2.keys()].some((p) => p === path || p.startsWith(`${path}\\`)),
       listFolder: async (folder: string) => {
         const g = listGate;
         if (g) await g.promise;
-        return [...disk].filter((p) => p.startsWith(`${folder}\\`)).map((p) => p.slice(folder.length + 1).replace(/\\/g, "/"));
+        return [...disk, ...files2.keys()].filter((p) => p.startsWith(`${folder}\\`)).map((p) => p.slice(folder.length + 1).replace(/\\/g, "/"));
       },
     },
     settings: { get: (key: string) => (key === "checkpoints.keep" ? opts.keep : key === "checkpoints.intervalMinutes" && opts.busy ? 0 : undefined) },
@@ -103,8 +108,14 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
           return modified === undefined ? null : { size: 1, modified };
         }
         if (cmd === "fs_delete" && opts.failDelete) throw new Error("access denied");
-        if (cmd === "fs_delete") disk.delete(a.path!);
-        log.push(`${cmd} ${a.path}`);
+        if (cmd === "fs_delete") { disk.delete(a.path!); files2.delete(a.path!); }
+        if (cmd === "fs_copy") {
+          const c = a as unknown as { from: string; to: string };
+          if (opts.failCopy && c.to.includes(".extra")) throw new Error("disk full");
+          files2.set(c.to, files2.get(c.from) ?? "");
+        }
+        if (cmd === "fs_write_text") files2.set(a.path!, String((a as unknown as { text: string }).text));
+        if (cmd !== "fs_copy" && cmd !== "fs_write_text" && !String(a.path).includes(".extra")) log.push(`${cmd} ${a.path}`);
         return null;
       },
     },
@@ -118,13 +129,14 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
       },
       register: (id: string, fn: (...a: unknown[]) => Promise<unknown>) => { commands.set(id, fn); return none; },
     },
+    views: { register: () => none, refresh: () => {}, show: async () => {} },
     mcp: { registerTool: (name: string, fn: (args: Record<string, unknown>) => Promise<unknown>) => { tools.set(name, fn); return none; } },
     editors: {
       saveAll: async () => {}, unsavedPaths: () => [],
       closeAll: async () => { duringClose(); }, closeAllAsking: async () => { duringClose(); return true; },
     },
     window: {
-      showInfo: async () => undefined, showWarning: async () => "Restore", confirm: async () => true,
+      showInfo: async () => undefined, showError: async () => undefined, showWarning: async (m: string, ...b: string[]) => { if (b.includes("Restore")) return "Restore"; warnings.push({ m, b }); return opts.answer; }, confirm: async () => true,
       quickPick: async (items: typeof offered) => { offered = items; return items.find((i) => i.value === pick); },
     },
   } as unknown as W3Api;
@@ -133,7 +145,7 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
   globalThis.setInterval = ((fn: () => void) => { tick = fn; return 0; }) as unknown as typeof setInterval;
   try { activate(w3, ctx); } finally { globalThis.setInterval = realSetInterval; }
   return {
-    log, commands, tools, packGates, disk,
+    log, commands, tools, packGates, disk, files2, warnings,
     offered: () => offered,
     setList: (g: Gate | null) => { listGate = g; },
     setPick: (name: string) => { pick = name; },
@@ -263,16 +275,20 @@ test("an old checkpoint that can't be deleted doesn't fail the new one; it's sai
   app.dispose();
 });
 
-test("checkpoints recovered from an older version's stray files (build/checkpoints/recovered) are never pruned", async () => {
+test("checkpoints recovered from an older version's stray files (build/checkpoints/recovered) count toward the number kept and are pruned, oldest first", async () => {
   const RECOVERED = "recovered\\Map 2019-01-01 10-00-00.w3x";
+  // keep = 1: the new checkpoint stays, everything older goes, the recovered one too.
   const app = fakeApp({ existing: [OLDEST, NEWER, RECOVERED], keep: 1 });
   await app.commands.get("w3.checkpoints.create")!({ quiet: true });
-  assert.ok(app.disk.has(`${FOLDER}\\${RECOVERED}`), `the recovered checkpoint was deleted: ${app.log.join("\n")}`);
-  // Control: the checkpoints beyond the one kept go.
+  assert.ok(!app.disk.has(`${FOLDER}\\${RECOVERED}`), `the recovered checkpoint wasn't pruned: ${app.log.join("\n")}`);
   assert.ok(!app.disk.has(`${FOLDER}\\${OLDEST}`) && !app.disk.has(`${FOLDER}\\${NEWER}`), app.log.join("\n"));
-  // They're listed (after the regular ones), and still never counted: see the MCP test below.
-  assert.ok(((await app.tools.get("list_checkpoints")!({})) as { name: string }[]).some((c) => c.name.includes("2019")));
   app.dispose();
+  // keep = 3 of four: only the oldest goes, and that is the recovered one (2019), not a regular one.
+  const some = fakeApp({ existing: [OLDEST, NEWER, RECOVERED], keep: 3 });
+  await some.commands.get("w3.checkpoints.create")!({ quiet: true });
+  assert.deepEqual(some.log.filter((l) => l.startsWith("fs_delete")), [`fs_delete ${FOLDER}\\${RECOVERED}`], some.log.join("\n"));
+  assert.ok(some.disk.has(`${FOLDER}\\${OLDEST}`) && some.disk.has(`${FOLDER}\\${NEWER}`));
+  some.dispose();
 });
 
 test("the Restore list offers recovered checkpoints after the others, timed by name or by last write, and restores one like a checkpoint", async () => {
@@ -290,16 +306,16 @@ test("the Restore list offers recovered checkpoints after the others, timed by n
   // Restored through the same flow: a checkpoint of what's there first, then the files replaced from it.
   assert.equal(packs(app.log, "done").length, 1, "what was there is kept first");
   assert.deepEqual(syncs(app.log), [`sync from ${FOLDER}\\recovered\\x.w3x`]);
-  // Not counted: keep = 2 holds OLDEST and the new one, so nothing goes; never pruned.
-  assert.deepEqual(app.log.filter((l) => l.startsWith("fs_delete")), [], app.log.join("\n"));
-  for (const n of [OLDEST, NAMED, STRAY, UNREAD]) assert.ok(app.disk.has(joinPath(FOLDER, n)), `${n} still there`);
+  // Counted: keep = 2 holds OLDEST and the new one; the other recovered ones go, but not the one being restored.
+  assert.deepEqual(app.log.filter((l) => l.startsWith("fs_delete")).sort(), [NAMED, UNREAD].map((n) => `fs_delete ${joinPath(FOLDER, n)}`).sort(), app.log.join("\n"));
+  for (const n of [OLDEST, STRAY]) assert.ok(app.disk.has(joinPath(FOLDER, n)), `${n} still there`);
   app.dispose();
 });
 
-test("MCP list_checkpoints appends recovered ones (recovered: true, at null without a time); restore_checkpoint takes their names; counting and pruning unchanged", async () => {
+test("MCP list_checkpoints appends recovered ones (recovered: true, at null without a time); restore_checkpoint takes their names; nothing pruned within the number kept", async () => {
   const NAMED = "recovered/Map 2019-01-01 10-00-00.w3x", STRAY = "recovered/x.w3x", UNREAD = "recovered/y.w3x";
   const strayTime = new Date(2018, 5, 1, 12, 0, 0).getTime();
-  const app = fakeApp({ existing: [OLDEST, NEWER, NAMED, STRAY, UNREAD], keep: 2, modified: { [`recovered\\x.w3x`]: strayTime } });
+  const app = fakeApp({ existing: [OLDEST, NEWER, NAMED, STRAY, UNREAD], keep: 10, modified: { [`recovered\\x.w3x`]: strayTime } });
   const listed = (await app.tools.get("list_checkpoints")!({})) as { name: string; at: string | null; recovered?: boolean }[];
   assert.deepEqual(listed.map((c) => c.name), [NEWER, OLDEST, NAMED, STRAY, UNREAD]);
   assert.deepEqual(listed.map((c) => c.recovered), [undefined, undefined, true, true, true]);
@@ -320,10 +336,12 @@ test("a project with only recovered checkpoints can still restore one", async ()
   app.setPick(NAMED);
   await app.commands.get("w3.checkpoints.restore")!();
   assert.deepEqual(syncs(app.log), [`sync from ${FOLDER}\\recovered\\Map 2019-01-01 10-00-00.w3x`]);
-  // Control: the next checkpoint prunes the one made before the restore, not the recovered one.
+  // The restore kept the one it read (protected while it ran); the next checkpoint prunes it and the one made before
+  // the restore, both older than the new one.
+  assert.equal(app.log.filter((l) => l.startsWith("fs_delete")).length, 0, app.log.join("\n"));
   await app.commands.get("w3.checkpoints.create")!({ quiet: true });
-  assert.equal(app.log.filter((l) => l.startsWith("fs_delete")).length, 1, app.log.join("\n"));
-  assert.ok(app.disk.has(joinPath(FOLDER, NAMED)));
+  assert.equal(app.log.filter((l) => l.startsWith("fs_delete")).length, 2, app.log.join("\n"));
+  assert.ok(!app.disk.has(joinPath(FOLDER, NAMED)));
   app.dispose();
 });
 
@@ -340,4 +358,75 @@ test("a timer that fires early can't give two checkpoints the same name", async 
   assert.equal(done.length, 3);
   assert.equal(new Set(done).size, 3, done.join("\n"));
   app.dispose();
+});
+
+const ROOT = "C:\\one";
+const PATHING = `${ROOT}\\.w3proj\\pathing.json`;
+const kept = (name: string, rel: string) => `${FOLDER}\\${name}.extra\\${rel}`;
+
+test("a checkpoint keeps .w3proj/ and unnamed/ beside its pack, never what is a cache or a backup", async () => {
+  const app = fakeApp();
+  app.files2.set(PATHING, "old");
+  app.files2.set(`${ROOT}\\unnamed\\a.bin`, "u");
+  app.files2.set(`${ROOT}\\.w3proj\\derived\\x`, "cache");
+  app.files2.set(`${ROOT}\\.w3proj\\replaced-scripts\\war3map.j`, "backup");
+  await app.commands.get("w3.checkpoints.create")!({ quiet: true });
+  const name = packs(app.log, "done")[0].replace(`pack done ${FOLDER}\\`, "");
+  assert.equal(app.files2.get(kept(name, ".w3proj\\pathing.json")), "old");
+  assert.equal(app.files2.get(kept(name, "unnamed\\a.bin")), "u");
+  assert.ok(app.files2.has(kept(name, ".complete")), "marked complete");
+  assert.equal([...app.files2.keys()].filter((k) => k.includes(".extra")).length, 3, "no cache, no backup");
+  app.dispose();
+});
+
+test("control: a restore brings back the pathing override and removes a file the checkpoint didn't have; one without them keeps what is there", async () => {
+  const app = fakeApp({ existing: [OLDEST] });
+  // A checkpoint made by this version: its extras are kept, complete.
+  app.files2.set(kept(OLDEST, ".w3proj\\pathing.json"), "then");
+  app.files2.set(kept(OLDEST, ".complete"), "");
+  app.files2.set(PATHING, "newer");
+  app.files2.set(`${ROOT}\\.w3proj\\formats\\new.json`, "later");
+  app.setPick(OLDEST);
+  await app.commands.get("w3.checkpoints.restore")!();
+  assert.equal(app.files2.get(PATHING), "then");
+  assert.ok(!app.files2.has(`${ROOT}\\.w3proj\\formats\\new.json`), "an override made after the checkpoint is gone");
+  // Old checkpoint (no marker): left as they are, and the user is told.
+  const old = fakeApp({ existing: [OLDEST] });
+  old.files2.set(PATHING, "newer");
+  old.setPick(OLDEST);
+  const note = await old.tools.get("restore_checkpoint")!({ name: OLDEST });
+  assert.equal(old.files2.get(PATHING), "newer");
+  assert.match(String(note), /left as they are/);
+  app.dispose(); old.dispose();
+});
+
+test("a checkpoint whose extras can't be kept fails, and leaves no pack or half folder behind", async () => {
+  const app = fakeApp({ failCopy: true });
+  app.files2.set(PATHING, "x");
+  await assert.rejects(app.commands.get("w3.checkpoints.create")!({ quiet: true }), /couldn't be kept/);
+  assert.equal([...app.disk].length, 0, "no pack");
+  assert.equal([...app.files2.keys()].filter((k) => k.includes(".extra")).length, 0);
+  app.dispose();
+});
+
+test("pruning a checkpoint removes what is kept beside it", async () => {
+  const app = fakeApp({ existing: [OLDEST], keep: 1 });
+  app.files2.set(kept(OLDEST, ".w3proj\\pathing.json"), "then");
+  app.files2.set(kept(OLDEST, ".complete"), "");
+  await app.commands.get("w3.checkpoints.create")!({ quiet: true });
+  assert.ok(!app.disk.has(`${FOLDER}\\${OLDEST}`));
+  assert.equal([...app.files2.keys()].filter((k) => k.startsWith(kept(OLDEST, ""))).length, 0);
+  app.dispose();
+});
+
+test("an automatic checkpoint that fails warns every time, until 'Don't show again this session'", async () => {
+  for (const [answer, expected] of [[undefined, 3], ["Don't show again this session", 1]] as const) {
+    const app = fakeApp({ busy: true, failCopy: true, answer });
+    app.files2.set(PATHING, "x");
+    for (let i = 0; i < 3; i++) { await app.tick(); await turn(); await turn(); }
+    assert.equal(app.warnings.length, expected, `answer ${answer}`);
+    assert.match(app.warnings[0].m, /disk full|failed/);
+    assert.ok(app.warnings[0].b.includes("Don't show again this session"));
+    app.dispose();
+  }
 });

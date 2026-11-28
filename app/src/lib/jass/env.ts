@@ -85,9 +85,14 @@ export function mapJass(read: (path: string) => Promise<string>, mapScript: Prom
     const game = await baseEnv(), script = await mapScript;
     return { env: script ? envFrom([script], game, ["map"]) : game, triggers: script ? triggerOfFunctions(script) : new Map<string, string>() };
   })();
+  return mapJassOf(() => base);
+}
+
+/** mapJass for a table that is made again when its sources change (JassTables.map, asked on every check). */
+export function mapJassOf(table: () => Promise<{ env: JassEnv; triggers: Map<string, string> }>) {
   return {
-    without: async (src: string) => envWithout((await base).env, src),
-    symbols: async (src: string) => { const b = await base; return jassSymbols(b.env, src, b.triggers); },
+    without: async (src: string) => envWithout((await table()).env, src),
+    symbols: async (src: string) => { const b = await table(); return jassSymbols(b.env, src, b.triggers); },
   };
 }
 

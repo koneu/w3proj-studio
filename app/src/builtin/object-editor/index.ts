@@ -8,6 +8,7 @@ import { constantWarning, GAME_CONSTANT_FILES, MAP_CONSTANTS, readGameplayLimits
 import { OBJECTS_SERVICE, type LiveObjectData } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
 import { h } from "../../workbench/dom";
+import { restoreScroll } from "../../lib/scrollrestore";
 import { withColorTools } from "../../extensions/colortools";
 import { loadKind, nextFreeId, type FieldMeta, type KindData, type ValueType } from "../../lib/objects/metadata";
 import { pickBaseObject } from "./picker";
@@ -23,7 +24,7 @@ import { textCodec, UnencodableError } from "../../lib/formats/codepage";
 import { readWts, StringTable, writeWts, WtsCutError } from "../../lib/formats/wts";
 import { mergeChanged, sameObjects, type ObjectConflict } from "./merge";
 import { WtsSession, fileIsMissing, findPackedMap, mapFolderStop, isNotFoundError, recreatedMessage, attempt, runSave, type WtsSnapshot } from "./wtssession";
-import { loadEditorTypes, OBJECT_CODE, OBJECT_LIST, objectEditor, typeEditor, type EditorType, type MixedValues } from "./fields";
+import { addListEntries, loadEditorTypes, OBJECT_CODE, OBJECT_LIST, objectEditor, typeEditor, type EditorType, type MixedValues } from "./fields";
 import { ModelPreview } from "../../lib/model/preview";
 import { mdxPathOf } from "../../lib/model/mdxpath";
 import { MODEL_FIELD, ICON_FIELD, KINDS, trigstrText } from "./shared";
@@ -984,7 +985,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         /** "Browse…" for path fields: a file from the map's imports or the game. List fields
          *  (modelList) get the file added to the list. */
-        const browseButton = (metaType: string, value: string, onCommit: (v: number | string) => void): HTMLElement | null => {
+        const browseButton = (metaType: string, value: string, onCommit: (v: number | string) => void, each?: MixedValues["each"]): HTMLElement | null => {
           const kind: FileKind | undefined = PATH_KIND[metaType];
           if (!kind) return null;
           const list = metaType.endsWith("List");
@@ -993,6 +994,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             onclick: async () => {
               const path = await pickFile(w3, el, { title: list ? "Add a model" : kind === "model" ? "Choose a model" : "Choose an image", kind, current: value, thumb: images });
               if (path === null) return;
+              // Several objects: the file goes to each one's own list, or is the value of all.
+              if (each) { each((old) => (list ? addListEntries(old, [path]) : path)); return; }
               const rest = value.split(",").map((x) => x.trim()).filter((x) => x && x !== "_");
               onCommit(list && rest.length ? [...rest, path].join(",") : path);
             },
@@ -1063,7 +1066,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // Object codes and lists of them: the object browser; the value types of UnitEditorData:
           // a choice, a list or flags.
           if (OBJECT_CODE[metaType] || OBJECT_LIST[metaType]) {
-            return objectEditor(objects, el, OBJECT_CODE[metaType] ?? OBJECT_LIST[metaType], !!OBJECT_LIST[metaType], mixed ? "" : current, onCommit, !!mixed);
+            return objectEditor(objects, el, OBJECT_CODE[metaType] ?? OBJECT_LIST[metaType], !!OBJECT_LIST[metaType], mixed ? "" : current, onCommit, mixed ? (each ? { values: mixed, each } : true) : false);
           }
           const et = editorTypes?.get(metaType);
           if (et) {
@@ -1098,7 +1101,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             },
           });
           return h("div.obj-value-cell", {}, type === "string" && metaType === "string" && !mixed ? withColorTools(input, { commit: true }) : input, resolved ? h("div.obj-resolved", {}, codec.show(stripColors(resolved))) : null,
-            browseButton(metaType, mixed ? "" : String(current), onCommit), labelButton(metaType, mixed ? "" : String(current), onCommit), choiceButton(metaType, mixed ? "" : String(current), onCommit),
+            browseButton(metaType, mixed ? "" : String(current), onCommit, mixed ? each : undefined), labelButton(metaType, mixed ? "" : String(current), onCommit), choiceButton(metaType, mixed ? "" : String(current), onCommit),
             mixed ? null : playButton(metaType, String(current)),
             mixed ? null : artPreview(metaType, String(current)));
         };
@@ -1809,6 +1812,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         });
         renderList();
         renderDetail();
+        // The list scrolled back to where the tab last had it (its viewState), unless an object is asked for below.
+        const stopScroll = pendingFocus?.path === doc.path ? () => {} : restoreScroll(listEl, (doc.viewState as { scroll?: unknown } | null | undefined)?.scroll);
         if (pendingFocus?.path === doc.path) {
           focusObject(pendingFocus.id);
           pendingFocus = null;
@@ -1955,9 +1960,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           focus: () => search.focus(),
           // The selected object, kept with the project's open tabs.
-          viewState: () => (selected ? (file.custom.includes(selected) ? { custom: selected.id } : { original: selected.base }) : null),
+          viewState: () => ({ scroll: Math.round(listEl.scrollTop), ...(selected ? (file.custom.includes(selected) ? { custom: selected.id } : { original: selected.base }) : {}) }),
           dispose: () => {
-            closed = true; listSize.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); preview?.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
+            closed = true; stopScroll(); listSize.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); preview?.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
             // Closed: the saved file is what there is again.
             if (liveData.get(doc.path)?.data === liveNow) { liveData.delete(doc.path); edits.fire(kind); }
           },

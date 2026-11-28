@@ -18,20 +18,27 @@ export interface PathRefs {
 /** References to `from` (an archive path) in the project's map files, except `skip` (the
  *  moved file itself). */
 export async function findPathRefs(w3: W3Api, from: string, skip: string): Promise<PathRefs> {
-  const out: PathRefs = { files: [], raw: [] };
+  return (await findPathRefsOf(w3, [{ from, skip }]))[0];
+}
+
+/** The same for several paths, each file read once: one result per item, in order. */
+export async function findPathRefsOf(w3: W3Api, items: { from: string; skip: string }[]): Promise<PathRefs[]> {
+  const out: PathRefs[] = items.map(() => ({ files: [], raw: [] }));
   // Without a model's extension: object data can name it either way, or not at all.
-  const needle = new TextEncoder().encode(from.toLowerCase().replace(/\.(mdx|mdl)$/, ""));
+  const needles = items.map((i) => new TextEncoder().encode(i.from.toLowerCase().replace(/\.(mdx|mdl)$/, "")));
   for (const f of w3.workspace.files()) {
     const p = f.path;
-    if (!p.toLowerCase().startsWith("map/") || IMPORT_LISTS.test(p) || p.toLowerCase() === skip.toLowerCase()) continue;
+    if (!p.toLowerCase().startsWith("map/") || IMPORT_LISTS.test(p)) continue;
+    const mine = items.map((_, n) => n).filter((n) => p.toLowerCase() !== items[n].skip.toLowerCase());
+    if (!mine.length) continue;
     if (TEXT.test(p)) {
-      const count = countPathRefs(await w3.workspace.readText(p), from);
-      if (count) out.files.push({ path: p, count });
+      const text = await w3.workspace.readText(p);
+      for (const n of mine) { const count = countPathRefs(text, items[n].from); if (count) out[n].files.push({ path: p, count }); }
     } else if (/\.mdx$/i.test(p)) {
-      const count = await modelRefs(w3, p, from);
-      if (count) out.files.push({ path: p, count });
-    } else if (RAW_DATA.test(p) && contains(await w3.workspace.readBytes(p), needle)) {
-      out.raw.push(p);
+      for (const n of mine) { const count = await modelRefs(w3, p, items[n].from); if (count) out[n].files.push({ path: p, count }); }
+    } else if (RAW_DATA.test(p)) {
+      const bytes = await w3.workspace.readBytes(p);
+      for (const n of mine) if (contains(bytes, needles[n])) out[n].raw.push(p);
     }
   }
   return out;

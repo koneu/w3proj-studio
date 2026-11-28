@@ -67,9 +67,11 @@ test("long path lists are split, nothing lost", () => {
 });
 
 test("diff tabs: a working copy file or a file of a commit", () => {
-  assert.deepEqual(diffTarget("map/a.json"), { rev: null, path: "map/a.json" });
-  assert.deepEqual(diffTarget("@abc1234:map/a.json"), { rev: "abc1234", path: "map/a.json" });
-  assert.deepEqual(diffTarget("@not-hash:map/a.json"), { rev: null, path: "@not-hash:map/a.json" });
+  assert.deepEqual(diffTarget("map/a.json"), { rev: null, dir: null, other: null, path: "map/a.json" });
+  assert.deepEqual(diffTarget("@dir=build/checkpoints/.compare||map/a.json"), { rev: null, dir: "build/checkpoints/.compare", other: null, path: "map/a.json" });
+  assert.deepEqual(diffTarget("@dir=a/then|a/now|map/a.json"), { rev: null, dir: "a/then", other: "a/now", path: "map/a.json" });
+  assert.deepEqual(diffTarget("@abc1234:map/a.json"), { rev: "abc1234", dir: null, other: null, path: "map/a.json" });
+  assert.deepEqual(diffTarget("@not-hash:map/a.json"), { rev: null, dir: null, other: null, path: "@not-hash:map/a.json" });
 });
 
 // takeSide against real repositories: a conflict is made by merging two branches.

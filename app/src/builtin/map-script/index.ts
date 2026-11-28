@@ -1,5 +1,7 @@
 import type { ExtensionContext, W3Api } from "../../extensions/api";
-import { SCRIPT_LANGUAGES_SERVICE, type ScriptLanguage, type ScriptLanguagesService } from "../../extensions/services";
+import { JASS_ENV_SERVICE, SCRIPT_LANGUAGES_SERVICE, TERRAIN_SERVICE, type ScriptLanguage, type ScriptLanguagesService, type TerrainService } from "../../extensions/services";
+import { provideJassEnv, type LiveHeld } from "./jassenv";
+import type { LiveScript } from "../../lib/jass/tables";
 import { soundDurationMs } from "../../lib/audio/duration";
 import { soundVariants } from "../../lib/audio/variants";
 import { parseIni, parseSlk } from "../../lib/formats/text";
@@ -9,6 +11,7 @@ import { isScriptInput, KEPT_SCRIPT_WORDS, lostFunctions, readScriptFile, SCRIPT
 import { isNotFoundError } from "../../lib/oserror";
 import { h } from "../../workbench/dom";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { createRegen } from "./regen";
 import { changesToA, eachChangeLastFirst } from "./linediff";
 import { getChunks, goToNextChunk, goToPreviousChunk, MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
@@ -16,11 +19,11 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { capped, requireProject } from "../../lib/formats/mapdoc";
 import { checkJass } from "../../lib/jass/check";
-import { jassSymbols, projectJassEnv, triggerOfFunctions } from "../../lib/jass/env";
+import { jassSymbols, triggerOfFunctions } from "../../lib/jass/env";
 import { checkLua } from "../../lib/lua/check";
 import { mapLuaNames } from "../../lib/lua/env";
 import { describeProblems, findSymbols } from "./scriptinfo";
-import { destructableRule, generateScript, parseSoundLabels, scriptSoundDurations, SOUND_INFO, type ScriptInput, type SoundLabel } from "../../lib/script/jass";
+import { destructableRule, generateScript, parseSoundLabels, placedName, type PlacedJson, scriptSoundDurations, SOUND_INFO, type ScriptInput, type SoundLabel } from "../../lib/script/jass";
 import { flagsToFollow, type CreatesInput, type DestructableJson, type FollowFlags } from "../../lib/script/destructables";
 import { dayNightModels } from "../../lib/script/setup";
 import { ABILITY_FUNC_FILES, abilityOrders, autocastOrdersOf, buildingTypes, customColorTypes, customIdsOf, destructableTints, gameCustomColors, gameTeamColors, heroAbilities, scriptObjectFiles, specialUnits, teamColors, type AbilityOrders, type ObjectFile } from "../../lib/script/objects";
@@ -111,6 +114,39 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     },
   };
   ctx.subscriptions.push(w3.services.provide(SCRIPT_LANGUAGES_SERVICE, languageService));
+
+  /** The open terrain editor's placements, regions and cameras as it holds them now; a part it doesn't hold is null. */
+  const liveTerrain = async () => {
+    const t = await w3.services.get<TerrainService>(TERRAIN_SERVICE).catch(() => null);
+    if (!t) return null;
+    const placed = t.placedObjects(), lists = await t.listedObjects().catch(() => null);
+    return { units: placed?.units ?? null, doodads: placed?.doodads ?? null, regions: lists?.regions ?? null, cameras: lists?.cameras ?? null };
+  };
+  /** The map script as the editors' state makes it now, for the name tables (the triggers of the open Trigger Editor or the
+   *  saved ones; the open terrain editor's objects). Not what a language compiles: its texts are the source. */
+  const liveScript = async (held: LiveHeld | null): Promise<LiveScript | null> => {
+    let from = held;
+    if (!from) {
+      const layout = await w3.workspace.readTriggers().catch(() => null);
+      if (layout) from = { triggers: layout.file, custom: layout.custom };
+    }
+    // The script declares a placed unit's, item's or destructable's global only where a trigger names it. A name table
+    // has them all (a text being typed names one before the editor holds the text), so every one is named in a comment
+    // of the header the generator is given (the editor's own header is left alone).
+    if (from?.custom) {
+      const live = await liveTerrain();
+      const units = live?.units ?? (await json<{ units: PlacedJson[] }>("map/war3mapUnits.doo"))?.units ?? [];
+      const doodads = live?.doodads ?? (await json<{ doodads: PlacedJson[] }>("map/war3map.doo"))?.doodads ?? [];
+      const names = [...(units as PlacedJson[]).flatMap((u) => [placedName(u, "unit"), placedName(u, "item")]), ...(doodads as PlacedJson[]).map((d) => placedName(d, "dest"))];
+      from = { triggers: from.triggers, custom: { ...from.custom, header: `${from.custom.header ?? ""}\n// ${names.join(" ")}\n` } };
+    }
+    const made = await generate(true, from ?? undefined, { compile: false });
+    if (made.path !== scriptPath(false) || !made.text) return null;
+    const texts = [from?.custom?.header ?? "", ...(from?.custom?.texts ?? []).map((t) => t ?? "")].join("\n");
+    return { text: made.text, vjass: VJASS_SOURCE.test(texts) };
+  };
+  const jassEnv = provideJassEnv(w3, liveScript);
+  ctx.subscriptions.push(w3.services.provide(JASS_ENV_SERVICE, jassEnv.service), { dispose: () => jassEnv.dispose() });
 
   let tables: Promise<GameTables> | null = null;
   const gameTables = () => {
@@ -269,15 +305,18 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const sounds = (await json<{ sounds: NonNullable<ScriptInput["sounds"]> }>("map/war3map.w3s"))?.sounds ?? [];
     const soundDuration = await soundDurations(sounds.map((s) => s.file), path, campaign);
 
+    const live = held ? await liveTerrain() : null;
     const script = generateScript({
       info, data: g.data, triggers, custom, kindOf, autocastOrders: autocastOrdersOf(g.orders, objectFiles.w3a), heroAbility, customAbility: (id) => !g.abilities.has(id), destructableTint, teamColor: (id) => colors.get(id), itemColor: (id) => itemColors.get(id), goldMine: (id) => special.goldMines.has(id), waygate: (id) => special.waygates.has(id),
       customColor: customColorTypes(unitFiles, g.customColors),
       lights,
       groundHeight: terrain ? (x, y) => heightAt(terrain, x, y) : undefined,
-      units: (await json<{ units: ScriptInput["units"] }>("map/war3mapUnits.doo"))?.units,
-      doodads: (await json<{ doodads: ScriptInput["doodads"] }>("map/war3map.doo"))?.doodads,
-      regions: (await json<{ regions: ScriptInput["regions"] }>("map/war3map.w3r"))?.regions,
-      cameras: (await json<{ cameras: ScriptInput["cameras"] }>("map/war3map.w3c"))?.cameras,
+      // The editors' triggers are `held` too: then the open terrain editor's placements, regions and cameras are the
+      // ones that count (unsaved ones included), the saved files only where it holds none.
+      units: (live?.units as ScriptInput["units"] | null | undefined) ?? (await json<{ units: ScriptInput["units"] }>("map/war3mapUnits.doo"))?.units,
+      doodads: (live?.doodads as ScriptInput["doodads"] | null | undefined) ?? (await json<{ doodads: ScriptInput["doodads"] }>("map/war3map.doo"))?.doodads,
+      regions: (live?.regions as ScriptInput["regions"] | null | undefined) ?? (await json<{ regions: ScriptInput["regions"] }>("map/war3map.w3r"))?.regions,
+      cameras: (live?.cameras as ScriptInput["cameras"] | null | undefined) ?? (await json<{ cameras: ScriptInput["cameras"] }>("map/war3map.w3c"))?.cameras,
       sounds, soundDuration, soundLabel: (l) => g.soundLabels.get(l), string: (v) => wts?.resolve(v) ?? v,
       // Helpers of a third-party trigger editor a Lua map's script has stay in it (lib/script/bthelpers).
       betterTriggers: info.scriptType === 1 && hasBetterTriggersHelpers(current),
@@ -383,6 +422,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** No tracked map script at all: neither war3map.j nor war3map.lua is in map/ (one that is there but can't be read
    *  counts as there). */
   const noTrackedScript = async () => (await Promise.all(SCRIPT_FILES.map(readScript))).every((t) => t === null);
+  /** A vJASS map while no extension compiles it: said once per project, with what to do. The script stays as it is. */
+  const tellNoLanguage = (vjass: string, file: string) => {
+    const root = w3.workspace.project()?.root ?? "";
+    if (warned.has(root)) return;
+    warned.add(root);
+    void w3.window.showWarning(`This map uses vJASS (${vjass}), so ${file} isn't regenerated from the triggers: changed triggers don't reach the map script. `
+      + 'The extension "vJASS (JassHelper)" is off: turn it on in the Extensions view, or compile the script in the World Editor.');
+  };
   /** The script as the map's data makes it now, replacing what is there, for the project at `root` only (a question
    *  answered after switching projects must not reach the next one). A checkpoint first: what it replaces exists
    *  nowhere else (where they're enabled; a failed one asks before going on). */
@@ -422,9 +469,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (printf?.length) out.append(`${reason}: ${file}: ${printfIssuesText(printf)}`);
         if (commonWarning) out.append(`${reason}: ${file}: ${commonWarning}`);
         if (deferred) {
-          out.append(generated
-            ? `${reason}: ${file} not made now: its triggers are compiled with ${deferred}, which runs on pack and on Regenerate Map Script…, never on a save; until then the generated script doesn't follow the triggers`
-            : `${reason}: ${file} not compiled now: ${deferred} runs on pack, on Regenerate Map Script… and on Check with JassHelper, never on an open or a save; the kept script stays as it is`);
+          // A generated script follows its triggers in the background (regen: debounced, one JassHelper run at a time).
+          // A kept one stays as it is (user decision 2026-11-22): pack, Regenerate Map Script… and build_script compile it.
+          if (generated && root) {
+            regen.request({ root, reason, language: deferred });
+            out.append(`${reason}: ${file} not made now: its triggers are compiled with ${deferred} in the background shortly after the last change (a few seconds); until then the generated script doesn't follow the triggers`);
+          } else {
+            out.append(`${reason}: ${file} not compiled now: ${deferred} runs on pack, on Regenerate Map Script… and on Check with JassHelper, never on an open or a save; the kept script stays as it is`);
+          }
           return false;
         }
         /** The record of what the generated script was made from (nothing for a kept one). Not recorded: `w3proj pack`
@@ -440,13 +492,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (generated && w3.workspace.files().some((f) => f.path.toLowerCase() === other)) await w3.workspace.delete(other);
         };
         if (vjass) {
-          out.append(`${reason}: ${file} not written: ${vjass}, and no script language extension compiles it (vJASS: enable "vJASS (JassHelper)"); the script stays as it is.`);
-          const root = w3.workspace.project()?.root ?? "";
-          if (!warned.has(root)) {
-            warned.add(root);
-            void w3.window.showWarning(`This map uses vJASS (${vjass}), so ${file} isn't regenerated from the triggers: changed triggers don't reach the map script. ` +
-              "Enable the vJASS (JassHelper) extension, or compile it in the World Editor.");
-          }
+          out.append(`${reason}: ${file} not written: ${vjass}, and no script language extension compiles it (in the app: turn on "vJASS (JassHelper)" in the Extensions view; \`w3proj rebuild\` never runs JassHelper, it only says so); the script stays as it is.`);
+          tellNoLanguage(vjass, file);
           return false;
         }
         const current = await readScript(path);
@@ -517,6 +564,25 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return running;
   };
 
+  /** The background compile of a generated script (vJASS): the same `write` as pack's, in the same queue, so a run never
+   *  overlaps another write. What the compiler says about its errors goes to it (ScriptLanguage.compiled: the Problems view). */
+  const regen = createRegen(1500, async ({ root, reason, language }) => {
+    if (w3.workspace.project()?.root !== root || !w3.settings.get<boolean>("script.generateOnSave")) return;
+    const lang = languages.find((l) => l.title === language);
+    try {
+      await write(`${reason}, in the background`, false, root);
+      if (w3.workspace.project()?.root === root) await lang?.compiled?.(null);
+    } catch (e) {
+      if (w3.workspace.project()?.root !== root) return;
+      await lang?.compiled?.(e).catch(() => {});
+      const key = `compile-failed:${root}`;
+      if (warned.has(key)) return;
+      warned.add(key);
+      void w3.window.showWarning(`The map script couldn't be compiled with ${language} after the last save, so it is stale: ${e instanceof Error ? e.message : String(e)} (Problems lists the errors with their files)`);
+    }
+  });
+  ctx.subscriptions.push({ dispose: () => regen.cancel() });
+
   // Saves come in bursts (a map save writes several files): wait for the last one.
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** The file that started the waiting, while a run is due. */
@@ -584,9 +650,24 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const project = w3.workspace.project();
     if (project === openProject) return;
     openProject = project;
+    regen.cancel();
     questions.abort();
     questions = new AbortController();
-    if (project) void adopt("opened").then(() => refreshChapter(project.root)).then(() => refreshGenerated(project.root));
+    if (project) void adopt("opened").then(() => refreshChapter(project.root)).then(() => refreshGenerated(project.root)).then(() => noticeNoLanguage(project.root));
+  };
+  /** A vJASS map opened while no language extension is on: told at once, not at the first save. Only the texts and the
+   *  script are looked at (no generation); with any extension registered the language's own detection decides in write. */
+  const noticeNoLanguage = async (root: string) => {
+    try {
+      if (languages.length || w3.workspace.project()?.root !== root) return;
+      const layout = await w3.workspace.readTriggers().catch(() => null);
+      const custom = layout?.custom ? compiledTexts(layout.custom) : null;
+      const texts = [custom?.header ?? "", ...(custom?.texts ?? []).map((t) => t ?? "")].join("\n");
+      const lua = (await json<{ scriptType?: number }>("map/war3map.w3i"))?.scriptType === 1;
+      const script = await readScriptFile(w3.workspace, scriptPath(false)).catch(() => "");
+      if (lua || w3.workspace.project()?.root !== root || languages.length) return;
+      if (VJASS_SOURCE.test(texts) || VJASS_OUTPUT.test(script)) tellNoLanguage(VJASS_OUTPUT.test(script) ? "its script was compiled from vJASS" : "its triggers contain vJASS", scriptPath(false).slice(4));
+    } catch { /* a notice only */ }
   };
   /** A generated script that doesn't follow its sources when the project opens (a fresh clone has none, a pull changed
    *  the triggers) is made again, as a save would (vJASS isn't compiled: on pack and on request). Nothing for a kept
@@ -680,7 +761,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const lua = await readScriptFile(w3.workspace, "map/war3map.lua").catch(() => null);
       const path = lua !== null ? "map/war3map.lua" : "map/war3map.j";
       const text = lua ?? await readScriptFile(w3.workspace, path);
-      const found = lua !== null ? checkLua(text, await mapLuaNames((p) => w3.game.readText(p), [])) : checkJass(text, await projectJassEnv(w3));
+      const found = lua !== null ? checkLua(text, await mapLuaNames((p) => w3.game.readText(p), [])) : checkJass(text, await jassEnv.service.base());
       return {
         // Not rebuilt: what's checked is the old script, so it can't say anything about the latest change.
         rebuilt: built, ...(built ? {} : { note: "The script wasn't rebuilt: it isn't the script Studio wrote last (changed by hand or by another program, or code the triggers don't make; the user can replace it from the warning in the app), or it's in a language no extension compiles. See the Map Script output in the app. What follows is about the old script." }),
@@ -689,7 +770,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
     w3.mcp.registerTool("search_script_api", async ({ filter, kind, limit }) => {
       if (typeof filter !== "string" || !filter) throw new Error("search_script_api needs a filter.");
-      const env = await projectJassEnv(w3);
+      const env = await jassEnv.service.base();
       return capped(findSymbols(jassSymbols(env, ""), filter, typeof kind === "string" ? kind : undefined), limit, 80);
     }),
     w3.workspace.onDidSave((path) => {

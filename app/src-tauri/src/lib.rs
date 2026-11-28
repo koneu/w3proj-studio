@@ -379,6 +379,13 @@ async fn terrain_fix_ids(app: AppHandle, root: String, mode: Option<String>) -> 
     tauri::async_runtime::spawn_blocking(move || backend::flatview::fix_ids(&root, mode.as_deref(), false, &formats)).await.map_err(err)?
 }
 
+/// "Re-assign Overlapping ID Ranges…": the plan and the new files' text, nothing written (`backend::flatview::fix_ranges`;
+/// the app writes the files as one undoable edit).
+#[tauri::command]
+async fn terrain_fix_ranges(root: String) -> CmdResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || backend::flatview::fix_ranges(&root, false)).await.map_err(err)?
+}
+
 /// "Check Terrain Seams": the split project's whole terrain from disk, closed subterrains too, and its rectangles
 /// (`backend::flatview::whole`); null for a flat one.
 #[tauri::command]
@@ -696,8 +703,8 @@ fn remove_empty_parents(root: &str, file: &Path) -> CmdResult<()> {
     Ok(())
 }
 
-/// Renames (moves) a file within the project, creating folders as needed; folders it
-/// leaves empty are removed.
+/// Renames (moves) a file or folder within the project, creating folders as needed. A folder
+/// it leaves empty stays, as in VS Code (a delete removes them, `fs_delete`).
 #[tauri::command]
 fn fs_rename(root: String, from: String, to: String) -> CmdResult<()> {
     backend::flatview::refuse_moving(Path::new(&from))?;
@@ -714,9 +721,7 @@ fn fs_rename(root: String, from: String, to: String) -> CmdResult<()> {
     if exists_checked(&dst)? {
         return Err(format!("{to} already exists"));
     }
-    std::fs::rename(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
-    // A folder the file was the last one in goes too (as when deleting).
-    remove_empty_parents(&root, &src)
+    std::fs::rename(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))
 }
 
 /// Copies a file (creating folders as needed), without passing its bytes through the webview:
@@ -1424,6 +1429,7 @@ pub fn run() {
             terrain_id_layout,
             terrain_check,
             terrain_fix_ids,
+            terrain_fix_ranges,
             terrain_whole,
             triggers_read,
             triggers_plan,
@@ -1818,14 +1824,16 @@ mod fs_tests {
     }
 
     #[test]
-    fn rename_inside_and_delete_removes_empty_folders() {
+    fn rename_keeps_the_emptied_folder_and_delete_removes_empty_folders() {
         let (dir, root) = project();
         let from = dir.join("map/sub/a.txt").to_string_lossy().into_owned();
         let to = dir.join("map/new/deep/b.txt").to_string_lossy().into_owned();
         fs_rename(root.clone(), from.clone(), to.clone()).unwrap();
         assert!(!Path::new(&from).exists() && Path::new(&to).exists());
+        // Moving the last file out leaves its folder, as in VS Code.
+        assert!(dir.join("map/sub").is_dir());
         fs_delete(root.clone(), to).unwrap();
-        // The emptied folders go, the project root and map/ stay (map/sub is empty but wasn't touched).
+        // The emptied folders go, the project root and map/ stay (map/sub stays, a move left it).
         assert!(!dir.join("map/new").exists());
         assert!(dir.join("map").exists());
         std::fs::remove_dir_all(&dir).unwrap();

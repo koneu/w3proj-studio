@@ -67,8 +67,8 @@ pub fn belongs(root: &Path, file: &Path) -> Option<Result<PathBuf, String>> {
         return Some(Err(format!("{name}: its name doesn't lead to a place in the project")));
     }
     let target = parts.iter().fold(base.to_path_buf(), |p, part| p.join(part));
-    // A checkpoint goes to build/checkpoints/recovered: among the others it would count toward the number kept
-    // (checkpoints.keep) and, being old, be the first deleted with the next checkpoint.
+    // A checkpoint goes to build/checkpoints/recovered, apart from the ones the app makes (it counts toward the number
+    // kept all the same, checkpoints.ts toPrune).
     let rel: Vec<_> = target.strip_prefix(root).ok()?.components().map(|c| c.as_os_str().to_owned()).collect();
     if let [build, checkpoints, file] = rel.as_slice() {
         if build == "build" && checkpoints == "checkpoints" {
@@ -215,7 +215,7 @@ mod tests {
     fn a_name_with_a_backslash_belongs_below_the_project_and_nowhere_else() {
         let dir = temp("belongs");
         let root = dir.join("proj");
-        // A checkpoint goes to build/checkpoints/recovered, where no number kept prunes it.
+        // A checkpoint goes to build/checkpoints/recovered, kept apart from the others.
         let checkpoints = root.join("build").join("checkpoints");
         let beside = dir.join(r"proj\build\checkpoints\proj 1.w3x");
         assert_eq!(belongs(&root, &beside), Some(Ok(checkpoints.join(RECOVERED).join("proj 1.w3x"))));
@@ -241,7 +241,7 @@ mod tests {
 
     /// The strays a project opened on Linux before the fix has, each with what can be done; then fixed one by one:
     /// moved, a copy deleted, and one that differs from what is there left as it was. Checkpoints go to
-    /// build/checkpoints/recovered, never among the checkpoints the number kept counts.
+    /// build/checkpoints/recovered, apart from the checkpoints the app makes.
     #[test]
     fn strays_are_found_and_moved_without_writing_over_anything() {
         let dir = temp("scan");

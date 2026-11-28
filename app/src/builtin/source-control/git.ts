@@ -98,10 +98,14 @@ export function chunks(paths: string[], maxChars = 20000): string[][] {
   return out;
 }
 
-/** "w3:diff:@<hash>:<path>" (after the prefix): a file in a commit; else a working copy path. */
-export function diffTarget(rest: string): { rev: string | null; path: string } {
+/** "w3:diff:@<hash>:<path>" (after the prefix): a file in a commit; "@dir=<folder>|<other>|<path>": the file as it is in
+ *  a folder of the project against the same file in `other` (both unpacked checkpoint files), or the working copy when
+ *  `other` is empty; else a working copy path against the last commit. */
+export function diffTarget(rest: string): { rev: string | null; dir: string | null; other: string | null; path: string } {
+  const d = /^@dir=([^|]+)\|([^|]*)\|(.*)$/.exec(rest);
+  if (d) return { rev: null, dir: d[1], other: d[2] || null, path: d[3] };
   const m = /^@([0-9a-f]{4,64}):(.*)$/.exec(rest);
-  return m ? { rev: m[1], path: m[2] } : { rev: null, path: rest };
+  return m ? { rev: m[1], dir: null, other: null, path: m[2] } : { rev: null, dir: null, other: null, path: rest };
 }
 
 /** Which side of a merge conflict to keep: ours is the current branch, theirs the merged one. */

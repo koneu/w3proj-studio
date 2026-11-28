@@ -4565,6 +4565,169 @@ async function explorerRealFiles(page, found) {
   }
 }
 
+/** The Explorer's drag and drop: Ctrl+drag copies (name copy.ext on a clash), files dropped from the operating system
+ *  are written into the folder (into map/ with an import entry), and moving an import inside map/ goes through the
+ *  Import Manager's Change path: references follow on request, as one undo step. The OS drop is simulated: a "drop"
+ *  event with a DataTransfer holding File objects, fired at the row (the webview gives no disk path either). */
+async function explorerDrag(page, found) {
+  const fail = (what) => found.push(`explorer drag: ${what}`);
+  const k = await heightKit(page, "ExplorerDrag");
+  try {
+    const rows = () => page.evaluate(`[...document.querySelectorAll(".sidebar .tree-row")].map((r) => r.title.split(" — ")[0])`);
+    const paths = () => page.evaluate(`w3.workspace.files().map((f) => f.path)`);
+    const imports = async () => JSON.parse(await page.evaluate(`w3.workspace.readText("map/war3map.imp.json")`)).files.map((f) => f.path);
+    await page.evaluate(`(async () => {
+      await w3.workspace.writeText("map/war3mapImported/Ref.txt", "ref");
+      await w3.workspace.writeText("map/war3map.imp.json", ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 21, path: "war3mapImported\\Ref.txt" }] }))});
+      await w3.workspace.writeText("map/User.txt", "uses war3mapImported\\\\Ref.txt here");
+      await w3.workspace.writeText("docs/a.txt", "a");
+      await w3.workspace.writeText("docs/keep.txt", "k");
+      await w3.workspace.refresh();
+    })()`);
+    await settled(page);
+    if (!(await rows()).includes("map")) await page.evaluate(`document.querySelectorAll("button.activity")[0].click()`);
+    await until("docs listed", async () => (await rows()).includes("docs"), 10000);
+    const row = (path) => `[...document.querySelectorAll(".sidebar .tree-row")].find((x) => x.title.split(" — ")[0] === ${lit(path)})`;
+    await page.evaluate(`(() => { const r = ${row("docs")}; r?.dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
+    await until("docs/a.txt listed", async () => (await rows()).includes("docs/a.txt"), 10000);
+    // Drags a row onto another, as the browser does: dragstart on the source, drop on the target (ctrl for a copy).
+    const drag = (from, to, ctrl) => page.evaluate(`(() => {
+      const dt = new DataTransfer(), src = ${row(from)}, dst = ${to ? row(to) : `document.querySelector(".sidebar .tree")`};
+      if (!src || !dst) return false;
+      src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, ctrlKey: ${!!ctrl}, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, ctrlKey: ${!!ctrl}, dataTransfer: dt }));
+      src.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: dt }));
+      return true;
+    })()`);
+    await page.evaluate(`(() => { window.__errs = []; window.__warned = null; window.__warnAnswer = "Move"; window.__keptWarn = w3.window.showWarning; w3.window.showWarning = async (m) => { window.__warned = m; return window.__warnAnswer; }; window.__origErr = w3.window.showError; w3.window.showError = (m) => { window.__errs.push(m); }; })()`);
+    // 1. Ctrl+drag copies; a second one finds the name taken.
+    if (!(await drag("docs/a.txt", "map"))) return fail("no rows to drag");
+    await until("moved", async () => (await paths()).includes("map/a.txt"), 10000).catch(() => fail("control: a plain drag didn't move docs/a.txt into map/"));
+    await drag("map/a.txt", "docs", true);
+    await until("copied", async () => (await paths()).includes("docs/a.txt"), 10000).catch(() => fail("Ctrl+drag didn't copy"));
+    if (!(await paths()).includes("map/a.txt")) fail("Ctrl+drag moved instead of copying");
+    await drag("map/a.txt", "docs", true);
+    await until("a second copy", async () => (await paths()).includes("docs/a copy.txt"), 10000).catch(async () => fail(`a copy onto a taken name made ${lit((await paths()).filter((p) => p.startsWith("docs")))}, not docs/a copy.txt`));
+    if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
+    // A copy into map/ is on the import list (a plain move isn't: it only changes where the file is).
+    await drag("docs/keep.txt", "map", true);
+    await until("copy in map", async () => (await paths()).includes("map/keep.txt"), 10000).catch(() => fail("Ctrl+drag into map/ didn't copy"));
+    await until("its import entry", async () => (await imports()).some((p) => /keep\.txt$/i.test(p)), 10000).catch(async () => fail(`a file copied into map/ isn't on the import list: ${lit(await imports())}`));
+    if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
+    // 2. A drop from the operating system.
+    const osDrop = (target, names) => page.evaluate(`(() => {
+      const dt = new DataTransfer();
+      for (const n of ${lit(names)}) dt.items.add(new File([new TextEncoder().encode("from outside " + n)], n));
+      const dst = ${target ? row(target) : `document.querySelector(".sidebar .tree")`};
+      dst.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return true;
+    })()`);
+    await osDrop("docs", ["Outside.txt", "a.txt"]);
+    await until("os files in docs", async () => (await paths()).includes("docs/Outside.txt"), 10000).catch(async () => fail(`a file dropped from outside wasn't written (errors ${lit(await page.evaluate(`window.__errs`))}, types ${lit(await page.evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(["x"], "x.txt")); return [[...dt.types], dt.items.length, dt.files.length, typeof dt.items[0]?.webkitGetAsEntry]; })()`))})`));
+    if (!(await paths()).includes("docs/a copy 2.txt")) fail(`a dropped file with a taken name: ${lit((await paths()).filter((p) => p.startsWith("docs")))}`);
+    if ((await imports()).some((p) => /Outside/i.test(p))) fail("a file dropped outside map/ got an import entry");
+    if ((await page.evaluate(`w3.workspace.readText("docs/Outside.txt")`)) !== "from outside Outside.txt") fail("the dropped file's content is wrong");
+    await osDrop("map", ["Dropped.blp"]);
+    await until("os file in map", async () => (await paths()).includes("map/Dropped.blp"), 10000).catch(() => fail("a file dropped on map wasn't written"));
+    await until("its import entry", async () => (await imports()).some((p) => /Dropped\.blp$/i.test(p)), 10000).catch(async () => fail(`no import entry for the file dropped on map/: ${lit(await imports())}`));
+    // 3. Moving an import inside map/ goes through Change path; references follow, one undo step.
+    await page.evaluate(`(() => { window.__askedInfo = []; window.__keptInfo = w3.window.showInfo; w3.window.showInfo = async (m, ...a) => { window.__askedInfo.push(m); return a.includes("Update references") ? "Update references" : undefined; }; })()`);
+    await page.evaluate(`(() => { const r = ${row("map/war3mapImported")}; if (r && !${row("map/war3mapImported/Ref.txt")}) r.dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);
+    await until("Ref.txt listed", async () => (await rows()).includes("map/war3mapImported/Ref.txt"), 10000);
+    await drag("map/war3mapImported/Ref.txt", "map");
+    await until("Ref.txt moved", async () => (await paths()).includes("map/Ref.txt"), 20000).catch(() => fail("the import wasn't moved inside map/"));
+    // The question comes after the move, once the references are looked for.
+    await until("the references question", () => page.evaluate(`window.__askedInfo.some((m) => /reference/i.test(m))`), 20000).catch(() => {});
+    await until("the reference updated", async () => !/war3mapImported/.test(await page.evaluate(`w3.workspace.readText("map/User.txt")`)), 20000).catch(() => {});
+    const asked = await page.evaluate(`window.__askedInfo`);
+    if (!asked.some((m) => /reference/i.test(m))) fail(`no question about references: ${lit(asked)}`);
+    if (!(await imports()).includes("Ref.txt")) fail(`the import entry didn't follow: ${lit(await imports())}`);
+    const user = await page.evaluate(`w3.workspace.readText("map/User.txt")`);
+    if (!/Ref\.txt here/.test(user) || /war3mapImported/.test(user)) fail(`the reference wasn't updated: ${lit(user)}`);
+    await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+    await settled(page);
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    await until("undo moves it back", async () => (await paths()).includes("map/war3mapImported/Ref.txt"), 20000).catch(() => fail("one undo didn't move the import back"));
+    if (!/war3mapImported/.test(await page.evaluate(`w3.workspace.readText("map/User.txt")`))) fail("one undo didn't restore the reference");
+    // 4. Two imports moved together, then a folder of imports: one question for each move, references follow, one undo each.
+    await page.evaluate(`(async () => {
+      const doc = JSON.parse(await w3.workspace.readText("map/war3map.imp.json"));
+      for (const n of ["war3mapImported\\\\Two.txt", "war3mapImported\\\\Three.txt", "Pack\\\\In.txt", "Pack\\\\Sub\\\\Deep.txt"]) doc.files.push({ flags: n.startsWith("Pack") ? 13 : 21, path: n });
+      await w3.workspace.writeText("map/war3map.imp.json", JSON.stringify(doc));
+      await w3.workspace.writeText("map/war3mapImported/Two.txt", "2");
+      await w3.workspace.writeText("map/war3mapImported/Three.txt", "3");
+      await w3.workspace.writeText("map/Pack/In.txt", "i");
+      await w3.workspace.writeText("map/Pack/Sub/Deep.txt", "d");
+      await w3.workspace.createFolder("map/Pack/Empty");
+      await w3.workspace.writeText("map/User2.txt", "a war3mapImported\\\\Two.txt b war3mapImported\\\\Three.txt c Pack\\\\In.txt d Pack\\\\Sub\\\\Deep.txt");
+      await w3.workspace.refresh();
+      window.__askedInfo = [];
+    })()`);
+    await settled(page);
+    const clickRow = (path, ctrl) => page.evaluate(`(() => { ${row(path)}?.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: ${!!ctrl} })); })()`);
+    await until("Two.txt listed", async () => (await rows()).includes("map/war3mapImported/Two.txt"), 10000);
+    await clickRow("map/war3mapImported/Two.txt");
+    await clickRow("map/war3mapImported/Three.txt", true);
+    await drag("map/war3mapImported/Two.txt", "map");
+    await until("two moved", async () => (await paths()).includes("map/Two.txt") && (await paths()).includes("map/Three.txt"), 20000).catch(async () => fail(`two imports weren't moved to map/: ${lit((await paths()).filter((p) => p.startsWith("map")))}, errors ${lit(await page.evaluate(`window.__errs`))}`));
+    await until("the user file changed", async () => !/war3mapImported/.test(await page.evaluate(`w3.workspace.readText("map/User2.txt")`)), 20000).catch(() => {});
+    const asked2 = await page.evaluate(`window.__askedInfo.filter((m) => /^Moved\\..*reference/i.test(m))`);
+    if (asked2.length !== 1) fail(`two moved files should raise one question about references, got ${lit(asked2)}`);
+    const user2 = await page.evaluate(`w3.workspace.readText("map/User2.txt")`);
+    if (!/a Two\.txt b Three\.txt/.test(user2)) fail(`references to two moved files: ${lit(user2)}`);
+    if (!(await imports()).includes("Two.txt") || !(await imports()).includes("Three.txt")) fail(`the entries of two moved files: ${lit(await imports())}`);
+    await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+    await settled(page);
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    await until("undo moves both back", async () => (await paths()).includes("map/war3mapImported/Two.txt") && (await paths()).includes("map/war3mapImported/Three.txt"), 20000).catch(() => fail("one undo didn't move both files back"));
+    if (!/war3mapImported\\Two\.txt b war3mapImported\\Three\.txt/.test(await page.evaluate(`w3.workspace.readText("map/User2.txt")`))) fail("one undo didn't restore both references");
+    // A folder with imports, an empty folder and a deeper one.
+    await page.evaluate(`window.__askedInfo = []`);
+    await page.evaluate(`w3.views.refresh("w3.explorer.files")`);
+    await clickRow("map/Pack");
+    await until("Pack listed", async () => (await rows()).includes("map/Pack/In.txt"), 10000).catch(() => {});
+    await drag("map/Pack", "map/war3mapImported");
+    await until("folder moved", async () => (await paths()).includes("map/war3mapImported/Pack/Sub/Deep.txt"), 20000).catch(async () => fail(`a folder wasn't moved: ${lit((await paths()).filter((p) => /Pack/.test(p)))}, errors ${lit(await page.evaluate(`window.__errs`))}`));
+    await until("its references", async () => !/ Pack\\/.test(await page.evaluate(`w3.workspace.readText("map/User2.txt")`)), 40000).catch(() => {});
+    const asked3 = await page.evaluate(`window.__askedInfo.filter((m) => /^Moved\\..*reference/i.test(m))`);
+    if (asked3.length !== 1) fail(`a moved folder should raise one question about references, got ${lit(asked3)} ( all ${lit(await page.evaluate(`window.__askedInfo`))}, errors ${lit(await page.evaluate(`window.__errs`))}, imports ${lit(await imports())}, files ${lit((await paths()).filter((p) => /Pack/.test(p)))})`);
+    if (!/c war3mapImported\\Pack\\In\.txt d war3mapImported\\Pack\\Sub\\Deep\.txt/.test(await page.evaluate(`w3.workspace.readText("map/User2.txt")`))) fail("the references to a moved folder's files didn't follow");
+    await until("the folder's old place gone", async () => !(await page.evaluate(`w3.workspace.folders()`)).includes("map/Pack"), 40000).catch(() => {});
+    const folders = await page.evaluate(`w3.workspace.folders()`);
+    if (folders.includes("map/Pack")) fail(`the moved folder's old place is still there: ${lit(folders.filter((f) => /Pack/.test(f)))}`);
+    if (!folders.includes("map/war3mapImported/Pack/Empty")) fail("the moved folder's empty folder didn't go along");
+    await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+    await settled(page);
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    await until("undo moves the folder's files back", async () => (await paths()).includes("map/Pack/In.txt") && (await paths()).includes("map/Pack/Sub/Deep.txt"), 20000).catch(() => fail("one undo didn't move the folder's files back"));
+    if (!/c Pack\\In\.txt d Pack\\Sub\\Deep\.txt/.test(await page.evaluate(`w3.workspace.readText("map/User2.txt")`))) fail("one undo didn't restore the folder's references");
+    // Folders a move leaves empty stay (as in VS Code), and so does one the user made.
+    await page.evaluate(`(async () => { await w3.workspace.writeText("docs/solo/one.txt", "1"); await w3.workspace.createFolder("docs/mine"); await w3.workspace.refresh(); })()`);
+    await page.evaluate(`window.__warnAnswer = "Move"`);
+    await until("solo listed", async () => (await page.evaluate(`w3.workspace.folders()`)).includes("docs/solo"), 10000);
+    await page.evaluate(`w3.views.refresh("w3.explorer.files")`);
+    await clickRow("docs/solo");
+    await until("one.txt listed", async () => (await rows()).includes("docs/solo/one.txt"), 10000);
+    await drag("docs/solo/one.txt", "docs");
+    await until("one.txt moved", async () => (await paths()).includes("docs/one.txt"), 10000).catch(() => fail("docs/solo/one.txt wasn't moved"));
+    const left = await page.evaluate(`w3.workspace.folders()`);
+    if (!left.includes("docs/solo")) fail("moving the last file out removed its folder");
+    if (!left.includes("docs/mine")) fail("an empty folder the user made is gone");
+    if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
+    // A file that isn't an import: the old warning, nothing moves when it's declined.
+    await page.evaluate(`(() => { window.__warned = null; window.__warnAnswer = "Cancel"; })()`);
+    await drag("map/User.txt", "docs");
+    await until("the warning", () => page.evaluate(`!!window.__warned`), 10000).catch(() => fail("moving a non-import out of map/ didn't warn"));
+    if (!(await paths()).includes("map/User.txt")) fail("a declined move moved the file");
+    if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
+  } finally {
+    await page.evaluate(`(() => { if (window.__origErr) w3.window.showError = window.__origErr; if (window.__keptInfo) w3.window.showInfo = window.__keptInfo; if (window.__keptWarn) w3.window.showWarning = window.__keptWarn; delete window.__errs; delete window.__origErr; delete window.__keptInfo; delete window.__keptWarn; delete window.__warned; delete window.__warnAnswer; w3.editors.closeAll(); })()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** Hot exit: the unsaved changes of the text, object, trigger and terrain editors (a placed unit, a painted tile and a
  *  new region) are kept in build/unsaved/ and, after Studio goes without closing them (here: the tabs are dropped past
  *  the snapshots, as a crash leaves them), offered back, restored as unsaved changes and saved. A save or a close
@@ -4714,6 +4877,74 @@ async function objectEditorMerge(page, found) {
     await k.save();
     if (stored(own, "uhpm") !== 222) fail(`after Take Theirs the file has ${stored(own, "uhpm")} hit points`);
   } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** Object Editor, several objects selected whose lists differ: "Add to all…" puts a picked entry at the end of each list
+ *  (none twice), "Remove from all…" takes one out of each, each is one undo step, and an art field's Browse… sets the
+ *  picked file on all of them. */
+async function objectEditorMultiLists(page, found) {
+  const fail = (what) => found.push(`object editor multi lists: ${what}`);
+  const k = await heightKit(page, "ObjectMultiLists");
+  const hands = new Hands(page);
+  try {
+    const a = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Multi A" })).id;
+    const b = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Multi B" })).id;
+    await k.tool("set_object_fields", { kind: "units", id: a, changes: [{ field: "uabi", value: "AHhb,AHds" }, { field: "umdl", value: "Units\\Human\\Footman\\Footman" }] });
+    await k.tool("set_object_fields", { kind: "units", id: b, changes: [{ field: "uabi", value: "AHds,AHbz" }, { field: "umdl", value: "Units\\Human\\Peasant\\Peasant" }] });
+    await k.save();
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u")`);
+    await until("both objects in the list", () => page.evaluate(`/Custom \\(2\\)/.test(document.querySelector(".obj-list")?.textContent ?? "")`), 30000).catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`document.querySelector(".obj-list")?.textContent ?? "no list"`)} ${lit(await k.toasts())}`); });
+    // The list shows few rows in the hidden window; Ctrl+A takes the map's own objects, these two.
+    await until("the object list", () => page.evaluate(`!!document.querySelector(".obj-item")`), 60000);
+    await page.evaluate(`document.querySelector(".obj-item").closest("[tabindex]").dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true }))`);
+    const row = (code) => `[...document.querySelectorAll(".obj-multi-block tr")].find((r) => r.querySelector("td code")?.textContent === ${lit(code)})`;
+    await until("the multi-selection's abilities", () => page.evaluate(`!!(${row("uabi")})`), 30000).catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`(document.querySelector(".obj-multi-ids")?.textContent ?? "no multi header") + " | " + [...document.querySelectorAll(".obj-multi-title")].map((x) => x.textContent).join(";") + " | " + document.querySelector(".obj-item")?.closest("[tabindex]")?.className + " | " + (() => { const l = document.querySelector(".obj-list"); return [l.clientHeight, l.scrollHeight, l.children.length, l.textContent.slice(0, 200)].join("/"); })()`)}`); });
+    const button = (code, text) => page.evaluate(`(() => { const r = ${row(code)}; r.scrollIntoView({ block: "center" }); [...r.querySelectorAll("button")].find((x) => x.textContent === ${lit(text)}).click(); })()`);
+    // Models and art are kept in the Skin file (see skin.ts), the abilities in the main one.
+    const stored = (id, field) => { const o = k.read(field === "umdl" ? "war3mapSkin.w3u.json" : "war3map.w3u.json").custom.find((x) => x.id === id); return (o?.sets ? o.sets.flatMap((s) => s.mods) : o?.mods ?? []).find((m) => m.field === field)?.value; };
+    const pickFirst = async (search, files) => {
+      const rows = files ? ".picker-browse .picker-row" : ".picker-rows > .picker-row";
+      await until("the picker's rows", () => page.evaluate(`document.querySelectorAll(${lit(rows)}).length > 0`), 30000);
+      if (search) {
+        await page.evaluate(`(() => { const s = document.querySelector(".picker-search"); s.value = ${lit(search)}; s.dispatchEvent(new Event("input")); })()`);
+        await until("the search's row", () => page.evaluate(`document.querySelector(${lit(rows)})?.textContent.includes(${lit(search)})`), 10000);
+      }
+      await hands.click(`${rows}:nth-child(1) ${files ? ".picker-name" : "code"}`);
+      if (files) await hands.key("Enter", "Enter", 13);
+      await until("the picker closed", () => page.evaluate(`!document.querySelector(".picker-overlay")`), 10000);
+    };
+    const undo = () => page.evaluate(`w3.commands.execute("workbench.undo")`);
+    // Add to all…: AHbz is B's already (not twice), A's gets it at the end.
+    await button("uabi", "Add to all…");
+    await pickFirst("AHbz");
+    await k.save();
+    if (stored(a, "uabi") !== "AHhb,AHds,AHbz" || stored(b, "uabi") !== "AHds,AHbz") fail(`Add to all gave ${lit([stored(a, "uabi"), stored(b, "uabi")])}`);
+    await undo();
+    await k.save();
+    if (stored(a, "uabi") !== "AHhb,AHds" || stored(b, "uabi") !== "AHds,AHbz") fail(`one undo left ${lit([stored(a, "uabi"), stored(b, "uabi")])}`);
+    // Remove from all…: AHds goes from both, A keeps AHhb, B keeps AHbz.
+    await page.evaluate(`(() => { const s = ${row("uabi")}.querySelector("select"); s.value = "AHds"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await k.save();
+    if (stored(a, "uabi") !== "AHhb" || stored(b, "uabi") !== "AHbz") fail(`Remove from all gave ${lit([stored(a, "uabi"), stored(b, "uabi")])}`);
+    await undo();
+    await k.save();
+    if (stored(a, "uabi") !== "AHhb,AHds" || stored(b, "uabi") !== "AHds,AHbz") fail(`undo of the removal left ${lit([stored(a, "uabi"), stored(b, "uabi")])}`);
+    // Browse… on the model: the picked file is every object's.
+    await until("the model field", () => page.evaluate(`!!(${row("umdl")})`), 30000);
+    await button("umdl", "Browse…");
+    await pickFirst("", true);
+    await k.save();
+    const [ma, mb] = [stored(a, "umdl"), stored(b, "umdl")];
+    if (!ma || ma !== mb || /Footman|Peasant/i.test(String(ma))) fail(`Browse set ${lit([ma, mb])}: ${lit(k.read("war3mapSkin.w3u.json").custom.map((o) => o.sets ?? o.mods))}`);
+    await undo();
+    await k.save();
+    if (!/Footman/i.test(String(stored(a, "umdl"))) || !/Peasant/i.test(String(stored(b, "umdl")))) fail(`one undo of Browse left ${lit([stored(a, "umdl"), stored(b, "umdl")])}`);
+  } finally {
+    await hands.key("Escape", "Escape", 27).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
@@ -8664,6 +8895,71 @@ async function subterrains(page, found) {
       }
     }
 
+    // Stage 8: a Git merge of two branches that each added a range block leaves two subterrains' idRanges overlapping
+    // and a creation number on two units (made here by hand, as the merge writes it). The Problems view lists the
+    // overlap with a Re-assign fix (crates/w3proj terrain_ids.rs ranges_plan): the later subterrain's block moves above
+    // every range, its peasant gets the number there and the custom script header's gg_unit_ name of it follows, the
+    // earlier one's footman and its name stay; Check Terrain IDs is clean and the entry is gone. It was one edit: Undo
+    // Last AI Edit puts every file back, and Re-assign Overlapping ID Ranges… by its command does it again.
+    {
+      await page.evaluate(`w3.editors.closeAll()`);
+      await settled(page);
+      const layoutPath = join(map, "terrain", "terrain.json");
+      const lay = JSON.parse(readFileSync(layoutPath, "utf8"));
+      const rangesOf = (s) => (Array.isArray(s.idRange[0]) ? s.idRange : [s.idRange]);
+      const top = Math.max(...lay.subterrains.flatMap((s) => rangesOf(s).map((r) => r[1])));
+      const block = Math.floor(top / 10000) * 10000 + 10000;
+      const [a, b] = lay.subterrains;
+      const unitsPath = (s) => join(map, "terrain", s.folder, "units.json");
+      // A unit as the files hold it, without the place in the flat list some keep (`order`).
+      const template = lay.subterrains.flatMap((s) => JSON.parse(readFileSync(unitsPath(s), "utf8")).units).map(({ order: _order, ...u }) => u)[0];
+      const header = ["header.j", "header.lua"].map((f) => join(map, "triggers", f)).find((f) => existsSync(f)) ?? join(map, "triggers", "header.j");
+      const comment = header.endsWith(".lua") ? "--" : "//";
+      if (!template) fail("the project has no placed unit to copy for the overlap stage");
+      else {
+        const centre = (s) => [lay.offset[0] + 128 * (s.x + s.w / 2), lay.offset[1] + 128 * (s.y + s.h / 2), 0];
+        const place = (s, id) => {
+          const doc = JSON.parse(readFileSync(unitsPath(s), "utf8"));
+          doc.units.push({ ...template, id, skinId: id, position: centre(s), editorId: block, waygate: -1 });
+          writeFileSync(unitsPath(s), JSON.stringify(doc, null, 2) + "\n");
+        };
+        place(a, "hfoo");
+        place(b, "hpea");
+        for (const s of [a, b]) s.idRange = [...rangesOf(s), [block, block + 9999]];
+        writeFileSync(layoutPath, JSON.stringify(lay, null, 2) + "\n");
+        const headerWas = existsSync(header) ? readFileSync(header, "utf8") : "";
+        writeFileSync(header, `${headerWas}${comment} gg_unit_hfoo_${block} gg_unit_hpea_${block}\n`);
+        await page.evaluate(`w3.workspace.refresh()`);
+        await settled(page);
+        const merged = snapshot(map);
+        const listed = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((list) => list.filter((p) => /idRanges of subterrains/.test(p.message)).map((p) => ({ message: p.message, location: p.location, fixes: (p.fixes ?? []).map((f) => f.label) })), (e) => String(e?.message ?? e))`);
+        if (!Array.isArray(listed) || listed.length !== 1 || ![`"${a.name}" and "${b.name}"`, `"${b.name}" and "${a.name}"`].some((pair) => listed[0].message.includes(pair)) || lit(listed[0].fixes) !== lit(["Re-assign"]) || listed[0].location !== "map/terrain/terrain.json") fail(`the Problems view lists the overlap as ${lit(listed)}`);
+        const fixed = await page.evaluate(`(async () => { const s = await w3.services.get("w3.problems"); const p = s.problems().find((q) => /idRanges of subterrains/.test(q.message)); if (!p) return "no entry"; await p.fixes[0].run(); return null; })().catch((e) => String(e?.message ?? e))`);
+        await settled(page);
+        const after = () => {
+          const l = JSON.parse(readFileSync(layoutPath, "utf8"));
+          const byName = (n) => l.subterrains.find((s) => s.name === n);
+          const numbers = (s, id) => JSON.parse(readFileSync(unitsPath(s), "utf8")).units.filter((u) => u.id === id && u.editorId >= block).map((u) => u.editorId);
+          return { a: rangesOf(byName(a.name)), b: rangesOf(byName(b.name)), foot: numbers(a, "hfoo"), peasant: numbers(b, "hpea"), header: readFileSync(header, "utf8").split("\n").filter((x) => x.includes("gg_unit_")).join("|") };
+        };
+        const want = (fresh) => lit({ a: [...rangesOf(a)], b: [...rangesOf(b).slice(0, -1), [fresh, fresh + 9999]], foot: [block], peasant: [fresh], header: `${comment} gg_unit_hfoo_${block} gg_unit_hpea_${fresh}` });
+        if (fixed) fail(`the Problems view's Re-assign fix failed: ${fixed}`);
+        else if (lit(after()) !== want(block + 10000)) fail(`after Re-assign: ${lit(after())}, not ${want(block + 10000)}`);
+        const checked = await page.evaluate(`w3.commands.execute("w3.terrainLayout.checkIds", { quiet: true }).then((r) => ({ errors: r.errors, overlaps: r.overlaps.length, duplicates: r.duplicates.length }), (e) => String(e?.message ?? e))`);
+        if (lit(checked) !== lit({ errors: false, overlaps: 0, duplicates: 0 })) fail(`Check Terrain IDs after Re-assign: ${lit(checked)}`);
+        const left = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((list) => list.filter((p) => /idRanges|Creation number/.test(p.message)).map((p) => p.message))`);
+        if (left.length) fail(`after Re-assign the Problems view still lists ${lit(left)}`);
+        const undone = await tool("undo_last_edit").then(() => null, (e) => String(e.message ?? e));
+        await settled(page);
+        if (undone) fail(`Undo Last AI Edit of Re-assign: ${undone}`);
+        else if (differ(merged, snapshot(map)).length) fail(`Undo Last AI Edit of Re-assign left ${differ(merged, snapshot(map)).join(", ")} changed`);
+        const again = await run("w3.terrainLayout.fixRanges", { apply: true, quiet: true });
+        await settled(page);
+        if (again) fail(`Re-assign Overlapping ID Ranges… by its command: ${again}`);
+        else if (lit(after()) !== want(block + 10000)) fail(`after the command: ${lit(after())}, not ${want(block + 10000)}`);
+      }
+    }
+
     // Merge Subterrains is gone from the app (the split layout is the only one): no command by that name.
     if (await page.evaluate(`w3Workbench.commands.all().some((c) => c.id === "w3.terrainLayout.merge" || c.id === "w3.terrainLayout.split")`)) fail("the palette still has Merge Subterrains or Split Terrain into Subterrains");
     if (await page.evaluate(`w3.workspace.readText("map/war3map.w3e.txt")`) !== assembled) fail("the terrain read at the end isn't the one the subterrains held");
@@ -8837,8 +9133,8 @@ async function shadowLeftOut(page, found) {
  *     hides the other's outside change, and opening the project says they can't both go into the map archive.
  *  4. On Linux files an older version left with a `\` in their name (next to the project) are found when it opens, left
  *     alone when the user says so, and otherwise moved where they belong (a copy of what is there is deleted, a file that
- *     differs from what is there stays). Checkpoints go to build/checkpoints/recovered, which the next checkpoint's
- *     pruning leaves alone. */
+ *     differs from what is there stays). Checkpoints go to build/checkpoints/recovered, where the next checkpoint's
+ *     pruning counts them with the others. */
 async function dataSafety(page, found) {
   try {
   const fail = (what) => found.push(`data safety: ${what}`);
@@ -8961,7 +9257,7 @@ async function dataSafety(page, found) {
     const name = basename(root), parent = dirname(root);
     const stray = (file) => join(parent, [name, "build", "checkpoints", file].join(BS));
     const checkpoints = join(root, "build", "checkpoints");
-    // Stray checkpoints go to build/checkpoints/recovered, where the number kept doesn't prune them.
+    // Stray checkpoints go to build/checkpoints/recovered, where the number kept counts them with the others.
     const recovered = join(checkpoints, "recovered");
     const oldCheckpoint = `${name} 2020-01-01 10-00-00.w3x`;
     mkdirSync(recovered, { recursive: true });
@@ -8986,7 +9282,7 @@ async function dataSafety(page, found) {
     const question = said.find((m) => m.includes("left by an older version on Linux"));
     if (!question) fail(`opening a project with stray files said ${lit(said)}`);
     else if (!/3 files/.test(question) || !/1 file can be moved/.test(question) || !/1 file is a copy/.test(question) || !/1 file can't be moved/.test(question)) fail(`the question about stray files: ${question}`);
-    else if (!/Checkpoints go to build\/checkpoints\/recovered, which doesn't count toward the number kept/.test(question)) fail(`the question doesn't say where checkpoints go: ${question}`);
+    else if (!/Checkpoints go to build\/checkpoints\/recovered, where they count toward the number kept/.test(question)) fail(`the question doesn't say where checkpoints go: ${question}`);
     // "Leave them" must not move anything: time for a move that must not happen, nothing to wait for.
     await sleep(500);
     if (strays().length !== 3) fail(`"Leave them" changed the stray files: ${strays().join(", ")}`);
@@ -9001,7 +9297,7 @@ async function dataSafety(page, found) {
     if (read(join(recovered, "copy.w3x")) !== "same" || read(join(recovered, "clash.w3x")) !== "them") fail("a file where a stray belonged was changed");
     if (JSON.stringify(strays()) !== JSON.stringify([[name, "build", "checkpoints", "clash.w3x"].join(BS)])) fail(`after moving, the stray files left are ${lit(strays())}`);
     if (read(stray("clash.w3x")) !== "mine") fail("the stray that differs from what is there was changed");
-    // The next checkpoint with one kept: an old one in build/checkpoints goes (control), the recovered one stays.
+    // The next checkpoint with one kept: an old one in build/checkpoints goes (control), and the recovered one, older than it.
     const oldKept = `${name} 2020-01-02 10-00-00.w3x`;
     writeFileSync(join(checkpoints, oldKept), "old");
     // Packing refuses two names that differ only in case (section 3).
@@ -9015,13 +9311,115 @@ async function dataSafety(page, found) {
       await page.evaluate(`w3.settings.set("checkpoints.keep", ${keep === null ? "undefined" : JSON.stringify(keep)})`);
     }
     if (existsSync(join(checkpoints, oldKept))) fail("with checkpoints.keep = 1 the old checkpoint wasn't pruned (control)");
-    if (read(join(recovered, oldCheckpoint)) !== "stray") fail("the next checkpoint pruned the recovered stray checkpoint");
+    // Recovered checkpoints count toward the number kept like the others: the 2020 one is the oldest, so it goes too.
+    if (existsSync(join(recovered, oldCheckpoint))) fail("with checkpoints.keep = 1 the recovered checkpoint wasn't pruned with the others");
   } finally {
     if (existsSync(locked)) { chmodSync(locked, 0o755); rmSync(locked, { recursive: true, force: true }); }
     await page.evaluate(`(() => { if (window.__dataSafetyWarn) w3.window.showWarning = window.__dataSafetyWarn; window.__dataSafetyWarn = null; })()`);
   }
   } finally {
     await restoreWindow(page);
+  }
+}
+
+/** The Checkpoints view (w3.checkpoints.list) on a real project: two checkpoints with a file changed and one added
+ *  between them are listed, newest first, with their size and what changed since the one before; Compare with the
+ *  project now (a third change since) lists the files that differ and a click on one opens its diff (the checkpoint's
+ *  file against the working copy); Restore of the older one puts the files back, and removes the added one.
+ *  Controls: the oldest says "first checkpoint", an unchanged file isn't in the comparison. */
+async function checkpointsView(page, found) {
+  const fail = (what) => found.push(`checkpoints view: ${what}`);
+  let k;
+  try {
+    k = await heightKit(page, "CheckpointsView");
+    const { root } = k;
+    const file = (name) => join(root, "map", name);
+    const make = async () => {
+      await page.evaluate(`w3.workspace.refresh()`);
+      const said = await page.evaluate(`w3.commands.execute("w3.checkpoints.create", { quiet: true }).then(() => null, (e) => String(e?.message ?? e))`);
+      if (said) throw new Error(`the checkpoint failed: ${said}`);
+    };
+    await page.evaluate(`w3.editors.closeAll()`);
+    await k.save();
+    writeFileSync(file("cpa.txt"), "one\n");
+    // What a packed map can't hold: a notes file, kept beside the checkpoint (a pathing override is checked below, in a flat project).
+    mkdirSync(join(root, ".w3proj", "notes"), { recursive: true });
+    writeFileSync(join(root, ".w3proj", "notes", "cp.txt"), "one");
+    await make();
+    await sleep(1100); // checkpoint names go by the second
+    writeFileSync(file("cpa.txt"), "two\n");
+    writeFileSync(file("cpb.txt"), "added\n");
+    await make();
+    writeFileSync(file("cpa.txt"), "three\n");
+    await page.evaluate(`w3.workspace.refresh()`);
+    await page.evaluate(`w3.commands.execute("w3.checkpoints.show")`);
+    const rows = `[...document.querySelectorAll(".scm-log-row")].filter((r) => r.querySelector("button[title^='Compare']"))`;
+    const texts = () => page.evaluate(`${rows}.map((r) => r.textContent)`);
+    await until("two checkpoints listed", async () => (await texts()).length === 2, 20000)
+      .catch(async () => fail(`the list has ${JSON.stringify(await texts())}`));
+    if ((await texts()).length !== 2) return;
+    // What changed since the one before (an unpack of each, in the background).
+    await until("the changes of the newest", async () => /1 changed, 1 added/.test((await texts())[0] ?? ""), 60000)
+      .catch(async () => fail(`the newest checkpoint's row says ${JSON.stringify(await texts())}, not "1 changed, 1 added"`));
+    if (!/first checkpoint/.test((await texts())[1] ?? "")) fail(`the oldest checkpoint's row says ${JSON.stringify(await texts())}`);
+    if (!/\d\s?(B|KB|MB)/.test((await texts())[0] ?? "")) fail(`no size in the row: ${JSON.stringify(await texts())}`);
+    // Compare the newest with the project now: only cpa.txt differs (two -> three); cpb.txt and the rest are the same.
+    await page.evaluate(`${rows}[0].querySelector("button[title^='Compare']").click()`);
+    const files = () => page.evaluate(`[...document.querySelectorAll(".cp-compare .scm-log-file")].map((r) => r.textContent)`);
+    await until("the comparison", async () => (await files()).length > 0, 60000).catch(() => {});
+    const listed = await files();
+    if (listed.length !== 1 || !/^Mmap\/cpa\.txt$/.test(listed[0] ?? "")) fail(`Compare lists ${JSON.stringify(listed)}, not only cpa.txt`);
+    await page.evaluate(`document.querySelector(".cp-compare .scm-log-file").click()`);
+    await until("the diff", () => page.evaluate(`w3.editors.activePath()?.startsWith("w3:diff:@dir=") && !!document.querySelector(".diff-pane .cm-mergeView")`), 20000)
+      .catch(async () => fail(`the click opened ${await page.evaluate(`w3.editors.activePath()`)}`));
+    const diff = await page.evaluate(`document.querySelector(".diff-pane")?.textContent ?? ""`);
+    if (!/two/.test(diff) || !/three/.test(diff) || !/checkpoint/.test(diff)) fail(`the diff shows ${JSON.stringify(diff.slice(0, 200))}, not two against three`);
+    await page.evaluate(`w3.editors.closeAll()`);
+    // Restore the oldest: cpa.txt as it was, cpb.txt gone. The question is answered "Restore".
+    await page.evaluate(`w3.window.showWarning = async () => "Restore"`);
+    writeFileSync(join(root, ".w3proj", "notes", "later.txt"), "later");
+    writeFileSync(join(root, ".w3proj", "notes", "cp.txt"), "changed");
+    await page.evaluate(`${rows}[1].querySelector("button[title^='Restore']").click()`);
+    await until("the files restored", () => Promise.resolve(existsSync(file("cpa.txt")) && readFileSync(file("cpa.txt"), "utf8") === "one\n" && !existsSync(file("cpb.txt"))), 60000)
+      .catch(() => fail(`after Restore cpa.txt is ${existsSync(file("cpa.txt")) ? JSON.stringify(readFileSync(file("cpa.txt"), "utf8")) : "missing"} and cpb.txt ${existsSync(file("cpb.txt")) ? "is still there" : "is gone"}`));
+    // A notes file changed after the checkpoint is back as it was, and one made after it is gone.
+    await until("the formats restored", () => Promise.resolve(!existsSync(join(root, ".w3proj", "notes", "later.txt")) && readFileSync(join(root, ".w3proj", "notes", "cp.txt"), "utf8") === "one"), 60000)
+      .catch(() => fail(`after Restore notes/cp.txt is ${JSON.stringify(readFileSync(join(root, ".w3proj", "notes", "cp.txt"), "utf8"))} and notes/later.txt ${existsSync(join(root, ".w3proj", "notes", "later.txt")) ? "is still there" : "is gone"}`));
+    await settled(page);
+    // What was there is a checkpoint of its own now (three in all).
+    await until("the checkpoint made before the restore", async () => (await texts()).length === 3, 20000)
+      .catch(async () => fail(`after the restore the list has ${JSON.stringify(await texts())}`));
+    // A flat project: its pathing override (.w3proj/pathing.json) changed after a checkpoint is back as it was, an
+    // unnamed/ file with it, and a file made after the checkpoint is gone. The checkpoint holds them beside its pack.
+    const flat = join(work, "checkpoint-flat");
+    rmSync(flat, { recursive: true, force: true });
+    cpSync(FIXTURE, flat, { recursive: true });
+    mkdirSync(join(flat, ".w3proj"), { recursive: true });
+    mkdirSync(join(flat, "unnamed"), { recursive: true });
+    writeFileSync(join(flat, ".w3proj", "pathing.json"), "override A");
+    writeFileSync(join(flat, "unnamed", "u.bin"), "unnamed A");
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`w3.workspace.open(${lit(flat)}).then(() => null, (e) => String(e?.message ?? e))`);
+    await page.evaluate(`w3.workspace.filesReady().then(() => null, (e) => String(e))`);
+    const made = await page.evaluate(`w3.commands.execute("w3.checkpoints.create", { quiet: true }).then(() => null, (e) => String(e?.message ?? e))`);
+    if (made) return fail(`the flat project's checkpoint failed: ${made}`);
+    const newest = await page.evaluate(`w3.commands.execute("w3.checkpoints.newest")`);
+    if (!newest) return fail("the flat project got no checkpoint");
+    const beside = readdirSync(`${newest}.extra`, { recursive: true }).map(String).sort().join();
+    if (!/\.complete/.test(beside) || !/pathing\.json/.test(beside) || !/u\.bin/.test(beside)) fail(`the checkpoint keeps ${beside} beside its pack`);
+    writeFileSync(join(flat, ".w3proj", "pathing.json"), "override B, made after the checkpoint");
+    writeFileSync(join(flat, ".w3proj", "later.json"), "later");
+    rmSync(join(flat, "unnamed", "u.bin"));
+    await page.evaluate(`w3.commands.execute("w3.checkpoints.restore", ${lit(basename(newest))}).then(() => null, (e) => String(e?.message ?? e))`);
+    const text = (f) => (existsSync(f) ? readFileSync(f, "utf8") : null);
+    await until("the override restored", () => Promise.resolve(text(join(flat, ".w3proj", "pathing.json")) === "override A"), 30000)
+      .catch(() => fail(`after Restore the pathing override is ${lit(text(join(flat, ".w3proj", "pathing.json")))}, not override A`));
+    if (text(join(flat, "unnamed", "u.bin")) !== "unnamed A") fail("the unnamed/ file isn't back");
+    if (existsSync(join(flat, ".w3proj", "later.json"))) fail("a file made after the checkpoint is still in .w3proj/");
+  } finally {
+    await restoreWindow(page);
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await k?.reset().catch(() => {});
   }
 }
 
@@ -9061,6 +9459,83 @@ async function textEditorTabs(page, found) {
   }
 }
 
+/** The trigger editor's JASS check and completion know what the open editors hold, saved or not (the w3.jassEnv service):
+ *  1. functions typed into a trigger in the Trigger Editor and not saved yet: known to another
+ *     trigger's custom script (the saved war3map.j has neither), and completion offers them;
+ *  2. a unit placed in the terrain editor and not saved yet: its gg_ global is known (the saved script has no such unit).
+ *  The names the open editors don't hold stay unknown (control). */
+async function jassLiveNames(page, found) {
+  const fail = (what) => found.push(`jass live names: ${what}`);
+  const k = await heightKit(page, "JassLive");
+  const onDisk = () => (existsSync(scriptOnDisk(k.root)) ? readFileSync(scriptOnDisk(k.root), "latin1") : "");
+  const rows = () => page.evaluate(`[...document.querySelectorAll(".cm-diag-row")].map((r) => r.textContent)`);
+  const settle = () => new Promise((r) => setTimeout(r, 2500));
+  const reveal = async (name) => {
+    await page.evaluate(`w3.commands.execute("w3.triggers.reveal", ${lit(name)})`);
+    await until(`the trigger ${name}`, () => page.evaluate(`document.querySelector("input.trig-name")?.value === ${lit(name)} && !!document.querySelector(".trig-code .cm-content")`), 20000);
+    // The check runs after a pause: the rows are final once the list has settled for a moment.
+    await settle();
+    return rows();
+  };
+  /** Types a trigger's whole script into its code editor, as a user would (an unsaved change of the Trigger Editor). */
+  const typeScript = async (text) => {
+    await page.evaluate(`(() => { const v = document.querySelector(".trig-code .cm-content").cmTile.root.view; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: ${lit(text)} } }); })()`);
+    await settle();
+  };
+  try {
+    await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__liveGroup = s.registerToolGroup({ id: "smoke-live", title: "smoke-live", order: 999, create: (ed) => { window.__liveEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
+    await until("the terrain editor handle", () => page.evaluate(`!!window.__liveEd`), 20000);
+    const caller = (extra = "") => `function InitTrig_Live_Caller takes nothing returns nothing\n    call SmokeLiveFn()\n    call InitTrig_Live_Fn()\n${extra}endfunction\n`;
+    await k.tool("create_script_trigger", { name: "Live Fn", script: "// nothing yet\n" });
+    await k.tool("create_script_trigger", { name: "Live Caller", script: caller() });
+    await k.save();
+    await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+    await until("the Trigger Editor", () => page.evaluate(`w3.editors.activePath() === "map/triggers"`), 30000);
+    const before = await reveal("Live Caller");
+    if (!before.some((r) => r.includes("SmokeLiveFn")) || !before.some((r) => r.includes("InitTrig_Live_Fn"))) return fail(`before the other trigger has the functions the rows say ${lit(before)} (control)`);
+
+    // 1. Functions typed into another trigger and not saved: not in the script on disk, known to this trigger's check.
+    await reveal("Live Fn");
+    await typeScript("function SmokeLiveFn takes nothing returns nothing\nendfunction\nfunction InitTrig_Live_Fn takes nothing returns nothing\nendfunction\n");
+    if (!(await page.evaluate(`w3.editors.isDirty("map/triggers")`))) return fail(`the typed script left the Trigger Editor saved (unsaved: ${lit(await page.evaluate(`w3.editors.unsavedPaths()`))}) (control)`);
+    if (/function SmokeLiveFn\b/.test(onDisk())) return fail("the script on disk already has the typed function (control)");
+    const after = await reveal("Live Caller");
+    if (after.some((r) => /SmokeLiveFn|InitTrig_Live_Fn/.test(r))) fail(`with the functions typed in the other trigger and not saved the rows say ${lit(after)}`);
+    const offered = await page.evaluate(`(async () => (await (await w3.services.get("w3.jassEnv")).map()).env.functions.has("SmokeLiveFn"))()`);
+    if (!offered) fail("the live name table has no SmokeLiveFn");
+
+    // 2. A unit placed in the terrain editor and not saved: its global.
+    await page.evaluate(`w3.editors.open("map/war3map.w3e.txt")`);
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    const placed = await page.evaluate(`(() => {
+      const ed = window.__liveEd;
+      const e = ed.objects.create("w3u", "hfoo", { x: 256, y: 0, player: 0, angle: 0 });
+      if (typeof e === "string") return { error: e };
+      ed.objects.insert([e]);
+      ed.pushEdit({ undo: () => ed.objects.remove([e]), redo: () => ed.objects.insert([e]), terrain: false, objects: true });
+      return { editorId: e.editorId };
+    })()`);
+    if (placed.error) return fail(`placing the footman: ${placed.error}`);
+    const global = `gg_unit_hfoo_${String(placed.editorId).padStart(4, "0")}`;
+    if (!(await page.evaluate(`w3.editors.isDirty("map/war3map.w3e.txt")`))) return fail("the placed footman left the terrain editor saved (control)");
+    if (onDisk().includes(global)) return fail(`the script on disk already has ${global} (control)`);
+    // The name table has the unit at once, before any check asks for it (the terrain editor's edit made a new one).
+    const tableHas = () => page.evaluate(`(async () => (await (await w3.services.get("w3.jassEnv")).map()).env.globals.has(${lit(global)}))()`);
+    if (!(await tableHas())) fail(`the name table doesn't have ${global} after the unit was placed`);
+    await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+    await until("the Trigger Editor again", () => page.evaluate(`w3.editors.activePath() === "map/triggers"`), 30000);
+    await reveal("Live Caller");
+    await typeScript(caller(`    call KillUnit(${global})\n    call KillUnit(gg_unit_hfoo_9999)\n`));
+    const placedRows = await rows();
+    if (placedRows.some((r) => r.includes(global))) fail(`the unsaved unit's ${global} is reported: ${lit(placedRows)}`);
+    if (!placedRows.some((r) => r.includes("gg_unit_hfoo_9999"))) fail(`a unit nobody placed isn't reported: ${lit(placedRows)} (control)`);
+  } finally {
+    await page.evaluate(`window.__liveGroup?.dispose?.(); window.__liveEd = undefined`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The text editor's JASS check is against the map's own Scripts\common.j where it ships one: a native only that file
  *  declares is unknown without it (control) and known with it. Unit tests: lib/jass/env.test.ts. */
 async function textEditorOwnCommon(page, found) {
@@ -9069,10 +9544,10 @@ async function textEditorOwnCommon(page, found) {
   rmSync(dir, { recursive: true, force: true });
   cpSync(FIXTURE, dir, { recursive: true });
   const rows = () => page.evaluate(`[...document.querySelectorAll(".cm-diag-row")].map((r) => r.textContent)`);
-  const openAndRead = async () => {
+  const openAndRead = async (shows = "SmokeOwnNative") => {
     await page.evaluate(`w3.editors.closeAll()`);
     await page.evaluate(`w3.editors.open("own.j", "w3.textEditor")`);
-    await until("the text editor", () => page.evaluate(`document.querySelector(".cm-content")?.textContent.includes("SmokeOwnNative") ?? false`), 20000);
+    await until("the text editor", () => page.evaluate(`document.querySelector(".cm-content")?.textContent.includes(${lit(shows)}) ?? false`), 20000);
     // The check runs after a pause: the rows are final once the list has settled for a moment.
     await new Promise((r) => setTimeout(r, 2500));
     return rows();
@@ -9091,6 +9566,41 @@ async function textEditorOwnCommon(page, found) {
     await page.evaluate(`w3.workspace.filesReady().then(() => null, (e) => String(e))`);
     const withOwn = await openAndRead();
     if (withOwn.some((r) => r.includes("SmokeOwnNative"))) fail(`with the map's own common.j the call is still reported: ${lit(withOwn)}`);
+
+    // The common.j's text as its open editor holds it (unsaved) counts: a native typed there and not saved is known to
+    // the other file's check. Control: the same call is unknown while the text isn't typed.
+    writeFileSync(join(dir, "own.j"), "function SmokeOwn takes nothing returns nothing\n    call SmokeOwnNative()\n    call SmokeUnsavedNative()\nendfunction\n");
+    await page.evaluate(`w3.workspace.refresh()`);
+    const untyped = await openAndRead();
+    if (!untyped.some((r) => r.includes("Unknown function SmokeUnsavedNative")) || untyped.some((r) => r.includes("SmokeOwnNative"))) return fail(`before the text is typed, the rows say ${lit(untyped)} (control)`);
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`w3.editors.open("map/Scripts/common.j", "w3.textEditor")`);
+    await until("the common.j", () => page.evaluate(`w3.editors.activePath() === "map/Scripts/common.j" && !!document.querySelector(".cm-content")?.cmTile`), 20000);
+    await page.evaluate(`(() => { const v = document.querySelector(".cm-content").cmTile.root.view; v.dispatch({ changes: { from: v.state.doc.length, insert: "native SmokeUnsavedNative takes nothing returns nothing\\r\\n" } }); })()`);
+    if (!(await page.evaluate(`w3.editors.isDirty("map/Scripts/common.j")`))) return fail("the typed native left the common.j saved (control)");
+    await page.evaluate(`w3.editors.open("own.j", "w3.textEditor")`);
+    await until("own.j", () => page.evaluate(`[...document.querySelectorAll(".cm-content")].some((c) => c.textContent.includes("SmokeUnsavedNative()"))`), 20000);
+    await new Promise((r) => setTimeout(r, 2500));
+    const typed = await rows();
+    if (typed.some((r) => r.includes("SmokeUnsavedNative") || r.includes("SmokeOwnNative"))) fail(`with the native typed in the open common.j (unsaved) the call is still reported: ${lit(typed)}`);
+    await page.evaluate(`w3.editors.closeAll()`);
+
+    // A chapter map without its own common.j has its campaign's: <campaign>/map/Scripts/common.j.
+    const camp = join(work, "text-own-common-campaign");
+    rmSync(camp, { recursive: true, force: true });
+    const chapter = join(camp, "maps", "Chapter 1.w3x");
+    cpSync(FIXTURE, chapter, { recursive: true });
+    mkdirSync(join(camp, "map", "Scripts"), { recursive: true });
+    writeFileSync(join(camp, "map", "war3campaign.w3f.json"), "{}");
+    writeFileSync(join(chapter, "own.j"), "function SmokeOwn takes nothing returns nothing\n    call SmokeCampNative()\nendfunction\n");
+    await page.evaluate(`w3.workspace.open(${lit(chapter)}).then(() => null, (e) => String(e?.message ?? e))`);
+    await page.evaluate(`w3.workspace.filesReady().then(() => null, (e) => String(e))`);
+    const noCamp = await openAndRead("SmokeCampNative");
+    if (!noCamp.some((r) => r.includes("Unknown function SmokeCampNative"))) fail(`a chapter map whose campaign has no common.j: ${lit(noCamp)} (control)`);
+    writeFileSync(join(camp, "map", "Scripts", "common.j"), `${common}\r\nnative SmokeCampNative takes nothing returns nothing\r\n`);
+    const withCamp = await openAndRead("SmokeCampNative");
+    if (withCamp.some((r) => r.includes("SmokeCampNative"))) fail(`with the campaign's common.j the call is still reported (Problems sees it): ${lit(withCamp)}`);
+    rmSync(camp, { recursive: true, force: true });
   } finally {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await page.evaluate(`w3.workspace.close()`).catch(() => {});
@@ -9371,6 +9881,67 @@ async function workbenchState(page, found) {
       if (Math.abs(again - dragged) > 2) fail(`the next Trigger Editor's tree is ${again} wide, not the ${dragged} it was dragged to`);
       await page.evaluate(`${sash}.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
       if (Math.abs((await page.evaluate(width)) - before) > 2) fail(`a double click didn't put the default width back (${await page.evaluate(width)}, default ${before})`);
+    }
+
+    // ---- 2b. The terrain camera, the side bar, the Import Manager's place: closed with the project, back on reopen ----
+    {
+      const T = "map/war3map.w3e.txt";
+      const cam = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(${lit(T)})?.state().camera ?? null)()`);
+      const near = (a, b) => a && b && Math.abs(a.distance - b.distance) < 1 && Math.abs(a.yaw - b.yaw) < 1e-3 && Math.abs(a.pitch - b.pitch) < 1e-3 && a.target.every((n, i) => Math.abs(n - b.target[i]) < 1);
+      const reopen = async (between) => {
+        const root = await page.evaluate(`w3.workspace.project().root`);
+        await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.close(); })()`);
+        await between();
+        await page.evaluate(`w3.workspace.open(${lit(root)})`);
+        await settled(page);
+      };
+      await page.evaluate(`w3.editors.open(${lit(T)})`);
+      await until("the terrain camera", async () => !!(await cam()), 30000);
+      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(${lit(T)})(1000, 500))()`);
+      for (let i = 0; i < 4; i++) await page.evaluate(`w3.commands.execute("w3.terrain.camera.zoomIn")`);
+      const moved = await cam();
+      // The side bar: another container, 333 wide, its first view collapsed, scrolled.
+      const side = await page.evaluate(`(() => { const v = w3Workbench.views; const c = v.containers.find((c) => c.id !== "explorer" && [...v.views.values()].some((x) => x.contribution.container === c.id)); return c?.id ?? null; })()`);
+      if (!side) fail("no second view container to remember");
+      else {
+        // The width before, put back at the end with the spacer gone: later checks click by screen position.
+        const widthBefore = await page.evaluate(`w3Workbench.views.sidebar.style.width`);
+        await page.evaluate(`(async () => { const v = w3Workbench.views; await v.showContainer(${lit(side)}); v.sidebar.style.width = "333px";
+          v.sidebar.querySelector(".view-header").click(); const spacer = document.createElement("div"); spacer.className = "smoke-spacer"; spacer.style.cssText = "height: 4000px; flex: none"; v.sidebar.append(spacer); v.sidebar.scrollTop = 500; })()`);
+        const layoutKey = `"w3.layout:" + ${storeKey}.slice("w3.openEditors:".length)`;
+        await soon(() => page.evaluate(`JSON.parse(localStorage.getItem(${layoutKey}) ?? "null")?.scroll?.[${lit(side)}] === 500`), 5000);
+        const keptLayout = await page.evaluate(`JSON.parse(localStorage.getItem(${layoutKey}) ?? "null")`);
+        if (keptLayout?.container !== side || keptLayout?.width !== 333 || !keptLayout?.collapsed?.length || keptLayout?.scroll?.[side] !== 500) fail(`the side bar stored ${lit(keptLayout)}`);
+        await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+        await until("the Import Manager", () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.providerId === "w3.importManager" && typeof t.instance?.viewState?.().scroll === "number")`), 20000)
+          .catch(() => fail("the Import Manager doesn't give its list's place as a view state"));
+        await page.evaluate(`w3.editors.open(${lit(T)})`);
+        await until("the terrain tab active", () => page.evaluate(`w3.editors.activePath() === ${lit(T)}`), 20000);
+        // Another camera in the storage, as if the last session had left it there: it must win over this session's.
+        const other = { target: [300, 200, 0], distance: 2600, yaw: 1.2, pitch: 0.9 };
+        // The key as the open project has it: the project is closed when the camera is put in the storage.
+        const key = await page.evaluate(storeKey);
+        await reopen(async () => {
+          await page.evaluate(`(() => { const s = JSON.parse(localStorage.getItem(${lit(key)})); s.tabs = s.tabs.map((t) => t.path === ${lit(T)} ? { ...t, view: { camera: ${lit(other)} } } : t); s.active = ${lit(T)}; localStorage.setItem(${lit(key)}, JSON.stringify(s)); })()`);
+          // The side bar changed while no project is open: that isn't remembered, and the project's own comes back.
+          await page.evaluate(`(async () => { const v = w3Workbench.views; await v.showContainer("explorer"); v.sidebar.style.width = "200px"; })()`);
+        });
+        await until("the terrain camera back", async () => !!(await cam()), 30000);
+        const back = await cam();
+        if (!near(back, { ...other, target: other.target })) fail(`the terrain camera came back as ${lit(back)}, not ${lit(other)}`);
+        if (near(back, moved)) fail("the terrain camera is the one of the same session, not the stored one");
+        const layout = await page.evaluate(`(() => { const v = w3Workbench.views; return { ...v.layout(), shown: !v.sidebar.hidden }; })()`);
+        if (layout.container !== side) fail(`the side bar shows ${layout.container}, not ${side}`);
+        if (layout.width !== 333) fail(`the side bar is ${layout.width} wide, not 333`);
+        if (!layout.collapsed.length) fail("the collapsed view came back open");
+        if (!layout.shown) fail("the side bar came back hidden");
+        const wasOpen = await page.evaluate(`w3Workbench.editors.tabs.some((t) => t.path === ${lit(T)})`);
+        if (!wasOpen) fail("the terrain tab didn't come back");
+        await page.evaluate(`(() => { const v = w3Workbench.views; for (const x of v.views.values()) x.collapsed = false; })()`);
+        await page.evaluate(`w3Workbench.views.showContainer("explorer", true)`);
+        await page.evaluate(`(() => { const v = w3Workbench.views; v.sidebar.querySelectorAll(".smoke-spacer").forEach((e) => e.remove()); v.sidebar.scrollTop = 0; v.sidebar.style.width = ${lit(widthBefore)}; })()`);
+        await settled(page);
+      }
     }
 
     // ---- 3. Another graphics mode: the model viewer opens again, the text editor doesn't ----
@@ -11107,6 +11678,30 @@ async function typedFieldSave(page, found) {
     await page.evaluate(`w3.commands.execute("workbench.redo")`);
     await until("the redone speed", async () => (await speedShown()) === "432", 5000).catch(async () => fail(`Redo after the undo shows Max Unit Speed ${lit(await speedShown())}, not 432`));
     if (await dirty(miscPath)) fail("Redo back to the saved Gameplay Constants left the tab unsaved");
+
+    // A number list is rows: add, type, reorder, save; the file keeps the World Editor's text (game-settings/numlist.ts).
+    const upkeep = `[...document.querySelectorAll(".gs-row")].find((r) => r.title.startsWith("Misc › UpkeepUsage "))`;
+    const upkeepOnDisk = () => (/^UpkeepUsage=(.*?)\r?$/m.exec(misc()) ?? [])[1];
+    await until("the Upkeep rows", () => mark(`${upkeep}?.querySelector(".gs-numlist > button")`), 20000);
+    await hands.click("[data-smoke=typed]");
+    await typeAndSave("the first upkeep number", `${upkeep}?.querySelector(".gs-numrow input")`, "200", miscPath);
+    await until("one upkeep number saved", () => upkeepOnDisk() === "200", 5000).catch(() => fail(`one upkeep number saved as ${lit(upkeepOnDisk())}, not 200`));
+    await settled(page);
+    await until("the Upkeep add button", () => mark(`${upkeep}?.querySelector(".gs-numlist > button")`), 20000);
+    await hands.click("[data-smoke=typed]");
+    await typeAndSave("the second upkeep number", `[...${upkeep}.querySelectorAll(".gs-numrow input")][1]`, "250", miscPath);
+    await until("two upkeep numbers saved", () => upkeepOnDisk() === "200,250", 5000).catch(() => fail(`two upkeep numbers saved as ${lit(upkeepOnDisk())}, not 200,250`));
+    await settled(page);
+    await until("the second row's up button", () => mark(`[...${upkeep}.querySelectorAll(".gs-numrow")][1]?.querySelector("button[title='Move up']")`), 20000);
+    await hands.click("[data-smoke=typed]");
+    await settled(page);
+    await hands.chord("Ctrl+S");
+    await until("the reordered list saved", () => upkeepOnDisk() === "250,200", 5000).catch(() => fail(`the reordered upkeep list saved as ${lit(upkeepOnDisk())}, not 250,200`));
+    // A number over the field's range (300) isn't stored: the file keeps the last valid list.
+    await typeAndSave("an upkeep number over 300", `${upkeep}?.querySelector(".gs-numrow input")`, "999");
+    await settled(page);
+    if (upkeepOnDisk() !== "250,200") fail(`999 as an upkeep number (the range ends at 300) saved ${lit(upkeepOnDisk())}`);
+    if (!(await page.evaluate(`!!(${upkeep})?.querySelector(".gs-numrow input.invalid")`))) fail("999 as an upkeep number isn't marked as invalid");
 
     // ---- The Sound Editor: a sound's volume ----
     const w3s = "map/war3map.w3s.json";
@@ -17777,6 +18372,35 @@ async function vjassCheck(page, found) {
     const tip = await page.evaluate(`document.querySelector("button.vjass-check").title`);
     if (/text alone/.test(tip) || !/map's script/.test(tip)) fail(`the check's tooltip says: ${tip}`);
 
+    // A unit placed in the terrain editor and not saved yet: its gg_ global is in the checked script too (the check
+    // compiles what the open editors hold). Control: the text names a unit nobody placed first, and is Undeclared.
+    const usesGlobal = (g) => `library C initializer Init\r\n    private function Init takes nothing returns nothing\r\n        call KillUnit(${g})\r\n    endfunction\r\nendlibrary\r\n`;
+    await k.tool("create_script_trigger", { name: "Uses Live", script: usesGlobal("gg_unit_hfoo_9999") });
+    const none = await check("Uses Live");
+    if (!/gg_unit_hfoo_9999/.test(none)) fail(`a text naming a unit nobody placed (control): ${none}`);
+    await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__vjLiveGroup = s.registerToolGroup({ id: "smoke-vj-live", title: "smoke-vj-live", order: 999, create: (ed) => { window.__vjLiveEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
+    await until("the terrain editor handle", () => page.evaluate(`!!window.__vjLiveEd`), 20000);
+    const unsavedUnit = await page.evaluate(`(() => {
+      const ed = window.__vjLiveEd;
+      const e = ed.objects.create("w3u", "hfoo", { x: 512, y: 0, player: 0, angle: 0 });
+      if (typeof e === "string") return { error: e };
+      ed.objects.insert([e]);
+      ed.pushEdit({ undo: () => ed.objects.remove([e]), redo: () => ed.objects.insert([e]), terrain: false, objects: true });
+      return { editorId: e.editorId };
+    })()`);
+    await page.evaluate(`window.__vjLiveGroup?.dispose?.()`).catch(() => {});
+    if (unsavedUnit.error) return fail(`placing the unsaved footman: ${unsavedUnit.error}`);
+    const liveGlobal = `gg_unit_hfoo_${String(unsavedUnit.editorId).padStart(4, "0")}`;
+    if (readFileSync(scriptOnDisk(k.root), "latin1").includes(liveGlobal) || !(await page.evaluate(`w3.editors.isDirty("map/war3map.w3e.txt")`))) return fail(`${liveGlobal} is in the saved script or the terrain editor is saved (control)`);
+    // The text typed to name the new unit (unsaved too); then the check.
+    await page.evaluate(`w3.commands.execute("w3.triggers.reveal", "Uses Live")`);
+    await until("the Uses Live text", () => page.evaluate(`document.querySelector("input.trig-name")?.value === "Uses Live" && !!document.querySelector(".trig-code .cm-content")`), 20000);
+    await page.evaluate(`(() => { const v = document.querySelector(".trig-code .cm-content").cmTile.root.view; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: ${lit(usesGlobal(liveGlobal))} } }); })()`);
+    const live = await pressCheck();
+    if (!/^JassHelper: no errors/.test(live)) fail(`a text naming the unsaved unit's ${liveGlobal}: ${live}`);
+    // Saved, so the MCP tools below can edit again; the unit stays on the map.
+    await k.save();
+
     // Control: the same text alone, as the check compiled it before, has both errors (one per run: JassHelper stops
     // at the first step that fails). Each run in a new folder; a run that wrote neither its output nor its errors did no
     // work (seen through Proton with another JassHelper in the prefix, 2026-11-14) and is made again, as the app does
@@ -18032,8 +18656,8 @@ async function scriptQuestionsOnSwitch(page, found) {
  *  in map/, and a save makes it again and records its sources, which `w3proj pack` accepts (and refuses once a source
  *  changes outside the app). 2. Regenerate Map Script… on a tracked (kept) script names the function it would lose and
  *  changes nothing on Cancel; agreed, a checkpoint first, then the script moves out of map/ into the store and is made
- *  again. 3. A vJASS text: a save doesn't run JassHelper on a generated script (it says so, the script stays stale);
- *  Regenerate Map Script… compiles it (with the game). */
+ *  again. 3. A vJASS text: a save doesn't wait for JassHelper, which compiles the generated script in the background a few
+ *  seconds later (a failed run is a Problems entry with file and line); Regenerate Map Script… compiles at once (with the game). */
 async function scriptGenerated(page, found) {
   try {
   const fail = (what) => found.push(`script generated: ${what}`);
@@ -18096,20 +18720,32 @@ async function scriptGenerated(page, found) {
     if ((await state())?.freshness !== "fresh") fail(`after the switch the script doesn't follow its sources: ${lit(await state())}`);
     if (checkpoints() <= before) fail("the switch made no checkpoint first");
 
-    // ---- 3. vJASS: a save doesn't compile a generated script; Regenerate Map Script… does ------------------------------
+    // ---- 3. vJASS: a save compiles a generated script in the background, nothing pressed ------------------------------
     const lib = "library SmokeGen initializer Init\r\n    private function Init takes nothing returns nothing\r\n    endfunction\r\nendlibrary\r\n";
     const logged = (await log()).length;
     await k.tool("create_script_trigger", { name: "Smoke Gen", script: lib });
     await settled(page);
     await settle();
     const said = (await log()).slice(logged);
-    if (!/not made now: its triggers are compiled with vJASS/.test(said)) fail(`saving a vJASS text in a generated project: ${lit(said.slice(-400))}`);
-    if ((await state())?.freshness !== "stale") fail(`after a vJASS save the generated script follows its sources: ${lit(await state())}`);
+    if (!/not made now: its triggers are compiled with vJASS[^\n]*in the background/.test(said)) fail(`saving a vJASS text in a generated project: ${lit(said.slice(-400))}`);
     if (game) {
+      // The save didn't wait for JassHelper (stale right after), the script follows by itself a few seconds later.
+      if ((await state())?.freshness !== "stale") fail(`right after a vJASS save the generated script follows its sources: ${lit(await state())}`);
+      await until("the background JassHelper run", async () => (await state())?.freshness === "fresh", 240000)
+        .catch(async () => fail(`a vJASS save didn't regenerate the script by itself: ${lit(await state())} ${lit((await log()).slice(-400))}`));
+      if (!/LIBRARY_SmokeGen\s*=\s*true/.test(readFileSync(store, "utf8"))) fail("the script regenerated in the background wasn't compiled with JassHelper");
+      // A broken library: the next background run fails, its error is a Problems entry with file and line.
+      await k.tool("set_trigger_script", { name: "Smoke Gen", script: lib.replace("endfunction", "call NoSuchSmokeFunction()\r\n    endfunction") });
+      await settled(page);
+      const listed = () => page.evaluate(`w3.services.get("w3.problems").then((p) => p.run().then(() => p.problems().filter((x) => /NoSuchSmokeFunction/.test(x.message)).map((x) => x.location)))`);
+      await until("the background run's error in the Problems view", async () => (await listed()).some((l) => /^map\/triggers\/.+:\d+$/.test(l)), 240000)
+        .catch(async () => fail(`a failed background compile isn't in the Problems view: ${lit(await listed())} ${lit((await log()).slice(-400))}`));
+      // Regenerate Map Script… still compiles at once (it fails on the broken text, so mend it first).
+      await k.tool("set_trigger_script", { name: "Smoke Gen", script: lib });
+      await settled(page);
       await page.evaluate(`window.__sgAnswer = null`);
       const r = await page.evaluate(`w3.commands.execute("w3.script.regenerate").then((r) => r ?? null, (e) => ({ error: String(e) }))`, { timeout: 300000 });
       if (r?.written !== true) fail(`Regenerate Map Script… on the vJASS map: ${lit(r)} ${lit((await log()).slice(-300))}`);
-      else if (!/LIBRARY_SmokeGen\s*=\s*true/.test(readFileSync(store, "utf8"))) fail("the regenerated script wasn't compiled with JassHelper");
       if ((await state())?.freshness !== "fresh") fail(`after Regenerate Map Script… the script doesn't follow its sources: ${lit(await state())}`);
     }
   } finally {
@@ -21101,6 +21737,7 @@ async function run() {
         campaignNumbersRefused,
         campaignPresets,
         chapterObjects,
+        checkpointsView,
         classicRefusal,
         cliCheck,
         cliffTypeList,
@@ -21124,6 +21761,7 @@ async function run() {
         editorExtras,
         editorTabRaces: (p, f) => editorTabRaces(p, f, project),
         editorUndoStacks,
+        explorerDrag,
         explorerRealFiles,
         fastGameTransfer,
         flatProjectOpens,
@@ -21148,6 +21786,7 @@ async function run() {
         inOrderOffMain,
         itemDrops,
         itemTablesAccess,
+        jassLiveNames,
         keybindings,
         keyChords,
         lightNumbersRefused,
@@ -21175,6 +21814,7 @@ async function run() {
         objectCopy,
         objectEditorColorTools,
         objectEditorMerge,
+        objectEditorMultiLists,
         objectEditorRawSkin,
         objectEditorWtsWriteFail,
         objectFilePicker: (p, f) => objectFilePicker(p, f, project),
@@ -21451,8 +22091,10 @@ const CHECKS = [
   [objectListSuffix, "object list suffix"],
   [objectPickerSuffix, "object picker suffix"],
   [triggerParamColorTools, "trigger parameter colour tools"],
+  [explorerDrag, "explorer drag"],
   [explorerRealFiles, "explorer real files"],
   [objectEditorMerge, "object editor merge"],
+  [objectEditorMultiLists, "object editor multi lists"],
   [hotExit, "hot exit"],
   [unitEditRederives, "unit edit rederives"],
   [triggerCodeWarning, "trigger code warning"],
@@ -21480,6 +22122,7 @@ const CHECKS = [
   [terrainLayoutEditor, "terrainLayoutEditor"],
   [shadowLeftOut, "shadow left out"],
   [dataSafety, "data safety"],
+  [checkpointsView, "checkpoints view"],
   [unreadableChapter, "unreadable chapter"],
   [truncatedChapter, "truncated chapter"],
   [pathingImport, "pathing import"],
@@ -21578,6 +22221,7 @@ const CHECKS = [
   [startDeleteUndo, "start delete and undo"],
   [editorUndoStacks, "editor undo stacks"],
   [contextLoss, "context loss"],
+  [jassLiveNames, "jass live names"],
   [textEditorOwnCommon, "text editor own common.j"],
   [textEditorTabs, "text editor Tab keys"],
   [playerSyncRefused, "player sync refused"],

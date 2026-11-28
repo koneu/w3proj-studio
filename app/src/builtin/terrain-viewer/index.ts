@@ -27,6 +27,7 @@ import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
 import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, regionColors, nextGrid, toggleGrid, viewOfBox, viewOfMap, type Box, type GridSize, type RegionBox } from "./viewcmds";
 import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet } from "./viewmodes";
+import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { textureCandidates } from "../../lib/model/texpath";
@@ -501,6 +502,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** The view when a terrain editor last closed: an edit from elsewhere (a new map size, an undone resize) reopens it.
    *  Its camera and the selected objects (found again by id and creation number, else spot) come back. */
   let lastView: { key: string; view: TerrainView; selection: PlacedRef[] } | null = null;
+  // Closing the project ends what this session carries: its reopen takes the camera stored with its tabs (viewState).
+  ctx.subscriptions.push(w3.workspace.onDidChange(() => { if (!w3.workspace.project()) lastView = null; }));
 
   /** Refuses an AI tool that looks at the whole map (check_melee, check_path, …) while subterrains are closed (Open
    *  Subterrains…): its answer would leave them out. `w3proj check` checks the whole map whatever is open. */
@@ -5697,7 +5700,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const carried = lastView?.key === viewKey ? lastView : null;
         /** Set once the editor is closed: a load that ends afterwards selects nothing. */
         let disposed = false;
+        // The camera the editor closed with while the project stayed open (a reopen after a file changed, a mode switch),
+        // else the one the tab was last open with (its viewState, kept per project across sessions and project closes):
+        // the stored one can be older than the closing view while the project is open.
+        const remembered = cameraOf(doc.viewState);
         if (carried) handle.setView(carried.view);
+        else if (remembered) handle.setView(remembered);
         // The objects selected when it last closed, once they are loaded, unless something was selected meanwhile.
         if (carried?.selection.length) {
           void firstLoad.then(() => {
@@ -7263,6 +7271,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (artMode() !== openedMode) void reopenForArt(doc.path);
 
         const editorApi = {
+          // The camera, kept with the project's open tabs (a camera a tool sets after the open replaces it).
+          viewState: () => { const v = handle.view(); return { camera: { target: v.target, distance: v.distance, yaw: v.yaw, pitch: v.pitch } }; },
           restoresOnOpen: editable,
           restoreFailed,
           backup: () => {

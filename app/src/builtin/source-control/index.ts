@@ -553,7 +553,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
     w3.editors.registerProvider("w3.diff", {
       async resolve(el, doc) {
-        const { rev, path } = diffTarget(doc.path.slice(DIFF.length));
+        const { rev, dir, other, path } = diffTarget(doc.path.slice(DIFF.length));
         el.classList.add("diff-pane");
         let view: MergeView | null = null;
         const render = async () => {
@@ -563,24 +563,31 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // readTextFile); the backend does the same for a commit's copy.
           const lossless = isLosslessPath(path);
           const shown = (spec: string | undefined) => w3.backend.invoke<string | null>("git_show", { root: r, path, rev: spec, lossless }).then((t) => ({ text: t }), (e) => ({ text: null, error: String(e) }));
-          // A file of a commit: against its parent. Otherwise the working copy against the last commit.
+          // A file in a folder of the project (a checkpoint's): absent is no text and no error, as git_show says it.
+          const ofFolder = async (file: string) => {
+            if (!(await w3.workspace.exists(file))) return { text: null as string | null };
+            return readTextFile(w3.workspace, file).then((t) => ({ text: t as string | null }), (e) => ({ text: null, error: (e as Error).name === "NotUtf8Error" ? "binary file" : String(e) }));
+          };
+          // A file of a commit: against its parent. Otherwise the working copy against the last commit; with a folder
+          // (a checkpoint's files): the folder's file against the working copy.
           const [before, after] = await Promise.all([
-            shown(rev ? `${rev}^` : undefined),
-            rev ? shown(rev) : readTextFile(w3.workspace, path).then((t) => ({ text: t as string | null }), (e) => ({ text: null, error: (e as Error).name === "NotUtf8Error" ? "binary file" : String(e) })),
+            dir ? ofFolder(`${dir}/${path}`) : shown(rev ? `${rev}^` : undefined),
+            rev ? shown(rev) : dir ? ofFolder(other ? `${other}/${path}` : path) : readTextFile(w3.workspace, path).then((t) => ({ text: t as string | null }), (e) => ({ text: null, error: (e as Error).name === "NotUtf8Error" ? "binary file" : String(e) })),
           ]);
           const missing = (x: { text: string | null; error?: string }) => x.text === null && !x.error;
           view?.destroy();
           view = null;
           const head = h("div.diff-head", {},
-            h("span", {}, path), h("small.muted", {}, missing(before) ? "  new file" : missing(after) ? "  deleted" : rev ? `  commit ${rev.slice(0, 8)}` : "  last commit ↔ working copy"));
+            h("span", {}, path), h("small.muted", {}, missing(before) ? "  new file" : missing(after) ? "  deleted" : rev ? `  commit ${rev.slice(0, 8)}` : other ? "  checkpoint ↔ project now" : dir ? "  checkpoint ↔ working copy" : "  last commit ↔ working copy"));
           // Binary files (terrain, models, …): sizes only.
           if ("error" in before && before.error || "error" in after && after.error) {
             const [a, b] = await Promise.all([
               // An LFS file is a small pointer in the commit, which names the real size.
-              lfsSize(before.text) ?? w3.backend.invoke<number | null>("git_size", { root: r, path, rev: rev ? `${rev}^` : undefined }),
-              rev ? lfsSize(after.text) ?? w3.backend.invoke<number | null>("git_size", { root: r, path, rev }) : w3.workspace.readBytes(path).then((x) => x.length, () => null),
+              dir ? w3.workspace.readBytes(`${dir}/${path}`).then((x) => x.length, () => null)
+                : lfsSize(before.text) ?? w3.backend.invoke<number | null>("git_size", { root: r, path, rev: rev ? `${rev}^` : undefined }),
+              rev ? lfsSize(after.text) ?? w3.backend.invoke<number | null>("git_size", { root: r, path, rev }) : w3.workspace.readBytes(other ? `${other}/${path}` : path).then((x) => x.length, () => null),
             ]);
-            el.replaceChildren(head, h("div.view-empty", {}, `Binary file: ${a === null ? "not in the last commit" : formatBytes(a)} → ${b === null ? "deleted" : formatBytes(b)}.`));
+            el.replaceChildren(head, h("div.view-empty", {}, `Binary file: ${a === null ? (dir ? "not in the checkpoint" : "not in the last commit") : formatBytes(a)} → ${b === null ? "deleted" : formatBytes(b)}.`));
             return;
           }
           const a = before.text ?? "", b = after.text ?? "";
@@ -598,7 +605,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             h("span.diff-actions", {},
               h("button", { title: "Previous change", onclick: step(goToPreviousChunk) }, "↑"),
               h("button", { title: "Next change", onclick: step(goToNextChunk) }, "↓"),
-              missing(after) ? null : h("button", { onclick: () => w3.editors.open(path).catch(failed) }, "Open File")));
+              missing(after) || other ? null : h("button", { onclick: () => w3.editors.open(path).catch(failed) }, "Open File")));
           el.replaceChildren(head, ...(OBJECT_FILE.test(path) || objectFileOf(path) ? [objectSummary(w3, path, a, b, codec.show)] : []), ...(triggerFileKind(path) ? [triggerSummary(path, before.text, after.text)] : []), box);
         };
         await render();

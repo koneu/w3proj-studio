@@ -7,11 +7,10 @@
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { CODE_EDITOR_SERVICE, PROBLEMS_SERVICE, SCRIPT_LANGUAGES_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type CodeSymbol, type Problem, type ProblemsService,
-  type ScriptLanguagesService, type TriggerEditorHandle, type TriggersService } from "../../extensions/services";
+  JASS_ENV_SERVICE, type JassEnvService, type ScriptLanguagesService, type TriggerEditorHandle, type TriggersService } from "../../extensions/services";
 import { hasFrontmatter } from "../../lib/triggers/textcheck";
 import type { TriggerItem } from "../../lib/triggers/wtg";
-import { mapJass, projectJassEnv } from "../../lib/jass/env";
-import { readScriptFile } from "../../lib/script/guard";
+import { mapJassOf } from "../../lib/jass/env";
 import { commonJFor } from "../../lib/jass/owncommon";
 import { readImported } from "../../lib/imports";
 import { joinPath } from "../../lib/paths";
@@ -103,19 +102,54 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       return i >= 0 ? layout.files[i] : null;
     });
   };
-  /** "Check with JassHelper": the map's script as it would be generated with the editor's triggers and texts as they
-   *  are now, compiled, and what JassHelper says about it by the checked text's lines (check.ts). */
-  const checkText = async (ed: TriggerEditorHandle, t: TriggerItem): Promise<{ status: string; problems: { line: number; message: string }[]; outside: OutsideError[] }> => {
-    if (!ed.file.items.includes(t)) throw new Error("This trigger is no longer in the map.");
-    const nonce = Math.random().toString(36).slice(2);
-    const texts = markTexts(ed.file, ed.customFile(), t, nonce);
+  /** The map's script generated from `texts` (markTexts: each text between marks) and run through JassHelper. */
+  const runMarked = async (texts: MarkedTexts) => {
     const languages = await w3.services.get<ScriptLanguagesService>(SCRIPT_LANGUAGES_SERVICE);
     const [script, gameCommon, blizzardJ, mapCommon] = await Promise.all([
       languages.source({ triggers: texts.triggers, custom: texts.custom }), w3.game.readText("Scripts\\common.j"), w3.game.readText("Scripts\\Blizzard.j"),
       readImported(w3, "Scripts\\common.j")]);
     // The map's own common.j instead of the game's where it is compatible, as when the script is generated (map-script).
     const common = commonJFor(gameCommon, mapCommon === null ? null : new TextDecoder().decode(mapCommon));
-    const r = await run(script, common.text, blizzardJ);
+    return { script, common, r: await run(script, common.text, blizzardJ) };
+  };
+  /** After a background compile of the generated script (map-script's regen): its errors, told as the check tells the
+   *  ones outside the checked text (map/triggers/<file>:<line>), are the Problems view's until the next compile.
+   *  A failed compile runs the saved texts once more with marks, to know whose lines the errors are. */
+  const compiled = async (error: unknown): Promise<void> => {
+    let errors: OutsideError[] = [];
+    if (error !== null) {
+      const said = error instanceof Error ? error.message : String(error);
+      try {
+        const layout = await w3.workspace.readTriggers();
+        if (layout?.custom) {
+          const nonce = Math.random().toString(36).slice(2);
+          const texts = markTexts(layout.file, layout.custom, null, nonce);
+          const { script, r } = await runMarked(texts);
+          if (!("output" in r)) {
+            const placed = placeErrors(r.log, script, r.current, nonce);
+            const files = await textFiles(texts);
+            const heads = new Map<string, number>();
+            for (const f of new Set(files)) {
+              if (f && placed.some((e) => e.text !== null && files[e.text] === f)) heads.set(f, await w3.workspace.readText(f).then((x) => (hasFrontmatter(x, /\.lua$/i.test(f)) ? 1 : 0)).catch(() => 0));
+            }
+            errors = outsideErrors(placed, texts, files, (f) => heads.get(f) ?? 0);
+          }
+        }
+      } catch { /* the thrown message stands in */ }
+      if (!errors.length) errors = [{ message: said, path: null, where: "the generated script" }];
+    }
+    const had = lastOutside.errors.length > 0;
+    lastOutside = { root: w3.workspace.project()?.root ?? null, errors };
+    if (had || errors.length) await w3.services.get<ProblemsService>(PROBLEMS_SERVICE).then((p) => p.run()).catch(() => {});
+  };
+
+  /** "Check with JassHelper": the map's script as it would be generated with the editor's triggers and texts as they
+   *  are now, compiled, and what JassHelper says about it by the checked text's lines (check.ts). */
+  const checkText = async (ed: TriggerEditorHandle, t: TriggerItem): Promise<{ status: string; problems: { line: number; message: string }[]; outside: OutsideError[] }> => {
+    if (!ed.file.items.includes(t)) throw new Error("This trigger is no longer in the map.");
+    const nonce = Math.random().toString(36).slice(2);
+    const texts = markTexts(ed.file, ed.customFile(), t, nonce);
+    const { script, r, common } = await runMarked(texts);
     const warn = common.warning ? ` · ${common.warning}` : "";
     if ("output" in r) return { status: `JassHelper: no errors (compiled in the map's script).${warn}`, problems: [], outside: [] };
     const errors = placeErrors(r.log, script, r.current, nonce);
@@ -139,6 +173,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       title: "vJASS (JassHelper)",
       detect: ({ texts, script }) => texts.some((t) => SOURCE.test(t)) || OUTPUT.test(script),
       compile: ({ script, commonJ, blizzardJ }) => compile(script, commonJ, blizzardJ),
+      compiled,
     }));
   });
 
@@ -231,8 +266,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         }
         const box = h("div.trig-code");
         el.append(box, h("div.trig-gui-toolbar", {}, checkBtn, status), outsideList, hint);
-        // Completion from the map script as last generated (JassHelper's output: libraries' functions too).
-        const map = mapJass((p) => w3.game.readText(p), readScriptFile(w3.workspace, "map/war3map.j").catch(() => null), () => projectJassEnv(w3));
+        // Completion from the map script as it would be generated now (the libraries' functions from the last JassHelper output).
+        const map = mapJassOf(async () => (await w3.services.get<JassEnvService>(JASS_ENV_SERVICE)).map());
         const editor = code.create(box, {
           value: ed.customText(t) ?? "", language: "jass", readOnly: !ed.editable,
           // The text's own declarations from the vJASS scanner; other texts' as they are now (saved or not,

@@ -1,3 +1,4 @@
+import { Listeners } from "../../lib/listeners";
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from "@codemirror/commands";
 import { json } from "@codemirror/lang-json";
 import { bracketMatching, foldGutter, indentOnInput, StreamLanguage, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
@@ -8,7 +9,7 @@ import { EditorState, type Extension } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
-import { CODE_EDITOR_SERVICE, type CodeEditorOptions, type CodeEditorService, type CompletionItem, type CompletionProvider, type CompletionRequest, type FileLanguage } from "../../extensions/services";
+import { CODE_EDITOR_SERVICE, JASS_ENV_SERVICE, type JassEnvService, type CodeEditorOptions, type CodeEditorService, type CompletionItem, type CompletionProvider, type CompletionRequest, type FileLanguage } from "../../extensions/services";
 import { checkJass, envWithout } from "../../lib/jass/check";
 import { checkLua } from "../../lib/lua/check";
 import { mapLuaNames } from "../../lib/lua/env";
@@ -16,7 +17,7 @@ import { encodingLabel, textCodec } from "../../lib/formats/codepage";
 import { hasRawBytes } from "../../lib/formats/lossless";
 import { isLosslessPath, readTextFile, writeTextFile, wtsStrayLines } from "../../lib/formats/wts";
 import { luaSymbols } from "../../lib/lua/symbols";
-import { gameJassEnv, jassSymbols, projectJassEnv } from "../../lib/jass/env";
+import { gameJassEnv, jassSymbols } from "../../lib/jass/env";
 import { symbolTools } from "./jasstools";
 import { linter, lineDiagnostics } from "./lint";
 import { errorView, h } from "../../workbench/dom";
@@ -131,7 +132,12 @@ const fileLanguages: FileLanguage[] = [];
 const claimOf = (path: string, text: string) => fileLanguages.find((l) => l.extensions?.some((e) => path.toLowerCase().endsWith(e.toLowerCase())))
   ?? fileLanguages.find((l) => l.detect?.(path, text));
 
+/** Told when an open text editor's text changed, and when one closes (CodeEditorService.onDidChangeText). */
+const textChanges = new Listeners<string>();
+
 const codeEditors: CodeEditorService = {
+  openText: (path) => openViews.get(path)?.state.sliceDoc() ?? null,
+  onDidChangeText: (listener) => textChanges.add(listener),
   registerFileLanguage(lang) {
     fileLanguages.push(lang);
     return { dispose: () => { const i = fileLanguages.indexOf(lang); if (i >= 0) fileLanguages.splice(i, 1); } };
@@ -181,6 +187,8 @@ const codeEditors: CodeEditorService = {
 };
 
 export function activate(w3: W3Api, ctx: ExtensionContext) {
+  /** The names JASS is checked against: the map's own common.j as an open editor holds it, a chapter map's campaign's (Map Script). */
+  const jassEnvs = () => w3.services.get<JassEnvService>(JASS_ENV_SERVICE);
   openGameScript = (path, name) => {
     pendingReveal.set(path, name);
     void w3.editors.open(path, "w3.textEditor").then(() => {
@@ -246,7 +254,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const jass = base ? base === "jass" : /\.j$/i.test(doc.path);
         const problems = h("div.cm-diag-list", { hidden: true });
         const lua = base ? base === "lua" : /\.lua$/i.test(doc.path);
-        const check = claim ? claim.check : jass ? async (t: string) => checkJass(t, envWithout(await projectJassEnv(w3), t))
+        const check = claim ? claim.check : jass ? async (t: string) => checkJass(t, envWithout(await (await jassEnvs()).base(), t))
           // Lua names only in a whole map script (war3map.lua): a piece of one may call what the rest defines.
           : lua ? async (t: string) => checkLua(t, /(?:^|\/)war3map\.lua$/i.test(doc.path) ? await mapLuaNames((p) => w3.game.readText(p), []) : null) : undefined;
         const lint = check ? linter(check, problems) : null;
@@ -260,14 +268,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               ...basics(language(base ? `x.${base === "jass" ? "j" : base}` : doc.path), doc.readOnly),
               ...(lint ? [lint.extension] : []),
               ...(jass ? [symbolTools(async (t) => {
-                const env = await projectJassEnv(w3);
+                const env = await (await jassEnvs()).base();
                 // A claiming language's own declarations, then the game's (no JASS parse of its text).
                 return claim?.symbols ? [...claim.symbols(t), ...jassSymbols(env, "")] : jassSymbols(env, t);
               }, elsewhere(), extraCompletion)] : []),
               ...(lua ? [symbolTools(async (t) => luaSymbols(await gameJassEnv((p) => w3.game.readText(p)), t), elsewhere(), extraCompletion, "lua")] : []),
               EditorView.theme({ "&": { height: "100%" }, ".cm-scroller": { fontFamily: "var(--mono)" } }),
               EditorView.updateListener.of((u) => {
-                if (u.docChanged) doc.setDirty(u.state.sliceDoc() !== saved);
+                if (u.docChanged) { doc.setDirty(u.state.sliceDoc() !== saved); textChanges.fire(doc.path); }
                 if (u.docChanged || u.selectionSet || u.focusChanged) updateStatus(u.view);
               }),
             ],
@@ -318,7 +326,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           focus: () => view.focus(),
           dispose: () => {
-            if (openViews.get(doc.path) === view) openViews.delete(doc.path);
+            if (openViews.get(doc.path) === view) { openViews.delete(doc.path); textChanges.fire(doc.path); }
             view.scrollDOM.removeEventListener("scroll", onScroll);
             lint?.stop();
             activeSub.dispose();
