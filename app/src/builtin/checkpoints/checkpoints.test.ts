@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FileInfo } from "../../extensions/api";
-import { changesBetween, changeSummary, checkpointName, checkpointState, checkpointTime, fingerprint, inCheckpoint, newestFirst, recoveredOf, toPrune, type Manifest } from "./checkpoints";
+import { changesBetween, changeSummary, checkpointName, checkpointState, checkpointTime, extrasOf, fingerprint, isExtra, inCheckpoint, newestFirst, recoveredOf, toPrune, type Manifest } from "./checkpoints";
 
 test("a checkpoint's name carries its time, for maps and campaigns", () => {
   const at = new Date(2026, 10, 5, 9, 7, 3);
@@ -82,4 +82,17 @@ test("when a checkpoint is due", () => {
   assert.equal(checkpointState([file(300)], 200, 2 * min, 5 * min, big), "wait");
   assert.equal(checkpointState([file(300)], 200, 6 * min, 5 * min, big), "due");
   assert.equal(checkpointState([file(300, big + 1)], 200, 6 * min, 5 * min, big), "too large");
+});
+
+test("what a checkpoint keeps beside its pack: .w3proj and unnamed, a chapter's too, not caches, backups or map files", () => {
+  for (const p of [".w3proj/pathing.json", ".w3proj/formats/a/b.json", "unnamed/x.bin", "maps/Ch 1/.w3proj/pruned-strings.json", "maps/Ch 1/unnamed/y"]) assert.ok(isExtra(p), p);
+  for (const p of [".w3proj/derived/x", ".w3proj/replaced-scripts/a.j", ".w3proj/extensions/e/index.js", "map/war3map.j", "maps/Ch 1/map/war3map.w3e", ".w3proj", "maps/.w3proj/x", "build/a"]) assert.ok(!isExtra(p), p);
+});
+
+test("a checkpoint's kept files are found by its name; without the complete marker it is an older one", () => {
+  const names = ["A 2026-11-05 09-07-03.w3x", "A 2026-11-05 09-07-03.w3x.extra/.w3proj/pathing.json", "A 2026-11-05 09-07-03.w3x.extra/.complete", "B 2026-11-05 10-00-00.w3x", "B 2026-11-05 10-00-00.w3x.extra/.w3proj/x"];
+  assert.deepEqual(extrasOf(names, "A 2026-11-05 09-07-03.w3x"), { files: [".w3proj/pathing.json"], complete: true });
+  assert.equal(extrasOf(names, "B 2026-11-05 10-00-00.w3x").complete, false, "half written: not trusted");
+  assert.deepEqual(extrasOf(names, "C.w3x"), { files: [], complete: false });
+  assert.deepEqual(newestFirst(names).map((c) => c.name), ["B 2026-11-05 10-00-00.w3x", "A 2026-11-05 09-07-03.w3x"], "the kept files are no checkpoints");
 });

@@ -100,3 +100,25 @@ export function checkpointState(files: FileInfo[], newest: number | null, now: n
   if (!files.some((f) => f.modified > newest)) return "unchanged";
   return now - newest >= interval ? "due" : "wait";
 }
+
+/** What a packed map can't hold but belongs to the map's state: the project's `.w3proj/` (pathing overrides, formats,
+ *  settings...) and `unnamed/`, also a campaign chapter's (`maps/<chapter>/`). A checkpoint keeps them beside the pack, in
+ *  a folder named `<checkpoint><EXTRA>` with the same relative paths, and a `COMPLETE` file written last. */
+export const EXTRA = ".extra";
+export const COMPLETE = ".complete";
+/** `.w3proj/` content that is no state of the map: caches that are rebuilt, backups a restore must not take away, and the user's own extensions. */
+const NOT_STATE = /^\.w3proj\/(derived|replaced-scripts|extensions)(\/|$)/;
+
+/** Whether a path of the project (relative, `/`) is kept with a checkpoint. */
+export function isExtra(path: string): boolean {
+  const own = path.replace(/^maps\/[^/]+\//, "");
+  return (/^\.w3proj\/./.test(own) && !NOT_STATE.test(own)) || /^unnamed\/./.test(own);
+}
+
+/** The files of checkpoint `name` kept beside it (relative to the project, from the folder listing `names`), and whether
+ *  it is complete. An older checkpoint has none, and isn't complete: it says nothing about what was there. */
+export function extrasOf(names: string[], name: string): { files: string[]; complete: boolean } {
+  const prefix = `${name}${EXTRA}/`;
+  const inside = names.filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length));
+  return { files: inside.filter(isExtra), complete: inside.includes(COMPLETE) };
+}
