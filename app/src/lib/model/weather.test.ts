@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GAME_VIEW, MOST_PARTICLES, placeWeather, viewBox, weatherEffect } from "./weather";
+import { GAME_VIEW, MOST_PARTICLES, WEATHER_DENSITY, placeWeather, viewBox, weatherEffect } from "./weather";
 
 const rain: Record<string, string> = {
   effectID: "RAhr", texDir: "ReplaceableTextures\\Weather", texFile: "rainTail", alphaMode: "1", height: "768", angx: "15", angy: "15",
@@ -23,17 +23,17 @@ test("head or tail or both", () => {
   assert.deepEqual([kind("1", "0"), kind("0", "1"), kind("1", "1")], [0, 1, 2]);
 });
 
-test("a game view holds the row's particles", () => {
+test("a game view holds a quarter of the row's particles (the editor draws a fourth of what the full count did)", () => {
   const w = weatherEffect(rain), e = w.model.particleEmitters2[0];
   placeWeather(w, box(GAME_VIEW), 0);
   assert.equal(e.width, GAME_VIEW);
-  assert.ok(Math.abs(e.emissionRate * e.lifespan - 1800) < 1e-6);
+  assert.ok(Math.abs(e.emissionRate * e.lifespan - 450) < 1e-6);
 });
 
 test("a small region has as thick a rain, a big one is capped", () => {
   const w = weatherEffect(rain), e = w.model.particleEmitters2[0];
   placeWeather(w, box(GAME_VIEW / 2), 0);
-  assert.ok(Math.abs(e.emissionRate * e.lifespan - 450) < 1e-6);
+  assert.ok(Math.abs(e.emissionRate * e.lifespan - 450 * WEATHER_DENSITY) < 1e-6);
   placeWeather(w, box(GAME_VIEW * 10), 0);
   assert.ok(Math.abs(e.emissionRate * e.lifespan - MOST_PARTICLES) < 1e-6);
 });

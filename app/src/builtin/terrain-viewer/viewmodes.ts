@@ -84,8 +84,9 @@ export function shownView(set: ViewSet, gameView: boolean): Shown {
 
 // ---- subterrains -------------------------------------------------------------------------------
 
-/** The colour of the subterrain overlay's lines. */
-export const SUBTERRAIN_RGB: [number, number, number] = [255, 196, 64];
+/** The colour of the subterrain overlay's lines: magenta, as the Large grid's yellow (and the Medium's white, the Small's
+ *  grey) would swallow an orange one at fit zoom. The labels (styles.css .subterrain-name) are the same colour. */
+export const SUBTERRAIN_RGB: [number, number, number] = [255, 64, 224];
 
 /** A subterrain's outline on the ground, world coordinates: the rectangle of corners it owns, from its first corner to
  *  where the next subterrain's first corner would be (an object is owned by the rectangle `[offset + 128·x,
