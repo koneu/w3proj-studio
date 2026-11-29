@@ -15,7 +15,9 @@ mod mcpclients;
 mod strays;
 mod watcher;
 
-use backend::{proton, toolrun};
+#[cfg(unix)]
+use backend::proton;
+use backend::toolrun;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
