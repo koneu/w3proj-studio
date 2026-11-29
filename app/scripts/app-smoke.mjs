@@ -15388,7 +15388,7 @@ async function paletteMouse(page, found) {
  *  fix-reads-once: 117, 143, 141). Four more reads and textures since the scene's map names a sky in its
  *  war3mapExtra.txt (SkyModel=2, feat-lights-fog-sky): FelwoodSky.mdx and its FelwoodSky.dds, and the sky's
  *  RaysOfLight.dds and Clouds8x8.blp; loaded only for a map that names a sky: 121, 148, 145). */
-const GAME_READS_RECORDED = { reads: 121, asked: 146, textures: 145 };
+const GAME_READS_RECORDED = { reads: 121, asked: 148, textures: 145 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {
