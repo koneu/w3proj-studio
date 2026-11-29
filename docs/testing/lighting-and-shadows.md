@@ -176,3 +176,41 @@ cliffs with Shadows on and off, and faces turned from the sun dark. Studio lit c
 (20, 15, 3) at R 90, 0 and 180 against the editor's (76, 58, 21), (91, 71, 24) and (34, 25, 8); before, (98, 77, 30),
 (103, 81, 31) and (80, 64, 24). Ramps (`shadow-ramps`) show no new edge. Not matched: the editor's SD ground shadow is
 darker than Studio's (0.54, 0.56, 0.72 by channel against 0.65), for all ground.
+
+**HD models' light response** (branch fix/lighting-cluster, 2026-11-29, HD, slot 1, `--renderer gpu`; maps from
+`tests/fixtures/we-specs/make-light-hd.mjs` (flat Barrens ground, footmen, a farm, a barracks, rocks, trees, a hay cart,
+a granary, a crate; one white sun and ambient light for both slots; `--sun S --amb A --tilt D`, `--empty`, `--hill H,S`),
+close-ups `--look X,Y,450,304,70,90` on each model, game view for the lit pictures and `--compare-ready-unlit` for the
+unlit one, Studio `--camera we:X,Y,450,304,70,90` `--compare-ready game|unlit` (the picture sits 6 to 45 px off the
+editor's: found per model by correlation; the models' pixels are those Studio's unlit picture changes over the same map
+without models, minus the red placement marks). **The editor's models over their own unlit picture, per pixel against
+Studio's geometric normal** (binned by n.l, linear light): with a sun straight down of intensity 0.5 / 1 / 2 the ratio
+is 0.39 / 0.52 / 0.75 at n.l 0 (a wall) and 0.85 / 1.11 / 1.49 at 0.9: a floor the sun gives every surface (0.52 x
+I^0.5) and a part that goes with n.l (0.65 x I^0.42); ambient alone 0.5 / 1 gives 0.60 / 1.04 at every n.l (about
+1.04 x A^0.79). The ground's response (hdLight) lacks the floor, which is why the editor's models were 1.7 to 2.5 times
+Studio's under a sun alone and 0.3 to 0.97 under ambient alone (the editor's mean over Studio's, six models, `objstats`):
+now sun 0.5 / 1 / 2 gives 0.82 to 1.26 per model (mean 1.0), from 52° 0.76 to 1.1, ambient alone 0.5 / 1 0.78 to 1.4
+(rocks 1.4, footmen 0.8), sun 1 and ambient 0.3 0.7 to 1.1, the game's own Barrens light (light-slots-none) 0.84 to 1.07
+(was 1.16 to 1.35 per bugs.md). tone.ts `HD_MODEL`, `hdModelLight`; terrain-viewer renderer.ts hands models that light and
+the ground (and cliffs) hdLight's. **Metals**: with the ambient alone the footman (ORM blue, metallic, 1 on the plates)
+came out 0.3 to 0.4 of the editor's under Studio's ambient light, the buildings 0.7 to 1.15; the metallic channel
+taking 0.6 off the ambient (`HD_METAL_AMBIENT`) brings the footman to 0.8 to 0.9 and leaves the others. Ambient occlusion
+(the ORM's red) on the ambient made rocks and the cart worse (1.6 and 1.2 to 1.8). **Not found**: the trees (BTtw's
+foliage) are 1.6 to 2.1 times brighter in the editor under every light, unlit too (1.63); the rocks 1.15 to 1.4 under
+all; the shadow intensity's lift (shadeWrap) doesn't reach the models (with it the game's light came out 18 % bright,
+without 7 %). The ORM's normal map isn't used by Studio's model shader: the per-bin fit already holds its spread.
+
+**SD baked shadows per channel** (branch fix/lighting-cluster, 2026-11-29): the editor's classic ground keeps 0.54, 0.56,
+0.72 (red, green, blue) of its colour in a full war3map.shd cell (the 2026-11-27 measurement on `shadow-terrain.w3x`), where
+Studio took 0.35 off all three: ground and what follows it (cliffs, ground-bound models) now take 0.46, 0.44, 0.28
+(tone.ts `BAKED_SHADOW_TINT`; the objects' shadow images and units' shadows keep their scalar). Not re-measured against the
+editor's picture here (the `--set terrain.shadows.visible=false` pair came out identical in app-drive in this session).
+**Ground lighting, looked at and not changed** (hill maps `make-light-hd.mjs --empty --hill 700,500`, a gaussian hill of
+a slope up to 40°, straight-down and 304 looks, sun 1 from 52° / ambient 1, shadow intensity 0, 1, 3): ambient alone, the
+editor's ground and Studio's agree within 3 % along the hill; sun from 52° the editor keeps a floor on the far slope (green
+0.0095 against Studio's 0.0057, 0.15 of the flat top's light) and is 10 to 20 % brighter on the flat top; with shadow
+intensity 1 and 3 the editor's profile is steeper than Studio's (peak 0.055 against 0.045, and the sun-facing foot 0.033
+against 0.043), but its camera on a hill differs from Studio's (the editor's height smoothing), so the shift of a
+picture's rows can't be told from the profile's shape: no fit made. A ground floor of 0.15 x I^0.5 with the diffuse part
+at 0.85 would keep flat ground under a sun straight down as it is (1.0) and lift the far slope; not applied (the game's
+own lights add the shadow intensity's lift on top, TwistedMeadows' slopes away from the sun are the opposite case).

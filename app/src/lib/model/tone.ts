@@ -140,14 +140,17 @@ export function sunLight(ambient: number, diffuse: number, n: readonly number[],
 /** The ground's fill against the light's (GAME_LIGHT_FILL, the models'). */
 const GROUND_FILL = GAME_SHADOW_FILL / GAME_LIGHT_FILL;
 
-/** The light on a model at a point of normal `n` that gets `lit` of the sun: the fill share (`fill`, the game's own
+/** The light on a model at a point of normal `n` that gets `lit` of the sun (`floor`: the light every surface gets, HD_MODEL): the fill share (`fill`, the game's own
  *  lighting: GAME_LIGHT_FILL) of the light on flat ground (normal straight up) on every surface, lit or in shadow, and
  *  the light model's own (sunLight without a fill) the rest, so a surface facing up keeps its light. The shaders'
  *  `objectLight` does the same per channel. */
-export function objectLight(ambient: number, diffuse: number, n: readonly number[], l: readonly number[], wrap: number, fill: number, lit: number): number {
+export function objectLight(ambient: number, diffuse: number, n: readonly number[], l: readonly number[], wrap: number, fill: number, lit: number, floor = 0): number {
   const f = Math.min(1, Math.max(0, fill));
-  const level = ambient + diffuse * facing([0, 0, 1], l, wrap);
-  return f * level + (1 - f) * sunLight(ambient, diffuse, n, l, wrap, 0, lit);
+  const level = ambient + floor + diffuse * facing([0, 0, 1], l, wrap);
+  const full = ambient + floor + diffuse * facing(n, l, wrap);
+  const shade = ambient * sunAmbient(0) + floor + diffuse * sunFacing(n, l, wrap, 0);
+  const v = Math.min(1, Math.max(0, lit));
+  return f * level + (1 - f) * (shade + (full - shade) * v);
 }
 
 /** facing() at a point that gets `lit` of the sun (1 lit, 0 in full shadow, between at the soft edge): no cosine in
@@ -174,7 +177,7 @@ const glsl = (v: number) => v.toFixed(3);
  *  and `sunAmbient(lit)` for a point that gets `lit` of the sun (as sunFacing and sunAmbient above), and
  *  `sunLight(ambient, diffuse, n, l, lit)`, the light there on the ground, `objectLight(…)` on a model (as sunLight and
  *  objectLight above; uSunFill the light's fill). */
-export const TONE_FS = `uniform float uTone; uniform float uShadeWrap; uniform float uSunFill;
+export const TONE_FS = `uniform float uTone; uniform float uShadeWrap; uniform float uSunFill; uniform vec3 uFloor;
 float facing(vec3 n, vec3 l) {
   vec3 L = normalize(l);
   return max(dot(normalize(n), L), 0.0) + (1.0 - max(L.z, 0.0)) * uShadeWrap;
@@ -192,9 +195,9 @@ vec3 sunLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
 }
 vec3 objectLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
   float f = clamp(uSunFill, 0.0, 1.0);
-  vec3 level = ambient + diffuse * facing(vec3(0.0, 0.0, 1.0), l);
-  vec3 full = ambient + diffuse * facing(n, l);
-  vec3 shade = ambient * sunAmbient(0.0) + diffuse * sunFacing(n, l, 0.0);
+  vec3 level = ambient + uFloor + diffuse * facing(vec3(0.0, 0.0, 1.0), l);
+  vec3 full = ambient + uFloor + diffuse * facing(n, l);
+  vec3 shade = ambient * sunAmbient(0.0) + uFloor + diffuse * sunFacing(n, l, 0.0);
   return f * level + (1.0 - f) * mix(shade, full, clamp(lit, 0.0, 1.0));
 }
 vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
@@ -220,6 +223,8 @@ export function setTone(gl: WebGL2RenderingContext, where: (name: string) => Web
   gl.uniform1f(where("uTone"), tone ?? 0);
   gl.uniform1f(where("uShadeWrap"), shadeWrap(tone, light));
   gl.uniform1f(where("uSunFill"), tone === 2 ? Math.max(0, light?.fill ?? 0) : 0);
+  const floor = tone === 2 ? light?.floor : undefined;
+  gl.uniform3f(where("uFloor"), floor?.[0] ?? 0, floor?.[1] ?? 0, floor?.[2] ?? 0);
 }
 
 /**
@@ -261,3 +266,50 @@ export function hdLight(l: SceneLight): SceneLight {
     ambient: [ambient(l.ambient[0]), ambient(l.ambient[1]), ambient(l.ambient[2])],
   };
 }
+
+/**
+ * The light HD models get from a lighting model, as the World Editor shows it (branch fix/lighting-cluster, 2026-11-29,
+ * we-drive HD, game view, `make-light-hd.mjs` maps with one white sun and ambient light each; close-ups of footmen,
+ * rocks, a hay cart, a granary, a farm and a barracks). Per pixel, the editor's picture over its own View > Lighting off
+ * picture, against the model's geometric normal from Studio, binned by n.l (linear light), the sun alone straight down
+ * of intensity 0.5 / 1 / 2 gave 0.39 / 0.52 / 0.75 at n.l 0 and 0.85 / 1.11 / 1.49 at n.l 0.9: a floor the sun gives
+ * every surface, even those turned from it (`floor.gain` * I^`floor.pow`), and a part that goes with n.l
+ * (`slope.gain` * I^`slope.pow`, the ground's diffuse power 0.42: hdLight). Ambient alone, intensity 0.5 / 1: 0.60 /
+ * 1.04 at every n.l, hardly more at 0.9 (`ambient.gain` * A^`ambient.pow`). The gains are those relative numbers
+ * scaled to the pictures themselves (the editor's models over Studio's, mean over the six models' pixels, per light:
+ * sun alone 0.5 / 1 / 2 and from 52°: 1.0, ambient alone 0.5 / 1: 0.98, sun 1 and ambient 0.3: 0.9). Before, in the
+ * ground's response (hdLight) with no floor, the editor's models were 1.7 to 2.5 times Studio's under a sun alone and
+ * 0.3 to 0.97 under ambient alone. The ground's response stays hdLight's (the editor's ground and its models take
+ * different light), and the shadow intensity's lift (shadeWrap) doesn't reach the models: with it, the game's own light
+ * (Barrens, shadow intensity 0.27) made the models 18 % too bright, without 7 %.
+ */
+export const HD_MODEL = {
+  floor: { gain: 0.57, pow: 0.5 },
+  slope: { gain: 0.71, pow: 0.42 },
+  ambient: { gain: 0.86, pow: 0.79 },
+};
+
+/** How much of a metal's colour the ambient light leaves out of an HD model: the ORM texture's metallic channel (blue)
+ *  takes this share off the ambient (the footman's silver plates took 0.4 of Studio's ambient light with none of it
+ *  taken, against the editor's: 0.9 with this, the stone and wood of the buildings, with little metal, about 1). */
+export const HD_METAL_AMBIENT = 0.6;
+
+/** A lighting model's light (lightAt) as it reaches an HD model (HD_MODEL): the sun's part that goes with n.l as
+ *  `diffuse`, the ambient as `ambient`, the sun's floor as `floor`. */
+export function hdModelLight(l: SceneLight): SceneLight {
+  const pow = (v: number, p: number) => Math.max(0, v) ** p;
+  const k = (g: { gain: number; pow: number }, v: readonly number[]): [number, number, number] => [g.gain * pow(v[0], g.pow), g.gain * pow(v[1], g.pow), g.gain * pow(v[2], g.pow)];
+  return {
+    dir: l.dir,
+    diffuse: k(HD_MODEL.slope, l.diffuse), ambient: k(HD_MODEL.ambient, l.ambient), floor: k(HD_MODEL.floor, l.diffuse),
+  };
+}
+
+/**
+ * What a cell of the baked shadow map (war3map.shd) takes off each channel of the classic ground, against the mean (viewshadows.ts
+ * SHADOW_LOOK.baked, 0.35): the editor's ground keeps 0.54, 0.56 and 0.72 (red, green, blue) in a full cell where Studio
+ * kept 0.65 in all three (we-drive, SD, shadow-terrain.w3x, game view off, 2026-11-27): 0.46, 0.44, 0.28 taken, which
+ * is 1.314, 1.257 and 0.8 times 0.35. Shaders: `BAKED_SHADOW_TINT_GLSL`.
+ */
+export const BAKED_SHADOW_TINT = [0.46 / 0.35, 0.44 / 0.35, 0.28 / 0.35] as const;
+export const BAKED_SHADOW_TINT_GLSL = `vec3(${BAKED_SHADOW_TINT.map((v) => v.toFixed(3)).join(", ")})`;
