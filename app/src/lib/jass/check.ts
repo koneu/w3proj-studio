@@ -604,6 +604,14 @@ export function checkJass(src: string, env: JassEnv, opts: { ordered?: boolean }
   return c.diags;
 }
 
+/** The syntax errors of `src` only (no names, types or order are judged): for text that is plain JASS in part, where
+ *  the names come from elsewhere (vJASS libraries). */
+export function syntaxJass(src: string): Diagnostic[] {
+  const c = new Checker(src, emptyEnv(), { semantic: false, ordered: false });
+  c.run();
+  return c.diags;
+}
+
 /** `env` without the declarations `src` makes itself (so checking it doesn't find them twice). */
 export function envWithout(env: JassEnv, src: string): JassEnv {
   const own = envFrom([src]);

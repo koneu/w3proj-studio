@@ -18915,7 +18915,8 @@ async function vjassCheck(page, found) {
     /** Shows a trigger in the Trigger Editor, presses Check with JassHelper and gives what it says. */
     const check = async (name) => {
       await page.evaluate(`w3.commands.execute("w3.triggers.reveal", ${lit(name)})`);
-      await until(`the vJASS text ${name}`, () => page.evaluate(`document.querySelector("input.trig-name")?.value === ${lit(name)} && !!document.querySelector("button.vjass-check")`), 20000);
+      await until(`the vJASS text ${name}`, () => page.evaluate(`document.querySelector("input.trig-name")?.value === ${lit(name)} && !!document.querySelector("button.vjass-check")`), 20000)
+        .catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`JSON.stringify({ name: document.querySelector("input.trig-name")?.value, btn: !!document.querySelector("button.vjass-check"), toasts: [...document.querySelectorAll(".toast, .notification, .notifications-toast")].map((x) => x.textContent), body: document.querySelector(".trig-code")?.textContent?.slice(0, 200) })`)}`); });
       return pressCheck();
     };
     const pressCheck = async () => {
@@ -18933,6 +18934,7 @@ async function vjassCheck(page, found) {
     // compiles what the open editors hold). Control: the text names a unit nobody placed first, and is Undeclared.
     const usesGlobal = (g) => `library C initializer Init\r\n    private function Init takes nothing returns nothing\r\n        call KillUnit(${g})\r\n    endfunction\r\nendlibrary\r\n`;
     await k.tool("create_script_trigger", { name: "Uses Live", script: usesGlobal("gg_unit_hfoo_9999") });
+    await settled(page);
     const none = await check("Uses Live");
     if (!/gg_unit_hfoo_9999/.test(none)) fail(`a text naming a unit nobody placed (control): ${none}`);
     await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__vjLiveGroup = s.registerToolGroup({ id: "smoke-vj-live", title: "smoke-vj-live", order: 999, create: (ed) => { window.__vjLiveEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
@@ -19027,6 +19029,37 @@ async function vjassCheck(page, found) {
     if (!onLine.includes("SmokeNoSuchMacro")) fail(`clicking the listed error didn't go to its line: ${lit(onLine)}`);
     if (triggersOnDisk(k.root)?.text.includes("SmokeNoSuchMacro")) fail("the check saved the typed line");
     if (!(await page.evaluate(`w3.editors.isDirty("map/triggers")`))) fail("the typed line isn't an unsaved change (control)");
+
+    // Live check, fast layer: a structure error typed (a second endlibrary) is marked at the pause in typing, without
+    // pressing Check (the status line stays as the last check left it).
+    const statusBefore = await page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`);
+    await page.evaluate(`w3.settings.set("vjass.liveCheck", false)`);
+    await k.hands.click(".trig-code .cm-content");
+    await k.hands.chord("Ctrl+End");
+    await k.hands.type("\nendlibrary");
+    const marks = () => page.evaluate(`[...document.querySelectorAll(".trig-code .cm-diag-error")].map((e) => e.closest(".cm-line")?.textContent ?? "")`);
+    await until("the structure error marked while typing", async () => (await marks()).some((m) => m.includes("endlibrary")), 15000)
+      .catch(async () => fail(`a typed second endlibrary wasn't marked without pressing Check: ${lit(await marks())}`));
+    const rowsLive = await page.evaluate(`[...document.querySelectorAll(".cm-diag-list .cm-diag-row")].map((e) => e.textContent)`);
+    if (!rowsLive.some((r) => /endlibrary without a library/.test(r))) fail(`the typed structure error isn't listed under the editor: ${lit(rowsLive)}`);
+    if (await page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`) !== statusBefore) fail("the fast check changed the status line (it runs no JassHelper)");
+
+    // Slow layer: the setting off (control) runs nothing; on, a text with an error only JassHelper sees (an unknown
+    // textmacro) is marked on its line a few seconds after typing stopped, without pressing Check.
+    await page.evaluate(`w3.settings.set("vjass.liveCheckDelay", 1)`);
+    const liveText = usesA(" requires A") + "//! runtextmacro SmokeLiveMacro()\r\n";
+    const typeAll = (text) => page.evaluate(`(() => { const v = document.querySelector(".trig-code .cm-content").cmTile.root.view; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: ${lit(text)} } }); })()`);
+    await typeAll(liveText);
+    await new Promise((done) => setTimeout(done, 4000));
+    if (/Live check/.test(await page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`))) fail("the live JassHelper check ran with vjass.liveCheck off");
+    await page.evaluate(`w3.settings.set("vjass.liveCheck", true)`);
+    await typeAll(liveText + "\r\n");
+    await until("the live JassHelper answer", async () => /^Live check: JassHelper: /.test(await page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`)), 150000)
+      .catch(async () => fail(`no live JassHelper answer after typing stopped: ${lit(await page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`))}`));
+    const liveSaid = await page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`);
+    if (!/Line 6: Unable to find textmacro/.test(liveSaid)) fail(`the live check says: ${liveSaid}`);
+    if (!(await marks()).some((m) => m.includes("SmokeLiveMacro"))) fail(`the live check's error line isn't marked: ${lit(await marks())}`);
+    await page.evaluate(`(w3.settings.set("vjass.liveCheck", undefined), w3.settings.set("vjass.liveCheckDelay", undefined))`);
   } finally {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);

@@ -14,6 +14,8 @@
         "vjass.jassHelper": { "type": "string", "scope": "user", "default": "", "description": "jasshelper.exe to use. Empty: the one in the game folder (game.installDir\\_retail_\\x86_64\\JassHelper)." },
         "vjass.debug": { "type": "boolean", "default": false, "description": "Debug mode (--debug) on every compile: keeps debug statements and adds checks. The map's own JassHelper > Enable debug mode doesn't do this: the World Editor's JassHelper drops them with it on too." },
         "vjass.optimize": { "type": "boolean", "default": true, "description": "Optimizer (off: --nooptimize, no inlining) on every compile. The map's own JassHelper > Enable optimizer doesn't switch it: the World Editor's JassHelper inlines with it off too." },
+        "vjass.liveCheck": { "type": "boolean", "default": true, "description": "Run Check with JassHelper by itself on a vJASS text when typing has paused (see vjass.liveCheckDelay). Needs the game's JassHelper; off where it isn't there. The text's structure is checked at every pause, with or without this." },
+        "vjass.liveCheckDelay": { "type": "number", "default": 3, "description": "Seconds of quiet typing before the live JassHelper check runs (at least 1). More typing moves it back; one run at a time." },
         "vjass.timeout": { "type": "number", "default": 60, "description": "Seconds JassHelper may go without progress before it is ended and the compile fails (at least 5)." }
       }
     }
