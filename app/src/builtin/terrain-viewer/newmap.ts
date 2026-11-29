@@ -305,7 +305,7 @@ export function newTerrain(o: NewMapOptions, random: () => number = Math.random)
   const lift = o.noise ? hills(width, height, random) : () => 0;
   const corners: Corner[] = Array.from({ length: width * height }, (_, i) => {
     const c: Corner = {
-      height: 0, water: -89.6, texture, variation: randomVariation(), cliffVariation: 0, cliffTexture: 15, layer,
+      height: 0, water: -89.6, texture, variation: randomVariation(random), cliffVariation: 0, cliffTexture: 15, layer,
       ramp: false, blight: false, hasWater: false, boundary: false, rawHeight: 0x2000, rawWater: 0x2000, texExtra: 0,
     };
     setGroundHeight(c, lift(i % width, Math.floor(i / width)));
