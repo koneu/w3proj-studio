@@ -21,6 +21,7 @@ import { parseSlk } from "../../lib/formats/text";
 import { CHOICE_TYPES, orderChoices, splatChoices } from "./choices";
 import { PATH_KIND, pickChoice, pickFile, pickLabel, soundPlayer, type FileKind } from "./filepicker";
 import { textCodec, UnencodableError } from "../../lib/formats/codepage";
+import { prunedRecordOf, prunedTextsOf } from "../../lib/formats/prunedstrings";
 import { readWts, StringTable, writeWts, WtsCutError } from "../../lib/formats/wts";
 import { mergeChanged, sameObjects, type ObjectConflict } from "./merge";
 import { WtsSession, fileIsMissing, findPackedMap, mapFolderStop, isNotFoundError, recreatedMessage, attempt, runSave, type WtsSnapshot } from "./wtssession";
@@ -305,6 +306,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           wts: () => readWts(w3.workspace, WTS),
           campaign: !/war3campaign\./i.test(doc.path) && doc.path.toLowerCase().startsWith("map/") ? () => campaignObjects(w3, kind, openedRoot) : null,
         });
+        // Never rejects (an unreadable record shows the bare references).
+        const prunedRead = prunedTextsOf(w3, WTS);
         const mainRead = await reads.main;
         if (mainRead.format !== FORMAT) throw new Error(`unsupported format ${mainRead.format}`);
         const skinRead = await reads.skin;
@@ -322,7 +325,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const n = typeof v === "string" ? StringTable.ref(v) : null;
           return n !== null && wts.table.has(n) ? n : null;
         };
-        const resolveStr = (v: unknown) => trigstrText(wts.table, v);
+        // A string an earlier pack dropped (lib/formats/prunedstrings) that an undo refers to again: its recorded text
+        // shows until the next pack puts it back in the table (read again whenever a pack records a drop).
+        let pruned = await prunedRead;
+        const resolveStr = (v: unknown) => {
+          const own = trigstrText(wts.table, v);
+          if (own !== null || typeof v !== "string") return own;
+          const n = StringTable.ref(v);
+          return n !== null && pruned.has(n) ? pruned.get(n)! : null;
+        };
         // The map's text encoding as it is now (lib/formats/codepage.ts): texts in an old code page show readable, typed
         // ones are written in it.
         const codec = textCodec((k) => w3.settings.get(k));
@@ -1861,6 +1872,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         loadGame();
         // A new game folder (game.installDir): what was unavailable is read again.
         limitSubs.push(w3.settings.onDidChange((key) => { if (key === "game.installDir" && !kd) { status.textContent = "Loading game data…"; loadGame(); if (!editorTypes) void loadTypes(); } }));
+        // A pack recorded what it dropped: the recorded texts read again (resolveStr), the newest read winning.
+        const prunedPath = prunedRecordOf(WTS);
+        let prunedReads = 0;
+        limitSubs.push(w3.workspace.onDidSave((p) => {
+          if (!prunedPath || p.toLowerCase() !== prunedPath.toLowerCase()) return;
+          const n = ++prunedReads;
+          void prunedTextsOf(w3, WTS).then((m) => { if (!closed && n === prunedReads) pruned = m; });
+        }));
 
         return {
           undo: () => step(-1),

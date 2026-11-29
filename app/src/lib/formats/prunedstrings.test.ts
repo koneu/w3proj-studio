@@ -3,7 +3,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parsePrunedStrings, restorePrunedStrings, serializePrunedStrings, updatePrunedRecord } from "./prunedstrings";
+import type { W3Api } from "../../extensions/api";
+import { mapStrings } from "./mapdoc";
+import { PRUNED_STRINGS_FILE, parsePrunedStrings, prunedRecordOf, resolveWithPruned, restorePrunedStrings, serializePrunedStrings, updatePrunedRecord } from "./prunedstrings";
 import { StringTable } from "./wts";
 
 const block = (n: number, text: string) => `STRING ${n}\r\n{\r\n${text}\r\n}\r\n\r\n`;
@@ -40,4 +42,32 @@ test("the record after a drop: dropped texts in, numbers in the table out; uncha
   const next = updatePrunedRecord(new Map([[4, "old four"], [9, "nine"]]), before, [2, 3], after)!;
   assert.deepEqual([...next].sort((a, b) => a[0] - b[0]), [[2, "two\nlines"], [3, "three"], [9, "nine"]]);
   assert.equal(updatePrunedRecord(new Map([[9, "nine"]]), after, [], after), null);
+});
+
+test("a reference an undo brings back to a dropped string shows its recorded text (mapStrings), per table's own record", async () => {
+  const record = (strings: Record<string, string>) => serializePrunedStrings(new Map(Object.entries(strings).map(([k, v]) => [Number(k), v])));
+  const files: Record<string, string> = {
+    "map/war3map.wts": block(1, "kept"),
+    [PRUNED_STRINGS_FILE]: record({ 2: "dropped two" }),
+    "maps/One.w3x/map/war3map.wts": block(1, "chapter kept"),
+    [`maps/One.w3x/${PRUNED_STRINGS_FILE}`]: record({ 3: "chapter three" }),
+  };
+  const w3 = { workspace: {
+    readText: async (p: string) => { if (!(p in files)) throw new Error(`${p}: No such file or directory (os error 2)`); return files[p]; },
+    readBytes: async (p: string) => { if (!(p in files)) throw new Error(`${p}: No such file or directory (os error 2)`); return new TextEncoder().encode(files[p]); },
+  } } as unknown as W3Api;
+  const own = await mapStrings(w3);
+  assert.deepEqual(["TRIGSTR_001", "TRIGSTR_002", "TRIGSTR_003", "plain"].map(own), ["kept", "dropped two", "TRIGSTR_003", "plain"]);
+  const chapter = await mapStrings(w3, "maps/One.w3x/map/war3map.wts");
+  assert.deepEqual(["TRIGSTR_001", "TRIGSTR_002", "TRIGSTR_003"].map(chapter), ["chapter kept", "TRIGSTR_002", "chapter three"]);
+  // The table wins over the record (a number back in the table, the record not yet updated).
+  files["map/war3map.wts"] += block(2, "back");
+  assert.equal((await mapStrings(w3))("TRIGSTR_002"), "back");
+  // A record that can't be read shows the bare reference (packing says why), and a language's table has none.
+  files[PRUNED_STRINGS_FILE] = "{ not json";
+  assert.equal((await mapStrings(w3))("TRIGSTR_009"), "TRIGSTR_009");
+  assert.equal(prunedRecordOf("map/_Locales/deDE.w3mod/war3map.wts"), null);
+  assert.equal(prunedRecordOf("map/war3campaign.wts"), PRUNED_STRINGS_FILE);
+  // The control: without the record the reference shows as it is.
+  assert.equal(resolveWithPruned(new StringTable(block(1, "kept")), new Map())("TRIGSTR_002"), "TRIGSTR_002");
 });

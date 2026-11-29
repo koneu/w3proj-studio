@@ -7,8 +7,8 @@
 //
 // The record holds the strings that are gone: a number that is in the table again (restored, or the drop undone with
 // "MCP: Undo Last AI Edit") leaves it on the next drop (updatePrunedRecord). It is written before the table, so a
-// string is never gone without being recorded; a record that names a string still there is harmless. Chapter maps and
-// war3campaign.wts aren't pruned, so they have no record.
+// string is never gone without being recorded; a record that names a string still there is harmless. A campaign
+// project's own record is its war3campaign.wts's; each chapter map (`maps/<chapter>/`) has its own, in its folder.
 
 import type { W3Api } from "../../extensions/api";
 import { isNotFoundError } from "../oserror";
@@ -52,6 +52,36 @@ export async function readPrunedStrings(w3: W3Api): Promise<Map<number, string>>
     throw new Error(`${PRUNED_STRINGS_FILE} is there but can't be read (${e instanceof Error ? e.message : String(e)}).`);
   }
   return parsePrunedStrings(text);
+}
+
+/** The record that belongs to a string table (`wtsPath`, a project path): the project's own for map/war3map.wts and a
+ *  campaign's map/war3campaign.wts, a chapter map's (`maps/<chapter>/map/war3map.wts`) in the chapter's folder; null for
+ *  any other table (a language's has none). */
+export function prunedRecordOf(wtsPath: string): string | null {
+  const m = /^((?:maps\/[^/]+\/)?)map\/war3(?:map|campaign)\.wts$/i.exec(wtsPath);
+  return m ? m[1] + PRUNED_STRINGS_FILE : null;
+}
+
+/** For showing a reference only: the texts earlier drops took from the table at `wtsPath` (prunedRecordOf). An undo
+ *  can bring back a reference to one (an object deleted, the map packed, the deletion undone) before the next pack
+ *  puts the string back; meanwhile the text shows from here, not the bare TRIGSTR_ number. Empty when there is no
+ *  record or it can't be read (the reference then shows as it is; packing says why). */
+export async function prunedTextsOf(w3: Pick<W3Api, "workspace">, wtsPath: string): Promise<Map<number, string>> {
+  const path = prunedRecordOf(wtsPath);
+  if (!path) return new Map();
+  try {
+    return parsePrunedStrings(await w3.workspace.readText(path));
+  } catch {
+    return new Map();
+  }
+}
+
+/** `resolve` (a table's TRIGSTR_ resolver) with the recorded texts (prunedTextsOf) for the numbers `table` lacks. */
+export function resolveWithPruned(table: StringTable, pruned: ReadonlyMap<number, string>): (value: string) => string {
+  return (value) => {
+    const n = StringTable.ref(value);
+    return n !== null && !table.has(n) && pruned.has(n) ? pruned.get(n)! : table.resolve(value);
+  };
 }
 
 /** The recorded numbers `table` doesn't have: no other string may take one (Adjust Map String IDs, wts checkStringIds). */
