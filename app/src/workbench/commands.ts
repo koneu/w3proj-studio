@@ -15,14 +15,18 @@ export class CommandService {
   /** Set by the extension host: activates whatever handles an event. */
   activate: (event: string) => Promise<void> = async () => {};
 
-  contribute(extensionId: string, c: CommandContribution) {
-    this.contributed.set(c.id, { ...c, extensionId });
+  /** Declares a command; disposing takes the declaration away again (its extension disabled), if it is still this one. */
+  contribute(extensionId: string, c: CommandContribution): Disposable {
+    const info = { ...c, extensionId };
+    this.contributed.set(c.id, info);
+    return disposable(() => { if (this.contributed.get(c.id) === info) this.contributed.delete(c.id); });
   }
 
   register(id: string, handler: (...args: any[]) => unknown): Disposable {
     if (this.handlers.has(id)) console.warn(`command ${id} registered twice`);
     this.handlers.set(id, handler);
-    return disposable(() => this.handlers.delete(id));
+    // Only its own handler: one registered again meanwhile (the extension enabled anew) stays.
+    return disposable(() => { if (this.handlers.get(id) === handler) this.handlers.delete(id); });
   }
 
   async execute<T>(id: string, ...args: any[]): Promise<T> {

@@ -96,7 +96,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       render(el) {
         const all = w3.extensions.all();
         const disabledIds = w3.settings.get<string[]>("extensions.disabled", []);
-        // The setting may differ from the loaded state until the window is reloaded.
+        // The setting may differ from the loaded state when settings.json was edited by hand: that applies after a reload.
         const pending = all.some((e) => e.disabled !== disabledIds.includes(e.manifest.id));
         const manifests = all.map((e) => e.manifest);
         const nameOf = (id: string) => manifests.find((m) => m.id === id)?.name ?? id;
@@ -106,17 +106,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const c = await w3.window.showWarning("Disabling this view hides these buttons; re-enable via Preferences: Open Settings (JSON). Continue?", "Disable", "Cancel");
             if (c !== "Disable") return;
           }
-          // What rests on it stops working; better said now than found out later.
-          const users = disable ? neededBy(id, manifests).filter((x) => !disabledIds.includes(x)) : [];
-          if (disable && users.length) {
-            const c = await w3.window.showWarning(`${nameOf(id)} is needed by ${names(users)}. Without it ${users.length === 1 ? "that stops" : "they stop"} working.`, "Disable anyway", "Cancel");
-            if (c !== "Disable anyway") return;
-          }
-          const next = disable ? [...new Set([...disabledIds, id])] : disabledIds.filter((x) => x !== id);
-          await w3.settings.set("extensions.disabled", next);
+          // Applied now (the workbench asks about open editors, dependents and what it needs).
+          const r = await w3.extensions.setEnabled(id, !disable);
           w3.views.refresh("w3.extensions.installed");
-          const c = await w3.window.showInfo(`${id} will be ${disable ? "disabled" : "enabled"} after a reload.`, "Reload now");
-          if (c === "Reload now") location.reload();
+          if (r.result === "reload") {
+            const c = await w3.window.showWarning(`${names(r.changed)} ${r.changed.length === 1 ? "is" : "are"} disabled, but didn't unload cleanly (${r.errors.join("; ")}). A reload finishes it.`, "Reload now");
+            if (c === "Reload now") location.reload();
+          }
         };
         /** What it needs, what needs it, and what's keeping it from working. */
         const depends = (id: string) => {

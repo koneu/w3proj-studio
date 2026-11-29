@@ -537,7 +537,7 @@ const CORE_SETTINGS: Record<string, ConfigurationProperty> = {
   "game.fastTransfer": { type: "boolean", scope: "user", default: false, description: "Read game files over a local HTTP connection to the app itself (127.0.0.1, a random port and a secret token, served only to this app's pages) instead of the app's internal messages: several times faster for big models and textures. A request that fails is read the usual way." },
   "project.syncOnWorldEditorSave": { type: "string", scope: "user", default: "ask", enum: ["ask", "always", "never"], description: "Sync the project back when the World Editor saves the map." },
   "recentProjects": { type: "array", scope: "user", default: [], description: "Recently opened projects (Welcome page, File > Open Recent)." },
-  "extensions.disabled": { type: "array", scope: "user", default: [], description: "Extension ids that aren't loaded (built-ins included). Applies after a reload." },
+  "extensions.disabled": { type: "array", scope: "user", default: [], description: "Extension ids that aren't loaded (built-ins included). Enable and Disable in the Extensions view apply at once; a change made here by hand applies after a reload." },
   "editorAssociations": { type: "object", scope: "user", default: {}, description: "File glob → editor id, e.g. { \"*.w3u.json\": \"w3.textEditor\" }." },
 };
 
@@ -552,8 +552,15 @@ export class SettingsService implements Settings {
   );
 
   /** Declares settings from an extension manifest. */
-  contribute(source: string, section: string, properties: Record<string, ConfigurationProperty>) {
-    for (const [key, property] of Object.entries(properties)) this.schema.set(key, { key, property, source, section });
+  contribute(source: string, section: string, properties: Record<string, ConfigurationProperty>): Disposable {
+    const added: SettingInfo[] = [];
+    for (const [key, property] of Object.entries(properties)) {
+      const info = { key, property, source, section };
+      this.schema.set(key, info);
+      added.push(info);
+    }
+    // Disposed (its extension disabled), the settings are hidden; their values stay in the files and in memory.
+    return { dispose: () => { for (const info of added) if (this.schema.get(info.key) === info) this.schema.delete(info.key); } };
   }
 
   declared(): SettingInfo[] {

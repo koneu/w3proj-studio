@@ -138,13 +138,25 @@ export class McpTools {
   constructor(private hooks: McpHostHooks) {}
 
   /** From an extension's manifest. The first declaration of a name stays. */
-  declare(extensionId: string, source: string, tools: McpToolContribution[]) {
+  /** Disposing takes the tools declared here away again, with their handlers (the extension disabled): the list
+   *  changes, and so does its revision, which tells the clients. */
+  declare(extensionId: string, source: string, tools: McpToolContribution[]): Disposable {
+    const mine: Declared[] = [];
     for (const tool of tools) {
       const other = this.declared.get(tool.name);
       if (!NAME.test(tool.name)) this.hooks.log(`${extensionId}: "${tool.name}" isn't a valid MCP tool name`);
       else if (other) this.hooks.log(`${extensionId}: the MCP tool ${tool.name} is already declared by ${other.extensionId}`);
-      else this.declared.set(tool.name, { tool, extensionId, source });
+      else { const d = { tool, extensionId, source }; this.declared.set(tool.name, d); mine.push(d); }
     }
+    return {
+      dispose: () => {
+        for (const d of mine) {
+          if (this.declared.get(d.tool.name) !== d) continue;
+          this.declared.delete(d.tool.name);
+          this.handlers.delete(d.tool.name);
+        }
+      },
+    };
   }
 
   registerTool(name: string, handler: McpToolHandler): Disposable {
