@@ -1835,7 +1835,7 @@ export class TerrainRenderer {
   }
 
   /** Steps and draws the particles of placed objects near the view. */
-  private drawParticles(viewProj: Mat4, eye: Vec3) {
+  private drawParticles(viewProj: Mat4, eye: Vec3, fog: Fog | null) {
     const now = performance.now();
     const dt = this.lastParticleTime < 0 ? 0 : Math.min(0.1, (now - this.lastParticleTime) / 1000);
     this.lastParticleTime = now;
@@ -1858,11 +1858,11 @@ export class TerrainRenderer {
       const box = w.box ?? viewBox(this.target[0], this.target[1]);
       const world = placeWeather(w.effect, box, w.box ? this.groundHeight((box.left + box.right) / 2, (box.bottom + box.top) / 2) : this.target[2]);
       w.particles.step(dt, WEATHER_CLOCK, WEATHER_NODES, world);
-      items.push({ particles: w.particles, textures: [w.texture], world });
+      items.push({ particles: w.particles, textures: [w.texture], world, fogged: w.effect.fogged });
     }
     if (!items.length) return;
     this.particleRenderer ??= new ParticleRenderer(this.gl);
-    this.particleRenderer.draw(viewProj, eye, items);
+    this.particleRenderer.draw(viewProj, eye, items, fog);
   }
 
   /** CPU time of the frames drawn (ms, by performance.now): all of render, posing the placed models
@@ -1959,7 +1959,7 @@ export class TerrainRenderer {
       const s = (far * 0.7) / Math.max(1, this.sky.radius), [x, y, z] = this.eye();
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
-      this.sky.gpu.draw(viewProj, new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z, 1]), { onTop: true, pass: "all" });
+      this.sky.gpu.draw(viewProj, new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z, 1]), { onTop: true, pass: "all", fog: fog?.overSky ? fog : null });
       gl.depthMask(true);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);
@@ -2104,7 +2104,7 @@ export class TerrainRenderer {
     }
     if (this.showEffects || this.showWeather) {
       const started = performance.now();
-      this.drawParticles(viewProj, this.eye());
+      this.drawParticles(viewProj, this.eye(), fog);
       this.frameCost.particleMs += performance.now() - started;
     }
     else this.lastParticleTime = -1;

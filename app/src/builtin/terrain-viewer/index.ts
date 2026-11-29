@@ -1,4 +1,6 @@
 import { fogOf } from "../../lib/model/fog";
+import { namedTerrainFog } from "../../lib/formats/terrainfog";
+import { ambientSound, WeatherSound, type AmbientSound } from "./weathersound";
 import { GAME_LIGHT_FILL, toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
 import { watchContextLoss } from "../../lib/model/contextloss";
@@ -2274,7 +2276,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (!info || disposed) return;
           cameraCorners = cameraBoundsCorners(info);
           showCameraBounds();
-          renderer.fog = fogOf(info);
+          renderer.fog = fogOf({ ...info, terrainFog: info.terrainFog ? namedTerrainFog(info.terrainFog) : undefined });
           playableEdge = playableArea(info, terrain);
           // The border's shade and black water go by the w3i's complements, as the editor's (not the terrain's marks).
           // The layers over the ground go by the edge too (renderer.edgeTiles): made again when it moved.
@@ -2303,6 +2305,21 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         void loadBorder();
         /** The map's weather as last shown, so that only a change starts it over. */
         let weatherShown = "";
+        /** The ambient sounds of the weather types shown, and what plays them: while the weather is shown, the setting is
+         *  on and this view is in front (the page and the view visible). The app has no overall sound setting. */
+        let weatherSounds: AmbientSound[] = [];
+        const weatherAudio = new WeatherSound(async (file) => {
+          const bytes = await w3.game.read(file.replace(/\//g, "\\"), { shared: true });
+          const ext = (/\.(\w+)$/.exec(file)?.[1] ?? "").toLowerCase();
+          const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac" }));
+          return { audio: new Audio(url), dispose: () => URL.revokeObjectURL(url) };
+        });
+        const syncWeatherSound = () => {
+          const front = !disposed && !document.hidden && canvas.clientWidth > 0;
+          weatherAudio.update(weatherSounds, front && renderer.showWeather && w3.settings.get<boolean>("terrain.weatherSound", true) !== false);
+        };
+        // The view going to the back or coming forward (a tab switch changes no setting).
+        const weatherSoundTimer = setInterval(syncWeatherSound, 1000);
         const loadWeather = async () => {
           const [info, regions] = await Promise.all([
             readMapDoc<{ weather?: string }>(w3, "map/war3map.w3i.json").catch(() => null),
@@ -2316,6 +2333,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           weatherShown = key;
           const rows = wanted.length ? new Map(parseSlk(await w3.game.readText("TerrainArt\\Weather.slk").catch(() => "")).map((r) => [r.effectID, r])) : new Map<string, Record<string, string>>();
           const list = renderer.setWeather(wanted.filter((w) => rows.has(w.id)).map((w) => ({ effect: weatherEffect(rows.get(w.id)!), box: w.box })));
+          // The weather types' ambient sounds (AmbienceSounds.slk), played while the weather shows.
+          const labels = [...new Set(list.map((w) => w.effect.sound).filter(Boolean))];
+          const table = labels.length ? parseSlk(await w3.game.readText("UI\\SoundInfo\\AmbienceSounds.slk").catch(() => "")) : [];
+          if (disposed) return;
+          weatherSounds = labels.flatMap((l) => ambientSound(table, l) ?? []);
+          syncWeatherSound();
           for (const w of list) {
             const read = (p: string) => readFile(w3, doc, p).then((buf) => renderer.setWeatherTexture(w, decodeImage(buf, p)));
             void textureCandidates(w.effect.texture + ".blp").reduce<Promise<void>>((p, c) => p.catch(() => read(c)), Promise.reject(new Error("no candidates"))).catch(() => { /* white streaks show it's there */ });
@@ -2336,6 +2359,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (key === "terrain.lighting.hour" && !cycleOn()) cycleHour = lightHour();
           if (key.startsWith("terrain.lighting.")) applyLight();
           if (key === "terrain.gameView" || key === "terrain.fog" || key === "terrain.weather") viewChanged();
+          if (key === "terrain.weatherSound" || key === "terrain.weather" || key === "terrain.gameView") syncWeatherSound();
           if (key === "terrain.animate") { renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false); redraw(); }
         });
         renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false);
@@ -7559,6 +7583,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             stopLightSettings.dispose();
             clearInterval(cycleTimer);
             clearInterval(lightsPulseTimer);
+            clearInterval(weatherSoundTimer);
+            weatherAudio.dispose();
             // The minimap panel's picture still due, or being made, isn't drawn any more.
             clearTimeout(minimapTimer);
             minimapSeq++;

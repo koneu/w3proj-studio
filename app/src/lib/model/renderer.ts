@@ -1142,7 +1142,7 @@ export class ModelGpu {
         default: gl.enable(gl.BLEND); gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR); gl.depthMask(false);
       }
       // Shading flag 0x20: the layer isn't fogged.
-      if (opts.fog) { const fc = fogColorForBlend(mode, opts.fog.color); gl.uniform4f(u.uFogColor, fc[0], fc[1], fc[2], sf & 0x20 ? 0 : 1); }
+      if (opts.fog) { const fc = fogColorForBlend(mode, opts.fog.color); gl.uniform4f(u.uFogColor, fc[0], fc[1], fc[2], sf & 0x20 ? 0 : opts.fog.maxOpacity ?? 1); }
       if (opts.edge && !shadow) { const ec = edgeColorForBlend(mode); gl.uniform3f(u.uEdgeColor, ec[0], ec[1], ec[2]); }
       if (sf & 0x80) gl.depthMask(false);
       if (opts.onTop) gl.disable(gl.DEPTH_TEST);
