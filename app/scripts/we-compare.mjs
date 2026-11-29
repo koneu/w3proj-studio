@@ -65,6 +65,7 @@
 //               { "open": "map/war3map.w3e.txt" }, { "terrain": true }, { "setting": [key, value] }, { "command": id } ] }:
 //               the project (the input map unpacked, or the new map) is open; afterwards everything is saved and packed
 //   compare     files of the map: "war3map.w3i", or { "file": "war3map.wpm", "as": "wpm", "expect": "differs", "tolerance": 0.01 (parsed: numbers this close are equal),
+//               a file in a folder of the map by its archive name, as bytes only: { "file": "_Locales\\deDE.w3mod\\war3map.wts", "as": "bytes" },
 //               "ignore": ["doodads[3].scale", "units[].itemTable"] (parsed: paths whose differences are known and named; [] is any index) }. "as": auto
 //               (the codecs' JSON when the unpack makes one, a pathing map by cells, text by lines, else bytes), parsed,
 //               text, text-exact (lines split at LF only: a CR is part of its line, so line endings count; the map's own

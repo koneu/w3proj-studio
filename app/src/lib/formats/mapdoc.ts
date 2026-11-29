@@ -4,8 +4,9 @@ import type { W3Api } from "../../extensions/api";
 import { readWts, StringTable } from "./wts";
 import { refsIn } from "./movetexts";
 import { prunedTextsOf, readPrunedStrings, resolveWithPruned } from "./prunedstrings";
-import { isLocaleWts, localeNumbers } from "./localewts";
+import { localeNumbers, localeTablesOf } from "./localewts";
 import { errorText } from "../oserror";
+import { toArchiveName } from "./archivepath";
 import { parseW3e } from "../terrain/w3e";
 import { readTerrainBytes, terrainPath } from "../terrain/w3etext";
 
@@ -31,8 +32,17 @@ export const readMapDocStrict = async <T>(w3: W3Api, path: string, read: (w3: W3
 
 /** Files that may refer to strings and are read as text (latin1: a reference is plain ASCII). */
 export const STRING_REF_TEXT_FILE = /^map\/.*\.(json|j|lua|txt|fdf|toc|ai|slk|ini)$/i;
-/** The map's own files kept raw (no codec): searched as bytes. */
-export const STRING_REF_RAW_FILE = /^map\/war3(map|campaign)[^/]*$/i;
+/** The map's own files by archive name, at the root or in a language's folder (`_Locales\deDE.w3mod\war3map.w3i`: the
+ *  game reads a language's copy of a file in place of the map's). */
+const RAW_ARCHIVE_NAME = /^(?:_locales\\[^\\/]+\.w3mod\\)?war3(?:map|campaign)[^\\/]*$/i;
+/** Whether a project path is one of the map's own files kept raw (no codec), searched as bytes: `map/war3map*`,
+ *  `map/war3campaign*`, and those of a language's folder, also where unpack escaped the archive name's `\` into one
+ *  file (`map/_Locales%2FdeDE.w3mod%2Fwar3map.w3i`). Rust: wts.rs `is_raw_ref_file`. */
+export function isStringRefRawFile(path: string): boolean {
+  const p = path.replace(/\\/g, "/");
+  // An escaped `/` in a name is one in the archive name, which the game reads as a `\`.
+  return /^map\//i.test(p) && RAW_ARCHIVE_NAME.test(toArchiveName(p.slice(4)).replace(/\//g, "\\"));
+}
 
 /** The sounds file: its dialogue sounds name their strings by number (dialogueTextKey, speakerNameKey), not as
  *  TRIGSTR_ text. */
@@ -61,7 +71,7 @@ export async function stringRefsInMap(w3: W3Api, paths: Iterable<string>, skip: 
   for (const path of paths) {
     const lower = path.replace(/\\/g, "/").toLowerCase();
     if (skip(lower) || lower.endsWith(".wts")) continue;
-    if (!STRING_REF_TEXT_FILE.test(lower) && !STRING_REF_RAW_FILE.test(lower)) continue;
+    if (!STRING_REF_TEXT_FILE.test(lower) && !isStringRefRawFile(path)) continue;
     const text = new TextDecoder("latin1").decode(await w3.workspace.readBytes(path));
     refsIn(text, into);
     if (lower === `${SOUNDS_FILE}.json`) {
@@ -83,10 +93,12 @@ export async function stringRefsInMap(w3: W3Api, paths: Iterable<string>, skip: 
 
 /** The string numbers a new string must go after: those the map's files refer to (stringRefsInMap), those an earlier
  *  drop recorded (lib/formats/prunedstrings), which come back when a reference does, and every number of the languages'
- *  tables (lib/formats/localewts), whose own strings would show in place of a new one. Throws when any can't be read. */
-export async function stringNumbersTaken(w3: W3Api, paths: Iterable<string>): Promise<Set<number>> {
+ *  tables (lib/formats/localewts), whose own strings would show in place of a new one. Throws when any can't be read.
+ *  `main`: the table the new strings go into, map/war3map.wts or a campaign's map/war3campaign.wts; its languages'
+ *  tables are the ones that count (localeTablesOf). */
+export async function stringNumbersTaken(w3: W3Api, paths: Iterable<string>, main = "map/war3map.wts"): Promise<Set<number>> {
   const list = [...paths];
-  const locales = list.filter(isLocaleWts).map((path) => readWts(w3.workspace, path)
+  const locales = localeTablesOf(main, list).map((path) => readWts(w3.workspace, path)
     .catch((e) => { throw new Error(`${path} is there but can't be read (${errorText(e)}), so the string numbers it uses can't be told.`); }));
   const [refs, record, tables] = await Promise.all([stringRefsInMap(w3, list), readPrunedStrings(w3), Promise.all(locales)]);
   for (const n of record.keys()) refs.add(n);

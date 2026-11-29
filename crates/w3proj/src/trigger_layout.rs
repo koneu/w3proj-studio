@@ -19,8 +19,9 @@
 //! war3map.wct into it (`split_map`, which reads the files back and compares the bytes before they are used), pack
 //! assembles them again (`assemble`); a map whose triggers can't come back byte for byte keeps both files raw. The
 //! tree comes from the order of the files (`order.txt`, then entries it doesn't list, alphabetically), never from
-//! parent ids: World Editor maps have categories that share an id. Imported items keep their ids, the id counters
-//! and the variable table's order (`counts`, `variableOrder`); new items have none, and pack gives them free ids,
+//! parent ids: World Editor maps have categories that share an id. Imported items keep their ids, the id counters,
+//! the variable table's order and the ids the import held twice (`counts`, `variableOrder`, `importedTwice`: only
+//! those may stay twice, `crate::trigger_check`); new items have none, and pack gives them free ids,
 //! raising a counter only for ids it gave out. Every text goes through `crate::lossless` (a zero byte is written as
 //! U+10FF00), and a file that is absent means "no text" where an empty file is an empty text.
 
@@ -206,9 +207,79 @@ pub struct Tree {
     pub counts: Option<Vec<Count>>,
     /// The variable table's order as imported, when it isn't the tree's.
     pub variable_order: Option<Vec<String>>,
+    /// `importedTwice`: the stored ids the imported map held more than once, per group. Check Trigger Tree accepts a
+    /// duplicate of a listed id and reports any other; written back only while the tree still holds it twice
+    /// (`Tree::kept_twice`). None: `triggers.json` has no such key (a project unpacked before the record existed):
+    /// every id held twice now counts as imported (`Tree::listed_twice`), and the next write records them.
+    pub imported_twice: Option<Twice>,
     pub script: ScriptMode,
     pub nodes: Vec<Node>,
     pub vars: Vec<Var>,
+}
+
+/// The key of `triggers.json` that lists the import's own duplicate ids.
+pub const TWICE_KEY: &str = "importedTwice";
+/// Its groups: ids are told apart per group (World Editor maps share ids among folders; a folder and an item may have
+/// the same number in a map another tool wrote).
+const TWICE_GROUPS: [&str; 3] = ["folders", "items", "variables"];
+
+/// Stored ids held more than once, per group: folders (categories and library folders), items (triggers, comments,
+/// script items) and variables (a variable node's id is its variable's, so nodes aren't a group of their own).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Twice {
+    pub folders: BTreeSet<u32>,
+    pub items: BTreeSet<u32>,
+    pub variables: BTreeSet<u32>,
+}
+
+impl Twice {
+    pub fn is_empty(&self) -> bool {
+        self.folders.is_empty() && self.items.is_empty() && self.variables.is_empty()
+    }
+
+    fn groups(&self) -> [&BTreeSet<u32>; 3] {
+        [&self.folders, &self.items, &self.variables]
+    }
+
+    fn groups_mut(&mut self) -> [&mut BTreeSet<u32>; 3] {
+        [&mut self.folders, &mut self.items, &mut self.variables]
+    }
+
+    fn and(&self, other: &Twice) -> Twice {
+        Twice {
+            folders: self.folders.intersection(&other.folders).copied().collect(),
+            items: self.items.intersection(&other.items).copied().collect(),
+            variables: self.variables.intersection(&other.variables).copied().collect(),
+        }
+    }
+
+    /// The JSON `triggers.json` holds: one sorted list per group that has any.
+    fn to_value(&self) -> Value {
+        let mut m = Map::new();
+        for (name, set) in TWICE_GROUPS.iter().zip(self.groups()) {
+            if !set.is_empty() {
+                m.insert(name.to_string(), set.iter().copied().collect::<Vec<u32>>().into());
+            }
+        }
+        Value::Object(m)
+    }
+
+    fn parse(v: &Value, shown: &str) -> Result<Twice> {
+        let at = format!("{shown}: \"{TWICE_KEY}\"");
+        let o = Obj::new(v, at.clone(), &TWICE_GROUPS)?;
+        let mut out = Twice::default();
+        for (name, set) in TWICE_GROUPS.iter().zip(out.groups_mut()) {
+            let Some(list) = o.get(name) else { continue };
+            let items = list.as_array().ok_or_else(|| bad(format!("{at}: \"{name}\" isn't a list")))?;
+            for x in items {
+                let n = x.as_u64().filter(|n| *n <= u32::MAX as u64).ok_or_else(|| bad(format!("{at}: \"{name}\" holds {x}, not a whole number from 0 to {}", u32::MAX)))? as u32;
+                if !set.insert(n) {
+                    return Err(bad(format!("{at}: \"{name}\" lists {n} twice")));
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn type_index(ty: u32) -> usize {
@@ -397,6 +468,7 @@ pub fn from_binary(tf: &TriggerFile, w: &Wct) -> Result<Tree> {
         root,
         counts: tf.reforged.then(|| tf.counts.clone()),
         variable_order: None,
+        imported_twice: None,
         script: ScriptMode::Kept,
         nodes,
         vars,
@@ -405,10 +477,50 @@ pub fn from_binary(tf: &TriggerFile, w: &Wct) -> Result<Tree> {
     if tree.tree_order() != table {
         tree.variable_order = Some(table);
     }
+    tree.imported_twice = Some(tree.held_twice());
     Ok(tree)
 }
 
 impl Tree {
+    /// The stored ids it holds more than once, per group (`Twice`).
+    pub fn held_twice(&self) -> Twice {
+        let mut seen = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
+        let mut out = Twice::default();
+        let mut note = |g: usize, id: u32, out: &mut Twice| {
+            if !seen[g].insert(id) {
+                out.groups_mut()[g].insert(id);
+            }
+        };
+        for n in &self.nodes {
+            match (&n.kind, n.id) {
+                (Kind::Folder { .. }, Some(id)) => note(0, id, &mut out),
+                (Kind::Trigger { .. }, Some(id)) => note(1, id, &mut out),
+                _ => {}
+            }
+        }
+        for v in &self.vars {
+            if let Some(id) = v.id {
+                note(2, id, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The ids whose duplicates count as the import's: the `importedTwice` list; without one (a project from before
+    /// the record), every id it holds twice now.
+    pub fn listed_twice(&self) -> Twice {
+        match &self.imported_twice {
+            Some(t) => t.clone(),
+            None => self.held_twice(),
+        }
+    }
+
+    /// The listed ids it still holds more than once: what `triggers.json` keeps (a list never gains one, but a project
+    /// without one gets its present duplicates recorded).
+    pub fn kept_twice(&self) -> Twice {
+        self.listed_twice().and(&self.held_twice())
+    }
+
     /// The variable table in tree order: variables in the order of their nodes, then those without one as listed.
     pub fn tree_order(&self) -> Vec<String> {
         let mut out: Vec<String> = self.nodes.iter().filter_map(|n| if let Kind::Var { name } = &n.kind { Some(name.clone()) } else { None }).collect();
@@ -1131,6 +1243,8 @@ pub fn to_files(tree: &Tree, lang: Lang, existing: Option<&Tree>) -> Result<BTre
     if let Some(o) = &tree.variable_order {
         m.insert("variableOrder".into(), o.clone().into());
     }
+    // Always there, `{}` when empty: a missing key means a project from before the record (`Tree::imported_twice`).
+    m.insert(TWICE_KEY.into(), tree.kept_twice().to_value());
     w.put(ROOT_JSON.into(), root_json(&m));
     if let Some(Some(h)) = &tree.header {
         w.put(format!("header{}", lang.ext()), text_file(h));
@@ -1523,7 +1637,7 @@ pub fn from_files_noted(files: &BTreeMap<String, Vec<u8>>) -> Result<(Tree, Vec<
         }
         _ => return Err(bad(format!("{shown}: \"format\" is {format:?}, not {FORMAT}"))),
     }
-    let o = Obj::new(&v, shown.clone(), &["format", "reforged", "version", "unknown", "wctVersion", "wctComment", "wctReforged", "root", "script", "counts", "variableOrder"])?;
+    let o = Obj::new(&v, shown.clone(), &["format", "reforged", "version", "unknown", "wctVersion", "wctComment", "wctReforged", "root", "script", "counts", "variableOrder", "importedTwice"])?;
     let reforged = o.bool("reforged")?.ok_or_else(|| bad(format!("{shown}: \"reforged\" is missing")))?;
     let version = o.u32("version")?.ok_or_else(|| bad(format!("{shown}: \"version\" is missing")))?;
     let wct_version = o.u32("wctVersion")?.ok_or_else(|| bad(format!("{shown}: \"wctVersion\" is missing")))?;
@@ -1546,6 +1660,10 @@ pub fn from_files_noted(files: &BTreeMap<String, Vec<u8>>) -> Result<(Tree, Vec<
     };
     let variable_order = match o.get("variableOrder") {
         Some(c) => Some(serde_json::from_value::<Vec<String>>(c.clone()).map_err(|e| bad(format!("{shown}: \"variableOrder\": {e}")))?),
+        None => None,
+    };
+    let imported_twice = match o.get(TWICE_KEY) {
+        Some(t) => Some(Twice::parse(t, &shown)?),
         None => None,
     };
     // The header: header.j or header.lua; none: no text.
@@ -1587,6 +1705,7 @@ pub fn from_files_noted(files: &BTreeMap<String, Vec<u8>>) -> Result<(Tree, Vec<
         root,
         counts,
         variable_order,
+        imported_twice,
         script,
         nodes: r.nodes,
         vars: r.vars,
@@ -2239,6 +2358,71 @@ mod tests {
         let w = Wct { reforged: true, version: 1, comment: String::new(), header: Some(None), texts: vec![None, None] };
         let files = round_trip(&tf, &w, Lang::Jass);
         assert!(files.contains_key("triggers/Initialization/A.gui.json") && files.contains_key("triggers/MapEvents/B.gui.json"));
+    }
+
+    /// The ids an import holds twice (folders, items and variables, each a group of its own) are listed in
+    /// triggers.json (`importedTwice`, sorted) and the files still pack byte for byte; Check Trigger Tree accepts them.
+    /// A write keeps an id only while the tree still holds it twice, and never lists a new one.
+    #[test]
+    fn imported_duplicate_ids_are_recorded_and_kept_only_while_twice() {
+        let (cat_id, trig_id, var_id) = (0x200_0003, 3 << 24, 6 << 24);
+        let items = vec![
+            cat(1, "M.w3x", 0, -1),
+            cat(4, "Initialization", cat_id, 0),
+            trigger(8, "A", false, trig_id, cat_id as i32),
+            trigger(8, "C", false, trig_id, cat_id as i32),
+            cat(4, "MapEvents", cat_id, 0),
+            trigger(8, "B", false, trig_id | 1, cat_id as i32),
+        ];
+        let variables = vec![var("x", var_id | 1, -1), var("y", var_id, -1), var("z", var_id | 1, -1), var("w", var_id, -1)];
+        let tf = TriggerFile { reforged: true, version: 7, counts: counts(&[1, 0, 4, 2, 0, 0, 2]), unknown: 2, variables, items };
+        let w = Wct { reforged: true, version: 1, comment: String::new(), header: Some(None), texts: vec![None, None, None] };
+        let files = round_trip(&tf, &w, Lang::Jass);
+        // Unpack's split gives these files (it packs them back and compares the bytes).
+        assert_eq!(split_map(&wtg::write(&tf), &wct::write(&w), &TriggerData::parse(""), Lang::Jass).unwrap(), files);
+        let root = text(&files, ROOT_FILE);
+        assert!(root.contains("\"importedTwice\": {\"folders\":[33554435],\"items\":[50331648],\"variables\":[100663296,100663297]}\n"), "{root}");
+        assert_eq!(crate::trigger_check::check(&files, Some(Lang::Jass)), Vec::new(), "the import's own duplicates are accepted");
+        // Control: a map without duplicates has an empty one.
+        assert_eq!(from_binary(&tf, &w).unwrap().imported_twice.unwrap().items, BTreeSet::from([trig_id]));
+        let (single, single_w) = classic();
+        assert!(text(&to_files(&from_binary(&single, &single_w).unwrap(), Lang::Jass, None).unwrap(), ROOT_FILE).contains("\"importedTwice\": {}\n"), "a map without duplicates: the key, empty");
+        // C deleted (a save): the items' id is no longer twice, so the list loses it; the others stay.
+        let (mut tree, _) = from_files(&files).unwrap();
+        let c = tree.nodes.iter().position(|n| matches!(&n.kind, Kind::Trigger { t, .. } if t.name == "C")).unwrap();
+        tree.nodes.remove(c);
+        let after = to_files(&tree, Lang::Jass, Some(&tree)).unwrap();
+        let root = text(&after, ROOT_FILE);
+        assert!(root.contains("\"importedTwice\": {\"folders\":[33554435],\"variables\":[100663296,100663297]}\n"), "{root}");
+        // C back with the same id (a merge): no longer the import's, so reported; the read tree lists nothing new.
+        let mut back = after.clone();
+        back.insert("triggers/Initialization/C.gui.json".into(), files["triggers/Initialization/C.gui.json"].clone());
+        let (t, _) = from_files(&back).unwrap();
+        assert!(t.imported_twice.as_ref().unwrap().items.is_empty() && t.kept_twice().items.is_empty());
+        assert!(crate::trigger_check::check(&back, Some(Lang::Jass)).iter().any(|i| i.code == "duplicateId"));
+        // Reading: sorted on write, an id listed twice or not a number is refused, an unknown group too.
+        let with = |v: &str| {
+            let mut f = files.clone();
+            let r = root_with(&f, v);
+            f.insert(ROOT_FILE.into(), r.into_bytes());
+            f
+        };
+        let f = with("{\"items\":[50331648,7],\"folders\":[]}");
+        let (t, _) = from_files(&f).unwrap();
+        assert_eq!(t.imported_twice.as_ref().unwrap().items, BTreeSet::from([7, trig_id]));
+        assert!(text(&to_files(&t, Lang::Jass, Some(&t)).unwrap(), ROOT_FILE).contains("\"importedTwice\": {\"items\":[50331648]}"), "7 isn't twice, the folders' id isn't listed: kept only what is");
+        for (bad, why) in [("{\"items\":[7,7]}", "lists 7 twice"), ("{\"items\":[-1]}", "not a whole number"), ("{\"items\":7}", "isn't a list"), ("{\"nodes\":[]}", "unknown field \"nodes\""), ("[]", "not a JSON object")] {
+            let e = from_files(&with(bad)).unwrap_err().to_string();
+            assert!(e.contains(why) && e.contains(TWICE_KEY), "{bad}: {e}");
+        }
+    }
+
+    /// triggers.json with its `importedTwice` replaced by `v`.
+    fn root_with(files: &BTreeMap<String, Vec<u8>>, v: &str) -> String {
+        let root = text(files, ROOT_FILE);
+        let start = root.find("\"importedTwice\": ").unwrap() + "\"importedTwice\": ".len();
+        let end = start + root[start..].find('\n').unwrap();
+        format!("{}{v}{}", &root[..start], &root[end..])
     }
 
     fn classic() -> (TriggerFile, Wct) {

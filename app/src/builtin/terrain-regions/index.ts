@@ -163,7 +163,14 @@ function regionEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   /** The Trigger Editor's service, for following renames at once (TriggersService.followRenames). */
   let triggerService: TriggersService | null = null;
   void w3.services.get<TriggersService>(TRIGGERS_SERVICE).then((s) => { triggerService = s; }, () => {});
-  const follow = (renamed: [string, string][]) => (renamed.length && triggerService ? triggerService.followRenames("rct", renamed, "Rename regions in triggers") : null);
+  /** What the open Trigger Editor follows of one edit (by object, not name): its undo and redo go with the edit's. */
+  const follow = (before: Region[], after: Region[]) => {
+    const f = names.follow(before, after);
+    const handle = f.pairs.length && triggerService ? triggerService.followRenames("rct", f.pairs, "Rename regions in triggers") : null;
+    if (!handle) return null;
+    f.took();
+    return { undo: () => { handle.undo(); f.undo(); }, redo: () => { handle.redo(); f.redo(); } };
+  };
   /** A split terrain's subterrains and id ranges, for a new region's number (null: a flat project; undefined: not read,
    *  or terrain.json couldn't be: then no region is drawn rather than numbered as in a flat project). */
   let idLayout: IdLayout | null | undefined;
@@ -248,7 +255,7 @@ function regionEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
     };
     set(after, select);
     // An open Trigger Editor takes renamed regions' gg_rct_ names at once, and back with undo.
-    const triggers = follow(names.renamedBetween(before, after));
+    const triggers = follow(before, after);
     const selName = select?.index;
     const pick = (v: Region[]) => v.find((r) => r.index === selName) ?? null;
     ed.pushEdit({
@@ -521,7 +528,7 @@ function regionEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
       const root = w3.workspace.project()!.root;
       const text = JSON.stringify({ format: "w3proj.regions/1", ...doc });
       // The renames this save makes, taken with the text it writes.
-      const saved = doc.regions, renamed = names.renamed(saved);
+      const saved = doc.regions, renamed = names.renamedAtSave(saved);
       if (asJson) {
         const canonical = await w3.backend.invoke<string>("codec_canonicalize", { root, path: `${FILE}.json`, text });
         await w3.workspace.writeText(`${FILE}.json`, canonical);
@@ -531,7 +538,7 @@ function regionEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
       if (doc.regions === saved) unsaved = false;
       names.saved(saved);
       // The triggers follow the saved names (GUI parameters; script text after a question).
-      if (renamed.length) await renameInTriggers(w3, "rct", renamed, "regions");
+      if (renamed.pending.length || renamed.followed.length) await renameInTriggers(w3, "rct", renamed.pending, "regions", renamed.followed);
     },
     async reloadFile(path) {
       if (!path.startsWith(FILE)) return false;

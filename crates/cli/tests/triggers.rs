@@ -407,11 +407,12 @@ fn a_merge_of_two_branches_is_checked_and_fixed() {
     let report = text(&o);
     assert!(!o.status.success(), "{report}");
     // In tree order Systems/Sub comes before the entry order.txt appends to Systems: the later copy is Systems'.
-    assert!(report.contains("error    map/triggers/Systems/Melee_Initialization.gui.json: \"Melee Initialization\" has the id 0x3000000") && report.contains("[--fix renumber]"), "{report}");
+    assert!(report.contains("error    map/triggers/Systems/Melee_Initialization.gui.json: the item \"Melee Initialization\" has the id 0x3000000") && report.contains("[--fix renumber]"), "{report}");
     assert!(report.contains("warning  map/triggers/Initialization/variables.json:2: the variable Shared is also defined in map/triggers/variables.json:2; one is kept [--fix collapse]"), "{report}");
-    // An id twice doesn't stop the pack: it is told.
+    // An id twice that the import didn't have twice (triggers.json importedTwice) stops the pack, with the reason.
     let o = pack(&project, &dir.join("merged.w3x"), &[]);
-    assert!(o.status.success() && text(&o).contains("has the id 0x3000000"), "{}", text(&o));
+    assert!(!o.status.success() && text(&o).contains("isn't packed") && text(&o).contains("has the id 0x3000000"), "{}", text(&o));
+    assert!(!dir.join("merged.w3x").exists());
     // Repaired: the later copy has no id any more, the earlier keeps its own; one definition of Shared is left.
     let first = fs::read_to_string(t.join("Systems/Sub/Melee_Initialization.gui.json")).unwrap();
     let o = check(&project, &["--fix", "renumber,collapse"]);

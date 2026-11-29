@@ -74,3 +74,50 @@ test("what one edit renamed: copies of the same object under another name, nothi
   assert.deepEqual(names.renamedBetween([a2, b], [a, b]), [["A2", "A"]], "undo is the rename back");
   assert.deepEqual(names.renamedBetween([a, b], [b]), [], "deleted");
 });
+
+test("at save: what the open Trigger Editor followed is only kept, the rest is renamed, by object and not by name", () => {
+  type O = { name: string };
+  const names = new SavedNames<O>();
+  const a: O = { name: "A" }, b: O = { name: "B" };
+  names.saved([a, b]);
+  // A renamed to A2 with the editor following it; B renamed to B2 with no editor open.
+  const a2 = names.copy(a, { name: "A2" }), b2 = names.copy(b, { name: "B2" });
+  const f = names.follow([a, b], [a2, b]);
+  assert.deepEqual(f.pairs, [["A", "A2"]]);
+  f.took();
+  assert.deepEqual(names.renamedAtSave([a2, b2]), { pending: [["B", "B2"]], followed: [["A", "A2"]] });
+  // Undo of the edit: the editor took it back, nothing is followed or pending; redo, followed again.
+  f.undo();
+  assert.deepEqual(names.renamedAtSave([a, b]), { pending: [], followed: [] });
+  f.redo();
+  assert.deepEqual(names.renamedAtSave([a2, b]), { pending: [], followed: [["A", "A2"]] });
+  // A rename after one the editor didn't get: it holds the saved name, so the second can't be followed.
+  const b3 = names.copy(b2, { name: "B3" });
+  assert.deepEqual(names.follow([a2, b2], [a2, b3]).pairs, [], "the editor still holds B, not B2");
+  // Saved: what the editor holds is the saved name.
+  names.saved([a2, b3]);
+  assert.deepEqual(names.renamedAtSave([a2, b3]), { pending: [], followed: [] });
+});
+
+test("a region given a renamed one's old name before the save: the references to that name aren't renamed", () => {
+  type O = { name: string };
+  const names = new SavedNames<O>();
+  const gate: O = { name: "Gate" };
+  names.saved([gate]);
+  const door = names.copy(gate, { name: "Door" });
+  // Control: nothing new made, the triggers must follow Gate -> Door.
+  assert.deepEqual(names.renamedAtSave([door]), { pending: [["Gate", "Door"]], followed: [] });
+  // A new region named Gate: references to gg_rct_Gate are its now.
+  const newGate: O = { name: "Gate" };
+  assert.deepEqual(names.renamedAtSave([door, newGate]), { pending: [], followed: [] });
+  // The followed rename: the editor holds Door, and the new Gate's references are left alone at save as well.
+  const f = names.follow([gate], [door]);
+  f.took();
+  assert.deepEqual(names.renamedAtSave([door, newGate]), { pending: [], followed: [["Gate", "Door"]] });
+  // Renamed objects swapping names are not "new": both pairs stay.
+  const b: O = { name: "B" };
+  const names2 = new SavedNames<O>();
+  names2.saved([gate, b]);
+  const gb = names2.copy(gate, { name: "B" }), bg = names2.copy(b, { name: "Gate" });
+  assert.deepEqual(names2.renamedAtSave([gb, bg]).pending, [["Gate", "B"], ["B", "Gate"]]);
+});

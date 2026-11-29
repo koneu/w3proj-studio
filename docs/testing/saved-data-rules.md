@@ -42,6 +42,16 @@ What the editor stores and reads in war3map.w3i / w3e / wpm / doo / wts and the 
   `--double-click 392,304` opens "Enter New ID" with the number selected: `--key 4 --key Return`, then OK
   (`--click 871,710`) and `--save`. It leaves the `_Locales` tables alone (lib/formats/localewts.ts).
 
+- **Languages' string tables** (branch locale-rest, 2026-11-28, we-drive `--map`, `--save`, `--open`, `--save` on
+  `make-locale-tables.mjs`'s two maps: flat.w3x with a German and a French copy of war3map.wts): the save **drops a
+  `_Locales\x.w3mod\war3map.wts` that war3map.imp doesn't name** (locale-tables-unlisted: the German table gone, the
+  listed French one kept) and keeps a listed one byte for byte, the list too (locale-tables-listed, both named with
+  flags 21: both tables and war3map.imp the same bytes). So Problems warns of an unlisted table (unlistedLocaleTexts),
+  and `w3proj pack --list-locale-tables` / w3proj.toml `[pack] list_locale_tables = true` / setting
+  pack.listLocaleTables name every unlisted one in the packed list only (project.rs `list_locale_tables`; a campaign's
+  war3campaign.wts tables in war3campaign.imp, its chapters' in theirs, not measured in the editor). Spec
+  `tests/we-compare/locale-tables.json`.
+
 - **Saving** (`--save FILE`, branch save-parity, 2026-11-09): variants of a map made with the release CLI (unpack, JSON,
   pack), saved by the editor and unpacked again, show what its save works out by itself. Found so: the ally priorities
   (lib/terrain/startlocations.ts `editorAllyPriorities`), hit points and mana of 0 saved as -1 (lib/terrain/owner.ts

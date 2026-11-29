@@ -16,6 +16,7 @@ macro_rules! print {
 // After the macros: its reports end quietly on a closed pipe too.
 mod rebuild;
 mod check;
+mod gamedata;
 mod seams;
 mod mergehook;
 mod triggers;
@@ -509,6 +510,12 @@ enum Cmd {
         /// still gives the same bytes. Without it the map has one entry fewer (the game loads it either way).
         #[arg(long)]
         attributes: bool,
+        /// List every language's string table (`_Locales\deDE.w3mod\war3map.wts`, a campaign's war3campaign.wts) that
+        /// the import list doesn't name in the packed map's import list (flags 21), so a World Editor save keeps it (its
+        /// save drops a file the list doesn't name); the project's own war3map.imp stays as it is. Off by default:
+        /// Blizzard's maps don't list theirs. w3proj.toml `[pack] list_locale_tables = true` does the same.
+        #[arg(long)]
+        list_locale_tables: bool,
         /// Pack pathing, shadows and the minimap as they are, even when the terrain or doodads
         /// changed since they were made (the app makes them again a moment after an edit).
         #[arg(long)]
@@ -723,9 +730,9 @@ enum Cmd {
         /// Game install folder (the one containing .build.info).
         #[arg(long, global = true, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
         install: PathBuf,
-        /// Art set used to resolve plain paths: sd, hd or de.
-        #[arg(long, global = true, default_value = "sd")]
-        mode: String,
+        /// Art set used to resolve plain paths: sd, hd or de (default sd; `game model` shows all three).
+        #[arg(long, global = true)]
+        mode: Option<String>,
     },
 }
 
@@ -839,6 +846,71 @@ enum GameCmd {
         #[arg(long, value_delimiter = ',')]
         col: Vec<String>,
     },
+    /// One object (unit, item, ability, ...) with its name and every field that has a value: rawcode, display
+    /// name, type and the game's value (L1=.. L2=.. for a leveled field), as the Object Editor shows the defaults.
+    /// The art fields follow --mode (default sd). Needs Node.js, like `w3proj check`.
+    Object {
+        /// The object's id (hfoo, AHbz, ...; case-sensitive).
+        id: String,
+        /// Where to look: units, items, abilities, buffs, destructables, doodads, upgrades (default: wherever the id is).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Also the fields that have no value.
+        #[arg(long)]
+        all: bool,
+        /// The full data as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Object ids with their names, one per line (`id  kind  name`); --search keeps those whose id or name contains the text.
+    Objects {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What an object field is: name, type, table and column, range, and which objects use it (e.g. uhpm).
+    Field {
+        /// The field's rawcode (case-sensitive).
+        rawcode: String,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The model path(s) an object uses (per art set unless --mode is given) and the textures each model needs and
+    /// where the game stores them. Takes an object id or a model path (Units/Human/Footman/Footman.mdx).
+    Model {
+        target: String,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+impl GameCmd {
+    /// The object-data commands, which are answered by the app's code (gamedata.rs) rather than read here.
+    fn query(&self, mode: &Option<String>) -> Option<gamedata::Query> {
+        let q = |op, arg: Option<&String>, kind: &Option<String>, search: Option<&String>, all, json| gamedata::Query {
+            op,
+            arg: arg.cloned(),
+            kind: kind.clone(),
+            search: search.cloned(),
+            mode: mode.clone(),
+            all,
+            json,
+        };
+        match self {
+            GameCmd::Object { id, kind, all, json } => Some(q("object", Some(id), kind, None, *all, *json)),
+            GameCmd::Objects { kind, search, json } => Some(q("objects", None, kind, search.as_ref(), false, *json)),
+            GameCmd::Field { rawcode, kind, json } => Some(q("field", Some(rawcode), kind, None, false, *json)),
+            GameCmd::Model { target, kind, json } => Some(q("model", Some(target), kind, None, false, *json)),
+            _ => None,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -939,7 +1011,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("  kept the project's {s}: only its export header changed");
             }
         }
-        Cmd::Pack { project, output, keep_unused_strings, attributes, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
+        Cmd::Pack { project, output, keep_unused_strings, attributes, list_locale_tables, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
             check_trigger_data(&trigger_data)?;
             check_derived(&project, force_stale, allow_terrain_only_derived)?;
             // The placed objects as the app's Pack Map leaves them, before the script reads them.
@@ -967,7 +1039,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             check_script(&project, allow_stale_script)?;
             // The game's TriggerData (read only for a project with map/triggers/) checks the GUI functions.
             let codecs = with_trigger_data(Registry::for_project(&project, &extra)?, &lazy_game(&game), &trigger_data);
-            let options = w3proj::PackOptions { prune: !keep_unused_strings, attributes };
+            let options = w3proj::PackOptions { prune: !keep_unused_strings, attributes, list_locale_tables };
             let r = w3proj::pack_with(&project, output.as_deref(), &codecs, options)
                 .with_context(|| format!("packing {}", project.display()))?;
             if let Some(s) = &r.strings {
@@ -988,6 +1060,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 for (dir, c) in &s.chapters {
                     say(&format!("maps/{dir}: "), c);
                 }
+            }
+            for t in &r.listed_locale_tables {
+                println!("listed a language's string table in the packed import list: {t}");
             }
             for w in &r.warnings {
                 eprintln!("warning: {w}");
@@ -1235,7 +1310,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             );
         }
         Cmd::Game { cmd, install, mode } => {
-            let mode = casc::Mode::parse(&mode).context("--mode must be sd, hd or de")?;
+            if let Some(q) = cmd.query(&mode) {
+                return gamedata::run(&install, q, &extra).map(|()| ExitCode::SUCCESS);
+            }
+            let mode = casc::Mode::parse(mode.as_deref().unwrap_or("sd")).context("--mode must be sd, hd or de")?;
             let game = casc::GameData::open(&install)
                 .with_context(|| format!("opening game data in {}", install.display()))?;
             match cmd {
@@ -1287,6 +1365,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         anyhow::bail!("no row {} in {path}", ids.join(", "));
                     }
                 }
+                GameCmd::Object { .. } | GameCmd::Objects { .. } | GameCmd::Field { .. } | GameCmd::Model { .. } => unreachable!("answered above"),
                 GameCmd::Resolve { path } => match game.resolve(&path, mode, None) {
                     Some(full) => println!("{full}"),
                     None => anyhow::bail!("{path} not found in {mode:?} layers"),

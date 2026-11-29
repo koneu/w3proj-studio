@@ -64,6 +64,11 @@ test("bad specs name what is wrong", () => {
   assert.throws(() => parseSpec({ ...good(), compare: ["a", "a"] }, "/s"), /twice/);
   assert.throws(() => parseSpec({ ...good(), compare: [{ file: "a", as: "xml" }] }, "/s"), /compare\[0\]\.as/);
   assert.throws(() => parseSpec({ ...good(), compare: ["dir/a"] }, "/s"), /no folders/);
+  // A file in a folder of the map: by its archive name, as bytes only.
+  assert.equal(parseSpec({ ...good(), compare: [{ file: "_Locales\\deDE.w3mod\\war3map.wts", as: "bytes" }] }, "/s").compare[0].file, "_Locales\\deDE.w3mod\\war3map.wts");
+  for (const c of [{ file: "_Locales\\deDE.w3mod\\war3map.wts" }, { file: "_Locales\\deDE.w3mod\\war3map.wts", as: "text" }, { file: "_Locales/x.wts", as: "bytes" }, { file: "\\x.wts", as: "bytes" }, { file: "a\\", as: "bytes" }]) {
+    assert.throws(() => parseSpec({ ...good(), compare: [c] }, "/s"), /no folders/, JSON.stringify(c));
+  }
   assert.throws(() => parseSpec({ ...good(), extra: 1 }, "/s"), /unknown key extra/);
   assert.throws(() => parseSpec({ ...good(), input: { map: "a", new: { name: "x", width: 1, height: 1 } } }, "/s"), /not both/);
   assert.throws(() => parseSpec({ ...good(), input: { new: { name: "x" } } }, "/s"), /name, width and height/);

@@ -1718,6 +1718,45 @@ async function tilesInPlace(page, found) {
   }
 }
 
+/** A file written by something else while Studio keeps the focus (git, another editor, an AI tool writing files) is seen at
+ *  once by the live watcher on the project folder (src-tauri/src/watcher.rs): the open terrain view takes a placed doodad
+ *  added to war3map.doo.json in place. No focus event is sent: the focus check isn't what notices it. */
+async function liveWatch(page, found) {
+  try {
+  const fail = (what) => found.push(`live watch: ${what}`);
+  const k = await terrainMap(page, "LiveWatch");
+  try {
+    await k.tool("place_objects", { objects: [{ id: "LTlt", x: 0, y: 0 }], ignoreRoom: true });
+    await k.save();
+    const count = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).placedObjects()?.doodads?.length ?? -1)()`);
+    const before = await count();
+    if (before < 1) { fail(`the view holds ${before} doodads after the placement (control)`); return; }
+    const file = join(k.root, "map", "war3map.doo.json");
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    // One number for the entry, in both fields where it has both (editorId; trailer[0] in version 13): no other doodad has it.
+    const numberOf = (d) => (Array.isArray(d.trailer) && d.trailer.length > 1 ? d.trailer[0] : d.editorId);
+    const top = Math.max(...doc.doodads.map(numberOf)) + 1;
+    const extra = { ...structuredClone(doc.doodads[0]), position: [512, 512, doc.doodads[0].position[2]] };
+    if (Array.isArray(extra.trailer) && extra.trailer.length > 1) extra.trailer[0] = top;
+    if (extra.editorId > 0) extra.editorId = top;
+    doc.doodads.push(extra);
+    const made = await k.made();
+    await writeMapFile(page, file, JSON.stringify(doc, null, 2));
+    await until("the doodad from outside in the view", async () => (await count()) === before + 1, 15000)
+      .catch(async () => fail(`the view holds ${await count()} doodads after another program added one, not ${before + 1}`));
+    if ((await k.made()) !== made) fail("the change from outside opened the terrain editor again instead of taking it in place");
+    // Control: a write inside build/ is not the map's (the watcher leaves it out), so nothing is reported for it.
+    mkdirSync(join(k.root, "build"), { recursive: true });
+    const seen = await page.evaluate(`(async () => { let n = 0; const un = await w3.backend.listen("w3://project-changed", () => n++); await w3.backend.invoke("fs_write_text", { path: ${lit(join(k.root, "build", "x.txt"))}, text: "x" }).catch(() => {}); await new Promise((r) => setTimeout(r, 1500)); un.dispose(); return n; })()`).catch(() => -1);
+    if (seen > 0) fail(`a write below build/ was reported as a change (${seen})`);
+  } finally {
+    await k.done();
+  }
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** The Terrain Settings tab's ground tiles: Remove unused takes out the tiles no corner or cliff uses, Clean up removes a used one too with the tile chosen
  *  in its place, and Remove Unused Tiles on Save does it on save (off unless chosen). One undo step each. */
 async function tileCleanup(page, found) {
@@ -3857,9 +3896,16 @@ async function objectEditorRawSkin(page, found) {
     await until("the unit with the raw Skin name", async () => (await rowText()) === "Raw Skin One", 30000).catch(async () => fail(`the editor shows ${lit(await rowText())}`));
     await page.evaluate(`window.__oeNode = ${ed}`);
     const same = () => page.evaluate(`window.__oeNode === ${ed}`);
-    await write("Raw Skin Hidden", false);
-    await new Promise((r) => setTimeout(r, 2500));
-    if (!(await same()) || (await rowText()) !== "Raw Skin One") fail("a write that skips the hook changed the editor (control)");
+    // The live watcher (watcher.rs) would take the unhooked write as an outside change and reload the editor, rightly:
+    // it is off for the control, so what's left is the hook alone.
+    await page.evaluate(`window.__TAURI_INTERNALS__.invoke("project_unwatch")`);
+    try {
+      await write("Raw Skin Hidden", false);
+      await new Promise((r) => setTimeout(r, 2500));
+      if (!(await same()) || (await rowText()) !== "Raw Skin One") fail("a write that skips the hook changed the editor (control)");
+    } finally {
+      await page.evaluate(`window.__TAURI_INTERNALS__.invoke("project_watch", { root: w3.workspace.project().root })`);
+    }
     await write("Raw Skin Two", true);
     await until("the reopened editor", async () => !(await same()) && (await rowText()) === "Raw Skin Two", 20000)
       .catch(async () => fail(`a hooked raw Skin write didn't reopen the editor (same node ${await same()}, name ${lit(await rowText())})`));
@@ -4986,6 +5032,8 @@ async function objectEditorMultiLists(page, found) {
     await k.tool("set_object_fields", { kind: "units", id: b, changes: [{ field: "uabi", value: "AHds,AHbz" }, { field: "umdl", value: "Units\\Human\\Peasant\\Peasant" }] });
     await k.save();
     await page.evaluate(`w3.editors.closeAll()`);
+    // What reopens the editor while the check runs (it would drop the multi-selection): told when a step fails.
+    await page.evaluate(`(() => { const e = w3Workbench.editors; window.__multiReloads = []; e.reload = (p) => { window.__multiReloads.push([...p]); return Object.getPrototypeOf(e).reload.call(e, p); }; })()`);
     await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u")`);
     await until("both objects in the list", () => page.evaluate(`/Custom \\(2\\)/.test(document.querySelector(".obj-list")?.textContent ?? "")`), 30000).catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`document.querySelector(".obj-list")?.textContent ?? "no list"`)} ${lit(await k.toasts())}`); });
     // The list shows few rows in the hidden window; Ctrl+A takes the map's own objects, these two.
@@ -5033,7 +5081,10 @@ async function objectEditorMultiLists(page, found) {
     await undo();
     await k.save();
     if (!/Footman/i.test(String(stored(a, "umdl"))) || !/Peasant/i.test(String(stored(b, "umdl")))) fail(`one undo of Browse left ${lit([stored(a, "umdl"), stored(b, "umdl")])}`);
+  } catch (e) {
+    throw new Error(`${e.message}; outside changes during the check: ${await page.evaluate(`JSON.stringify(window.__multiReloads ?? null)`).catch(() => "?")}`);
   } finally {
+    await page.evaluate(`delete w3Workbench.editors.reload`).catch(() => {});
     await hands.key("Escape", "Escape", 27).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
@@ -7123,6 +7174,61 @@ async function packAttributes(page, found) {
   if (verify.status !== 0) fail(`the app's pack with (attributes) doesn't verify: ${(verify.stdout + verify.stderr).slice(-300)}`);
   } finally {
     await page.evaluate(`w3.settings.set("pack.attributes", undefined)`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** Setting pack.listLocaleTables (off by default): with a German string table (`_Locales/deDE.w3mod/war3map.wts`) the
+ *  import list doesn't name, Pack Release .w3x packs the list as the project has it; on, the packed war3map.imp names
+ *  the table (flags 21) and the map is the archive `w3proj pack --list-locale-tables` writes, byte for byte; the project's
+ *  own import list is left as it was either way. */
+async function packLocaleTables(page, found) {
+  try {
+  const fail = (what) => found.push(`pack locale tables: ${what}`);
+  const k = await heightKit(page, "PackLocaleTables");
+  const table = join(k.root, "map", "_Locales", "deDE.w3mod", "war3map.wts");
+  mkdirSync(dirname(table), { recursive: true });
+  writeFileSync(table, "STRING 1\r\n{\r\nDeutsch\r\n}\r\n");
+  await page.evaluate(`w3.workspace.refresh()`);
+  await k.save();
+  const impFile = join(k.root, "map", "war3map.imp.json");
+  const impBefore = existsSync(impFile) ? readFileSync(impFile) : null;
+  const built = resolve(k.root, await page.evaluate(`w3.workspace.project().default_output`));
+  const appPack = async () => {
+    rmSync(built, { force: true });
+    await page.evaluate(`void w3.commands.execute("w3.project.pack")`);
+    await until("the build", () => existsSync(built), 60000);
+    await settled(page);
+    return readFileSync(built);
+  };
+  const cliPack = (name, extra) => {
+    const out = join(work, name);
+    const r = spawnSync(cli, ["pack", k.root, "-o", out, "--keep-unused-strings", "--keep-script", "--game", "none", ...extra], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`w3proj pack ${extra.join(" ")}: ${(r.stdout + r.stderr).slice(-300)}`);
+    return readFileSync(out);
+  };
+  const impOf = (map) => {
+    const r = spawnSync(cli, ["cat", map, "war3map.imp"], { maxBuffer: 1 << 26 });
+    return r.status === 0 ? r.stdout.toString("latin1") : "";
+  };
+  const TABLE = "_Locales\\deDE.w3mod\\war3map.wts";
+  if ((await k.setting("pack.listLocaleTables")) !== false) fail(`pack.listLocaleTables isn't off by default: ${lit(await k.setting("pack.listLocaleTables"))}`);
+  const off = await appPack();
+  if (impOf(built).includes(TABLE)) fail("with the setting off, the packed import list names the German table");
+  if (!off.equals(cliPack("pack-locale-cli-off.w3x", []))) fail("with the setting off, the app's pack isn't the archive `w3proj pack` writes");
+
+  await page.evaluate(`w3.settings.set("pack.listLocaleTables", true)`);
+  const on = await appPack();
+  const imp = impOf(built);
+  if (!imp.includes(`\x15${TABLE}\0`)) fail(`with the setting on, the packed import list doesn't name the German table with flags 21: ${lit(imp)}`);
+  if (!on.equals(cliPack("pack-locale-cli-on.w3x", ["--list-locale-tables"]))) fail("with the setting on, the app's pack isn't the archive `w3proj pack --list-locale-tables` writes");
+  const impAfter = existsSync(impFile) ? readFileSync(impFile) : null;
+  if (String(impAfter) !== String(impBefore)) fail("packing with the setting on changed the project's own import list");
+  const verify = spawnSync(cli, ["verify", "-q", built, "--game", "none"], { encoding: "utf8" });
+  if (verify.status !== 0) fail(`the app's pack with the table listed doesn't verify: ${(verify.stdout + verify.stderr).slice(-300)}`);
+  } finally {
+    await page.evaluate(`w3.settings.set("pack.listLocaleTables", undefined)`).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
@@ -13246,6 +13352,7 @@ async function cliCheck(page, found) {
   const dir = join(work, "cli-check");
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
+  let unwatched = false;
   await page.evaluate(`(() => { window.__cliCheckKept = w3.window.confirm; w3.window.confirm = async () => true; })()`);
   try {
     await tool("new_map", { name: "CliCheck", width: 64, height: 64, folder: dir });
@@ -13292,8 +13399,12 @@ async function cliCheck(page, found) {
     // The melee override: this map has the Melee flag, so by default it runs; --melee off skips it, and the manifest's off does too (--only=melee still asks).
     const melee = (...args) => { const o = spawnSync(cli, ["check", root, "--json", ...args], { encoding: "utf8", env, timeout: 300000 }); try { return JSON.parse(o.stdout).sections.find((x) => x.section === "melee"); } catch { return { err: `${o.stdout}${o.stderr}`.slice(-300) }; } };
     // The map's own edits (a placed start location, creeps) left its Melee flag off; set it in the saved w3i the CLI reads.
+    // The app's live watcher is off for this: it would take the write as an outside change, make the script again and
+    // take the flag off as the World Editor's rules do (map-script's melee rules), which is not what is asked here.
     const w3i = join(root, "map", "war3map.w3i.json"), info = JSON.parse(readFileSync(w3i, "utf8"));
     if (melee()?.ran !== false) fail("melee flag off, auto: expected it skipped (control)");
+    await page.evaluate(`window.__TAURI_INTERNALS__.invoke("project_unwatch")`);
+    unwatched = true;
     writeFileSync(w3i, JSON.stringify({ ...info, flags: info.flags | 4 }, null, 2));
     if (melee()?.ran !== true) fail(`melee flag on, auto: expected it to run: ${lit(melee())}`);
     if (melee("--melee", "off")?.ran !== false) fail("--melee off didn't skip check_melee");
@@ -13301,6 +13412,7 @@ async function cliCheck(page, found) {
     if (melee()?.ran !== false) fail("[checks] melee = off didn't skip check_melee");
     if (melee("--only=melee")?.ran !== true) fail("--only=melee didn't run it over the manifest's off");
   } finally {
+    if (unwatched) await page.evaluate(`window.__TAURI_INTERNALS__.invoke("project_watch", { root: w3.workspace.project().root })`).catch(() => {});
     await page.evaluate(`(async () => { if (window.__cliCheckKept) w3.window.confirm = window.__cliCheckKept; delete window.__cliCheckKept; await w3.editors.closeAll(); })()`).catch(() => {});
     await restoreWindow(page);
   }
@@ -15684,7 +15796,9 @@ async function triggerFolders(page, found) {
 
 /** Check Trigger Tree and the per-file diagnostics in the real app, on the mini map with the trigger-folders fixture's
  *  tree as a merge leaves it: a GUI trigger copied into another folder (its stored id twice, order.txt not listing
- *  it) and a custom text calling a function nothing defines. The command lists the id as an error at the copy, the
+ *  it), a folder another branch added with an existing folder's id, a folder id the import had twice (listed in
+ *  triggers.json importedTwice: never reported, never renumbered) and a custom text calling a function nothing
+ *  defines. The command lists both new ids as errors at the later holders, each with Renumber, the
  *  Map script check lists the text's problem at its own file and line; a click opens the file there; Renumber and Fix
  *  order.txt (buttons in the Problems view) write only the files they are about, and the next run has them gone.
  *  A fix waits for the map script due before it and after it (EditLog.settle); an open or a save never runs JassHelper
@@ -15709,6 +15823,18 @@ async function triggerTree(page, found) {
   writeFileSync(join(trig, "Systems", "Stray_Copy.j"), "function InitTrig_Setup_Players takes nothing returns nothing\nendfunction\n");
   const order = join(trig, "Systems", "order.txt"), orderText = `${readFileSync(order, "utf8")}Stray_Copy.j\n`;
   writeFileSync(order, orderText);
+  // Folder ids held twice: Sub shares Initialization's as the imported map had it (triggers.json importedTwice lists
+  // it), and a folder "Merged" that another branch added got Systems' (a merge's, not listed).
+  const catFile = (d) => join(trig, ...d.split("/"), "_category.json");
+  const catJson = (d) => JSON.parse(readFileSync(catFile(d), "utf8"));
+  const initId = catJson("Initialization").id, systemsId = catJson("Systems").id;
+  writeFileSync(catFile("Systems/Sub"), `${JSON.stringify({ ...catJson("Systems/Sub"), id: initId })}\n`);
+  const subText = readFileSync(catFile("Systems/Sub"), "utf8");
+  const rootFile = join(trig, "triggers.json");
+  writeFileSync(rootFile, readFileSync(rootFile, "utf8").replace(`"importedTwice": {}`, `"importedTwice": {"folders":[${initId}]}`));
+  mkdirSync(join(trig, "Merged"), { recursive: true });
+  writeFileSync(catFile("Merged"), `${JSON.stringify({ type: 4, id: systemsId, name: "Merged", isComment: 0, expanded: 1 })}\n`);
+  writeFileSync(join(trig, "order.txt"), `${readFileSync(join(trig, "order.txt"), "utf8")}Merged\n`);
   const row = (text) => `[...document.querySelectorAll(".problem-row")].find((r) => r.textContent.includes(${lit(text)}))`;
   // Clicks the fix and answers with its button right after the click (the view is drawn again at once): null if there
   // was none.
@@ -15737,7 +15863,11 @@ async function triggerTree(page, found) {
     // ---- The command: the trigger folders' group of a Problems run ----
     const group = await page.evaluate(`w3.commands.execute("w3.problems.checkTriggerTree")`);
     const listed = (group?.problems ?? []).map((p) => `${p.severity} ${p.location}: ${p.message}`);
-    if (!listed.some((l) => l.startsWith("error map/triggers/Systems/Melee_Copy.gui.json: \"Melee Initialization\" has the id 0x3000000"))) fail(`the id held twice isn't listed at the copy: ${lit(listed)}`);
+    if (!listed.some((l) => l.startsWith("error map/triggers/Systems/Melee_Copy.gui.json: the item \"Melee Initialization\" has the id 0x3000000"))) fail(`the id held twice isn't listed at the copy: ${lit(listed)}`);
+    if (!listed.some((l) => l.startsWith(`error map/triggers/Merged/_category.json: the folder "Merged" has the id 0x${systemsId.toString(16)}, as map/triggers/Systems/_category.json has`))) fail(`the folder id a merge made twice isn't listed at the later folder: ${lit(listed)}`);
+    if (listed.some((l) => l.includes("Sub/_category.json") || l.includes("folder \"Sub\""))) fail(`the folder id the import had twice (importedTwice) is listed: ${lit(listed)}`);
+    const idFixes = (group?.problems ?? []).filter((p) => /has the id/.test(p.message)).map((p) => (p.fixes ?? []).map((f) => f.label).join());
+    if (JSON.stringify(idFixes) !== JSON.stringify(["Renumber", "Renumber"])) fail(`the ids held twice offer the fixes ${lit(idFixes)}, not Renumber each`);
     if (!listed.some((l) => l.startsWith("warning map/triggers/Systems/order.txt: Melee_Copy.gui.json isn't listed"))) fail(`the file order.txt doesn't list isn't: ${lit(listed)}`);
     if (!listed.some((l) => l.startsWith("warning map/triggers/Systems/Stray_Copy.j: has no frontmatter and defines InitTrig_Setup_Players"))) fail(`the file without frontmatter that copies a trigger's function isn't listed: ${lit(listed)}`);
     const all = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.problems().map((p) => ({ message: p.message, location: p.location ?? null })))`);
@@ -15748,7 +15878,7 @@ async function triggerTree(page, found) {
     await page.evaluate(`${row("NoSuchSmokeFunction")}?.click()`);
     if (!(await soon(() => page.evaluate(`w3.editors.activePath() === "map/triggers/Initialization/Setup_Players.j"`), 20000))) fail(`a click on the text's problem opened ${await page.evaluate(`w3.editors.activePath()`)}`);
     else if (!(await soon(async () => (await cursor()).startsWith("Ln 3,"), 10000))) fail(`the text's file opened at ${lit(await cursor())}, not at line 3`);
-    await page.evaluate(`${row("has the id")}?.click()`);
+    await page.evaluate(`${row("\"Melee Initialization\" has the id")}?.click()`);
     if (!(await soon(() => page.evaluate(`w3.editors.activePath() === "map/triggers/Systems/Melee_Copy.gui.json"`), 20000))) fail(`a click on the id's problem opened ${await page.evaluate(`w3.editors.activePath()`)}`);
     await page.evaluate(`w3.editors.closeAll()`);
     // ---- Fixes, on request: only their files change ----
@@ -15756,6 +15886,10 @@ async function triggerTree(page, found) {
     if (await clicked("has the id", "Renumber")) {
       if (readFileSync(copy, "utf8").includes("\"id\"")) fail(`Renumber left the copy's id (Map Script: ${await scriptLog()})`);
       if (readFileSync(join(trig, "Initialization", "Melee_Initialization.gui.json"), "utf8") !== original) fail("Renumber changed the first trigger's file");
+      if ("id" in catJson("Merged")) fail(`Renumber left the merged folder's id: ${readFileSync(catFile("Merged"), "utf8")}`);
+      if (catJson("Systems").id !== systemsId) fail("Renumber changed the first folder's id");
+      if (readFileSync(catFile("Systems/Sub"), "utf8") !== subText) fail("Renumber changed the folder whose id the import had twice");
+      if (!readFileSync(rootFile, "utf8").includes(`"importedTwice": {"folders":[${initId}]}`)) fail(`after Renumber triggers.json reads ${lit(readFileSync(rootFile, "utf8"))}`);
       if (!(await page.evaluate(`!${row("has the id")} && !!${row("isn't listed")}`))) fail("after Renumber the Problems view still lists the id (or lost the order.txt warning)");
     }
     if (await clicked("isn't listed", "Fix order.txt")) {
@@ -18291,8 +18425,9 @@ async function triggersAndAi(page, found) {
     list = await listProblems();
     if (refsProblems(list).length) fail(`after renaming the region, References in triggers reports ${refsProblems(list).map((p) => p.message).join(" | ")}`);
 
-    // ---- The same with the Trigger Editor open and nothing unsaved in it: its GUI parameters follow at once, undo and
-    // redo in the terrain editor take them along, and the save asks about the script and saves both ------------------------
+    // ---- The same with the Trigger Editor open and nothing unsaved in it: its GUI parameters and, after the question, its
+    // script text follow at once, undo and redo in the terrain editor take them along, and the save asks nothing and saves
+    // both; a new region with the renamed one's old name keeps its own references ----------------------------------------
     await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
     const held = () => page.evaluate(`(async () => JSON.stringify((await w3.services.get("w3.triggers")).liveTriggers()))()`);
     // The Trigger Editor open with the triggers it holds.
@@ -18307,6 +18442,9 @@ async function triggersAndAi(page, found) {
     const follows = async (name) => {
       const other = name === "Smoke_Arch" ? "Smoke_Door" : "Smoke_Arch";
       if (!(await soon(async () => { const now = await held(); return now.includes(`gg_rct_${name}`) && !now.includes(`gg_rct_${other}`); }, 5000))) fail(`the open Trigger Editor didn't come to hold gg_rct_${name} instead of gg_rct_${other}`);
+      // The script text too (header, custom text, Custom Script action): the rename's own question was answered.
+      const texts = () => page.evaluate(`(async () => JSON.stringify((await w3.services.get("w3.triggers")).liveCustom()))()`);
+      if (!(await soon(async () => { const now = await texts(); return now.includes(`gg_rct_${name}`) && !now.includes(`gg_rct_${other}`); }, 5000))) fail(`the open Trigger Editor's script text didn't come to hold gg_rct_${name} instead of gg_rct_${other}`);
       await settled(page);
     };
     const r2 = await renameRegion("Smoke Door", "Smoke Arch", false);
@@ -18314,7 +18452,10 @@ async function triggersAndAi(page, found) {
     await follows("Smoke_Arch");
     await holds("Smoke_Arch", "right after the region's rename");
     if (!(await trigDirty())) fail("the Trigger Editor's follow of the region's new name isn't an unsaved change");
-    if ((await warned()).length) fail("renaming the region asked before the save");
+    // The question comes with the rename, and the files still have the old name: nothing is saved yet.
+    const askedFollow = await warned();
+    if (askedFollow.length !== 1 || !/gg_rct_Smoke_Door appears 2 times in custom script/.test(askedFollow[0] ?? "")) fail(`renaming the region with the Trigger Editor open asked ${lit(askedFollow)}`);
+    if (!/RemoveRect\(gg_rct_Smoke_Door\)/.test(wct())) fail("the region's rename reached the script files before any save");
     await page.evaluate(`w3.commands.execute("workbench.undo")`);
     await follows("Smoke_Door");
     await holds("Smoke_Door", "after undoing the region's rename");
@@ -18325,10 +18466,30 @@ async function triggersAndAi(page, found) {
     await page.evaluate(`(async () => { await w3.editors.open("map/war3map.w3e.txt"); await w3.commands.execute("workbench.save"); })()`);
     await settled(page);
     const askedOpen = await warned();
-    if (askedOpen.length !== 1 || !/gg_rct_Smoke_Door appears 2 times in custom script/.test(askedOpen[0] ?? "")) fail(`saving the renamed region with the Trigger Editor open asked ${lit(askedOpen)}`);
+    if (askedOpen.length) fail(`saving the renamed region with the Trigger Editor open asked again: ${lit(askedOpen)}`);
     if (await trigDirty()) fail("the open Trigger Editor wasn't saved after taking the region's new name");
     const archWtg = JSON.stringify(wtgFile());
     if ((archWtg.match(/gg_rct_Smoke_Arch/g) ?? []).length !== 2 || /RemoveRect\(gg_rct_Smoke_Door\)/.test(wct())) fail("the region's references didn't follow its new name through the open Trigger Editor");
+    // Another region given the renamed one's old name: the references made to it afterwards are its own, not renamed at the save.
+    // (Made first: the tools add no region while the terrain editor has unsaved changes.)
+    await k.tool("add_region", { name: "Smoke Extra", left: 512, bottom: 512, right: 768, top: 768 });
+    const r3 = await renameRegion("Smoke Arch", "Smoke Bow", false);
+    if (r3) fail(r3);
+    if (!(await soon(async () => (await held()).includes("gg_rct_Smoke_Bow"), 5000))) fail("the open Trigger Editor didn't follow the region's rename to Smoke Bow");
+    await settled(page);
+    await warned();
+    const r4 = await renameRegion("Smoke Extra", "Smoke Arch", false);
+    if (r4) fail(r4);
+    await page.evaluate(`w3.editors.save("map/triggers")`);
+    await settled(page);
+    await editTriggerTree(page, `file.items.find((i) => i.name === "Gate Watch").ecas.push(${lit(line(2, "RemoveRect", [p1("gg_rct_Smoke_Arch")]))})`);
+    await settled(page);
+    await page.evaluate(`(async () => { await w3.editors.open("map/war3map.w3e.txt"); await w3.commands.execute("workbench.save"); })()`);
+    await settled(page);
+    await warned();
+    const bowWtg = JSON.stringify(wtgFile());
+    if ((bowWtg.match(/gg_rct_Smoke_Bow/g) ?? []).length !== 2 || (bowWtg.match(/gg_rct_Smoke_Arch/g) ?? []).length !== 1) fail(`with another region now named Smoke Arch the references are ${(bowWtg.match(/gg_rct_Smoke_\w+/g) ?? []).join(" ")}, not 2 Bow and the new region's one Arch`);
+    if (/gg_rct_Smoke_Arch/.test(wct()) || !/RemoveRect\(gg_rct_Smoke_Bow\)/.test(wct())) fail("the script text didn't follow the renamed region to Smoke Bow");
     await page.evaluate(`w3.editors.closeAll()`);
 
     // ---- A sound renamed in the Sound Editor: saved, its gg_snd_ parameter and script uses follow (w3.triggers.renameGlobals)
@@ -18727,6 +18888,7 @@ async function vjassCheck(page, found) {
     // compiles what the open editors hold). Control: the text names a unit nobody placed first, and is Undeclared.
     const usesGlobal = (g) => `library C initializer Init\r\n    private function Init takes nothing returns nothing\r\n        call KillUnit(${g})\r\n    endfunction\r\nendlibrary\r\n`;
     await k.tool("create_script_trigger", { name: "Uses Live", script: usesGlobal("gg_unit_hfoo_9999") });
+    await settled(page);
     const none = await check("Uses Live");
     if (!/gg_unit_hfoo_9999/.test(none)) fail(`a text naming a unit nobody placed (control): ${none}`);
     await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__vjLiveGroup = s.registerToolGroup({ id: "smoke-vj-live", title: "smoke-vj-live", order: 999, create: (ed) => { window.__vjLiveEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
@@ -21791,6 +21953,19 @@ async function niceToHaves(page, found) {
         for (const [f, t] of [[deFile, de], [frFile, fr]]) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, t); }
         await page.evaluate(`w3.workspace.refresh()`);
         await settled(page);
+        // A language's raw map file that refers to a string (the game reads it in place of the map's) can't be renumbered:
+        // refused, naming it, nothing written.
+        const rawInfo = join(mapDir, "_Locales", "deDE.w3mod", "war3map.w3i");
+        writeFileSync(rawInfo, Buffer.from("\x1c\0\0\0TRIGSTR_001\0", "latin1"));
+        await page.evaluate(`w3.workspace.refresh()`);
+        await settled(page);
+        const withRaw = snapshot(mapDir);
+        const onRaw = await run("w3.triggers.adjustStringIds", [[1, 41]]);
+        if (!/_Locales\/deDE\.w3mod\/war3map\.w3i is kept raw and refers to strings/.test(onRaw.e ?? "")) fail(`Adjust with a language's raw war3map.w3i naming string 1: ${lit(onRaw)}`);
+        for (const [f, h] of snapshot(mapDir)) if (withRaw.get(f) !== h) fail(`the refused Adjust (a language's raw file) changed ${f}`);
+        rmSync(rawInfo);
+        await page.evaluate(`w3.workspace.refresh()`);
+        await settled(page);
         const held = snapshot(mapDir);
         const onGerman = await run("w3.triggers.adjustStringIds", [[1, 40]]);
         if (!/String 40 is in map\/_Locales\/deDE\.w3mod\/war3map\.wts but not in war3map\.wts/.test(onGerman.e ?? "")) fail(`Adjust onto a German-only number: ${lit(onGerman)}`);
@@ -22252,6 +22427,7 @@ async function run() {
         lightNumbersRefused,
         lightSideBar,
         lightTangents,
+        liveWatch,
         luaNames,
         mapInfoColorTools,
         mapInfoUndoKept,
@@ -22292,6 +22468,7 @@ async function run() {
         objectValueRange,
         oldLocalFiles,
         packAttributes,
+        packLocaleTables,
         paletteMouse,
         pasteWaitsForSizes,
         pathingImport,
@@ -22515,6 +22692,7 @@ const CHECKS = [
   [terrainSettingsEdit, "terrain settings edit"],
   [tilesetUnreadable, "tileset unreadable"],
   [tilesInPlace, "terrain in place"],
+  [liveWatch, "live watch"],
   [tileCleanup, "tile cleanup"],
   [sourceControlHistory, "source control history"],
   [sourceControlMerge, "source control merge"],
@@ -22532,6 +22710,7 @@ const CHECKS = [
   [artModeReload, "art mode reload"],
   [wholeMapGround, "whole-map ground"],
   [packAttributes, "pack attributes"],
+  [packLocaleTables, "pack locale tables"],
   [destructableFlags, "destructable flags"],
   [areaLevels, "area levels"],
   [areaReplaceCt0, "area replace (custom tilesets 0)"],

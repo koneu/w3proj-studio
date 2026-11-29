@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { stringNumbersTaken, stringRefsInMap } from "./mapdoc";
+import { isStringRefRawFile, stringNumbersTaken, stringRefsInMap } from "./mapdoc";
 import { PRUNED_STRINGS_FILE, serializePrunedStrings } from "./prunedstrings";
 import type { W3Api } from "../../extensions/api";
 
@@ -47,6 +47,37 @@ test("a raw sounds file is read through its codec; one the codec can't read thro
   assert.deepEqual(sorted(await stringRefsInMap(w3, Object.keys(files))), [2, 8, 9]);
   assert.equal(asked, "map/war3map.w3s");
   await assert.rejects(stringRefsInMap(fakeW3(files), Object.keys(files)), /war3map\.w3s is kept raw and can't be read/);
+});
+
+test("a language's folder's raw map files are searched too (in a folder or as one escaped name); its table and other files aren't", async () => {
+  const files = {
+    "map/war3map.w3i": "\x1c\0\0\0TRIGSTR_001\0",
+    "map/_Locales/deDE.w3mod/war3map.w3i": "\x1c\0\0\0TRIGSTR_002\0",
+    "map/_Locales%2FfrFR.w3mod%2Fwar3map.w3i": "TRIGSTR_003\0",
+    "map/_Locales/deDE.w3mod/war3campaign.w3f": "TRIGSTR_004\0",
+    "map/_Locales/deDE.w3mod/war3map.wts": "STRING 90\n{\nTRIGSTR_090\n}\n",
+    "map/_Locales/deDE.w3mod/unit.mdx": "TRIGSTR_091",
+    "map/_Locales/deDE/war3map.w3i": "TRIGSTR_092",
+    "map/_HD.w3mod/war3map.w3i": "TRIGSTR_093",
+    "map/_Locales/deDE.w3mod/sub/war3map.w3i": "TRIGSTR_094",
+  };
+  assert.deepEqual(sorted(await stringRefsInMap(fakeW3(files), Object.keys(files))), [1, 2, 3, 4]);
+  assert.equal(isStringRefRawFile("map\\_locales\\ENUS.W3MOD\\WAR3MAP.W3I"), true);
+  assert.equal(isStringRefRawFile("map/_Locales/.w3mod/war3map.w3i"), false);
+  assert.equal(isStringRefRawFile("_Locales/deDE.w3mod/war3map.w3i"), false, "outside map/");
+});
+
+test("a campaign: new strings of war3campaign.wts go past its languages' tables, not past a map's", async () => {
+  const files: Record<string, string> = {
+    "map/war3campaign.w3f.json": JSON.stringify({ name: "TRIGSTR_001" }),
+    "map/war3campaign.wts": "STRING 1\n{\nCampaign\n}\n",
+    "map/_Locales/deDE.w3mod/war3campaign.wts": "STRING 1\n{\nKampagne\n}\n\nSTRING 70\n{\nnur deutsch\n}\n",
+    "map/_Locales/deDE.w3mod/war3map.wts": "STRING 80\n{\nnot the campaign's\n}\n",
+  };
+  const paths = Object.keys(files);
+  assert.deepEqual(sorted(await stringNumbersTaken(fakeW3(files), paths, "map/war3campaign.wts")), [1, 70]);
+  // The control: a map's table takes the map's languages' tables.
+  assert.deepEqual(sorted(await stringNumbersTaken(fakeW3(files), paths)), [1, 80]);
 });
 
 test("a sounds document that isn't JSON throws rather than count as no keys", async () => {

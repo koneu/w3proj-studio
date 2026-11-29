@@ -231,6 +231,11 @@ pub struct PackSettings {
     /// matches them (e.g. an imported file really named `x.w3u.json`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raw: Vec<String>,
+    /// `list_locale_tables = true`: the packed map's import list names every language's string table
+    /// (`_Locales\deDE.w3mod\war3map.wts`) it doesn't name yet, so a World Editor save keeps them (`list_locale_tables`);
+    /// the project's own import list stays as it is. Off by default: Blizzard's maps don't list theirs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub list_locale_tables: bool,
 }
 
 impl Manifest {
@@ -665,7 +670,7 @@ fn finish(
         format: FORMAT_VERSION,
         map: header,
         archive,
-        pack: PackSettings { output: None, raw },
+        pack: PackSettings { output: None, raw, list_locale_tables: false },
     };
     Extracted {
         manifest,
@@ -1151,6 +1156,7 @@ fn write_project(project: &Path, mut ex: Extracted, top: bool, overwrite_mdl_hea
         ex.manifest.pack = PackSettings {
             output: old.pack.output,
             raw,
+            list_locale_tables: old.pack.list_locale_tables,
         };
     }
     ex.manifest.save(project)?;
@@ -1380,6 +1386,10 @@ pub struct PackReport {
     /// war3map.wtg (`missing_map_files`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The languages' string tables the packed import list names and the project's didn't (`list_locale_tables`), as
+    /// `<import list>: <archive name>` (chapter maps' as `maps/<folder>/…`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub listed_locale_tables: Vec<String>,
 }
 
 /// Project files (relative to `map/`) → archive files.
@@ -1731,21 +1741,100 @@ fn imports_under_other_extension(encoded: &BTreeMap<String, Vec<u8>>) -> Vec<Str
     out
 }
 
+/// How `pack_bytes_with` builds an archive and its chapter maps (`PackOptions` without the pruning, which is the
+/// map's own only).
+#[derive(Debug, Clone, Copy, Default)]
+struct BuildOptions {
+    attributes: bool,
+    list_locale_tables: bool,
+}
+
+/// The flags of an entry the World Editor's import makes (Studio's Import Manager too: lib/imports.ts NEW_IMPORT_FLAGS).
+const NEW_IMPORT_FLAGS: u8 = 21;
+
+/// Whether an archive name is a language's copy of the string table `table` (`_Locales\deDE.w3mod\war3map.wts`, any
+/// case; a `/` is a `\`).
+fn is_locale_table(name: &str, table: &str) -> bool {
+    let lower = name.replace('/', "\\").to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("_locales\\") else { return false };
+    rest.split_once('\\').is_some_and(|(folder, file)| folder.len() > ".w3mod".len() && folder.ends_with(".w3mod") && file == table)
+}
+
+/// The number of entries of an import list (`war3map.imp`: u32 version, u32 count, {u8 flags, cstring path}[count]) and
+/// their paths in lower case, `/` as `\`; None unless the entries end exactly where the bytes do (anything else isn't
+/// read whole, and a list that isn't must not be written to).
+fn import_list_whole(bytes: &[u8]) -> Option<(u32, Vec<String>)> {
+    let count = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+    let mut paths = Vec::new();
+    let mut p = 8;
+    for _ in 0..count {
+        let n = bytes.get(p + 1..)?.iter().position(|&b| b == 0)?;
+        paths.push(String::from_utf8_lossy(&bytes[p + 1..p + 1 + n]).replace('/', "\\").to_ascii_lowercase());
+        p += n + 2;
+    }
+    (p == bytes.len()).then_some((count, paths))
+}
+
+/// `pack --list-locale-tables` (w3proj.toml `[pack] list_locale_tables = true`): the import list of the archive
+/// (`encoded`: archive name → bytes; war3map.imp, a campaign's war3campaign.imp) gets an entry (flags 21, the editor's
+/// own import) for each language's copy of its string table (`_Locales\x.w3mod\war3map.wts`, a campaign's
+/// war3campaign.wts) it doesn't name, made when there is none: the World Editor's save keeps a file the list names and
+/// drops one it doesn't (docs/testing/saved-data-rules.md "Languages' string tables"). The entries there stay byte for
+/// byte. The tables listed, as `<list>: <name>`; an import list that can't be read whole is left as it is (Err: the
+/// warning).
+fn list_locale_tables(encoded: &mut BTreeMap<String, Vec<u8>>) -> std::result::Result<Vec<String>, String> {
+    let campaign = encoded.keys().any(|k| k.eq_ignore_ascii_case("war3campaign.w3f"));
+    let (list, table) = if campaign { ("war3campaign.imp", "war3campaign.wts") } else { ("war3map.imp", "war3map.wts") };
+    let tables: Vec<String> = encoded.keys().filter(|k| is_locale_table(k, table)).cloned().collect();
+    if tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = encoded.keys().find(|k| k.eq_ignore_ascii_case(list)).cloned();
+    let (count, named) = match &key {
+        Some(k) => import_list_whole(&encoded[k]).ok_or_else(|| {
+            format!(
+                "{MAP_DIR}/{list} can't be read whole, so the languages' string tables ({}) weren't added to it: the World \
+                 Editor's save drops a table its import list doesn't name",
+                tables.join(", ")
+            )
+        })?,
+        None => (0, Vec::new()),
+    };
+    let fresh: Vec<String> = tables.into_iter().filter(|t| !named.contains(&t.replace('/', "\\").to_ascii_lowercase())).collect();
+    if fresh.is_empty() {
+        return Ok(Vec::new());
+    }
+    let total = u32::try_from(fresh.len()).ok().and_then(|n| count.checked_add(n)).ok_or_else(|| format!("{MAP_DIR}/{list} has too many entries to add to"))?;
+    // A new list is version 1, as the World Editor writes it.
+    let mut bytes = key.as_ref().map(|k| encoded[k].clone()).unwrap_or_else(|| [1u32.to_le_bytes(), 0u32.to_le_bytes()].concat());
+    bytes[4..8].copy_from_slice(&total.to_le_bytes());
+    for name in &fresh {
+        bytes.push(NEW_IMPORT_FLAGS);
+        bytes.extend_from_slice(&mpq::name::name_bytes(name));
+        bytes.push(0);
+    }
+    encoded.insert(key.unwrap_or_else(|| list.to_string()), bytes);
+    Ok(fresh.iter().map(|t| format!("{list}: {t}")).collect())
+}
+
 /// `prune`: the map's war3map.wts goes into the archive without the strings nothing refers to
 /// (`wts::prune_files`; the project's files stay as they are), and what that did is put there. A
 /// campaign's war3campaign.wts keeps what its own files and every chapter map's files refer to
 /// (`wts::prune_campaign_files`), and each chapter map's war3map.wts is pruned as a map's, with
 /// the chapter's own record (`outcome.chapters`). Builds a project's archive (chapter maps under
 /// `maps/` are packed into it first); what the user should know about it goes into `warnings`.
-/// `attributes`: the archive and its chapter maps get an (attributes) (`build_archive_with`).
+/// `how`: the archive and its chapter maps get an (attributes) (`build_archive_with`), and their import lists the
+/// languages' string tables they don't name (`list_locale_tables`; also where a project's own w3proj.toml asks for it),
+/// those named into `listed`.
 fn pack_bytes_with(
     project: &Path,
     codecs: &Registry,
     prune: Option<&mut wts::PruneOutcome>,
     warnings: &mut Vec<String>,
-    attributes: bool,
+    listed: &mut Vec<String>,
+    how: BuildOptions,
 ) -> Result<(Vec<u8>, usize)> {
-    pack_bytes_refs(project, codecs, prune, warnings, attributes).map(|(bytes, count, _)| (bytes, count))
+    pack_bytes_refs(project, codecs, prune, warnings, listed, how).map(|(bytes, count, _)| (bytes, count))
 }
 
 /// The string numbers a map's files refer to, as `wts::map_string_refs` gives them.
@@ -1758,19 +1847,26 @@ fn pack_bytes_refs(
     codecs: &Registry,
     mut prune: Option<&mut wts::PruneOutcome>,
     warnings: &mut Vec<String>,
-    attributes: bool,
+    listed: &mut Vec<String>,
+    how: BuildOptions,
 ) -> Result<(Vec<u8>, usize, Option<StringRefs>)> {
     let (manifest, prefix, mut files) = read_project(project)?;
-    // Chapter maps first: a campaign's string table keeps what they refer to.
+    let attributes = how.attributes;
+    // A campaign's setting reaches its chapter maps; a chapter's own reaches only it.
+    let how = BuildOptions { list_locale_tables: how.list_locale_tables || manifest.pack.list_locale_tables, ..how };
+    // Chapter maps first: a campaign's string table keeps what they refer to. What they say goes after the campaign's
+    // own, as before.
     let maps_dir = project.join(MAPS_DIR);
     let mut chapters = Vec::new();
+    let (mut chapter_warnings, mut chapter_listed) = (Vec::new(), Vec::new());
     let mut chapter_refs: StringRefs = Ok(BTreeSet::new());
     for dir in nested_projects(&maps_dir)? {
-        let mut inner = Vec::new();
+        let (mut inner, mut inner_listed) = (Vec::new(), Vec::new());
         let mut outcome = wts::PruneOutcome::default();
         let pruning = prune.is_some();
-        let (bytes, _, refs) = pack_bytes_refs(&maps_dir.join(&dir), codecs, pruning.then_some(&mut outcome), &mut inner, attributes)?;
-        warnings.extend(inner.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
+        let (bytes, _, refs) = pack_bytes_refs(&maps_dir.join(&dir), codecs, pruning.then_some(&mut outcome), &mut inner, &mut inner_listed, how)?;
+        chapter_warnings.extend(inner.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
+        chapter_listed.extend(inner_listed.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
         if let (Ok(all), Some(refs)) = (&mut chapter_refs, refs) {
             match refs {
                 Ok(r) => all.extend(r),
@@ -1798,6 +1894,12 @@ fn pack_bytes_refs(
     let mut encoded = encode_files_noting(&files, &manifest.pack.raw, codecs, warnings)?;
     warnings.extend(missing_map_files(&encoded));
     warnings.extend(imports_under_other_extension(&encoded));
+    if how.list_locale_tables {
+        match list_locale_tables(&mut encoded) {
+            Ok(names) => listed.extend(names),
+            Err(why) => warnings.push(why),
+        }
+    }
     // The ally priorities the World Editor's save works out (`allies`); a map whose masks already
     // match goes in byte for byte. The script stays as it is: when its priorities aren't those, it
     // was made from other start locations or players; only the app's generator makes it again (its
@@ -1830,6 +1932,8 @@ fn pack_bytes_refs(
         }
         encoded.insert(name, bytes);
     }
+    warnings.extend(chapter_warnings);
+    listed.extend(chapter_listed);
     let count = encoded.len();
     Ok((build_archive_with(&manifest, &prefix, encoded, attributes)?, count, own_refs))
 }
@@ -1877,19 +1981,25 @@ pub struct PackOptions {
     /// The map (and its chapter maps) gets an (attributes) as a World Editor save has it: a CRC32 per block and no
     /// time stamps, so packing twice still gives the same bytes (`build_archive_with`).
     pub attributes: bool,
+    /// The packed map's import list names the languages' string tables it doesn't name yet (`list_locale_tables`), its
+    /// chapter maps' too; also when off, a project whose w3proj.toml says `[pack] list_locale_tables = true` gets it.
+    pub list_locale_tables: bool,
 }
 
 pub fn pack_with(project: &Path, output: Option<&Path>, codecs: &Registry, options: PackOptions) -> Result<PackReport> {
-    pack_to(project, output, codecs, options.prune, options.attributes)
+    pack_to(project, output, codecs, options)
 }
 
-fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, prune: bool, attributes: bool) -> Result<PackReport> {
+fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, options: PackOptions) -> Result<PackReport> {
+    let PackOptions { prune, attributes, list_locale_tables } = options;
     let manifest = Manifest::load(project)?;
     let mut outcome = wts::PruneOutcome::default();
     // A chapter map packed on its own comes out as the campaign packs it (and the app exports it): pruned with its own
     // record. Its campaign's war3campaign.wts isn't in it, so what the chapter refers to there doesn't matter here.
     let mut warnings = Vec::new();
-    let (bytes, count) = pack_bytes_with(project, codecs, prune.then_some(&mut outcome), &mut warnings, attributes)?;
+    let mut listed = Vec::new();
+    let how = BuildOptions { attributes, list_locale_tables };
+    let (bytes, count) = pack_bytes_with(project, codecs, prune.then_some(&mut outcome), &mut warnings, &mut listed, how)?;
     let output = match output {
         Some(o) => o.to_path_buf(),
         None => default_output(project, &manifest)?,
@@ -1903,6 +2013,7 @@ fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, prune: bool
         bytes: bytes.len(),
         strings: prune.then_some(outcome),
         warnings,
+        listed_locale_tables: listed,
     })
 }
 

@@ -33,6 +33,9 @@ interface PackReport {
   bytes: number;
   /** What the packed map has that the user should know (w3proj PackReport.warnings). */
   warnings?: string[];
+  /** The languages' string tables the packed import list names and the project's doesn't (w3proj
+   *  PackReport.listed_locale_tables): `<list>: <archive name>`. */
+  listed_locale_tables?: string[];
 }
 
 const MAP_FILTERS = [{ name: "Warcraft III map or campaign", extensions: ["w3x", "w3m", "w3n"] }];
@@ -137,8 +140,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!(await prepare(check))) return null;
     // Setting pack.attributes: an (attributes) as `w3proj pack --attributes` writes it. Off, the call is as it always was.
     const attributes = w3.settings.get<boolean>("pack.attributes") === true;
-    const args = attributes ? { root: root(), output, attributes } : { root: root(), output };
+    // Setting pack.listLocaleTables: the packed import list names the languages' string tables (`w3proj pack
+    // --list-locale-tables`); w3proj.toml's [pack] list_locale_tables does it in the backend whatever the setting.
+    const listLocaleTables = w3.settings.get<boolean>("pack.listLocaleTables") === true;
+    const args = { root: root(), output, ...(attributes ? { attributes } : {}), ...(listLocaleTables ? { listLocaleTables } : {}) };
     const r = await w3.window.withProgress("Packing map", () => w3.backend.invoke<PackReport>("project_pack", args));
+    for (const t of r.listed_locale_tables ?? []) out.append(`listed a language's string table in the packed import list: ${t}`);
     for (const w of r.warnings ?? []) out.append(`warning: ${w}`);
     out.append(`packed ${r.files} files, ${r.bytes} bytes → ${r.output}${attributes ? " (with an (attributes), setting pack.attributes)" : ""}`);
     return r;

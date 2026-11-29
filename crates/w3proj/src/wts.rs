@@ -367,8 +367,25 @@ fn sound_keys_in(doc: &Value, into: &mut BTreeSet<StringNum>) {
 
 const TEXT_EXTENSIONS: [&str; 10] = [".json", ".j", ".vjass", ".lua", ".txt", ".fdf", ".toc", ".ai", ".slk", ".ini"];
 
+/// Whether a project path (relative to `map/`, `/` between folders) is one of the map's own files kept raw, searched as
+/// bytes: `war3map*` / `war3campaign*` at the root or in a language's folder (`_Locales\deDE.w3mod\war3map.w3i`: the
+/// game reads a language's copy of a file in place of the map's), told by its archive name (so also where unpack
+/// escaped the name's `\` into one file, `_Locales%2FdeDE.w3mod%2Fwar3map.w3i`).
+pub fn is_raw_ref_file(path: &str) -> bool {
+    // An escaped `/` in a name is one in the archive name, which the game reads as a `\`.
+    let archive = crate::paths::to_archive_name(path).replace('/', "\\").to_ascii_lowercase();
+    let name = match archive.strip_prefix("_locales\\") {
+        Some(rest) => match rest.split_once('\\') {
+            Some((folder, name)) if folder.len() > ".w3mod".len() && folder.ends_with(".w3mod") && !folder.contains('/') => name,
+            _ => return false,
+        },
+        None => archive.as_str(),
+    };
+    (name.starts_with("war3map") || name.starts_with("war3campaign")) && !name.contains(['/', '\\'])
+}
+
 /// Every string number the map's files refer to (`files`: paths relative to `map/`, `/` between
-/// folders). Errs when the sounds' keys can't be read.
+/// folders; a language's folder's raw files too, `is_raw_ref_file`). Errs when the sounds' keys can't be read.
 pub fn map_string_refs(files: &BTreeMap<String, Vec<u8>>, codecs: &Registry) -> std::result::Result<BTreeSet<StringNum>, String> {
     let mut refs = BTreeSet::new();
     for (path, bytes) in files {
@@ -377,7 +394,7 @@ pub fn map_string_refs(files: &BTreeMap<String, Vec<u8>>, codecs: &Registry) -> 
             continue;
         }
         let text_file = TEXT_EXTENSIONS.iter().any(|e| lower.ends_with(e));
-        let raw_file = (lower.starts_with("war3map") || lower.starts_with("war3campaign")) && !lower.contains('/');
+        let raw_file = is_raw_ref_file(&path.replace('\\', "/"));
         if !text_file && !raw_file {
             continue;
         }
@@ -641,6 +658,37 @@ mod tests {
         let r = prune_files(&mut files, Ok(Some(record)), &codecs);
         assert_eq!((list(&r.restored), r.kept), (vec![2.0], None));
         assert_eq!(files["war3map.wts"], [&expected[..], &block_b(2, b"orphan \xC7\xD1\xB1\xB9")].concat());
+    }
+
+    #[test]
+    fn a_language_folders_raw_files_refer_to_strings_too() {
+        let codecs = Registry::default();
+        let wts = format!("{}{}{}{}", block(1, "one"), block(2, "German map's name"), block(3, "French"), block(4, "orphan"));
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        files.insert("war3map.wts".into(), wts.into_bytes());
+        files.insert("war3map.w3i".into(), b"\x1c\0\0\0TRIGSTR_001\0".to_vec());
+        // The control: without the languages' files 2 and 3 go.
+        let mut control = files.clone();
+        assert_eq!(list(&prune_files(&mut control, Ok(None), &codecs).dropped), [2.0, 3.0, 4.0]);
+        // A language's raw war3map.w3i, in a folder and as one escaped name; its table and a file that is no map file
+        // of the language's (a model, a folder that isn't a .w3mod) don't count.
+        files.insert("_Locales/deDE.w3mod/war3map.w3i".into(), b"\x1c\0\0\0TRIGSTR_002\0".to_vec());
+        files.insert("_Locales%2FfrFR.w3mod%2Fwar3map.w3i".into(), b"TRIGSTR_003\0".to_vec());
+        files.insert("_Locales/deDE.w3mod/war3map.wts".into(), block(4, "Waise").into_bytes());
+        files.insert("_Locales/deDE.w3mod/unit.mdx".into(), b"TRIGSTR_004".to_vec());
+        files.insert("_Locales/deDE/war3map.w3i".into(), b"TRIGSTR_004".to_vec());
+        files.insert("_Locales/x.w3mod/sub/war3map.w3i".into(), b"TRIGSTR_004".to_vec());
+        let refs: Vec<f64> = map_string_refs(&files, &codecs).unwrap().iter().map(|n| n.value()).collect();
+        assert_eq!(refs, [1.0, 2.0, 3.0]);
+        assert_eq!(list(&prune_files(&mut files, Ok(None), &codecs).dropped), [4.0]);
+        for (path, raw) in [
+            ("war3map.w3i", true), ("war3campaign.w3f", true), ("_locales/ENUS.W3MOD/WAR3MAP.W3I", true),
+            ("_Locales/deDE.w3mod/war3campaign.w3f", true), ("_Locales%2FdeDE.w3mod%2Fwar3map.w3i", true),
+            ("_Locales/.w3mod/war3map.w3i", false), ("_HD.w3mod/war3map.w3i", false), ("war3mapImported/war3map.w3i", false),
+            ("_Locales/deDE.w3mod/x/war3map.w3i", false), ("x.w3i", false),
+        ] {
+            assert_eq!(is_raw_ref_file(path), raw, "{path}");
+        }
     }
 
     #[test]
