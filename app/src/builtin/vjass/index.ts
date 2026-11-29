@@ -227,7 +227,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           lastOutside = { root: w3.workspace.project()?.root ?? null, errors };
           if (had || errors.length) void w3.services.get<ProblemsService>(PROBLEMS_SERVICE).then((p) => p.run()).catch(() => {});
         };
-        let checking = false;
+        /** The run going (the button's or the idle one), and whether it is the button's. */
+        let checking: Promise<void> | null = null, buttonRun = false;
+        /** Drops the answer of the idle run going (set with the code editor). */
+        let cancelLive = () => {};
         /** Commits what the code editor still holds back while typing pauses: the check is of the text as shown. */
         let flush = () => {};
         /** Marks the lines in the code editor (nothing with the plain textarea). */
@@ -236,18 +239,27 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let fastMarks: { line: number; message: string }[] = [];
         /** Runs the check and shows it: the button's, and the idle run's (`live`: quiet when it can't run, dropped when typed on). */
         const runCheck = async (live?: { text: string; stale: () => boolean }) => {
-          // One at a time: a second run's answer could come before the first's.
-          if (checking) return;
-          checking = true;
-          const text = ed.customText(t);
+          // One at a time: a second run's answer could come before the first's. The idle run gives way to any run going;
+          // the button's waits for an idle run going (its answer dropped), not for another press of the button.
+          if (live ? checking || buttonRun : buttonRun) return;
+          if (!live) {
+            buttonRun = true;
+            if (checking) status.textContent = "Compiling…";
+            while (checking) { cancelLive(); await checking; }
+          }
+          let ended = () => {};
+          checking = new Promise<void>((done) => { ended = done; });
           try {
             if (live) {
               // Off where JassHelper isn't there (no game, no jasshelper.exe): nothing to say about it.
               if (!(await w3.backend.invoke<boolean>("fs_exists", { path: exe() }))) return;
             } else { flush(); showOutside([]); }
+            // The text as checked: after the flush (a click on the button commits what is typed only now).
+            const text = ed.customText(t);
             status.textContent = live ? "Live check: compiling…" : "Compiling…";
             const r = await checkText(ed, t);
-            if (live && (live.stale() || ed.customText(t) !== live.text)) { status.textContent = ""; return; }
+            // Dropped: the status line is left to the button's run waiting for this one.
+            if (live && (live.stale() || ed.customText(t) !== live.text)) { if (!buttonRun) status.textContent = ""; return; }
             status.textContent = live ? `Live check: ${r.status}` : r.status;
             showOutside(r.outside);
             publish(r.outside);
@@ -255,9 +267,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (ed.customText(t) !== text) status.textContent += " (The text has changed since.)";
             else setProblems([...r.problems, ...fastMarks.filter((f) => !r.problems.some((p) => p.line === f.line))]);
           } catch (e) {
-            if (live) { status.textContent = ""; return; }
+            if (live) { if (!buttonRun) status.textContent = ""; return; }
             status.textContent = e instanceof Error ? e.message : String(e); setProblems([]); publish([]);
-          } finally { checking = false; }
+          } finally {
+            checking = null;
+            if (!live) buttonRun = false;
+            ended();
+          }
         };
         const checkBtn = h("button.vjass-check", {
           title: "Compiles the map's script with this text in it, with JassHelper: the Trigger Editor's other texts and triggers as they are now (unsaved changes too), "
@@ -287,7 +303,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // The idle run (live.ts): off by the setting, in a read-only editor and where JassHelper isn't there (runCheck).
         const live = new LiveSlow({
           idleMs: () => Math.max(1, w3.settings.get<number>("vjass.liveCheckDelay") || 3) * 1000,
-          ready: () => !checking,
+          ready: () => !checking && !buttonRun,
           retryMs: 500,
           run: async (text, stale) => { if (w3.settings.get<boolean>("vjass.liveCheck") !== false && ed.editable) await runCheck({ text, stale }); },
         });
@@ -307,6 +323,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         });
         flush = () => editor.flush();
         setProblems = (p) => editor.setProblems(p);
+        cancelLive = () => live.cancel();
         return { dispose: () => { live.dispose(); editor.dispose(); }, flush: () => editor.flush() };
       },
     }));

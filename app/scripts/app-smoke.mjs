@@ -10424,7 +10424,18 @@ async function workbenchState(page, found) {
         const root = await page.evaluate(`w3.workspace.project().root`);
         await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.close(); })()`);
         await between();
-        await page.evaluate(`w3.workspace.open(${lit(root)})`);
+        // The open names the root before it tells anyone (its listing held here): a side bar change landing then (the
+        // resize observer of between's width, late under load) mustn't be stored as the reopened project's.
+        await page.evaluate(`(() => { w3Workbench.workspace.testListingHold = new Promise((r) => { window.__wbsRelease = r; }); window.__wbsOpen = w3.workspace.open(${lit(root)}).then(() => null, (e) => String(e)); })()`);
+        try {
+          await until("the project named while its listing is held", () => page.evaluate(`w3.workspace.project()?.root === ${lit(root)}`), 20000);
+          await page.evaluate(`w3Workbench.views.onLayoutChange()`);
+        } finally {
+          await page.evaluate(`(() => { w3Workbench.workspace.testListingHold = null; window.__wbsRelease?.(); })()`);
+        }
+        const opened = await page.evaluate(`window.__wbsOpen`);
+        await page.evaluate(`(() => { delete window.__wbsOpen; delete window.__wbsRelease; })()`);
+        if (opened) throw new Error(`the project didn't open again: ${opened}`);
         await settled(page);
       };
       await page.evaluate(`w3.editors.open(${lit(T)})`);
@@ -19211,6 +19222,8 @@ async function vjassCheck(page, found) {
   const fail = (what) => found.push(`vJASS check: ${what}`);
   if (!game) { fail("needs W3PROJ_GAME"); return; }
   try {
+    // The steps up to the live check's test the button: no idle run in between (the live steps turn it on).
+    await page.evaluate(`w3.settings.set("vjass.liveCheck", false)`);
     await vjassChapterCommon(page, fail);
     const k = await heightKit(page, "VjassCheck");
     // A tracked script: a save doesn't compile it either (pack, Regenerate Map Script… and build_script do; scriptGenerated
@@ -19241,8 +19254,11 @@ async function vjassCheck(page, found) {
         .catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`JSON.stringify({ name: document.querySelector("input.trig-name")?.value, btn: !!document.querySelector("button.vjass-check"), toasts: [...document.querySelectorAll(".toast, .notification, .notifications-toast")].map((x) => x.textContent), body: document.querySelector(".trig-code")?.textContent?.slice(0, 200) })`)}`); });
       return pressCheck();
     };
-    const pressCheck = async () => {
-      await k.hands.click("button.vjass-check");
+    /** `typing`: the last keystroke is typed and the button clicked in one go, the editor keeping its focus — the typed
+     *  text not committed yet when the button's run starts (it commits it). */
+    const pressCheck = async (typing) => {
+      if (typing) await page.evaluate(`(() => { const v = document.querySelector(".trig-code .cm-content").cmTile.root.view; v.dispatch(v.state.replaceSelection(${lit(typing)})); document.querySelector("button.vjass-check").click(); })()`);
+      else await k.hands.click("button.vjass-check");
       const said = () => page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`);
       await until("JassHelper's answer", async () => { const s = await said(); return s !== "" && !/^Compiling/.test(s); }, 120000);
       return said();
@@ -19336,9 +19352,9 @@ async function vjassCheck(page, found) {
     await until("the vJASS text's code editor", () => page.evaluate(`document.querySelector("input.trig-name")?.value === "Uses A" && !!document.querySelector(".trig-code .cm-content")`), 20000);
     await k.hands.click(".trig-code .cm-content");
     await k.hands.chord("Ctrl+End");
-    await k.hands.type("//! runtextmacro SmokeNoSuchMacro()");
-    const typed = await pressCheck();
-    if (!/^JassHelper: Line 6: Unable to find textmacro/.test(typed)) fail(`with a line typed and not saved, the check says: ${typed}`);
+    await k.hands.type("//! runtextmacro SmokeNoSuchMacro(");
+    const typed = await pressCheck(")");
+    if (!/^JassHelper: Line 6: Unable to find textmacro/.test(typed) || /changed since/.test(typed)) fail(`with a line typed and not saved, the check says: ${typed}`);
     // The error is also marked on that line in the editor and listed under it, a click on the row going to the line.
     const marked = await page.evaluate(`({ marks: [...document.querySelectorAll(".trig-code .cm-diag-error")].map((e) => e.closest(".cm-line")?.textContent ?? ""),
       rows: [...document.querySelectorAll(".trig-code ~ .cm-diag-list .cm-diag-row, .cm-diag-list .cm-diag-row")].map((e) => e.textContent) })`);
@@ -19381,8 +19397,16 @@ async function vjassCheck(page, found) {
     const liveSaid = await page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`);
     if (!/Line 6: Unable to find textmacro/.test(liveSaid)) fail(`the live check says: ${liveSaid}`);
     if (!(await marks()).some((m) => m.includes("SmokeLiveMacro"))) fail(`the live check's error line isn't marked: ${lit(await marks())}`);
+    // Check pressed while an idle run is going: the button's own run follows it (the idle answer dropped), not lost.
+    const statusNow = () => page.evaluate(`document.querySelector(".vjass-check-status")?.textContent ?? ""`);
+    await typeAll(liveText + "\r\n\r\n");
+    await until("an idle run going", async () => /^Live check: compiling/.test(await statusNow()), 60000)
+      .catch(async () => fail(`no idle run started after typing stopped (control): ${lit(await statusNow())}`));
+    const pressedDuring = await pressCheck();
+    if (!/^JassHelper: Line 6: Unable to find textmacro/.test(pressedDuring)) fail(`Check pressed while the live check ran says: ${pressedDuring}`);
     await page.evaluate(`(w3.settings.set("vjass.liveCheck", undefined), w3.settings.set("vjass.liveCheckDelay", undefined))`);
   } finally {
+    await page.evaluate(`(w3.settings.set("vjass.liveCheck", undefined), w3.settings.set("vjass.liveCheckDelay", undefined))`).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
