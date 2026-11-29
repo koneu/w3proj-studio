@@ -1104,7 +1104,7 @@ export class TerrainRenderer {
         const used = [...new Set([tBl, tBr, tTl, tTr])].sort((a, b) => a - b);
         // Tiles at the camera boundary are shown darkened, like the editor does.
         // The halo of a partial load (read-only) is dimmed too.
-        const shade = (bl.boundary || br.boundary || tl.boundary || tr.boundary ? 0.35 : 1) * (this.partial?.halo[y * (t.width - 1) + x] ? 0.6 : 1);
+        const shade = (bl.boundary || br.boundary || tl.boundary || tr.boundary ? 0.35 : 1) * (this.partial?.halo[y * (t.width - 1) + x] ? 0.4 : 1);
         used.forEach((id, i) => {
           const cell = i === 0
             ? -1 - bl.variation
