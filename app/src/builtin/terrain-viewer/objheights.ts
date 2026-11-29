@@ -3,7 +3,7 @@
 // height of its own; any other stands on the ground, and follows it when the ground is edited.
 
 import { DEEP_WATER } from "../../lib/terrain/pathing";
-import { floatingLevelAt, heightAt, type Terrain } from "../../lib/terrain/w3e";
+import { floatingLevelAt, heightAt, waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
 import { FIXED_HEIGHT } from "./selectionkeys";
 
 /** What of a placed object these functions read. */
@@ -90,6 +90,29 @@ export function unitGround(t: Terrain, x: number, y: number, facing: number, typ
     return heightAt(t, x + r * Math.cos(a), y + r * Math.sin(a));
   });
   return type?.building ? Math.max(...heights) : heights.reduce((s, h) => s + h, 0) / n;
+}
+
+/** Whether a unit type stands on the ground round it (unitGround's Sample Points 2 or 4) rather than the point under it. */
+export const samplesGround = (type: ElevationType | undefined) => type?.elevPts === 2 || type?.elevPts === 4;
+
+/** The ground a unit is drawn on: the one the save writes for it (unitGround: a building on the highest of its sample
+ *  points, any other unit with Sample Points on their mean), the point under it where unitGround has no rule. So the
+ *  view and the saved height agree. */
+export function unitDrawGround(t: Terrain, x: number, y: number, facing: number, type: ElevationType | undefined): number {
+  return unitGround(t, x, y, facing, type) ?? heightAt(t, x, y);
+}
+
+/** What of a placed object's type decides the height it's drawn at (Skin's fields of the same names). */
+export interface DrawnType extends ElevationType { moveType?: string; moveHeight?: number }
+
+/** The height a placed object is drawn at (the stored one doesn't change): a unit by its type (unitDrawHeight), over the
+ *  ground the save puts it on (unitDrawGround); a type without a movement type but with Sample Points (a building whose
+ *  data has none) on that ground; anything else (doodads, an object of an unknown type) at its stored height. */
+export function placedDrawZ(t: Terrain, p: { position: readonly number[]; angle: number }, type: DrawnType | undefined, moveType = type?.moveType): number {
+  const [x, y, stored] = p.position;
+  if (!heightByMoveType(moveType)) return samplesGround(type) ? unitDrawGround(t, x, y, p.angle, type) : stored;
+  return unitDrawHeight(moveType, stored, goesOnWater(moveType) ? waterSurfaceAt(t, x, y) : null,
+    { ground: unitDrawGround(t, x, y, p.angle, type), height: type?.moveHeight ?? 0 });
 }
 
 /** How far from savedUnitZ (over unitGround) a unit's stored height may be and still be left as it is by a save: 0.01

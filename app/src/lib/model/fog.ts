@@ -9,16 +9,36 @@ export interface Fog {
   density: number;
   /** r, g, b in 0–1. */
   color: [number, number, number];
+  /** The most fog there is, 0 to 1 (the terrain fog block's Max Opacity); absent: 1, as a map without the block. */
+  maxOpacity?: number;
+  /** The sky is fogged too (the block's Draw Fog Over Sky); absent: not. */
+  overSky?: boolean;
 }
 
 const TERRAIN_FOG = 0x2000;
 
-/** A map's fog, or null when its "Fog" option is off: most maps hold values they don't use. Stored blue first. */
-export function fogOf(info: { flags?: number; fog?: { style: number; start: number; end: number; density: number; color: number[] } }): Fog | null {
+/** A map's fog, or null when its "Fog" option is off: most maps hold values they don't use. Stored blue first. A map of
+ *  the newer format (the 3.0 terrain fog block, war3map.w3i `terrainFog`) adds its Max Opacity and Draw Fog Over Sky. */
+export function fogOf(info: { flags?: number; fog?: { style: number; start: number; end: number; density: number; color: number[] }; terrainFog?: { maxOpacity?: unknown; drawOverSky?: unknown } }): Fog | null {
   const fog = info.fog;
   if (!fog || !((info.flags ?? 0) & TERRAIN_FOG)) return null;
   const [b, g, r] = fog.color;
-  return { style: fog.style, start: fog.start, end: fog.end, density: fog.density, color: [r / 255, g / 255, b / 255] };
+  const out: Fog = { style: fog.style, start: fog.start, end: fog.end, density: fog.density, color: [r / 255, g / 255, b / 255] };
+  const block = info.terrainFog;
+  if (block && typeof block === "object") {
+    if (typeof block.maxOpacity === "number" && Number.isFinite(block.maxOpacity)) out.maxOpacity = Math.max(0, Math.min(1, block.maxOpacity));
+    if (typeof block.drawOverSky === "number" && block.drawOverSky !== 0) out.overSky = true;
+  }
+  return out;
+}
+
+/** A fog for something drawn in a blend mode that isn't plain alpha (a particle's filter mode: 0 blend, 1 additive,
+ *  2 modulate, 3 modulate 2x, 4 alpha key) or null for a thing the table says is not fogged: it fades toward the
+ *  colour that changes nothing (fogColorForBlend), as a model's layers do. */
+export function particleFog(fog: Fog | null | undefined, filter: number, fogged = true): Fog | null {
+  if (!fog || !fogged) return null;
+  const model = [2, 3, 5, 6, 1][filter] ?? 2;
+  return { ...fog, color: fogColorForBlend(model, fog.color) };
 }
 
 /** How much fog is at a depth, 0 to 1: what the shader's `fogged` works out. As in the game (Direct3D's
@@ -26,11 +46,12 @@ export function fogOf(info: { flags?: number; fog?: { style: number; start: numb
  *  zoomed out, a near fog covers everything there too. Linear runs from start to end; exponential is
  *  1 - 1/e^(depth·density), squared 1 - 1/e^((depth·density)²), the density taken as it is (per world unit),
  *  so 0.5 is fog all over from the game's camera (1650 away), as the game shows. */
-export function fogAmount(f: Pick<Fog, "style" | "start" | "end" | "density">, depth: number): number {
+export function fogAmount(f: Pick<Fog, "style" | "start" | "end" | "density"> & { maxOpacity?: number }, depth: number): number {
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
-  if (f.style === 0) return f.end > f.start ? clamp((depth - f.start) / (f.end - f.start)) : depth >= f.end ? 1 : 0;
+  const most = f.maxOpacity ?? 1;
+  if (f.style === 0) return most * (f.end > f.start ? clamp((depth - f.start) / (f.end - f.start)) : depth >= f.end ? 1 : 0);
   const d = Math.max(0, depth) * f.density;
-  return clamp(1 - Math.exp(f.style === 1 ? -d : -d * d));
+  return most * clamp(1 - Math.exp(f.style === 1 ? -d : -d * d));
 }
 
 /** The fog colour for a model layer's filter mode: a layer that adds to or multiplies what's behind it has to
@@ -50,7 +71,8 @@ export const FOG_VS = "out float vFogDepth;";
 export const FOG_FS = `in float vFogDepth;
 uniform vec4 uFogColor; uniform vec3 uFogRange; uniform float uFogStyle;
 vec3 fogged(vec3 c) {
-  if (uFogColor.a < 0.5) return c;
+  // The colour's alpha is the most fog there is (0: none, a thing that isn't fogged).
+  if (uFogColor.a <= 0.0) return c;
   float amount;
   if (uFogStyle < 0.5) amount = uFogRange.y > uFogRange.x ? clamp((vFogDepth - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0) : (vFogDepth >= uFogRange.y ? 1.0 : 0.0);
   else {
@@ -58,12 +80,12 @@ vec3 fogged(vec3 c) {
     float d = min(max(vFogDepth, 0.0) * uFogRange.z, 20.0);
     amount = clamp(1.0 - exp(uFogStyle < 1.5 ? -d : -d * d), 0.0, 1.0);
   }
-  return mix(c, uFogColor.rgb, amount);
+  return mix(c, uFogColor.rgb, amount * uFogColor.a);
 }`;
 
 /** Sets the shader's fog; null turns it off. */
 export function setFog(gl: WebGL2RenderingContext, where: (name: string) => WebGLUniformLocation | null, fog: Fog | null | undefined) {
-  gl.uniform4f(where("uFogColor"), fog?.color[0] ?? 0, fog?.color[1] ?? 0, fog?.color[2] ?? 0, fog ? 1 : 0);
+  gl.uniform4f(where("uFogColor"), fog?.color[0] ?? 0, fog?.color[1] ?? 0, fog?.color[2] ?? 0, fog ? fog.maxOpacity ?? 1 : 0);
   gl.uniform3f(where("uFogRange"), fog?.start ?? 0, fog?.end ?? 0, fog?.density ?? 0);
   gl.uniform1f(where("uFogStyle"), fog?.style ?? 0);
 }

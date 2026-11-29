@@ -1,0 +1,26 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readMapExtra } from "../../lib/formats/mapextra";
+import { skyList } from "../../lib/terrain/skies";
+import { mapFixedHour, mapSkyPath } from "./mapprefs";
+
+const skies = skyList("[SkyModels]\n00=Environment\\Sky\\A.mdl,WESTRING_A\n02=Environment\\Sky\\Felwood.mdl,WESTRING_B\n", "WESTRING_B=Felwood Sky\n");
+
+test("war3mapExtra.txt's SkyModel names the sky the view shows, by its number in the game's list", () => {
+  assert.equal(mapSkyPath(readMapExtra("[MapExtraInfo]\nSkyModel=2\nTimeOfDay=3\n"), skies), "Environment\\Sky\\Felwood.mdl");
+  assert.equal(mapSkyPath(readMapExtra("[MapExtraInfo]\nSkyModel=0\n"), skies), "Environment\\Sky\\A.mdl");
+  // Left out ("Use Editor Preference"), a number the game doesn't list, or nothing readable: the view's own sky.
+  assert.equal(mapSkyPath(readMapExtra("[MapExtraInfo]\nEnforceTerrainLimits=true\n"), skies), null);
+  assert.equal(mapSkyPath(readMapExtra("[MapExtraInfo]\nSkyModel=9\n"), skies), null);
+  assert.equal(mapSkyPath(readMapExtra("[MapExtraInfo]\nSkyModel=x\n"), skies), null);
+  assert.equal(mapSkyPath(readMapExtra(""), skies), null);
+  assert.equal(mapSkyPath(readMapExtra("SkyModel=2\n"), skies), null, "only [MapExtraInfo] counts");
+});
+
+test("war3mapExtra.txt's TimeOfDay fixes the hour the view is lit at: dawn 6, noon 12, dusk 18, midnight 0", () => {
+  const hour = (n: number) => mapFixedHour(readMapExtra(`[MapExtraInfo]\nTimeOfDay=${n}\n`));
+  assert.deepEqual([1, 2, 3, 4].map(hour), [6, 12, 18, 0]);
+  // Not fixed (0), absent, or a number the editor doesn't offer: the view's own hour.
+  assert.deepEqual([0, 5, -1].map(hour), [null, null, null]);
+  assert.equal(mapFixedHour(readMapExtra("")), null);
+});

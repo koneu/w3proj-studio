@@ -18,6 +18,7 @@ import { artValue, reforgedArt } from "../../lib/objects/artset";
 import { SKIN_KINDS, SkinIds } from "../../lib/objects/skinids";
 import { modelSlot } from "./animvariety";
 import type { EffectSource, ObjectBatch, ObjectInstance } from "./renderer";
+import { tiltOf, tiltRotation } from "./doodadtilt";
 
 export interface Placed {
   id: string;
@@ -68,6 +69,9 @@ export interface Skin {
   shadowY?: number;
   shadowW?: number;
   shadowH?: number;
+  /** Units: false when the shadow texture isn't drawn on the water's surface (UnitSkin.txt `shadowOnWater=0`); absent
+   *  otherwise (the game's tables give 1 to all but one type), the texture then lies on the water over water. */
+  shadowOnWater?: boolean;
   /** Buildings (`buildingShadow`, `ushb`) and destructables (`shadow`, `bshd`): a shadow image of one texel per
    *  32 × 32 cell, put into the ground's shadow map (viewshadows.ts). */
   buildingShadow?: string;
@@ -265,6 +269,7 @@ function shadowFields(get: (k: string) => string | undefined, kind: string): Par
     }
   }
   if (building) out.buildingShadow = building;
+  if (get("shadowonwater")?.trim() === "0") out.shadowOnWater = false;
   const team = Number(get("teamcolor"));
   if (get("teamcolor")?.trim() && Number.isInteger(team) && team >= 0) out.teamColor = team;
   if (get("customteamcolor")?.trim() === "1") out.customColor = true;
@@ -510,14 +515,16 @@ export function savedScaleRange(skin: Pick<Skin, "kind" | "minScale" | "maxScale
   return Number.isFinite(lo) && Number.isFinite(hi) && lo > 0 && hi > 0 ? [lo, hi] : undefined;
 }
 
-/** World matrix: translate · rotate about z · scale (column-major). `z`: drawn at another height than
- *  the stored one (a ship on the water, see unitDrawHeight). `range`: the scales it's drawn within (scaleRange). */
+/** World matrix: translate · rotate (about z by the facing; a v13 doodad also by its Pitch and Roll, doodadtilt.ts) ·
+ *  scale (column-major). `z`: drawn at another height than the stored one (a ship on the water, see unitDrawHeight).
+ *  `range`: the scales it's drawn within (scaleRange). */
 export function placement(p: Placed, extraScale: number, z = p.position[2], range?: readonly [number, number]): Mat4 {
-  const c = Math.cos(p.angle), s = Math.sin(p.angle);
+  const tilt = tiltOf(p);
+  const r = tiltRotation(p.angle, tilt?.pitch ?? 0, tilt?.roll ?? 0);
   // A mirrored axis (a negative scale) stays mirrored.
   const [sx, sy, sz] = p.scale.map((v) => (range ? Math.sign(v || 1) * Math.min(range[1], Math.max(range[0], Math.abs(v))) : v) * extraScale);
   const [x, y] = p.position;
-  return new Float32Array([c * sx, s * sx, 0, 0, -s * sy, c * sy, 0, 0, 0, 0, sz, 0, x, y, z, 1]);
+  return new Float32Array([r[0] * sx, r[1] * sx, r[2] * sx, 0, r[3] * sy, r[4] * sy, r[5] * sy, 0, r[6] * sz, r[7] * sz, r[8] * sz, 0, x, y, z, 1]);
 }
 
 /** One model to draw at the given places. */

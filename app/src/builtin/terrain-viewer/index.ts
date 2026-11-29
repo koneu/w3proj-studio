@@ -1,4 +1,9 @@
 import { fogOf } from "../../lib/model/fog";
+import { namedTerrainFog } from "../../lib/formats/terrainfog";
+import { ambientSound, WeatherSound, type AmbientSound } from "./weathersound";
+import { MAP_EXTRA_PATH, readProjectMapExtra, type MapExtra } from "../../lib/formats/mapextra";
+import { mapFixedHour, mapSkyPath } from "./mapprefs";
+import type { SkyChoice } from "../../lib/terrain/skies";
 import { GAME_LIGHT_FILL, toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
 import { watchContextLoss } from "../../lib/model/contextloss";
@@ -22,12 +27,12 @@ import { SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { heldPan, wheelPivot, zoomPivotRow, zoomStep } from "./wheelzoom";
 import { toolWaterRefusal } from "./toollimits";
 import { givenNumber, placedValueProblem } from "./values";
-import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, resetFixedHeight, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitLooks, unitSwims } from "./objheights";
+import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, placedDrawZ, resetFixedHeight, samplesGround, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitLooks, unitSwims } from "./objheights";
 import { fitsSnapped, insetBy, strictlyInside, pasteSkipText, scaledNudge, waterLimitHits, waterLimitText, type Bounds, type PasteSkips } from "./limits";
 import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
 import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, regionColors, nextGrid, toggleGrid, viewOfBox, viewOfMap, type Box, type GridSize, type RegionBox } from "./viewcmds";
-import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet } from "./viewmodes";
+import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
@@ -2323,7 +2328,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The running cycle's hour (setting terrain.lighting.dayNightCycle); the stored hour stays as the user set it. */
         let cycleHour = lightHour();
         const cycleOn = () => w3.settings.get<boolean>("terrain.lighting.dayNightCycle", false) === true;
-        const lightHourNow = () => (cycleOn() ? cycleHour : lightHour());
+        /** The map's own preferences (war3mapExtra.txt: sky model, time of day), as last read; none until then. They go
+         *  before the view's own sky and hour: a map that names them is shown so (Use Editor Preference leaves them). */
+        let mapExtra: MapExtra = {};
+        /** The hour the map fixes (Prefs > Time of Day), else the cycle's or the chosen one. */
+        const lightHourNow = () => mapFixedHour(mapExtra) ?? (cycleOn() ? cycleHour : lightHour());
         const lightBox = h("input", { type: "checkbox", checked: lightOn(), onchange: () => { void w3.settings.set("terrain.lighting.enabled", lightBox.checked); keysToMap(); } });
         const lightSelect = h("select", { onchange: () => { void w3.settings.set("terrain.lighting.hour", Number(lightSelect.value)); keysToMap(); } },
           ...Array.from({ length: 24 }, (_, hr) => h("option", { value: String(hr), selected: lightHour() === hr }, `${hr}:00`)));
@@ -2336,6 +2345,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const partialBadge = h("div.terrain-partial-badge", { hidden: !openState?.partial }, openState?.partial ? `${openSummary(openState)} · the dimmed strip is read-only` : "");
         /** Set with the View commands (below): draws the view again after a setting it depends on changed. */
         let viewChanged = () => {};
+        /** Set with Light Ranges (below): the rings again at the lights' moment; the timer calls it. */
+        let lightsPulseTick = () => {};
+        const lightsPulseTimer = setInterval(() => lightsPulseTick(), 100);
         /** Set with the View commands (below): the Camera Bounds line again, after the bounds or the choice changed. */
         let showCameraBounds = (_again?: boolean) => {};
         /** Set with the View commands (below): the subterrain overlay again, after the choice changed or edits. */
@@ -2361,7 +2373,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           lightBox.checked = on;
           lightBox.disabled = gameViewOn() || !!preview;
           lightSelect.value = String(Math.floor(hour));
-          lightSelect.disabled = !on || cycleOn() || !!preview;
+          const fixed = mapFixedHour(mapExtra) !== null;
+          lightSelect.disabled = !on || cycleOn() || !!preview || fixed;
+          lightSelect.title = fixed ? "Time of day: fixed by the map (Map Properties > Prefs)" : "Time of day";
           renderer.gameView = on;
           // The game's own lighting models light HD's real shadows more than a map's own do (tone.ts GAME_LIGHT_FILL).
           const filled = (l: SceneLight | null, own: boolean | undefined): SceneLight | null => (l && !own ? { ...l, fill: GAME_LIGHT_FILL } : l);
@@ -2391,7 +2405,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (!info || disposed) return;
           cameraCorners = cameraBoundsCorners(info);
           showCameraBounds();
-          renderer.fog = fogOf(info);
+          renderer.fog = fogOf({ ...info, terrainFog: info.terrainFog ? namedTerrainFog(info.terrainFog) : undefined });
           playableEdge = playableArea(info, terrain);
           // The border's shade and black water go by the w3i's complements, as the editor's (not the terrain's marks).
           // The layers over the ground go by the edge too (renderer.edgeTiles): made again when it moved.
@@ -2403,23 +2417,64 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         renderer.showFog = w3.settings.get<boolean>("terrain.fog", false) === true;
         /** The game's skies, for the view: a map doesn't keep one, the World Editor has it as a preference. */
         const skySelect = h("select", { title: "The sky in this view. It isn't part of the map", onchange: () => { void w3.settings.set("terrain.sky", skySelect.value); keysToMap(); } }, h("option", { value: "" }, "No sky"));
+        /** The game's sky list (war3mapExtra.txt's SkyModel is a number of it); empty until read. */
+        let skies: SkyChoice[] = [];
+        let skySeq = 0;
         const showSkyChoice = async () => {
-          const path = w3.settings.get<string>("terrain.sky", "") ?? "";
+          // The map's sky (Prefs > Sky Display) wins over the view's own choice, which the box then can't change.
+          const fromMap = mapSkyPath(mapExtra, skies);
+          const path = fromMap ?? w3.settings.get<string>("terrain.sky", "") ?? "";
           skySelect.value = path;
+          skySelect.disabled = fromMap !== null;
+          skySelect.title = fromMap !== null ? "The sky in this view: the map's (Map Properties > Prefs > Sky Display)" : "The sky in this view. It isn't part of the map";
+          const mine = ++skySeq;
           if (!path) { renderer.sky = null; redraw(); return; }
           const { batches, failed } = await loader.loadModels("sky", [{ path: path.replace(/\.mdl$/i, ".mdx"), replaceable: {}, instances: [{ world: new Float32Array(16), team: 0 } as unknown as ObjectInstance] }]);
+          // Another sky was asked for while this one loaded, or the view closed.
+          if (mine !== skySeq || disposed) return;
           if (failed.length) { void w3.window.showWarning(`The sky didn't load: ${failed[0].error}`); return; }
           const b = bounds(batches[0].gpu.model);
           renderer.sky = { gpu: batches[0].gpu, radius: Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) / 2 };
           redraw();
         };
         Promise.all([w3.game.readText("UI\\WorldEditData.txt"), w3.game.readText("UI\\WorldEditStrings.txt")]).then(([data, strings]) => {
-          skySelect.append(...skyList(data, strings).map((s) => h("option", { value: s.path }, s.name)));
+          skies = skyList(data, strings);
+          skySelect.append(...skies.map((s) => h("option", { value: s.path }, s.name)));
           return showSkyChoice();
         }).catch(() => { /* no list, no sky */ });
+        // The map's preferences: read now and again when war3mapExtra.txt is saved (Map Properties, the AI tools). A file
+        // that's there but can't be read leaves the view's own choices (it says nothing); the newest read wins.
+        let extraSeq = 0;
+        const loadMapExtra = async () => {
+          const mine = ++extraSeq;
+          const now = await readProjectMapExtra((p) => w3.workspace.readText(p)).catch(() => ({} as MapExtra));
+          if (mine !== extraSeq || disposed) return;
+          const before = JSON.stringify([mapExtra.skyModel, mapExtra.timeOfDay]);
+          mapExtra = now;
+          if (JSON.stringify([mapExtra.skyModel, mapExtra.timeOfDay]) === before) return;
+          void showSkyChoice();
+          applyLight();
+        };
+        void loadMapExtra();
+        const stopExtraSaves = w3.workspace.onDidSave((path) => { if (path.toLowerCase() === MAP_EXTRA_PATH.toLowerCase()) void viewWork.track(loadMapExtra()); });
         void loadBorder();
         /** The map's weather as last shown, so that only a change starts it over. */
         let weatherShown = "";
+        /** The ambient sounds of the weather types shown, and what plays them: while the weather is shown, the setting is
+         *  on and this view is in front (the page and the view visible). The app has no overall sound setting. */
+        let weatherSounds: AmbientSound[] = [];
+        const weatherAudio = new WeatherSound(async (file) => {
+          const bytes = await w3.game.read(file.replace(/\//g, "\\"), { shared: true });
+          const ext = (/\.(\w+)$/.exec(file)?.[1] ?? "").toLowerCase();
+          const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac" }));
+          return { audio: new Audio(url), dispose: () => URL.revokeObjectURL(url) };
+        });
+        const syncWeatherSound = () => {
+          const front = !disposed && !document.hidden && canvas.clientWidth > 0;
+          weatherAudio.update(weatherSounds, front && renderer.showWeather && w3.settings.get<boolean>("terrain.weatherSound", true) !== false);
+        };
+        // The view going to the back or coming forward (a tab switch changes no setting).
+        const weatherSoundTimer = setInterval(syncWeatherSound, 1000);
         const loadWeather = async () => {
           const [info, regions] = await Promise.all([
             readMapDoc<{ weather?: string }>(w3, "map/war3map.w3i.json").catch(() => null),
@@ -2433,6 +2488,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           weatherShown = key;
           const rows = wanted.length ? new Map(parseSlk(await w3.game.readText("TerrainArt\\Weather.slk").catch(() => "")).map((r) => [r.effectID, r])) : new Map<string, Record<string, string>>();
           const list = renderer.setWeather(wanted.filter((w) => rows.has(w.id)).map((w) => ({ effect: weatherEffect(rows.get(w.id)!), box: w.box })));
+          // The weather types' ambient sounds (AmbienceSounds.slk), played while the weather shows.
+          const labels = [...new Set(list.map((w) => w.effect.sound).filter(Boolean))];
+          const table = labels.length ? parseSlk(await w3.game.readText("UI\\SoundInfo\\AmbienceSounds.slk").catch(() => "")) : [];
+          if (disposed) return;
+          weatherSounds = labels.flatMap((l) => ambientSound(table, l) ?? []);
+          syncWeatherSound();
           for (const w of list) {
             const read = (p: string) => readFile(w3, doc, p).then((buf) => renderer.setWeatherTexture(w, decodeImage(buf, p)));
             void textureCandidates(w.effect.texture + ".blp").reduce<Promise<void>>((p, c) => p.catch(() => read(c)), Promise.reject(new Error("no candidates"))).catch(() => { /* white streaks show it's there */ });
@@ -2453,6 +2514,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (key === "terrain.lighting.hour" && !cycleOn()) cycleHour = lightHour();
           if (key.startsWith("terrain.lighting.")) applyLight();
           if (key === "terrain.gameView" || key === "terrain.fog" || key === "terrain.weather") viewChanged();
+          if (key === "terrain.weatherSound" || key === "terrain.weather" || key === "terrain.gameView") syncWeatherSound();
           if (key === "terrain.animate") { renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false); redraw(); }
         });
         renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false);
@@ -3202,12 +3264,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const read = (p: string) => readFile(w3, doc, p, terrain.tileset).then((buf) => decodeImage(buf, p));
             return textureCandidates(path).reduce<Promise<DecodedImage>>((p, c) => p.catch(() => read(c)), Promise.reject(new Error("no candidates")));
           },
-          predict: editable ? async (t, doodads, pause) => {
+          predict: editable ? async (t, doodads, pause, memo) => {
             const sun = { azimuth: w3.settings.get<number>("terrain.shadows.sunAzimuth") ?? 225, elevation: w3.settings.get<number>("terrain.shadows.sunElevation") ?? 30 };
             const skins = objCtx?.skins ?? new Map();
             // The special doodads aren't edited here: the saved state's prediction and the edits' read the same ones.
             const specials = await readSpecialShadows(w3, specialsOf(dooFile?.doc), skins, (p) => readFile(w3, doc, p, terrain.tileset));
-            return predictShadows(t, doodads, skins, (id) => objCtx?.bases.get(id), (p) => readFile(w3, doc, p), sun, pause, artMode, undefined, specials);
+            return predictShadows(t, doodads, skins, (id) => objCtx?.bases.get(id), (p) => readFile(w3, doc, p), sun, pause, artMode, undefined, specials, undefined, memo);
           } : null,
         });
         void artLoad(viewShadows.reloadBaked());
@@ -3270,13 +3332,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           return skinOf(p)?.moveType;
         }
         /** The height an object is drawn at: a unit at its flying height over the ground (0 for most), ships and
-         *  amphibious units in water on the water's surface (as the World Editor puts them); anything else at its
-         *  stored height. The stored height doesn't change. */
+         *  amphibious units in water on the water's surface (as the World Editor puts them), over the ground the save
+         *  puts them on (Sample Points: objheights.ts placedDrawZ); anything else at its stored height. The stored
+         *  height doesn't change. */
         function drawnZ(p: Placed, moveType = moveTypeOf(p), skin = skinOf(p)): number {
-          const [x, y] = p.position;
-          return unitDrawHeight(moveType, p.position[2], goesOnWater(moveType) ? waterSurfaceAt(terrain, x, y) : null,
-            heightByMoveType(moveType) ? { ground: heightAt(terrain, x, y), height: skin?.moveHeight ?? 0 } : undefined);
+          return placedDrawZ(terrain, p, skin, moveType);
         }
+        /** Whether an object's drawn height follows the ground (and its facing) rather than the stored height. */
+        const groundDrawn = (p: Placed) => heightByMoveType(moveTypeOf(p)) || samplesGround(skinOf(p));
         /** Whether a unit is drawn in its model's swim look (an amphibious unit in deep water). */
         function swims(p: Placed, moveType = moveTypeOf(p)): boolean {
           if (moveType?.toLowerCase() !== "amph") return false;
@@ -3292,7 +3355,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (b.group !== "units") continue;
             for (const inst of b.instances) {
               const p = inst.pick?.placed;
-              if (!p || !heightByMoveType(moveTypeOf(p))) continue;
+              if (!p || !groundDrawn(p)) continue;
               // (A checkered cube, model "", has no looks.)
               if (inst.pick!.model && swims(p) !== b.gpu.props.includes("swim")) { void rebuildObjects(); return; }
               const z = drawnZ(p);
@@ -5870,7 +5933,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           drawnStartBuildings: () => renderer.batches.filter((b) => previewBatches.includes(b)).flatMap((b) => b.instances.map((i) => ({ x: i.world[12], y: i.world[13] }))),
           drawnUnits: (group = "units") => renderer.batches.filter((b) => b.group === group).flatMap((b) => b.instances.flatMap((i) => {
             const p = i.pick?.placed;
-            return p ? [{ id: p.id, x: p.position[0], y: p.position[1], z: i.world[14], team: i.team, model: i.pick!.model, radius: i.bounds?.[3] }] : [];
+            return p ? [{ id: p.id, x: p.position[0], y: p.position[1], z: i.world[14], team: i.team, model: i.pick!.model, radius: i.bounds?.[3], world: [...i.world] }] : [];
           })),
         };
         const viewKey = `${w3.workspace.project()?.root}|${doc.path}`;
@@ -6371,28 +6434,37 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** Light Ranges: a ring round every light of the placed objects shown, as far as it reaches. Made again when
          *  the objects or their places change (lightsKey). */
         let lightsKey = "";
+        /** Whether a light shown has an intensity that animates: its ring pulses (the timer below redraws them). */
+        let lightsPulse = false;
         const showLightRanges = () => {
-          const rings: { x: number; y: number; r: number; rgb: [number, number, number] }[] = [];
+          const rings: RangeRing[] = [];
           const mode = artMode();
+          lightsPulse = false;
           if (shown.lightRanges) {
             for (const b of renderer.batches) {
               const lights = b.gpu.model.lights;
               if (!lights?.length || (b.group !== "doodads" && b.group !== "units") || !renderer.batchShown(b)) continue;
               const pivots = b.gpu.model.pivots;
+              // One moment for the model's instances: the ring follows the light's own intensity track.
+              const moment = renderer.standMoment(b.gpu);
               for (const inst of b.instances) {
                 for (const l of lights) {
-                  const id = l.node.objectId;
-                  rings.push(...lightRings(inst.world, [pivots[id * 3] ?? 0, pivots[id * 3 + 1] ?? 0, pivots[id * 3 + 2] ?? 0], l, mode));
+                  const id = l.node.objectId, at = [pivots[id * 3] ?? 0, pivots[id * 3 + 1] ?? 0, pivots[id * 3 + 2] ?? 0];
+                  if ((l.intensityTrack?.times.length ?? 0) > 1) lightsPulse = true;
+                  rings.push(...lightRings(inst.world, at, l, mode, moment), ...lightDisc(inst.world, at, mode));
                 }
               }
             }
           }
-          const key = rings.map((r) => `${r.x.toFixed(1)},${r.y.toFixed(1)},${r.r.toFixed(1)},${r.rgb.join(",")}`).join(";");
+          const key = rings.map((r) => `${r.x.toFixed(1)},${r.y.toFixed(1)},${r.z?.toFixed(1) ?? ""},${r.r.toFixed(1)},${r.rgb.join(",")}`).join(";");
           if (key === lightsKey) return;
           lightsKey = key;
           renderer.setRings("lights", rings);
           redraw();
         };
+        // Pulsing rings: while a light with an animated intensity is shown, ten times a second (not while the page or
+        // the view is hidden, or objects stand still) the rings are made again; one that didn't change isn't redrawn.
+        lightsPulseTick = () => { if (lightsPulse && shown.lightRanges && !document.hidden && canvas.clientWidth > 0 && w3.settings.get<boolean>("terrain.animate", true) !== false) showLightRanges(); };
         /** Info Display: a ring round every placed unit that drops items, while units and Info Display are shown. Made
          *  again when the units or their places change (dropsKey). */
         let dropsKey = "";
@@ -6733,7 +6805,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 layerToggle("Naval pathing", "Where ships can't sail: light red over land, brown past the playable map; water clear, shallow or deep", "naval", "w3.terrain.toggleNavalPathing"),
                 layerToggle("Regions", "The map's regions, in their colours", "regions", "w3.terrain.toggleRegions"),
                 layerToggle("Camera objects", "The map's cameras: a camera with an arrow to its target", "cameras", "w3.terrain.toggleCameraObjects"),
-                layerToggle("Light ranges", "How far the lights of placed objects reach: a ring in each light's colour, wider the brighter it is, as the World Editor draws it", "lightRanges", "w3.terrain.toggleLightRanges"),
+                layerToggle("Light ranges", "How far the lights of placed objects reach: a ring in each light's colour, wider the brighter it is (pulsing with an animated light), and a green disc at the light, as the World Editor draws it", "lightRanges", "w3.terrain.toggleLightRanges"),
                 layerToggle("Camera bounds", "Camera Bounds: a line round the map's camera bounds, where the game's camera can go", "cameraBounds", "w3.terrain.toggleCameraBounds"),
                 layerToggle("Info", "Info Display: the start locations, and a white ring round each unit that drops items", "info", "w3.terrain.toggleInfoDisplay"),
                 layerToggle("Acquire ranges", "How far each creep acquires targets, which is where it wakes up and attacks: a red ring round every Neutral Hostile unit (its type's range, Camp's 200 or its own)", "acquireRanges", "w3.terrain.toggleAcquireRanges"),
@@ -7706,11 +7778,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             objectReload.cancel();
             stopLightSettings.dispose();
             clearInterval(cycleTimer);
+            clearInterval(lightsPulseTimer);
+            clearInterval(weatherSoundTimer);
+            weatherAudio.dispose();
             // The minimap panel's picture still due, or being made, isn't drawn any more.
             clearTimeout(minimapTimer);
             minimapSeq++;
             stopWeatherWatch.dispose();
             stopWeatherSaves.dispose();
+            stopExtraSaves.dispose();
             stopShadows();
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);

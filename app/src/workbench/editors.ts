@@ -7,6 +7,15 @@ import { backupName, backupText, readBackups, type Backup, type BackupStore } fr
 import { joinPath } from "../lib/paths";
 import { PendingWork } from "../lib/settle";
 
+/** A change of several files that Undo takes back while it is the newest action (EditorService.offerUndo). */
+export interface WorkspaceUndo {
+  label: string;
+  /** Whether it can still be taken back (nothing changed the files after it). */
+  live(): boolean;
+  /** Takes it back; reports its own failure. */
+  undo(): Promise<unknown>;
+}
+
 interface Tab {
   path: string;
   providerId: string;
@@ -128,8 +137,44 @@ export class EditorService {
   /** Counts the projectOpened() calls: a restore that waited through another one is out of date. */
   private openedGen = 0;
 
+  /** A change of several files made outside the editors (Adjust Map String IDs) while it is the newest action: Undo
+   *  takes it back before the active editor's own steps (offerUndo). */
+  private workspaceStep: WorkspaceUndo | null = null;
+
+  /**
+   * Makes `step` the newest action: Undo (Ctrl+Z in any editor, the Edit menu, the button by the tabs) takes it back
+   * first, once. It stops being the newest when an editor gets a change of its own (it says it has unsaved changes:
+   * view state alone, the Trigger Editor's opened categories, doesn't count), when `step.live()` says it can't be taken
+   * back any more (another change of the files came after it), when another step is offered, and when a project opens.
+   * Disposing takes it back out.
+   */
+  offerUndo(step: WorkspaceUndo): Disposable {
+    this.workspaceStep = step;
+    this.showActions();
+    return disposable(() => { if (this.workspaceStep === step) { this.workspaceStep = null; this.showActions(); } });
+  }
+
+  /** The step Undo takes back first, if there is one now (offerUndo). */
+  workspaceUndo(): WorkspaceUndo | null {
+    const s = this.workspaceStep;
+    if (s && !s.live()) this.workspaceStep = null;
+    return this.workspaceStep;
+  }
+
+  /** Takes the workspace step back (offerUndo), when there is one: true then (the key or command is used up). The
+   *  step's own failure is its to report. */
+  undoWorkspace(): boolean {
+    const s = this.workspaceUndo();
+    if (!s) return false;
+    this.workspaceStep = null;
+    this.showActions();
+    void s.undo();
+    return true;
+  }
+
   /** A project was opened: the next restore() brings its tabs back; until then nothing is stored. */
   projectOpened() {
+    this.workspaceStep = null;
     this.openedGen++;
     this.awaitingRestore = true;
     this.closedWhileAwaiting.clear();
@@ -267,8 +312,12 @@ export class EditorService {
   }
 
   /** Undoes in the active editor, wherever the focus is, and leaves the focus in it. False: it can't. */
-  undo() { return this.step("undo"); }
+  undo() { return this.undoWorkspace() || this.step("undo"); }
   redo() { return this.step("redo"); }
+  /** Whether a tab's only unsaved change is view state (EditorInstance.viewOnlyUnsaved); one that throws counts as a change. */
+  private viewOnly(t: Tab): boolean {
+    try { return !!t.instance?.viewOnlyUnsaved?.(); } catch { return false; }
+  }
   private step(what: "undo" | "redo") {
     const t = this.active?.instance;
     if (!t?.[what]) return false;
@@ -277,7 +326,7 @@ export class EditorService {
     return true;
   }
   /** The buttons belong to the active editor: without undo of its own it shows none. */
-  private showActions() { this.tabActions.hidden = !this.active?.instance?.undo; }
+  private showActions() { this.tabActions.hidden = !this.active?.instance?.undo && !this.workspaceStep; }
 
   activePath(): string | null {
     return this.active?.path ?? null;
@@ -288,7 +337,7 @@ export class EditorService {
 
   /** What the active editor can do: the Welcome page is a tab, but has nothing to save. */
   canSave() { return !!this.active?.instance?.save; }
-  canUndo() { return !!this.active?.instance?.undo; }
+  canUndo() { return !!this.active?.instance?.undo || !!this.workspaceUndo(); }
 
   async open(path: string, providerId?: string) {
     const opened = () => this.tabs.find((t) => t.path === path && (!providerId || t.providerId === providerId));
@@ -394,6 +443,8 @@ export class EditorService {
       writeText: (text) => this.own(tab, () => this.io.writeText(path, text)),
       writeBytes: (bytes) => this.own(tab, () => this.io.writeBytes(path, bytes)),
       setDirty: (d) => {
+        // An editor's own change is the newest action now: Undo there takes it back, not the workspace step.
+        if (d && this.workspaceStep && !this.viewOnly(tab)) { this.workspaceStep = null; this.showActions(); }
         tab.dirty = d;
         tab.tabEl.classList.toggle("dirty", d);
         if (d) tab.edits++;

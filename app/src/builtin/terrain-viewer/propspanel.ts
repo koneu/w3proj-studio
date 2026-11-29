@@ -10,6 +10,7 @@ import {
   heroPools, randomItemLabel, sameValue, setTotal, skinOfEntry, type PropChange, type TypeFacts,
 } from "./unitprops";
 import type { Placed } from "./objects";
+import { lightValue, tiltOf, toDegrees, type LightKey } from "./doodadtilt";
 import {
   ITEM_CLASSES, MAX_RANDOM_LEVEL, positionsFor, randomOf, randomWhatOf, type RandomChoice, type RandomGroup, type RandomUnit,
 } from "../../lib/terrain/randomplace";
@@ -38,6 +39,10 @@ export interface PropsPanelHost {
 
 type Entry = Placed & Record<string, unknown>;
 const MIXED = "mixed";
+
+/** The number fields of a light, as the World Editor's Lights tab names them (its scales: doodadtilt.ts). */
+const LIGHT_LABELS: readonly [LightKey, string][] = [["intensity", "Intensity"], ["shadowStart", "Shadow start"], ["shadowEnd", "Shadow end"],
+  ["quadratic", "Quadratic"], ["linear", "Linear falloff"], ["damping", "Damping"]];
 
 const row = (label: string, ...els: (Node | string)[]) =>
   h("div.terrain-sel-row.terrain-prop-row", {}, h("span.muted", {}, label), h("span.terrain-prop-value", {}, ...els));
@@ -139,7 +144,7 @@ export function propsPanel(host: PropsPanelHost): HTMLElement | null {
   const facts = items[0].facts;
 
   /** A number box; empty with a placeholder for "default" (when allowed) or mixed values. */
-  const numberBox = (value: number | undefined, opts: { min?: number; max?: number; step?: number; empty?: number; placeholder?: string; title?: string; prop: string }, commit: (v: number) => void) => {
+  const numberBox = (value: number | undefined, opts: { min?: number; max?: number; step?: number | "any"; empty?: number; placeholder?: string; title?: string; prop: string }, commit: (v: number) => void) => {
     const shown = value === undefined || value === opts.empty ? "" : String(value);
     const input = h("input.terrain-sel-num", {
       type: "number", value: shown, min: opts.min, max: opts.max, step: opts.step ?? 1, title: opts.title ?? "",
@@ -297,6 +302,32 @@ export function propsPanel(host: PropsPanelHost): HTMLElement | null {
       case "random":
         rows.push(...randomRows(host, entries, send));
         break;
+      case "tilt":
+        // Doodad Properties' Roll and Pitch, in degrees (stored in radians: doodadtilt.ts).
+        for (const [key, label] of [["roll", "Roll"], ["pitch", "Pitch"]] as const) {
+          rows.push(row(`${label} °`, numberBox(same((e) => { const t = tiltOf(e); return t ? toDegrees(t[key]) : 0; }), { step: "any", prop: key,
+            title: `${label} in degrees: the model turned about its own ${key === "roll" ? "x (front)" : "y (side)"} axis` }, (v) => send({ field: key, value: v }))));
+        }
+        break;
+      case "lights": {
+        // The Lights tab of one doodad: each light of its file (war3map.doo v13 `extras`, doodadtilt.ts).
+        const blocks = (entries[0].extras as number[][]) ?? [];
+        blocks.forEach((b, i) => {
+          const set = (key: LightKey, value: number) => send({ field: "light", index: i, key, value });
+          rows.push(h("div.terrain-sel-sub.muted", {}, blocks.length > 1 ? `Light ${i + 1}` : "Light"));
+          const shadows = h("input", { type: "checkbox", checked: lightValue(b, "shadows") === 1, "data-prop": `light-${i}-shadows`,
+            onchange: () => set("shadows", shadows.checked ? 1 : 0) });
+          const argb = lightValue(b, "color");
+          const hex = `#${(argb & 0xffffff).toString(16).padStart(6, "0")}`;
+          const color = h("input.terrain-prop-color", { type: "color", value: hex, "data-prop": `light-${i}-color`, title: "Color",
+            onchange: () => set("color", ((argb & 0xff000000) | parseInt(color.value.slice(1), 16)) >>> 0) });
+          rows.push(row("Color", color, " ", h("label.terrain-prop-check", {}, shadows, " Casts shadows")));
+          for (const [key, label] of LIGHT_LABELS) {
+            rows.push(row(label, numberBox(lightValue(b, key), { step: "any", prop: `light-${i}-${key}`, title: label }, (v) => set(key, v))));
+          }
+        });
+        break;
+      }
       case "drops":
         // A block of its own higher up in the panel (dropsedit.ts dropsBlock).
         break;

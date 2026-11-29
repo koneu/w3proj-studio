@@ -169,18 +169,26 @@ export function specialCellHeights(positions: ArrayLike<number>, faces: ArrayLik
  *  map goes, one cell diagonal a step at the default sun; the cell is dark when a cell on the way stands as high as the
  *  cell itself plus the sun's rise over the distance (shadowStepRise) or higher. `cliffs`: the cliff tiles' heights
  *  (without them the cliffs are read as ground between their corners). */
-export function terrainShadows(t: Terrain, s: Sun = DEFAULT_SUN, cliffs?: CliffCells): Uint8Array {
-  const { out, rows, row } = terrainShadowRows(t, s, shadowCellHeights(t, cliffs));
-  for (let cy = 0; cy < rows; cy++) row(cy);
+export function terrainShadows(t: Terrain, s: Sun = DEFAULT_SUN, cliffs?: CliffCells, part?: TerrainPart): Uint8Array {
+  const { out, y0, y1, row } = terrainShadowRows(t, s, part?.heights ?? shadowCellHeights(t, cliffs), part);
+  for (let cy = y0; cy <= y1; cy++) row(cy);
   return out;
 }
 
+/** A rectangle of shadow cells, both ends included. */
+export interface CellRect { x0: number; y0: number; x1: number; y1: number }
+
+/** What terrainShadowsInSteps is given: `heights` (shadowCellHeights of the terrain now, so the caller has them for the
+ *  doodads too), and for a part of the map only `base` (its shadows from before, kept outside `area`) and `area`, the
+ *  cells worked out again. */
+export interface TerrainPart { heights: Float32Array; base?: Uint8Array; area?: CellRect }
+
 /** terrainShadows a few rows at a time, for the terrain view (a big map takes a second or two): `pause` is awaited
  *  every few milliseconds of work, and stops the work (rejecting) when it returns false. */
-export async function terrainShadowsInSteps(t: Terrain, s: Sun = DEFAULT_SUN, pause: () => Promise<boolean>, cliffs?: CliffCells): Promise<Uint8Array> {
-  const { out, rows, row } = terrainShadowRows(t, s, shadowCellHeights(t, cliffs));
+export async function terrainShadowsInSteps(t: Terrain, s: Sun = DEFAULT_SUN, pause: () => Promise<boolean>, cliffs?: CliffCells, part?: TerrainPart): Promise<Uint8Array> {
+  const { out, y0, y1, row } = terrainShadowRows(t, s, part?.heights ?? shadowCellHeights(t, cliffs), part);
   let since = performance.now();
-  for (let cy = 0; cy < rows; cy++) {
+  for (let cy = y0; cy <= y1; cy++) {
     row(cy);
     if (performance.now() - since > 8) {
       if (!(await pause())) throw new Error("superseded");
@@ -200,9 +208,11 @@ export function shadowStepRise(s: Sun): number {
   return (80 / 3) * (Math.tan((s.elevation * Math.PI) / 180) / Math.tan(Math.PI / 6));
 }
 
-function terrainShadowRows(t: Terrain, s: Sun, heights: Float32Array): { out: Uint8Array; rows: number; row: (cy: number) => void } {
+function terrainShadowRows(t: Terrain, s: Sun, heights: Float32Array, part?: TerrainPart): { out: Uint8Array; y0: number; y1: number; row: (cy: number) => void } {
   const w = (t.width - 1) * 4, h = (t.height - 1) * 4;
-  const out = new Uint8Array(w * h);
+  const partial = !!(part?.base && part.area);
+  const out = partial ? part!.base!.slice() : new Uint8Array(w * h);
+  const { x0, x1, y0, y1 } = partial ? part!.area! : { x0: 0, x1: w - 1, y0: 0, y1: h - 1 };
   // A step: toward the sun, as long as a cell's diagonal (so one cell diagonal at 225°).
   const az = (s.azimuth * Math.PI) / 180;
   const sx = Math.cos(az) * Math.SQRT2, sy = Math.sin(az) * Math.SQRT2, rise = shadowStepRise(s);
@@ -211,7 +221,8 @@ function terrainShadowRows(t: Terrain, s: Sun, heights: Float32Array): { out: Ui
   let top = -Infinity;
   for (const v of heights) if (v > top) top = v;
   const row = (cy: number) => {
-    for (let cx = 0; cx < w; cx++) {
+    for (let cx = x0; cx <= x1; cx++) {
+      if (partial) out[cy * w + cx] = 0;
       const h0 = heights[cy * w + cx];
       for (let k = 1; h0 + rise * k - 1e-3 <= top; k++) {
         const x = Math.round(cx + sx * k), y = Math.round(cy + sy * k);
@@ -222,7 +233,34 @@ function terrainShadowRows(t: Terrain, s: Sun, heights: Float32Array): { out: Ui
       }
     }
   };
-  return { out, rows: h, row };
+  return { out, y0, y1, row };
+}
+
+/** The smallest rectangle holding the cells where two height maps (shadowCellHeights, `w` cells a row) differ; null
+ *  where they are the same. */
+export function changedCells(before: Float32Array, after: Float32Array, w: number): CellRect | null {
+  let r: CellRect | null = null;
+  for (let i = 0; i < after.length; i++) {
+    if (before[i] === after[i]) continue;
+    const x = i % w, y = (i - x) / w;
+    if (!r) r = { x0: x, x1: x, y0: y, y1: y };
+    else { if (x < r.x0) r.x0 = x; if (x > r.x1) r.x1 = x; if (y < r.y0) r.y0 = y; if (y > r.y1) r.y1 = y; }
+  }
+  return r;
+}
+
+/** The cells whose walk toward the sun (terrainShadows) can pass through `area`: the area itself and what lies away
+ *  from the sun of it as far as a walk goes at most (it ends where the sun's ray is over `top`, from a cell at least as
+ *  high as `bottom`; terrainShadowRows). Cells outside it can't tell that a height inside `area` changed. */
+export function walkReach(area: CellRect, w: number, h: number, s: Sun, top: number, bottom: number): CellRect {
+  const az = (s.azimuth * Math.PI) / 180, sx = Math.cos(az) * Math.SQRT2, sy = Math.sin(az) * Math.SQRT2;
+  const k = Math.max(0, Math.ceil((top - bottom) / shadowStepRise(s))) + 1;
+  // A cell c reaches round(c + step * j) for j up to k: the cells that reach the area are the area less that.
+  const back = (v: number) => Math.ceil(Math.abs(v) * k) + 1;
+  return {
+    x0: Math.max(0, area.x0 - (sx > 0 ? back(sx) : 0) - 1), x1: Math.min(w - 1, area.x1 + (sx < 0 ? back(sx) : 0) + 1),
+    y0: Math.max(0, area.y0 - (sy > 0 ? back(sy) : 0) - 1), y1: Math.min(h - 1, area.y1 + (sy < 0 ? back(sy) : 0) + 1),
+  };
 }
 
 /** Alpha channel of a texture, rows top to bottom. */
@@ -292,6 +330,9 @@ export function shadowMesh(model: Model, alphaOf: (path: string) => AlphaMap | n
 }
 
 /** A placed model: world position (z absolute), radians, per-axis scale. */
+/** How many cells further than its projection a model's shadow is looked for (castShadow). */
+const CAST_MARGIN = 24;
+
 export interface ShadowCaster {
   mesh: ShadowMesh;
   x: number;
@@ -312,7 +353,7 @@ export interface ShadowCaster {
  *  cells off (the editor 341; every surface casting: 53), the same in SD 3 (6 at tan 30°); LastRefuge whole 487 of
  *  11050 (971 with the ground under each corner of the model instead of the cell's, 1216 every surface casting).
  *  Whether a texture hole of an alpha-tested face counts as a surface isn't known: it is left out. */
-export function castShadow(out: Uint8Array, t: Terrain, c: ShadowCaster, s: Sun = DEFAULT_SUN, heights?: Float32Array) {
+export function castShadow(out: Uint8Array, t: Terrain, c: ShadowCaster, s: Sun = DEFAULT_SUN, heights?: Float32Array, clip?: CellRect) {
   const w = (t.width - 1) * 4, h = (t.height - 1) * 4;
   const { positions: pos, faces } = c.mesh;
   const ca = Math.cos(c.angle), sa = Math.sin(c.angle);
@@ -330,9 +371,9 @@ export function castShadow(out: Uint8Array, t: Terrain, c: ShadowCaster, s: Sun 
   if (!(minX <= maxX && minY <= maxY)) return;
   // A cell's line meets that level `(ground - c.z) / slope` away from the sun: the cells looked at reach that much
   // further than the projection: MARGIN cells each way, ground up to about 640 over or under the model's origin.
-  const MARGIN = 24;
-  const bx0 = Math.max(0, Math.floor(minX) - MARGIN), bx1 = Math.min(w - 1, Math.ceil(maxX) + MARGIN);
-  const by0 = Math.max(0, Math.floor(minY) - MARGIN), by1 = Math.min(h - 1, Math.ceil(maxY) + MARGIN);
+  const MARGIN = CAST_MARGIN;
+  const bx0 = Math.max(clip?.x0 ?? 0, Math.floor(minX) - MARGIN), bx1 = Math.min(clip?.x1 ?? w - 1, w - 1, Math.ceil(maxX) + MARGIN);
+  const by0 = Math.max(clip?.y0 ?? 0, Math.floor(minY) - MARGIN), by1 = Math.min(clip?.y1 ?? h - 1, h - 1, Math.ceil(maxY) + MARGIN);
   if (bx0 > bx1 || by0 > by1) return;
   const bw = bx1 - bx0 + 1, n = bw * (by1 - by0 + 1);
   /** Per cell: its ground over c.z, where its line meets c.z's level, the lowest surface on the line over its ground. */
@@ -387,6 +428,24 @@ export function castShadow(out: Uint8Array, t: Terrain, c: ShadowCaster, s: Sun 
       if (z > 1e-3 && z !== Infinity) out[y * w + x] = 0xff;
     }
   }
+}
+
+/** The cells castShadow can darken for a caster (the model's corners projected along the sun, MARGIN cells wider each
+ *  way), null for a model without corners. */
+export function castReach(t: Terrain, c: ShadowCaster, s: Sun = DEFAULT_SUN): CellRect | null {
+  const w = (t.width - 1) * 4, h = (t.height - 1) * 4, pos = c.mesh.positions;
+  const ca = Math.cos(c.angle), sa = Math.sin(c.angle);
+  const az = (s.azimuth * Math.PI) / 180, slope = shadowStepRise(s) / (32 * Math.SQRT2), ux = Math.cos(az), uy = Math.sin(az);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < pos.length / 3; i++) {
+    const lx = pos[i * 3] * c.scale[0], ly = pos[i * 3 + 1] * c.scale[1], lz = pos[i * 3 + 2] * c.scale[2];
+    const wx = c.x + lx * ca - ly * sa, wy = c.y + lx * sa + ly * ca, k = lz / slope;
+    const px = (wx - ux * k - t.offsetX) / 32, py = (wy - uy * k - t.offsetY) / 32;
+    minX = Math.min(minX, px); maxX = Math.max(maxX, px); minY = Math.min(minY, py); maxY = Math.max(maxY, py);
+  }
+  if (!(minX <= maxX && minY <= maxY)) return null;
+  const r = { x0: Math.max(0, Math.floor(minX) - CAST_MARGIN), x1: Math.min(w - 1, Math.ceil(maxX) + CAST_MARGIN), y0: Math.max(0, Math.floor(minY) - CAST_MARGIN), y1: Math.min(h - 1, Math.ceil(maxY) + CAST_MARGIN) };
+  return r.x0 > r.x1 || r.y0 > r.y1 ? null : r;
 }
 
 /** A cell's ground from the corners of its tile (their heights with the layers, without a ramp's lift), over the tile's

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fogAmount, fogColorForBlend, fogOf } from "./fog";
+import { fogAmount, fogColorForBlend, fogOf, particleFog } from "./fog";
 
 const fog = { style: 0, start: 3000, end: 5000, density: 0.5, color: [255, 128, 0, 255] };
 
@@ -84,4 +84,43 @@ test("layers that add or multiply fade to what leaves the picture alone, the oth
   assert.deepEqual(fogColorForBlend(4, c), [0, 0, 0], "add alpha adds nothing");
   assert.deepEqual(fogColorForBlend(5, c), [1, 1, 1], "modulate times one");
   assert.deepEqual(fogColorForBlend(6, c), [0.5, 0.5, 0.5], "modulate 2x times two halves");
+});
+
+test("the 3.0 terrain fog block brings its Max Opacity and Draw Fog Over Sky; a map without it has neither", () => {
+  assert.equal(fogOf({ flags: 0x2000, fog })?.maxOpacity, undefined);
+  assert.equal(fogOf({ flags: 0x2000, fog })?.overSky, undefined);
+  const block = { heightStart: 0, heightEnd: 0, linearStart: 0, linearEnd: 0, maxOpacity: 0.8, drawOverSky: 1 };
+  const f = fogOf({ flags: 0x2000, fog, terrainFog: block })!;
+  assert.equal(f.maxOpacity, 0.8);
+  assert.equal(f.overSky, true);
+  // Any other number than 0 is drawn over the sky too; 0 isn't.
+  assert.equal(fogOf({ flags: 0x2000, fog, terrainFog: { ...block, drawOverSky: 0 } })?.overSky, undefined);
+  assert.equal(fogOf({ flags: 0x2000, fog, terrainFog: { ...block, drawOverSky: 7 } })?.overSky, true);
+  // Max Opacity stays within 0 to 1; a value that isn't a number is left out (no cap).
+  assert.equal(fogOf({ flags: 0x2000, fog, terrainFog: { ...block, maxOpacity: 5 } })?.maxOpacity, 1);
+  assert.equal(fogOf({ flags: 0x2000, fog, terrainFog: { ...block, maxOpacity: -1 } })?.maxOpacity, 0);
+  assert.equal(fogOf({ flags: 0x2000, fog, terrainFog: { ...block, maxOpacity: "f32:0x7fc00000" } })?.maxOpacity, undefined);
+  // The block counts only with the fog on.
+  assert.equal(fogOf({ flags: 0, fog, terrainFog: block }), null);
+});
+
+test("Max Opacity is the most fog there is, at any depth and style", () => {
+  assert.equal(fogAmount({ ...fog, maxOpacity: 0.5 }, 9000), 0.5);
+  assert.equal(fogAmount({ ...fog, maxOpacity: 0.5 }, 4000), 0.25);
+  assert.equal(fogAmount({ ...fog, style: 1, maxOpacity: 0.5 }, 1e9), 0.5);
+  assert.equal(fogAmount({ ...fog, maxOpacity: undefined }, 9000), 1);
+});
+
+test("particles and weather are fogged like models: the map's fog, in the colour that changes nothing for their blend", () => {
+  const f = fogOf({ flags: 0x2000, fog, terrainFog: { maxOpacity: 0.6, drawOverSky: 0 } })!;
+  // Blend and alpha key fade to the fog's colour; additive to black, modulate to white, modulate 2x to grey.
+  for (const filter of [0, 4]) assert.deepEqual(particleFog(f, filter)?.color, f.color);
+  assert.deepEqual(particleFog(f, 1)?.color, [0, 0, 0]);
+  assert.deepEqual(particleFog(f, 2)?.color, [1, 1, 1]);
+  assert.deepEqual(particleFog(f, 3)?.color, [0.5, 0.5, 0.5]);
+  // The rest of the fog goes with it, Max Opacity too.
+  assert.deepEqual([particleFog(f, 0)?.start, particleFog(f, 0)?.end, particleFog(f, 0)?.maxOpacity], [3000, 5000, 0.6]);
+  // No map fog, or a weather the table says is not fogged: none.
+  assert.equal(particleFog(null, 0), null);
+  assert.equal(particleFog(f, 0, false), null);
 });

@@ -3,7 +3,9 @@
 //   node tests/gate.mjs            the commit gate: types, unit and system tests, clippy, UI smoke, web demo
 //   node tests/gate.mjs coverage   the commit gate's tests, measured against tests/coverage-floor.json
 //   node tests/gate.mjs corpus     real maps and the installed game (local only, some minutes)
-//   node tests/gate.mjs batch      commit and corpus in one run (a merge batch: they overlap)
+//   node tests/gate.mjs batch      commit and corpus in one run (a merge batch: they overlap), with the corpus steps and
+//                                  app smoke checks picked from the diff (tests/gate-diff.mjs); a full run is forced by
+//                                  --full, an empty diff or no base, and when the last full one is old (TESTING.md)
 //   node tests/gate.mjs all        all of the above
 //
 //   --serial       one step at a time, in the order of the table (to compare, or to read one log)
@@ -14,6 +16,9 @@
 //   --failed       runs again what failed in the last run (target/gate-last.json): the failed steps, and of a
 //                  failed app smoke part only its failed checks (all in one app). The answer is the last run's
 //                  steps with these results in: GATE_EXIT=0 once all have passed. Says which files changed since.
+//   --plan         (batch) print which steps and smoke checks the diff asks for, and why; run nothing
+//   --full         (batch) run every step and the whole app smoke test, whatever the diff says
+//   --base=<ref>   (batch) the diff is taken from the merge base of HEAD and <ref> (default dev)
 //   --no-queue     don't wait for another gate on this machine (or W3_GATE_QUEUE=0)
 //   --update-floor raise the coverage floors to what was measured
 //
@@ -53,6 +58,9 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Locks, schedule } from "./gate-scheduler.mjs";
 import { assertInTable, checkFloors, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, gamePrefixBusy, installSignalHandlers, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "./gate-lib.mjs";
+import { CORPUS_STEPS, diffSince, fullDue, nextState, plan as planBatch, readState, smokeChoice, writeState } from "./gate-diff.mjs";
+import { pickInCheckout, smokeLinesSince, uncoveredSmokeLines } from "../app/scripts/smoke-pick.mjs";
+import { splitParts } from "../app/scripts/smoke-parts.mjs";
 import { wineserverReport } from "./wineservers.mjs";
 import { gamePath } from "./gamepath.mjs";
 
@@ -282,7 +290,8 @@ const tiers = {
   batch: ["commit", "corpus"],
   all: ["commit", "coverage", "corpus"],
 };
-const tierArg = args.find((a) => !a.startsWith("--"));
+const planOnly = args.includes("--plan");
+const tierArg = args.find((a) => !a.startsWith("--")) ?? (planOnly ? "batch" : undefined);
 // The last run's result (mergeResults): what --failed runs again, and what --only adds to.
 const lastFile = join(repo, "target", "gate-last.json");
 const lastRecord = (() => { try { return JSON.parse(readFileSync(lastFile, "utf8")); } catch { return null; } })();
@@ -328,7 +337,81 @@ if (unknown.length || only?.length === 0) {
   console.error(`--only: no step ${unknown.map((id) => `"${id}"`).join(", ") || "named"}; the steps: ${table.join(", ")}`);
   process.exit(2);
 }
-const chosen = only ? withPrerequisites(steps, only) : steps.filter((s) => tiers[tier].includes(s.tier));
+let chosen = only ? withPrerequisites(steps, only) : steps.filter((s) => tiers[tier].includes(s.tier));
+
+// ---- a batch run's steps, picked from the diff (tests/gate-diff.mjs) -----------------------------------------------
+
+// W3_GATE_FULL_FILE: another file for this clock (to look at a plan without the forced full run, or to keep a test away from the real one).
+const fullFile = process.env.W3_GATE_FULL_FILE ?? join(mainCheckout(), "target", "gate-full-last.json");
+const SMOKE_TIMES = join(app, "scripts", "app-smoke-times.json");
+/** Aims the smoke steps at `groups` (lists of checks, one app each) instead of --part=k/n: only these steps run. */
+function applySmokeGroups(groups) {
+  smokeParts.forEach((s, i) => {
+    if (i >= groups.length) return;
+    s.name = `the real app on the checks the diff touches (part ${i + 1}/${groups.length}: ${groups[i].length} checks)`;
+    s.run = (ctx) => shell(`node scripts/app-smoke.mjs --only=${groups[i].join(",")} --no-build`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_RESULT: smokeResultFile(s.id) } })(ctx);
+  });
+}
+/** The steps a batch run leaves out, and why: { plan, smoke, skipped: {id: reason}, groups, kind, diff }. */
+function selectBatch() {
+  const diff = diffSince(repo, args.find((a) => a.startsWith("--base="))?.slice(7) || "dev");
+  const p = planBatch({ diff, full: args.includes("--full"), due: fullDue(readState(fullFile), Date.now()) });
+  let smoke = { mode: p.smoke, checks: [], why: p.smokeFullWhy };
+  let total = 0;
+  if (p.smoke === "pick") {
+    const lines = diff.files.includes("app/scripts/app-smoke.mjs") ? smokeLinesSince(diff.mergeBase) : [];
+    const picked = pickInCheckout(diff.files, lines);
+    total = picked.all.length;
+    const outside = uncoveredSmokeLines(picked.smoke, lines).slice(0, 3).map((l) => `app-smoke.mjs line ${l} is in no check`);
+    smoke = smokeChoice(p, picked, outside);
+  }
+  const skipped = {};
+  if (!p.corpus) for (const id of CORPUS_STEPS) skipped[id] = "no change to Rust, codecs, parsers, script generation, a corpus baseline or the gate";
+  let groups = null;
+  if (smoke.mode === "none") {
+    for (const s of smokeParts) skipped[s.id] = "no change touches the app";
+    skipped.appbuild = "no app smoke check to run";
+  } else if (smoke.mode === "pick") {
+    let secs = {};
+    try { secs = JSON.parse(readFileSync(SMOKE_TIMES, "utf8")); } catch {}
+    const sum = smoke.checks.reduce((n, c) => n + (Number.isFinite(secs[c]) ? secs[c] : 15), 0);
+    const n = Math.max(1, Math.min(SMOKE_PARTS, Math.ceil(sum / 240)));
+    groups = splitParts(smoke.checks, n, secs).filter((g) => g.length).map((g) => g.map((i) => smoke.checks[i]));
+    for (const s of smokeParts.slice(groups.length)) skipped[s.id] = `${smoke.checks.length} checks fit in ${groups.length} app${groups.length > 1 ? "s" : ""}`;
+  }
+  if (!p.corpus && smoke.mode === "none") skipped.cli = "no step needs the release CLI";
+  const kind = p.full || (p.corpus && smoke.mode === "full") ? "full" : "selected";
+  return { plan: p, smoke, skipped, groups, kind, diff, total };
+}
+/** The plan as lines for the console. */
+function planLines(sel) {
+  const { plan: p, smoke, diff } = sel;
+  const few = (list) => list.slice(0, 3).join("; ") + (list.length > 3 ? ` (+${list.length - 3})` : "");
+  const out = [`gate plan: batch, ${diff.found ? `${diff.files.length} files changed since ${diff.base} (${diff.mergeBase.slice(0, 8)})` : `base ${diff.base} not found`}: ${p.full ? `FULL run (${p.full})` : sel.kind === "full" ? "everything is asked for" : "selected steps"}`];
+  out.push(p.corpus ? `  corpus steps (${CORPUS_STEPS.join(", ")}): run because of ${few(p.corpusWhy)}` : `  corpus steps skipped (${CORPUS_STEPS.join(", ")}): ${Object.values(sel.skipped).find((w) => w.startsWith("no change to Rust"))}`);
+  out.push(smoke.mode === "full" ? `  app smoke: whole, because of ${few(smoke.why)}`
+    : smoke.mode === "pick" ? `  app smoke: ${smoke.checks.length} of ${sel.total} checks in ${sel.groups.length} app${sel.groups.length > 1 ? "s" : ""} (${few(smoke.checks)})`
+    : "  app smoke: skipped, no change touches the app or its checks");
+  out.push("  always: the commit tier (types, unit tests, Rust tests, clippy, UI smoke, demo)");
+  return out;
+}
+let selection = null;
+if (tier === "batch") {
+  selection = selectBatch();
+  for (const line of planLines(selection)) console.log(line);
+  if (planOnly) {
+    console.log("GATE_EXIT=0");
+    process.exit(0);
+  }
+  if (selection.groups) applySmokeGroups(selection.groups);
+  chosen = chosen.filter((s) => !(s.id in selection.skipped));
+} else if (planOnly) {
+  console.error("--plan is for the batch tier");
+  process.exit(2);
+} else if (lastRecord?.selection?.groups && (only || failedMode)) {
+  // A rerun of a part of a selected run: its parts hold the checks the diff picked, not --part=k/n.
+  applySmokeGroups(lastRecord.selection.groups);
+}
 // The `corpus` tier alone also needs nothing from the others; the `commit` tier needs the
 // release CLI for nothing. A step's `after` that isn't part of the tier is simply not waited for.
 const serial = args.includes("--serial");
@@ -480,6 +563,14 @@ console.log(`\n--- gate: ${failedMode ? `again what failed: ${chosen.map((s) => 
 for (const s of chosen) if (!done.has(s.id)) done.set(s.id, { ok: false, seconds: 0 }); // never ran: a failure, not a gap
 const results = table.filter((id) => done.has(id)).map((id) => ({ name: steps.find((s) => s.id === id).name, ...done.get(id) }));
 for (const r of results) console.log(`${r.ok ? "pass" : "FAIL"}  ${String(r.seconds).padStart(4)}s  ${r.name}`);
+if (selection) {
+  const named = (ids) => ids.map((id) => steps.find((s) => s.id === id)?.id ?? id).join(", ");
+  const byWhy = new Map();
+  for (const [id, why] of Object.entries(selection.skipped)) byWhy.set(why, [...(byWhy.get(why) ?? []), id]);
+  for (const [why, ids] of byWhy) console.log(`SKIPPED (not run, not passed)  ${named(ids)}: ${why}`);
+  if (selection.smoke.mode === "pick") console.log(`app smoke: ${selection.smoke.checks.length} of ${selection.total} checks (${selection.smoke.checks.join(", ")})`);
+  console.log(`batch run kind: ${selection.kind}${selection.plan.full ? ` (${selection.plan.full})` : ""}`);
+}
 const failed = results.filter((r) => !r.ok).length;
 const smokeFailed = table.some((id) => id.startsWith("appsmoke") && done.get(id)?.ok === false);
 if (gameBusy && smokeFailed) console.log(`note: the game or Battle.net ran in the game's prefix: if ${PREFIX_CHECKS.join(" or ")} is what failed, close them and run that part again`);
@@ -496,6 +587,13 @@ let code = failed ? 1 : 0;
   }
   const tree = contentTree();
   const record = mergeResults(lastRecord, { tier, fresh: !only, ran, smoke, tree, at: new Date().toISOString() });
+  // Steps a selected batch run left out: recorded as skipped, never as passed (record.steps has only what ran).
+  if (selection) {
+    record.skipped = selection.skipped;
+    record.selection = { kind: selection.kind, base: selection.diff.base, mergeBase: selection.diff.mergeBase ?? null, groups: selection.groups };
+  } else if (record.skipped) {
+    for (const id of Object.keys(ran)) delete record.skipped[id];
+  }
   writeFileSync(lastFile, JSON.stringify(record, null, 2) + "\n");
   if (only) {
     const v = recordVerdict(record);
@@ -508,6 +606,11 @@ let code = failed ? 1 : 0;
     // --failed answers for the whole run; --only keeps its own exit code (its steps).
     if (failedMode) code = v.ok ? 0 : 1;
   }
+}
+if (selection) {
+  // The full-run clock (shared by the worktrees): a full run that passed restarts it, every batch run counts.
+  const sha = spawnSync("git", ["rev-parse", "dev"], { cwd: repo, encoding: "utf8" }).stdout.trim() || null;
+  try { writeState(fullFile, nextState(readState(fullFile), { kind: selection.kind, passed: code === 0, sha, at: new Date().toISOString() })); } catch (e) { console.log(`gate: couldn't write ${fullFile}: ${e.message}`); }
 }
 // Wine servers a run of ours left behind: reported, never killed (the prefix may be the user's).
 for (const line of wineserverReport([repo, mainCheckout()])) console.log(line);
