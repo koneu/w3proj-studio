@@ -15385,8 +15385,10 @@ async function paletteMouse(page, found) {
  *  units on the ground on save): once per skins load, served from the cache (another loader read it), so no more read.
  *  One more texture since HD draws the border's shade over a copy of the picture (renderer.ts drawHdBorder's
  *  copyScene, 349c45f0): one per view and size, as HD water's (measured alone 2026-11-19 by bisecting, branch
- *  fix-reads-once: 117, 143, 141). */
-const GAME_READS_RECORDED = { reads: 117, asked: 144, textures: 141 };
+ *  fix-reads-once: 117, 143, 141). Four more reads and textures since the scene's map names a sky in its
+ *  war3mapExtra.txt (SkyModel=2, feat-lights-fog-sky): FelwoodSky.mdx and its FelwoodSky.dds, and the sky's
+ *  RaysOfLight.dds and Clouds8x8.blp; loaded only for a map that names a sky: 121, 148, 145). */
+const GAME_READS_RECORDED = { reads: 121, asked: 148, textures: 145 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {
