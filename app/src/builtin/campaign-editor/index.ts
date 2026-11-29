@@ -17,7 +17,7 @@ import { joinPath } from "../../lib/paths";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { replaceQuestion, wouldDelete } from "../../lib/syncdeletes";
 import { addChapter, buttonsOf, dropFromMapOrder } from "./chapters";
-import { cleanHold, exportMap, HOLD, removeMap, replaceMap, type CampaignFs, type FileStep } from "./mapfiles";
+import { cleanHold, exportMap, removeMap, replaceMap, type CampaignFs, type FileStep } from "./mapfiles";
 import { readWts, StringTable, writeWts, WtsCutError, wtsCuts } from "../../lib/formats/wts";
 import { h } from "../../workbench/dom";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
@@ -539,12 +539,8 @@ class CampaignView {
       },
       copy: (from, to) => ws.copy(from, to),
       pack: async (dir, output) => { await this.w3.backend.invoke("project_pack", { root: joinPath(root, dir), output }); },
-      listHeld: async () => (await ws.listFolder(HOLD).catch(() => [])).filter((p) => p.includes("/")).map((p) => p.split("/")[0])
-        .filter((n, i, all) => all.indexOf(n) === i),
-      discard: async (p) => {
-        const r = await ws.deleteMany((await ws.listFolder(p)).map((f) => `${p}/${f}`));
-        if (r.error) throw new Error(r.error);
-      },
+      listHeld: () => this.w3.backend.invoke<string[]>("fs_list_held", { root }),
+      discard: async (p) => { await this.w3.backend.invoke("fs_remove_held", { root, path: joinPath(root, p) }); },
     };
   }
   /** Lets go of the removed and replaced maps waiting in build/campaign-maps that no undo or redo step here can bring
