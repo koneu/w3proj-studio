@@ -199,17 +199,42 @@ function listFiles(dir, out = {}) {
   return out;
 }
 
+/** The lines of app-smoke.mjs (now's numbering) that differ from the commit `mb`. */
+export function smokeLinesSince(mb) {
+  const out = execFileSync("git", ["diff", "-U0", mb, "--", SMOKE], { cwd: repo, encoding: "utf8" });
+  const lines = [];
+  for (const m of out.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const start = Number(m[1]), n = m[2] === undefined ? 1 : Number(m[2]);
+    for (let i = 0; i < Math.max(n, 1); i++) lines.push(start + i);
+  }
+  return lines;
+}
+
+/** The changed lines of app-smoke.mjs that no check and no helper of a check holds (constants, the runner): they touch every check. */
+export function uncoveredSmokeLines(smoke, lines) {
+  const fns = topFunctions(smoke), texts = checkTexts(smoke);
+  const covered = new Set([...texts.keys(), ...[...texts.values()].flatMap((t) => t.helpers)]);
+  return lines.filter((line) => { const f = [...fns.values()].find((x) => line >= x.start && line <= x.end); return !f || !covered.has(f.name); });
+}
+
+/** pickChecks over this checkout's app/src and app-smoke.mjs. */
+export function pickInCheckout(changed, smokeLines) {
+  const builtin = join(app, "src", "builtin");
+  const manifests = {};
+  for (const e of readdirSync(builtin)) {
+    const m = join(builtin, e, "extension.json");
+    if (existsSync(m)) manifests[e] = JSON.parse(readFileSync(m, "utf8"));
+  }
+  const smoke = readFileSync(join(repo, SMOKE), "utf8");
+  return { ...pickChecks({ changed, sources: listFiles(join(app, "src")), manifests, smoke, smokeLines }), smoke, all: checkNames(smoke) };
+}
+
 /** What changed since `base`'s merge base, committed or not (untracked files too), and app-smoke.mjs's changed lines. */
 function changedSince(base) {
   const git = (...a) => execFileSync("git", a, { cwd: repo, encoding: "utf8" });
   const mb = git("merge-base", base, "HEAD").trim();
   const files = new Set([...git("diff", "--name-only", mb).split("\n"), ...git("ls-files", "--others", "--exclude-standard").split("\n")].filter(Boolean));
-  const lines = [];
-  for (const m of git("diff", "-U0", mb, "--", SMOKE).matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
-    const start = Number(m[1]), n = m[2] === undefined ? 1 : Number(m[2]);
-    for (let i = 0; i < Math.max(n, 1); i++) lines.push(start + i);
-  }
-  return { files: [...files], lines };
+  return { files: [...files], lines: smokeLinesSince(mb) };
 }
 
 // Run as the command (not when bundled into a test, where import.meta.url is the test file's).
@@ -225,13 +250,7 @@ if (/(^|[\\/])smoke-pick\.mjs$/.test(process.argv[1] ?? "") && import.meta.url =
     const base = args.find((a) => !a.startsWith("--")) ?? "dev";
     ({ files: changed, lines: smokeLines } = changedSince(base));
   }
-  const builtin = join(app, "src", "builtin");
-  const manifests = {};
-  for (const e of readdirSync(builtin)) {
-    const m = join(builtin, e, "extension.json");
-    if (existsSync(m)) manifests[e] = JSON.parse(readFileSync(m, "utf8"));
-  }
-  const r = pickChecks({ changed, sources: listFiles(join(app, "src")), manifests, smoke: readFileSync(join(repo, SMOKE), "utf8"), smokeLines });
+  const r = pickInCheckout(changed, smokeLines);
   for (const b of r.broad) console.log(`broad: ${b}`);
   for (const c of r.checks) console.log(`${c}: ${r.why[c].slice(0, 3).join("; ")}${r.why[c].length > 3 ? ` (+${r.why[c].length - 3})` : ""}`);
   if (!r.checks.length) console.log("no check touches this change");
