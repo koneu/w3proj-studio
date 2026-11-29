@@ -294,16 +294,23 @@ export function regionColors(regions: readonly RegionBox[], width: number, heigh
   return rgba;
 }
 
+/** How far inside the region's own edge the World Editor's black line runs (we-drive, 2026-11-29, region-outline.w3m, SD,
+ *  looks at 900 and 1800 and straight down at 3000: the editor's black line lies 19.5 px (west) and 20.5 px (east)
+ *  inside the region's edge at 1.33 px a unit, 11 px at 0.66, 5 to 6 px at 0.38: 15 to 15.5 units on every side; the
+ *  edge itself shows only as the fill's end, no line). Studio's `we:` camera is not wider: a checker map's cell edges
+ *  sit within 1 px of the editor's at 900 and 3000 (docs/testing/pictures.md). */
+export const REGION_OUTLINE_INSET = 15.5;
+
 /** A region's outline as the World Editor draws it (we-drive, branch region-outline, 2026-11-20, SD, region-outline.w3m,
- *  boxes crossing the playable edge and inside it): a thin black line centred on the region's own edge, over the playable
- *  map and the border alike, of world width (at 1.33 px a unit about 4 px black, at 0.66 px a unit 2 to 3), sharp to its
- *  inside over about 2 units (alpha .14, .48, .94 a pixel apart) and falling off outside over 4.5 units (the pixels'
- *  alpha .91, .83, .72, .46, .2, 0). Loops of the box grown by `d` (negative: shrunk) with black at alpha `a`; the strips
- *  between them are blended across. */
+ *  boxes crossing the playable edge and inside it): a thin black line over the playable map and the border alike, centred
+ *  REGION_OUTLINE_INSET inside the region's edge, of world width (at 1.33 px a unit about 4 px black, at 0.66 px a unit 2
+ *  to 3), sharp to its inside over about 2 units (alpha .14, .48, .94 a pixel apart) and falling off towards the edge
+ *  over 4.5 units (the pixels' alpha .91, .83, .72, .46, .2, 0). Loops of the box grown by `d` (negative: shrunk) with
+ *  black at alpha `a`; the strips between them are blended across. */
 export const REGION_OUTLINE: readonly { d: number; a: number }[] = [
   { d: -3, a: 0 }, { d: -2.2, a: 0.5 }, { d: -1.5, a: 1 }, { d: 1.5, a: 1 },
   { d: 2.25, a: 0.91 }, { d: 3, a: 0.83 }, { d: 3.8, a: 0.72 }, { d: 4.5, a: 0.46 }, { d: 5.3, a: 0.2 }, { d: 6, a: 0 },
-];
+].map((o) => ({ d: o.d - REGION_OUTLINE_INSET, a: o.a }));
 
 /** The triangles (x, y, alpha per corner, flat) of a region's outline, each side cut every `step` units so that a
  *  caller can lay them on the ground. Empty for a box with a non-finite or inverted edge. */

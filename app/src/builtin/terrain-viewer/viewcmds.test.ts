@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gridDefault, boxOf, composeLayers, regionOutline, REGION_OUTLINE, linearToSrgb, srgbToLinear, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, nextGrid, regionColors, toggleGrid, viewOfBox, viewOfMap, type Angle, type Box, type GridSize } from "./viewcmds";
+import { gridDefault, boxOf, composeLayers, regionOutline, REGION_OUTLINE, REGION_OUTLINE_INSET, linearToSrgb, srgbToLinear, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, nextGrid, regionColors, toggleGrid, viewOfBox, viewOfMap, type Angle, type Box, type GridSize } from "./viewcmds";
 import * as viewcmds from "./viewcmds";
 import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 
@@ -233,7 +233,7 @@ test("regionColors: each region filled in its colour, no texel rim, small ones o
   assert.ok(none.every((v) => v === 0));
 });
 
-test("regionOutline: a thin black strip on the box's own edge, in and out of the playable map alike (we-drive, region-outline.w3m)", () => {
+test("regionOutline: a thin black strip 15.5 units inside the box's edge, in and out of the playable map alike (we-drive, region-outline.w3m)", () => {
   const box = { left: -3968, bottom: -640, right: -3200, top: 640 };
   const tri = regionOutline(box, 32);
   assert.ok(tri.length > 0 && tri.length % 9 === 0, "whole triangles of (x, y, alpha)");
@@ -245,14 +245,16 @@ test("regionOutline: a thin black strip on the box's own edge, in and out of the
   assert.equal(Math.min(...xs), box.left - grow); assert.equal(Math.max(...xs), box.right + grow);
   assert.equal(Math.min(...ys), box.bottom - grow); assert.equal(Math.max(...ys), box.top + grow);
   assert.ok(xs.some((x) => x === box.left - shrink), "the inner loop");
-  assert.ok(REGION_OUTLINE.filter((o) => o.a === 1).every((o) => o.d >= -2 && o.d <= 3), "the black part is a few units wide: about 3 px at 1.33 px a unit");
-  assert.ok(grow - REGION_OUTLINE.find((o) => o.a === 1 && o.d > 0)!.d <= 6, "the fall-off outside is a few units");
+  const black = REGION_OUTLINE.filter((o) => o.a === 1).map((o) => o.d + REGION_OUTLINE_INSET);
+  assert.ok(black.every((d) => d >= -2 && d <= 3), "the black part is a few units wide: about 3 px at 1.33 px a unit");
+  assert.ok(Math.abs(REGION_OUTLINE_INSET - 15.5) < 1, "centred 15 to 15.5 units inside the edge (the editor's, measured)");
+  assert.ok(grow - REGION_OUTLINE.find((o) => o.a === 1 && o.d + REGION_OUTLINE_INSET > 0)!.d <= 6, "the fall-off towards the edge is a few units");
   // Along the west edge (the black's outer loop) the strip is cut every 32 units (to lie on the ground).
   const onWest = new Set<number>();
   for (let i = 0; i < tri.length; i += 3) if (tri[i] === box.left - REGION_OUTLINE[3].d) onWest.add(tri[i + 1]);
   assert.ok(onWest.size >= 40, `cut for the ground: ${onWest.size} heights`);
   // Control: the box's inside has nothing (no corner deeper than the thin strip).
-  assert.ok(!xs.some((x, i) => x > box.left + 8 && x < box.right - 8 && ys[i] > box.bottom + 8 && ys[i] < box.top - 8));
+  assert.ok(!xs.some((x, i) => x > box.left + REGION_OUTLINE_INSET + 8 && x < box.right - REGION_OUTLINE_INSET - 8 && ys[i] > box.bottom + REGION_OUTLINE_INSET + 8 && ys[i] < box.top - REGION_OUTLINE_INSET - 8));
 });
 
 test("regionOutline: a box thinner than its strip stays a clean shape; broken or empty boxes give nothing", () => {
