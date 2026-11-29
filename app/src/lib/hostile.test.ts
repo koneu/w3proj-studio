@@ -25,6 +25,9 @@ import { readLightMdl, readLightMdx } from "./model/dnclight";
 import { uploadableLevels } from "./model/gltexture";
 import { parseModel } from "./model/mdl";
 import { parseMdx, renameTextures } from "./model/mdx";
+import { parseEffect } from "./model/popcorn/effect";
+import { PopcornSim } from "./model/popcorn/sim";
+import { miniEffect } from "./model/popcorn/testasm";
 import { parseW3e } from "./terrain/w3e";
 import { parseTriggerData } from "./triggers/triggerdata";
 import { parseWct, parseWtg, writeWtg } from "./triggers/wtg";
@@ -78,6 +81,14 @@ const TARGETS: Record<string, (b: Uint8Array) => unknown> = {
     const m = parseModel(b);
     Math.max(0, ...m.nodes.map((n, i) => (n ? i : 0)));
   },
+  pkb(b) {
+    // A baked PopcornFX effect: read, then run and drawn for half a second as the model viewer does.
+    const sim = new PopcornSim(parseEffect(b), () => 0.5);
+    sim.start();
+    const at = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    for (let i = 0; i < 15; i++) sim.step(1 / 30, at, [0, -500, 300]);
+    sim.quads([0, -500, 300]);
+  },
   light(b) { readLightMdx(b); },
   lightText(b) { readLightMdl(latin1(b)); },
   w3e(b) { parseW3e(b); },
@@ -108,6 +119,7 @@ function targetsOf(name: string): string[] {
   if (["blp", "tga", "dds"].includes(ext)) return ["image"];
   if (ext === "mdx") return name.startsWith("dnc") ? ["light", "mdx"] : ["mdx"];
   if (ext === "mdl") return ["lightText", "mdl"];
+  if (ext === "pkb") return ["pkb"];
   if (ext === "wai") return ["wai"];
   if (ext === "w3e") return ["w3e"];
   if (ext === "wtg") return ["wtg"];
@@ -160,6 +172,7 @@ function madeUpSeeds(): Seed[] {
   wai.set([2, 0, 0, 0, 120, 0], 0);
   add("wai", "empty", wai);
   add("mdx", "textures", mdxSeed());
+  add("pkb", "three layers", miniEffect());
   add("mdl", "model text", text(MDL_SEED));
   add("sound", "wav", wavSeed());
 
