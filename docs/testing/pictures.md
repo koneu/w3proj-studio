@@ -51,7 +51,7 @@ same, and its badge "Game View" stands where the editor's "Game View Settings" n
 both and the same camera (`--look center,2200`), the editor's game view against Studio's `--compare-ready game` was a
 mean absolute difference of 6.7, against `--compare-ready lit` (the regions, pathing, grid and start location drawn)
 24.1. Studio's toggles and keys are checked by app-smoke (`viewModes`).
-| `--look x,y[,distance[,aoa[,fov[,rotation]]]]` | `--camera "we:x,y[,distance…]"` (only angle 304 and field of view 70 are fitted) |
+| `--look x,y[,distance[,aoa[,fov[,rotation]]]]` | `--camera "we:x,y[,distance…]"` (angles of attack 270 to 340, field of view 70: we-camera.mjs FITS; cameras-and-views.md) |
 
 Studio's defaults are lighting on at hour 12 (`terrain.lighting.*` in the terrain viewer's extension.json). On map
 03 at the opening view (HD, both pairs), the mean absolute difference was 17.5 (lit) and 16.5 (unlit) before the

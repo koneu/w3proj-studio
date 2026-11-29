@@ -39,13 +39,30 @@ test("studioCamera: the opening view at the centre is the fitted camera of docs/
   assert.deepEqual([c.x, c.y, c.distance], [1000, 500 - 149, 1369]);
 });
 
+test("studioCamera at other angles of attack: the fitted rows at 270, 320 and 340, blended between (we-camera.mjs FITS)", () => {
+  const at = (aoa) => studioCamera(parseLook(`0,0,1200,${aoa},70,90`));
+  // Rotation 90 looks north: the target lies shift * distance south of the look's, pitch and field of view as fitted.
+  assert.deepEqual(at(270), { x: 0, y: -218.64, distance: 1168.68, pitch: 89.95, yaw: -90, fov: 41.19 });
+  assert.deepEqual(at(340), { x: 0, y: -75.36, distance: 1126.92, pitch: 20.37, yaw: -90, fov: 39.9 });
+  assert.deepEqual(at(304), { x: 0, y: -119.2, distance: 1095.2, pitch: 57.2, yaw: -90, fov: 41.06 });
+  // Between two rows the values are in between, and move steadily with the angle.
+  const mid = at(330);
+  assert.ok(mid.pitch > at(340).pitch && mid.pitch < at(320).pitch);
+  assert.ok(mid.y < at(340).y + 1e-9 && mid.y > at(320).y - 1e-9);
+  assert.ok(at(310).pitch < at(304).pitch && at(310).pitch > at(320).pitch);
+  // The same look at twice the distance is the same fit at twice the size (340 at 2400 fitted: 0.0622 and 0.9417).
+  const far = studioCamera(parseLook("0,0,2400,340,70,90"));
+  assert.ok(Math.abs(far.y / 2400 - at(340).y / 1200) < 1e-4 && Math.abs(far.distance / 2400 - at(340).distance / 1200) < 1e-4);
+});
+
 test("studioCamera turns the fit with the rotation, and refuses an angle or field of view that wasn't fitted", () => {
   // Rotation 0 looks east: the target moves west, towards the eye, and the eye is west (yaw 180).
   const east = studioCamera(parseLook("0,0,3000,304,70,0"));
   assert.deepEqual([east.x, east.y, east.yaw], [-298, 0, -180]);
   const south = studioCamera(parseLook("0,0,3000,304,70,270"));
   assert.deepEqual([south.x, south.y, south.yaw], [0, 298, 90]);
-  assert.throws(() => studioCamera(parseLook("0,0,3000,300")), /only angle of attack 304/);
+  assert.throws(() => studioCamera(parseLook("0,0,3000,350")), /only angles of attack 270 to 340/);
+  assert.throws(() => studioCamera(parseLook("0,0,3000,269")), /only angles of attack 270 to 340/);
   assert.throws(() => studioCamera(parseLook("0,0,3000,304,60")), /field of view 70/);
   assert.throws(() => studioCamera(parseLook("center")), /no target/);
 });

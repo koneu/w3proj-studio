@@ -41,7 +41,7 @@ test("--camera we is the World Editor's opening view at the terrain's centre; we
   assert.equal(cameraOf("we:center,1500", head).y, 64 - 149);
   assert.ok(isWeCamera("we") && isWeCamera("we:1,2") && !isWeCamera("west") && !isWeCamera("game"));
   assert.throws(() => cameraOf("we"), /needs the terrain/);
-  assert.throws(() => cameraOf("we:1,2,3000,300", head), /only angle of attack 304/);
+  assert.throws(() => cameraOf("we:1,2,3000,360", head), /only angles of attack 270 to 340/);
   assert.equal(deg(cameraOf("game").pitch), 56, "the other presets stay");
 });
 

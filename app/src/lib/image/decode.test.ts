@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeImage } from "./index";
+import { ddsSliceCount, decodeDdsSlice, decodeImage } from "./index";
 
 const u32s = (b: Uint8Array, at: number, ...v: number[]) => { const d = new DataView(b.buffer); v.forEach((x, i) => d.setUint32(at + i * 4, x, true)); };
 const magic = (b: Uint8Array, s: string, at = 0) => b.set(new TextEncoder().encode(s), at);
@@ -190,4 +190,47 @@ test("TGA colour-mapped: an index past the colour map is an opaque black pixel, 
   assert.deepEqual(px(decodeImage(b, "a.tga").mip(0), 0), [0, 0, 0, 255]);
   b[24] = 1;
   assert.deepEqual(px(decodeImage(b, "a.tga").mip(0), 0), [6, 5, 4, 255], "control: an index inside the map");
+});
+
+/** A DX10 BC1 file of 4 x 4 pixels with 3 mips and `slices` images (misc 4 = a cube map: 6 per array element), image k a flat colour (k * 20, 0, 0). */
+function dx10(arraySize: number, cube: boolean, slices = arraySize * (cube ? 6 : 1)) {
+  const chain = 8 * 3, b = new Uint8Array(148 + slices * chain);
+  const base = dds(4, "DX10", 0, [0, 0, 0, 0], new Uint8Array(0), 4, 4, 3);
+  b.set(base, 0);
+  u32s(b, 128, 71, 3, cube ? 4 : 0, arraySize, 0);
+  for (let k = 0; k < slices; k++) for (let m = 0; m < 3; m++) {
+    // Colour0 = RGB565 red k * 20 / 255 (5 bits), colour1 the same, all indices 0: a flat colour.
+    const red = Math.round(((k * 20) / 255) * 31) << 11, at = 148 + k * chain + m * 8;
+    b[at] = red & 255; b[at + 1] = red >> 8; b[at + 2] = red & 255; b[at + 3] = red >> 8;
+  }
+  return b;
+}
+
+test("DDS slices: a cube map array's faces are read one by one, each with its own mips", () => {
+  const cubes = dx10(2, true); // two cubes: 12 images
+  assert.equal(ddsSliceCount(cubes), 12);
+  assert.equal(ddsSliceCount(dx10(3, false)), 3);
+  assert.equal(ddsSliceCount(dds(4, "DXT1", 0, [0, 0, 0, 0], new Uint8Array(8), 4, 4)), 1, "a plain file has one");
+  const red = (k: number, mip = 0) => decodeDdsSlice(cubes, k).mip(mip).rgba[0];
+  for (const k of [0, 1, 6, 11]) assert.equal(red(k), Math.round(Math.round(((k * 20) / 255) * 31) * 255 / 31), `slice ${k}`);
+  assert.notEqual(red(6), red(7), "the second cube's faces differ from each other");
+  assert.equal(decodeDdsSlice(cubes, 7).mipCount, 3);
+  assert.equal(decodeDdsSlice(cubes, 7).mip(2).width, 1);
+  // decodeImage keeps reading the first image.
+  assert.equal(decodeImage(cubes).mip(0).rgba[0], 0);
+});
+
+test("DDS slices refuse what isn't there: a slice past the count, a cut-off file, a count the file can't hold, a file that isn't DDS", () => {
+  const cubes = dx10(2, true);
+  assert.throws(() => decodeDdsSlice(cubes, 12), /12 images/);
+  assert.throws(() => decodeDdsSlice(cubes, -1), /images/);
+  assert.throws(() => decodeDdsSlice(cubes, 1.5), /images/);
+  assert.throws(() => decodeDdsSlice(cubes.subarray(0, 148 + 8 * 3 * 7), 11), /truncated/, "cut off after seven images");
+  assert.equal(decodeDdsSlice(cubes.subarray(0, 148 + 8 * 3 * 7), 6).mip(0).width, 4, "control: an image that is there");
+  const huge = dx10(2, true);
+  u32s(huge, 140, 0xffffffff); // an array size no file holds
+  assert.throws(() => decodeDdsSlice(huge, 1_000_000_000), /truncated/);
+  assert.throws(() => decodeDdsSlice(new Uint8Array(200), 0), /not a DDS/);
+  assert.equal(ddsSliceCount(new Uint8Array(10)), 1, "a short file counts one and decodeDdsSlice refuses it");
+  assert.throws(() => decodeDdsSlice(new Uint8Array(10), 0));
 });
