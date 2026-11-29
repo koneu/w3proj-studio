@@ -124,7 +124,8 @@ import { loadFactsData, loadStartGold, typeFacts, type FactsData } from "./typef
 import { propsPanel } from "./propspanel";
 import { dropsBlock, randomItemEntries, type DropsUiHost, type ItemTableInfo } from "./dropsedit";
 import { ITEM_DROPS_DOC, itemDropsEditor, type DropsSource } from "./dropstab";
-import { bulkDrops, itemTablesDiffer, NEUTRAL_HOSTILE } from "./dropsview";
+import { bulkDrops, creepLevel, itemTablesDiffer, NEUTRAL_HOSTILE } from "./dropsview";
+import { campMarks, campStyle } from "./campicons";
 import { beginResize, resizeHistory, settleWithin } from "../../lib/terrain/resizeundo";
 import { withAllSubterrainsOpen } from "../../lib/terrain/openall";
 import { PendingWork } from "../../lib/settle";
@@ -7035,6 +7036,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             // The Region Editor's, unsaved edits included, as the Regions layer draws them.
             regions: async () => [...await regionsNow()],
             iconKind: () => iconKinds(w3),
+            // The creeps (Neutral Hostile units) as they stand now: a hero by its own level, the rest by their type's.
+            camps: async () => {
+              const creeps = units.filter((u) => (u as Placed & { player?: number }).player === NEUTRAL_HOSTILE);
+              const [items, misc] = await Promise.all([factsOf(creeps), w3.game.readText("UI\\MiscData.txt").catch(() => "")]);
+              return campMarks(items.filter((it) => it.facts.kind === "w3u").map(({ entry, facts }) => ({ x: entry.position[0], y: entry.position[1], level: creepLevel(entry, facts) })), campStyle(misc));
+            },
             iconImage: (type) => minimapIconImage(w3, type, rf),
             params: minimapSettings(w3),
           };
