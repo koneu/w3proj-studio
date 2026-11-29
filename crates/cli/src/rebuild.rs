@@ -100,12 +100,19 @@ pub fn run(o: Options) -> Result<ExitCode> {
             no_game = Some(e.to_string());
         }
     }
+    // A split project's recorded game facts (derived::INPUTS_FILE) make pathing and shadows without the game, as the app
+    // made them; the minimap needs the game's terrain textures.
+    let replay = no_game.is_some() && has_inputs(&root)?;
     if let Some(e) = &no_game {
         let reason = format!("the game's data can't be read ({e}); give its folder with --game or W3PROJ_GAME");
-        for p in parts.run.iter().filter(|p| DERIVED_PARTS.contains(&p.as_str())) {
+        let replayed = |p: &str| replay && p != "minimap";
+        for p in parts.run.iter().filter(|p| DERIVED_PARTS.contains(&p.as_str()) && !replayed(p)) {
             println!("kept       {} ({}): {reason}", derived_file(p), what(p));
         }
-        parts.run.retain(|p| !DERIVED_PARTS.contains(&p.as_str()));
+        if parts.run.iter().any(|p| replayed(p)) {
+            println!("note: {reason}; pathing and shadows are made from the game's facts in {}", derived::INPUTS_FILE);
+        }
+        parts.run.retain(|p| !DERIVED_PARTS.contains(&p.as_str()) || replayed(p));
         if parts.run.is_empty() {
             println!("nothing was made: the stored files are kept");
         }
@@ -118,7 +125,7 @@ pub fn run(o: Options) -> Result<ExitCode> {
             settings["game.graphicsMode"] = json!(mode);
         }
         // The host's `force` is about the script only (what of the rest is made is decided here, `due`).
-        let job = json!({ "task": "rebuild", "root": info.root, "parts": parts.run, "force": o.force || o.replace_script, "fullShadows": o.force, "compileVjass": true, "settings": settings });
+        let job = json!({ "task": "rebuild", "root": info.root, "parts": parts.run, "force": o.force || o.replace_script, "fullShadows": o.force, "compileVjass": true, "settings": settings, "replay": replay });
         let report = run_host(&job, &server)?;
         if let Some(e) = report.get("error").and_then(Value::as_str) {
             bail!("the rebuild stopped: {e}");
@@ -168,6 +175,64 @@ pub fn run(o: Options) -> Result<ExitCode> {
         println!("not recorded as up to date ({}): {left} still to be made, `w3proj pack` takes them for outdated", derived::STAMP_FILE);
     }
     Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+/// Whether a split project has the record of the game's facts its pathing and shadows are made from
+/// (`derived::INPUTS_FILE`). One that is there but can't be read counts: the replay says why it can't use it.
+fn has_inputs(root: &Path) -> Result<bool> {
+    if !derived::uses_store(root)? {
+        return Ok(false);
+    }
+    let path = root.join(derived::INPUTS_FILE);
+    path.try_exists().with_context(|| format!("{} can't be looked at", derived::INPUTS_FILE))
+}
+
+/// The derived files of a split project made for `w3proj pack` on a machine without the game (a fresh clone, CI) when
+/// its store lacks them or they don't follow the sources: pathing and shadows from the game's facts the project
+/// recorded (`derived::INPUTS_FILE`), the minimap left as the store has it. With the game there nothing is made here:
+/// the pack refuses as before and `w3proj rebuild` makes them (all of them, with the minimap). `at`: the project's place
+/// in the pack, for the lines printed. Ok: the parts made (written or unchanged); Err: why none could be, or what failed.
+pub fn derived_for_pack(project: &Path, at: &str, game: &str, formats: &[PathBuf]) -> Result<Vec<&'static str>, String> {
+    let server = Server { root: project.to_path_buf(), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: false, jasshelper: None };
+    let Err(e) = server.game.get(game) else {
+        return Err("the game's data can be read: `w3proj rebuild` makes them with it, the minimap too".into());
+    };
+    match has_inputs(project) {
+        Ok(true) => {}
+        Ok(false) => return Err(format!("the game's data can't be read ({e}) and there is no {at}{} to make pathing and shadows from", derived::INPUTS_FILE)),
+        Err(e) => return Err(format!("{e:#}")),
+    }
+    // The whole map, whatever subterrains are chosen to be open (a pack takes them all).
+    w3proj::terrain_open::set_override(Some(w3proj::terrain_open::Choice::All));
+    let made = replay_derived(project, at, game, &server);
+    w3proj::terrain_open::set_override(None);
+    made
+}
+
+/// `derived_for_pack`'s run of the host: pathing and shadows from the record.
+fn replay_derived(project: &Path, at: &str, game: &str, server: &Server) -> Result<Vec<&'static str>, String> {
+    let job = json!({ "task": "rebuild", "root": project.to_string_lossy(), "parts": ["wpm", "shd"], "settings": { "game.installDir": game }, "replay": true });
+    let report = run_host(&job, server).map_err(|e| format!("{e:#}"))?;
+    if let Some(e) = report.get("error").and_then(Value::as_str) {
+        return Err(e.to_string());
+    }
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for r in report["parts"].as_array().into_iter().flatten() {
+        let Some(part) = DERIVED_PARTS.iter().copied().find(|p| r["part"] == *p) else { continue };
+        let status = r["status"].as_str().unwrap_or("?");
+        if status == "written" || status == "unchanged" {
+            println!("made       {at}{} ({}) before packing from {at}{}", derived_file(part), what(part), derived::INPUTS_FILE);
+            done.push(part);
+        } else {
+            failed.push(format!("{} {status}{}", what(part), r["note"].as_str().map(|n| format!(": {n}")).unwrap_or_default()));
+        }
+    }
+    // Not recorded as following the sources: the minimap isn't made.
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
+    }
+    Ok(done)
 }
 
 // ---------------------------------------------------------------- the script, for pack

@@ -16,6 +16,8 @@ import { updateShadows } from "./shadows";
 import { loadPlacedFile } from "./placement";
 import { loadOpenState, mergeOpenPathing, partialMask, type PartialMask } from "../../lib/terrain/openset";
 import type { Placed, loadSkins } from "./objects";
+import { Facts, INPUTS_FILE, isSplit, notRecordedText, saveInputs, type Section } from "./derivedinputs";
+import { factSkins } from "./projectfiles";
 
 export type Skins = Awaited<ReturnType<typeof loadSkins>>;
 
@@ -153,6 +155,21 @@ export interface DeriveSources {
    *  shadows change only where the open ground and doodads did), the minimap and its icons, which need the whole map,
    *  are left as they are, and the record says the files follow part of the map (the backend's derived_sources). */
   partial?: PartialMask | null;
+  /** The game's facts taken from the project's record instead of the game (derivedinputs.ts; `w3proj rebuild` without
+   *  the game). Absent: a split project's are recorded as they are read, and written into the record afterwards. */
+  facts?: Partial<Record<Section, Facts>>;
+}
+
+/** The settings a section's files are made with, which a replay of the record applies (derivedinputs.ts). */
+export const SECTION_SETTINGS: Record<Section, string[]> = {
+  pathing: ["terrain.pathing.deepWater"],
+  shadows: ["terrain.shadows.sunAzimuth", "terrain.shadows.sunElevation", "game.graphicsMode"],
+};
+
+/** Notes the settings `section` is made with in `facts` (recording). */
+function noteSettings(w3: W3Api, facts: Facts | undefined, section: Section) {
+  if (!facts || facts.replaying) return;
+  for (const key of SECTION_SETTINGS[section]) facts.settings[key] = key === "game.graphicsMode" ? graphicsMode(w3) : w3.settings.get(key);
 }
 
 /** Writes pathing, shadows and the minimap as the settings ask; each failure is shown and the others go on. When all
@@ -191,8 +208,15 @@ async function writeDerivedNow(w3: W3Api, s: DeriveSources) {
   const doodads = reach.doodads.length ? [...s.doodads, ...reach.doodads] : s.doodads;
   const baseDoodads = reach.doodads.length ? [...s.baseDoodads, ...reach.doodads] : s.baseDoodads;
   const specials = reach.specials.length ? [...s.specials, ...reach.specials] : s.specials;
+  // A split project's game facts, recorded for a clone without the game (derivedinputs.ts); a section only once its
+  // file was made from them.
+  const facts = s.facts ?? (root && isSplit(w3) ? { pathing: Facts.recording(), shadows: Facts.recording() } : {});
+  const recorded: Partial<Record<Section, Facts>> = {};
   if (cfg<boolean>("pathing.regenerate")) try {
-    const { wpm: made, missing, fellBack } = await buildPathingMap(w3, s.now, doodads, s.read, cfg<number>("pathing.deepWater"), specials);
+    noteSettings(w3, facts.pathing, "pathing");
+    const { wpm: made, missing, fellBack } = await buildPathingMap(w3, s.now, doodads, s.read, cfg<number>("pathing.deepWater"), specials, facts.pathing);
+    if (facts.pathing?.replaying && facts.pathing.missing.size) throw new Error(notRecordedText(facts.pathing));
+    if (facts.pathing && !facts.pathing.replaying) recorded.pathing = facts.pathing;
     await s.filterPathing(made);
     // A partial load: outside the open subterrains the stored cells stay (absent is made whole; unreadable throws).
     const listed = s.partial && w3.workspace.files().some((f) => f.path.toLowerCase() === "map/war3map.wpm");
@@ -215,11 +239,15 @@ async function writeDerivedNow(w3: W3Api, s: DeriveSources) {
     const failedModels = new Set<string>();
     const statsBefore: ShadowStats = { wanted: 0, unreadable: 0, failed: failedModels };
     const statsAfter: ShadowStats = { wanted: 0, unreadable: 0, failed: failedModels };
+    const sf = facts.shadows;
+    noteSettings(w3, sf, "shadows");
+    const { skins, baseOf } = sf ? await factSkins(w3, sf, async () => ({ skins: s.skins, baseOf: s.baseOf })) : s;
     // The special doodads aren't edited: the same for both.
-    const specialCasts = await readSpecialShadows(w3, specials, s.skins, s.read);
-    const before = await predictShadows(s.baseTerrain, baseDoodads, s.skins, s.baseOf, s.read, sun, undefined, () => graphicsMode(w3), statsBefore, specialCasts);
-    const after = await predictShadows(s.now, doodads, s.skins, s.baseOf, s.read, sun, undefined, () => graphicsMode(w3), statsAfter, specialCasts);
-    const verdicts = [shadowVerdict(statsBefore, baseDoodads.length, doodadTypes(s.skins)), shadowVerdict(statsAfter, doodads.length, doodadTypes(s.skins))];
+    const specialCasts = await readSpecialShadows(w3, specials, skins, s.read, sf);
+    const before = await predictShadows(s.baseTerrain, baseDoodads, skins, baseOf, s.read, sun, undefined, () => graphicsMode(w3), statsBefore, specialCasts, sf);
+    const after = await predictShadows(s.now, doodads, skins, baseOf, s.read, sun, undefined, () => graphicsMode(w3), statsAfter, specialCasts, sf);
+    const verdicts = [shadowVerdict(statsBefore, baseDoodads.length, doodadTypes(skins)), shadowVerdict(statsAfter, doodads.length, doodadTypes(skins))];
+    if (sf?.replaying && sf.missing.size) verdicts.push({ write: false, leftOut: 0, problem: notRecordedText(sf) });
     const refused = verdicts.find((v) => !v.write);
     if (refused) {
       // The stored file stays as it is: an update from unreadable models would take the baked doodad shadows out.
@@ -232,6 +260,7 @@ async function writeDerivedNow(w3: W3Api, s: DeriveSources) {
       const shd = updateShadows(stored, before, after);
       if (gone()) return;
       if (!stored || shd.some((v, i) => v !== stored[i])) await w3.workspace.writeBytes("map/war3map.shd", shd);
+      if (sf && !sf.replaying) recorded.shadows = sf;
       const leftOut = statsAfter.unreadable;
       if (leftOut) w3.window.showWarning(`Shadow map: ${leftOut} doodad${leftOut === 1 ? "" : "s"} left out, their models couldn't be read; their shadows weren't updated.`);
     }
@@ -256,6 +285,10 @@ async function writeDerivedNow(w3: W3Api, s: DeriveSources) {
   // Its icons (gold mines, neutral buildings, start locations) follow the placed units;
   // written only when they differ from the stored ones by more than order and rounding.
   if (minimapMode !== "never" && s.units && !gone()) await updateMinimapIcons(w3, s.now, s.units);
+  // Made from part of the map or from unsaved edits: added to the record, not in place of it.
+  if (root && (recorded.pathing || recorded.shadows) && !gone()) {
+    await saveInputs(w3, root, recorded, !!s.partial || !!s.unsaved).catch((e) => w3.window.showWarning(`Couldn't record the game's facts pathing and shadows were made from in ${INPUTS_FILE} (${errorText(e)}): a clone without the game can't make them.`));
+  }
   if (root && sources && !failed && !gone() && w3.workspace.project()?.root === root) {
     await w3.backend.invoke("derived_record", { root, sources }).catch((e) => w3.window.showWarning(`Couldn't record what pathing, shadows and the minimap were made from (${(e as Error).message ?? e}): \`w3proj pack\` may take them for outdated.`));
   }
@@ -263,22 +296,26 @@ async function writeDerivedNow(w3: W3Api, s: DeriveSources) {
 
 /** Calculate Shadows (the World Editor's Calculate Shadows and Save Map): war3map.shd made again in whole from the
  *  project's saved terrain and doodads, not only where edits changed it, with the sun of the settings. `stored` is the
- *  file as it is (null when absent; unreadable is an error: the caller decides about writing over it). */
+ *  file as it is (null when absent; unreadable is an error: the caller decides about writing over it). `facts`: the
+ *  game's facts recorded as they are read (the caller saves them with the file: saveInputs), or replayed from the
+ *  project's record (derivedinputs.ts); a replay that lacks some isn't to be written (`problem` says which). */
 export async function fullShadows(w3: W3Api, opts: {
   terrainPath: string;
   objects: () => Promise<{ skins: Skins; baseOf: (id: string) => string | undefined }>;
   read: (path: string) => Promise<Uint8Array>;
+  facts?: Facts;
 }): Promise<{ shd: Uint8Array; stored: Uint8Array | null; write: boolean; leftOut: number; problem?: string }> {
-  const path = opts.terrainPath;
+  const path = opts.terrainPath, facts = opts.facts;
   const now = parseW3e(await readTerrainBytes(path, { readText: () => w3.workspace.readText(path), readBytes: () => w3.workspace.readBytes(path) }));
   // A doodads file that's there but can't be read stops it: shadows without its trees would be written over good ones.
-  const [dooFile, objects] = await Promise.all([loadPlacedFile(w3, "war3map.doo", "doodads"), opts.objects()]);
+  const [dooFile, objects] = await Promise.all([loadPlacedFile(w3, "war3map.doo", "doodads"), facts ? factSkins(w3, facts, opts.objects) : opts.objects()]);
+  noteSettings(w3, facts, "shadows");
   const cfg = <T,>(key: string) => w3.settings.get<T>(`terrain.${key}`);
   const sun = { azimuth: cfg<number>("shadows.sunAzimuth"), elevation: cfg<number>("shadows.sunElevation") };
   const stats: ShadowStats = { wanted: 0, unreadable: 0 };
-  const specials = await readSpecialShadows(w3, specialsOf(dooFile?.doc), objects.skins, opts.read);
-  const shd = await predictShadows(now, dooFile?.list ?? [], objects.skins, objects.baseOf, opts.read, sun, undefined, () => graphicsMode(w3), stats, specials);
-  const verdict = shadowVerdict(stats, dooFile?.list.length ?? 0, doodadTypes(objects.skins));
+  const specials = await readSpecialShadows(w3, specialsOf(dooFile?.doc), objects.skins, opts.read, facts);
+  const shd = await predictShadows(now, dooFile?.list ?? [], objects.skins, objects.baseOf, opts.read, sun, undefined, () => graphicsMode(w3), stats, specials, facts);
+  const verdict = facts?.replaying && facts.missing.size ? { write: false, leftOut: 0, problem: notRecordedText(facts) } : shadowVerdict(stats, dooFile?.list.length ?? 0, doodadTypes(objects.skins));
   const listed = w3.workspace.files().some((f) => f.path.toLowerCase() === "map/war3map.shd");
   const stored = listed ? await w3.workspace.readBytes("map/war3map.shd") : null;
   return { shd, stored, ...verdict };
@@ -336,6 +373,8 @@ export async function deriveFromProject(w3: W3Api, opts: {
   read: (path: string) => Promise<Uint8Array>;
   groups: TerrainToolGroup[];
   stillOpen: () => boolean;
+  /** writeDerived's: replayed facts instead of the game's. */
+  facts?: Partial<Record<Section, Facts>>;
 }) {
   const path = opts.terrainPath;
   const now = parseW3e(await readTerrainBytes(path, { readText: () => w3.workspace.readText(path), readBytes: () => w3.workspace.readBytes(path) }));
@@ -368,5 +407,6 @@ export async function deriveFromProject(w3: W3Api, opts: {
     // A rebuild follows an edit.
     minimapStale: true,
     stillOpen: opts.stillOpen,
+    facts: opts.facts,
   });
 }

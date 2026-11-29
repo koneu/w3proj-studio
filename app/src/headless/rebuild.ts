@@ -17,7 +17,8 @@ import { headless, type Message } from "./host";
 import type { ExtensionManifest } from "../extensions/api";
 import { TERRAIN_SERVICE, type TerrainToolGroup } from "../extensions/services";
 import { terrainPath } from "../lib/terrain/w3etext";
-import { deriveFromProject, fullShadows, lastRecordedState, updatedShadows } from "../builtin/terrain-viewer/derive";
+import { deriveFromProject, fullShadows, lastRecordedState, SECTION_SETTINGS, updatedShadows } from "../builtin/terrain-viewer/derive";
+import { Facts, INPUTS_FILE, isSplit, readInputs, saveInputs, SECTIONS, type Section } from "../builtin/terrain-viewer/derivedinputs";
 import { readFile, savedObjects } from "../builtin/terrain-viewer/projectfiles";
 import * as pathingExtension from "../builtin/terrain-pathing/index";
 import * as scriptExtension from "../builtin/map-script/index";
@@ -44,6 +45,9 @@ export interface Job {
   compileVjass?: boolean;
   /** Settings that win over the project's and the defaults (the game folder, the graphics mode). */
   settings: Record<string, unknown>;
+  /** Pathing and shadows from the game's facts the project recorded (.w3proj/derived-inputs.json), not from the game
+   *  (`w3proj rebuild` / `pack` without it), with the settings they were recorded with. The minimap isn't recorded. */
+  replay?: boolean;
 }
 
 export interface PartResult {
@@ -106,21 +110,46 @@ export async function rebuild(job: Job): Promise<Report> {
     return { part, files: files.length ? files : [all[0]], status: !ok ? "failed" : differ.length ? "written" : "unchanged", note };
   };
 
-  const terrain = parts.has("wpm") || parts.has("shd") || parts.has("minimap") ? terrainPath(w3.workspace.files().map((f) => f.path)) : null;
+  let terrain = parts.has("wpm") || parts.has("shd") || parts.has("minimap") ? terrainPath(w3.workspace.files().map((f) => f.path)) : null;
   for (const part of (["wpm", "shd", "minimap"] as const).filter((p) => parts.has(p) && !terrain)) {
     results.push({ part, files: [PART_FILES[part][0]], status: "kept", note: "the project has no terrain (map/war3map.w3e or war3map.w3e.txt)" });
   }
+  // Replaying: each part from its section of the record, with the settings it was recorded with; a part whose section
+  // isn't there fails (the minimap isn't recorded: kept).
+  let replayed: Partial<Record<Section, Facts>> | undefined;
+  if (terrain && job.replay) {
+    const { doc, problem } = await readInputs(w3);
+    replayed = {};
+    for (const s of SECTIONS) {
+      const sec = doc?.[s];
+      if (!sec) continue;
+      replayed[s] = Facts.replaying(sec);
+      for (const key of SECTION_SETTINGS[s]) if (key in sec.settings) await h.w3.settings.set(key, sec.settings[key]);
+    }
+    const lacking = (s: Section) => problem ?? (doc ? `${INPUTS_FILE} has no ${s} facts` : `the project has no ${INPUTS_FILE}`);
+    for (const [part, s] of [["wpm", "pathing"], ["shd", "shadows"]] as const) {
+      if (parts.has(part) && !replayed[s]) results.push({ part, files: [PART_FILES[part][0]], status: "failed", note: `${lacking(s)}: made by W3Proj Studio (or \`w3proj rebuild\`) with the game` });
+    }
+    if (parts.has("minimap")) results.push({ part: "minimap", files: [PART_FILES.minimap[0]], status: "kept", note: "the minimap is drawn from the game's terrain textures, which aren't recorded" });
+    if (!replayed.pathing) parts.delete("wpm");
+    if (!replayed.shadows) parts.delete("shd");
+    parts.delete("minimap");
+    if (!parts.has("wpm") && !parts.has("shd")) terrain = null;
+  }
   if (terrain) {
-    const read = (p: string) => readFile(w3, { path: terrain }, p);
+    const read = (p: string) => readFile(w3, { path: terrain! }, p);
     const objects = () => savedObjects(w3);
     if (parts.has("shd")) {
       let shadowsNote: string | undefined;
       try {
         // Updated only where the cells changed since the last record, when its sources are kept (a sync from a map and an
-        // earlier rebuild keep them): the cells the World Editor baked elsewhere stay. Else in whole.
+        // earlier rebuild keep them): the cells the World Editor baked elsewhere stay. Else in whole. Replayed from the
+        // recorded game facts (no game): in whole, as the facts were recorded (derivedinputs.ts).
         let baseWhy: string | undefined;
-        const base = job.fullShadows ? null : await lastRecordedState(w3, job.root).catch((e) => { baseWhy = text(e); return null; });
-        const { shd, stored, write, leftOut, problem } = await (base ? updatedShadows(w3, base, { terrainPath: terrain, objects, read }) : fullShadows(w3, { terrainPath: terrain, objects, read }));
+        const base = job.fullShadows || replayed ? null : await lastRecordedState(w3, job.root).catch((e) => { baseWhy = text(e); return null; });
+        // Made in whole, a split project's game facts are recorded with the file, or replayed.
+        const facts = base ? undefined : replayed ? replayed.shadows : isSplit(w3) ? Facts.recording() : undefined;
+        const { shd, stored, write, leftOut, problem } = await (base ? updatedShadows(w3, base, { terrainPath: terrain, objects, read }) : fullShadows(w3, { terrainPath: terrain, objects, read, facts }));
         shadowsNote = base ? "updated only where the terrain and doodads changed since the last record" : baseWhy ? `made in whole: the last record's sources couldn't be read (${baseWhy})` : undefined;
         // As Calculate Shadows: a result without the doodads' models (the game's data unreadable) would be cliffs only,
         // written over baked shadows. The stored file stays.
@@ -128,6 +157,10 @@ export async function rebuild(job: Job): Promise<Report> {
           results.push({ part: "shd", files: [PART_FILES.shd[0]], status: "kept", note: `${problem}: the stored war3map.shd is kept` });
         } else {
           if (!same(shd, stored)) await w3.workspace.writeBytes("map/war3map.shd", shd);
+          if (facts && !facts.replaying) {
+            await saveInputs(w3, w3.workspace.project()!.root, { shadows: facts }, false)
+              .catch((e) => messages.push({ severity: "warning", text: `${INPUTS_FILE} couldn't be written (${text(e)}): a clone without the game can't make the shadows` }));
+          }
           const warning = leftOut ? `warning: ${leftOut} doodad${leftOut === 1 ? "" : "s"} left out of the shadows, their models couldn't be read` : undefined;
           results.push(await result("shd", true, [shadowsNote, warning].filter(Boolean).join("; ") || undefined));
         }
@@ -144,7 +177,7 @@ export async function rebuild(job: Job): Promise<Report> {
       const from = messages.length;
       let failure: string | undefined;
       try {
-        await deriveFromProject(w3, { terrainPath: terrain, from: { doodads: [] }, objects, read, groups, stillOpen: () => true });
+        await deriveFromProject(w3, { terrainPath: terrain, from: { doodads: [] }, objects, read, groups, stillOpen: () => true, facts: replayed });
       } catch (e) {
         failure = text(e);
       }

@@ -7,6 +7,7 @@ import { cliffRetexture, type CliffList, type CliffType } from "./cliffs";
 import { cliffSlot } from "../../lib/terrain/cliffs";
 import type { Placed, PlacedTextures, Skin } from "./objects";
 import { loadPathingData, type PathImage, type SpecialDoodad } from "./pathmap";
+import type { Facts } from "./derivedinputs";
 
 /** The facing a special doodad stands at: the one its pathing texture is drawn for (pathmap's stamp, 270°). */
 export const SPECIAL_FACING = -Math.PI / 2;
@@ -92,12 +93,13 @@ export function specialTextures(type: Pick<CliffType, "texDir" | "texFile">): Pl
 }
 
 /** The pathing textures of the specials' types, as buildPathingMap reads them (`readFile`: the map's imports, then the
- *  game); a type whose texture can't be read isn't in the result. Their sizes are the footprints. */
+ *  game); a type whose texture can't be read isn't in the result. Their sizes are the footprints. `facts`:
+ *  loadPathingData's. */
 export async function specialFootprints(w3: W3Api, specials: readonly SpecialDoodad[],
-  readFile: (path: string) => Promise<Uint8Array>): Promise<Map<string, PathImage>> {
+  readFile: (path: string) => Promise<Uint8Array>, facts?: Facts): Promise<Map<string, PathImage>> {
   const out = new Map<string, PathImage>();
   if (!specials.length) return out;
-  const data = await loadPathingData(w3, readFile);
+  const data = await loadPathingData(w3, readFile, undefined, facts);
   for (const id of new Set(specials.map((s) => s.id))) {
     const info = data.placedTex(id);
     if (!info?.path || info.dest) continue;

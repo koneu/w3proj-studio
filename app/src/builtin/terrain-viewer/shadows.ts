@@ -241,6 +241,8 @@ export interface ShadowMesh {
   /** Per face: index into `alphaMaps`, or -1 (solid). */
   faceAlpha?: Int16Array;
   alphaMaps?: AlphaMap[];
+  /** The texture each of `alphaMaps` was read from (the recorded facts keep each texture's map once: derivedinputs.ts). */
+  alphaPaths?: string[];
 }
 
 /** Alpha at or above this casts (World Editor alpha test). */
@@ -286,7 +288,7 @@ export function shadowMesh(model: Model, alphaOf: (path: string) => AlphaMap | n
     }
   }
   if (!faces.length) return null;
-  return { positions: new Float32Array(positions), faces: new Uint32Array(faces), uvs: new Float32Array(uvs), faceAlpha: new Int16Array(faceAlpha), alphaMaps };
+  return { positions: new Float32Array(positions), faces: new Uint32Array(faces), uvs: new Float32Array(uvs), faceAlpha: new Int16Array(faceAlpha), alphaMaps, alphaPaths: [...mapIndex.keys()] };
 }
 
 /** A placed model: world position (z absolute), radians, per-axis scale. */
