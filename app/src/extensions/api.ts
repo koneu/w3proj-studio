@@ -370,6 +370,10 @@ export interface W3Api {
     /** Opens the project's remembered tabs again (their editors, order, active tab and viewState), e.g. after
      *  closeAll() for a sync that rewrote the files. Tabs open now stay. */
     restore(): Promise<void>;
+    /** Makes a change of several files done outside the editors the newest action: Undo (Ctrl+Z in any editor, the
+     *  Edit menu) takes it back first, once, until an editor gets a change of its own, `step.live()` says no, another
+     *  step is offered or a project opens. `undo` reports its own failure. Disposing withdraws it. */
+    offerUndo(step: { label: string; live(): boolean; undo(): Promise<unknown> }): Disposable;
   };
   window: {
     showInfo(message: string, ...actions: string[]): Promise<string | undefined>;

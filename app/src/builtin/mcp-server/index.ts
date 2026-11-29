@@ -235,7 +235,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // A guide dropped into the folder by another program shows when the view is shown again.
       shown: () => void showGuides().catch(() => {}),
     }),
-    w3.services.provide<McpEditsService>(MCP_EDITS_SERVICE, { edit: (title, change, follow) => log.edit(title, change, follow) }),
+    w3.services.provide<McpEditsService>(MCP_EDITS_SERVICE, {
+      edit: (title, change, follow) => log.edit(title, change, follow),
+      editRecord: (title, change, follow) => log.editRecord(title, change, follow),
+      newest: () => log.newest(),
+      undoEdit: (id) => log.undo(id),
+    }),
     w3.workspace.onDidChange(() => {
       const now = w3.workspace.project()?.root ?? null;
       if (now !== root) { root = now; log.reset(); }

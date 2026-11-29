@@ -8,6 +8,12 @@ export interface McpEditsService {
    *  else runs between the reads and the write. Resolves false if that changed nothing.
    *  `follow` runs after the edit and after its undo, for files derived from these. */
   edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>): Promise<boolean>;
+  /** Like `edit`, resolving with the edit's id (null: nothing changed), for `undoEdit`. */
+  editRecord?(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>): Promise<number | null>;
+  /** The newest edit's id (the one an undo takes back), null for none. */
+  newest?(): number | null;
+  /** Takes back edit `id` while it is the newest; its title, or null (nothing undone) when another edit is the newest. */
+  undoEdit?(id: number): Promise<string | null>;
 }
 
 export const MCP_EDITS_SERVICE = "w3.mcpEdits";

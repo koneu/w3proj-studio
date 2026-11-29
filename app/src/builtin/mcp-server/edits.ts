@@ -169,6 +169,16 @@ export class EditLog {
 
   /** `change` reads what it needs and gives the new texts. False if nothing changed. */
   edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow): Promise<boolean> {
+    return this.editRecord(title, change, follow).then((id) => id !== null);
+  }
+
+  /** The id of the newest edit that can be undone (undo takes it back first), or null for none. */
+  newest(): number | null {
+    return this.records.at(-1)?.id ?? null;
+  }
+
+  /** Like `edit`; resolves with the edit's id (the group's, in a group), null if nothing changed. */
+  editRecord(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow): Promise<number | null> {
     return this.inTurn(async () => {
       this.refuseBusy("Not changed");
       await this.refuseUnsaved();
@@ -178,7 +188,7 @@ export class EditLog {
         const before = await this.io.read(f.path);
         if (before !== f.text) files.push({ path: f.path, before, after: f.text });
       }
-      if (!files.length) return false;
+      if (!files.length) return null;
       const derivedPaths = this.io.derived?.(files.map((f) => f.path)) ?? [];
       // Work due from an earlier save belongs to the files as they are now, not to this edit.
       if (derivedPaths.length) await this.settle();
@@ -230,15 +240,16 @@ export class EditLog {
         }
       }
       this.onChange();
-      return true;
+      return record.id;
     });
   }
 
-  /** Takes back the newest edit, unless its files changed since. Its title, or null if there's none. */
-  undo(): Promise<string | null> {
+  /** Takes back the newest edit, unless its files changed since. Its title, or null if there's none. `only`: only
+   *  that edit (EditLog.editRecord's id); null, and nothing undone, when another one is the newest now. */
+  undo(only?: number): Promise<string | null> {
     return this.inTurn(async () => {
       const last = this.records.at(-1);
-      if (!last) return null;
+      if (!last || (only !== undefined && last.id !== only)) return null;
       this.refuseBusy("Not undone");
       await this.refuseUnsaved();
       // Undoing closes a group: edits after this one wouldn't belong to anything.

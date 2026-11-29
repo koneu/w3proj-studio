@@ -22386,6 +22386,26 @@ async function niceToHaves(page, found) {
     await settled(page);
     const files1 = snapshot(mapDir);
     for (const [f, h] of files0) if (files1.get(f) !== h) fail(`the undo of Adjust Map String IDs left ${f} changed`);
+    // Ctrl+Z takes it back as well, as the newest action, from inside an editor (EditorService.offerUndo): here the
+    // Trigger Editor, whose own history starts after it. A key, not a command.
+    const again = await run("w3.triggers.adjustStringIds", [[1, 10]]);
+    if (again.e || again.r !== 1) fail(`Adjust Map String IDs again: ${again.e ?? JSON.stringify(again.r)}`);
+    await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+    await until("the trigger tree after Adjust", () => page.evaluate(`!!document.querySelector(".editor-pane:not([hidden]) .trig-tree-rows .trig-label")`), 20000)
+      .catch(() => fail("the Trigger Editor didn't open after Adjust Map String IDs"));
+    await settled(page);
+    if (snapshot(mapDir).get("war3map.wts") === files0.get("war3map.wts")) fail("the second Adjust left war3map.wts as it was (control)");
+    await k.hands.click(".editor-pane:not([hidden]) .trig-tree-rows");
+    await k.hands.chord("Ctrl+Z");
+    const restored = () => { const now = snapshot(mapDir); return [...files0].every(([f, h]) => now.get(f) === h); };
+    await until("Ctrl+Z took Adjust Map String IDs back", async () => restored(), 15000)
+      .catch(() => fail(`Ctrl+Z in the Trigger Editor didn't take Adjust Map String IDs back: ${[...files0].filter(([f, h]) => snapshot(mapDir).get(f) !== h).map(([f]) => f).join(", ")}`));
+    await settled(page);
+    // Once: the next Ctrl+Z is the editor's own again (nothing in it), the files stay.
+    await k.hands.chord("Ctrl+Z");
+    await settled(page);
+    if (!restored()) fail("a second Ctrl+Z after taking Adjust back changed the map's files");
+    await page.evaluate(`w3.editors.closeAll()`);
 
     // ---- Adjust Map String IDs and the languages' tables (_Locales): they follow, their own numbers aren't given away ---
     // A German table (LF, no BOM) with string 1 and a German-only 40, a French one (CRLF) with none of the moved numbers.
