@@ -27,19 +27,43 @@ export const FREE_MARKER_DISTANCE = 384;
  *  from any point on the camera's line of sight; round a point one unit away the view couldn't be moved). */
 export const FREE_LOOK_DISTANCE = 1650;
 
-/** A camera's up direction when the view looks along `f` (unit length) and is rolled by `roll` radians about it. The
- *  unrolled up is the one looking along `f` with the world's Z up (a view straight up or down keeps X's side); a
- *  positive roll turns the picture's top toward the view's left... (Studio's choice: the sign isn't measured). */
-export function rolledAxes(f: readonly [number, number, number], roll: number): { right: [number, number, number]; up: [number, number, number] } {
+/** A camera's right and up directions when the view looks along `f` (unit length), level: the up is the one looking
+ *  along `f` with the world's Z up (a view straight up or down keeps X's side). */
+export function levelAxes(f: readonly [number, number, number]): { right: [number, number, number]; up: [number, number, number] } {
   const len = Math.hypot(f[0], f[1]) || 1;
   const r: [number, number, number] = [f[1] / len, -f[0] / len, 0];
   const u: [number, number, number] = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
-  if (!roll || !Number.isFinite(roll)) return { right: r, up: u };
-  const c = Math.cos(roll), s = Math.sin(roll);
-  return {
-    right: [r[0] * c + u[0] * s, r[1] * c + u[1] * s, r[2] * c + u[2] * s],
-    up: [u[0] * c - r[0] * s, u[1] * c - r[1] * s, u[2] * c - r[2] * s],
-  };
+  return { right: r, up: u };
+}
+
+/**
+ * A camera's roll in the picture (we-drive 2026-11-29, branch feat/we-mouse-parity, flat.w3x, cameras looked through with
+ * roll 0, 30, 90, 180 and 330 from the same place: the start location's ring stood at (591.7, 149.6), (501.5, 173.8),
+ * (409.6, 323.9), (591.3, 500.4) and (682.6, 174.4) of the 1184 x 844 view): the whole picture turns about the point the
+ * camera target shows at (the middle column, row 325: wheelzoom.ts zoomPivotRow), a positive roll turning the picture's
+ * top toward the left (counter-clockwise on screen), a rigid turn within 3 pixels. `x` and `y` are a point of the
+ * unrolled picture in the picture's own units (x right, y up, the view's height 2: what a projection gives divided by
+ * w); `aspect` is width over height, `pivotY` the turning point's y in those units. Returns where the roll puts it.
+ */
+export function rollPoint(x: number, y: number, roll: number, aspect: number, pivotY: number): [number, number] {
+  if (!roll || !Number.isFinite(roll)) return [x, y];
+  const c = Math.cos(roll), s = Math.sin(roll), px = x * aspect, py = y - pivotY;
+  return [(c * px - s * py) / aspect, s * px + c * py + pivotY];
+}
+
+/** The point of the unrolled picture that `roll` has put at (x, y): rollPoint's inverse. */
+export function unrollPoint(x: number, y: number, roll: number, aspect: number, pivotY: number): [number, number] {
+  return rollPoint(x, y, -roll, aspect, pivotY);
+}
+
+/** The matrix (column-major, for clip coordinates: x and y turned with w taken along) that does rollPoint after the projection. */
+export function rollMatrix(roll: number, aspect: number, pivotY: number): Float32Array {
+  const m = new Float32Array(16);
+  const c = Number.isFinite(roll) ? Math.cos(roll) : 1, s = Number.isFinite(roll) ? Math.sin(roll) : 0;
+  m[0] = c; m[4] = -s / aspect; m[12] = (s * pivotY) / aspect;
+  m[1] = s * aspect; m[5] = c; m[13] = pivotY * (1 - c);
+  m[10] = 1; m[15] = 1;
+  return m;
 }
 
 /** The direction a camera looks (unit length), from its rotation and angle of attack in degrees. */
@@ -240,6 +264,11 @@ export class ViewClipping {
   }
   /** One notch of Adjust Clipping: the far clipping by stepFarClip. */
   stepFar(farther: boolean): void { this.clip = { ...this.clip, farZ: stepFarClip(this.clip.farZ, farther) }; }
+  /** A drag of Adjust Clipping (the Ctrl+Shift drag): the far clipping moved by `delta` (negative nearer), kept within FAR_CLIP. */
+  moveFar(delta: number): void {
+    if (!Number.isFinite(delta)) return;
+    this.clip = { ...this.clip, farZ: Math.min(FAR_CLIP.max, Math.max(FAR_CLIP.min, this.clip.farZ + delta)) };
+  }
   /** The clipping a camera made or set from the view takes. */
   current(): ViewClip { return { ...this.clip }; }
 }

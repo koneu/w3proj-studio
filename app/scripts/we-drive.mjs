@@ -80,7 +80,7 @@
 //                       --compare-ready lit (docs/testing/pictures.md, "Comparing pictures")
 //   --compare-ready-unlit  --wait-ready, then game view off and View > Lighting off: the pair of app-drive's
 //                       --compare-ready unlit
-//   --look SPEC         look through a camera: SPEC is x,y[,distance[,aoa[,fov[,rotation]]]] or center[,distance…]
+//   --look SPEC         look through a camera: SPEC is x,y[,distance[,aoa[,fov[,rotation[,roll]]]]] or center[,distance…]
 //                       (the terrain's centre); missing values are the editor's opening camera (3000, 304, 70, 90).
 //                       Every --look of the run becomes a camera object in we-drive's copy of the map before the
 //                       editor starts (unpacked with the release CLI, war3map.w3c.json changed, packed again; the
@@ -104,7 +104,7 @@
 //   --double-click X,Y  the same, twice in a row (a list row's own dialog: Advanced > Adjust Map String IDs)
 //   --drag X,Y:X,Y[@MS] press the left button at the first position, move to the second in 20 steps over MS (400) and
 //                       let go (a box select, a doodad move)
-//   --drag-mod MOD      hold alt, shift or ctrl during the next --drag (e.g. Alt-move on the Select tab)
+//   --drag-mod MOD      hold alt, shift or ctrl (or several: ctrl+shift) during the next --drag (e.g. Alt-move on the Select tab)
 //   --drag-button N     the next --drag uses mouse button 2 (middle) or 3 (right) instead of the left one
 //   --drag-hold MS      the next --drag keeps the pointer still MS with the button down after the press and before the
 //                       release (default 250, DEFAULT_DRAG_HOLD; 0: moves at once, the editor's per-frame reading of the
@@ -559,7 +559,8 @@ export function parseArgs(argv) {
       pendingButton = Number(v);
       steps.splice(i--, 1);
     } else if (step === "--drag-mod") {
-      if (!DRAG_MODS.includes(v)) throw new Error(`--drag-mod wants ${DRAG_MODS.join(", ")}`);
+      // One or more, joined by "+" ("ctrl+shift"): each held from before the press to after the release.
+      if (!v.split("+").every((m) => DRAG_MODS.includes(m)) || new Set(v.split("+")).size !== v.split("+").length) throw new Error(`--drag-mod wants ${DRAG_MODS.join(", ")}, or several joined by + (ctrl+shift)`);
       pendingMod = v;
       steps.splice(i--, 1);
     } else if (step === "--export-options") {
@@ -1821,7 +1822,7 @@ export class Session {
     try { studio = studioCamera(look); } catch { /* not fitted for this angle or field of view */ }
     const camera = studio && Object.entries(studio).map(([k, v]) => `${k}=${v}`).join(",");
     const selected = parked === null ? null : [this.parks[parked].x, this.parks[parked].y];
-    return { row: i, look: { x: look.x, y: look.y, distance: look.distance, aoa: look.aoa, fov: look.fov, rotation: look.rotation }, studioCamera: camera, selectedParkingCamera: selected, viewSettled: still.settled, settledMs: still.ms, changedShare: still.changed ?? null };
+    return { row: i, look: { x: look.x, y: look.y, distance: look.distance, aoa: look.aoa, fov: look.fov, rotation: look.rotation, roll: look.roll }, studioCamera: camera, selectedParkingCamera: selected, viewSettled: still.settled, settledMs: still.ms, changedShare: still.changed ?? null };
   }
 
   async close() {

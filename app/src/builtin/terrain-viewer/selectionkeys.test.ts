@@ -138,17 +138,22 @@ test("keys the webview calls Unidentified (WebKitGTK) go by the physical key (li
   assert.equal(turnKey({ key: "Unidentified", code: "KeyR", ...plain, shiftKey: true }), "ccw");
 });
 
-test("mouse controls by default: the middle button pans, the right turns, Alt and Ctrl with the left move and face", () => {
+test("mouse controls by default: the right button pans, with Ctrl turns, with Shift zooms, with Ctrl+Shift clips; Alt and Ctrl with the left move and face", () => {
   type M = Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }>;
+  const CAMERA = ["translate", "rotate", "zoom", "clip"];
   const control = (button: number, mods: M = {}, selection = true) => {
     const chord = mouseChord({ type: "mousedown", button, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
     const ids = chord ? mouseCommandsFor(bindings, chord, { terrainFocus: true }) : [];
-    return mouseControlOf(ids, (c) => c === "translate" || c === "rotate" || selection);
+    return mouseControlOf(ids, (c) => CAMERA.includes(c) || selection);
   };
-  assert.equal(control(1), "translate");
-  assert.equal(control(1, { ctrlKey: true, shiftKey: true }), "translate", "with modifiers too, as before");
-  assert.equal(control(2), "rotate");
+  // we-drive 2026-11-29 (spec camera-mouse): the right button's drags, the most modifiers named first.
+  assert.equal(control(2), "translate");
   assert.equal(control(2, { ctrlKey: true }), "rotate");
+  assert.equal(control(2, { metaKey: true }), "rotate", "Cmd counts as Ctrl");
+  assert.equal(control(2, { shiftKey: true }), "zoom");
+  assert.equal(control(2, { ctrlKey: true, shiftKey: true }), "clip");
+  // The editor's middle button does nothing to the camera.
+  assert.equal(control(1), null);
   assert.equal(control(0, { altKey: true }), "moveToPointer");
   assert.equal(control(0, { ctrlKey: true }), "rotateToPointer");
   assert.equal(control(0, { metaKey: true }), "rotateToPointer", "Cmd counts as Ctrl");

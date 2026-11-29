@@ -80,7 +80,8 @@ import type { Placed } from "./objects";
 import { PHASES, phasesNamed } from "./animvariety";
 import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
-import { rolledAxes, viewDepthRange } from "../../lib/terrain/cameras";
+import { levelAxes, rollMatrix, rollPoint, unrollPoint, viewDepthRange } from "../../lib/terrain/cameras";
+import { zoomPivotRow } from "./wheelzoom";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
 
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
@@ -740,6 +741,12 @@ const WEATHER_NODES = [new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 
 /** The View toggles' picture. `top`: the part drawn after the water at the border (alpha over). `linear`: `tex` itself is
  *  drawn after the water too, blended in linear light over what is there (LINEAR_OVERLAY_FS). */
 interface ViewLayer { vao: WebGLVertexArrayObject; count: number; pos: WebGLBuffer; tex: WebGLTexture; top?: WebGLTexture; under?: WebGLTexture; linear?: boolean }
+
+/** The y (the view's height 2, up positive) of the point a camera's roll turns the picture about: the camera target's, at zoomPivotRow of a view `cssHeight` high. */
+const rollPivotY = (cssHeight: number): number => {
+  const h = Math.max(1, cssHeight);
+  return 1 - (2 * zoomPivotRow(h)) / h;
+};
 
 export class TerrainRenderer {
   readonly gl: WebGL2RenderingContext;
@@ -1648,19 +1655,15 @@ export class TerrainRenderer {
     ];
   }
 
-  /** The view's up direction (rolled), as lookAt takes it. */
-  private viewUp(): Vec3 {
-    const eye = this.eye();
-    return rolledAxes(norm([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]), this.roll).up;
-  }
-
   /** World-space ray through a canvas point (CSS pixels). Matches render()'s camera. */
   ray(px: number, py: number): { origin: Vec3; dir: Vec3 } {
     const w = Math.max(1, this.canvas.clientWidth), h = Math.max(1, this.canvas.clientHeight);
     const eye = this.eye();
     const f = norm([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
-    const { right: r, up: u } = rolledAxes(f, this.roll);
-    const t = Math.tan(this.fov / 2), nx = ((px / w) * 2 - 1) * t * (w / h), ny = (1 - (py / h) * 2) * t;
+    const { right: r, up: u } = levelAxes(f);
+    // A rolled picture is the level one turned (rollPoint): the point of the level picture that is here.
+    const [x, y] = unrollPoint((px / w) * 2 - 1, 1 - (py / h) * 2, this.roll, w / h, rollPivotY(this.canvas.clientHeight));
+    const t = Math.tan(this.fov / 2), nx = x * t * (w / h), ny = y * t;
     return { origin: eye, dir: norm([f[0] + r[0] * nx + u[0] * ny, f[1] + r[1] * nx + u[1] * ny, f[2] + r[2] * nx + u[2] * ny]) };
   }
 
@@ -1758,12 +1761,12 @@ export class TerrainRenderer {
     const w = Math.max(1, this.canvas.clientWidth), h = Math.max(1, this.canvas.clientHeight);
     const eye = this.eye();
     const f = norm([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
-    const { right: r, up: u } = rolledAxes(f, this.roll);
+    const { right: r, up: u } = levelAxes(f);
     const d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
     const z = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
     if (z <= 0) return null;
     const t = Math.tan(this.fov / 2);
-    const nx = (d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / z / (t * (w / h)), ny = (d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / z / t;
+    const [nx, ny] = rollPoint((d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / z / (t * (w / h)), (d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / z / t, this.roll, w / h, rollPivotY(this.canvas.clientHeight));
     return [((nx + 1) / 2) * w, ((1 - ny) / 2) * h];
   }
 
@@ -1955,10 +1958,12 @@ export class TerrainRenderer {
     const w = this.canvas.clientWidth * devicePixelRatio, h = this.canvas.clientHeight * devicePixelRatio;
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
     const { near, far } = viewDepthRange(this.distance, this.farZ, this.nearZ);
-    const viewProj = mat4.mul(
+    const level = mat4.mul(
       mat4.perspective(this.fov, w / Math.max(1, h), near, far),
-      mat4.lookAt(this.eye(), this.target, this.roll ? this.viewUp() : [0, 0, 1]),
+      mat4.lookAt(this.eye(), this.target, [0, 0, 1]),
     );
+    // A camera's roll turns the finished picture about the camera target's point (rollPoint).
+    const viewProj = this.roll ? mat4.mul(rollMatrix(this.roll, w / Math.max(1, h), rollPivotY(this.canvas.clientHeight)), level) : level;
     const terrainLight = this.drawnLight(this.terrainLight), unitLight = this.drawnLight(this.unitLight);
 
     // Placed objects in view, and (HD's real shadows) those that cast into it, posed before anything is drawn: the

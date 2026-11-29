@@ -24,7 +24,7 @@ import { fromBase64, parseTerrainBackup, toBase64, type TerrainBackup } from "..
 import { OBJECTS_SERVICE, PROBLEMS_SERVICE, type ProblemsService, TERRAIN_SERVICE, type ObjectsService, type TerrainEditorHandle, type TerrainToolGroupInstance, type DefaultCornerState } from "../../extensions/services";
 import { TerrainToolRegistry, type HeightCommands, type ViewCommands, type WholeMapGround } from "./toolhost";
 import { SWITCH_DEFAULTS, switchedOn } from "./switches";
-import { heldPan, wheelPivot, zoomPivotRow, zoomStep } from "./wheelzoom";
+import { heldPan, wheelPivot, zoomBy as zoomByFactor, zoomPivotRow, zoomStep } from "./wheelzoom";
 import { toolWaterRefusal } from "./toollimits";
 import { givenNumber, placedValueProblem } from "./values";
 import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, placedDrawZ, resetFixedHeight, samplesGround, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitLooks, unitSwims } from "./objheights";
@@ -32,7 +32,7 @@ import { fitsSnapped, insetBy, strictlyInside, pasteSkipText, scaledNudge, water
 import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
 import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, regionColors, nextGrid, toggleGrid, viewOfBox, viewOfMap, type Box, type GridSize, type RegionBox } from "./viewcmds";
-import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet } from "./viewmodes";
+import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
@@ -275,7 +275,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** The camera's mouse buttons now, for the hint under the view (the keys are the World Editor's by default). */
   const cameraHelp = () => {
     const drag = (id: string) => { const k = w3.keybindings.labelFor(id); return k ? `${k} drag or ` : ""; };
-    return ` · ${drag(MOUSE_CONTROLS.translate)}arrow keys (Shift: faster): pan · ${drag(MOUSE_CONTROLS.rotate)}Ctrl+Left/Right: rotate · Wheel or Ctrl+Up/Down: zoom`;
+    return ` · ${drag(MOUSE_CONTROLS.translate)}arrow keys (Shift: faster): pan · ${drag(MOUSE_CONTROLS.rotate)}Ctrl+Left/Right: rotate · ${drag(MOUSE_CONTROLS.zoom)}Wheel or Ctrl+Up/Down: zoom · ${drag(MOUSE_CONTROLS.clip)}Ctrl+Wheel: far clipping`;
   };
   const toolGroups = new TerrainToolRegistry(() => w3.commands.execute("w3.terrain.open").then(() => undefined));
   /** The open terrain editor, for tools. */
@@ -6840,12 +6840,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** Moves the target over the ground by screen pixels, in the camera's facing. The view stops at the map's
          *  edges as the World Editor's does (wheelzoom.ts heldPan), whatever Enforce Camera Bounds says: keys, the
          *  mouse and the screen's edge all pan through here. */
-        const pan = (dx: number, dy: number) => {
-          const s = (freeView ? panReach(renderer, groundUnder) : renderer.distance) / Math.max(1, canvas.clientHeight) * 0.9;
-          const cy = Math.cos(renderer.yaw), sy = Math.sin(renderer.yaw);
+        const panBy = (dx: number, dy: number, sx: number, sy: number) => {
+          const cy = Math.cos(renderer.yaw), sn = Math.sin(renderer.yaw);
           // The ground follows the pointer: right = (-sin, cos), forward = (-cos, -sin).
-          renderer.target[0] += (sy * dx - cy * dy) * s;
-          renderer.target[1] += (-cy * dx - sy * dy) * s;
+          renderer.target[0] += (sn * dx * sx - cy * dy * sy);
+          renderer.target[1] += (-cy * dx * sx - sn * dy * sy);
           // Free view looks anywhere, also at the sky: nothing to hold to the map.
           if (!freeView) {
             const pivot = wheelPivot(renderer.ray(canvas.clientWidth / 2, zoomPivotRow(canvas.clientHeight)), renderer.target, renderer.distance * 20);
@@ -6853,8 +6852,22 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
           redraw();
         };
-        /** The camera being dragged with a mouse button (MOUSE_CONTROLS' translate or rotate). */
-        let drag: { x: number; y: number; mode: "translate" | "rotate" } | null = null;
+        const pan = (dx: number, dy: number) => {
+          const s = (freeView ? panReach(renderer, groundUnder) : renderer.distance) / Math.max(1, canvas.clientHeight) * 0.9;
+          panBy(dx, dy, s, s);
+        };
+        /** A zoom by `factor` of the distance (above 1 out), about the same point as the wheel's (zoomStep), within its limits. */
+        const zoomBy = (factor: number) => {
+          if (freeView || !(factor > 0)) return;
+          const next = zoomByFactor({ width: canvas.clientWidth, height: canvas.clientHeight, target: renderer.target, distance: renderer.distance, ray: (x, y) => renderer.ray(x, y) }, factor, 200, maxDistance());
+          renderer.target = next.target;
+          renderer.distance = next.distance;
+          redraw();
+        };
+        /** The camera being dragged with a mouse button (MOUSE_CONTROLS' translate, rotate, zoom or clip). */
+        type CameraDrag = "translate" | "rotate" | "zoom" | "clip";
+        const CAMERA_DRAGS: readonly string[] = ["translate", "rotate", "zoom", "clip"];
+        let drag: { x: number; y: number; mode: CameraDrag } | null = null;
         /** Selected objects being dragged: offsets follow the pointer from `anchor`. */
         let objDrag: { entries: Placed[]; before: Pose[]; anchor: Vec3; moved: boolean; shift?: [number, number] } | null = null;
         const dragObjects = (p: Vec3) => {
@@ -6932,7 +6945,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // What the button is bound to (the World Editor's mouse controls: the middle button pans, the right one turns,
           // Alt and the left button move the selection to the pointer, Ctrl and the left button turn it toward it).
           const ids = w3.keybindings.mouseCommandsFor(e);
-          const control = mouseControlOf(ids, (c) => c === "translate" || c === "rotate" || (editable && !activeGroup && selectedEntries().length > 0));
+          const control = mouseControlOf(ids, (c) => CAMERA_DRAGS.includes(c) || (editable && !activeGroup && selectedEntries().length > 0));
           if (control === "moveToPointer" || control === "rotateToPointer") {
             const g = groundAt(e);
             if (g) {
@@ -6948,7 +6961,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             }
           }
           if (e.button === 1) e.preventDefault();
-          if (control === "translate" || control === "rotate") {
+          if (control === "translate" || control === "rotate" || control === "zoom" || control === "clip") {
             drag = { x: e.clientX, y: e.clientY, mode: control };
             press = null;
             return;
@@ -7098,14 +7111,21 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
           drag.x = e.clientX; drag.y = e.clientY;
           if (drag.mode === "translate") {
-            pan(dx, dy);
+            if (freeView) pan(dx, dy);
+            else { const s = dragPanScale(renderer.distance); panBy(dx, dy, s.across, s.along); }
+          } else if (drag.mode === "zoom") {
+            zoomBy(dragZoomFactor(dy));
+          } else if (drag.mode === "clip") {
+            viewClipping.moveFar(dragClipDelta(dy, renderer.distance));
+            clipChanged();
           } else if (freeView) {
             Object.assign(renderer, lookAround(renderer, -dx * 0.005, dy * 0.005));
           } else {
-            renderer.yaw -= dx * 0.01;
+            const t = dragTurn(dx, dy);
+            renderer.yaw -= t.yaw;
             renderer.roll = 0;
             renderer.nearZ = null;
-            renderer.pitch = Math.max(0.15, Math.min(MAX_PITCH, renderer.pitch + dy * 0.01));
+            renderer.pitch = Math.max(0.15, Math.min(MAX_PITCH, renderer.pitch + t.pitch));
           }
           redraw();
         };

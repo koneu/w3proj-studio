@@ -409,11 +409,11 @@ def drag(d, a, b, button=1, ms=400, steps=20, mod=None, hold=0):
     from Xlib import X
     from Xlib.ext import xtest
     import time
-    modkey = keycode(d, MODS[mod.lower()]) if mod else None
+    modkeys = [keycode(d, MODS[m.lower()]) for m in mod.split("+")] if mod else []
     move(d, *a)
     time.sleep(0.05)
     try:
-        if modkey is not None:
+        for modkey in modkeys:
             xtest.fake_input(d, X.KeyPress, modkey)
             d.sync()
             time.sleep(0.05)
@@ -426,7 +426,7 @@ def drag(d, a, b, button=1, ms=400, steps=20, mod=None, hold=0):
         time.sleep(max(0.05, hold / 1000))
     finally:
         xtest.fake_input(d, X.ButtonRelease, button)
-        if modkey is not None:
+        for modkey in reversed(modkeys):
             xtest.fake_input(d, X.KeyRelease, modkey)
         d.sync()
 
@@ -771,7 +771,7 @@ def main(argv):
         steps = num("--steps", "20")
         hold = max(0, num("--hold", "0"))
         mod = opt("--mod")
-        if mod and mod.lower() not in MODS:
+        if mod and not all(m.lower() in MODS for m in mod.split("+")):
             raise SystemExit("drag: unknown --mod %r (known: %s)" % (mod, ", ".join(sorted(MODS))))
         a = parse_point(arg(0, "X1,Y1 X2,Y2"), "drag")
         b = parse_point(arg(1, "X1,Y1 X2,Y2"), "drag")

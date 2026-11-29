@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFixture } from "../testhelpers/testutil";
-import { CAMERA_FIELDS, CAMERA_RANGES, type CameraField, cameraFieldName, cameraMarkers, DEPTH_OF_FIELD, typedCameraValue, EDITOR_VIEW_CLIP, FAR_CLIP, MARKER_RGB, MARKER_STRIDE, markerHandles, nameDepthOfField, segmentDistance, stepFarClip, targetInCameraBounds, VIEW_OUTSIDE_BOUNDS, ViewClipping, viewDepthRange, rolledAxes, viewInCameraBounds, FREE_LOOK_DISTANCE, FREE_MARKER_DISTANCE, freeCameraAt, lookCamera, markerCamera, sightPoint } from "./cameras";
+import { CAMERA_FIELDS, CAMERA_RANGES, type CameraField, cameraFieldName, cameraMarkers, DEPTH_OF_FIELD, typedCameraValue, EDITOR_VIEW_CLIP, FAR_CLIP, MARKER_RGB, MARKER_STRIDE, markerHandles, nameDepthOfField, segmentDistance, stepFarClip, targetInCameraBounds, VIEW_OUTSIDE_BOUNDS, ViewClipping, viewDepthRange, levelAxes, rollMatrix, rollPoint, unrollPoint, viewInCameraBounds, FREE_LOOK_DISTANCE, FREE_MARKER_DISTANCE, freeCameraAt, lookCamera, markerCamera, sightPoint } from "./cameras";
 
 /** The corners of cameraMarkers' triangles as [x, y, z], their normals and their colours. */
 const part = (data: number[], from: number, to: number) => Array.from({ length: data.length / MARKER_STRIDE }, (_, i) => data.slice(i * MARKER_STRIDE + from, i * MARKER_STRIDE + to));
@@ -365,16 +365,69 @@ test("viewDepthRange: a camera's own near clipping replaces the distance's guess
   for (const bad of [0, -3, NaN, null, undefined]) assert.deepEqual(viewDepthRange(3000, 50000, bad), viewDepthRange(3000, 50000), String(bad));
 });
 
-test("rolledAxes: no roll is the level view, a roll turns right and up about the line of sight", () => {
-  const f: [number, number, number] = [1, 0, 0];
-  const level = rolledAxes(f, 0);
+test("levelAxes: the up direction stands square to the line of sight with Z up, a view straight down keeps X's side", () => {
+  const level = levelAxes([1, 0, 0]);
   assert.deepEqual(level.up.map((v) => Math.round(v * 1e6) / 1e6 + 0), [0, 0, 1]);
-  const q = rolledAxes(f, Math.PI / 2);
-  assert.ok(Math.abs(q.up[2]) < 1e-9 && Math.abs(Math.abs(q.up[1]) - 1) < 1e-9, "a quarter turn lays the up direction sideways");
-  assert.ok(Math.abs(q.right[2] - 1) < 1e-9 || Math.abs(q.right[2] + 1) < 1e-9);
   const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const t = rolledAxes([0.3, 0.5, -0.8].map((v) => v / Math.hypot(0.3, 0.5, 0.8)) as [number, number, number], 0.7);
+  const f = [0.3, 0.5, -0.8].map((v) => v / Math.hypot(0.3, 0.5, 0.8)) as [number, number, number];
+  const t = levelAxes(f);
   assert.ok(Math.abs(dot(t.up, t.right)) < 1e-9);
-  assert.ok(Math.abs(dot(t.up, [0.3, 0.5, -0.8])) < 1e-9, "up stays square to the line of sight");
-  assert.deepEqual(rolledAxes(f, NaN), level, "no number: no roll");
+  assert.ok(Math.abs(dot(t.up, f)) < 1e-9, "up stays square to the line of sight");
+  assert.ok(t.up[2] > 0, "up is up");
+});
+
+// The editor's picture with a roll (we-drive 2026-11-29): the start location's ring, 175.4 px above the point the camera
+// target shows at ((591.5, 325) of the 1184 x 844 view), stood at (501.5, 173.8) with roll 30, (409.6, 323.9) with 90,
+// (591.3, 500.4) with 180 and (682.6, 174.4) with 330 (-30).
+test("rollPoint: a positive roll turns the picture's top to the left about the point the target shows at, as the World Editor's", () => {
+  const W = 1184, H = 844, aspect = W / H, row = 325, pivotY = 1 - (2 * row) / H;
+  const toNdc = (px: number, py: number): [number, number] => [(px / W) * 2 - 1, 1 - (py / H) * 2];
+  const toPx = ([x, y]: [number, number]): [number, number] => [((x + 1) / 2) * W, ((1 - y) / 2) * H];
+  const ring = toNdc(591.7, 149.6);
+  const at = (roll: number) => toPx(rollPoint(ring[0], ring[1], (roll * Math.PI) / 180, aspect, pivotY));
+  for (const [roll, x, y] of [[30, 501.5, 173.8], [90, 409.6, 323.9], [180, 591.3, 500.4], [-30, 682.6, 174.4]] as const) {
+    const [px, py] = at(roll);
+    assert.ok(Math.hypot(px - x, py - y) < 8, `roll ${roll}: (${px.toFixed(1)}, ${py.toFixed(1)}) for the editor's (${x}, ${y})`);
+  }
+  assert.ok(at(30)[0] < 591.7 && at(-30)[0] > 591.7, "positive: to the left");
+  // The point it turns about stays, and no roll changes nothing.
+  const pivot: [number, number] = [0, pivotY];
+  const stays = rollPoint(pivot[0], pivot[1], 1.2, aspect, pivotY);
+  assert.ok(Math.abs(stays[0]) < 1e-12 && Math.abs(stays[1] - pivotY) < 1e-12);
+  assert.deepEqual(rollPoint(0.3, -0.4, 0, aspect, pivotY), [0.3, -0.4]);
+  assert.deepEqual(rollPoint(0.3, -0.4, Number.NaN, aspect, pivotY), [0.3, -0.4], "no number: no roll");
+  // Turning back gives the point.
+  const back = unrollPoint(...rollPoint(0.3, -0.4, 0.7, aspect, pivotY), 0.7, aspect, pivotY);
+  assert.ok(Math.abs(back[0] - 0.3) < 1e-12 && Math.abs(back[1] + 0.4) < 1e-12);
+  // A rigid turn: distances in pixels are kept.
+  const a = toPx(rollPoint(-0.5, 0.2, 0.6, aspect, pivotY)), b = toPx(rollPoint(0.4, -0.7, 0.6, aspect, pivotY));
+  const a0 = toPx([-0.5, 0.2]), b0 = toPx([0.4, -0.7]);
+  assert.ok(Math.abs(Math.hypot(a[0] - b[0], a[1] - b[1]) - Math.hypot(a0[0] - b0[0], a0[1] - b0[1])) < 1e-6);
+});
+
+test("rollMatrix does rollPoint on clip coordinates (x and y over w)", () => {
+  const aspect = 1.4, pivotY = 0.3, roll = 0.8, w = 5;
+  const m = rollMatrix(roll, aspect, pivotY);
+  const x = 0.35, y = -0.2, z = 0.4;
+  const clip = [x * w, y * w, z * w, w];
+  const out = [0, 1, 2, 3].map((r) => m[r] * clip[0] + m[4 + r] * clip[1] + m[8 + r] * clip[2] + m[12 + r] * clip[3]);
+  const [rx, ry] = rollPoint(x, y, roll, aspect, pivotY);
+  assert.ok(Math.abs(out[0] / out[3] - rx) < 1e-5 && Math.abs(out[1] / out[3] - ry) < 1e-5);
+  assert.ok(Math.abs(out[2] - clip[2]) < 1e-6 && Math.abs(out[3] - w) < 1e-6, "depth and w stay");
+  assert.deepEqual([...rollMatrix(0, aspect, pivotY)], [...rollMatrix(Number.NaN, aspect, pivotY)]);
+});
+
+test("ViewClipping.moveFar: a drag of Adjust Clipping adds to the far clipping, kept within 101 and 100000", () => {
+  const clip = new ViewClipping();
+  clip.moveFar(126);
+  assert.equal(clip.current().farZ, 50126);
+  clip.moveFar(-252);
+  assert.equal(clip.current().farZ, 49874);
+  assert.equal(clip.current().nearZ, EDITOR_VIEW_CLIP.nearZ, "the near clipping stays");
+  clip.moveFar(1e9);
+  assert.equal(clip.current().farZ, FAR_CLIP.max);
+  clip.moveFar(-1e9);
+  assert.equal(clip.current().farZ, FAR_CLIP.min);
+  clip.moveFar(Number.NaN);
+  assert.equal(clip.current().farZ, FAR_CLIP.min, "no number, no change");
 });

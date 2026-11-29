@@ -92,11 +92,15 @@ export const KEY_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 
 /** What is done while a mouse button is held over the map (the World Editor's mouse controls in Configure Controls):
- *  their defaults are the terrain view's mouse bindings, the middle button pans, the right one turns the camera, Alt and
- *  the left button take the selection to the pointer, Ctrl and the left button turn it toward the pointer. */
+ *  their defaults are the terrain view's mouse bindings, the World Editor's own (we-drive 2026-11-29, viewmodes.ts
+ *  MOUSE_DRAG): the right button pans, with Ctrl it turns the camera, with Shift it zooms and with Ctrl+Shift it moves
+ *  the far clipping; Alt and the left button take the selection to the pointer, Ctrl and the left button turn it toward
+ *  the pointer. */
 export const MOUSE_CONTROLS = {
   translate: "w3.terrain.camera.translate",
   rotate: "w3.terrain.camera.rotate",
+  zoom: "w3.terrain.camera.zoomDrag",
+  clip: "w3.terrain.camera.clipDrag",
   moveToPointer: "w3.terrain.selection.moveToPointer",
   rotateToPointer: "w3.terrain.selection.rotateToPointer",
 } as const;

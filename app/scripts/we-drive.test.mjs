@@ -134,6 +134,9 @@ test("parseArgs: --drag takes its two positions (and a duration) as one value; -
   assert.deepEqual(parseArgs(["--drag-mod", "alt", "--drag", "1,2:3,4@900", "--drag", "5,6:7,8"]).steps, [["--drag", { from: "1,2", to: "3,4", ms: 900, mod: "alt", hold: H }], ["--drag", { from: "5,6", to: "7,8", ms: 400, hold: H }]]);
   for (const bad of ["1,2", "1,2:3", "1,2:3,4@5", "1,2:3,4@x", "-1,2:3,4", ""]) assert.throws(() => parseArgs(["--drag", bad]), /--drag/, bad);
   assert.throws(() => parseArgs(["--drag-mod", "meta", "--drag", "1,2:3,4"]), /--drag-mod wants/);
+  // Several held together: ctrl+shift (the camera's clipping drag), each once.
+  assert.deepEqual(parseArgs(["--drag-mod", "ctrl+shift", "--drag", "1,2:3,4"]).steps, [["--drag", { from: "1,2", to: "3,4", ms: 400, mod: "ctrl+shift", hold: H }]]);
+  for (const bad of ["ctrl+", "ctrl+ctrl", "ctrl+meta", "+shift"]) assert.throws(() => parseArgs(["--drag-mod", bad, "--drag", "1,2:3,4"]), /--drag-mod wants/, bad);
   // --drag-hold belongs to the next drag only; 0 is the press moved at once.
   assert.deepEqual(parseArgs(["--drag-hold", "0", "--drag-mod", "shift", "--drag", "1,2:3,4", "--drag", "5,6:7,8"]).steps, [["--drag", { from: "1,2", to: "3,4", ms: 400, mod: "shift", hold: 0 }], ["--drag", { from: "5,6", to: "7,8", ms: 400, hold: H }]]);
   assert.deepEqual(parseArgs(["--drag-hold", "600", "--drag", "1,2:3,4"]).steps, [["--drag", { from: "1,2", to: "3,4", ms: 400, hold: 600 }]]);

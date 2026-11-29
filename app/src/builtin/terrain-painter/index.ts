@@ -44,7 +44,7 @@ const SECTIONS: [string, [Tool, string, string][]][] = [
   ["Terrain", [
     ["raise", "Raise", "Raise the ground: a step per click, as the World Editor's (6.4 a Size at the centre), and more while the pointer moves; holding still adds nothing"], ["lower", "Lower", "Lower the ground: a step per click, as the World Editor's, and more while the pointer moves"],
     ["plateau", "Plateau", "Level to the height where the stroke starts"], ["smooth", "Smooth", "Smooth bumps: a step per click, and more while the pointer moves"],
-    ["noise", "Noise", "Roughen the ground: every corner under the brush goes up or down by up to 64 at random, once per click or step of the drag"],
+    ["noise", "Noise", "Roughen the ground (the World Editor's spiky tool): every corner under the brush goes up or down by a random whole step of 0 to 10 times 25.6 stored units, once per click or step of the drag"],
   ]],
 ];
 
