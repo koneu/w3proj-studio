@@ -729,7 +729,8 @@ export const CLIFF_FOOT = { classic: 40, hd: 17 };
  *  a hay cart 0.071, the HD ground 0.088). The shore's waves lie on the border's black water: black. */
 export function edgeMode(b: Pick<ObjectBatch, "group" | "followGround">, tone: Tone): EdgeShade["mode"] {
   if (b.group === "cliffs" || b.followGround) return "pixel";
-  return b.group === "doodads" && tone === 2 ? "object" : "tile";
+  // The ground's foliage (HD only) as the doodads: not measured at the border, it fades there as the ground under it.
+  return (b.group === "doodads" || b.group === "foliage") && tone === 2 ? "object" : "tile";
 }
 
 /** Which of the map's two lights a batch's models take (the unit light: the World Editor's for units; lighting.ts

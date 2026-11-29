@@ -50,7 +50,7 @@ export const foliageLevel = (v: unknown): FoliageLevel => (v === "medium" || v =
 /** Clumps per tile per unit of Density at High. The editor showed 216 grass clumps (blobs of the foliage's difference)
  *  on 1396.5 tiles × density (Adrg, Bdrg and Ldrg patches and six views of a 48x48 Ldrg field), 0.155 ± 0.011 if every
  *  blob is one clump; Studio's grid at 0.155 gave 247 blobs on the same views (321 against the editor's 298 over the
- *  whole pictures), so 0.14 (tests/we-compare/foliage-counts.json). */
+ *  whole pictures), so 0.14 (tests/we-compare/foliage-counts.md). */
 export const FOLIAGE_PER_TILE = 0.14;
 
 /** Tiles per side of a chunk: the renderer culls foliage by chunk. */
