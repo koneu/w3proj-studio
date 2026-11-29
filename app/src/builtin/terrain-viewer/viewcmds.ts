@@ -142,7 +142,7 @@ export function gridDefault(value: unknown): GridSize {
 export function initialViewState(gridSetting: unknown) {
   return {
     grid: gridDefault(gridSetting), naval: false, heights: false, cameras: false, pathing: false, regions: false, lightRanges: false, cameraBounds: true, info: true, subterrains: false, acquireRanges: false,
-    terrain: "textured" as TerrainLook, doodads: true, units: true, water: true, blight: true, cliffs: true, effects: true,
+    terrain: "textured" as TerrainLook, foliage: true, doodads: true, units: true, water: true, blight: true, cliffs: true, effects: true,
   };
 }
 /** Distance between grid lines: small is the pathing cell, medium the tile, large four tiles. */

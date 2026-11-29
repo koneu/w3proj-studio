@@ -15,6 +15,7 @@ an older one only where it says so ("earlier: ...").
 | [pictures.md](pictures.md) | Comparing the editor's and Studio's pictures: method and the picture-parity measurements |
 | [cameras-and-views.md](cameras-and-views.md) | Camera bounds, the default camera, projection for clicks, camera objects, zoom, the View menu |
 | [terrain-and-water.md](terrain-and-water.md) | Ramps, cliffs, brushes, map size, water (classic and HD), the border, noise, regions |
+| [foliage.md](foliage.md) | HD ground foliage (View > Foliage): the table, the editor's levels, amount and placement, what Studio draws and what differs |
 | [minimaps.md](minimaps.md) | Export Minimap and the saved minimap |
 | [lighting-and-shadows.md](lighting-and-shadows.md) | Time of day, light ranges, Calculate Shadows, HD shadows, the game view's light |
 | [doodads-and-units.md](doodads-and-units.md) | Dragging, picking, pasting, rules on load, fences and footprints, camps, unit properties |
