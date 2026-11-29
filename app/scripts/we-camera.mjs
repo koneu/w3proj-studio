@@ -36,6 +36,33 @@ export const WE_OPENING = Object.freeze({ distance: 3000, aoa: 304, fov: 70, rot
  */
 const FIT = Object.freeze({ aoa: 304, fov: 70, shift: 298 / 3000, scale: 2738 / 3000, pitch: 57.2, fovStudio: 41.06 });
 
+/**
+ * The same fit at other angles of attack (field of view 70 still): a flat map of 512-unit checker cells (tests/fixtures/
+ * we-specs/make-camera-checker.mjs) shot in the editor's game view at distance 1200 and fitted by moving Studio's four camera values
+ * until the 8-pixel-blurred pictures differed least (app-drive's stand-in, mean absolute difference 5.0 to 5.4 of 255 at
+ * 320 and 340, 8.4 at 270 where the grass fringe differs more; 304's own is 5.7). Angle of attack 340 at distance 2400
+ * gave the same shift and scale (0.0622 and 0.9417 against 0.0628 and 0.9391). Between the rows the values are
+ * interpolated by the angle: held out, 330 gave 5.3, 290 8.2 and 280 at distance 800 8.5 (docs/testing/cameras-and-views.md).
+ * No row is the editor's eye: the editor's view is off-centre, and no pinhole with the eye at the distance along the
+ * axis (any focal length, principal row, eye height) came within 9 px of the four fits, so these are only fitted.
+ */
+const FITS = Object.freeze([
+  { aoa: 270, shift: 0.1822, scale: 0.9739, pitch: 89.95, fovStudio: 41.19 },
+  FIT,
+  { aoa: 320, shift: 0.0763, scale: 0.9317, pitch: 40.83, fovStudio: 40.21 },
+  { aoa: 340, shift: 0.0628, scale: 0.9391, pitch: 20.37, fovStudio: 39.9 },
+]);
+
+/** The fitted values for an angle of attack: a row, or the rows either side of it blended. null outside the fitted 270 to 340. */
+function fitFor(aoa) {
+  if (!(aoa >= FITS[0].aoa && aoa <= FITS[FITS.length - 1].aoa)) return null;
+  const at = FITS.findIndex((f) => aoa <= f.aoa);
+  const hi = FITS[at], lo = FITS[Math.max(0, at - 1)];
+  const t = hi.aoa === lo.aoa ? 0 : (aoa - lo.aoa) / (hi.aoa - lo.aoa);
+  const mix = (k) => lo[k] + (hi[k] - lo[k]) * t;
+  return { shift: mix("shift"), scale: mix("scale"), pitch: mix("pitch"), fovStudio: mix("fovStudio") };
+}
+
 const names = ["distance", "aoa", "fov", "rotation", "roll"];
 
 /** Parses a look; throws on anything else (an unknown word, a value that isn't a number, too many values). */
@@ -85,30 +112,31 @@ export function resolveLook(look, head) {
 
 /**
  * Studio's camera (app-drive's --camera keys: x, y, distance, pitch, yaw, fov in degrees, fov vertical) showing what
- * the editor's view shows for this look, at the view's aspect (WE_VIEW). Only angle of attack 304 and field of view 70
- * are fitted; another angle or field of view throws rather than guess. The rotation turns the fit around the target
+ * the editor's view shows for this look, at the view's aspect (WE_VIEW). Only angles of attack 270 to 340 and field of view 70
+ * are fitted (FITS); another angle or field of view throws rather than guess. The rotation turns the fit around the target
  * (yaw = rotation + 180, as Studio's camera preview has it; the fit was made at rotation 90).
  */
 export function studioCamera(look) {
   if (look.x === null || look.y === null) throw new Error("the look has no target (resolve the centre first)");
-  if (look.aoa !== FIT.aoa || look.fov !== FIT.fov) {
-    throw new Error(`only angle of attack ${FIT.aoa} and field of view ${FIT.fov} are fitted to Studio's camera (got ${look.aoa}, ${look.fov})`);
+  const fit = fitFor(look.aoa);
+  if (!fit || look.fov !== FIT.fov) {
+    throw new Error(`only angles of attack ${FITS[0].aoa} to ${FITS[FITS.length - 1].aoa} and field of view ${FIT.fov} are fitted to Studio's camera (got ${look.aoa}, ${look.fov})`);
   }
   const r = (look.rotation * Math.PI) / 180;
   const d = look.distance;
   let yaw = ((look.rotation + 180) % 360 + 360) % 360;
   if (yaw >= 180) yaw -= 360;
   return {
-    x: round(look.x - FIT.shift * d * Math.cos(r)),
-    y: round(look.y - FIT.shift * d * Math.sin(r)),
-    distance: round(FIT.scale * d),
-    pitch: FIT.pitch,
+    x: round(look.x - fit.shift * d * Math.cos(r)),
+    y: round(look.y - fit.shift * d * Math.sin(r)),
+    distance: round(fit.scale * d),
+    pitch: round(fit.pitch),
     yaw: round(yaw),
-    fov: FIT.fovStudio,
+    fov: round(fit.fovStudio),
   };
 }
 
-const round = (v) => Math.round(v * 1000) / 1000;
+const round = (v) => Math.round(v * 1000) / 1000 + 0; // + 0: never -0
 
 /** The name of the camera object for the look in row `i` (sorts before names a map usually has). */
 export const lookName = (i) => `00 we-drive look ${String(i + 1).padStart(2, "0")}`;

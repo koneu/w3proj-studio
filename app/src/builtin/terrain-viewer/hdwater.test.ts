@@ -376,7 +376,7 @@ test("Outland's water hides its red bed as water 28 deeper would (HD_DEPTH_EXTRA
   // whose 128, 160 and 200 bands are 25.6, 57.6 and 97.6 deep under Outland's surface; straight down
   // (`--look 0,Y,1200,270,70,90`, rows 300 to 544 and columns 300 to 884) and through 304 (`--look 0,Y,1200,304,70,90`,
   // rows 380 to 480 and columns 200 to 1000); the dry nv-O's 80.4, 21.7, 0 for the bed. Red only: green and blue are
-  // the environment map's faces (lowprio-features), which HD_SKY_FLAT doesn't draw.
+  // the environment map's faces (features.md), which HD_SKY_FLAT doesn't draw.
   const bed = [80.4, 21.7, 0], down = [0, 0, -1], a = (34 * Math.PI) / 180, slanted = [0, Math.sin(a), -Math.cos(a)];
   const cases: [number, number[], number][] = [
     [25.6, down, 51.7], [57.6, down, 34.0], [97.6, down, 22.3], [25.6, slanted, 46.9], [57.6, slanted, 28.3], [97.6, slanted, 23.7],

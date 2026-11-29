@@ -177,7 +177,7 @@ in vec3 aPos; in vec2 aUv; in vec4 aColor;
 uniform mat4 uViewProj;
 out vec2 vUv; out vec4 vColor;
 ${FOG_VS}
-void main() { vUv = aUv; vColor = aColor; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; }`;
+void main() { vUv = aUv; vColor = aColor; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
 const FS = `#version 300 es
 precision mediump float;
 in vec2 vUv; in vec4 vColor;

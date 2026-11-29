@@ -394,9 +394,14 @@ export function layoutEditor(w3: W3Api, el: HTMLElement, ops: LayoutOps, onState
     ctx.fillStyle = "#ffffff";
     ctx.shadowColor = "#000";
     ctx.shadowBlur = 3;
+    // A dark outline under the white, so the text reads over the bright pathing colours too.
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+    ctx.strokeText(label, ax + 6, ay + 16, w - 10);
     ctx.fillText(label, ax + 6, ay + 16, w - 10);
     ctx.font = "11px sans-serif";
-    lines.forEach((t, i) => { if (30 + i * 14 < hh) ctx.fillText(t, ax + 6, ay + 30 + i * 14, w - 10); });
+    lines.forEach((t, i) => { if (30 + i * 14 < hh) { ctx.strokeText(t, ax + 6, ay + 30 + i * 14, w - 10); ctx.fillText(t, ax + 6, ay + 30 + i * 14, w - 10); } });
     ctx.shadowBlur = 0;
   }
 

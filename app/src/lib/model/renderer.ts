@@ -113,6 +113,13 @@ export function sample(track: Track | undefined, clock: Clock, globalSeqs: numbe
   return sampleInto(track, clock, globalSeqs, fallback, []);
 }
 
+/** sample() for a layer's alpha and texture animation: where none of the track's keys lies in the sequence, the game
+ *  shows the track's first key (DefendCaster's shockwave in "Nothing"), not the static value. */
+export function sampleHeld(track: Track | undefined, clock: Clock, globalSeqs: number[], fallback: number[]): number[] {
+  const v = sampleInto(track, clock, globalSeqs, fallback, []);
+  return v === fallback && track && track.times.length > 0 ? keyInto(track.values, track.size, 0, []) : v;
+}
+
 /** sample(), with the value written into `out` (made `size` long) instead of a new array: `out`, or
  *  `fallback` itself when the track has no key inside the interval. For poses, which sample thousands
  *  of tracks a frame. */
@@ -201,9 +208,9 @@ const IDENTITY3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
  *  about the texture's centre, then moved; identity without an animation. */
 export function textureMatrix(anim: TextureAnim | undefined, clock: Clock, globalSeqs: number[]): Float32Array {
   if (!anim) return IDENTITY3;
-  const [tx, ty] = sample(anim.translation, clock, globalSeqs, [0, 0, 0]);
-  const q = sample(anim.rotation, clock, globalSeqs, [0, 0, 0, 1]);
-  const [sx, sy] = sample(anim.scaling, clock, globalSeqs, [1, 1, 1]);
+  const [tx, ty] = sampleHeld(anim.translation, clock, globalSeqs, [0, 0, 0]);
+  const q = sampleHeld(anim.rotation, clock, globalSeqs, [0, 0, 0, 1]);
+  const [sx, sy] = sampleHeld(anim.scaling, clock, globalSeqs, [1, 1, 1]);
   // Only the turn about Z applies to a 2D texture.
   const angle = 2 * Math.atan2(q[2], q[3]);
   const c = Math.cos(angle), s = Math.sin(angle);
@@ -439,6 +446,7 @@ void main() {
   vEdge = instanceEdge();
   gl_Position = uViewProj * world;
   vFogDepth = gl_Position.w;
+  vFogZ = world.z;
 }`;
 
 const FS = `#version 300 es
@@ -1102,7 +1110,7 @@ export class ModelGpu {
       if (!mat) continue;
       const color = this.geoColor.get(g.geosetId) ?? [1, 1, 1];
       for (const layer of mat.layers) {
-        const alpha = sample(layer.alphaTrack, clock, m.globalSequences, [layer.alpha])[0] * (this.geoAlpha.get(g.geosetId) ?? 1);
+        const alpha = sampleHeld(layer.alphaTrack, clock, m.globalSequences, [layer.alpha])[0] * (this.geoAlpha.get(g.geosetId) ?? 1);
         const texIndex = layer.textureTrack ? sample(layer.textureTrack, clock, m.globalSequences, [layer.textureIds[0]])[0] : layer.textureIds[0];
         const texMatrix = textureMatrix(m.textureAnims[layer.textureAnimId], clock, m.globalSequences);
         this.draws.push({ g, layer, prio: mat.priorityPlane, blended: layer.filterMode >= 2, mode: layer.filterMode, alpha, texIndex, color, texMatrix });

@@ -14,7 +14,7 @@ export interface WeatherEffect {
   texture: string;
   /** How high above the ground it starts. */
   height: number;
-  /** Particles alive at once over GAME_VIEW. */
+  /** The row's particles; WEATHER_DENSITY of them are alive at once over GAME_VIEW. */
   particles: number;
   /** Which way it flies, as the world's +Z tilted, and how far sideways over its life. */
   tilt: Mat4;
@@ -30,6 +30,10 @@ const named = (v: string | undefined): string => { const t = (v ?? "").trim(); r
 
 /** The ground a game camera sees, which a row's particle count is taken to fill. */
 export const GAME_VIEW = 2400;
+/** How much of a row's `particles` is alive at once over a game view: a quarter. Measured with RLhr (1800 particles) in
+ *  a region of 1408 by 1408 seen from 1650 (we-drive, 2026-11-20, docs/testing/branch-rounds.md): the editor draws a
+ *  fourth of the streaks Studio drew with the full count. */
+export const WEATHER_DENSITY = 0.25;
 /** The most particles of one weather, on a big region or from far away. */
 export const MOST_PARTICLES = 6000;
 
@@ -80,7 +84,7 @@ export function placeWeather(w: WeatherEffect, box: WeatherBox, z: number): Mat4
   const e = w.model.particleEmitters2[0];
   e.width = box.right - box.left;
   e.length = box.top - box.bottom;
-  const alive = Math.min(MOST_PARTICLES, (w.particles * e.width * e.length) / (GAME_VIEW * GAME_VIEW));
+  const alive = Math.min(MOST_PARTICLES, (w.particles * WEATHER_DENSITY * e.width * e.length) / (GAME_VIEW * GAME_VIEW));
   e.emissionRate = alive / e.lifespan;
   const world = new Float32Array(w.tilt);
   world[12] = (box.left + box.right) / 2 - w.drift[0] / 2;

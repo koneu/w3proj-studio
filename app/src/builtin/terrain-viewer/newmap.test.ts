@@ -130,6 +130,32 @@ test("random hills are as rough as the World Editor's random height field", () =
   assert.deepEqual([flat.min, flat.max], [0, 0], "no hills: flat");
 });
 
+// World Editor 7003's new maps (we-drive, 2026-11-29, SD; Create New Map, saved): 64 × 64 Lordaeron Summer Dirt and
+// 96 × 64 Cityscape Dirt, 10,530 corners. Not all 0 and no pattern: every corner drawn at random with the spread of
+// painted ground (w3e.ts VARIATION_WEIGHTS), neighbours unrelated. Counts of variations 0 to 17 of both maps together.
+const WE_NEW_MAP_VARIATIONS = [1638, 184, 73, 16, 1588, 154, 75, 18, 1628, 187, 81, 13, 1524, 186, 62, 14, 1553, 1536];
+
+test("a new map's ground variations are drawn as the World Editor's new map draws them", () => {
+  const total = WE_NEW_MAP_VARIATIONS.reduce((a, b) => a + b, 0);
+  const t = newTerrain(choices({ width: 256, height: 256 }), mulberry32(5));
+  const counts = Array(32).fill(0);
+  for (const c of t.corners) counts[c.variation]++;
+  assert.equal(counts.slice(18).reduce((a, b) => a + b, 0), 0, "nothing past 17");
+  WE_NEW_MAP_VARIATIONS.forEach((n, v) => {
+    const we = (100 * n) / total, studio = (100 * counts[v]) / t.corners.length;
+    // The editor's sample is 10,530 corners: within a point for the common values, half a point for the rare ones.
+    assert.ok(Math.abs(we - studio) < (we > 5 ? 1 : 0.5), `variation ${v}: ${studio.toFixed(2)} %, the World Editor's new maps ${we.toFixed(2)} %`);
+  });
+  // No pattern: a corner says nothing about the next one (the share of equal neighbours is the chance of two draws).
+  let same = 0, pairs = 0;
+  for (let i = 0; i + 1 < t.corners.length; i++) if ((i + 1) % t.width) { pairs++; if (t.corners[i].variation === t.corners[i + 1].variation) same++; }
+  const chance = WE_NEW_MAP_VARIATIONS.reduce((a, n) => a + (n / total) ** 2, 0);
+  assert.ok(Math.abs(same / pairs - chance) < 0.01, `equal neighbours ${(same / pairs).toFixed(3)}, by chance ${chance.toFixed(3)}`);
+  // The draw is the one given: the same seed makes the same map.
+  assert.deepEqual(newTerrain(choices({ width: 32, height: 32 }), mulberry32(9)).corners.map((c) => c.variation),
+    newTerrain(choices({ width: 32, height: 32 }), mulberry32(9)).corners.map((c) => c.variation));
+});
+
 test("a new map marks its border, or the game and the World Editor don't darken it", () => {
   const t = newTerrain({ width: 32, height: 32, tileset: "L", groundTiles: ["Ldrt"], cliffTiles: [], baseTile: "Ldrt", layer: 2, water: "none", noise: false, customTiles: false } as unknown as NewMapOptions);
   const marked = t.corners.filter((c) => c.rawWater & 0x4000).length;

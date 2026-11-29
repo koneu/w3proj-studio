@@ -124,3 +124,17 @@ test("particles and weather are fogged like models: the map's fog, in the colour
   assert.equal(particleFog(null, 0), null);
   assert.equal(particleFog(f, 0, false), null);
 });
+
+test("fog styles 3 to 5 are not exponential 2: height by height, new exponentials from the start", () => {
+  const height = { style: 3, start: 0, end: 1000, density: 0.5, heightStart: 100, heightEnd: 0 };
+  assert.equal(fogAmount(height, 1000, 200), 0, "above the height start: none");
+  assert.equal(fogAmount(height, 1000, 50), 0.5);
+  assert.equal(fogAmount(height, 1000, -10), 1);
+  assert.equal(fogAmount(height, 500, -10), 0.5, "and by distance");
+  const e1 = { style: 4, start: 100, end: 5000, density: 0.001 };
+  assert.equal(fogAmount(e1, 100), 0);
+  assert.ok(Math.abs(fogAmount(e1, 1100) - (1 - Math.exp(-1))) < 1e-9);
+  assert.ok(Math.abs(fogAmount({ ...e1, style: 5 }, 600) - (1 - Math.exp(-0.25))) < 1e-9);
+  assert.equal(fogAmount({ ...e1, style: 5 }, 5000), 1);
+  assert.notEqual(fogAmount(e1, 1100), fogAmount({ ...e1, style: 2 }, 1100));
+});

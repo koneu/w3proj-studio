@@ -28,7 +28,8 @@
 //                       "top", or key=value pairs: x, y (target), distance, pitch, yaw (degrees), fov (degrees, vertical);
 //                       "we" is the World Editor's opening view (the terrain's centre), "we:X,Y[,distance[,aoa[,fov[,
 //                       rotation]]]]" (or "we:center,…") what the editor shows for we-drive's --look with the same
-//                       values, fitted at the editor view's 1184:844 (use --view-size 1184x844; we-camera.mjs)
+//                       values (angle of attack 270 to 340, field of view 70), fitted at the editor view's 1184:844 (use
+//                       --view-size 1184x844; we-camera.mjs)
 //   --view-size WxH     give the terrain view's canvas this size in pixels (over the rest of the window), so its
 //                       pictures line up with another's, e.g. 1184x844 for the World Editor's view; "off" undoes it
 //   --window-size WxH   resize the app's window (WebDriver's Set Window Rect: Linux only; the window's minimum, 800 px

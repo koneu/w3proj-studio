@@ -5466,6 +5466,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           };
           try {
             const r = await applyResize(change, complements);
+            // The script the new files make, and the destructables' flags that follow it into war3map.doo, are the
+            // resize's too: done before its files are kept, or Undo Resize would take them for a change made since.
+            await w3.commands.execute("w3.script.settle").catch(() => {});
             await session.finish();
             await reopen();
             return r;
@@ -7513,16 +7516,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             // Not an edit of the user's: no undo step. The file follows the script as the World Editor's save writes it.
             for (const c of changes) (f.list[c.index] as Placed & { flags?: number }).flags = c.flags;
             const clean = !mark.isDirty(at) && !w3.editors.isDirty(doc.path);
-            // Flags taken while it had unsaved edits, which were undone since: the editor is clean, the file behind.
+            // Whether the file's flags differ from the ones held now: flags taken while it had unsaved edits, which were
+            // undone since, or the ones just taken. Changes that only put back what the file holds (opening set the flag
+            // in memory, Fix Doodads on Load, and the script takes it off again) leave the file as it is: a save then
+            // would write what opening did (snapped places, lights), which is no edit (a load never writes the map).
             const saved = savedDoodads;
-            const behind = clean && !!saved && saved.length === f.list.length
-              && f.list.some((p, i) => (p as Placed & { flags?: number }).flags !== (saved[i] as Placed & { flags?: number }).flags);
+            // (A file read that can't be matched entry by entry is taken as behind when anything changed.)
+            const behind = clean && (!saved || saved.length !== f.list.length ? changes.length > 0
+              : f.list.some((p, i) => (p as Placed & { flags?: number }).flags !== (saved[i] as Placed & { flags?: number }).flags));
             if (!changes.length && !behind) return true;
             objectsTouched = true;
             // Saved now unless there are unsaved edits, which the save of them shouldn't be taken for: their save writes
             // the flags along (and runs this again). Should they be undone instead, the next run (packing follows the
             // flags again: w3.script.followFlags) finds the file behind and saves.
-            if (clean) {
+            if (behind) {
               doc.setDirty(true);
               await w3.editors.save(doc.path);
             }

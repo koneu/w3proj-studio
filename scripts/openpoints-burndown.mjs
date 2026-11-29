@@ -15,7 +15,7 @@
 //   openpoints/burndown-ids.json  the ids: the first snapshot's, then per snapshot what opened, closed and was edited (an id
 //                               that went with a new one of at least 80% similar text, leading tags aside, is an edit), and the
 //                               latest items' texts to compare the next run with; idsAt() rebuilds any snapshot's ids
-// The three lines: to build (bugs, features, engineering, lowprio-*), to prove by agents (test.md without [game]/[windows]),
+// The three lines: to build (bugs, features, engineering), to prove by agents (test.md without [game]/[windows]),
 // waiting for the user (user.md, test.md [game]/[windows]); `[extra]` marks items outside the primary goal.
 // Two runs a minute apart give two entries; --no-entry refreshes the page without one.
 
@@ -30,8 +30,6 @@ export const FILES = [
   { file: "milestone.md", label: "Milestone", active: true },
   { file: "bugs.md", label: "Bugs", active: true },
   { file: "features.md", label: "Features", active: true },
-  { file: "lowprio-bugs.md", label: "Bugs (display, low)", active: true },
-  { file: "lowprio-features.md", label: "Features (display, low)", active: true },
   { file: "engineering.md", label: "Engineering", active: true },
   { file: "test.md", label: "To test", active: true },
   { file: "user.md", label: "For the user", active: true },
@@ -106,7 +104,7 @@ export const LINES = [
   { key: "agents", label: "To prove by agents" },
   { key: "user", label: "Waiting for the user" },
 ];
-const BUILD_FILES = new Set(["milestone.md", "bugs.md", "features.md", "engineering.md", "lowprio-bugs.md", "lowprio-features.md"]);
+const BUILD_FILES = new Set(["milestone.md", "bugs.md", "features.md", "engineering.md"]);
 export function lineOf(p) {
   if (p.done) return null;
   if (p.file === "milestone.md" && p.tags.includes("game")) return "user";
@@ -259,7 +257,7 @@ table { border-collapse: collapse; width: 100%; margin-top: 6px; } td, th { text
 </main>
 <script>
 const DATA = ${data};
-const COLORS = { "milestone.md": "#d4a72c", "bugs.md": "#d1242f", "features.md": "#0969da", "lowprio-bugs.md": "#ff8182", "lowprio-features.md": "#80ccff", "engineering.md": "#8250df", "test.md": "#bf8700", "user.md": "#1a7f37", "fable.md": "#a475f9", "blocked.md": "#6e7781", "onhold.md": "#afb8c1" };
+const COLORS = { "milestone.md": "#d4a72c", "bugs.md": "#d1242f", "features.md": "#0969da", "engineering.md": "#8250df", "test.md": "#bf8700", "user.md": "#1a7f37", "fable.md": "#a475f9", "blocked.md": "#6e7781", "onhold.md": "#afb8c1" };
 const LINE_COLORS = { build: "#0550ae", agents: "#bc4c00", user: "#116329" };
 const entries = DATA.entries, files = DATA.files;
 const svg = document.getElementById("chart"), tip = document.getElementById("tip");
