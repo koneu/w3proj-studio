@@ -549,8 +549,8 @@ test("code that doesn't compile needs no assignment: a disabled trigger's unit s
 
 const items = (list: UnitJson[], editorVersion = 0) => itemsSection({ units: list, kindOf: () => "item", referenced: new Set(), editorVersion });
 
-test("items are created by type, then in the file's order, not by number", () => {
-  // As the World Editor's CreateAllItems in OrcX01_05: shwd 2 before shwd 1, as war3mapUnits.doo lists them.
+test("items are created by type, in the World Editor's sort, not by number", () => {
+  // As the World Editor's CreateAllItems in OrcX01_05: shwd 2 before shwd 1, from the order war3mapUnits.doo lists them.
   const s = items([unit({ id: "zzzz", editorId: 1 }), unit({ id: "ratc", editorId: 9 }), unit({ id: "ratc", editorId: 2, position: [7, 0, 0] })]);
   before(s, "'ratc', 100.0", "'ratc', 7.0");
   before(s, "'ratc', 7.0", "'zzzz'");
@@ -657,8 +657,23 @@ test("newer editors declare the item local even when every item has its global",
   hasNot(named(6127), "local item i");
 });
 
+test("items of one type come out in the World Editor's sort, not in the file's order (editorSort)", () => {
+  // Three items of one type: the editor's selection sort of short runs makes the file's 1, 2, 0 of them (the
+  // order of three ATtr destructables in HumanX04Interlude's script, the same sort).
+  const s = items([unit({ id: "ratc", position: [10, 0, 0] }), unit({ id: "ratc", position: [20, 0, 0] }), unit({ id: "ratc", position: [30, 0, 0] })]);
+  before(s, "'ratc', 20.0", "'ratc', 30.0");
+  before(s, "'ratc', 30.0", "'ratc', 10.0");
+});
+
 const dest = (extra: Partial<DestructableJson> = {}): DestructableJson => ({ id: "LTlt", variation: 2, position: [1, 2, 3], angle: 0, scale: [1, 1, 1], flags: 0, life: 100, editorId: 1, ...extra });
 const dests = (list: DestructableJson[], extra: object = {}) => destructablesSection({ doodads: list, globalName: () => "gg_dest_x", referenced: new Set(["gg_dest_x"]), ...extra });
+
+test("destructables of one type come out in the World Editor's sort, not in the file's order (editorSort)", () => {
+  // HumanX04Interlude: its three created ATtr in the file's order 0, 1, 2 are created 1, 2, 0.
+  const s = dests([dest({ id: "ATtr", position: [10, 0, 0] }), dest({ id: "ATtr", position: [20, 0, 0] }), dest({ id: "ATtr", position: [30, 0, 0] })]);
+  before(s, "'ATtr', 20.0", "'ATtr', 30.0");
+  before(s, "'ATtr', 30.0", "'ATtr', 10.0");
+});
 
 test("a destructable nobody needs isn't in the script", () => {
   assert.equal(dests([dest()], { referenced: new Set() }), "");
