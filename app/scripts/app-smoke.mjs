@@ -18645,7 +18645,8 @@ async function vjassCheck(page, found) {
     /** Shows a trigger in the Trigger Editor, presses Check with JassHelper and gives what it says. */
     const check = async (name) => {
       await page.evaluate(`w3.commands.execute("w3.triggers.reveal", ${lit(name)})`);
-      await until(`the vJASS text ${name}`, () => page.evaluate(`document.querySelector("input.trig-name")?.value === ${lit(name)} && !!document.querySelector("button.vjass-check")`), 20000);
+      await until(`the vJASS text ${name}`, () => page.evaluate(`document.querySelector("input.trig-name")?.value === ${lit(name)} && !!document.querySelector("button.vjass-check")`), 20000)
+        .catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`JSON.stringify({ name: document.querySelector("input.trig-name")?.value, btn: !!document.querySelector("button.vjass-check"), toasts: [...document.querySelectorAll(".toast, .notification, .notifications-toast")].map((x) => x.textContent), body: document.querySelector(".trig-code")?.textContent?.slice(0, 200) })`)}`); });
       return pressCheck();
     };
     const pressCheck = async () => {
@@ -18663,6 +18664,7 @@ async function vjassCheck(page, found) {
     // compiles what the open editors hold). Control: the text names a unit nobody placed first, and is Undeclared.
     const usesGlobal = (g) => `library C initializer Init\r\n    private function Init takes nothing returns nothing\r\n        call KillUnit(${g})\r\n    endfunction\r\nendlibrary\r\n`;
     await k.tool("create_script_trigger", { name: "Uses Live", script: usesGlobal("gg_unit_hfoo_9999") });
+    await settled(page);
     const none = await check("Uses Live");
     if (!/gg_unit_hfoo_9999/.test(none)) fail(`a text naming a unit nobody placed (control): ${none}`);
     await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__vjLiveGroup = s.registerToolGroup({ id: "smoke-vj-live", title: "smoke-vj-live", order: 999, create: (ed) => { window.__vjLiveEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
