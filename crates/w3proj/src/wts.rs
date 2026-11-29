@@ -12,6 +12,8 @@
 //!   again and missing come back first, at the end, with their old numbers and texts;
 //! - the languages' tables (`_Locales\x.w3mod\war3map.wts`) stay as they are, as the World
 //!   Editor's save leaves them, and refer to nothing;
+//! - a campaign's war3campaign.wts keeps what its own files and any chapter map's files refer to
+//!   (`prune_campaign_files`); each chapter map's war3map.wts is pruned as a map's, with its own record;
 //! - nothing is dropped when anything can't be read (a sounds file, the record): the strings just stay;
 //! - a table that isn't UTF-8 (an old map's code page) is read as `lossless` text, as the app reads it
 //!   (`app/src/lib/formats/wts.ts` `readWts`): what stays keeps its bytes.
@@ -397,20 +399,57 @@ pub fn map_string_refs(files: &BTreeMap<String, Vec<u8>>, codecs: &Registry) -> 
 }
 
 /// What pruning a project's strings did: `dropped` and `restored` numbers, or why nothing was
-/// looked at (`kept`).
+/// looked at (`kept`); `table`: the table pruned (war3map.wts, a campaign's war3campaign.wts), none
+/// when the map has none. `chapters`: a campaign's chapter maps' own outcomes (by folder under
+/// `maps/`), those with something to say.
 #[derive(Debug, Default, Serialize)]
 pub struct PruneOutcome {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
     pub dropped: Vec<StringNum>,
     pub restored: Vec<StringNum>,
     pub kept: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub chapters: BTreeMap<String, PruneOutcome>,
+}
+
+impl PruneOutcome {
+    /// Whether it has anything to tell (something dropped, restored or kept).
+    pub fn is_empty(&self) -> bool {
+        self.dropped.is_empty() && self.restored.is_empty() && self.kept.is_none() && self.chapters.is_empty()
+    }
 }
 
 /// Prunes `files`' war3map.wts in place (`files`: the project's `map/` files; `record`: the text of
 /// `.w3proj/pruned-strings.json`, `Ok(None)` when it isn't there, `Err` when it can't be read).
 /// The project on disk isn't touched. Anything unreadable leaves the table as it is.
 pub fn prune_files(files: &mut BTreeMap<String, Vec<u8>>, record: std::result::Result<Option<String>, String>, codecs: &Registry) -> PruneOutcome {
-    let kept = |why: String| PruneOutcome { kept: Some(why), ..PruneOutcome::default() };
-    let Some(name) = files.keys().find(|k| k.eq_ignore_ascii_case("war3map.wts")).cloned() else {
+    prune_table(files, "war3map.wts", record, Ok(BTreeSet::new()), codecs)
+}
+
+/// Prunes a campaign's war3campaign.wts in place, as `prune_files` a map's table: what its own files (`files`) and
+/// its chapter maps' (`chapter_refs`: every string number their files refer to, `Err` when one can't be told) refer
+/// to stays. `record`: the campaign's own `.w3proj/pruned-strings.json`.
+pub fn prune_campaign_files(
+    files: &mut BTreeMap<String, Vec<u8>>,
+    record: std::result::Result<Option<String>, String>,
+    chapter_refs: std::result::Result<BTreeSet<StringNum>, String>,
+    codecs: &Registry,
+) -> PruneOutcome {
+    prune_table(files, "war3campaign.wts", record, chapter_refs, codecs)
+}
+
+/// `files`' table `table_name` without what neither `files` nor `extra` refers to.
+fn prune_table(
+    files: &mut BTreeMap<String, Vec<u8>>,
+    table_name: &str,
+    record: std::result::Result<Option<String>, String>,
+    extra: std::result::Result<BTreeSet<StringNum>, String>,
+    codecs: &Registry,
+) -> PruneOutcome {
+    let table = Some(table_name.to_string());
+    let kept = |why: String| PruneOutcome { table: table.clone(), kept: Some(why), ..PruneOutcome::default() };
+    let Some(name) = files.keys().find(|k| k.eq_ignore_ascii_case(table_name)).cloned() else {
         return PruneOutcome::default();
     };
     // A table in an old code page (not UTF-8) is read as `lossless` text: every structural character of the format is
@@ -426,10 +465,14 @@ pub fn prune_files(files: &mut BTreeMap<String, Vec<u8>>, record: std::result::R
         },
         Err(e) => return kept(e),
     };
-    let refs = match map_string_refs(files, codecs) {
+    let mut refs = match map_string_refs(files, codecs) {
         Ok(r) => r,
         Err(e) => return kept(e),
     };
+    match extra {
+        Ok(extra) => refs.extend(extra),
+        Err(e) => return kept(e),
+    }
     let (text, restored) = match restore_pruned(wts, &record, &refs) {
         Ok(r) => r,
         Err(e) => return kept(e),
@@ -442,7 +485,7 @@ pub fn prune_files(files: &mut BTreeMap<String, Vec<u8>>, record: std::result::R
     if bytes != files[&name] {
         files.insert(name, bytes);
     }
-    PruneOutcome { dropped, restored, kept: None }
+    PruneOutcome { table, dropped, restored, ..PruneOutcome::default() }
 }
 
 #[cfg(test)]

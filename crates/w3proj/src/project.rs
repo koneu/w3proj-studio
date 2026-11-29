@@ -1732,9 +1732,11 @@ fn imports_under_other_extension(encoded: &BTreeMap<String, Vec<u8>>) -> Vec<Str
 }
 
 /// `prune`: the map's war3map.wts goes into the archive without the strings nothing refers to
-/// (`wts::prune_files`; the project's files stay as they are), and what that did is put there.
-/// Chapter maps are packed as they are. Builds a project's archive (chapter maps under `maps/` are
-/// packed into it first); what the user should know about it goes into `warnings`.
+/// (`wts::prune_files`; the project's files stay as they are), and what that did is put there. A
+/// campaign's war3campaign.wts keeps what its own files and every chapter map's files refer to
+/// (`wts::prune_campaign_files`), and each chapter map's war3map.wts is pruned as a map's, with
+/// the chapter's own record (`outcome.chapters`). Builds a project's archive (chapter maps under
+/// `maps/` are packed into it first); what the user should know about it goes into `warnings`.
 /// `attributes`: the archive and its chapter maps get an (attributes) (`build_archive_with`).
 fn pack_bytes_with(
     project: &Path,
@@ -1743,9 +1745,55 @@ fn pack_bytes_with(
     warnings: &mut Vec<String>,
     attributes: bool,
 ) -> Result<(Vec<u8>, usize)> {
+    pack_bytes_refs(project, codecs, prune, warnings, attributes).map(|(bytes, count, _)| (bytes, count))
+}
+
+/// The string numbers a map's files refer to, as `wts::map_string_refs` gives them.
+type StringRefs = std::result::Result<BTreeSet<wts::StringNum>, String>;
+
+/// `pack_bytes_with`, and (when pruning) every string number the project's files refer to, for its campaign's
+/// war3campaign.wts.
+fn pack_bytes_refs(
+    project: &Path,
+    codecs: &Registry,
+    mut prune: Option<&mut wts::PruneOutcome>,
+    warnings: &mut Vec<String>,
+    attributes: bool,
+) -> Result<(Vec<u8>, usize, Option<StringRefs>)> {
     let (manifest, prefix, mut files) = read_project(project)?;
+    // Chapter maps first: a campaign's string table keeps what they refer to.
+    let maps_dir = project.join(MAPS_DIR);
+    let mut chapters = Vec::new();
+    let mut chapter_refs: StringRefs = Ok(BTreeSet::new());
+    for dir in nested_projects(&maps_dir)? {
+        let mut inner = Vec::new();
+        let mut outcome = wts::PruneOutcome::default();
+        let pruning = prune.is_some();
+        let (bytes, _, refs) = pack_bytes_refs(&maps_dir.join(&dir), codecs, pruning.then_some(&mut outcome), &mut inner, attributes)?;
+        warnings.extend(inner.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
+        if let (Ok(all), Some(refs)) = (&mut chapter_refs, refs) {
+            match refs {
+                Ok(r) => all.extend(r),
+                Err(e) => chapter_refs = Err(format!("{MAPS_DIR}/{dir}: {e}")),
+            }
+        }
+        if let Some(out) = prune.as_deref_mut() {
+            if !outcome.is_empty() {
+                out.chapters.insert(dir.clone(), outcome);
+            }
+        }
+        chapters.push((dir, bytes));
+    }
+    let own_refs = prune.is_some().then(|| wts::map_string_refs(&files, codecs));
     if let Some(outcome) = prune {
-        *outcome = wts::prune_files(&mut files, read_pruned_record(project), codecs);
+        let chapters_of = std::mem::take(&mut outcome.chapters);
+        let record = read_pruned_record(project);
+        *outcome = if is_campaign_files(&files) {
+            wts::prune_campaign_files(&mut files, record, chapter_refs, codecs)
+        } else {
+            wts::prune_files(&mut files, record, codecs)
+        };
+        outcome.chapters = chapters_of;
     }
     let mut encoded = encode_files_noting(&files, &manifest.pack.raw, codecs, warnings)?;
     warnings.extend(missing_map_files(&encoded));
@@ -1773,21 +1821,22 @@ fn pack_bytes_with(
         }
         encoded.insert(key, worked);
     }
-    let maps_dir = project.join(MAPS_DIR);
-    for dir in nested_projects(&maps_dir)? {
+    for (dir, bytes) in chapters {
         let name = paths::to_archive_name(&dir);
         if encoded.keys().any(|k| k.eq_ignore_ascii_case(&name)) {
             return Err(Error::Project(format!(
                 "{MAPS_DIR}/{dir} and {MAP_DIR}/{dir} both map to archive file {name}"
             )));
         }
-        let mut inner = Vec::new();
-        let (bytes, _) = pack_bytes_with(&maps_dir.join(&dir), codecs, None, &mut inner, attributes)?;
-        warnings.extend(inner.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
         encoded.insert(name, bytes);
     }
     let count = encoded.len();
-    Ok((build_archive_with(&manifest, &prefix, encoded, attributes)?, count))
+    Ok((build_archive_with(&manifest, &prefix, encoded, attributes)?, count, own_refs))
+}
+
+/// Whether a project's files (relative to `map/`) are a campaign's: it has campaign info.
+fn is_campaign_files(files: &BTreeMap<String, Vec<u8>>) -> bool {
+    files.keys().any(|k| k.eq_ignore_ascii_case("war3campaign.w3f") || k.eq_ignore_ascii_case("war3campaign.w3f.json"))
 }
 
 /// Builds an extracted archive again in memory (chapter maps included).
@@ -1813,8 +1862,9 @@ pub fn pack(project: &Path, output: Option<&Path>, codecs: &Registry) -> Result<
 }
 
 /// Packs with the strings nothing refers to left out of war3map.wts, as the World Editor's save
-/// and the app's packing drop them (`wts`); the project's files stay as they are. Chapter maps
-/// and war3campaign.wts aren't pruned.
+/// and the app's packing drop them (`wts`); the project's files stay as they are. A campaign's
+/// war3campaign.wts keeps what its own files and its chapter maps' refer to; each chapter map's
+/// war3map.wts is pruned as a map's (`pack_bytes_with`).
 pub fn pack_pruned(project: &Path, output: Option<&Path>, codecs: &Registry) -> Result<PackReport> {
     pack_with(project, output, codecs, PackOptions { prune: true, ..PackOptions::default() })
 }
@@ -1833,25 +1883,13 @@ pub fn pack_with(project: &Path, output: Option<&Path>, codecs: &Registry, optio
     pack_to(project, output, codecs, options.prune, options.attributes)
 }
 
-/// Whether `project` is a chapter map of a campaign project (`<campaign>/maps/<chapter>`).
-fn is_chapter_project(project: &Path) -> bool {
-    let abs = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
-    abs.parent()
-        .filter(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(MAPS_DIR)))
-        .and_then(Path::parent)
-        .is_some_and(|campaign| campaign.join(MANIFEST).is_file())
-}
-
 fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, prune: bool, attributes: bool) -> Result<PackReport> {
     let manifest = Manifest::load(project)?;
     let mut outcome = wts::PruneOutcome::default();
-    // A chapter map packed on its own comes out as the campaign packs it (and the app exports it).
-    let chapter = prune && is_chapter_project(project);
-    if chapter {
-        outcome.kept = Some("a campaign's chapter maps aren't pruned".into());
-    }
+    // A chapter map packed on its own comes out as the campaign packs it (and the app exports it): pruned with its own
+    // record. Its campaign's war3campaign.wts isn't in it, so what the chapter refers to there doesn't matter here.
     let mut warnings = Vec::new();
-    let (bytes, count) = pack_bytes_with(project, codecs, (prune && !chapter).then_some(&mut outcome), &mut warnings, attributes)?;
+    let (bytes, count) = pack_bytes_with(project, codecs, prune.then_some(&mut outcome), &mut warnings, attributes)?;
     let output = match output {
         Some(o) => o.to_path_buf(),
         None => default_output(project, &manifest)?,
