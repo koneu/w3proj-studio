@@ -382,7 +382,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await w3.settings.set("terrain.minimap.panel", on);
       return on;
     }),
-    ...([["w3.terrain.minimap.toggleNeutralBuildings", "terrain.minimap.showNeutralBuildings", true], ["w3.terrain.minimap.toggleCreepCamps", "terrain.minimap.showCreepCamps", true], ["w3.terrain.minimap.toggleGameMinimap", "terrain.minimap.gameMinimap", false]] as const)
+    ...([["w3.terrain.minimap.toggleNeutralBuildings", "terrain.minimap.showNeutralBuildings", true], ["w3.terrain.minimap.toggleCreepCamps", "terrain.minimap.showCreepCamps", false], ["w3.terrain.minimap.toggleGameMinimap", "terrain.minimap.gameMinimap", false]] as const)
       .map(([id, key, dflt]) => w3.commands.register(id, async () => {
         const on = w3.settings.get<boolean>(key, dflt) !== true;
         await w3.settings.set(key, on);
@@ -6511,7 +6511,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The panel's three toggles (settings terrain.minimap.*): neutral buildings and creep camp icons default on. */
         const minimapShows = () => ({
           neutralBuildings: w3.settings.get<boolean>("terrain.minimap.showNeutralBuildings", true) !== false,
-          creepCamps: w3.settings.get<boolean>("terrain.minimap.showCreepCamps", true) !== false,
+          creepCamps: w3.settings.get<boolean>("terrain.minimap.showCreepCamps", false) === true,
           game: w3.settings.get<boolean>("terrain.minimap.gameMinimap", false) === true,
         });
         let minimapSeq = 0, minimapTimer: ReturnType<typeof setTimeout> | undefined;
@@ -6608,10 +6608,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 switchBox("Shadows", "View > Shadows: the map's shadow map (war3map.shd, with unsaved edits predicted), buildings' and trees' shadows, units' shadows", "terrain.shadows.visible", true, true),
                 skySelect,
                 toggle("Boundary", showBoundary, (v) => void w3.settings.set("terrain.boundary", v), false, keyTitle("Darken the part of the map past the playable area", "w3.terrain.toggleBoundary")),
-                toggle("Minimap", minimapShown, (v) => void w3.settings.set("terrain.minimap.panel", v), false, keyTitle("The minimap in the view's corner: click or drag on it to move the view there", "w3.terrain.toggleMinimap")),
-                toggle("Minimap: neutral buildings", () => minimapShows().neutralBuildings, (v) => void w3.settings.set("terrain.minimap.showNeutralBuildings", v), false, keyTitle("Show Neutral Buildings: gold mines and shops as icons on the minimap", "w3.terrain.minimap.toggleNeutralBuildings")),
-                toggle("Minimap: creep camps", () => minimapShows().creepCamps, (v) => void w3.settings.set("terrain.minimap.showCreepCamps", v), false, keyTitle("Show Creep Camp icons on the minimap", "w3.terrain.minimap.toggleCreepCamps")),
-                toggle("Minimap: game view", () => minimapShows().game, (v) => void w3.settings.set("terrain.minimap.gameMinimap", v), false, keyTitle("View Game Minimap: the minimap as the game draws it (the map's war3mapMap.blp and icons) instead of the editor's live picture", "w3.terrain.minimap.toggleGameMinimap"))),
+                toggle("Minimap", minimapShown, (v) => void w3.settings.set("terrain.minimap.panel", v), false, keyTitle("The minimap in the view's corner: click or drag on it to move the view there", "w3.terrain.toggleMinimap"))),
               toggleGroup("Overlays", "The editor's marks over the map",
                 gridSelect,
                 layerToggle("Height map", "Colours the ground by height, with a line at every 32 units", "heights", "w3.terrain.toggleHeightMap"),
