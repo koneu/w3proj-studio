@@ -191,6 +191,10 @@ export interface TerrainView {
   pitch: number;
   distance: number;
   fov: number;
+  /** Looking through a camera object (setView only): its roll in radians and its near clipping; both are gone with
+   *  the next setView without them, and the roll with the user turning the view. */
+  roll?: number;
+  nearZ?: number;
 }
 
 /** A split terrain's default corner as the Terrain Settings tab shows it. */

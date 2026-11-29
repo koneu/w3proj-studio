@@ -24,6 +24,9 @@ export interface ExportOptions {
   units: boolean;
   regions: boolean;
   icons: boolean;
+  /** Without them (false) the preview icons of gold mines and neutral buildings are left out (the minimap panel's Show
+   *  Neutral Buildings; unset: drawn). */
+  neutralBuildings?: boolean;
   /** One icon per creep camp (campicons.ts), the World Editor's "Include Creep Camp Icons". */
   camps: boolean;
   /** Only the playable area (else the whole map, its border too). */
@@ -43,6 +46,19 @@ export const DEFAULT_EXPORT: ExportOptions = {
 /** What the minimap panel draws: Export Minimap's defaults with units, preview icons and blight on (the panel shows the
  *  whole picture of the playable area, blighted ground included). */
 export const PANEL_EXPORT: ExportOptions = { ...DEFAULT_EXPORT, units: true, icons: true, blight: true, playableOnly: true };
+
+/** The minimap panel's options from its three toggles (terrain.minimap.showNeutralBuildings, .showCreepCamps, .gameMinimap):
+ *  the creep camps and neutral buildings as asked; the game's minimap draws no units. */
+export function panelExport(shows: { neutralBuildings: boolean; creepCamps: boolean; game: boolean }): ExportOptions {
+  return { ...PANEL_EXPORT, neutralBuildings: shows.neutralBuildings, camps: shows.creepCamps, units: !shows.game };
+}
+
+/** View Game Minimap: the source drawn as the game draws the minimap, from the map's stored picture (war3mapMap.blp)
+ *  and its icons (war3map.mmp) everywhere, not from the editor's state. `stored` is a partialPicture; with no stored
+ *  picture to go by (absent or unreadable) the source stays as it is, the editor's picture. */
+export function gameMinimapSource(src: ExportSource, stored: PartialPicture): ExportSource {
+  return stored.picture ? { ...src, partial: { ...stored, open: () => false } } : src;
+}
 
 /** What the picture is made of, from the open terrain editor. */
 export interface ExportSource {
@@ -134,15 +150,16 @@ export async function exportPicture(src: ExportSource, o: ExportOptions): Promis
     // A partial load: the open part's from its objects, the rest as war3map.mmp has them (the halo's objects are
     // loaded but drawn as stored too, so none comes twice).
     const live = part ? src.units.filter((u) => part.open(u.position[0], u.position[1])) : src.units;
+    const wanted = (type: number | null) => type !== null && (o.neutralBuildings !== false || type === 2);
     input.icons = live.flatMap((u) => {
       const type = u.id === "sloc" ? 2 : kindOf(u);
-      const image = type === null ? null : images[type];
+      const image = !wanted(type) ? null : images[type!];
       if (!image) return [];
       const c = type === 2 ? startColor(u.player ?? 0) : null;
       return [{ x: u.position[0], y: u.position[1], image, tint: c ? [c.red, c.green, c.blue] as Rgb : undefined }];
     });
     for (const i of part?.icons ?? []) {
-      const image = images[i.type];
+      const image = wanted(i.type) ? images[i.type] : null;
       if (image && !part!.open(i.x, i.y)) input.icons.push({ x: i.x, y: i.y, image, tint: i.tint });
     }
   }

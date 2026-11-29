@@ -2517,6 +2517,21 @@ async function terrainSelectCameras(page, found) {
   const onTab = await drawn();
   if (!onTab?.shapes || onTab.shapes !== markCorners) fail(`the Cameras tab doesn't draw the camera's model as the layer does: ${onTab?.shapes} corners, the layer's ${markCorners}`);
   if (onTab?.rings !== 1) fail(`the Cameras tab draws ${onTab?.rings} circles for the one camera selected`);
+  // The preview through a camera has its roll and near clipping: typed into the fields, the view takes them; the field
+  // left, the view is the editor's again.
+  const typeField = (label, value, event) => page.evaluate(`(() => { const l = [...document.querySelectorAll(".terrain-camera-field")].find((x) => x.textContent.startsWith(${lit(label)})); const i = l?.querySelector("input"); if (!i) return false;
+    if (${lit(event)} === "blur") { i.dispatchEvent(new Event("blur")); return true; } i.value = ${lit(value)}; i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+  if (!(await typeField("Roll", "30", "input"))) fail("the camera's Roll field isn't on the Cameras tab");
+  else {
+    const rolled = await camera();
+    if (Math.abs(rolled?.roll - (30 * Math.PI) / 180) > 1e-4) fail(`the preview of a camera of roll 30 shows roll ${rolled?.roll}`);
+    await typeField("Roll", "", "blur");
+    if (!(await typeField("Near", "123", "input"))) fail("the camera's Near field isn't on the Cameras tab");
+    else if ((await camera())?.nearZ !== 123) fail(`the preview of a camera of near 123 shows near ${(await camera())?.nearZ}`);
+    await typeField("Near", "", "blur");
+    const level = await camera();
+    if (level?.roll !== 0 || level?.nearZ !== null) fail(`after the field was left the view keeps roll ${level?.roll}, near ${level?.nearZ}`);
+  }
   await k.tab("Select");
   if ((await drawn())?.shapes || (await drawn())?.rings) fail(`the Select tab keeps the Cameras tab's models or circle: ${lit(await drawn())}`);
   await k.run("w3.terrain.toggleCameraObjects");
@@ -4688,6 +4703,46 @@ async function unitEditRederives(page, found) {
     else if (!(await soon(async () => readDiskFile(record, "utf8") !== was, 60000))) fail("the record of the derived files didn't change");
   } finally {
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** The minimap panel's three toggles: Show Neutral Buildings (a gold mine's icon), Show Creep Camp icons (a camp of two
+ *  creeps) and View Game Minimap (the stored picture, which has no units: a footman's dot goes). Each changes the picture,
+ *  and switched back it is the same picture again (the control); the settings are the toolbar boxes' too. */
+async function minimapPanelToggles(page, found) {
+  const fail = (what) => found.push(`minimap panel toggles: ${what}`);
+  const k = await heightKit(page, "MinimapToggles");
+  try {
+    await page.evaluate(`w3.settings.set("terrain.minimap.panel", true, "user")`);
+    const panel = () => page.evaluate(`(() => { const c = [...document.querySelectorAll(".terrain-minimap-canvas")].filter((e) => e.offsetParent && !e.closest("[hidden]")).pop(); return c ? [...c.getContext("2d").getImageData(0, 0, c.width, c.height).data] : null; })()`);
+    const apart = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) n++; return n; };
+    const set = async (key, value) => { await page.evaluate(`w3.settings.set(${lit(key)}, ${lit(value)}, "user")`); await settled(page); await sleep(1800); await settled(page); };
+    await k.tool("place_objects", { objects: [{ id: "ngol", x: 1024, y: 1024, player: 28 }, { id: "ngrk", x: -1024, y: -1024, player: 25 }, { id: "ngrk", x: -1000, y: -1000, player: 25 }], ignoreRoom: true });
+    await k.save();
+    // The footman after the save: the stored picture (the game's) has no units.
+    await k.tool("place_objects", { objects: [{ id: "hfoo", x: 0, y: 1500, player: 1 }], ignoreRoom: true });
+    await settled(page);
+    await sleep(1800);
+    await settled(page);
+    const base = await panel();
+    if (!base) return fail("no minimap panel is shown");
+    for (const [key, dflt, what, least] of [["terrain.minimap.showNeutralBuildings", true, "Show Neutral Buildings (the gold mine's icon)", 20], ["terrain.minimap.showCreepCamps", true, "Show Creep Camp icons (the camp's icon)", 20], ["terrain.minimap.gameMinimap", false, "View Game Minimap (the footman's dot, the stored picture)", 3]]) {
+      if (await k.setting(key) !== dflt && await k.setting(key) !== undefined) fail(`${key} starts as ${await k.setting(key)}, not ${dflt}`);
+      await set(key, !dflt);
+      const changed = apart(base, await panel());
+      if (changed < least) fail(`${what}: switched ${!dflt} the panel changed by ${changed} pixels, at least ${least} expected`);
+      await set(key, dflt);
+      const back = apart(base, await panel());
+      if (back > 2) fail(`${what}: switched back the panel is ${back} pixels apart from before`);
+    }
+    // The command and the toolbar's box say the same as the setting.
+    await k.run("w3.terrain.minimap.toggleGameMinimap");
+    if (await k.setting("terrain.minimap.gameMinimap") !== true) fail("Minimap: Toggle View Game Minimap didn't switch the setting on");
+    if (await k.box("Minimap: game view") !== true) fail("the toolbar's Minimap: game view box doesn't follow the setting");
+    await k.run("w3.terrain.minimap.toggleGameMinimap");
+  } finally {
+    await page.evaluate(`(() => { for (const k of ["panel", "showNeutralBuildings", "showCreepCamps", "gameMinimap"]) w3.settings.set("terrain.minimap." + k, undefined, "user"); w3.editors.closeAll(); })()`).catch(() => {});
     await restoreWindow(page);
   }
 }
@@ -18109,6 +18164,12 @@ async function placerAndCampaign(page, found) {
         await k.run("w3.terrain.cycleRandomGroupsNext");
         await soon(async () => await panelLine() === label, 5000);
         if (await panelLine() !== label) fail(`the ${what} from group 8 says "${await panelLine()}" while cycling, not ${label}`);
+        // The concrete model of the pool (a creep, a neutral building) with the question mark above it, not the question mark alone.
+        const modelsAt = () => page.evaluate(`(async () => ((await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state().unitModels ?? []).filter((m) => Math.abs(m.x - ${x}) < 1 && Math.abs(m.y - ${y}) < 1))()`);
+        await soon(async () => (await modelsAt()).some((m) => m.picked && !/RandomObject/i.test(m.model)), 15000);
+        const at = await modelsAt(), body = at.find((m) => m.picked), mark = at.find((m) => !m.picked);
+        if (!body || /RandomObject/i.test(body.model)) fail(`the ${what} from group 8 is drawn as ${lit(body?.model)} while cycling, not a model of its pool`);
+        else if (!mark || !/RandomObject/i.test(mark.model) || mark.z <= body.z) fail(`the ${what} from group 8 has no question mark above its model: ${lit(at)}`);
         await k.run("w3.terrain.cycleRandomGroupsNext");
         await k.run("w3.terrain.cycleRandomGroupsNext");
         await soon(async () => await panelLine() === "the question mark", 5000);
@@ -22889,6 +22950,7 @@ async function run() {
         mcpStartMove,
         meleeByHand,
         mineStartGrid,
+        minimapPanelToggles,
         modelViewerTextures,
         modelViewerTileset,
         moduleFunctions,
@@ -23187,6 +23249,7 @@ const CHECKS = [
   [objectEditorMultiLists, "object editor multi lists"],
   [hotExit, "hot exit"],
   [unitEditRederives, "unit edit rederives"],
+  [minimapPanelToggles, "minimap panel toggles"],
   [triggerCodeWarning, "trigger code warning"],
   [triggerValueLimits, "trigger value limits"],
   [mapInfoUndoKept, "Map Properties undo"],

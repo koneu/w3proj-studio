@@ -27,6 +27,21 @@ export const FREE_MARKER_DISTANCE = 384;
  *  from any point on the camera's line of sight; round a point one unit away the view couldn't be moved). */
 export const FREE_LOOK_DISTANCE = 1650;
 
+/** A camera's up direction when the view looks along `f` (unit length) and is rolled by `roll` radians about it. The
+ *  unrolled up is the one looking along `f` with the world's Z up (a view straight up or down keeps X's side); a
+ *  positive roll turns the picture's top toward the view's left... (Studio's choice: the sign isn't measured). */
+export function rolledAxes(f: readonly [number, number, number], roll: number): { right: [number, number, number]; up: [number, number, number] } {
+  const len = Math.hypot(f[0], f[1]) || 1;
+  const r: [number, number, number] = [f[1] / len, -f[0] / len, 0];
+  const u: [number, number, number] = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  if (!roll || !Number.isFinite(roll)) return { right: r, up: u };
+  const c = Math.cos(roll), s = Math.sin(roll);
+  return {
+    right: [r[0] * c + u[0] * s, r[1] * c + u[1] * s, r[2] * c + u[2] * s],
+    up: [u[0] * c - r[0] * s, u[1] * c - r[1] * s, u[2] * c - r[2] * s],
+  };
+}
+
 /** The direction a camera looks (unit length), from its rotation and angle of attack in degrees. */
 export function cameraForward(c: { rotation: number; angleOfAttack: number }): [number, number, number] {
   const r = c.rotation * RAD, a = c.angleOfAttack * RAD;
@@ -112,7 +127,7 @@ export function targetInCameraBounds(cameraBounds: readonly number[] | null | un
 export const CAMERA_FIELDS = [
   ["targetX", "X", "Target X"], ["targetY", "Y", "Target Y"], ["zOffset", "Z", "Height offset above the ground"],
   ["rotation", "Rot", "Rotation (degrees; 90 looks north)"], ["angleOfAttack", "AoA", "Angle of attack (degrees; 304 is the game camera)"],
-  ["distance", "Dist", "Distance to the target"], ["roll", "Roll", "Roll (degrees; not shown in the preview)"],
+  ["distance", "Dist", "Distance to the target"], ["roll", "Roll", "Roll (degrees; the preview is rolled)"],
   ["fieldOfView", "FoV", "Field of view (degrees)"], ["farZ", "Far", "Far clipping"], ["nearZ", "Near", "Near clipping"],
   ["dofDistance", "DoF", "Depth of field distance (the World Editor's DoF Distance)"], ["dofScale", "DoF ×", "Depth of field scale (DoF Scale)"],
   ["posAbsoluteZ", "Abs Z", "Absolute height of the camera's position (Pos Absolute Z)"],
@@ -199,9 +214,11 @@ export function stepFarClip(far: number, farther: boolean): number {
 /** The terrain view's depth range at camera distance `distance` with the view's far clipping `farZ`: the far plane
  *  there (the World Editor's: at 100000 with far 40960 its picture is black), the near one by the distance as Studio
  *  has it (a fiftieth, at least 10), but always well short of the far one so the projection stays whole. */
-export function viewDepthRange(distance: number, farZ: number): { near: number; far: number } {
+export function viewDepthRange(distance: number, farZ: number, nearZ?: number | null): { near: number; far: number } {
   const far = Number.isFinite(farZ) && farZ > 1 ? farZ : EDITOR_VIEW_CLIP.farZ;
-  const byDistance = Number.isFinite(distance) ? Math.max(10, distance / 50) : 10;
+  // A camera's own near clipping (the preview of a camera object) replaces the distance's guess, still short of the far one.
+  const own = typeof nearZ === "number" && Number.isFinite(nearZ) && nearZ > 0 ? nearZ : null;
+  const byDistance = own ?? (Number.isFinite(distance) ? Math.max(10, distance / 50) : 10);
   return { near: Math.min(byDistance, far / 4), far };
 }
 

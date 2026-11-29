@@ -43,8 +43,10 @@ import { cleanUpTiles, type TileCleanup } from "./cleantiles";
 import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, unusedTiles } from "./tilecleanup";
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
 import { loadSkins, ObjectLoader, objectsInRect, placement, readTypeModel, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type Placed, type Skin, type Stray } from "./objects";
+import { isRandomLine, pickFromPool, randomPool, type RandomPools } from "../../lib/terrain/randompool";
+import { loadRandomPools } from "./randompools";
 import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
-import { PANEL_EXPORT, exportMinimap, exportPicture, type ExportOptions, type ExportSource } from "./minimapexport";
+import { gameMinimapSource, panelExport, exportMinimap, exportPicture, type ExportOptions, type ExportSource } from "./minimapexport";
 import { MINIMAP_SIZE, minimapFrame } from "./minimap";
 import { MinimapPanel, viewOutline } from "./minimappanel";
 import { buildMinimap, clearTileColors, iconKinds, minimapBase, minimapIconImage, minimapSettings, partialPicture } from "./minimapgen";
@@ -386,6 +388,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await w3.settings.set("terrain.minimap.panel", on);
       return on;
     }),
+    ...([["w3.terrain.minimap.toggleNeutralBuildings", "terrain.minimap.showNeutralBuildings", true], ["w3.terrain.minimap.toggleCreepCamps", "terrain.minimap.showCreepCamps", true], ["w3.terrain.minimap.toggleGameMinimap", "terrain.minimap.gameMinimap", false]] as const)
+      .map(([id, key, dflt]) => w3.commands.register(id, async () => {
+        const on = w3.settings.get<boolean>(key, dflt) !== true;
+        await w3.settings.set(key, on);
+        return on;
+      })),
     // Placement files written straight to disk, not through a tool's edit (the Problems view's Delete Invalid Objects
     // and Remove placed): pathing, shadows and the minimap are made from the saved files at once, in the rebuilds' turn,
     // and recorded as following them (w3proj::derived), so `w3proj pack` takes them. Also with a terrain editor open:
@@ -2440,7 +2448,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (key === "terrain.minimap.panel") minimapSetting();
           else if (key.startsWith("terrain.minimap.")) minimapPanelSoon();
           if (key === "terrain.sky") void showSkyChoice();
-          if (key === "terrain.preserveCopiedHeight" || key === "terrain.enforceWaterLimits" || key === "terrain.enforceCameraBounds" || key === "terrain.resetFixedHeights" || key === "terrain.animate" || key === "terrain.boundary") viewSyncs.forEach((f) => f());
+          if (key === "terrain.preserveCopiedHeight" || key === "terrain.enforceWaterLimits" || key === "terrain.enforceCameraBounds" || key === "terrain.resetFixedHeights" || key === "terrain.animate" || key === "terrain.boundary" || /^terrain\.minimap\.(showNeutralBuildings|showCreepCamps|gameMinimap)$/.test(key)) viewSyncs.forEach((f) => f());
           if (key === "terrain.lighting.dayNightCycle") { cycleHour = lightHour(); cycleAt = 0; }
           if (key === "terrain.lighting.hour" && !cycleOn()) cycleHour = lightHour();
           if (key.startsWith("terrain.lighting.")) applyLight();
@@ -3085,11 +3093,32 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const id = groupCycle > 0 ? cycledId(pl as Placed & { randomType?: number }, randomGroups, groupCycle - 1) : undefined;
           return id === undefined ? "the question mark" : cycledRandomLabel(id) ?? id;
         };
-        const setGroupCycle = (n: number) => { groupCycle = n; canvas.dataset.randomLine = String(n); if (cycleLine) cycleLine.el.textContent = cycleText(cycleLine.pl); };
+        /** The game's creeps, neutral buildings and items, from which a random object of a group's line is drawn as a
+         *  concrete one (loaded when cycling needs them; none readable: the random object's own model stays). */
+        let randomPools: RandomPools | null = null;
+        const poolOf = new Map<string, string[]>();
+        const ensureRandomPools = async () => {
+          if (randomPools) return;
+          const got = await loadRandomPools(w3).catch(() => null);
+          if (got && !randomPools) { randomPools = got; poolOf.clear(); }
+        };
+        /** Counts the turns of the cycle: a random object is drawn as another member of its pool after each. */
+        let cycleStamp = 0;
+        /** What a placed object from a random group is drawn as: its line's type, a line that is a random object as one
+         *  of that object's pool (stable until the next turn of the cycle); `random`: with the question mark above. */
+        const cycledDrawn = (p: Placed): { id: string; random: boolean } | undefined => {
+          const line = groupCycle > 0 ? cycledId(p as Placed & { randomType?: number }, randomGroups, groupCycle - 1) : undefined;
+          if (line === undefined) return undefined;
+          if (!isRandomLine(line) || !randomPools) return { id: line, random: false };
+          let pool = poolOf.get(line);
+          if (!pool) poolOf.set(line, pool = randomPool(line, randomPools));
+          const pick = pickFromPool(pool, `${cycleStamp}|${p.position[0]}|${p.position[1]}|${line}`);
+          return pick === undefined ? { id: line, random: false } : { id: pick, random: true };
+        };
+        const setGroupCycle = (n: number) => { groupCycle = n; cycleStamp++; canvas.dataset.randomLine = String(n); if (cycleLine) cycleLine.el.textContent = cycleText(cycleLine.pl); };
         /** What a placed unit or item is drawn as: a random group's line while cycling, else its skin (the World Editor
          *  draws a footman with a knight's skin as the knight: we-drive, 2026-11-10), else its own type. */
-        const shownAs = (p: Placed) => (groupCycle > 0 ? cycledId(p as Placed & { randomType?: number }, randomGroups, groupCycle - 1) : undefined)
-          ?? (skinOfEntry(p) !== p.id ? skinOfEntry(p) : undefined);
+        const shownAs = (p: Placed) => cycledDrawn(p)?.id ?? (skinOfEntry(p) !== p.id ? skinOfEntry(p) : undefined);
         /** A placed doodad or destructable is drawn as its skin's type (when it names another). */
         const skinShown = (p: Placed) => (skinOfEntry(p) !== p.id ? skinOfEntry(p) : undefined);
         const marker =(p: Placed, rgb: Vec3): Marker => ({ x: p.position[0], y: p.position[1], z: drawnZ(p), rgb });
@@ -3280,6 +3309,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const ctx = nextCtx ?? objCtx;
           if (!ctx) return;
           const gen = ++rebuildGen;
+          if (groupCycle > 0) { await ensureRandomPools(); if (gen !== rebuildGen) return; }
           const { skins, bases } = ctx;
           const doodads = dooFile?.list ?? [], units = unitsFile?.list ?? [];
           markerList.replaceChildren(markerToggle("doodads", "Doodads", doodads.length), markerToggle("units", "Units & items", units.length));
@@ -3299,7 +3329,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           specialPlaced.forEach((p, i) => specialTileOf.set(p, rects[i]));
           const look = specialLooks(specialPlaced, rects);
           const [d, u, s, sp] = await Promise.all([loader.load("doodads", doodads, skins, () => 0, { baseOf, shownAs: skinShown }),
-            loader.load("units", units, skins, team, { baseOf, heightOf: (p, skin) => drawnZ(p, skin.moveType, skin), shownAs,
+            loader.load("units", units, skins, team, { baseOf, heightOf: (p, skin) => drawnZ(p, skin.moveType, skin), shownAs, questionAbove: (p) => cycledDrawn(p)?.random === true,
               looksOf: (p, skin) => unitLooks(isUprooted(p), swims(p, skin.moveType)) }),
             loader.load("units", startPreviews(units, startRaces, startHidden), skins, team, { placeholders: false }),
             loader.load("specials", specialPlaced, skins, () => 0, { baseOf, placeholders: false, texturesOf: specialLook })]);
@@ -5819,6 +5849,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           aspect: () => (canvas.clientWidth > 0 && canvas.clientHeight > 0 ? canvas.clientWidth / canvas.clientHeight : 4 / 3),
           setView: (v) => {
             if (v.target) renderer.target = [...v.target];
+            renderer.roll = v.roll ?? 0;
+            renderer.nearZ = v.nearZ ?? null;
             Object.assign(renderer, Object.fromEntries((["yaw", "pitch", "distance", "fov"] as const).filter((k) => v[k] !== undefined).map((k) => [k, v[k]])));
             redraw();
           },
@@ -6528,7 +6560,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           cycleTerrain: () => refusedInGameView() ?? (setTerrain(nextTerrainLook(viewState.terrain)), viewState.terrain),
           toggleGrid: (size) => refusedInGameView() ?? (setGrid(toggleGrid(viewState.grid, size)), viewState.grid),
           cycleGrid: () => refusedInGameView() ?? (setGrid(nextGrid(viewState.grid)), viewState.grid),
-          state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: minimapPanel.state(), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })) }),
+          state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14] }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })) }),
         };
         const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
         toolGroups.viewCommands.set(doc.path, viewCommands);
@@ -6588,13 +6620,22 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           renderer.target = [x, y, heightAt(terrain, x, y)];
           redraw();
         });
+        /** The panel's three toggles (settings terrain.minimap.*): neutral buildings and creep camp icons default on. */
+        const minimapShows = () => ({
+          neutralBuildings: w3.settings.get<boolean>("terrain.minimap.showNeutralBuildings", true) !== false,
+          creepCamps: w3.settings.get<boolean>("terrain.minimap.showCreepCamps", true) !== false,
+          game: w3.settings.get<boolean>("terrain.minimap.gameMinimap", false) === true,
+        });
         let minimapSeq = 0, minimapTimer: ReturnType<typeof setTimeout> | undefined;
         /** The panel's picture, made again from the editor's state (unsaved edits included) as Export Minimap draws it. */
         const refreshMinimapPanel = async () => {
           if (!minimapPanel.shown) return;
           const seq = ++minimapSeq;
-          const src = await exportSource();
-          const rgba = await exportPicture(src, { ...PANEL_EXPORT, size: MINIMAP_SIZE });
+          const shows = minimapShows();
+          let src = await exportSource();
+          // View Game Minimap: the stored picture and icons, as the game draws them (the editor's when there is none).
+          if (shows.game) src = gameMinimapSource(src, await partialPicture(w3, terrain, src.base.margins, () => false));
+          const rgba = await exportPicture(src, { ...panelExport(shows), size: MINIMAP_SIZE });
           // A later refresh, or the panel turned off, wins.
           if (seq !== minimapSeq || !minimapPanel.shown) return;
           minimapMargins = src.base.margins;
@@ -6679,7 +6720,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 switchBox("Shadows", "View > Shadows: the map's shadow map (war3map.shd, with unsaved edits predicted), buildings' and trees' shadows, units' shadows", "terrain.shadows.visible", true, true),
                 skySelect,
                 toggle("Boundary", showBoundary, (v) => void w3.settings.set("terrain.boundary", v), false, keyTitle("Darken the part of the map past the playable area", "w3.terrain.toggleBoundary")),
-                toggle("Minimap", minimapShown, (v) => void w3.settings.set("terrain.minimap.panel", v), false, keyTitle("The minimap in the view's corner: click or drag on it to move the view there", "w3.terrain.toggleMinimap"))),
+                toggle("Minimap", minimapShown, (v) => void w3.settings.set("terrain.minimap.panel", v), false, keyTitle("The minimap in the view's corner: click or drag on it to move the view there", "w3.terrain.toggleMinimap")),
+                toggle("Minimap: neutral buildings", () => minimapShows().neutralBuildings, (v) => void w3.settings.set("terrain.minimap.showNeutralBuildings", v), false, keyTitle("Show Neutral Buildings: gold mines and shops as icons on the minimap", "w3.terrain.minimap.toggleNeutralBuildings")),
+                toggle("Minimap: creep camps", () => minimapShows().creepCamps, (v) => void w3.settings.set("terrain.minimap.showCreepCamps", v), false, keyTitle("Show Creep Camp icons on the minimap", "w3.terrain.minimap.toggleCreepCamps")),
+                toggle("Minimap: game view", () => minimapShows().game, (v) => void w3.settings.set("terrain.minimap.gameMinimap", v), false, keyTitle("View Game Minimap: the minimap as the game draws it (the map's war3mapMap.blp and icons) instead of the editor's live picture", "w3.terrain.minimap.toggleGameMinimap"))),
               toggleGroup("Overlays", "The editor's marks over the map",
                 gridSelect,
                 layerToggle("Height map", "Colours the ground by height, with a line at every 32 units", "heights", "w3.terrain.toggleHeightMap"),
@@ -6954,7 +6998,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           else if ("zoom" in move) zoomView(move.zoom > 1);
           else if ("clip" in move) { viewClipping.stepFar(move.clip.farther); clipChanged(); }
           else if (freeView) { Object.assign(renderer, lookAround(renderer, move.turn, 0)); redraw(); }
-          else { renderer.yaw += move.turn; redraw(); }
+          else { renderer.yaw += move.turn; renderer.roll = 0; renderer.nearZ = null; redraw(); }
           return true;
         };
         // The keys, as the World Editor's by default.
@@ -6990,6 +7034,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             Object.assign(renderer, lookAround(renderer, -dx * 0.005, dy * 0.005));
           } else {
             renderer.yaw -= dx * 0.01;
+            renderer.roll = 0;
+            renderer.nearZ = null;
             renderer.pitch = Math.max(0.15, Math.min(MAX_PITCH, renderer.pitch + dy * 0.01));
           }
           redraw();

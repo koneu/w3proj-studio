@@ -158,7 +158,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   const targetZ = (c: Camera) => ground(c.targetX, c.targetY) + (c.zOffset ?? 0);
   /** A camera whose target has numbers (else it has no marker or circle). */
   const drawable = (c: Camera) => [c.targetX, c.targetY, targetZ(c), c.distance].every(Number.isFinite) && c.distance > 0;
-  /** The editor view that shows what the camera sees (roll left out). */
+  /** The editor view that shows what the camera sees (roll and near clipping included). */
   const toView = (camera: Camera): TerrainView => {
     const c = lookCamera(camera, ground);
     // The game camera looks along rotation/angle of attack; the view's yaw and
@@ -168,6 +168,8 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
       target: [c.targetX, c.targetY, ground(c.targetX, c.targetY) + c.zOffset],
       yaw: (c.rotation + 180) * RAD, pitch, distance: c.distance,
       fov: verticalFov(c.fieldOfView * RAD, ed.aspect()),
+      roll: Number.isFinite(c.roll) ? c.roll! * RAD : 0,
+      nearZ: Number.isFinite(c.nearZ) && c.nearZ! > 0 ? c.nearZ : undefined,
     };
   };
   const round = (v: number, k = 100) => Math.round(v * k) / k;

@@ -79,7 +79,7 @@ import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEff
 import type { Placed } from "./objects";
 import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
-import { viewDepthRange } from "../../lib/terrain/cameras";
+import { rolledAxes, viewDepthRange } from "../../lib/terrain/cameras";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
 
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
@@ -934,6 +934,9 @@ export class TerrainRenderer {
   fov = Math.PI / 4;
   /** The far plane's depth from the eye: the view's far clipping (lib/terrain/cameras.ts ViewClipping), not the zoom's. */
   farZ = 50000;
+  /** The preview of a camera object: its roll (radians) and near clipping; 0 and null for the editor view. */
+  roll = 0;
+  nearZ: number | null = null;
   distance: number;
   target: Vec3;
   readonly center: Vec3;
@@ -1587,13 +1590,18 @@ export class TerrainRenderer {
     ];
   }
 
+  /** The view's up direction (rolled), as lookAt takes it. */
+  private viewUp(): Vec3 {
+    const eye = this.eye();
+    return rolledAxes(norm([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]), this.roll).up;
+  }
+
   /** World-space ray through a canvas point (CSS pixels). Matches render()'s camera. */
   ray(px: number, py: number): { origin: Vec3; dir: Vec3 } {
     const w = Math.max(1, this.canvas.clientWidth), h = Math.max(1, this.canvas.clientHeight);
     const eye = this.eye();
     const f = norm([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
-    const r = norm([f[1], -f[0], 0]);
-    const u: Vec3 = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+    const { right: r, up: u } = rolledAxes(f, this.roll);
     const t = Math.tan(this.fov / 2), nx = ((px / w) * 2 - 1) * t * (w / h), ny = (1 - (py / h) * 2) * t;
     return { origin: eye, dir: norm([f[0] + r[0] * nx + u[0] * ny, f[1] + r[1] * nx + u[1] * ny, f[2] + r[2] * nx + u[2] * ny]) };
   }
@@ -1692,8 +1700,7 @@ export class TerrainRenderer {
     const w = Math.max(1, this.canvas.clientWidth), h = Math.max(1, this.canvas.clientHeight);
     const eye = this.eye();
     const f = norm([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
-    const r = norm([f[1], -f[0], 0]);
-    const u: Vec3 = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+    const { right: r, up: u } = rolledAxes(f, this.roll);
     const d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
     const z = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
     if (z <= 0) return null;
@@ -1869,10 +1876,10 @@ export class TerrainRenderer {
     if (this.border && this.borderSpread !== BORDER_SPREAD[this.tone === 2 ? "hd" : "sd"]) this.refreshBorder();
     const w = this.canvas.clientWidth * devicePixelRatio, h = this.canvas.clientHeight * devicePixelRatio;
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
-    const { near, far } = viewDepthRange(this.distance, this.farZ);
+    const { near, far } = viewDepthRange(this.distance, this.farZ, this.nearZ);
     const viewProj = mat4.mul(
       mat4.perspective(this.fov, w / Math.max(1, h), near, far),
-      mat4.lookAt(this.eye(), this.target, [0, 0, 1]),
+      mat4.lookAt(this.eye(), this.target, this.roll ? this.viewUp() : [0, 0, 1]),
     );
     const terrainLight = this.drawnLight(this.terrainLight), unitLight = this.drawnLight(this.unitLight);
 
