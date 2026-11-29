@@ -2335,6 +2335,49 @@ async function foliage(page, found) {
   }
 }
 
+/** A Reforged model's PopcornFX effects (its CORN emitters' baked .pkb files; lib/model/popcorn, branch feat/popcorn-fable):
+ *  the model viewer runs and draws the fire of HD's Lordaeron torch and names its emitter; a torch placed on a new HD map
+ *  burns in the terrain view; in Classic nothing of it is run or drawn (the control). */
+async function popcornFx(page, found) {
+  const fail = (what) => found.push(`PopcornFX: ${what}`);
+  if (!game) return fail("needs W3PROJ_GAME");
+  const userMode = await page.evaluate(`w3.settings.inspect("game.graphicsMode").user ?? null`);
+  try {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "hd")`);
+    const model = "game:War3.w3mod:_HD.w3mod:Doodads/LordaeronSummer/Props/TorchHuman/TorchHuman0.mdx";
+    await page.evaluate(`w3.editors.open(${lit(model)}, "w3.modelViewer")`);
+    const alive = () => page.evaluate(`Number(document.querySelector(".model-canvas")?.dataset.particles ?? 0)`);
+    // Fire, embers, smoke and glow with their four emitter particles: a dozen and more within seconds.
+    await until("the torch's fire in the model viewer", async () => (await alive()) >= 12, 30000)
+      .catch(async () => fail(`the model viewer has ${await alive()} particles of HD's torch`));
+    const facts = await page.evaluate(`document.querySelector(".model-facts")?.textContent ?? ""`);
+    if (!/1 PopcornFX emitter(?! \(not drawn\))/.test(facts)) fail(`the torch's facts don't name its emitter as drawn: ${facts}`);
+    await page.evaluate(`w3.editors.closeAll()`);
+
+    const tool = mcpTool(page);
+    const folder = join(work, "popcorn");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+    await tool("new_map", { name: "Popcorn", width: 32, height: 32, folder, baseTile: "Lgrs" });
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state()?.popcornDrawn ?? null)()`);
+    let last = await state();
+    if (!last || last.instances !== 0) fail(`an empty map draws PopcornFX effects: ${lit(last)}`);
+    await tool("place_objects", { objects: [{ id: "LOth", x: 0, y: 0 }], ignoreRoom: true });
+    await until("the torch burning in the terrain view", async () => { await settled(page); last = await state(); return !!last && last.instances === 1 && last.quads >= 8; }, 60000)
+      .catch(() => fail(`a torch (LOth) on an HD map: ${lit(last)} drawn`));
+    console.log(`  PopcornFX: the torch's effect draws ${last?.quads} quads in the terrain view`);
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "sd")`);
+    await until("the terrain view in Classic", async () => { await settled(page); last = await state(); return !!last && last.instances === 0 && last.quads === 0; }, 60000)
+      .catch(() => fail(`Classic still runs PopcornFX effects: ${lit(last)}`));
+  } finally {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", ${userMode === null ? "undefined" : lit(userMode)})`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The cycle steps twice a second: two ticks' time, in which the view has seen the clock it has now. */
 const sleepTicks = (page) => sleep(1100);
 
@@ -23318,6 +23361,7 @@ async function run() {
         placerAndCampaign,
         playerStarts: (p, f) => playerStarts(p, f, project),
         playerSyncRefused,
+        popcornFx,
         problemsIgnore,
         problemsLive,
         realMapSave,
@@ -23710,6 +23754,7 @@ const CHECKS = [
   [startGoldPalette, "start gold by the palette"],
   [floatingDoodads, "floating doodads"],
   [foliage, "foliage"],
+  [popcornFx, "PopcornFX effects"],
   [mapSizeUi, "map size by the UI"],
   [campaignFieldFocus, "campaign number field focus"],
   [startDeleteUndo, "start delete and undo"],

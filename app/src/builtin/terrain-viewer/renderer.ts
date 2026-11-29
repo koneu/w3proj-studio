@@ -74,7 +74,9 @@ export function playRect(t: Pick<Terrain, "width" | "height" | "offsetX" | "offs
   return [t.offsetX + x0 * 128, t.offsetY + y0 * 128, t.offsetX + x1 * 128, t.offsetY + y1 * 128];
 }
 
-import { ParticleInstance, ParticleRenderer } from "../../lib/model/particles";
+import { ParticleInstance, ParticleRenderer, type SpriteItem } from "../../lib/model/particles";
+import { PopcornInstance } from "../../lib/model/popcorn/instance";
+import type { PopcornEffect } from "../../lib/model/popcorn/effect";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import type { Placed } from "./objects";
 import { PHASES, phasesNamed } from "./animvariety";
@@ -632,6 +634,9 @@ export interface ObjectInstance {
 }
 
 /** One model placed any number of times; `group` is a toggle name (e.g. "doodads"). */
+/** Most placed models whose PopcornFX effects run in one frame. */
+const MOST_POPCORN = 48;
+
 /** Particle emitters drawn for a batch's instances: the model's own, or (`classic`) those of the
  *  game's classic model for a Reforged one whose effects are PopcornFX. */
 export interface EffectSource {
@@ -640,6 +645,9 @@ export interface EffectSource {
   nodeWorld: Mat4[];
   clock: Clock;
   classic: boolean;
+  /** The model's PopcornFX emitters (CORN): the effect of each (null: none) and their pictures by name as they load.
+   *  The pictures are in `textures` too, which is what keeps a loader from deleting them. */
+  popcorn?: { effects: (PopcornEffect | null)[]; textures: Map<string, WebGLTexture | null> };
 }
 
 /** The order object groups are drawn in; others come after, in the order they came. */
@@ -871,6 +879,10 @@ export class TerrainRenderer {
   private particleRenderer: ParticleRenderer | null = null;
   /** Particles per placed object (new instances after a rebuild start fresh). */
   private particleStates = new WeakMap<ObjectInstance, ParticleInstance>();
+  /** The last frame's PopcornFX effects: placed models whose emitters ran, and the quads drawn for them. */
+  popcornDrawn = { instances: 0, quads: 0 };
+  /** The PopcornFX emitters of placed Reforged models, running. */
+  private popcornStates = new WeakMap<ObjectInstance, PopcornInstance>();
   private lastParticleTime = -1;
   /** The map's weather: over its box, or following the view without one. */
   weather: { effect: WeatherEffect; particles: ParticleInstance; texture: WebGLTexture | null; box: WeatherBox | null }[] = [];
@@ -1959,11 +1971,19 @@ export class TerrainRenderer {
     // Far objects aren't simulated (they keep their particles until the view comes back).
     const reach = this.distance * 2.5 + 1024;
     const items: Parameters<ParticleRenderer["draw"]>[2] = [];
+    const sprites: SpriteItem[] = [];
+    this.popcornDrawn = { instances: 0, quads: 0 };
+    const popcorn: { b: ObjectBatch; inst: ObjectInstance; away: number }[] = [];
     for (const b of this.showEffects ? this.batches : []) {
       const fx = b.effects;
       if (!fx || !this.groupShown(b.group)) continue;
       for (const inst of b.instances) {
-        if (Math.hypot(inst.world[12] - this.target[0], inst.world[13] - this.target[1]) > reach) continue;
+        const away = Math.hypot(inst.world[12] - this.target[0], inst.world[13] - this.target[1]);
+        if (away > reach) continue;
+        if (fx.popcorn) {
+          popcorn.push({ b, inst, away });
+          if (!fx.model.particleEmitters2.length && !fx.model.ribbons.length) continue;
+        }
         let p = this.particleStates.get(inst);
         if (!p) this.particleStates.set(inst, (p = new ParticleInstance(fx.model)));
         // A model's own emitters follow its current pose; a classic stand-in has its own.
@@ -1971,15 +1991,28 @@ export class TerrainRenderer {
         items.push({ particles: p, textures: fx.textures, world: inst.world });
       }
     }
+    // PopcornFX effects run their own scripts for every particle: the nearest to what the camera looks at get to,
+    // the others wait as they are (seen from far enough for more to be in reach, they are a few pixels each).
+    if (popcorn.length > MOST_POPCORN) popcorn.sort((x, y) => x.away - y.away).length = MOST_POPCORN;
+    for (const { b, inst } of popcorn) {
+      const fx = b.effects!, source = fx.popcorn!;
+      let pop = this.popcornStates.get(inst);
+      if (!pop || pop.model !== fx.model) this.popcornStates.set(inst, (pop = new PopcornInstance(fx.model, source.effects)));
+      pop.step(dt, b.gpu.poseClock, b.gpu.nodeWorld, inst.world, eye);
+      const batches = pop.quads(eye);
+      if (batches.length) sprites.push({ batches, textures: source.textures });
+      this.popcornDrawn.instances++;
+      for (const q of batches) this.popcornDrawn.quads += q.quads.length / 54;
+    }
     if (this.showWeather) for (const w of this.weather) {
       const box = w.box ?? viewBox(this.target[0], this.target[1]);
       const world = placeWeather(w.effect, box, w.box ? this.groundHeight((box.left + box.right) / 2, (box.bottom + box.top) / 2) : this.target[2]);
       w.particles.step(dt, WEATHER_CLOCK, WEATHER_NODES, world);
       items.push({ particles: w.particles, textures: [w.texture], world, fogged: w.effect.fogged });
     }
-    if (!items.length) return;
+    if (!items.length && !sprites.length) return;
     this.particleRenderer ??= new ParticleRenderer(this.gl);
-    this.particleRenderer.draw(viewProj, eye, items, fog);
+    this.particleRenderer.draw(viewProj, eye, items, fog, sprites);
   }
 
   /** CPU time of the frames drawn (ms, by performance.now): all of render, posing the placed models
