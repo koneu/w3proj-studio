@@ -99,4 +99,16 @@ that does the move on a copy was not built: the move is TypeScript (`lib/formats
 `localewts.ts` and the triggers' StringExt types from TriggerData.txt) and packing is Rust (`pack_bytes_with` reads the
 project folder; no way to hand it changed files). Either a Rust port of the move (a second copy to keep in step, as
 `crates/w3proj/src/wts.rs` is for pruning) or a headless task plus packing from a temporary copy (which breaks
-`is_chapter_project`, copies the imports, and needs Node and the game at pack time) would be needed.
+the chapter maps' place under the campaign, copies the imports, and needs Node and the game at pack time) would be needed.
+
+## Campaigns: unused strings
+
+Campaigns saved by the World Editor hold no string nothing refers to (branch feat/wts-prune-rest, 2026-11-29, read
+from the archives with `w3proj ls`/`cat`): Curse of the Forsaken's war3campaign.wts has 5301 strings and The Chosen
+Ones 1.1a's 11512, every one referred to by the campaign's own files; Forsaken's 20 chapter maps' war3map.wts none
+unreferenced either (The Chosen Ones' chapters are protected, their war3map.wtg gone, so the GUI triggers' references
+can't be counted). So the campaign save drops unused strings from both tables, as a map's save. Studio's pack (and
+`w3proj pack`) does the same: war3campaign.wts keeps what the campaign's files and any chapter map's files refer to
+(whether the editor keeps a string only a chapter refers to isn't known; keeping it is the safe side), each chapter's
+war3map.wts what its own files refer to, each table with its own record (`.w3proj/pruned-strings.json` of the
+campaign, `maps/<chapter>/.w3proj/` of a chapter; `map-project/prunestrings.ts`, `project.rs` `pack_bytes_with`).

@@ -100,7 +100,8 @@ fn pack_pruned_leaves_orphans_out_and_restores_recorded_strings_the_project_keep
     assert!(w3proj::pack(&project, Some(&plain), &codecs).unwrap().strings.is_none());
     assert_eq!(packed_wts(&plain), edited);
 
-    // A chapter map of a campaign project, packed on its own: as it is (chapter maps aren't pruned).
+    // A chapter map of a campaign project, packed on its own: pruned as a map, with its own record (as the campaign
+    // packs it).
     let campaign = tmp.join("camp");
     fs::create_dir_all(campaign.join("maps")).unwrap();
     fs::copy(project.join("w3proj.toml"), campaign.join("w3proj.toml")).unwrap();
@@ -109,7 +110,69 @@ fn pack_pruned_leaves_orphans_out_and_restores_recorded_strings_the_project_keep
     let out = tmp.join("chapter.w3x");
     let r = w3proj::pack_pruned(&chapter, Some(&out), &codecs).unwrap();
     let s = r.strings.as_ref().unwrap();
-    assert!(s.dropped.is_empty() && s.kept.as_deref().is_some_and(|k| k.contains("chapter")), "{s:?}");
-    assert_eq!(packed_wts(&out), edited);
+    assert_eq!((list(&s.dropped), list(&s.restored), s.kept.clone()), (vec![99.0], vec![6.0], None));
+    assert_eq!(packed_wts(&out), packed);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+fn block(n: u32, text: &str) -> String {
+    format!("STRING {n}\r\n{{\r\n{text}\r\n}}\r\n\r\n")
+}
+
+/// The campaign's war3campaign.wts keeps what its own files and its chapter maps' files refer to; each chapter map's
+/// war3map.wts is pruned from its own files, with its own record.
+#[test]
+fn a_campaign_prunes_its_table_with_its_chapters_references_and_each_chapter_its_own() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("wts-prune-campaign-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let codecs = Registry::default();
+    let campaign = tmp.join("camp");
+    let chapter = campaign.join("maps").join("One.w3x");
+    copy_dir(&fixtures().join("mini-map"), &chapter);
+    fs::copy(chapter.join("w3proj.toml"), campaign.join("w3proj.toml")).unwrap();
+    // The chapter: its string 6 was dropped and recorded, 99 is an orphan; it refers to the campaign's 500.
+    let chapter_wts = chapter.join("map/war3map.wts");
+    let six = "STRING 6\n{\nForce\n}\n";
+    let original = fs::read_to_string(&chapter_wts).unwrap();
+    assert!(original.contains(six) && !original.contains("TRIGSTR_50"));
+    fs::write(&chapter_wts, format!("{}STRING 99\n{{\nnobody's\n}}\n", original.replace(six, ""))).unwrap();
+    fs::create_dir_all(chapter.join(".w3proj")).unwrap();
+    fs::write(chapter.join(wts::PRUNED_STRINGS_FILE), r#"{"format":"w3proj.prunedStrings/1","strings":{"6":"Force"}}"#).unwrap();
+    fs::write(chapter.join("map/notes.txt"), "the campaign's TRIGSTR_500").unwrap();
+    // The campaign: its info refers to 1 and 2; 501 is an orphan, 502 was dropped before and the campaign's object
+    // data refers to it again.
+    fs::create_dir_all(campaign.join("map")).unwrap();
+    fs::write(campaign.join("map/war3campaign.w3f"), b"\x01\x00\x00\x00TRIGSTR_001\x00TRIGSTR_002\x00").unwrap();
+    fs::write(campaign.join("map/war3campaign.w3u"), b"\x02\x00\x00\x00TRIGSTR_502\x00").unwrap();
+    let campaign_wts = ["\u{feff}".to_string(), block(1, "one"), block(2, "two"), block(500, "chapter's"), block(501, "orphan")].concat();
+    fs::write(campaign.join("map/war3campaign.wts"), &campaign_wts).unwrap();
+    fs::create_dir_all(campaign.join(".w3proj")).unwrap();
+    fs::write(campaign.join(wts::PRUNED_STRINGS_FILE), r#"{"format":"w3proj.prunedStrings/1","strings":{"502":"back"}}"#).unwrap();
+
+    let out = tmp.join("camp.w3n");
+    let r = w3proj::pack_pruned(&campaign, Some(&out), &codecs).unwrap();
+    let s = r.strings.as_ref().unwrap();
+    assert_eq!((s.table.as_deref(), list(&s.dropped), list(&s.restored), s.kept.clone()), (Some("war3campaign.wts"), vec![501.0], vec![502.0], None));
+    let c = &s.chapters["One.w3x"];
+    assert_eq!((list(&c.dropped), list(&c.restored), c.kept.clone()), (vec![99.0], vec![6.0], None));
+    let archive = Archive::open(&out).unwrap();
+    let packed = String::from_utf8(archive.read("war3campaign.wts").unwrap()).unwrap();
+    assert_eq!(packed, ["\u{feff}".to_string(), block(1, "one"), block(2, "two"), block(500, "chapter's"), block(502, "back")].concat());
+    let inner = tmp.join("inner.w3x");
+    fs::write(&inner, archive.read("One.w3x").unwrap()).unwrap();
+    let chapter_packed = packed_wts(&inner);
+    assert!(!chapter_packed.contains("STRING 99") && chapter_packed.ends_with("STRING 6\n{\nForce\n}\n\n"), "{chapter_packed}");
+    assert_eq!(fs::read_to_string(campaign.join("map/war3campaign.wts")).unwrap(), campaign_wts, "the project's file stays as it is");
+
+    // The control: without the chapter's reference, 500 goes too.
+    fs::remove_file(chapter.join("map/notes.txt")).unwrap();
+    let r = w3proj::pack_pruned(&campaign, Some(&out), &codecs).unwrap();
+    assert_eq!(list(&r.strings.as_ref().unwrap().dropped), [500.0, 501.0]);
+    // A chapter whose references can't be told (its sounds kept raw and unreadable): the campaign's table stays as it is.
+    fs::remove_file(chapter.join("map/war3map.w3s.json")).unwrap();
+    fs::write(chapter.join("map/war3map.w3s"), b"garbage").unwrap();
+    let r = w3proj::pack_pruned(&campaign, Some(&out), &codecs).unwrap();
+    let s = r.strings.as_ref().unwrap();
+    assert!(s.dropped.is_empty() && s.kept.as_deref().is_some_and(|k| k.contains("maps/One.w3x")), "{s:?}");
     let _ = fs::remove_dir_all(&tmp);
 }

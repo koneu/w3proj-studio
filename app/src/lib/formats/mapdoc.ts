@@ -3,7 +3,7 @@
 import type { W3Api } from "../../extensions/api";
 import { readWts, StringTable } from "./wts";
 import { refsIn } from "./movetexts";
-import { readPrunedStrings } from "./prunedstrings";
+import { prunedTextsOf, readPrunedStrings, resolveWithPruned } from "./prunedstrings";
 import { localeNumbers, localeTablesOf } from "./localewts";
 import { errorText } from "../oserror";
 import { toArchiveName } from "./archivepath";
@@ -107,12 +107,12 @@ export async function stringNumbersTaken(w3: W3Api, paths: Iterable<string>, mai
 }
 
 /** Turns "TRIGSTR_012" into the text in war3map.wts (`path`: another string table, such as a campaign's
- *  map/war3campaign.wts); anything else stays. */
+ *  map/war3campaign.wts); anything else stays. A string an earlier pack dropped and something refers to again (an
+ *  undo) shows its recorded text until the next pack puts it back (prunedstrings prunedTextsOf). */
 export async function mapStrings(w3: W3Api, path = "map/war3map.wts"): Promise<(value: string) => string> {
   const text = await readWts(w3.workspace, path).catch(() => null);
   if (text === null) return (value) => value;
-  const table = new StringTable(text);
-  return (value) => table.resolve(value);
+  return resolveWithPruned(new StringTable(text), await prunedTextsOf(w3, path));
 }
 
 /** The project's JSON form of a map file. A file kept raw can't be changed as text, so that fails. */

@@ -18073,6 +18073,70 @@ async function campaignPresets(page, found) {
   }
 }
 
+/** A campaign's pack drops unused strings as the World Editor's campaign save does (map-project prunestrings.ts):
+ *  war3campaign.wts keeps what the campaign's files and its chapter maps' files refer to, a chapter's war3map.wts what
+ *  its own files do, each drop recorded in its own record. A reference an undo brings back to a dropped string shows the
+ *  recorded text in the Object Editor at once (lib/formats/prunedstrings prunedTextsOf), not TRIGSTR_050. */
+async function campaignStrings(page, found) {
+  try {
+  const fail = (what) => found.push(`campaign strings: ${what}`);
+  const camp = join(work, "campaign-strings");
+  rmSync(camp, { recursive: true, force: true });
+  await page.evaluate(`w3.backend.invoke("project_create", { dir: ${lit(camp)}, name: "String Campaign", flags: 0, maxPlayers: 0, campaign: true })`);
+  await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(camp)}); })()`);
+  await until("the campaign", () => page.evaluate(`w3.workspace.project()?.root === ${lit(camp)}`), 20000);
+  const block = (n, text) => `STRING ${n}\r\n{\r\n${text}\r\n}\r\n\r\n`;
+  const campInfo = { format: "w3proj.campaign/1", version: 3, campaignVersion: 1, editorVersion: 6116, name: "TRIGSTR_001", difficulty: "Normal", author: "", description: "",
+    flags: 1, background: 0, backgroundPath: "", minimapPath: "", ambientSound: 0, ambientSoundPath: "", fogStyle: 0, fogStartZ: 0, fogEndZ: 0, fogDensity: 0, fogColor: [0, 0, 0, 0], race: 0,
+    unknown3: [0, 0, 0, 0, 0, 0, 1], chapters: [], mapOrder: [] };
+  const CAMP_WTS = "map/war3campaign.wts", CH_WTS = "maps/One.w3x/map/war3map.wts";
+  try {
+    // 1 the campaign's name, 50 nothing, 51 only chapter One's Game Interface; the chapter's own 7 nothing, 51 itself.
+    await page.evaluate(`(async () => {
+      const root = w3.workspace.project().root, path = "map/war3campaign.w3f.json";
+      await w3.workspace.writeText(path, await w3.backend.invoke("codec_canonicalize", { root, path, text: ${lit(JSON.stringify(campInfo))} }));
+      await w3.workspace.writeText(${lit(CAMP_WTS)}, ${lit(block(1, "String Campaign") + block(50, "Campaign orphan") + block(51, "Chapter's campaign text"))});
+      await w3.workspace.writeText("maps/One.w3x/map/war3mapSkin.txt", "[FrameDef]\\r\\nGOLD=TRIGSTR_051\\r\\n");
+      await w3.workspace.writeText(${lit(CH_WTS)}, ${lit(block(7, "Chapter orphan") + block(51, "Chapter text"))});
+      await w3.workspace.refresh();
+    })()`);
+    const table = (path) => readFileSync(join(camp, ...path.split("/")), "utf8");
+    const nums = (path) => [...table(path).matchAll(/STRING (\d+)/g)].map((m) => Number(m[1]));
+    const recorded = (dir) => { const f = join(camp, ...dir, ".w3proj", "pruned-strings.json"); return existsSync(f) ? Object.keys(JSON.parse(readFileSync(f, "utf8")).strings).map(Number) : null; };
+    // The pack's preparation (what w3.project.pack does before it builds); a campaign without a script may refuse the
+    // build after it, which doesn't matter here.
+    const said = await page.evaluate(`w3.commands.execute("w3.project.preparePack").then(() => null, (e) => String(e))`);
+    await settled(page);
+    const project = await page.evaluate(`(w3Workbench.output.channels.get("Project") ?? []).slice(-6).join(" | ")`);
+    if (JSON.stringify(nums(CAMP_WTS)) !== "[1,51]") fail(`war3campaign.wts after the pack holds ${lit(nums(CAMP_WTS))}, not 1 and 51 (51 only chapter One refers to); the pack said ${lit(said)}, Project: ${project}`);
+    if (JSON.stringify(nums(CH_WTS)) !== "[51]") fail(`chapter One's war3map.wts after the pack holds ${lit(nums(CH_WTS))}, not 51`);
+    if (JSON.stringify(recorded([])) !== "[50]") fail(`the campaign's record of drops holds ${lit(recorded([]))}`);
+    if (JSON.stringify(recorded(["maps", "One.w3x"])) !== "[7]") fail(`chapter One's record of drops holds ${lit(recorded(["maps", "One.w3x"]))}`);
+    // An undo brings back a campaign unit named by the dropped 50 (and, the control, one named by 60, never recorded).
+    const w3u = { format: "w3proj.objects/1", version: 3, original: [], custom: ["h000:TRIGSTR_050", "h001:TRIGSTR_060"].map((s) => {
+      const [id, value] = s.split(":");
+      return { base: "hfoo", id, end: id, mods: [{ field: "unam", type: "string", value }] };
+    }) };
+    await page.evaluate(`(async () => { await w3.workspace.writeText("map/war3campaign.w3u.json", ${lit(JSON.stringify(w3u, null, 2))}); await w3.workspace.refresh(); })()`);
+    await page.evaluate(`w3.editors.open("map/war3campaign.w3u.json")`);
+    const ed = `[...document.querySelectorAll(".object-editor")].find((d) => d.offsetParent !== null)`;
+    const rowText = (id) => page.evaluate(`[...(${ed}?.querySelectorAll(".obj-item") ?? [])].find((x) => x.querySelector("code")?.textContent === ${lit(id)})?.querySelector("span")?.textContent ?? null`);
+    await until("the campaign units' rows", async () => (await rowText("h001")) !== null, 30000).catch(() => fail("the Object Editor shows no campaign units"));
+    if ((await rowText("h001")) !== "TRIGSTR_060") fail(`a reference to a string never recorded shows ${lit(await rowText("h001"))} (control)`);
+    if ((await rowText("h000")) !== "Campaign orphan") fail(`the unit named by the dropped string 50 shows ${lit(await rowText("h000"))}, not its recorded text`);
+    // The next pack puts 50 back in the table, under its number.
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`w3.commands.execute("w3.project.preparePack").catch(() => {})`);
+    await settled(page);
+    if (!table(CAMP_WTS).includes(block(50, "Campaign orphan"))) fail(`the next pack didn't restore string 50: ${lit(nums(CAMP_WTS))}`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`);
+  }
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** A chapter map's campaign objects (war3campaign.w3u in the campaign project two folders up) outside the terrain view:
  *  the generated war3map.j has the colour only the campaign gives a unit; the chapter's Object Editor lists the campaign's
  *  objects with their names from war3campaign.wts, shows one with the campaign's values (Delete leaves the files alone; an
@@ -22478,6 +22542,7 @@ async function run() {
         campaignFieldFocus,
         campaignNumbersRefused,
         campaignPresets,
+        campaignStrings,
         chapterObjects,
         checkpointsView,
         classicRefusal,
@@ -22883,6 +22948,7 @@ const CHECKS = [
   [shouldHaves, "should-haves"],
   [placerAndCampaign, "placer and campaign"],
   [campaignPresets, "campaign presets"],
+  [campaignStrings, "campaign strings"],
   [chapterObjects, "chapter objects"],
   [editorExtras, "editor extras"],
   [objectValueRange, "object value range"],

@@ -42,10 +42,12 @@ export interface EditIO {
   busy?(): string | null;
 }
 
-/** A file an edit may touch, normalized; throws for any other. */
+/** A file an edit may touch, normalized; throws for any other. A campaign's chapter map (`maps/<chapter>/`, a project of
+ *  its own) has its map files in its own map/ folder: those count as map/ too (the pack's string rules change them);
+ *  the chapter's .w3proj/ doesn't. */
 export function editablePath(path: string): string {
   const p = projectPath(path);
-  if (!p.toLowerCase().startsWith("map/")) throw new Error(`AI edits stay inside map/: "${path}" isn't.`);
+  if (!/^(maps\/[^/]+\/)?map\//i.test(p)) throw new Error(`AI edits stay inside map/: "${path}" isn't.`);
   return p;
 }
 

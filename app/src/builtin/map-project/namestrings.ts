@@ -43,14 +43,16 @@ export interface ChapterNames { folder: string; added: number[]; reused: number;
 export interface NameStringsOutcome { added: number[]; reused: number; kept: string | null; plainKept?: string[]; blanked?: number[]; chapters?: ChapterNames[] }
 
 /** The workspace as a chapter map's own project sees it (paths without `prefix`, its folder as the root): what
- *  stringNumbersTaken reads goes to the chapter's files, its record of dropped strings included. */
-function chapterView(w3: W3Api, prefix: string): W3Api {
+ *  stringNumbersTaken and stringRefsInMap read goes to the chapter's files, its record of dropped strings included
+ *  (written there too: lib/formats/prunedstrings recordPrunedStrings). */
+export function chapterView(w3: W3Api, prefix: string): W3Api {
   const ws = w3.workspace;
   const workspace = {
     project: () => { const p = ws.project(); return p ? { ...p, root: joinPath(p.root, prefix) } : null; },
     files: () => ws.files().filter((f) => f.path.startsWith(prefix)).map((f) => ({ ...f, path: f.path.slice(prefix.length) })),
     readText: (p: string) => ws.readText(prefix + p),
     readBytes: (p: string) => ws.readBytes(prefix + p),
+    writeText: (p: string, text: string) => ws.writeText(prefix + p, text),
     resolve: (p: string) => ws.resolve(prefix + p),
   };
   return { ...w3, workspace } as unknown as W3Api;

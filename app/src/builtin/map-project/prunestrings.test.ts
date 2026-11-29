@@ -213,6 +213,64 @@ for (const editLog of [true, false]) {
   });
 }
 
+/** A campaign project: its war3campaign.wts (1-5) is referred to by its own files (1, 2) and its chapter maps' (3 by
+ *  One's map info, 4 by Two's object data); chapter One's own war3map.wts (1-4) by its map info (1, 3). */
+function campaignProject() {
+  const table = (n: number, what: string) => "﻿" + Array.from({ length: n }, (_, i) => block(i + 1, `${what} ${i + 1}`)).join("");
+  return {
+    "map/war3campaign.w3f.json": JSON.stringify({ name: "TRIGSTR_001" }),
+    "map/war3campaign.w3u.json": JSON.stringify({ custom: [{ id: "h000", mods: [{ field: "unam", value: "TRIGSTR_002" }] }] }),
+    "map/war3campaign.wts": table(5, "campaign"),
+    "maps/One.w3x/map/war3map.w3i.json": JSON.stringify({ name: "TRIGSTR_001", description: "TRIGSTR_003" }),
+    "maps/One.w3x/map/war3map.wts": table(4, "one"),
+    "maps/Two.w3x/map/war3map.w3u.json": JSON.stringify({ custom: [{ id: "h001", mods: [{ field: "unam", value: "TRIGSTR_004" }] }] }),
+  } as Record<string, string>;
+}
+const ONE_RECORD = `maps/One.w3x/${PRUNED_STRINGS_FILE}`;
+
+test("a campaign: war3campaign.wts keeps what its chapter maps refer to, each chapter's war3map.wts is pruned from its own files", async () => {
+  const files = campaignProject();
+  const { w3, writes, log } = fakeW3(files);
+  const r = await dropUnusedStrings(w3);
+  assert.deepEqual(r, { dropped: [5], restored: [], kept: null, table: "war3campaign.wts", chapters: [{ folder: "maps/One.w3x", dropped: [2, 4], restored: [] }] });
+  assert.deepEqual(nums(files["map/war3campaign.wts"]), [1, 2, 3, 4]);
+  assert.deepEqual(nums(files["maps/One.w3x/map/war3map.wts"]), [1, 3]);
+  assert.deepEqual([...parsePrunedStrings(files[PRUNED_STRINGS_FILE])], [[5, "campaign 5"]]);
+  assert.deepEqual([...parsePrunedStrings(files[ONE_RECORD])], [[2, "one 2"], [4, "one 4"]], "the chapter's own record, in its folder");
+  assert.deepEqual(writes, [PRUNED_STRINGS_FILE, ONE_RECORD, "map/war3campaign.wts", "maps/One.w3x/map/war3map.wts"], "the records before the tables");
+  assert.equal(log.list().length, 1, "one undoable edit");
+  assert.deepEqual(log.list()[0].files.map((f) => f.path), ["map/war3campaign.wts", "maps/One.w3x/map/war3map.wts"]);
+  // A chapter that refers to a dropped string again: it comes back in that chapter's table, from its own record.
+  files["maps/One.w3x/map/war3map.w3i.json"] = JSON.stringify({ name: "TRIGSTR_001", description: "TRIGSTR_003", author: "TRIGSTR_004" });
+  assert.deepEqual(await dropUnusedStrings(w3), { dropped: [], restored: [], kept: null, table: "war3campaign.wts", chapters: [{ folder: "maps/One.w3x", dropped: [], restored: [4] }] });
+  assert.equal(new StringTable(files["maps/One.w3x/map/war3map.wts"]).get(4), "one 4");
+  assert.deepEqual([...parsePrunedStrings(files[ONE_RECORD])], [[2, "one 2"]]);
+});
+
+test("the control: a campaign without its chapter maps drops the strings only they refer to", async () => {
+  const files = campaignProject();
+  for (const p of Object.keys(files)) if (p.startsWith("maps/")) delete files[p];
+  const { w3 } = fakeW3(files);
+  assert.deepEqual(await dropUnusedStrings(w3), { dropped: [3, 4, 5], restored: [], kept: null, table: "war3campaign.wts" });
+});
+
+test("a campaign whose chapter file can't be read: throws, no table written", async () => {
+  for (const bad of ["maps/Two.w3x/map/war3map.w3u.json", "maps/One.w3x/map/war3map.wts", ONE_RECORD]) {
+    const files = campaignProject();
+    files[bad] = "\u0000unreadable";
+    const { w3, writes } = fakeW3(files);
+    await assert.rejects(dropUnusedStrings(w3), /can't read|can't be read/, bad);
+    assert.deepEqual(writes, [], bad);
+  }
+});
+
+test("a campaign without the edit log: the same, written once", async () => {
+  const files = campaignProject();
+  const { w3, writes } = fakeW3(files, { editLog: false });
+  assert.deepEqual((await dropUnusedStrings(w3)).chapters, [{ folder: "maps/One.w3x", dropped: [2, 4], restored: [] }]);
+  assert.deepEqual(writes, [PRUNED_STRINGS_FILE, ONE_RECORD, "map/war3campaign.wts", "maps/One.w3x/map/war3map.wts"]);
+});
+
 const twinFixture = (): string => fixturePath("wts-prune");
 
 test("the fixture the CLI's Rust prunes too (crates/w3proj/tests/wts_prune.rs): the same table", async () => {

@@ -491,8 +491,8 @@ enum Cmd {
     /// Pack a project folder into a .w3x (the release step).
     ///
     /// Strings nothing refers to are left out of war3map.wts, as the World Editor's save and the
-    /// app's packing drop them (the project's files stay as they are; chapter maps and
-    /// war3campaign.wts aren't pruned). Unless a map has "Modify ally priorities" on, its user
+    /// app's packing drop them (the project's files stay as they are; a campaign's war3campaign.wts
+    /// keeps what its chapter maps refer to too). Unless a map has "Modify ally priorities" on, its user
     /// players get the ally priorities in war3map.w3i the World Editor's save works out from their
     /// start locations. A map script W3Proj Studio wrote last is made again first (see
     /// --keep-script), so it follows them; a map with no script at all gets one written into
@@ -1044,14 +1044,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .with_context(|| format!("packing {}", project.display()))?;
             if let Some(s) = &r.strings {
                 let list = |v: &[w3proj::wts::StringNum]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-                if let Some(why) = &s.kept {
-                    println!("unused strings kept in war3map.wts: {why}");
-                }
-                if !s.restored.is_empty() {
-                    println!("restored {} string(s) an earlier pack dropped and the map refers to again: {}", s.restored.len(), list(&s.restored));
-                }
-                if !s.dropped.is_empty() {
-                    println!("left {} unused string(s) out of war3map.wts: {}", s.dropped.len(), list(&s.dropped));
+                let say = |at: &str, s: &w3proj::wts::PruneOutcome| {
+                    let table = s.table.as_deref().unwrap_or("war3map.wts");
+                    if let Some(why) = &s.kept {
+                        println!("{at}unused strings kept in {table}: {why}");
+                    }
+                    if !s.restored.is_empty() {
+                        println!("{at}restored {} string(s) an earlier pack dropped and the map refers to again: {}", s.restored.len(), list(&s.restored));
+                    }
+                    if !s.dropped.is_empty() {
+                        println!("{at}left {} unused string(s) out of {table}: {}", s.dropped.len(), list(&s.dropped));
+                    }
+                };
+                say("", s);
+                for (dir, c) in &s.chapters {
+                    say(&format!("maps/{dir}: "), c);
                 }
             }
             for t in &r.listed_locale_tables {
