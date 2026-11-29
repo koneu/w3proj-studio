@@ -130,11 +130,17 @@ export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (p
   // cliffs, L/H/X for ramp corners 0/1/2 layers up. Pure ramp tiles (all
   // corners flagged) stay sloped ground.
   const covered = new Set<number>();
+  // The ground of the ramp blocks' corners: it wins over the ordinary cliff tiles' beside them (their bottom-left corner
+  // can hold the 15 of no cliff: the first type's ground).
+  const rampGround = new Map<number, number>();
   const hiddenTiles = [...hidden].filter((i) => i >= 0 && i < tw * (t.height - 1));
   // The blocks (rampSides) a model of the cliff type's ramp folder exists for; the others are ordinary cliffs.
-  rampSides(t, ({ x: bx, y: by, w: bw, outer, base, tiles }) => {
+  rampSides(t, ({ x: bx, y: by, w: bw, h: bh, outer, base, tiles }) => {
     const name = outer.map((c) => (c.ramp ? "LHX" : "ABC")[c.layer - base]).join("");
-    const type = list[cliffSlot(outer[0].cliffTexture)] ?? list[0];
+    // The cliff type of the ramp corners, or the block's other corners, that have one, not the bottom-left corner's,
+    // which can hold the 15 of no cliff: the piece's floor takes the type's texture, and both side pieces of the editor's
+    // ramps on a grass cliff are the grass cliff's (we-drive shadow-ramps and ramp-plateau's Ramp tool, 2026-11-29).
+    const type = list[cliffSlot(([...outer.filter((c) => c.ramp), ...outer].find((c) => c.cliffTexture !== 15) ?? outer[0]).cliffTexture)] ?? list[0];
     if (!type?.rampModelDir) return false;
     const path = `Doodads\\Terrain\\${type.rampModelDir}\\${type.rampModelDir}${name}0.mdx`;
     if (!exists(path)) return false;
@@ -143,6 +149,10 @@ export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (p
     // Origin at the block's bottom-right corner, like cliff models.
     add(path, type, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t.offsetX + (bx + bw) * 128, t.offsetY + by * 128, (base - 2) * 128, 1]), tiles);
     for (const i of tiles) covered.add(i);
+    // The block's corners take the cliff's ground like an ordinary cliff tile's: the ground blends round the side piece
+    // and across the ramp's mouth (we-drive shadow-ramps, 2026-11-29). The block's tiles themselves stay under the model.
+    const ground = t.groundTiles.indexOf(type.groundTile);
+    if (ground >= 0) for (let cy = by; cy <= by + bh; cy++) for (let cx = bx; cx <= bx + bw; cx++) rampGround.set(cy * t.width + cx, ground);
     return true;
   });
 
@@ -179,5 +189,6 @@ export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (p
       if (!hidden.has(y * tw + x)) add(path, type, world, [y * tw + x]);
     }
   }
+  for (const [i, ground] of rampGround) groundOverrides.set(i, ground);
   return { requests: [...byPath.values()], groundOverrides, hiddenTiles };
 }
