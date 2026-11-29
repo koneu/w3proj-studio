@@ -3260,12 +3260,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const read = (p: string) => readFile(w3, doc, p, terrain.tileset).then((buf) => decodeImage(buf, p));
             return textureCandidates(path).reduce<Promise<DecodedImage>>((p, c) => p.catch(() => read(c)), Promise.reject(new Error("no candidates")));
           },
-          predict: editable ? async (t, doodads, pause) => {
+          predict: editable ? async (t, doodads, pause, memo) => {
             const sun = { azimuth: w3.settings.get<number>("terrain.shadows.sunAzimuth") ?? 225, elevation: w3.settings.get<number>("terrain.shadows.sunElevation") ?? 30 };
             const skins = objCtx?.skins ?? new Map();
             // The special doodads aren't edited here: the saved state's prediction and the edits' read the same ones.
             const specials = await readSpecialShadows(w3, specialsOf(dooFile?.doc), skins, (p) => readFile(w3, doc, p, terrain.tileset));
-            return predictShadows(t, doodads, skins, (id) => objCtx?.bases.get(id), (p) => readFile(w3, doc, p), sun, pause, artMode, undefined, specials);
+            return predictShadows(t, doodads, skins, (id) => objCtx?.bases.get(id), (p) => readFile(w3, doc, p), sun, pause, artMode, undefined, specials, undefined, memo);
           } : null,
         });
         void artLoad(viewShadows.reloadBaked());
