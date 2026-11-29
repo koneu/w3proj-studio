@@ -605,8 +605,6 @@ export interface PickInfo {
 export interface ObjectInstance {
   world: Mat4;
   team: number;
-  /** Which Stand animation and start moment it takes (animvariety.instanceSeed): the same at every redraw. */
-  seed?: number;
   pick?: PickInfo;
   /** World-space bounding sphere [x, y, z, r]. */
   sphere?: [number, number, number, number];
