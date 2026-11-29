@@ -44,7 +44,10 @@ try {
   mkdirSync(join(project, ".w3proj"), { recursive: true });
   writeFileSync(join(project, ".w3proj", "settings.json"), JSON.stringify({ "terrain.minimap.jpegQuality": 100, "terrain.minimap.regenerate": "always", ...extra }));
   run(cli, ["rebuild", project, "--only", "minimap", "--force", "--mode", mode, "--game", game], { W3PROJ_HEADLESS: bundle });
-  copyFileSync(join(project, "map", "war3mapMap.blp"), resolve(out));
+  // The rebuild writes it into build/derived (the derived files' place since unpack moved them there), else map/.
+  const made = [join(project, "build", "derived", "war3mapMap.blp"), join(project, "map", "war3mapMap.blp")].find(existsSync);
+  if (!made) { console.error("the rebuild wrote no war3mapMap.blp"); process.exit(1); }
+  copyFileSync(made, resolve(out));
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
