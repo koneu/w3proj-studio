@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Corner, Terrain } from "../../lib/terrain/w3e";
 import { fixedRuns } from "./renderer";
 import { NO_TEAM } from "../../lib/model/renderer";
-import { FOLIAGE_CAP, FOLIAGE_CHUNK, FOLIAGE_JITTER, FOLIAGE_LEVELS, FOLIAGE_PER_TILE, foliageInstances, foliageLevel, foliageMatrix, foliageTileAt, parseFoliage, planFoliage, type FoliagePlan, type FoliageTable } from "./foliage";
+import { FOLIAGE_CAP, FOLIAGE_CHUNK, FOLIAGE_DENSITY_MAX, FOLIAGE_JITTER, FOLIAGE_LEVELS, FOLIAGE_PER_TILE, foliageInstances, foliageLevel, foliageMatrix, foliageTileAt, parseFoliage, planFoliage, type FoliagePlan, type FoliageTable } from "./foliage";
 
 // A made-up table in Foliage.txt's shape, with its quirks: a list ending in a comma, a path without ".mdl", a section
 // without models, a density that isn't a number.
@@ -166,6 +166,18 @@ test("chunks: clumps come chunk by chunk, each chunk's range holds its clumps, a
   const some = fixedRuns(fixed.chunks, (s) => s[0] < 0);
   assert.ok(some.length >= 2 && some.length <= 3, "the west column: a run per chunk row");
   assert.deepEqual(fixedRuns(fixed.chunks, () => false), []);
+});
+
+test("a table of huge densities counts as FOLIAGE_DENSITY_MAX: the walk stays short and the amount bounded", () => {
+  const huge = parseFoliage("[Ggrs]\nDensity=1000,1000,1000\nFoliageSnap=45\nModel=a.mdl,b.mdl,c.mdl\nWindStrength=0\n");
+  const t = map(32);
+  const started = performance.now();
+  const p = plan(t, "high", huge);
+  assert.ok(performance.now() - started < 2000, "planned in under 2 s");
+  const want = FOLIAGE_DENSITY_MAX * FOLIAGE_PER_TILE * 32 * 32;
+  assert.ok(Math.abs(p.count - want) < want * 0.05, `${p.count} clumps, ${want.toFixed(0)} at the most density`);
+  // The control: an ordinary table plans its own amount, not the most.
+  assert.ok(plan(t).count < want / 3);
 });
 
 test("past the cap every model keeps the same share", () => {

@@ -53,6 +53,9 @@ export const foliageLevel = (v: unknown): FoliageLevel => (v === "medium" || v =
  *  whole pictures), so 0.14 (tests/we-compare/foliage-counts.md). */
 export const FOLIAGE_PER_TILE = 0.14;
 
+/** The most a tile type's densities count for, summed (planFoliage's cell size). */
+export const FOLIAGE_DENSITY_MAX = 120;
+
 /** Tiles per side of a chunk: the renderer culls foliage by chunk. */
 export const FOLIAGE_CHUNK = 16;
 
@@ -215,7 +218,7 @@ export function planFoliage(t: Terrain, table: FoliageTable, opts: FoliageOption
     const x = i % w, y = Math.floor(i / w), b = boxes.get(id);
     if (!b) boxes.set(id, [x, y, x, y]);
     else { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); }
-    for (const m of models) expected += m.density;
+    expected += Math.min(models.reduce((n, m) => n + m.density, 0), FOLIAGE_DENSITY_MAX);
   }
   expected *= FOLIAGE_PER_TILE * FOLIAGE_LEVELS[opts.level];
   const kept = expected > cap ? cap / expected : 1;
@@ -235,7 +238,9 @@ export function planFoliage(t: Terrain, table: FoliageTable, opts: FoliageOption
   for (const [id, [cx0, cy0, cx1, cy1]] of [...boxes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const models = table.get(id)!;
     const total = models.reduce((n, m) => n + m.density, 0);
-    const s = 128 / Math.sqrt(total * FOLIAGE_PER_TILE);
+    // A type's cells are no smaller than its densities summed to FOLIAGE_DENSITY_MAX give (the game's thickest, Zgrs,
+    // sums to 51), so a table of huge densities can't make the walk over the cells endless.
+    const s = 128 / Math.sqrt(Math.min(total, FOLIAGE_DENSITY_MAX) * FOLIAGE_PER_TILE);
     const seed = idSeed(id);
     const start = randoms(seed, 0, 0, 0);
     const ox = start() * s, oy = start() * s;
