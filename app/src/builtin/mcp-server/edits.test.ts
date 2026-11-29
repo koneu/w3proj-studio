@@ -72,13 +72,18 @@ test("the refusal over unsaved changes speaks to the person in the app, and to a
 
 test("only map/ can be written, and only inside the project", async () => {
   const { log, files } = setup();
-  for (const bad of [".w3proj/extensions/x/index.js", "w3proj.toml", "map/../w3proj.toml", "C:\\x", "../x"]) {
-    const want = bad === "w3proj.toml" || bad.startsWith(".w3proj/") ? /AI edits stay inside map\// : /isn't a path inside the project/;
+  for (const bad of [".w3proj/extensions/x/index.js", "w3proj.toml", "map/../w3proj.toml", "C:\\x", "../x",
+    "maps/One.w3x/.w3proj/extensions/x/index.js", "maps/One.w3x/w3proj.toml", "maps/map/x", "maps/One.w3x/map/../.w3proj/x"]) {
+    const want = !bad.includes("..") && (bad === "w3proj.toml" || bad.startsWith(".w3proj/") || bad.startsWith("maps/")) ? /AI edits stay inside map\// : /isn't a path inside the project/;
     await assert.rejects(log.edit("Bad", put(bad, "x")), want, bad);
   }
   await assert.rejects(log.edit("Bad read", async (read) => { await read(".w3proj/x"); return []; }), /stay inside map/);
   assert.equal(files.size, 0);
   assert.equal(editablePath("map\\war3map.j"), "map/war3map.j");
+  // A campaign's chapter map keeps its map files in its own map/ folder (the pack's string rules change them).
+  assert.equal(editablePath("maps/One.w3x/map/war3map.wts"), "maps/One.w3x/map/war3map.wts");
+  await log.edit("Chapter", put("maps/One.w3x/map/war3map.wts", "x"));
+  assert.equal(files.get("maps/One.w3x/map/war3map.wts"), "x");
 });
 
 test("a checkpoint comes before the first edit only; if it fails the edit still happens, and says so", async () => {
