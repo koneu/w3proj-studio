@@ -219,17 +219,18 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // Not doing so never stops the build: the strings just stay.
     try {
       const pruned = await dropUnusedStrings(w3);
-      if (pruned.kept) out.append(`unused strings kept in war3map.wts: ${pruned.kept}`);
-      if (pruned.restored.length) {
-        out.append(`restored ${pruned.restored.length} string${pruned.restored.length === 1 ? "" : "s"} an earlier pack had dropped and the map refers to again (${pruned.restored.join(", ")})`);
-      }
-      if (pruned.dropped.length || pruned.restored.length) {
-        if (pruned.dropped.length) out.append(`dropped ${pruned.dropped.length} unused string${pruned.dropped.length === 1 ? "" : "s"} from war3map.wts (${pruned.dropped.join(", ")}); "MCP: Undo Last AI Edit" puts them back`);
-        // The table is one of the script's inputs.
-        await w3.commands.execute("w3.script.settle").catch(() => {});
-      }
+      const table = pruned.table ?? "war3map.wts";
+      if (pruned.kept) out.append(`unused strings kept in ${table}: ${pruned.kept}`);
+      const tell = (at: string, t: string, p: { dropped: number[]; restored: number[] }) => {
+        if (p.restored.length) out.append(`${at}restored ${p.restored.length} string${p.restored.length === 1 ? "" : "s"} an earlier pack had dropped and the map refers to again (${p.restored.join(", ")})`);
+        if (p.dropped.length) out.append(`${at}dropped ${p.dropped.length} unused string${p.dropped.length === 1 ? "" : "s"} from ${t} (${p.dropped.join(", ")}); "MCP: Undo Last AI Edit" puts them back`);
+      };
+      tell("", table, pruned);
+      for (const c of pruned.chapters ?? []) tell(`${c.folder}: `, "war3map.wts", c);
+      // The table is one of the script's inputs.
+      if (pruned.dropped.length || pruned.restored.length) await w3.commands.execute("w3.script.settle").catch(() => {});
     } catch (e) {
-      out.append(`unused strings kept in war3map.wts: ${e instanceof Error ? e.message : String(e)}`);
+      out.append(`unused strings kept: ${e instanceof Error ? e.message : String(e)}`);
     }
     // A generated map script (out of git, in build/derived/) is made now when it doesn't follow its sources (a vJASS
     // one isn't made on saves), and a build never takes one that still doesn't, as `w3proj pack` refuses it.
