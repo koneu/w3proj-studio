@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classify, diffSince, fullDue, nextState, plan, readState, smokeChoice, writeState, FULL_EVERY_RUNS } from "../../tests/gate-diff.mjs";
+import { classify, completedState, diffSince, fullDue, nextState, plan, readState, smokeChoice, writeState, FULL_EVERY_RUNS } from "../../tests/gate-diff.mjs";
 
 const found = (...files) => ({ found: true, base: "dev", mergeBase: "abc", files });
 const fresh = { at: new Date().toISOString(), sinceFull: 0 };
@@ -113,4 +113,15 @@ test("the state file: missing or damaged reads as none, a write replaces it whol
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("completedState: a full run made whole by --failed restarts the clock; a selected one changes nothing", () => {
+  const t = "2026-11-29T12:00:00.000Z", later = "2026-11-29T13:00:00.000Z";
+  let s = nextState(null, { kind: "full", passed: false, sha: "a", at: t });
+  assert.match(fullDue(s, Date.parse(t)), /no full/);
+  const same = completedState(s, { kind: "selected", sha: "b", at: later });
+  assert.equal(same, s); // control: a selected run's rerun doesn't count as full
+  s = completedState(s, { kind: "full", sha: "b", at: later });
+  assert.deepEqual([s.sinceFull, s.sha, s.at, s.runs.at(-1).passed], [0, "b", later, true]);
+  assert.equal(fullDue(s, Date.parse(later)), null);
 });

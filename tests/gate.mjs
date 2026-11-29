@@ -58,7 +58,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Locks, schedule } from "./gate-scheduler.mjs";
 import { assertInTable, checkFloors, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, gamePrefixBusy, installSignalHandlers, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "./gate-lib.mjs";
-import { CORPUS_STEPS, diffSince, fullDue, nextState, plan as planBatch, readState, smokeChoice, writeState } from "./gate-diff.mjs";
+import { completedState, CORPUS_STEPS, diffSince, fullDue, nextState, plan as planBatch, readState, smokeChoice, writeState } from "./gate-diff.mjs";
 import { pickInCheckout, smokeLinesSince, uncoveredSmokeLines } from "../app/scripts/smoke-pick.mjs";
 import { splitParts } from "../app/scripts/smoke-parts.mjs";
 import { wineserverReport } from "./wineservers.mjs";
@@ -605,6 +605,11 @@ let code = failed ? 1 : 0;
     if (changed.length) console.log(`  files changed since some of its steps passed (they weren't run again): ${changed.slice(0, 20).join(", ")}${changed.length > 20 ? `, and ${changed.length - 20} more` : ""}`);
     // --failed answers for the whole run; --only keeps its own exit code (its steps).
     if (failedMode) code = v.ok ? 0 : 1;
+    // A full batch run made whole by this rerun counts as a passed full run (most batches need one rerun).
+    if (v.ok && record.selection?.kind === "full") {
+      const sha = spawnSync("git", ["rev-parse", "dev"], { cwd: repo, encoding: "utf8" }).stdout.trim() || null;
+      try { writeState(fullFile, completedState(readState(fullFile), { kind: "full", sha, at: new Date().toISOString() })); } catch (e) { console.log(`gate: couldn't write ${fullFile}: ${e.message}`); }
+    }
   }
 }
 if (selection) {

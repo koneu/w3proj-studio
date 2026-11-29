@@ -142,6 +142,16 @@ export function nextState(state, { kind, passed, sha, at }) {
   return { at: state?.at, sha: state?.sha, sinceFull: (Number(state?.sinceFull) || 0) + 1, runs };
 }
 
+/** The state after `--failed`/`--only` made a batch run pass that first failed: a full run then counts as passed
+ *  (it restarts the clock), as if it had passed at once. `kind`: the record's selection kind. */
+export function completedState(state, { kind, sha, at }) {
+  if (kind !== "full") return state;
+  const runs = Array.isArray(state?.runs) ? [...state.runs] : [];
+  const i = runs.map((r) => r.kind === "full" && !r.passed).lastIndexOf(true);
+  if (i >= 0) runs[i] = { ...runs[i], passed: true, completedAt: at };
+  return { at, sha, sinceFull: 0, runs };
+}
+
 /** Writes the state; a write that is cut short never leaves half a file. */
 export function writeState(file, state) {
   mkdirSync(dirname(file), { recursive: true });
