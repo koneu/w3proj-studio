@@ -228,13 +228,17 @@ Stand-ins (the effect runs, this part of it doesn't do what the game does):
   show quads within three seconds of starting when played alone (`sim.ts` over each; the others wait for a trigger,
   a target or a later time).
 - The model viewer and the terrain view prefer a model's PopcornFX effects; a Reforged model none of whose effects can
-  be read still gets the classic model's emitters as a stand-in, as before. The terrain view runs the effects of the
-  48 placed models nearest to what the camera looks at.
+  be read still gets the classic model's emitters as a stand-in, as before. The terrain view reads only the effects
+  an emitter's guide allows in the animations placed objects stand in (a gold mine's four are for its birth, death
+  and work: none is read, and it keeps its stand-in), and runs those of the 48 placed models nearest to what the
+  camera looks at. The model viewer reads them all (any animation can be picked).
 - Of the 5,607 HD models, 1,687 have `CORN` (3,138 emitters; 3,075 name a `.pkb` the game has, 3,046 one Studio
   draws). 814 of them showed no effect before (no emitters of their own and no classic model with some): 801 now
   draw theirs. 748 showed the classic model's emitters: 743 now draw their own effects instead. The 125 with classic
   emitters of their own draw both.
 
-Limits (`sim.ts`): 600 particles a layer, 200 a spawn, 8 million script instructions a step for one effect.
+Limits (`sim.ts`): 600 particles a layer, 200 a spawn, 8 million script instructions a step for one effect. What it
+costs: over all 2,208 drawable effects a step takes 0.09 ms on average (Node, one effect alone); the terrain view on
+a melee map in HD from the game's camera ran 48 models' effects (764 quads) in 7.8 ms a frame (debug build).
 
 The files can be listed and read with `w3proj game ls .pkb` and `w3proj game cat <full path>`.

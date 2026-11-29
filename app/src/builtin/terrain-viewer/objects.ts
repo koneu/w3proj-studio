@@ -5,16 +5,16 @@
 import type { W3Api } from "../../extensions/api";
 import { decodeImage } from "../../lib/image/index.ts";
 import { readModel } from "../../lib/model/mdl";
-import { parseMdx, type Model } from "../../lib/model/mdx";
+import { parseMdx, type Model, type PopcornEmitter } from "../../lib/model/mdx";
 import { drawable, effectTextures, parseEffect, type PopcornEffect } from "../../lib/model/popcorn/effect";
-import { effectFile } from "../../lib/model/popcorn/instance";
+import { effectFile, guideAllows } from "../../lib/model/popcorn/instance";
 import { parseAnimProps } from "../../lib/model/stand";
 import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { createTexture, drawnTextures } from "../../lib/model/gltexture";
 import { placeholderImage, placeholderModel } from "../../lib/model/placeholder";
 import { worldSphere } from "../../lib/model/frustum";
 import { skinTextures } from "../../lib/model/replaceable";
-import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standClock, type Mat4 } from "../../lib/model/renderer";
+import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standChoice, standClock, type Mat4 } from "../../lib/model/renderer";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { artValue, reforgedArt } from "../../lib/objects/artset";
 import { SKIN_KINDS, SkinIds } from "../../lib/objects/skinids";
@@ -820,7 +820,11 @@ export class ObjectLoader {
         // The model's PopcornFX effects (baked .pkb files at the emitters' paths, in the art set's layers), with its
         // own emitters if it has some too.
         if (m.popcorn?.length) {
-          const effects = await Promise.all(m.popcorn.map((p) => { const file = effectFile(p.path); return file ? this.popcornEffect(file) : null; }));
+          // Only those the animations placed objects stand in allow (an emitter's guide): a gold mine's are for its
+          // birth, its death and its work, and aren't read for a mine that stands.
+          const stands = standChoice(m, gpu.props).map((q) => q.name);
+          const runs = (p: PopcornEmitter) => (stands.length ? stands.some((name) => guideAllows(p.guide, name)) : guideAllows(p.guide, ""));
+          const effects = await Promise.all(m.popcorn.map((p) => { const file = runs(p) ? effectFile(p.path) : ""; return file ? this.popcornEffect(file) : null; }));
           if (effects.some((x) => x && drawable(x))) {
             const pictures = new Map<string, WebGLTexture | null>(), textures: (WebGLTexture | null)[] = [...gpu.textures];
             for (const name of new Set(effects.flatMap((x) => (x ? effectTextures(x) : [])))) {
