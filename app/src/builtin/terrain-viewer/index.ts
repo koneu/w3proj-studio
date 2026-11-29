@@ -85,6 +85,7 @@ import { meleeFacts as meleeFactsOf, meleeReport, pathReport, walkGrid as gridOf
 import { hasTabKey, lateCancel, SELECT_TOGGLE_COMMAND, TAB_COMMANDS, tabKeyClearsSelection, tabTarget } from "./tabkeys";
 import { AREA_COMMAND, borderFlags, CANCEL_COMMAND, CLIPBOARD_COMMANDS, DELETE_COMMAND, FACE_COMMAND, FIXED_HEIGHT, HELD_COMMANDS, joinSteps, KEY_COMMANDS, MOUSE_CONTROLS, mouseControlOf, OBJECT_EDITOR_COMMAND, OUTSIDE_PLAYABLE, RECALL_COMMAND, runsAsCommand, scaled, selectionEditOf, turnOf, type SelectionKey } from "./selectionkeys";
 import { listCommandOf } from "../../lib/terrain/objectlist";
+import { paletteCommandOf } from "../../lib/terrain/palettecmds";
 import { resetVariations } from "../../lib/terrain/variation";
 import { adjustCliffLevels, cliffShiftRange, randomizeHeightField, resetHeightField, TOP_LEVEL } from "../../lib/terrain/wholemap";
 import { askResetHeight, randomSettings, type ResetHeightRequest } from "./resetheight";
@@ -4590,6 +4591,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (why) void w3.window.showInfo(why);
             return true;
           }
+          // A brush size or shape, the current player: the tab that has it takes the key, else it is the key of whatever else it is bound to.
+          const palette = paletteCommandOf(ids);
+          if (palette && g.paletteCommand?.(palette)) return true;
           return false;
         };
 

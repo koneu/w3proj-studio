@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { repoPath, waitUntil } from "./testhelpers/testutil";
 import {
-  addKey, changeKey, changeWhen, commandsFor, conflictsOf, defaultBindings, effectiveBindings, eventChord, isViewBinding, keyLabel,
+  addKey, changeKey, physicalChord, changeWhen, commandsFor, conflictsOf, defaultBindings, effectiveBindings, eventChord, isViewBinding, keyLabel,
   KeybindingService, normalizeKey, parseKeybindingsFile, parseWhen, evalWhen, primaryKey, removeBinding, resetCommand, resolve,
   setLayoutKeyNames, targetContext, userRules, type Binding, isMouseKey, mouseChord, mouseCommandsFor, UNDO_BINDINGS, UNDO_CONTEXT, undoStepOf,
 } from "./keybindings";
@@ -448,4 +448,30 @@ test("edited outside the app: the keys apply when the window comes back; unchang
   assert.deepEqual(items.map((i) => i.command), ["workbench.save", "a"]);
   assert.equal(items[0].userTouched, true);
   assert.deepEqual(items[0].bindings, []);
+});
+
+test("a binding written as a physical key matches by event.code on any layout", () => {
+  const binds: Binding[] = [
+    { key: "shift+backquote", command: "w3.terrain.viewSelectionPrevious", when: "terrainFocus", source: "default" },
+    { key: "backquote", command: "w3.terrain.viewSelection", when: "terrainFocus", source: "default" },
+  ];
+  const ctx = { terrainFocus: true };
+  const ev = (key: string, shiftKey: boolean) => ({ key, code: "Backquote", ctrlKey: false, altKey: false, shiftKey });
+  // UK: Shift+Backquote types "¬", French: "²" (bare) / no Shift char; the character chord matches nothing.
+  for (const key of ["¬", "~", "°"]) {
+    const e = ev(key, true);
+    assert.deepEqual(commandsFor(binds, eventChord(e)!, ctx), [], `${key}: the character alone finds nothing`);
+    assert.equal(physicalChord(e), "shift+backquote");
+    assert.deepEqual(commandsFor(binds, eventChord(e)!, ctx, physicalChord(e)), ["w3.terrain.viewSelectionPrevious"]);
+  }
+  // French ² bare: a character, the physical chord is "backquote".
+  const fr = ev("\u00b2", false);
+  assert.equal(physicalChord(fr), "backquote");
+  assert.deepEqual(commandsFor(binds, eventChord(fr)!, ctx, physicalChord(fr)), ["w3.terrain.viewSelection"]);
+  // A dead key already is "backquote": nothing extra. Other keys never get a physical chord.
+  assert.equal(physicalChord(ev("Dead", false)), null);
+  assert.equal(physicalChord({ key: "a", code: "KeyA", ctrlKey: false, altKey: false, shiftKey: false }), null);
+  assert.equal(physicalChord({ key: "Shift", code: "ShiftLeft", ctrlKey: false, altKey: false, shiftKey: true }), null);
+  // Control: the wrong layer: Ctrl+Backquote doesn't match a Shift binding.
+  assert.deepEqual(commandsFor(binds, "ctrl+x", ctx, "ctrl+backquote"), []);
 });

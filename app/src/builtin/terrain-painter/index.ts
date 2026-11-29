@@ -315,6 +315,10 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     ed.focus();
   };
   // Row 1: the tools in sections; row 2: the active tool's options.
+  // Size and shape: the controls, which the palette commands (Set Brush Size - n, Set Brush Shape, Ctrl+1 and the like) also set.
+  const sizeInput = h("input", { type: "range", min: "1", max: "10", value: String(size), oninput: () => { size = Number(sizeInput.value); } });
+  const shapeSelect = h("select", { onchange: () => { square = shapeSelect.value === "square"; ed.focus(); } },
+    h("option", { value: "round" }, "Round"), h("option", { value: "square" }, "Square"));
   const toolbar = h("div.terrain-group-tools.painter-bar", {},
     h("div.painter-sections", {}, ...SECTIONS.map(([name, tools]) => h("div.painter-section", {},
       h("span.painter-section-title", {}, name),
@@ -325,10 +329,9 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
         return b;
       }))))),
     h("div.painter-options", {}, h("label.terrain-tool-opt", { title: "Brush size, as the World Editor's: centred on the corner nearest the pointer, it reaches Size − 1 tiles from it (Size 1: that corner)" }, "Size ",
-      h("input", { type: "range", min: "1", max: "10", value: String(size), oninput: (e: Event) => { size = Number((e.target as HTMLInputElement).value); } })),
+      sizeInput),
     h("label.terrain-tool-opt", { title: "Brush shape (not for Raise, Lower and ramps: they stay round, as the World Editor's)" }, "Shape ",
-      h("select", { onchange: (e: Event) => { square = (e.target as HTMLSelectElement).value === "square"; ed.focus(); } },
-        h("option", { value: "round" }, "Round"), h("option", { value: "square" }, "Square"))),
+      shapeSelect),
     strengthWrap, cliffWrap, paintTooWrap, texWrap),
   );
   setTool("paint");
@@ -337,6 +340,11 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
   return {
     toolbar,
     deactivate() { endStroke(); ed.setBrush(null); },
+    paletteCommand(c) {
+      if ("size" in c) { size = Math.min(10, Math.max(1, c.size)); sizeInput.value = String(size); return true; }
+      if ("shape" in c) { square = c.shape === "toggle" ? !square : c.shape === "square"; shapeSelect.value = square ? "square" : "round"; return true; }
+      return false;
+    },
     dispose() { stopLimitsWatch.dispose(); editorsSet.delete(ed); },
     pointerDown(p) {
       if (!ed.editable || !p.ground) return false;

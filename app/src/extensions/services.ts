@@ -149,6 +149,9 @@ export interface TerrainToolGroupInstance {
   /** The group's object list (regions, cameras: the World Editor's Edit > Select Next / Previous in List, Move Up / Down
    *  in List): null when done, else why not. */
   listCommand?(cmd: "next" | "previous" | "up" | "down"): string | null;
+  /** A palette command (lib/terrain/palettecmds.ts): a brush size or shape, the current player. True when the tab has
+   *  that brush or player and took it, false when not (the key then does what else it is bound to). */
+  paletteCommand?(cmd: import("../lib/terrain/palettecmds").PaletteCommand): boolean;
   /** One of the group's named objects (a region, a camera), for the Object Manager: selects and shows it, renames it to
    *  `to` or deletes it, as the group's own panel does (one undo step, unsaved). Null when done, else why not. */
   itemAction?(name: string, action: "select" | "rename" | "delete", to?: string): Promise<string | null>;

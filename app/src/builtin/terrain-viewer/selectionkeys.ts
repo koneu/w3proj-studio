@@ -18,6 +18,7 @@ import { listCommandOf } from "../../lib/terrain/objectlist";
 import { undoStepOf } from "../../lib/keybindings";
 import { CAMERA_COMMANDS } from "./viewmodes";
 import { TAB_KEY_COMMANDS } from "./tabkeys";
+import { PALETTE_COMMANDS } from "../../lib/terrain/palettecmds";
 
 export type SelectionKey =
   | { raise: number }
@@ -87,7 +88,7 @@ export const CANCEL_COMMAND = "w3.terrain.cancel";
 export const KEY_COMMANDS: ReadonlySet<string> = new Set([
   ...Object.keys(CAMERA_COMMANDS), ...Object.keys(SELECTION_COMMANDS), ...Object.keys(TURN_COMMANDS),
   FACE_COMMAND, RECALL_COMMAND, OBJECT_EDITOR_COMMAND, DELETE_COMMAND, CANCEL_COMMAND, ...Object.values(CLIPBOARD_COMMANDS),
-  ...TAB_KEY_COMMANDS,
+  ...TAB_KEY_COMMANDS, ...Object.keys(PALETTE_COMMANDS),
 ]);
 
 /** What is done while a mouse button is held over the map (the World Editor's mouse controls in Configure Controls):

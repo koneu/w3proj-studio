@@ -11,7 +11,7 @@ import { McpTools } from "../extensions/mcp";
 import { backendInvoke } from "./trackedinvoke";
 import { invoke, listen, NotUtf8Error, readBytes, readText, writeBytes, writeText } from "./backend";
 import { CommandService } from "./commands";
-import { conflictsOf, eventChord, isViewBinding, keyLabel, KeybindingService, mouseChord, normalizeKey, REDO_COMMAND, setLayoutKeyNames, targetContext, UNDO_BINDINGS, UNDO_COMMAND } from "../lib/keybindings";
+import { conflictsOf, eventChord, isViewBinding, keyLabel, KeybindingService, mouseChord, normalizeKey, physicalChord, REDO_COMMAND, setLayoutKeyNames, targetContext, UNDO_BINDINGS, UNDO_COMMAND } from "../lib/keybindings";
 import { h, showContextMenu } from "./dom";
 import { MenuBar } from "./menubar";
 import { menuTree, whyBlocked } from "./menus";
@@ -493,7 +493,7 @@ export class Workbench {
       keybindings: {
         commandsFor: (e) => {
           const chord = eventChord(e);
-          return chord ? wb.keybindings.commandsFor(chord, wb.keyContext(e.target).ctx) : [];
+          return chord ? wb.keybindings.commandsFor(chord, wb.keyContext(e.target).ctx, physicalChord(e)) : [];
         },
         mouseCommandsFor: (e) => {
           const chord = mouseChord(e);
@@ -695,7 +695,8 @@ export class Workbench {
         else this.showChordStatus(`The key combination (${keyLabel(first)}, ${keyLabel(chord)}) is not a command.`, 4000);
         return;
       }
-      const r = this.keybindings.resolve([chord], ctx);
+      const phys = physicalChord(e);
+      const r = this.keybindings.resolve([chord], ctx) ?? (phys ? this.keybindings.resolve([phys], ctx) : null);
       if (r && "pending" in r) {
         this.pendingChord = chord;
         e.preventDefault();
