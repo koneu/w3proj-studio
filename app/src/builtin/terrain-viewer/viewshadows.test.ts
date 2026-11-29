@@ -5,6 +5,7 @@ import type { DecodedImage } from "../../lib/image/index";
 import type { Terrain } from "../../lib/terrain/w3e";
 import { loadSkins, withObjectArt, type Placed, type Skin } from "./objects";
 import { terrainShadows, terrainShadowsInSteps } from "./shadows";
+import { rectHasWater } from "./renderer";
 import { groundShadows, shadowLookFor, shadowImage, shadowImagePath, shadowStamps, stampShadow, unitShadows, ViewShadows, type Baked, type ShadowImage } from "./viewshadows";
 
 /** A 3 × 3 tile terrain (12 × 12 shadow cells) from (0, 0). */
@@ -86,8 +87,45 @@ test("units get their shadow texture over shadowX, shadowY, shadowW, shadowH; bu
   };
   const of = (p: Placed) => skins[p.id];
   const list = unitShadows([placed("hfoo", 1000, 2000), placed("hbar", 0, 0), placed("hnone", 0, 0), placed("hzero", 0, 0), placed("unknown", 0, 0)], of);
-  assert.deepEqual(list, [{ x0: 950, y0: 1960, w: 140, h: 120, texture: "ReplaceableTextures\\Shadows\\Shadow.blp" }]);
+  assert.deepEqual(list, [{ x0: 950, y0: 1960, w: 140, h: 120, texture: "ReplaceableTextures\\Shadows\\Shadow.blp", onWater: true }]);
   assert.deepEqual(shadowStamps([placed("hfoo", 1, 2), placed("hbar", 3, 4)], of), [{ x: 3, y: 4, name: "ShadowHumanBarracks" }]);
+});
+
+test("an uprooted Ancient has its shadow texture and no shadow image, a rooted one the reverse; a dead destructable has no image", () => {
+  const skins: Record<string, Skin> = {
+    eaom: { ...baseSkin, unitShadow: "Shadow", shadowX: 200, shadowY: 200, shadowW: 500, shadowH: 500, buildingShadow: "ShadowAncientofWar" },
+    LTlt: { ...baseSkin, kind: "w3b", buildingShadow: "BuildingShadowSmall" },
+  };
+  const of = (p: Placed) => skins[p.id];
+  const rooted = placed("eaom", 1000, 1000), uprooted = { ...placed("eaom", 3000, 3000), player: 1, playerFlags: 0x10000 };
+  assert.deepEqual(unitShadows([rooted], of), [], "rooted: the image only");
+  assert.deepEqual(unitShadows([uprooted], of).map((s) => [s.x0, s.y0, s.w, s.h]), [[2800, 2800, 500, 500]]);
+  assert.deepEqual(shadowStamps([rooted, uprooted], of), [{ x: 1000, y: 1000, name: "ShadowAncientofWar" }]);
+  const dead = { ...placed("LTlt", 5, 6), life: 0 }, alive = { ...placed("LTlt", 7, 8), life: 100 }, unset = placed("LTlt", 9, 10);
+  assert.deepEqual(shadowStamps([dead, alive, unset], of).map((s) => s.x), [7, 9], "control: the living ones keep theirs");
+});
+
+test("shadowOnWater=0 is read from the unit table; the shadow is on the water's surface unless it says 0", async () => {
+  const files: Record<string, string> = {
+    "Units\\UnitSkin.txt": "[hfoo]\nfile=a\nunitShadow=Shadow\nshadowW=10\nshadowH=10\nshadowOnWater=1\n[hdry]\nfile=b\nunitShadow=Shadow\nshadowW=10\nshadowH=10\nshadowOnWater=0",
+    "Units\\ItemSkin.txt": "", "Units\\UnitData.slk": "ID;P\nE",
+  };
+  const w3 = { settings: { get: () => "sd-shadow-water-test" }, game: { readText: async (p: string) => files[p] ?? "" } } as unknown as W3Api;
+  const skins = await loadSkins(w3);
+  assert.equal(skins.get("hfoo")?.shadowOnWater, undefined);
+  assert.equal(skins.get("hdry")?.shadowOnWater, false);
+  assert.deepEqual(unitShadows([placed("hfoo", 0, 0), placed("hdry", 0, 0)], (p) => skins.get(p.id)).map((s) => s.onWater), [true, false]);
+});
+
+test("a unit's shadow lies on the water's surface only where its rectangle reaches water", () => {
+  const corner = (height: number, water: number | null) => ({ height, water: water ?? 0, hasWater: water !== null });
+  // 4 × 3 corners, 3 × 2 tiles of 128 from (0, 0); water over the two western columns of corners, 100 over a bed at 0.
+  const corners = Array.from({ length: 12 }, (_, i) => (i % 4 < 2 ? corner(0, 100) : corner(0, null)));
+  const t = { width: 4, height: 3, offsetX: 0, offsetY: 0, corners } as unknown as Terrain;
+  assert.equal(rectHasWater(t, 0, 0, 64, 64), true);
+  assert.equal(rectHasWater(t, 300, 0, 40, 40), false, "dry land at the east edge: ground only");
+  const dry = { ...t, corners: corners.map((c) => ({ ...c, hasWater: false })) } as unknown as Terrain;
+  assert.equal(rectHasWater(dry, 0, 0, 64, 64), false, "control: no water, no surface");
 });
 
 test("the skin tables give units' and destructables' shadows, and the map's object data changes them", async () => {

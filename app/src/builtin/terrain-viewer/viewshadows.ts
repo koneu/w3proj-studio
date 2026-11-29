@@ -13,6 +13,7 @@
 import type { DecodedImage } from "../../lib/image/index";
 import type { Terrain } from "../../lib/terrain/w3e";
 import type { Placed, Skin } from "./objects";
+import { isUprooted } from "../../lib/terrain/owner";
 import { updateShadows } from "./shadows";
 
 /**
@@ -90,11 +91,15 @@ export function stampShadow(grid: Uint8Array, t: Pick<Terrain, "width" | "height
 /** The skin of a placed object, its type's own or its base's. */
 type SkinOf = (p: Placed) => Skin | undefined;
 
-/** Where each building's and destructable's shadow image goes: the placed objects whose type names one. */
-export function shadowStamps(objects: readonly Placed[], skinOf: SkinOf): { x: number; y: number; name: string }[] {
+/** Where each building's and destructable's shadow image goes: the placed objects whose type names one. Not an Ancient
+ *  placed uprooted (it walks: its shadow is the unit's texture) and not a destructable placed dead (life 0: it has
+ *  fallen, the standing shape's image would be wrong; not measured against the editor). */
+export function shadowStamps(objects: readonly (Placed & { life?: number })[], skinOf: SkinOf): { x: number; y: number; name: string }[] {
   const out: { x: number; y: number; name: string }[] = [];
   for (const p of objects) {
-    const name = skinOf(p)?.buildingShadow;
+    const skin = skinOf(p);
+    if (isUprooted(p) || (skin?.kind === "w3b" && p.life === 0)) continue;
+    const name = skin?.buildingShadow;
     if (name) out.push({ x: p.position[0], y: p.position[1], name });
   }
   return out;
@@ -117,19 +122,20 @@ export function groundShadows(t: Pick<Terrain, "width" | "height" | "offsetX" | 
   return out;
 }
 
-/** A unit's shadow texture over the ground: its south-west corner, size and texture. */
-export interface UnitShadow { x0: number; y0: number; w: number; h: number; texture: string }
+/** A unit's shadow texture over the ground: its south-west corner, size and texture; `onWater`: where it lies over
+ *  water it is drawn on the water's surface (UnitSkin.txt `shadowOnWater`) instead of on the bed under it. */
+export interface UnitShadow { x0: number; y0: number; w: number; h: number; texture: string; onWater: boolean }
 
-/** The units' shadow textures: units whose type has one (not buildings: theirs is a shadow image), at
- *  (x - shadowX, y - shadowY), shadowW × shadowH. */
+/** The units' shadow textures: units whose type has one (not buildings: theirs is a shadow image, which an Ancient has
+ *  rooted; uprooted it walks and has the texture instead), at (x - shadowX, y - shadowY), shadowW × shadowH. */
 export function unitShadows(units: readonly Placed[], skinOf: SkinOf): UnitShadow[] {
   const out: UnitShadow[] = [];
   for (const p of units) {
     const s = skinOf(p);
-    if (!s?.unitShadow || s.buildingShadow) continue;
+    if (!s?.unitShadow || (s.buildingShadow && !isUprooted(p))) continue;
     const w = s.shadowW ?? 0, h = s.shadowH ?? 0;
     if (!(w > 0 && h > 0)) continue;
-    out.push({ x0: p.position[0] - (s.shadowX ?? 0), y0: p.position[1] - (s.shadowY ?? 0), w, h, texture: shadowImagePath(s.unitShadow) });
+    out.push({ x0: p.position[0] - (s.shadowX ?? 0), y0: p.position[1] - (s.shadowY ?? 0), w, h, texture: shadowImagePath(s.unitShadow), onWater: s.shadowOnWater !== false });
   }
   return out;
 }

@@ -67,6 +67,9 @@ export interface Skin {
   shadowY?: number;
   shadowW?: number;
   shadowH?: number;
+  /** Units: false when the shadow texture isn't drawn on the water's surface (UnitSkin.txt `shadowOnWater=0`); absent
+   *  otherwise (the game's tables give 1 to all but one type), the texture then lies on the water over water. */
+  shadowOnWater?: boolean;
   /** Buildings (`buildingShadow`, `ushb`) and destructables (`shadow`, `bshd`): a shadow image of one texel per
    *  32 × 32 cell, put into the ground's shadow map (viewshadows.ts). */
   buildingShadow?: string;
@@ -251,6 +254,7 @@ function shadowFields(get: (k: string) => string | undefined, kind: string): Par
     }
   }
   if (building) out.buildingShadow = building;
+  if (get("shadowonwater")?.trim() === "0") out.shadowOnWater = false;
   const team = Number(get("teamcolor"));
   if (get("teamcolor")?.trim() && Number.isInteger(team) && team >= 0) out.teamColor = team;
   if (get("customteamcolor")?.trim() === "1") out.customColor = true;
