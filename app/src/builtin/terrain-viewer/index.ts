@@ -32,7 +32,7 @@ import { fitsSnapped, insetBy, strictlyInside, pasteSkipText, scaledNudge, water
 import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
 import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, regionColors, nextGrid, toggleGrid, viewOfBox, viewOfMap, type Box, type GridSize, type RegionBox } from "./viewcmds";
-import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
+import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, campTintShown, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
@@ -396,7 +396,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await w3.settings.set("terrain.minimap.panel", on);
       return on;
     }),
-    ...([["w3.terrain.minimap.toggleNeutralBuildings", "terrain.minimap.showNeutralBuildings", true], ["w3.terrain.minimap.toggleCreepCamps", "terrain.minimap.showCreepCamps", false], ["w3.terrain.minimap.toggleGameMinimap", "terrain.minimap.gameMinimap", false]] as const)
+    ...([["w3.terrain.minimap.toggleNeutralBuildings", "terrain.minimap.showNeutralBuildings", true], ["w3.terrain.minimap.toggleCreepCamps", "terrain.minimap.showCreepCamps", false], ["w3.terrain.minimap.toggleGameMinimap", "terrain.minimap.gameMinimap", false], ["w3.terrain.toggleCampTint", "terrain.infoDisplay.campTint", false]] as const)
       .map(([id, key, dflt]) => w3.commands.register(id, async () => {
         const on = w3.settings.get<boolean>(key, dflt) !== true;
         await w3.settings.set(key, on);
@@ -6545,9 +6545,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** Info Display: a ring round every placed unit that drops items, while units and Info Display are shown. Made
          *  again when the units or their places change (dropsKey). */
         let dropsKey = "";
+        const stopCampSetting = w3.settings.onDidChange((key) => { if (key === "terrain.infoDisplay.campTint" && !disposed) showDropRings(); });
         const showDropRings = () => {
           const rings = shown.info && shown.units ? dropRings(unitsFile?.list ?? []) : [];
-          if (renderer.campTint !== (shown.info && shown.units)) { renderer.campTint = shown.info && shown.units; redraw(); }
+          const camp = campTintShown(shown.info, shown.units, w3.settings.get<boolean>("terrain.infoDisplay.campTint", false) === true);
+          if (renderer.campTint !== camp) { renderer.campTint = camp; redraw(); }
           const key = rings.map((r) => `${r.x.toFixed(1)},${r.y.toFixed(1)}`).join(";");
           if (key === dropsKey) return;
           dropsKey = key;
@@ -7898,6 +7900,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             stopWeatherSaves.dispose();
             stopExtraSaves.dispose();
             stopShadows();
+            stopCampSetting.dispose();
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
             window.removeEventListener("keyup", areaKeyUp);
