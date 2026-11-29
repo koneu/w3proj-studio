@@ -4,13 +4,14 @@ import { test } from "node:test";
 import type { DecodedImage } from "../../lib/image/index.ts";
 import type { Terrain } from "../../lib/terrain/w3e";
 import { dotReach, footprintTurned, grainAt, groundColors, minimapFrame, renderMinimap, sharpShare, type MinimapInput, type PathMask, type Rgb } from "./minimap";
-import { minimapBase, minimapObjects, modelTextureColor, shownTextureMean, smallestMipColor, textureOrder } from "./minimapgen";
+import { buildMinimap, minimapBase, minimapObjects, modelTextureColor, shownTextureMean, smallestMipColor, textureOrder } from "./minimapgen";
+import { readFileSync } from "node:fs";
 import type { W3Api } from "../../extensions/api";
 import { viewOutline } from "./minimappanel";
 import { parseIni } from "../../lib/formats/text";
 import { artValue } from "../../lib/objects/artset";
 import { gameFiles } from "../../lib/testhelpers/gamefiles";
-import { skipOrFail } from "../../lib/testhelpers/testutil";
+import { repoPath, skipOrFail } from "../../lib/testhelpers/testutil";
 
 /** A made-up 33×25 corner map: two ground tiles in stripes, a lake in the middle, hills. */
 function terrain(): Terrain {
@@ -739,4 +740,33 @@ test("modelTextureColor and minimapBase in DE fall back to the HD model when the
   };
   assert.deepEqual(await colorsIn("de"), [[120, 40, 30], [30, 80, 140]]);
   assert.deepEqual(await colorsIn("sd"), [[183, 183, 183], [183, 183, 183]], "control: SD has no HD fallback");
+});
+
+// The quantization table of the World Editor's saved war3mapMap.blp (the JPEG's only DQT used, by all four components),
+// the same in every editor-saved minimap of the corpus (smoketest_maps' 25 JPEG minimaps, the editor saves of the
+// we-compare runs): the JPEG standard's luminance table at IJG quality 40, in zigzag order.
+const EDITOR_MINIMAP_DQT = [20, 14, 15, 18, 15, 13, 20, 18, 16, 18, 23, 21, 20, 24, 30, 50, 33, 30, 28, 28, 30, 61, 44, 46,
+  36, 50, 73, 64, 76, 75, 71, 64, 70, 69, 80, 90, 115, 98, 80, 85, 109, 86, 69, 70, 100, 136, 101, 109, 119, 123, 129, 130,
+  129, 78, 96, 141, 151, 140, 125, 150, 115, 126, 129, 124];
+
+test("buildMinimap and the setting's default save war3mapMap.blp at the World Editor's JPEG quality (its quantization table)", async () => {
+  const dqt = (blp: Uint8Array) => {
+    for (let i = 0; i + 4 < blp.length; i++) if (blp[i] === 0xff && blp[i + 1] === 0xdb) return Array.from(blp.subarray(i + 5, i + 5 + 64));
+    return null;
+  };
+  const slk = (rows: string[][]) => ["ID;PWXL;N;E", ...rows.flatMap((row, y) => row.map((v, x) => `C;X${x + 1};Y${y + 1};K"${v}"`)), "E"].join("\r\n");
+  const tables: Record<string, string> = {
+    "TerrainArt\\Terrain.slk": slk([["tileID", "dir", "file"], ["Zdrt", "TerrainArt\\Test", "Test_Dirt"]]),
+    "TerrainArt\\CliffTypes.slk": slk([["cliffID", "texDir", "texFile"]]),
+    "TerrainArt\\Water.slk": slk([["waterID", "height", "mmAlpha", "mmRed", "mmGreen", "mmBlue"]]),
+  };
+  const w3 = { settings: { get: () => undefined },
+    game: { readText: async (p: string) => tables[p] ?? "", resolve: async (p: string) => `War3.w3mod:${p}` }, workspace: { files: () => [] } } as unknown as W3Api;
+  const read = async (p: string) => { if (p === "TerrainArt\\Test\\Test_Dirt.blp") return tgaOf([90, 70, 40]); throw new Error(`no ${p}`); };
+  const t = { ...flat(4, 4), tileset: "Z", groundTiles: ["Zdrt"], cliffTiles: [] } as unknown as Terrain;
+  assert.deepEqual(dqt(await buildMinimap(w3, t, [], read)), EDITOR_MINIMAP_DQT, "buildMinimap's own default");
+  const manifest = JSON.parse(readFileSync(repoPath("app", "src", "builtin", "terrain-viewer", "extension.json"), "utf8"));
+  const setting = (manifest.contributes.configuration.properties as Record<string, { default: number }>)["terrain.minimap.jpegQuality"].default;
+  assert.deepEqual(dqt(await buildMinimap(w3, t, [], read, undefined, setting)), EDITOR_MINIMAP_DQT, "the setting's default, which the save passes");
+  assert.notDeepEqual(dqt(await buildMinimap(w3, t, [], read, undefined, 80)), EDITOR_MINIMAP_DQT, "control: another quality writes another table");
 });

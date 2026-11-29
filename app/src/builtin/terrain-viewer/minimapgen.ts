@@ -7,7 +7,7 @@ import { decodeImage } from "../../lib/image/index.ts";
 import { smallestMipColor } from "../../lib/image/mipcolor";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { readModel } from "../../lib/model/mdl";
-import { MINIMAP_SIZE, renderMinimap, type MinimapInput, type MinimapObject, type MinimapParams, type PathMask, type Rgb } from "./minimap";
+import { MINIMAP_JPEG_QUALITY, MINIMAP_SIZE, renderMinimap, type MinimapInput, type MinimapObject, type MinimapParams, type PathMask, type Rgb } from "./minimap";
 import { importedPath, modeNames } from "../../lib/imports";
 import { loadSkins, modelPath, plainModelPath, reforgedModelPath, type Placed, type Skin } from "./objects";
 import { objectMods, pathOverrides, readMapJson } from "./pathmap";
@@ -195,7 +195,7 @@ export function minimapSettings(w3: W3Api): Partial<MinimapParams> {
 }
 
 export async function buildMinimap(w3: W3Api, terrain: Terrain, doodads: Placed[],
-  readFile: (path: string) => Promise<Uint8Array>, params?: Partial<MinimapParams>, quality = 80): Promise<Uint8Array> {
+  readFile: (path: string) => Promise<Uint8Array>, params?: Partial<MinimapParams>, quality = MINIMAP_JPEG_QUALITY): Promise<Uint8Array> {
   const rgba = renderMinimap({ ...await minimapBase(w3, terrain, doodads, readFile), params });
   return encodeBlp1Jpeg(MINIMAP_SIZE, MINIMAP_SIZE, rgba, quality);
 }
