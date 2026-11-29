@@ -14,6 +14,7 @@ import type { DecodedImage } from "../../lib/image/index";
 import type { Terrain } from "../../lib/terrain/w3e";
 import type { Placed, Skin } from "./objects";
 import { isUprooted } from "../../lib/terrain/owner";
+import { goesOnWater } from "./objheights";
 import { ShadowMemo } from "./shadowmap";
 import { updateShadows } from "./shadows";
 
@@ -130,7 +131,8 @@ export function groundShadows(t: Pick<Terrain, "width" | "height" | "offsetX" | 
 }
 
 /** A unit's shadow texture over the ground: its south-west corner, size and texture; `onWater`: where it lies over
- *  water it is drawn on the water's surface (UnitSkin.txt `shadowOnWater`) instead of on the bed under it. */
+ *  water it is drawn on the water's surface (UnitSkin.txt `shadowOnWater`, and only for units the game puts on the
+ *  surface, goesOnWater) instead of on the bed under it, where the water covers it as it does the bed. */
 export interface UnitShadow { x0: number; y0: number; w: number; h: number; texture: string; onWater: boolean }
 
 /** The units' shadow textures: units whose type has one (not buildings: theirs is a shadow image, which an Ancient has
@@ -142,7 +144,7 @@ export function unitShadows(units: readonly Placed[], skinOf: SkinOf): UnitShado
     if (!s?.unitShadow || (s.buildingShadow && !isUprooted(p))) continue;
     const w = s.shadowW ?? 0, h = s.shadowH ?? 0;
     if (!(w > 0 && h > 0)) continue;
-    out.push({ x0: p.position[0] - (s.shadowX ?? 0), y0: p.position[1] - (s.shadowY ?? 0), w, h, texture: shadowImagePath(s.unitShadow), onWater: s.shadowOnWater !== false });
+    out.push({ x0: p.position[0] - (s.shadowX ?? 0), y0: p.position[1] - (s.shadowY ?? 0), w, h, texture: shadowImagePath(s.unitShadow), onWater: s.shadowOnWater !== false && goesOnWater(s.moveType) });
   }
   return out;
 }

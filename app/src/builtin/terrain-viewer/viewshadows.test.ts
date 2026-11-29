@@ -96,7 +96,7 @@ test("an object's image is also in the water's channel unless its skin says shad
 
 test("units get their shadow texture over shadowX, shadowY, shadowW, shadowH; buildings and units without one don't", () => {
   const skins: Record<string, Skin> = {
-    hfoo: { ...baseSkin, unitShadow: "Shadow", shadowX: 50, shadowY: 40, shadowW: 140, shadowH: 120 },
+    hfoo: { ...baseSkin, unitShadow: "Shadow", shadowX: 50, shadowY: 40, shadowW: 140, shadowH: 120, moveType: "float" },
     hbar: { ...baseSkin, unitShadow: "Shadow", shadowW: 10, shadowH: 10, buildingShadow: "ShadowHumanBarracks" },
     hnone: { ...baseSkin },
     hzero: { ...baseSkin, unitShadow: "Shadow", shadowW: 0, shadowH: 50 },
@@ -105,6 +105,16 @@ test("units get their shadow texture over shadowX, shadowY, shadowW, shadowH; bu
   const list = unitShadows([placed("hfoo", 1000, 2000), placed("hbar", 0, 0), placed("hnone", 0, 0), placed("hzero", 0, 0), placed("unknown", 0, 0)], of);
   assert.deepEqual(list, [{ x0: 950, y0: 1960, w: 140, h: 120, texture: "ReplaceableTextures\\Shadows\\Shadow.blp", onWater: true }]);
   assert.deepEqual(shadowStamps([placed("hfoo", 1, 2), placed("hbar", 3, 4)], of), [{ x: 3, y: 4, name: "ShadowHumanBarracks", onWater: true }]);
+});
+
+test("a unit's shadow lies on the water's surface only for a unit the game puts on it; a land or flying unit's lies on the bed under the water", () => {
+  // The World Editor's SD view (we-drive, 2026-11-29, a round lake with a footman and a gryphon in it): over 100 deep
+  // water neither shows a shadow (the opaque water covers the bed's), over 40 deep a footman's shows through the haze.
+  const skin = (moveType?: string): Skin => ({ ...baseSkin, unitShadow: "Shadow", shadowW: 10, shadowH: 10, ...(moveType ? { moveType } : {}) });
+  const skins: Record<string, Skin> = { ship: skin("float"), naga: skin("amph"), hfoo: skin("foot"), hgry: skin("fly"), none: skin() };
+  const list = unitShadows(Object.keys(skins).map((id) => placed(id, 0, 0)), (p) => skins[p.id]);
+  assert.deepEqual(list.map((s) => s.onWater), [true, true, false, false, false]);
+  assert.deepEqual(unitShadows([placed("ship", 0, 0)], () => ({ ...skin("float"), shadowOnWater: false })).map((s) => s.onWater), [false], "shadowOnWater=0 still wins");
 });
 
 test("an uprooted Ancient has its shadow texture and no shadow image, a rooted one the reverse; a dead destructable has no image", () => {
@@ -130,7 +140,9 @@ test("shadowOnWater=0 is read from the unit table; the shadow is on the water's 
   const skins = await loadSkins(w3);
   assert.equal(skins.get("hfoo")?.shadowOnWater, undefined);
   assert.equal(skins.get("hdry")?.shadowOnWater, false);
-  assert.deepEqual(unitShadows([placed("hfoo", 0, 0), placed("hdry", 0, 0)], (p) => skins.get(p.id)).map((s) => s.onWater), [true, false]);
+  // a ship (moves by float): the one the surface is for
+  const floating = (p: Placed) => { const s = skins.get(p.id); return s && { ...s, moveType: "float" }; };
+  assert.deepEqual(unitShadows([placed("hfoo", 0, 0), placed("hdry", 0, 0)], floating).map((s) => s.onWater), [true, false]);
 });
 
 test("a unit's shadow lies on the water's surface only where its rectangle reaches water", () => {
