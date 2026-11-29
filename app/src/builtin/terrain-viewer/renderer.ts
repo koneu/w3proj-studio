@@ -77,6 +77,7 @@ export function playRect(t: Pick<Terrain, "width" | "height" | "offsetX" | "offs
 import { ParticleInstance, ParticleRenderer } from "../../lib/model/particles";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import type { Placed } from "./objects";
+import { PHASES, phasesNamed } from "./animvariety";
 import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
 import { rolledAxes, viewDepthRange } from "../../lib/terrain/cameras";
@@ -605,6 +606,9 @@ export interface PickInfo {
 export interface ObjectInstance {
   world: Mat4;
   team: number;
+  /** Which of its model's start moments it stands in (animvariety instancePhase, 0 to PHASES - 1; none: the first),
+   *  so copies of one model move out of step in one draw. */
+  phase?: number;
   pick?: PickInfo;
   /** World-space bounding sphere [x, y, z, r]. */
   sphere?: [number, number, number, number];
@@ -915,7 +919,12 @@ export class TerrainRenderer {
     let at = 0;
     for (const [team, list] of byTeam) {
       runs.push({ team, first: at, count: list.length });
-      for (const inst of list) data.set(inst.world, (at++) * 16);
+      for (const inst of list) {
+        data.set(inst.world, at * 16);
+        // The phase rides in the world matrix's element that a placement leaves 0 (lib/model INSTANCE_BYTES).
+        data[at * 16 + 3] = inst.phase ?? 0;
+        at++;
+      }
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, entry.buffer);
     if (entry.bytes < n * INSTANCE_BYTES) {
@@ -1774,7 +1783,7 @@ export class TerrainRenderer {
   }
 
   /** Poses the placed models at the current moment of their Stand animation (one pose per
-   *  model, shared by its instances), and the classic models whose effects stand in. Only models
+   *  model and start moment its instances name, animvariety), and the classic models whose effects stand in. Only models
    *  with an instance in view (`inView`) are posed, and those whose particles follow their pose
    *  (near objects have particles in view) or that a placement preview shows: the others are posed
    *  when they come into view, before they're drawn. */
@@ -1784,14 +1793,16 @@ export class TerrainRenderer {
       const span = Math.max(1, c.seqEnd - c.seqStart), moment = t + phase * span;
       return { ...c, frame: c.seqStart + (moment % span), time: moment };
     };
-    const posed = new Set<ModelGpu>();
     const previewed = new Set([this.ghost, ...this.ghosts].map((g) => g?.gpu));
-    for (const b of this.batches) {
-      if (!this.groupShown(b.group)) continue;
-      if (!inView.has(b) && !b.effects && !previewed.has(b.gpu)) continue;
+    const shown = this.batches.filter((b) => this.groupShown(b.group) && (inView.has(b) || b.effects || previewed.has(b.gpu)));
+    const named = phasesNamed(shown);
+    const posed = new Set<ModelGpu>();
+    for (const b of shown) {
       if (!posed.has(b.gpu) && b.gpu.model.sequences.length) {
         posed.add(b.gpu);
-        b.gpu.pose(at(standClock(b.gpu.model, b.gpu.props, b.gpu.variant), b.gpu.phase));
+        const stand = standClock(b.gpu.model, b.gpu.props, b.gpu.variant), mask = named.get(b.gpu) ?? 1;
+        const top = 32 - Math.clz32(mask);
+        b.gpu.posePhases(Array.from({ length: top }, (_, k) => (k === 0 || mask & (1 << k) ? at(stand, b.gpu.phase + k / PHASES) : null)));
       }
       const fx = b.effects;
       if (fx?.classic) {

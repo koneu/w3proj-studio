@@ -16,7 +16,7 @@ import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standClock, type Mat4 } fro
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { artValue, reforgedArt } from "../../lib/objects/artset";
 import { SKIN_KINDS, SkinIds } from "../../lib/objects/skinids";
-import { modelSlot } from "./animvariety";
+import { instancePhase, modelSlot } from "./animvariety";
 import type { EffectSource, ObjectBatch, ObjectInstance } from "./renderer";
 
 export interface Placed {
@@ -909,6 +909,7 @@ export class ObjectLoader {
       const z = heightOf?.(p, skin);
       entry.req.instances.push({
         world: placement(p, skin.modelScale, z, range), team: drawnTeam(skin, teamOf(p), (p as Placed & { color?: number }).color),
+        phase: instancePhase(p.id, p.position[0], p.position[1]),
         pick: { kind: skin.kind, id: p.id, base: skins.has(p.id) ? undefined : baseOf(p.id), index, placed: p, model: path, extraScale: skin.modelScale, ...(range ? { scaleRange: range } : {}) },
       });
       // A random object drawn as a concrete one (Cycle Random Groups): the question mark stays above it, not picked.

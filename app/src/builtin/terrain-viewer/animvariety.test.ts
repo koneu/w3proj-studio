@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { animationSlot, animationVariants, instanceSeed, modelSlot, PHASES } from "./animvariety";
+import { animationSlot, animationVariants, instancePhase, instanceSeed, modelSlot, PHASES, phasesNamed } from "./animvariety";
 import { ObjectLoader, paintOf, plainSkin, variationColors, withObjectArt, type Placed, type Skin } from "./objects";
-import { standClock } from "../../lib/model/renderer";
+import { standClock, type Clock, type ModelGpu } from "../../lib/model/renderer";
+import { TerrainRenderer, type ObjectBatch, type ObjectInstance } from "./renderer";
 
 function fakeGl(): WebGL2RenderingContext {
   return new Proxy({ getError: () => 0, getAttribLocation: () => 0, getExtension: () => null, getParameter: () => 16384 } as Record<string, unknown>, {
@@ -124,4 +125,64 @@ test("a destructable's and an item's colour fields, and the tinting fields of a 
   assert.deepEqual([b.get("B000")?.red, b.get("B000")?.green, b.get("B000")?.blue, b.get("B000")?.teamColor], [10, undefined, 20, 3]);
   const t = withObjectArt(skins, [{ kind: "w3t", original: [{ base: "I000", mods: [{ field: "iclg", value: 7 }] }] }]);
   assert.equal(t.get("I000")?.green, 7);
+});
+
+test("each instance of a model takes a start moment of its own, stable at every load, in one batch however many", async () => {
+  const seqs: [string, number, number][] = [["Stand", 0, 1000], ["Walk", 2000, 3000]];
+  const phasesOf = async () => {
+    const loader = new ObjectLoader(fakeGl(), () => Promise.resolve(mdxOfSequences(seqs)), () => {});
+    const out = await loader.load("units", guys(60), new Map([["hfoo", unit]]), () => 0);
+    assert.equal(out.batches.length, 1, "instancing: one batch for the 60");
+    return out.batches[0].instances.map((i) => i.phase);
+  };
+  const phases = await phasesOf();
+  assert.deepEqual(await phasesOf(), phases, "the same at the next load");
+  assert.ok(phases.every((p) => Number.isInteger(p) && p! >= 0 && p! < PHASES));
+  assert.equal(new Set(phases).size, PHASES, "spread over every start moment");
+  assert.deepEqual(phases, guys(60).map((p) => instancePhase(p.id, p.position[0], p.position[1])), "by type and place");
+  // Control: another type at the same places takes other moments.
+  assert.notDeepEqual(guys(60).map((p) => instancePhase("hkni", p.position[0], p.position[1])), phases);
+});
+
+test("phasesNamed: the phases a model's instances name over all its batches, the first always", () => {
+  const a = {}, b = {};
+  const named = phasesNamed([{ gpu: a, instances: [{ phase: 3 }, {}] }, { gpu: b, instances: [] }, { gpu: a, instances: [{ phase: 5 }, { phase: 99 }, { phase: -1 }] }]);
+  assert.equal(named.get(a), 1 | (1 << 3) | (1 << 5), "out of range ones are left out (they stand in the first)");
+  assert.equal(named.get(b), 1);
+});
+
+test("an instance's phase goes into its world matrix's element 3 of the instance buffer, its own matrix unchanged", () => {
+  const uploads: Float32Array[] = [];
+  const gl = new Proxy({} as Record<string, unknown>, {
+    get: (_t, k) => (k === "bufferSubData" ? (_: unknown, __: unknown, data: Float32Array, from: number, n: number) => { uploads.push(data.slice(from, from + n)); }
+      : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
+  });
+  const world = (x: number) => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1]);
+  const instances: ObjectInstance[] = [{ world: world(1), team: 0, phase: 5 }, { world: world(2), team: 0 }, { world: world(3), team: 1, phase: 2 }];
+  const self = { gl, instanceBuffers: new Map(), instanceData: new Float32Array(16), underWater: () => false };
+  const gather = (TerrainRenderer.prototype as unknown as { gatherInstances: (b: unknown, planes: null) => unknown }).gatherInstances;
+  gather.call(self, { instances } as unknown as ObjectBatch, null);
+  const data = uploads[0];
+  assert.deepEqual([data[3], data[19], data[35]], [5, 0, 2], "phase 5, none (the first), 2: element 3 of each");
+  assert.deepEqual([data[12], data[28], data[44]], [1, 2, 3], "the rest is the world matrix");
+  assert.ok(instances.every((i) => i.world[3] === 0), "the instance's own matrix keeps its 0");
+});
+
+test("the placed models are posed at the moments their instances name, each model once", () => {
+  const posed = new Map<string, (Clock | null)[]>();
+  const gpu = (name: string) => ({ model: { sequences: [{ name: "Stand", start: 0, end: 1000 }] }, props: [], variant: 0, phase: 0.5,
+    posePhases: (c: (Clock | null)[]) => { assert.ok(!posed.has(name), `${name} posed once`); posed.set(name, c); } }) as unknown as ModelGpu;
+  const tree = gpu("tree"), rock = gpu("rock");
+  const batches = [{ group: "doodads", gpu: tree, instances: [{ phase: 2 }, { phase: 6 }] }, { group: "doodads", gpu: tree, instances: [{ phase: 3 }] },
+    { group: "doodads", gpu: rock, instances: [{}, {}] }] as unknown as ObjectBatch[];
+  const self = { animStart: performance.now(), ghost: null, ghosts: [], batches, groupShown: () => true };
+  (TerrainRenderer.prototype as unknown as { poseAnimated: (v: Set<ObjectBatch>) => void }).poseAnimated.call(self, new Set(batches));
+  const tc = posed.get("tree")!;
+  assert.deepEqual(tc.map((c) => c !== null), [true, false, true, true, false, false, true], "phases 0, 2, 3, 6");
+  const frame = (k: number) => tc[k]!.frame;
+  for (const k of [2, 3, 6]) {
+    const d = (frame(k) - frame(0) + 1000) % 1000;
+    assert.ok(Math.abs(d - k * 1000 / PHASES) < 1e-6, `phase ${k} is ${k}/${PHASES} of the Stand later`);
+  }
+  assert.equal(posed.get("rock")!.length, 1, "a model whose instances name no phase: posed once, as before");
 });

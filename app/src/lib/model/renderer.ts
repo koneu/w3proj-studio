@@ -368,6 +368,9 @@ uniform mat3 uTexMatrix;
 // The layer's texture coordinate set (CoordId): 1 takes aUV2 (the geoset's second set, else its first).
 uniform float uCoord;
 uniform highp sampler2D uBones;
+// The start moments (phases) of the animation posed one after the other in uBones: x how many, y texels apart. An
+// instance names its phase in its world matrix's element [0][3], which a placement leaves 0 (see INSTANCE_BYTES).
+uniform ivec2 uPhases;
 // Optional ground height map (R32F, one texel per terrain corner): cliff models
 // follow it. uHeightRect = world x/y of corner (0,0), corners per row/column.
 uniform highp sampler2D uHeight; uniform float uUseHeight; uniform vec4 uHeightRect; uniform float uCliffFoot;
@@ -393,17 +396,21 @@ float groundAt(vec2 p) {
   float b = mix(texelFetch(uHeight, ivec2(i0.x, i1.y), 0).r, texelFetch(uHeight, i1, 0).r, f.x);
   return mix(a, b, f.y);
 }
-mat4 bone(float id) {
-  int i = int(id) * 4;
+mat4 bone(float id, int at) {
+  int i = at + int(id) * 4;
   return mat4(texelFetch(uBones, ivec2(i % 1024, i / 1024), 0), texelFetch(uBones, ivec2((i + 1) % 1024, (i + 1) / 1024), 0),
               texelFetch(uBones, ivec2((i + 2) % 1024, (i + 2) / 1024), 0), texelFetch(uBones, ivec2((i + 3) % 1024, (i + 3) / 1024), 0));
 }
 void main() {
-  mat4 m = aWeights.x * bone(aBones.x) + aWeights.y * bone(aBones.y) + aWeights.z * bone(aBones.z) + aWeights.w * bone(aBones.w);
+  mat4 placed = aWorld;
+  int phase = max(int(placed[0][3] + 0.5), 0) % max(uPhases.x, 1);
+  placed[0][3] = 0.0;
+  int at = phase * uPhases.y;
+  mat4 m = aWeights.x * bone(aBones.x, at) + aWeights.y * bone(aBones.y, at) + aWeights.z * bone(aBones.z, at) + aWeights.w * bone(aBones.w, at);
   if (aWeights.x + aWeights.y + aWeights.z + aWeights.w < 0.001) m = mat4(1.0);
-  vNormal = mat3(aWorld) * mat3(m) * aNormal;
+  vNormal = mat3(placed) * mat3(m) * aNormal;
   vUV = (uTexMatrix * vec3(uCoord > 0.5 ? aUV2 : aUV, 1.0)).xy;
-  vec4 world = aWorld * m * vec4(aPos, 1.0);
+  vec4 world = placed * m * vec4(aPos, 1.0);
   if (uUseHeight > 0.5) {
     world.z += groundAt(world.xy);
     // A cliff's top and foot are ground: shaded with the ground's normal there (as the terrain works it out,
@@ -580,7 +587,9 @@ function boundsOfGeosets(model: Model): Pick<Extent, "min" | "max"> {
   return min[0] <= max[0] ? { min, max } : { min: [-50, -50, 0], max: [50, 50, 100] };
 }
 
-/** Bytes per instance in an instance buffer: its world matrix, 16 floats, column-major. */
+/** Bytes per instance in an instance buffer: its world matrix, 16 floats, column-major. Element 3 (column 0, row 3),
+ *  0 in any placement, carries the instance's phase instead: which of the start moments posePhases posed it stands in
+ *  (0 for the first; the shader reads it and puts the 0 back). */
 export const INSTANCE_BYTES = 64;
 
 /** Instances of one model to draw together, one draw per layer: their world matrices one after the
@@ -592,7 +601,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the HD water's depth picture (6) and the sun's map (5). */
 const EDGE_UNIT = 7;
@@ -797,11 +806,48 @@ export class ModelGpu {
   private sh: Shared;
   private geosets: GpuGeoset[] = [];
   private boneTex: WebGLTexture;
+  /** The bone matrices of every phase posed, one after the other (`boneRows` texture rows of 1024 texels each). */
   private boneData: Float32Array;
+  private boneRows: number;
+  /** How many phases the bone texture has room for, and how many the last pose filled (posePhases). */
+  private phaseRoom = 1;
+  private phasesPosed = 1;
   private nodeOrder: number[];
   /** The layers to draw at the last pose, with what the pose gives them: opacity (layer times geoset),
    *  colour (r, g, b), texture coordinate transform and texture. Every instance shares them. */
   private draws: { g: GpuGeoset; layer: Layer; prio: number; blended: boolean; mode: number; alpha: number; texIndex: number; color: number[]; texMatrix: Float32Array }[] = [];
+  /** Poses the model at several moments at once, its phases: `clocks[0]` as pose() does (layers, geoset animation,
+   *  the nodes particles follow), and the bones of every other one into rows of their own of the bone texture, where
+   *  an instance naming that phase (INSTANCE_BYTES) takes them. So the copies of one model move out of step and are
+   *  still one draw. A null clock is a phase no instance names: left as it was. A sequence in which nothing moves
+   *  needs only the first. */
+  posePhases(clocks: readonly (Clock | null)[]) {
+    const first = clocks[0];
+    if (this.freed || !first) return;
+    this.pose(first);
+    if (clocks.length < 2 || this.posed.still) return;
+    const gl = this.gl, rows = this.boneRows, per = rows * 4096;
+    gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
+    if (this.phaseRoom < clocks.length) {
+      const data = new Float32Array(per * clocks.length);
+      data.set(this.boneData.subarray(0, per));
+      this.boneData = data;
+      this.phaseRoom = clocks.length;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, rows * clocks.length, 0, gl.RGBA, gl.FLOAT, data);
+    }
+    for (let k = 1; k < clocks.length; k++) {
+      const c = clocks[k];
+      if (!c) continue;
+      const world = poseNodes(this.model, c), at = k * per;
+      for (const id of this.nodeOrder) this.boneData.set(world[id], at + id * 16);
+    }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, rows, 1024, rows * (clocks.length - 1), gl.RGBA, gl.FLOAT, this.boneData.subarray(per, per * clocks.length));
+    this.phasesPosed = clocks.length;
+  }
+
+  /** How many phases the last pose filled (posePhases): an instance naming one past them stands in the first. */
+  get phases(): number { return this.phasesPosed; }
+
   /** The posed layers in the order their file modes give, and those of them that are blend layers. */
   private base: ModelGpu["draws"] = [];
   private blend2: ModelGpu["draws"] = [];
@@ -829,10 +875,11 @@ export class ModelGpu {
     let maxId = 0;
     model.nodes.forEach((n, i) => { if (n && i > maxId) maxId = i; });
     const texels = (maxId + 1) * 4;
-    this.boneData = new Float32Array(1024 * Math.ceil(texels / 1024) * 4);
+    this.boneRows = Math.ceil(texels / 1024);
+    this.boneData = new Float32Array(1024 * this.boneRows * 4);
     this.boneTex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, Math.ceil(texels / 1024), 0, gl.RGBA, gl.FLOAT, this.boneData);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, this.boneRows, 0, gl.RGBA, gl.FLOAT, this.boneData);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
@@ -964,6 +1011,7 @@ export class ModelGpu {
     if (this.freed) return;
     const m = this.model;
     this.clock = clock;
+    this.phasesPosed = 1;
     // A sequence in which nothing moves gives the same pose at every moment: posed once, it stays
     // (unless the geosets shown changed). The clock still moves on, for the particles that follow it.
     const p = this.posed, sameSpan = p.start === clock.seqStart && p.end === clock.seqEnd;
@@ -976,7 +1024,7 @@ export class ModelGpu {
     for (const id of this.nodeOrder) this.boneData.set(world[id], id * 16);
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, this.boneData.length / 4096, gl.RGBA, gl.FLOAT, this.boneData);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, this.boneRows, gl.RGBA, gl.FLOAT, this.boneData.subarray(0, this.boneRows * 4096));
 
     this.geoAlpha.clear();
     this.geoColor.clear();
@@ -1062,6 +1110,7 @@ export class ModelGpu {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
     gl.uniform1i(u.uBones, 1);
+    gl.uniform2i(u.uPhases, this.phasesPosed, this.boneRows * 1024);
     gl.uniform1i(u.uOrm, 2);
     gl.uniform1i(u.uEmissive, 4);
     const hm = opts.heightMap;
