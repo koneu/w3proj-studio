@@ -194,6 +194,13 @@ void main() {
   outColor = vec4(fogged(o.rgb), o.a);
 }`;
 
+/** Quads made elsewhere (a PopcornFX effect's, lib/model/popcorn): six vertices each, in this renderer's vertex layout.
+ *  `textures`: the pictures by the batches' texture names (missing or null: a soft dot). */
+export interface SpriteItem {
+  batches: { texture: string; filter: number; quads: number[] }[];
+  textures: ReadonlyMap<string, WebGLTexture | null>;
+}
+
 /** Floats per vertex: position 3, uv 2, colour 4. */
 const STRIDE = 9;
 
@@ -224,10 +231,35 @@ export class ParticleRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
   }
 
-  /** Deletes the program, buffer, vertex array and white texture made here. */
+  /** Numbers for the textures of sprite items, to group their quads by. */
+  private textureIds = new WeakMap<WebGLTexture, number>();
+  private nextTextureId = 0;
+  private soft: WebGLTexture | null = null;
+
+  /** A soft round dot: what a sprite draws with while its picture isn't there (not loaded yet, or one of PopcornFX's
+   *  own library pictures, which the game doesn't store). */
+  private softTexture(): WebGLTexture {
+    if (this.soft) return this.soft;
+    const gl = this.gl, n = 32, px = new Uint8Array(n * n * 4);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const d = Math.hypot(x - (n - 1) / 2, y - (n - 1) / 2) / (n / 2), a = Math.max(0, 1 - d);
+      px.set([255, 255, 255, Math.round(255 * a * a)], (y * n + x) * 4);
+    }
+    this.soft = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.soft);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return this.soft;
+  }
+
+  /** Deletes the program, buffer, vertex array and the textures made here. */
   dispose() {
     const gl = this.gl;
     if (gl.isContextLost()) return;
+    if (this.soft) gl.deleteTexture(this.soft);
+    this.soft = null;
     gl.deleteProgram(this.prog);
     gl.deleteVertexArray(this.vao);
     gl.deleteBuffer(this.vbo);
@@ -238,10 +270,24 @@ export class ParticleRenderer {
    *  `eye`: the camera position (quads face it); `textures`: the GPU textures of the emitters'
    *  model (by texture id; null: not loaded yet, drawn white). `fog`: the map's, over what is drawn (an item with
    *  `fogged: false` stays clear: a weather whose table row says it isn't fogged). */
-  draw(viewProj: Mat4, eye: Vec3, items: { particles: ParticleInstance; textures: (WebGLTexture | null)[]; world: Mat4; fogged?: boolean }[], fog?: Fog | null) {
+  draw(viewProj: Mat4, eye: Vec3, items: { particles: ParticleInstance; textures: (WebGLTexture | null)[]; world: Mat4; fogged?: boolean }[], fog?: Fog | null, sprites: SpriteItem[] = []) {
     const gl = this.gl;
     // Quads grouped by texture and blend mode.
-    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[]; fogged: boolean }>();
+    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[] | Float32Array; fogged: boolean }>();
+    // Ready-made quads (PopcornFX effects): those of one picture and blend mode go in one draw.
+    const ids = this.textureIds;
+    for (const it of sprites) {
+      for (const b of it.batches) {
+        const tex = it.textures.get(b.texture) ?? this.softTexture();
+        let id = ids.get(tex);
+        if (id === undefined) ids.set(tex, (id = this.nextTextureId++));
+        const key = `sprite|${b.filter}|${id}`;
+        const g = groups.get(key);
+        // The first batch's own array takes the others' quads: batches are made for one draw.
+        if (!g) groups.set(key, { tex, filter: b.filter, prio: 0, quads: b.quads, fogged: true });
+        else { const q = g.quads as number[]; for (let i = 0; i < b.quads.length; i++) q.push(b.quads[i]); }
+      }
+    }
     for (const it of items) {
       for (const s of it.particles.emitters) {
         if (!s.particles.length) continue;
@@ -250,7 +296,7 @@ export class ParticleRenderer {
         const key = `${e.filterMode}|${e.priorityPlane}|${e.textureId}|${it.particles.model.name}|${it.fogged !== false}`;
         let g = groups.get(key);
         if (!g) groups.set(key, (g = { tex, filter: e.filterMode, prio: e.priorityPlane, quads: [], fogged: it.fogged !== false }));
-        this.quads(g.quads, s, eye, (e.node.flags & PRE2_FLAGS.modelSpace) !== 0 ? it.world : null);
+        this.quads(g.quads as number[], s, eye, (e.node.flags & PRE2_FLAGS.modelSpace) !== 0 ? it.world : null);
       }
       for (const s of it.particles.ribbons) {
         if (!s.segments.length) continue;
@@ -264,7 +310,7 @@ export class ParticleRenderer {
         const key = `ribbon|${filter}|${prio}|${texId}|${it.particles.model.name}|${it.fogged !== false}`;
         let g = groups.get(key);
         if (!g) groups.set(key, (g = { tex: it.textures[texId] ?? this.white, filter, prio, quads: [], fogged: it.fogged !== false }));
-        ribbonQuads(g.quads, s);
+        ribbonQuads(g.quads as number[], s);
       }
     }
     if (!groups.size) return;

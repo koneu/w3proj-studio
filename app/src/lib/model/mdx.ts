@@ -233,6 +233,24 @@ export interface LightFixed {
 /** What a light without the shadow casting range and falloffs (before version 1600) gets in the editor's light block. */
 export const LIGHT_FIXED_DEFAULTS: Omit<LightFixed, "color" | "intensity"> = { shadowStart: 0, shadowEnd: 0, quadratic: Math.fround(0.0005), linear: 0, damping: Math.fround(0.00001) };
 
+/** A PopcornFX emitter (CORN). The numbers multiply the effect's own values (1: as authored). */
+export interface PopcornEmitter {
+  node: Node;
+  lifeSpan: number;
+  emissionRate: number;
+  speed: number;
+  color: [number, number, number];
+  alpha: number;
+  replaceableId: number;
+  /** The effect as the artist named it (`….pkfx`); the game stores `….pkb` at that path. */
+  path: string;
+  /** Which animations the effect runs in: `Always=on, Death=off`. */
+  guide: string;
+  visibilityTrack?: Track;
+  emissionRateTrack?: Track;
+  alphaTrack?: Track;
+}
+
 export interface Model {
   version: number;
   name: string;
@@ -252,6 +270,8 @@ export interface Model {
   textureAnims: TextureAnim[];
   /** The model's lights (LITE), when it has any. They don't light anything here: the terrain view shows their reach. */
   lights?: ModelLight[];
+  /** PopcornFX emitters (CORN) of a Reforged model: the effect is a baked `.pkb` beside the model (lib/model/popcorn). */
+  popcorn?: PopcornEmitter[];
   /** Chunks present but not rendered (lights, cameras, …). */
   skipped: string[];
   warnings: string[];
@@ -416,6 +436,19 @@ function readLight(r: Reader, node: Node, end: number, version: number): ModelLi
     light.intensity = first(tracks.KLAI, 0) ?? light.intensity;
   }
   return light;
+}
+
+/** What follows a CORN object's node: multipliers, the effect's path, the animation guide and tracks. Null when the
+ *  object is too short for them (its node still counts). */
+function readPopcornEmitter(r: Reader, node: Node, end: number): PopcornEmitter | null {
+  if (end - r.p < 8 * 4 + 2 * 260) return null;
+  const lifeSpan = r.f32(), emissionRate = r.f32(), speed = r.f32();
+  const color: [number, number, number] = [r.f32(), r.f32(), r.f32()];
+  const alpha = r.f32(), replaceableId = r.u32();
+  const path = r.str(260), guide = r.str(260);
+  let t: Record<string, Track> = {};
+  try { t = readTracks(r, end); } catch { /* tracks this reader doesn't know: the effect runs without them */ }
+  return { node, lifeSpan, emissionRate, speed, color, alpha, replaceableId, path, guide, visibilityTrack: t.KPPV, emissionRateTrack: t.KPPE, alphaTrack: t.KPPA };
 }
 
 function readParticleEmitter2(r: Reader, end: number): ParticleEmitter2 {
@@ -679,10 +712,15 @@ export function parseMdx(buf: Uint8Array): Model {
         case "ATCH": case "PREM": case "CORN":
           while (r.p < end) {
             const oEnd = r.objectEnd(end, tag.toLowerCase());
-            node(readNode(r, tag.toLowerCase()));
+            const n = readNode(r, tag.toLowerCase());
+            node(n);
+            if (tag === "CORN") {
+              const e = readPopcornEmitter(r, n, oEnd);
+              if (e) (model.popcorn ??= []).push(e);
+            }
             r.p = oEnd;
           }
-          if (tag !== "ATCH") model.skipped.push(tag);
+          if (tag === "PREM") model.skipped.push(tag);
           break;
         case "EVTS":
           while (r.p < end) {

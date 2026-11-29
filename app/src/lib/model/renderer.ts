@@ -8,6 +8,8 @@ import { createTexture, emissiveSlot, isOpaqueTexture } from "./gltexture";
 import { standSequences } from "./stand";
 import type { Extent, Model, TextureAnim, Track } from "./mdx";
 import { ParticleInstance, ParticleRenderer } from "./particles";
+import { PopcornInstance } from "./popcorn/instance";
+import type { PopcornEffect } from "./popcorn/effect";
 import type { SceneLight } from "./dnclight";
 import { BAKED_SHADOW_TINT_GLSL as BAKED_SHADOW_TINT, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
 import { depthTexture, setSunShadow, SUN_FS, type SunShadow } from "./sunshadow";
@@ -1324,6 +1326,9 @@ export class ModelRenderer {
   /** Effects from another model (see setEffectModel), with its own textures. */
   private effectModel: Model | null = null;
   private effectTextures: (WebGLTexture | null)[] = [];
+  /** The model's PopcornFX emitters running (see setPopcorn), and their pictures by name. */
+  private popcorn: PopcornInstance | null = null;
+  private popcornTextures = new Map<string, WebGLTexture | null>();
   private lastTime = -1;
   wireframe = false;
   /** Draw particle effects. */
@@ -1421,10 +1426,19 @@ export class ModelRenderer {
     this.gpu.pose(clock);
     const world = mat4.identity();
     this.gpu.draw(viewProj, world, { team: this.team, wireframe: this.wireframe });
+    // Seconds since the last frame (a pause or a hidden tab doesn't burst particles).
+    const dt = this.lastTime < 0 ? 0 : Math.min(0.1, Math.max(0, (clock.time - this.lastTime) / 1000));
+    this.lastTime = clock.time;
+    if (this.popcorn) {
+      const team = TEAM_COLORS[this.team]?.[1];
+      if (team) this.popcorn.teamColor = [team[0] / 255, team[1] / 255, team[2] / 255];
+      this.popcorn.step(dt, clock, this.gpu.nodeWorld, world, eye);
+      if (this.showParticles && !this.wireframe) {
+        this.particleRenderer ??= new ParticleRenderer(gl);
+        this.particleRenderer.draw(viewProj, eye, [], null, [{ batches: this.popcorn.quads(eye), textures: this.popcornTextures }]);
+      }
+    }
     if (this.particles && this.particleRenderer) {
-      // Seconds since the last frame (a pause or a hidden tab doesn't burst particles).
-      const dt = this.lastTime < 0 ? 0 : Math.min(0.1, Math.max(0, (clock.time - this.lastTime) / 1000));
-      this.lastTime = clock.time;
       const fx = this.effectModel;
       if (fx) {
         // The effect model's own animation of the same name, at the same point in it.
@@ -1459,9 +1473,25 @@ export class ModelRenderer {
     this.effectTextures[i] = createTexture(this.gl, img, { repeat: [(flags & 1) !== 0, (flags & 2) !== 0] });
   }
 
+  /** Draws the model's PopcornFX emitters (CORN) with these effects, one per emitter (null: not there). Their
+   *  pictures come by setPopcornTexture. */
+  setPopcorn(effects: readonly (PopcornEffect | null)[]) {
+    this.popcorn = new PopcornInstance(this.model, effects);
+    for (const t of this.popcornTextures.values()) if (t && !this.gl.isContextLost()) this.gl.deleteTexture(t);
+    this.popcornTextures.clear();
+  }
+
+  /** `name`: the texture as the effect's renderers name it (Renderer.texture). */
+  setPopcornTexture(name: string, img: DecodedImage) {
+    if (this.freed || !this.popcorn) return;
+    const old = this.popcornTextures.get(name);
+    if (old) this.gl.deleteTexture(old);
+    this.popcornTextures.set(name, createTexture(this.gl, img, { repeat: [false, false] }));
+  }
+
   /** Particles alive now (0 without emitters). */
-  get particleCount() { return this.particles?.count ?? 0; }
-  get hasParticles() { return this.particles !== null; }
+  get particleCount() { return (this.particles?.count ?? 0) + (this.popcorn?.count ?? 0); }
+  get hasParticles() { return this.particles !== null || this.popcorn !== null; }
 
   dispose() {
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
@@ -1478,7 +1508,7 @@ export class ModelRenderer {
     this.gpu.dispose();
     const gl = this.gl;
     if (gl.isContextLost()) return;
-    for (const t of [...this.gpu.textures, ...this.effectTextures]) if (t) gl.deleteTexture(t);
+    for (const t of [...this.gpu.textures, ...this.effectTextures, ...this.popcornTextures.values()]) if (t) gl.deleteTexture(t);
     gl.deleteVertexArray(this.grid.vao);
     gl.deleteBuffer(this.grid.buffer);
     gl.deleteProgram(this.lineProg);

@@ -5,14 +5,16 @@
 import type { W3Api } from "../../extensions/api";
 import { decodeImage } from "../../lib/image/index.ts";
 import { readModel } from "../../lib/model/mdl";
-import { parseMdx, type Model } from "../../lib/model/mdx";
+import { parseMdx, type Model, type PopcornEmitter } from "../../lib/model/mdx";
+import { drawable, effectTextures, parseEffect, type PopcornEffect } from "../../lib/model/popcorn/effect";
+import { effectFile, guideAllows } from "../../lib/model/popcorn/instance";
 import { parseAnimProps } from "../../lib/model/stand";
 import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { createTexture, drawnTextures } from "../../lib/model/gltexture";
 import { placeholderImage, placeholderModel } from "../../lib/model/placeholder";
 import { worldSphere } from "../../lib/model/frustum";
 import { skinTextures } from "../../lib/model/replaceable";
-import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standClock, TEAM_COLORS, type Mat4 } from "../../lib/model/renderer";
+import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standChoice, standClock, TEAM_COLORS, type Mat4 } from "../../lib/model/renderer";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { artValue, reforgedArt } from "../../lib/objects/artset";
 import { SKIN_KINDS, SkinIds } from "../../lib/objects/skinids";
@@ -652,6 +654,7 @@ export class ObjectLoader {
     this.textureUsers.clear();
     this.models.clear();
     this.effectSources.clear();
+    this.popcornEffects.clear();
     this.releaseSoon();
   }
 
@@ -779,17 +782,70 @@ export class ObjectLoader {
 
   private effectSources = new Map<string, Promise<EffectSource | null>>();
 
+  /** Baked PopcornFX effects by file (null: not stored or not readable), read once however many models name them. */
+  private popcornEffects = new Map<string, Promise<PopcornEffect | null>>();
+
+  private popcornEffect(file: string): Promise<PopcornEffect | null> {
+    const key = file.toLowerCase();
+    let e = this.popcornEffects.get(key);
+    if (!e) {
+      const load: Promise<PopcornEffect | null> = e = this.readFile(file).then((bytes) => { try { return parseEffect(bytes); } catch { return null; } }, (err: unknown) => {
+        // A read that failed for another reason than the file not being there is tried again by the next load.
+        if (!isMissing(err) && this.popcornEffects.get(key) === load) this.popcornEffects.delete(key);
+        return null;
+      });
+      this.popcornEffects.set(key, e);
+    }
+    return e;
+  }
+
+  /** A picture of a PopcornFX effect by its full game path (null: not there). One of the loader's textures: it goes
+   *  with them on reset(). It never counts as a missing texture of the map. */
+  private popcornTexture(path: string): Promise<WebGLTexture | null> {
+    const key = `popcorn|${path.toLowerCase()}`;
+    let t = this.textures.get(key);
+    if (!t) {
+      t = this.track(this.readFile(path).then((bytes) => {
+        const tex = createTexture(this.gl, decodeImage(bytes, path), { repeat: [false, false] });
+        this.onTexture();
+        return tex;
+      }).catch(() => null));
+      this.textures.set(key, t);
+    }
+    return t;
+  }
+
   /** Particle effects of a model: its own emitters (PRE2), or for a Reforged model whose effects
    *  are PopcornFX (CORN, not drawn here) the emitters of the game's classic model of the same
    *  path, which keeps the classic models' scale and layout. */
   private effects(req: ModelRequest, gpu: ModelGpu): Promise<EffectSource | null> {
     const m = gpu.model;
-    if (drawsParticles(m)) return Promise.resolve({ model: m, textures: gpu.textures, nodeWorld: gpu.nodeWorld, clock: gpu.poseClock, classic: false });
-    if (!m.skipped.includes("CORN")) return Promise.resolve(null);
+    const own = (): EffectSource => ({ model: m, textures: gpu.textures, nodeWorld: gpu.nodeWorld, clock: gpu.poseClock, classic: false });
+    if (!m.popcorn?.length) {
+      if (drawsParticles(m)) return Promise.resolve(own());
+      if (!m.skipped.includes("CORN")) return Promise.resolve(null);
+    }
     const key = `${req.path.toLowerCase()}|${req.props ?? ""}`;
     let e = this.effectSources.get(key);
     if (!e) {
       e = this.track((async () => {
+        // The model's PopcornFX effects (baked .pkb files at the emitters' paths, in the art set's layers), with its
+        // own emitters if it has some too.
+        if (m.popcorn?.length) {
+          // Only those the animations placed objects stand in allow (an emitter's guide): a gold mine's are for its
+          // birth, its death and its work, and aren't read for a mine that stands.
+          const stands = standChoice(m, gpu.props).map((q) => q.name);
+          const runs = (p: PopcornEmitter) => (stands.length ? stands.some((name) => guideAllows(p.guide, name)) : guideAllows(p.guide, ""));
+          const effects = await Promise.all(m.popcorn.map((p) => { const file = runs(p) ? effectFile(p.path) : ""; return file ? this.popcornEffect(file) : null; }));
+          if (effects.some((x) => x && drawable(x))) {
+            const pictures = new Map<string, WebGLTexture | null>(), textures: (WebGLTexture | null)[] = [...gpu.textures];
+            for (const name of new Set(effects.flatMap((x) => (x ? effectTextures(x) : [])))) {
+              void this.popcornTexture(name).then((tex) => { pictures.set(name, tex); if (tex) textures.push(tex); });
+            }
+            return { ...own(), textures, popcorn: { effects, textures: pictures } };
+          }
+          if (drawsParticles(m)) return own();
+        }
         let sd;
         try { sd = parseMdx(await this.readFile(`War3.w3mod:${req.path.replace(/\\/g, "/")}`)); } catch { return null; }
         if (!sd.particleEmitters2.length && !sd.ribbons.length) return null;

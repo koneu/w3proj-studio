@@ -4,6 +4,8 @@ import { errorView, formatBytes, h } from "../../workbench/dom";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { parseModel } from "../../lib/model/mdl";
 import { parseMdx, type Model } from "../../lib/model/mdx";
+import { drawable, effectTextures, parseEffect, type PopcornEffect } from "../../lib/model/popcorn/effect";
+import { effectFile } from "../../lib/model/popcorn/instance";
 import { watchContextLoss } from "../../lib/model/contextloss";
 import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { ModelRenderer, TEAM_COLORS, type Clock } from "../../lib/model/renderer";
@@ -86,6 +88,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             next.setEffectModel(effectModel);
             effectImages.forEach((img, i) => { if (img) next.setEffectTexture(i, img); });
           }
+          if (popcornFx) {
+            next.setPopcorn(popcornFx);
+            popcornImages.forEach((img, name) => next.setPopcornTexture(name, img));
+          }
           // The old renderer isn't disposed: its dispose() would lose the context that was just given back.
           renderer = next;
         };
@@ -107,15 +113,50 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
         });
 
-        // Reforged copies (_DE/_HD) have PopcornFX effects (CORN, not drawn): show the classic
-        // model's particles and ribbons instead, as the terrain view does.
+        // Reforged copies (_DE/_HD) have PopcornFX effects (CORN): their baked effects (.pkb beside the model) are run
+        // and drawn; where none of them can be, the classic model's particles and ribbons stand in, as in the terrain view.
         let classicFx = false;
+        /** The effect of each PopcornFX emitter (null: none drawn), and their pictures as decoded. */
+        let popcornFx: (PopcornEffect | null)[] | null = null;
+        const popcornImages = new Map<string, DecodedImage>();
         /** What was handed to the renderer, kept to hand it to a new one when the context comes back. */
         let effectModel: Model | null = null;
         const textureImages: (DecodedImage | undefined)[] = [], effectImages: (DecodedImage | undefined)[] = [];
         const missingImages = new Set<number>();
         const gamePath = doc.path.startsWith("game:") ? doc.path.slice(5) : null;
-        if (gamePath && /:_(hd|de)\.w3mod:/i.test(gamePath) && !model.particleEmitters2.length && !model.ribbons.length && model.skipped.includes("CORN")) {
+        if (gamePath && model.popcorn?.length) {
+          const layer = gamePath.slice(0, gamePath.lastIndexOf(":"));
+          const files = new Map<string, Promise<PopcornEffect | null>>();
+          const effect = (file: string) => {
+            let e = files.get(file);
+            if (!e) {
+              e = (async () => {
+                // Beside the model; a shared effect may live in the other Reforged layer.
+                for (const from of new Set([layer, "War3.w3mod:_HD.w3mod", "War3.w3mod:_DE.w3mod", "War3.w3mod"])) {
+                  let bytes: Uint8Array;
+                  try { bytes = await w3.game.read(`${from}:${file}`, { shared: true }); } catch { continue; }
+                  try { return parseEffect(bytes); } catch { return null; }
+                }
+                return null;
+              })();
+              files.set(file, e);
+            }
+            return e;
+          };
+          const effects = await Promise.all(model.popcorn.map((e) => { const file = effectFile(e.path); return file ? effect(file) : null; }));
+          if (effects.some((e) => e && drawable(e))) {
+            popcornFx = effects;
+            renderer.setPopcorn(effects);
+            for (const name of new Set(effects.flatMap((e) => (e ? effectTextures(e) : [])))) {
+              w3.game.read(name, { shared: true }).then((buf) => {
+                const img = decodeImage(buf, name);
+                popcornImages.set(name, img);
+                if (!glDead) renderer.setPopcornTexture(name, img);
+              }, () => {});
+            }
+          }
+        }
+        if (!popcornFx && gamePath && /:_(hd|de)\.w3mod:/i.test(gamePath) && !model.particleEmitters2.length && !model.ribbons.length && (model.popcorn?.length || model.skipped.includes("CORN"))) {
           try {
             const sd = parseMdx(await w3.game.read(`War3.w3mod:${gamePath.slice(gamePath.lastIndexOf(":") + 1)}`, { shared: true }));
             if (sd.particleEmitters2.length || sd.ribbons.length) {
@@ -212,6 +253,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             h("div", {}, `${model.sequences.length} animations`),
             model.particleEmitters2.length ? h("div", {}, `${model.particleEmitters2.length} particle emitter${model.particleEmitters2.length === 1 ? "" : "s"}`) : null,
             model.ribbons.length ? h("div", {}, `${model.ribbons.length} ribbon${model.ribbons.length === 1 ? "" : "s"}`) : null,
+            model.popcorn?.length && popcornFx ? h("div", {}, `${model.popcorn.length} PopcornFX emitter${model.popcorn.length === 1 ? "" : "s"}`) : null,
+            model.popcorn?.length && !popcornFx ? h("div.muted", { title: "This model's PopcornFX effects (.pkb) couldn't be read or have nothing this viewer draws" },
+              `${model.popcorn.length} PopcornFX emitter${model.popcorn.length === 1 ? "" : "s"} (not drawn)`) : null,
             classicFx ? h("div.muted", { title: "This Reforged model's own effects are PopcornFX (CORN), which this viewer can't draw; the effects shown are the classic model's" }, "effects: the classic model's (PopcornFX not drawn)") : null,
             model.skipped.length ? h("div.muted", { title: "Present in the model but not drawn by this viewer" }, `not drawn: ${[...new Set(model.skipped)].join(", ")}`) : null,
             ...model.warnings.map((w) => h("div.model-warn", {}, w)),
@@ -280,7 +324,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
           const clock: Clock = { frame, seqStart: s?.start ?? 0, seqEnd: s?.end ?? 0, time };
           // Hidden tabs have zero size; skip drawing until visible.
-          if (canvas.clientWidth > 0 && !glDead) renderer.render(clock);
+          if (canvas.clientWidth > 0 && !glDead) {
+            renderer.render(clock);
+            // For tests and tools: how many particles are alive.
+            const alive = String(renderer.particleCount);
+            if (canvas.dataset.particles !== alive) canvas.dataset.particles = alive;
+          }
           raf = requestAnimationFrame(tick);
         };
         raf = requestAnimationFrame(tick);

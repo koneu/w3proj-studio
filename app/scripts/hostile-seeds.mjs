@@ -18,6 +18,8 @@ const FILES = [
   ["tree.mdx", "Doodads/Terrain/LordaeronTree/LordaeronTree0.mdx"],
   ["fx.mdx", "Abilities/Spells/Human/Blizzard/BlizzardTarget.mdx"],
   ["dnc.mdx", "War3.w3mod:Environment/DNC/DNCAshenvale/DNCAshenValeUnit/DNCAshenValeUnit.mdx"],
+  ["marker.pkb", "War3.w3mod:_DE.w3mod:Abilities/Spells/Other/SelectionMarker/SelectionMarker.pkb"],
+  ["torch.pkb", "War3.w3mod:_HD.w3mod:Doodads/LordaeronSummer/Props/TorchHuman/TH_Fire.pkb"],
   ["button.blp", "ReplaceableTextures/CommandButtons/BTNFootman.blp"],
   ["path.tga", "War3.w3mod:Campaign/ForsakenKingdom/HumanRE03.w3x/PathTextures/14x14Barn.tga"],
   ["hair.dds", "War3.w3mod:Doodads/Cinematic/ArthasIllidanFight/shadowMapHair0054.dds"],

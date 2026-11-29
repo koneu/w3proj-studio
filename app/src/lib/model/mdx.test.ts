@@ -189,6 +189,42 @@ test("objects with an outer size: their nodes are read and the rest skipped; a s
   }
 });
 
+test("PopcornFX emitters (CORN): multipliers, the effect's path, the animation guide and the tracks; a short one is only its node", () => {
+  const parts: number[] = [];
+  const u32 = (v: number) => parts.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255);
+  const f32 = (v: number) => parts.push(...new Uint8Array(new Float32Array([v]).buffer));
+  const put = (s: string, pad = s.length) => parts.push(...[...s].map((c) => c.charCodeAt(0)), ...new Array(pad - s.length).fill(0));
+  const sized = (at: number) => { const n = parts.length - at; parts.splice(at, 4, n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24); };
+  put("MDLX"); put("VERS"); u32(4); u32(1000);
+  put("CORN");
+  const chunk = parts.length; u32(0);
+  // The first: everything. The second: cut after its node, as the older test's objects are.
+  for (const whole of [true, false]) {
+    const at = parts.length; u32(0);
+    u32(96); put(whole ? "Fire" : "Short", 80); u32(whole ? 0 : 1); u32(0xffffffff); u32(0x1000);
+    if (whole) {
+      f32(1.5); f32(2); f32(0.5);
+      f32(0.25); f32(0.5); f32(0.75); f32(0.4); u32(1);
+      put("Doodads\\Torch\\Fire.pkfx", 260); put("Always=on, Death=off", 260);
+      put("KPPV"); u32(2); u32(0); u32(0xffffffff); u32(0); f32(1); u32(500); f32(0);
+      put("KPPE"); u32(1); u32(0); u32(0xffffffff); u32(0); f32(3);
+    } else { u32(7); u32(7); }
+    sized(at);
+  }
+  const n = parts.length - chunk - 4;
+  parts.splice(chunk, 4, n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24);
+  const m = parseMdx(new Uint8Array(parts));
+  assert.deepEqual(m.warnings, []);
+  assert.deepEqual(m.nodes.map((n) => n.name), ["Fire", "Short"]);
+  assert.equal(m.popcorn?.length, 1);
+  const e = m.popcorn![0];
+  assert.deepEqual([e.node.objectId, e.lifeSpan, e.emissionRate, e.speed, e.color, Math.fround(e.alpha), e.replaceableId], [0, 1.5, 2, 0.5, [0.25, 0.5, 0.75], Math.fround(0.4), 1]);
+  assert.deepEqual([e.path, e.guide], ["Doodads\\Torch\\Fire.pkfx", "Always=on, Death=off"]);
+  assert.deepEqual([[...e.visibilityTrack!.times], [...e.visibilityTrack!.values], [...e.emissionRateTrack!.values], e.alphaTrack], [[0, 500], [1, 0], [3], undefined]);
+  // Drawn now, so no longer among the chunks left out.
+  assert.equal(m.skipped.includes("CORN"), false);
+});
+
 test("texture paths are renamed in place; the rest of the file stays", () => {
   const src = model(["Doodads/X/Rock_Diffuse.tif", "ReplaceableTextures/EnvironmentMap.blp"]);
   const out = renameTextures(src, (p) => p.replace(/\.tif$/, ".dds"));
