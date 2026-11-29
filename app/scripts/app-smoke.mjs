@@ -23182,6 +23182,7 @@ async function run() {
         vjassCheck,
         waterPathing,
         wholeMapGround,
+        windowResizeEdges,
         workbenchState,
         worldEditorReal,
         worldEditorSync,
@@ -23501,6 +23502,7 @@ const CHECKS = [
   [tabsBeforeListing, "tabs before the file list"],
   [drawCalls, "draw calls"],
   [objectEditorWtsWriteFail, "Object Editor wts write failure"],
+  [windowResizeEdges, "window resize edges"],
   [importListWriteFail, "import list write failure"],
   [startGoldPalette, "start gold by the palette"],
   [floatingDoodads, "floating doodads"],
@@ -23548,6 +23550,37 @@ async function runChecks(page, found, project, part, parts) {
     failedChecks.note(check.name, found.length - before);
   }
   return made;
+}
+
+/** The frameless window resizes from every edge and corner (as VS Code's does): eight zones, each with its resize cursor,
+ *  thin enough not to cover the activity bar, and a press on one asks the window system for a resize drag in its
+ *  direction. The real drag is the window system's and can't be seen here. */
+async function windowResizeEdges(page, found) {
+  const fail = (what) => found.push(`window resize edges: ${what}`);
+  const dirs = { North: "ns-resize", South: "ns-resize", East: "ew-resize", West: "ew-resize", NorthEast: "nesw-resize", SouthWest: "nesw-resize", NorthWest: "nwse-resize", SouthEast: "nwse-resize" };
+  try {
+    const zones = JSON.parse(await page.evaluate(`JSON.stringify([...document.querySelectorAll(".window-edge")].map((e) => { const r = e.getBoundingClientRect(); return { d: e.dataset.resize, cursor: getComputedStyle(e).cursor, w: r.width, h: r.height, x: r.left + r.width / 2, y: r.top + r.height / 2 }; }))`));
+    if (zones.length !== 8) return fail(`${zones.length} zones, not 8`);
+    for (const z of zones) {
+      if (dirs[z.d] !== z.cursor) fail(`${z.d} has the cursor ${z.cursor}, not ${dirs[z.d]}`);
+      if (Math.min(z.w, z.h) > 8 || Math.max(z.w, z.h) < 4) fail(`${z.d} is ${z.w}x${z.h}`);
+      const hit = await page.evaluate(`document.elementFromPoint(${z.x}, ${z.y})?.dataset?.resize`);
+      if (hit !== z.d) fail(`at ${z.d}'s middle the element hit is ${hit}`);
+    }
+    const bar = JSON.parse(await page.evaluate(`JSON.stringify((() => { const r = document.querySelector(".activitybar, .activity-bar")?.getBoundingClientRect(); return r ? { l: r.left, w: r.width } : null; })())`));
+    if (bar && zones.find((z) => z.d === "West").w > 6) fail("the west zone is wider than 6px and covers the activity bar");
+    // Control: the middle of the window is no zone.
+    if (await page.evaluate(`!!document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.dataset?.resize`)) fail("the middle of the window is a resize zone (control)");
+    await page.evaluate(`(() => { window.__resizeCalls = []; window.__w3ResizeProbe = (d) => window.__resizeCalls.push(d); })()`);
+    for (const d of Object.keys(dirs)) {
+      await page.evaluate(`document.querySelector('.window-edge[data-resize="${d}"]').dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))`);
+    }
+    await page.evaluate(`document.querySelector('.window-edge[data-resize="East"]').dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }))`);
+    const calls = await page.evaluate(`window.__resizeCalls`);
+    if (JSON.stringify(calls) !== JSON.stringify(Object.keys(dirs))) fail(`the presses asked for ${lit(calls)}, not ${lit(Object.keys(dirs))} (a right press must ask for none)`);
+  } finally {
+    await page.evaluate(`delete window.__w3ResizeProbe`).catch(() => {});
+  }
 }
 
 /** The Object Editor's save when war3map.wts really can't be written (read-only file; not on Windows, not as root): the
