@@ -34,7 +34,7 @@ pub fn run(install: &Path, q: Query, formats: &[PathBuf]) -> Result<()> {
             job[key] = json!(v);
         }
     }
-    let server = Server { root: std::env::current_dir()?, formats: formats.to_vec(), game: backend::GameCache::default(), read_only: true };
+    let server = Server { root: std::env::current_dir()?, formats: formats.to_vec(), game: backend::GameCache::default(), read_only: true, jasshelper: None };
     let report = run_host(&job, &server)?;
     if let Some(e) = report.get("error").and_then(Value::as_str) {
         bail!("{e}");

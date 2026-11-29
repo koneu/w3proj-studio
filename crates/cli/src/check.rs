@@ -152,7 +152,7 @@ pub fn run(o: Options) -> Result<ExitCode> {
     // build/open-subterrains.json says (W3PROJ_OPEN_SUBTERRAINS is overridden too).
     w3proj::terrain_open::set_override(Some(w3proj::terrain_open::Choice::All));
     let job = job(&o, &info.root)?;
-    let server = Server { root: PathBuf::from(&info.root), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: true };
+    let server = Server { root: PathBuf::from(&info.root), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: true, jasshelper: None };
     let report = run_host(&job, &server)?;
     if let Some(e) = report.get("error").and_then(Value::as_str) {
         bail!("the check stopped: {e}");
@@ -221,7 +221,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("map")).unwrap();
         let file = dir.join("map").join("x.txt");
         let args = json!({ "path": file.to_string_lossy(), "text": "x" });
-        let server = |read_only| Server { root: dir.clone(), formats: Vec::new(), game: backend::GameCache::default(), read_only };
+        let server = |read_only| Server { root: dir.clone(), formats: Vec::new(), game: backend::GameCache::default(), read_only, jasshelper: None };
         let e = server(true).answer("fs_write_text", &args, None).err().expect("refused");
         assert!(e.contains("only reads"), "{e}");
         assert!(server(true).answer("fs_write_bytes", &json!({ "path": file.to_string_lossy() }), Some(vec![1])).is_err());

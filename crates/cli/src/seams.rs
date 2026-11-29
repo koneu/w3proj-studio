@@ -24,7 +24,7 @@ pub struct Found {
 /// Runs the check on `project` (its whole terrain as saved: every subterrain, whatever is open). None for a flat project.
 pub fn check(project: &Path, formats: &[PathBuf]) -> Result<Option<Found>> {
     let info = backend::open_project(&project.to_string_lossy()).map_err(anyhow::Error::msg).with_context(|| format!("opening {}", project.display()))?;
-    let server = Server { root: PathBuf::from(&info.root), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: true };
+    let server = Server { root: PathBuf::from(&info.root), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: true, jasshelper: None };
     let done = run_host(&json!({ "task": "seams", "root": info.root }), &server)?;
     if let Some(e) = done.get("error").and_then(Value::as_str) {
         bail!("the seam check stopped: {e}");

@@ -52,13 +52,21 @@ const NOT_A_TYPE = new Set(["set", "call", "if", "elseif", "else", "endif", "loo
 
 interface Open { kind: "library" | "struct" | "function" | "globals"; name: string; at: number; symbols: CodeSymbol[] }
 
-/** The declarations `src` makes, in text order. */
-export function vjassSymbols(src: string): CodeSymbol[] {
+/** The declarations `src` makes, in text order. `paths`, when given, gets each one's enclosing libraries and scopes
+ *  (outermost first, joined with "_": "Lib_Inner" for a scope in a library), which JassHelper puts in front of a public
+ *  member's name. */
+export function vjassSymbols(src: string, paths?: Map<CodeSymbol, string>): CodeSymbol[] {
   const text = blank(src);
   const out: CodeSymbol[] = [];
   const stack: Open[] = [];
   const container = () => [...stack].reverse().find((o) => o.kind === "struct" || o.kind === "library")?.name;
   const inStruct = () => stack.at(-1)?.kind === "struct";
+  const enclosing = () => stack.filter((o) => o.kind === "library").map((o) => o.name).join("_");
+  if (paths) {
+    // Every symbol pushed gets the chain that is open when it is declared (a block's own name isn't in its own chain).
+    const push = out.push.bind(out);
+    out.push = (...items: CodeSymbol[]) => { for (const i of items) paths.set(i, enclosing()); return push(...items); };
+  }
   let pos = 0;
   for (const raw of text.split("\n")) {
     // "." doesn't match "\r": CRLF texts are matched without it.
@@ -122,9 +130,13 @@ export function vjassSymbols(src: string): CodeSymbol[] {
 
 /** What another text declares for the rest of the map, as it is named there (JassHelper's prefixes):
  *  a library's or scope's public functions, globals and structs as `Library_Name`, its plain ones by
- *  name; private ones and struct members not. `location` is where they are declared ("trigger:<name>"). */
+ *  name; private ones and struct members not. `location` is where they are declared ("trigger:<name>").
+ *  A public member's name starts with the whole chain of its libraries and scopes, joined with "_": `Lib_Inner_Deep` for a
+ *  scope Inner in library Lib (measured with the game's JassHelper, 2026-11-29: scope in scope too, Outer_Nested_Z, and
+ *  Lib_Inner_Innermost_Core); a private one gets extra underscores (`Lib_Inner___Hid`) and isn't reachable from other texts. */
 export function vjassExports(src: string, location: string): CodeSymbol[] {
-  const symbols = vjassSymbols(src);
+  const paths = new Map<CodeSymbol, string>();
+  const symbols = vjassSymbols(src, paths);
   const libraries = new Set(symbols.filter((s) => s.kind === "library").map((s) => s.name));
   const out: CodeSymbol[] = [];
   for (const s of symbols) {
@@ -135,7 +147,8 @@ export function vjassExports(src: string, location: string): CodeSymbol[] {
     // The access word is on the declaration's line, before its name.
     const head = src.slice(src.lastIndexOf("\n", s.at - 1) + 1, s.at);
     if (/\bprivate\b/.test(head)) continue;
-    const name = /\bpublic\b/.test(head) && s.container !== undefined ? `${s.container}_${s.name}` : s.name;
+    const where = paths.get(s);
+    const name = /\bpublic\b/.test(head) && where ? `${where}_${s.name}` : s.name;
     out.push({ name, kind: s.kind, detail: s.detail, location });
   }
   return out;

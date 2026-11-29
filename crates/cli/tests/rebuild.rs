@@ -128,6 +128,98 @@ fn rebuild_makes_what_pack_takes_skips_what_follows_and_records_only_when_all_fo
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Shadows after a hand edit are updated where the cells changed since the last record, not made in whole: the cells the
+/// World Editor baked elsewhere stay (the copy of the record's sources, build/derived/last-sources/). Controls: --force
+/// makes them whole, and a record the app wrote since (no copy of its sources) does too.
+#[test]
+fn rebuild_updates_shadows_only_where_the_ground_changed_and_keeps_the_baked_cells() {
+    let Some(game) = game() else {
+        common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
+        return;
+    };
+    let dir = workdir("shadows-update");
+    let project = dir.join("project");
+    copy_dir(&fixture(), &project);
+    let shd = project.join("map/war3map.shd");
+    let first = w3proj(&["rebuild", s(&project)], &game);
+    assert!(first.status.success(), "{}", text(&first));
+    let predicted = fs::read(&shd).unwrap();
+    assert!(project.join("build/derived/last-sources/sources.json").is_file(), "the record's sources are kept");
+    // The World Editor's own cells: every one other than the prediction.
+    let baked: Vec<u8> = predicted.iter().enumerate().map(|(i, v)| (v ^ 0x5a) | (i as u8 & 1)).collect();
+    let differs = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+
+    // The ground edited by hand: a ridge. Only the cells it changes take the prediction.
+    let w3e = project.join("map/war3map.w3e.txt");
+    let text_w3e = fs::read_to_string(&w3e).unwrap();
+    let start = text_w3e.find("[height]").unwrap();
+    let end = text_w3e[start..].find("\n\n").unwrap() + start;
+    fs::write(&w3e, format!("{}[height]\n0 900 0 0 0\n0 900 0 0 0\n0 900 0 0 0{}", &text_w3e[..start], &text_w3e[end..])).unwrap();
+    fs::write(&shd, &baked).unwrap();
+    let o = w3proj(&["rebuild", s(&project)], &game);
+    let said = text(&o);
+    assert!(o.status.success(), "{said}");
+    assert!(said.contains("updated only where the terrain and doodads changed"), "{said}");
+    let now = fs::read(&shd).unwrap();
+    let (kept, changed) = (baked.len() - differs(&now, &baked), differs(&now, &baked));
+    assert!(kept > 0 && changed > 0, "{kept} baked cells kept, {changed} changed: {said}");
+    assert!(w3proj(&["rebuild", s(&project)], &game).status.success());
+    assert!(text(&w3proj(&["rebuild", s(&project)], &game)).contains("skipped"), "recorded: the next rebuild has nothing to do");
+
+    // --force: in whole, over the baked cells.
+    fs::write(&shd, &baked).unwrap();
+    let o = w3proj(&["rebuild", s(&project), "--force"], &game);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("updated only where"), "{}", text(&o));
+    assert_eq!(differs(&fs::read(&shd).unwrap(), &baked), baked.len(), "made in whole");
+
+    // A record the app wrote since: no copy of its sources is the record's, so in whole.
+    let record = project.join("build/derived-from.json");
+    let doc = fs::read_to_string(&record).unwrap();
+    fs::write(&record, doc.replacen("\"war3map.w3e.txt\": \"", "\"war3map.w3e.txt\": \"0", 1)).unwrap();
+    fs::write(&shd, &baked).unwrap();
+    let o = w3proj(&["rebuild", s(&project)], &game);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("updated only where"), "{}", text(&o));
+    assert_eq!(differs(&fs::read(&shd).unwrap(), &baked), baked.len(), "made in whole");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `w3proj rebuild <campaign>` rebuilds every chapter map (maps/<folder>/, a project of its own) in one call; a chapter
+/// that fails doesn't stop the others, and the run fails and names it.
+#[test]
+fn rebuild_of_a_campaign_rebuilds_every_chapter_in_one_call() {
+    let Some(game) = game() else {
+        common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
+        return;
+    };
+    let dir = workdir("campaign");
+    let campaign = dir.join("campaign");
+    copy_dir(&fixture().join("../mini-campaign"), &campaign);
+    for chapter in ["one", "two"] {
+        copy_dir(&fixture(), &campaign.join("maps").join(chapter));
+    }
+    let o = w3proj(&["rebuild", s(&campaign), "--only=wpm,shd"], &game);
+    let said = text(&o);
+    assert!(o.status.success(), "{said}");
+    assert!(said.contains("== maps/one/") && said.contains("== maps/two/"), "{said}");
+    for chapter in ["one", "two"] {
+        let made = campaign.join("maps").join(chapter).join("map/war3map.shd");
+        assert!(made.is_file(), "{chapter}: {said}");
+    }
+
+    // A chapter that can't be rebuilt (its ground isn't readable): the other is still made, and the run fails.
+    let (one, two) = (campaign.join("maps/one"), campaign.join("maps/two"));
+    fs::remove_file(two.join("map/war3map.shd")).unwrap();
+    fs::write(one.join("map/war3map.w3e.txt"), "not a terrain").unwrap();
+    let o = w3proj(&["rebuild", s(&campaign), "--only=wpm,shd"], &game);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("not rebuilt: maps/one/") && !said.contains("not rebuilt: maps/one/, maps/two/"), "{said}");
+    assert!(two.join("map/war3map.shd").is_file(), "the chapter after the failing one is made: {said}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A game folder that can't be read makes nothing (shadows would come out without the doodads' models) and says why.
 #[test]
 fn without_the_game_nothing_is_made() {
@@ -482,29 +574,103 @@ fn rebuild_replace_script_without_triggers_is_refused() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A map whose triggers are vJASS: the generator keeps the script (no JassHelper in the CLI), so --replace-script fails,
-/// says why, and leaves the script and no backup behind.
+/// The mini map with vJASS in its header (libraries and scopes, nested) and no GUI triggers: its made-up GUI functions
+/// aren't in the game, so a compile (pjass) would stop at them.
+fn vjass_project(dir: &Path) -> PathBuf {
+    let project = dir.join("project");
+    copy_dir(&fixture(), &project);
+    let triggers = project.join("map/triggers");
+    fs::remove_file(triggers.join("Foo_Setup/Foo_Init.gui.json")).unwrap();
+    fs::remove_file(triggers.join("Foo_Setup/Foo_Branch.gui.json")).unwrap();
+    fs::write(triggers.join("Foo_Setup/order.txt"), "A_note.comment.json\n$fooList\nFoo_Script.j\n").unwrap();
+    let header = triggers.join("header.j");
+    let nested = [
+        "library Lib",
+        "    public function Top takes nothing returns nothing",
+        "    endfunction",
+        "    scope Inner",
+        "        public function Deep takes nothing returns nothing",
+        "        endfunction",
+        "        private function Hid takes nothing returns nothing",
+        "        endfunction",
+        "        scope Innermost",
+        "            public function Core takes nothing returns nothing",
+        "            endfunction",
+        "        endscope",
+        "    endscope",
+        "endlibrary",
+        "",
+        "scope Outer",
+        "    public function Plain takes nothing returns nothing",
+        "    endfunction",
+        "    scope Nested",
+        "        public function Z takes nothing returns nothing",
+        "        endfunction",
+        "    endscope",
+        "endscope",
+        "",
+    ]
+    .join("\r\n");
+    fs::write(&header, format!("{}\r\n{nested}", fs::read_to_string(&header).unwrap().trim_end())).unwrap();
+    project
+}
+
+/// A map whose triggers are vJASS: `w3proj rebuild` compiles the script with the game's JassHelper (through Proton on
+/// Linux), as the app does, and the names it gives a public member of a scope nested in a library or in a scope are the
+/// whole chain joined with "_" (the rule the vJASS completion uses: app/src/builtin/vjass/symbols.ts vjassExports, whose
+/// unit test lists the same names). Control: the game's folder missing makes the part fail and says so, the script stays.
 #[test]
-fn rebuild_replace_script_of_a_vjass_map_fails_and_says_jasshelper() {
+fn rebuild_compiles_a_vjass_map_with_jasshelper() {
+    let Some(game) = game() else {
+        common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
+        return;
+    };
+    let dir = workdir("vjass");
+    let project = vjass_project(&dir);
+    let script = project.join("map/war3map.j");
+    let before = fs::read(&script).unwrap();
+
+    // Control first: no JassHelper there (a folder without the game's files), nothing is replaced.
+    let nowhere = dir.join("no-game");
+    fs::create_dir_all(&nowhere).unwrap();
+    let o = w3proj(&["rebuild", s(&project), "--only=script", "--force", "--game", s(&nowhere)], &game);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read(&script).unwrap(), before, "a failed compile leaves the script");
+
+    let o = w3proj(&["rebuild", s(&project), "--only=script", "--force"], &game);
+    let said = text(&o);
+    assert!(o.status.success(), "{said}");
+    assert!(said.contains("compiled with vJASS (JassHelper)"), "{said}");
+    let compiled = fs::read_to_string(&script).unwrap();
+    for name in ["Lib_Top", "Lib_Inner_Deep", "Lib_Inner_Innermost_Core", "Outer_Plain", "Outer_Nested_Z"] {
+        assert!(compiled.contains(&format!("function {name} takes nothing returns nothing")), "{name} isn't in the compiled script");
+    }
+    // (A private member's name has extra underscores and varies with the run: not asserted, and not exported to other texts.)
+    // The prefix is the whole chain: the scope's own name alone isn't a name there.
+    assert!(!compiled.contains("function Inner_Deep ") && !compiled.contains("function Nested_Z "), "a name with the scope's alone");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// --replace-script of a vJASS map: the script that isn't Studio's is kept aside byte for byte, then compiled.
+#[test]
+fn rebuild_replace_script_of_a_vjass_map_compiles_it_and_backs_up_the_old_one() {
     let Some(game) = game() else {
         common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
         return;
     };
     let dir = workdir("replace-vjass");
-    let project = dir.join("project");
-    copy_dir(&fixture(), &project);
-    let header = project.join("map/triggers/header.j");
-    fs::write(&header, format!("{}library Mine\nendlibrary\r\n", fs::read_to_string(&header).unwrap())).unwrap();
+    let project = vjass_project(&dir);
     let script = project.join("map/war3map.j");
     let edited = format!("{}// mine\n", fs::read_to_string(&script).unwrap());
     fs::write(&script, &edited).unwrap();
 
     let o = w3proj(&["rebuild", s(&project), "--only=script", "--replace-script"], &game);
     let said = text(&o);
-    assert!(!o.status.success(), "{said}");
-    assert!(said.contains("wasn't replaced") && said.contains("JassHelper"), "{said}");
-    assert_eq!(fs::read_to_string(&script).unwrap(), edited);
-    assert!(backups(&project).is_empty(), "{:?}", backups(&project));
+    assert!(o.status.success(), "{said}");
+    assert!(fs::read_to_string(&script).unwrap().contains("Lib_Inner_Deep"), "{said}");
+    let kept = backups(&project);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].1, edited.as_bytes());
     let _ = fs::remove_dir_all(&dir);
 }
 

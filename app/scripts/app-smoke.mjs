@@ -13551,10 +13551,14 @@ async function rebuildCli(page, found) {
     await move("war3mapUnits.doo.json", "units", "hfoo", -512);
     const copy = join(dir, "cli-copy");
     cpSync(root, copy, { recursive: true });
-    // The app's copy, from its saved files.
+    // The app's copy, from its saved files: the MCP tool rebuild_map with the parts `w3proj rebuild` makes.
     await page.evaluate(`w3.workspace.refresh()`);
-    const err = await page.evaluate(`(async () => { try { await w3.commands.execute("w3.terrain.rebuildFromFiles"); await w3.commands.execute("w3.terrain.calculateShadows"); await w3.commands.execute("w3.script.generate", { quiet: true }); return null; } catch (e) { return String(e); } })()`, { timeout: 180000 });
-    if (err) { fail(`the app's rebuild: ${err}`); return; }
+    try {
+      await tool("rebuild_map", { parts: ["wpm", "shd", "minimap", "script"] }, { timeout: 180000 });
+    } catch (e) { fail(`the app's rebuild_map: ${e.message ?? e}`); return; }
+    // Control: a part it doesn't know is refused, nothing is made.
+    const refused = await tool("rebuild_map", { parts: ["wpm", "nope"] }).then(() => null, (e) => String(e.message ?? e));
+    if (!refused || !/parts must be/.test(refused)) fail(`rebuild_map took an unknown part: ${refused}`);
     await settled(page);
     // The CLI's copy: stale for pack until rebuilt.
     const env = { ...process.env, ...(game ? { W3PROJ_GAME: game } : {}) };

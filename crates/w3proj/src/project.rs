@@ -1196,7 +1196,7 @@ fn write_project(project: &Path, mut ex: Extracted, top: bool, overwrite_mdl_hea
     if split {
         crate::derived::record_synced(project, &derived)?;
     } else {
-        crate::derived::record_now(project)?;
+        crate::derived::record_now_with_base(project)?;
     }
     // A generated script lives in the store, not in git, and follows the map's files as Studio wrote it; a kept one is
     // in map/ (a generated one the project had goes).
