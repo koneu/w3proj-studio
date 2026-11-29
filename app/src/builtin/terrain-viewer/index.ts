@@ -94,6 +94,7 @@ import { CornerUndo, MAX_CLIFF_TYPES, cliffSlot } from "../../lib/terrain/cliffs
 import { areaBetween, changeArea, centreOf, fragmentOf, groundOf, tileOf, groundOrigin, cliffNumbers, restoreTiles, stampGround, tileSnapshot, turnAngle, turnFragment, turnOffset, type CornerArea, type Fragment, type FragmentObject, type Turn } from "../../lib/terrain/fragment";
 import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
+import { removeFilterOf, removeIds, reservedWarning, reservedWarnings, selectRemovals, splitWater, thinSpots, thinningOf, twinKeep } from "./aiedits";
 import { checkWaterArgs, entryLook, restoreEntry, replaceableBy, replaceableKinds, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replacePlaced, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, viewOfArea, type Dressing, type ViewAngle, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, boundaryRefuses, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape } from "./aitools";
 import { changedTypes, changesImports, changesObjectData, changesPathing, changesViewData, DebouncedReload, importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, roomCells, roomForReplaced, swapsOf, variationAfter, type ReplaceRequest, type ReplaceTypes } from "./replace";
@@ -1111,9 +1112,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.mcp.registerTool("reserve_area", async (args) => {
       const { name } = args;
       if (typeof name !== "string" || !name.trim()) throw new Error("reserve_area needs a name.");
+      if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
       const [place] = await readKeepClear([args]);
-      const changed = await editReserved(`Reserve "${name.trim()}"`, (all) => [...all.filter((r) => r.name !== name.trim()), { ...place, name: name.trim() }]);
-      return changed ? `"${name.trim()}" stays free from now on.` : `"${name.trim()}" was reserved like this already.`;
+      const own = name.trim(), twinName = `${own} (twin)`;
+      // The twin: the place turned 180° around the map's middle, kept as its own area, by the name and " (twin)".
+      const twin = args.mirror === true ? twinKeep(place, wholeMap((await liveEditor("read")).handle)) : null;
+      // A place that is its own twin (centred on the map) is kept once.
+      const same = twin !== null && JSON.stringify(twin) === JSON.stringify(place);
+      const changed = await editReserved(`Reserve "${own}"`, (all) => [
+        ...all.filter((r) => r.name !== own && (!twin || r.name !== twinName)),
+        { ...place, name: own },
+        ...(twin && !same ? [{ ...twin, name: twinName }] : []),
+      ]);
+      const said = twin && !same ? `"${own}" and its twin "${twinName}"` : `"${own}"`;
+      return changed ? `${said} stay${twin && !same ? "" : "s"} free from now on.` : `${said} ${twin && !same ? "were" : "was"} reserved like this already.`;
     }),
     w3.mcp.registerTool("release_area", async ({ name }) => {
       await editReserved(`Release "${String(name)}"`, (all) => {
@@ -1130,14 +1142,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const area = await readArea(w3, args);
       if (!area) throw new Error("fill_rows needs a region, or left, bottom, right and top.");
       const seed = seedOf(args.seed), keep = await readReserved();
-      const spots = rowSpots(area, spacingX, spacingY, givenNumber("jitter", jitter, { min: 0, max: Infinity, fallback: 0 }), seededRandom(seed)).filter((s) => !isKeptClear(s.x, s.y, keep));
+      if (args.inWater !== undefined && typeof args.inWater !== "boolean") throw new Error("inWater must be true or false.");
+      const free = rowSpots(area, spacingX, spacingY, givenNumber("jitter", jitter, { min: 0, max: Infinity, fallback: 0 }), seededRandom(seed)).filter((s) => !isKeptClear(s.x, s.y, keep));
+      // Spots on water (all four corners of the tile under them) are left out and counted, unless inWater asks for them.
+      const ground = (await liveEditor("read")).handle.terrain;
+      const { dry: spots, wet } = args.inWater === true ? { dry: free, wet: 0 } : splitWater(free, (x, y) => groundKind(ground, x, y) === "water");
+      if (!spots.length && wet) throw new Error(`Nothing was placed: all ${wet} spots are in water (inWater: true places them there).`);
       const objects = spots.map((s) => ({ id, x: s.x, y: s.y, ...(facing !== undefined ? { facing } : {}) }));
-      return { seed, ...briefSkips(await placeObjects({ kind: args.kind, objects, ignoreRoom: args.ignoreRoom, seed, mirror: args.mirror }, call)) };
+      return { seed, ...briefSkips(await placeObjects({ kind: args.kind, objects, ignoreRoom: args.ignoreRoom, seed, mirror: args.mirror }, call)), skippedInWater: wet };
     }),
     w3.mcp.registerTool("fill_forest", async (args) => {
       const ids = args.ids;
       if (!Array.isArray(ids) || !ids.length || !ids.every((i) => typeof i === "string" && i.length === 4)) throw new Error("ids must list tree types of four characters, like LTlt. list_objects with trees gives the tileset's.");
       await refusePartial("fill_forest");
+      const thinning = thinningOf(args.targetCount, args.thin);
       const waysWide = args.ways === 0 ? 0 : givenNumber("ways", args.ways, { min: 192, max: 2000, fallback: 448 });
       const limit = givenNumber("limit", args.limit, { min: 1, max: 20000, whole: true, fallback: 8000 });
       const reserved = await readReserved();
@@ -1150,7 +1168,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // The kept places by name, each by its middle: the ways run between these.
       const anchors = reserved.map((r) => ({ name: r.name, at: ("points" in r ? r.points[Math.floor(r.points.length / 2)] : [(r.left + r.right) / 2, (r.bottom + r.top) / 2]) as [number, number] }));
       const grid = await walkGrid(handle);
-      let placed = 0, noRoom = 0, plan: ReturnType<typeof forestPlan> | null = null;
+      let placed = 0, noRoom = 0, thinnedFrom: number | null = null, plan: ReturnType<typeof forestPlan> | null = null;
       const counts = new Map<string, number>();
       const report = () => ({
         ways: plan!.ways.map((w) => ({ from: w.from, to: w.to, length: w.length })),
@@ -1173,6 +1191,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           anchors, kept: (x, y) => isKeptClear(x, y, keep), inside, ways: waysWide, spacing,
           ...(args.mirror === true ? { twin: (x: number, y: number) => twinOf(x, y, whole) } : {}),
         });
+        // Fewer trees than the land takes: a random part of the spots (a spot and its twin together with mirror).
+        if (thinning.target !== undefined || thinning.keep !== undefined) {
+          thinnedFrom = plan.spots.length;
+          plan = { ...plan, spots: thinSpots(plan.spots, thinning, random, args.mirror === true ? (x, y) => twinOf(x, y, whole) : undefined) };
+        }
         if (plan.spots.length > limit) throw new Error(`Nothing was planted: the forest would take ${plan.spots.length.toLocaleString("en-US")} trees, more than the limit of ${limit.toLocaleString("en-US")}. Reserve more, or raise limit (at most 20,000).`);
         for (const asked of plan.spots) {
           const { id, type } = types[Math.floor(random() * types.length)];
@@ -1189,9 +1212,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         }
         if (!placed) throw new Error("There's no free ground left for forest: everything is reserved, kept as a way, or taken.");
       };
-      if (args.dryRun === true) { await fill(null); return { wouldPlant: placed, byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, ...report(), seed }; }
+      if (args.dryRun === true) { await fill(null); return { wouldPlant: placed, ...(thinnedFrom !== null ? { spotsBeforeThinning: thinnedFrom } : {}), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, ...report(), seed }; }
       await editPlaced(`Fill the land with forest (${(ids as string[]).join(", ")})`, "doodads", fill);
-      return { planted: placed, byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, ...report(), seed, next: "check_melee measures the open ground and each camp's shelter now; map_layout shows the result as a plan." };
+      return { planted: placed, ...(thinnedFrom !== null ? { spotsBeforeThinning: thinnedFrom } : {}), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, ...report(), seed, next: "check_melee measures the open ground and each camp's shelter now; map_layout shows the result as a plan." };
     }),
     w3.mcp.registerTool("melee_motif", async ({ kind }) => {
       if (kind !== undefined && !MOTIF_KINDS.includes(kind as MotifKind)) throw new Error(`kind must be one of: ${MOTIF_KINDS.join(", ")}.`);
@@ -1306,9 +1329,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const shape = args.shape === "box" ? "box" : "ellipse";
       if (mode === "roughen") {
         const seed = seedOf(args.seed), random = seededRandom(seed);
-        return { seed, ...await editGround(`Roughen ground in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => roughenCorners(t, a, shape, typeof amount === "number" ? amount : 24, random))) };
+        // symmetric: both halves get the same bump at mirrored corners (the noise is of a place and the seed, so the twin's
+        // call draws it alike); it also changes the twin place, as mirror does.
+        const symmetric = args.symmetric === true;
+        return { seed, ...await editGround(`Roughen ground in ${area.name ?? "an area"}`, withTwin(symmetric ? true : args.mirror, area, (t, a) => roughenCorners(t, a, shape, typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))) };
       }
-      return editGround(`${mode[0].toUpperCase()}${mode.slice(1)} ground in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => sculptCorners(t, a, shape, mode, typeof amount === "number" ? amount : undefined)));
+      if (args.symmetric !== undefined) throw new Error("symmetric is for roughen. The other modes take mirror, which gives both halves the same shape.");
+      if (args.hardEdge !== undefined && typeof args.hardEdge !== "boolean") throw new Error("hardEdge must be true or false.");
+      return editGround(`${mode[0].toUpperCase()}${mode.slice(1)} ground in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => sculptCorners(t, a, shape, mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true)));
     }),
     w3.mcp.registerTool("set_cliff_level", async (args) => {
       const { level, by, cliffTile } = args;
@@ -1484,7 +1512,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // Reserved areas (reserve_area): doodads and destructables keep off them, as scatter_objects and fill_rows do;
       // units, buildings and items are what a base, a mine or a shop is reserved for, so they are placed, and the
       // answer names the areas they stand on.
-      const reserved = ignoreReserved === true ? [] : await readReserved();
+      const everyReserved = await readReserved();
+      const reserved = ignoreReserved === true ? [] : everyReserved;
       const reservedAt = (px: number, py: number) => reserved.find((r) => isKeptClear(px, py, [r]));
       const keptOff = (px: number, py: number) => (key === "doodads" ? reservedAt(px, py) : undefined);
       const builtOn = new Map<string, number>();
@@ -1492,12 +1521,26 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const on = key === "units" ? reservedAt(px, py) : undefined;
         if (on) builtOn.set(on.name, (builtOn.get(on.name) ?? 0) + 1);
       };
-      const onReserved = () => (builtOn.size ? { onReserved: [...builtOn].map(([area, count]) => ({ area, objects: count })) } : {});
+      // With ignoreReserved a doodad or destructable is placed on a reserved road, camp mouth or yard all the same, and the
+      // answer says which object stands on which reservation.
+      const warned: string[] = [];
+      let warnedCount = 0;
+      const warnReserved = (id: string, px: number, py: number) => {
+        const on = ignoreReserved === true && key === "doodads" ? everyReserved.find((r) => isKeptClear(px, py, [r])) : undefined;
+        if (!on) return;
+        warnedCount++;
+        if (warned.length < 20) warned.push(reservedWarning(id, px, py, on.name));
+      };
+      const onReserved = () => ({
+        ...(builtOn.size ? { onReserved: [...builtOn].map(([area, count]) => ({ area, objects: count })) } : {}),
+        ...(warnedCount ? { warnings: warned, warningCount: warnedCount } : {}),
+      });
       /** Works out what fits; `place` then puts it there. A dry run marks what it finds on a copy of the
        *  editor's map of what's taken, so it refuses the same overlaps among its own objects a real run does. */
       const plan = async (place: ((o: typeof wanted[number], i: number, x: number, y: number, facing: number) => Promise<void>) | null) => {
         skipped.length = shifted.length = 0;
         builtOn.clear();
+        warned.length = warnedCount = 0;
         const shared = ignoreRoom === true ? null : await handle.objects.occupancy();
         const room = place ? shared : shared?.scratch() ?? null;
         let placed = 0;
@@ -1545,7 +1588,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
           await place?.(o, i, spot[0], spot[1], facing);
           noteReserved(spot[0], spot[1]);
-          if (paired) noteReserved(twin[0], twin[1]);
+          warnReserved(id, spot[0], spot[1]);
+          if (paired) { noteReserved(twin[0], twin[1]); warnReserved(id, twin[0], twin[1]); }
           // A line's pieces touch each other on purpose.
           if (ownPieces === undefined) await room?.mark(kindOf, id, ...await snap(spot[0], spot[1]), angle);
           if (paired) {
@@ -1591,13 +1635,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const density = givenNumber("density", args.density, { min: 0.05, max: 1, fallback: 0.7 });
       const limit = givenNumber("limit", args.limit, { min: 1, max: Infinity, whole: true, fallback: 3000 });
       if (args.nonBlocking !== undefined && typeof args.nonBlocking !== "boolean") throw new Error("nonBlocking must be true or false.");
+      if (args.dryRun !== undefined && typeof args.dryRun !== "boolean") throw new Error("dryRun must be true or false.");
       const grounds = args.ground === undefined ? null : (Array.isArray(args.ground) ? args.ground : [args.ground]) as unknown[];
       if (grounds && (!grounds.length || !grounds.every((k) => GROUND_KINDS.includes(k as GroundKind)))) throw new Error("ground must be land, shore or water, or a list of them.");
       let wrongGround = 0;
       const range = args.scaleRange;
       if (range !== undefined && !(Array.isArray(range) && range.length === 2 && range.every((n) => typeof n === "number" && n > 0) && range[0] <= range[1])) throw new Error("scaleRange must be [smallest, biggest].");
       const scaleRange = range as [number, number] | undefined;
-      const keep = [...await readKeepClear(args.avoid), ...(args.ignoreReserved === true ? [] : await readReserved())];
+      const everyReserved = await readReserved();
+      const keep = [...await readKeepClear(args.avoid), ...(args.ignoreReserved === true ? [] : everyReserved)];
       const seed = seedOf(args.seed), random = seededRandom(seed);
       const { handle } = await liveEditor();
       const files = new Set((ids as string[]).map((i) => fileOfType(handle, i, args.kind)).filter(Boolean));
@@ -1605,9 +1651,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const edge = await playable().catch(() => null), whole = wholeMap(handle);
       const key = [...files][0] ?? fileKey(args.kind ?? "doodads");
       const counts = new Map<string, number>();
-      let noRoom = 0, keptClear = 0;
-      await editPlaced(`Scatter ${(ids as string[]).join(", ")} in ${area.name ?? "an area"}`, key, async (f) => {
-        const room = await handle.objects.occupancy();
+      let noRoom = 0, keptClear = 0, capped = false;
+      // Where each went, for the warnings about reserved places (ignoreReserved).
+      const put: { id: string; x: number; y: number }[] = [];
+      // With a null file nothing is placed: the same spots are found and counted (dryRun).
+      const run = async (f: PlacedFile | null) => {
+        const room = f ? await handle.objects.occupancy() : (await handle.objects.occupancy()).scratch();
         await Promise.all((ids as string[]).map((id) => handle.objects.ready(id)));
         const types = (ids as string[]).map((id) => {
           const type = handle.objects.type(id);
@@ -1624,7 +1673,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const spacing = Math.max(64, smallest) / Math.sqrt(density);
         for (const asked of scatterSpots(area, spacing, free || args.shape === "box" ? "box" : "ellipse", random)) {
           if (free && !inFreeShape(free, asked.x, asked.y)) continue;
-          if ([...counts.values()].reduce((a, b) => a + b, 0) >= limit) break;
+          if ([...counts.values()].reduce((a, b) => a + b, 0) >= limit) { capped = true; break; }
           if (isKeptClear(asked.x, asked.y, keep)) { keptClear++; continue; }
           if (grounds && !grounds.includes(groundKind(handle.terrain, asked.x, asked.y))) { wrongGround++; continue; }
           // One of ids by chance: an id given twice is taken twice as often.
@@ -1642,6 +1691,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (!isBackdrop(type.kind, twin[0], twin[1], edge, whole) && !(await room.fits(type.kind, id, twin[0], twin[1], twinAngle))) { noRoom++; continue; }
           }
           await room.mark(type.kind, id, spot.x, spot.y, angle);
+          put.push({ id, x: spot.x, y: spot.y });
+          if (twin) put.push({ id, x: twin[0], y: twin[1] });
+          if (!f) {
+            if (twin) await room.mark(type.kind, id, twin[0], twin[1], twinAngle);
+            counts.set(id, (counts.get(id) ?? 0) + (twin ? 2 : 1));
+            continue;
+          }
           // Turned and scaled as the World Editor places it (doodadedit.ts): a scaleRange past the type's is held to it.
           const placed = add(f, handle, id, spot.x, spot.y, undefined, { facing, scaleRange }, true, random);
           await handle.objects.settleDoodads([placed], { place: true, scale: true });
@@ -1655,9 +1711,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           counts.set(id, (counts.get(id) ?? 0) + (twin ? 2 : 1));
         }
         if (!counts.size) throw new Error(grounds && wrongGround ? `There's no free ${grounds.join(" or ")} there for these (${wrongGround} spots were other ground).` : "There's no free ground there for these.");
-      });
+      };
+      if (args.dryRun === true) await run(null);
+      else await editPlaced(`Scatter ${(ids as string[]).join(", ")} in ${area.name ?? "an area"}`, key, run);
+      const total = [...counts.values()].reduce((a, b) => a + b, 0);
+      const onReserved = args.ignoreReserved === true && key === "doodads" ? reservedWarnings(put, everyReserved) : { count: 0, warnings: [] };
       return {
-        placed: [...counts.values()].reduce((a, b) => a + b, 0), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, spotsKeptClear: keptClear,
+        ...(args.dryRun === true ? { wouldPlace: total, note: "dryRun: nothing was placed." } : { placed: total }), ...(capped ? { reachedLimit: limit } : {}),
+        ...(onReserved.count ? { warnings: onReserved.warnings, warningCount: onReserved.count } : {}), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, spotsKeptClear: keptClear,
         ...(grounds ? { spotsOnOtherGround: wrongGround } : {}),
         seed, area,
       };
@@ -1688,12 +1749,25 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       return at[0] === x && at[1] === y ? `Moved ${String(id)} to ${x}, ${y}.` : `Moved ${String(id)} to ${at[0]}, ${at[1]} (its grid's point next to ${x}, ${y}).`;
     }),
     w3.mcp.registerTool("remove_objects", async (args) => {
-      const { items, id, player } = args;
+      const { items, player } = args;
+      const ids = removeIds(args.id, args.ids), filter = removeFilterOf(args.filter);
+      if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
+      if (player !== undefined && typeof player !== "number") throw new Error("player must be a number, from 1.");
       const area = await readArea(w3, args);
       const listed = Array.isArray(items) ? items as { index: number; id: string }[] : null;
-      if (!listed && !area && typeof id !== "string" && typeof player !== "number") throw new Error("Say what to remove: items, or an area, id or player.");
-      let removed = 0;
-      await editPlaced(`Remove objects${area?.name ? ` in ${area.name}` : ""}`, fileKey(args.kind), (f) => {
+      if (!listed && !area && !ids && typeof player !== "number" && !filter) throw new Error("Say what to remove: items, or an area, id, ids, filter or player.");
+      if (listed && (args.ids !== undefined || filter || args.mirror === true)) throw new Error("items lists exactly what to remove: don't add ids, filter or mirror to it.");
+      if (args.mirror === true && !area) throw new Error("mirror needs an area (a region, or left, bottom, right and top): the twin of that area is cleared too.");
+      // A filter is about destructables and doodads: that file unless the call says units.
+      const key = filter && args.kind === undefined ? "doodads" as const : fileKey(args.kind);
+      if (filter && key !== "doodads") throw new Error(`filter ${filter} is for destructables and doodads: kind must be doodads.`);
+      const needsEditor = !!filter || args.mirror === true;
+      const handle = needsEditor ? (await liveEditor("read")).handle : null;
+      const whole = args.mirror === true && handle ? wholeMap(handle) : null;
+      // Which ids are trees: the game's table says (targType), as the melee tools read it.
+      const treeIds = filter === "trees" ? new Set(parseSlk(await w3.game.readText("Units\\DestructableData.slk")).filter((r) => r.targType === "tree").map((r) => r.DestructableID)) : null;
+      let removed = 0, here = 0, there = 0;
+      await editPlaced(`Remove objects${area?.name ? ` in ${area.name}` : ""}`, key, async (f) => {
         const gone = new Set<Placed>();
         for (const it of listed ?? []) {
           const e = f.list[it.index];
@@ -1701,16 +1775,28 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           gone.add(e);
         }
         if (!listed) {
-          for (const e of f.list) {
-            if ((typeof id !== "string" || e.id === id) && (typeof player !== "number" || (e as Placed & { player?: number }).player === player - 1)
-              && (!area || inArea(e.position[0], e.position[1], area))) gone.add(e);
+          let matches: ((e: Placed) => boolean) | undefined;
+          if (treeIds) matches = (e) => treeIds.has(e.id) || treeIds.has(handle!.objects.baseOf(e.id) ?? "");
+          if (filter === "blocking") {
+            // Blocking: the type has a pathing footprint (a tree, a rock, a gate), as fill_forest and scatter_objects tell it.
+            const room = await handle!.objects.occupancy(), blocks = new Set<string>();
+            for (const id of new Set(f.list.map((e) => e.id))) {
+              await handle!.objects.ready(id);
+              const type = handle!.objects.type(id);
+              if (type && await room.footprint(type.kind, id)) blocks.add(id);
+            }
+            matches = (e) => blocks.has(e.id);
           }
+          const picked = selectRemovals(f.list as (Placed & { player?: number })[], { ids, player: typeof player === "number" ? player : undefined, area, whole, matches });
+          for (const e of picked.gone) gone.add(e);
+          here = picked.here;
+          there = picked.there;
         }
         if (!gone.size) throw new Error("Nothing matches that.");
         removed = gone.size;
         f.list.splice(0, f.list.length, ...f.list.filter((e) => !gone.has(e)));
       });
-      return { removed };
+      return { removed, ...(args.mirror === true ? { inArea: here, inTwin: there } : {}) };
     }),
     // The terrain editor's Properties panel for AI tools: the same fields per type, the same checks, all or nothing.
     w3.mcp.registerTool("set_object_properties", async ({ kind, items, properties }) => {

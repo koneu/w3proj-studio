@@ -57,6 +57,7 @@ Goals always win over numbers: fair starts, real choices, and units that get whe
   (10 to 35% over the game's 34 two-player maps).
   Reserve what isn't forest first (reserve_area: bases, mines, roads, clearings for camps, shops), then
   fill_forest plants everything else and leaves ways of the width you give between the reserved places.
+  targetCount or thin makes it less dense; remove_objects with filter trees or blocking (and ids, mirror) clears one later.
 - Judging a layout from a 3D picture of the whole map. It is too small to read. map_layout gives the map as a
   flat-colour plan: ground, forest, cliffs, water, camps with their sight, routes. Look at it after every big step.
 - Every terrain call made twice. The terrain tools (set_cliff_level, set_cliff_type, set_water, set_ramp,
@@ -99,7 +100,9 @@ Decide this first, since it decides everything after it:
 - Distances between each start and its mines, trees, shops and expansions must match. Rotating one half
   by 180° around the map's centre gives that, and (x, y) becomes (-x, -y) on a map centred on 0. Use mirror on
   place_objects, fill_rows, place_line and scatter_objects: it places both sides or neither. Without it, one
-  skipped object breaks the symmetry unseen. Terrain and start locations have to be done for each side.
+  skipped object breaks the symmetry unseen. reserve_area, remove_objects and fill_forest take mirror too
+  (reserve_area keeps the twin as "<name> (twin)"; remove_objects clears the same objects on both sides, and
+  counts inArea and inTwin), and sculpt_terrain roughen takes symmetric for the same noise on both halves. Terrain and start locations have to be done for each side.
 - Give every start room for a whole base, and the same number of ways in. Test it with place_objects
   and dryRun, using a town hall and some large buildings.
 - Measured: main bases stand on the map's most common cliff level, on all six maps. High ground is for the middle

@@ -239,6 +239,8 @@ export type WaterMode = "shallow" | "deep" | "dry" | "ford" | "lake";
 const SLOPED_DEPTH = { ford: 38, lake: 102 } as const;
 /** How far in from its rim, as part of the way to the middle, a slope takes to reach full depth. */
 const BANK = 0.45;
+/** The deepest water a unit wades through in this app's pathing (see SLOPED_DEPTH). */
+const WADE_LIMIT = 52;
 
 /** Corners within `width` of a line, as cornersIn gives them: r is 0 on the line, 1 at its edge. */
 function cornersAlong(t: Terrain, points: readonly [number, number][], width: number) {
@@ -254,8 +256,8 @@ function cornersAlong(t: Terrain, points: readonly [number, number][], width: nu
 
 /** Water with no cliff around it, as real maps mostly have: on one cliff level, the ground slopes
  *  down under the surface, so units can walk in. The surface goes by dry ground, or by water that's
- *  there already. Ground only goes down. Corners on other cliff levels stay. */
-function slopedWater(t: Terrain, inside: readonly { i: number; r: number }[], depth: number) {
+ *  there already. Ground only goes down, except that a ford's bed comes up out of water too deep to wade. Corners on other cliff levels stay. */
+function slopedWater(t: Terrain, inside: readonly { i: number; r: number }[], depth: number, raiseDeep = false) {
   const offset = waterOffsetOf(t);
   const showing = inside.filter(({ i }) => t.corners[i].hasWater && t.corners[i].water > t.corners[i].height);
   const from = t.corners[middleOf(inside).i];
@@ -269,7 +271,10 @@ function slopedWater(t: Terrain, inside: readonly { i: number; r: number }[], de
     const c = t.corners[i];
     const k = Math.min(1, (1 - r) / BANK), s = k * k * (3 - 2 * k);
     const target = top + (bottom - top) * s;
-    return { i, ground: target < c.height ? target - (c.layer - 2) * TILE : null };
+    // A ford over water that is too deep to wade (more than units walk through) brings its bed up to the ford's depth;
+    // shallower water and dry ground only ever go down, so running it again over a ford changes nothing.
+    const tooDeep = raiseDeep && c.hasWater && c.water > c.height && c.water - c.height > WADE_LIMIT;
+    return { i, ground: target < c.height || (tooDeep && target > c.height) ? target - (c.layer - 2) * TILE : null };
   });
   refuseGroundPast(grounds.flatMap((g) => (g.ground === null ? [] : [g.ground])));
   for (const { i, ground } of grounds) {
@@ -315,7 +320,7 @@ export function checkWaterArgs(args: Record<string, unknown>): { mode: WaterMode
 export function setWater(t: Terrain, place: Area | { points: readonly [number, number][]; width: number }, shape: Shape, mode: WaterMode, kinds: readonly CliffKind[]) {
   const inside = "points" in place ? cornersAlong(t, place.points, place.width) : cornersIn(t, place, shape);
   if (!inside.length) throw new Error("That area has no ground in the map.");
-  if (mode === "ford" || mode === "lake") return slopedWater(t, inside, SLOPED_DEPTH[mode]);
+  if (mode === "ford" || mode === "lake") return slopedWater(t, inside, SLOPED_DEPTH[mode], mode === "ford");
   const changed: number[] = [];
   if (mode === "dry") {
     for (const { i } of inside) if (t.corners[i].hasWater) { t.corners[i].hasWater = false; changed.push(i); }
@@ -548,12 +553,13 @@ export function paintPath(t: Terrain, points: readonly [number, number][], width
 export type SculptMode = "raise" | "lower" | "flatten" | "smooth" | "roughen";
 
 /** Smooth random height, from about -1 to 1: broad swells with smaller bumps on them. */
-function bumps(random: () => number) {
+function bumps(random: () => number, hashed?: number) {
   const layer = (size: number) => {
     const grid = new Map<string, number>();
     const at = (x: number, y: number) => {
       const key = `${x},${y}`;
-      if (!grid.has(key)) grid.set(key, random() * 2 - 1);
+      // With `hashed`, a cell's value is that of its place and the seed alone, not of the order it is asked in.
+      if (!grid.has(key)) grid.set(key, hashed === undefined ? random() * 2 - 1 : seededRandom(hashed + size * 7919 + x * 104729 + y * 1299709)() * 2 - 1);
       return grid.get(key) as number;
     };
     const ease = (k: number) => k * k * (3 - 2 * k);
@@ -569,8 +575,10 @@ function bumps(random: () => number) {
 
 /** Makes ground uneven as real maps are, up to `amount` up or down, fading to nothing at the edge.
  *  Ramps and water stay: bumps there would break a way up or a ford's depth. The changed corners. */
-export function roughenCorners(t: Terrain, area: Area, shape: Shape, amount: number, random: () => number) {
-  const noise = bumps(random), changed: number[] = [];
+export function roughenCorners(t: Terrain, area: Area, shape: Shape, amount: number, random: () => number, symmetricSeed?: number) {
+  const bump = bumps(random, symmetricSeed), changed: number[] = [];
+  // Symmetric: a corner and its twin (the map turned half round) get the same bump, whichever half is roughened.
+  const noise = symmetricSeed === undefined ? bump : (x: number, y: number) => (bump(x, y) + bump(t.width - 1 - x, t.height - 1 - y)) * Math.SQRT1_2;
   const next = cornersIn(t, area, shape).filter(({ i }) => !t.corners[i].ramp && !t.corners[i].hasWater)
     .map(({ i, r }) => ({ i, g: groundHeight(t.corners[i]) + noise(i % t.width, Math.floor(i / t.width)) * amount * Math.min(1, (1 - r) / 0.25) }));
   refuseGroundPast(next.map((n) => n.g));
@@ -584,9 +592,11 @@ export function roughenCorners(t: Terrain, area: Area, shape: Shape, amount: num
 
 /** Reshapes the ground, strongest in the middle and fading to nothing at the edge, so it makes no
  *  steps. flatten goes towards `amount`, or the area's average; smooth stays within a cliff level. */
-export function sculptCorners(t: Terrain, area: Area, shape: Shape, mode: SculptMode, amount: number | undefined) {
+export function sculptCorners(t: Terrain, area: Area, shape: Shape, mode: SculptMode, amount: number | undefined, hardEdge = false) {
+  if (hardEdge && mode !== "flatten") throw new Error("hardEdge is for flatten: the other modes always fade out at the edge.");
   const inside = cornersIn(t, area, shape);
-  const fade = (r: number) => 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, r));
+  // hardEdge: every corner of the area goes all the way, with no fade ring, so the edge is a step.
+  const fade = (r: number) => hardEdge ? 1 : 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, r));
   const heights = t.corners.map(groundHeight);
   const level = amount ?? inside.reduce((sum, { i }) => sum + heights[i], 0) / Math.max(1, inside.length);
   const around = (i: number) => {

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generatePathing, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
-import { heightAt, setGroundHeight, type Terrain } from "../../lib/terrain/w3e";
+import { groundHeight, heightAt, setGroundHeight, type Terrain } from "../../lib/terrain/w3e";
 import { planCliffs } from "./cliffs";
 import { rampClick } from "../../lib/terrain/cliffs";
+import { roughenCorners as roughen, sculptCorners as sculpt, seededRandom, withTwin as twinned } from "./aitools";
 import { dropFallenSpecials, groundSlot, roughenCorners, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind } from "./aitools";
 import { mulberry32 } from "../../lib/testhelpers/testutil";
 
@@ -463,8 +464,8 @@ test("two ramps apart: only the one touched goes", () => {
 });
 
 test("roughen makes ground uneven, gently, and repeats by seed", () => {
-  const random = mulberry32;
   const whole = { left: 0, bottom: 0, right: 32 * 128, top: 32 * 128 };
+  const random = mulberry32;
   const t = flat(), again = flat(), other = flat();
   const changed = roughenCorners(t, whole, "box", 24, random(7));
   roughenCorners(again, whole, "box", 24, random(7));
@@ -531,4 +532,56 @@ test("dropFallenSpecials takes the specials out whose cliff a tool's change remo
   assert.deepEqual(dropFallenSpecials(file, t, tex), ["YCl2"]);
   assert.deepEqual(file.specials, [{ id: "YCx9", x: 7, y: 10 }, "odd"], "the unknown type and the odd entry stay");
   assert.deepEqual(dropFallenSpecials({}, t, tex), [], "a file without specials");
+});
+
+test("a ford over water too deep to wade brings the bed up to the ford's depth", () => {
+  const t = flat();
+  const area = { left: 8 * 128, bottom: 8 * 128, right: 24 * 128, top: 24 * 128 };
+  setWater(t, area, "ellipse", "lake", kinds);
+  const depth = (x: number, y: number) => corner(t, x, y).water - corner(t, x, y).height;
+  assert.ok(depth(16, 16) > 90, "a lake is deep in the middle");
+  setWater(t, area, "ellipse", "ford", kinds);
+  assert.ok(depth(16, 16) > 0 && depth(16, 16) <= 52, `the middle is wadeable now: ${depth(16, 16)}`);
+  // Running it again over the ford changes nothing.
+  const again = setWater(t, area, "ellipse", "ford", kinds);
+  assert.equal(again.length, 0);
+  // A lake over a ford stays as it was: only a ford raises.
+  const u = flat();
+  setWater(u, area, "ellipse", "lake", kinds);
+  const bed = corner(u, 16, 16).height;
+  setWater(u, area, "ellipse", "lake", kinds);
+  assert.equal(corner(u, 16, 16).height, bed);
+});
+
+test("roughen with a symmetric seed gives a place and its twin the same bump", () => {
+  const t = flat(), base = corner(t, 0, 0).height;
+  const half = { left: 0, bottom: 0, right: 16 * 128, top: 32 * 128 };
+  const symmetric = twinned(true, half, (u, a) => roughen(u, a, "box", 60, seededRandom(5), 5));
+  symmetric(t);
+  let compared = 0;
+  for (let y = 1; y < 32; y++) for (let x = 1; x < 15; x++) {
+    const a = corner(t, x, y).height - base, b = corner(t, 32 - x, 32 - y).height - base;
+    assert.ok(Math.abs(a - b) < 0.5, `${x},${y}: ${a} against ${b}`);
+    if (Math.abs(a) > 1) compared++;
+  }
+  assert.ok(compared > 50, "there is noise to compare");
+  // Without it the halves get different noise.
+  const u = flat();
+  const plain = twinned(true, half, (v, a) => roughen(v, a, "box", 60, seededRandom(5)));
+  plain(u);
+  let differ = 0;
+  for (let y = 1; y < 32; y++) for (let x = 1; x < 15; x++) if (Math.abs(corner(u, x, y).height - corner(u, 32 - x, 32 - y).height) > 1) differ++;
+  assert.ok(differ > 50, "plain mirror roughens each half on its own");
+});
+
+test("flatten with hardEdge puts every corner of the area at the height, with no fade ring", () => {
+  const area = { left: 8 * 128, bottom: 8 * 128, right: 24 * 128, top: 24 * 128 };
+  const faded = flat(), hard = flat();
+  for (const t of [faded, hard]) for (const c of t.corners) setGroundHeight(c, 100);
+  sculpt(faded, area, "box", "flatten", 20);
+  sculpt(hard, area, "box", "flatten", 20, true);
+  assert.ok(Math.abs(groundHeight(corner(faded, 9, 16)) - 20) > 5, "the ring fades by default");
+  for (const [x, y] of [[9, 16], [16, 16], [8, 8], [24, 24], [8, 16]]) assert.equal(Math.round(groundHeight(corner(hard, x, y))), 20);
+  assert.equal(Math.round(groundHeight(corner(hard, 7, 16))), 100, "and nothing outside moves");
+  assert.throws(() => sculpt(flat(), area, "box", "raise", 20, true), /hardEdge is for flatten/);
 });
