@@ -168,17 +168,28 @@ void main() { outColor = vec4(fogged(toned(vColor.rgb, objectLight(uAmbient, uDi
 const WATER_VS = `#version 300 es
 in vec3 aPos; in vec2 aUv; in float aDepth; in float aDark;
 uniform mat4 uViewProj;
-out vec2 vUv; out float vDepth; out highp vec3 vWorld; out float vDark;
+uniform vec4 uShallowMin; uniform vec4 uShallowMax; uniform vec4 uDeepMin; uniform vec4 uDeepMax;
+out vec2 vUv; out float vDepth; out highp vec3 vWorld; out float vDark; out vec4 vRamp;
 ${FOG_VS}
-void main() { vUv = aUv; vDepth = aDepth; vDark = aDark; vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
+void main() {
+  vUv = aUv; vDepth = aDepth; vDark = aDark; vWorld = aPos;
+  // The ramp's colour at the corner, blended across the tile by the pixel (the World Editor's classic water: a shore tile
+  // goes from the lake's colour to the dry corners' alpha over its whole width, cut at its edge, where a ramp by the
+  // pixel's own depth stays clear over the first half).
+  const float minDepth = 10.0 / 128.0, deepLevel = 64.0 / 128.0, maxDepth = 72.0 / 128.0;
+  vRamp = aDepth <= deepLevel
+    ? mix(uShallowMin, uShallowMax, clamp((aDepth - minDepth) / (deepLevel - minDepth), 0.0, 1.0))
+    : mix(uDeepMin, uDeepMax, clamp((aDepth - deepLevel) / (maxDepth - deepLevel), 0.0, 1.0));
+  gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z;
+}`;
 const WATER_FS = `#version 300 es
 precision mediump float;
-in vec2 vUv; in float vDepth; in highp vec3 vWorld; in float vDark;
+in vec2 vUv; in float vDepth; in highp vec3 vWorld; in float vDark; in vec4 vRamp;
 // Past the playable map the water is dark: classic black, vDark per corner (darkWaterCorners), fading over a tile; HD by
 // the pixel, hard, inside the playable rectangle uPlayRect (left, bottom, right, top: hdWaterEdge), down to the border's
 // HD share (HD_WATER_EDGE_KEEP). uEdgeDark 0 when the border isn't shown.
 uniform float uEdgeDark; uniform highp vec4 uPlayRect;
-uniform sampler2D uTex; uniform vec4 uShallowMin; uniform vec4 uShallowMax; uniform vec4 uDeepMin; uniform vec4 uDeepMax;
+uniform sampler2D uTex;
 // Classic: how bright the light makes the water (waterLight; the map's water tint is in the ramp: waterRamp).
 uniform float uLight;
 // The ground's shadow map (see GROUND_FS): on the water the baked shadows (doodads) and the images of objects whose
@@ -219,10 +230,7 @@ float waterShadow() {
   return max(texture(uShadow, at).r * uShadowDark.x, texture(uShadow, at - uStampShift).b * uShadowDark.y);
 }
 void main() {
-  const float minDepth = 10.0 / 128.0, deepLevel = 64.0 / 128.0, maxDepth = 72.0 / 128.0;
-  vec4 c = vDepth <= deepLevel
-    ? mix(uShallowMin, uShallowMax, clamp((vDepth - minDepth) / (deepLevel - minDepth), 0.0, 1.0))
-    : mix(uDeepMin, uDeepMax, clamp((vDepth - deepLevel) / (maxDepth - deepLevel), 0.0, 1.0));
+  vec4 c = vRamp;
   vec4 t = texture(uTex, vUv);
   if (uTone > 1.5) {
     // The bed, the deep colour and the sky's reflection by the depth and the water's thickness along the camera's axis
@@ -304,11 +312,14 @@ type WaterCorner = Pick<Corner, "height" | "water" | "hasWater" | "layer">;
  * the water is) at each, or null where no water is drawn (no corner has water, or the ground is above the surface at
  * all four).
  *
- * Corners without water (the shore) keep the surface level: their stored level is often the default far below, which
- * would tilt the water into the ground. Their depth is their own level's, though, as the World Editor fades it: shore
- * corners at the lake's level give a smooth edge, those far below one that follows the wet corners tile by tile
- * (we-drive, map 03 with both, 2026-11-08). On a cliff tile the dry corners are on the cliff top, but the wall goes
- * down into the water: they keep the wet corners' depth (no fade to clear at the wall).
+ * Corners without water (the shore) keep their own stored level, so the surface tilts from the lake's level down to it
+ * and the ground cuts it off where the two cross: a dry corner stored far below (the default, -89.6 on Lordaeron; -346
+ * under map 03's bank) gives a hard edge part-way across the tile (53% of the way for 100 deep over -89.6), one stored
+ * at the lake's level a smooth fade. As the World Editor draws it (we-drive, SD, a round
+ * lake 100 deep with its shore corners at 0: the stepped outline, the chamfers at the north-east corners, a dry
+ * band cut off at the ground; against Studio's flat surface the mean difference of the lake 13.0, with the tilt 9.3).
+ * Their depth is their own level's, as the World Editor fades it. On a cliff tile the dry corners are on the cliff top,
+ * but the wall goes down into the water: they keep the wet corners' level and depth (no fade to clear at the wall).
  */
 export function waterTile(cs: readonly WaterCorner[]): { z: number[]; depth: number[] } | null {
   if (!cs.some((c) => c.hasWater) || cs.every((c) => c.water <= c.height)) return null;
@@ -317,7 +328,7 @@ export function waterTile(cs: readonly WaterCorner[]): { z: number[]; depth: num
   const cliff = !cs.every((c) => c.layer === cs[0].layer);
   const wetDepth = Math.max(...wet.map((c) => c.water - c.height));
   return {
-    z: cs.map((c) => (c.hasWater ? c.water : level)),
+    z: cs.map((c) => (c.hasWater || !cliff ? c.water : level)),
     depth: cs.map((c) => (!c.hasWater && cliff ? wetDepth : c.water - c.height)),
   };
 }
@@ -1241,7 +1252,9 @@ export class TerrainRenderer {
           const dx = i === 1 || i === 2 ? 1 : 0, dy = i >= 2 ? 1 : 0;
           return [t.offsetX + (x + dx) * 128, t.offsetY + (y + dy) * 128, tile.z[i], dx, 1 - dy, tile.depth[i] / 128, dark[(y + dy) * t.width + x + dx]];
         });
-        out.push(...v[0], ...v[1], ...v[2], ...v[0], ...v[2], ...v[3]);
+        // Split from the south-east to the north-west corner, as the World Editor's water is (a lone dry corner at the
+        // north-east cuts a chamfer there, one at the north-west only fades its own half).
+        out.push(...v[0], ...v[1], ...v[3], ...v[1], ...v[2], ...v[3]);
       }
     }
     const vao = gl.createVertexArray()!;

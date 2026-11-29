@@ -312,20 +312,26 @@ test("a texture's mean red and green come from a small mip level", () => {
   assert.equal(meanRedGreen({ ...img, mip() { throw new Error("truncated"); } }), null, "an image that can't be decoded");
 });
 
-test("a shore corner's water depth is its own stored level's; its surface stays the lake's", () => {
+test("a shore corner's water depth and surface are its own stored level's: the water tilts down to it, the ground cuts it", () => {
   // Map 03's lake edge: two wet corners (12 and 21 deep at 247.9) and two dry ones on the bank at 256.
   const wet = (height: number) => ({ height, water: 247.9, hasWater: true, layer: 2 });
   const dry = (water: number) => ({ height: 256, water, hasWater: false, layer: 2 });
-  // Dry corners stored far below (the default, -346 under the bank): the water is clear well before them, so the
-  // edge follows the wet corners tile by tile, as in the World Editor.
+  // Dry corners stored far below (the default, -346 under the bank): the surface tilts down to them, under the
+  // ground right past the wet corners, so the edge follows the wet corners tile by tile, as in the World Editor.
   const low = waterTile([wet(235.9), wet(226.9), dry(-90), dry(-90)])!;
-  assert.deepEqual(low.z, [247.9, 247.9, 247.9, 247.9], "the surface doesn't tilt down to the stored level");
+  assert.deepEqual(low.z, [247.9, 247.9, -90, -90], "the surface tilts down to the stored level");
   near(low.depth, [12, 21, -346, -346]);
+  // A round lake 100 deep on flat ground 0, the shore corners stored at 0 (surface -89.6): the surface runs from 100 down
+  // to -89.6 and the ground cuts it 53% of the way (the World Editor: stepped outline with a hard edge, not a fade).
+  const lake = waterTile([{ height: 0, water: 100, hasWater: true, layer: 2 }, { height: 0, water: 100, hasWater: true, layer: 2 }, { height: 0, water: -89.6, hasWater: false, layer: 2 }, { height: 0, water: -89.6, hasWater: false, layer: 2 }])!;
+  near(lake.z, [100, 100, -89.6, -89.6]);
+  assert.ok(Math.abs(lake.z[0] / (lake.z[0] - lake.z[2]) - 0.5274) < 1e-3, "53% of the way");
   // Dry corners stored at the lake's level: the water fades out just past them, a smooth edge.
   near(waterTile([wet(235.9), wet(226.9), dry(247.9), dry(247.9)])!.depth, [12, 21, -8.1, -8.1]);
   // A cliff tile: the dry corners on top keep the wet ones' depth (the wall goes down into the water).
   const cliffTop = { height: 384, water: -90, hasWater: false, layer: 3 };
   near(waterTile([wet(235.9), wet(226.9), cliffTop, cliffTop])!.depth, [12, 21, 21, 21]);
+  assert.deepEqual(waterTile([wet(235.9), wet(226.9), cliffTop, cliffTop])!.z, [247.9, 247.9, 247.9, 247.9], "the cliff's dry corners keep the lake's level");
   assert.equal(waterTile([dry(-90), dry(-90), dry(-90), dry(-90)]), null, "no wet corner");
   assert.equal(waterTile([{ ...wet(250), water: 247.9 }, dry(247.9), dry(247.9), dry(247.9)]), null, "the ground above the surface everywhere");
 });
