@@ -34,6 +34,25 @@ test("an edit changes the file and can be undone", async () => {
   assert.equal(await log.undo(), null);
 });
 
+test("an edit's own undo (Adjust Map String IDs' Ctrl+Z) takes back that edit only while it is the newest", async () => {
+  const { log, files } = setup({ "map/a": "1", "map/b": "1" });
+  const id = await log.editRecord("Adjust", put("map/a", "2"));
+  assert.ok(id !== null);
+  assert.equal(log.newest(), id);
+  const later = await log.editRecord("AI edit", put("map/b", "2"));
+  assert.notEqual(later, id);
+  assert.equal(log.newest(), later);
+  // Another edit came after it: nothing is undone, the later edit stays.
+  assert.equal(await log.undo(id!), null);
+  assert.deepEqual([files.get("map/a"), files.get("map/b")], ["2", "2"]);
+  assert.equal(await log.undo(later!), "AI edit");
+  assert.equal(await log.undo(id!), "Adjust");
+  assert.deepEqual([files.get("map/a"), files.get("map/b")], ["1", "1"]);
+  assert.equal(log.newest(), null);
+  // Nothing changed: no id.
+  assert.equal(await log.editRecord("Nothing", put("map/a", "1")), null);
+});
+
 test("undoing an edit that made a file removes it", async () => {
   const { log, files } = setup();
   await log.edit("Make b", put("map/b", "new"));

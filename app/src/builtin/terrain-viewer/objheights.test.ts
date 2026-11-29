@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doodadGround, dropToGround, ELEVATION_RADIUS_UNKNOWN, ELEVATION_SAMPLE_OFFSET, movedHeight, parseHeight, pastedFlags, pastedHeight, resetFixedHeight, savedUnitZ, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitGround, unitZTolerance } from "./objheights";
+import { doodadGround, dropToGround, ELEVATION_RADIUS_UNKNOWN, ELEVATION_SAMPLE_OFFSET, movedHeight, parseHeight, pastedFlags, pastedHeight, placedDrawZ, resetFixedHeight, savedUnitZ, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitGround, unitZTolerance, type DrawnType } from "./objheights";
+import { groundUnits } from "./placedsave";
+import type { Skin } from "./objects";
 import { FIXED_HEIGHT } from "./selectionkeys";
 import { floatingLevelAt, heightAt, parseW3e, waterSurfaceAt } from "../../lib/terrain/w3e";
 import { w3eFromText } from "../../lib/terrain/w3etext";
@@ -197,6 +199,31 @@ test("unitGround: a building on the highest of its sample points, a unit on thei
   }
   // An unknown type stands on the point under it.
   assert.equal(unitGround(terrain, 100, 200, 1, undefined), heightAt(terrain, 100, 200));
+});
+
+test("a unit with Sample Points is drawn at the height the save writes for it (groundUnits), not at the point under it", () => {
+  const terrain = bumpyTerrain();
+  const types: [string, DrawnType][] = [
+    ["town hall", { elevPts: 4, collision: 176, building: true, modelScale: 1, moveType: "_" }],
+    ["building without a movement type", { elevPts: 4, collision: 50, building: true, modelScale: 0.85 }],
+    ["sea turtle", { elevPts: 4, collision: 48, modelScale: 0.8, moveType: "foot" }],
+    ["red dragon (flies 240 up)", { elevPts: 2, collision: 48, modelScale: 0.7, moveType: "fly", moveHeight: 240 }],
+    ["footman (no sample points)", { collision: 31, moveType: "foot" }],
+  ];
+  for (const [name, type] of types) {
+    for (const [x, y, facing] of [[-2420, -2263, 1.7104226], [1379, -2705, 2.6005406], [-2883, -743, 4.9218283]]) {
+      const p = { id: "hxxx", variation: 0, position: [x, y, 999] as [number, number, number], angle: facing, scale: [1, 1, 1] as [number, number, number] };
+      const drawn = placedDrawZ(terrain, p, type);
+      groundUnits([p], terrain, () => type as Skin, () => true);
+      assert.ok(Math.abs(drawn - (p.position[2] + (type.moveHeight ?? 0))) < 1e-9, `${name} at ${x}, ${y}: drawn ${drawn}, saved ${p.position[2]}`);
+    }
+  }
+  // Control: the town hall's point under it is 11 below where it is drawn and saved.
+  const hall = { position: [-2420, -2263, 0], angle: 1.7104226 };
+  assert.ok(Math.abs(placedDrawZ(terrain, hall, types[0][1]) - heightAt(terrain, -2420, -2263)) > 10);
+  // Doodads and objects of an unknown type stay at their stored height.
+  assert.equal(placedDrawZ(terrain, { position: [0, 0, 123], angle: 0 }, undefined), 123);
+  assert.equal(placedDrawZ(terrain, { position: [0, 0, 123], angle: 0 }, { elevPts: 3, building: true }), 123);
 });
 
 // we-drive 2026-11-12 again, in a prefix of its own (the item checked by default): an empty 64 x 64 map whose ground rises

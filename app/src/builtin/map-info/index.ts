@@ -18,7 +18,7 @@ import { infoAsSaved } from "./save";
 import { applyPlayer } from "./playerprops";
 import { applySky, FOG_STYLE_LABELS, fogViewNote, resolveChoice, type SkyArgs } from "../../lib/terrain/atmosphere";
 import { namedTerrainFog, type TerrainFog } from "../../lib/formats/terrainfog";
-import { skyList } from "../../lib/terrain/skies";
+import { skyList, type SkyChoice } from "../../lib/terrain/skies";
 import { moveTextsToStringTable } from "./movetexts";
 import { LOADING_TEXTS_UNUSED, loadingTextsUnused, mapSummary, setW3iColorHex, w3iColorHex } from "./summary";
 import { filterInfoTyping, INFO_NUMBERS, infoNumber, infoTypingDecimal, infoTypingFiltered, infoTypingLimit, setInfoNumber, WATER_NUMBERS, type InfoNumberKey } from "./numbers";
@@ -264,28 +264,43 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!Object.keys(args).length) throw new Error("set_sky needs at least one setting: sky, lightEnvironment, fogStyle, fogStart, fogEnd, fogDensity, fogColor, useFog, overSky, waterTint, tintWater.");
     const { sky, ...rest } = args as SkyArgs & { sky?: unknown };
     const lists = await loadGameLists(w3);
-    // The sky is a view setting (the terrain view's), not part of the map: resolved first, set after the map's edit.
-    let skyPath: string | undefined;
+    // The sky model is the map's own (war3mapExtra.txt's SkyModel, Map Properties > Prefs > Sky Display): resolved first,
+    // written with the w3i's changes as one edit. "none" takes the key out (Use Editor Preference: the view's own choice).
+    let skyPick: SkyChoice | null | undefined;
     if (sky !== undefined) {
       const skies = skyList(await w3.game.readText("UI\\WorldEditData.txt").catch(() => ""), await w3.game.readText("UI\\WorldEditStrings.txt").catch(() => ""));
       const none = String(sky).trim().toLowerCase() === "none" || sky === "";
-      skyPath = none ? "" : resolveChoice("sky", sky, skies.map((x) => [x.path, x.name] as [string, string]));
+      const path = none ? null : resolveChoice("sky", sky, skies.map((x) => [x.path, x.name] as [string, string]));
+      skyPick = path === null ? null : skies.find((x) => x.path === path);
     }
     const path = jsonPathOf(w3, "war3map.w3i");
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     let changes: string[] = [];
-    if (Object.keys(rest).length) {
+    if (Object.keys(rest).length || skyPick !== undefined) {
       await edits.edit("Change the map's sky and light", async (read) => {
-        const text = await read(path);
-        if (text === null) throw new Error("This map has no readable war3map.w3i.");
-        const doc = JSON.parse(text);
-        changes = applySky(doc, rest, lists);
-        return [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(doc) }) }];
+        changes = [];
+        const files: { path: string; text: string | null }[] = [];
+        if (Object.keys(rest).length) {
+          const text = await read(path);
+          if (text === null) throw new Error("This map has no readable war3map.w3i.");
+          const doc = JSON.parse(text);
+          changes = applySky(doc, rest, lists);
+          files.push({ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(doc) }) });
+        }
+        if (skyPick !== undefined) {
+          // A war3mapExtra.txt that's there but can't be read makes read() throw: nothing is written over it.
+          const now = await read(MAP_EXTRA_PATH);
+          const values = readMapExtra(now ?? "");
+          const was = values.skyModel;
+          if (skyPick === null) delete values.skyModel; else values.skyModel = skyPick.id;
+          const next = writeMapExtra(now ?? "", values);
+          if (next !== (now ?? "") && !(now === null && next === "")) {
+            files.push({ path: MAP_EXTRA_PATH, text: next });
+            changes.push(`sky model (war3mapExtra.txt SkyModel): ${was ?? "editor preference"} → ${skyPick === null ? "editor preference" : `${skyPick.id} (${skyPick.name})`}`);
+          }
+        }
+        return files;
       });
-    }
-    if (skyPath !== undefined && skyPath !== (w3.settings.get<string>("terrain.sky", "") ?? "")) {
-      await w3.settings.set("terrain.sky", skyPath);
-      changes.push(`sky model in the terrain view (a view setting, not in the map, not undone by undo_last_edit): ${skyPath || "none"}`);
     }
     const note = fogViewNote(args, w3.settings.get<boolean>("terrain.fog", false) === true);
     const reply = changes.length ? `Changed:\n- ${changes.join("\n- ")}` : "Nothing changed: the map already had these settings.";

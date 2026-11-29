@@ -57,3 +57,12 @@ test("the box is a game view's size at any distance", () => {
   assert.equal(viewBox(100, 50).left, 100 - GAME_VIEW / 2);
   assert.equal(viewBox(0, 0).top - viewBox(0, 0).bottom, GAME_VIEW);
 });
+
+test("a row says whether the fog goes over it (useFog) and which ambient sound plays with it", () => {
+  const w = weatherEffect({ ...rain, useFog: "1", AmbientSound: "AmbientSoundRain" });
+  assert.deepEqual([w.fogged, w.sound], [true, "AmbientSoundRain"]);
+  const clear = weatherEffect({ ...rain, useFog: "0", AmbientSound: "-" });
+  assert.deepEqual([clear.fogged, clear.sound], [false, ""]);
+  // A row without the columns is fogged and silent.
+  assert.deepEqual([weatherEffect(rain).fogged, weatherEffect(rain).sound], [true, ""]);
+});

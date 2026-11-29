@@ -1178,6 +1178,27 @@ async function atmosphereTools(page, found) {
   const badStyle = await tool("set_sky", { fogStyle: "6" }).then(() => "not refused", (e) => e.message);
   if (!/Choices: .*5 = New Exponential 2/.test(badStyle)) fail(`set_sky fogStyle 6 wasn't refused with the six styles: ${badStyle}`);
 
+  // The sky model is the map's own: war3mapExtra.txt's SkyModel (Map Properties > Prefs > Sky Display), one edit, undone
+  // in one step; with a fog change in the same call it is one edit of both files.
+  {
+    const extraFile = join(root, "map", "war3mapExtra.txt");
+    const extraText = () => (existsSync(extraFile) ? readMapFile(extraFile, "utf8") : "");
+    const n1 = await edits();
+    const reply = await tool("set_sky", { sky: "Felwood Sky", fogEnd: 6500 }).catch((e) => { fail(`set_sky sky: ${e.message}`); return ""; });
+    if (!/SkyModel/.test(reply)) fail(`set_sky sky: the reply doesn't list the sky model: ${reply}`);
+    if (await edits() !== n1 + 1) fail("set_sky with a sky and a fog change wasn't one edit");
+    await tool("save_project");
+    if (!/^SkyModel=2$/m.test(extraText())) fail(`war3mapExtra.txt after set_sky sky: ${lit(extraText())}`);
+    if (read("war3map.w3i.json").fog.end !== 6500) fail("set_sky sky with fogEnd didn't change the w3i too");
+    await tool("undo_last_edit");
+    await tool("save_project");
+    if (/SkyModel/.test(extraText())) fail(`one undo didn't take SkyModel back: ${lit(extraText())}`);
+    // "none" with no SkyModel there is no change, and no edit.
+    const n2 = await edits();
+    await tool("set_sky", { sky: "none" }).catch((e) => fail(`set_sky sky none: ${e.message}`));
+    if (await edits() !== n2) fail("set_sky sky none on a map without a SkyModel made an edit");
+  }
+
   // Weather: global, then a region's.
   await tool("set_weather", { effect: "RAlr" });
   await tool("add_region", { name: "Storm", left: -512, bottom: -512, right: 512, top: 512 });
@@ -3146,6 +3167,93 @@ async function terrainTabKeys(page, found) {
  *  not edited keep their defaults (-1), a refused value leaves no change and no undo step, each edit is one undo step,
  *  and the packed map verifies. The unit file gets the layout with hero attributes and item tables (subversion 11, as
  *  the World Editor saves an 8/11 map), the map an item table and a region. */
+/** A doodad's Roll, Pitch and light in the Selection panel (Doodad Properties): typed in degrees and the Lights tab's
+ *  units, drawn tilted, saved as only those u32s of war3map.doo (the rest of the file as it was), one undo step each. A
+ *  town hall (Sample Points 4) on a slope is drawn at the height the save writes for it. */
+async function doodadTilt(page, found) {
+  const fail = (what) => found.push(`doodad tilt: ${what}`);
+  const k = await heightKit(page, "DoodadTilt");
+  try {
+    const TXT = "map/war3map.w3e.txt";
+    await k.tool("place_objects", { objects: [{ id: "LOlp", x: 0, y: 0 }], ignoreRoom: true });
+    // A slope under the town hall: its sample points stand at different heights.
+    await k.tool("sculpt_terrain", { mode: "raise", amount: 128, left: 512, bottom: 384, right: 768, top: 896 });
+    await k.tool("place_objects", { objects: [{ id: "htow", x: 640, y: 640, player: 1 }], ignoreRoom: true });
+    await k.save();
+    const lamp = () => k.doodads().find((d) => d.id === "LOlp");
+    let first = lamp();
+    if (!first || !Array.isArray(first.trailer) || first.trailer.length !== 3) return fail(`the lamp post has no v13 trailer: ${lit(first)}`);
+    if (!Array.isArray(first.extras) || first.extras.length < 1) {
+      // The art in use may give the model no light (the save gives it its model's, dooversion.ts): the campaign's lamp
+      // post light, written into the file, and the terrain editor opened on it again.
+      const doc = k.read("war3map.doo.json");
+      doc.doodads.find((d) => d.id === "LOlp").extras = [[0, 0, 0xffff883b, 0, 0, 0, 973279855, 0, 925353388]];
+      await page.evaluate(`w3.editors.closeAll()`);
+      await page.evaluate(`w3.workspace.writeText("map/war3map.doo.json", ${lit(JSON.stringify(doc, null, 2))})`);
+      await page.evaluate(`w3.commands.execute("w3.terrain.open")`);
+      await until("the terrain editor again", async () => (await page.evaluate(`w3.editors.activePath()`)) === TXT, 20000);
+      first = lamp();
+    }
+    await page.evaluate(`(async () => {
+      const s = await w3.services.get("w3.terrain");
+      window.__tiltGroup?.dispose();
+      window.__tiltGroup = s.registerToolGroup({ id: "smoke-tilt", title: "smoke-tilt", order: 998, create: (ed) => { window.__tiltEd = ed; return { toolbar: document.createElement("div") }; } });
+    })()`);
+    const drawn = (group, id) => page.evaluate(`window.__tiltEd?.drawnUnits(${lit(group)}).find((u) => u.id === ${lit(id)}) ?? null`);
+    // The town hall drawn where the save put it (unitGround), not at the point under it.
+    await until("the town hall drawn", async () => !!(await drawn("units", "htow")), 30000).catch((e) => fail(e.message));
+    const hall = await drawn("units", "htow"), savedHall = k.units().find((u) => u.id === "htow");
+    if (!hall || !savedHall || Math.abs(hall.z - savedHall.position[2]) > 0.01) fail(`the town hall is drawn at ${hall?.z}, saved at ${savedHall?.position[2]}`);
+    // Untilted: the lamp's model stands upright (its z axis straight up).
+    const upright = await drawn("doodads", "LOlp");
+    if (!upright || Math.abs(upright.world[2]) > 1e-6 || Math.abs(upright.world[6]) > 1e-6) fail(`the untilted lamp post is drawn leaning: ${lit(upright?.world)}`);
+
+    await k.tab("Select");
+    const at = (prop) => `.terrain-props [data-prop="${prop}"]`;
+    const panel = () => until("the lamp post's Roll", () => page.evaluate(`!!document.querySelector(${lit(at("roll"))})`), 20000);
+    const redrawn = async () => { await settled(page); await panel(); };
+    // Where the placement put it (a 2×2 doodad snaps onto its grid).
+    const [lx, ly] = first.position;
+    await k.look(lx, ly, { id: "LOlp", x: lx, y: ly });
+    await panel().catch(() => fail("the lamp post's properties have no Roll"));
+    const docBefore = k.read("war3map.doo.json");
+    await retype(k.hands, at("roll"), "15");
+    await redrawn();
+    await retype(k.hands, at("pitch"), "30");
+    await redrawn();
+    await retype(k.hands, at("light-0-quadratic"), "3");
+    await redrawn();
+    if (!(await page.evaluate(`w3.editors.isDirty(${lit(TXT)})`))) fail("Roll, Pitch and the light left the terrain unsaved-free");
+    // Drawn tilted: the model's front (+x) dips by the pitch, its z axis leans.
+    await until("the lamp post drawn tilted", async () => Math.abs((await drawn("doodads", "LOlp"))?.world[2] ?? 0) > 0.1, 20000)
+      .catch(async () => fail(`the lamp post isn't drawn tilted: ${lit((await drawn("doodads", "LOlp"))?.world)}`));
+    await k.save();
+    const docAfter = k.read("war3map.doo.json");
+    const f32 = (x) => { const v = new DataView(new ArrayBuffer(4)); v.setFloat32(0, x, true); return v.getUint32(0, true); };
+    const i = docBefore.doodads.findIndex((d) => d.id === "LOlp");
+    const want = structuredClone(docBefore);
+    want.doodads[i].trailer = [docBefore.doodads[i].trailer[0], f32(15 * Math.PI / 180), f32(30 * Math.PI / 180)];
+    want.doodads[i].extras[0][6] = 966609233;
+    if (JSON.stringify(docAfter) !== JSON.stringify(want)) {
+      fail(`the save changed more or less than Roll, Pitch and Quadratic: trailer ${lit(docAfter.doodads[i]?.trailer)}, light ${lit(docAfter.doodads[i]?.extras?.[0])}`);
+    }
+    // One undo step each: three Ctrl+Z in the editor put the file's values back.
+    await k.focusMap();
+    for (let n = 0; n < 3; n++) { await k.hands.chord("Ctrl+Z"); await settled(page); }
+    await k.save();
+    const undone = k.read("war3map.doo.json");
+    if (JSON.stringify(undone) !== JSON.stringify(docBefore)) fail(`three undos left ${lit({ trailer: undone.doodads[i]?.trailer, light: undone.doodads[i]?.extras?.[0] })}`);
+    const back = await drawn("doodads", "LOlp");
+    if (!back || Math.abs(back.world[2]) > 1e-6) fail(`after the undos the lamp post is still drawn tilted: ${lit(back?.world)}`);
+  } catch (e) {
+    fail(e.message);
+  } finally {
+    await page.evaluate(`window.__tiltGroup?.dispose(); window.__tiltGroup = null; window.__tiltEd = null;`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 async function unitProperties(page, found) {
   try {
   const fail = (what) => found.push(`unit properties: ${what}`);
@@ -15277,8 +15385,10 @@ async function paletteMouse(page, found) {
  *  units on the ground on save): once per skins load, served from the cache (another loader read it), so no more read.
  *  One more texture since HD draws the border's shade over a copy of the picture (renderer.ts drawHdBorder's
  *  copyScene, 349c45f0): one per view and size, as HD water's (measured alone 2026-11-19 by bisecting, branch
- *  fix-reads-once: 117, 143, 141). */
-const GAME_READS_RECORDED = { reads: 117, asked: 144, textures: 141 };
+ *  fix-reads-once: 117, 143, 141). Four more reads and textures since the scene's map names a sky in its
+ *  war3mapExtra.txt (SkyModel=2, feat-lights-fog-sky): FelwoodSky.mdx and its FelwoodSky.dds, and the sky's
+ *  RaysOfLight.dds and Clouds8x8.blp; loaded only for a map that names a sky: 121, 148, 145). */
+const GAME_READS_RECORDED = { reads: 121, asked: 148, textures: 145 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {
@@ -22446,6 +22556,26 @@ async function niceToHaves(page, found) {
     await settled(page);
     const files1 = snapshot(mapDir);
     for (const [f, h] of files0) if (files1.get(f) !== h) fail(`the undo of Adjust Map String IDs left ${f} changed`);
+    // Ctrl+Z takes it back as well, as the newest action, from inside an editor (EditorService.offerUndo): here the
+    // Trigger Editor, whose own history starts after it. A key, not a command.
+    const again = await run("w3.triggers.adjustStringIds", [[1, 10]]);
+    if (again.e || again.r !== 1) fail(`Adjust Map String IDs again: ${again.e ?? JSON.stringify(again.r)}`);
+    await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+    await until("the trigger tree after Adjust", () => page.evaluate(`!!document.querySelector(".editor-pane:not([hidden]) .trig-tree-rows .trig-label")`), 20000)
+      .catch(() => fail("the Trigger Editor didn't open after Adjust Map String IDs"));
+    await settled(page);
+    if (snapshot(mapDir).get("war3map.wts") === files0.get("war3map.wts")) fail("the second Adjust left war3map.wts as it was (control)");
+    await k.hands.click(".editor-pane:not([hidden]) .trig-tree-rows");
+    await k.hands.chord("Ctrl+Z");
+    const restored = () => { const now = snapshot(mapDir); return [...files0].every(([f, h]) => now.get(f) === h); };
+    await until("Ctrl+Z took Adjust Map String IDs back", async () => restored(), 15000)
+      .catch(() => fail(`Ctrl+Z in the Trigger Editor didn't take Adjust Map String IDs back: ${[...files0].filter(([f, h]) => snapshot(mapDir).get(f) !== h).map(([f]) => f).join(", ")}`));
+    await settled(page);
+    // Once: the next Ctrl+Z is the editor's own again (nothing in it), the files stay.
+    await k.hands.chord("Ctrl+Z");
+    await settled(page);
+    if (!restored()) fail("a second Ctrl+Z after taking Adjust back changed the map's files");
+    await page.evaluate(`w3.editors.closeAll()`);
 
     // ---- Adjust Map String IDs and the languages' tables (_Locales): they follow, their own numbers aren't given away ---
     // A German table (LF, no BOM) with string 1 and a German-only 40, a French one (CRLF) with none of the moved numbers.
@@ -22895,6 +23025,7 @@ async function run() {
         destructableFlags,
         doodadRulesEdit,
         doodadSnapOnLoad,
+        doodadTilt,
         drawCalls,
         dropChancesRefused,
         earlyPageErrors,
@@ -23231,6 +23362,7 @@ const CHECKS = [
   [toggleGroups, "toggle groups"],
   [toolbarNarrow, "toolbar narrow"],
   [unitProperties, "unit properties"],
+  [doodadTilt, "doodad tilt"],
   [viewCommands, "view commands"],
   [itemTablesAccess, "item tables"],
   [mapInfoColorTools, "Map Properties colour tools"],

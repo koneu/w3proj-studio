@@ -8,6 +8,7 @@
 
 import type { Placed } from "./objects";
 import { ITEM_CLASSES, MAX_RANDOM_LEVEL, applyRandom, positionsFor, randomWhatOf, type RandomChoice, type RandomGroup, type RandomUnit } from "../../lib/terrain/randomplace";
+import { checkLightValue, isLightBlock, isTiltTrailer, toRadians, withLightValue, withTilt, type LightKey } from "./doodadtilt";
 
 /** "Default" in the file: the type's own value (hit points, mana), the owner's colour, no table. */
 export const DEFAULT = -1;
@@ -74,7 +75,7 @@ export interface DropItem { id: string; chance: number }
 /** Items dropped on death: none, one of the map's item tables (by its number), or the object's own sets. */
 export type Drops = { mode: "none" } | { mode: "table"; table: number } | { mode: "custom"; sets: DropItem[][] };
 
-export type PropField = "hp" | "mana" | "gold" | "acquire" | "level" | "attributes" | "skills" | "active" | "inventory" | "drops" | "waygate" | "color" | "life" | "skin" | "random";
+export type PropField = "hp" | "mana" | "gold" | "acquire" | "level" | "attributes" | "skills" | "active" | "inventory" | "drops" | "waygate" | "color" | "life" | "skin" | "random" | "tilt" | "lights";
 
 /** One edit of the properties panel. */
 export type PropChange =
@@ -94,7 +95,11 @@ export type PropChange =
   /** Another type's look (the World Editor's Skin, BlzCreateUnitWithSkin); null: the type's own. */
   | { field: "skin"; value: string | null }
   /** How a Random Unit, Building or Item is chosen (the Random Unit tab). */
-  | { field: "random"; value: RandomChoice };
+  | { field: "random"; value: RandomChoice }
+  /** A doodad's Roll or Pitch (Doodad Properties), in degrees as typed; stored in radians (doodadtilt.ts). */
+  | { field: "roll" | "pitch"; value: number }
+  /** One field of one of a doodad's lights (its Lights tab), in the dialog's units (doodadtilt.ts lightValue). */
+  | { field: "light"; index: number; key: LightKey; value: number };
 
 /** What a change is checked against besides the object: the map's item tables, regions and random groups (unknown:
  *  not checked). */
@@ -107,12 +112,16 @@ type Entry = Placed & {
   inventory?: { slot: number; id: string }[]; abilities?: Ability[];
   itemTable?: number; itemSets?: DropItem[][]; waygate?: number; color?: number; life?: number; skinId?: string;
   randomType?: number; randomLevel?: string; randomClass?: number; randomGroup?: number; randomPosition?: number; randomUnits?: RandomUnit[];
+  trailer?: number[]; extras?: unknown[];
 };
 
 /** Every key of an entry the panel may change: a snapshot of these is an undo step. */
 export const PROP_KEYS = ["hp", "mana", "gold", "targetAcquisition", "level", "strength", "agility", "intelligence",
   "inventory", "abilities", "itemTable", "itemSets", "waygate", "color", "life", "skinId",
-  "randomType", "randomLevel", "randomClass", "randomGroup", "randomPosition", "randomUnits"] as const;
+  "randomType", "randomLevel", "randomClass", "randomGroup", "randomPosition", "randomUnits", "trailer", "extras"] as const;
+
+/** A doodad's lights (war3map.doo v13 `extras`), when every block is one (doodadtilt.ts isLightBlock). */
+const lightsOf = (e: Entry): number[][] | null => (Array.isArray(e.extras) && e.extras.every(isLightBlock) ? e.extras as number[][] : null);
 
 /** The most lines a random object's own table takes here. */
 export const MAX_RANDOM_UNITS = 100;
@@ -153,6 +162,10 @@ export function fieldsFor(entry: Placed, facts: TypeFacts): PropField[] {
     if (has(e, "skinId")) out.push("skin");
     if (has(e, "itemSets")) out.push("drops");
   } else if (facts.kind === "w3d") {
+    // Doodad Properties' Roll and Pitch and its Lights tab: a version-13 doo's (the World Editor shows them for
+    // doodads, not destructables: docs/testing/saved-data-rules.md "Format fields").
+    if (isTiltTrailer(e.trailer)) out.push("tilt");
+    if (lightsOf(e)?.length) out.push("lights");
     if (has(e, "skinId")) out.push("skin");
     // A plain doodad can't die; drops it has anyway can be taken off.
     if (has(e, "itemSets") && dropsOf(e).mode !== "none") out.push("drops");
@@ -174,8 +187,9 @@ export function commonFields(items: readonly { entry: Placed; facts: TypeFacts }
   const sameKind = items.every((it) => it.facts.kind === items[0].facts.kind);
   // A random choice only for objects of one id: the World Editor refuses a table for units, buildings and items at
   // once (WESTRING_UPROPS_RANDOMUNITS_CANTEDITMULTIPLE). A skin is a type of the same kind.
+  // A doodad's lights are its own list: one doodad at a time.
   return out.filter((f) => (f === "skills" || f === "attributes" || f === "active" || f === "random" ? oneType
-    : f === "inventory" ? sameSlots : f === "skin" ? sameKind : true));
+    : f === "inventory" ? sameSlots : f === "skin" ? sameKind : f === "lights" ? items.length === 1 : true));
 }
 
 /** The skin a placed object is drawn and created with: its own when it names none (or an empty one). */
@@ -389,6 +403,17 @@ export function checkChange(entry: Placed, facts: TypeFacts, c: PropChange, ctx:
       return need("skinId") ?? (c.value === null || (ITEM_ID.test(c.value) && !c.value.startsWith("0x")) ? null : "A skin is an object id of four characters.");
     case "random":
       return checkRandom(e, c.value, ctx);
+    case "roll":
+    case "pitch": {
+      if (!isTiltTrailer(e.trailer)) return "This doodad's file has no Roll and Pitch (a war3map.doo before version 13).";
+      return Number.isFinite(c.value) && Number.isFinite(Math.fround(toRadians(c.value))) ? null : `${c.field === "roll" ? "Roll" : "Pitch"} is a number of degrees.`;
+    }
+    case "light": {
+      const lights = lightsOf(e);
+      if (!lights) return "This doodad's file has no lights.";
+      if (!Number.isInteger(c.index) || c.index < 0 || c.index >= lights.length) return `This doodad has no light ${c.index + 1}.`;
+      return checkLightValue(c.key, c.value);
+    }
   }
 }
 
@@ -486,6 +511,9 @@ export function applyChange(entry: Placed, facts: TypeFacts, c: PropChange): boo
     // As the World Editor stores the type's own look: its id (new placements and replaced types do the same).
     case "skin": e.skinId = c.value ?? e.id; break;
     case "random": applyRandom(e as unknown as Record<string, unknown>, { ...structuredClone(c.value), what: randomWhatOf(e.id)! }); break;
+    // Only the angle or the light's field: the placement id and the other dwords stay.
+    case "roll": case "pitch": e.trailer = withTilt(e.trailer!, c.field, toRadians(c.value)); break;
+    case "light": e.extras = lightsOf(e)!.map((b, i) => (i === c.index ? withLightValue(b, c.key, c.value) : b)); break;
   }
   return JSON.stringify(PROP_KEYS.map((k) => e[k])) !== before;
 }
@@ -507,7 +535,7 @@ export function changeEach(items: readonly { entry: Placed; facts: TypeFacts; ch
 
 /** The panel's field a change is made in. */
 export const fieldOfChange = (c: PropChange): PropField =>
-  c.field === "skill" ? "skills" : c.field === "slot" ? "inventory" : c.field;
+  c.field === "skill" ? "skills" : c.field === "slot" ? "inventory" : c.field === "roll" || c.field === "pitch" ? "tilt" : c.field === "light" ? "lights" : c.field;
 
 /** Why a change isn't one the panel would offer for one of the objects (a footman's "gold", a start location's hit
  *  points), or null. What the panel shows is what an AI tool may set. */
@@ -655,6 +683,14 @@ export function propSnapshot(entry: Placed): Record<string, unknown> {
 export function restoreProps(entry: Placed, snap: Record<string, unknown>): void {
   const e = entry as unknown as Record<string, unknown>;
   for (const k of PROP_KEYS) {
+    if (k === "trailer" || k === "extras") {
+      // A save gives an older doodad these (dooversion.ts: its creation number moved into trailer[0]): a step from
+      // before it neither takes them off nor puts an old creation number back, only Roll and Pitch and the lights.
+      if (k === "trailer") {
+        if (isTiltTrailer(snap.trailer) && isTiltTrailer(e.trailer)) e.trailer = [e.trailer[0], snap.trailer[1], snap.trailer[2]];
+      } else if (Array.isArray(snap.extras) && Array.isArray(e.extras)) e.extras = structuredClone(snap.extras);
+      continue;
+    }
     if (k in snap) e[k] = structuredClone(snap[k]);
     else delete e[k];
   }

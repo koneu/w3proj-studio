@@ -20,7 +20,7 @@ import { McpTools } from "../extensions/mcp";
 import { backendInvoke } from "./trackedinvoke";
 import { invoke, listen, NotUtf8Error, readBytes, readText, writeBytes, writeText } from "./backend";
 import { CommandService } from "./commands";
-import { conflictsOf, eventChord, isViewBinding, keyLabel, KeybindingService, mouseChord, normalizeKey, physicalChord, REDO_COMMAND, setLayoutKeyNames, targetContext, UNDO_BINDINGS, UNDO_COMMAND } from "../lib/keybindings";
+import { conflictsOf, eventChord, isViewBinding, keyLabel, KeybindingService, mouseChord, normalizeKey, physicalChord, REDO_COMMAND, setLayoutKeyNames, targetContext, UNDO_BINDINGS, UNDO_COMMAND, UNDO_CONTEXT, undoStepOf } from "../lib/keybindings";
 import { h, showContextMenu } from "./dom";
 import { MenuBar } from "./menubar";
 import { menuTree, whyBlocked } from "./menus";
@@ -527,6 +527,7 @@ export class Workbench {
         close: (p) => wb.editors.closeWhere((x) => x === p),
         reopen: (p, providerId) => wb.editors.reopenClean(p, providerId),
         restore: () => wb.editors.restore(),
+        offerUndo: (step) => wb.editors.offerUndo(step),
       },
       window: {
         showInfo: (m, ...a) => wb.notifications.show("info", m, a),
@@ -788,6 +789,16 @@ export class Workbench {
         return;
       }
       const phys = physicalChord(e);
+      // The newest action is a change of several files made outside the editors (Adjust Map String IDs,
+      // EditorService.offerUndo): Undo's key takes it back first, wherever in the editors the keyboard is (a code
+      // editor too, whose own undo starts after it), before the editor's own handler sees the key.
+      const inEditors = e.target === document.body || (e.target instanceof Node && this.editors.root.contains(e.target));
+      if (inEditors && this.editors.workspaceUndo() && undoStepOf(this.keybindings.commandsFor(chord, { ...ctx, [UNDO_CONTEXT]: true }, phys)) === "undo") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.editors.undoWorkspace();
+        return;
+      }
       const r = this.keybindings.resolve([chord], ctx) ?? (phys ? this.keybindings.resolve([phys], ctx) : null);
       if (r && "pending" in r) {
         this.pendingChord = chord;

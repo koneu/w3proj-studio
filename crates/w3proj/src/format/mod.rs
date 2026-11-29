@@ -973,4 +973,35 @@ mod classic_tests {
             assert_eq!(got_unit["units"][0].get("skinId").and_then(Value::as_str), skin.then_some("sloc"));
         }
     }
+
+    /// The terrain view's Doodad Properties (app/src/builtin/terrain-viewer/doodadtilt.ts) write Roll, Pitch and a light's
+    /// fields as the u32s of `trailer` and `extras`: packed, only those bytes change; untouched, the file is the same.
+    #[test]
+    fn v13_doodad_roll_pitch_and_light_edits_change_only_their_bytes() {
+        let lamp = [u(0), u(0), u(0xffff883b), u(0), u(0), u(0), 0.0005f32.to_le_bytes().to_vec(), u(0), 0.00001f32.to_le_bytes().to_vec()].concat();
+        let one = [
+            b"LOlp".to_vec(), u(0), f(3), f(1), f(3), b"LOlp".to_vec(), u(u32::MAX), vec![2, 100], u(u32::MAX), u(0), u(u32::MAX),
+            u(41), u(0), u(0), u(1), lamp,
+        ].concat();
+        let bytes = [b"W3do".to_vec(), u(13), u(11), u(1), one, u(0), u(0)].concat();
+        let d = def("doodads");
+        // Control: the untouched file comes back byte for byte (exact checks it).
+        let mut doc = exact("doodads", &bytes);
+        assert_eq!(doc["doodads"][0]["trailer"], serde_json::json!([41, 0, 0]));
+        // Roll 15 and Pitch 30 degrees as the app stores them (f32 bits of the radians), Quadratic 3 (966609233).
+        let roll = (15f64.to_radians() as f32).to_bits();
+        assert_eq!(roll, 1048971922);
+        let pitch = (30f64.to_radians() as f32).to_bits();
+        doc["doodads"][0]["trailer"] = serde_json::json!([41, roll, pitch]);
+        doc["doodads"][0]["extras"][0][6] = serde_json::json!(966609233u32);
+        let out = encode(&d, &doc).unwrap();
+        assert_eq!(out.len(), bytes.len());
+        // Header 16, then the doodad: trailer at 74 (Roll 78..82, Pitch 82..86), extras' count at 86, the light at 90.
+        let changed: Vec<usize> = (0..out.len()).filter(|&i| out[i] != bytes[i]).collect();
+        assert!(changed.iter().all(|&i| (78..86).contains(&i) || (114..118).contains(&i)), "bytes changed elsewhere: {changed:?}");
+        assert_eq!(&out[78..82], &roll.to_le_bytes());
+        assert_eq!(&out[82..86], &pitch.to_le_bytes());
+        assert_eq!(&out[114..118], &966609233u32.to_le_bytes());
+        assert_eq!(decode(&d, &out).unwrap().value, doc, "read back as written");
+    }
 }

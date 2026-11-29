@@ -93,6 +93,8 @@ export function headless(manifests: ExtensionManifest[], fixed: Record<string, u
       close: async () => {},
       reopen: async () => 0,
       restore: async () => {},
+      // No editor, no key: nothing to take back by Undo.
+      offerUndo: () => none,
     },
     // Nobody answers: every question is left unanswered, as a notification closed without a choice.
     window: {

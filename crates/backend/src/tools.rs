@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::SystemTime;
 
-use crate::{proton, toolrun, CmdResult};
+#[cfg(not(windows))]
+use crate::proton;
+use crate::{toolrun, CmdResult};
 
 /// A program with its arguments. On Linux a Windows program (`.exe`) is started through Steam's Proton in
 /// the Steam prefix it's in (proton.rs), and full paths among the arguments become Wine's `Z:\…`.

@@ -732,7 +732,10 @@ async function adjustStringIds(w3: W3Api, given: unknown): Promise<number> {
   const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
   const root = asked;
   let files = 0, languages = 0;
-  const done = await edits.edit("Adjust Map String IDs", async (read) => {
+  const title = "Adjust Map String IDs";
+  // The edit's id, so Undo takes back this edit and no later one (an AI tool's).
+  const editIt = edits.editRecord ? edits.editRecord.bind(edits) : (t: string, c: Parameters<McpEditsService["edit"]>[1], f?: Parameters<McpEditsService["edit"]>[2]) => edits.edit(t, c, f).then((ok) => (ok ? -1 : null));
+  const id = await editIt(title, async (read) => {
     // The lists above are that project's (the questions may have taken a while).
     if (w3.workspace.project()?.root !== root) throw new Error("Not changed: the project changed meanwhile.");
     const wts = await read(WTS);
@@ -760,10 +763,25 @@ async function adjustStringIds(w3: W3Api, given: unknown): Promise<number> {
     // After the edit and after its undo: the numbers changed under the editors' undo history.
     if (w3.workspace.project()?.root === root) await forgetStringHistory(w3);
   });
+  const done = id !== null;
   if (done) {
+    // Ctrl+Z takes it back as the newest action, in whichever editor (EditorService.offerUndo), while nothing came after
+    // it; the message's Undo too.
+    let offer: { dispose(): void } | null = null;
+    const undo = async () => {
+      offer?.dispose();
+      if (id < 0 || !edits.undoEdit) { await w3.commands.execute("w3.mcp.undo"); return; }
+      const undone = await edits.undoEdit(id);
+      void w3.window.showInfo(undone ? `Undone: ${undone}` : `"${title}" can't be undone here: another edit came after it.`);
+    };
+    const reported = () => undo().catch((e) => w3.window.showError(errorText(e)));
+    if (id >= 0 && edits.newest) {
+      const newest = edits.newest.bind(edits);
+      offer = w3.editors.offerUndo({ label: title, live: () => w3.workspace.project()?.root === root && newest() === id, undo: reported });
+    }
     const tables = languages ? `, ${languages} language${languages === 1 ? "'s table" : "s' tables"}` : "";
-    void w3.window.showInfo(`${ids.size} string${ids.size === 1 ? "" : "s"} got a new ID, in war3map.wts${tables} and ${files} file${files === 1 ? "" : "s"} that refer to them. Open editors of the map's texts start a new undo history.`, "Undo")
-      .then((a) => { if (a === "Undo") void w3.commands.execute("w3.mcp.undo").catch((e) => w3.window.showError(String(e))); });
+    void w3.window.showInfo(`${ids.size} string${ids.size === 1 ? "" : "s"} got a new ID, in war3map.wts${tables} and ${files} file${files === 1 ? "" : "s"} that refer to them. Ctrl+Z takes it back; open editors of the map's texts start a new undo history.`, "Undo")
+      .then((a) => { if (a === "Undo") void reported(); });
   }
   return done ? ids.size : 0;
 }

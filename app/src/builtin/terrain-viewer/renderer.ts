@@ -77,7 +77,7 @@ export function playRect(t: Pick<Terrain, "width" | "height" | "offsetX" | "offs
 import { ParticleInstance, ParticleRenderer } from "../../lib/model/particles";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import type { Placed } from "./objects";
-import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, type Corner, type Terrain } from "../../lib/terrain/w3e";
+import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
 import { rolledAxes, viewDepthRange } from "../../lib/terrain/cameras";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
@@ -576,6 +576,8 @@ export interface Ring {
   /** An `outline` drawn as the editor draws its camera bounds: one pixel wide, each pixel fully covered (the canvas
    *  smooths a GL line over two pixels at half strength). */
   crisp?: boolean;
+  /** A disc (half transparent, in the ring's colour) instead of a line; needs `r`. */
+  filled?: boolean;
 }
 
 export interface Marker {
@@ -661,6 +663,13 @@ export function inWaterDepth(b: Pick<ObjectBatch, "group" | "tint" | "followGrou
   return !b.tint && !b.followGround && b.group !== "shoreline" && !b.editorOnly;
 }
 
+/** Whether water is drawn anywhere over the rectangle (x0, y0 its south-west corner), sampled every 32 units. */
+export function rectHasWater(t: Terrain, x0: number, y0: number, w: number, h: number): boolean {
+  const nx = Math.max(1, Math.ceil(w / 32)), ny = Math.max(1, Math.ceil(h / 32));
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) if (waterSurfaceAt(t, x0 + (w * i) / nx, y0 + (h * j) / ny) !== null) return true;
+  return false;
+}
+
 /** Whether a batch's objects cast HD's real shadows: not see-through previews, the shoreline's waves or the cliffs.
  *  The World Editor's HD view casts nothing from cliffs, nor from the ground itself: cliff.w3m's picture is the same
  *  with View > Shadows on and off (we-drive, 2026-11-09). */
@@ -701,6 +710,8 @@ interface Mesh {
   count: number;
   /** A closed line drawn one pixel wide without smoothing (`Ring.crisp`): its corners (x, y, z, ...) and colour. */
   crisp?: { points: number[]; rgb: Vec3 };
+  /** Triangles of a disc (`Ring.filled`) instead of a closed line. */
+  filled?: boolean;
 }
 
 /** The sun's shadow map (HD): texels each way, how far above the ground in view a caster can stand and still be in
@@ -758,7 +769,7 @@ export class TerrainRenderer {
   private shadowMap: WebGLTexture | null = null;
   /** No shadow anywhere: what the ground samples without a shadow map. */
   private noShadow: WebGLTexture;
-  private unitShadows: { texture: string; vao: WebGLVertexArrayObject; count: number }[] = [];
+  private unitShadows: { texture: string; wet: boolean; vao: WebGLVertexArrayObject; count: number }[] = [];
   /** HD: the sun's shadow map of the models (sunshadow.ts), made on first use. */
   private sunMap: SunShadowMap | null = null;
   /** The last frame's: whether it cast the models' real shadows (HD, the map's lighting on, View > Shadows), how big a
@@ -1210,12 +1221,12 @@ export class TerrainRenderer {
   }
 
   /** A texture's square draped over the ground in 32-unit cells: position and texture coordinate per vertex. */
-  private drapeQuad(data: number[], x0: number, y0: number, w: number, h: number) {
+  private drapeQuad(data: number[], x0: number, y0: number, w: number, h: number, onWater = false) {
     const t = this.terrain;
     const nx = Math.max(1, Math.ceil(w / 32)), ny = Math.max(1, Math.ceil(h / 32));
     const v = (i: number, j: number) => {
       const x = x0 + (w * i) / nx, y = y0 + (h * j) / ny;
-      return [x, y, heightAt(t, x, y) + 2, i / nx, 1 - j / ny];
+      return [x, y, (onWater ? Math.max(heightAt(t, x, y), waterSurfaceAt(t, x, y) ?? -Infinity) : heightAt(t, x, y)) + 2, i / nx, 1 - j / ny];
     };
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
       data.push(...v(i, j), ...v(i + 1, j), ...v(i + 1, j + 1), ...v(i, j), ...v(i + 1, j + 1), ...v(i, j + 1));
@@ -1258,16 +1269,48 @@ export class TerrainRenderer {
   }
 
   /** The units' shadows: textures (by path; their images come through setSplatTexture) draped over the ground,
-   *  each over its rectangle (x0, y0 the south-west corner). */
-  setUnitShadows(list: { x0: number; y0: number; w: number; h: number; texture: string }[]) {
+   *  each over its rectangle (x0, y0 the south-west corner). One with `onWater` that reaches water lies on the water's
+   *  surface (drawn after the water), the others on the ground. */
+  setUnitShadows(list: { x0: number; y0: number; w: number; h: number; texture: string; onWater?: boolean }[]) {
     for (const s of this.unitShadows) this.freeVao(s.vao);
-    const groups = new Map<string, number[]>();
+    const groups = new Map<string, { texture: string; wet: boolean; data: number[] }>();
     for (const s of list) {
-      let data = groups.get(s.texture);
-      if (!data) groups.set(s.texture, (data = []));
-      this.drapeQuad(data, s.x0, s.y0, s.w, s.h);
+      const wet = !!s.onWater && rectHasWater(this.terrain, s.x0, s.y0, s.w, s.h);
+      const key = `${wet ? 1 : 0}|${s.texture}`;
+      let g = groups.get(key);
+      if (!g) groups.set(key, (g = { texture: s.texture, wet, data: [] }));
+      this.drapeQuad(g.data, s.x0, s.y0, s.w, s.h, wet);
     }
-    this.unitShadows = [...groups].map(([texture, data]) => ({ texture, vao: this.drapedVao(data), count: data.length / 5 }));
+    this.unitShadows = [...groups.values()].map((g) => ({ texture: g.texture, wet: g.wet, vao: this.drapedVao(g.data), count: g.data.length / 5 }));
+  }
+
+  /** The units' shadows over the ground (`wet` false) or over the water's surface (true): the picture under them
+   *  darkened by the texture's alpha. */
+  private drawUnitShadows(wet: boolean, viewProj: Float32Array, fog: Fog | null, noSun: WebGLTexture) {
+    const gl = this.gl, list = this.unitShadows.filter((s) => s.wet === wet);
+    if (!list.length) return;
+    gl.useProgram(this.splatProg);
+    setSunShadow(gl, (name) => gl.getUniformLocation(this.splatProg, name), null, noSun);
+    setFog(gl, (name) => gl.getUniformLocation(this.splatProg, name), fog);
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.splatProg, "uViewProj"), false, viewProj);
+    gl.uniform1i(gl.getUniformLocation(this.splatProg, "uTex"), 0);
+    setTone(gl, (name) => gl.getUniformLocation(this.splatProg, name), this.tone);
+    gl.uniform4f(gl.getUniformLocation(this.splatProg, "uColor"), 0, 0, 0, this.shadowLook.unit);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.disable(gl.CULL_FACE);
+    for (const s of list) {
+      const tex = this.splatTextures.get(s.texture.toLowerCase());
+      if (!tex) continue;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.bindVertexArray(s.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, s.count);
+    }
+    gl.depthMask(true);
+    gl.enable(gl.CULL_FACE);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
 
   setSplatTexture(path: string, img: DecodedImage) {
@@ -1750,6 +1793,16 @@ export class TerrainRenderer {
       if (r.crisp) mesh.crisp = { points: r.outline.flatMap(([x, y]) => [x, y, (r.z ?? this.groundHeight(x, y)) + 4]), rgb: r.rgb };
       return mesh;
     }
+    if (r.filled) {
+      // A fan of triangles round the middle, at the ring's height (the ground's under the middle without one).
+      const z = (r.z ?? this.groundHeight(r.x, r.y)) + 4;
+      const rim = (i: number) => [r.x + Math.cos((i / segments) * Math.PI * 2) * r.r, r.y + Math.sin((i / segments) * Math.PI * 2) * r.r];
+      for (let i = 0; i < segments; i++) {
+        const [ax, ay] = rim(i), [bx, by] = rim(i + 1);
+        data.push(r.x, r.y, z, cr, cg, cb, 0.5, ax, ay, z, cr, cg, cb, 0.5, bx, by, z, cr, cg, cb, 0.5);
+      }
+      return { ...this.colorMesh(data), filled: true };
+    }
     for (let i = 0; i < segments; i++) {
       const a = (i / segments) * Math.PI * 2;
       let dx = Math.cos(a), dy = Math.sin(a);
@@ -1766,6 +1819,14 @@ export class TerrainRenderer {
   private animStart = performance.now();
   /** When the last frame with animated objects was drawn (they redraw about 30 times a second). */
   private lastAnimFrame = 0;
+
+  /** Where a model's Stand animation is now, for what follows it (a light's pulsing ring): its clock and global
+   *  sequence lengths. The start of the sequence while objects stand still. */
+  standMoment(gpu: ModelGpu): { clock: Clock; globalSeqs: number[] } {
+    const base = standClock(gpu.model, gpu.props), t = this.animate ? performance.now() - this.animStart : 0;
+    const clock: Clock = { ...base, frame: base.seqStart + (t % Math.max(1, base.seqEnd - base.seqStart)), time: t };
+    return { clock, globalSeqs: gpu.model.globalSequences };
+  }
 
   /** Placed objects play their Stand animation in a loop, or stand still at its start. */
   setAnimate(on: boolean) {
@@ -1823,7 +1884,7 @@ export class TerrainRenderer {
   }
 
   /** Steps and draws the particles of placed objects near the view. */
-  private drawParticles(viewProj: Mat4, eye: Vec3) {
+  private drawParticles(viewProj: Mat4, eye: Vec3, fog: Fog | null) {
     const now = performance.now();
     const dt = this.lastParticleTime < 0 ? 0 : Math.min(0.1, (now - this.lastParticleTime) / 1000);
     this.lastParticleTime = now;
@@ -1846,11 +1907,11 @@ export class TerrainRenderer {
       const box = w.box ?? viewBox(this.target[0], this.target[1]);
       const world = placeWeather(w.effect, box, w.box ? this.groundHeight((box.left + box.right) / 2, (box.bottom + box.top) / 2) : this.target[2]);
       w.particles.step(dt, WEATHER_CLOCK, WEATHER_NODES, world);
-      items.push({ particles: w.particles, textures: [w.texture], world });
+      items.push({ particles: w.particles, textures: [w.texture], world, fogged: w.effect.fogged });
     }
     if (!items.length) return;
     this.particleRenderer ??= new ParticleRenderer(this.gl);
-    this.particleRenderer.draw(viewProj, eye, items);
+    this.particleRenderer.draw(viewProj, eye, items, fog);
   }
 
   /** CPU time of the frames drawn (ms, by performance.now): all of render, posing the placed models
@@ -1947,7 +2008,7 @@ export class TerrainRenderer {
       const s = (far * 0.7) / Math.max(1, this.sky.radius), [x, y, z] = this.eye();
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
-      this.sky.gpu.draw(viewProj, new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z, 1]), { onTop: true, pass: "all" });
+      this.sky.gpu.draw(viewProj, new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z, 1]), { onTop: true, pass: "all", fog: fog?.overSky ? fog : null });
       gl.depthMask(true);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);
@@ -2049,30 +2110,8 @@ export class TerrainRenderer {
 
     // The units' shadows: the ground under them darkened by the texture's alpha. Not with the real shadows (HD), whose
     // stand-ins they are.
-    if (this.showShadows && standIns && this.unitShadows.length && !this.hiddenGroups.has("units")) {
-      gl.useProgram(this.splatProg);
-      setSunShadow(gl, (name) => gl.getUniformLocation(this.splatProg, name), null, noSun);
-      setFog(gl, (name) => gl.getUniformLocation(this.splatProg, name), fog);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.splatProg, "uViewProj"), false, viewProj);
-      gl.uniform1i(gl.getUniformLocation(this.splatProg, "uTex"), 0);
-      setTone(gl, (name) => gl.getUniformLocation(this.splatProg, name), this.tone);
-      gl.uniform4f(gl.getUniformLocation(this.splatProg, "uColor"), 0, 0, 0, this.shadowLook.unit);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      gl.disable(gl.CULL_FACE);
-      for (const s of this.unitShadows) {
-        const tex = this.splatTextures.get(s.texture.toLowerCase());
-        if (!tex) continue;
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.bindVertexArray(s.vao);
-        gl.drawArrays(gl.TRIANGLES, 0, s.count);
-      }
-      gl.depthMask(true);
-      gl.enable(gl.CULL_FACE);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    }
+    const unitShadowsOn = this.showShadows && standIns && !this.hiddenGroups.has("units");
+    if (unitShadowsOn) this.drawUnitShadows(false, viewProj, fog, noSun);
 
     // Placed objects (gathered and posed above): every opaque layer, then every blended one; each model once per layer
     // for all its instances in view. Past the playable map they're shaded as the ground there, by the same texture.
@@ -2092,7 +2131,7 @@ export class TerrainRenderer {
     }
     if (this.showEffects || this.showWeather) {
       const started = performance.now();
-      this.drawParticles(viewProj, this.eye());
+      this.drawParticles(viewProj, this.eye(), fog);
       this.frameCost.particleMs += performance.now() - started;
     }
     else this.lastParticleTime = -1;
@@ -2204,6 +2243,8 @@ export class TerrainRenderer {
       // The rings below use the colour program (its view matrix is still set).
       gl.useProgram(this.colorProg);
     }
+    // The units' shadows that lie on the water's surface, over the water just drawn.
+    if (unitShadowsOn) this.drawUnitShadows(true, viewProj, fog, noSun);
     // Regions and Pathing - Ground over the playable map: after the water, blended in linear light (setViewLayer's `linear`).
     if (onGround && this.viewLayer?.linear) this.drawLinearLayer(viewProj);
     // The View layers' part over the border, over the water too (setViewLayer's `top`).
@@ -2237,7 +2278,11 @@ export class TerrainRenderer {
       if (!ring) continue;
       if (ring.crisp) { this.drawCrisp(ring.crisp, viewProj); continue; }
       gl.bindVertexArray(ring.vao);
-      gl.drawArrays(gl.LINE_LOOP, 0, ring.count);
+      if (ring.filled) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawArrays(gl.TRIANGLES, 0, ring.count);
+      } else gl.drawArrays(gl.LINE_LOOP, 0, ring.count);
     }
     gl.enable(gl.DEPTH_TEST);
     gl.bindVertexArray(null);

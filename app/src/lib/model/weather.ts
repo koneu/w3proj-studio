@@ -19,7 +19,14 @@ export interface WeatherEffect {
   /** Which way it flies, as the world's +Z tilted, and how far sideways over its life. */
   tilt: Mat4;
   drift: [number, number];
+  /** The row's useFog: the map's fog goes over it (0: it stays clear, as a mist that is fog itself). */
+  fogged: boolean;
+  /** The row's AmbientSound: a SoundName of UI\SoundInfo\AmbienceSounds.slk that plays while it's shown; "" for none. */
+  sound: string;
 }
+
+/** A row's text cell that names something ("-" and "_" are the tables' none). */
+const named = (v: string | undefined): string => { const t = (v ?? "").trim(); return t === "-" || t === "_" ? "" : t; };
 
 /** The ground a game camera sees, which a row's particle count is taken to fill. */
 export const GAME_VIEW = 2400;
@@ -61,6 +68,9 @@ export function weatherEffect(row: Record<string, string>): WeatherEffect {
   return {
     model, texture: `${row.texDir}\\${row.texFile}`, height: number(row, "height"), particles: number(row, "particles"),
     tilt, drift: [0, 0],
+    // A row without the column is fogged as before.
+    fogged: row.useFog === undefined || named(row.useFog) === "" ? true : Number(row.useFog) !== 0,
+    sound: named(row.AmbientSound),
   };
 }
 
