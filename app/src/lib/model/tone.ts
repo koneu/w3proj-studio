@@ -304,3 +304,12 @@ export function hdModelLight(l: SceneLight): SceneLight {
     diffuse: k(HD_MODEL.slope, l.diffuse), ambient: k(HD_MODEL.ambient, l.ambient), floor: k(HD_MODEL.floor, l.diffuse),
   };
 }
+
+/**
+ * What a cell of the baked shadow map (war3map.shd) takes off each channel of the classic ground, against the mean (viewshadows.ts
+ * SHADOW_LOOK.baked, 0.35): the editor's ground keeps 0.54, 0.56 and 0.72 (red, green, blue) in a full cell where Studio
+ * kept 0.65 in all three (we-drive, SD, shadow-terrain.w3x, game view off, 2026-11-27): 0.46, 0.44, 0.28 taken, which
+ * is 1.314, 1.257 and 0.8 times 0.35. Shaders: `BAKED_SHADOW_TINT_GLSL`.
+ */
+export const BAKED_SHADOW_TINT = [0.46 / 0.35, 0.44 / 0.35, 0.28 / 0.35] as const;
+export const BAKED_SHADOW_TINT_GLSL = `vec3(${BAKED_SHADOW_TINT.map((v) => v.toFixed(3)).join(", ")})`;

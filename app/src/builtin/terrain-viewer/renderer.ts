@@ -11,7 +11,7 @@ import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustu
 import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, noSunTexture, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { hdLight, hdModelLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
+import { BAKED_SHADOW_TINT_GLSL, hdLight, hdModelLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { ViewDepth } from "../../lib/model/viewdepth";
 import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
@@ -132,7 +132,8 @@ void main() {
   highp vec2 at = (vWorld.xy - uShadowRect.xy) / uShadowRect.zw;
   float baked = texture(uShadow, at).r;
   float stamped = texture(uShadow, at - uStampShift).g;
-  float dark = max(baked * uShadowDark.x, stamped * uShadowDark.y);
+  // The baked cells take a different share off each channel (BAKED_SHADOW_TINT, classic only), the objects' images the same off all.
+  vec3 dark = max(vec3(baked * uShadowDark.x) * ${BAKED_SHADOW_TINT_GLSL}, vec3(stamped * uShadowDark.y));
   // HD: the models' real shadows from the sun (SUN_FS), which change the shading rather than darken the picture.
   float lit = sunLit(vWorld, vNormal);
   vec3 light = sunLight(uAmbient, uDiffuse, vNormal, uLightDir, lit);

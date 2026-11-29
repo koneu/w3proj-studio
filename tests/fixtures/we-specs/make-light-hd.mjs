@@ -18,9 +18,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const [cli, game, out] = args.slice(0, 3).map((p) => (p ? resolve(p) : p));
 const opt = (name, def) => { const i = args.indexOf(name); return i < 0 ? def : args[i + 1]; };
-if (!out) { console.error("usage: make-light-hd.mjs <w3proj cli> <game folder> <out.w3x> --sun S --amb A [--tilt D] [--color R,G,B] [--empty] [--hill H,S]"); process.exit(2); }
+if (!out) { console.error("usage: make-light-hd.mjs <w3proj cli> <game folder> <out.w3x> --sun S --amb A [--tilt D] [--color R,G,B] [--empty] [--hill H,S] [--shadow I]"); process.exit(2); }
 requireFresh(cli, "cli");
 const sun = Number(opt("--sun", "1")), amb = Number(opt("--amb", "0")), tilt = Number(opt("--tilt", "0"));
+const shadow = Number(opt("--shadow", "0")); // the light's shadow intensity
 const [cr, cg, cb] = opt("--color", "1,1,1").split(",").map(Number);
 const hill = opt("--hill", null)?.split(",").map(Number); // H,S: a round hill H units high, S wide (a gaussian), in the middle
 const empty = args.includes("--empty"); // no models: the ground alone, to tell the models' pixels from it
@@ -34,7 +35,7 @@ const TILESET = "B";
 const ground = table("TerrainArt/Terrain.slk", "tileID").map(([id]) => id).filter((id) => id.startsWith(TILESET)).slice(0, 6);
 const cliffs = table("TerrainArt/CliffTypes.slk", "cliffID,groundTile").filter(([, g]) => g.startsWith(TILESET)).slice(0, 2).map(([id]) => id);
 
-const tag = `s${sun}-a${amb}-t${tilt}-c${cr}.${cg}.${cb}`.replace(/[^a-z0-9.-]/gi, "_");
+const tag = `s${sun}-a${amb}-t${tilt}-c${cr}.${cg}.${cb}-i${shadow}`.replace(/[^a-z0-9.-]/gi, "_");
 const hex = (s) => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; return h.toString(16).padStart(8, "0"); };
 const guid = (n) => `${hex(tag + n)}-1111-4111-8111-${hex(tag + n + "x").padStart(8, "0")}1111`;
 const SLOT1 = `${guid(1)}.mdl`;
@@ -63,6 +64,7 @@ Light "FDirectSun" {
 \tstatic Color { ${cb}, ${cg}, ${cr} },
 \tstatic AmbIntensity ${amb},
 \tstatic AmbColor { ${cb}, ${cg}, ${cr} },
+\tstatic ShadowIntensity ${shadow},
 \tRotation 2 {
 \t\tDontInterp,
 \t\tGlobalSeqId 0,

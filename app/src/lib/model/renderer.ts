@@ -9,7 +9,7 @@ import { standSequences } from "./stand";
 import type { Extent, Model, TextureAnim, Track } from "./mdx";
 import { ParticleInstance, ParticleRenderer } from "./particles";
 import type { SceneLight } from "./dnclight";
-import { HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
+import { BAKED_SHADOW_TINT_GLSL as BAKED_SHADOW_TINT, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
 import { depthTexture, setSunShadow, SUN_FS, type SunShadow } from "./sunshadow";
 
 /** Shading without a scene light (model viewer): soft ambient plus a light from the front left. */
@@ -509,10 +509,10 @@ void main() {
   if (uHd > 0.5 && uTone > 1.5) { vec4 o = texture(uOrm, vUV); amb *= 1.0 - ${HD_METAL_AMBIENT.toFixed(3)} * o.b; }
   vec3 light = uUnshaded > 0.5 ? vec3(1.0) : uGroundLit > 0.5 ? sunLight(uAmbient, uDiffuse, vNormal, uLightDir, lit) : objectLight(amb, uDiffuse, vNormal, uLightDir, lit);
   vec3 glow = uGlow > 0.5 ? texture(uEmissive, vUV).rgb * uColor.rgb : vec3(0.0);
-  float shade = 0.0;
+  vec3 shade = vec3(0.0);
   if (uGroundDark.x + uGroundDark.y > 0.0) {
     highp vec2 at = (vWorldPos.xy - uGroundRect.xy) / uGroundRect.zw;
-    shade = max(texture(uGroundShadow, at).r * uGroundDark.x, texture(uGroundShadow, at - uGroundShift).g * uGroundDark.y);
+    shade = max(texture(uGroundShadow, at).r * uGroundDark.x * ${BAKED_SHADOW_TINT}, vec3(texture(uGroundShadow, at - uGroundShift).g * uGroundDark.y));
   }
   outColor = vec4(edged(fogged(mix(tonedGlow(c.rgb, light, glow) * (1.0 - shade), uMix.rgb, uMix.a)), edgeShade()), c.a);
 }`;

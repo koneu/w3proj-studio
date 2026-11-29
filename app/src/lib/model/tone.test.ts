@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { facing, GAME_LIGHT_FILL, HD_MODEL, HD_EXPOSURE, HD_SATURATION, hdLight, hdModelLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
+import { BAKED_SHADOW_TINT, BAKED_SHADOW_TINT_GLSL, facing, GAME_LIGHT_FILL, HD_MODEL, HD_EXPOSURE, HD_SATURATION, hdLight, hdModelLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
 import type { SceneLight } from "./dnclight";
 
 const near = (a: number, b: number, tol: number, what: string) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} not within ${tol} of ${b}`);
@@ -227,4 +227,13 @@ test("HD models: a lit surface in the sun's shadow keeps the floor and the ambie
   const l = sun(1, UP, 0.5);
   assert.ok(modelFactor(l, UP, 0) < modelFactor(l, UP, 1), "shadow takes the sun's part");
   assert.ok(modelFactor(l, UP, 0) >= hdModelLight(l).floor![1], "the floor stays");
+});
+
+test("classic ground: a full baked shadow cell keeps 0.54, 0.56, 0.72 (red, green, blue), as the editor's", () => {
+  const baked = 0.35; // viewshadows.ts SHADOW_LOOK.baked, the mean
+  const keeps = BAKED_SHADOW_TINT.map((t) => 1 - baked * t);
+  near(keeps[0], 0.54, 0.005, "red");
+  near(keeps[1], 0.56, 0.005, "green");
+  near(keeps[2], 0.72, 0.005, "blue");
+  assert.match(BAKED_SHADOW_TINT_GLSL, /^vec3\(1\.314, 1\.257, 0\.800\)$/);
 });
