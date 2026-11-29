@@ -11,7 +11,7 @@ import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustu
 import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, noSunTexture, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { hdLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
+import { hdLight, hdModelLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { ViewDepth } from "../../lib/model/viewdepth";
 import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
@@ -854,6 +854,10 @@ export class TerrainRenderer {
   /** A map light as it's drawn: in HD the editor's response to it (hdLight). */
   private drawnLight(l: SceneLight | null): SceneLight | null {
     return l && this.tone === 2 ? hdLight(l) : l;
+  }
+  /** A map light as the HD models take it (hdModelLight): what isn't part of the ground. */
+  private modelLight(l: SceneLight | null): SceneLight | null {
+    return l && this.tone === 2 ? hdModelLight(l) : l;
   }
 
   /** The light on a flat surface (normal straight up: water, building marks), shaded as the ground is
@@ -2011,6 +2015,7 @@ export class TerrainRenderer {
     // A camera's roll turns the finished picture about the camera target's point (rollPoint).
     const viewProj = this.roll ? mat4.mul(rollMatrix(this.roll, w / Math.max(1, h), rollPivotY(this.canvas.clientHeight)), level) : level;
     const terrainLight = this.drawnLight(this.terrainLight), unitLight = this.drawnLight(this.unitLight);
+    const terrainModelLight = this.modelLight(this.terrainLight), unitModelLight = this.modelLight(this.unitLight);
 
     // Placed objects in view, and (HD's real shadows) those that cast into it, posed before anything is drawn: the
     // sun's shadow map is drawn first. Cliffs aren't culled: the ground they follow moves them up in the shader.
@@ -2211,7 +2216,8 @@ export class TerrainRenderer {
     const edges = new Map<EdgeShade["mode"], EdgeShade>();
     for (const pass of ["opaque", "blended"] as const) {
       for (const [b, list, flat] of gathered) {
-        const light = (lightSlotOf(b.group) === "unit" ? unitLight : terrainLight) ?? undefined;
+        const unitSlot = lightSlotOf(b.group) === "unit";
+        const light = (b.followGround || b.group === "cliffs" ? (unitSlot ? unitLight : terrainLight) : unitSlot ? unitModelLight : terrainModelLight) ?? undefined;
         // A see-through batch is blended whole, after everything opaque (which then shows through it).
         if (b.tint && pass === "opaque") continue;
         const mode = edgeMode(b, this.tone);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { facing, GAME_LIGHT_FILL, HD_EXPOSURE, HD_SATURATION, hdLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
+import { facing, GAME_LIGHT_FILL, HD_MODEL, HD_EXPOSURE, HD_SATURATION, hdLight, hdModelLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
 import type { SceneLight } from "./dnclight";
 
 const near = (a: number, b: number, tol: number, what: string) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} not within ${tol} of ${b}`);
@@ -180,4 +180,51 @@ test("the classic picture (and the model viewer) shade by the cosine alone", () 
   assert.equal(shadeWrap(2, l), 5.85);
   assert.equal(shadeWrap(2, sun(1, UP)), 0);
   assert.equal(shadeWrap(2, { dir: UP, diffuse: [1, 1, 1], ambient: [0, 0, 0] }), 0, "a light without the field");
+});
+
+/** The light on a model surface of normal `n` under a map light, as the shaders work it out (hdModelLight, objectLight). */
+function modelFactor(l: SceneLight, n: number[], lit = 1): number {
+  const m = hdModelLight(l);
+  return objectLight(m.ambient[1], m.diffuse[1], n, m.dir, shadeWrap(2, m), m.fill ?? 0, lit, m.floor?.[1] ?? 0);
+}
+
+test("HD models: the sun gives every surface a floor and the rest goes with n.l (we-drive, fix/lighting-cluster)", () => {
+  const side: number[] = [1, 0, 0];
+  // The editor's sun-alone numbers over its unlit picture, at n.l 0 and 0.9 for intensity 0.5, 1, 2: 0.39 / 0.52 / 0.75 and
+  // 0.85 / 1.11 / 1.49: the ratios between intensities (the gains are those scaled to the pictures).
+  const floor = (i: number) => modelFactor(sun(i, UP), side);
+  near(floor(0.5) / floor(1), 0.39 / 0.52, 0.06, "the floor at sun 0.5 over sun 1");
+  near(floor(2) / floor(1), 0.75 / 0.52, 0.04, "the floor at sun 2 over sun 1");
+  const top = (i: number) => modelFactor(sun(i, UP), UP);
+  near(top(0.5) / top(1), 0.85 / 1.11, 0.04, "flat at sun 0.5 over sun 1");
+  near(top(2) / top(1), 1.49 / 1.11, 0.05, "flat at sun 2 over sun 1");
+  assert.ok(floor(1) > 0.3 * top(1), "a wall turned from the sun is not black");
+  assert.ok(top(1) > floor(1) * 1.8, "a surface facing the sun gets about twice the floor's light");
+});
+
+test("HD models: ambient light alone, and none at all without light (we-drive, fix/lighting-cluster)", () => {
+  near(modelFactor(sun(0, UP, 1), UP) / modelFactor(sun(0, UP, 0.5), UP), 1.04 / 0.6, 0.12, "ambient 1 over 0.5");
+  assert.equal(modelFactor(sun(0, UP, 0), UP), 0, "no sun and no ambient: black");
+  assert.equal(modelFactor(sun(0, UP, -0.03), UP), 0, "the game's negative ambient is none");
+  // The ambient is the same on a wall as on top (the editor's 0.60 / 1.04 at n.l 0 and 0.72 / 1.2 at 0.9 differ by the picture's tone).
+  assert.equal(modelFactor(sun(0, UP, 1), [1, 0, 0]), modelFactor(sun(0, UP, 1), UP));
+});
+
+test("HD models: the ground's light response, the shadow intensity's lift and the fill don't reach them", () => {
+  const l: SceneLight = { ...sun(1, SOUTH_WEST, 0, 5.85), fill: GAME_LIGHT_FILL };
+  const m = hdModelLight(l);
+  assert.equal(m.shadow, undefined, "no shadow intensity: shadeWrap is 0");
+  assert.equal(m.fill, undefined);
+  assert.equal(shadeWrap(2, m), 0);
+  near(m.diffuse[0], HD_MODEL.slope.gain, 1e-9, "sun 1: the slope's gain");
+  near(m.floor![0], HD_MODEL.floor.gain, 1e-9, "sun 1: the floor's gain");
+  // hdLight (the ground) is another response and is unchanged.
+  near(hdLight(l).diffuse[0], 1, 1e-9, "the ground's diffuse power of 1 is 1");
+  assert.equal(hdLight(l).floor, undefined);
+});
+
+test("HD models: a lit surface in the sun's shadow keeps the floor and the ambient", () => {
+  const l = sun(1, UP, 0.5);
+  assert.ok(modelFactor(l, UP, 0) < modelFactor(l, UP, 1), "shadow takes the sun's part");
+  assert.ok(modelFactor(l, UP, 0) >= hdModelLight(l).floor![1], "the floor stays");
 });

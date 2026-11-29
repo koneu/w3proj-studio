@@ -9,7 +9,7 @@ import { standSequences } from "./stand";
 import type { Extent, Model, TextureAnim, Track } from "./mdx";
 import { ParticleInstance, ParticleRenderer } from "./particles";
 import type { SceneLight } from "./dnclight";
-import { setTone, TONE_FS, type Tone } from "./tone";
+import { HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
 import { depthTexture, setSunShadow, SUN_FS, type SunShadow } from "./sunshadow";
 
 /** Shading without a scene light (model viewer): soft ambient plus a light from the front left. */
@@ -504,7 +504,10 @@ void main() {
   float lit = uUnshaded > 0.5 ? 1.0 : sunLit(vWorldPos, vNormal);
   // What is part of the ground is lit as the ground is (sunLight): objectLight's fill would light a cliff's face that
   // looks away from the sun half as bright as flat ground.
-  vec3 light = uUnshaded > 0.5 ? vec3(1.0) : uGroundLit > 0.5 ? sunLight(uAmbient, uDiffuse, vNormal, uLightDir, lit) : objectLight(uAmbient, uDiffuse, vNormal, uLightDir, lit);
+  // HD metals take less of the ambient light (HD_METAL_AMBIENT).
+  vec3 amb = uAmbient;
+  if (uHd > 0.5 && uTone > 1.5) { vec4 o = texture(uOrm, vUV); amb *= 1.0 - ${HD_METAL_AMBIENT.toFixed(3)} * o.b; }
+  vec3 light = uUnshaded > 0.5 ? vec3(1.0) : uGroundLit > 0.5 ? sunLight(uAmbient, uDiffuse, vNormal, uLightDir, lit) : objectLight(amb, uDiffuse, vNormal, uLightDir, lit);
   vec3 glow = uGlow > 0.5 ? texture(uEmissive, vUV).rgb * uColor.rgb : vec3(0.0);
   float shade = 0.0;
   if (uGroundDark.x + uGroundDark.y > 0.0) {
@@ -624,7 +627,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the HD water's depth picture (6) and the sun's map (5). */
 const EDGE_UNIT = 7;

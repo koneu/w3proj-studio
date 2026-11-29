@@ -425,6 +425,9 @@ export interface SceneLight {
   /** The share of the lit light the HD view keeps in its real shadows besides what the light itself gives there
    *  (tone.ts GAME_LIGHT_FILL: the game's own HD lighting); absent: 0. */
   fill?: number;
+  /** The light HD models get on a surface turned away from the sun, added to every surface (tone.ts hdModelLight);
+   *  absent: none. */
+  floor?: [number, number, number];
 }
 
 /** A track's value at `time` (keys in order; Hermite/Bezier use their tangents). */
