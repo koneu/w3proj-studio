@@ -16,6 +16,7 @@ import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standClock, type Mat4 } fro
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { artValue, reforgedArt } from "../../lib/objects/artset";
 import { SKIN_KINDS, SkinIds } from "../../lib/objects/skinids";
+import { animationVariants, instanceSeed, splitByAnimation } from "./animvariety";
 import type { EffectSource, ObjectBatch, ObjectInstance } from "./renderer";
 
 export interface Placed {
@@ -83,6 +84,10 @@ export interface Skin {
   red?: number;
   green?: number;
   blue?: number;
+  /** Doodads: Vertex Color per variation (DoodadSkins.txt `vertR`, `vertG`, `vertB`, ten values each; fields `dvr1`, `dvg1`,
+   *  `dvb1` by variation), 0-255; a type with one draws a placed variation in its colour. Destructables and items
+   *  have one colour for all (red, green, blue: `colorR`, … , fields `bvcr`, `iclr`). */
+  varColors?: [number, number, number][];
   /** Doodads: the World Editor draws its click helper by the model (Doodads.slk `useClickHelper`, field `duch`: fires,
    *  traps, flies, dust, …, whose models are mostly particles; see CLICK_HELPER). */
   clickHelper?: boolean;
@@ -140,10 +145,12 @@ export const drawnTeam = (skin: Skin, owner: number, color?: number): number =>
   skin.customColor && color !== undefined && Number.isInteger(color) && color >= 0 && color < PLAYER_COLORS ? color : skin.teamColor ?? owner;
 
 /** The colour a type's model is multiplied by (its Tinting Color as 0-1), absent when it is the model's own (255, 255, 255).
- *  The World Editor draws a footman with 255, 40, 40 all red (we-compare looks, branch we-compare-5). */
-export function paintOf(skin: Pick<Skin, "red" | "green" | "blue">): [number, number, number] | undefined {
+ *  The World Editor draws a footman with 255, 40, 40 all red (we-compare looks, branch we-compare-5). A doodad with
+ *  Vertex Colors per variation (`varColors`) is drawn in its placed `variation`'s, times the type's own colour. */
+export function paintOf(skin: Pick<Skin, "red" | "green" | "blue"> & { varColors?: Skin["varColors"] }, variation = 0): [number, number, number] | undefined {
   const part = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? 1 : Math.min(255, Math.max(0, v)) / 255);
-  const paint: [number, number, number] = [part(skin.red), part(skin.green), part(skin.blue)];
+  const own = skin.varColors?.[Number.isInteger(variation) ? variation : 0];
+  const paint: [number, number, number] = [part(skin.red) * part(own?.[0]), part(skin.green) * part(own?.[1]), part(skin.blue) * part(own?.[2])];
   return paint[0] === 1 && paint[1] === 1 && paint[2] === 1 ? undefined : paint;
 }
 
@@ -235,10 +242,14 @@ export function shadowName(v: string | undefined): string | undefined {
 /** The shadow fields of a skin table entry (units and destructables; doodads' `shadow` is whether the World
  *  Editor bakes them into war3map.shd). */
 function shadowFields(get: (k: string) => string | undefined, kind: string): Partial<Skin> {
-  if (kind === "w3d") return get("shadow")?.trim() === "0" ? { bakesShadow: false } : {};
+  if (kind === "w3d") return { ...(get("shadow")?.trim() === "0" ? { bakesShadow: false } : {}), ...variationColors(get) };
   if (kind === "w3b") {
-    const building = shadowName(get("shadow"));
-    return building ? { buildingShadow: building } : {};
+    const building = shadowName(get("shadow")), out: Partial<Skin> = building ? { buildingShadow: building } : {};
+    for (const [k, f] of [["red", "colorr"], ["green", "colorg"], ["blue", "colorb"]] as const) {
+      const v = get(f)?.trim(), n = Number(v);
+      if (v && Number.isFinite(n) && n !== 255) out[k] = n;
+    }
+    return out;
   }
   if (kind !== "w3u") return {};
   const out: Partial<Skin> = {};
@@ -259,6 +270,15 @@ function shadowFields(get: (k: string) => string | undefined, kind: string): Par
     if (v && Number.isFinite(n) && n !== 255) out[k] = n;
   }
   return out;
+}
+
+/** A doodad's Vertex Colors per variation (the three lists of ten values); none when every variation is plain. */
+export function variationColors(get: (k: string) => string | undefined): Partial<Skin> {
+  const list = (k: string) => (get(k) ?? "").split(",").map((v) => (v.trim() === "" ? 255 : Number(v)));
+  const [r, g, b] = [list("vertr"), list("vertg"), list("vertb")];
+  const n = Math.max(r.length, g.length, b.length);
+  const colors = Array.from({ length: n }, (_, i): [number, number, number] => [r[i] ?? 255, g[i] ?? 255, b[i] ?? 255]);
+  return colors.some((c) => c.some((v) => v !== 255)) ? { varColors: colors } : {};
 }
 
 /** A doodad's model scale on top of its placed one: its DoodadSkins.txt `defScale`, in HD `defScale:hd` where the type
@@ -351,12 +371,15 @@ const ART_FIELDS: Record<string, Partial<Record<keyof Skin, string>>> = {
     unitShadow: "ushu", shadowX: "ushx", shadowY: "ushy", shadowW: "ushw", shadowH: "ushh", buildingShadow: "ushb", teamColor: "utco",
     customColor: "utcc", red: "uclr", green: "uclg", blue: "uclb", elevPts: "uept", collision: "ucol", building: "ubdg",
   },
-  w3t: { file: "ifil", modelScale: "isca" },
-  w3d: { file: "dfil", numVar: "dvar", minScale: "dmis", maxScale: "dmas", randScale: "dcpr", fixedRot: "dfxr", bakesShadow: "dshd", clickHelper: "duch", floats: "dflt" },
-  w3b: { file: "bfil", numVar: "bvar", texId: "btxi", texFile: "btxf", minScale: "bmis", maxScale: "bmas", randScale: "bcpr", fixedRot: "bfxr", buildingShadow: "bshd", elevRadius: "brad" },
+  w3t: { file: "ifil", modelScale: "isca", red: "iclr", green: "iclg", blue: "iclb", teamColor: "itco", customColor: "itcc" },
+  w3d: { file: "dfil", numVar: "dvar", minScale: "dmis", maxScale: "dmas", randScale: "dcpr", fixedRot: "dfxr", bakesShadow: "dshd", clickHelper: "duch", floats: "dflt", teamColor: "dtco", customColor: "dtcc" },
+  w3b: { file: "bfil", numVar: "bvar", texId: "btxi", texFile: "btxf", minScale: "bmis", maxScale: "bmas", randScale: "bcpr", fixedRot: "bfxr", buildingShadow: "bshd", elevRadius: "brad", red: "bvcr", green: "bvcg", blue: "bvcb", teamColor: "btco", customColor: "btcc" },
 };
 
-interface ArtMod { field: string; value: number | string }
+interface ArtMod { field: string; value: number | string; level?: number }
+
+/** A doodad's Vertex Color fields (red, green, blue), repeated per variation: its level is the variation, from 1. */
+const VERTEX_FIELDS = ["dvr1", "dvg1", "dvb1"];
 interface ArtObject { base: string; id?: string; mods?: ArtMod[]; sets?: { mods: ArtMod[] }[] }
 /** A map's (or campaign's) object data file of one kind, as its project JSON. */
 export interface ObjectArt { kind: string; original?: ArtObject[]; custom?: ArtObject[] }
@@ -373,7 +396,7 @@ export function withObjectArt(skins: Map<string, Skin>, files: ObjectArt[]): Map
     for (const o of [...(f.original ?? []), ...(f.custom ?? [])]) {
       const id = o.id ?? o.base;
       const mods = [...(o.mods ?? []), ...(o.sets ?? []).flatMap((x) => x.mods)];
-      const art = mods.filter((m) => Object.values(fields).includes(m.field));
+      const art = mods.filter((m) => Object.values(fields).includes(m.field) || (f.kind === "w3d" && VERTEX_FIELDS.includes(m.field)));
       if (!art.length && o.id === undefined) continue;
       const base = out.get(id) ?? out.get(o.base);
       const skin: Skin = base ? { ...base } : plainSkin(f.kind, "");
@@ -398,6 +421,18 @@ export function withObjectArt(skins: Map<string, Skin>, files: ObjectArt[]): Map
         else if (key === "collision") { if (Number.isFinite(n)) skin.collision = n; }
         else if ((key === "numVar" || key === "texId" || key === "modelScale" || key === "minScale" || key === "maxScale"
           || key === "red" || key === "green" || key === "blue" || key === "shadowX" || key === "shadowY" || key === "shadowW" || key === "shadowH" || key === "moveHeight") && Number.isFinite(n)) skin[key] = n;
+      }
+      if (f.kind === "w3d") {
+        const colors = (skin.varColors ?? []).map((c): [number, number, number] => [...c]);
+        for (const m of art) {
+          const channel = VERTEX_FIELDS.indexOf(m.field), n = Number(m.value);
+          if (channel < 0 || !Number.isFinite(n)) continue;
+          const variation = Math.max(0, Math.trunc(Number(m.level ?? 1)) - 1);
+          if (variation > 63) continue;
+          while (colors.length <= variation) colors.push([255, 255, 255]);
+          colors[variation][channel] = n;
+        }
+        if (colors.some((c) => c.some((v) => v !== 255))) skin.varColors = colors; else delete skin.varColors;
       }
       // A custom type stands on the point under it, whatever its Elevation Sample Radius (Skin.elevRadius).
       if (custom.has(o)) delete skin.elevRadius;
@@ -502,6 +537,8 @@ export interface ModelRequest {
   retextureKey?: string;
   /** Drawn in this colour (paintOf). */
   paint?: [number, number, number];
+  /** Stands in this one of the model's Stand animations, from this moment of it (0-1): a model of its own per slot. */
+  slot?: { variant: number; phase: number };
 }
 
 /** A read that failed because the file isn't there (the game's words, see workbench/game.ts): for good. Any other
@@ -743,7 +780,7 @@ export class ObjectLoader {
 
   private model(req: ModelRequest): Promise<ModelGpu> {
     // The 3.0 art's stand-in (`reforged`) counts: EW00 and ET00 name one plain file and have different HD models.
-    const key = `${req.path.toLowerCase()}|${req.reforged?.toLowerCase() ?? ""}|${JSON.stringify(req.replaceable)}|${req.props ?? ""}|${req.retextureKey ?? ""}`;
+    const key = `${req.path.toLowerCase()}|${req.reforged?.toLowerCase() ?? ""}|${JSON.stringify(req.replaceable)}|${req.props ?? ""}|${req.retextureKey ?? ""}|${req.slot ? `${req.slot.variant}@${req.slot.phase}` : ""}`;
     let m = this.models.get(key);
     if (!m) {
       // A model that can't be read or parsed stays so (asked for again, it fails at once), except when a read failed
@@ -756,7 +793,9 @@ export class ObjectLoader {
         const gpu = new ModelGpu(this.gl, model);
         // Stand still at the start of its "Stand" animation.
         gpu.props = req.props ?? [];
-        gpu.pose(standClock(model, gpu.props));
+        gpu.variant = req.slot?.variant ?? 0;
+        gpu.phase = req.slot?.phase ?? 0;
+        gpu.pose(standClock(model, gpu.props, gpu.variant));
         const drawn = drawnTextures(model);
         const slots = req.retexture ? hdSlots(model) : undefined;
         gpu.texturePaths(req.replaceable).forEach((p, i) => {
@@ -788,7 +827,7 @@ export class ObjectLoader {
   }
 
   private async loadModelsNow(group: string, requests: ModelRequest[]): Promise<{ batches: ObjectBatch[]; failed: { index: number; error: string }[] }> {
-    const loaded: (ObjectBatch | undefined)[] = [], failed: { index: number; error: string }[] = [];
+    const loaded: ObjectBatch[][] = [], failed: { index: number; error: string }[] = [];
     await Promise.all(requests.map(async (req, index) => {
       try {
         const gpu = await this.model(req);
@@ -799,13 +838,23 @@ export class ObjectLoader {
           inst.bounds = local;
           inst.sphere = worldSphere(inst.world, local);
         }
-        loaded[index] = { group, gpu, instances: req.instances, effects: await this.effects(req, gpu) ?? undefined, ...(req.paint ? { paint: req.paint } : {}) };
+        // Models that move or have several Stands: the instances stand in a variant and from a moment of their own
+        // (animvariety), a model per combination.
+        const variants = req.slot ? null : animationVariants(model, req.props);
+        const parts = variants === null ? [{ req, gpu }] : await Promise.all(splitByAnimation(req.instances, variants).map(async (g) => {
+          const r = { ...req, instances: g.items, slot: { variant: g.variant, phase: g.phase } };
+          return { req: r, gpu: await this.model(r) };
+        }));
+        loaded[index] = [];
+        for (const part of parts) {
+          loaded[index].push({ group, gpu: part.gpu, instances: part.req.instances, effects: await this.effects(part.req, part.gpu) ?? undefined, ...(req.paint ? { paint: req.paint } : {}) });
+        }
       } catch (e) {
         failed.push({ index, error: modelFailure(req.path, (e as Error).message ?? e) });
       }
     }));
     failed.sort((a, b) => a.index - b.index);
-    return { batches: loaded.filter((b): b is ObjectBatch => b !== undefined), failed };
+    return { batches: loaded.flat(), failed };
   }
 
   private placeholderGpu: ModelGpu | null = null;
@@ -852,7 +901,7 @@ export class ObjectLoader {
       const more = looksOf?.(p, skin).filter((l) => !skin.animProps?.includes(l)) ?? [];
       const props = more.length ? [...(skin.animProps ?? []), ...more] : skin.animProps;
       const own = texturesOf?.(p, skin);
-      const paint = paintOf(skin);
+      const paint = paintOf(skin, p.variation);
       const key = `${path}|${reforgedModelPath(skin, p.variation) ?? ""}|${own ? `=${own.key}` : skin.texFile}|${props ?? ""}|${paint ?? ""}`;
       let entry = byModel.get(key);
       if (!entry) {
@@ -864,6 +913,7 @@ export class ObjectLoader {
       const range = scaleRange(skin);
       entry.req.instances.push({
         world: placement(p, skin.modelScale, heightOf?.(p, skin), range), team: drawnTeam(skin, teamOf(p), (p as Placed & { color?: number }).color),
+        seed: instanceSeed(p.id, p.position[0], p.position[1]),
         pick: { kind: skin.kind, id: p.id, base: skins.has(p.id) ? undefined : baseOf(p.id), index, placed: p, model: path, extraScale: skin.modelScale, ...(range ? { scaleRange: range } : {}) },
       });
     }

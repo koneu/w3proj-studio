@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseAnimProps, standSequence } from "./stand.ts";
+import { parseAnimProps, standSequence, standSequences } from "./stand.ts";
 
 // The sequences of the game's Human tower, in file order.
 const tower = ["Birth", "Stand Ready Attack", "Portrait", "Birth Upgrade First Second third", "Stand Upgrade First Ready Attack",
@@ -50,4 +50,14 @@ test("a look the model lacks falls back to its plainest Stand, then its first an
   assert.equal(pick(["Birth", "Stand Upgrade First", "Stand"].map((name) => ({ name })), "alternate"), "Stand");
   assert.equal(pick([{ name: "Birth" }, { name: "Death" }], "upgrade,first"), "Birth");
   assert.equal(pick([], ""), undefined);
+});
+
+test("numbered Stands are variants of the plain one; other poses are not", () => {
+  const names = (seqs: string[], props = "") => standSequences(seqs.map((name) => ({ name })), parseAnimProps(props)).map((s) => s.name);
+  assert.deepEqual(names(["Stand", "Stand - 2", "Stand - 3", "Walk"]), ["Stand", "Stand - 2", "Stand - 3"]);
+  assert.deepEqual(names(["Stand", "Stand Hit", "Stand 2"]), ["Stand", "Stand 2"]);
+  assert.deepEqual(names(["Stand", "Stand Ready", "Stand Victory"]), ["Stand"]);
+  // The tower's plain Stand has no variants.
+  assert.deepEqual(names(tower.map((t) => t.name)), ["Stand Ready Attack"]);
+  assert.deepEqual(names(["Walk"]), ["Walk"]);
 });

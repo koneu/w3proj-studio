@@ -605,6 +605,8 @@ export interface PickInfo {
 export interface ObjectInstance {
   world: Mat4;
   team: number;
+  /** Which Stand animation and start moment it takes (animvariety.instanceSeed): the same at every redraw. */
+  seed?: number;
   pick?: PickInfo;
   /** World-space bounding sphere [x, y, z, r]. */
   sphere?: [number, number, number, number];
@@ -1763,7 +1765,7 @@ export class TerrainRenderer {
   /** Placed objects play their Stand animation in a loop, or stand still at its start. */
   setAnimate(on: boolean) {
     this.animate = on;
-    if (!on) for (const gpu of new Set(this.batches.map((b) => b.gpu))) gpu.pose(standClock(gpu.model, gpu.props));
+    if (!on) for (const gpu of new Set(this.batches.map((b) => b.gpu))) gpu.pose(standClock(gpu.model, gpu.props, gpu.variant));
   }
 
   /** Poses the placed models at the current moment of their Stand animation (one pose per
@@ -1773,7 +1775,10 @@ export class TerrainRenderer {
    *  when they come into view, before they're drawn. */
   private poseAnimated(inView: ReadonlySet<ObjectBatch>) {
     const t = performance.now() - this.animStart;
-    const at = (c: Clock): Clock => ({ ...c, frame: c.seqStart + (t % Math.max(1, c.seqEnd - c.seqStart)), time: t });
+    const at = (c: Clock, phase = 0): Clock => {
+      const span = Math.max(1, c.seqEnd - c.seqStart), moment = t + phase * span;
+      return { ...c, frame: c.seqStart + (moment % span), time: moment };
+    };
     const posed = new Set<ModelGpu>();
     const previewed = new Set([this.ghost, ...this.ghosts].map((g) => g?.gpu));
     for (const b of this.batches) {
@@ -1781,11 +1786,11 @@ export class TerrainRenderer {
       if (!inView.has(b) && !b.effects && !previewed.has(b.gpu)) continue;
       if (!posed.has(b.gpu) && b.gpu.model.sequences.length) {
         posed.add(b.gpu);
-        b.gpu.pose(at(standClock(b.gpu.model, b.gpu.props)));
+        b.gpu.pose(at(standClock(b.gpu.model, b.gpu.props, b.gpu.variant), b.gpu.phase));
       }
       const fx = b.effects;
       if (fx?.classic) {
-        fx.clock = at(standClock(fx.model, b.gpu.props));
+        fx.clock = at(standClock(fx.model, b.gpu.props, b.gpu.variant), b.gpu.phase);
         fx.nodeWorld = poseNodes(fx.model, fx.clock);
       }
     }
