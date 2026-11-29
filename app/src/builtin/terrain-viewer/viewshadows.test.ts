@@ -60,23 +60,38 @@ test("shadow images at the map's edge are cut off, not wrapped", () => {
   assert.equal(grid[W - 1], 0, "nothing wraps to the other side");
 });
 
-test("the ground's shadow map keeps the baked cells and the objects' images apart, two bytes a cell", () => {
+test("the ground's shadow map keeps the baked cells and the objects' images apart, three bytes a cell", () => {
   const baked = new Uint8Array(W * W);
   baked[3] = 255;
   const out = groundShadows(T, baked, [{ x: 40, y: 40, image: img(["A"]) }]);
-  assert.equal(out.length, W * W * 2);
-  assert.equal(out[3 * 2], 255);
-  assert.equal(out[3 * 2 + 1], 0);
-  assert.equal(out[(W + 1) * 2], 0);
-  assert.equal(out[(W + 1) * 2 + 1], 255);
+  assert.equal(out.length, W * W * 3);
+  assert.equal(out[3 * 3], 255);
+  assert.equal(out[3 * 3 + 1], 0);
+  assert.equal(out[(W + 1) * 3], 0);
+  assert.equal(out[(W + 1) * 3 + 1], 255);
   // A baked map of another size (a damaged file) isn't drawn shifted over the map.
   const wrong = groundShadows(T, new Uint8Array(W * W - 1).fill(255), []);
-  assert.equal(wrong.filter((v, i) => i % 2 === 0 && v).length, 0);
+  assert.equal(wrong.filter((v, i) => i % 3 === 0 && v).length, 0);
   // Two images over one cell: the darker counts.
   const half = img(["A"]);
   half.alpha[0] = 100;
   const both = groundShadows(T, null, [{ x: 40, y: 40, image: half }, { x: 40, y: 40, image: img(["A"]) }, { x: 40, y: 40, image: half }]);
-  assert.equal(both[(W + 1) * 2 + 1], 255);
+  assert.equal(both[(W + 1) * 3 + 1], 255);
+});
+
+test("an object's image is also in the water's channel unless its skin says shadowOnWater=0", () => {
+  const skins: Record<string, Skin> = {
+    hbar: { ...baseSkin, buildingShadow: "B" },
+    hdry: { ...baseSkin, buildingShadow: "B", shadowOnWater: false },
+  };
+  const of = (p: Placed) => skins[p.id];
+  const stamps = shadowStamps([placed("hbar", 40, 40), placed("hdry", 200, 40)], of);
+  assert.deepEqual(stamps.map((s) => s.onWater), [true, false]);
+  const out = groundShadows(T, null, stamps.map((s) => ({ x: s.x, y: s.y, image: img(["A"]), onWater: s.onWater })));
+  assert.equal(out[(W + 1) * 3 + 2], 255, "the wet one's cell, blue");
+  const dry = (200 - T.offsetX) / 32;
+  assert.equal(out[(W + Math.floor(dry)) * 3 + 1], 255, "the dry one is on the ground");
+  assert.equal(out[(W + Math.floor(dry)) * 3 + 2], 0, "but not in the water's channel");
 });
 
 test("units get their shadow texture over shadowX, shadowY, shadowW, shadowH; buildings and units without one don't", () => {
@@ -89,7 +104,7 @@ test("units get their shadow texture over shadowX, shadowY, shadowW, shadowH; bu
   const of = (p: Placed) => skins[p.id];
   const list = unitShadows([placed("hfoo", 1000, 2000), placed("hbar", 0, 0), placed("hnone", 0, 0), placed("hzero", 0, 0), placed("unknown", 0, 0)], of);
   assert.deepEqual(list, [{ x0: 950, y0: 1960, w: 140, h: 120, texture: "ReplaceableTextures\\Shadows\\Shadow.blp", onWater: true }]);
-  assert.deepEqual(shadowStamps([placed("hfoo", 1, 2), placed("hbar", 3, 4)], of), [{ x: 3, y: 4, name: "ShadowHumanBarracks" }]);
+  assert.deepEqual(shadowStamps([placed("hfoo", 1, 2), placed("hbar", 3, 4)], of), [{ x: 3, y: 4, name: "ShadowHumanBarracks", onWater: true }]);
 });
 
 test("an uprooted Ancient has its shadow texture and no shadow image, a rooted one the reverse; a dead destructable has no image", () => {
@@ -101,7 +116,7 @@ test("an uprooted Ancient has its shadow texture and no shadow image, a rooted o
   const rooted = placed("eaom", 1000, 1000), uprooted = { ...placed("eaom", 3000, 3000), player: 1, playerFlags: 0x10000 };
   assert.deepEqual(unitShadows([rooted], of), [], "rooted: the image only");
   assert.deepEqual(unitShadows([uprooted], of).map((s) => [s.x0, s.y0, s.w, s.h]), [[2800, 2800, 500, 500]]);
-  assert.deepEqual(shadowStamps([rooted, uprooted], of), [{ x: 1000, y: 1000, name: "ShadowAncientofWar" }]);
+  assert.deepEqual(shadowStamps([rooted, uprooted], of), [{ x: 1000, y: 1000, name: "ShadowAncientofWar", onWater: true }]);
   const dead = { ...placed("LTlt", 5, 6), life: 0 }, alive = { ...placed("LTlt", 7, 8), life: 100 }, unset = placed("LTlt", 9, 10);
   assert.deepEqual(shadowStamps([dead, alive, unset], of).map((s) => s.x), [7, 9], "control: the living ones keep theirs");
 });
@@ -177,7 +192,7 @@ function harness(opts: { baked: () => Promise<Baked>; predict?: (t: Terrain, d: 
   });
   return { shadows, maps, last: () => maps[maps.length - 1] };
 }
-const bakedCells = (m: Uint8Array | null | undefined) => (m ? [...m.keys()].filter((i) => i % 2 === 0 && m[i]).map((i) => i / 2) : null);
+const bakedCells = (m: Uint8Array | null | undefined) => (m ? [...m.keys()].filter((i) => i % 3 === 0 && m[i]).map((i) => i / 3) : null);
 
 test("the view shows the stored shadow map, nothing without one, and objects' images either way", async () => {
   const stored = new Uint8Array(W * W);
@@ -190,7 +205,7 @@ test("the view shows the stored shadow map, nothing without one, and objects' im
   assert.equal(b.last(), null, "no file, no objects: no shadow map at all");
   const skins: Record<string, Skin> = { LTlt: { ...baseSkin, kind: "w3b", buildingShadow: "T" } };
   await b.shadows.objectsChanged([], [placed("LTlt", 40, 40)], (p) => skins[p.id]);
-  assert.equal(b.last()?.[(W + 1) * 2 + 1], 255, "the tree's image");
+  assert.equal(b.last()?.[(W + 1) * 3 + 1], 255, "the tree's image");
 });
 
 test("unsaved edits change only the cells their prediction changes, and an unreadable stored map isn't predicted over", async () => {

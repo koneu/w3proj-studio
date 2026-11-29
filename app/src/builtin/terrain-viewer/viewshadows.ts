@@ -95,30 +95,36 @@ type SkinOf = (p: Placed) => Skin | undefined;
 /** Where each building's and destructable's shadow image goes: the placed objects whose type names one. Not an Ancient
  *  placed uprooted (it walks: its shadow is the unit's texture) and not a destructable placed dead (life 0: it has
  *  fallen, the standing shape's image would be wrong; not measured against the editor). */
-export function shadowStamps(objects: readonly (Placed & { life?: number })[], skinOf: SkinOf): { x: number; y: number; name: string }[] {
-  const out: { x: number; y: number; name: string }[] = [];
+export function shadowStamps(objects: readonly (Placed & { life?: number })[], skinOf: SkinOf): { x: number; y: number; name: string; onWater: boolean }[] {
+  const out: { x: number; y: number; name: string; onWater: boolean }[] = [];
   for (const p of objects) {
     const skin = skinOf(p);
     if (isUprooted(p) || (skin?.kind === "w3b" && p.life === 0)) continue;
     const name = skin?.buildingShadow;
-    if (name) out.push({ x: p.position[0], y: p.position[1], name });
+    if (name) out.push({ x: p.position[0], y: p.position[1], name, onWater: skin.shadowOnWater !== false });
   }
   return out;
 }
 
-/** The ground's shadow map, two bytes per cell: the baked map (or none), and the objects' shadow images put in where
- *  they stand (the World Editor draws those darker and half a cell over: SHADOW_LOOK). A baked map of another size
+/** The ground's shadow map, three bytes per cell: the baked map (or none), the objects' shadow images put in where
+ *  they stand (the World Editor draws those darker and half a cell over: SHADOW_LOOK), and those of the objects
+ *  whose shadow also lies on water (`onWater`, UnitSkin.txt shadowOnWater; the water shader reads that one). A baked map of another size
  *  than the terrain's grid (a damaged file) is left out rather than drawn shifted. */
 export function groundShadows(t: Pick<Terrain, "width" | "height" | "offsetX" | "offsetY">, baked: Uint8Array | null,
-  stamps: readonly { x: number; y: number; image: ShadowImage }[]): Uint8Array {
+  stamps: readonly { x: number; y: number; image: ShadowImage; onWater?: boolean }[]): Uint8Array {
   const [w, h] = shadowGridSize(t);
   const stamped = new Uint8Array(w * h);
-  for (const s of stamps) stampShadow(stamped, t, s.x, s.y, s.image);
-  const out = new Uint8Array(w * h * 2);
+  const wet = new Uint8Array(w * h);
+  for (const s of stamps) {
+    stampShadow(stamped, t, s.x, s.y, s.image);
+    if (s.onWater) stampShadow(wet, t, s.x, s.y, s.image);
+  }
+  const out = new Uint8Array(w * h * 3);
   const useBaked = baked && baked.length === w * h ? baked : null;
   for (let i = 0; i < w * h; i++) {
-    out[i * 2] = useBaked ? useBaked[i] : 0;
-    out[i * 2 + 1] = stamped[i];
+    out[i * 3] = useBaked ? useBaked[i] : 0;
+    out[i * 3 + 1] = stamped[i];
+    out[i * 3 + 2] = wet[i];
   }
   return out;
 }
@@ -176,7 +182,7 @@ export class ViewShadows {
   private baked: Baked = "absent";
   /** The stored map with the cells unsaved edits change predicted, as saving would write them (null: as stored). */
   private edited: Uint8Array | null = null;
-  private stamps: { x: number; y: number; name: string }[] = [];
+  private stamps: { x: number; y: number; name: string; onWater: boolean }[] = [];
   private images = new Map<string, Promise<ShadowImage | null>>();
   private textures = new Set<string>();
   /** The prediction of the state last saved, by what it was made from (it's the same until the next save). */
