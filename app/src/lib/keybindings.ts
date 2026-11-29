@@ -107,6 +107,16 @@ export function eventChord(e: { key: string; code?: string; ctrlKey: boolean; me
   return chordOf({ ctrl: e.ctrlKey || !!e.metaKey, alt: e.altKey, shift: e.shiftKey }, key);
 }
 
+/** The chord of the same event by its physical key, for the keys bindings name by their place ("shift+backquote": the
+ *  World Editor's ~, whatever the layout puts there: UK ¬, French ², German °). Null when the event isn't such a key or
+ *  that is already its chord. A binding written this way matches by `event.code`, not by the character produced. */
+export function physicalChord(e: { key: string; code?: string; ctrlKey: boolean; metaKey?: boolean; altKey: boolean; shiftKey: boolean }): string | null {
+  const placed = Object.keys(PLACED).find((k) => PLACED[k] === e.code);
+  if (!placed || MODIFIER_KEYS.has(keyOf(e))) return null;
+  const chord = chordOf({ ctrl: e.ctrlKey || !!e.metaKey, alt: e.altKey, shift: e.shiftKey }, placed);
+  return chord === eventChord(e) ? null : chord;
+}
+
 const LABEL: Record<string, string> = {
   pageup: "Page Up", pagedown: "Page Down", capslock: "Caps Lock", contextmenu: "Menu", backspace: "Backspace", space: "Space",
   leftbutton: "Left Button", middlebutton: "Middle Button", rightbutton: "Right Button", wheelup: "Wheel Up", wheeldown: "Wheel Down",
@@ -306,11 +316,11 @@ export function isViewBinding(b: Pick<Binding, "when">, own: ReadonlySet<string>
 }
 
 /** Every command a single chord is bound to where its `when` holds, the binding that wins first. */
-export function commandsFor(bindings: readonly Binding[], chord: string, ctx: KeyContext): string[] {
+export function commandsFor(bindings: readonly Binding[], chord: string, ctx: KeyContext, physical?: string | null): string[] {
   const out: string[] = [];
   for (let i = bindings.length - 1; i >= 0; i--) {
     const b = bindings[i];
-    if (b.key === chord && whenHolds(b.when, ctx) && !out.includes(b.command)) out.push(b.command);
+    if ((b.key === chord || (physical && b.key === physical)) && whenHolds(b.when, ctx) && !out.includes(b.command)) out.push(b.command);
   }
   return out;
 }
@@ -617,8 +627,8 @@ export class KeybindingService {
     return out;
   }
 
-  commandsFor(chord: string, ctx: KeyContext): string[] {
-    return commandsFor(this.bindings(), chord, ctx);
+  commandsFor(chord: string, ctx: KeyContext, physical?: string | null): string[] {
+    return commandsFor(this.bindings(), chord, ctx, physical);
   }
 
   mouseCommandsFor(chord: string, ctx: KeyContext): string[] {

@@ -2457,6 +2457,9 @@ async function terrainSelectCameras(page, found) {
     ["Shift+`", () => k.hands.chord("Shift+`")],
     ["German ^", () => page.evaluate(`document.querySelector(".model-stage canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "Dead", code: "Backquote", bubbles: true, cancelable: true }))`)],
     ["German Shift+^", () => page.evaluate(`document.querySelector(".model-stage canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "°", code: "Backquote", shiftKey: true, bubbles: true, cancelable: true }))`)],
+    // Layouts whose key left of 1 gives another character (French ²; UK Shift+¬): bound by its place, matched by event.code.
+    ["French ²", () => page.evaluate(`document.querySelector(".model-stage canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "\u00b2", code: "Backquote", bubbles: true, cancelable: true }))`)],
+    ["UK Shift+¬", () => page.evaluate(`document.querySelector(".model-stage canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "\u00ac", code: "Backquote", shiftKey: true, bubbles: true, cancelable: true }))`)],
   ];
   for (const [i, [what, press]] of byKey.entries()) {
     await k.focusMap();
@@ -3013,6 +3016,27 @@ async function terrainTabKeys(page, found) {
     await press(name);
     await expectTab(tab, name.toUpperCase());
   }
+  // Brush keys (the World Editor's Configure Controls): on the Terrain tab Ctrl+3 is brush size 3, Ctrl+4 size 5, Ctrl+] a
+  // square brush and Ctrl+6 toggles it back; on the Objects tab 3 makes Player 3 the current player, ] Neutral Passive.
+  const sizeNow = () => page.evaluate(`document.querySelector(".painter-options input[type=range]")?.value ?? null`);
+  const shapeNow = () => page.evaluate(`document.querySelector(".painter-options select")?.value ?? null`);
+  const ownerNow = () => page.evaluate(`document.querySelector(".terrain-group-tools select[title='Owner of placed units']")?.value ?? null`);
+  await k.focusMap(); await k.hands.chord("Ctrl+3");
+  if ((await sizeNow()) !== "3") fail(`Ctrl+3 on the Terrain tab didn't set brush size 3: ${await sizeNow()}`);
+  await k.focusMap(); await k.hands.chord("Ctrl+4");
+  if ((await sizeNow()) !== "5") fail(`Ctrl+4 didn't set brush size 5: ${await sizeNow()}`);
+  await k.focusMap(); await k.hands.chord("Ctrl+]");
+  if ((await shapeNow()) !== "square") fail(`Ctrl+] didn't set the square brush: ${await shapeNow()}`);
+  await k.focusMap(); await k.hands.chord("Ctrl+6");
+  if ((await shapeNow()) !== "round") fail(`Ctrl+6 didn't toggle back to the round brush: ${await shapeNow()}`);
+  await press("o");
+  await k.focusMap(); await k.hands.chord("3");
+  if ((await ownerNow()) !== "2") fail(`3 on the Objects tab didn't make Player 3 the current player: ${await ownerNow()}`);
+  await k.focusMap(); await k.hands.chord("]");
+  if ((await ownerNow()) !== "27") fail(`] on the Objects tab didn't make Neutral Passive the current player: ${await ownerNow()}`);
+  await k.focusMap(); await k.hands.chord("1");
+  await press("t");
+  await expectTab("Terrain", "T after the brush keys");
   // The tab buttons name their keys.
   const tip = await page.evaluate(`[...document.querySelectorAll(".terrain-tab")].find((b) => b.textContent === "Objects")?.title ?? ""`);
   if (!/\bO\b/.test(tip) || !/\bD\b/.test(tip) || !/\bU\b/.test(tip)) fail(`the Objects tab's tooltip doesn't name O, D and U: "${tip}"`);

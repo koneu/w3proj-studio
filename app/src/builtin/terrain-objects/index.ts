@@ -420,6 +420,11 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
   return {
     toolbar,
     select,
+    paletteCommand(c) {
+      if (!("player" in c)) return false;
+      owner = c.player; ownerSel.value = String(owner); keepOwner();
+      return true;
+    },
     dispose() { scaleWatch.dispose(); },
     // No activate: opening the tab asks nothing (the object browser lay over the view and this toolbar); Place… and
     // the hint are there.
