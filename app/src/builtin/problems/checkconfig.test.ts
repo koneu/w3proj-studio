@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { W3Api } from "../../extensions/api";
 import type { Problem, ProblemsService } from "../../extensions/services";
-import { MINIMAL_MANIFEST, addDisabled, meleeMode, meleeToolRefusal, setMelee, applySeverity, disabledIds, isDisabled, severityOverride, parseChecksConfig, readChecksConfig } from "./checkconfig";
+import { MELEE_SETTING_HELP, MINIMAL_MANIFEST, addDisabled, meleeMode, meleeToolRefusal, setMelee, applySeverity, disabledIds, isDisabled, severityOverride, parseChecksConfig, readChecksConfig } from "./checkconfig";
 import { blocksPacking, countProblems, describeCounts } from "../../lib/problemcount";
 import { activate } from "./index";
 import { readFixture } from "../../lib/testhelpers/testutil";
@@ -256,4 +256,15 @@ test("check_melee's gate follows [checks] melee: off refuses naming the setting,
   assert.equal(await gate('[checks]\nmelee = "auto"\n'), null);
   assert.equal(await gate(null), null, "no manifest is auto");
   assert.match((await gate('[checks]\nmelee = "maybe"\n')) ?? "", /can't be used/, "unreadable refuses, it isn't taken as auto");
+});
+
+test("the melee setting's tooltip says what the code does: auto follows the flag for w3proj check, check_melee runs unless off", () => {
+  assert.match(MELEE_SETTING_HELP, /auto mode.*`w3proj check` follows war3map\.w3i's Melee flag/);
+  assert.match(MELEE_SETTING_HELP, /explicit MCP check_melee still runs unless melee = "off"/);
+  // The behaviour it describes: auto and on let the MCP tool run, off refuses it.
+  const cfg = (melee: "auto" | "on" | "off") => ({ config: { disable: [], severity: {}, melee }, error: null });
+  assert.equal(meleeToolRefusal(cfg("auto")), null);
+  assert.equal(meleeToolRefusal(cfg("on")), null);
+  assert.notEqual(meleeToolRefusal(cfg("off")), null);
+  assert.equal(meleeMode({ asked: false, setting: "auto" }).mode, "flag");
 });

@@ -23,6 +23,9 @@ export const MINIMAL_MANIFEST = "format = 1\n";
 
 export type SeverityOverride = "error" | "warning" | "info" | "off";
 export const SEVERITIES: readonly SeverityOverride[] = ["error", "warning", "info", "off"];
+/** The Problems view's tooltip on the "Melee checks" choice. Same wording as the check_melee tool (mcp-server). */
+export const MELEE_SETTING_HELP = 'w3proj.toml [checks] melee. In auto mode (the default) `w3proj check` follows war3map.w3i\'s Melee flag, while an explicit MCP check_melee still runs unless melee = "off". "on": the melee checks run on any map. "off": they run on none, MCP check_melee refuses.';
+
 /** Whether the melee checks run: "on" on any map, "off" on none, "auto" on maps with the w3i's Melee flag. */
 export type MeleeSetting = "on" | "off" | "auto";
 export const MELEE_SETTINGS: readonly MeleeSetting[] = ["auto", "on", "off"];

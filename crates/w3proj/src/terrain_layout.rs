@@ -917,6 +917,31 @@ pub(crate) fn read_layout_files(map_dir: &Path) -> Result<Files> {
 pub struct Converted {
     pub written: Vec<String>,
     pub removed: Vec<String>,
+    /// A line for the user, when the conversion left something alone on purpose (a hand-edited `AGENTS.md`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// The conversion changed what the project's `AGENTS.md` says about the terrain: a file that is still one of the
+/// generated texts becomes the text of the new layout, any other file is left alone and `done.note` says so. Nothing
+/// can fail the conversion here: it is done already.
+fn refresh_agent_file(project: &Path, done: &mut Converted) {
+    use crate::agent_file::{refresh, Refresh};
+    let kind = match crate::agent_file::Kind::of(project) {
+        Ok(k) => k,
+        Err(e) => {
+            done.note = Some(format!("{} not checked: {e}", crate::agent_file::FILE));
+            return;
+        }
+    };
+    match refresh(project, kind) {
+        Ok(Refresh::Updated) => done.written.push(crate::agent_file::FILE.to_string()),
+        Ok(Refresh::Edited) => {
+            done.note = Some(format!("{} was edited by hand, so it was left alone: it may still describe the old terrain layout", crate::agent_file::FILE))
+        }
+        Ok(Refresh::Absent | Refresh::Current) => {}
+        Err(e) => done.note = Some(format!("{} not updated: {e}", crate::agent_file::FILE)),
+    }
 }
 
 /// Whether the derived files' record (`crate::derived`) said they follow the sources: then they
@@ -961,7 +986,7 @@ pub fn split_project(project: &Path, rects: &[Rect]) -> Result<Converted> {
         fs::remove_file(map_dir.join(name))?;
     }
     let at = |p: &String| format!("{}/{p}", crate::project::MAP_DIR);
-    let mut done = Converted { written: written.iter().map(at).collect(), removed: removed.into_iter().map(at).collect() };
+    let mut done = Converted { written: written.iter().map(at).collect(), removed: removed.into_iter().map(at).collect(), ..Default::default() };
     let store = crate::derived::STORE_DIR.join("/");
     for name in crate::derived::into_store(project)? {
         done.removed.push(at(&name));
@@ -976,6 +1001,7 @@ pub fn split_project(project: &Path, rects: &[Rect]) -> Result<Converted> {
     if fresh {
         crate::derived::record_now(project)?;
     }
+    refresh_agent_file(project, &mut done);
     Ok(done)
 }
 
@@ -1050,7 +1076,7 @@ pub fn merge_project(project: &Path) -> Result<Converted> {
     flatten(&mut files)?;
     let written = write_changed(&map_dir, &files)?;
     let at = |p: &String| format!("{}/{p}", crate::project::MAP_DIR);
-    let mut done = Converted { written: written.iter().map(at).collect(), removed: layout_paths.iter().map(at).collect() };
+    let mut done = Converted { written: written.iter().map(at).collect(), removed: layout_paths.iter().map(at).collect(), ..Default::default() };
     if let Some(json) = &pathing {
         crate::project::write_atomic(&crate::terrain_pathing::json_path(project), json)?;
         done.written.push(crate::terrain_pathing::JSON_NAME.to_string());
@@ -1066,6 +1092,7 @@ pub fn merge_project(project: &Path) -> Result<Converted> {
     if fresh {
         crate::derived::record_now(project)?;
     }
+    refresh_agent_file(project, &mut done);
     Ok(done)
 }
 
@@ -1234,7 +1261,7 @@ fn relayout_on_disk(project: &Path, plan: &[Planned]) -> Result<Converted> {
         crate::derived::record_now(project)?;
     }
     let at = |p: &String| format!("{}/{p}", crate::project::MAP_DIR);
-    Ok(Converted { written: written.iter().map(at).collect(), removed: removed.into_iter().map(at).collect() })
+    Ok(Converted { written: written.iter().map(at).collect(), removed: removed.into_iter().map(at).collect(), ..Default::default() })
 }
 
 // ---- the layout editor: what a change would do, and taking one back ----
@@ -1454,7 +1481,7 @@ pub fn restore_layout(project: &Path, from: &LayoutState, to: &LayoutState) -> R
         FOLDER.remove_empty(&map_dir, Some(f));
     }
     let at = |p: &String| format!("{}/{p}", crate::project::MAP_DIR);
-    let mut done = Converted { written: written.iter().map(at).collect(), removed: removed.into_iter().map(at).collect() };
+    let mut done = Converted { written: written.iter().map(at).collect(), removed: removed.into_iter().map(at).collect(), ..Default::default() };
     if now.open != to.open {
         let p = crate::terrain_open::path(project);
         match &to.open {

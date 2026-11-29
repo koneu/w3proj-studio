@@ -634,7 +634,7 @@ pub fn create(root: &str, files: std::collections::BTreeMap<String, String>) -> 
     layout::split(&mut cut, &[]).map_err(err)?;
     std::fs::create_dir_all(&map_dir).map_err(err)?;
     let written = layout::write_changed(&map_dir, &cut).map_err(err)?;
-    let mut done = layout::Converted { written: written.iter().map(|p| format!("{}/{p}", w3proj::project::MAP_DIR)).collect(), removed: Vec::new() };
+    let mut done = layout::Converted { written: written.iter().map(|p| format!("{}/{p}", w3proj::project::MAP_DIR)).collect(), removed: Vec::new(), ..Default::default() };
     if w3proj::derived::ensure_lines(project, &w3proj::derived::IGNORED).map_err(err)? {
         done.written.push(".gitignore".into());
     }
