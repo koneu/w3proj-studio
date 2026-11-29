@@ -73,15 +73,45 @@ export class ViewService {
     }
   }
 
-  contributeContainer(c: ViewContainerContribution) {
+  /** Adds a container to the activity bar; disposing takes it away (its extension disabled). */
+  contributeContainer(c: ViewContainerContribution): Disposable {
     this.containers.push(c);
     this.containers.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
     this.renderActivityBar();
+    return disposable(() => this.removeContainer(c));
   }
 
-  contributeView(v: ViewContribution) {
-    this.views.set(v.id, { contribution: v, body: h("div.view-body"), actions: h("div.view-actions"), collapsed: false });
-    if (this.active === v.container) this.showContainer(v.container);
+  /** Declares a view; disposing takes it away, from the side bar too when it shows there. */
+  contributeView(v: ViewContribution): Disposable {
+    const state: ViewState = { contribution: v, body: h("div.view-body"), actions: h("div.view-actions"), collapsed: false };
+    this.views.set(v.id, state);
+    // Shown at once in the side bar showing its container (an extension enabled now, or a project's own).
+    if (this.active === v.container) void this.showContainer(v.container, true);
+    return disposable(() => this.removeView(v.id, state));
+  }
+
+  private removeContainer(c: ViewContainerContribution) {
+    const i = this.containers.indexOf(c);
+    if (i < 0) return;
+    this.containers.splice(i, 1);
+    if (this.active === c.id) {
+      // The side bar showed it: it shows the explorer now (or the first container left), as at the start.
+      const next = this.containers.find((x) => x.id === "explorer") ?? this.containers[0];
+      this.active = null;
+      if (next && !this.sidebar.hidden) void this.showContainer(next.id);
+      else this.sidebar.replaceChildren();
+    }
+    this.renderActivityBar();
+  }
+
+  private removeView(id: string, state: ViewState) {
+    if (this.views.get(id) !== state) return;
+    (state.rendered as Disposable | undefined)?.dispose?.();
+    state.rendered = undefined;
+    state.provider = undefined;
+    this.views.delete(id);
+    // Taken off the side bar where it shows; the other views there stay as they are.
+    state.body.closest(".view-section")?.remove();
   }
 
   register(id: string, provider: ViewProvider): Disposable {
@@ -90,9 +120,13 @@ export class ViewService {
     v.provider = provider;
     this.renderView(v);
     return disposable(() => {
+      // Only its own provider: one registered again meanwhile (the extension enabled anew) stays.
+      if (v.provider !== provider) return;
       (v.rendered as Disposable | undefined)?.dispose?.();
+      v.rendered = undefined;
       v.provider = undefined;
       v.body.replaceChildren();
+      v.actions.replaceChildren();
     });
   }
 

@@ -7,6 +7,15 @@ import { convertFlatTerrain } from "./layoutconvert";
 import { followGraphicsMode } from "./graphicsmode";
 import type { CommandContribution, W3Api } from "../extensions/api";
 import { ExtensionHost, type ExtensionRecord } from "../extensions/host";
+import { disableOrder, enableOrder, type Undo } from "../extensions/contributions";
+
+/** What enabling or disabling an extension did (Workbench.setExtensionEnabled). */
+export interface ExtensionToggle {
+  result: "done" | "cancelled" | "reload";
+  /** The extensions enabled or disabled, in the order they were. */
+  changed: string[];
+  errors: string[];
+}
 import { McpTools } from "../extensions/mcp";
 import { backendInvoke } from "./trackedinvoke";
 import { invoke, listen, NotUtf8Error, readBytes, readText, writeBytes, writeText } from "./backend";
@@ -395,16 +404,93 @@ export class Workbench {
     void this.notifications.show("warning", `${what} left out: ${list.map((u) => `${u.path} (${u.error})`).join("; ")}. The rest of the project opens; the Problems view lists it.`, []);
   }
 
-  private applyContributions(rec: ExtensionRecord) {
+  /** Applies an extension's manifest contributions; what it hands back takes them away again (the extension disabled). */
+  private applyContributions(rec: ExtensionRecord): Undo[] {
     const c = rec.manifest.contributes ?? {};
-    for (const cmd of c.commands ?? []) this.commands.contribute(rec.manifest.id, cmd);
-    if (c.commands?.length) this.menuBar.render();
-    for (const vc of c.viewContainers ?? []) this.views.contributeContainer(vc);
-    for (const v of c.views ?? []) this.views.contributeView(v);
-    for (const e of c.editors ?? []) this.editors.contribute(rec.manifest.id, e);
-    if (c.configuration) this.settings.contribute(rec.manifest.id, c.configuration.title ?? rec.manifest.name, c.configuration.properties);
-    if (c.mcpTools) this.mcp.declare(rec.manifest.id, rec.source, c.mcpTools);
-    if (Array.isArray(c.keybindings)) this.keybindings.contribute(rec.manifest.id, c.keybindings);
+    const undo: Undo[] = [];
+    const id = rec.manifest.id;
+    for (const cmd of c.commands ?? []) undo.push(this.commands.contribute(id, cmd));
+    if (c.commands?.length) {
+      this.menuBar.render();
+      this.keybindings.commandsChanged();
+      // Gone: the menus and the commands' default keys go with them.
+      undo.unshift(() => { this.menuBar.render(); this.keybindings.commandsChanged(); });
+    }
+    for (const vc of c.viewContainers ?? []) undo.push(this.views.contributeContainer(vc));
+    for (const v of c.views ?? []) undo.push(this.views.contributeView(v));
+    for (const e of c.editors ?? []) undo.push(this.editors.contribute(id, e));
+    if (c.configuration) undo.push(this.settings.contribute(id, c.configuration.title ?? rec.manifest.name, c.configuration.properties));
+    if (c.mcpTools) undo.push(this.mcp.declare(id, rec.source, c.mcpTools));
+    if (Array.isArray(c.keybindings)) undo.push(this.keybindings.contribute(id, c.keybindings));
+    return undo;
+  }
+
+  /** The editor ids the given extensions' manifests contribute. */
+  private editorsOf(ids: readonly string[]): Set<string> {
+    return new Set(this.host.extensions.filter((e) => ids.includes(e.manifest.id)).flatMap((e) => (e.manifest.contributes?.editors ?? []).map((x) => x.id)));
+  }
+
+  /**
+   * Enables or disables an extension now, without a reload (as VS Code does). Disabling asks first when it has open
+   * editors (they close, each asking about unsaved changes) or dependents (disabled with it, named in the question);
+   * enabling asks to enable what it needs that is off. The choice is kept in "extensions.disabled".
+   * Resolves with what happened: "cancelled" (nothing changed), "done", or "reload" when something didn't unload
+   * cleanly (it is off and contributes nothing, but a reload finishes the job).
+   */
+  setExtensionEnabled(id: string, enable: boolean, opts: { ask?: boolean } = {}): Promise<ExtensionToggle> {
+    // One at a time: a second toggle decides by what the first left (its dependents, its closed editors).
+    const run = this.toggling.then(() => this.toggleExtension(id, enable, opts.ask !== false));
+    this.toggling = run.catch(() => {});
+    return run;
+  }
+  private toggling: Promise<unknown> = Promise.resolve();
+
+  private async toggleExtension(id: string, enable: boolean, ask: boolean): Promise<ExtensionToggle> {
+    const rec = this.host.extensions.find((e) => e.manifest.id === id);
+    if (!rec) throw new Error(`No extension ${id} is installed.`);
+    const manifests = this.host.extensions.map((e) => e.manifest);
+    const off = new Set(this.host.extensions.filter((e) => e.disabled).map((e) => e.manifest.id));
+    const nameOf = (x: string) => manifests.find((m) => m.id === x)?.name ?? x;
+    const names = (xs: string[]) => xs.map(nameOf).join(", ");
+    const nothing = { result: "done" as const, changed: [], errors: [] };
+    if (enable) {
+      if (!rec.disabled) return nothing;
+      const order = enableOrder(id, manifests, off);
+      const deps = order.filter((x) => x !== id);
+      if (deps.length && ask) {
+        const c = await this.notifications.show("warning", `${nameOf(id)} needs ${names(deps)}, which ${deps.length === 1 ? "is" : "are"} disabled. Enable ${deps.length === 1 ? "it" : "them"} too?`, ["Enable", "Cancel"]);
+        if (c !== "Enable") return { result: "cancelled", changed: [], errors: [] };
+      }
+      await this.settings.set("extensions.disabled", this.settings.get<string[]>("extensions.disabled", []).filter((x) => !order.includes(x)));
+      for (const x of order) {
+        const e = this.host.extensions.find((r) => r.manifest.id === x);
+        if (e) await this.host.enable(e);
+      }
+      return { result: "done", changed: order, errors: [] };
+    }
+    if (rec.disabled) return nothing;
+    const order = disableOrder(id, manifests, off, this.host.serviceUsers);
+    const dependents = order.filter((x) => x !== id);
+    const editorIds = this.editorsOf(order);
+    const open = this.editors.openWith(editorIds);
+    if ((dependents.length || open.length) && ask) {
+      const parts = [
+        dependents.length ? `${names(dependents)} ${dependents.length === 1 ? "needs" : "need"} it and ${dependents.length === 1 ? "is" : "are"} disabled too` : "",
+        open.length ? `${open.length === 1 ? "its open editor closes" : `its ${open.length} open editors close`} (${[...new Set(open.map((p) => p.split(/[/:\\]/).pop()))].join(", ")})` : "",
+      ].filter(Boolean);
+      const c = await this.notifications.show("warning", `Disable ${nameOf(id)}? ${parts.join("; ")}.`, ["Disable", "Cancel"]);
+      if (c !== "Disable") return { result: "cancelled", changed: [], errors: [] };
+    }
+    // Their editors close first, each asking about unsaved changes: one kept, nothing is disabled. Tabs of theirs
+    // opened while the question was up close too.
+    if (!(await this.editors.closeWith(editorIds))) return { result: "cancelled", changed: [], errors: [] };
+    await this.settings.set("extensions.disabled", [...new Set([...this.settings.get<string[]>("extensions.disabled", []), ...order])]);
+    const errors: string[] = [];
+    for (const x of order) {
+      const e = this.host.extensions.find((r) => r.manifest.id === x);
+      if (e) errors.push(...(await this.host.disable(e)).map((m) => `${x}: ${m}`));
+    }
+    return { result: errors.length ? "reload" : "done", changed: order, errors };
   }
 
   private createApi(): W3Api {
@@ -528,6 +614,7 @@ export class Workbench {
       mcp: { registerTool: (name, handler) => wb.mcp.registerTool(name, handler), list: () => wb.mcp.list(), handle: (message, notify) => wb.mcp.handle(message, notify) },
       extensions: {
         all: () => wb.host.extensions.map((e) => ({ manifest: e.manifest, source: e.source, active: e.active, disabled: e.disabled, error: e.error })),
+        setEnabled: (id, enabled) => wb.setExtensionEnabled(id, enabled),
       },
       services: {
         provide: (id, impl) => wb.host.provideService(id, impl),

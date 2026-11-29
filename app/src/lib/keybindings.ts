@@ -514,8 +514,24 @@ export class KeybindingService {
     return { dispose: () => { this.listeners.delete(l); } };
   }
 
-  contribute(extensionId: string, rules: readonly KeybindingRule[]) {
-    for (const r of rules) this.contributedRules.push({ ...r, extensionId });
+  /** Disposing takes these keys away again (their extension disabled); the user's own rules in keybindings.json stay. */
+  contribute(extensionId: string, rules: readonly KeybindingRule[]): Disposable {
+    const added: (KeybindingRule & { extensionId?: string })[] = rules.map((r) => ({ ...r, extensionId }));
+    this.contributedRules.push(...added);
+    this.changed.fire();
+    let done = false;
+    return {
+      dispose: () => {
+        if (done) return;
+        done = true;
+        this.contributedRules = this.contributedRules.filter((r) => !added.includes(r));
+        this.changed.fire();
+      },
+    };
+  }
+
+  /** The commands changed (an extension enabled or disabled): their default keys with them. */
+  commandsChanged() {
     this.changed.fire();
   }
 

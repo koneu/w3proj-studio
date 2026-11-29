@@ -142,13 +142,28 @@ export class EditorService {
     this.root.append(h("div.tabs-row", {}, this.tabsEl, this.tabActions), this.content);
   }
 
-  contribute(extensionId: string, c: EditorContribution) {
-    this.contributions.push({ ...c, extensionId });
+  /** Declares an editor; disposing takes the declaration away (its extension disabled: its tabs are closed first). */
+  contribute(extensionId: string, c: EditorContribution): Disposable {
+    const entry = { ...c, extensionId };
+    this.contributions.push(entry);
+    return disposable(() => { const i = this.contributions.indexOf(entry); if (i >= 0) this.contributions.splice(i, 1); });
   }
 
   registerProvider(id: string, provider: EditorProvider): Disposable {
     this.providers.set(id, provider);
-    return disposable(() => this.providers.delete(id));
+    // Only its own: one registered again meanwhile (the extension enabled anew) stays.
+    return disposable(() => { if (this.providers.get(id) === provider) this.providers.delete(id); });
+  }
+
+  /** The open tabs of these editors (by editor id), as their paths. */
+  openWith(editorIds: ReadonlySet<string>): string[] {
+    return this.tabs.filter((t) => editorIds.has(t.providerId)).map((t) => t.path);
+  }
+
+  /** Closes the tabs of these editors, each asking about its unsaved changes as a close does; false when one was kept
+   *  (it and the tabs after it stay open). */
+  closeWith(editorIds: ReadonlySet<string>): Promise<boolean> {
+    return closeInOrder(this.tabs.filter((t) => editorIds.has(t.providerId)), (t) => this.close(t));
   }
 
   /** Editors that can open a path, default ones first. */

@@ -520,6 +520,10 @@ export interface W3Api {
   lib(): Promise<typeof import("./lib")>;
   extensions: {
     all(): { manifest: ExtensionManifest; source: string; active: boolean; disabled: boolean; error?: string }[];
+    /** Enables or disables an extension now, without a reload, and keeps the choice ("extensions.disabled").
+     *  Disabling asks first about its open editors (closed) and dependents (disabled too); enabling, about what it
+     *  needs that is off (enabled too). "reload": something didn't unload cleanly, a reload finishes the job. */
+    setEnabled(id: string, enabled: boolean): Promise<{ result: "done" | "cancelled" | "reload"; changed: string[]; errors: string[] }>;
   };
   /** Tools for the one MCP server. Declare a tool in `contributes.mcpTools`, answer it here. */
   mcp: {

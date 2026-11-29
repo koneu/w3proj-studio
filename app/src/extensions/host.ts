@@ -1,4 +1,5 @@
 import type { ExtensionContext, ExtensionManifest, ExtensionModule, W3Api } from "./api";
+import { ApiScope, ContributionRegistry, scopeApi, type Undo } from "./contributions";
 
 export interface ExtensionRecord {
   manifest: ExtensionManifest;
@@ -12,6 +13,10 @@ export interface ExtensionRecord {
   activating?: Promise<void>;
   error?: string;
   ctx?: ExtensionContext;
+  /** Its module, once loaded (for deactivate()). */
+  module?: ExtensionModule;
+  /** What its activate() registered through the API, undone when it unloads. */
+  scope?: ApiScope;
 }
 
 interface ExternalExtension {
@@ -25,10 +30,15 @@ interface ExternalExtension {
  *  extensions lazily when one of their activation events fires. */
 export class ExtensionHost {
   readonly extensions: ExtensionRecord[] = [];
+  /** Per extension, what its manifest contributed (commands, views, editors, settings, MCP tools, keys). */
+  readonly contributions = new ContributionRegistry();
+  /** Which extensions got a service from which at run time (user -> providers): they rest on them as dependents do. */
+  readonly serviceUsers = new Map<string, Set<string>>();
 
   constructor(
     private api: W3Api,
-    private contribute: (rec: ExtensionRecord) => void,
+    /** Applies an extension's manifest contributions; what it hands back undoes them (the extension disabled). */
+    private contribute: (rec: ExtensionRecord) => Undo[] | void,
     private log: (line: string) => void,
     private isDisabled: (id: string) => boolean = () => false,
   ) {}
@@ -67,7 +77,52 @@ export class ExtensionHost {
     rec.disabled = this.isDisabled(rec.manifest.id);
     this.extensions.push(rec);
     if (rec.disabled) this.log(`${rec.manifest.id} is disabled (setting "extensions.disabled")`);
-    else this.contribute(rec);
+    else this.contributions.add(rec.manifest.id, ...(this.contribute(rec) ?? []));
+  }
+
+  /** Unloads an active extension: its deactivate(), then its subscriptions and everything it registered through the
+   *  API, the last first. It can activate again later. Resolves with the errors met (empty: it all went). */
+  async deactivate(e: ExtensionRecord): Promise<string[]> {
+    // One still starting is let finish: what it registers on the way is then known and undone.
+    await e.activating;
+    const errors: string[] = [];
+    if (e.active) {
+      try { await e.module?.deactivate?.(); } catch (err) { errors.push(`deactivate: ${err instanceof Error ? err.message : String(err)}`); }
+    }
+    errors.push(...(e.scope?.close(e.ctx?.subscriptions ?? []) ?? []));
+    e.active = false;
+    e.activating = undefined;
+    e.error = undefined;
+    e.ctx = undefined;
+    e.scope = undefined;
+    this.serviceUsers.delete(e.manifest.id);
+    if (errors.length) this.log(`unloading ${e.manifest.id}: ${errors.join("; ")}`);
+    return errors;
+  }
+
+  /** Disables an extension now: it unloads, and every contribution of its manifest goes. Its dependents must go first
+   *  (contributions.ts disableOrder). Resolves with the errors met: with any, a reload finishes the job. */
+  async disable(e: ExtensionRecord): Promise<string[]> {
+    if (e.disabled) return [];
+    // Off first: no event starts it again while it unloads.
+    e.disabled = true;
+    const errors = await this.deactivate(e);
+    errors.push(...this.contributions.remove(e.manifest.id));
+    this.log(`disabled ${e.manifest.id}${errors.length ? ` (a reload finishes it: ${errors.join("; ")})` : ""}`);
+    return errors;
+  }
+
+  /** Enables an extension now: its manifest's contributions come back, and it activates at once if it would have at
+   *  the start ("onStartup", "*"); else on its first command, view, editor, service or MCP tool, as always. What it
+   *  needs must be enabled first (contributions.ts enableOrder). */
+  async enable(e: ExtensionRecord): Promise<void> {
+    if (!e.disabled) return;
+    e.disabled = false;
+    e.error = undefined;
+    e.activating = undefined;
+    this.contributions.add(e.manifest.id, ...(this.contribute(e) ?? []));
+    this.log(`enabled ${e.manifest.id}`);
+    if (this.handles(e, "onStartup") || this.handles(e, "*")) await this.activate(e);
   }
 
   async fire(event: string) {
@@ -127,8 +182,18 @@ export class ExtensionHost {
       try {
         await this.activateDependencies(e);
         const mod = await e.load();
+        e.module = mod;
         e.ctx = { extensionId: e.manifest.id, extensionPath: e.dir, subscriptions: [] };
-        await mod.activate(this.api, e.ctx);
+        // Its own view of the API: what it registers is known, so disabling it can undo all of it.
+        const id = e.manifest.id;
+        e.scope = new ApiScope(id, (service) => {
+          const provider = this.extensions.find((x) => x.manifest.contributes?.services?.some((s) => s.id === service));
+          if (!provider || provider === e) return;
+          const from = this.serviceUsers.get(id) ?? new Set<string>();
+          from.add(provider.manifest.id);
+          this.serviceUsers.set(id, from);
+        });
+        await mod.activate(scopeApi(this.api, e.scope), e.ctx);
         e.active = true;
         this.log(`activated ${e.manifest.id} (${e.source}) in ${Math.round(performance.now() - started)} ms`);
       } catch (err) {

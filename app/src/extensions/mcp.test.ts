@@ -21,6 +21,26 @@ test("a note from the user joins a tool's description, and the client hears of i
   assert.notEqual(t.revision(), before);
 });
 
+test("an extension disabled takes its tools away, handlers too; another's stay, and it can declare them again", async () => {
+  const { t } = tools();
+  const gone = t.declare("ext.a", "builtin", [read]);
+  t.declare("ext.b", "builtin", [{ name: "other", description: "Other" }]);
+  t.registerTool("look", () => "seen");
+  t.registerTool("other", () => "other");
+  const before = t.revision();
+  gone.dispose();
+  assert.deepEqual(t.list().map((x) => x.name), ["other"]);
+  assert.notEqual(t.revision(), before);
+  assert.match(JSON.stringify((await t.call("look", {})).content), /no tool/);
+  assert.deepEqual(await t.call("other", {}), { content: [{ type: "text", text: "other" }] });
+  // Enabled again: declared anew; its old handler went with it, so only a new registration answers.
+  t.declare("ext.a", "builtin", [read]);
+  assert.deepEqual(t.list().map((x) => x.name).sort(), ["look", "other"]);
+  assert.equal((await t.call("look", {})).isError, true, "its old handler went with it");
+  t.registerTool("look", () => "seen again");
+  assert.deepEqual(await t.call("look", {}), { content: [{ type: "text", text: "seen again" }] });
+});
+
 test("a declared tool is listed before its extension runs, which activates on the first call", async () => {
   let activated = "";
   const { t } = tools({ activate: async (e) => { activated = e; t.registerTool("look", () => "seen"); } });

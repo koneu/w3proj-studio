@@ -359,6 +359,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
   );
 
+  // Disabled (Extensions view), the pipe closes: no client waits on requests nobody answers.
+  ctx.subscriptions.push({ dispose: () => void w3.backend.invoke("mcp_serve", { enabled: false }).catch(() => {}) });
   // Requests only arrive once the pipe is open, so the listener comes first.
   void w3.backend.listen<{ key: number; message: string }>("w3://mcp-request", ({ key, message }) => {
     // What a long tool says before its answer (notifications/progress) goes out on the same connection, ahead of it.
