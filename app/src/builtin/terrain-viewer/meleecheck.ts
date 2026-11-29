@@ -48,10 +48,15 @@ export interface MeleeFacts {
   /** War3's own numbers (Units/MiscGame.txt, MiscData.txt). */
   callForHelp: number;
   shopNotify: number;
+  /** The collision size the routes were walked with. */
+  unitSize?: number;
 }
 
 export type Severity = "error" | "warning" | "info";
-export interface MeleeFinding { rule: string; severity: Severity; message: string; at?: [number, number]; fix?: string }
+/** What a balance finding compares: each side's start, where it walks to (or the measure), and the number. check_path
+ *  from `start` to `to` with `unitSize` gives the walk again. */
+export interface Compared { start: [number, number]; to?: [number, number]; value: number; unitSize?: number }
+export interface MeleeFinding { rule: string; severity: Severity; message: string; at?: [number, number]; fix?: string; compares?: Compared[] }
 
 /** What to do about a finding, by rule. */
 const FIX: Record<string, string> = {
@@ -165,7 +170,7 @@ export function campsOf(units: readonly MeleeUnit[], facts: Pick<MeleeFacts, "le
 
 export function checkMelee(f: MeleeFacts) {
   const findings: MeleeFinding[] = [];
-  const add = (rule: string, severity: Severity, message: string, at?: Point) => findings.push({ rule, severity, message, ...(at ? { at: round(at) } : {}), ...(severity !== "info" && FIX[rule] ? { fix: FIX[rule] } : {}) });
+  const add = (rule: string, severity: Severity, message: string, at?: Point, compares?: Compared[]) => findings.push({ rule, severity, message, ...(compares ? { compares } : {}), ...(at ? { at: round(at) } : {}), ...(severity !== "info" && FIX[rule] ? { fix: FIX[rule] } : {}) });
   const place = (u: MeleeUnit): Point => [u.x, u.y];
   const starts = f.units.filter((u) => u.id === START).map(place);
   const mines = f.units.filter((u) => u.id === MINE).map(place);
@@ -297,7 +302,11 @@ export function checkMelee(f: MeleeFacts) {
   const spread = (values: (number | null)[]) => { const v = values.filter((n): n is number => n !== null); return v.length > 1 ? Math.max(...v) - Math.min(...v) : 0; };
   const compare = (what: string, key: "mine" | "nearestCamp" | "nearestTree" | "nearestExpansion", limit: number) => {
     const gap = spread(perStart.map((m) => m[key]));
-    if (gap > limit) add("balance", "warning", `${what} differs by ${gap} between starts.`);
+    if (gap > limit) {
+      const sides = perStart.flatMap((m, i) => (m[key] === null ? [] : [{ i, start: m.start, value: m[key] as number }]));
+      const [low, high] = [sides.reduce((a, b) => (b.value < a.value ? b : a)), sides.reduce((a, b) => (b.value > a.value ? b : a))];
+      add("balance", "warning", `${what} differs by ${gap} between starts: start ${low.i + 1} at ${low.start.join(", ")} has ${low.value}, start ${high.i + 1} at ${high.start.join(", ")} has ${high.value}.`, undefined, [low, high].map(({ start, value }) => ({ start, value })));
+    }
   };
   compare("The own mine's distance", "mine", 20);
   compare("The nearest camp's distance", "nearestCamp", FAIR);
@@ -329,10 +338,15 @@ export function checkMelee(f: MeleeFacts) {
   });
 
   // Real walking, which straight lines can hide. Each start's ways to the mines, shortest first.
-  const walks = starts.map((_, i) => f.routes.filter((r) => r.from === i && r.length !== undefined).map((r) => r.length as number).sort((a, b) => a - b));
-  for (let k = 0; k < Math.min(...walks.map((w) => w.length)); k++) {
-    const gap = spread(walks.map((w) => w[k]));
-    if (gap > WALK_GAP) add("balance", "warning", `Walking to the ${k === 0 ? "nearest" : "next"} mine differs by ${gap} between starts, though it may look even on the map.`);
+  const walkRoutes = starts.map((_, i) => f.routes.filter((r) => r.from === i && r.length !== undefined).sort((a, b) => (a.length as number) - (b.length as number)));
+  for (let k = 0; k < Math.min(...walkRoutes.map((w) => w.length)); k++) {
+    const sides = walkRoutes.map((w, i) => ({ i, route: w[k], length: Math.round(w[k].length as number) }));
+    const gap = spread(sides.map((x) => x.length));
+    if (gap <= WALK_GAP) continue;
+    const [low, high] = [sides.reduce((a, b) => (b.length < a.length ? b : a)), sides.reduce((a, b) => (b.length > a.length ? b : a))];
+    const side = (x: typeof low) => `start ${x.i + 1} at ${round(starts[x.i]).join(", ")} to the mine at ${x.route.to ? round(x.route.to).join(", ") : "?"}: ${x.length}`;
+    add("balance", "warning", `Walking to the ${k === 0 ? "nearest" : "next"} mine differs by ${gap} between starts, though it may look even on the map (${side(low)}; ${side(high)}; check_path with unitSize ${f.unitSize ?? 32} gives each).`, undefined,
+      [low, high].map((x) => ({ start: round(starts[x.i]), ...(x.route.to ? { to: round(x.route.to) } : {}), value: x.length, unitSize: f.unitSize ?? 32 })));
   }
 
   // Routes: who wakes.

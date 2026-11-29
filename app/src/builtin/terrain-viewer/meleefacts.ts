@@ -183,6 +183,7 @@ export async function meleeReport(w3: W3Api, src: WalkSource, unitSize = DEFAULT
     if (f.playable(f.grid.offsetX + ((i % f.grid.width) + 0.5) * 32, f.grid.offsetY + (Math.floor(i / f.grid.width) + 0.5) * 32)) playableCells++;
   }
   return checkMelee({
+    unitSize,
     units: f.units, trees: f.trees, routes: f.routes, level: f.levels, sight: f.sights,
     callForHelp: f.number(f.game, "CreepCallForHelp", 600), shopNotify: f.number(f.data, "NeutralUseNotifyRadius", 900),
     narrow: narrowStrips(f.grid), levelAt: f.levelAt, commonLevel: f.commonLevel,

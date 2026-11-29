@@ -16,10 +16,11 @@
           "kind": { "type": "string", "enum": ["units", "items", "abilities", "buffs", "destructables", "doodads", "upgrades"] },
           "scope": { "type": "string", "enum": ["map", "game"], "description": "map (default): what the map adds or changes. game: everything in the game." },
           "filter": { "type": "string", "description": "Only ids or names containing this text (not case sensitive). Game names are in the installed language." },
-          "tileset": { "type": "string", "description": "scope game, doodads, destructables and units: only those made for this tileset. \"map\" means the open map's, or give its letter." },
+          "tileset": { "type": "string", "description": "scope game, doodads, destructables and units: only those made for this tileset (by the game's tileset list of each, whole letters). \"map\" means the open map's, or give its letter or name (Sunken Ruins)." },
           "category": { "type": "string", "description": "scope game: only this category, as the entries show it (not case sensitive)." },
           "trees": { "type": "boolean", "description": "scope game, destructables: only real trees, as the game targets them." },
           "creeps": { "type": "boolean", "description": "scope game, units: only creeps (neutral hostile units, no buildings), weakest first, each with its creepLevel. With tileset \"map\" those of the map's tileset: what to build camps from, by level." },
+          "compact": { "type": "boolean", "description": "One short text per object, \"id name blocks\" (blocks / open: whether it takes up ground; left out when unknown), instead of the full entries." },
           "limit": { "type": "integer", "description": "At most this many (default 200)." }
         } }
       },

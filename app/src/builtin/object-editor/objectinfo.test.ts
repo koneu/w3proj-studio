@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FieldMeta } from "../../lib/objects/metadata";
-import { changedFields, editorSuffix, labelWithSuffix, gameFields, gameObjectList, mapObjectList, modelPacks, objectName, type MapObjects } from "./objectinfo";
+import { changedFields, compactLine, editorSuffix, labelWithSuffix, gameFields, gameObjectList, mapObjectList, modelPacks, objectName, type MapObjects } from "./objectinfo";
 
 const field = (id: string, label: string, repeat = 0) => ({ id, label, repeat }) as FieldMeta;
 const kind = { names: new Map([["hfoo", "Footman"], ["AHbz", "Blizzard"]]), fieldById: new Map([["unam", field("unam", "Name")], ["uhpm", field("uhpm", "Hit Points")]]) };
@@ -184,4 +184,26 @@ test("creeps are listed with their level, weakest first, for the tileset asked",
   const all = gameObjectList(game, (s) => s);
   assert.deepEqual(all.map((o) => o.id), Object.keys(rows));
   assert.deepEqual([all[0].creepLevel, all[4].creepLevel, all[3].creepLevel], [3, undefined, undefined]);
+});
+
+test("a tileset filter matches whole letters, and reads a tileset's name as its letter", () => {
+  const tiles: Record<string, string> = { LT00: "A,B,Y,Z", LT01: "A,B", LT02: "u", LT03: "*" };
+  const game = {
+    baseIds: Object.keys(tiles), names: new Map<string, string>(), facets: () => ({}),
+    fieldById: new Map([["btil", field("btil", "Tilesets")]]), defaultValue: (id: string) => tiles[id],
+  };
+  const ids = (t: string) => gameObjectList(game, (s) => s, t).map((o) => o.id);
+  assert.deepEqual(ids("Z"), ["LT00", "LT03"]);
+  assert.deepEqual(ids("Sunken Ruins"), ["LT00", "LT03"]);
+  assert.deepEqual(ids("SunkenRuins"), ["LT00", "LT03"]);
+  assert.deepEqual(ids("Undercity"), ["LT02", "LT03"]);
+  assert.deepEqual(ids("Ashenvale"), ["LT00", "LT01", "LT03"]);
+  // The control: an unknown name matches only what is for every tileset.
+  assert.deepEqual(ids("Nowhere"), ["LT03"]);
+});
+
+test("a compact list entry is one line: id, name, whether it blocks", () => {
+  assert.equal(compactLine({ id: "LT00", name: "Bridge", takesRoom: true }), "LT00 Bridge blocks");
+  assert.equal(compactLine({ id: "LT01", name: "Flower", takesRoom: false }), "LT01 Flower open");
+  assert.equal(compactLine({ id: "LT02", name: "Odd" }), "LT02 Odd");
 });
