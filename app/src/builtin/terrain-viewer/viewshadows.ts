@@ -13,6 +13,8 @@
 import type { DecodedImage } from "../../lib/image/index";
 import type { Terrain } from "../../lib/terrain/w3e";
 import type { Placed, Skin } from "./objects";
+import { isUprooted } from "../../lib/terrain/owner";
+import { ShadowMemo } from "./shadowmap";
 import { updateShadows } from "./shadows";
 
 /**
@@ -90,11 +92,15 @@ export function stampShadow(grid: Uint8Array, t: Pick<Terrain, "width" | "height
 /** The skin of a placed object, its type's own or its base's. */
 type SkinOf = (p: Placed) => Skin | undefined;
 
-/** Where each building's and destructable's shadow image goes: the placed objects whose type names one. */
-export function shadowStamps(objects: readonly Placed[], skinOf: SkinOf): { x: number; y: number; name: string }[] {
+/** Where each building's and destructable's shadow image goes: the placed objects whose type names one. Not an Ancient
+ *  placed uprooted (it walks: its shadow is the unit's texture) and not a destructable placed dead (life 0: it has
+ *  fallen, the standing shape's image would be wrong; not measured against the editor). */
+export function shadowStamps(objects: readonly (Placed & { life?: number })[], skinOf: SkinOf): { x: number; y: number; name: string }[] {
   const out: { x: number; y: number; name: string }[] = [];
   for (const p of objects) {
-    const name = skinOf(p)?.buildingShadow;
+    const skin = skinOf(p);
+    if (isUprooted(p) || (skin?.kind === "w3b" && p.life === 0)) continue;
+    const name = skin?.buildingShadow;
     if (name) out.push({ x: p.position[0], y: p.position[1], name });
   }
   return out;
@@ -117,19 +123,20 @@ export function groundShadows(t: Pick<Terrain, "width" | "height" | "offsetX" | 
   return out;
 }
 
-/** A unit's shadow texture over the ground: its south-west corner, size and texture. */
-export interface UnitShadow { x0: number; y0: number; w: number; h: number; texture: string }
+/** A unit's shadow texture over the ground: its south-west corner, size and texture; `onWater`: where it lies over
+ *  water it is drawn on the water's surface (UnitSkin.txt `shadowOnWater`) instead of on the bed under it. */
+export interface UnitShadow { x0: number; y0: number; w: number; h: number; texture: string; onWater: boolean }
 
-/** The units' shadow textures: units whose type has one (not buildings: theirs is a shadow image), at
- *  (x - shadowX, y - shadowY), shadowW × shadowH. */
+/** The units' shadow textures: units whose type has one (not buildings: theirs is a shadow image, which an Ancient has
+ *  rooted; uprooted it walks and has the texture instead), at (x - shadowX, y - shadowY), shadowW × shadowH. */
 export function unitShadows(units: readonly Placed[], skinOf: SkinOf): UnitShadow[] {
   const out: UnitShadow[] = [];
   for (const p of units) {
     const s = skinOf(p);
-    if (!s?.unitShadow || s.buildingShadow) continue;
+    if (!s?.unitShadow || (s.buildingShadow && !isUprooted(p))) continue;
     const w = s.shadowW ?? 0, h = s.shadowH ?? 0;
     if (!(w > 0 && h > 0)) continue;
-    out.push({ x0: p.position[0] - (s.shadowX ?? 0), y0: p.position[1] - (s.shadowY ?? 0), w, h, texture: shadowImagePath(s.unitShadow) });
+    out.push({ x0: p.position[0] - (s.shadowX ?? 0), y0: p.position[1] - (s.shadowY ?? 0), w, h, texture: shadowImagePath(s.unitShadow), onWater: s.shadowOnWater !== false });
   }
   return out;
 }
@@ -152,8 +159,9 @@ export interface ShadowSources {
   /** A game file (or the map's import of it), decoded. */
   readImage: (path: string) => Promise<DecodedImage>;
   /** The shadow prediction of a terrain and its doodads (shadowmap.ts predictShadows, which awaits `pause` between
-   *  steps and stops when it returns false), null where nothing's edited. */
-  predict: ((t: Terrain, doodads: Placed[], pause: () => Promise<boolean>) => Promise<Uint8Array>) | null;
+   *  steps and stops when it returns false), null where nothing's edited. `memo`: what the last prediction in the
+   *  same line of states was made of, so only what an edit changed is worked out again (the prediction keeps it up). */
+  predict: ((t: Terrain, doodads: Placed[], pause: () => Promise<boolean>, memo?: ShadowMemo) => Promise<Uint8Array>) | null;
   /** Something changed in the picture. */
   redraw: () => void;
 }
@@ -172,7 +180,9 @@ export class ViewShadows {
   private images = new Map<string, Promise<ShadowImage | null>>();
   private textures = new Set<string>();
   /** The prediction of the state last saved, by what it was made from (it's the same until the next save). */
-  private before: { key: unknown; doodads: Placed[]; value: Promise<Uint8Array> } | null = null;
+  private before: { key: unknown; doodads: Placed[]; value: Promise<Uint8Array>; memo: ShadowMemo } | null = null;
+  /** What the predictions of the edited state build on (the last of them), since the saved state's prediction `for`. */
+  private edits: { memo: ShadowMemo; for: object } | null = null;
   private composeGen = 0;
   private editGen = 0;
   private bakedGen = 0;
@@ -189,6 +199,7 @@ export class ViewShadows {
     this.baked = baked;
     this.edited = null;
     this.before = null;
+    this.edits = null;
     await this.compose();
   }
 
@@ -226,13 +237,16 @@ export class ViewShadows {
     const pause = (wanted: () => boolean) => () => new Promise<boolean>((done) => setTimeout(() => done(!this.disposed && wanted()), 0));
     let cached = this.before;
     if (!cached || cached.key !== saved.key || cached.doodads !== saved.doodads) {
-      const entry: NonNullable<ViewShadows["before"]> = { key: saved.key, doodads: saved.doodads, value: Promise.resolve(new Uint8Array(0)) };
-      entry.value = predict(saved.terrain(), saved.doodads, pause(() => this.before === entry));
+      const entry: NonNullable<ViewShadows["before"]> = { key: saved.key, doodads: saved.doodads, value: Promise.resolve(new Uint8Array(0)), memo: new ShadowMemo() };
+      entry.value = predict(saved.terrain(), saved.doodads, pause(() => this.before === entry), entry.memo);
       // A failed (or stopped) prediction of the saved state isn't kept: the next edit tries again.
       entry.value.catch(() => { if (this.before === entry) this.before = null; });
       cached = this.before = entry;
     }
-    const result = await Promise.all([cached.value, predict(this.s.terrain, now, pause(() => gen === this.editGen))]).catch(() => null);
+    // The edited state's prediction builds on the last one made of it since the save (only what the edits since changed is
+    // worked out again); the first of them is all of it.
+    if (this.edits?.for !== cached) this.edits = { memo: new ShadowMemo(), for: cached };
+    const result = await Promise.all([cached.value, predict(this.s.terrain, now, pause(() => gen === this.editGen), this.edits.memo)]).catch(() => null);
     // The stored map was read again meanwhile (a save wrote it): this prediction was against the old one.
     if (gen !== this.editGen || bakedGen !== this.bakedGen || this.disposed || !result) return;
     const [before, after] = result;
