@@ -23,8 +23,9 @@ import { mapChecks } from "./mapchecks";
  *  trigger checks; 130 → 131: the run looks whether .w3proj/problems-ignore.json is there; 131 → 133: and whether w3proj.toml is there, and reads its [checks];
  *  133 → 134: the mini map got object data of every kind and a sound: 12 fewer looks for absent files, 13 more reads of
  *  the game's tables for those kinds and one more batch of path lookups; 134 → 135: the overlapping id ranges check
- *  asks the backend for Check Terrain IDs' report.) */
-const BUDGET = 135;
+ *  asks the backend for Check Terrain IDs' report; 135 → 136: Interface art reads UI\SkinMetaData.slk for which
+ *  interface keys are files.) */
+const BUDGET = 136;
 
 /** The mini map, found from where the tests run (app/ or the repository). */
 function fixture(): string {
