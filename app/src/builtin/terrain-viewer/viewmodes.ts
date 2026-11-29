@@ -17,6 +17,8 @@ export const nextTerrainLook = (t: TerrainLook): TerrainLook => TERRAIN_LOOKS[(T
  *  own marks over it. */
 export interface ViewSet {
   terrain: TerrainLook;
+  /** View > Foliage (Ctrl+F): the ground's grass and stones (HD and the 3.0 art; foliage.ts). */
+  foliage: boolean;
   doodads: boolean;
   units: boolean;
   water: boolean;
@@ -51,7 +53,7 @@ export interface ViewSet {
 export const GROUND_LAYERS = ["naval", "heights", "cameras", "pathing", "regions"] as const;
 export type GroundLayer = (typeof GROUND_LAYERS)[number];
 /** The layers a View command switches on and off. */
-export type ToggleLayer = GroundLayer | "lightRanges" | "cameraBounds" | "doodads" | "units" | "blight" | "info" | "effects" | "cliffs" | "subterrains" | "acquireRanges";
+export type ToggleLayer = GroundLayer | "lightRanges" | "cameraBounds" | "foliage" | "doodads" | "units" | "blight" | "info" | "effects" | "cliffs" | "subterrains" | "acquireRanges";
 
 export interface Shown extends ViewSet {
   /** The start locations and the start buildings drawn in their rings (with Info Display). */
@@ -73,7 +75,7 @@ export interface Shown extends ViewSet {
 export function shownView(set: ViewSet, gameView: boolean): Shown {
   if (!gameView) return { ...set, starts: set.info };
   return {
-    terrain: "textured", doodads: true, units: true, water: true, blight: true, cliffs: true, effects: true, weather: true,
+    terrain: "textured", foliage: true, doodads: true, units: true, water: true, blight: true, cliffs: true, effects: true, weather: true,
     lighting: true, fog: true,
     grid: "none", naval: false, heights: false, cameras: false, pathing: false, regions: false, lightRanges: false,
     cameraBounds: false, info: false, starts: false, subterrains: false, acquireRanges: false,

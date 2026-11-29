@@ -181,6 +181,7 @@ This is the short form.
 | Topic | Where the findings are |
 |---|---|
 | terrain, ramps, cliffs, water, the border | [terrain-and-water.md](docs/testing/terrain-and-water.md) |
+| HD ground foliage (View > Foliage) | [foliage.md](docs/testing/foliage.md) |
 | minimaps | [minimaps.md](docs/testing/minimaps.md) |
 | lighting, shadows | [lighting-and-shadows.md](docs/testing/lighting-and-shadows.md) |
 | doodads, units, items | [doodads-and-units.md](docs/testing/doodads-and-units.md) |

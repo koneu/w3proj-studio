@@ -127,7 +127,7 @@ test("completedState: a full run made whole by --failed restarts the clock; a se
 });
 
 test("classify: view-only lib files and the World Editor spec generators don't ask for the corpus steps", () => {
-  const c = classify(["app/src/lib/model/renderer.ts", "app/src/lib/terrain/cameras.test.ts", "tests/fixtures/we-specs/make-pools.mjs"]);
+  const c = classify(["app/src/lib/model/renderer.ts", "app/src/lib/terrain/cameras.test.ts", "tests/fixtures/we-specs/make-pools.mjs", "tests/fixtures/we-compare/make-random-group-input.mjs"]);
   assert.deepEqual(c.corpus, []);
   assert.deepEqual(c.smokeFull, []);
   // control: a parser next to them still does

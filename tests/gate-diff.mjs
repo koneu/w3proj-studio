@@ -34,7 +34,7 @@ export const CORPUS_RULES = [
 export const CORPUS_EXEMPT = [
   /^app\/src\/lib\/model\/(renderer|fog|frustum|gltexture|particles|placeholder|preview|sunshadow|tone|viewdepth|contextloss|dnclight|stand|weather|instancing)(\.test)?\.ts$/,
   /^app\/src\/lib\/terrain\/(cameras|camerafov|randompool|skies)(\.test)?\.ts$/,
-  /^tests\/fixtures\/we-specs\//,
+  /^tests\/fixtures\/we-(specs|compare)\//,
 ];
 
 /**
@@ -52,7 +52,7 @@ export const SMOKE_FULL_RULES = [
 /** Paths no step or check cares about: tests, docs, notes, the other scripts. */
 export const IGNORE_RULES = [
   /\.md$/, /^docs\//, /^openpoints\//, /^\.github\//, /^\.gitignore$/, /^LICENSE/,
-  /^scripts\//, /^tests\/we-compare\//, /^tests\/fixtures\/we-specs\//, /^tests\/coverage-floor\.json$/, /^tests\/mutants-runner\.sh$/,
+  /^scripts\//, /^tests\/we-compare\//, /^tests\/fixtures\/we-(specs|compare)\//, /^tests\/coverage-floor\.json$/, /^tests\/mutants-runner\.sh$/,
   /^tests\/(gate-diff|gate|gate-lib|gate-scheduler|binfresh|gen-args|scratch|wineservers)\.mjs$/,
   /^tests\/(corpus-baseline\.tsv|script-baseline\.json)$/,
   /^app\/src\/.*\.test\.tsx?$/, /^app\/scripts\/.*\.test\.mjs$/, /^app\/scripts\/app-smoke-times\.json$/,
@@ -75,7 +75,7 @@ export function classify(changed) {
   for (const file of changed) {
     const c = CORPUS_EXEMPT.some((re) => re.test(file)) ? null : hit(CORPUS_RULES, file);
     if (c) corpus.push({ file, why: c.why });
-    const f = /^tests\/fixtures\/we-specs\//.test(file) ? null : hit(SMOKE_FULL_RULES, file);
+    const f = /^tests\/fixtures\/we-(specs|compare)\//.test(file) ? null : hit(SMOKE_FULL_RULES, file);
     if (f) { smokeFull.push({ file, why: f.why }); continue; }
     if (file === SMOKE || (file.startsWith("app/src/") && !/\.test\.tsx?$/.test(file))) { smokePick.push(file); continue; }
     if (IGNORE_RULES.some((re) => re.test(file)) || c) continue;

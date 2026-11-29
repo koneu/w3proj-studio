@@ -317,6 +317,11 @@ export const TEAM_COLORS: [string, Vec3][] = [
   ["Coal", [40, 40, 40]], ["Snow", [235, 240, 255]], ["Emerald", [0, 120, 30]], ["Peanut", [164, 111, 51]],
 ];
 
+/** A run's team for models that show no player colour (the ground's foliage, whose ORM textures' alpha isn't a team
+ *  colour mask: it would turn their grass red): the colour multiplies by white, the team colour texture is white. */
+export const NO_TEAM = -1;
+const WHITE_RGB: Vec3 = [255, 255, 255];
+
 /** The slot each texture fills in the model's HD layers (diffuse, normal, ORM: the first three of a layer's list), as
  *  the suffix of its set's files. A texture in no HD layer isn't in the map. */
 export function hdSlots(model: Pick<Model, "materials">): Map<number, "_Diffuse" | "_Normal" | "_ORM"> {
@@ -437,7 +442,7 @@ void main() {
 const FS = `#version 300 es
 precision mediump float;
 in vec3 vNormal; in vec2 vUV; in highp vec3 vWorldPos;
-uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest; uniform float uUnshaded;
+uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest; uniform float uUnshaded; uniform float uAlphaMip;
 // uShadowPass 1: drawing the sun's shadow map (depth only): what the alpha test keeps casts.
 uniform float uShadowPass;
 // uOpaque 1: an opaque layer (filter mode None), whose texture's alpha doesn't count (layerAlpha).
@@ -475,6 +480,13 @@ vec3 edged(vec3 c, float s) {
 }
 void main() {
   vec4 c = texture(uTex, vUV);
+  // uAlphaMip (DrawOptions.alphaMip): the alpha grows with the mip level read, so thin cut-out shapes (grass blades),
+  // whose alpha the smaller mips average away, stay as thick from afar as up close.
+  if (uAlphaMip > 0.0) {
+    highp vec2 texel = vUV * vec2(textureSize(uTex, 0));
+    highp vec2 d = max(abs(dFdx(texel)), abs(dFdy(texel)));
+    c.a *= 1.0 + max(0.0, log2(max(max(d.x, d.y), 1e-6))) * uAlphaMip;
+  }
   c.a *= uColor.a;
   if (uOpaque > 0.5) c.a = uColor.a;
   if (c.a < uAlphaTest) discard;
@@ -604,7 +616,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the HD water's depth picture (6) and the sun's map (5). */
 const EDGE_UNIT = 7;
@@ -720,6 +732,9 @@ export interface DrawOptions {
   shadowPass?: boolean;
   /** The map's border shade over the model (the terrain's shade past the playable map); none: not shaded. */
   edge?: EdgeShade | null;
+  /** How much a cut-out layer's alpha grows per mip level read (0 or none: not at all): thin shapes such as the
+   *  ground foliage's grass blades, whose alpha the smaller mips average under the cut, keep their size afar. */
+  alphaMip?: number;
 }
 
 /** A texture whose alpha says per world x, y how far toward black a pixel goes (the border shade over the ground: area.ts
@@ -1197,7 +1212,7 @@ export class ModelGpu {
     for (let i = 1; i < runs.length; i++) if (runs[i].first !== runs[i - 1].first + runs[i - 1].count) contiguous = false;
     const tint = opts.tint ?? [1, 1, 1, 1];
     const paint = opts.paint ?? [1, 1, 1];
-    const teamRgb = (team: number) => TEAM_COLORS[team]?.[1] ?? TEAM_COLORS[0][1];
+    const teamRgb = (team: number) => (team === NO_TEAM ? WHITE_RGB : TEAM_COLORS[team]?.[1] ?? TEAM_COLORS[0][1]);
 
     for (const { g, layer, blended, mode, alpha, color, texMatrix, texIndex } of this.classified()) {
       if ((pass === "opaque" && blended) || (pass === "blended" && !blended)) continue;
@@ -1233,6 +1248,7 @@ export class ModelGpu {
       const rule = layerAlpha(mode);
       gl.uniform1f(u.uOpaque, rule.textureAlpha ? 0 : 1);
       gl.uniform1f(u.uAlphaTest, rule.test * (opts.tint?.[3] ?? 1));
+      gl.uniform1f(u.uAlphaMip, opts.alphaMip ?? 0);
       switch (mode) {
         case 0: case 1: gl.disable(gl.BLEND); gl.depthMask(true); break;
         case 2: gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); break;

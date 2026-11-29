@@ -145,6 +145,19 @@ otherwise the game's file alone, with a warning naming what the map's lacks or c
   (studio-paths above). Comparison: the game's maps unchanged in sections (219/326 whole files), GnollWood_S2's random
   items now equal; the corpus chapters' Destructable Objects 21 to 23 of 57 identical.
 
+- **Order of placed objects** (branch feat/script-object-order, 2026-11-29, no editor: the war3map.j of the game's 326
+  JASS maps). CreateAllDestructables and CreateAllItems list their objects by type id, and objects of one type in an
+  order nothing they store gives (creation number, position, flags, drops: none fit; 98 maps' destructables and 34 maps'
+  items differed from the file order). It is the order an unstable quicksort by type id leaves the created objects in,
+  taken in war3map.doo's / war3mapUnits.doo's order (only those the script creates): the C library's classic qsort, a
+  pivot from the median of first, middle and last, the pivot followed through swaps, keys equal to it gathered and left
+  out of both parts, the smaller part first, a selection sort (the largest to the end) for runs of 8 or fewer
+  (`lib/script/editorsort.ts`). It explains all 98 and all 34, and every other map with items (70 of 70); the older form
+  of that qsort (pivot swapped to the front) 43 of 98, and sorting every doodad of the file before leaving out the
+  uncreated ones 12 of 98. Units keep their creation number. Comparison: whole files 219 to 324 of 326, Destructable
+  Objects 228 to 325, Items 292 to 326 (the rest differ in other ways: OrcX02's set of destructables, Undead02Interlude's
+  hero skills). `tests/we-compare/items-script-set.json` compared the lines as a set for this order alone.
+
 - **Script items with a map header; Better Triggers' globals** (branch feat/lua-globals, 2026-11-28, no editor: the
   war3map.j/lua of the game's 375 maps, smoketest_maps and the chapters of its seven .w3n files, 123 maps). **Order**: no
   game map has script items; the Tides of Darkness chapters (6117, JassHelper's output of the World Editor's script,
