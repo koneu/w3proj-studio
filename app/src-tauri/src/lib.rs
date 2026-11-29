@@ -686,6 +686,33 @@ fn fs_rmdir(root: String, path: String) -> CmdResult<()> {
     std::fs::remove_dir(&p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
+/// The folders directly below build/campaign-maps (also empty ones, which a map moved out leaves behind); none when
+/// there is no such folder.
+#[tauri::command]
+fn fs_list_held(root: String) -> CmdResult<Vec<String>> {
+    let held = Path::new(&root).join("build").join("campaign-maps");
+    let Ok(entries) = std::fs::read_dir(&held) else { return Ok(Vec::new()) };
+    let mut names: Vec<String> = entries.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).filter_map(|e| e.file_name().into_string().ok()).collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Deletes a folder below build/campaign-maps with everything in it (removed and replaced chapter maps wait there; a
+/// chapter's project has files `fs_delete` refuses). Nothing else goes: the folder itself stays, and so does anything
+/// outside it.
+#[tauri::command]
+fn fs_remove_held(root: String, path: String) -> CmdResult<()> {
+    let p = inside(&root, &path)?;
+    let held = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?.join("build").join("campaign-maps");
+    if p == held || !p.starts_with(&held) {
+        return Err(format!("{path} isn't a folder below build/campaign-maps"));
+    }
+    if !p.exists() {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
 /// Deletes a file of the project; empty folders it leaves behind go too (up to the root).
 #[tauri::command]
 fn fs_delete(root: String, path: String) -> CmdResult<()> {
@@ -1383,6 +1410,8 @@ pub fn run() {
             fs_delete,
             fs_mkdir,
             fs_rmdir,
+            fs_remove_held,
+            fs_list_held,
             fs_rename,
             fs_copy,
             fs_list_tree,
@@ -1783,6 +1812,30 @@ mod fs_tests {
         fs_rmdir(root.clone(), empty).unwrap();
         assert!(!dir.join("map/empty/deep").exists() && dir.join("map/empty").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fs_remove_held_takes_only_folders_below_the_hold() {
+        let (dir, root) = project();
+        let held = dir.join("build/campaign-maps");
+        std::fs::create_dir_all(held.join("1-1/One.w3x/map")).unwrap();
+        std::fs::write(held.join("1-1/One.w3x/map/a.txt"), "x").unwrap();
+        std::fs::write(dir.join("build/keep.txt"), "x").unwrap();
+        let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        // Not the hold itself, not what is beside it, not the project.
+        assert!(fs_remove_held(root.clone(), s(held.clone())).is_err());
+        assert!(fs_remove_held(root.clone(), s(dir.join("build/keep.txt"))).is_err());
+        assert!(fs_remove_held(root.clone(), s(dir.join("map"))).is_err());
+        assert!(fs_remove_held(root.clone(), format!("{}/../../map", s(held.join("1-1")))).is_err());
+        assert!(held.join("1-1/One.w3x/map/a.txt").exists() && dir.join("map").exists());
+        fs_remove_held(root.clone(), s(held.join("1-1"))).unwrap();
+        assert!(!held.join("1-1").exists() && held.exists() && dir.join("build/keep.txt").exists());
+        // Gone already: nothing to do.
+        fs_remove_held(root.clone(), s(held.join("1-1"))).unwrap();
+        std::fs::create_dir_all(held.join("2-2/old")).unwrap();
+        assert_eq!(fs_list_held(root.clone()).unwrap(), ["2-2"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(fs_list_held(root.clone()).unwrap().is_empty());
     }
 
     #[test]

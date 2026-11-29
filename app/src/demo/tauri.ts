@@ -100,6 +100,8 @@ const handlers: Record<string, Handler> = {
   fs_list_tree: ({ path }) => listTree(path),
   fs_mkdir: ({ path }) => { folders.add(norm(path)); },
   fs_rmdir: ({ path }) => { folders.delete(norm(path)); },
+  fs_remove_held: ({ path }) => { const p = norm(path) + "/"; for (const k of [...files.keys()]) if (k.startsWith(p)) files.delete(k); },
+  fs_list_held: () => [],
   fs_delete: ({ path }) => { if (!files.delete(norm(path))) throw `${path}: no such file`; },
   fs_rename: ({ from, to }) => {
     const a = norm(from), b = norm(to), e = files.get(a);

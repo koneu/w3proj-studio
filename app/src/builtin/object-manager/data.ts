@@ -56,6 +56,11 @@ export function editCommand(n: Node): { command: string; args: unknown[] } | nul
   return n.item ? { command: "w3.terrain.groupItemAction", args: [n.item.group, n.item.name, "select"] } : null;
 }
 
+/** The menu's label for `edit`: a placed unit, item or destructable has its Properties in the terrain editor's Selection
+ *  panel (the entry is selected there and the editor brought to the front), as the World Editor's "Properties…"; the
+ *  other entries keep "Edit Object Properties". */
+export function editLabel(n: Node): string { return n.placed === true ? "Properties…" : "Edit Object Properties"; }
+
 /** The triggers (sorted) that use an entry: a region (gg_rct_), camera (gg_cam_), variable (udg:), trigger, sound or object id. */
 export function triggersUsing(refs: ReadonlyMap<string, ReadonlySet<string>>, n: Node): string[] {
   return n.ref ? [...(refs.get(n.ref) ?? [])].sort() : [];

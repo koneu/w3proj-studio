@@ -22,10 +22,32 @@ export interface CampaignFs {
   copy(from: string, to: string): Promise<void>;
   /** Packs the project folder `dir` into the map file `output` (on disk). */
   pack(dir: string, output: string): Promise<void>;
+  /** The names of the folders directly below HOLD (none when there is no HOLD). */
+  listHeld(): Promise<string[]>;
+  /** Deletes a file or folder of the project for good. */
+  discard(projectPath: string): Promise<void>;
 }
 
 /** A done file change, for the editor's undo and redo. */
-export interface FileStep { undo(): Promise<void>; redo(): Promise<void> }
+export interface FileStep {
+  undo(): Promise<void>; redo(): Promise<void>;
+  /** The folder below HOLD that this step's maps wait in. */
+  held: string;
+}
+
+/** Deletes what waits below HOLD, except the folders in `keep` (the held folders of steps that
+ *  may still be undone or redone). Returns what it deleted. A folder that
+ *  won't delete stays for the next time. */
+export async function cleanHold(fs: CampaignFs, keep: Iterable<string> = []): Promise<string[]> {
+  const kept = new Set([...keep].map((k) => k.replace(/\/+$/, "")));
+  const gone: string[] = [];
+  for (const name of await fs.listHeld()) {
+    const path = `${HOLD}/${name}`;
+    if (kept.has(path)) continue;
+    try { await fs.discard(path); gone.push(path); } catch { /* stays; next save tries again */ }
+  }
+  return gone;
+}
 
 /** The project path of a campaign map: its project folder, or its packed file. */
 export const mapPlace = (map: string, project: boolean) => `${project ? "maps" : "map"}/${toProjectPath(map)}`;
@@ -44,9 +66,9 @@ async function move(fs: CampaignFs, from: string, to: string) {
 
 /** Removes a map from the campaign: it moves below HOLD. */
 export async function removeMap(fs: CampaignFs, map: string, project: boolean): Promise<FileStep> {
-  const place = mapPlace(map, project), held = `${holdDir()}/${base(place)}`;
+  const place = mapPlace(map, project), dir = holdDir(), held = `${dir}/${base(place)}`;
   await move(fs, place, held);
-  return { undo: () => move(fs, held, place), redo: () => move(fs, place, held) };
+  return { undo: () => move(fs, held, place), redo: () => move(fs, place, held), held: dir };
 }
 
 /** Replaces a map with the map file `src`: unpacked (a project map) or copied (a packed one) below HOLD first, so a
@@ -81,7 +103,7 @@ export async function replaceMap(
     await move(fs, place, out);
     try { await move(fs, back, place); } catch (e) { await fs.rename(out, place); throw e; }
   };
-  return { undo: () => swap(incoming, old), redo: () => swap(old, incoming) };
+  return { undo: () => swap(incoming, old), redo: () => swap(old, incoming), held: dir };
 }
 
 /** Saves a map as a map file `target` on disk: a project map packed, a packed one copied. */

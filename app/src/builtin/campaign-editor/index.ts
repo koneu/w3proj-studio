@@ -17,7 +17,7 @@ import { joinPath } from "../../lib/paths";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { replaceQuestion, wouldDelete } from "../../lib/syncdeletes";
 import { addChapter, buttonsOf, dropFromMapOrder } from "./chapters";
-import { exportMap, removeMap, replaceMap, type CampaignFs, type FileStep } from "./mapfiles";
+import { cleanHold, exportMap, removeMap, replaceMap, type CampaignFs, type FileStep } from "./mapfiles";
 import { readWts, StringTable, writeWts, WtsCutError, wtsCuts } from "../../lib/formats/wts";
 import { h } from "../../workbench/dom";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
@@ -228,8 +228,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           await doc.writeText(await w3.backend.invoke<string>("codec_canonicalize", { root, path: doc.path, text: JSON.stringify(view.info) }));
           await view.saveStrings();
           view.saved(taken);
+          await view.cleanHold().catch((e) => console.error("cleaning build/campaign-maps failed", e));
         };
         const view: CampaignView = new CampaignView(w3, el, info, wtsText !== null ? new StringTable(wtsText) : null, !doc.readOnly, (d) => doc.setDirty(d), save);
+        void view.cleanHold().catch((e) => console.error("cleaning build/campaign-maps failed", e));
         if (requested) { view.show(requested.section, requested.chapter); requested = null; }
         openViews.add(view);
         const stop = w3.workspace.onDidChange(() => view.render());
@@ -537,7 +539,18 @@ class CampaignView {
       },
       copy: (from, to) => ws.copy(from, to),
       pack: async (dir, output) => { await this.w3.backend.invoke("project_pack", { root: joinPath(root, dir), output }); },
+      listHeld: () => this.w3.backend.invoke<string[]>("fs_list_held", { root }),
+      discard: async (p) => { await this.w3.backend.invoke("fs_remove_held", { root, path: joinPath(root, p) }); },
     };
+  }
+  /** Lets go of the removed and replaced maps waiting in build/campaign-maps that no undo or redo step here can bring
+   *  back (a step's maps stay, even after a save, as Ctrl+Z still restores them). Done when the editor opens (what an
+   *  earlier session left, as nothing can undo it now) and after each save (steps dropped by a new change since).
+   *  Skipped while a map change is running; the next save does it. */
+  async cleanHold() {
+    if (!this.editable || this.busy || this.disposed) return;
+    const keep = this.history.allStates().flatMap((s) => (s.files ? [s.files.held] : []));
+    await this.queue.hold(async () => { if (await cleanHold(this.campaignFs(), keep).then((g) => g.length)) await this.w3.workspace.refresh(); });
   }
   /** The map of the selected chapter button, if any. */
   selectedMap(): string | null { return this.info.chapters[this.selected]?.map ?? null; }
@@ -737,8 +750,8 @@ class CampaignView {
         this.row("Map title", this.text(() => ch.title, (v) => { ch.title = v; })),
         this.row("Map file", this.select(maps.map((m): [string, string] => [m.name, m.project ? m.name : `${m.name} (packed)`]), ch.map, (v) => { ch.map = v; })),
         this.row("", h("div.form-checks", {},
-          this.bit("Shown from the start", () => ch.flags, (v) => { ch.flags = v; }, 1, "Flag 1: the button is there before the campaign unlocks it"),
-          this.bit("Flag 2", () => ch.flags, (v) => { ch.flags = v; }, 2, "Set on interludes and cinematics in the samples; meaning unconfirmed"))),
+          this.bit("Shown from the start", () => ch.flags, (v) => { ch.flags = v; }, 1, "Flag 1: the World Editor's \"Visible\" column (Campaign Screen Buttons): the button is there before the campaign unlocks it"),
+          this.bit("Is Cinematic", () => ch.flags, (v) => { ch.flags = v; }, 2, "Flag 2: the World Editor's \"Is Cinematic\" column of the Loading Screen tab"))),
         c.version === 1 && ch.flags > 3 ? h("p.muted", {}, `Stored flags: ${ch.flags} (old campaigns store leftover values here).`) : null) : null,
       h("div.form-section", {}, h("h3", {}, "Maps in the campaign"),
         h("p.muted", {}, `${maps.length} maps: ${maps.filter((m) => m.project).length} unpacked as projects under maps/, ${maps.filter((m) => !m.project).length} packed.` +

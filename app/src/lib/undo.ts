@@ -38,6 +38,8 @@ export class StateStack<T> {
   }
   /** The state the next undo (or redo) would go back to, without moving. */
   peek(step: "undo" | "redo"): T | undefined { return (step === "undo" ? this.undos : this.redos).at(-1); }
+  /** The states the undo and redo steps hold (what Ctrl+Z and Ctrl+Y would go back to). */
+  allStates(): readonly T[] { return [...this.undos, ...this.redos]; }
   /** Takes the next undo (or redo) state; `current(next)` is the state now, kept for the way back. Undefined (and
    *  nothing moves) when there is no step. */
   move(step: "undo" | "redo", current: (next: T) => T): T | undefined {
