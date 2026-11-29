@@ -8,7 +8,7 @@ import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { parseW3e, type Terrain } from "../../lib/terrain/w3e";
 import { w3eFromText } from "../../lib/terrain/w3etext";
 import { renderMinimap, type MinimapInput, type Rgb } from "./minimap";
-import { DEFAULT_EXPORT, PANEL_EXPORT, exportMinimap, exportPicture, pathingOverlay, type ExportOptions, type ExportSource } from "./minimapexport";
+import { DEFAULT_EXPORT, PANEL_EXPORT, exportMinimap, gameMinimapSource, panelExport, exportPicture, pathingOverlay, type ExportOptions, type ExportSource } from "./minimapexport";
 import { minimapObjects } from "./minimapgen";
 import type { Placed } from "./objects";
 import { fixturePath } from "../../lib/testhelpers/testutil";
@@ -514,4 +514,35 @@ test("a game path resolved into the _DE layer is told from the base game's and H
   assert.equal(inDeLayer("War3.w3mod:_hd.w3mod:Doodads/x.mdx"), false);
   assert.equal(inDeLayer("War3.w3mod:Doodads/x.mdx"), false);
   assert.equal(inDeLayer(null), false);
+});
+
+test("the panel's Show Neutral Buildings leaves out gold mines and neutral buildings, not the start locations", async () => {
+  const s = source({ units: [unit("ngol", 256, 256), unit("sloc", 256, -256, 0)] });
+  const on = await exportPicture(s, opts({ size: 64, doodads: false, icons: true }));
+  assert.deepEqual(px(on, 64, 48, 16), [255, 255, 255], "control: the gold mine's icon is there");
+  const off = await exportPicture(s, opts({ size: 64, doodads: false, icons: true, neutralBuildings: false }));
+  assert.deepEqual(px(off, 64, 48, 16), [100, 200, 100], "no gold mine icon");
+  assert.deepEqual(px(off, 64, 48, 48), [255, 3, 3], "the start location stays");
+  // Stored icons of a partial load too.
+  s.partial = { open: () => false, picture: null, icons: [{ type: 1, x: -256, y: 256 }] };
+  assert.deepEqual(px(await exportPicture(s, opts({ size: 64, doodads: false, icons: true, neutralBuildings: false })), 64, 16, 16), [100, 200, 100]);
+});
+
+test("panelExport: the toggles set the neutral buildings and the camps; the game's minimap has no units", () => {
+  assert.deepEqual(panelExport({ neutralBuildings: true, creepCamps: true, game: false }), { ...PANEL_EXPORT, neutralBuildings: true, camps: true, units: true });
+  const off = panelExport({ neutralBuildings: false, creepCamps: false, game: true });
+  assert.deepEqual([off.neutralBuildings, off.camps, off.units], [false, false, false]);
+});
+
+test("View Game Minimap draws the stored picture and icons everywhere; with none it is the editor's picture", async () => {
+  const STORED: Rgb = [9, 99, 199];
+  const picture = { width: 32, height: 32, rgba: new Uint8Array(32 * 32 * 4).map((_, i) => (i % 4 === 3 ? 255 : STORED[i % 4])) };
+  const s = source({ units: [unit("hfoo", -256, 256, 1)] });
+  const stored = { open: (x: number) => x < 0, picture, icons: [{ type: 0 as const, x: -256, y: -256 }] };
+  const live = await exportPicture(s, opts({ size: 64, doodads: false }));
+  assert.deepEqual(px(live, 64, 16, 16), [100, 200, 100], "control: the editor's picture");
+  const game = await exportPicture(gameMinimapSource(s, stored), opts({ size: 64, doodads: false, icons: true }));
+  assert.deepEqual(px(game, 64, 16, 40), STORED, "even where the editor's part was open");
+  assert.deepEqual(px(game, 64, 16, 48), [255, 255, 255], "the stored icon");
+  assert.equal(gameMinimapSource(s, { ...stored, picture: null }), s, "no stored picture: unchanged");
 });

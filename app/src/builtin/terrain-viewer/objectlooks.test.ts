@@ -131,3 +131,25 @@ test("amphibious units swim where the water is deeper than units walk; ships and
   assert.equal(unitSwims("amph", 0, null), false, "no water");
   for (const m of ["float", "foot", "fly", "", undefined]) assert.equal(unitSwims(m, 0, 100), false, String(m));
 });
+
+test("a random object drawn as a concrete one has the question mark above it, not picked; without questionAbove there is none", async () => {
+  const model = mdxOfSequences([["Stand", 0, 1000]]);
+  const random: Placed = { id: "uDNR", variation: 0, position: [64, 32, 10], angle: 0, scale: [1, 1, 1] };
+  const questionSkin: Skin = { ...nagaSkin, kind: "w3u", file: "Objects\\RandomObject\\RandomObject", moveType: undefined };
+  const skins = new Map([["nmyr", nagaSkin], ["uDNR", questionSkin]]);
+  const run = async (questionAbove?: (p: Placed) => boolean) => {
+    const loader = new ObjectLoader(fakeGl(), () => Promise.resolve(model), () => {});
+    return loader.load("units", [random], skins, () => 0, { shownAs: () => "nmyr", questionAbove, heightOf: () => 10 });
+  };
+  const without = await run();
+  assert.equal(without.batches.flatMap((b) => b.instances).length, 1, "control: only the concrete model");
+  const out = await run(() => true);
+  const all = out.batches.flatMap((b) => b.instances);
+  assert.equal(all.length, 2, "the model and the question mark");
+  const picked = all.filter((i) => i.pick), mark = all.filter((i) => !i.pick);
+  assert.equal(picked.length, 1);
+  assert.equal(picked[0].pick!.placed, random, "a click selects the placed object");
+  assert.equal(mark.length, 1);
+  assert.deepEqual([mark[0].world[12], mark[0].world[13]], [64, 32], "over the same spot");
+  assert.ok(mark[0].world[14] > picked[0].world[14] + 50, "above it");
+});

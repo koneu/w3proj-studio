@@ -149,6 +149,9 @@ export function paintOf(skin: Pick<Skin, "red" | "green" | "blue">): [number, nu
 
 /** Random unit, building and item (war3mapUnits.doo) and the object kind each is placed as. */
 export const RANDOM_KINDS: readonly (readonly [string, string])[] = [["uDNR", "w3u"], ["bDNR", "w3u"], ["iDNR", "w3t"]];
+/** How far above a concrete model drawn for a random object its question mark floats (units and buildings, items): a
+ *  guess by eye, not measured against the World Editor. */
+export const QUESTION_LIFT = { unit: 190, item: 90 } as const;
 const RANDOM_MODEL = "Objects\\RandomObject\\RandomObject.mdl";
 
 /** The tables with units' Animprops, which the skin table doesn't carry. */
@@ -528,6 +531,8 @@ export interface LoadOptions {
   heightOf?: (p: Placed, skin: Skin) => number;
   placeholders?: boolean;
   shownAs?: (p: Placed) => string | undefined;
+  /** For an object `shownAs` draws as another: whether the random object's question mark also stands above it (Cycle Random Groups). */
+  questionAbove?: (p: Placed) => boolean;
   looksOf?: (p: Placed, skin: Skin) => readonly string[];
   texturesOf?: (p: Placed, skin: Skin) => PlacedTextures | undefined;
 }
@@ -833,7 +838,7 @@ export class ObjectLoader {
   }
 
   private async loadNow(group: string, placed: Placed[], skins: Map<string, Skin>, teamOf: (p: Placed) => number,
-    { baseOf = () => undefined, heightOf, placeholders = true, shownAs, looksOf, texturesOf }: LoadOptions = {}): Promise<LoadResult> {
+    { baseOf = () => undefined, heightOf, placeholders = true, shownAs, questionAbove, looksOf, texturesOf }: LoadOptions = {}): Promise<LoadResult> {
     const byModel = new Map<string, { req: ModelRequest; items: Placed[] }>();
     const unresolved: Placed[] = [];
     // Ids without a model (start locations have none on purpose).
@@ -862,10 +867,22 @@ export class ObjectLoader {
       }
       entry.items.push(p);
       const range = scaleRange(skin);
+      const z = heightOf?.(p, skin);
       entry.req.instances.push({
-        world: placement(p, skin.modelScale, heightOf?.(p, skin), range), team: drawnTeam(skin, teamOf(p), (p as Placed & { color?: number }).color),
+        world: placement(p, skin.modelScale, z, range), team: drawnTeam(skin, teamOf(p), (p as Placed & { color?: number }).color),
         pick: { kind: skin.kind, id: p.id, base: skins.has(p.id) ? undefined : baseOf(p.id), index, placed: p, model: path, extraScale: skin.modelScale, ...(range ? { scaleRange: range } : {}) },
       });
+      // A random object drawn as a concrete one (Cycle Random Groups): the question mark stays above it, not picked.
+      const mark = other !== undefined && questionAbove?.(p) ? skinFor(p.id) : undefined;
+      if (mark) {
+        const qPath = modelPath(mark, 0), qKey = `${qPath}|${reforgedModelPath(mark, 0) ?? ""}|${mark.texFile}|${mark.animProps ?? ""}|`;
+        let q = byModel.get(qKey);
+        if (!q) {
+          q = { req: { path: qPath, plain: plainModelPath(mark), ...reforgedRequest(mark, 0), replaceable: skinTextures(mark), props: mark.animProps, instances: [] }, items: [] };
+          byModel.set(qKey, q);
+        }
+        q.req.instances.push({ world: placement({ ...p, scale: [1, 1, 1], angle: 0 }, mark.modelScale, (z ?? p.position[2]) + QUESTION_LIFT[skin.kind === "w3t" ? "item" : "unit"]), team: teamOf(p) });
+      }
     }
     const entries = [...byModel.values()];
     const { batches, failed } = await this.loadModels(group, entries.map((e) => e.req));

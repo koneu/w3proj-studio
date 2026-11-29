@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFixture } from "../testhelpers/testutil";
-import { CAMERA_FIELDS, CAMERA_RANGES, type CameraField, cameraFieldName, cameraMarkers, DEPTH_OF_FIELD, typedCameraValue, EDITOR_VIEW_CLIP, FAR_CLIP, MARKER_RGB, MARKER_STRIDE, markerHandles, nameDepthOfField, segmentDistance, stepFarClip, targetInCameraBounds, VIEW_OUTSIDE_BOUNDS, ViewClipping, viewDepthRange, viewInCameraBounds, FREE_LOOK_DISTANCE, FREE_MARKER_DISTANCE, freeCameraAt, lookCamera, markerCamera, sightPoint } from "./cameras";
+import { CAMERA_FIELDS, CAMERA_RANGES, type CameraField, cameraFieldName, cameraMarkers, DEPTH_OF_FIELD, typedCameraValue, EDITOR_VIEW_CLIP, FAR_CLIP, MARKER_RGB, MARKER_STRIDE, markerHandles, nameDepthOfField, segmentDistance, stepFarClip, targetInCameraBounds, VIEW_OUTSIDE_BOUNDS, ViewClipping, viewDepthRange, rolledAxes, viewInCameraBounds, FREE_LOOK_DISTANCE, FREE_MARKER_DISTANCE, freeCameraAt, lookCamera, markerCamera, sightPoint } from "./cameras";
 
 /** The corners of cameraMarkers' triangles as [x, y, z], their normals and their colours. */
 const part = (data: number[], from: number, to: number) => Array.from({ length: data.length / MARKER_STRIDE }, (_, i) => data.slice(i * MARKER_STRIDE + from, i * MARKER_STRIDE + to));
@@ -357,4 +357,24 @@ test("freeCameraAt: heights past a camera's range stop at it, X and Y as they ar
   near(f.targetY, -2795.4055, "Y");
   assert.equal(f.zOffset, 4096);
   assert.equal(f.posAbsoluteZ, 4096);
+});
+
+test("viewDepthRange: a camera's own near clipping replaces the distance's guess, short of the far plane", () => {
+  assert.deepEqual(viewDepthRange(3000, 50000, 16), { near: 16, far: 50000 });
+  assert.deepEqual(viewDepthRange(3000, 400, 1000), { near: 100, far: 400 });
+  for (const bad of [0, -3, NaN, null, undefined]) assert.deepEqual(viewDepthRange(3000, 50000, bad), viewDepthRange(3000, 50000), String(bad));
+});
+
+test("rolledAxes: no roll is the level view, a roll turns right and up about the line of sight", () => {
+  const f: [number, number, number] = [1, 0, 0];
+  const level = rolledAxes(f, 0);
+  assert.deepEqual(level.up.map((v) => Math.round(v * 1e6) / 1e6 + 0), [0, 0, 1]);
+  const q = rolledAxes(f, Math.PI / 2);
+  assert.ok(Math.abs(q.up[2]) < 1e-9 && Math.abs(Math.abs(q.up[1]) - 1) < 1e-9, "a quarter turn lays the up direction sideways");
+  assert.ok(Math.abs(q.right[2] - 1) < 1e-9 || Math.abs(q.right[2] + 1) < 1e-9);
+  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const t = rolledAxes([0.3, 0.5, -0.8].map((v) => v / Math.hypot(0.3, 0.5, 0.8)) as [number, number, number], 0.7);
+  assert.ok(Math.abs(dot(t.up, t.right)) < 1e-9);
+  assert.ok(Math.abs(dot(t.up, [0.3, 0.5, -0.8])) < 1e-9, "up stays square to the line of sight");
+  assert.deepEqual(rolledAxes(f, NaN), level, "no number: no roll");
 });
