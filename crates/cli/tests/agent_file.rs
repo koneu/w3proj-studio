@@ -158,3 +158,53 @@ fn create_writes_it_for_a_map_and_a_campaign() {
     w3proj::project::create_as(&bare, None, false).unwrap();
     assert_eq!(fs::read_to_string(bare.join("AGENTS.md")).unwrap(), agent_file::text(Kind::Split));
 }
+
+fn unpacked(test: &str) -> PathBuf {
+    let dir = workdir(test);
+    let (map, project) = (dir.join("m.w3x"), dir.join("project"));
+    ok(&["pack", s(&fixture()), "-o", s(&map)]);
+    ok(&["unpack", s(&map), s(&project), "--game", "none"]);
+    project
+}
+
+#[test]
+fn terrain_merge_and_split_update_a_generated_file() {
+    let project = unpacked("convert");
+    let file = project.join("AGENTS.md");
+    assert_eq!(fs::read_to_string(&file).unwrap(), agent_file::text(Kind::Split));
+    let out = ok(&["terrain", "merge", s(&project)]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), agent_file::text(Kind::Flat), "merge left the split text");
+    assert!(out.contains("AGENTS.md") && !out.contains("note:"), "{out}");
+    let out = ok(&["terrain", "split", s(&project)]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), agent_file::text(Kind::Split), "split left the flat text");
+    assert!(!out.contains("note:"), "{out}");
+}
+
+#[test]
+fn terrain_merge_updates_an_earlier_generated_text() {
+    let project = unpacked("earlier");
+    let file = project.join("AGENTS.md");
+    let first = include_str!("agent_file_first.md");
+    assert_ne!(first, agent_file::text(Kind::Split), "the fixture is the current text");
+    assert!(agent_file::is_generated(first));
+    fs::write(&file, first).unwrap();
+    ok(&["terrain", "merge", s(&project)]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), agent_file::text(Kind::Flat));
+    // A text that differs by one character is hand-edited.
+    assert!(!agent_file::is_generated(&format!("{first} ")));
+}
+
+#[test]
+fn terrain_merge_leaves_a_hand_edited_file_and_says_so() {
+    let project = unpacked("edited");
+    let file = project.join("AGENTS.md");
+    let mine = format!("{}\nMy own rule.\n", agent_file::text(Kind::Split));
+    fs::write(&file, &mine).unwrap();
+    let out = ok(&["terrain", "merge", s(&project)]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), mine, "a hand-edited file was rewritten");
+    assert!(out.contains("note: AGENTS.md was edited by hand"), "{out}");
+    // No file: nothing is made and nothing is said.
+    fs::remove_file(&file).unwrap();
+    let out = ok(&["terrain", "split", s(&project)]);
+    assert!(!file.exists() && !out.contains("note:"), "{out}");
+}

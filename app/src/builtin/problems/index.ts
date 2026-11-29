@@ -10,7 +10,7 @@ import { PROBLEMS_SERVICE, type CheckedGroup, type GraphicsMode, type Problem, t
 import { graphicsModeOf, modeLine } from "./mode";
 import { copyButton, h } from "../../workbench/dom";
 import { builtinChecks } from "./checks";
-import { MANIFEST_FILE, MELEE_SETTINGS, MINIMAL_MANIFEST, addDisabled, setMelee, type MeleeSetting, applySeverity, disabledIds, isDisabled, meleeToolRefusal, noChecksConfig, readChecksConfig, type ChecksConfig } from "./checkconfig";
+import { MANIFEST_FILE, MELEE_SETTING_HELP, MELEE_SETTINGS, MINIMAL_MANIFEST, addDisabled, setMelee, type MeleeSetting, applySeverity, disabledIds, isDisabled, meleeToolRefusal, noChecksConfig, readChecksConfig, type ChecksConfig } from "./checkconfig";
 import { BONUS_QUEST_LIBRARY, aboutOf, emptyIgnore, IGNORE_FILE, isIgnored, parseIgnore, questLibraryOffered, serializeIgnore, withIgnored, withoutIgnored, type IgnoreFile } from "./ignore";
 import { deleteInvalid } from "./invalid";
 import { mapChecks } from "./mapchecks";
@@ -229,8 +229,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     await w3.workspace.writeText(MANIFEST_FILE, next);
     await service.run();
   };
-  /** Sets [checks] melee in w3proj.toml (auto removes the line): whether `w3proj check` and the melee tools hold the map to the
-   *  melee rules whatever its Melee flag says. Same guards as disableCheck. */
+  /** Sets [checks] melee in w3proj.toml (auto removes the line): whether the melee checks run: `w3proj check` follows the Melee flag in auto mode,
+   *  an explicit check_melee runs unless "off" (MELEE_SETTING_HELP). Same guards as disableCheck. */
   const setMeleeSetting = async (value: MeleeSetting) => {
     if (!MELEE_SETTINGS.includes(value)) throw new Error(`melee: ${JSON.stringify(value)} isn't on, off or auto`);
     const root = w3.workspace.project()?.root ?? null;
@@ -288,7 +288,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (ran) el.append(h("div.muted.problems-mode", { title: "game.graphicsMode when the checks ran: some answers (models, textures) depend on it" }, modeLine(ranMode)));
         if (ran && configBad) el.append(h("div.view-empty.problems-failed", {}, `${configBad}. No check is switched off until it is fixed.`));
         else if (ran && disabledIds(config).length) el.append(h("div.view-empty.problems-disabled", { title: "Set in the [checks] section of w3proj.toml (disable = [...])" }, `Switched off by the project (w3proj.toml): ${disabledIds(config).join(", ")}`));
-        if (ran && !configBad) el.append(h("div.problems-melee", { title: "w3proj.toml [checks] melee: whether check_melee (w3proj check, the AI tools) holds the map to the melee rules. Auto: only when war3map.w3i's Melee flag is on." },
+        if (ran && !configBad) el.append(h("div.problems-melee", { title: MELEE_SETTING_HELP },
           h("span.muted", {}, "Melee checks: "),
           ...MELEE_SETTINGS.map((m) => h(`button.problem-fix${config.melee === m ? ".active" : ""}`, { disabled: config.melee === m, onclick: run(() => setMeleeSetting(m)) }, m === "auto" ? "Auto (Melee flag)" : m === "on" ? "Always" : "Never"))));
         if (ran && ignoreBad) el.append(h("div.view-empty.problems-failed", {}, `${ignoreBad}. Nothing is hidden, and ignoring is off until it is fixed.`));

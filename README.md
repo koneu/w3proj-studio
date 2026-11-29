@@ -660,7 +660,8 @@ check_melee runs by default only on maps with war3map.w3i's Melee flag (a map wi
 map"). `--only=problems` leaves it out, `--only=melee` forces it on any map, and `--melee on|off|auto` forces it on or
 off (`off` also with `--only=melee`; it wins over the manifest). The project can set this for good with `melee = "on" |
 "off" | "auto"` under `[checks]` in `w3proj.toml` (auto, the default, is the Melee flag as above; `--only=melee` and
-`--melee` win over it); the Problems view has the same three choices ("Melee checks"). It writes nothing: its backend refuses every write.
+`--melee` win over it). In auto mode only `w3proj check` follows the Melee flag: an explicit MCP `check_melee` still runs
+on any map unless `melee = "off"`. The Problems view has the same three choices ("Melee checks"). It writes nothing: its backend refuses every write.
 
 Checks can be switched off per project in a `[checks]` section of `w3proj.toml` (the Problems view and `w3proj check`
 both read it; Rust leaves it alone when it rewrites the manifest):

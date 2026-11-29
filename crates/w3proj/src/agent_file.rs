@@ -3,7 +3,9 @@
 //! unpack that makes a project (`project::write_files`, the top project only; a chapter map is no project of its own).
 //!
 //! It is written only when absent: a file the user edited or deleted-and-replaced is never touched, and sync, rebuild
-//! and pack never rewrite it. It is an ordinary tracked file of the project's root (not ignored). Pack reads only
+//! and pack never rewrite it. The one exception is `w3proj terrain split` / `merge` (`refresh`): they change what the
+//! text says about the terrain, so a file that is still exactly a generated text, of this version or an earlier one,
+//! becomes the new layout's text; any other file stays as it is. It is an ordinary tracked file of the project's root (not ignored). Pack reads only
 //! `map/` (and `maps/<chapter>/map/`), so it never goes into the map.
 //!
 //! Every command named in the text exists in the CLI (`crates/cli/tests/agent_file.rs` checks the text against
@@ -155,4 +157,56 @@ pub fn ensure(project: &Path, kind: Kind) -> Result<bool> {
     }
     write_atomic(&path, text(kind).as_bytes())?;
     Ok(true)
+}
+
+/// What `refresh` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// There is no `AGENTS.md`; nothing written.
+    Absent,
+    /// It was a generated text and now is the text of `kind`.
+    Updated,
+    /// It already is the text of `kind`.
+    Current,
+    /// It is not a generated text (edited, unreadable, not a file): left as it was.
+    Edited,
+}
+
+/// 64-bit FNV-1a, for the list of earlier generated texts.
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Hashes (`fnv`, line ends as `\n`) of the texts earlier versions generated, for Flat, Split and Campaign each.
+/// Add the old texts' hashes here whenever a template changes; never remove one.
+const EARLIER: [u64; 9] = [
+    0xb165_3f59_42a4_fe2d, 0xb096_5f45_d326_9d83, 0x5bd5_91e2_1111_df82, // a36f92c9: the first template
+    0xb713_3a70_b839_fc76, 0xb9d0_47cb_d84d_b080, 0x90b4_ed06_3252_3a67, // 1081399b: --replace-script named
+    0xf9ae_00f4_e438_5c24, 0xd1e3_9431_04fc_8d9e, 0xf7a5_3ea4_8121_6885, // 59499b68: objects, one file each
+];
+
+/// Whether `file`'s text is one the generator made, now or earlier.
+pub fn is_generated(file: &str) -> bool {
+    let file = file.replace("\r\n", "\n");
+    [Kind::Flat, Kind::Split, Kind::Campaign].iter().any(|k| text(*k) == file) || EARLIER.contains(&fnv(&file))
+}
+
+/// Makes an existing `AGENTS.md` the text of `kind` when it is still a generated text (the project's terrain layout
+/// changed). Absent, hand-edited or unreadable files are left alone.
+pub fn refresh(project: &Path, kind: Kind) -> Result<Refresh> {
+    let path = project.join(FILE);
+    if !there(&path)? {
+        return Ok(Refresh::Absent);
+    }
+    let Ok(bytes) = std::fs::read(&path) else { return Ok(Refresh::Edited) };
+    let Ok(old) = String::from_utf8(bytes) else { return Ok(Refresh::Edited) };
+    if !is_generated(&old) {
+        return Ok(Refresh::Edited);
+    }
+    let new = text(kind);
+    if old == new {
+        return Ok(Refresh::Current);
+    }
+    write_atomic(&path, new.as_bytes())?;
+    Ok(Refresh::Updated)
 }

@@ -1155,6 +1155,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("  removed {f}");
             }
             println!("terrain {what}: {} written, {} removed", r.written.len(), r.removed.len());
+            if let Some(note) = &r.note {
+                println!("note: {note}");
+            }
         }
         Cmd::Triggers { project, check: true, fix, json } => return triggers::run(&project, &fix, json, &extra),
         Cmd::Triggers { project, .. } => {
