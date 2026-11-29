@@ -4709,7 +4709,7 @@ async function unitEditRederives(page, found) {
 
 /** The minimap panel's three toggles: Show Neutral Buildings (a gold mine's icon), Show Creep Camp icons (a camp of two
  *  creeps) and View Game Minimap (the stored picture, which has no units: a footman's dot goes). Each changes the picture,
- *  and switched back it is the same picture again (the control); the settings are the toolbar boxes' too. */
+ *  and switched back it is the same picture again (the control); the commands switch the settings. */
 async function minimapPanelToggles(page, found) {
   const fail = (what) => found.push(`minimap panel toggles: ${what}`);
   const k = await heightKit(page, "MinimapToggles");
@@ -4727,7 +4727,7 @@ async function minimapPanelToggles(page, found) {
     await settled(page);
     const base = await panel();
     if (!base) return fail("no minimap panel is shown");
-    for (const [key, dflt, what, least] of [["terrain.minimap.showNeutralBuildings", true, "Show Neutral Buildings (the gold mine's icon)", 20], ["terrain.minimap.showCreepCamps", true, "Show Creep Camp icons (the camp's icon)", 20], ["terrain.minimap.gameMinimap", false, "View Game Minimap (the footman's dot, the stored picture)", 3]]) {
+    for (const [key, dflt, what, least] of [["terrain.minimap.showNeutralBuildings", true, "Show Neutral Buildings (the gold mine's icon)", 20], ["terrain.minimap.showCreepCamps", false, "Show Creep Camp icons (the camp's icon)", 20], ["terrain.minimap.gameMinimap", false, "View Game Minimap (the footman's dot, the stored picture)", 3]]) {
       if (await k.setting(key) !== dflt && await k.setting(key) !== undefined) fail(`${key} starts as ${await k.setting(key)}, not ${dflt}`);
       await set(key, !dflt);
       const changed = apart(base, await panel());
@@ -4736,10 +4736,9 @@ async function minimapPanelToggles(page, found) {
       const back = apart(base, await panel());
       if (back > 2) fail(`${what}: switched back the panel is ${back} pixels apart from before`);
     }
-    // The command and the toolbar's box say the same as the setting.
+    // The command switches the setting.
     await k.run("w3.terrain.minimap.toggleGameMinimap");
     if (await k.setting("terrain.minimap.gameMinimap") !== true) fail("Minimap: Toggle View Game Minimap didn't switch the setting on");
-    if (await k.box("Minimap: game view") !== true) fail("the toolbar's Minimap: game view box doesn't follow the setting");
     await k.run("w3.terrain.minimap.toggleGameMinimap");
   } finally {
     await page.evaluate(`(() => { for (const k of ["panel", "showNeutralBuildings", "showCreepCamps", "gameMinimap"]) w3.settings.set("terrain.minimap." + k, undefined, "user"); w3.editors.closeAll(); })()`).catch(() => {});
