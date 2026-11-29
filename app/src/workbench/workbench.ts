@@ -312,6 +312,10 @@ export class Workbench {
       const root = this.workspace.project()?.root ?? null;
       if (root === scannedRoot) return Promise.resolve();
       scannedRoot = root;
+      // Nothing is remembered until the new project's own side bar is back: closed, a change of the side bar isn't
+      // this project's, and the next open() names its root (project()) before it tells anyone (onDidChange) — a change
+      // landing in between (a late resize) would else be stored as the reopened project's own.
+      this.layoutRoot = null;
       if (!root) return Promise.resolve();
       // Counted as work, so settled() waits for the tabs to come back: until then nothing is remembered.
       return this.workspace.pending.track(openedProject(root));
