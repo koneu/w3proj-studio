@@ -75,6 +75,35 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   wheel's end (100000) the picture is all black. Studio: cameras.ts `stepFarClip`, `viewDepthRange`, the terrain view's
   `w3.terrain.camera.clipNearer` / `clipFarther` (Ctrl+Wheel Up / Down).
 
+- **The camera's mouse drags** (branch feat/we-mouse-parity, 2026-11-29, SD, camera-farz.w3m's opening view; `we-drive --drag-button 3 [--drag-mod ctrl|shift|ctrl+shift]`, the camera read back through Create Camera; spec
+  `tests/we-compare/camera-mouse.json`). File > Configure Controls doesn't open under Proton here (the click closes the
+  menu, no window), so the bindings were found by trying every button with every modifier. The right button alone pans,
+  with Ctrl it turns and tilts, with Shift it zooms, with Ctrl+Shift it moves the far clipping; Alt in any, the middle and
+  the left buttons leave the camera (the middle button pans nothing). Amounts by pixels, not time (120 px in 100 ms and in
+  1600 ms the same; more than about 75 px between two frames count 75: a 600 px drag in 400 ms at 10 frames a second
+  gave 300): pan 120 px right 170.92 across, 120 down 252.08 along at distance 3000 (0.0004748 and 0.0007002 of the
+  distance a pixel; 65.90 and 97.19 at 1156.63; the ground follows the pointer); Ctrl 120 px right the rotation -8.012
+  (0.0668 degrees a pixel), 120 down the angle of attack -11.816 (0.0985), no clamp (304 down to 91, 14.9 after 351);
+  Shift down zooms out about the camera target (it stays): the distance times 1 + 0.00035 a pixel per frame (3000 to 3128.26
+  by four frames of 30 px, 3260.47 by four of 60, 1206.02 to 1107.95 by four of -60), across nothing; Ctrl+Shift down
+  adds 0.00035 times the distance a pixel to the far clipping (126.0 per 120 px at 3000, 48.6 at 1156.63, at far 50000
+  and 12120 alike), up takes it away, across nothing. The view's size can't be varied from we-drive (the editor keeps its
+  window), so whether the amounts follow the view's size isn't known. Studio: viewmodes.ts `MOUSE_DRAG`, terrain-viewer
+  bindings (Right Button, Ctrl+, Shift+, Ctrl+Shift+), they are in the Keyboard Shortcuts editor. Differences: Studio
+  takes extra modifiers as the binding with fewer (Alt+Right pans, Ctrl+Alt+Right turns; the editor does nothing), and
+  stops the tilt short of straight down and level.
+- **Camera roll** (same branch; `we-drive --look x,y,distance,aoa,fov,rotation,roll`, flat.w3x, 0, -600 from 2000, roll
+  0, 30, 90, 180, 330): the preview turns the picture about the point the camera target shows at (row 325 of 844: the
+  zoom pivot), a positive roll turning the top toward the left; the start location's ring went (591.7, 149.6), (501.5,
+  173.8), (409.6, 323.9), (591.3, 500.4), (682.6, 174.4), a rigid turn within 3 px. Studio had the other sign and turned
+  about the view's middle; now `cameras.ts` `rollPoint` / `rollMatrix` (the finished picture turned), the ring at (501.7,
+  174.1), (413.5, 325.6), (677.4, 176.5) for 30, 90 and -30.
+- **The random object's question mark** (same branch; random-group-special.w3m, Cycle Random Groups - Next with auto cycle
+  off, view 0, 0 from 2000): the mark floats above every drawn line, a plain footman's included (Studio draws it above random
+  objects' only); above a footman its bottom stands 37 px over the unit's ground point, above an item 23; its height differs
+  with the drawn model (a flying creep carries it far higher). Studio's `QUESTION_LIFT` unit 190 gave 78 px, now 62; item 90
+  gave 1 to 7 px and stays unmeasured.
+
 - **Applying a camera object**: `--key m` (camera layer), `--click 1396,177` (the first camera in the palette's list,
   13 px per row), `--click 1476,119` (View Selected Camera). Three runs gave the same picture. `--look` does this:
   its cameras go into we-drive's copy of the map before the start (unpacked with the release CLI, war3map.w3c.json,

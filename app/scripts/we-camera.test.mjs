@@ -4,16 +4,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { studioLighting, WE_FIXED_HOUR } from "./we-camera.mjs";
-import { addLookCameras, fartherPark, lookName, PARK_NAMES, parkingLooks, parseLook, resolveLook, studioCamera, terrainCentre, terrainHead, WE_OPENING } from "./we-camera.mjs";
+import { addLookCameras, fartherPark, lookCamera, lookName, PARK_NAMES, parkingLooks, parseLook, resolveLook, studioCamera, terrainCentre, terrainHead, WE_OPENING } from "./we-camera.mjs";
 
 test("parseLook: the target, then distance, angle of attack, field of view and rotation; the rest the opening camera's", () => {
   assert.deepEqual(parseLook("100,-200"), { center: false, x: 100, y: -200, ...WE_OPENING });
-  assert.deepEqual(parseLook("1,2,2500,300,60,45"), { center: false, x: 1, y: 2, distance: 2500, aoa: 300, fov: 60, rotation: 45 });
+  assert.deepEqual(parseLook("1,2,2500,300,60,45"), { center: false, x: 1, y: 2, distance: 2500, aoa: 300, fov: 60, rotation: 45, roll: 0 });
+  assert.equal(parseLook("1,2,,,,,30").roll, 30, "the roll comes last");
+  assert.equal(lookCamera({ ...parseLook("1,2,,,,,30") }, 0, 3, false).roll, 30, "and goes into the camera object");
   assert.deepEqual(parseLook("center"), { center: true, x: null, y: null, ...WE_OPENING });
   assert.equal(parseLook("centre,1800").distance, 1800);
   assert.equal(parseLook("1,2,,,,0").rotation, 0, "an empty value keeps the default");
   assert.equal(parseLook("1,2,,,,0").distance, 3000);
-  for (const bad of ["1", "x,2", "1,2,3,4,5,6,7", "1,2,0", "1,2,-5", "middle"]) assert.throws(() => parseLook(bad), Error, bad);
+  for (const bad of ["1", "x,2", "1,2,3,4,5,6,7,8", "1,2,0", "1,2,-5", "middle"]) assert.throws(() => parseLook(bad), Error, bad);
 });
 
 test("the terrain's centre is offset + (corners - 1) * 64, from war3map.w3e.txt's head", () => {

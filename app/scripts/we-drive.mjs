@@ -80,7 +80,7 @@
 //                       --compare-ready lit (docs/testing/pictures.md, "Comparing pictures")
 //   --compare-ready-unlit  --wait-ready, then game view off and View > Lighting off: the pair of app-drive's
 //                       --compare-ready unlit
-//   --look SPEC         look through a camera: SPEC is x,y[,distance[,aoa[,fov[,rotation]]]] or center[,distance…]
+//   --look SPEC         look through a camera: SPEC is x,y[,distance[,aoa[,fov[,rotation[,roll]]]]] or center[,distance…]
 //                       (the terrain's centre); missing values are the editor's opening camera (3000, 304, 70, 90).
 //                       Every --look of the run becomes a camera object in we-drive's copy of the map before the
 //                       editor starts (unpacked with the release CLI, war3map.w3c.json changed, packed again; the
@@ -1822,7 +1822,7 @@ export class Session {
     try { studio = studioCamera(look); } catch { /* not fitted for this angle or field of view */ }
     const camera = studio && Object.entries(studio).map(([k, v]) => `${k}=${v}`).join(",");
     const selected = parked === null ? null : [this.parks[parked].x, this.parks[parked].y];
-    return { row: i, look: { x: look.x, y: look.y, distance: look.distance, aoa: look.aoa, fov: look.fov, rotation: look.rotation }, studioCamera: camera, selectedParkingCamera: selected, viewSettled: still.settled, settledMs: still.ms, changedShare: still.changed ?? null };
+    return { row: i, look: { x: look.x, y: look.y, distance: look.distance, aoa: look.aoa, fov: look.fov, rotation: look.rotation, roll: look.roll }, studioCamera: camera, selectedParkingCamera: selected, viewSettled: still.settled, settledMs: still.ms, changedShare: still.changed ?? null };
   }
 
   async close() {

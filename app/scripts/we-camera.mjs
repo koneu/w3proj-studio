@@ -2,7 +2,7 @@
 // view, its opening camera, the camera objects we-drive.mjs adds for `--look`, and the Studio camera app-drive.mjs
 // sets for `--camera we`. Plain functions (no game, no app): we-camera.test.mjs runs them in CI.
 //
-// A look is "x,y[,distance[,aoa[,fov[,rotation]]]]", or "center[,distance…]" for the terrain's centre; missing values
+// A look is "x,y[,distance[,aoa[,fov[,rotation[,roll]]]]]", or "center[,distance…]" for the terrain's centre; missing values
 // are the editor's opening camera.
 
 /** The editor's terrain view in we-drive's display (docs/testing/editor-tooling.md, "Layout"). */
@@ -27,7 +27,7 @@ export function studioLighting(mode) {
 }
 
 /** The camera the editor opens a map with, at the terrain's centre (docs/testing/cameras-and-views.md, "The default camera"). */
-export const WE_OPENING = Object.freeze({ distance: 3000, aoa: 304, fov: 70, rotation: 90 });
+export const WE_OPENING = Object.freeze({ distance: 3000, aoa: 304, fov: 70, rotation: 90, roll: 0 });
 
 /**
  * Studio's camera for the editor's view of angle of attack 304 and field of view 70, fitted from a 256 grid of marked
@@ -36,7 +36,7 @@ export const WE_OPENING = Object.freeze({ distance: 3000, aoa: 304, fov: 70, rot
  */
 const FIT = Object.freeze({ aoa: 304, fov: 70, shift: 298 / 3000, scale: 2738 / 3000, pitch: 57.2, fovStudio: 41.06 });
 
-const names = ["distance", "aoa", "fov", "rotation"];
+const names = ["distance", "aoa", "fov", "rotation", "roll"];
 
 /** Parses a look; throws on anything else (an unknown word, a value that isn't a number, too many values). */
 export function parseLook(spec) {
@@ -47,7 +47,7 @@ export function parseLook(spec) {
     look.center = true;
     rest = parts.slice(1);
   } else {
-    if (parts.length < 2) throw new Error(`a look is x,y[,distance[,aoa[,fov[,rotation]]]] or center[,distance…], not "${spec}"`);
+    if (parts.length < 2) throw new Error(`a look is x,y[,distance[,aoa[,fov[,rotation[,roll]]]]] or center[,distance…], not "${spec}"`);
     [look.x, look.y] = parts.slice(0, 2).map((p) => number(p, spec));
     rest = parts.slice(2);
   }
@@ -135,7 +135,7 @@ export function fartherPark(look, parks) {
 export function lookCamera(look, i, version, localAngles, name = lookName(i)) {
   const c = {
     targetX: look.x, targetY: look.y, zOffset: 0, rotation: look.rotation, angleOfAttack: look.aoa,
-    distance: look.distance, roll: 0, fieldOfView: look.fov, farZ: 5000, nearZ: 100,
+    distance: look.distance, roll: look.roll ?? 0, fieldOfView: look.fov, farZ: 5000, nearZ: 100,
   };
   if (version >= 3 || localAngles) Object.assign(c, { localPitch: 0, localYaw: 0, localRoll: 0 });
   if (version >= 3) Object.assign(c, { dofDistance: 0, dofScale: 0, posAbsoluteZ: 0 });
