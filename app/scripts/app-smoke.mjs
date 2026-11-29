@@ -9733,6 +9733,128 @@ async function checkpointsView(page, found) {
   }
 }
 
+/** Enable and Disable in the Extensions view (w3.extensions.installed) apply at once, without a reload, as in VS Code:
+ *  Checkpoints' container, view, commands, MCP tools and settings go and come back (its settings' values stay); the
+ *  question names the dependents and open editors, and Cancel there changes nothing. */
+async function extensionsLive(page, found) {
+  const fail = (what) => found.push(`extensions live: ${what}`);
+  const ID = "w3.checkpoints";
+  let k;
+  try {
+    k = await heightKit(page, "ExtensionsLive");
+    // A reload would wipe this mark.
+    await page.evaluate(`window.__extLiveMark = 1`);
+    await page.evaluate(`w3.settings.set("checkpoints.keep", 7)`);
+    const state = () => page.evaluate(`(() => {
+      const e = w3Workbench.host.extensions.find((x) => x.manifest.id === ${lit(ID)});
+      return {
+        noReload: window.__extLiveMark === 1,
+        disabled: e.disabled,
+        active: e.active,
+        container: [...document.querySelectorAll(".activitybar button.activity")].some((b) => b.title === "Checkpoints"),
+        command: w3Workbench.commands.all().some((c) => c.id === "w3.checkpoints.create"),
+        handler: w3Workbench.commands.registered("w3.checkpoints.create"),
+        tool: w3.mcp.list().some((t) => t.name === "list_checkpoints"),
+        setting: w3.settings.declared().some((s) => s.key === "checkpoints.keep"),
+        keep: w3.settings.get("checkpoints.keep"),
+        listed: w3.settings.get("extensions.disabled", []).includes(${lit(ID)}),
+      };
+    })()`);
+    const callTool = () => page.evaluate(`w3.mcp.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_checkpoints", arguments: {} } })).then((r) => JSON.parse(r).result)`);
+    const sidebarTitle = () => page.evaluate(`document.querySelector(".sidebar .sidebar-title")?.textContent ?? ""`);
+    const viewShown = () => page.evaluate(`[...document.querySelectorAll(".sidebar .view-title")].some((t) => t.textContent === "CHECKPOINTS")`);
+    const gone = async (how) => {
+      const s = await state();
+      const left = Object.entries({ container: s.container, command: s.command, handler: s.handler, tool: s.tool, setting: s.setting, active: s.active }).filter(([, v]) => v).map(([n]) => n);
+      if (!s.disabled || left.length) fail(`${how}: still there: ${left.join(", ") || "not disabled"} (${lit(s)})`);
+      if (!s.noReload) fail(`${how}: the window reloaded`);
+      if (!s.listed) fail(`${how}: extensions.disabled doesn't list it`);
+      if (s.keep !== 7) fail(`${how}: the hidden setting's value is ${lit(s.keep)}, not the 7 set`);
+      const r = await callTool();
+      if (!r?.isError || !/no tool/i.test(r.content?.[0]?.text ?? "")) fail(`${how}: list_checkpoints still answers: ${lit(r).slice(0, 200)}`);
+    };
+    const back = async (how) => {
+      await until(`${how}: active again`, async () => (await state()).active, 20000).catch(() => {});
+      const s = await state();
+      const missing = Object.entries({ container: s.container, command: s.command, handler: s.handler, tool: s.tool, setting: s.setting, active: s.active }).filter(([, v]) => !v).map(([n]) => n);
+      if (s.disabled || missing.length) fail(`${how}: missing: ${missing.join(", ") || "still disabled"} (${lit(s)})`);
+      if (!s.noReload) fail(`${how}: the window reloaded`);
+      if (s.listed) fail(`${how}: extensions.disabled still lists it`);
+      const r = await callTool();
+      if (r?.isError) fail(`${how}: list_checkpoints answers with an error: ${lit(r).slice(0, 200)}`);
+    };
+    const button = (label) => page.evaluate(`(() => {
+      const item = [...document.querySelectorAll(".ext-item")].find((i) => i.querySelector(".ext-id")?.textContent === ${lit(ID)});
+      const b = [...(item?.querySelectorAll(".ext-actions button") ?? [])].find((x) => x.textContent === ${lit(label)});
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`);
+
+    // ---- 1. Disabled while its container shows: the side bar moves on ----
+    await back("at the start");
+    await page.evaluate(`w3.views.show("checkpoints")`);
+    await until("the Checkpoints view", viewShown, 10000).catch(() => fail("the Checkpoints view doesn't show"));
+    const r1 = await page.evaluate(`w3.extensions.setEnabled(${lit(ID)}, false)`);
+    if (r1.result !== "done" || r1.changed.join() !== ID) fail(`disabling said ${lit(r1)}`);
+    await gone("disabled by the API");
+    if (await viewShown()) fail("the Checkpoints view is still in the side bar");
+    if (/CHECKPOINTS/.test(await sidebarTitle())) fail(`the side bar still shows ${await sidebarTitle()}`);
+
+    // ---- 2. The Extensions view's buttons, both ways ----
+    await page.evaluate(`w3.views.show("extensions")`);
+    await until("the Enable button", () => button("Enable"), 10000).catch(() => fail("the Extensions view has no Enable button for Checkpoints"));
+    await back("enabled in the Extensions view");
+    await page.evaluate(`w3.views.show("checkpoints")`);
+    await until("the Checkpoints view back", viewShown, 10000).catch(() => fail("the Checkpoints view doesn't show after Enable"));
+    await page.evaluate(`w3.views.show("extensions")`);
+    await until("the Disable button", () => button("Disable"), 10000).catch(() => fail("the Extensions view has no Disable button for Checkpoints"));
+    await until("disabled", async () => (await state()).disabled, 10000).catch(() => {});
+    await gone("disabled in the Extensions view");
+    const row = await page.evaluate(`[...document.querySelectorAll(".ext-item")].find((i) => i.querySelector(".ext-id")?.textContent === ${lit(ID)})?.textContent ?? ""`);
+    if (/after reload/.test(row)) fail(`the row still says it applies after a reload: ${row}`);
+    await until("the Enable button again", () => button("Enable"), 10000).catch(() => fail("no Enable button after Disable"));
+    await back("enabled again");
+
+    // ---- 3. The question: dependents named, Cancel changes nothing ----
+    await page.evaluate(`(() => { const n = w3Workbench.notifications; n.__show ??= n.show; window.__asked = []; n.show = async (sev, m, actions) => { window.__asked.push(m); return window.__answer; }; })()`);
+    await page.evaluate(`window.__answer = "Cancel"`);
+    const r3 = await page.evaluate(`w3.extensions.setEnabled("w3.mapProject", false)`);
+    const asked3 = await page.evaluate(`window.__asked`);
+    if (r3.result !== "cancelled") fail(`Cancel on disabling Map Project gave ${lit(r3)}`);
+    if (!asked3.some((m) => /Checkpoints/.test(m) && /disabled too/.test(m))) fail(`the question doesn't name Checkpoints as a dependent: ${lit(asked3)}`);
+    if ((await page.evaluate(`w3Workbench.host.extensions.find((x) => x.manifest.id === "w3.mapProject").disabled`)) || (await state()).disabled) fail("Cancel disabled something");
+
+    // ---- 4. Open editors: asked about, closed with it, the others stay ----
+    await page.evaluate(`w3.editors.open("map/war3map.j", "w3.hexViewer")`);
+    const hexOpen = () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.providerId === "w3.hexViewer")`);
+    const terrainOpen = () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.providerId === "w3.terrainViewer")`);
+    await until("the binary viewer", hexOpen, 10000).catch(() => fail("the binary viewer didn't open"));
+    await page.evaluate(`window.__asked = []`);
+    const r4 = await page.evaluate(`w3.extensions.setEnabled("w3.hexViewer", false)`);
+    if (r4.result !== "cancelled" || !(await hexOpen())) fail(`Cancel with an open binary viewer gave ${lit(r4)}, tab ${(await hexOpen()) ? "open" : "closed"}`);
+    if (!(await page.evaluate(`window.__asked`)).some((m) => /open editor/.test(m))) fail(`the question doesn't name the open editor: ${lit(await page.evaluate(`window.__asked`))}`);
+    await page.evaluate(`window.__answer = "Disable"`);
+    const r5 = await page.evaluate(`w3.extensions.setEnabled("w3.hexViewer", false)`);
+    if (r5.result !== "done" || (await hexOpen())) fail(`Disable with an open binary viewer gave ${lit(r5)}, tab ${(await hexOpen()) ? "still open" : "closed"}`);
+    if (!(await terrainOpen())) fail("the terrain editor closed with the binary viewer");
+    const refused = await page.evaluate(`w3.editors.open("map/war3map.j", "w3.hexViewer").then(() => null, (e) => String(e))`);
+    if (!refused) fail("the disabled binary viewer still opens a file");
+    await page.evaluate(`w3.extensions.setEnabled("w3.hexViewer", true)`);
+    const reopened = await page.evaluate(`w3.editors.open("map/war3map.j", "w3.hexViewer").then(() => null, (e) => String(e))`);
+    if (reopened || !(await hexOpen())) fail(`the binary viewer enabled again doesn't open the file: ${reopened}`);
+  } catch (e) {
+    fail(e.message);
+  } finally {
+    await page.evaluate(`(() => { const n = w3Workbench.notifications; if (n.__show) { n.show = n.__show; delete n.__show; } })()`).catch(() => {});
+    for (const id of [ID, "w3.hexViewer", "w3.mapProject"]) await page.evaluate(`w3Workbench.setExtensionEnabled(${lit(id)}, true, { ask: false })`).catch(() => {});
+    await page.evaluate(`w3.settings.set("checkpoints.keep", undefined)`).catch(() => {});
+    await restoreWindow(page);
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await k?.reset().catch(() => {});
+  }
+}
+
 /** Tab and Shift+Tab in a CodeMirror editor (the plain-text one) indent and unindent the line, sent as real key events
  *  into the webview. CodeMirror names an event with w3c-keyname, which goes by keyCode for key "Unidentified" (WebKitGTK's
  *  Shift+Tab; libkeys.test.ts covers that headlessly): this is the real webview. The check compares the line's leading
@@ -22491,6 +22613,7 @@ async function run() {
         editorUndoStacks,
         explorerDrag,
         explorerRealFiles,
+        extensionsLive,
         fastGameTransfer,
         flatProjectOpens,
         floatingDoodads,
@@ -22859,6 +22982,7 @@ const CHECKS = [
   [shadowLeftOut, "shadow left out"],
   [dataSafety, "data safety"],
   [checkpointsView, "checkpoints view"],
+  [extensionsLive, "extensions live"],
   [unreadableChapter, "unreadable chapter"],
   [truncatedChapter, "truncated chapter"],
   [pathingImport, "pathing import"],
