@@ -78,6 +78,7 @@ import { addStartLocations, doodadLightsOf, groundUnits, lightless, settlePlaced
 import { editorUnitsVersion, UPGRADED_UNITS_VERSIONS } from "../../lib/terrain/unitsversion";
 import { editorDooVersion, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../../lib/terrain/dooversion";
 import { meleeAfterSave, meleeFiles, MINES, readMeleeFacts, savedMelee, startsPastPlayable, startSurroundings, surroundingsFrom, validStartPlace, type StartSurroundings } from "../../lib/terrain/meleesave";
+import { newAudio } from "../../lib/audio/mute";
 import { jsonPathOf, mapStrings, readMapDoc, readMapDocStrict, requireProject, stringNumbersTaken, terrainFacts } from "../../lib/formats/mapdoc";
 import { addLocaleStrings, isLocaleWts } from "../../lib/formats/localewts";
 import { readWts, StringTable, writeWts } from "../../lib/formats/wts";
@@ -2469,7 +2470,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const bytes = await w3.game.read(file.replace(/\//g, "\\"), { shared: true });
           const ext = (/\.(\w+)$/.exec(file)?.[1] ?? "").toLowerCase();
           const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac" }));
-          return { audio: new Audio(url), dispose: () => URL.revokeObjectURL(url) };
+          return { audio: newAudio(url), dispose: () => URL.revokeObjectURL(url) };
         });
         const syncWeatherSound = () => {
           const front = !disposed && !document.hidden && canvas.clientWidth > 0;

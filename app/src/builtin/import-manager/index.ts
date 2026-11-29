@@ -31,6 +31,7 @@ import { restoreScroll } from "../../lib/scrollrestore";
 import { readMapDocStrict } from "../../lib/formats/mapdoc";
 import { addImport, describeImports, emptyImports, importTarget, removeImport, type ToolImportsDoc } from "./tools";
 import { cleanedList, cleanupIsEmpty, cleanupSummary, entriesWithoutFile, entryGameNames, importCleanup, type ImportCleanup } from "../../lib/importcleanup";
+import { newAudio } from "../../lib/audio/mute";
 
 /** The import list: the map's, or in a campaign project the campaign's. */
 const lists = (campaign: boolean) => {
@@ -1050,7 +1051,7 @@ class ImportView {
       void this.run("Play", async () => {
         const bytes = await this.w3.workspace.readBytes(file);
         const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
-        const audio = new Audio(url);
+        const audio = newAudio(url);
         audio.onended = () => URL.revokeObjectURL(url);
         await audio.play();
       });

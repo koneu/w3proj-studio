@@ -11,6 +11,7 @@ import { SOUND_INFO } from "../../lib/script/jass";
 import { h } from "../../workbench/dom";
 import { findListed, folderTree, foldersOf, inFolder, labelFiles, mapSoundTables, pickVariation, storedSound, type Folder } from "./browse";
 import { readImported } from "../../lib/imports";
+import { newAudio } from "../../lib/audio/mute";
 
 const MAX_ROWS = 300;
 export type FileKind = "model" | "image";
@@ -135,7 +136,7 @@ export function soundPlayer(w3: W3Api, random: () => number = Math.random) {
     const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
     const type = ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac";
     url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
-    audio = new Audio(url);
+    audio = newAudio(url);
     await audio.play();
   };
   return { play, stop };

@@ -45,7 +45,7 @@ const work = join(app, "..", "target", "demo-check-profile");
 rmSync(work, { recursive: true, force: true });
 mkdirSync(work, { recursive: true });
 mkdirSync(shots, { recursive: true });
-const browser = spawn(findBrowser(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${work}`, "--no-first-run", "--disable-extensions", "--window-size=1400,900", "about:blank"], { stdio: "ignore" });
+const browser = spawn(findBrowser(), ["--headless=new", "--mute-audio", "--remote-debugging-port=0", `--user-data-dir=${work}`, "--no-first-run", "--disable-extensions", "--window-size=1400,900", "about:blank"], { stdio: "ignore" });
 const limit = setTimeout(() => { console.error("FAIL demo-check took over 120 s"); browser.kill("SIGKILL"); process.exit(1); }, 120_000);
 const found = [];
 try {

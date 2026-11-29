@@ -35,6 +35,7 @@ import {
   findLabel, isUnset, labelNamed, labelValue, type LabelSetting, labelIndex, logicalPath, newSound, soundName, IMPORTED, LOOPING, MUSIC, SOUND_EXTENSIONS, STOP_OUT_OF_RANGE, THREE_D, UNSET,
   sortSounds, stepVolume, type Sound, type SoundLabel,
 } from "./sounds";
+import { newAudio } from "../../lib/audio/mute";
 
 const RAW = "map/war3map.w3s", FILE = `${RAW}.json`, WTS = "map/war3map.wts";
 const SOUND_INFO = ["AbilitySounds", "AmbienceSounds", "AnimSounds", "CinematicSounds", "DialogSounds", "DialogueCreepsBase", "DialogueDemonBase",
@@ -95,7 +96,7 @@ async function playSoundFile(w3: W3Api, path: string, game: GameSounds | null, m
   const ext = (/\.(\w+)$/.exec(path)?.[1] ?? "").toLowerCase();
   const type = ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac";
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
-  const audio = new Audio(url);
+  const audio = newAudio(url);
   audio.volume = previewVolume[music ? "music" : "sound"];
   void audio.play().catch((e) => w3.window.showWarning(`Can't play ${path}: ${errorText(e)}`));
   return { audio, url };

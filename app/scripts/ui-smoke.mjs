@@ -107,6 +107,7 @@ async function run() {
   const server = await serve();
   const browser = spawn(findEdge(), [
     "--headless=new",
+    "--mute-audio",
     "--remote-debugging-port=0",
     `--user-data-dir=${profile}`,
     "--no-first-run",

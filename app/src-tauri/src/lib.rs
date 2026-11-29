@@ -1117,6 +1117,16 @@ fn world_editor_hook_command(hook: &Path, map: &str) -> Command {
     cmd
 }
 
+/// Whether the app's sound is muted for this run (`W3PROJ_MUTE` set to anything but empty or 0): the tests start it so.
+fn mute_flag(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+#[tauri::command]
+fn audio_muted() -> bool {
+    mute_flag(std::env::var_os("W3PROJ_MUTE"))
+}
+
 /// Opens a map in the World Editor and watches it. Every time the editor
 /// saves, `w3://map-saved` is emitted so the UI can sync the project.
 #[tauri::command]
@@ -1357,6 +1367,7 @@ pub fn run() {
     let on_exit = in_order_thread.clone();
     let handler: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Arc::new(tauri::generate_handler![
             project_open,
+            audio_muted,
             path_normalize,
             fs_stat,
             fs_stat_hashed,
@@ -1987,6 +1998,18 @@ mod shown_text_tests {
         assert_eq!(text, "a\u{10ffd6}\u{10ffd0}\n");
         assert_eq!(w3proj::lossless::encode(&text), gbk);
         assert_eq!(shown_text(b"plain".to_vec(), false).unwrap(), "plain");
+    }
+}
+
+#[cfg(test)]
+mod mute_flag_tests {
+    use super::mute_flag;
+    #[test]
+    fn only_a_real_value_mutes() {
+        assert!(mute_flag(Some("1".into())));
+        assert!(!mute_flag(None));
+        assert!(!mute_flag(Some("".into())));
+        assert!(!mute_flag(Some("0".into())));
     }
 }
 

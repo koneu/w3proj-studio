@@ -269,7 +269,7 @@ export async function launch(exe, env = {}, attempt = 1) {
   const { WAYLAND_DISPLAY: _wayland, DISPLAY: _display, XAUTHORITY: _xauth, ...inherited } = process.env;
   if (env.DISPLAY || env.WAYLAND_DISPLAY) throw new Error("webdriver: refusing an explicit DISPLAY/WAYLAND_DISPLAY: the app runs on its own Xvfb only");
   const driver = spawn("xvfb-run", ["-a", "-s", "-screen 0 1600x1000x24", "tauri-driver", "--port", String(port), "--native-port", String(nativePort)], {
-    stdio: ["ignore", "ignore", "pipe"], detached: true, env: { ...inherited, ...env },
+    stdio: ["ignore", "ignore", "pipe"], detached: true, env: { W3PROJ_MUTE: "1", ...inherited, ...env },
   });
   let stderr = "";
   driver.stderr.on("data", (d) => { stderr = (stderr + d).slice(-4000); });

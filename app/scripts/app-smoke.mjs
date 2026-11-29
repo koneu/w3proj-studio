@@ -1137,6 +1137,10 @@ async function mcpStartMove(page, found) {
 async function atmosphereTools(page, found) {
   try {
   const fail = (what) => found.push(`sky and weather tools: ${what}`);
+  // A smoke run is silent (W3PROJ_MUTE, lib/audio/mute.ts): the weather's ambient sound, the sound previews and every
+  // other element the app makes are muted, and still play. The weather sound's own list (`playing()`) is a unit test.
+  const audio = await page.evaluate(`(async () => { await window.w3Audio.ready; const a = window.w3Audio.make("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="); return { flag: window.w3Audio.muted(), made: a.muted, live: window.w3Audio.live().filter((x) => !x.muted).length }; })()`);
+  if (!audio.flag || !audio.made || audio.live) fail(`the smoke app isn't muted: ${JSON.stringify(audio)}`);
   const tool = mcpTool(page);
   const folder = join(work, "atmosphere");
   mkdirSync(folder, { recursive: true });
@@ -23260,13 +23264,13 @@ async function run() {
   const triggerData = join(repo, "tests", "fixtures", "TriggerData.txt");
   // --only=worldEditorReal: "Open in World Editor" starts we-launch.mjs (the real editor in we-drive's sandbox) through a
   // wrapper; the game's own TriggerData then, as for a user (the map goes to the real editor and comes back).
-  let appEnv = { W3PROJ_TRIGGERDATA: triggerData, ...configEnv };
+  let appEnv = { W3PROJ_MUTE: process.env.W3PROJ_MUTE ?? "1", W3PROJ_TRIGGERDATA: triggerData, ...configEnv };
   if (REAL_WE && LINUX) {
     mkdirSync(WE_REAL.dir, { recursive: true });
     const sq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
     writeFileSync(WE_REAL.wrapper, `#!/bin/sh\nexec ${sq(process.execPath)} ${sq(WE_REAL.launcher)} --slot 0 --mode sd --ctl ${sq(WE_REAL.ctl)} --work ${sq(join(WE_REAL.dir, "we"))} -- "$@"\n`);
     chmodSync(WE_REAL.wrapper, 0o755);
-    appEnv = { W3PROJ_WE_LAUNCH: WE_REAL.wrapper, ...configEnv };
+    appEnv = { W3PROJ_MUTE: process.env.W3PROJ_MUTE ?? "1", W3PROJ_WE_LAUNCH: WE_REAL.wrapper, ...configEnv };
   }
   // Windows: the app's WebView2 over the DevTools Protocol. Linux: WebKitGTK over WebDriver (webdriver.mjs),
   // which gives a page that takes the same calls.
@@ -23284,7 +23288,7 @@ async function run() {
         const port = await freePort();
         const child = spawn(exe, [], {
           stdio: "ignore",
-          env: { ...process.env, W3PROJ_TRIGGERDATA: triggerData, ...configEnv, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: join(work, "webview") },
+          env: { ...process.env, W3PROJ_MUTE: process.env.W3PROJ_MUTE ?? "1", W3PROJ_TRIGGERDATA: triggerData, ...configEnv, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: join(work, "webview") },
         });
         let code = null;
         child.on("exit", (c) => { code = c ?? -1; });
