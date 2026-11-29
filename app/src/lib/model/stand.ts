@@ -11,13 +11,22 @@ const wordsOf = (name: string) => name.toLowerCase().split(/[^a-z0-9]+/).filter(
 export const parseAnimProps = (value: string): string[] =>
   [...new Set(value.split(",").map((p) => p.trim().toLowerCase().replace(/^alternateex$/, "alternate")).filter(Boolean))];
 
-/** The first Stand animation with the wanted look and no other look; a look can also be in an
- *  "Attack Stand Ready First". Without the look, the plainest Stand; else the model's first animation. */
-export function standSequence<S extends { name: string }>(sequences: readonly S[], props: readonly string[] = []): S | undefined {
+/** The Stand animations of a look that are variants of the first: the same words but for a number (Stand, Stand - 2,
+ *  Stand 3), which the game takes in turns so that units standing together don't move alike. "Stand Ready" or
+ *  "Stand Hit" next to a "Stand" are other poses, not variants. */
+export function standSequences<S extends { name: string }>(sequences: readonly S[], props: readonly string[] = []): S[] {
   const anywhere = sequences.filter((s) => wordsOf(s.name).includes("stand"));
   const leading = anywhere.filter((s) => wordsOf(s.name)[0] === "stand");
   const fits = (list: S[]) => list.filter((s) => props.every((p) => wordsOf(s.name).includes(p)));
   const looks = (s: S) => wordsOf(s.name).filter((w) => LOOKS.has(w) && !props.includes(w)).length;
   const pool = [fits(leading), fits(anywhere), leading, anywhere].find((l) => l.length) ?? [];
-  return pool.reduce<S | undefined>((best, s) => (best === undefined || looks(s) < looks(best) ? s : best), undefined) ?? sequences[0];
+  if (!pool.length) return sequences.length ? [sequences[0]] : [];
+  const first = pool.reduce((best, s) => (looks(s) < looks(best) ? s : best));
+  const shape = (s: S) => wordsOf(s.name).filter((w) => !/^\d+$/.test(w)).join(" ");
+  return [first, ...pool.filter((s) => s !== first && shape(s) === shape(first))];
+}
+
+/** The first of the Stand animations of a look: how a placed object stands without a variant of its own. */
+export function standSequence<S extends { name: string }>(sequences: readonly S[], props: readonly string[] = []): S | undefined {
+  return standSequences(sequences, props)[0];
 }

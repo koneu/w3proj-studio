@@ -5,7 +5,7 @@
 import { fogColorForBlend, FOG_FS, FOG_VS, setFog, type Fog } from "./fog";
 import type { DecodedImage } from "../image/index";
 import { createTexture, emissiveSlot, isOpaqueTexture } from "./gltexture";
-import { standSequence } from "./stand";
+import { standSequences } from "./stand";
 import type { Extent, Model, TextureAnim, Track } from "./mdx";
 import { ParticleInstance, ParticleRenderer } from "./particles";
 import type { SceneLight } from "./dnclight";
@@ -284,17 +284,25 @@ export function poseStill(model: Model, seqStart: number, seqEnd: number): boole
   return true;
 }
 
-/** standClock's Stand animation per model (its sequence list) and look (the props joined). */
-const standChoices = new WeakMap<Model["sequences"], Map<string, Model["sequences"][number] | undefined>>();
+/** standClock's Stand animations per model (its sequence list) and look (the props joined). */
+const standChoices = new WeakMap<Model["sequences"], Map<string, Model["sequences"]>>();
 
-/** The start of the Stand animation of a look (see ./stand): how placed objects stand. */
-export function standClock(model: Model, props: readonly string[] = []): Clock {
+/** The Stand animations of a look (see ./stand), chosen once per model and look. */
+export function standChoice(model: Model, props: readonly string[] = []): Model["sequences"] {
   // Asked for every animated model each frame: the choice (words of every animation name) is made once per look.
   let looks = standChoices.get(model.sequences);
   if (!looks) standChoices.set(model.sequences, (looks = new Map()));
   const look = props.join(",");
-  let stand = looks.get(look);
-  if (stand === undefined && !looks.has(look)) looks.set(look, (stand = standSequence(model.sequences, props)));
+  let stands = looks.get(look);
+  if (!stands) looks.set(look, (stands = standSequences(model.sequences, props)));
+  return stands;
+}
+
+/** The start of the Stand animation of a look (see ./stand): how placed objects stand. `variant` picks among the
+ *  model's Stand, Stand 2, … (any whole number: it wraps). */
+export function standClock(model: Model, props: readonly string[] = [], variant = 0): Clock {
+  const stands = standChoice(model, props);
+  const stand = stands[stands.length ? ((Math.trunc(variant) % stands.length) + stands.length) % stands.length : 0];
   return { frame: stand?.start ?? 0, seqStart: stand?.start ?? 0, seqEnd: stand?.end ?? 0, time: 0 };
 }
 
@@ -782,6 +790,10 @@ export class ModelGpu {
   readonly stats: Stats;
   /** The look it stands in (the unit's Animprops): models with one are loaded once per look. */
   props: readonly string[] = [];
+  /** Which of the model's Stand animations it stands in, and how far into it (0-1 of its length) the clock starts:
+   *  placed instances are spread over several of these (terrain-viewer/animvariety). */
+  variant = 0;
+  phase = 0;
   private sh: Shared;
   private geosets: GpuGeoset[] = [];
   private boneTex: WebGLTexture;
