@@ -27,7 +27,7 @@ import { fitsSnapped, insetBy, strictlyInside, pasteSkipText, scaledNudge, water
 import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
 import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, regionColors, nextGrid, toggleGrid, viewOfBox, viewOfMap, type Box, type GridSize, type RegionBox } from "./viewcmds";
-import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet } from "./viewmodes";
+import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
@@ -2216,6 +2216,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const partialBadge = h("div.terrain-partial-badge", { hidden: !openState?.partial }, openState?.partial ? `${openSummary(openState)} · the dimmed strip is read-only` : "");
         /** Set with the View commands (below): draws the view again after a setting it depends on changed. */
         let viewChanged = () => {};
+        /** Set with Light Ranges (below): the rings again at the lights' moment; the timer calls it. */
+        let lightsPulseTick = () => {};
+        const lightsPulseTimer = setInterval(() => lightsPulseTick(), 100);
         /** Set with the View commands (below): the Camera Bounds line again, after the bounds or the choice changed. */
         let showCameraBounds = (_again?: boolean) => {};
         /** Set with the View commands (below): the subterrain overlay again, after the choice changed or edits. */
@@ -6223,28 +6226,37 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** Light Ranges: a ring round every light of the placed objects shown, as far as it reaches. Made again when
          *  the objects or their places change (lightsKey). */
         let lightsKey = "";
+        /** Whether a light shown has an intensity that animates: its ring pulses (the timer below redraws them). */
+        let lightsPulse = false;
         const showLightRanges = () => {
-          const rings: { x: number; y: number; r: number; rgb: [number, number, number] }[] = [];
+          const rings: RangeRing[] = [];
           const mode = artMode();
+          lightsPulse = false;
           if (shown.lightRanges) {
             for (const b of renderer.batches) {
               const lights = b.gpu.model.lights;
               if (!lights?.length || (b.group !== "doodads" && b.group !== "units") || !renderer.batchShown(b)) continue;
               const pivots = b.gpu.model.pivots;
+              // One moment for the model's instances: the ring follows the light's own intensity track.
+              const moment = renderer.standMoment(b.gpu);
               for (const inst of b.instances) {
                 for (const l of lights) {
-                  const id = l.node.objectId;
-                  rings.push(...lightRings(inst.world, [pivots[id * 3] ?? 0, pivots[id * 3 + 1] ?? 0, pivots[id * 3 + 2] ?? 0], l, mode));
+                  const id = l.node.objectId, at = [pivots[id * 3] ?? 0, pivots[id * 3 + 1] ?? 0, pivots[id * 3 + 2] ?? 0];
+                  if ((l.intensityTrack?.times.length ?? 0) > 1) lightsPulse = true;
+                  rings.push(...lightRings(inst.world, at, l, mode, moment), ...lightDisc(inst.world, at, mode));
                 }
               }
             }
           }
-          const key = rings.map((r) => `${r.x.toFixed(1)},${r.y.toFixed(1)},${r.r.toFixed(1)},${r.rgb.join(",")}`).join(";");
+          const key = rings.map((r) => `${r.x.toFixed(1)},${r.y.toFixed(1)},${r.z?.toFixed(1) ?? ""},${r.r.toFixed(1)},${r.rgb.join(",")}`).join(";");
           if (key === lightsKey) return;
           lightsKey = key;
           renderer.setRings("lights", rings);
           redraw();
         };
+        // Pulsing rings: while a light with an animated intensity is shown, ten times a second (not while the page or
+        // the view is hidden, or objects stand still) the rings are made again; one that didn't change isn't redrawn.
+        lightsPulseTick = () => { if (lightsPulse && shown.lightRanges && !document.hidden && canvas.clientWidth > 0 && w3.settings.get<boolean>("terrain.animate", true) !== false) showLightRanges(); };
         /** Info Display: a ring round every placed unit that drops items, while units and Info Display are shown. Made
          *  again when the units or their places change (dropsKey). */
         let dropsKey = "";
@@ -6575,7 +6587,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 layerToggle("Naval pathing", "Where ships can't sail: light red over land, brown past the playable map; water clear, shallow or deep", "naval", "w3.terrain.toggleNavalPathing"),
                 layerToggle("Regions", "The map's regions, in their colours", "regions", "w3.terrain.toggleRegions"),
                 layerToggle("Camera objects", "The map's cameras: a camera with an arrow to its target", "cameras", "w3.terrain.toggleCameraObjects"),
-                layerToggle("Light ranges", "How far the lights of placed objects reach: a ring in each light's colour, wider the brighter it is, as the World Editor draws it", "lightRanges", "w3.terrain.toggleLightRanges"),
+                layerToggle("Light ranges", "How far the lights of placed objects reach: a ring in each light's colour, wider the brighter it is (pulsing with an animated light), and a green disc at the light, as the World Editor draws it", "lightRanges", "w3.terrain.toggleLightRanges"),
                 layerToggle("Camera bounds", "Camera Bounds: a line round the map's camera bounds, where the game's camera can go", "cameraBounds", "w3.terrain.toggleCameraBounds"),
                 layerToggle("Info", "Info Display: the start locations, and a white ring round each unit that drops items", "info", "w3.terrain.toggleInfoDisplay"),
                 layerToggle("Acquire ranges", "How far each creep acquires targets, which is where it wakes up and attacks: a red ring round every Neutral Hostile unit (its type's range, Camp's 200 or its own)", "acquireRanges", "w3.terrain.toggleAcquireRanges"),
@@ -7546,6 +7558,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             objectReload.cancel();
             stopLightSettings.dispose();
             clearInterval(cycleTimer);
+            clearInterval(lightsPulseTimer);
             // The minimap panel's picture still due, or being made, isn't drawn any more.
             clearTimeout(minimapTimer);
             minimapSeq++;

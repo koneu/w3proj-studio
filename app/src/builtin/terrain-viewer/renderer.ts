@@ -576,6 +576,8 @@ export interface Ring {
   /** An `outline` drawn as the editor draws its camera bounds: one pixel wide, each pixel fully covered (the canvas
    *  smooths a GL line over two pixels at half strength). */
   crisp?: boolean;
+  /** A disc (half transparent, in the ring's colour) instead of a line; needs `r`. */
+  filled?: boolean;
 }
 
 export interface Marker {
@@ -701,6 +703,8 @@ interface Mesh {
   count: number;
   /** A closed line drawn one pixel wide without smoothing (`Ring.crisp`): its corners (x, y, z, ...) and colour. */
   crisp?: { points: number[]; rgb: Vec3 };
+  /** Triangles of a disc (`Ring.filled`) instead of a closed line. */
+  filled?: boolean;
 }
 
 /** The sun's shadow map (HD): texels each way, how far above the ground in view a caster can stand and still be in
@@ -1743,6 +1747,16 @@ export class TerrainRenderer {
       if (r.crisp) mesh.crisp = { points: r.outline.flatMap(([x, y]) => [x, y, (r.z ?? this.groundHeight(x, y)) + 4]), rgb: r.rgb };
       return mesh;
     }
+    if (r.filled) {
+      // A fan of triangles round the middle, at the ring's height (the ground's under the middle without one).
+      const z = (r.z ?? this.groundHeight(r.x, r.y)) + 4;
+      const rim = (i: number) => [r.x + Math.cos((i / segments) * Math.PI * 2) * r.r, r.y + Math.sin((i / segments) * Math.PI * 2) * r.r];
+      for (let i = 0; i < segments; i++) {
+        const [ax, ay] = rim(i), [bx, by] = rim(i + 1);
+        data.push(r.x, r.y, z, cr, cg, cb, 0.5, ax, ay, z, cr, cg, cb, 0.5, bx, by, z, cr, cg, cb, 0.5);
+      }
+      return { ...this.colorMesh(data), filled: true };
+    }
     for (let i = 0; i < segments; i++) {
       const a = (i / segments) * Math.PI * 2;
       let dx = Math.cos(a), dy = Math.sin(a);
@@ -1759,6 +1773,14 @@ export class TerrainRenderer {
   private animStart = performance.now();
   /** When the last frame with animated objects was drawn (they redraw about 30 times a second). */
   private lastAnimFrame = 0;
+
+  /** Where a model's Stand animation is now, for what follows it (a light's pulsing ring): its clock and global
+   *  sequence lengths. The start of the sequence while objects stand still. */
+  standMoment(gpu: ModelGpu): { clock: Clock; globalSeqs: number[] } {
+    const base = standClock(gpu.model, gpu.props), t = this.animate ? performance.now() - this.animStart : 0;
+    const clock: Clock = { ...base, frame: base.seqStart + (t % Math.max(1, base.seqEnd - base.seqStart)), time: t };
+    return { clock, globalSeqs: gpu.model.globalSequences };
+  }
 
   /** Placed objects play their Stand animation in a loop, or stand still at its start. */
   setAnimate(on: boolean) {
@@ -2227,7 +2249,11 @@ export class TerrainRenderer {
       if (!ring) continue;
       if (ring.crisp) { this.drawCrisp(ring.crisp, viewProj); continue; }
       gl.bindVertexArray(ring.vao);
-      gl.drawArrays(gl.LINE_LOOP, 0, ring.count);
+      if (ring.filled) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawArrays(gl.TRIANGLES, 0, ring.count);
+      } else gl.drawArrays(gl.LINE_LOOP, 0, ring.count);
     }
     gl.enable(gl.DEPTH_TEST);
     gl.bindVertexArray(null);
