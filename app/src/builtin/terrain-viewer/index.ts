@@ -27,7 +27,7 @@ import { SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { heldPan, wheelPivot, zoomPivotRow, zoomStep } from "./wheelzoom";
 import { toolWaterRefusal } from "./toollimits";
 import { givenNumber, placedValueProblem } from "./values";
-import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, resetFixedHeight, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitLooks, unitSwims } from "./objheights";
+import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, placedDrawZ, resetFixedHeight, samplesGround, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitLooks, unitSwims } from "./objheights";
 import { fitsSnapped, insetBy, strictlyInside, pasteSkipText, scaledNudge, waterLimitHits, waterLimitText, type Bounds, type PasteSkips } from "./limits";
 import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
@@ -3328,13 +3328,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           return skinOf(p)?.moveType;
         }
         /** The height an object is drawn at: a unit at its flying height over the ground (0 for most), ships and
-         *  amphibious units in water on the water's surface (as the World Editor puts them); anything else at its
-         *  stored height. The stored height doesn't change. */
+         *  amphibious units in water on the water's surface (as the World Editor puts them), over the ground the save
+         *  puts them on (Sample Points: objheights.ts placedDrawZ); anything else at its stored height. The stored
+         *  height doesn't change. */
         function drawnZ(p: Placed, moveType = moveTypeOf(p), skin = skinOf(p)): number {
-          const [x, y] = p.position;
-          return unitDrawHeight(moveType, p.position[2], goesOnWater(moveType) ? waterSurfaceAt(terrain, x, y) : null,
-            heightByMoveType(moveType) ? { ground: heightAt(terrain, x, y), height: skin?.moveHeight ?? 0 } : undefined);
+          return placedDrawZ(terrain, p, skin, moveType);
         }
+        /** Whether an object's drawn height follows the ground (and its facing) rather than the stored height. */
+        const groundDrawn = (p: Placed) => heightByMoveType(moveTypeOf(p)) || samplesGround(skinOf(p));
         /** Whether a unit is drawn in its model's swim look (an amphibious unit in deep water). */
         function swims(p: Placed, moveType = moveTypeOf(p)): boolean {
           if (moveType?.toLowerCase() !== "amph") return false;
@@ -3350,7 +3351,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (b.group !== "units") continue;
             for (const inst of b.instances) {
               const p = inst.pick?.placed;
-              if (!p || !heightByMoveType(moveTypeOf(p))) continue;
+              if (!p || !groundDrawn(p)) continue;
               // (A checkered cube, model "", has no looks.)
               if (inst.pick!.model && swims(p) !== b.gpu.props.includes("swim")) { void rebuildObjects(); return; }
               const z = drawnZ(p);
@@ -5928,7 +5929,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           drawnStartBuildings: () => renderer.batches.filter((b) => previewBatches.includes(b)).flatMap((b) => b.instances.map((i) => ({ x: i.world[12], y: i.world[13] }))),
           drawnUnits: (group = "units") => renderer.batches.filter((b) => b.group === group).flatMap((b) => b.instances.flatMap((i) => {
             const p = i.pick?.placed;
-            return p ? [{ id: p.id, x: p.position[0], y: p.position[1], z: i.world[14], team: i.team, model: i.pick!.model, radius: i.bounds?.[3] }] : [];
+            return p ? [{ id: p.id, x: p.position[0], y: p.position[1], z: i.world[14], team: i.team, model: i.pick!.model, radius: i.bounds?.[3], world: [...i.world] }] : [];
           })),
         };
         const viewKey = `${w3.workspace.project()?.root}|${doc.path}`;
