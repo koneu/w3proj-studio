@@ -98,3 +98,17 @@ test("ribbons: gravity pulls old segments down; hidden emitters stop and lose th
   assert.equal(hidden.segments.length, 0);
   assert.equal(hidden.head, null);
 });
+
+test("an emitter turned by a track on a global sequence of length 0 shoots along the held turn", () => {
+  const m = model({ emissionRate: 1, lifespan: 10 });
+  const s = Math.SQRT1_2;
+  // A quarter turn about Y at key 3633 (outside every sequence): +Z becomes +X.
+  m.globalSequences = [0];
+  m.nodes[0].rotation = { interp: 0, globalSeq: 0, times: new Uint32Array([3633]), values: new Float32Array([0, s, 0, s]), size: 4 };
+  const p = run(m, 1, 1).emitters[0].particles[0];
+  assert.ok(Math.abs(p.vx - 100) < 1e-3 && Math.abs(p.vz) < 1e-3, `velocity ${p.vx}, ${p.vy}, ${p.vz}`);
+  // Control: in a sequence of length 1000 the key is never reached, so the emitter stays upright.
+  m.globalSequences = [1000];
+  const up = run(m, 1, 1).emitters[0].particles[0];
+  assert.ok(Math.abs(up.vz - 100) < 1e-3, "upright");
+});

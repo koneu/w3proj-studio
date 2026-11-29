@@ -235,3 +235,41 @@ test("the container: nothing, a wrong magic and every cut of a model are refused
     assert.ok(refused > 0, `${what}: a cut file is refused at least sometimes (control)`);
   }
 });
+
+/** A model of `version` with one material that names `shader` and has one classic layer per texture id in `ids`. */
+function shaderMaterial(version: number, shader: string, ids: number[]): Uint8Array {
+  const parts: number[] = [];
+  const u32 = (v: number) => parts.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255);
+  const f32 = (v: number) => parts.push(...new Uint8Array(new Float32Array([v]).buffer));
+  const tag = (s: string) => parts.push(...[...s].map((c) => c.charCodeAt(0)));
+  const sizeAt = (at: number) => { const n = parts.length - at; parts.splice(at, 4, n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24); };
+  tag("MDLX");
+  tag("VERS"); u32(4); u32(version);
+  tag("MTLS");
+  const chunk = parts.length; u32(0);
+  const material = parts.length; u32(0); u32(0); u32(0);
+  const name = new Array(80).fill(0);
+  [...shader].forEach((c, i) => { name[i] = c.charCodeAt(0); });
+  parts.push(...name);
+  tag("LAYS"); u32(ids.length);
+  for (const id of ids) {
+    const layer = parts.length; u32(0);
+    u32(0); u32(0); u32(id); u32(0xffffffff); u32(0); f32(1);
+    sizeAt(layer);
+  }
+  sizeAt(material);
+  const n = parts.length - chunk - 4; parts.splice(chunk, 4, n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24);
+  return new Uint8Array(parts);
+}
+
+test("a version 900/1000 HD material is one layer with a texture per slot, not stacked layers", () => {
+  for (const version of [900, 1000]) {
+    const [mat] = parseMdx(shaderMaterial(version, "Shader_HD_DefaultUnit", [4, 5, 6, 7])).materials;
+    assert.equal(mat.layers.length, 1, `v${version}`);
+    assert.deepEqual(mat.layers[0].textureIds, [4, 5, 6, 7], "diffuse, normal, ORM, emissive by layer index");
+    assert.equal(mat.shader, "Shader_HD_DefaultUnit");
+  }
+  // Control: another shader (or none) keeps its layers stacked.
+  assert.equal(parseMdx(shaderMaterial(1000, "Shader_SD_Default", [4, 5, 6])).materials[0].layers.length, 3);
+  assert.equal(parseMdx(shaderMaterial(1000, "", [4, 5])).materials[0].layers.length, 2);
+});

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Track } from "./mdx";
-import { sample, textureMatrix, type Clock } from "./renderer";
+import { sample, sampleHeld, textureMatrix, type Clock } from "./renderer";
 
 const clock: Clock = { frame: 0, seqStart: 0, seqEnd: 1000, time: 0 };
 const still = (values: number[]): Track => ({ interp: 0, globalSeq: -1, times: new Uint32Array([0]), values: new Float32Array(values), size: values.length });
@@ -24,4 +24,15 @@ test("translation moves, rotation and scaling turn about the texture's centre", 
 test("a track on a global sequence of length 0 is constant: its first key, wherever it sits", () => {
   const turned: Track = { interp: 0, globalSeq: 0, times: new Uint32Array([3633]), values: new Float32Array([0, 0.698, 0, -0.716]), size: 4 };
   assert.deepEqual(sample(turned, clock, [0], [0, 0, 0, 1]).map((v) => +v.toFixed(3)), [0, 0.698, 0, -0.716]);
+});
+
+test("a layer's animation with no key inside the sequence shows its first key, not the static value", () => {
+  const away = (values: number[], at = 5000): Track => ({ interp: 1, globalSeq: -1, times: new Uint32Array([at, at + 100]), values: new Float32Array([...values, ...values]), size: values.length });
+  assert.deepEqual(sampleHeld(away([0.25]), clock, [], [1]), [0.25]);
+  assert.deepEqual(apply(textureMatrix({ translation: away([0.25, -0.5, 0]) }, clock, []), 0.1, 0.9), [0.35, 0.4]);
+  // Control: a key inside the sequence still wins, and no track gives the fallback.
+  assert.deepEqual(sampleHeld(away([0.25], 500), clock, [], [1]), [0.25]);
+  assert.deepEqual(sampleHeld(undefined, clock, [], [1]), [1]);
+  // Control: other tracks (bones) keep the fallback.
+  assert.deepEqual(sample(away([0.25]), clock, [], [1]), [1]);
 });
