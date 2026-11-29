@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { WHEEL_ZOOM } from "./wheelzoom";
-import { ACQUIRE_RGB, acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, CAMERA_COMMANDS, CAMERA_STEPS, cameraBoundsCorners, cameraMoveOf, DROP_RING, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lineAlong, dropRings, LIGHT_DISC_RADIUS, lightDisc, lightRings, nextTerrainLook, pathingSwitch, shownView, subterrainOutline, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
+import { ACQUIRE_RGB, acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, CAMERA_COMMANDS, CAMERA_STEPS, cameraBoundsCorners, cameraMoveOf, DROP_RING, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lineAlong, dropRings, LIGHT_DISC_RADIUS, lightDisc, lightRings, nextTerrainLook, pathingSwitch, shownView, subterrainOutline, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor, CAMP_TINT, campPaint, isCampUnit } from "./viewmodes";
 import { HELD_COMMANDS, KEY_COMMANDS, runsAsCommand, selectionEditOf } from "./selectionkeys";
 import { commandsFor, defaultBindings, eventChord, keyLabel, primaryKey } from "../../lib/keybindings";
 import { repoPath } from "../../lib/testhelpers/testutil";
@@ -51,6 +51,15 @@ test("groundLayersDrawn: the layer an open tab draws itself is left out, the Cam
   // Else the layer's camera stays behind while one is dragged in the tab (it follows finished edits only).
   assert.deepEqual(groundLayersDrawn(all, "cameras"), { ...all, cameras: false });
   assert.deepEqual(groundLayersDrawn({ ...all, heights: false }, "cameras"), { ...all, heights: false, cameras: false });
+});
+
+test("camp tint: only a unit placed with the acquisition camp (-2) is tinted, whoever owns it, and its type's own colour counts", () => {
+  assert.equal(isCampUnit({ targetAcquisition: -2 }), true);
+  for (const other of [-1, 0, 200, 600, undefined]) assert.equal(isCampUnit({ targetAcquisition: other }), false, String(other));
+  assert.equal(isCampUnit(undefined), false);
+  assert.deepEqual(campPaint(), CAMP_TINT);
+  assert.deepEqual(campPaint([0.5, 1, 0.5]), [CAMP_TINT[0] * 0.5, CAMP_TINT[1], CAMP_TINT[2] * 0.5]);
+  assert.ok(CAMP_TINT[2] > 10 * Math.max(CAMP_TINT[0], CAMP_TINT[1]), "navy: blue by far");
 });
 
 test("dropRings: a ring round each unit with an item table or item sets, none for others or start locations", () => {
