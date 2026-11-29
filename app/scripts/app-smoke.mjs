@@ -8541,6 +8541,89 @@ async function resizeDooV13(page, found) {
   }
 }
 
+/** Undo Resize straight after a resize asks nothing (bug: "1 file has changed since (map/war3map.doo.json)" on
+ *  30_Pathing_Walk): a map whose doodads file has a destructable the script creates (it drops items, so the script takes
+ *  its GAME_PLACED flag off while opening sets it in memory) and a lamp without the light block its model has. The
+ *  script's flags after the resize land on the file the resize wrote before its files are kept, and the reopened editor
+ *  doesn't save its doodads just because the flags it was handed are the file's already: opening (and the script's flags
+ *  handed to it) writes nothing. An edit after the resize is still asked about (control). */
+async function resizeUndoQuiet(page, found) {
+  const fail = (what) => found.push(`resize undo quiet: ${what}`);
+  await page.evaluate(`(() => { window.__quietKept = { warn: w3.window.showWarning, confirm: w3.window.confirm }; window.__quietAsked = []; w3.window.confirm = async () => true; w3.window.showWarning = async (m) => { if (/^(Undo|Redo) the map resize/.test(m)) { window.__quietAsked.push(m); return "Cancel"; } return "Apply"; }; })()`);
+  try {
+    const tool = mcpTool(page);
+    const TXT = "map/war3map.w3e.txt";
+    const folder = join(work, "resize-undo-quiet");
+    mkdirSync(folder, { recursive: true });
+    await tool("new_map", { name: "ResizeUndoQuiet", width: 64, height: 64, folder });
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)}`), 20000);
+    await until("the map's editor drawn", () => page.evaluate(`!!document.querySelector(".model-stage canvas") && !!document.querySelector(".terrain-tab")`), 30000);
+    await tool("save_project");
+    await settled(page);
+    const root = await page.evaluate(`w3.workspace.project()?.root`);
+    const file = join(root, "map", "war3map.doo.json");
+    await page.evaluate(`w3.editors.closeAll()`);
+    await settled(page);
+    const doo = JSON.parse(readFileSync(file, "utf8"));
+    const placed = (id, x, y, n, more) => ({ id, variation: 0, position: [x, y, 0], angle: 0, scale: [1, 1, 1], skinId: id, flags: 0, life: 100, itemTable: -1, itemSets: [], editorId: 0xffffffff, preFlags: 0xffffffff, extras: [], trailer: [n, 0, 0], ...more });
+    // The lamp post has a light in SD and in HD (saved-data-rules.md "Doodads' lights from their models").
+    doo.doodads = [placed("LOlp", 256, 256, 0, { flags: 2 }), placed("LTbx", 512, 512, 1, { itemSets: [[{ id: "ratf", chance: 100 }]] })];
+    await writeMapFile(page, file, JSON.stringify(doo, null, 2));
+    await page.evaluate(`w3.workspace.refresh()`);
+    // The script of the map as it is now (it creates the barrel), as a map saved by the World Editor has it; with no
+    // editor open the file is already what it says (flags 0).
+    await page.evaluate(`w3.commands.execute("w3.script.generate", { quiet: true })`);
+    await settled(page);
+    const before = readFileSync(file);
+    const lights = () => JSON.parse(readFileSync(file, "utf8")).doodads.map((d) => `${d.id} flags ${d.flags} lights ${d.extras?.length ?? "-"}`).join(", ");
+    const kept = lights();
+    if (kept !== "LOlp flags 2 lights 0, LTbx flags 0 lights 0") fail(`the doodads file as the script left it, before any editor: ${kept}`);
+    await page.evaluate(`w3.editors.open(${lit(TXT)}, "w3.terrainViewer")`);
+    await until("the editor on the doodads", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)} && !!document.querySelector(".model-stage canvas") && !!document.querySelector(".terrain-tab")`), 30000);
+    await settled(page);
+    // Opening gives the barrel GAME_PLACED in memory and the lamp its light (Fix Doodads on Load, the lights the next save
+    // writes), and the script's flags take the barrel's off again: the file's own, so nothing is saved.
+    await page.evaluate(`w3.commands.execute("w3.script.generate", { quiet: true })`);
+    await sleep(3000);
+    await settled(page);
+    if (!readFileSync(file).equals(before)) fail(`opening the editor wrote war3map.doo.json (a load must not write the map): ${kept} became ${lights()}`);
+
+    await tool("resize_map", { right: 32 });
+    await settled(page);
+    // The script and the flags it gives are made after the resize: given time to land.
+    await sleep(3000);
+    await settled(page);
+    const w3e = () => readFileSync(join(root, "map", "war3map.w3e.txt"), "utf8").match(/corners ([0-9]+) ([0-9]+)/)?.slice(1).join(" x ");
+    if (w3e() !== "97 x 65") { fail(`the resize didn't grow the map (control): ${w3e()} corners`); return; }
+    const run = (id) => page.evaluate(`w3.commands.execute(${lit(id)}).then(() => null, (e) => String(e))`);
+    const err = await run("w3.terrainMapSize.undo");
+    if (err) fail(`Undo Resize: ${err}`);
+    const asked = await page.evaluate(`window.__quietAsked.splice(0)`);
+    if (asked.length) fail(`Undo Resize straight after the resize asked: ${asked[0]}`);
+    else await until("the undo", () => readFileSync(file).equals(before), 30000).catch(() => fail("Undo Resize didn't put war3map.doo.json back"));
+    await until("the editor again", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)} && !!document.querySelector(".model-stage canvas")`), 30000);
+    await settled(page);
+    const again = await run("w3.terrainMapSize.redo");
+    if (again) fail(`Redo Resize: ${again}`);
+    if ((await page.evaluate(`window.__quietAsked.splice(0)`)).length) fail("Redo Resize straight after the undo asked");
+    await until("the editor again", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)} && !!document.querySelector(".model-stage canvas")`), 30000);
+    await settled(page);
+    // Control: a real edit after the resize is asked about, and No leaves it.
+    await tool("place_objects", { objects: [{ id: "LPwb", x: 1024, y: 1024 }], ignoreRoom: true });
+    await page.evaluate(`w3.editors.saveAll()`);
+    await settled(page);
+    const edited = readFileSync(file);
+    await run("w3.terrainMapSize.undo");
+    const control = await page.evaluate(`window.__quietAsked.splice(0)`);
+    if (!control.some((m) => m.includes("war3map.doo.json"))) fail(`an edit after the resize wasn't asked about by Undo Resize (control): ${lit(control)}`);
+    await settled(page);
+    if (!readFileSync(file).equals(edited)) fail("Cancel on the question still changed war3map.doo.json (control)");
+  } finally {
+    await page.evaluate(`(() => { const k = window.__quietKept; if (k) { w3.window.showWarning = k.warn; w3.window.confirm = k.confirm; } delete window.__quietKept; delete window.__quietAsked; })()`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+  }
+}
+
 /** Map Size at its limits, through the real apply path (resize_map): a 64 × 64 map grown to 480 × 480 and cut to 32 × 32 has
  *  that size in the terrain, shadows, pathing, camera bounds and playable area, saved and reopened it is the same, and it
  *  packs; 481, 31, 484, 28 (past a limit or off the step of 4) and an edge past ±32256 are refused with every file as it was. */
@@ -23327,6 +23410,7 @@ async function run() {
         resizeLimits,
         resizeRefusedShadows,
         resizeUndo,
+        resizeUndoQuiet,
         resizeUnreadable,
         scriptGenerated,
         scriptGuard,
@@ -23602,6 +23686,7 @@ const CHECKS = [
   [scriptGenerated, "script generated"],
   [resizeUndo, "resize undo"],
   [resizeDooV13, "resize doo v13"],
+  [resizeUndoQuiet, "resize undo quiet"],
   [resizeLimits, "resize limits"],
   [resizeRefusedShadows, "resize refused shadows"],
   [resizeUnreadable, "resize unreadable"],

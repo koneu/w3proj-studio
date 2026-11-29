@@ -121,6 +121,7 @@
   "resizeLimits": 21,
   "resizeRefusedShadows": 6,
   "resizeUndo": 39,
+  "resizeUndoQuiet": 30,
   "resizeUnreadable": 7,
   "scriptGenerated": 6,
   "scriptGuard": 7,
