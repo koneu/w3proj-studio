@@ -15,8 +15,14 @@ pub mod fastgame;
 pub mod flatview;
 pub mod mergehook;
 pub mod objectview;
+#[cfg(windows)]
+mod job;
+#[cfg_attr(windows, allow(dead_code))]
+pub mod proton;
 pub mod script;
 pub mod serial;
+pub mod toolrun;
+pub mod tools;
 pub mod triggers;
 
 pub type CmdResult<T> = Result<T, String>;
@@ -459,6 +465,49 @@ pub fn codec_decode(root: &str, path: &str, formats: &[PathBuf]) -> CmdResult<St
         }
     }
     Err(last)
+}
+
+/// The terrain and doodads the last record of the derived files was made from (`w3proj::derived::base`), for an
+/// incremental shadow update outside the app: None when no copy is the record's. `terrain`: the copy's file name
+/// (war3map.w3e or war3map.w3e.txt; its bytes by `derived_base_terrain`); `doodads`: war3map.doo decoded to JSON text as
+/// `codec_decode` gives it (null when the map had none).
+pub fn derived_base(root: &str, formats: &[PathBuf]) -> CmdResult<Option<serde_json::Value>> {
+    let Some(files) = w3proj::derived::base(Path::new(root)).map_err(err)? else { return Ok(None) };
+    let find = |names: [&str; 2]| files.iter().find(|(k, _)| names.iter().any(|n| n.eq_ignore_ascii_case(k)));
+    let Some((terrain, _)) = find(["war3map.w3e", "war3map.w3e.txt"]) else { return Ok(None) };
+    let doodads = match find(["war3map.doo", "war3map.doo.json"]) {
+        None => serde_json::Value::Null,
+        Some((name, bytes)) if name.to_ascii_lowercase().ends_with(".json") => serde_json::Value::String(String::from_utf8(bytes.clone()).map_err(err)?),
+        Some((_, bytes)) => {
+            let registry = Registry::for_project(Path::new(root), formats).map_err(err)?;
+            let name = "war3map.doo";
+            let map_dir = Path::new(root).join("map");
+            let mut last = format!("no format definition reads {name}");
+            let mut text = None;
+            for codec in registry.for_archive_name(name) {
+                match codec.decode(name, bytes) {
+                    Ok(mut json) => {
+                        w3proj::project::resolve_empty_v8_skin_ids(name, &mut json, || w3proj::project::w3i_skin_status_in_dir(&map_dir, &registry), &registry, None);
+                        text = Some(String::from_utf8(json).map_err(err)?);
+                        break;
+                    }
+                    Err(e) => last = e.to_string(),
+                }
+            }
+            serde_json::Value::String(text.ok_or(last)?)
+        }
+    };
+    Ok(Some(serde_json::json!({ "terrain": terrain, "doodads": doodads })))
+}
+
+/// The bytes of the base's terrain file (`derived_base`).
+pub fn derived_base_terrain(root: &str) -> CmdResult<Vec<u8>> {
+    let files = w3proj::derived::base(Path::new(root)).map_err(err)?.ok_or("no copy of the last sources is the record's")?;
+    files
+        .into_iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("war3map.w3e") || k.eq_ignore_ascii_case("war3map.w3e.txt"))
+        .map(|(_, b)| b)
+        .ok_or_else(|| "the copy of the last sources has no terrain".to_string())
 }
 
 /// Encodes JSON (as produced by `codec_decode`) back to the archive format and writes it to a raw

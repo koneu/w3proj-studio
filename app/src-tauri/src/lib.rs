@@ -12,12 +12,10 @@ use std::time::{Duration, SystemTime};
 mod gamefind;
 mod mcp;
 mod mcpclients;
-#[cfg_attr(windows, allow(dead_code))]
-mod proton;
 mod strays;
-mod toolrun;
 mod watcher;
 
+use backend::{proton, toolrun};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -1061,20 +1059,8 @@ fn launch(exe: &str, map: &str, extra: &[&str]) -> CmdResult<std::process::Child
         .map_err(err)
 }
 
-/// A program with its arguments. On Linux a Windows program (`.exe`) is started through Steam's Proton in
-/// the Steam prefix it's in (proton.rs), and full paths among the arguments become Wine's `Z:\…`.
 fn program(exe: &str, args: Vec<String>) -> CmdResult<Command> {
-    #[cfg(not(windows))]
-    if proton::is_windows_program(Path::new(exe)) {
-        let p = proton::proton_for(Path::new(exe))?;
-        #[cfg(target_os = "linux")]
-        proton::end_stale_desktops(&p);
-        let args: Vec<String> = args.iter().map(|a| proton::wine_path(a)).collect();
-        return Ok(proton::command(&p, Path::new(exe), &args));
-    }
-    let mut cmd = Command::new(exe);
-    cmd.args(args);
-    Ok(cmd)
+    backend::tools::program(exe, args)
 }
 
 /// The program that stands in for the World Editor's start when `W3PROJ_WE_LAUNCH` names one (`value`), only in a build
@@ -1183,41 +1169,10 @@ fn check_test_map_args(args: &[String]) -> CmdResult<()> {
 }
 
 /// Runs an external program (e.g. a script compiler a language extension uses, like the game's
-/// JassHelper) in `cwd` and waits for it to exit; no console window, output captured. What it leaves running
-/// from its own folder is ended then (JassHelper's error window). With a `guard` it is also ended when it goes too
-/// long without progress, or doesn't exit after writing its result (toolrun.rs).
+/// JassHelper) in `cwd` and waits for it to exit; no console window, output captured (backend::tools::run).
 #[tauri::command]
 async fn tool_run(exe: String, args: Vec<String>, cwd: String, guard: Option<toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = program(&exe, args)?;
-        cmd.current_dir(&cwd);
-        // No console to answer on: a remote that wants a password fails instead of hanging.
-        if exe == "git" {
-            cmd.env("GIT_TERMINAL_PROMPT", "0");
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        // A program given by its path (not one found on PATH, like git) has a folder its own programs come from.
-        let own = Path::new(&exe);
-        let own = own.is_absolute().then_some(own);
-        // A Windows program through Proton runs once at a time on this machine (toolrun::one_at_a_time).
-        #[cfg(not(windows))]
-        let _one = proton::is_windows_program(own.unwrap_or(Path::new(""))).then(|| toolrun::one_at_a_time(Path::new(&exe), &std::env::temp_dir().join("w3proj-studio"))).flatten();
-        let result = toolrun::run(cmd, &exe, Path::new(&cwd), own, guard.as_ref());
-        // Whether it ended by itself, by its guard, or with an error: a Wine server with nothing but its own services
-        // left in the prefix is stopped (proton::end_idle_server; a prefix with the user's programs is left alone).
-        #[cfg(unix)]
-        if let Some(p) = own.filter(|o| proton::is_windows_program(o)).and_then(|o| proton::proton_for(o).ok()) {
-            proton::end_idle_server(&p);
-        }
-        result
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || backend::tools::run(&exe, args, &cwd, guard.as_ref())).await.map_err(err)?
 }
 
 // ---------------------------------------------------------------- git
@@ -1336,52 +1291,10 @@ async fn git_size(root: String, path: String, rev: Option<String>) -> CmdResult<
     .map_err(err)?
 }
 
-#[cfg(windows)]
-mod job {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-
-    /// A job object; closing it (drop) ends every process still in it.
-    pub struct Job(HANDLE);
-
-    impl Drop for Job {
-        fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-
-    /// Puts `child` (and the processes it starts from now on) into a new kill-on-close job.
-    pub fn kill_on_close(child: &std::process::Child) -> Option<Job> {
-        use std::os::windows::io::AsRawHandle;
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return None;
-            }
-            let job = Job(job);
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-            if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size) == 0
-                || AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) == 0
-            {
-                return None;
-            }
-            Some(job)
-        }
-    }
-}
-
 /// A new empty folder in the system's temp folder, for one tool run's input and output files.
 #[tauri::command]
 fn tool_temp_dir() -> CmdResult<String> {
-    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join("w3proj-studio").join(format!("tool-{stamp}"));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir.to_string_lossy().into_owned())
+    backend::tools::temp_dir()
 }
 
 #[tauri::command]

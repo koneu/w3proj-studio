@@ -16,6 +16,8 @@ const cache = join(repoPath("app", "node_modules"), ".cache", "w3-rebuild-test")
 mkdirSync(cache, { recursive: true });
 const work = mkdtempSync(join(cache, "run-"));
 const gameCalls: string[] = [];
+/** What `derived_base` answers per project root: the copy of the last record's sources (none: no copy). */
+const bases = new Map<string, { terrain: string; text: string; doodads: string | null }>();
 
 function list(root: string) {
   const files: { path: string; size: number; modified: number }[] = [], folders: string[] = [];
@@ -43,6 +45,8 @@ g.__TAURI_INTERNALS__ = {
     const root = String(a.root ?? "");
     const stat = (p: string) => { const s = statSync(p); return { size: s.size, modified: Math.floor(s.mtimeMs) }; };
     switch (command) {
+      case "derived_base": { const b = bases.get(root); return b ? { terrain: b.terrain, doodads: b.doodads } : null; }
+      case "derived_base_terrain": { const b = Buffer.from(bases.get(root)!.text); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
       case "project_open": return { root: path, name: "mini", manifest: {}, default_output: join(path, "build") };
       case "project_files_partial": return { files: list(root).files, unreadable: [] };
       case "project_folders": return list(root).folders;
@@ -95,4 +99,52 @@ test("shadows without the game's data keep the stored war3map.shd and say why; t
   const written = (await rebuild({ root: project, parts: ["shd"], settings: { "game.installDir": join(work, "no-game") } })).parts.find((p) => p.part === "shd");
   assert.equal(written?.status, "written", JSON.stringify(written));
   assert.notDeepEqual([...readFileSync(join(project, "map", "war3map.shd"))], [...baked]);
+});
+
+test("shadows are updated only where the cells changed since the last record's sources; the baked cells elsewhere stay, and force makes them whole", async () => {
+  const project = join(work, "incremental");
+  cpSync(mini, project, { recursive: true });
+  const doo = JSON.parse(readFileSync(join(project, "map", "war3map.doo.json"), "utf8")) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(doo)) if (Array.isArray(v)) doo[k] = [];
+  writeFileSync(join(project, "map", "war3map.doo.json"), JSON.stringify(doo));
+  const settings = { "game.installDir": join(work, "no-game") };
+  const now = readFileSync(join(project, "map", "war3map.w3e.txt"), "utf8");
+  // The whole prediction, for what changed and what didn't.
+  const whole = async () => {
+    await rebuild({ root: project, parts: ["shd"], fullShadows: true, settings });
+    return new Uint8Array(readFileSync(join(project, "map", "war3map.shd")));
+  };
+  const predicted = await whole();
+  const baked = predicted.map((v, i) => (v ^ 0x5a) | (i & 1)); // every cell differs from the prediction
+  const stored = () => writeFileSync(join(project, "map", "war3map.shd"), baked);
+  const read = () => new Uint8Array(readFileSync(join(project, "map", "war3map.shd")));
+  const changed = (a: Uint8Array) => a.filter((v, i) => v !== baked[i]).length;
+
+  // The record's sources are the saved ones: nothing changed, every baked cell stays (the control: in whole, none does).
+  bases.set(project, { terrain: "war3map.w3e.txt", text: now, doodads: JSON.stringify(doo) });
+  stored();
+  const same = (await rebuild({ root: project, parts: ["shd"], settings })).parts.find((p) => p.part === "shd");
+  assert.equal(same?.status, "unchanged", JSON.stringify(same));
+  assert.match(same?.note ?? "", /updated only where/);
+  assert.equal(changed(read()), 0, "baked cells stay when nothing changed");
+  stored();
+  await rebuild({ root: project, parts: ["shd"], fullShadows: true, settings });
+  assert.equal(changed(read()), baked.length, "force: made in whole, over the baked cells");
+
+  // The ground was other at the last record: the cells it changed take the prediction, the rest stay baked.
+  const raised = now.replace(/\[height\][\s\S]*?\n\n/, "[height]\n0 900 0 0 0\n0 900 0 0 0\n0 900 0 0 0\n\n");
+  assert.notEqual(raised, now);
+  bases.set(project, { terrain: "war3map.w3e.txt", text: raised, doodads: JSON.stringify(doo) });
+  stored();
+  const some = (await rebuild({ root: project, parts: ["shd"], settings })).parts.find((p) => p.part === "shd");
+  assert.equal(some?.status, "written", JSON.stringify(some));
+  const n = changed(read());
+  assert.ok(n > 0 && n < baked.length, `${n} of ${baked.length} cells changed`);
+  read().forEach((v, i) => { if (v !== baked[i]) assert.equal(v, predicted[i], `cell ${i} is the prediction`); });
+
+  // No copy that is the record's: in whole.
+  bases.delete(project);
+  stored();
+  await rebuild({ root: project, parts: ["shd"], settings });
+  assert.equal(changed(read()), baked.length);
 });

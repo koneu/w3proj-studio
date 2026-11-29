@@ -659,8 +659,12 @@ files again, so `w3proj pack` takes them. It runs the app's own generators, not 
 CLI answers with the same Rust as the app (`crates/backend`). In a checkout the CLI bundles that code itself
 (`app/scripts/headless.mjs`, needs `npm ci` in `app/`); elsewhere it runs `w3proj-headless.mjs` next to the program or in the installed app's resources (the
 installers ship it; made by `node app/scripts/headless.mjs --out w3proj-headless.mjs`) or the file `W3PROJ_HEADLESS` names; `W3PROJ_NODE`
-names another node. Shadows are calculated in whole (as Calculate Shadows does); a script that isn't the one Studio
-wrote last is kept, and vJASS isn't compiled. A rebuild is recorded in `build/derived-from.json` only when pathing,
+names another node. Shadows are updated only where the terrain and doodads changed since the last record, so the
+cells the World Editor baked elsewhere stay (a sync from a map and every rebuild keep a copy of the sources the record
+was made from, `build/derived/last-sources/`; a split terrain, or a record the app wrote since, has none, and the
+shadows are calculated in whole as Calculate Shadows does, as `--force` does); a script that isn't the one Studio
+wrote last is kept; a vJASS map's script is compiled with the game's JassHelper (through Proton on Linux), and fails
+saying so when the game isn't there. A campaign (`w3proj rebuild <campaign>`) rebuilds every chapter map in one call. A rebuild is recorded in `build/derived-from.json` only when pathing,
 shadows and the minimap all follow the terrain and doodads.
 
 `w3proj check` runs the same way (`app/src/headless/check.ts`), for an AI after its edits or for CI: the Problems

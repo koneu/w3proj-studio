@@ -107,6 +107,104 @@ pub fn record(project: &Path, sources: &Sources) -> Result<()> {
     write_group(project, "files", Some(sources), Absent::Clear)
 }
 
+// ---- the sources of the last record (for an incremental shadow update) ----
+//
+// The app updates shadows only where an edit changed them, from the terrain and doodads it loaded (the state before).
+// `w3proj rebuild` has only the files, so it keeps a copy of the source files the record was made from, in
+// `build/derived/last-sources/` (flat terrain only: a split terrain's files are many and answered by the backend's
+// flat view), and updates the stored war3map.shd only where the cells' prediction changed between that copy and now,
+// so the cells the World Editor baked stay. The copy counts only while it is the record's: `base` checks that.
+
+/// The copy of the last record's sources, relative to the project.
+pub const BASE_DIR: [&str; 3] = ["build", "derived", "last-sources"];
+const BASE_MANIFEST: &str = "sources.json";
+
+fn base_dir(project: &Path) -> std::path::PathBuf {
+    BASE_DIR.iter().fold(project.to_path_buf(), |p, c| p.join(c))
+}
+
+/// Records the sources (`record`) and keeps a copy of them as the base of the next incremental shadow update
+/// (`base`). A copy that can't be made (a file changed since `sources` was taken, a split terrain) is left out, and the
+/// old one removed: the next update is made in whole.
+pub fn record_with_base(project: &Path, sources: &Sources) -> Result<()> {
+    record(project, sources)?;
+    keep_base(project, sources)
+}
+
+fn keep_base(project: &Path, sources: &Sources) -> Result<()> {
+    let dir = base_dir(project);
+    // The manifest goes first: a copy cut short is no base.
+    match fs::remove_file(dir.join(BASE_MANIFEST)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let flat = !sources.is_empty() && sources.keys().all(|k| SOURCES.iter().any(|s| s.eq_ignore_ascii_case(k)));
+    let mut copies = BTreeMap::new();
+    if flat {
+        let map = project.join(MAP_DIR);
+        for name in sources.keys() {
+            match fs::read(map.join(name)) {
+                Ok(b) if sources.get(name) == Some(&fingerprint(&b)) => {
+                    copies.insert(name.clone(), b);
+                }
+                _ => {
+                    copies.clear();
+                    break;
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !copies.contains_key(&name) && entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    if copies.is_empty() {
+        let _ = fs::remove_dir(&dir);
+        return Ok(());
+    }
+    for (name, bytes) in &copies {
+        crate::project::write_if_changed(&dir.join(name), bytes)?;
+    }
+    let mut text = serde_json::to_string_pretty(sources).map_err(|e| Error::Format(e.to_string()))?;
+    text.push('\n');
+    write_atomic(&dir.join(BASE_MANIFEST), text.as_bytes())
+}
+
+/// The copy of the sources of the last record, when it is the record's (the manifest equals the record's `files` group
+/// and every copied file still has its fingerprint): file name under `map/` → bytes. None: no copy, or one the record
+/// has left behind (the app recorded later, a file was touched).
+pub fn base(project: &Path) -> Result<Option<BTreeMap<String, Vec<u8>>>> {
+    let dir = base_dir(project);
+    let manifest = match fs::read(dir.join(BASE_MANIFEST)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::Project(format!("{}/{BASE_MANIFEST} can't be read: {e}", BASE_DIR.join("/")))),
+    };
+    let Ok(listed) = serde_json::from_slice::<Sources>(&manifest) else { return Ok(None) };
+    let recorded = match fs::read(project.join(STAMP_FILE)).ok().and_then(|b| parse(&b, false)) {
+        Some(Some(r)) if !r.contains_key(CLOSED_KEY) => r,
+        _ => return Ok(None),
+    };
+    if recorded != listed {
+        return Ok(None);
+    }
+    let mut out = BTreeMap::new();
+    for (name, print) in &listed {
+        match fs::read(dir.join(name)) {
+            Ok(b) if &fingerprint(&b) == print => {
+                out.insert(name.clone(), b);
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
 /// Sets one group of the record (`files`: pathing, shadows and the minimap; `script`: the map script), or removes it
 /// (None); the other stays. A record that can't be read is written anew by `record` (it says what pathing, shadows and
 /// the minimap follow, all a record said before the script had a group), and is an error for the script's group: written
@@ -204,6 +302,17 @@ pub fn record_now(project: &Path) -> Result<()> {
         return Ok(());
     }
     write_group(project, "files", Some(&sources), Absent::Keep)
+}
+
+/// `record_now`, and a copy of the sources kept as the base of the next incremental shadow update (`base`): for a sync
+/// from a map, whose shadows (the World Editor's) follow exactly these sources.
+pub fn record_now_with_base(project: &Path) -> Result<()> {
+    record_now(project)?;
+    let sources = sources(project)?;
+    if sources.is_empty() {
+        return Ok(());
+    }
+    keep_base(project, &sources)
 }
 
 /// Records the sources as a sync from a map left them: its derived files follow them, and those of `REQUIRED` it came
@@ -821,6 +930,47 @@ mod tests {
         fs::write(dir.join("map/war3map.doo.json"), "{}").unwrap();
         fs::write(dir.join("map/war3map.wpm"), "pathing").unwrap();
         dir
+    }
+
+    /// The copy of the last record's sources is the base only while it is the record's.
+    #[test]
+    fn the_copy_of_the_last_sources_is_a_base_only_while_the_record_is_theirs() {
+        let dir = project("base");
+        assert_eq!(base(&dir).unwrap(), None, "no record, no copy");
+        record_now_with_base(&dir).unwrap();
+        let got = base(&dir).unwrap().expect("a copy after record_now");
+        assert_eq!(got.get("war3map.w3e.txt").map(Vec::as_slice), Some(b"ground".as_slice()));
+        assert_eq!(got.len(), 2, "the sources only, not the pathing file");
+        // The ground is edited and recorded by the app (record, no copy): the old copy is no base for it.
+        fs::write(dir.join("map/war3map.w3e.txt"), "hills").unwrap();
+        record(&dir, &sources(&dir).unwrap()).unwrap();
+        assert_eq!(base(&dir).unwrap(), None, "the record moved on");
+        // Recorded with a copy again: the base is the new state.
+        record_with_base(&dir, &sources(&dir).unwrap()).unwrap();
+        assert_eq!(base(&dir).unwrap().unwrap().get("war3map.w3e.txt").map(Vec::as_slice), Some(b"hills".as_slice()));
+        // A copied file touched since is no base; a missing manifest neither.
+        fs::write(base_dir(&dir).join("war3map.w3e.txt"), "other").unwrap();
+        assert_eq!(base(&dir).unwrap(), None);
+        record_with_base(&dir, &sources(&dir).unwrap()).unwrap();
+        assert!(base(&dir).unwrap().is_some());
+        fs::remove_file(base_dir(&dir).join(BASE_MANIFEST)).unwrap();
+        assert_eq!(base(&dir).unwrap(), None);
+        // A source gone from the list is gone from the copy.
+        fs::remove_file(dir.join("map/war3map.doo.json")).unwrap();
+        record_with_base(&dir, &sources(&dir).unwrap()).unwrap();
+        assert!(!base_dir(&dir).join("war3map.doo.json").exists());
+        assert_eq!(base(&dir).unwrap().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_source_changed_while_the_copy_is_made_leaves_no_base() {
+        let dir = project("basemoved");
+        let taken = sources(&dir).unwrap();
+        fs::write(dir.join("map/war3map.doo.json"), "{\"doodads\":[]}").unwrap();
+        record_with_base(&dir, &taken).unwrap();
+        assert_eq!(base(&dir).unwrap(), None, "the copy would not be the state the record names");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

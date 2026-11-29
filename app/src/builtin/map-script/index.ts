@@ -496,7 +496,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (generated && w3.workspace.files().some((f) => f.path.toLowerCase() === other)) await w3.workspace.delete(other);
         };
         if (vjass) {
-          out.append(`${reason}: ${file} not written: ${vjass}, and no script language extension compiles it (in the app: turn on "vJASS (JassHelper)" in the Extensions view; \`w3proj rebuild\` never runs JassHelper, it only says so); the script stays as it is.`);
+          out.append(`${reason}: ${file} not written: ${vjass}, and no script language extension compiles it (in the app: turn on "vJASS (JassHelper)" in the Extensions view; \`w3proj rebuild\` runs JassHelper, \`w3proj pack\` doesn't); the script stays as it is.`);
           tellNoLanguage(vjass, file);
           return false;
         }

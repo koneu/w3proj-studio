@@ -564,9 +564,10 @@ enum Cmd {
     ///
     /// Runs the app's own code in Node.js (22 or newer; W3PROJ_NODE names another node). Without
     /// --only: pathing, shadows and the minimap when the terrain or doodads changed since they were
-    /// made (then `w3proj pack` takes them again), and the script. Shadows are calculated in whole,
-    /// as Calculate Shadows does. A script that isn't the one Studio wrote last (edited by hand,
-    /// from the World Editor with other code) is kept unless --force, and vJASS isn't compiled.
+    /// made (then `w3proj pack` takes them again), and the script. Shadows are updated only where the terrain and doodads changed since the last
+    /// record when its sources are kept (a sync from a map keeps them), else calculated in whole; --force makes them whole.
+    /// A script that isn't the one Studio wrote last (edited by hand, from the World Editor with other code) is kept
+    /// unless --force; a vJASS map's is compiled with the game's JassHelper. A campaign: every chapter map in one call.
     Rebuild {
         project: PathBuf,
         /// Only these parts, comma-separated: wpm, shd, minimap, script.
@@ -580,8 +581,8 @@ enum Cmd {
         /// Replace the map script with the one the triggers make, as the app's "Replace the script":
         /// a war3map.j / war3map.lua that isn't the script Studio wrote last is copied byte for byte
         /// to build/replaced-scripts/ first (git-ignored; the line says where). Refused for a
-        /// project without triggers (map/triggers/ or war3map.wtg); vJASS isn't compiled (no
-        /// JassHelper here), so it fails.
+        /// project without triggers (map/triggers/ or war3map.wtg); a vJASS map's is compiled with
+        /// the game's JassHelper, and fails when that can't run.
         #[arg(long)]
         replace_script: bool,
         /// Game install folder: its tables, models and textures go into the files.
@@ -1163,6 +1164,32 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Cmd::Rebuild { project, only, force, replace_script, game, mode } => {
+            // A campaign: every chapter map (a project of its own under maps/), one after the other; the campaign's own
+            // archive has no terrain or script to make. One failing chapter doesn't stop the others.
+            if w3proj::project::is_campaign_project(&project).with_context(|| format!("looking at {}", project.display()))? {
+                let chapters: Vec<_> = packed_projects(&project).into_iter().filter(|(at, _)| !at.is_empty()).collect();
+                if chapters.is_empty() {
+                    println!("{} is a campaign with no chapter maps (maps/<folder>/ with a w3proj.toml): nothing to rebuild", project.display());
+                }
+                let mut failed = Vec::new();
+                for (at, dir) in chapters {
+                    println!("== {at}");
+                    let options = rebuild::Options { project: dir, only: only.clone(), force, replace_script, game: game.clone(), mode: mode.clone(), formats: extra.clone() };
+                    match rebuild::run(options) {
+                        Ok(code) if code == ExitCode::SUCCESS => {}
+                        Ok(_) => failed.push(at),
+                        Err(e) => {
+                            eprintln!("error: {at}: {e:#}");
+                            failed.push(at);
+                        }
+                    }
+                }
+                if !failed.is_empty() {
+                    eprintln!("error: not rebuilt: {}", failed.join(", "));
+                    return Ok(ExitCode::FAILURE);
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             return rebuild::run(rebuild::Options { project, only, force, replace_script, game, mode, formats: extra });
         }
         Cmd::Check { project, only, path, melee, unit_size, warnings_fail, json, game, mode } => {
