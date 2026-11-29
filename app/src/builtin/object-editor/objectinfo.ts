@@ -105,6 +105,13 @@ function modelNote(path: string | undefined, variations: number, stored: Readonl
   return { ...(packs.length ? { modelOnlyIn: packs } : {}), ...(missing.length ? { variationsWithoutModel: missing } : {}) };
 }
 
+/** A tileset given as its letter or its name ("Sunken Ruins", "SunkenRuins") as its letter; unknown text stays. */
+export function tilesetLetter(given: string): string {
+  const key = given.replace(/\s+/g, "").toLowerCase();
+  if (given.length === 1) return given;
+  return Object.entries(TILESETS).find(([, name]) => name.replace(/\s+/g, "").toLowerCase() === key)?.[0] ?? given;
+}
+
 /** The game's objects of a kind, with what sets them apart. `tileset`: its letter; objects for
  *  all tilesets have "*". `stored`: from modelPacks, to check models. */
 export function gameObjectList(kind: Pick<KindData, "baseIds" | "names" | "facets" | "fieldById" | "defaultValue"> & Partial<Pick<KindData, "fields" | "westring">>, clean: (s: string) => string, tileset?: string, category?: string, stored?: ReadonlyMap<string, string[]>, treesOnly = false, creepsOnly = false) {
@@ -115,10 +122,13 @@ export function gameObjectList(kind: Pick<KindData, "baseIds" | "names" | "facet
     const level = Number(value(id, "ulev"));
     return Number.isFinite(level) && level > 0 ? level : null;
   };
+  const want = tilesetLetter(tileset ?? "");
   const fits = (id: string) => {
     if (!tileset || !field) return true;
-    const list = (kind.defaultValue(id, field, 0) ?? "*").toUpperCase();
-    return list.includes("*") || list.includes(tileset.toUpperCase());
+    // The list is letters: a letter counts only as a whole entry ("L" isn't in "LW" read as text), a name
+    // ("Sunken Ruins") is read as its letter.
+    const letters = (kind.defaultValue(id, field, 0) ?? "*").split(",").map((l) => l.trim());
+    return letters.includes("*") || letters.some((l) => l.toUpperCase() === want.toUpperCase());
   };
   const wanted = category?.toLowerCase();
   const value = (id: string, fieldId: string) => { const f = kind.fieldById.get(fieldId); return f ? kind.defaultValue(id, f, 0) : undefined; };
@@ -146,6 +156,11 @@ export function gameObjectList(kind: Pick<KindData, "baseIds" | "names" | "facet
       ...(level !== null ? { creepLevel: level } : {}),
     };
   }).filter((o) => !wanted || o.category?.toLowerCase().includes(wanted));
+}
+
+/** One line for a list entry: id, name, and whether it blocks pathing ("blocks", "open"; nothing when unknown). */
+export function compactLine(o: { id: string; name: string; takesRoom?: boolean }): string {
+  return `${o.id} ${o.name}${o.takesRoom === undefined ? "" : o.takesRoom ? " blocks" : " open"}`;
 }
 
 /** One line per object the map adds or changes. */

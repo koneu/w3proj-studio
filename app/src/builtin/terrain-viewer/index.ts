@@ -82,6 +82,9 @@ import { LAYOUT_LEGEND, layoutPicture } from "./layoutpicture";
 import { MOTIF_KINDS, MOTIF_NOTES, type MotifKind, type Motifs } from "./meleemotifs";
 import motifs from "./meleemotifs.json";
 import { encodePng } from "../../lib/image/png";
+import { meleeView } from "./meleeview";
+import { blockBreakdown, CAUSE_TEXT } from "./blockbreakdown";
+import type { MeleeFinding } from "./meleecheck";
 import { meleeFacts as meleeFactsOf, meleeReport, pathReport, walkGrid as gridOf, withNeighbour as neighbourOf, type WalkSource } from "./meleefacts";
 import { hasTabKey, lateCancel, SELECT_TOGGLE_COMMAND, TAB_COMMANDS, tabKeyClearsSelection, tabTarget } from "./tabkeys";
 import { AREA_COMMAND, borderFlags, CANCEL_COMMAND, CLIPBOARD_COMMANDS, DELETE_COMMAND, FACE_COMMAND, FIXED_HEIGHT, HELD_COMMANDS, joinSteps, KEY_COMMANDS, MOUSE_CONTROLS, mouseControlOf, OBJECT_EDITOR_COMMAND, OUTSIDE_PLAYABLE, RECALL_COMMAND, runsAsCommand, scaled, selectionEditOf, turnOf, type SelectionKey } from "./selectionkeys";
@@ -252,6 +255,8 @@ const viewCommandList: [string, (v: ViewCommands) => string | null | Promise<str
 ];
 
 export function activate(w3: W3Api, ctx: ExtensionContext) {
+  /** The findings of the last check_melee run, and the project they were of: what summary "changes" compares with. */
+  let lastMelee: { root: string; findings: MeleeFinding[] } | null = null;
   /** The key that turns the selection toward the pointer now (Shift+T by default), for hints. */
   const faceKey = () => w3.keybindings.labelFor(FACE_COMMAND) ?? "no key";
   /** The key held for an area of ground, for hints: none by default, since a drag with A held is the World Editor's
@@ -1365,13 +1370,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       if (!Number.isInteger(wide) || (wide as number) < 2 || (wide as number) > 16 || (wide as number) % 2) throw new Error("width must be an even number of tiles, from 2 to 16.");
       return editGround(remove === true ? "Remove a ramp" : "Build a ramp", withTwin(mirror, [x, y] as const, (t, [px, py]) => setRamp(t, px, py, wide as number, remove === true)));
     }),
-    w3.mcp.registerTool("check_melee", async ({ unitSize }) => {
+    w3.mcp.registerTool("check_melee", async ({ unitSize, summary }) => {
       const problems = await w3.services.get<ProblemsService>(PROBLEMS_SERVICE).catch(() => null);
       const refused = await problems?.meleeRefusal();
       if (refused) throw new Error(`check_melee: ${refused}`);
       await refusePartial("check_melee");
       const { handle } = await liveEditor("read");
-      return meleeReport(w3, walkSource(handle), typeof unitSize === "number" && unitSize > 0 ? unitSize : 32);
+      if (summary !== undefined && summary !== "full" && summary !== "findings" && summary !== "changes") throw new Error(`summary must be "full", "findings" or "changes".`);
+      const root = w3.workspace.project()?.root ?? "";
+      const report = await meleeReport(w3, walkSource(handle), typeof unitSize === "number" && unitSize > 0 ? unitSize : 32);
+      // Every run is what the next "changes" compares with, whatever its own summary; only for the project it was of.
+      const before = lastMelee?.root === root ? lastMelee.findings : null;
+      if (w3.workspace.project()?.root === root) lastMelee = { root, findings: report.findings };
+      return meleeView(report, summary, before);
     }),
     w3.mcp.registerTool("find_spots", async ({ kind, count, mirror }) => {
       if (kind !== "camp" && kind !== "expansion") throw new Error("kind must be camp or expansion.");
@@ -1389,6 +1400,21 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         routes: f.routes.flatMap((r) => (r.points ? [r.points] : [])),
         noBuild: (x, y) => ((pathing.cells[Math.floor((y - t.offsetY) / 32) * pathing.width + Math.floor((x - t.offsetX) / 32)] ?? NO_BUILD) & NO_BUILD) !== 0,
       }, givenNumber("count", count, { min: 1, max: 30, whole: true, fallback: 12 }), mirror === true);
+    }),
+    w3.mcp.registerTool("explain_open_ground", async (args) => {
+      await refusePartial("explain_open_ground");
+      const { handle } = await liveEditor("read");
+      const t = handle.terrain;
+      const [pathing, standing, destructables, edge] = await Promise.all([handle.pathing(), handle.objects.standing(), handle.objects.destructables(), playable().catch(() => null)]);
+      const given = await readArea(w3, args);
+      const area = given ?? wholeMap(handle);
+      const rows = givenNumber("rows", args.rows, { min: 1, max: 8, whole: true, fallback: given ? 1 : 4 });
+      const cols = givenNumber("columns", args.columns, { min: 1, max: 8, whole: true, fallback: given ? 1 : 4 });
+      return {
+        ...blockBreakdown({ terrain: t, pathing, standing, destructables, outside: (x, y) => (!!edge && !inArea(x, y, edge)) || onBoundary(t, x, y) }, area, rows, cols),
+        causes: CAUSE_TEXT,
+        note: "Cells are 32 x 32 of the saved pathing map plus standing objects, as check_path reads them. destructables takes trees and other destructables alike. Each part's area is in world units.",
+      };
     }),
     w3.mcp.registerTool("terrain_info", async (args) => {
       const editor = await liveEditor("read");

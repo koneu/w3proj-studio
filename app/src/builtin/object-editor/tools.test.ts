@@ -109,6 +109,14 @@ test("in a campaign project the tools work on war3campaign.*, never war3map.*", 
   assert.equal(Object.keys(p.files).some((f) => /war3map\.w3u/.test(f)), false, "no war3map.w3u written in the campaign");
 });
 
+test("list_objects compact gives one line per object, the total as before", async () => {
+  const p = project(CAMP, campaignFiles());
+  const full = await p.call("list_objects", { kind: "units" }) as { total: number; items: unknown[] };
+  const lean = await p.call("list_objects", { kind: "units", compact: true }) as { total: number; shown: number; items: string[] };
+  assert.deepEqual(lean.items, ["c001 Campaign Grunt", "hfoo Footman"]);
+  assert.deepEqual([lean.total, lean.shown], [full.total, full.items.length]);
+});
+
 test("create_object's dummy preset sets the game's dummy-unit values the base has, and is for units only", async () => {
   const p = project(CAMP, campaignFiles());
   const made = await p.call("create_object", { kind: "units", base: "hfoo", preset: "dummy" }) as { id: string; set: { field: string; value: unknown }[] };

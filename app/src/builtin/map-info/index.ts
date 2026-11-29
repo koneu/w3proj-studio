@@ -15,6 +15,7 @@ import { playableArea } from "../../lib/terrain/area";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { mapTextEdit } from "./textedit";
 import { infoAsSaved } from "./save";
+import { applyPlayer } from "./playerprops";
 import { applySky, FOG_STYLE_LABELS, fogViewNote, resolveChoice, type SkyArgs } from "../../lib/terrain/atmosphere";
 import { namedTerrainFog, type TerrainFog } from "../../lib/formats/terrainfog";
 import { skyList } from "../../lib/terrain/skies";
@@ -240,6 +241,23 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       return out;
     });
     return changed ? `Changed ${String(field)}.` : "It already said that.";
+  }));
+  ctx.subscriptions.push(w3.mcp.registerTool("set_player", async ({ player, race, force, fixedStart }) => {
+    const { root } = requireProject(w3);
+    const path = jsonPathOf(w3, "war3map.w3i");
+    const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
+    let changes: string[] = [];
+    // One edit of the map's info: read inside it, checked whole, written through the codec so the file packs (as set_sky).
+    await edits.edit(`Set player ${String(player)}`, async (read) => {
+      if (w3.workspace.project()?.root !== root) throw new Error("The project changed meanwhile; nothing was changed.");
+      const text = await read(path);
+      if (text === null) throw new Error("This map has no readable war3map.w3i.");
+      const doc = JSON.parse(text);
+      changes = applyPlayer(doc, player, { race, force, fixedStart });
+      if (!changes.length) return [];
+      return [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(doc) }) }];
+    });
+    return changes.length ? `Changed:\n- ${changes.join("\n- ")}` : "Nothing changed: the player already had these settings.";
   }));
   ctx.subscriptions.push(w3.mcp.registerTool("set_sky", async (args) => {
     const { root } = requireProject(w3);

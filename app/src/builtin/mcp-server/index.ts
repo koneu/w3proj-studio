@@ -7,6 +7,7 @@ import { projectPath } from "../../extensions/mcp";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { h } from "../../workbench/dom";
 import { editablePath, EditLog } from "./edits";
+import { saveReport } from "./saveReport";
 import { GUIDES, guideTemplate, hasRules, isTopic, layoutIdea, ownTopics, parseOwnGuide, rulesTemplate, withOwnRules } from "./guides";
 import { isTerrainText, w3eFromText } from "../../lib/terrain/w3etext";
 import { readTextFile, writeTextFile, wtsStrayLines } from "../../lib/formats/wts";
@@ -323,10 +324,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.mcp.registerTool("project_info", appState),
     w3.mcp.registerTool("studio_status", appState),
     w3.mcp.registerTool("save_project", async () => {
+      const before = w3.editors.unsavedPaths();
       const saved = await w3.editors.saveAll();
       // The map's pathing, shadows and minimap follow a tool's terrain edit a few seconds later: saved means they are in.
       await w3.commands.execute("w3.terrain.settle").catch(() => {});
-      return { saved, stillUnsaved: w3.editors.unsavedPaths() };
+      return saveReport(before, saved, w3.editors.unsavedPaths());
     }),
     w3.mcp.registerTool("begin_edit", async ({ title }) => {
       if (typeof title !== "string" || !title.trim()) throw new Error("begin_edit needs a title.");

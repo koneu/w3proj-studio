@@ -20,7 +20,7 @@ import { textTriggers, type CustomTextFile, type TriggerFile } from "../../lib/t
 import { readTriggerFiles, TRIGGERS_ROOT, wtgPath } from "../../lib/triggers/project";
 import { dummyFieldsFor, type DummyField } from "./dummyunit";
 import { addCustomObject, fieldLevel, fieldValue, NEGATIVE_REALS_SETTING, objectToEdit, rawOnlySkin, removeObject, setObjectField, type EditFile } from "./objectedit";
-import { changedFields, gameFields, gameObjectList, mapObjectList, modelPacks, OBJECT_KINDS, objectName, type MapObject, type MapObjects } from "./objectinfo";
+import { changedFields, compactLine, gameFields, gameObjectList, mapObjectList, modelPacks, OBJECT_KINDS, objectName, type MapObject, type MapObjects } from "./objectinfo";
 import { campaignObjects, stripColors } from "./service";
 import { isSkinField, listedPath, skinChanged, skinWritable, splitSkin, withLists, withSkin } from "./skin";
 import { mergeSkin } from "./w3o";
@@ -177,7 +177,7 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
   const inCampaign = (kind: string, id: string, what: string) =>
     `${id} is ${what} of the campaign (war3campaign.${kind}), which every chapter map has. It's changed in the campaign project: open that in W3Proj Studio.`;
   ctx.subscriptions.push(
-    w3.mcp.registerTool("list_objects", async ({ kind, scope, filter, limit, tileset, category, trees, creeps }) => {
+    w3.mcp.registerTool("list_objects", async ({ kind, scope, filter, limit, tileset, category, trees, creeps, compact }) => {
       const { data, file, resolve, campaign } = await toolKind(kind);
       const text = typeof filter === "string" ? filter.toLowerCase() : "";
       const hit = (o: { id: string; name: string; base?: string }) => o.id.toLowerCase().includes(text) || o.name.toLowerCase().includes(text) || data.searchText(o.base ?? o.id).includes(text);
@@ -185,7 +185,8 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
       const stored = scope === "game" ? modelPacks(await w3.game.list()) : null;
       const game = () => gameObjectList(data, stripColors, wantTileset, typeof category === "string" ? category : undefined, stored ?? undefined, trees === true, creeps === true);
       const theirs = () => (campaign ? mapObjectList(campaignListed(file, campaign), data, campaign.resolve).map((o) => ({ ...o, campaign: true })) : []);
-      return capped<{ id: string; name: string }>((scope === "game" ? game() : [...mapObjectList(file, data, resolve), ...theirs()]).filter(hit), limit, 200);
+      const found = capped<{ id: string; name: string; takesRoom?: boolean }>((scope === "game" ? game() : [...mapObjectList(file, data, resolve), ...theirs()]).filter(hit), limit, 200);
+      return compact === true ? { ...found, items: found.items.map(compactLine) } : found;
     }),
     w3.mcp.registerTool("get_object", async ({ kind, id, gameValues }) => {
       const { data, file, resolve, campaign } = await toolKind(kind);
