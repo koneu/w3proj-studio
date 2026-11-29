@@ -263,32 +263,29 @@ test("a real shadow on HD water darkens its own colour and reflection by depth, 
   assert.deepEqual(waterShadowKeep(8, 0), [1, 1, 1]);
   assert.deepEqual(waterShadowKeep(12, 0), [1, 1, 1]);
   assert.deepEqual(waterShadowKeep(200, 1), [1, 1, 1]);
-  const deep = waterShadowKeep(70, 0);
+  const deep = waterShadowKeep(130, 0);
   assert.deepEqual(waterShadowKeep(400, 0), deep);
-  const mid = waterShadowKeep(41, 0);
-  for (let k = 0; k < 3; k++) assert.ok(Math.abs(mid[k] - (1 + deep[k]) / 2) < 1e-9, "halfway between, half the shadow");
-  // scripts/water-shadows.mjs (2026-11-22): per depth, Studio's light kept in green and blue over a tree's shadow on
-  // Lordaeron Summer's water is A + B × the share, A and B from two renderings over the same pixels (none of the water's
-  // own colour and sky taken, and all of it at 0.5 / 0.72); against the editor's kept light over its own shadow (four
-  // frames each with Shadows on and off).
-  const measured: [number, [number, number], [number, number], [number, number]][] = [
-    // depth, A (green, blue), B, the editor's kept
-    [12, [0.376, 0.265], [0.098, 0.443], [0.466, 0.739]], [20, [0.35, 0.233], [0.192, 0.589], [0.501, 0.829]],
-    [30, [0.334, 0.239], [0.274, 0.643], [0.557, 0.798]], [45, [0.334, 0.269], [0.364, 0.668], [0.621, 0.865]],
-    [60, [0.35, 0.325], [0.424, 0.632], [0.625, 0.88]], [70, [0.289, 0.235], [0.552, 0.746], [0.593, 0.826]],
-    [80, [0.148, 0.11], [0.772, 0.879], [0.603, 0.791]], [100, [0.014, 0.011], [0.968, 0.982], [0.635, 0.787]],
-    [130, [0.025, 0.027], [0.964, 0.968], [0.563, 0.761]], [200, [0.007, 0.004], [1.002, 1], [0.576, 0.777]],
+  const a = waterShadowKeep(30, 0), b = waterShadowKeep(45, 0), mid = waterShadowKeep(37.5, 0);
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(mid[k] - (a[k] + b[k]) / 2) < 1e-9, "halfway between two knots, halfway between their keeps");
+  const half = waterShadowKeep(130, 0.5);
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(half[k] - (1 + deep[k]) / 2) < 1e-9, "half lit, half the shadow");
+  // scripts/water-shadows.mjs --game-view on (2026-11-29; Shadows is locked in the game view, so the pictures with no
+  // shadow are the same map without the trees): per depth the editor's kept light over a tree's shadow (green, blue) and
+  // the keep Studio's water had to take for its own to match: the first rule's 0.585 / 0.78 from 70 deep on gave 0.566 /
+  // 0.772 at 80 deep against the editor's 0.618 / 0.779, and so on, and a keep moves the kept light by about its share
+  // (B, 0.4 at 45 deep to 1 from 100). The table's keeps are those, to within what two rounds scatter (0.02).
+  const needed: [number, number, number][] = [
+    // depth, keep green, keep blue
+    [20, 0.86, 0.93], [30, 0.79, 0.91], [45, 0.808, 0.888], [60, 0.708, 0.84], [70, 0.69, 0.826],
+    [80, 0.66, 0.788], [100, 0.611, 0.772], [130, 0.598, 0.782],
   ];
-  let sum = 0;
-  for (const [depth, a, b, editor] of measured) {
+  for (const [depth, g, b] of needed) {
     const keep = waterShadowKeep(depth, 0);
-    [0, 1].forEach((c) => {
-      const off = a[c] + b[c] * keep[c + 1] - editor[c];
-      sum += Math.abs(off);
-      assert.ok(Math.abs(off) < 0.06, `${depth} deep, ${c ? "blue" : "green"}: ${(a[c] + b[c] * keep[c + 1]).toFixed(3)} against the editor's ${editor[c]}`);
-    });
+    assert.ok(Math.abs(keep[1] - g) < 0.02 && Math.abs(keep[2] - b) < 0.02, `${depth} deep: ${keep.map((v) => v.toFixed(3))} against ${g}, ${b}`);
   }
-  assert.ok(sum / (measured.length * 2) < 0.03, `${(sum / (measured.length * 2)).toFixed(3)} off on average`);
+  // shallower than 12 deep nothing is taken, deeper than 130 the keep stays
+  assert.deepEqual(waterShadowKeep(11, 0), [1, 1, 1]);
+  assert.ok(waterShadowKeep(130, 0)[1] < waterShadowKeep(60, 0)[1] && waterShadowKeep(60, 0)[1] < waterShadowKeep(20, 0)[1], "darker with depth");
 });
 
 test("set_sky's waterTint is the colour white shallows take, as \"#rrggbb\" and as [red, green, blue]", () => {
@@ -312,20 +309,26 @@ test("a texture's mean red and green come from a small mip level", () => {
   assert.equal(meanRedGreen({ ...img, mip() { throw new Error("truncated"); } }), null, "an image that can't be decoded");
 });
 
-test("a shore corner's water depth is its own stored level's; its surface stays the lake's", () => {
+test("a shore corner's water depth and surface are its own stored level's: the water tilts down to it, the ground cuts it", () => {
   // Map 03's lake edge: two wet corners (12 and 21 deep at 247.9) and two dry ones on the bank at 256.
   const wet = (height: number) => ({ height, water: 247.9, hasWater: true, layer: 2 });
   const dry = (water: number) => ({ height: 256, water, hasWater: false, layer: 2 });
-  // Dry corners stored far below (the default, -346 under the bank): the water is clear well before them, so the
-  // edge follows the wet corners tile by tile, as in the World Editor.
+  // Dry corners stored far below (the default, -346 under the bank): the surface tilts down to them, under the
+  // ground right past the wet corners, so the edge follows the wet corners tile by tile, as in the World Editor.
   const low = waterTile([wet(235.9), wet(226.9), dry(-90), dry(-90)])!;
-  assert.deepEqual(low.z, [247.9, 247.9, 247.9, 247.9], "the surface doesn't tilt down to the stored level");
+  assert.deepEqual(low.z, [247.9, 247.9, -90, -90], "the surface tilts down to the stored level");
   near(low.depth, [12, 21, -346, -346]);
+  // A round lake 100 deep on flat ground 0, the shore corners stored at 0 (surface -89.6): the surface runs from 100 down
+  // to -89.6 and the ground cuts it 53% of the way (the World Editor: stepped outline with a hard edge, not a fade).
+  const lake = waterTile([{ height: 0, water: 100, hasWater: true, layer: 2 }, { height: 0, water: 100, hasWater: true, layer: 2 }, { height: 0, water: -89.6, hasWater: false, layer: 2 }, { height: 0, water: -89.6, hasWater: false, layer: 2 }])!;
+  near(lake.z, [100, 100, -89.6, -89.6]);
+  assert.ok(Math.abs(lake.z[0] / (lake.z[0] - lake.z[2]) - 0.5274) < 1e-3, "53% of the way");
   // Dry corners stored at the lake's level: the water fades out just past them, a smooth edge.
   near(waterTile([wet(235.9), wet(226.9), dry(247.9), dry(247.9)])!.depth, [12, 21, -8.1, -8.1]);
   // A cliff tile: the dry corners on top keep the wet ones' depth (the wall goes down into the water).
   const cliffTop = { height: 384, water: -90, hasWater: false, layer: 3 };
   near(waterTile([wet(235.9), wet(226.9), cliffTop, cliffTop])!.depth, [12, 21, 21, 21]);
+  assert.deepEqual(waterTile([wet(235.9), wet(226.9), cliffTop, cliffTop])!.z, [247.9, 247.9, 247.9, 247.9], "the cliff's dry corners keep the lake's level");
   assert.equal(waterTile([dry(-90), dry(-90), dry(-90), dry(-90)]), null, "no wet corner");
   assert.equal(waterTile([{ ...wet(250), water: 247.9 }, dry(247.9), dry(247.9), dry(247.9)]), null, "the ground above the surface everywhere");
 });

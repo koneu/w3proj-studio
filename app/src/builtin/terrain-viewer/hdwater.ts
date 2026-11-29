@@ -154,6 +154,23 @@ export function hdReflectScale(s: HdReflectSettings): [number, number] {
   return [(s.reflectivity / 10) * (s.environment / 100), HD_REFLECT_DIM * (s.reflectivity / 10)];
 }
 
+/**
+ * How much of its reflection HD water keeps under the map's water tint (war3map.w3i, stored blue, green, red, alpha;
+ * null when its tinting is off): 1 untinted or white, 0.83 + 0.17 green² of the tint's green (0 to 1) otherwise. Measured
+ * (we-drive, HD, game view, branch fix-water-cluster, 2026-11-29; make-water-tilesets.mjs --tint with the w3i's
+ * reflectivity 10, the 200 deep Lordaeron band through `--look 0,-1472,1200,304,70,90`, six frames 0.7 s apart each):
+ * the red, which has only the reflection in it there (the deep colour has none), is 0.83 of the untinted one under
+ * 255, 64, 64, 0.95 under 64, 255, 64, and in single frames 0.86 under 255, 128, 128, 0.83 under grey 128 and 0.87
+ * under 64, 64, 255; so the reflection is smaller as the tint's green is, not by its red or its brightness. With
+ * 255, 64, 64 the six frames' linear mean of the band was 0.01594, 0.03014, 0.02748 against Studio's 0.0181, 0.03274,
+ * 0.02917 before this.
+ */
+export function hdTintReflect(tint: readonly number[] | null): number {
+  if (!tint) return 1;
+  const g = Math.min(1, Math.max(0, (Number.isFinite(tint[1]) ? tint[1] : 255) / 255));
+  return 0.83 + 0.17 * g * g;
+}
+
 const table = (t: readonly number[], d: number, D: readonly number[] = HD_WATER_DEPTHS): number => {
   if (!(d > 0)) return t[0];
   for (let i = 1; i < D.length; i++) if (d <= D[i]) return t[i - 1] + ((t[i] - t[i - 1]) * (d - D[i - 1])) / (D[i] - D[i - 1]);

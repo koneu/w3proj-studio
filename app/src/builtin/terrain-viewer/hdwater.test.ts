@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   decode, encode, HD_PATH_FLATTEST, HD_REFLECT_DEPTH, HD_WATER_TILT, HD_SHALLOW_DEPTHS, HD_SHALLOW_SHARE, HD_WATER_DEFAULTS, HD_WATER_DEPTHS, HD_WATER_GLSL, HD_WATER_OWN, HD_WATER_PATHS, HD_WATER_THROUGH, HD_WAVE_LIGHT,
-  HD_WAVE_RED, HD_WAVES, HD_DEPTH_EXTRA, HD_DEPTH_EXTRA_FULL, hdDepthExtra, hdTableDepth, hdReflectScale, hdShallowAt, hdSky, hdSkyFlat, HD_SKY_FLAT, type FlatSky, hdWaterAt, hdWaterPath, hdWaterPixel, hdWaterSettings, hdWaveLean, hdWaveLight,
+  HD_WAVE_RED, HD_WAVES, HD_DEPTH_EXTRA, HD_DEPTH_EXTRA_FULL, hdDepthExtra, hdTableDepth, hdReflectScale, hdTintReflect, hdShallowAt, hdSky, hdSkyFlat, HD_SKY_FLAT, type FlatSky, hdWaterAt, hdWaterPath, hdWaterPixel, hdWaterSettings, hdWaveLean, hdWaveLight,
   hdWaveShift,
 } from "./hdwater";
 import { HD_DEEP, HD_SHALLOW, HD_TINT_CAP, hdWaterColor, hdWaterShallow } from "./renderer";
@@ -90,6 +90,17 @@ test("the w3i's water settings: its reflectivity and environment map reflectivit
   assert.deepEqual(hdWaterSettings({ reflectivity: -3, environmentMapReflectivity: 100, wavesNormalMapStrength: -1 }), { reflectivity: 0, environment: 100, waves: 0 }, "negative: none");
   assert.deepEqual(hdReflectScale(HD_WATER_DEFAULTS), [1, 0.113]);
   assert.deepEqual(hdReflectScale({ reflectivity: 0, environment: 100 }), [0, 0], "reflectivity 0: no reflection, nothing dimmed");
+});
+
+test("a water tint takes some of the reflection, by the tint's green", () => {
+  assert.equal(hdTintReflect(null), 1, "tinting off");
+  assert.equal(hdTintReflect([255, 255, 255, 255]), 1, "a white tint is the water untinted");
+  // stored blue, green, red, alpha: 255, 64, 64 is red 255, green 64, blue 64, six frames of the editor: 0.83 of the red
+  const red = hdTintReflect([64, 64, 255, 255]);
+  assert.ok(Math.abs(red - 0.84) < 0.02, `${red}`);
+  assert.ok(Math.abs(hdTintReflect([64, 255, 64, 255]) - 1) < 1e-9, "64, 255, 64: green is full");
+  assert.ok(hdTintReflect([128, 128, 128, 255]) > hdTintReflect([64, 64, 64, 255]), "darker green, less reflection");
+  assert.equal(hdTintReflect([1, Number.NaN, 1, 255]), 1, "not a number: as white");
 });
 
 /**

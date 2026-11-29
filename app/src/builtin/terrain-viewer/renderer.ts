@@ -14,33 +14,55 @@ import type { SceneLight } from "../../lib/model/dnclight";
 import { BAKED_SHADOW_TINT_GLSL, hdLight, hdModelLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { ViewDepth } from "../../lib/model/viewdepth";
-import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
+import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
 
 /** Ground light without the map's lighting: soft ambient plus a light from the south-west. */
 const GROUND_DEFAULT: SceneLight = { dir: [-0.3, -0.4, 0.85], diffuse: [0.65, 0.65, 0.65], ambient: [0.45, 0.45, 0.45] };
-/** How much of HD water's own colour and reflection a model's real shadow on it keeps (linear, by channel) in water
- *  WATER_SHADE_DEPTHS[1] deep or more; up to WATER_SHADE_DEPTHS[0] deep the shadow leaves them alone and shows only on
- *  the bed seen through (with the ground's share, tone.ts GAME_SHADOW_FILL), linearly between (waterShadowKeep).
- *  Measured with scripts/water-shadows.mjs (we-drive, HD, gpu, game view off, 2026-11-22: lakes 8 to 300 deep with a
- *  tree scaled 2 in each and no units, four frames with Shadows on and four off, linear means over each shadow's core;
- *  docs/testing/lighting-and-shadows.md): the share each depth needs, from two Studio renderings (none taken, all
- *  taken) over the same pixels, falls from about 1 at 12 deep to green 0.55 to 0.64 and blue 0.76 to 0.79 from 70 deep
- *  on; with this rule Studio's kept green and blue are 0.021 off the editor's on average over 12 to 200 deep (0.062
- *  at most, 100 deep green), with the one before it (none taken up to 45 deep, 0.5 / 0.72 from 100, smoothly between)
- *  0.053 (0.122): lighter between 30 and 70 deep, darker from 100 on. Red can't be read well there (little of it in the water); 8 deep isn't fitted: the
- *  editor keeps 0.44 in every channel there, the ground's shadow, where Studio's water shows its blue. */
-const WATER_SHADE: readonly [number, number, number] = [0.9, 0.585, 0.78];
-const WATER_SHADE_DEPTHS = [12, 70] as const;
+/** How much of HD water's own colour and reflection a model's real shadow on it keeps (linear, by channel) at each of
+ *  WATER_SHADE_DEPTHS (world units; the same keep from the last on, none taken up to the first: there the shadow shows
+ *  only on the bed seen through, with the ground's share, tone.ts GAME_SHADOW_FILL), linearly between (waterShadowKeep).
+ *  Measured with scripts/water-shadows.mjs (we-drive, HD, gpu, lakes 8 to 300 deep with a tree scaled 2 in each and no
+ *  units; linear means over each shadow's core): the first fit (2026-11-22, game view off, Shadows on against off, four
+ *  frames each) took 0.9 / 0.585 / 0.78 from 70 deep on and none up to 12, linearly between. In the game view
+ *  (`--game-view on`, 2026-11-29: Shadows is locked there, so the pictures with no shadow are the same map without the
+ *  trees) the editor keeps more at 45 to 100 deep (green 0.644 at 70 against 0.580 from that rule, 0.618 at 80 against
+ *  0.566; the same from 130 deep, 0.58) and more of its red from 100 deep (1.0 against 0.825): the keep per depth
+ *  is what each of those needs, from the same two renderings' A + B × keep (see the test): Studio's green and blue now
+ *  within 0.012 of the editor's on average (before 0.02). 8 deep isn't fitted: the editor's blue there is 0.568, Studio's
+ *  0.635 (its water shows more of its bed's own brightness). */
+const WATER_SHADE_DEPTHS = [12, 20, 30, 45, 60, 70, 80, 100, 130] as const;
+const WATER_SHADE_KEEP: readonly (readonly [number, number, number])[] = [
+  [1, 1, 1], [0.996, 0.86, 0.93], [0.974, 0.79, 0.91], [0.962, 0.808, 0.888], [0.926, 0.708, 0.84],
+  [0.93, 0.69, 0.826], [0.94, 0.66, 0.788], [1, 0.611, 0.772], [1, 0.598, 0.782],
+];
 
 /** What a model's real shadow keeps of HD water's own colour and reflection, by channel, at a depth (world units) with
- *  `lit` (0 in full shadow to 1 lit) of the sun: WATER_SHADE from WATER_SHADE_DEPTHS[1] deep on, nothing taken in
- *  shallower water than WATER_SHADE_DEPTHS[0], linearly between. The water shader (WATER_FS) does the same. */
+ *  `lit` (0 in full shadow to 1 lit) of the sun: WATER_SHADE_KEEP by WATER_SHADE_DEPTHS, all of it kept up to the
+ *  first and the last's from the last on, linearly between. The water shader (WATER_FS) does the same. */
 export function waterShadowKeep(depth: number, lit: number): [number, number, number] {
-  const [a, b] = WATER_SHADE_DEPTHS;
-  const deep = Math.min(1, Math.max(0, (depth - a) / (b - a)));
+  const D = WATER_SHADE_DEPTHS, K = WATER_SHADE_KEEP;
   const l = Math.min(1, Math.max(0, lit));
-  return WATER_SHADE.map((s) => 1 + (s + (1 - s) * l - 1) * deep) as [number, number, number];
+  let full: readonly [number, number, number] = K[K.length - 1];
+  if (!(depth > D[0])) full = K[0];
+  else for (let i = 1; i < D.length; i++) {
+    if (depth <= D[i]) {
+      const t = (depth - D[i - 1]) / (D[i] - D[i - 1]);
+      full = K[i - 1].map((v, c) => v + (K[i][c] - v) * t) as [number, number, number];
+      break;
+    }
+  }
+  return full.map((k) => 1 - (1 - k) * (1 - l)) as [number, number, number];
 }
+
+/** GLSL of waterShadowKeep's table: `vec3 waterShadeKeep(float depth)`, the keep in full shadow. */
+const WATER_SHADE_GLSL = `
+const float WS_D[${WATER_SHADE_DEPTHS.length}] = float[${WATER_SHADE_DEPTHS.length}](${WATER_SHADE_DEPTHS.map((v) => v.toFixed(1)).join(", ")});
+const vec3 WS_K[${WATER_SHADE_KEEP.length}] = vec3[${WATER_SHADE_KEEP.length}](${WATER_SHADE_KEEP.map((k) => `vec3(${k.map((v) => v.toFixed(3)).join(", ")})`).join(", ")});
+vec3 waterShadeKeep(float d) {
+  if (d <= WS_D[0]) return WS_K[0];
+  for (int i = 1; i < ${WATER_SHADE_DEPTHS.length}; i++) if (d <= WS_D[i]) return mix(WS_K[i - 1], WS_K[i], (d - WS_D[i - 1]) / (WS_D[i] - WS_D[i - 1]));
+  return WS_K[${WATER_SHADE_KEEP.length - 1}];
+}`;
 
 /** HD water's dark edge: dark up to the first of these distances (world units) inside the playable map, its colour
  *  back in full at the second, by the pixel. The World Editor's HD water goes dark that far inside, hard, on all four
@@ -169,17 +191,28 @@ void main() { outColor = vec4(fogged(toned(vColor.rgb, objectLight(uAmbient, uDi
 const WATER_VS = `#version 300 es
 in vec3 aPos; in vec2 aUv; in float aDepth; in float aDark;
 uniform mat4 uViewProj;
-out vec2 vUv; out float vDepth; out highp vec3 vWorld; out float vDark;
+uniform vec4 uShallowMin; uniform vec4 uShallowMax; uniform vec4 uDeepMin; uniform vec4 uDeepMax;
+out vec2 vUv; out float vDepth; out highp vec3 vWorld; out float vDark; out vec4 vRamp;
 ${FOG_VS}
-void main() { vUv = aUv; vDepth = aDepth; vDark = aDark; vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
+void main() {
+  vUv = aUv; vDepth = aDepth; vDark = aDark; vWorld = aPos;
+  // The ramp's colour at the corner, blended across the tile by the pixel (the World Editor's classic water: a shore tile
+  // goes from the lake's colour to the dry corners' alpha over its whole width, cut at its edge, where a ramp by the
+  // pixel's own depth stays clear over the first half).
+  const float minDepth = 10.0 / 128.0, deepLevel = 64.0 / 128.0, maxDepth = 72.0 / 128.0;
+  vRamp = aDepth <= deepLevel
+    ? mix(uShallowMin, uShallowMax, clamp((aDepth - minDepth) / (deepLevel - minDepth), 0.0, 1.0))
+    : mix(uDeepMin, uDeepMax, clamp((aDepth - deepLevel) / (maxDepth - deepLevel), 0.0, 1.0));
+  gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z;
+}`;
 const WATER_FS = `#version 300 es
 precision mediump float;
-in vec2 vUv; in float vDepth; in highp vec3 vWorld; in float vDark;
+in vec2 vUv; in float vDepth; in highp vec3 vWorld; in float vDark; in vec4 vRamp;
 // Past the playable map the water is dark: classic black, vDark per corner (darkWaterCorners), fading over a tile; HD by
 // the pixel, hard, inside the playable rectangle uPlayRect (left, bottom, right, top: hdWaterEdge), down to the border's
 // HD share (HD_WATER_EDGE_KEEP). uEdgeDark 0 when the border isn't shown.
 uniform float uEdgeDark; uniform highp vec4 uPlayRect;
-uniform sampler2D uTex; uniform vec4 uShallowMin; uniform vec4 uShallowMax; uniform vec4 uDeepMin; uniform vec4 uDeepMax;
+uniform sampler2D uTex;
 // Classic: how bright the light makes the water (waterLight; the map's water tint is in the ramp: waterRamp).
 uniform float uLight;
 // The ground's shadow map (see GROUND_FS): on the water the baked shadows (doodads) and the images of objects whose
@@ -202,6 +235,7 @@ ${FOG_FS}
 ${TONE_FS}
 ${SUN_FS}
 ${HD_WATER_GLSL}
+${WATER_SHADE_GLSL}
 // The water a pixel shows (world units): the bed's depth, or less where a model under the surface is nearer than the bed,
 // by how far below the surface its point seen lies (viewdepth.ts waterSeenDepth, eyeDistance).
 float seenDepth(float bed) {
@@ -220,10 +254,7 @@ float waterShadow() {
   return max(texture(uShadow, at).r * uShadowDark.x, texture(uShadow, at - uStampShift).b * uShadowDark.y);
 }
 void main() {
-  const float minDepth = 10.0 / 128.0, deepLevel = 64.0 / 128.0, maxDepth = 72.0 / 128.0;
-  vec4 c = vDepth <= deepLevel
-    ? mix(uShallowMin, uShallowMax, clamp((vDepth - minDepth) / (deepLevel - minDepth), 0.0, 1.0))
-    : mix(uDeepMin, uDeepMax, clamp((vDepth - deepLevel) / (maxDepth - deepLevel), 0.0, 1.0));
+  vec4 c = vRamp;
   vec4 t = texture(uTex, vUv);
   if (uTone > 1.5) {
     // The bed, the deep colour and the sky's reflection by the depth and the water's thickness along the camera's axis
@@ -244,10 +275,10 @@ void main() {
     vec3 sky = ((flatSky ? uSkyFlat.rgb : hdSky(vec3(view.xy, -view.z))) + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x;
     // The tileset's deep colour, towards its shallow colour in shallow water (the same where it has none).
     vec3 own = w.y * mix(srgbDec(uHdWater), srgbDec(uHdShallow), hdShallowAt(depth));
-    // The models' real shadows fall on the water too, keeping WATER_SHADE of its own colour and reflection in deep
-    // water and none of it taken in shallow water (waterShadowKeep); past the playable map those are black (the bed
+    // The models' real shadows fall on the water too, keeping WATER_SHADE_KEEP of its own colour and reflection by
+    // depth, all of it in shallow water (waterShadowKeep); past the playable map those are black (the bed
     // seen through stays the border's dark ground).
-    vec3 shade = mix(vec3(1.0), mix(vec3(${WATER_SHADE.map((v) => v.toFixed(3)).join(", ")}), vec3(1.0), sunLit(vWorld, vec3(0.0, 0.0, 1.0))), clamp((depth - ${WATER_SHADE_DEPTHS[0].toFixed(1)}) / ${(WATER_SHADE_DEPTHS[1] - WATER_SHADE_DEPTHS[0]).toFixed(1)}, 0.0, 1.0));
+    vec3 shade = mix(waterShadeKeep(depth), vec3(1.0), sunLit(vWorld, vec3(0.0, 0.0, 1.0)));
     highp vec2 inside = min(vWorld.xy - uPlayRect.xy, uPlayRect.zw - vWorld.xy);
     float lit = mix(1.0, ${HD_WATER_EDGE_KEEP.toFixed(5)}, (1.0 - smoothstep(${HD_WATER_EDGE[0].toFixed(1)}, ${HD_WATER_EDGE[1].toFixed(1)}, min(inside.x, inside.y))) * uEdgeDark);
     vec3 through = w.x * bed * (1.0 - w.z * uReflect.y);
@@ -305,11 +336,14 @@ type WaterCorner = Pick<Corner, "height" | "water" | "hasWater" | "layer">;
  * the water is) at each, or null where no water is drawn (no corner has water, or the ground is above the surface at
  * all four).
  *
- * Corners without water (the shore) keep the surface level: their stored level is often the default far below, which
- * would tilt the water into the ground. Their depth is their own level's, though, as the World Editor fades it: shore
- * corners at the lake's level give a smooth edge, those far below one that follows the wet corners tile by tile
- * (we-drive, map 03 with both, 2026-11-08). On a cliff tile the dry corners are on the cliff top, but the wall goes
- * down into the water: they keep the wet corners' depth (no fade to clear at the wall).
+ * Corners without water (the shore) keep their own stored level, so the surface tilts from the lake's level down to it
+ * and the ground cuts it off where the two cross: a dry corner stored far below (the default, -89.6 on Lordaeron; -346
+ * under map 03's bank) gives a hard edge part-way across the tile (53% of the way for 100 deep over -89.6), one stored
+ * at the lake's level a smooth fade. As the World Editor draws it (we-drive, SD, a round
+ * lake 100 deep with its shore corners at 0: the stepped outline, the chamfers at the north-east corners, a dry
+ * band cut off at the ground; against Studio's flat surface the mean difference of the lake 13.0, with the tilt 9.3).
+ * Their depth is their own level's, as the World Editor fades it. On a cliff tile the dry corners are on the cliff top,
+ * but the wall goes down into the water: they keep the wet corners' level and depth (no fade to clear at the wall).
  */
 export function waterTile(cs: readonly WaterCorner[]): { z: number[]; depth: number[] } | null {
   if (!cs.some((c) => c.hasWater) || cs.every((c) => c.water <= c.height)) return null;
@@ -318,7 +352,7 @@ export function waterTile(cs: readonly WaterCorner[]): { z: number[]; depth: num
   const cliff = !cs.every((c) => c.layer === cs[0].layer);
   const wetDepth = Math.max(...wet.map((c) => c.water - c.height));
   return {
-    z: cs.map((c) => (c.hasWater ? c.water : level)),
+    z: cs.map((c) => (c.hasWater || !cliff ? c.water : level)),
     depth: cs.map((c) => (!c.hasWater && cliff ? wetDepth : c.water - c.height)),
   };
 }
@@ -1248,7 +1282,9 @@ export class TerrainRenderer {
           const dx = i === 1 || i === 2 ? 1 : 0, dy = i >= 2 ? 1 : 0;
           return [t.offsetX + (x + dx) * 128, t.offsetY + (y + dy) * 128, tile.z[i], dx, 1 - dy, tile.depth[i] / 128, dark[(y + dy) * t.width + x + dx]];
         });
-        out.push(...v[0], ...v[1], ...v[2], ...v[0], ...v[2], ...v[3]);
+        // Split from the south-east to the north-west corner, as the World Editor's water is (a lone dry corner at the
+        // north-east cuts a chamfer there, one at the north-west only fades its own half).
+        out.push(...v[0], ...v[1], ...v[3], ...v[1], ...v[2], ...v[3]);
       }
     }
     const vao = gl.createVertexArray()!;
@@ -2305,7 +2341,8 @@ export class TerrainRenderer {
       setTone(gl, (name) => gl.getUniformLocation(this.waterProg, name), this.tone);
       gl.uniform3fv(gl.getUniformLocation(this.waterProg, "uHdWater"), hdWaterColor(this.terrain.tileset, this.waterTint));
       gl.uniform3fv(gl.getUniformLocation(this.waterProg, "uHdShallow"), hdWaterShallow(this.terrain.tileset, this.waterTint));
-      gl.uniform2fv(gl.getUniformLocation(this.waterProg, "uReflect"), hdReflectScale(this.hdWater));
+      const [reflect, dim] = hdReflectScale(this.hdWater);
+      gl.uniform2f(gl.getUniformLocation(this.waterProg, "uReflect"), reflect * hdTintReflect(this.waterTint), dim);
       const flatSky = hdSkyFlat(this.terrain.tileset);
       gl.uniform4fv(gl.getUniformLocation(this.waterProg, "uSkyFlat"), flatSky ? [...flatSky.sky, flatSky.waves] : [0, 0, 0, 0]);
       gl.uniform1f(gl.getUniformLocation(this.waterProg, "uDepthExtra"), hdDepthExtra(this.terrain.tileset));
