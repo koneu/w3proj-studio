@@ -123,6 +123,9 @@ export const campPaint = (own?: readonly number[]): [number, number, number] =>
 /** Whether a placed unit (a doo's) has the target acquisition -2, the one Info Display tints. */
 export const isCampUnit = (placed: unknown): boolean => (placed as { targetAcquisition?: number } | undefined)?.targetAcquisition === -2;
 
+/** Whether the camp tint is drawn: Info Display and units shown, and the setting terrain.infoDisplay.campTint on. */
+export const campTintShown = (info: boolean, units: boolean, setting: boolean): boolean => info && units && setting;
+
 // ---- acquire ranges ----------------------------------------------------------------------------
 
 /** The colour of the acquire range rings. */

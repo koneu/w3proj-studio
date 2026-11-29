@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { WHEEL_ZOOM } from "./wheelzoom";
-import { ACQUIRE_RGB, acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, CAMERA_COMMANDS, CAMERA_STEPS, cameraBoundsCorners, cameraMoveOf, DROP_RING, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lineAlong, dropRings, LIGHT_DISC_RADIUS, lightDisc, lightRings, nextTerrainLook, pathingSwitch, shownView, subterrainOutline, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor, CAMP_TINT, campPaint, isCampUnit } from "./viewmodes";
+import { ACQUIRE_RGB, acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, CAMERA_COMMANDS, CAMERA_STEPS, cameraBoundsCorners, cameraMoveOf, DROP_RING, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lineAlong, dropRings, LIGHT_DISC_RADIUS, lightDisc, lightRings, nextTerrainLook, pathingSwitch, shownView, subterrainOutline, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor, CAMP_TINT, campPaint, campTintShown, isCampUnit } from "./viewmodes";
 import { HELD_COMMANDS, KEY_COMMANDS, runsAsCommand, selectionEditOf } from "./selectionkeys";
 import { commandsFor, defaultBindings, eventChord, keyLabel, primaryKey } from "../../lib/keybindings";
 import { repoPath } from "../../lib/testhelpers/testutil";
@@ -57,6 +57,8 @@ test("camp tint: only a unit placed with the acquisition camp (-2) is tinted, wh
   assert.equal(isCampUnit({ targetAcquisition: -2 }), true);
   for (const other of [-1, 0, 200, 600, undefined]) assert.equal(isCampUnit({ targetAcquisition: other }), false, String(other));
   assert.equal(isCampUnit(undefined), false);
+  assert.equal(campTintShown(true, true, true), true);
+  for (const [i, u, st] of [[true, true, false], [false, true, true], [true, false, true], [false, false, false]] as const) assert.equal(campTintShown(i, u, st), false, `${i} ${u} ${st}`);
   assert.deepEqual(campPaint(), CAMP_TINT);
   assert.deepEqual(campPaint([0.5, 1, 0.5]), [CAMP_TINT[0] * 0.5, CAMP_TINT[1], CAMP_TINT[2] * 0.5]);
   assert.ok(CAMP_TINT[2] > 10 * Math.max(CAMP_TINT[0], CAMP_TINT[1]), "navy: blue by far");

@@ -5998,14 +5998,23 @@ async function campTint(page, found) {
       const c = await meanColour(page, await settledMapPicture(page), [0.45, 0.45, 0.55, 0.55]);
       return c[2] - Math.max(c[0], c[1]);
     };
+    const setting = (v) => page.evaluate(`w3.settings.set("terrain.infoDisplay.campTint", ${v}, "user")`);
+    await setting(undefined);
     if (!(await shown())) await toggle();
+    // Default: the setting is off, Info Display on tints nothing.
+    const dflt = { troll: await blue(0, 0), foot: await blue(1536, 0) };
+    await setting(true);
     const on = { troll: await blue(0, 0), foot: await blue(1536, 0) };
+    await setting(false);
+    const again = await blue(0, 0);
     await toggle();
     const off = { troll: await blue(0, 0), foot: await blue(1536, 0) };
+    if (Math.abs(dflt.troll - off.troll) > 10) fail(`the tint is drawn with the setting off (default): ${lit(dflt)}, Info Display off ${lit(off)}`);
+    if (Math.abs(again - off.troll) > 10) fail(`the tint stays after the setting is turned off again: ${again}, Info Display off ${lit(off)}`);
     if (!(on.troll > off.troll + 25 && on.troll > on.foot + 25)) fail(`with Info Display the troll isn't navy: blue minus red/green on ${lit(on)}, off ${lit(off)}`);
     if (Math.abs(on.foot - off.foot) > 10) fail(`Info Display changed the footman's colour: ${lit(on)} against ${lit(off)}`);
   } finally {
-    await page.evaluate(`window.__campGroup?.dispose(); window.__campGroup = null; window.__campEd = null;`);
+    await page.evaluate(`w3.settings.set("terrain.infoDisplay.campTint", undefined, "user"); window.__campGroup?.dispose(); window.__campGroup = null; window.__campEd = null;`);
   }
   await page.evaluate(`w3.editors.closeAll()`);
   } finally {
