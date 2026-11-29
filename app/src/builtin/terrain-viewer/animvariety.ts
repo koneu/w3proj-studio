@@ -1,13 +1,14 @@
 // How placed objects differ in their Stand animation: a model that moves or has several numbered Stands (Stand, Stand 2,
 // …) takes one of them and a start moment of its own, from a seed of its file and look, so the trees of a map (several
-// models) don't all sway in step. The same at every redraw and reload. The instances of one model share one pose and one
-// draw (instancing: the draw count doesn't grow with the objects), so they do stand alike; telling those apart would
-// take a pose per instance in the shader.
+// models) don't all sway in step. The same at every redraw and reload. The instances of one model are one draw
+// (instancing: the draw count doesn't grow with the objects); each of them takes one of PHASES start moments more, from
+// a seed of its type and place, and the model is posed at each moment one of its instances names (ModelGpu.posePhases),
+// so the copies of one tree don't sway in step either. The Stand variant stays the model's.
 
 import type { Model } from "../../lib/model/mdx";
 import { poseStill, standChoice } from "../../lib/model/renderer";
 
-/** How many start moments the models are spread over. */
+/** How many start moments the models, and the instances of one model, are spread over. */
 export const PHASES = 8;
 
 /** A stable seed of a text (and place). */
@@ -43,4 +44,22 @@ export function modelSlot(model: Model, path: string, props: readonly string[] =
   if (variants === null) return { variant: 0, phase: 0 };
   const { variant, phase } = animationSlot(instanceSeed(`${path.toLowerCase()}|${props.join(",")}`, 0, 0), variants);
   return { variant, phase };
+}
+
+/** The start moment (0 to PHASES - 1, in PHASES-ths of the animation after the model's own) of an instance of this type
+ *  standing here. */
+export function instancePhase(id: string, x: number, y: number): number {
+  return instanceSeed(id, x, y) % PHASES;
+}
+
+/** The phases the instances of each model name, as a bit mask (bit 0, the model's own moment, always): the moments it
+ *  is posed at. */
+export function phasesNamed<G>(batches: readonly { gpu: G; instances: readonly { phase?: number }[] }[]): Map<G, number> {
+  const named = new Map<G, number>();
+  for (const b of batches) {
+    let mask = named.get(b.gpu) ?? 1;
+    for (const inst of b.instances) if (inst.phase && inst.phase > 0 && inst.phase < PHASES) mask |= 1 << inst.phase;
+    named.set(b.gpu, mask);
+  }
+  return named;
 }
