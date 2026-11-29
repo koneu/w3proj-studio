@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buttonsOf, dropFromMapOrder, type ChapterList } from "./chapters";
-import { exportMap, HOLD, mapPlace, removeMap, replaceMap, type CampaignFs } from "./mapfiles";
+import { cleanHold, exportMap, HOLD, mapPlace, removeMap, replaceMap, type CampaignFs } from "./mapfiles";
 
 /** A project in memory: paths to contents ("folders" are paths with entries below them). */
 function memoryFs(entries: Record<string, string>, opts: { badSource?: string } = {}) {
@@ -33,6 +33,8 @@ function memoryFs(entries: Record<string, string>, opts: { badSource?: string } 
       if (to.startsWith("/")) out.set(to, v); else files.set(to, v);
     },
     pack: async (dir, output) => { out.set(output, `packed ${files.get(`${dir}/w3proj.toml`)}`); },
+    listHeld: async () => [...new Set([...files.keys()].filter((k) => k.startsWith(`${HOLD}/`)).map((k) => k.slice(HOLD.length + 1).split("/")[0]))],
+    discard: async (p) => { for (const k of under(p)) files.delete(k); },
   };
   const visible = () => [...files.keys()].filter((k) => !k.startsWith(`${HOLD}/`)).sort();
   return { fs, files, out, visible };
@@ -138,4 +140,25 @@ test("buttons of a map, and a removed map out of the map order (buttons stay)", 
   dropFromMapOrder(info, "one.w3x");
   assert.deepEqual(info.mapOrder.map((m) => m.map), ["Two.w3m"]);
   assert.equal(info.chapters.length, 3);
+});
+
+test("cleanHold deletes removed and replaced maps, except the ones a redo may still need", async () => {
+  const m = memoryFs(PROJECT);
+  const removed = await removeMap(m.fs, "One.w3x", true);
+  const replaced = await replaceMap(m.fs, "Two.w3m", false, "/new/Two.w3m", never);
+  assert.ok(removed.held.startsWith(HOLD) && replaced!.held.startsWith(HOLD) && removed.held !== replaced!.held);
+  // The removal was undone (redo needs the held map), the replacement is done: only its folder is let go.
+  await removed.undo();
+  await removed.redo();
+  const gone = await cleanHold(m.fs, [removed.held]);
+  assert.deepEqual(gone, [replaced!.held]);
+  assert.ok([...m.files.keys()].some((k) => k.startsWith(`${removed.held}/`)));
+  assert.ok(![...m.files.keys()].some((k) => k.startsWith(`${replaced!.held}/`)));
+  await removed.undo();
+  assert.ok(m.files.has("maps/One.w3x/w3proj.toml"));
+  // Nothing kept: the rest goes too (control: nothing outside HOLD is touched).
+  await removed.redo();
+  assert.equal((await cleanHold(m.fs)).length, 1);
+  assert.deepEqual(m.visible(), ["map/Two.w3m", "map/war3campaign.w3f.json"]);
+  assert.equal(m.files.get("map/Two.w3m"), "bytes of /new/Two.w3m");
 });

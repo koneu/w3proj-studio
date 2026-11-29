@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ProjectGuard, buildTree, editCommand, groupActions, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf, guiWords, type MapContents, type Node } from "./data";
+import { ProjectGuard, buildTree, editCommand, editLabel, groupActions, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf, guiWords, type MapContents, type Node } from "./data";
 
 const ids = new Set(["Xs01", "Y01q", "h000"]);
 
@@ -228,6 +228,8 @@ test("Edit Object Properties selects a region or camera in its tab; the usage lo
   assert.deepEqual(editCommand(find(/^Gate$/)), { command: "w3.terrain.groupItemAction", args: ["regions", "Gate", "select"] });
   assert.deepEqual(editCommand(find(/^Intro$/)), { command: "w3.terrain.groupItemAction", args: ["cameras", "Intro", "select"] });
   assert.equal(editCommand(find(/^Init$/)), null);
+  assert.equal(editLabel(find(/^Gate$/)), "Edit Object Properties");
+  assert.equal(editLabel({ ...find(/^Gate$/), placed: true }), "Properties…");
   const refs = new Map([["gg_rct_Gate", new Set(["B", "A"])], ["gg_cam_Intro", new Set(["C"])], ["udg:Count", new Set(["A"])]]);
   assert.deepEqual(triggersUsing(refs, find(/^Gate$/)), ["A", "B"]);
   assert.deepEqual(triggersUsing(refs, find(/^Intro$/)), ["C"]);

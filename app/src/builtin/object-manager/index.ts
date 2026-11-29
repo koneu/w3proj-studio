@@ -19,7 +19,7 @@ import { readScriptFile } from "../../lib/script/guard";
 import type { MenuItem } from "../../extensions/api";
 import { h } from "../../workbench/dom";
 import {
-  ProjectGuard, buildTree, editCommand, groupActions, guiWords, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf,
+  ProjectGuard, buildTree, editCommand, editLabel, groupActions, guiWords, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf,
   type KindData, type MapContents, type Node as TreeNode, type Target,
 } from "./data";
 import { mentionedPaths } from "../../lib/formats/pathrefs";
@@ -241,7 +241,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       else items.push({ label: g.label, run: run(async () => { if (guard.owns(rowsRoot, rootNow())) await w3.commands.execute(g.opens.command, ...g.opens.args); }) });
     }
     if (items.length && (a.edit || a.rename || a.remove)) items.push("-");
-    if (a.edit) items.push({ label: "Edit Object Properties", run: run(async () => { if (!guard.owns(rowsRoot, rootNow())) return; const sel = editCommand(n); if (sel) await w3.commands.execute(sel.command, ...sel.args); else if (n.target) await go(n.target); }) });
+    if (a.edit) items.push({ label: editLabel(n), run: run(async () => { if (!guard.owns(rowsRoot, rootNow())) return; const sel = editCommand(n); if (sel) await w3.commands.execute(sel.command, ...sel.args); else if (n.target) await go(n.target); }) });
     const imp = n.target?.kind === "imports";
     if (a.rename) items.push({ label: imp ? "Change Import Path…" : "Rename Object…", run: run(() => act(n, "rename", rowsRoot)) });
     if (a.remove) items.push({ label: imp ? "Remove Import" : "Delete Object", run: run(() => act(n, "delete", rowsRoot)) });

@@ -20863,6 +20863,11 @@ async function objectManagerLive(page, found) {
       await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
       await until("the knight in the open editor", async () => (await knights()) === 1, 20000).catch(() => fail("the open terrain editor doesn't hold the saved knight"));
       await omHas("(512, 0)", "(512, 0)");
+      // Properties… selects the placed knight in the terrain editor, whose Selection panel holds its properties.
+      const shownProps = await contextMenuItem(page, ".om-row", "(512, 0)", "Properties…");
+      if (shownProps) fail(`Properties… (placed unit): ${shownProps}`);
+      else if (!(await until("the properties panel", () => page.evaluate(`!!document.querySelector(".terrain-props")`), 15000).then(() => true, () => false))) fail("Properties… (placed unit) didn't show the Selection panel's properties in the terrain editor");
+      await omHas("(512, 0)", "(512, 0)");
       const why = await contextMenuItem(page, ".om-row", "(512, 0)", "Delete Object");
       if (why) fail(`Delete Object (placed unit): ${why}`);
       else {
@@ -21733,6 +21738,25 @@ async function editorExtras(page, found) {
     const packed = spawnSync(cli, ["pack", camp, ...fixtureTriggerData(camp), "-o", w3n], { encoding: "utf8" });
     if (packed.status !== 0) fail(`the campaign doesn't pack: ${packed.stderr}`);
     else if (!spawnSync(cli, ["ls", w3n], { encoding: "utf8" }).stdout.includes("One.w3x")) fail("the packed campaign has no One.w3x");
+    // build/campaign-maps: kept while Ctrl+Z can bring a map back (also after a save), gone once the editor is closed and
+    // opened again; a folder an earlier session left goes then too. Control: a file elsewhere in build/ stays.
+    {
+      const hold = join(camp, "build", "campaign-maps"), stale = join(hold, "1-1", "Stale.w3m"), other = join(camp, "build", "keep.txt");
+      mkdirSync(join(hold, "1-1"), { recursive: true });
+      writeFileSync(stale, "old");
+      writeFileSync(other, "mine");
+      const held = () => (existsSync(hold) ? readdirSync(hold) : []).filter((n) => n !== "1-1");
+      const rm2 = await run("w3.campaign.removeMap", "One.w3x");
+      if (rm2.e) fail(`Remove map (hold): ${rm2.e}`);
+      else if (!held().length) fail("Remove map left nothing in build/campaign-maps to undo from");
+      await savedCampaign("the map removed, saved", (f) => f.mapOrder.length === 0);
+      await settled(page);
+      if (!held().length) fail("a save let go of the removed map while Ctrl+Z can still bring it back");
+      await page.evaluate(`w3.editors.closeAll()`);
+      await run("w3.campaign.open");
+      if (!(await until("build/campaign-maps cleaned", () => existsSync(hold) ? readdirSync(hold).length === 0 && !existsSync(stale) : true, 15000).then(() => true, () => false))) fail(`reopening the campaign left ${lit(existsSync(hold) ? readdirSync(hold) : [])} in build/campaign-maps`);
+      if (!existsSync(other)) fail("cleaning build/campaign-maps removed another file of build/");
+    }
   } finally {
     await page.evaluate(`(() => { const k = window.__extrasKept; if (!k) return; w3.window.pickFile = k.pick; w3.window.pickSaveFile = k.save; w3.window.inputBox = k.input; w3.window.askDelete = k.ask;
       w3.window.showWarning = k.warn; w3.window.confirm = k.confirm; w3.window.showError = k.error; HTMLMediaElement.prototype.play = k.play; delete navigator.clipboard; })()`).catch(() => {});
