@@ -393,7 +393,7 @@
         "terrain.minimap.groundNoise": { "type": "number", "default": 0.1, "minimum": 0, "maximum": 1, "description": "Grain: how far each pixel's brightness is scattered (0.1: ±10 %, as the World Editor's minimaps), 0 for flat colours." },
         "terrain.minimap.objectRadius": { "type": "number", "default": 0.7, "minimum": 0, "maximum": 8, "description": "Radius (in tiles) of a unit's square on the Export Minimap picture. Doodads' and trees' dots are whole tiles by their pathing textures' size, as the World Editor draws them, and aren't set here." },
         "terrain.minimap.blurPasses": { "type": "integer", "default": 1, "minimum": 0, "maximum": 10, "description": "0: hard tile edges; 1 or more: the World Editor's softening of tile edges (an edge pixel keeps 7/8 of its tile, a corner pixel less), applied once whatever the number." },
-        "terrain.minimap.jpegQuality": { "type": "integer", "default": 80, "minimum": 10, "maximum": 100, "description": "JPEG quality of the minimap file." }
+        "terrain.minimap.jpegQuality": { "type": "integer", "default": 40, "minimum": 10, "maximum": 100, "description": "JPEG quality of the minimap file (40: the World Editor's)." }
       }
     }
   }

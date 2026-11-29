@@ -156,6 +156,12 @@ export const DEFAULT_MINIMAP: MinimapParams = {
 };
 
 export const MINIMAP_SIZE = 256;
+/** The JPEG quality the World Editor saves war3mapMap.blp with: IJG quality 40 (the standard luminance table scaled by
+ *  1.25, used by all four components), in every editor-saved minimap of the corpus. Part of why its saved picture is
+ *  softer than its Export Minimap (a TGA): the grain and a dot's edges lose their finest detail, and 8 x 8 blocks ring
+ *  (HillsbradCreek, TurtleRock, SnowareBay and a one-tree map, 2026-11-29: Studio's save is closer to the editor's at
+ *  40 than at 80 on every channel, e.g. the one-tree map 7.8/4.8/2.3 to 5.9/3.6/1.7 mean difference). */
+export const MINIMAP_JPEG_QUALITY = 40;
 /** Water.slk's mmAlpha of every tileset's water (64 of 255). */
 const WATER_ALPHA = 64 / 255;
 
