@@ -7,7 +7,9 @@ import { joinPath } from "../../lib/paths";
 import { importedPath, modeNames } from "../../lib/imports";
 import { markImport } from "../../lib/modecache";
 import { campaignCandidates } from "./chapterimports";
-import { loadSkins, withObjectArt, type ObjectArt } from "./objects";
+import { loadSkins, plainSkin, withObjectArt, type ObjectArt, type Skin } from "./objects";
+import { json, nullable, num, type Facts } from "./derivedinputs";
+import { doodadTypes } from "./shadowmap";
 
 /** The name of an object type from the game's names (`names`, by id): a custom id of the map (in `bases`) by its base,
  *  never by a game entry of the same id. The game's text files can have one: the German NeutralUnitStrings.txt has an
@@ -56,6 +58,53 @@ export async function mapObjectData(w3: W3Api): Promise<{ bases: Map<string, str
 export async function savedObjects(w3: W3Api) {
   const [skins, { bases, art }] = await Promise.all([loadSkins(w3), mapObjectData(w3)]);
   return { skins: withObjectArt(skins, art), baseOf: (id: string) => bases.get(id) };
+}
+
+/** A skin as the shadows read it, recorded: the game's entry before the map's object data. */
+type SkinFact = { kind: string; file: string; numVar: number; modelScale: number; reforgedFile?: string; bakesShadow?: boolean };
+const skinFact = nullable(json<SkinFact>((v) => {
+  const o = v as SkinFact | null;
+  return !!o && typeof o === "object" && typeof o.kind === "string" && typeof o.file === "string" && Number.isFinite(o.numVar) && Number.isFinite(o.modelScale) &&
+    (o.reforgedFile === undefined || typeof o.reforgedFile === "string") && (o.bakesShadow === undefined || typeof o.bakesShadow === "boolean");
+}, "a skin"));
+const reduceSkin = (s: Skin | undefined): SkinFact | null => s ? {
+  kind: s.kind, file: s.file, numVar: s.numVar, modelScale: s.modelScale,
+  ...(s.reforgedFile !== undefined ? { reforgedFile: s.reforgedFile } : {}), ...(s.bakesShadow !== undefined ? { bakesShadow: s.bakesShadow } : {}),
+} : null;
+const widenSkin = (f: SkinFact): Skin => ({ ...plainSkin(f.kind, f.file), ...f });
+
+/** The skins `objects` gave, each one asked for recorded as the game's entry (`facts`, derivedinputs.ts) with its
+ *  custom base's; replaying, made from the recorded entries with the project's object data as savedObjects makes them.
+ *  `doodadTypes` (shadowmap.ts) is recorded as the whole map's. Only what the shadows read of a skin is recorded. */
+export async function factSkins(w3: W3Api, facts: Facts, objects: () => Promise<{ skins: Map<string, Skin>; baseOf: (id: string) => string | undefined }>):
+  Promise<{ skins: Map<string, Skin>; baseOf: (id: string) => string | undefined }> {
+  const fact = (id: string, game: Map<string, Skin> | null) => facts.get(`skin:${id}`, () => reduceSkin(game!.get(id)), skinFact, null);
+  if (!facts.replaying) {
+    const [o, game] = await Promise.all([objects(), loadSkins(w3)]);
+    const types = facts.get("doodadTypes", () => doodadTypes(o.skins), num, 0);
+    return { skins: Object.assign(new FactSkins(o.skins, (id) => { fact(id, game); const b = o.baseOf(id); if (b) fact(b, game); return o.skins.get(id); }), { doodadTypes: types }), baseOf: o.baseOf };
+  }
+  const { bases, art } = await mapObjectData(w3);
+  const made = new Map<string, Skin | undefined>();
+  const get = (id: string) => {
+    if (!made.has(id)) {
+      const own = new Map<string, Skin>();
+      for (const k of [id, bases.get(id)]) {
+        const f = k === undefined ? null : fact(k, null);
+        if (f && k !== undefined) own.set(k, widenSkin(f));
+      }
+      made.set(id, withObjectArt(own, art).get(id));
+    }
+    return made.get(id);
+  };
+  const types = facts.get("doodadTypes", () => 0, num, 0);
+  return { skins: Object.assign(new FactSkins(new Map(), get), { doodadTypes: types }), baseOf: (id) => bases.get(id) };
+}
+
+/** A skins map whose `get` goes through `lookup` (the others are the map's own). */
+class FactSkins extends Map<string, Skin> {
+  constructor(entries: Map<string, Skin>, private readonly lookup: (id: string) => Skin | undefined) { super(entries); }
+  override get(id: string): Skin | undefined { return this.lookup(id); }
 }
 
 /** The campaign project of a chapter map project (…/maps/<file>), or undefined. */

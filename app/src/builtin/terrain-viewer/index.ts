@@ -4,6 +4,7 @@ import { worldSphere } from "../../lib/model/frustum";
 import { watchContextLoss } from "../../lib/model/contextloss";
 import { newestOnly, runLayerJobs } from "./layerjobs";
 import { deriveFromProject, editMapDoc, fullShadows, infoLockText, mapDocProblem, shadowFileProblem, terrainInfoLock, updateMinimapIcons as writeMinimapIcons, writeDerived } from "./derive";
+import { Facts, INPUTS_FILE, isSplit, saveInputs } from "./derivedinputs";
 import { importOr, mapObjectData, readFile, readImport, savedObjects, typeName } from "./projectfiles";
 import { checkpointIfOn, checkpointOrStop } from "../../lib/checkpoint";
 import { weatherEffect, type WeatherBox } from "../../lib/model/weather";
@@ -334,10 +335,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await rebuilds.settle();
       if (w3.workspace.project()?.root !== root) return null;
       const doc = { path } as EditorDocument;
+      // A split project's game facts, recorded with the file for a clone without the game (derivedinputs.ts).
+      const facts = isSplit(w3) ? Facts.recording() : undefined;
       const { shd, stored, write, leftOut, problem } = await w3.window.withProgress("Calculating shadows", () => fullShadows(w3, {
         terrainPath: path,
         objects: () => savedObjects(w3),
         read: (p) => readFile(w3, doc, p),
+        facts,
       }));
       if (!write) throw new Error(`Shadows not calculated: ${problem}. The stored war3map.shd is kept.`);
       if (leftOut) w3.window.showWarning(`${leftOut} doodad${leftOut === 1 ? "" : "s"} left out of the shadows: their models couldn't be read.`);
@@ -359,6 +363,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (done === "gone") return null;
         if (done === "moved") throw new Error("The shadow map changed while the shadows were being calculated (an edit's rebuild): nothing was written. Calculate them again.");
       }
+      if (facts) await saveInputs(w3, root, { shadows: facts }, false).catch((e) => w3.window.showWarning(`Couldn't record the game's facts the shadows were made from in ${INPUTS_FILE} (${errorText(e)}).`));
       void w3.window.showInfo(changed ? `Shadows calculated: ${changed} of the shadow map's cells changed (war3map.shd saved).` : "Shadows calculated: the shadow map was already up to date.");
       return changed;
     }),

@@ -604,7 +604,10 @@ w3proj pack MyMap/ [-o out.w3x]     # release build (default: MyMap/build/MyMap.
                                     # (map/terrain/) keeps pathing, shadows and minimap in build/derived/
                                     # (git-ignored) and its pathing overrides in map/terrain/*/pathing.txt; its
                                     # pack refuses derived files that are stale or missing (open and save it in
-                                    # Studio, or `w3proj rebuild`); --allow-terrain-only-derived packs them as
+                                    # Studio, or `w3proj rebuild`); without the game it first makes pathing and
+                                    # shadows from .w3proj/derived-inputs.json, which Studio and `w3proj rebuild`
+                                    # record (the minimap as build/derived/ has it, or left out);
+                                    # --allow-terrain-only-derived packs them as
                                     # they are / leaves missing ones out (not for a release); it also checks the
                                     # seams (`w3proj terrain seams`) and refuses on errors unless
                                     # --allow-seam-issues. A generated map script (map/triggers/triggers.json
@@ -661,7 +664,11 @@ CLI answers with the same Rust as the app (`crates/backend`). In a checkout the 
 installers ship it; made by `node app/scripts/headless.mjs --out w3proj-headless.mjs`) or the file `W3PROJ_HEADLESS` names; `W3PROJ_NODE`
 names another node. Shadows are calculated in whole (as Calculate Shadows does); a script that isn't the one Studio
 wrote last is kept, and vJASS isn't compiled. A rebuild is recorded in `build/derived-from.json` only when pathing,
-shadows and the minimap all follow the terrain and doodads.
+shadows and the minimap all follow the terrain and doodads. In a project whose terrain is split, Studio and a rebuild
+with the game record what pathing and shadows need of the game (pathing textures, the models' casting triangles, cliff
+heights, table values) in `.w3proj/derived-inputs.json`, which git keeps; a rebuild or pack without the game (a fresh
+clone, CI) makes those two from it, the same bytes, and refuses when it lacks a type placed since. The minimap needs the
+tilesets' textures and isn't made without the game. A 4v4 map's record in HD is about 2 MB (1 MB compressed).
 
 `w3proj check` runs the same way (`app/src/headless/check.ts`), for an AI after its edits or for CI: the Problems
 view's checks as the view and Build run them, and check_melee / check_path on the saved files as the MCP tools answer

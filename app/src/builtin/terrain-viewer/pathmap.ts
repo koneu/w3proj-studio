@@ -9,6 +9,7 @@ import { generatePathing, type PathingStamp, type TileRule } from "../../lib/ter
 import type { Placed } from "./objects";
 import { parseWaterOffsets, type Terrain } from "../../lib/terrain/w3e";
 import { ownGroundTiles } from "../../lib/terrain/tilesets";
+import { image, json, nullable, type Codec, type Facts } from "./derivedinputs";
 
 /** A map file as the format engine's JSON: `map/<name>.json` if the project
  *  keeps it that way, else decoded from the raw file. */
@@ -86,21 +87,45 @@ export interface PlacedTex { path?: string; fallback?: string; dest: boolean; wa
 
 const usable = (p: string | undefined): p is string => !!p && p !== "_" && p !== "-" && p.toLowerCase() !== "none";
 
-export async function loadPathingData(w3: W3Api, readFile: (path: string) => Promise<Uint8Array>,
-  unitBase: (id: string) => string | undefined = () => undefined): Promise<PathingData> {
-  const w3i = await readMapJson<{ cameraComplements?: number[] }>(w3, "war3map.w3i").catch(() => null);
-  const m = w3i?.cameraComplements ?? [0, 0, 0, 0];
-  const tileRules = new Map<string, TileRule>();
+/** A ground tile's pathing as recorded: id, walkable, buildable, flyable (Terrain.slk's order). */
+type TileFact = [string, boolean, boolean, boolean];
+const tileFacts = json<TileFact[]>((v) => Array.isArray(v) && v.every((t) => Array.isArray(t) && t.length === 4 && typeof t[0] === "string" && t.slice(1).every((b) => typeof b === "boolean")), "ground tiles");
+const waterFacts = json<[string, number][]>((v) => Array.isArray(v) && v.every((t) => Array.isArray(t) && t.length === 2 && typeof t[0] === "string" && Number.isFinite(t[1])), "water offsets");
+/** A doodad's or destructable's table row as the pathing reads it. */
+type RowFact = { pathTex?: string; walkable?: string };
+const rowFact = nullable(json<RowFact>((v) => !!v && typeof v === "object" && !Array.isArray(v) &&
+  Object.entries(v).every(([k, x]) => (k === "pathTex" || k === "walkable") && typeof x === "string"), "a table row"));
+const pickRow = (r: Record<string, string> | undefined, keys: (keyof RowFact)[]): RowFact | null =>
+  r ? Object.fromEntries(keys.flatMap((k) => (r[k] === undefined ? [] : [[k, r[k]]]))) : null;
+
+/** The game's tables the pathing reads. */
+async function pathingTables(w3: W3Api) {
   const tileRows = parseSlk(await w3.game.readText("TerrainArt\\Terrain.slk"));
-  for (const r of tileRows) {
-    if (r.tileID) tileRules.set(r.tileID, { walkable: r.walkable !== "0", buildable: r.buildable !== "0", flyable: r.flyable !== "0" });
-  }
+  const tiles = tileRows.flatMap((r): TileFact[] => (r.tileID ? [[r.tileID, r.walkable !== "0", r.buildable !== "0", r.flyable !== "0"]] : []));
   // A tileset's water is the row "<letter>Sha"; its height is in tiles (128), negative below the stored level.
   const waterOffsets = parseWaterOffsets(parseSlk(await w3.game.readText("TerrainArt\\Water.slk").catch(() => "")));
   const doodadRows = new Map(parseSlk(await w3.game.readText("Doodads\\Doodads.slk")).map((r) => [r.doodID, r]));
   const destRows = new Map(parseSlk(await w3.game.readText("Units\\DestructableData.slk")).map((r) => [r.DestructableID, r]));
   const unitRows = new Map(parseSlk(await w3.game.readText("Units\\UnitData.slk").catch(() => "")).map((r) => [r.unitID, r]));
   const unitBalance = new Map(parseSlk(await w3.game.readText("Units\\UnitBalance.slk").catch(() => "")).map((r) => [r.unitBalanceID, r]));
+  return { tiles, waterOffsets, doodadRows, destRows, unitRows, unitBalance };
+}
+
+/** `facts`: the game's part recorded as it is read (derivedinputs.ts), or taken from a record instead of the game; the
+ *  units' shapes aren't recorded (the pathing map doesn't use them). */
+export async function loadPathingData(w3: W3Api, readFile: (path: string) => Promise<Uint8Array>,
+  unitBase: (id: string) => string | undefined = () => undefined, facts?: Facts): Promise<PathingData> {
+  const w3i = await readMapJson<{ cameraComplements?: number[] }>(w3, "war3map.w3i").catch(() => null);
+  const m = w3i?.cameraComplements ?? [0, 0, 0, 0];
+  const live = facts?.replaying ? null : await pathingTables(w3);
+  const fact = <T,>(key: string, get: () => T, codec: Codec<T>, absent: T) => (facts ? facts.get(key, get, codec, absent) : get());
+  const tiles = fact("tiles", () => live!.tiles, tileFacts, []);
+  const tileRules = new Map<string, TileRule>(tiles.map(([id, walkable, buildable, flyable]) => [id, { walkable, buildable, flyable }]));
+  const waterOffsets = new Map(fact("water", () => [...live!.waterOffsets], waterFacts, []));
+  const doodadRow = (id: string) => fact(`doodad:${id}`, () => pickRow(live!.doodadRows.get(id), ["pathTex"]), rowFact, null);
+  const destRow = (id: string) => fact(`destructable:${id}`, () => pickRow(live!.destRows.get(id), ["pathTex", "walkable"]), rowFact, null);
+  const unitRows = live?.unitRows ?? new Map<string, Record<string, string>>();
+  const unitBalance = live?.unitBalance ?? new Map<string, Record<string, string>>();
   const doodadMods = await pathOverrides(w3, "war3map.w3d", "dptx");
   const destMods = await pathOverrides(w3, "war3map.w3b", "bptx");
   const unitMods = await objectMods(w3, "war3map.w3u");
@@ -112,7 +137,8 @@ export async function loadPathingData(w3: W3Api, readFile: (path: string) => Pro
     const p = path.replace(/\\+/g, "\\");
     let t = textures.get(p.toLowerCase());
     if (!t) {
-      t = readFile(p).then((b) => decodeImage(b, p).mip(0)).catch(() => { missing.add(p); return null; });
+      const read = () => readFile(p).then((b): PathImage => decodeImage(b, p).mip(0)).catch(() => null);
+      t = (facts ? facts.getAsync(`texture:${p.toLowerCase()}`, read, nullable(image), null) : read()).then((img) => { if (!img) missing.add(p); return img; });
       textures.set(p.toLowerCase(), t);
     }
     return t;
@@ -120,7 +146,7 @@ export async function loadPathingData(w3: W3Api, readFile: (path: string) => Pro
   return {
     margins: [m[0], m[1], m[2], m[3]],
     tileRules,
-    ownTiles: (tileset) => ownGroundTiles(tileRows, tileset),
+    ownTiles: (tileset) => ownGroundTiles(tiles.map(([tileID]) => ({ tileID })), tileset),
     waterOffset: (tileset) => waterOffsets.get(tileset),
     missing,
     texture,
@@ -132,10 +158,10 @@ export async function loadPathingData(w3: W3Api, readFile: (path: string) => Pro
         return { path: usable(path) ? path : undefined, ...(fallback && usable(path) ? { fallback } : {}) };
       };
       const destMod = destMods.get(id);
-      const dest = destRows.get(id) ?? (destMod && destRows.get(destMod.base));
+      const dest = destRow(id) ?? (destMod ? destRow(destMod.base) : null);
       if (dest) return { ...tex(destMod?.pathTex, dest.pathTex), dest: true, walkable: dest.walkable === "1" };
       const mod = doodadMods.get(id);
-      const row = doodadRows.get(id) ?? (mod && doodadRows.get(mod.base));
+      const row = doodadRow(id) ?? (mod ? doodadRow(mod.base) : null);
       if (!row) return null;
       return { ...tex(mod?.pathTex, row.pathTex), dest: false, walkable: false };
     },
@@ -147,6 +173,8 @@ export async function loadPathingData(w3: W3Api, readFile: (path: string) => Pro
       return other ? { image: other, fellBackTo: info.fallback } : { image: null, missing: info.path };
     },
     unitShape(id) {
+      // Not recorded: a replay can't tell.
+      if (facts?.replaying) { facts.missing.add(`unit:${id}`); return null; }
       // The map's own values (collision ucol, pathing texture upat) win over the base unit's.
       const mod = unitMods.get(id);
       const key = unitRows.has(id) ? id : mod?.base ?? unitBase(id) ?? id;
@@ -163,10 +191,10 @@ export async function loadPathingData(w3: W3Api, readFile: (path: string) => Pro
  *  map's imports first, then the game. A texture the map's object data names that can't be read gives way to the
  *  type's own (`fellBack`: that texture → the one used); with neither, it's listed in `missing` (those objects leave
  *  no pathing; the Problems view names the object data field). `specials`: the doodad file's special doodads
- *  (specialsOf), stamped into the ground as the World Editor does on save. */
+ *  (specialsOf), stamped into the ground as the World Editor does on save. `facts`: loadPathingData's. */
 export async function buildPathingMap(w3: W3Api, terrain: Terrain, doodads: Placed[],
-  readFile: (path: string) => Promise<Uint8Array>, deepWater?: number, specials: readonly SpecialDoodad[] = []): Promise<{ wpm: Uint8Array; missing: string[]; fellBack: [string, string][] }> {
-  const data = await loadPathingData(w3, readFile);
+  readFile: (path: string) => Promise<Uint8Array>, deepWater?: number, specials: readonly SpecialDoodad[] = [], facts?: Facts): Promise<{ wpm: Uint8Array; missing: string[]; fellBack: [string, string][] }> {
+  const data = await loadPathingData(w3, readFile, undefined, facts);
   const stamps: PathingStamp[] = [];
   const missing = new Set<string>(), fellBack = new Map<string, string>();
   await Promise.all(doodads.map(async (d) => {

@@ -9,17 +9,86 @@ import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { ModeCache, trackImports } from "../../lib/modecache";
 import { modelPath, plainModelPath, reforgedModelPath, type loadSkins, type Placed, type Skin } from "./objects";
 import { parseSlk } from "../../lib/formats/text";
-import { alphaTexturePaths, castShadow, cliffCellHeights, shadowCliffName, shadowCliffVariation, shadowMesh, shadowRampName, rampCellHeights, shadowCellHeights, specialCellHeights, terrainShadows, terrainShadowsInSteps, type AlphaMap, type CliffCells, type ShadowMesh, type Sun } from "./shadows";
+import { ALPHA_CUTOFF, alphaTexturePaths, castShadow, cliffCellHeights, shadowCliffName, shadowCliffVariation, shadowMesh, shadowRampName, rampCellHeights, shadowCellHeights, specialCellHeights, terrainShadows, terrainShadowsInSteps, type AlphaMap, type CliffCells, type ShadowMesh, type Sun } from "./shadows";
 import type { SpecialDoodad } from "./pathmap";
 import { SPECIAL_FACING, specialBase, specialFootprints, specialTiles, type Footprint, type TileRect } from "./specials";
 import type { W3Api } from "../../extensions/api";
 import type { Terrain } from "../../lib/terrain/w3e";
 import { cliffSlot, rampSides } from "../../lib/terrain/cliffs";
+import { alphaMask, checkTriangles, f32, i16, indices, json, nullable, triangles, type Codec, type Facts } from "./derivedinputs";
 
 type Skins = Awaited<ReturnType<typeof loadSkins>>;
 
 /** A model that was read and casts nothing (no opaque or alpha-tested faces in its most detailed geosets). */
 const NO_FACES = "no casting faces" as const;
+
+/** A model's shadow as recorded (derivedinputs.ts): its casting triangles, NO_FACES, or unreadable (`there`: read but
+ *  not parsable). Its alpha maps are facts of their own, one a texture (`alpha:<path>`): decoded, `alphaMaps` is empty
+ *  and `alphaPaths` names them. */
+type MeshFact = ShadowMesh | typeof NO_FACES | { unreadable: true; there: boolean };
+/** `codec` with each object's encoding kept while the object lives: the meshes and alpha maps are the session's cached
+ *  ones (`meshes`), recorded again on every save. */
+function keptEncoding<T>(codec: Codec<T>): Codec<T> {
+  const kept = new WeakMap<object, unknown>();
+  return {
+    encode: (v) => {
+      if (typeof v !== "object" || v === null) return codec.encode(v);
+      if (!kept.has(v)) kept.set(v, codec.encode(v));
+      return kept.get(v);
+    },
+    decode: codec.decode,
+  };
+}
+const alphaFact = keptEncoding(alphaMask(ALPHA_CUTOFF));
+const meshFact: Codec<MeshFact> = keptEncoding<MeshFact>({
+  encode: (m) => {
+    if (typeof m === "string" || "unreadable" in m) return m;
+    // Without alpha maps no face is alpha-tested (castShadow): the texture coordinates aren't needed.
+    const alpha = !!(m.alphaMaps?.length && m.uvs && m.faceAlpha);
+    if (alpha && m.alphaPaths?.length !== m.alphaMaps!.length) throw new Error("a model's alpha maps without their textures");
+    const w = weld(m, alpha);
+    return {
+      p: f32.encode(w.positions), f: indices.encode(w.faces),
+      ...(alpha ? { uv: f32.encode(w.uvs!), fa: i16.encode(m.faceAlpha!), ap: m.alphaPaths!.map((p) => p.toLowerCase()) } : {}),
+    };
+  },
+  decode: (j) => {
+    if (j === NO_FACES) return NO_FACES;
+    const o = j as Record<string, unknown>;
+    if (!o || typeof o !== "object" || Array.isArray(o)) throw new Error("not a model's shadow");
+    if (o.unreadable === true && typeof o.there === "boolean") return { unreadable: true, there: o.there };
+    const positions = f32.decode(o.p), faces = indices.decode(o.f);
+    checkTriangles(positions.length, faces);
+    if (o.ap === undefined) return { positions, faces };
+    if (!Array.isArray(o.ap) || !o.ap.every((p) => typeof p === "string")) throw new Error("not alpha maps");
+    const uvs = f32.decode(o.uv), faceAlpha = i16.decode(o.fa), alphaPaths = o.ap as string[];
+    if (uvs.length !== (positions.length / 3) * 2 || faceAlpha.length !== faces.length / 3 || faceAlpha.some((a) => a < -1 || a >= alphaPaths.length)) throw new Error("not a model's shadow");
+    return { positions, faces, uvs, faceAlpha, alphaMaps: [], alphaPaths };
+  },
+});
+
+/** The mesh with each vertex once (the same position, and texture coordinates where `uv`): its geosets repeat them at
+ *  every seam of normals and coordinates. Every vertex stays, used by a face or not (castShadow's bounds are of all), so
+ *  the shadow is the same bit for bit. */
+function weld(m: ShadowMesh, uv: boolean): { positions: Float32Array; uvs?: Float32Array; faces: Uint32Array } {
+  const bits = new Uint32Array(m.positions.buffer, m.positions.byteOffset, m.positions.length);
+  const uvBits = uv && m.uvs ? new Uint32Array(m.uvs.buffer, m.uvs.byteOffset, m.uvs.length) : null;
+  const index = new Map<string, number>(), remap = new Uint32Array(m.positions.length / 3);
+  const positions: number[] = [], uvs: number[] = [];
+  for (let i = 0; i < remap.length; i++) {
+    const key = `${bits[i * 3]},${bits[i * 3 + 1]},${bits[i * 3 + 2]}${uvBits ? `,${uvBits[i * 2]},${uvBits[i * 2 + 1]}` : ""}`;
+    let at = index.get(key);
+    if (at === undefined) {
+      at = index.size;
+      index.set(key, at);
+      positions.push(m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]);
+      if (uvBits) uvs.push(m.uvs![i * 2], m.uvs![i * 2 + 1]);
+    }
+    remap[i] = at;
+  }
+  return { positions: Float32Array.from(positions), ...(uvBits ? { uvs: Float32Array.from(uvs) } : {}), faces: m.faces.map((f) => remap[f]) };
+}
+const cliffTypeList = json<[string, string, string][]>((v) => Array.isArray(v) && v.every((r) => Array.isArray(r) && r.length === 3 && r.every((s) => typeof s === "string")), "cliff types");
 
 /** Casting triangles by graphics mode and model path (shared by all editors; HD and Classic models share paths). */
 const meshes = new ModeCache<ShadowMesh | typeof NO_FACES>();
@@ -106,7 +175,8 @@ function clearCliffHeights(): void { cliffHeights.clear(); cliffDirs.clear(); ra
  *  ramp side's tiles from its ramp model (shadowRampName). Undefined when the cliff types can't be read; a tile whose
  *  model can't be read is taken as ground (shadowCellHeights). */
 async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint8Array>, artMode: () => string,
-  specials: readonly SpecialShadow[] = []): Promise<CliffCells | undefined> {
+  specials: readonly SpecialShadow[] = [], facts?: Facts): Promise<CliffCells | undefined> {
+  const fact = <T,>(key: string, live: () => Promise<T>, codec: Codec<T>, absent: T) => (facts ? facts.getAsync(key, live, codec, absent) : live());
   const tw = t.width - 1, tiles: number[] = [];
   for (let ty = 0; ty < t.height - 1; ty++) {
     for (let tx = 0; tx < tw; tx++) {
@@ -121,12 +191,12 @@ async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint
   const special = new Map<number, Float32Array>();
   for (const sp of specials) {
     const rd = trackImports(readFile);
-    const mesh = await specialMeshes.get(artMode, sp.path.toLowerCase(), async () => {
+    const mesh = await fact(`special:${sp.path.toLowerCase()}`, () => specialMeshes.get(artMode, sp.path.toLowerCase(), async () => {
       try {
         const m = modelTriangles(await readModel([sp.path], rd.read));
         return m.faces.length ? m : null;
       } catch { return null; }
-    }, () => !rd.own());
+    }, () => !rd.own()), nullable(triangles), null);
     if (!mesh) continue;
     const { x0, y0, x1, y1 } = sp.tiles, base = specialBase(t, sp.tiles);
     for (let ty = Math.max(0, y0); ty <= Math.min(t.height - 2, y1); ty++) {
@@ -142,22 +212,23 @@ async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint
     Object.assign((tx: number, ty: number) => special.get(ty * tw + tx) ?? cells(tx, ty), { special: (tx: number, ty: number) => special.has(ty * tw + tx) });
   if (!tiles.length) return withSpecials(() => null);
   const dirsRead = trackImports(readFile);
-  const dirs = await cliffDirs.get(artMode, "CliffTypes", async () => {
+  const dirList = await fact("cliffTypes", () => cliffDirs.get(artMode, "CliffTypes", async () => {
     const rows = parseSlk(new TextDecoder().decode(await dirsRead.read("TerrainArt\\CliffTypes.slk")));
     return new Map(rows.filter((r) => r.cliffID && r.cliffModelDir).map((r) => [r.cliffID, { cliff: r.cliffModelDir, ramp: r.rampModelDir ?? "" }]));
-  }, () => !dirsRead.own()).catch(() => null);
+  }, () => !dirsRead.own()).then((m) => [...m].map(([id, d]): [string, string, string] => [id, d.cliff, d.ramp]), () => null), nullable(cliffTypeList), null);
+  const dirs = dirList && new Map(dirList.map(([id, cliff, ramp]) => [id, { cliff, ramp }]));
   if (!dirs) return special.size ? withSpecials(() => null) : undefined;
   const list = t.cliffTiles.map((id) => dirs.get(id));
   // A model that can't be read is kept as null for the mode (most are variations the cliff type doesn't have, read
   // again on every prediction otherwise): before and after of a save agree on it. clearShadowMeshes forgets it.
   const heights = (path: string) => {
     const rd = trackImports(readFile);
-    return cliffHeights.get(artMode, path.toLowerCase(), async () => {
+    return fact(`cliff:${path.toLowerCase()}`, () => cliffHeights.get(artMode, path.toLowerCase(), async () => {
       try {
         const { positions, faces } = modelTriangles(await readModel([path], rd.read));
         return faces.length ? cliffCellHeights(positions, faces) : null;
       } catch { return null; }
-    }, () => !rd.own());
+    }, () => !rd.own()), nullable(f32), null);
   };
   const byTile = new Map<number, Float32Array>();
   // Ramp sides (the tiles where a ramp meets the cliff beside it, in twos): from the ramp model shadowRampName names in
@@ -168,12 +239,12 @@ async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint
     if (!dir) continue;
     const path = `Doodads\\Terrain\\${dir}\\${dir}${shadowRampName(side.outer, side.base)}0.mdx`;
     const rd = trackImports(readFile);
-    const mesh = await rampMeshes.get(artMode, path.toLowerCase(), async () => {
+    const mesh = await fact(`ramp:${path.toLowerCase()}`, () => rampMeshes.get(artMode, path.toLowerCase(), async () => {
       try {
         const m = modelTriangles(await readModel([path], rd.read));
         return m.faces.length ? m : null;
       } catch { return null; }
-    }, () => !rd.own());
+    }, () => !rd.own()), nullable(triangles), null);
     if (!mesh) continue;
     for (const i of side.tiles) {
       const tx = i % tw, ty = (i - tx) / tw;
@@ -210,9 +281,9 @@ async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint
 /** specialShadows with the footprints read (specials.ts specialFootprints; one that can't be read is one tile, as the
  *  special is drawn then): what the shadow calculations pass predictShadows. */
 export async function readSpecialShadows(w3: W3Api, specials: readonly SpecialDoodad[], skins: Skins,
-  readFile: (path: string) => Promise<Uint8Array>): Promise<SpecialShadow[]> {
+  readFile: (path: string) => Promise<Uint8Array>, facts?: Facts): Promise<SpecialShadow[]> {
   if (!specials.length) return [];
-  const sizes = await specialFootprints(w3, specials, readFile).catch(() => new Map<string, Footprint>());
+  const sizes = await specialFootprints(w3, specials, readFile, facts).catch(() => new Map<string, Footprint>());
   return specialShadows(specials, skins, (id) => sizes.get(id));
 }
 
@@ -239,8 +310,11 @@ export type ShadowStats = { wanted: number; unreadable: number; failed?: Set<str
 
 /** How many doodad and destructable types with a model the skins have: what tells whether the game's tables were read.
  *  Not `skins.size`: the built-in few (start location, random objects) are always there, and the map's own custom types
- *  of a base no table gave have no model. */
+ *  of a base no table gave have no model. Skins made from recorded facts (projectfiles.ts factSkins) carry the count the
+ *  whole map's had. */
 export function doodadTypes(skins: Skins): number {
+  const fixed = (skins as { doodadTypes?: number }).doodadTypes;
+  if (fixed !== undefined) return fixed;
   let n = 0;
   for (const s of skins.values()) if ((s.kind === "w3d" || s.kind === "w3b") && s.file) n++;
   return n;
@@ -273,14 +347,32 @@ function shadowPaths(skin: Pick<Skin, "file" | "numVar" | "reforgedFile">, varia
 /** `pause`: the terrain's part is done a few rows at a time, waiting for it in between (the terrain view, where it
  *  would hold up the page for a second or two on a big map); it returning false stops the work (rejects).
  *  `artMode`: the graphics mode `readFile` reads in (game.graphicsMode), which the models' meshes are kept by.
- *  `specials`: the special doodads (specialShadows), whose tiles are read from their models instead of the cliffs'. */
+ *  `specials`: the special doodads (specialShadows), whose tiles are read from their models instead of the cliffs'.
+ *  `facts`: what is read of the game's models recorded, or taken from a record instead (derivedinputs.ts). */
 export async function predictShadows(terrain: Terrain, doodads: Placed[], skins: Skins, baseOf: (id: string) => string | undefined,
   readFile: (path: string) => Promise<Uint8Array>, sun?: Sun, pause?: () => Promise<boolean>, artMode: () => string = () => "",
-  stats?: ShadowStats, specials: readonly SpecialShadow[] = []): Promise<Uint8Array> {
-  const cliffs = await shadowCliffs(terrain, readFile, artMode, specials);
+  stats?: ShadowStats, specials: readonly SpecialShadow[] = [], facts?: Facts): Promise<Uint8Array> {
+  const cliffs = await shadowCliffs(terrain, readFile, artMode, specials, facts);
   const out = pause ? await terrainShadowsInSteps(terrain, sun, pause, cliffs) : terrainShadows(terrain, sun, cliffs);
   let since = performance.now();
   const failed = stats?.failed ?? new Set<string>();
+  const modelMeshOf = (path: string): Promise<ShadowMesh | typeof NO_FACES | null> => {
+    if (!facts) return modelMesh(path, readFile, artMode, failed);
+    return facts.getAsync(`mesh:${path.toLowerCase()}`, async (): Promise<MeshFact> => {
+      const m = await modelMesh(path, readFile, artMode, failed);
+      return m === null ? { unreadable: true, there: failed.has(thereKey(artMode, path)) } : m;
+    }, meshFact, { unreadable: true, there: false }).then((m) => {
+      if (typeof m === "string") return m;
+      if (!("unreadable" in m)) {
+        // Each alpha map once a texture: recorded beside the mesh, or replayed into it.
+        const maps = (m.alphaPaths ?? []).map((p, i) => facts.get(`alpha:${p.toLowerCase()}`, () => m.alphaMaps![i], alphaFact, { width: 1, height: 1, alpha: new Uint8Array(1) }));
+        return facts.replaying ? { ...m, alphaMaps: maps } : m;
+      }
+      // Replayed: the read's "there but unparsable", which decides whether its .mdl names are tried.
+      if (m.there) failed.add(thereKey(artMode, path));
+      return null;
+    });
+  };
   // The doodads' shadows end on the ground the terrain's are read from (castShadow).
   const heights = doodads.length ? shadowCellHeights(terrain, cliffs) : undefined;
   for (const d of doodads) {
@@ -294,13 +386,13 @@ export async function predictShadows(terrain: Terrain, doodads: Placed[], skins:
     let mesh: ShadowMesh | typeof NO_FACES | null = null;
     const paths = shadowPaths(skin, d.variation);
     for (const path of paths) {
-      mesh = await modelMesh(path, readFile, artMode, failed);
+      mesh = await modelMeshOf(path);
       if (mesh !== null) break;
     }
     // A model the map only has as MDL text: its .mdl names, when none of the .mdx files is there (readModel).
     if (mesh === null && !paths.some((p) => failed.has(thereKey(artMode, p)))) {
       for (const path of mdlCandidates(paths)) {
-        mesh = await modelMesh(path, readFile, artMode, failed);
+        mesh = await modelMeshOf(path);
         if (mesh !== null) break;
       }
     }

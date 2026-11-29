@@ -629,3 +629,76 @@ fn pack_puts_the_placed_objects_on_their_grids_as_the_app_does() {
     assert!(again.status.success() && !text(&again).contains("written    the placed objects"), "{}", text(&again));
 }
 
+/// A file of a packed map, by `w3proj cat`.
+fn packed_file(map: &Path, name: &str) -> Vec<u8> {
+    let o = common::w3proj_cmd().args(["cat", s(map), name]).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    o.stdout
+}
+
+/// A split project on a clone without the game (docs/terrain-subterrains-spec.md, section 5): `w3proj rebuild` with the
+/// game records what pathing and shadows need of it in .w3proj/derived-inputs.json (tracked, unlike build/); a copy
+/// without build/ (a fresh clone) packs with the game switched off (W3PROJ_GAME=none) and the packed war3map.wpm and
+/// war3map.shd are the bytes the app's code made with the game; the minimap, which isn't recorded, is left out and said.
+/// `w3proj rebuild` without the game makes the same two from the record. Control: a clone without the record is refused
+/// as before, naming the record.
+#[test]
+fn a_split_project_packs_pathing_and_shadows_without_the_game_from_its_record() {
+    let Some(game) = game() else {
+        common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
+        return;
+    };
+    let dir = workdir("split-no-game");
+    let project = dir.join("project");
+    copy_dir(&fixture(), &project);
+    let split = common::w3proj_cmd()
+        .args(["terrain", "split", s(&project), "--rect", "sw:0,0,2,1", "--rect", "se:2,0,3,1", "--rect", "nw:0,1,2,2", "--rect", "ne:2,1,3,2"])
+        .output()
+        .unwrap();
+    assert!(split.status.success(), "{}", text(&split));
+    let made = w3proj(&["rebuild", s(&project)], &game);
+    assert!(made.status.success(), "{}", text(&made));
+    let store = project.join("build/derived");
+    let (wpm, shd) = (fs::read(store.join("war3map.wpm")).unwrap(), fs::read(store.join("war3map.shd")).unwrap());
+    let record = fs::read_to_string(project.join(".w3proj/derived-inputs.json")).expect("the rebuild recorded the game's facts");
+    // The mini map's trough casts (its model's triangles are recorded) and the tree wall has a footprint.
+    assert!(record.contains("\"mesh:doodads\\\\lordaeronsummer\\\\props\\\\trough\\\\trough0.mdx\": {\"p\""), "{record}");
+    assert!(record.contains("\"destructable:ATtr\""), "{record}");
+
+    // A fresh clone: what git has (no build/), no game.
+    let clone = |name: &str| {
+        let c = dir.join(name);
+        copy_dir(&project, &c);
+        fs::remove_dir_all(c.join("build")).unwrap();
+        c
+    };
+    let fresh = clone("clone");
+    let out = dir.join("clone.w3x");
+    let packed = w3proj(&["pack", s(&fresh), "-o", s(&out), "--keep-script"], "none");
+    let said = text(&packed);
+    assert!(packed.status.success(), "{said}");
+    assert!(said.contains("made       war3map.wpm (pathing) before packing from .w3proj/derived-inputs.json"), "{said}");
+    assert!(said.contains("war3mapMap.blp, war3map.mmp left out of the map"), "{said}");
+    assert_eq!(packed_file(&out, "war3map.wpm"), wpm, "the packed pathing is the app's");
+    assert_eq!(packed_file(&out, "war3map.shd"), shd, "the packed shadows are the app's");
+
+    // `w3proj rebuild` without the game: the same two from the record, the minimap kept (none made).
+    let rebuilt = clone("rebuilt");
+    let o = w3proj(&["rebuild", s(&rebuilt), "--only=wpm,shd,minimap"], "none");
+    let said = text(&o);
+    assert!(o.status.success(), "{said}");
+    assert!(said.contains("made from the game's facts in .w3proj/derived-inputs.json") && said.contains("kept       war3mapMap.blp (minimap)"), "{said}");
+    assert_eq!(fs::read(rebuilt.join("build/derived/war3map.wpm")).unwrap(), wpm);
+    assert_eq!(fs::read(rebuilt.join("build/derived/war3map.shd")).unwrap(), shd);
+    assert!(!rebuilt.join("build/derived/war3mapMap.blp").exists());
+
+    // Control: without the record the clone can't make them and is refused, as before, saying why.
+    let bare = clone("bare");
+    fs::remove_file(bare.join(".w3proj/derived-inputs.json")).unwrap();
+    let o = w3proj(&["pack", s(&bare), "-o", s(&dir.join("bare.w3x")), "--keep-script"], "none");
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("missing in build/derived/") && said.contains("there is no .w3proj/derived-inputs.json"), "{said}");
+    let _ = fs::remove_dir_all(&dir);
+}
+

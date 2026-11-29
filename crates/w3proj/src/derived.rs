@@ -475,6 +475,11 @@ pub fn check_script(project: &Path) -> Result<Freshness> {
 /// The store of a split project's derived files, relative to the project.
 pub const STORE_DIR: [&str; 2] = ["build", "derived"];
 
+/// The game's facts a split project's pathing and shadows are made from, recorded by the app (tracked in git, unlike the
+/// store): `w3proj rebuild` / `pack` without the game make those two files from it (app/src/builtin/terrain-viewer/
+/// derivedinputs.ts). Relative to the project.
+pub const INPUTS_FILE: &str = ".w3proj/derived-inputs.json";
+
 /// The derived files' names under `map/` (any case): pathing, shadows, the minimap and its icons (raw or as JSON).
 pub const FILES: [&str; 5] = ["war3map.wpm", "war3map.shd", "war3mapMap.blp", "war3map.mmp", "war3map.mmp.json"];
 

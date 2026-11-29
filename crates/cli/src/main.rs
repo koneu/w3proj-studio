@@ -326,7 +326,9 @@ fn packed_projects(project: &std::path::Path) -> Vec<(String, PathBuf)> {
 /// project and its chapter maps: the app makes them again a moment after an edit, this program can't. `force_stale`:
 /// stale ones go in as they are (not the check of a split project's missing ones). `terrain_only`
 /// (`--allow-terrain-only-derived`): nothing stops the pack of a split project; what goes in stale or is left out is said.
-fn check_derived(project: &std::path::Path, force_stale: bool, terrain_only: bool) -> Result<()> {
+/// Without the game, a split project's that would stop it are made first from the game's facts the project recorded
+/// (`rebuild::derived_for_pack`).
+fn check_derived(project: &std::path::Path, force_stale: bool, terrain_only: bool, game: &str, formats: &[PathBuf]) -> Result<()> {
     use w3proj::derived::{check, Freshness, DERIVED, STAMP_FILE};
     // A project from before the local files were in build/: moved there first, so they are found.
     for path in w3proj::derived::move_local(project).with_context(|| format!("moving the local files of {} into build/", project.display()))? {
@@ -337,7 +339,7 @@ fn check_derived(project: &std::path::Path, force_stale: bool, terrain_only: boo
                  terrain save), then pack again; --force-stale packs them as they are";
     for (at, dir) in projects {
         if w3proj::derived::uses_store(&dir).with_context(|| format!("checking {}", dir.display()))? {
-            check_split_derived(&at, &dir, force_stale, terrain_only)?;
+            check_split_derived(&at, &dir, force_stale, terrain_only, game, formats)?;
             continue;
         }
         if force_stale {
@@ -362,9 +364,10 @@ fn check_derived(project: &std::path::Path, force_stale: bool, terrain_only: boo
 /// `check_derived` for a project whose terrain is split (map/terrain/): its derived files are in the store
 /// (build/derived/, not in git) and go into the map only when the record says they follow the sources. Missing or
 /// not known to follow (stale, no record, a record that can't be read): the pack stops, saying which and why, unless
-/// `terrain_only`, which packs them as they are (none left out is computed: this program can't make them) and says so.
-/// `force_stale` lets stale ones go in, never missing ones.
-fn check_split_derived(at: &str, dir: &std::path::Path, force_stale: bool, terrain_only: bool) -> Result<()> {
+/// `terrain_only`, which packs them as they are (none left out is computed) and says so. Without either flag, what would
+/// stop it is made first where it can be (`rebuild::derived_for_pack`). `force_stale` lets stale ones go in, never
+/// missing ones.
+fn check_split_derived(at: &str, dir: &std::path::Path, force_stale: bool, terrain_only: bool, game: &str, formats: &[PathBuf]) -> Result<()> {
     use w3proj::derived::{check, missing, Freshness, STAMP_FILE};
     // A project split before the store existed: its derived files in map/ go there first.
     for path in w3proj::terrain_layout::migrate_split(dir).with_context(|| format!("moving the derived files and pathing overrides of {} out of git", dir.display()))? {
@@ -379,7 +382,8 @@ fn check_split_derived(at: &str, dir: &std::path::Path, force_stale: bool, terra
         Freshness::Unreadable(why) => Some(format!("{at}{why}")),
         Freshness::Partial(n) => Some(Freshness::partial_text(n)),
     };
-    let fix = "open the project in W3Proj Studio and save the terrain, or run `w3proj rebuild` (both need the game's data), \
+    let fix = "open the project in W3Proj Studio and save the terrain, or run `w3proj rebuild` (both need the game's data, and \
+               record what pathing and shadows need of it in .w3proj/derived-inputs.json for a clone without the game), \
                then pack again; --allow-terrain-only-derived packs without them";
     if terrain_only {
         if !missing.is_empty() {
@@ -393,15 +397,36 @@ fn check_split_derived(at: &str, dir: &std::path::Path, force_stale: bool, terra
         }
         return Ok(());
     }
+    // On a machine without the game (a fresh clone, CI), what would stop the pack is made first: pathing and shadows from
+    // the game's facts the project recorded; the minimap then goes in as the store has it, or is left out. With the game
+    // the pack refuses as before (`w3proj rebuild` makes them all).
+    let mut tried = String::new();
+    if !missing.is_empty() || (stale.is_some() && !force_stale) {
+        match rebuild::derived_for_pack(dir, at, game, formats) {
+            Ok(made) => {
+                if !made.contains(&"minimap") {
+                    let left = w3proj::derived::missing(dir)?;
+                    let without = "the minimap is drawn from the game's terrain textures, which aren't recorded";
+                    if left.is_empty() {
+                        eprintln!("warning: {at}the minimap (war3mapMap.blp, war3map.mmp) goes into the map as {store} has it ({without}): it may not show the terrain as it is now");
+                    } else {
+                        eprintln!("warning: {} left out of the map ({store} doesn't have them and {without})", left.join(", "));
+                    }
+                }
+                return Ok(());
+            }
+            Err(why) => tried = format!(" (they couldn't be made here: {why})"),
+        }
+    }
     if !missing.is_empty() {
         anyhow::bail!(
-            "{} {} missing in {store} (the terrain is split, so its derived files aren't in git and are made by W3Proj Studio): {fix}",
+            "{} {} missing in {store} (the terrain is split, so its derived files aren't in git and are made by W3Proj Studio){tried}: {fix}",
             missing.join(", "),
             if missing.len() == 1 { "is" } else { "are" }
         );
     }
     if let (Some(why), false) = (&stale, force_stale) {
-        anyhow::bail!("the derived files in {store} may not follow the terrain: {why}. {fix}; --force-stale packs them as they are");
+        anyhow::bail!("the derived files in {store} may not follow the terrain: {why}{tried}. {fix}; --force-stale packs them as they are");
     }
     Ok(())
 }
@@ -1013,7 +1038,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Pack { project, output, keep_unused_strings, attributes, list_locale_tables, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
             check_trigger_data(&trigger_data)?;
-            check_derived(&project, force_stale, allow_terrain_only_derived)?;
+            check_derived(&project, force_stale, allow_terrain_only_derived, &game, &extra)?;
             // The placed objects as the app's Pack Map leaves them, before the script reads them.
             if !keep_objects && game != "none" {
                 for (at, dir) in packed_projects(&project) {
