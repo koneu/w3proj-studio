@@ -489,9 +489,9 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .terrain-gameview-badge[hidden] { display: none; }
 .terrain-partial-badge { position: absolute; top: 8px; left: 10px; padding: 2px 8px; border-radius: 3px; font-size: 12px; color: #fff; background: rgba(40, 90, 150, 0.75); pointer-events: none; }
 .terrain-label.subterrain-closed { color: #bbb; font-size: 14px; font-style: italic; }
-.subterrain-row { flex-wrap: wrap; }
-.subterrain-overview { width: 56px; max-height: 56px; object-fit: contain; image-rendering: pixelated; border: 1px solid #444; margin: 0 6px; }
-.subterrain-counts { flex-basis: 100%; padding-left: 24px; }
+.subterrain-row { height: auto; min-height: 22px; padding: 3px 8px 3px 0; flex-wrap: wrap; white-space: normal; }
+.subterrain-overview { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; border: 1px solid #444; background: #111; }
+.subterrain-counts { flex-basis: 100%; padding-left: 26px; font-size: 11px; }
 .terrain-label.subterrain-name { color: rgb(255, 196, 64); font-size: 14px; font-weight: 600; }
 .terrain-minimap { position: absolute; left: 8px; bottom: 8px; padding: 0; border: 1px solid rgba(255, 255, 255, 0.35); background: #000; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
 .terrain-minimap[hidden] { display: none; }

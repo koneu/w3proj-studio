@@ -19,20 +19,24 @@ export const isOverview = (r: OverviewResult | undefined): r is Overview => !!r 
 /** Some colour per ground slot: the game's textures when `colors` can give them. */
 export type SlotColors = (w3: W3Api, t: ReturnType<typeof parseW3e>) => Promise<(slot: number) => Rgb>;
 
-const running = new Map<string, Promise<Map<string, OverviewResult>>>();
+/** The latest call: an older one that finds itself passed over gives up (the newer one's view shows the result). */
+let latest = 0;
+/** The runs, one at a time: a burst of file changes (a Map Size makes one) mustn't draw the subterrains over and over
+ *  at once on the page's one thread. */
+let chain: Promise<unknown> = Promise.resolve();
 
 /** The overviews of the project's subterrains (by name), from the cache where it is current, else made from the files
- *  and cached. Reads only the project's files; writes only build/overview/. One run per project and state of its files
- *  at a time: a view painted twice meanwhile shares it. */
-export function loadOverviews(w3: W3Api, colors: SlotColors): Promise<Map<string, OverviewResult>> {
+ *  and cached. Reads only the project's files; writes only build/overview/. Waits `settle` ms first and takes the files
+ *  as they are then; null when a newer call came meanwhile (its caller shows the result), or no project is open. Runs
+ *  one at a time. */
+export async function loadOverviews(w3: W3Api, colors: SlotColors, settle = 250): Promise<Map<string, OverviewResult> | null> {
+  const mine = ++latest;
+  if (settle) await new Promise((r) => setTimeout(r, settle));
+  if (mine !== latest) return null;
   const root = w3.workspace.project()?.root;
-  if (!root) return Promise.resolve(new Map());
-  const files = w3.workspace.files();
-  const stamp = `${root}|${files.filter((f) => f.path.startsWith("map/terrain/")).map((f) => `${f.path}:${f.size}:${f.modified}`).join("|")}`;
-  const going = running.get(stamp);
-  if (going) return going;
-  const run = make(w3, root, colors).finally(() => { if (running.get(stamp) === run) running.delete(stamp); });
-  running.set(stamp, run);
+  if (!root) return null;
+  const run = chain.then(() => (mine === latest && w3.workspace.project()?.root === root ? make(w3, root, colors) : null));
+  chain = run.catch(() => {});
   return run;
 }
 

@@ -538,6 +538,9 @@ async function layoutPictureOf(w3: W3Api): Promise<LayoutPicture> {
   return { width: t.width, height: t.height, rgba: layoutPicture(t, colorOf) };
 }
 
+/** The colours read so far by texture path (a texture is decoded once, whatever redraws the overviews). */
+const textureColors = new Map<string, Rgb>();
+
 /** A colour per ground slot of `t`: its texture's smallest mip level, a made-up one without the game. */
 export async function groundColors(w3: W3Api, t: Terrain): Promise<(slot: number) => Rgb> {
   const rows = await w3.game.readText("TerrainArt\\Terrain.slk").then(parseSlk, () => [] as Record<string, string>[]);
@@ -547,7 +550,13 @@ export async function groundColors(w3: W3Api, t: Terrain): Promise<(slot: number
     const row = byId.get(id);
     if (!row?.dir || !row.file) return null;
     const path = `${row.dir}\\${row.file}.blp`;
-    try { return smallestMipColor(decodeImage(await w3.game.read(path, { shared: true }), path)); } catch { return null; }
+    const known = textureColors.get(path);
+    if (known) return known;
+    try {
+      const color = smallestMipColor(decodeImage(await w3.game.read(path, { shared: true }), path));
+      if (color) textureColors.set(path, color);
+      return color;
+    } catch { return null; }
   }));
   return (slot) => colors[slot] ?? slotColor(slot);
 }
@@ -743,7 +752,6 @@ function renderView(w3: W3Api, el: HTMLElement) {
     body.replaceChildren(...rows);
     // The pictures and counts come from the files, closed subterrains too, and are cached in build/overview/.
     const shown = (all: Map<string, OverviewResult>) => {
-      if (!body.isConnected) return;
       for (const [name, slot] of slots) {
         const o = all.get(name);
         if (!o) continue;
@@ -758,7 +766,7 @@ function renderView(w3: W3Api, el: HTMLElement) {
       }
     };
     if (overviews?.root === root) shown(overviews.all);
-    void loadOverviews(w3, groundColors).then((all) => { if (w3.workspace.project()?.root === root) { overviews = { root, all }; shown(all); } }, () => {});
+    void loadOverviews(w3, groundColors).then((all) => { if (all && w3.workspace.project()?.root === root) { overviews = { root, all }; shown(all); } }, (e) => { body.append(h("div.muted", {}, `No overviews: ${errorText(e)}`)); });
   };
   if (cached) paint(cached);
   void openState(w3, "Subterrains").then((s) => { viewState = { root, state: s }; paint(s); }, (e) => body.replaceChildren(h("div.view-empty", {}, errorText(e))));

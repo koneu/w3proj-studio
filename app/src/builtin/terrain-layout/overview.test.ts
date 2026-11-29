@@ -38,7 +38,7 @@ const colors = async () => (slot: number): [number, number, number] => [slot * 6
 
 test("the overviews hold the pictures and counts, written to build/overview and read back without drawing again", async () => {
   const p = project();
-  const first = await loadOverviews(p.w3, colors);
+  const first = (await loadOverviews(p.w3, colors, 0))!;
   const west = first.get("west"), east = first.get("east");
   assert.ok(isOverview(west) && isOverview(east), JSON.stringify([west, east]));
   assert.deepEqual(west.counts, { units: 2, doodads: 0, regions: 0 });
@@ -48,7 +48,7 @@ test("the overviews hold the pictures and counts, written to build/overview and 
   assert.equal(p.log.whole, 1);
 
   p.log.writes.length = 0;
-  const again = await loadOverviews(p.w3, colors);
+  const again = (await loadOverviews(p.w3, colors, 0))!;
   assert.equal(p.log.whole, 1, "current caches: the ground isn't assembled again");
   assert.deepEqual(p.log.writes, []);
   assert.deepEqual(again.get("east"), east);
@@ -56,10 +56,10 @@ test("the overviews hold the pictures and counts, written to build/overview and 
 
 test("a change in one subterrain's files makes only its overview again", async () => {
   const p = project();
-  await loadOverviews(p.w3, colors);
+  await loadOverviews(p.w3, colors, 0);
   p.log.writes.length = 0;
   p.files.set("map/terrain/east/units.json", { text: JSON.stringify({ units: [{}, {}, {}, {}] }), modified: 2 });
-  const after = await loadOverviews(p.w3, colors);
+  const after = (await loadOverviews(p.w3, colors, 0))!;
   assert.deepEqual(p.log.writes, ["build/overview/east.json"]);
   assert.equal(p.log.whole, 2);
   const east = after.get("east");
@@ -67,14 +67,14 @@ test("a change in one subterrain's files makes only its overview again", async (
   assert.equal(east.counts.units, 4);
   // The cache file isn't the project's terrain: writing it didn't make the next run draw again.
   p.log.writes.length = 0;
-  await loadOverviews(p.w3, colors);
+  await loadOverviews(p.w3, colors, 0);
   assert.deepEqual(p.log.writes, []);
 });
 
 test("an object file that is there but can't be read gives that subterrain an error, not a count of 0", async () => {
   const p = project();
   p.files.set("map/terrain/west/units.json", { text: "{ not json", modified: 1 });
-  const got = await loadOverviews(p.w3, colors);
+  const got = (await loadOverviews(p.w3, colors, 0))!;
   const west = got.get("west");
   assert.ok(west && !isOverview(west) && /west\/units\.json can't be read/.test(west.error));
   assert.ok(isOverview(got.get("east")), "the other one is drawn");
@@ -83,10 +83,10 @@ test("an object file that is there but can't be read gives that subterrain an er
 
 test("a damaged cache file is made again", async () => {
   const p = project();
-  await loadOverviews(p.w3, colors);
+  await loadOverviews(p.w3, colors, 0);
   p.files.set("build/overview/west.json", { text: "{ not json", modified: 1 });
   p.log.writes.length = 0;
-  const got = await loadOverviews(p.w3, colors);
+  const got = (await loadOverviews(p.w3, colors, 0))!;
   assert.ok(isOverview(got.get("west")));
   assert.deepEqual(p.log.writes, ["build/overview/west.json"]);
 });
