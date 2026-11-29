@@ -160,15 +160,14 @@ export function paintOf(skin: Pick<Skin, "red" | "green" | "blue"> & { varColors
 
 /** Random unit, building and item (war3mapUnits.doo) and the object kind each is placed as. */
 export const RANDOM_KINDS: readonly (readonly [string, string])[] = [["uDNR", "w3u"], ["bDNR", "w3u"], ["iDNR", "w3t"]];
-/** How far above a concrete model drawn for a random object its question mark floats (units and buildings, items).
- *  Units (62, from 190): set by pictures of the World Editor's (we-drive 2026-11-29, random-group-special.w3m from
- *  make-random-group-input.mjs, Cycle Random Groups - Next with auto cycle off, the view of 0, 0 from 2000 at 1184 x 844):
- *  the red mark above a footman stood with its bottom 37 px over the unit's ground point (row 325), Studio's with the
- *  guessed 190 at 78 px over a creep, with 78 at 43 px, so 62 (the pool's member differs per picture, and a taller or flying one
- *  carries it higher in both editors: the lift isn't measured per model). Items: the editor's mark stood 23 px over the
- *  point; Studio's (90, a guess) pictures gave 1 and 7 px, so it is probably too low, but the two pictures disagree
- *  about by how much, and it stays. */
-export const QUESTION_LIFT = { unit: 62, item: 90 } as const;
+/** How far above a concrete model drawn for a random object its question mark floats (units and buildings, items). The
+ *  mark is above every cycled line, a plain footman's too. The editor's pictures (we-drive 2026-11-29,
+ *  random-group-special.w3m and make-random-group-input.mjs ... item, Cycle Random Groups - Next with auto cycle off, the
+ *  view of 0, 0 from 2000 at 1184 x 844): the red mark's bottom stood 37 px over a footman's ground point (row 325) and
+ *  24 px over a fixed item's (rat6; 23 by the first picture). Studio's white mark (bottom row of its pixels over 225) stood
+ *  34 px over a footman with 62, 35 px over an item with 90 (the old guess, whose 1 to 7 px came from another camera) and
+ *  23 px with 53. A taller or flying creep carries the mark higher in both editors: the lift isn't measured per model. */
+export const QUESTION_LIFT = { unit: 62, item: 53 } as const;
 const RANDOM_MODEL = "Objects\\RandomObject\\RandomObject.mdl";
 
 /** The tables with units' Animprops, which the skin table doesn't carry. */

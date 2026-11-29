@@ -1,0 +1,315 @@
+[
+  {
+    "name": "creep-acquisition",
+    "limit": 60,
+    "description": "Target acquisition of a freshly placed creep (features: 'Creeps' target acquisition'; the game's maps' creeps hold -2 (camp), Studio's placing -1). Input: flat.w3x. WE (measured 2026-11-29, branch feat-water-marks-creeps, SD): Unit Palette, Player 1's first unit (a peasant) clicked at 450,300, then Neutral Hostile (dropdown 1405,411) and its first creep (a red drake) at 900,650, saved: both objects carry targetAcquisition -1 (Normal), level 1, gold 12500, hp and mana -1; a camp's -2 is not written for a placed creep, it comes from grouping (the editor's own camp tools / a map's script), so Studio's -1 is the editor's. Studio: place_objects of the same two types (hpea of player 1, nrdk of Neutral Hostile = player 25). Compared: the saved units file without the places and editor ids. The palette's player is set first (Player 1 at 1400,99), as the editor keeps its palette from the spec before",
+    "input": {
+      "map": "${REPO}/tests/fixtures/we-specs/flat.w3x"
+    },
+    "we": {
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": [
+        [
+          "--key",
+          "u"
+        ],
+        [
+          "--key",
+          "Escape"
+        ],
+        [
+          "--key",
+          "u"
+        ],
+        [
+          "--sleep",
+          "800"
+        ],
+        [
+          "--click",
+          "1440,80"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--click",
+          "1400,99"
+        ],
+        [
+          "--sleep",
+          "800"
+        ],
+        [
+          "--click",
+          "1383,180"
+        ],
+        [
+          "--sleep",
+          "400"
+        ],
+        [
+          "--click",
+          "450,300"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--key",
+          "Escape"
+        ],
+        [
+          "--click",
+          "1440,80"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--click",
+          "1405,411"
+        ],
+        [
+          "--sleep",
+          "800"
+        ],
+        [
+          "--click",
+          "1383,205"
+        ],
+        [
+          "--sleep",
+          "400"
+        ],
+        [
+          "--click",
+          "900,650"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--key",
+          "Escape"
+        ]
+      ]
+    },
+    "studio": {
+      "steps": [
+        {
+          "setting": [
+            "script.generateOnSave",
+            false
+          ]
+        },
+        {
+          "terrain": true
+        },
+        {
+          "mcp": "place_objects",
+          "args": {
+            "kind": "units",
+            "objects": [
+              {
+                "id": "hpea",
+                "x": -818,
+                "y": 360,
+                "player": 1
+              },
+              {
+                "id": "nrdk",
+                "x": 340,
+                "y": -694,
+                "player": 25
+              }
+            ]
+          }
+        },
+        {
+          "eval": "await w3.editors.saveAll();"
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3mapUnits.doo",
+        "as": "parsed",
+        "ignore": [
+          "subversion",
+          "units[].position",
+          "units[].angle",
+          "units[].editorId",
+          "units[].scale",
+          "units[].variation",
+          "units[].flags"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "creep-acquisition-camp",
+    "limit": 60,
+    "description": "Control of creep-acquisition: Studio places the creep with camp true (targetAcquisition -2), the editor's placed creep is -1, so the saved units differ (expect differs); the spec above can therefore fail",
+    "input": {
+      "map": "${REPO}/tests/fixtures/we-specs/flat.w3x"
+    },
+    "we": {
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": [
+        [
+          "--key",
+          "u"
+        ],
+        [
+          "--key",
+          "Escape"
+        ],
+        [
+          "--key",
+          "u"
+        ],
+        [
+          "--sleep",
+          "800"
+        ],
+        [
+          "--click",
+          "1440,80"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--click",
+          "1400,99"
+        ],
+        [
+          "--sleep",
+          "800"
+        ],
+        [
+          "--click",
+          "1383,180"
+        ],
+        [
+          "--sleep",
+          "400"
+        ],
+        [
+          "--click",
+          "450,300"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--key",
+          "Escape"
+        ],
+        [
+          "--click",
+          "1440,80"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--click",
+          "1405,411"
+        ],
+        [
+          "--sleep",
+          "800"
+        ],
+        [
+          "--click",
+          "1383,205"
+        ],
+        [
+          "--sleep",
+          "400"
+        ],
+        [
+          "--click",
+          "900,650"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--key",
+          "Escape"
+        ]
+      ]
+    },
+    "studio": {
+      "steps": [
+        {
+          "setting": [
+            "script.generateOnSave",
+            false
+          ]
+        },
+        {
+          "terrain": true
+        },
+        {
+          "mcp": "place_objects",
+          "args": {
+            "kind": "units",
+            "objects": [
+              {
+                "id": "hpea",
+                "x": -818,
+                "y": 360,
+                "player": 1
+              },
+              {
+                "id": "nrdk",
+                "x": 340,
+                "y": -694,
+                "player": 25,
+                "camp": true
+              }
+            ]
+          }
+        },
+        {
+          "eval": "await w3.editors.saveAll();"
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3mapUnits.doo",
+        "as": "parsed",
+        "ignore": [
+          "subversion",
+          "units[].position",
+          "units[].angle",
+          "units[].editorId",
+          "units[].scale",
+          "units[].variation",
+          "units[].flags"
+        ],
+        "expect": "differs",
+        "expectPaths": [
+          "units[2].targetAcquisition"
+        ]
+      }
+    ]
+  }
+]

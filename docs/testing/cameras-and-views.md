@@ -99,10 +99,12 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   about the view's middle; now `cameras.ts` `rollPoint` / `rollMatrix` (the finished picture turned), the ring at (501.7,
   174.1), (413.5, 325.6), (677.4, 176.5) for 30, 90 and -30.
 - **The random object's question mark** (same branch; random-group-special.w3m, Cycle Random Groups - Next with auto cycle
-  off, view 0, 0 from 2000): the mark floats above every drawn line, a plain footman's included (Studio draws it above random
-  objects' only); above a footman its bottom stands 37 px over the unit's ground point, above an item 23; its height differs
-  with the drawn model (a flying creep carries it far higher). Studio's `QUESTION_LIFT` unit 190 gave 78 px, now 62; item 90
-  gave 1 to 7 px and stays unmeasured.
+  off, view 0, 0 from 2000): the mark floats above every drawn line, a plain footman's included; above a footman its bottom
+  stands 37 px over the unit's ground point, above a fixed item (rat6, `make-random-group-input.mjs ... item`) 23 to 24; its
+  height differs with the drawn model (a flying creep carries it far higher). Studio (branch feat-water-marks-creeps,
+  2026-11-29): the mark now goes above every cycled line (before: random objects' lines only); `QUESTION_LIFT` unit 62 gives
+  34 px (37 in the editor), item 53 gives 23 (90 gave 35; the old 1 to 7 px were another camera). Studio's mark is white
+  where the editor's is red (HD, the placed random object's team colour or its texture: not looked into).
 
 - **Applying a camera object**: `--key m` (camera layer), `--click 1396,177` (the first camera in the palette's list,
   13 px per row), `--click 1476,119` (View Selected Camera). Three runs gave the same picture. `--look` does this:

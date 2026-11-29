@@ -18368,6 +18368,16 @@ async function placerAndCampaign(page, found) {
       await soon(async () => (await k.toasts()).includes(want), 5000);
       if (!(await k.toasts()).includes(want)) { fail(`Cycle Random Groups says "${await k.toasts()}", not ${want}`); break; }
       await k.clearToasts();
+      // The World Editor draws its "?" above every cycled line, a plain footman's too (we-drive 2026-11-29): group 7's
+      // line 1 is hfoo, and the mark is over the unit placed at 512, 512. Back at the question mark it is one model alone.
+      if (want === "line 1" || want === "question mark") {
+        const at512 = () => page.evaluate(`(async () => ((await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state().unitModels ?? []).filter((m) => Math.abs(m.x - 512) < 1 && Math.abs(m.y - 512) < 1))()`);
+        if (want === "line 1") await soon(async () => (await at512()).length === 2, 15000);
+        else await soon(async () => (await at512()).length === 1, 15000);
+        const at = await at512(), body = at.find((m) => m.picked), mark = at.find((m) => !m.picked);
+        if (want === "line 1" && (!body || /RandomObject/i.test(body.model) || !mark || !/RandomObject/i.test(mark.model) || mark.z <= body.z)) fail(`a plain line (hfoo) of group 7 has no question mark above it: ${lit(at)}`);
+        if (want === "question mark" && at.length !== 1) fail(`at the question mark, group 7's unit is ${at.length} models, not the one: ${lit(at)}`);
+      }
     }
     if ((await page.evaluate(`w3.editors.unsavedPaths()`)).length) fail(`Cycle Random Groups left unsaved editors: ${await page.evaluate(`w3.editors.unsavedPaths()`)}`);
     // A group position that holds a random object's own id (YYU3 a random level 3 creep, YYB/ a building, YiI2 a
