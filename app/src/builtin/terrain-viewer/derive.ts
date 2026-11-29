@@ -7,7 +7,7 @@ import type { W3Api } from "../../extensions/api";
 import { errorText, isNotFoundError } from "../../lib/oserror";
 import type { TerrainToolGroup } from "../../extensions/services";
 import { parseW3e, type Terrain } from "../../lib/terrain/w3e";
-import { readTerrainBytes } from "../../lib/terrain/w3etext";
+import { isTerrainText, readTerrainBytes, w3eFromText } from "../../lib/terrain/w3etext";
 import { sameIcons, type MinimapIcon } from "../../lib/terrain/minimapicons";
 import { buildMinimap, buildMinimapIcons, graphicsMode, minimapSettings } from "./minimapgen";
 import { buildPathingMap, readMapJson, specialsOf, type SpecialDoodad } from "./pathmap";
@@ -319,6 +319,48 @@ export async function fullShadows(w3: W3Api, opts: {
   const listed = w3.workspace.files().some((f) => f.path.toLowerCase() === "map/war3map.shd");
   const stored = listed ? await w3.workspace.readBytes("map/war3map.shd") : null;
   return { shd, stored, ...verdict };
+}
+
+/** The terrain and doodads the project's last record of the derived files was made from, kept beside it by the backend
+ *  (`derived_base`: a sync from a map and `w3proj rebuild` keep a copy); null when no copy is the record's (the app
+ *  recorded later, a split terrain, a project from before). */
+export async function lastRecordedState(w3: W3Api, root: string): Promise<{ terrain: Terrain; doodads: Placed[] } | null> {
+  const base = await w3.backend.invoke<{ terrain: string; doodads: string | null } | null>("derived_base", { root });
+  if (!base) return null;
+  const bytes = new Uint8Array(await w3.backend.invoke<ArrayBuffer>("derived_base_terrain", { root }));
+  const terrain = parseW3e(isTerrainText(base.terrain) ? w3eFromText(new TextDecoder().decode(bytes)) : bytes);
+  const doodads = base.doodads === null ? [] : ((JSON.parse(base.doodads) as { doodads?: Placed[] }).doodads ?? []);
+  return { terrain, doodads };
+}
+
+/** Shadows updated as the app does after an edit: only the cells whose prediction differs between the last record's
+ *  terrain and doodads (`base`) and the saved ones, so the cells the World Editor baked elsewhere stay. `shd` is the
+ *  stored file with those cells replaced; without a stored file there is nothing to keep and it is the whole prediction
+ *  (as `fullShadows`). The same result shape. */
+export async function updatedShadows(w3: W3Api, base: { terrain: Terrain; doodads: Placed[] }, opts: {
+  terrainPath: string;
+  objects: () => Promise<{ skins: Skins; baseOf: (id: string) => string | undefined }>;
+  read: (path: string) => Promise<Uint8Array>;
+}): Promise<{ shd: Uint8Array; stored: Uint8Array | null; write: boolean; leftOut: number; problem?: string }> {
+  const path = opts.terrainPath;
+  const now = parseW3e(await readTerrainBytes(path, { readText: () => w3.workspace.readText(path), readBytes: () => w3.workspace.readBytes(path) }));
+  const [dooFile, objects] = await Promise.all([loadPlacedFile(w3, "war3map.doo", "doodads"), opts.objects()]);
+  const cfg = <T,>(key: string) => w3.settings.get<T>(`terrain.${key}`);
+  const sun = { azimuth: cfg<number>("shadows.sunAzimuth"), elevation: cfg<number>("shadows.sunElevation") };
+  // One set of failed models for both, as writeDerived: a model read for one and not the other would wipe its shadow.
+  const failedModels = new Set<string>();
+  const statsBefore: ShadowStats = { wanted: 0, unreadable: 0, failed: failedModels };
+  const statsAfter: ShadowStats = { wanted: 0, unreadable: 0, failed: failedModels };
+  const specials = await readSpecialShadows(w3, specialsOf(dooFile?.doc), objects.skins, opts.read);
+  const doodads = dooFile?.list ?? [];
+  const before = await predictShadows(base.terrain, base.doodads, objects.skins, objects.baseOf, opts.read, sun, undefined, () => graphicsMode(w3), statsBefore, specials);
+  const after = await predictShadows(now, doodads, objects.skins, objects.baseOf, opts.read, sun, undefined, () => graphicsMode(w3), statsAfter, specials);
+  const verdicts = [shadowVerdict(statsBefore, base.doodads.length, doodadTypes(objects.skins)), shadowVerdict(statsAfter, doodads.length, doodadTypes(objects.skins))];
+  const refused = verdicts.find((v) => !v.write);
+  const listed = w3.workspace.files().some((f) => f.path.toLowerCase() === "map/war3map.shd");
+  const stored = listed ? await w3.workspace.readBytes("map/war3map.shd") : null;
+  if (refused) return { shd: after, stored, write: false, leftOut: statsAfter.unreadable, problem: refused.problem };
+  return { shd: updateShadows(stored, before, after), stored, write: true, leftOut: statsAfter.unreadable };
 }
 
 /** The derived files of a project with no terrain editor open, from its saved files: what a tool's edit

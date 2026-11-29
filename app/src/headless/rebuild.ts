@@ -4,26 +4,29 @@
 //
 //   wpm      war3map.wpm, as a rebuild after an edit writes it (terrain-viewer/derive.ts deriveFromProject, with the
 //            Pathing tool's saved overrides: terrain-pathing's filterSavedPathing)
-//   shd      war3map.shd made again in whole, as Calculate Shadows does (derive.ts fullShadows): the record of what
-//            the stored one was made from isn't kept, so it can't be updated only where something changed; the stored
-//            one is kept when the result would leave the doodads out (shadowVerdict: the game's data unreadable)
+//   shd      war3map.shd updated only where the terrain and doodads changed since the last record, as the app does after
+//            an edit (derive.ts updatedShadows), when the backend kept a copy of that record's sources
+//            (`derived_base`); else made again in whole, as Calculate Shadows does (fullShadows), as does `force`. The
+//            stored one is kept when the result would leave the doodads out (shadowVerdict: the game's data unreadable)
 //   minimap  war3mapMap.blp and its icons war3map.mmp, as the rebuild writes them
 //   script   war3map.j / war3map.lua from the triggers, as the Map Script extension's Generate Map Script: a script
-//            that isn't the one Studio wrote last is kept (lib/script/guard.ts) unless the job has `force`, vJASS isn't
-//            compiled
+//            that isn't the one Studio wrote last is kept (lib/script/guard.ts) unless the job has `force`; a vJASS map's is
+//            compiled by the game's JassHelper (the vJASS extension, tool_run), which fails the part when the game isn't there
 
 import { headless, type Message } from "./host";
 import type { ExtensionManifest } from "../extensions/api";
 import { TERRAIN_SERVICE, type TerrainToolGroup } from "../extensions/services";
 import { terrainPath } from "../lib/terrain/w3etext";
-import { deriveFromProject, fullShadows, SECTION_SETTINGS } from "../builtin/terrain-viewer/derive";
+import { deriveFromProject, fullShadows, lastRecordedState, SECTION_SETTINGS, updatedShadows } from "../builtin/terrain-viewer/derive";
 import { Facts, INPUTS_FILE, isSplit, readInputs, saveInputs, SECTIONS, type Section } from "../builtin/terrain-viewer/derivedinputs";
 import { readFile, savedObjects } from "../builtin/terrain-viewer/projectfiles";
 import * as pathingExtension from "../builtin/terrain-pathing/index";
 import * as scriptExtension from "../builtin/map-script/index";
+import * as vjassExtension from "../builtin/vjass/index";
 import terrainManifest from "../builtin/terrain-viewer/extension.json";
 import pathingManifest from "../builtin/terrain-pathing/extension.json";
 import scriptManifest from "../builtin/map-script/extension.json";
+import vjassManifest from "../builtin/vjass/extension.json";
 
 export type Part = "wpm" | "shd" | "minimap" | "script";
 
@@ -34,6 +37,12 @@ export interface Job {
   /** The script also over one that isn't the one Studio wrote last (`w3proj rebuild --force` or `--replace-script`,
    *  which backs it up first); the note names it. */
   force?: boolean;
+  /** Shadows made in whole (Calculate Shadows) even when the last record's sources are kept and could update only what
+   *  changed (`w3proj rebuild --force`). */
+  fullShadows?: boolean;
+  /** A vJASS map's script is compiled with the game's JassHelper (the backend runs it: `tool_run`); else it is kept
+   *  as it is and the note says no extension compiles it (`w3proj pack`'s remaking of the script). */
+  compileVjass?: boolean;
   /** Settings that win over the project's and the defaults (the game folder, the graphics mode). */
   settings: Record<string, unknown>;
   /** Pathing and shadows from the game's facts the project recorded (.w3proj/derived-inputs.json), not from the game
@@ -68,7 +77,7 @@ const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export async function rebuild(job: Job): Promise<Report> {
   const parts = new Set(job.parts);
-  const h = headless([terrainManifest, pathingManifest, scriptManifest] as ExtensionManifest[], {
+  const h = headless([terrainManifest, pathingManifest, scriptManifest, vjassManifest] as ExtensionManifest[], {
     ...job.settings,
     // Shadows are made in whole on their own (fullShadows); the rebuild writes pathing and the minimap only when asked.
     "terrain.shadows.update": false,
@@ -131,10 +140,17 @@ export async function rebuild(job: Job): Promise<Report> {
     const read = (p: string) => readFile(w3, { path: terrain! }, p);
     const objects = () => savedObjects(w3);
     if (parts.has("shd")) {
+      let shadowsNote: string | undefined;
       try {
-        // A split project's game facts are recorded with the file (derivedinputs.ts), or replayed.
-        const facts = replayed ? replayed.shadows : isSplit(w3) ? Facts.recording() : undefined;
-        const { shd, stored, write, leftOut, problem } = await fullShadows(w3, { terrainPath: terrain, objects, read, facts });
+        // Updated only where the cells changed since the last record, when its sources are kept (a sync from a map and an
+        // earlier rebuild keep them): the cells the World Editor baked elsewhere stay. Else in whole. Replayed from the
+        // recorded game facts (no game): in whole, as the facts were recorded (derivedinputs.ts).
+        let baseWhy: string | undefined;
+        const base = job.fullShadows || replayed ? null : await lastRecordedState(w3, job.root).catch((e) => { baseWhy = text(e); return null; });
+        // Made in whole, a split project's game facts are recorded with the file, or replayed.
+        const facts = base ? undefined : replayed ? replayed.shadows : isSplit(w3) ? Facts.recording() : undefined;
+        const { shd, stored, write, leftOut, problem } = await (base ? updatedShadows(w3, base, { terrainPath: terrain, objects, read }) : fullShadows(w3, { terrainPath: terrain, objects, read, facts }));
+        shadowsNote = base ? "updated only where the terrain and doodads changed since the last record" : baseWhy ? `made in whole: the last record's sources couldn't be read (${baseWhy})` : undefined;
         // As Calculate Shadows: a result without the doodads' models (the game's data unreadable) would be cliffs only,
         // written over baked shadows. The stored file stays.
         if (!write) {
@@ -145,7 +161,8 @@ export async function rebuild(job: Job): Promise<Report> {
             await saveInputs(w3, w3.workspace.project()!.root, { shadows: facts }, false)
               .catch((e) => messages.push({ severity: "warning", text: `${INPUTS_FILE} couldn't be written (${text(e)}): a clone without the game can't make the shadows` }));
           }
-          results.push(await result("shd", true, leftOut ? `warning: ${leftOut} doodad${leftOut === 1 ? "" : "s"} left out of the shadows, their models couldn't be read` : undefined));
+          const warning = leftOut ? `warning: ${leftOut} doodad${leftOut === 1 ? "" : "s"} left out of the shadows, their models couldn't be read` : undefined;
+          results.push(await result("shd", true, [shadowsNote, warning].filter(Boolean).join("; ") || undefined));
         }
       } catch (e) {
         results.push(await result("shd", false, text(e)));
@@ -176,6 +193,11 @@ export async function rebuild(job: Job): Promise<Report> {
   }
   if (parts.has("script")) {
     await h.activate(scriptManifest.id, scriptExtension);
+    // vJASS maps are compiled with the game's JassHelper (tool_run, as the app runs it); without the game it says so.
+    if (job.compileVjass) {
+      await h.activate(vjassManifest.id, vjassExtension);
+      await Promise.resolve();
+    }
     let failure: string | undefined;
     try {
       await w3.commands.execute("w3.script.generate", { quiet: true, force: job.force === true });

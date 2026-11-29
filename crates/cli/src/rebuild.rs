@@ -89,7 +89,8 @@ pub fn run(o: Options) -> Result<ExitCode> {
     let sources = derived::sources(&root)?;
     let mut failed = false;
     let mut done: Vec<&str> = Vec::new();
-    let server = Server { root: root.clone(), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: false };
+    let jasshelper = Path::new(&o.game).join("_retail_/x86_64/JassHelper/jasshelper.exe");
+    let server = Server { root: root.clone(), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: false, jasshelper: Some(jasshelper.clone()) };
     // Pathing, shadows and the minimap read the game's tables, models and textures. Without it some would still come
     // out, wrong: shadows without the doodads' models (the app's Calculate Shadows does the same), written over the
     // good ones. So those stay as they are, said part by part as kept; the script is made from the triggers alone.
@@ -117,13 +118,14 @@ pub fn run(o: Options) -> Result<ExitCode> {
         }
     }
     if !parts.run.is_empty() {
-        let mut settings = json!({ "game.installDir": o.game });
+        // The game's JassHelper by this path whatever the user's setting says: it is the one program the job may start.
+        let mut settings = json!({ "game.installDir": o.game, "vjass.jassHelper": jasshelper.to_string_lossy() });
         if let Some(mode) = &o.mode {
             backend::mode(mode).map_err(anyhow::Error::msg)?;
             settings["game.graphicsMode"] = json!(mode);
         }
         // The host's `force` is about the script only (what of the rest is made is decided here, `due`).
-        let job = json!({ "task": "rebuild", "root": info.root, "parts": parts.run, "force": o.force || o.replace_script, "settings": settings, "replay": replay });
+        let job = json!({ "task": "rebuild", "root": info.root, "parts": parts.run, "force": o.force || o.replace_script, "fullShadows": o.force, "compileVjass": true, "settings": settings, "replay": replay });
         let report = run_host(&job, &server)?;
         if let Some(e) = report.get("error").and_then(Value::as_str) {
             bail!("the rebuild stopped: {e}");
@@ -166,7 +168,7 @@ pub fn run(o: Options) -> Result<ExitCode> {
     let follow = |p: &&str| done.contains(p) || parts.fresh.contains(p);
     if DERIVED_PARTS.iter().all(follow) {
         if !sources.is_empty() {
-            derived::record(&root, &sources)?;
+            derived::record_with_base(&root, &sources)?;
         }
     } else if parts.run.iter().any(|p| DERIVED_PARTS.contains(&p.as_str())) {
         let left = DERIVED_PARTS.iter().filter(|p| !follow(p)).map(|p| what(p)).collect::<Vec<_>>().join(", ");
@@ -191,7 +193,7 @@ fn has_inputs(root: &Path) -> Result<bool> {
 /// the pack refuses as before and `w3proj rebuild` makes them (all of them, with the minimap). `at`: the project's place
 /// in the pack, for the lines printed. Ok: the parts made (written or unchanged); Err: why none could be, or what failed.
 pub fn derived_for_pack(project: &Path, at: &str, game: &str, formats: &[PathBuf]) -> Result<Vec<&'static str>, String> {
-    let server = Server { root: project.to_path_buf(), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: false };
+    let server = Server { root: project.to_path_buf(), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: false, jasshelper: None };
     let Err(e) = server.game.get(game) else {
         return Err("the game's data can be read: `w3proj rebuild` makes them with it, the minimap too".into());
     };
@@ -363,7 +365,7 @@ fn replace_outcome(root: &Path, backups: &[Backup], script: Option<&(String, Str
         Some((status, _)) if status == "written" || status == "unchanged" => false,
         Some((status, note)) => {
             let jasshelper = if note.contains("vJASS") || note.contains("JassHelper") {
-                ": w3proj rebuild doesn't run JassHelper (the vJASS extension isn't loaded here); make the script in the app (Regenerate Map Script…) or the World Editor"
+                ": JassHelper didn't compile it (see the note above); make the script in the app (Regenerate Map Script…) or the World Editor"
             } else {
                 ""
             };
@@ -421,7 +423,7 @@ pub fn prepare_for_pack(project: &Path, at: &str, game: &str, formats: &[PathBuf
     if !map.join(w3proj::terrain_layout::LAYOUT_FILE).is_file() && !map.join(w3proj::terrain_layout::FLAT_FILE).is_file() {
         return Ok(());
     }
-    let server = Server { root: project.to_path_buf(), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: false };
+    let server = Server { root: project.to_path_buf(), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: false, jasshelper: None };
     let skipped = |why: String| {
         eprintln!("warning: {at}placed objects packed as the project has them ({why}): the app's Pack Map would first put doodads on their grids and give them the values the World Editor saves (--keep-objects packs them as they are without trying)");
     };
@@ -463,7 +465,7 @@ pub fn prepare_for_pack(project: &Path, at: &str, game: &str, formats: &[PathBuf
         bail!("{at}doodads moved, and pathing, shadows and the minimap couldn't be made again ({why}): run `w3proj rebuild`, then pack again");
     }
     if fresh {
-        derived::record(project, &derived::sources(project)?)?;
+        derived::record_with_base(project, &derived::sources(project)?)?;
     }
     Ok(())
 }
@@ -502,7 +504,7 @@ pub fn script_for_pack(project: &Path, at: &str, game: &str, formats: &[PathBuf]
         Err(e) => return PackScript::NotMade(e.to_string()),
     }
     let not_made = |why: String| if missing { PackScript::NoneMade(why) } else { PackScript::NotMade(why) };
-    let server = Server { root: project.to_path_buf(), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: false };
+    let server = Server { root: project.to_path_buf(), formats: formats.to_vec(), game: backend::GameCache::default(), read_only: false, jasshelper: None };
     let job = json!({ "task": "rebuild", "root": project.to_string_lossy(), "parts": ["script"], "settings": { "game.installDir": game } });
     let report = match run_host(&job, &server) {
         Ok(r) => r,
@@ -678,7 +680,7 @@ pub(crate) fn run_host(job: &Value, server: &Server) -> Result<Value> {
 /// test over the same Rust the app and `w3proj rebuild` answer it with.
 pub fn serve_stdio(project: &Path, formats: Vec<PathBuf>, read_only: bool) -> Result<()> {
     let info = backend::open_project(&project.to_string_lossy()).map_err(anyhow::Error::msg)?;
-    let server = Server { root: PathBuf::from(&info.root), formats, game: backend::GameCache::default(), read_only };
+    let server = Server { root: PathBuf::from(&info.root), formats, game: backend::GameCache::default(), read_only, jasshelper: None };
     let frames = read_frames(BufReader::new(std::io::stdin()));
     let mut out = std::io::stdout().lock();
     if let Some(done) = serve(&frames, &mut out, &server, Duration::from_secs(24 * 3600))? {
@@ -776,6 +778,8 @@ pub struct Server {
     pub game: backend::GameCache,
     /// Every write refused (`w3proj check` only reads).
     pub read_only: bool,
+    /// The one program `tool_run` may start: the game's JassHelper, for a vJASS map's script (rebuild only).
+    pub jasshelper: Option<PathBuf>,
 }
 
 fn arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -798,6 +802,11 @@ impl Server {
             return Err(format!("{path} wasn't written: this job only reads the project"));
         }
         let p = PathBuf::from(path);
+        // A tool's own input files (tool_temp_dir: JassHelper's script and the game's common.j) go in its temp folder.
+        let tools = std::env::temp_dir().join("w3proj-studio");
+        if p.starts_with(&tools) && backend::write_lands_inside(&tools, &p).is_ok() {
+            return Ok(p);
+        }
         backend::write_lands_inside(&self.root, &p).map_err(|e| format!("{e}: w3proj rebuild writes only the project's files"))?;
         Ok(p)
     }
@@ -893,6 +902,8 @@ impl Server {
                 self.writable(&Path::new(root()?).join(path()?).to_string_lossy())?;
                 to_json(backend::codec_write(root()?, path()?, arg(args, "text")?, &self.formats)?)
             }
+            "derived_base" => to_json(backend::derived_base(root()?, &self.formats)?),
+            "derived_base_terrain" => Ok(Answer::Bytes(backend::derived_base_terrain(root()?)?)),
             "derived_sources" => to_json(w3proj::derived::sources_open(Path::new(root()?)).map_err(backend::err)?),
             "terrain_open_state" => to_json(backend::flatview::open_state(root()?)?),
             "terrain_reach_doodads" => {
@@ -917,6 +928,29 @@ impl Server {
             "script_set_mode" => {
                 self.writable(&Path::new(root()?).join("map").to_string_lossy())?;
                 to_json(backend::script::set_mode(root()?, arg(args, "mode")?)?)
+            }
+            // A script compiler's run (JassHelper for vJASS maps): the same code the app's tool_run runs. Only for the jobs
+            // that write (`check` and serve-backend's read-only mode run no programs).
+            "tool_temp_dir" => {
+                if self.read_only {
+                    return Err("this job only reads the project: no tool is run".into());
+                }
+                to_json(backend::tools::temp_dir()?)
+            }
+            "tool_run" => {
+                if self.read_only {
+                    return Err("this job only reads the project: no tool is run".into());
+                }
+                let exe = arg(args, "exe")?;
+                if self.jasshelper.as_deref() != Some(Path::new(exe)) {
+                    return Err(format!("w3proj runs no program but the game's JassHelper (for a vJASS map's script): {exe} wasn't started"));
+                }
+                let list: Vec<String> = args.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                let guard: Option<backend::toolrun::Guard> = match args.get("guard") {
+                    None | Some(Value::Null) => None,
+                    Some(g) => Some(serde_json::from_value(g.clone()).map_err(|e| format!("argument guard: {e}"))?),
+                };
+                to_json(backend::tools::run(exe, list, arg(args, "cwd")?, guard.as_ref())?)
             }
             "game_read" => {
                 let g = self.game.get(arg(args, "install")?)?;
@@ -949,7 +983,7 @@ mod tests {
     use std::io::Read;
 
     fn server(root: &Path) -> Server {
-        Server { root: root.to_path_buf(), formats: Vec::new(), game: backend::GameCache::default(), read_only: false }
+        Server { root: root.to_path_buf(), formats: Vec::new(), game: backend::GameCache::default(), read_only: false, jasshelper: None }
     }
 
     fn scratch(name: &str) -> PathBuf {

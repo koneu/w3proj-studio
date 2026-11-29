@@ -1333,13 +1333,26 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const where = area ? area.name ?? "an area" : "a line";
       return editGround(`${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}`, withTwin(args.mirror, place, (t, where_) => setWater(t, where_, args.shape === "box" ? "box" : "ellipse", mode, kinds)), true);
     }),
-    w3.mcp.registerTool("rebuild_map", async () => {
-      // Only the derived files are written, without the GPU: it works on a lost view too.
-      const editor = await liveEditor("read");
-      if (editor.locked) throw new Error(editor.locked);
-      // In the rebuilds' turn, which write the same files.
-      await rebuilding.run(() => editor.derive());
-      return "Pathing and the minimap are rebuilt from the map as it is. Shadows only follow the edits that make them.";
+    w3.mcp.registerTool("rebuild_map", async (args) => {
+      // The parts `w3proj rebuild` has, made by the same code: pathing and the minimap as an edit's rebuild writes them,
+      // shadows as Calculate Shadows (whole), the script as Generate Map Script (headless/rebuild.ts).
+      const names = ["wpm", "shd", "minimap", "script"];
+      const asked = args.parts;
+      if (asked !== undefined && (!Array.isArray(asked) || asked.some((p) => typeof p !== "string" || !names.includes(p)))) {
+        throw new Error(`parts must be a list of: ${names.join(", ")}.`);
+      }
+      const parts = asked === undefined ? ["wpm", "minimap"] : (asked as string[]);
+      if (parts.includes("wpm") || parts.includes("minimap")) {
+        // Only the derived files are written, without the GPU: it works on a lost view too.
+        const editor = await liveEditor("read");
+        if (editor.locked) throw new Error(editor.locked);
+        // In the rebuilds' turn, which write the same files.
+        await rebuilding.run(() => editor.derive());
+      }
+      if (parts.includes("shd")) await w3.commands.execute("w3.terrain.calculateShadows");
+      if (parts.includes("script")) await w3.commands.execute("w3.script.generate", { quiet: true, force: args.force === true });
+      const said = parts.map((p) => ({ wpm: "pathing", shd: "shadows", minimap: "the minimap", script: "the map script" })[p]);
+      return `${said.join(", ")} rebuilt from the map as it is.${asked === undefined ? " Shadows only follow the edits that make them (parts: [\"shd\"] calculates them in whole)." : ""}`;
     }),
     w3.mcp.registerTool("set_ramp", async ({ at, width, remove, mirror }) => {
       const [x, y] = await readPlace(at, "at");

@@ -56,6 +56,27 @@ test("scopes prefix their public members too; CRLF texts", () => {
   assert.deepEqual(out.map((s) => s.name), ["Spells_Cast"]);
 });
 
+/** The text JassHelper compiled in crates/cli/tests/rebuild.rs (rebuild_compiles_a_vjass_map_with_jasshelper), where the
+ *  game's JassHelper named these functions Lib_Top, Lib_Inner_Deep, Lib_Inner_Innermost_Core, Outer_Plain
+ *  and Outer_Nested_Z (2026-11-29): a public member's prefix is the whole chain of libraries and scopes around it. */
+const NESTED = [
+  "library Lib", "    public function Top takes nothing returns nothing", "    endfunction",
+  "    scope Inner", "        public function Deep takes nothing returns nothing", "        endfunction",
+  "        private function Hid takes nothing returns nothing", "        endfunction",
+  "        scope Innermost", "            public function Core takes nothing returns nothing", "            endfunction",
+  "        endscope", "    endscope", "endlibrary", "",
+  "scope Outer", "    public function Plain takes nothing returns nothing", "    endfunction",
+  "    scope Nested", "        public function Z takes nothing returns nothing", "        endfunction",
+  "    endscope", "endscope", "",
+].join("\n");
+
+test("a public member of a scope in a library or in a scope is prefixed with the whole chain, as JassHelper names it", () => {
+  assert.deepEqual(vjassExports(NESTED, "trigger:x").map((s) => s.name), ["Lib_Top", "Lib_Inner_Deep", "Lib_Inner_Innermost_Core", "Outer_Plain", "Outer_Nested_Z"]);
+  // Controls: the symbols themselves keep their written names, and without the chain a single scope is as before.
+  assert.deepEqual(vjassSymbols(NESTED).filter((s) => s.kind === "function").map((s) => s.name), ["Top", "Deep", "Hid", "Core", "Plain", "Z"]);
+  assert.deepEqual(vjassExports("scope S\n public function F takes nothing returns nothing\n endfunction\nendscope\n", "x").map((s) => s.name), ["S_F"]);
+});
+
 test("library globals know their library", () => {
   const g = vjassSymbols(SMOKE_LIB).find((s) => s.name === "Count")!;
   assert.equal(g.container, "SmokeLib");
