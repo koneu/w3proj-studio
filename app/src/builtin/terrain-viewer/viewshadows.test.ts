@@ -6,6 +6,7 @@ import type { Terrain } from "../../lib/terrain/w3e";
 import { loadSkins, withObjectArt, type Placed, type Skin } from "./objects";
 import { terrainShadows, terrainShadowsInSteps } from "./shadows";
 import { rectHasWater } from "./renderer";
+import type { ShadowMemo } from "./shadowmap";
 import { groundShadows, shadowLookFor, shadowImage, shadowImagePath, shadowStamps, stampShadow, unitShadows, ViewShadows, type Baked, type ShadowImage } from "./viewshadows";
 
 /** A 3 × 3 tile terrain (12 × 12 shadow cells) from (0, 0). */
@@ -164,7 +165,7 @@ const anchorImage = (): DecodedImage => {
 };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function harness(opts: { baked: () => Promise<Baked>; predict?: (t: Terrain, d: Placed[], pause: () => Promise<boolean>) => Promise<Uint8Array> }) {
+function harness(opts: { baked: () => Promise<Baked>; predict?: (t: Terrain, d: Placed[], pause: () => Promise<boolean>, memo?: ShadowMemo) => Promise<Uint8Array> }) {
   const maps: (Uint8Array | null)[] = [];
   const shadows = new ViewShadows({
     terrain,
@@ -214,6 +215,25 @@ test("unsaved edits change only the cells their prediction changes, and an unrea
   await b.shadows.reloadBaked();
   await b.shadows.editsChanged(saved, [placed("x", 0, 0)]);
   assert.equal(b.maps.filter((m) => m).length, 0, "an unreadable stored map: nothing predicted, nothing drawn");
+});
+
+test("the edited state's predictions share one memo between edits, which a save drops", async () => {
+  const memos: ShadowMemo[] = [];
+  const saved = { key: {}, terrain: () => terrain, doodads: [] as Placed[] };
+  const predict = async (_t: Terrain, d: Placed[], _p: () => Promise<boolean>, memo?: ShadowMemo) => { memos.push(memo!); return new Uint8Array(W * W).fill(d === saved.doodads ? 0 : 1); };
+  const h = harness({ baked: async () => ({ bytes: new Uint8Array(W * W) }), predict });
+  await h.shadows.reloadBaked();
+  await h.shadows.editsChanged(saved, [placed("x", 0, 0)]);
+  await h.shadows.editsChanged(saved, [placed("x", 0, 0), placed("y", 0, 0)]);
+  const [savedMemo, edit1, edit2] = memos;
+  assert.equal(memos.length, 3, "the saved state once, each edit once");
+  assert.ok(savedMemo && edit1 && edit2);
+  assert.equal(edit1, edit2, "the second edit builds on the first's");
+  assert.notEqual(edit1, savedMemo, "(control) the edited line's memo isn't the saved state's own");
+  await h.shadows.reloadBaked();
+  await h.shadows.editsChanged(saved, [placed("x", 0, 0)]);
+  assert.equal(memos.length, 5);
+  assert.ok(memos[4] !== edit1 && memos[3] !== savedMemo, "after a save both start over");
 });
 
 test("a prediction that lands after the stored map was read again, or after another edit, is dropped", async () => {

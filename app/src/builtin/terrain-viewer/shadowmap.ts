@@ -9,7 +9,7 @@ import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { ModeCache, trackImports } from "../../lib/modecache";
 import { modelPath, plainModelPath, reforgedModelPath, type loadSkins, type Placed, type Skin } from "./objects";
 import { parseSlk } from "../../lib/formats/text";
-import { ALPHA_CUTOFF, alphaTexturePaths, castShadow, cliffCellHeights, shadowCliffName, shadowCliffVariation, shadowMesh, shadowRampName, rampCellHeights, shadowCellHeights, specialCellHeights, terrainShadows, terrainShadowsInSteps, type AlphaMap, type CliffCells, type ShadowMesh, type Sun } from "./shadows";
+import { ALPHA_CUTOFF, alphaTexturePaths, castShadow, cliffCellHeights, shadowCliffName, shadowCliffVariation, shadowMesh, shadowRampName, rampCellHeights, shadowCellHeights, specialCellHeights, terrainShadows, terrainShadowsInSteps, DEFAULT_SUN, changedCells, castReach, walkReach, type CellRect, type ShadowCaster, type TerrainPart, type AlphaMap, type CliffCells, type ShadowMesh, type Sun } from "./shadows";
 import type { SpecialDoodad } from "./pathmap";
 import { SPECIAL_FACING, specialBase, specialFootprints, specialTiles, type Footprint, type TileRect } from "./specials";
 import type { W3Api } from "../../extensions/api";
@@ -94,7 +94,40 @@ const cliffTypeList = json<[string, string, string][]>((v) => Array.isArray(v) &
 const meshes = new ModeCache<ShadowMesh | typeof NO_FACES>();
 
 /** Forgets the casting triangles of every model read (the app smoke's way to make a calculation read the game again). */
-export function clearShadowMeshes(): void { meshes.clear(); clearCliffHeights(); }
+export function clearShadowMeshes(): void { meshes.clear(); clearCliffHeights(); meshGeneration++; }
+/** Counts clearShadowMeshes: what a ShadowMemo was made under. */
+let meshGeneration = 0;
+
+/** What a prediction was made from and came to, kept so the next one for nearly the same state (an edit, the doodads
+ *  or terrain a little changed) works out only the cells that can differ (predictShadows' `memo`). The kept state is
+ *  never changed, so a clone shares it. */
+export class ShadowMemo {
+  /** @internal */
+  state: { w: number; h: number; offsetX: number; offsetY: number; heights: Float32Array; doodads: Placed[]; skins: Skins; sun: string; art: string; generation: number; result: Uint8Array } | null = null;
+  /** How many cells the last prediction worked out: all of them without a state to build on. For tests and measuring. */
+  lastCells = 0;
+  clone(): ShadowMemo {
+    const m = new ShadowMemo();
+    m.state = this.state;
+    return m;
+  }
+}
+
+/** A placed doodad as the shadows read it: what makes its shadow different. */
+const doodadKey = (d: Placed) => `${d.id}|${d.variation}|${d.position.join(",")}|${d.angle}|${d.scale.join(",")}`;
+
+/** The doodads that are in only one of two lists (counted: a doodad twice over is two). */
+function doodadsApart(a: readonly Placed[], b: readonly Placed[]): Placed[] {
+  const count = new Map<string, { n: number; d: Placed }>();
+  for (const d of a) { const k = doodadKey(d), e = count.get(k); if (e) e.n++; else count.set(k, { n: 1, d }); }
+  const out: Placed[] = [];
+  for (const d of b) { const e = count.get(doodadKey(d)); if (e && e.n > 0) e.n--; else out.push(d); }
+  for (const e of count.values()) for (let i = 0; i < e.n; i++) out.push(e.d);
+  return out;
+}
+
+const joinRects = (a: CellRect | null, b: CellRect | null): CellRect | null =>
+  !a ? b : !b ? a : { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
 
 async function alphaMap(path: string, readFile: (path: string) => Promise<Uint8Array>): Promise<AlphaMap | null> {
   // Reforged names .tif/.blp sources the game ships as .dds; a .tif is never there, so last.
@@ -348,12 +381,20 @@ function shadowPaths(skin: Pick<Skin, "file" | "numVar" | "reforgedFile">, varia
  *  would hold up the page for a second or two on a big map); it returning false stops the work (rejects).
  *  `artMode`: the graphics mode `readFile` reads in (game.graphicsMode), which the models' meshes are kept by.
  *  `specials`: the special doodads (specialShadows), whose tiles are read from their models instead of the cliffs'.
- *  `facts`: what is read of the game's models recorded, or taken from a record instead (derivedinputs.ts). */
+ *  `facts`: what is read of the game's models recorded, or taken from a record instead (derivedinputs.ts).
+ *  `memo`: what an earlier prediction (this one's, or one of a state the same up to a few edits) was made from: where it
+ *  still fits (the same sun, skins, graphics mode, terrain size) only the cells the edits can change are worked out
+ *  again (the terrain's heights that differ, and the shadows of the doodads that were added, removed or changed, with
+ *  how far a walk toward the sun reaches), the others are the memo's; the memo then holds this prediction. */
 export async function predictShadows(terrain: Terrain, doodads: Placed[], skins: Skins, baseOf: (id: string) => string | undefined,
   readFile: (path: string) => Promise<Uint8Array>, sun?: Sun, pause?: () => Promise<boolean>, artMode: () => string = () => "",
-  stats?: ShadowStats, specials: readonly SpecialShadow[] = [], facts?: Facts): Promise<Uint8Array> {
+  stats?: ShadowStats, specials: readonly SpecialShadow[] = [], facts?: Facts, memo?: ShadowMemo): Promise<Uint8Array> {
   const cliffs = await shadowCliffs(terrain, readFile, artMode, specials, facts);
-  const out = pause ? await terrainShadowsInSteps(terrain, sun, pause, cliffs) : terrainShadows(terrain, sun, cliffs);
+  const heights = shadowCellHeights(terrain, cliffs);
+  const w = (terrain.width - 1) * 4, h = (terrain.height - 1) * 4, light = sun ?? DEFAULT_SUN, art = artMode();
+  const prior = memo?.state;
+  const fits = !!prior && prior.w === w && prior.h === h && prior.offsetX === terrain.offsetX && prior.offsetY === terrain.offsetY
+    && prior.skins === skins && prior.sun === `${light.azimuth},${light.elevation}` && prior.art === art && prior.generation === meshGeneration;
   let since = performance.now();
   const failed = stats?.failed ?? new Set<string>();
   const modelMeshOf = (path: string): Promise<ShadowMesh | typeof NO_FACES | null> => {
@@ -373,16 +414,11 @@ export async function predictShadows(terrain: Terrain, doodads: Placed[], skins:
       return null;
     });
   };
-  // The doodads' shadows end on the ground the terrain's are read from (castShadow).
-  const heights = doodads.length ? shadowCellHeights(terrain, cliffs) : undefined;
-  for (const d of doodads) {
-    if (pause && performance.now() - since > 8) {
-      if (!(await pause())) throw new Error("superseded");
-      since = performance.now();
-    }
+  // What this prediction has to work out: everything, or (from a memo that fits) the area the edits can change.
+  const doodadCaster = async (d: Placed): Promise<ShadowCaster | null> => {
     const skin = skins.get(d.id) ?? skins.get(baseOf(d.id) ?? "");
     // Doodads whose table says shadow=0 (corn, flowers, …) aren't in the World Editor's war3map.shd.
-    if (!skin || skin.kind !== "w3d" || skin.bakesShadow === false) continue;
+    if (!skin || skin.kind !== "w3d" || skin.bakesShadow === false) return null;
     let mesh: ShadowMesh | typeof NO_FACES | null = null;
     const paths = shadowPaths(skin, d.variation);
     for (const path of paths) {
@@ -404,7 +440,43 @@ export async function predictShadows(terrain: Terrain, doodads: Placed[], skins:
     // RuinFountain ZOfo 1.45 about twice as many).
     const k = skin.modelScale;
     const scale: [number, number, number] = [d.scale[0] * k, d.scale[1] * k, d.scale[2] * k];
-    if (mesh && mesh !== NO_FACES) castShadow(out, terrain, { mesh, x: d.position[0], y: d.position[1], z: d.position[2], angle: d.angle, scale }, sun, heights);
+    return mesh && mesh !== NO_FACES ? { mesh, x: d.position[0], y: d.position[1], z: d.position[2], angle: d.angle, scale } : null;
+  };
+  const stillWanted = async () => {
+    if (pause && performance.now() - since > 8) {
+      if (!(await pause())) throw new Error("superseded");
+      since = performance.now();
+    }
+  };
+  let area: CellRect | null = null;
+  if (fits) {
+    // The heights that differ reach every cell whose walk toward the sun passes them; a doodad that was added, removed
+    // or changed, the cells its shadow (old and new) can fall on.
+    const moved = changedCells(prior!.heights, heights, w);
+    if (moved) {
+      let top = -Infinity, bottom = Infinity;
+      for (const a of [prior!.heights, heights]) for (const v of a) { if (v > top) top = v; if (v < bottom) bottom = v; }
+      area = walkReach(moved, w, h, light, top, bottom);
+    }
+    for (const d of doodadsApart(prior!.doodads, doodads)) {
+      await stillWanted();
+      const c = await doodadCaster(d);
+      if (c) area = joinRects(area, castReach(terrain, c, light));
+    }
+    // Nothing differs: the memo's own prediction.
+    if (!area) { memo!.lastCells = 0; memo!.state = { ...prior!, doodads }; return prior!.result; }
+  }
+  const part: TerrainPart = { heights, ...(area ? { base: prior!.result, area } : {}) };
+  const out = pause ? await terrainShadowsInSteps(terrain, sun, pause, cliffs, part) : terrainShadows(terrain, sun, cliffs, part);
+  since = performance.now();
+  for (const d of doodads) {
+    await stillWanted();
+    const caster = await doodadCaster(d);
+    if (caster) castShadow(out, terrain, caster, sun, heights, area ?? undefined);
+  }
+  if (memo) {
+    memo.lastCells = area ? (area.x1 - area.x0 + 1) * (area.y1 - area.y0 + 1) : w * h;
+    memo.state = { w, h, offsetX: terrain.offsetX, offsetY: terrain.offsetY, heights, doodads, skins, sun: `${light.azimuth},${light.elevation}`, art, generation: meshGeneration, result: out };
   }
   return out;
 }

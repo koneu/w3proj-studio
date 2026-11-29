@@ -7,7 +7,7 @@ import { encodeBlp1Jpeg } from "../../lib/image/encode";
 import { parseMdx } from "../../lib/model/mdx";
 import { newTerrain, type NewMapOptions } from "./newmap";
 import { loadSkins, withObjectArt, type Placed } from "./objects";
-import { doodadTypes, predictShadows, shadowVerdict, specialShadows, type ShadowStats } from "./shadowmap";
+import { doodadTypes, predictShadows, ShadowMemo, shadowVerdict, specialShadows, type ShadowStats } from "./shadowmap";
 import { terrainShadows } from "./shadows";
 import { writeDerived } from "./derive";
 
@@ -458,4 +458,65 @@ test("a doodad and a special doodad the map only has as .mdl cast the shadow of 
   // Control: with neither form, nothing is cast.
   assert.equal(shadowed(await predictShadows(terrain, placed, skins, () => undefined, async (p) => { throw new Error(`not found: ${p}`); },
     undefined, undefined, () => `${mode}-none`, undefined, specials)), 0);
+});
+
+test("a prediction that builds on the last one works out only the area an edit can change, and comes to the same as a whole one", async () => {
+  const mode = "sd-memo-test";
+  const skins = await rockSkins(mode);
+  const terrain = makeFlat(64);
+  const w = (terrain.width - 1) * 4, cells = w * (terrain.height - 1) * 4;
+  const read = async (p: string) => { if (/\.mdx$/i.test(p)) return TOWER_OPAQUE; throw new Error(`no ${p}`); };
+  const rock = (tx: number, ty: number): Placed => ({ id: "LOrk", variation: 0, position: [terrain.offsetX + tx * 128, terrain.offsetY + ty * 128, 0], angle: 0, scale: [1, 1, 1] });
+  const run = (doodads: Placed[], memo?: ShadowMemo) => predictShadows(terrain, doodads, skins, () => undefined, read, undefined, undefined, () => mode, undefined, [], undefined, memo);
+  const rocks = [rock(16, 16), rock(48, 48), rock(16, 48)];
+  const memo = new ShadowMemo();
+  const first = await run(rocks, memo);
+  assert.equal(memo.lastCells, cells, "the first one has nothing to build on: every cell");
+  assert.deepEqual(first, await run(rocks), "(control) a memo changes nothing about what it comes to");
+
+  // Nothing changed: nothing worked out, the same shadows.
+  assert.deepEqual(await run(rocks.map((d) => ({ ...d })), memo), first);
+  assert.equal(memo.lastCells, 0);
+
+  // A rock added: its shadow's area only, and the cells outside it are the memo's, not worked out (a sentinel there stays).
+  const added = [...rocks, rock(32, 16)];
+  const sentinel = memo.state!.result.slice();
+  sentinel.fill(0x7f);
+  memo.state = { ...memo.state!, result: sentinel };
+  const withAdded = await run(added, memo);
+  assert.ok(memo.lastCells > 0 && memo.lastCells < cells / 4, `the added rock's area: ${memo.lastCells} of ${cells} cells`);
+  const kept = withAdded.reduce((n, v) => n + (v === 0x7f ? 1 : 0), 0);
+  assert.equal(kept, cells - memo.lastCells, `the cells outside the area are the memo's and every one inside was worked out again: ${kept} kept`);
+
+  // The same edit against honest memos: equal to the whole prediction, for a rock added, moved and removed.
+  const check = async (before: Placed[], after: Placed[], what: string) => {
+    const m = new ShadowMemo();
+    await run(before, m);
+    const part = await run(after, m);
+    assert.ok(m.lastCells < cells / 2, `${what}: ${m.lastCells} of ${cells} cells`);
+    assert.deepEqual(part, await run(after), what);
+  };
+  await check(rocks, added, "added");
+  await check(added, rocks, "removed");
+  await check(added, [...rocks, { ...rock(32, 16), position: [terrain.offsetX + 40 * 128, terrain.offsetY + 24 * 128, 40] }], "moved");
+
+  // The terrain raised on one corner: the cells whose walk toward the sun passes it take its shadow, as a whole prediction has them.
+  const m = new ShadowMemo();
+  const flat = await run(rocks, m);
+  terrain.corners[32 * terrain.width + 32].height += 400;
+  const raised = await run(rocks, m);
+  assert.ok(m.lastCells < cells / 2, `a raised corner: ${m.lastCells} of ${cells} cells`);
+  assert.deepEqual(raised, await run(rocks), "the raised corner");
+  assert.notDeepEqual(raised, flat, "(control) it did change the shadows");
+  terrain.corners[32 * terrain.width + 32].height -= 400;
+  assert.deepEqual(await run(rocks, m), flat, "and lowered again");
+
+  // What the memo doesn't fit (another sun, other skins) isn't built on.
+  const other = await run(rocks, m);
+  assert.equal(m.lastCells, 0, "the same state again");
+  const sunny = await predictShadows(terrain, rocks, skins, () => undefined, read, { azimuth: 135, elevation: 30 }, undefined, () => mode, undefined, [], undefined, m);
+  assert.equal(sunny.length, other.length);
+  assert.equal(m.lastCells, cells, "another sun: every cell");
+  await predictShadows(terrain, rocks, await rockSkins(mode), () => undefined, read, { azimuth: 135, elevation: 30 }, undefined, () => mode, undefined, [], undefined, m);
+  assert.equal(m.lastCells, cells, "other skins: every cell");
 });
