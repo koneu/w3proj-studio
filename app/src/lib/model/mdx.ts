@@ -61,6 +61,8 @@ export interface Material {
   priorityPlane: number;
   flags: number;
   layers: Layer[];
+  /** The shader a version 900/1000 material names (80 bytes), when it has one. */
+  shader?: string;
 }
 
 export interface Geoset {
@@ -603,12 +605,23 @@ export function parseMdx(buf: Uint8Array): Model {
             const mSize = r.u32();
             const priorityPlane = r.u32();
             const flags = r.u32();
-            if (model.version >= 900 && model.version < 1100) r.p += 80; // shader name
+            let shader: string | undefined;
+            if (model.version >= 900 && model.version < 1100) { // shader name
+              r.need(80, "material shader");
+              shader = new TextDecoder("latin1").decode(buf.subarray(r.p, r.p + 80)).split("\0")[0];
+              r.p += 80;
+            }
             if (r.tag() !== "LAYS") throw new Error("material: missing LAYS");
             const layers: Layer[] = [];
             for (let n = r.u32(); n > 0; n--) layers.push(readLayer(r, model.version));
             if (r.p !== mStart + mSize) throw new Error(`material: ${mStart + mSize - r.p} unread bytes`);
-            model.materials.push({ priorityPlane, flags, layers });
+            // An HD material of these versions lists one texture per layer (diffuse, normal, ORM, emissive, team colour,
+            // environment, by layer index): the game draws it once under the HD shader, like a version 1100 layer with slots.
+            if (shader && /^Shader_HD/i.test(shader) && layers.length > 1) {
+              const [head] = layers;
+              layers.splice(0, layers.length, { ...head, textureIds: layers.map((l) => l.textureIds[0]), slotTracks: layers.some((l) => l.textureTrack) ? layers.map((l) => l.textureTrack) : undefined });
+            }
+            model.materials.push({ priorityPlane, flags, layers, ...(shader ? { shader } : {}) });
           }
           break;
         case "GEOS": while (r.p < end) model.geosets.push(readGeoset(r, model.version)); break;
