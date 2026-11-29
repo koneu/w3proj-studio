@@ -123,7 +123,7 @@ function fakeApp(more: { overlay?: Record<string, string>; game?: Record<string,
     statusBar: { add: () => ({ text: "", tooltip: "", dispose() {} }) },
     services: { provide: (id: string, impl: unknown) => { services.set(id, impl); return none; } },
     mcp: { registerTool: () => none },
-    commands: { register: () => none },
+    commands: { register: () => none, execute: async () => null },
     views: { register: () => none, refresh() {}, show: async () => {} },
     window: { showError() {}, showInfo() {} },
   } as unknown as W3Api;

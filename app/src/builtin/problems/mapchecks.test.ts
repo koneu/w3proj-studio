@@ -196,3 +196,27 @@ test("terrain tiles: a cliff type the game lacks is an error when a corner uses 
   assert.deepEqual(long.map((p) => p.severity), ["warning"]);
   assert.match(long[0].message, /16 entries: a corner can name only the first 15 .*CIsn can't be used/);
 });
+
+test("Doodads off the grid at a seam: each is reported with its place and where it snaps; the fix only with every subterrain open", async () => {
+  const found = [{ subterrain: "west", folder: "w", halos: ["east"], index: 3, id: "LTbr", editorId: 11, from: [-40, 10], to: [-32, 32], crosses: "east" }];
+  const run2 = async (partial: boolean | null, list: unknown) => {
+    const calls: string[] = [];
+    const w3 = {
+      ...app({}),
+      commands: { execute: async (id: string) => { calls.push(id); return id === "w3.terrain.haloSnaps" ? list : null; } },
+      backend: { invoke: async (cmd: string) => { if (cmd === "terrain_open_state") return partial === null ? null : { partial }; throw new Error("not here"); } },
+    } as unknown as W3Api;
+    const check = mapChecks(w3, () => new RunScope(w3)).find((c) => c.id === "haloSnaps")!;
+    return { out: await check.run(), calls };
+  };
+  const whole = (await run2(false, found)).out;
+  assert.equal(whole.length, 1);
+  assert.match(whole[0].message, /LTbr #11 of subterrain "west" is stored at \(-40, 10\) but snaps to \(-32, 32\), into subterrain "east"/);
+  assert.equal(whole[0].location, "map/terrain/w/doodads.json[3]");
+  assert.deepEqual(whole[0].fixes?.map((f) => f.label), ["Snap Doodads"]);
+  const partial = (await run2(true, found)).out;
+  assert.equal(partial[0].fixes, undefined, "closed subterrains: no fix");
+  assert.match(partial[0].message, /Open all subterrains/);
+  assert.deepEqual((await run2(false, null)).out, [], "flat project, or the setting off");
+  assert.deepEqual((await run2(false, [])).out, []);
+});
