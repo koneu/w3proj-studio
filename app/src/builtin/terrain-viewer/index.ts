@@ -6394,6 +6394,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let dropsKey = "";
         const showDropRings = () => {
           const rings = shown.info && shown.units ? dropRings(unitsFile?.list ?? []) : [];
+          if (renderer.campTint !== (shown.info && shown.units)) { renderer.campTint = shown.info && shown.units; redraw(); }
           const key = rings.map((r) => `${r.x.toFixed(1)},${r.y.toFixed(1)}`).join(";");
           if (key === dropsKey) return;
           dropsKey = key;

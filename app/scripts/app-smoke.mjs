@@ -5748,6 +5748,50 @@ async function flyingHeights(page, found) {
   }
 }
 
+/** Info Display tints a unit placed with the target acquisition "camp" (-2) navy (viewmodes.ts CAMP_TINT; we-drive, SD,
+ *  tests/fixtures/we-specs/make-info-tint.mjs; creeps of the game's own maps stand that way): its picture seen from
+ *  above is blue where a footman's isn't, and the same creep with Info Display off is no more blue than the footman. */
+async function campTint(page, found) {
+  try {
+  const fail = (what) => found.push(`camp tint: ${what}`);
+  const k = await heightKit(page, "CampTint");
+  await k.tool("place_objects", { objects: [{ id: "nftt", x: 0, y: 0, player: 25 }, { id: "hfoo", x: 1536, y: 0, player: 1 }], ignoreRoom: true });
+  await k.save();
+  // Placed units stand with the type's own acquisition (-1): the troll gets "camp" (-2) as a creep of a map made by the editor has.
+  const file = k.read("war3mapUnits.doo.json");
+  const troll0 = file.units.find((u) => u.id === "nftt"), foot0 = file.units.find((u) => u.id === "hfoo");
+  if (!troll0 || !foot0 || foot0.targetAcquisition === -2) return fail(`the placed units: ${lit(file.units.map((u) => [u.id, u.targetAcquisition]))}`);
+  troll0.targetAcquisition = -2;
+  await page.evaluate(`w3.workspace.writeText("map/war3mapUnits.doo.json", ${lit(JSON.stringify(file, null, 2))})`);
+  await page.evaluate(`(async () => {
+    const s = await w3.services.get("w3.terrain");
+    window.__campGroup?.dispose();
+    window.__campGroup = s.registerToolGroup({ id: "smoke-camp", title: "smoke-camp", order: 998, create: (ed) => { window.__campEd = ed; return { toolbar: document.createElement("div") }; } });
+  })()`);
+  try {
+    await until("the editor", () => page.evaluate(`!!window.__campEd`), 20000);
+    const toggle = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).toggleLayer("info"))()`);
+    const shown = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).state().shown.info)()`);
+    const blue = async (x, y) => {
+      await page.evaluate(`window.__campEd.setView({ target: [${x}, ${y}, 0], yaw: -Math.PI / 2, pitch: Math.PI / 2 - 0.001, distance: 260 })`);
+      const c = await meanColour(page, await settledMapPicture(page), [0.45, 0.45, 0.55, 0.55]);
+      return c[2] - Math.max(c[0], c[1]);
+    };
+    if (!(await shown())) await toggle();
+    const on = { troll: await blue(0, 0), foot: await blue(1536, 0) };
+    await toggle();
+    const off = { troll: await blue(0, 0), foot: await blue(1536, 0) };
+    if (!(on.troll > off.troll + 25 && on.troll > on.foot + 25)) fail(`with Info Display the troll isn't navy: blue minus red/green on ${lit(on)}, off ${lit(off)}`);
+    if (Math.abs(on.foot - off.foot) > 10) fail(`Info Display changed the footman's colour: ${lit(on)} against ${lit(off)}`);
+  } finally {
+    await page.evaluate(`window.__campGroup?.dispose(); window.__campGroup = null; window.__campEd = null;`);
+  }
+  await page.evaluate(`w3.editors.closeAll()`);
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** The doodad file's special doodads (cliff and cave models placed by tile) are drawn in the terrain view, on their
  *  tiles, and only drawn: an id with no model is left out, the map isn't marked as changed, and saving after only
  *  looking leaves the doodad file as it was. */
@@ -22873,6 +22917,7 @@ async function run() {
         atmosphereTools,
         byHand,
         cameraEditing,
+        campTint,
         campaignFieldFocus,
         campaignNumbersRefused,
         campaignPresets,
@@ -23253,6 +23298,7 @@ const CHECKS = [
   [triggerValueLimits, "trigger value limits"],
   [mapInfoUndoKept, "Map Properties undo"],
   [itemDrops, "item drops"],
+  [campTint, "camp tint"],
   [techtreeRandomLevels, "techtree random levels"],
   [triggersAndAi, "triggers and AI"],
   [problemsIgnore, "problems ignore"],

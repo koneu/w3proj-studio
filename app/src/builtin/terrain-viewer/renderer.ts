@@ -77,6 +77,7 @@ export function playRect(t: Pick<Terrain, "width" | "height" | "offsetX" | "offs
 import { ParticleInstance, ParticleRenderer } from "../../lib/model/particles";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import type { Placed } from "./objects";
+import { campPaint, isCampUnit } from "./viewmodes";
 import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
 import { rolledAxes, viewDepthRange } from "../../lib/terrain/cameras";
@@ -811,6 +812,8 @@ export class TerrainRenderer {
   }
   /** Particle effects (fires, glows, …) of placed objects. */
   showEffects = true;
+  /** Info Display's tint: the units placed with the target acquisition "camp" (-2) are drawn in CAMP_TINT (viewmodes.ts). */
+  campTint = false;
   private particleRenderer: ParticleRenderer | null = null;
   /** Particles per placed object (new instances after a rebuild start fresh). */
   private particleStates = new WeakMap<ObjectInstance, ParticleInstance>();
@@ -859,7 +862,7 @@ export class TerrainRenderer {
     this.batches.push(...next);
     // The instance buffers of batches that are gone go with them.
     const kept = new Set(next);
-    for (const store of [this.instanceBuffers, this.sunInstanceBuffers, this.wetInstanceBuffers]) {
+    for (const store of [this.instanceBuffers, this.campBuffers, this.sunInstanceBuffers, this.wetInstanceBuffers]) {
       for (const [b, buf] of store) if (!kept.has(b)) { this.gl.deleteBuffer(buf.buffer); store.delete(b); }
     }
   }
@@ -874,6 +877,7 @@ export class TerrainRenderer {
 
   /** Per batch, a GPU buffer of the world matrices of its instances in view, filled at each frame. */
   private instanceBuffers = new Map<ObjectBatch, { buffer: WebGLBuffer | null; bytes: number }>();
+  private campBuffers = new Map<ObjectBatch, { buffer: WebGLBuffer | null; bytes: number }>();
   /** The same for the instances that cast into the sun's shadow map (in view of the sun, not of the camera). */
   private sunInstanceBuffers = new Map<ObjectBatch, { buffer: WebGLBuffer | null; bytes: number }>();
   /** The same for the instances in view that may show through HD water (underWater), drawn into `waterDepth`. */
@@ -1884,13 +1888,24 @@ export class TerrainRenderer {
     // Placed objects in view, and (HD's real shadows) those that cast into it, posed before anything is drawn: the
     // sun's shadow map is drawn first. Cliffs aren't culled: the ground they follow moves them up in the shader.
     const planes = frustumPlanes(viewProj);
-    const gathered: [ObjectBatch, InstanceRuns][] = [];
+    const gathered: [ObjectBatch, InstanceRuns, boolean?][] = [];
     // HD water reads a depth picture of the models in view that stand in it (drawWaterDepth), found on the way.
     const wetWanted = this.tone === 2 && this.showWater && this.water.count > 0;
     const wet = new Map<ObjectBatch, ObjectInstance[]>();
     for (const b of this.batches) {
       if (!this.batchShown(b) || !b.instances.length) continue;
       const found: ObjectInstance[] | undefined = wetWanted && inWaterDepth(b) ? [] : undefined;
+      // Info Display's tint: the camp units of a units batch are gathered apart and drawn flat (campTint).
+      const camp = this.campTint && b.group === "units" ? b.instances.filter((i) => isCampUnit(i.pick?.placed)) : [];
+      if (camp.length) {
+        const rest = b.instances.filter((i) => !camp.includes(i));
+        const own = this.gatherInstances(b, planes, this.instanceBuffers, { from: rest, wet: found });
+        if (own.runs.length) gathered.push([b, own]);
+        const tinted = this.gatherInstances(b, planes, this.campBuffers, { from: camp, wet: found });
+        if (tinted.runs.length) gathered.push([b, tinted, true]);
+        if (found?.length) wet.set(b, found);
+        continue;
+      }
       const list = this.gatherInstances(b, b.followGround ? null : planes, this.instanceBuffers, { wet: found });
       if (list.runs.length) gathered.push([b, list]);
       if (found?.length) wet.set(b, found);
@@ -2079,14 +2094,14 @@ export class TerrainRenderer {
     const edge = this.edgeShade(textured);
     const edges = new Map<EdgeShade["mode"], EdgeShade>();
     for (const pass of ["opaque", "blended"] as const) {
-      for (const [b, list] of gathered) {
+      for (const [b, list, flat] of gathered) {
         const light = (lightSlotOf(b.group) === "unit" ? unitLight : terrainLight) ?? undefined;
         // A see-through batch is blended whole, after everything opaque (which then shows through it).
         if (b.tint && pass === "opaque") continue;
         const mode = edgeMode(b, this.tone);
         const shade = edge && (edges.get(mode) ?? edges.set(mode, { ...edge, mode }).get(mode));
         // What is part of the ground (cliffs, special doodads) is lit and shadowed as the ground, a cliff's foot too.
-        b.gpu.drawInstances(viewProj, list, { pass: b.tint ? "all" : pass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint, paint: b.paint, tone: this.tone, sun, edge: shade,
+        b.gpu.drawInstances(viewProj, list, { pass: b.tint ? "all" : pass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint, paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade,
           groundShadow: b.followGround && textured ? under : null, cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0 });
       }
     }

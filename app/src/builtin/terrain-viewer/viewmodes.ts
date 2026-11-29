@@ -64,8 +64,8 @@ export interface Shown extends ViewSet {
  * map 03 with regions, a camera, lights, every one of those items on, 2026-11-09). Turned off, the items are as they
  * were. Studio's own marks (height map, naval pathing) go with the editor's.
  *
- * Info Display (View menu, I, on by default) draws the start locations and a ring of white marks round every unit that
- * drops items; turned off, both go and the units stay as they are (we-drive, SD, a copy of (2)EchoIsles with footmen
+ * Info Display (View menu, I, on by default) draws the start locations, a ring of white marks round every unit that
+ * drops items, and the units placed with the target acquisition "camp" (-2) in navy (CAMP_TINT); turned off, all go and the units stay as they are (we-drive, SD, a copy of (2)EchoIsles with footmen
  * of players 1, 2, 6, Neutral Hostile and Neutral Passive and one with an item set, 2026-11-09).
  */
 export function shownView(set: ViewSet, gameView: boolean): Shown {
@@ -107,6 +107,16 @@ export function dropRings(units: readonly { id: string; position: readonly numbe
   }
   return out;
 }
+
+/** Info Display's tint of a unit placed with the target acquisition "camp" (-2: any owner, with or without drops or hit
+ *  points; we-drive, SD, make-info-tint.mjs): the model's layers multiplied by a navy, the texture still showing as
+ *  its light and dark (a unit's Tinting Color does the same, `paint`). */
+export const CAMP_TINT: [number, number, number] = [0.07, 0.08, 1];
+/** The paint of a camp unit's batch: its type's own Tinting Color times CAMP_TINT. */
+export const campPaint = (own?: readonly number[]): [number, number, number] =>
+  [CAMP_TINT[0] * (own?.[0] ?? 1), CAMP_TINT[1] * (own?.[1] ?? 1), CAMP_TINT[2] * (own?.[2] ?? 1)];
+/** Whether a placed unit (a doo's) has the target acquisition -2, the one Info Display tints. */
+export const isCampUnit = (placed: unknown): boolean => (placed as { targetAcquisition?: number } | undefined)?.targetAcquisition === -2;
 
 // ---- acquire ranges ----------------------------------------------------------------------------
 
