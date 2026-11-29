@@ -25,6 +25,7 @@ import { h, showContextMenu } from "./dom";
 import { MenuBar } from "./menubar";
 import { menuTree, whyBlocked } from "./menus";
 import { TitleBar } from "./titlebar";
+import { createWindowEdges } from "./window-edges";
 import { EditorService, type OpenEditors } from "./editors";
 import { GAME_SCHEME, GameService } from "./game";
 import { Notifications, Progress } from "./notifications";
@@ -155,7 +156,7 @@ export class Workbench {
     this.titleBar.guardClose(() => this.editors.unsavedPaths().length + (this.editors.holdsDrafts() ? 1 : 0), () => this.editors.closeAllAsking(), () => this.editors.remember());
     this.workspace.onDidChange.on(() => this.titleBar.show(this.workspace.project()?.name ?? null));
     this.workspace.onDidChange.on(() => this.warnUnreadable());
-    root.append(this.titleBar.root, main, this.statusBar.root);
+    root.append(this.titleBar.root, main, this.statusBar.root, createWindowEdges());
     this.notifications = new Notifications(root);
     // A settings file that is there but can't be read is never written over: said where the user sees it.
     this.settings.warn = (m) => void this.notifications.show("warning", m);
