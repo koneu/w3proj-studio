@@ -3896,9 +3896,16 @@ async function objectEditorRawSkin(page, found) {
     await until("the unit with the raw Skin name", async () => (await rowText()) === "Raw Skin One", 30000).catch(async () => fail(`the editor shows ${lit(await rowText())}`));
     await page.evaluate(`window.__oeNode = ${ed}`);
     const same = () => page.evaluate(`window.__oeNode === ${ed}`);
-    await write("Raw Skin Hidden", false);
-    await new Promise((r) => setTimeout(r, 2500));
-    if (!(await same()) || (await rowText()) !== "Raw Skin One") fail("a write that skips the hook changed the editor (control)");
+    // The live watcher (watcher.rs) would take the unhooked write as an outside change and reload the editor, rightly:
+    // it is off for the control, so what's left is the hook alone.
+    await page.evaluate(`window.__TAURI_INTERNALS__.invoke("project_unwatch")`);
+    try {
+      await write("Raw Skin Hidden", false);
+      await new Promise((r) => setTimeout(r, 2500));
+      if (!(await same()) || (await rowText()) !== "Raw Skin One") fail("a write that skips the hook changed the editor (control)");
+    } finally {
+      await page.evaluate(`window.__TAURI_INTERNALS__.invoke("project_watch", { root: w3.workspace.project().root })`);
+    }
     await write("Raw Skin Two", true);
     await until("the reopened editor", async () => !(await same()) && (await rowText()) === "Raw Skin Two", 20000)
       .catch(async () => fail(`a hooked raw Skin write didn't reopen the editor (same node ${await same()}, name ${lit(await rowText())})`));
@@ -5025,6 +5032,8 @@ async function objectEditorMultiLists(page, found) {
     await k.tool("set_object_fields", { kind: "units", id: b, changes: [{ field: "uabi", value: "AHds,AHbz" }, { field: "umdl", value: "Units\\Human\\Peasant\\Peasant" }] });
     await k.save();
     await page.evaluate(`w3.editors.closeAll()`);
+    // What reopens the editor while the check runs (it would drop the multi-selection): told when a step fails.
+    await page.evaluate(`(() => { const e = w3Workbench.editors; window.__multiReloads = []; e.reload = (p) => { window.__multiReloads.push([...p]); return Object.getPrototypeOf(e).reload.call(e, p); }; })()`);
     await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u")`);
     await until("both objects in the list", () => page.evaluate(`/Custom \\(2\\)/.test(document.querySelector(".obj-list")?.textContent ?? "")`), 30000).catch(async (e) => { throw new Error(`${e.message}: ${await page.evaluate(`document.querySelector(".obj-list")?.textContent ?? "no list"`)} ${lit(await k.toasts())}`); });
     // The list shows few rows in the hidden window; Ctrl+A takes the map's own objects, these two.
@@ -5072,7 +5081,10 @@ async function objectEditorMultiLists(page, found) {
     await undo();
     await k.save();
     if (!/Footman/i.test(String(stored(a, "umdl"))) || !/Peasant/i.test(String(stored(b, "umdl")))) fail(`one undo of Browse left ${lit([stored(a, "umdl"), stored(b, "umdl")])}`);
+  } catch (e) {
+    throw new Error(`${e.message}; outside changes during the check: ${await page.evaluate(`JSON.stringify(window.__multiReloads ?? null)`).catch(() => "?")}`);
   } finally {
+    await page.evaluate(`delete w3Workbench.editors.reload`).catch(() => {});
     await hands.key("Escape", "Escape", 27).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
@@ -13340,6 +13352,7 @@ async function cliCheck(page, found) {
   const dir = join(work, "cli-check");
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
+  let unwatched = false;
   await page.evaluate(`(() => { window.__cliCheckKept = w3.window.confirm; w3.window.confirm = async () => true; })()`);
   try {
     await tool("new_map", { name: "CliCheck", width: 64, height: 64, folder: dir });
@@ -13386,8 +13399,12 @@ async function cliCheck(page, found) {
     // The melee override: this map has the Melee flag, so by default it runs; --melee off skips it, and the manifest's off does too (--only=melee still asks).
     const melee = (...args) => { const o = spawnSync(cli, ["check", root, "--json", ...args], { encoding: "utf8", env, timeout: 300000 }); try { return JSON.parse(o.stdout).sections.find((x) => x.section === "melee"); } catch { return { err: `${o.stdout}${o.stderr}`.slice(-300) }; } };
     // The map's own edits (a placed start location, creeps) left its Melee flag off; set it in the saved w3i the CLI reads.
+    // The app's live watcher is off for this: it would take the write as an outside change, make the script again and
+    // take the flag off as the World Editor's rules do (map-script's melee rules), which is not what is asked here.
     const w3i = join(root, "map", "war3map.w3i.json"), info = JSON.parse(readFileSync(w3i, "utf8"));
     if (melee()?.ran !== false) fail("melee flag off, auto: expected it skipped (control)");
+    await page.evaluate(`window.__TAURI_INTERNALS__.invoke("project_unwatch")`);
+    unwatched = true;
     writeFileSync(w3i, JSON.stringify({ ...info, flags: info.flags | 4 }, null, 2));
     if (melee()?.ran !== true) fail(`melee flag on, auto: expected it to run: ${lit(melee())}`);
     if (melee("--melee", "off")?.ran !== false) fail("--melee off didn't skip check_melee");
@@ -13395,6 +13412,7 @@ async function cliCheck(page, found) {
     if (melee()?.ran !== false) fail("[checks] melee = off didn't skip check_melee");
     if (melee("--only=melee")?.ran !== true) fail("--only=melee didn't run it over the manifest's off");
   } finally {
+    if (unwatched) await page.evaluate(`window.__TAURI_INTERNALS__.invoke("project_watch", { root: w3.workspace.project().root })`).catch(() => {});
     await page.evaluate(`(async () => { if (window.__cliCheckKept) w3.window.confirm = window.__cliCheckKept; delete window.__cliCheckKept; await w3.editors.closeAll(); })()`).catch(() => {});
     await restoreWindow(page);
   }
@@ -18806,6 +18824,7 @@ async function vjassCheck(page, found) {
     // compiles what the open editors hold). Control: the text names a unit nobody placed first, and is Undeclared.
     const usesGlobal = (g) => `library C initializer Init\r\n    private function Init takes nothing returns nothing\r\n        call KillUnit(${g})\r\n    endfunction\r\nendlibrary\r\n`;
     await k.tool("create_script_trigger", { name: "Uses Live", script: usesGlobal("gg_unit_hfoo_9999") });
+    await settled(page);
     const none = await check("Uses Live");
     if (!/gg_unit_hfoo_9999/.test(none)) fail(`a text naming a unit nobody placed (control): ${none}`);
     await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__vjLiveGroup = s.registerToolGroup({ id: "smoke-vj-live", title: "smoke-vj-live", order: 999, create: (ed) => { window.__vjLiveEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
