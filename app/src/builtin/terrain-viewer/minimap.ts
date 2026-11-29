@@ -78,7 +78,11 @@ export interface MinimapInput {
    *  drawn over the ground and doodads there (units, regions and icons go over it); null where the picture is drawn. */
   stored?: (px: number, py: number) => ArrayLike<number> | null;
   /** Preview icons (gold mines, neutral buildings, start locations) at world points, `tint` multiplied in. */
-  icons?: { x: number; y: number; image: { width: number; height: number; rgba: ArrayLike<number> }; tint?: Rgb }[];
+  icons?: { x: number; y: number; image: { width: number; height: number; rgba: ArrayLike<number> }; tint?: Rgb;
+    /** Centred on a whole pixel, as war3map.mmp has its icons (x cut, y rounded up: lib/terrain/minimapicons iconPixel); else on the exact point. */
+    onPixel?: boolean;
+    /** A picture larger than the icon is averaged over the texels each pixel covers (the World Editor's camp icons) instead of its nearest texel. */
+    average?: boolean }[];
 }
 
 /** A pathing texture's cells (4 per tile; row 0 north) that block something. */
@@ -415,13 +419,28 @@ export function renderMinimap(input: MinimapInput): Uint8ClampedArray {
   }
   const iconSide = Math.max(4, Math.round((ICON_SIZE * N) / MINIMAP_SIZE));
   for (const icon of input.icons ?? []) {
-    const [cx, cy] = at(icon.x, icon.y), { width: iw, height: ih, rgba } = icon.image;
+    const [fx, fy] = at(icon.x, icon.y), { width: iw, height: ih, rgba } = icon.image;
+    const [cx, cy] = icon.onPixel ? [Math.trunc(fx), Math.ceil(fy)] : [fx, fy];
     const left = Math.round(cx - iconSide / 2), top = Math.round(cy - iconSide / 2);
     for (let y = 0; y < iconSide; y++) {
       for (let x = 0; x < iconSide; x++) {
+        const tint = icon.tint ?? [255, 255, 255];
+        if (icon.average && (iw > iconSide || ih > iconSide)) {
+          // The texels the pixel covers, their colours weighted by their opacity.
+          const x0 = Math.floor((x * iw) / iconSide), x1 = Math.max(x0 + 1, Math.floor(((x + 1) * iw) / iconSide));
+          const y0 = Math.floor((y * ih) / iconSide), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * ih) / iconSide));
+          let r = 0, g = 0, b = 0, a = 0, n = 0;
+          for (let ty = y0; ty < Math.min(ih, y1); ty++) {
+            for (let tx = x0; tx < Math.min(iw, x1); tx++, n++) {
+              const t = (ty * iw + tx) * 4, w = rgba[t + 3];
+              r += rgba[t] * w; g += rgba[t + 1] * w; b += rgba[t + 2] * w; a += w;
+            }
+          }
+          if (a > 0) blend(left + x, top + y, [r / a * tint[0] / 255, g / a * tint[1] / 255, b / a * tint[2] / 255], a / n / 255);
+          continue;
+        }
         // Nearest texel of the icon's picture.
         const s = (Math.min(ih - 1, Math.floor(((y + 0.5) * ih) / iconSide)) * iw + Math.min(iw - 1, Math.floor(((x + 0.5) * iw) / iconSide))) * 4;
-        const tint = icon.tint ?? [255, 255, 255];
         blend(left + x, top + y, [rgba[s] * tint[0] / 255, rgba[s + 1] * tint[1] / 255, rgba[s + 2] * tint[2] / 255], rgba[s + 3] / 255);
       }
     }

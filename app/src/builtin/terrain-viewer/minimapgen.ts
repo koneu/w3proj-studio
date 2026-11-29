@@ -328,13 +328,13 @@ export async function partialPicture(w3: W3Api, terrain: Pick<Terrain, "width" |
   return { open, picture, icons };
 }
 
-/** WorldEditData.txt's keys for the preview icons: gold mine, neutral building, start location. */
-const ICON_KEYS = ["minimapicongold", "minimapiconneutralbuilding", "minimapiconstartloc"];
-const ICON_FALLBACK = ["UI\\MiniMap\\MinimapIcon\\MinimapIconGold.blp", "UI\\MiniMap\\MinimapIcon\\MinimapIconNeutralBuilding.blp", "UI\\MiniMap\\MinimapIcon\\MinimapIconStartLoc.blp"];
+/** WorldEditData.txt's keys for the preview icons: gold mine, neutral building, start location, creep camp small and large. */
+const ICON_KEYS = ["minimapicongold", "minimapiconneutralbuilding", "minimapiconstartloc", "minimapiconcreepcampsmall", "minimapiconcreepcamplarge"];
+const ICON_FALLBACK = ["UI\\MiniMap\\MinimapIcon\\MinimapIconGold.blp", "UI\\MiniMap\\MinimapIcon\\MinimapIconNeutralBuilding.blp", "UI\\MiniMap\\MinimapIcon\\MinimapIconStartLoc.blp", "UI\\MiniMap\\MinimapIconCreepLoc.blp", "UI\\MiniMap\\MinimapIconCreepLoc2.blp"];
 
 /** A preview icon's picture (a map's own import first, through `readFile`), or null when it can't be read. The
  *  game stores some of them only as .dds. */
-export async function minimapIconImage(w3: W3Api, type: 0 | 1 | 2, readFile: (path: string) => Promise<Uint8Array>): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
+export async function minimapIconImage(w3: W3Api, type: 0 | 1 | 2 | 3 | 4, readFile: (path: string) => Promise<Uint8Array>): Promise<{ width: number; height: number; rgba: Uint8Array } | null> {
   const data = parseIni(await w3.game.readText("UI\\WorldEditData.txt").catch(() => ""));
   const art = [...data].find(([s]) => s.toLowerCase() === "worldeditart")?.[1];
   const path = art?.get(ICON_KEYS[type]) ?? ICON_FALLBACK[type];

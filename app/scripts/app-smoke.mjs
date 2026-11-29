@@ -13569,6 +13569,12 @@ async function moduleFunctionsChecks(page, found) {
   // ---- Export Minimap -----------------------------------------------------------------------
   const b = join(dir, "minimap");
   cpSync(FIXTURE, b, { recursive: true });
+  // One Neutral Hostile Green Dragon (level 10): a middle camp, an orange icon under Include Creep Camp Icons.
+  {
+    const file = join(b, "map", "war3mapUnits.doo.json"), doc = json(file);
+    doc.units.push({ ...doc.units[0], id: "nadr", skinId: "nadr", position: [0, 0, 0], player: 24, editorId: 99, hp: -1, mana: -1, level: 1 });
+    put(file, doc);
+  }
   {
     await openProject(b);
     try { await tool("rebuild_map"); } catch (e) { fail(`rebuild_map: ${e.message}`); }
@@ -13611,6 +13617,14 @@ async function moduleFunctionsChecks(page, found) {
     // mini map's playable area is a line.
     const given = { size: 64, doodads: false, units: false, icons: false, smooth: false, playableOnly: false };
     const exportWith = async (o, file) => { await answer({ save: file }); return page.evaluate(`w3.commands.execute("w3.terrain.exportMinimap", ${lit(o)}).then(() => null, (e) => String(e))`); };
+    // Include Creep Camp Icons: the dragon's camp in the middle colour (orange, the game's MiscData), only when asked.
+    {
+      const orange = (file) => { const p = picture(file); let n = 0; for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) { const c = p.at(x, y); const r = c >> 16, g = (c >> 8) & 255, bl = c & 255; if (r > 120 && g > 50 && g < 110 && bl < 20 && r - g > 50) n++; } return n; };
+      const plain = join(dir, "minimap-nocamps.png"), camps = join(dir, "minimap-camps.png"), small = { size: 128, doodads: false, units: false, icons: false, smooth: false, playableOnly: false };
+      const why = (await exportWith({ ...small, camps: false }, plain)) ?? (await exportWith({ ...small, camps: true }, camps));
+      if (why) fail(`Export Minimap with camp icons: ${why}`);
+      else if (orange(camps) < 4 || orange(plain) !== 0) fail(`the camp icon: ${orange(camps)} orange pixels with the option, ${orange(plain)} without`);
+    }
     const first = join(dir, "minimap-a.png"), second = join(dir, "minimap-b.png");
     const ground = readMapFile(join(b, "map", "war3map.w3e.txt"));
     const why = (await exportWith(given, first)) ?? (await page.evaluate(`w3.commands.execute("w3.terrain.replaceTiles", { from: "Lgrs", to: "Lrok" }).then(() => null, (e) => String(e))`)) ?? (await exportWith(given, second));

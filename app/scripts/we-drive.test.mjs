@@ -507,6 +507,15 @@ test("withEditorPrefs unticks the minimap's Show Creep Camp Icon before each sta
   assert.match(withEditorPrefs("", "sd", "fixed"), /\[Minimap\]\nShow Creep Camps=false/, "a fresh file gets it too");
 });
 
+test("withEditorPrefs forgets the Export Minimap dialog's last options (its boxes are clicked from the defaults), unless kept", () => {
+  const left = "[Last Minimap Export]\r\nFile=Z:/a/minimap.tga\r\nOptions=1163\r\nSize=256\r\nSmoothing=1\r\n\r\n[Minimap]\r\nShow Icons=0\r\n";
+  const out = withEditorPrefs(left, "sd", "fixed");
+  assert.doesNotMatch(out, /Options=1163|File=Z:\/a\/minimap\.tga|Size=256|Smoothing=1/);
+  assert.match(out, /\[Last Minimap Export\]/);
+  assert.match(out, /Show Icons=0/, "the rest stays");
+  assert.match(withEditorPrefs(left, "sd", "fixed", true), /Options=1163/, "control: --keep-prefs leaves them");
+});
+
 test("withEditorPrefs empties the recent maps (the File menu's items below them move with each), unless kept", () => {
   const left = "[Recent Documents]\r\nMap 0=Z:/a/flat.w3x\r\nMap 1=Z:/b/input.w3x\r\n\r\n[Replace Doodads]\r\nX=1\r\n";
   const out = withEditorPrefs(left, "sd", "fixed");

@@ -101,6 +101,12 @@
 //               for random runs), unit-heights (war3mapUnits.doo: id, x, y, z), unit-ids (war3mapUnits.doo: editor ids unique and in order, the kinds of object; "minCount": N also whether each save holds N objects or more), doodad-places (war3map.doo: which doodads are left, by the 64 square each stands in), minimap (war3mapMap.blp
 //               decoded by the app's lib/image: the mean colour of each 16-pixel square, within "tolerance" per channel). Studio step { "ui": [["tab","Terrain"],
 //               ["view","we"], ["tool","Paint:"], ["texture","Lgrs"], ["size",3], ["click",748,500]] } is we-compare-ui.mjs.
+//   exports     [{ "name": "camps", "boxes": "terrain,water,doodads,camps,playable", "tolerance": 8, "block": 4 }]: Export Minimap's
+//               pictures (a spec may have them instead of "compare" files): the editor's (we-drive --export-options BOXES
+//               --export-minimap, after the spec's steps, before the save) against Studio's (w3.terrain.exportMinimap with the
+//               same boxes ticked, 256 pixels, after its steps), each reduced to blocks of `block` pixels (the minimap kind)
+//               and compared within `tolerance` per channel; reported as "export:<name>". The boxes are the dialog's:
+//               terrain water blight pathing doodads units regions icons camps playable.
 //
 // A spec whose input map is missing gets an ERROR naming the make-*.mjs that writes it; the other specs still run.
 // Between specs Studio is put back: the settings a spec changes (studio.settings, "setting" steps), the w3.window
@@ -125,10 +131,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { sleep, until } from "./cdp.mjs";
 import { lit } from "./jslit.mjs";
 import { buildApp, ensureCli, mcpCall, repo, smokeId, startApp } from "./appctl.mjs";
-import { applyRoundtrip, selectSpecs, chooseFrameCap, chooseRenderer, compareEntry, crashExpectation, duplicateName, formatReport, generatorOf, gpuMissing, isFullRun, parseShard, parseSpecFile, readDiffersAllowlist, runOutcome, settingKeys, shardFiles, verifyOutcome, weDriveSteps, weGroupKey, weOutcome } from "./we-compare-core.mjs";
+import { applyRoundtrip, compareExport, exportFile, selectSpecs, chooseFrameCap, chooseRenderer, compareEntry, crashExpectation, duplicateName, formatReport, generatorOf, gpuMissing, isFullRun, parseShard, parseSpecFile, readDiffersAllowlist, runOutcome, settingKeys, shardFiles, verifyOutcome, weDriveSteps, weGroupKey, weOutcome } from "./we-compare-core.mjs";
 import { parseFrameCap } from "./we-drive.mjs";
 import { currentSlot, parseSlot, takeAllSlots, takeFreeSlot, takeLock } from "./we-setup.mjs";
 import { uiStep } from "./we-compare-ui.mjs";
+import { decodePng } from "./pic-compare.mjs";
 import { chosenGamePath, gamePath, mainCheckout } from "../../tests/gamepath.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -330,6 +337,11 @@ async function runStudio(specs, opts, game) {
         while (end > 0 && spec.studio.steps[end - 1].sleep !== undefined) end--;
         for (let i = 0; i < end; i++) await studioStep(page, spec.studio.steps[i], spec);
         if (end < spec.studio.steps.length) await page.evaluate(`w3Workbench.settled()`, { timeout: 120000 });
+        // Export Minimap's pictures: the dialog's file choice answered with the picture's place, put back by isolateRestore.
+        for (const x of spec.exports ?? []) {
+          const file = join(dir, exportFile(spec.name, x, "studio"));
+          await page.evaluate(`(async () => { w3.window.pickSaveFile = async () => ${JSON.stringify(file)}; await w3.commands.execute("w3.terrain.exportMinimap", ${JSON.stringify(x.studio)}); })()`, { timeout: 300000 });
+        }
         await packProject(page, join(dir, "studio.w3x"));
         say(`${spec.name}: Studio done in ${Math.round((Date.now() - t0) / 1000)} s`);
       } catch (e) {
@@ -375,6 +387,7 @@ async function runWorldEditor(specs, opts, game) {
       restart: opts.restart,
       mapOf: (s) => join(opts.work, s.name, s.we.from === "studio" ? "studio.w3x" : "input.w3x"),
       saveOf: (s) => join(opts.work, s.name, "we.w3x"),
+      exportOf: (s, x) => join(opts.work, s.name, exportFile(s.name, x, "we")),
     }));
     const t0 = Date.now();
     say(`the World Editor on ${rest.length} map${rest.length === 1 ? "" : "s"} (${mode}), one we-drive process`);
@@ -552,6 +565,10 @@ async function compareSpec(spec, cli, game, opts) {
   const limit = opts.limit ?? spec.limit;
   const [we, studio] = await Promise.all([readerAsync(cli, game, dir, "we.w3x"), readerAsync(cli, game, dir, "studio.w3x")]);
   const files = spec.compare.map((c) => compareEntry(c, we, studio, { limit, decodeImage: opts.decodeImage }));
+  for (const x of spec.exports ?? []) {
+    const read = (side) => { try { return readFileSync(join(dir, exportFile(spec.name, x, side))); } catch { return null; } };
+    files.push(compareExport(x, read("we"), read("studio"), { limit, decode: opts.decodeImage, decodePng: opts.decodePng }));
+  }
   // A parsed compare sees the codecs' JSON of both saves, so what the codecs lose cancels out: the World Editor's save
   // has to come back the same from unpack and pack (w3proj verify, in memory), else that file's result is ERROR.
   if (!files.some((f) => f.kind === "parsed" && f.status !== "ERROR" && f.status !== "MISSING")) return files;
@@ -737,7 +754,8 @@ async function runSpecs(specs, o, game) {
     }
   }
   const tWe = Date.now();
-  if (specs.some((s) => s.compare.some((c) => c.as === "minimap"))) o.decodeImage = await imageDecoder(o.work);
+  if (specs.some((s) => s.compare.some((c) => c.as === "minimap") || s.exports?.length)) o.decodeImage = await imageDecoder(o.work);
+  o.decodePng = decodePng;
   // Overlap async unpack/verify across a small worker pool while keeping peak cat buffer memory modest.
   const results = new Array(specs.length);
   const queue = specs.map((s, i) => [s, i]);

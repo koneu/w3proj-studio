@@ -362,7 +362,7 @@ test("the allowlist of differs without paths only shrinks: every entry exists an
       if (e.isDirectory()) walk(p);
       else if (e.name.endsWith(".json") && p !== core.differsAllowlistPath(resolve(root, "..", ".."))) {
         const raw = JSON.parse(readFileSync(p, "utf8"));
-        for (const s of Array.isArray(raw) ? raw : [raw]) for (const c of s.compare) {
+        for (const s of Array.isArray(raw) ? raw : [raw]) for (const c of s.compare ?? []) {
           if (typeof c !== "object" || c.expect !== "differs") continue;
           differs++;
           if (!c.expectPaths && !c.expectLines && !c.expectCorners) needed[core.takesPaths(c.as ?? "auto", c.file) ? "json" : "text"].add(`${s.name} ${c.file}`);

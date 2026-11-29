@@ -1,0 +1,11 @@
+[
+  {
+    "name": "minimap-camps-sd",
+    "description": "Export Minimap with Include Creep Camp Icons (campicons.ts) on camps-g.w3x (make-camps.mjs g; camps of total level 9, 10, 19, 20, 30, a hero of level 12 and two murlocs written with level 5): one icon per camp on its first creep, green below 10, orange from 10, red from 20 (a hero by its own level, a creep's own level field not counted), 8 pixels across at 256. The pictures (we-drive --export-minimap, the app's w3.terrain.exportMinimap) are compared in 4 x 4 pixel blocks, SD: an icon a pixel off or in another colour is more than the tolerance, the ground's grain is not (it alone gives blocks up to 11 off, hence tolerance 12; the icons are within 6)",
+    "input": { "map": "${REPO}/tests/fixtures/we-specs/camps-g.w3x" },
+    "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
+    "studio": { "settings": { "game.graphicsMode": "sd" }, "steps": [] },
+    "exports": [{ "name": "camps", "boxes": "terrain,water,doodads,camps,playable", "tolerance": 12, "block": 4 }],
+    "limit": 20
+  }
+]

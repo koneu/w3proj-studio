@@ -157,7 +157,7 @@ export function parseSpec(raw, specDir, vars = {}, label = "spec", { differsWith
   if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error(`${label}: "name" is needed (letters, digits, . _ -; it names the folder)`);
   if (RESERVED_NAMES.includes(name.toLowerCase())) throw new Error(`${label}: the name ${name} is one of we-compare's own folders (${RESERVED_NAMES.join(", ")})`);
   const where = `${label} (${name})`;
-  const unknown = Object.keys(raw).filter((k) => !["name", "description", "input", "we", "studio", "compare", "limit", "serial"].includes(k));  if (unknown.length) throw new Error(`${where}: unknown key ${unknown.join(", ")}`);
+  const unknown = Object.keys(raw).filter((k) => !["name", "description", "input", "we", "studio", "compare", "limit", "serial", "exports"].includes(k));  if (unknown.length) throw new Error(`${where}: unknown key ${unknown.join(", ")}`);
   if (raw.serial !== undefined && typeof raw.serial !== "boolean") throw new Error(`${where}: serial is true or false`);
   const input = raw.input;
   if (!isObject(input)) throw new Error(`${where}: "input" is needed: { "map": … } or { "new": { name, width, height } }`);
@@ -255,7 +255,8 @@ export function parseSpec(raw, specDir, vars = {}, label = "spec", { differsWith
     }
     return { file: e.file, as: kind, expect: e.expect ?? "match", tolerance: e.tolerance ?? 0, ignore: e.ignore ?? [], ...(e.expectPaths ? { expectPaths: e.expectPaths } : {}), ...(e.expectLines ? { expectLines: e.expectLines } : {}), ...(e.expectCorners ? { expectCorners: e.expectCorners } : {}), ...(e.lines ? { lines: e.lines } : {}), ...(e.minCount ? { minCount: e.minCount } : {}) };
   });
-  if (!compare.length) throw new Error(`${where}: "compare" names at least one file`);
+  const exports = parseExports(raw.exports, where);
+  if (!compare.length && !exports.length) throw new Error(`${where}: "compare" names at least one file`);
   const dup = compare.map((c) => c.file.toLowerCase()).filter((f, i, a) => a.indexOf(f) !== i);
   if (dup.length) throw new Error(`${where}: compare names ${dup[0]} twice`);
   if (raw.limit !== undefined && !(Number.isInteger(raw.limit) && raw.limit > 0)) throw new Error(`${where}: limit is a positive whole number`);
@@ -280,11 +281,66 @@ export function parseSpec(raw, specDir, vars = {}, label = "spec", { differsWith
     },
     studio: { settings: studio.settings ?? {}, steps: (studio.steps ?? []).map((s, i) => studioStep(s, `${where}: studio.steps[${i}]`, vars)) },
     compare,
+    exports,
     limit: raw.limit ?? 10,
     files: checkoutFiles(raw, vars, specDir),
     // A World Editor part a second editor at the same time could disturb: run on slot 0 with every slot's lock held.
     serial: raw.serial ?? false,
   };
+}
+
+/** The boxes of the editor's Export Minimap dialog (we-drive EXPORT_BOXES) and Studio's option each stands for. */
+export const EXPORT_BOX_OPTIONS = Object.freeze({
+  terrain: "terrain", water: "water", blight: "blight", pathing: "pathing", doodads: "doodads", units: "units", regions: "regions", icons: "icons", camps: "camps", playable: "playableOnly",
+});
+
+/**
+ * `exports`: pictures made by Export Minimap on both sides and compared as the minimap kind (blocks of `block` pixels,
+ * default 4, within `tolerance` per channel, default 8): [{ "name": "camps", "boxes": "terrain,water,doodads,camps,playable",
+ * "tolerance": 8, "block": 4 }]. `boxes` are the ticked boxes (we-drive --export-options; the rest unticked), the same
+ * for Studio's options. Returned with `studio`: Studio's options (all of them given).
+ */
+export function parseExports(list, where = "spec") {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) throw new Error(`${where}: "exports" is a list`);
+  const names = new Set();
+  return list.map((e, i) => {
+    const w = `${where}: exports[${i}]`;
+    if (!isObject(e)) throw new Error(`${w} is an object`);
+    const bad = Object.keys(e).filter((k) => !["name", "boxes", "tolerance", "block"].includes(k));
+    if (bad.length) throw new Error(`${w}: unknown key ${bad.join(", ")}`);
+    if (typeof e.name !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(e.name)) throw new Error(`${w}: "name" is lower case letters, digits and - (it names the pictures' files)`);
+    if (names.has(e.name)) throw new Error(`${w}: the name ${e.name} is used twice`);
+    names.add(e.name);
+    if (typeof e.boxes !== "string") throw new Error(`${w}: "boxes" is the ticked boxes of the dialog, e.g. "terrain,water,doodads,playable"`);
+    const boxes = e.boxes.split(",").map((b) => b.trim()).filter(Boolean);
+    const unknown = boxes.filter((b) => !Object.hasOwn(EXPORT_BOX_OPTIONS, b));
+    if (unknown.length) throw new Error(`${w}: unknown box ${unknown.join(", ")} (${Object.keys(EXPORT_BOX_OPTIONS).join(", ")})`);
+    if (e.tolerance !== undefined && !(Number.isFinite(e.tolerance) && e.tolerance >= 0)) throw new Error(`${w}: "tolerance" is a number, 0 or more`);
+    if (e.block !== undefined && !(Number.isInteger(e.block) && e.block >= 1 && e.block <= 64)) throw new Error(`${w}: "block" is a whole number of pixels, 1 to 64`);
+    return {
+      name: e.name, boxes: boxes.join(","), tolerance: e.tolerance ?? 8, block: e.block ?? 4,
+      studio: { ...Object.fromEntries(Object.entries(EXPORT_BOX_OPTIONS).map(([box, option]) => [option, boxes.includes(box)])), size: 256, smooth: true },
+    };
+  });
+}
+
+/** A picture's file as the spec's folder holds it: the editor's TGA, Studio's PNG. */
+export const exportFile = (specName, exp, side) => `${side === "we" ? "we" : "studio"}-${exp.name}.${side === "we" ? "tga" : "png"}`;
+
+/**
+ * An export picture of both sides compared: `we` and `studio` are the files' bytes (null: the file wasn't written), `decode`
+ * reads a TGA/BLP/DDS (the app's decodeImage), `decodePng` a PNG. Returned as a compare result (`file` "export:<name>").
+ */
+export function compareExport(exp, we, studio, { limit = 10, decode, decodePng }) {
+  const file = `export:${exp.name}`;
+  const view = (bytes, who) => {
+    const png = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+    try { return { json: minimapView(png ? decodePng(bytes) : decode(new Uint8Array(bytes), "x.tga").mip(0), exp.block) }; } catch (e) { throw new Error(`${who}'s picture: ${e.message}`); }
+  };
+  let sides;
+  try { sides = [we && view(we, "the World Editor"), studio && view(studio, "Studio")]; } catch (e) { return { file, kind: "minimap", expect: "match", status: "ERROR", count: 1, diffs: [{ text: e.message }] }; }
+  return { expect: "match", ...compareFile(file, "minimap", sides[0], sides[1], limit, exp.tolerance, [], []) };
 }
 
 /**
@@ -972,10 +1028,12 @@ export function crashExpectation(expectCrash, close, error, warning) {
  * `we.freshEditor` (its --map then starts a new editor: nothing of an earlier spec's toggles, palette or tree state is
  * left), and after every spec with `restart` (--restart-per-map). `mapOf(spec)` and `saveOf(spec)` are its files.
  */
-export function weDriveSteps(specs, { restart = false, mapOf, saveOf }) {
+export function weDriveSteps(specs, { restart = false, mapOf, saveOf, exportOf = () => "" }) {
   const args = [];
   specs.forEach((s, i) => {
-    args.push("--map", mapOf(s), "--wait-ready", ...s.we.steps.flat(), s.we.save === "shadows" ? "--save-shadows" : "--save", saveOf(s));
+    // Export Minimap's pictures (spec.exports) after the spec's steps, before the save.
+    const exported = (s.exports ?? []).flatMap((x) => ["--export-options", x.boxes, "--export-minimap", exportOf(s, x)]);
+    args.push("--map", mapOf(s), "--wait-ready", ...s.we.steps.flat(), ...exported, s.we.save === "shadows" ? "--save-shadows" : "--save", saveOf(s));
     const next = specs[i + 1];
     if (restart || !next || s.we.expectCrash || next.we.freshEditor) args.push("--close");
   });

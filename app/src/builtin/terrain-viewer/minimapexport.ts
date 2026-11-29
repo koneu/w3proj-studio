@@ -24,6 +24,8 @@ export interface ExportOptions {
   units: boolean;
   regions: boolean;
   icons: boolean;
+  /** One icon per creep camp (campicons.ts), the World Editor's "Include Creep Camp Icons". */
+  camps: boolean;
   /** Only the playable area (else the whole map, its border too). */
   playableOnly: boolean;
   /** Side of the square picture in pixels. */
@@ -35,7 +37,7 @@ export const EXPORT_SIZES = [128, 256, 512, 1024, 2048];
 /** The World Editor's (7003, 2026-11-12): terrain, water, doodads and the playable area only; blight, the pathing map,
  *  units, regions and the preview icons off. */
 export const DEFAULT_EXPORT: ExportOptions = {
-  terrain: true, water: true, blight: false, pathing: false, doodads: true, units: false, regions: false, icons: false, playableOnly: true, size: 256, smooth: true,
+  terrain: true, water: true, blight: false, pathing: false, doodads: true, units: false, regions: false, icons: false, camps: false, playableOnly: true, size: 256, smooth: true,
 };
 
 /** What the minimap panel draws: Export Minimap's defaults with units, preview icons and blight on (the panel shows the
@@ -53,8 +55,10 @@ export interface ExportSource {
   regions(): Promise<{ left: number; bottom: number; right: number; top: number; color?: { red: number; green: number; blue: number } }[]>;
   /** Which icon a unit gets: 0 gold mine, 1 neutral building, null none (start locations by their id). */
   iconKind(): Promise<(u: { id: string; player?: number }) => 0 | 1 | null>;
-  /** The icon pictures (WorldEditData's MinimapIconGold, …NeutralBuilding, …StartLoc), null when unreadable. */
-  iconImage(type: 0 | 1 | 2): Promise<{ width: number; height: number; rgba: Uint8Array } | null>;
+  /** The creep camps' icons: where (the first creep) and the colour by level. */
+  camps(): Promise<{ x: number; y: number; rgb: Rgb; tough: boolean }[]>;
+  /** The icon pictures (WorldEditData's MinimapIconGold, …NeutralBuilding, …StartLoc; 3 is …CreepCampSmall, 4 …CreepCampLarge), null when unreadable. */
+  iconImage(type: 0 | 1 | 2 | 3 | 4): Promise<{ width: number; height: number; rgba: Uint8Array } | null>;
   /** The look of the minimap (settings terrain.minimap.*). */
   params: MinimapInput["params"];
   /** A partial load (Open Subterrains…): the open part is drawn from the editor, the rest comes from the stored minimap. */
@@ -142,6 +146,11 @@ export async function exportPicture(src: ExportSource, o: ExportOptions): Promis
       if (image && !part!.open(i.x, i.y)) input.icons.push({ x: i.x, y: i.y, image, tint: i.tint });
     }
   }
+  if (o.camps) {
+    const [marks, small, large] = await Promise.all([src.camps(), src.iconImage(3), src.iconImage(4)]);
+    // Tough camps have the large picture, drawn as wide as the small one (measured: 16 pixels of 256).
+    input.icons = [...(input.icons ?? []), ...marks.flatMap((m) => { const image = m.tough ? large ?? small : small; return image ? [{ x: m.x, y: m.y, image, tint: m.rgb, onPixel: true, average: true }] : []; })];
+  }
   return renderMinimap(input);
 }
 
@@ -153,7 +162,7 @@ export function askExportOptions(last: ExportOptions): Promise<ExportOptions | n
       return { key, input, el: h("label.minimap-opt", {}, input, ` ${label}`) };
     };
     const boxes = [box("terrain", "Include terrain"), box("water", "Include water"), box("blight", "Include blight"), box("pathing", "Include pathing map"), box("doodads", "Include doodads"),
-      box("units", "Include units"), box("regions", "Include regions"), box("icons", "Include preview icons"), box("playableOnly", "Playable area only")];
+      box("units", "Include units"), box("regions", "Include regions"), box("icons", "Include preview icons"), box("camps", "Include creep camp icons"), box("playableOnly", "Playable area only")];
     const size = h("select.minimap-size", {}, ...EXPORT_SIZES.map((s) => h("option", { value: String(s), selected: s === last.size }, `${s} × ${s}`)));
     const smooth = h("input.minimap-smooth", { type: "checkbox", checked: last.smooth });
     const close = (v: ExportOptions | null) => { overlay.remove(); resolve(v); };

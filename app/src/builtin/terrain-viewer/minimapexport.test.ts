@@ -15,7 +15,7 @@ import { fixturePath } from "../../lib/testhelpers/testutil";
 import { iconPixel, iconWorld } from "../../lib/terrain/minimapicons";
 
 /** 17×17 corners, all one tile, no water; the playable area is the inner 8×8 tiles (margins 4). */
-function source(opts: { units?: Placed[]; regions?: Awaited<ReturnType<ExportSource["regions"]>> } = {}): ExportSource & { asked: string[] } {
+function source(opts: { units?: Placed[]; regions?: Awaited<ReturnType<ExportSource["regions"]>>; camps?: Awaited<ReturnType<ExportSource["camps"]>> } = {}): ExportSource & { asked: string[] } {
   const width = 17, height = 17;
   const corners = Array.from({ length: width * height }, () => ({ texture: 0, hasWater: false, water: 0, height: 0, layer: 2, boundary: false }));
   const terrain = { width, height, offsetX: -1024, offsetY: -1024, corners, groundTiles: ["Lgrs"], tileset: "L" } as unknown as Terrain;
@@ -29,6 +29,7 @@ function source(opts: { units?: Placed[]; regions?: Awaited<ReturnType<ExportSou
     regions: async () => { asked.push("regions"); return opts.regions ?? []; },
     iconKind: async () => { asked.push("icons"); return (u) => (u.id === "ngol" ? 0 : null); },
     iconImage: async () => icon,
+    camps: async () => { asked.push("camps"); return opts.camps ?? []; },
     // Flat colours: the grain would scatter the pixels these tests look at.
     params: { groundNoise: 0 },
   };
@@ -83,6 +84,38 @@ test("without terrain the ground is black; pathing, units, regions and icons are
   assert.deepEqual(px(icons, 64, 48, 48), [255, 3, 3]);
   assert.deepEqual(px(icons, 64, 16, 16), [100, 200, 100]);
   assert.deepEqual(s.asked, ["pathing", "regions", "icons"]);
+});
+
+test("Include Creep Camp Icons draws one icon per camp in its colour, only when asked", async () => {
+  const marks = [{ x: -256, y: 256, rgb: [0, 200, 0] as Rgb, tough: false }, { x: 256, y: 256, rgb: [255, 128, 0] as Rgb, tough: false }, { x: 256, y: -256, rgb: [220, 0, 0] as Rgb, tough: true }];
+  // The large picture (type 4, for the tough camp) is grey, so which picture a camp got shows in its colour.
+  const darker = { width: 2, height: 2, rgba: Uint8Array.from({ length: 16 }, (_, i) => (i % 4 === 3 ? 255 : 128)) };
+  const s = source({ camps: marks });
+  const white = s.iconImage;
+  s.iconImage = async (type) => (type === 4 ? darker : white(type));
+  const without = await exportPicture(s, opts({ size: 64, doodads: false }));
+  assert.ok(!s.asked.includes("camps"), "not asked for without the option");
+  assert.deepEqual(px(without, 64, 16, 16), [100, 200, 100]);
+  const picture = await exportPicture(s, opts({ size: 64, doodads: false, camps: true }));
+  // The test icon is white: the tint is the colour.
+  assert.deepEqual(px(picture, 64, 16, 16), [0, 200, 0]);
+  assert.deepEqual(px(picture, 64, 48, 16), [255, 128, 0]);
+  assert.deepEqual(px(picture, 64, 48, 48), [110, 0, 0], "a tough camp takes the large picture");
+  assert.deepEqual(px(picture, 64, 16, 48), [100, 200, 100], "no camp there");
+  assert.deepEqual(px(picture, 64, 16, 22), [100, 200, 100], "the icon is small");
+  // On a whole pixel as war3map.mmp has it, measured against the editor: the point (65.5, 65.5) of 256 is pixel 65 in x (cut), 66 in y
+  // (up), the icon 16 across from there (the exact point would have it start one pixel to the right).
+  const cut = await exportPicture(source({ camps: [{ x: -250, y: 250, rgb: [220, 0, 0], tough: false }] }), opts({ size: 256, doodads: false, camps: true }));
+  assert.deepEqual([px(cut, 256, 57, 70), px(cut, 256, 56, 70), px(cut, 256, 70, 58), px(cut, 256, 70, 57)], [[220, 0, 0], [100, 200, 100], [220, 0, 0], [100, 200, 100]]);
+  // A picture larger than the icon is averaged (the editor's large camp picture is 32 pixels, drawn 16 across): columns of black and
+  // white texels give grey, where the nearest texel would give black or white.
+  const stripes = { width: 8, height: 8, rgba: Uint8Array.from({ length: 8 * 8 * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i >> 2) % 2 ? 0 : 255)) };
+  const averaged = source({ camps: [{ x: -256, y: 256, rgb: [255, 255, 255], tough: true }] });
+  averaged.iconImage = async (type) => (type === 4 ? stripes : null);
+  const mixed = await exportPicture(averaged, opts({ size: 64, doodads: false, camps: true }));
+  assert.deepEqual(px(mixed, 64, 16, 16), [127, 127, 127]);
+  // Control: a source with no camps draws none even when asked.
+  assert.deepEqual(px(await exportPicture(source(), opts({ size: 64, doodads: false, camps: true })), 64, 16, 16), [100, 200, 100]);
 });
 
 test("a partial load: the open part drawn from the editor, the rest from the stored minimap and its icons", async () => {
@@ -293,6 +326,7 @@ function cliffExport(params: MinimapInput["params"] = {}) {
     regions: async () => [],
     iconKind: async () => () => null,
     iconImage: async () => null,
+    camps: async () => [],
   };
   return exportPicture(src, DEFAULT_EXPORT);
 }
