@@ -8,7 +8,7 @@ import { FOG_FS, FOG_VS, setFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, noSunTexture, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
+import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, noSunTexture, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { hdLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
@@ -666,6 +666,29 @@ export interface ObjectBatch {
   paint?: [number, number, number];
   /** Only the editor shows it (start locations, start buildings): left out in game view (`showEditorOnly`). */
   editorOnly?: boolean;
+  /** Copies that never move (the ground's foliage, `instances` empty): their world matrices one after the other
+   *  (INSTANCE_BYTES each, uploaded once), in chunks culled whole by a sphere [x, y, z, r] instead of one by one. */
+  fixed?: FixedInstances;
+  /** DrawOptions.alphaMip of its cut-out layers (the foliage's grass). */
+  alphaMip?: number;
+}
+
+/** ObjectBatch.fixed. */
+export interface FixedInstances {
+  data: Float32Array;
+  chunks: { first: number; count: number; sphere: [number, number, number, number] }[];
+}
+
+/** The runs of fixed instances to draw: the chunks in view (`inView`), neighbours in the buffer joined into one run. */
+export function fixedRuns(chunks: FixedInstances["chunks"], inView: (sphere: [number, number, number, number]) => boolean): InstanceRuns["runs"] {
+  const runs: InstanceRuns["runs"] = [];
+  for (const c of chunks) {
+    if (!c.count || !inView(c.sphere)) continue;
+    const last = runs[runs.length - 1];
+    if (last && last.first + last.count === c.first) last.count += c.count;
+    else runs.push({ team: NO_TEAM, first: c.first, count: c.count });
+  }
+  return runs;
 }
 
 /** Whether a batch's models standing in HD water go into its depth picture (drawWaterDepth), so the water over them
@@ -892,9 +915,27 @@ export class TerrainRenderer {
     this.batches.push(...next);
     // The instance buffers of batches that are gone go with them.
     const kept = new Set(next);
-    for (const store of [this.instanceBuffers, this.campBuffers, this.sunInstanceBuffers, this.wetInstanceBuffers]) {
+    for (const store of [this.instanceBuffers, this.campBuffers, this.sunInstanceBuffers, this.wetInstanceBuffers, this.fixedBuffers]) {
       for (const [b, buf] of store) if (!kept.has(b)) { this.gl.deleteBuffer(buf.buffer); store.delete(b); }
     }
+  }
+
+  /** Per batch with fixed instances, their buffer (filled once). */
+  private fixedBuffers = new Map<ObjectBatch, { buffer: WebGLBuffer | null; bytes: number }>();
+  /** The last frame's fixed instances (the ground's foliage): batches drawn, instances in view. */
+  readonly fixedDrawn = { batches: 0, instances: 0 };
+
+  /** A batch's fixed instances in view (all without `planes`), from its buffer, uploaded on first use. */
+  private gatherFixed(b: ObjectBatch, fixed: FixedInstances, planes: Float32Array | null): InstanceRuns {
+    const gl = this.gl;
+    let entry = this.fixedBuffers.get(b);
+    if (!entry) {
+      entry = { buffer: gl.createBuffer(), bytes: fixed.data.byteLength };
+      gl.bindBuffer(gl.ARRAY_BUFFER, entry.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, fixed.data, gl.STATIC_DRAW);
+      this.fixedBuffers.set(b, entry);
+    }
+    return { buffer: entry.buffer, runs: fixedRuns(fixed.chunks, (s) => !planes || sphereInView(planes, s)) };
   }
 
   /** The models and effects this draws or holds now (batches, sky, ghosts): what a loader must not delete. */
@@ -1977,7 +2018,18 @@ export class TerrainRenderer {
     // HD water reads a depth picture of the models in view that stand in it (drawWaterDepth), found on the way.
     const wetWanted = this.tone === 2 && this.showWater && this.water.count > 0;
     const wet = new Map<ObjectBatch, ObjectInstance[]>();
+    this.fixedDrawn.batches = this.fixedDrawn.instances = 0;
     for (const b of this.batches) {
+      if (b.fixed) {
+        // The ground's foliage: culled by chunk, from a buffer filled once; it neither casts nor shows through water.
+        if (!this.batchShown(b)) continue;
+        const list = this.gatherFixed(b, b.fixed, planes);
+        if (!list.runs.length) continue;
+        gathered.push([b, list]);
+        this.fixedDrawn.batches++;
+        for (const r of list.runs) this.fixedDrawn.instances += r.count;
+        continue;
+      }
       if (!this.batchShown(b) || !b.instances.length) continue;
       const found: ObjectInstance[] | undefined = wetWanted && inWaterDepth(b) ? [] : undefined;
       // Info Display's tint: the camp units of a units batch are gathered apart and drawn flat (campTint).
@@ -2164,7 +2216,7 @@ export class TerrainRenderer {
         const mode = edgeMode(b, this.tone);
         const shade = edge && (edges.get(mode) ?? edges.set(mode, { ...edge, mode }).get(mode));
         // What is part of the ground (cliffs, special doodads) is lit and shadowed as the ground, a cliff's foot too.
-        b.gpu.drawInstances(viewProj, list, { pass: b.tint ? "all" : pass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint, paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade,
+        b.gpu.drawInstances(viewProj, list, { pass: b.tint ? "all" : pass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint, paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade, alphaMip: b.alphaMip,
           groundShadow: b.followGround && textured ? under : null, cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0 });
       }
     }

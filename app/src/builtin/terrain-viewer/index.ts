@@ -116,6 +116,7 @@ import { LIGHT_PREVIEW_SERVICE, type LightPreviewService, MAP_INFO_SERVICE, MCP_
 import { CLIFF_SHORE_WAVES, loadMapLighting, ROLLING_SHORE_WAVES, WATER_TINTING, type MapLighting } from "./lighting";
 import { HD_WATER_DEFAULTS } from "./hdwater";
 import { planShoreline, type ShoreModels } from "./shoreline";
+import { FOLIAGE_ALPHA_MIP, FOLIAGE_DELAY_MS, foliageInstances, foliageLevel, foliageTileAt, parseFoliage, planFoliage, type FoliageLevel, type FoliageTable } from "./foliage";
 import { loadSplatTable, planSplats, splatTextureFiles, type SplatDef } from "./splats";
 import { shadowLookFor, ViewShadows, type Baked } from "./viewshadows";
 import { clearShadowMeshes, predictShadows, readSpecialShadows } from "./shadowmap";
@@ -246,6 +247,7 @@ const viewCommandList: [string, (v: ViewCommands) => string | null | Promise<str
   ["w3.terrain.toggleSubterrains", (v) => why(v.toggleLayer("subterrains"))],
   ["w3.terrain.toggleAcquireRanges", (v) => why(v.toggleLayer("acquireRanges"))],
   ["w3.terrain.toggleCliffs", (v) => why(v.toggleLayer("cliffs"))],
+  ["w3.terrain.toggleFoliage", (v) => why(v.toggleLayer("foliage"))],
   ["w3.terrain.toggleEffects", (v) => why(v.toggleLayer("effects"))],
   ["w3.terrain.cycleSky", (v) => v.cycleSky()],
   ["w3.terrain.cycleGrid", (v) => why(v.cycleGrid(), GRIDS)],
@@ -3073,6 +3075,66 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           renderer.setGroup("shoreline", batches);
           redraw();
         }
+        /** The game's foliage table (Environment\Foliage\Foliage.txt), read on first use; null when it can't be read. */
+        let foliageTable: Promise<FoliageTable | null> | null = null;
+        /** The cliffs' ground tiles by corner (planCliffs' groundOverrides), as last planned: no foliage there. */
+        let foliageOverrides: ReadonlyMap<number, number> = new Map();
+        let foliageGen = 0;
+        let foliageTimer: ReturnType<typeof setTimeout> | undefined;
+        const foliageInfo = h("div.muted", {}, "");
+        /** Counts the changes of what the foliage stands on (the ground, the cliffs' ground tiles, the loaded models);
+         *  `foliagePlanned` is the count and level the drawn foliage was planned for. */
+        let foliageVersion = 0;
+        let foliagePlanned: { version: number; level: FoliageLevel } | null = null;
+        /** Plans and loads the ground foliage (View > Foliage, HD and the 3.0 art). Hidden, it isn't planned (applyView
+         *  hides the group); what was planned stays for when it's shown again, unless the ground changed meanwhile. */
+        async function replanFoliage() {
+          clearTimeout(foliageTimer);
+          foliageTimer = undefined;
+          foliageRunning++;
+          try { await replanFoliageNow(); } finally { foliageRunning--; }
+        }
+        /** Plans running (replanFoliage), for settleView. */
+        let foliageRunning = 0;
+        /** Until no foliage plan waits or runs (at most 30 s: a plan per frame would never end by itself). */
+        const settleFoliage = async () => {
+          for (let i = 0; i < 600 && (foliageTimer !== undefined || foliageRunning > 0) && !disposed; i++) await new Promise((done) => setTimeout(done, 50));
+        };
+        async function replanFoliageNow() {
+          const gen = ++foliageGen, version = foliageVersion;
+          const level = foliageLevel(w3.settings.get("terrain.foliage.density"));
+          if (artMode() === "sd" || !shown.foliage || (foliagePlanned?.version === version && foliagePlanned.level === level)) return;
+          foliageTable ??= w3.game.readText("Environment\\Foliage\\Foliage.txt").then(parseFoliage, () => null);
+          const table = await foliageTable;
+          if (gen !== foliageGen || disposed) return;
+          if (!table) { foliageInfo.textContent = "Foliage: the game's Environment\\Foliage\\Foliage.txt can't be read"; return; }
+          const drawn = drawnGroundTiles(terrain, ownTiles?.get(terrain.tileset));
+          const plan = planFoliage(terrain, table, { level, tileAt: foliageTileAt(terrain, drawn, foliageOverrides), keep: partial ? (x, y) => !partialHiddenAt(x, y) : undefined });
+          const { batches, failed } = await loader.loadModels("foliage", plan.models.map((m) => ({ path: m.path, replaceable: {}, instances: [] })));
+          if (gen !== foliageGen || disposed) return;
+          // The batches come in the plan's order, without the models that failed.
+          const broken = new Set(failed.map((f) => f.index));
+          const loaded = plan.models.filter((_, i) => !broken.has(i));
+          renderer.setGroup("foliage", batches.map((b, i) => ({ ...b, fixed: foliageInstances(loaded[i], bounds(b.gpu.model)), alphaMip: FOLIAGE_ALPHA_MIP })));
+          foliagePlanned = { version, level };
+          foliageInfo.textContent = plan.count ? `Foliage: ${plan.count.toLocaleString()} clumps of ${loaded.length} models${plan.kept < 1 ? ` (${Math.round(plan.kept * 100)} % of the level's: the most a map gets)` : ""}${failed.length ? ` · ${failed.length} failed` : ""}` : "";
+          foliageInfo.title = failed.map((f) => f.error).join("\n");
+          redraw();
+        }
+        /** The foliage as planned and as the last frame drew it (the view's state(), for the smoke test). */
+        const foliageState = () => {
+          const batches = renderer.batches.filter((b) => b.group === "foliage");
+          return {
+            level: foliagePlanned?.level ?? null, models: batches.length,
+            clumps: batches.reduce((n, b) => n + (b.fixed ? b.fixed.data.length / 16 : 0), 0),
+            drawn: { ...renderer.fixedDrawn }, shown: renderer.groupShown("foliage"),
+          };
+        };
+        /** replanFoliage after a pause (terrain strokes plan it once at their end). */
+        const foliageSoon = () => {
+          clearTimeout(foliageTimer);
+          foliageTimer = setTimeout(() => void replanFoliage(), FOLIAGE_DELAY_MS);
+        };
         /** Places cliff models for the current layers (initially and after edits). */
         async function replanCliffs(shore = true) {
           if (shore) void replanShore();
@@ -3090,6 +3152,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const broken = new Set(failed.map((f) => f.index));
           renderer.setGroup("cliffs", batches.map((b) => ({ ...b, followGround: true })));
           renderer.setCliffTiles(new Set([...requests.flatMap((r, i) => (broken.has(i) ? [] : r.tiles)), ...hiddenTiles]), groundOverrides);
+          foliageOverrides = groundOverrides;
+          foliageVersion++;
+          foliageSoon();
           const tiles = requests.reduce((n, r) => n + r.tiles.length, 0);
           cliffInfo.textContent = `${tiles.toLocaleString()} cliff tiles · ${requests.length} cliff models${failed.length ? ` · ${failed.length} failed` : ""}`;
           cliffInfo.title = failed.map((f) => f.error).join("\n");
@@ -3490,6 +3555,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               tileImages.clear();
               await syncTileList();
               loadBlightAndWater();
+              // The foliage's models are read again too (an import may replace one).
+              foliageVersion++;
+              void replanFoliage();
             }
             // Footprints come from the object data, which the skins don't show: read them again.
             if (pathing) {
@@ -5222,7 +5290,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           h("div.model-facts", {},
             h("div", {}, `w3e v${terrain.version} · ${tiles} tiles`),
             groundFacts,
-            cliffInfo, texInfo,
+            cliffInfo, foliageInfo, texInfo,
           ),
           texHeading, texList,
           h("h4", {}, "Selection"), selInfo,
@@ -6532,6 +6600,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const was = shown;
           shown = shownView(viewSet(), gameViewOn());
           const hide = (g: string, hidden: boolean) => { if (hidden) renderer.hiddenGroups.add(g); else renderer.hiddenGroups.delete(g); };
+          hide("foliage", !shown.foliage);
+          if (shown.foliage) void replanFoliage();
           hide("doodads", !shown.doodads);
           hide("units", !shown.units);
           if (shadowsOf.units !== shown.units || shadowsOf.doodads !== shown.doodads) {
@@ -6637,7 +6707,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           cycleTerrain: () => refusedInGameView() ?? (setTerrain(nextTerrainLook(viewState.terrain)), viewState.terrain),
           toggleGrid: (size) => refusedInGameView() ?? (setGrid(toggleGrid(viewState.grid, size)), viewState.grid),
           cycleGrid: () => refusedInGameView() ?? (setGrid(nextGrid(viewState.grid)), viewState.grid),
-          state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14] }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })) }),
+          state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14] }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
+            foliageDrawn: foliageState() }),
         };
         const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
         toolGroups.viewCommands.set(doc.path, viewCommands);
@@ -6784,6 +6855,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               h("label.model-toggle", keyTitle("Game view: the map lit and fogged as the game shows it, without regions, cameras, start locations, pathing or grids", "w3.terrain.toggleGameView"), gameViewBox, " Game view"),
               h("div.model-toggle-groups", {}, toggleGroup("View", "What is drawn",
                 terrainSelect,
+                layerToggle("Foliage", "The ground's grass, weeds and small stones, by tile type (HD and the 3.0 art; how much: the setting terrain.foliage.density)", "foliage", "w3.terrain.toggleFoliage"),
                 layerToggle("Doodads", "Doodads and destructables", "doodads", "w3.terrain.toggleDoodads"),
                 layerToggle("Units", "Units, items and start locations", "units", "w3.terrain.toggleUnits"),
                 layerToggle("Water", "Water and the shoreline's waves", "water", "w3.terrain.toggleWater"),
@@ -7281,6 +7353,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           await viewWork.idle();
           await ready();
           await settleLayers();
+          await settleFoliage();
           await loader.settled();
           await artSettled();
           await settleMinimapPanel();
@@ -7564,6 +7637,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
 
         const stopArtMode = w3.settings.onDidChange((key) => {
+          if (key === "terrain.foliage.density") void replanFoliage();
           if (key === "game.graphicsMode") showLightRanges();
           if (key === "game.graphicsMode" && artMode() !== openedMode) void reopenForArt(doc.path);
         });
@@ -7782,6 +7856,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (toolGroups.heightCommands.get(doc.path) === heightCommands) toolGroups.heightCommands.delete(doc.path);
             if (toolGroups.replaceTypes.get(doc.path) === replaceTypes) toolGroups.replaceTypes.delete(doc.path);
             clearTimeout(layerTimer);
+            clearTimeout(foliageTimer);
+            foliageGen++;
             layerSeq++;
             for (const g of groupInsts.values()) g.dispose?.();
             cancelAnimationFrame(raf);

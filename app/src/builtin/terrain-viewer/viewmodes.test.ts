@@ -19,7 +19,7 @@ const cameraKey = (e: Ev) => cameraMoveOf(bound(e));
 const keyOf = (command: string) => { const k = primaryKey(bindings, command); return k ? keyLabel(k) : undefined; };
 
 const chosen: ViewSet = {
-  terrain: "wireframe", doodads: false, units: true, water: false, blight: false, cliffs: false, effects: false, weather: false,
+  terrain: "wireframe", foliage: false, doodads: false, units: true, water: false, blight: false, cliffs: false, effects: false, weather: false,
   lighting: false, fog: false, grid: "small", naval: true, heights: true, cameras: true, pathing: true, regions: true, lightRanges: true,
   cameraBounds: true, info: true, subterrains: true, acquireRanges: true,
 };
@@ -117,7 +117,7 @@ test("View keys: the World Editor's, with their modifiers exactly", () => {
   assert.equal(viewKeyCommand(key("p", { altKey: true })), null, "Alt keys aren't View keys");
   // The View menu's F, G and B (we-drive --view-menu, 2026-11-10).
   assert.equal(viewKeyCommand(key("f")), "w3.terrain.toggleFogEffects");
-  assert.equal(viewKeyCommand(key("f", { ctrlKey: true })), null, "Ctrl+F is Foliage");
+  assert.equal(viewKeyCommand(key("f", { ctrlKey: true })), "w3.terrain.toggleFoliage", "Ctrl+F is Foliage");
   assert.equal(viewKeyCommand(key("g")), "w3.terrain.cycleGrid");
   assert.equal(viewKeyCommand(key("G")), "w3.terrain.cycleGrid", "caps lock");
   assert.equal(viewKeyCommand(key("b")), "w3.terrain.toggleCameraBounds");
@@ -181,8 +181,8 @@ test("every View key runs a command the terrain viewer declares, one per key; ti
   const view = bindings.filter((b) => runsAsCommand(b.command));
   // 17, View Selection's ~ and Shift+~ by character and by place (5 keys), Ctrl+Shift+H (Reset Fixed Object Heights),
   // Ctrl+Shift+B (Enforce Camera Bounds) and Y (Set Uniform Doodad Heights, verification round 3), F1 (View In Object
-  // Manager) and Ctrl+P (Select In Tool Palette; we-drive, branch we-compare-5).
-  assert.equal(view.length, 27, "the World Editor's View keys Studio has");
+  // Manager) and Ctrl+P (Select In Tool Palette; we-drive, branch we-compare-5), Ctrl+F (Foliage, branch feat/foliage).
+  assert.equal(view.length, 28, "the World Editor's View keys Studio has");
   for (const b of bindings) assert.ok(ids.has(b.command), `${b.command} (${b.key}) isn't declared`);
   // A key in brackets at the end ("(H)", "(Ctrl+T)", "(Backquote)"); a word that isn't a key ("(Previous)") may be there.
   const namesKey = (title: string, k: string) => {

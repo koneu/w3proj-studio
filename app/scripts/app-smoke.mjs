@@ -2271,6 +2271,70 @@ async function floatingDoodads(page, found) {
   }
 }
 
+/** The ground's foliage (View > Foliage, branch feat/foliage; foliage.ts): a new 32x32 map of Lordaeron grass (Lgrs) in
+ *  HD gets the game's grass models from Environment\Foliage\Foliage.txt, as many as its densities give at the level of
+ *  terrain.foliage.density (Low by default), drawn as instances from one buffer per model; High twice as many; Ctrl+F's
+ *  command hides them and draws none; a painted rock tile (Lrok, no foliage) takes its clumps away; Classic loads none. */
+async function foliage(page, found) {
+  const fail = (what) => found.push(`foliage: ${what}`);
+  if (!game) return fail("needs W3PROJ_GAME");
+  const userMode = await page.evaluate(`w3.settings.inspect("game.graphicsMode").user ?? null`);
+  const userLevel = await page.evaluate(`w3.settings.inspect("terrain.foliage.density").user ?? null`);
+  try {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "hd")`);
+    await page.evaluate(`w3.settings.set("terrain.foliage.density", undefined, "user")`);
+    const tool = mcpTool(page);
+    const folder = join(work, "foliage");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+    await tool("new_map", { name: "Foliage", width: 32, height: 32, folder, baseTile: "Lgrs" });
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state()?.foliageDrawn ?? null)()`);
+    const run = (id) => page.evaluate(`w3.commands.execute(${lit(id)}).then(() => null, (e) => String(e))`);
+    const planted = async (what, ok) => {
+      let last = null;
+      await until(what, async () => { await settled(page); last = await state(); return !!last && ok(last); }, 60000)
+        .catch(() => fail(`${what}: ${lit(last)}`));
+      return last;
+    };
+    // Lgrs: 7, 7, 7, 0.5 and 0.8, 0.14 clumps per tile per unit at High (FOLIAGE_PER_TILE), 1024 tiles.
+    const high = 22.3 * 0.14 * 32 * 32;
+    const low = await planted("Low's foliage", (s) => s.level === "low" && s.clumps > 0);
+    if (!low) return;
+    if (low.models !== 5) fail(`Lgrs's five models were drawn as ${low.models} batches`);
+    if (Math.abs(low.clumps - high / 2) > high * 0.08) fail(`Low planted ${low.clumps} clumps, about ${Math.round(high / 2)} wanted`);
+    if (!low.shown || low.drawn.instances <= 0 || low.drawn.batches !== low.models) fail(`the view drew ${lit(low.drawn)} of Low's foliage`);
+    await page.evaluate(`w3.settings.set("terrain.foliage.density", "high", "user")`);
+    const more = await planted("High's foliage", (s) => s.level === "high");
+    if (more && Math.abs(more.clumps / low.clumps - 2) > 0.2) fail(`High planted ${more.clumps} clumps, Low ${low.clumps}: not twice as many`);
+    console.log(`  foliage: Low ${low.clumps} clumps (${low.drawn.instances} in view), High ${more?.clumps} (${more?.drawn.instances} in view); ${Math.round(high)} wanted at High`);
+    // View > Foliage off: none drawn (the control: some were drawn above).
+    const err = await run("w3.terrain.toggleFoliage");
+    if (err) fail(`w3.terrain.toggleFoliage: ${err}`);
+    await planted("the foliage hidden", (s) => !s.shown && s.drawn.instances === 0);
+    await run("w3.terrain.toggleFoliage");
+    await planted("the foliage shown again", (s) => s.shown && s.drawn.instances > 0);
+    // Rock (Lrok has no foliage) over the west half: about half the clumps go once the ground is planned again, and
+    // the edit's undo brings them back where they were.
+    const all = more?.clumps ?? 0;
+    await tool("paint_terrain", { tile: "Lrok", shape: "box", left: -2048, bottom: -2048, right: 0, top: 2048, edge: 0 });
+    const rock = await planted("the foliage after the rock", (s) => s.clumps < all * 0.75);
+    if (rock && Math.abs(rock.clumps / all - 0.5) > 0.1) fail(`rock over half the map left ${rock.clumps} of ${all} clumps`);
+    await tool("undo_last_edit", {});
+    const back = await planted("the foliage after the undo", (s) => s.clumps >= all * 0.95);
+    if (back && back.clumps !== all) fail(`the undo brought back ${back.clumps} clumps, ${all} before the rock`);
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "sd")`);
+    await until("the terrain view opened again in Classic", async () => { await settled(page); const s = await state(); return !!s && s.models === 0 && s.level === null; }, 60000)
+      .catch(async () => fail(`Classic still has foliage: ${lit(await state())}`));
+  } finally {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", ${userMode === null ? "undefined" : lit(userMode)})`).catch(() => {});
+    await page.evaluate(`w3.settings.set("terrain.foliage.density", ${userLevel === null ? "undefined" : lit(userLevel)}, "user")`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The cycle steps twice a second: two ticks' time, in which the view has seen the clock it has now. */
 const sleepTicks = (page) => sleep(1100);
 
@@ -11158,7 +11222,7 @@ async function toggleGroups(page, found) {
     // Groups and members.
     const groups = JSON.parse(await page.evaluate(`JSON.stringify(Object.fromEntries([...document.querySelectorAll(".model-toggle-group")].map((g) => [g.dataset.group, { labels: [...g.querySelectorAll(".model-toggle")].map((l) => l.textContent.trim()), selects: g.querySelectorAll("select").length, title: g.querySelector(".model-toggle-group-title")?.textContent }])))`));
     const WANT = {
-      View: ["Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Animate", "Lighting", "Fog", "Weather", "Shadows", "Boundary", "Minimap"],
+      View: ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Animate", "Lighting", "Fog", "Weather", "Shadows", "Boundary", "Minimap"],
       // Subterrains: every new map is split (one subterrain main).
       Overlays: ["Height map", "Ground pathing", "Naval pathing", "Regions", "Camera objects", "Light ranges", "Camera bounds", "Info", "Acquire ranges", "Subterrains"],
       Behaviour: ["Water limits", "Keep pasted height", "Reset fixed heights", "Enforce camera bounds"],
@@ -11189,7 +11253,7 @@ async function toggleGroups(page, found) {
     if ((await shape()).View.shown) fail("View's name doesn't fold the group again");
     // Every toggle is a command: the command flips its box, and the same command flips it back.
     const COMMANDS = {
-      Doodads: "toggleDoodads", Units: "toggleUnits", Water: "toggleWater", Blight: "toggleBlight", Cliffs: "toggleCliffs", Effects: "toggleEffects",
+      Foliage: "toggleFoliage", Doodads: "toggleDoodads", Units: "toggleUnits", Water: "toggleWater", Blight: "toggleBlight", Cliffs: "toggleCliffs", Effects: "toggleEffects",
       Animate: "toggleAnimate", Lighting: "toggleLighting", Fog: "toggleFogEffects", Weather: "toggleWeather", Shadows: "toggleShadows", Boundary: "toggleBoundary", Minimap: "toggleMinimap",
       "Height map": "toggleHeightMap", "Ground pathing": "toggleGroundPathing", "Naval pathing": "toggleNavalPathing", Regions: "toggleRegions", "Camera objects": "toggleCameraObjects",
       "Light ranges": "toggleLightRanges", "Camera bounds": "toggleCameraBounds", Info: "toggleInfoDisplay", "Acquire ranges": "toggleAcquireRanges", Subterrains: "toggleSubterrains",
@@ -11227,7 +11291,7 @@ async function toggleGroups(page, found) {
     await until("Fog unchecked", async () => !(await box("Fog")).checked, 5000);
     await run("w3.terrain.toggleGameView");
     await until("game view on", async () => (await state()).gameView, 5000);
-    const GREYED = ["Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Lighting", "Fog", "Weather", "Shadows", ...WANT.Overlays];
+    const GREYED = ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Lighting", "Fog", "Weather", "Shadows", ...WANT.Overlays];
     for (const label of Object.values(WANT).flat()) {
       const b = await box(label);
       const grey = GREYED.includes(label);
@@ -11235,7 +11299,7 @@ async function toggleGroups(page, found) {
       if (grey && b.title !== NOTE) fail(`${label}'s tooltip in game view is "${b.title}"`);
       if (!grey && (b.title === NOTE || !b.title)) fail(`${label} isn't greyed but its tooltip is "${b.title}"`);
     }
-    for (const label of ["Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Lighting", "Fog", "Weather"]) if (!(await box(label)).checked) fail(`${label} is greyed unchecked, but game view draws it`);
+    for (const label of ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Lighting", "Fog", "Weather"]) if (!(await box(label)).checked) fail(`${label} is greyed unchecked, but game view draws it`);
     for (const label of WANT.Overlays) if ((await box(label)).checked) fail(`${label} is greyed checked, but game view doesn't draw it`);
     // Back out: the choices are as they were, and the tooltips are the boxes' own.
     await run("w3.terrain.toggleGameView");
@@ -15508,8 +15572,11 @@ async function paletteMouse(page, found) {
  *  copyScene, 349c45f0): one per view and size, as HD water's (measured alone 2026-11-19 by bisecting, branch
  *  fix-reads-once: 117, 143, 141). Four more reads and textures since the scene's map names a sky in its
  *  war3mapExtra.txt (SkyModel=2, feat-lights-fog-sky): FelwoodSky.mdx and its FelwoodSky.dds, and the sky's
- *  RaysOfLight.dds and Clouds8x8.blp; loaded only for a map that names a sky: 121, 148, 145). */
-const GAME_READS_RECORDED = { reads: 121, asked: 148, textures: 145 };
+ *  RaysOfLight.dds and Clouds8x8.blp; loaded only for a map that names a sky: 121, 148, 145). Five more read and four
+ *  more textures since HD draws the ground's foliage (View > Foliage, on by default; feat/foliage, foliage.ts):
+ *  Environment\Foliage\Foliage.txt, the two grass models the scene's few Lgrs corners get at Low and their Diffuse and
+ *  ORM textures, and the two models' bone textures (measured alone 2026-11-29: 126, 153, 149). */
+const GAME_READS_RECORDED = { reads: 126, asked: 153, textures: 149 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {
@@ -23163,6 +23230,7 @@ async function run() {
         flatProjectOpens,
         floatingDoodads,
         flyingHeights,
+        foliage,
         gameReadsOnce,
         graphicsModes,
         gridDefault,
@@ -23631,6 +23699,7 @@ const CHECKS = [
   [importListWriteFail, "import list write failure"],
   [startGoldPalette, "start gold by the palette"],
   [floatingDoodads, "floating doodads"],
+  [foliage, "foliage"],
   [mapSizeUi, "map size by the UI"],
   [campaignFieldFocus, "campaign number field focus"],
   [startDeleteUndo, "start delete and undo"],
