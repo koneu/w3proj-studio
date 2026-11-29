@@ -77,12 +77,8 @@ export function playRect(t: Pick<Terrain, "width" | "height" | "offsetX" | "offs
 import { ParticleInstance, ParticleRenderer } from "../../lib/model/particles";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import type { Placed } from "./objects";
-<<<<<<< HEAD
 import { campPaint, isCampUnit } from "./viewmodes";
-import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, type Corner, type Terrain } from "../../lib/terrain/w3e";
-=======
 import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Corner, type Terrain } from "../../lib/terrain/w3e";
->>>>>>> dev
 import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
 import { rolledAxes, viewDepthRange } from "../../lib/terrain/cameras";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
