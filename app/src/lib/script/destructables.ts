@@ -4,6 +4,7 @@
 
 import { fixed } from "./units";
 import { dropFunctionOf } from "./drops";
+import { byTypeId, editorSort } from "./editorsort";
 
 const EOL = "\r\n";
 
@@ -77,11 +78,10 @@ export type FollowFlags = (doodads: readonly DestructableJson[]) => { index: num
 
 /** The section body (without banner), or "" when no destructable is needed. */
 export function destructablesSection(i: DestructablesInput): string {
-  // By object id; ties keep the file order (not always the World Editor's). Its flags don't decide (GAME_PLACED
-  // follows the script, set by the save: flagsToFollow).
-  const placed = i.doodads.map((d, index) => ({ d, index }))
-    .filter(({ d, index }) => scriptCreates(i, d, index))
-    .sort((a, b) => (a.d.id < b.d.id ? -1 : a.d.id > b.d.id ? 1 : a.index - b.index));
+  // By object id, sorted as the World Editor sorts (editorSort: not stable, so ties come out in its order, not the
+  // file's). Its flags don't decide (GAME_PLACED follows the script, set by the save: flagsToFollow).
+  const created = i.doodads.map((d, index) => ({ d, index, id: d.id })).filter(({ d, index }) => scriptCreates(i, d, index));
+  const placed = editorSort(created, byTypeId);
   if (!placed.length) return "";
   const ev = i.editorVersion ?? 0, pitchRoll = ev >= PITCH_ROLL, color = ev >= 7000;
   const lines = ["function CreateAllDestructables takes nothing returns nothing", "    local destructable d", "    local trigger t", "    local real life"];
