@@ -16,7 +16,7 @@ import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standClock, type Mat4 } fro
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { artValue, reforgedArt } from "../../lib/objects/artset";
 import { SKIN_KINDS, SkinIds } from "../../lib/objects/skinids";
-import { animationVariants, instanceSeed, splitByAnimation } from "./animvariety";
+import { modelSlot } from "./animvariety";
 import type { EffectSource, ObjectBatch, ObjectInstance } from "./renderer";
 
 export interface Placed {
@@ -537,8 +537,6 @@ export interface ModelRequest {
   retextureKey?: string;
   /** Drawn in this colour (paintOf). */
   paint?: [number, number, number];
-  /** Stands in this one of the model's Stand animations, from this moment of it (0-1): a model of its own per slot. */
-  slot?: { variant: number; phase: number };
 }
 
 /** A read that failed because the file isn't there (the game's words, see workbench/game.ts): for good. Any other
@@ -780,7 +778,7 @@ export class ObjectLoader {
 
   private model(req: ModelRequest): Promise<ModelGpu> {
     // The 3.0 art's stand-in (`reforged`) counts: EW00 and ET00 name one plain file and have different HD models.
-    const key = `${req.path.toLowerCase()}|${req.reforged?.toLowerCase() ?? ""}|${JSON.stringify(req.replaceable)}|${req.props ?? ""}|${req.retextureKey ?? ""}|${req.slot ? `${req.slot.variant}@${req.slot.phase}` : ""}`;
+    const key = `${req.path.toLowerCase()}|${req.reforged?.toLowerCase() ?? ""}|${JSON.stringify(req.replaceable)}|${req.props ?? ""}|${req.retextureKey ?? ""}`;
     let m = this.models.get(key);
     if (!m) {
       // A model that can't be read or parsed stays so (asked for again, it fails at once), except when a read failed
@@ -793,8 +791,10 @@ export class ObjectLoader {
         const gpu = new ModelGpu(this.gl, model);
         // Stand still at the start of its "Stand" animation.
         gpu.props = req.props ?? [];
-        gpu.variant = req.slot?.variant ?? 0;
-        gpu.phase = req.slot?.phase ?? 0;
+        // Where the model starts in its Stand, and which Stand: its own, so models of one scene aren't in step (animvariety).
+        const slot = modelSlot(model, req.path, gpu.props);
+        gpu.variant = slot.variant;
+        gpu.phase = slot.phase;
         gpu.pose(standClock(model, gpu.props, gpu.variant));
         const drawn = drawnTextures(model);
         const slots = req.retexture ? hdSlots(model) : undefined;
@@ -838,17 +838,7 @@ export class ObjectLoader {
           inst.bounds = local;
           inst.sphere = worldSphere(inst.world, local);
         }
-        // Models that move or have several Stands: the instances stand in a variant and from a moment of their own
-        // (animvariety), a model per combination.
-        const variants = req.slot ? null : animationVariants(model, req.props);
-        const parts = variants === null ? [{ req, gpu }] : await Promise.all(splitByAnimation(req.instances, variants).map(async (g) => {
-          const r = { ...req, instances: g.items, slot: { variant: g.variant, phase: g.phase } };
-          return { req: r, gpu: await this.model(r) };
-        }));
-        loaded[index] = [];
-        for (const part of parts) {
-          loaded[index].push({ group, gpu: part.gpu, instances: part.req.instances, effects: await this.effects(part.req, part.gpu) ?? undefined, ...(req.paint ? { paint: req.paint } : {}) });
-        }
+        loaded[index] = [{ group, gpu, instances: req.instances, effects: await this.effects(req, gpu) ?? undefined, ...(req.paint ? { paint: req.paint } : {}) }];
       } catch (e) {
         failed.push({ index, error: modelFailure(req.path, (e as Error).message ?? e) });
       }
@@ -913,7 +903,6 @@ export class ObjectLoader {
       const range = scaleRange(skin);
       entry.req.instances.push({
         world: placement(p, skin.modelScale, heightOf?.(p, skin), range), team: drawnTeam(skin, teamOf(p), (p as Placed & { color?: number }).color),
-        seed: instanceSeed(p.id, p.position[0], p.position[1]),
         pick: { kind: skin.kind, id: p.id, base: skins.has(p.id) ? undefined : baseOf(p.id), index, placed: p, model: path, extraScale: skin.modelScale, ...(range ? { scaleRange: range } : {}) },
       });
     }

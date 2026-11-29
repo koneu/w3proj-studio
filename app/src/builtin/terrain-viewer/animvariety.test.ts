@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { animationSlot, animationVariants, instanceSeed, PHASES, splitByAnimation } from "./animvariety";
+import { animationSlot, animationVariants, instanceSeed, modelSlot, PHASES } from "./animvariety";
 import { ObjectLoader, paintOf, plainSkin, variationColors, withObjectArt, type Placed, type Skin } from "./objects";
 import { standClock } from "../../lib/model/renderer";
 
@@ -60,32 +60,31 @@ test("a model of one still Stand is not told apart; several Stands are", async (
   }
 });
 
-test("instances of a model with several Stands are drawn in different variants and from different moments, the same at every load", async () => {
+test("a model with several Stands stands in one of them from a moment of its own, one batch for all its instances, the same at every load", async () => {
   const seqs: [string, number, number][] = [["Stand", 0, 1000], ["Stand - 2", 2000, 3000], ["Stand - 3", 4000, 5000]];
-  const load = async () => {
+  const slotOf = async (file: string) => {
     const loader = new ObjectLoader(fakeGl(), () => Promise.resolve(mdxOfSequences(seqs)), () => {});
-    return loader.load("units", guys(50), new Map([["hfoo", unit]]), () => 0);
+    const out = await loader.load("units", guys(50), new Map([["hfoo", { ...unit, file }]]), () => 0);
+    assert.equal(out.batches.length, 1, "instancing: one batch however many instances");
+    assert.equal(out.batches[0].instances.length, 50);
+    const g = out.batches[0].gpu;
+    assert.equal(standClock(g.model, [], g.variant).seqStart, [0, 2000, 4000][g.variant]);
+    return `${g.variant}@${g.phase}`;
   };
-  const out = await load();
-  const looks = out.batches.map((b) => `${b.gpu.variant}@${b.gpu.phase}`);
-  assert.equal(new Set(looks).size, out.batches.length, "a batch per variant and moment");
-  assert.ok(new Set(out.batches.map((b) => b.gpu.variant)).size === 3);
-  assert.ok(new Set(out.batches.map((b) => b.gpu.phase)).size === PHASES);
-  assert.equal(out.batches.reduce((n, b) => n + b.instances.length, 0), 50, "every instance is drawn once");
-  for (const b of out.batches) assert.equal(standClock(b.gpu.model, [], b.gpu.variant).seqStart, [0, 2000, 4000][b.gpu.variant]);
-  // Stable: the same placements land in the same batches.
-  const again = await load();
-  const where = (o: typeof out) => new Map(o.batches.flatMap((b) => b.instances.map((i) => [i.pick!.index, `${b.gpu.variant}@${b.gpu.phase}`] as const)));
-  assert.deepEqual([...where(again)], [...where(out)]);
-  // Control: one still Stand keeps a single batch.
+  const files = Array.from({ length: 24 }, (_, i) => `Units\\Test\\Guy${i}\\Guy${i}`);
+  const slots = await Promise.all(files.map(slotOf));
+  assert.deepEqual(await Promise.all(files.map(slotOf)), slots, "stable");
+  assert.ok(new Set(slots.map((s) => s.split("@")[0])).size === 3, "variants differ between models");
+  assert.ok(new Set(slots.map((s) => s.split("@")[1])).size >= PHASES / 2, "start moments differ between models");
+  // Control: one still Stand is at the start, in the first.
   const plain = new ObjectLoader(fakeGl(), () => Promise.resolve(mdxOfSequences([["Stand", 0, 1000]])), () => {});
-  assert.equal((await plain.load("units", guys(50), new Map([["hfoo", unit]]), () => 0)).batches.length, 1);
+  const g = (await plain.load("units", guys(5), new Map([["hfoo", unit]]), () => 0)).batches[0].gpu;
+  assert.deepEqual([g.variant, g.phase], [0, 0]);
 });
 
-test("splitByAnimation puts an instance without a seed in the first variant", () => {
-  const g = splitByAnimation([{}, { seed: 0 }], 3);
-  assert.equal(g.length, 1);
-  assert.equal(g[0].items.length, 2);
+test("modelSlot is the first Stand at the start for a model with nothing to tell apart", async () => {
+  const loader = new ObjectLoader(fakeGl(), () => Promise.resolve(mdxOfSequences([["Stand", 0, 1000]])), () => {});
+  assert.deepEqual(modelSlot((await loader.modelFor(unit, 0)).model, "x"), { variant: 0, phase: 0 });
 });
 
 test("a unit's tint and a doodad variation's colour reach the batch it is drawn in", async () => {

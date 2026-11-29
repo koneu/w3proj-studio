@@ -1,15 +1,16 @@
-// How placed objects differ in their Stand animation: each instance has a seed of its own (its type and place), from
-// which it takes one of its model's Stand variants (Stand, Stand 2, …) and a start moment, so a forest doesn't sway in
-// step. The seed is the same at every redraw and reload. The GPU shares one pose between the instances of a model, so
-// the start moments are spread over PHASES poses (a copy of the model per pose and variant, see ObjectLoader).
+// How placed objects differ in their Stand animation: a model that moves or has several numbered Stands (Stand, Stand 2,
+// …) takes one of them and a start moment of its own, from a seed of its file and look, so the trees of a map (several
+// models) don't all sway in step. The same at every redraw and reload. The instances of one model share one pose and one
+// draw (instancing: the draw count doesn't grow with the objects), so they do stand alike; telling those apart would
+// take a pose per instance in the shader.
 
 import type { Model } from "../../lib/model/mdx";
 import { poseStill, standChoice } from "../../lib/model/renderer";
 
-/** How many start moments the instances of a model are spread over. */
-export const PHASES = 4;
+/** How many start moments the models are spread over. */
+export const PHASES = 8;
 
-/** A stable seed of a placed object: its type id and place (not its place in the list, which an edit moves). */
+/** A stable seed of a text (and place). */
 export function instanceSeed(id: string, x: number, y: number): number {
   let h = 2166136261;
   const mix = (n: number) => { h = Math.imul(h ^ (n & 0xffffffff), 16777619); h ^= h >>> 15; };
@@ -26,8 +27,8 @@ export function animationSlot(seed: number, variants: number): { variant: number
   return { variant, slot, phase: slot / PHASES };
 }
 
-/** How a model's instances are told apart in their animation, or null where they'd look alike: it has one Stand and
- *  nothing moves in it (most doodads). */
+/** How many Stand animations tell a model's looks apart, or null where they'd look alike: it has one Stand and nothing
+ *  moves in it (most doodads). */
 export function animationVariants(model: Model, props: readonly string[] = []): number | null {
   const stands = standChoice(model, props);
   if (!stands.length) return null;
@@ -35,15 +36,11 @@ export function animationVariants(model: Model, props: readonly string[] = []): 
   return stands.length;
 }
 
-/** The instances grouped by the animation they stand in (`seed` absent: the first variant at the start). */
-export function splitByAnimation<T extends { seed?: number }>(items: readonly T[], variants: number): { variant: number; phase: number; items: T[] }[] {
-  const groups = new Map<string, { variant: number; phase: number; items: T[] }>();
-  for (const it of items) {
-    const { variant, slot, phase } = animationSlot(it.seed ?? 0, variants);
-    const key = `${variant}|${slot}`;
-    let g = groups.get(key);
-    if (!g) groups.set(key, (g = { variant, phase, items: [] }));
-    g.items.push(it);
-  }
-  return [...groups.values()];
+/** The Stand and start moment a model of this file and look is drawn in: its own seed's; the first one at the start for
+ *  a model with nothing to tell apart. */
+export function modelSlot(model: Model, path: string, props: readonly string[] = []): { variant: number; phase: number } {
+  const variants = animationVariants(model, props);
+  if (variants === null) return { variant: 0, phase: 0 };
+  const { variant, phase } = animationSlot(instanceSeed(`${path.toLowerCase()}|${props.join(",")}`, 0, 0), variants);
+  return { variant, phase };
 }
