@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isRandomLine, itemClassOf, pickFromPool, randomPool, type RandomPools } from "./randompool";
+import { isRandomLine, itemClassOf, pickFromPool, randomPool, withMapObjects, type MapObjectFile, type RandomPools } from "./randompool";
+import { withItemFilter } from "../objects/randomids";
 
 const pools: RandomPools = {
   units: [
-    { id: "ngrk", race: "creeps", building: false, level: 2, neutralBuilding: false },
-    { id: "nogr", race: "creeps", building: false, level: 3, neutralBuilding: false },
-    { id: "nftk", race: "creeps", building: false, level: 6, neutralBuilding: false },
-    { id: "Hamg", race: "human", building: false, level: 5, neutralBuilding: false },
-    { id: "Nbrn", race: "creeps", building: false, level: 3, neutralBuilding: false },
-    { id: "hfoo", race: "human", building: false, level: 2, neutralBuilding: false },
-    { id: "nmer", race: "other", building: true, level: -2, neutralBuilding: true },
-    { id: "hbar", race: "human", building: true, level: -2, neutralBuilding: false },
+    { id: "ngrk", race: "creeps", building: false, level: 2, minimapIcon: false },
+    { id: "nogr", race: "creeps", building: false, level: 3, minimapIcon: false },
+    { id: "nftk", race: "creeps", building: false, level: 6, minimapIcon: false },
+    { id: "Hamg", race: "human", building: false, level: 5, minimapIcon: false },
+    { id: "Nbrn", race: "creeps", building: false, level: 3, minimapIcon: false },
+    { id: "hfoo", race: "human", building: false, level: 2, minimapIcon: false },
+    { id: "nmer", race: "other", building: true, level: -2, minimapIcon: true },
+    { id: "hbar", race: "human", building: true, level: -2, minimapIcon: false },
   ],
   items: [
     { id: "ratc", level: 5, itemClass: 1, pickRandom: true },
@@ -60,4 +61,47 @@ test("the item table's class names map to the random item classes", () => {
   assert.equal(itemClassOf("Miscellaneous"), 7);
   assert.equal(itemClassOf(undefined), 0);
   assert.equal(itemClassOf("whatever"), 0);
+});
+
+const mod = (field: string, value: unknown) => ({ field, type: "int", value });
+
+test("the map's custom units and buildings are in the pools by what the map sets (we-drive, make-pools.mjs)", () => {
+  const files: MapObjectFile[] = [{ kind: "w3u", custom: [
+    { id: "n000", base: "nogr", mods: [mod("ulev", 20)] },
+    { id: "n001", base: "hfoo", mods: [mod("ulev", 20)] },
+    { id: "n002", base: "nmer", mods: [] },
+    { id: "n003", base: "hbar", mods: [] },
+    { id: "n004", base: "nmer", mods: [mod("unbm", 0)] },
+    { id: "n005", base: "unknown", mods: [] },
+  ], original: [{ base: "ngrk", mods: [mod("ulev", 9)] }] }];
+  const made = withMapObjects(pools, files);
+  assert.deepEqual(randomPool("YYUD", made), ["n000"], "a creep of level 20: the custom creep, not the custom footman (human)");
+  assert.deepEqual(randomPool("YYU9", made), ["ngrk"], "a changed original moves to its new level");
+  assert.deepEqual(randomPool("YYU2", made), [], "and leaves its old one");
+  assert.deepEqual(randomPool("YYB/", made), ["nmer", "n002"], "a custom neutral building; not a human one, not one without the minimap icon");
+  assert.deepEqual(randomPool("YYU3", made), ["nogr"], "the custom creep's base keeps its own level");
+});
+
+test("an item's level in the pool is its ilvo, which a custom item keeps from its base; class and Include As Random Choice are as set", () => {
+  const files: MapObjectFile[] = [
+    { kind: "w3t", custom: [
+      { id: "I000", base: "ratc", mods: [mod("ilev", 8)] },
+      { id: "I001", base: "ratc", mods: [mod("iprn", 0)] },
+      { id: "I002", base: "ratc", mods: [{ field: "icla", type: "string", value: "Charged" }] },
+      { id: "I003", base: "ratc", mods: [mod("ilvo", 7)] },
+    ] },
+    { kind: "w3t", custom: [{ id: "I000", base: "ratc", mods: [] }] },
+  ];
+  const made = withMapObjects(pools, files);
+  assert.deepEqual(randomPool("YiI5", made), ["ratc", "I000"], "Level (ilev) 8 changed nothing; the Skin file's entry of I000 keeps it");
+  assert.deepEqual(randomPool("YiI8", made), [], "the level a custom item was given isn't its pool's");
+  assert.deepEqual(randomPool("YiI7", made), ["I003"]);
+  assert.deepEqual(randomPool("YjI5", made), ["I002"], "the class as set");
+});
+
+test("a random item with an equipment type or a tag is drawn as no item", () => {
+  const filtered = withItemFilter("YiI5", 1, 1);
+  assert.notEqual(filtered, "YiI5");
+  assert.deepEqual(randomPool(filtered, pools), []);
+  assert.deepEqual(randomPool("YiI5", pools), ["ratc"], "the plain id still draws");
 });

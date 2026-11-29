@@ -44,7 +44,7 @@ import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, un
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
 import { loadSkins, ObjectLoader, objectsInRect, placement, readTypeModel, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type Placed, type Skin, type Stray } from "./objects";
 import { isRandomLine, pickFromPool, randomPool, type RandomPools } from "../../lib/terrain/randompool";
-import { loadRandomPools } from "./randompools";
+import { loadGamePools, loadRandomPools } from "./randompools";
 import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
 import { gameMinimapSource, panelExport, exportMinimap, exportPicture, type ExportOptions, type ExportSource } from "./minimapexport";
 import { MINIMAP_SIZE, minimapFrame } from "./minimap";
@@ -3097,10 +3097,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  concrete one (loaded when cycling needs them; none readable: the random object's own model stays). */
         let randomPools: RandomPools | null = null;
         const poolOf = new Map<string, string[]>();
+        let gamePools: RandomPools | null = null, poolsKey = "";
+        /** The pools with the map's object data as saved: made again when that changed (its key). */
         const ensureRandomPools = async () => {
-          if (randomPools) return;
-          const got = await loadRandomPools(w3).catch(() => null);
-          if (got && !randomPools) { randomPools = got; poolOf.clear(); }
+          const game = gamePools ?? await loadGamePools(w3).catch(() => null);
+          if (!game) return;
+          gamePools = game;
+          const got = await loadRandomPools(w3, game).catch(() => null);
+          if (got && (!randomPools || got.key !== poolsKey)) { randomPools = got.pools; poolsKey = got.key; poolOf.clear(); }
         };
         /** Counts the turns of the cycle: a random object is drawn as another member of its pool after each. */
         let cycleStamp = 0;
