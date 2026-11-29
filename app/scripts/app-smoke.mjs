@@ -2619,10 +2619,16 @@ async function terrainSelectCameras(page, found) {
   }
   await k.tab("Select");
   if ((await drawn())?.shapes || (await drawn())?.rings) fail(`the Select tab keeps the Cameras tab's models or circle: ${lit(await drawn())}`);
+  // As the World Editor's camera mode: with Camera Objects off the tab shows the green circle but no camera models; the
+  // layer toggled on again brings them back, once.
   await k.run("w3.terrain.toggleCameraObjects");
   await k.tab("Cameras");
-  const twice = await pixelsApart(page, tabWithLayer, await mapPicture(page));
-  if (twice > 100 + noise) fail(`on the Cameras tab, the Camera Objects layer draws the cameras a second time (${twice} pixels apart, noise ${noise})`);
+  const noModels = await drawn();
+  if (noModels?.shapes || noModels?.rings !== 1) fail(`on the Cameras tab with Camera Objects off: ${noModels?.shapes} model corners (want 0), ${noModels?.rings} circles (want 1)`);
+  await k.run("w3.terrain.toggleCameraObjects");
+  await settled(page);
+  if ((await drawn())?.shapes !== markCorners) fail(`on the Cameras tab, Camera Objects turned on again draws ${(await drawn())?.shapes} corners, not ${markCorners}`);
+  if (await marks()) fail("on the Cameras tab, the Camera Objects layer draws the cameras a second time");
   // The circle: in the picture, and gone with the selection (Escape).
   await k.focusMap();
   await k.hands.key("Escape", "Escape", 27);

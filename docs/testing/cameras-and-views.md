@@ -141,6 +141,13 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   models by itself (View > Camera Objects does), but a selected camera (its palette row) gets a pure green circle
   round its target on the ground (following hills), radius 0.096 of its distance; on cliff.w3m's bright grass it is
   hard to see by eye (find it by difference).
+  Branch fix-specials-cameras-border (2026-11-29, SD, slot 4, checker map, `--look center,2000 --key m --click 1396,177`): the
+  camera mode shows the selected camera's circle and no model with Camera Objects off, the models once it is on; the
+  circle is 2 px wide (editor rows 239-240 above the target at 1184x844, side columns 4 px on the slanted part). Studio's
+  Cameras tab now draws its models only while View > Camera Objects is on (the box stays free while the tab is open),
+  and the circle as a pixel-exact two-pixel line (renderer `Ring.wide`, crispline.ts `widenPixels`): rows 238-239, within 1 px of
+  the editor's. The editor's green is dimmer (86, 168, 33 over tan) than Studio's pure (0, 255, 0). Not looked at: raised
+  ground, a camera seen from behind.
 
 - **Wheel zoom** (branch wheel-zoom-pivot, 2026-11-13, cliff.w3m, SD): each notch changes the camera distance by 1.1
   and keeps the camera target fixed, the eye sliding along the ray to it, wherever the pointer is: three notches in

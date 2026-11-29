@@ -5956,7 +5956,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           removeCliffType: (index, replacement) => removeCliffType(index, replacement),
           setBrush: (r) => { renderer.setBrush(r); redraw(); },
           setGroundOverlay: (rgba, w, hgt) => { renderer.setGroundOverlay(rgba, w, hgt); redraw(); },
-          setShapes: (triangles) => { renderer.setShapes("tab", triangles); redraw(); },
+          // The Cameras tab's camera models show only while View > Camera Objects is on (the editor's camera mode does so).
+          setShapes: (triangles) => { tabShapes = triangles; drawTabShapes(); },
           setRings: (rings) => { renderer.setRings("tab", rings ?? []); redraw(); },
           project: (p) => {
             const at = renderer.project(p), rect = canvas.getBoundingClientRect();
@@ -6035,6 +6036,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const groupBar = h("div.model-toolbar.terrain-tools", {}, builtinBar);
         /** The active tab: null = the built-in tools. */
         let activeGroup: string | null = null;
+        /** What the open tab asked to be drawn as solid marks, and whether the view lets it show. */
+        let tabShapes: readonly number[] | null = null;
+        let drawTabShapes = () => { renderer.setShapes("tab", tabShapes); redraw(); };
         /** The tab open before the last switch away from a tab: where Space goes back to from the Select tab. */
         let lastTab: string | null = null;
         /** A drag taken by the active group's pointerDown. */
@@ -6636,20 +6640,21 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // A selected start location can't stay selected where it isn't shown.
           if (!shown.starts && selectedEntries().some((p) => p.id === "sloc")) clearSelection();
           viewSyncs.forEach((f) => f());
+          drawTabShapes();
           redraw();
         };
         viewChanged = applyView;
+        drawTabShapes = () => { renderer.setShapes("tab", activeGroup === TAB_DRAWN.cameras && !shown.cameras ? null : tabShapes); redraw(); };
         const refusedInGameView = () => (gameViewOn() ? GAME_VIEW_NOTE : null);
         /** The Regions tab draws the regions itself while it's open, the Pathing tab the ground pathing and the Cameras
          *  tab the cameras (TAB_DRAWN): that layer is on then, and stays so. */
         const TAB_LAYERS: Partial<Record<ToggleLayer | "water", { tab: string; note: string }>> = {
           regions: { tab: TAB_DRAWN.regions!, note: "The Regions tab shows the regions while it's open." },
           pathing: { tab: TAB_DRAWN.pathing!, note: "The Pathing tab shows the ground pathing while it's open." },
-          cameras: { tab: TAB_DRAWN.cameras!, note: "The Cameras tab shows the cameras while it's open." },
         };
         const shownByTab = (layer: ToggleLayer | "water") => TAB_LAYERS[layer]?.tab === activeGroup;
         /** The layers the open tab shows, as the view's state reports them. */
-        const byTabNow = () => Object.fromEntries((["regions", "pathing", "cameras"] as const).filter(shownByTab).map((l) => [l, true]));
+        const byTabNow = () => Object.fromEntries((["regions", "pathing"] as const).filter(shownByTab).map((l) => [l, true]));
         const setGrid = (g: GridSize) => { viewState.grid = g; applyView(); };
         const toggleLayer = (layer: ToggleLayer | "water"): boolean | string => {
           if (layer === "subterrains" && !openState) return "The terrain is still in the old single-file layout: Split Terrain in Edit Terrain Layout… makes subterrains.";

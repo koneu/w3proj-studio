@@ -243,8 +243,8 @@ export interface TerrainEditorHandle {
    *  normal, r, g, b, a: the colour before light), lit as placed models are; null removes them. */
   setShapes(triangles: readonly number[] | null): void;
   /** Rings in the view, drawn over everything (the selected cameras' circles): `z` keeps a ring at that height, else
-   *  it follows the ground; null removes them. */
-  setRings(rings: { x: number; y: number; r: number; z?: number; rgb: [number, number, number] }[] | null): void;
+   *  it follows the ground; `outline` with `crisp` (and `wide`: two pixels) a pixel-exact line instead of a circle; null removes them. */
+  setRings(rings: { x: number; y: number; r: number; z?: number; rgb: [number, number, number]; outline?: readonly (readonly [number, number])[]; crisp?: boolean; wide?: boolean }[] | null): void;
   /** Where a world point is on the screen (CSS pixels, as a mouse event's clientX and clientY), or null behind the
    *  camera. */
   project(p: [number, number, number]): [number, number] | null;

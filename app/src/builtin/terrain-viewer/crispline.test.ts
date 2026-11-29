@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { crispPixels } from "./crispline";
+import { crispPixels, widenPixels } from "./crispline";
 
 /** x and y map straight to the picture: clip x = x / 100, clip y = y / 100 (no depth), w = 1. */
 const FLAT = [0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
@@ -38,4 +38,13 @@ test("a segment is cut to the picture and to the front of the camera", () => {
 test("fewer than two points make no line", () => {
   assert.deepEqual(crispPixels([], FLAT, 200, 200), []);
   assert.deepEqual(crispPixels([1, 1, 0], FLAT, 200, 200), []);
+});
+
+test("a wide line is each pixel with its right and lower neighbour, none twice", () => {
+  const w = widenPixels([5, 5, 6, 5]);
+  const set = new Set<string>();
+  for (let i = 0; i < w.length; i += 2) set.add(`${w[i]},${w[i + 1]}`);
+  assert.equal(set.size, w.length / 2, "no pixel twice");
+  assert.deepEqual([...set].sort(), ["5,5", "5,6", "6,5", "6,6", "7,5"].sort());
+  assert.deepEqual(widenPixels([]), []);
 });

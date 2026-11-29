@@ -31,6 +31,9 @@ const RAD = Math.PI / 180;
  *  the picture within a pixel), as the model is scaled. */
 const SELECTED_RGB: [number, number, number] = [0, 255, 0];
 const SELECTED_RADIUS = 0.096;
+/** A circle on the ground as a closed line (the renderer draws it two pixels wide, as the editor's). */
+const circleOutline = (x: number, y: number, r: number): [number, number][] =>
+  Array.from({ length: 96 }, (_, i) => [x + Math.cos((i / 96) * Math.PI * 2) * r, y + Math.sin((i / 96) * Math.PI * 2) * r]);
 /** A free camera's fields, named as the World Editor's Camera Properties names them; it shows no distance and no near
  *  clipping for one. */
 const FREE_LABELS: Partial<Record<CameraField, [string, string]>> = {
@@ -209,7 +212,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
     // As the World Editor's camera mode: each camera's model (as the Camera Objects layer draws it), and a green
     // circle round the target of each selected one.
     ed.setShapes(cameraMarkers(doc.cameras, ground));
-    ed.setRings(selection.filter(drawable).map((c) => markerCamera(c, ground)).map((c) => ({ x: c.targetX, y: c.targetY, r: SELECTED_RADIUS * c.distance, rgb: SELECTED_RGB })));
+    ed.setRings(selection.filter(drawable).map((c) => markerCamera(c, ground)).map((c) => ({ x: c.targetX, y: c.targetY, r: 0, rgb: SELECTED_RGB, outline: circleOutline(c.targetX, c.targetY, SELECTED_RADIUS * c.distance), crisp: true, wide: true })));
     ed.setLabels(doc.cameras.map((c) => ({ x: c.targetX, y: c.targetY, text: c.name })));
   };
 

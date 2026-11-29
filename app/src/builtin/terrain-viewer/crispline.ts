@@ -44,3 +44,11 @@ export function crispPixels(points: ArrayLike<number>, viewProj: ArrayLike<numbe
   }
   return out;
 }
+
+/** A line two pixels wide: each pixel (x, y pairs) with its right and its lower neighbour, each pixel once. */
+export function widenPixels(pixels: readonly number[]): number[] {
+  const seen = new Set<number>(), out: number[] = [];
+  const add = (x: number, y: number) => { const k = y * 65536 + x; if (!seen.has(k)) { seen.add(k); out.push(x, y); } };
+  for (let i = 0; i + 1 < pixels.length; i += 2) { add(pixels[i], pixels[i + 1]); add(pixels[i] + 1, pixels[i + 1]); add(pixels[i], pixels[i + 1] + 1); }
+  return out;
+}

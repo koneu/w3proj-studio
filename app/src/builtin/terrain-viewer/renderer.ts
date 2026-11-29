@@ -2,7 +2,7 @@
 // placed doodads/units as models, and point markers for objects without one.
 // Cliff tiles get cliff models (see cliffs.ts); ramps stay sloped ground.
 
-import { crispPixels } from "./crispline";
+import { crispPixels, widenPixels } from "./crispline";
 import type { DecodedImage } from "../../lib/image/index";
 import { FOG_FS, FOG_VS, setFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
@@ -587,6 +587,8 @@ export interface Ring {
   /** An `outline` drawn as the editor draws its camera bounds: one pixel wide, each pixel fully covered (the canvas
    *  smooths a GL line over two pixels at half strength). */
   crisp?: boolean;
+  /** With `crisp`: two pixels wide (each pixel also fills its right and lower neighbour), as the editor's selected camera circle. */
+  wide?: boolean;
   /** A disc (half transparent, in the ring's colour) instead of a line; needs `r`. */
   filled?: boolean;
 }
@@ -747,7 +749,7 @@ interface Mesh {
   vao: WebGLVertexArrayObject;
   count: number;
   /** A closed line drawn one pixel wide without smoothing (`Ring.crisp`): its corners (x, y, z, ...) and colour. */
-  crisp?: { points: number[]; rgb: Vec3 };
+  crisp?: { points: number[]; rgb: Vec3; wide?: boolean };
   /** Triangles of a disc (`Ring.filled`) instead of a closed line. */
   filled?: boolean;
 }
@@ -1856,7 +1858,7 @@ export class TerrainRenderer {
     if (r.outline) {
       for (const [x, y] of r.outline) data.push(x, y, (r.z ?? this.groundHeight(x, y)) + 4, cr, cg, cb, 1);
       const mesh = this.colorMesh(data);
-      if (r.crisp) mesh.crisp = { points: r.outline.flatMap(([x, y]) => [x, y, (r.z ?? this.groundHeight(x, y)) + 4]), rgb: r.rgb };
+      if (r.crisp) mesh.crisp = { points: r.outline.flatMap(([x, y]) => [x, y, (r.z ?? this.groundHeight(x, y)) + 4]), rgb: r.rgb, wide: r.wide };
       return mesh;
     }
     if (r.filled) {
@@ -2395,7 +2397,7 @@ export class TerrainRenderer {
   private drawCrisp(line: NonNullable<Mesh["crisp"]>, viewProj: Float32Array) {
     const gl = this.gl, W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
     const out: number[] = [], [cr, cg, cb] = [line.rgb[0] / 255, line.rgb[1] / 255, line.rgb[2] / 255];
-    const pixels = crispPixels(line.points, viewProj, W, H);
+    const pixels = line.wide ? widenPixels(crispPixels(line.points, viewProj, W, H)) : crispPixels(line.points, viewProj, W, H);
     for (let i = 0; i < pixels.length; i += 2) out.push((pixels[i] + 0.5) / W * 2 - 1, 1 - (pixels[i + 1] + 0.5) / H * 2, 0, cr, cg, cb, 1);
     if (!out.length) return;
     if (!this.crispVao) {
