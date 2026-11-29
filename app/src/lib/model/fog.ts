@@ -2,8 +2,12 @@
 // the models, so that everything fades together.
 
 export interface Fog {
-  /** 0 linear between start and end, 1 and 2 exponential by density. */
+  /** 0 linear between start and end, 1 and 2 exponential by density, 3 height (linear by depth, thickening below
+   *  heightStart down to heightEnd), 4 and 5 the new exponentials (by density, from start on, all fog at end). */
   style: number;
+  /** Height style: fog is none at and above heightStart, full at and below heightEnd (the terrain fog block's Height Start / End). */
+  heightStart?: number;
+  heightEnd?: number;
   start: number;
   end: number;
   density: number;
@@ -19,7 +23,7 @@ const TERRAIN_FOG = 0x2000;
 
 /** A map's fog, or null when its "Fog" option is off: most maps hold values they don't use. Stored blue first. A map of
  *  the newer format (the 3.0 terrain fog block, war3map.w3i `terrainFog`) adds its Max Opacity and Draw Fog Over Sky. */
-export function fogOf(info: { flags?: number; fog?: { style: number; start: number; end: number; density: number; color: number[] }; terrainFog?: { maxOpacity?: unknown; drawOverSky?: unknown } }): Fog | null {
+export function fogOf(info: { flags?: number; fog?: { style: number; start: number; end: number; density: number; color: number[] }; terrainFog?: { maxOpacity?: unknown; drawOverSky?: unknown; heightStart?: unknown; heightEnd?: unknown } }): Fog | null {
   const fog = info.fog;
   if (!fog || !((info.flags ?? 0) & TERRAIN_FOG)) return null;
   const [b, g, r] = fog.color;
@@ -27,6 +31,8 @@ export function fogOf(info: { flags?: number; fog?: { style: number; start: numb
   const block = info.terrainFog;
   if (block && typeof block === "object") {
     if (typeof block.maxOpacity === "number" && Number.isFinite(block.maxOpacity)) out.maxOpacity = Math.max(0, Math.min(1, block.maxOpacity));
+    if (typeof block.heightStart === "number" && Number.isFinite(block.heightStart)) out.heightStart = block.heightStart;
+    if (typeof block.heightEnd === "number" && Number.isFinite(block.heightEnd)) out.heightEnd = block.heightEnd;
     if (typeof block.drawOverSky === "number" && block.drawOverSky !== 0) out.overSky = true;
   }
   return out;
@@ -46,10 +52,21 @@ export function particleFog(fog: Fog | null | undefined, filter: number, fogged 
  *  zoomed out, a near fog covers everything there too. Linear runs from start to end; exponential is
  *  1 - 1/e^(depth·density), squared 1 - 1/e^((depth·density)²), the density taken as it is (per world unit),
  *  so 0.5 is fog all over from the game's camera (1650 away), as the game shows. */
-export function fogAmount(f: Pick<Fog, "style" | "start" | "end" | "density"> & { maxOpacity?: number }, depth: number): number {
+export function fogAmount(f: Pick<Fog, "style" | "start" | "end" | "density"> & { maxOpacity?: number; heightStart?: number; heightEnd?: number }, depth: number, z = 0): number {
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
   const most = f.maxOpacity ?? 1;
-  if (f.style === 0) return most * (f.end > f.start ? clamp((depth - f.start) / (f.end - f.start)) : depth >= f.end ? 1 : 0);
+  const linear = f.end > f.start ? clamp((depth - f.start) / (f.end - f.start)) : depth >= f.end ? 1 : 0;
+  if (f.style === 0) return most * linear;
+  if (f.style === 3) {
+    // Height: the distance fog, thickest below heightEnd and gone above heightStart.
+    const hs = f.heightStart ?? 0, he = f.heightEnd ?? 0;
+    return most * linear * (hs > he ? clamp((hs - z) / (hs - he)) : z <= he ? 1 : 0);
+  }
+  if (f.style >= 4) {
+    // New exponentials: from the start on, all fog at the end.
+    const e = Math.max(0, depth - f.start) * f.density;
+    return most * (f.end > f.start && depth >= f.end ? 1 : clamp(1 - Math.exp(f.style === 4 ? -e : -e * e)));
+  }
   const d = Math.max(0, depth) * f.density;
   return most * clamp(1 - Math.exp(f.style === 1 ? -d : -d * d));
 }
@@ -65,17 +82,26 @@ export function fogColorForBlend(filterMode: number, color: readonly [number, nu
 }
 
 /** For vertex shaders: declares vFogDepth, to be set to gl_Position.w. */
-export const FOG_VS = "out float vFogDepth;";
+export const FOG_VS = "out float vFogDepth; out float vFogZ;";
 
 /** For fragment shaders: fogged(rgb). */
-export const FOG_FS = `in float vFogDepth;
-uniform vec4 uFogColor; uniform vec3 uFogRange; uniform float uFogStyle;
+export const FOG_FS = `in float vFogDepth; in float vFogZ;
+uniform vec4 uFogColor; uniform vec3 uFogRange; uniform float uFogStyle; uniform vec2 uFogHeight;
 vec3 fogged(vec3 c) {
   // The colour's alpha is the most fog there is (0: none, a thing that isn't fogged).
   if (uFogColor.a <= 0.0) return c;
   float amount;
-  if (uFogStyle < 0.5) amount = uFogRange.y > uFogRange.x ? clamp((vFogDepth - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0) : (vFogDepth >= uFogRange.y ? 1.0 : 0.0);
-  else {
+  float lin = uFogRange.y > uFogRange.x ? clamp((vFogDepth - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0) : (vFogDepth >= uFogRange.y ? 1.0 : 0.0);
+  if (uFogStyle < 0.5) amount = lin;
+  else if (uFogStyle > 4.5) {
+    float e = min(max(vFogDepth - uFogRange.x, 0.0) * uFogRange.z, 20.0);
+    amount = (uFogRange.y > uFogRange.x && vFogDepth >= uFogRange.y) ? 1.0 : clamp(1.0 - exp(-e * e), 0.0, 1.0);
+  } else if (uFogStyle > 3.5) {
+    float e = min(max(vFogDepth - uFogRange.x, 0.0) * uFogRange.z, 20.0);
+    amount = (uFogRange.y > uFogRange.x && vFogDepth >= uFogRange.y) ? 1.0 : clamp(1.0 - exp(-e), 0.0, 1.0);
+  } else if (uFogStyle > 2.5) {
+    amount = lin * (uFogHeight.x > uFogHeight.y ? clamp((uFogHeight.x - vFogZ) / (uFogHeight.x - uFogHeight.y), 0.0, 1.0) : (vFogZ <= uFogHeight.y ? 1.0 : 0.0));
+  } else {
     // Past 20 it's all fog anyway; the cap keeps the square inside mediump's range.
     float d = min(max(vFogDepth, 0.0) * uFogRange.z, 20.0);
     amount = clamp(1.0 - exp(uFogStyle < 1.5 ? -d : -d * d), 0.0, 1.0);
@@ -88,4 +114,5 @@ export function setFog(gl: WebGL2RenderingContext, where: (name: string) => WebG
   gl.uniform4f(where("uFogColor"), fog?.color[0] ?? 0, fog?.color[1] ?? 0, fog?.color[2] ?? 0, fog ? fog.maxOpacity ?? 1 : 0);
   gl.uniform3f(where("uFogRange"), fog?.start ?? 0, fog?.end ?? 0, fog?.density ?? 0);
   gl.uniform1f(where("uFogStyle"), fog?.style ?? 0);
+  gl.uniform2f(where("uFogHeight"), fog?.heightStart ?? 0, fog?.heightEnd ?? 0);
 }

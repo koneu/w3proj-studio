@@ -432,6 +432,7 @@ void main() {
   vEdge = instanceEdge();
   gl_Position = uViewProj * world;
   vFogDepth = gl_Position.w;
+  vFogZ = world.z;
 }`;
 
 const FS = `#version 300 es

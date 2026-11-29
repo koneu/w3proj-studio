@@ -111,7 +111,7 @@ void main() {
   vUV = (cr + local) / vec2(ext ? 8.0 : 4.0, 4.0);
   vNormal = aNormal; vShade = aShade;
   gl_Position = uViewProj * vec4(aPos, 1.0);
-  vFogDepth = gl_Position.w;
+  vFogDepth = gl_Position.w; vFogZ = aPos.z;
 }`;
 const GROUND_FS = `#version 300 es
 precision mediump float;
@@ -154,7 +154,7 @@ in vec3 aPos; in vec3 aNormal; in vec4 aColor;
 uniform mat4 uViewProj;
 out vec4 vColor; out vec3 vNormal;
 ${FOG_VS}
-void main() { vColor = aColor; vNormal = aNormal; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; }`;
+void main() { vColor = aColor; vNormal = aNormal; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
 const SHAPE_FS = `#version 300 es
 precision mediump float; in vec4 vColor; in vec3 vNormal; out vec4 outColor;
 uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
@@ -170,7 +170,7 @@ in vec3 aPos; in vec2 aUv; in float aDepth; in float aDark;
 uniform mat4 uViewProj;
 out vec2 vUv; out float vDepth; out highp vec3 vWorld; out float vDark;
 ${FOG_VS}
-void main() { vUv = aUv; vDepth = aDepth; vDark = aDark; vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; }`;
+void main() { vUv = aUv; vDepth = aDepth; vDark = aDark; vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
 const WATER_FS = `#version 300 es
 precision mediump float;
 in vec2 vUv; in float vDepth; in highp vec3 vWorld; in float vDark;
@@ -473,7 +473,7 @@ in vec3 aPos; in vec2 aUv;
 uniform mat4 uViewProj;
 out vec2 vUv; out highp vec3 vWorld;
 ${FOG_VS}
-void main() { vUv = aUv; vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; }`;
+void main() { vUv = aUv; vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
 const SPLAT_FS = `#version 300 es
 precision mediump float;
 in vec2 vUv; in highp vec3 vWorld;
@@ -496,7 +496,7 @@ in vec3 aPos;
 uniform mat4 uViewProj; uniform vec4 uRect;
 out vec2 vUV;
 ${FOG_VS}
-void main() { vUV = (aPos.xy - uRect.xy) / uRect.zw; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; }`;
+void main() { vUV = (aPos.xy - uRect.xy) / uRect.zw; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
 // uReach: the border's dark grown (REACHED_ALPHA_GLSL, area.ts borderReach); 0 for the other layers.
 const OVERLAY_FS = `#version 300 es
 precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform vec2 uReach; out vec4 outColor;
@@ -544,7 +544,7 @@ in vec3 aPos;
 uniform mat4 uViewProj;
 out highp vec2 vW;
 ${FOG_VS}
-void main() { vW = aPos.xy; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; }`;
+void main() { vW = aPos.xy; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
 const GRID_FS = `#version 300 es
 precision highp float; in vec2 vW; uniform vec2 uOrigin; uniform float uSteps[3]; uniform int uLevels; uniform vec4 uColors[3]; out vec4 outColor;
 ${FOG_FS}
