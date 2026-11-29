@@ -200,7 +200,24 @@ const FOURCC: Record<string, BlockFormat> = {
   DXT1: "bc1", DXT2: "bc2", DXT3: "bc2", DXT4: "bc3", DXT5: "bc3", ATI1: "bc4", BC4U: "bc4", ATI2: "bc5", BC5U: "bc5",
 };
 
-function decodeDds(b: Uint8Array): DecodedImage {
+/**
+ * How many images (slices) a DDS file holds: a DX10 file's array size, times 6 for a cube map; 1 for any other.
+ * Slice k of a cube is its face (+x, -x, +y, -y, +z, -z), the cubes one after the other, each slice with all its mips.
+ */
+export function ddsSliceCount(b: Uint8Array): number {
+  if (b.length < 148 || magic(b) !== "DDS " || String.fromCharCode(b[84], b[85], b[86], b[87]) !== "DX10") return 1;
+  const size = Math.max(1, u32(b, 140)), cube = (u32(b, 136) & 4) !== 0;
+  return size * (cube ? 6 : 1);
+}
+
+/** Slice `slice` of a DDS file (ddsSliceCount) as an image; decodeImage reads slice 0. */
+export function decodeDdsSlice(b: Uint8Array, slice: number): DecodedImage {
+  if (magic(b) !== "DDS ") throw new Error("not a DDS file");
+  if (!Number.isInteger(slice) || slice < 0 || slice >= ddsSliceCount(b)) throw new Error(`DDS has ${ddsSliceCount(b)} images, not a ${slice + 1}th`);
+  return decodeDds(b, slice);
+}
+
+function decodeDds(b: Uint8Array, slice = 0): DecodedImage {
   const height = u32(b, 12), width = u32(b, 16);
   checkSize(width, height);
   const mipCount = Math.min(Math.max(1, u32(b, 28)), 16);
@@ -235,7 +252,10 @@ function decodeDds(b: Uint8Array): DecodedImage {
     kind === "rgba" || kind === "bgra" ? w * h * 4 : kind === "masks" ? w * h * (bpp >> 3) : blockDataSize(kind, w, h);
 
   const levels: { offset: number; width: number; height: number }[] = [];
-  let o = dataAt;
+  // Each slice holds its whole mip chain; slice k starts after k of them.
+  let chain = 0;
+  for (let i = 0; i < mipCount; i++) chain += levelSize(Math.max(1, width >> i), Math.max(1, height >> i));
+  let o = dataAt + slice * chain;
   for (let i = 0; i < mipCount; i++) {
     const w = Math.max(1, width >> i), h = Math.max(1, height >> i);
     const size = levelSize(w, h);

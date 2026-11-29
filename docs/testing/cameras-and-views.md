@@ -39,6 +39,18 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   (0.5 px rms): `node scripts/app-drive.mjs … --terrain --camera "x=CX,y=CY-298,distance=2738,pitch=57.2,yaw=-90,fov=41.06"`
   (CX, CY the map's centre); Studio's picture with that camera fits back to the same numbers. For another camera of
   angle 304 and field of view 70 the numbers scale with its distance d (target `y - 0.0993 d`, distance `0.9127 d`).
+  **Other angles of attack** (branch feat-hd-water-cube, 2026-11-29, HD, slot 2, `--renderer gpu`; `tests/fixtures/we-specs/
+  make-camera-checker.mjs`: flat dry Lordaeron ground in 512-unit cells of Ldrt and Lgrs, `--compare-ready`, `--look
+  center,1200,A`): Studio's four camera values were moved until its 8-pixel-blurred picture differed least from the
+  editor's (mean absolute difference of the blurred pictures, 5.7 at the known 304 fit): 270 gave target `y - 0.1822 d`,
+  distance 0.9739 d, pitch 89.95, fov 41.19 (8.4: the grass fringe differs most there); 320 `0.0763`, 0.9317, 40.83, 40.21
+  (5.4); 340 `0.0628`, 0.9391, 20.37, 39.90 (5.0); 340 at distance 2400 gave 0.0622 and 0.9417 (the numbers do scale with d;
+  21 over its far third, sky and map edge). `we-camera.mjs` FITS holds these rows and blends between them by the angle
+  (`we:` now takes 270 to 340): held out, 330 gave 5.3, 290 8.2 and 280 at distance 800 8.5. **No pinhole camera explains
+  them**: with the eye at the distance along the axis and any focal length, principal row, eye height, pitch offset or
+  axis tilt, the four fits stayed 9 to 48 px off (the editor's off-centre view, target near row 325 at 304 but near row
+  205 straight down). The cell edges' world positions: a tile's texture edge lies half a cell (-64) west and south of the
+  corner's own position, in the editor and Studio alike.
   The editor puts the target above the middle of the view (an off-centre projection, at 0.385 of the height), which
   a centred camera matches only at this aspect.
 
@@ -103,8 +115,13 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   stands 37 px over the unit's ground point, above a fixed item (rat6, `make-random-group-input.mjs ... item`) 23 to 24; its
   height differs with the drawn model (a flying creep carries it far higher). Studio (branch feat-water-marks-creeps,
   2026-11-29): the mark now goes above every cycled line (before: random objects' lines only); `QUESTION_LIFT` unit 62 gives
-  34 px (37 in the editor), item 53 gives 23 (90 gave 35; the old 1 to 7 px were another camera). Studio's mark is white
-  where the editor's is red (HD, the placed random object's team colour or its texture: not looked into).
+  34 px (37 in the editor), item 53 gives 23 (90 gave 35; the old 1 to 7 px were another camera). Studio's mark was white
+  where the editor's is red: **the mark is the owner's team colour** (branch feat-hd-water-cube, 2026-11-29, HD and SD,
+  `random-group.w3m` with the group unit owned by Player 1 and by Player 3, Cycle Next: red and teal; a random-level
+  creep, randomType 0, owned by Player 3 is drawn as a dragon under a teal mark, where Studio draws the mark alone). The
+  model's texture is plain white with no team layer, so Studio multiplies it by the owner's colour (objects.ts
+  `questionPaint`, the batch's paint as a unit's Tinting Color): the mark's pixels 201, 32, 14 against the editor's 215, 55,
+  52 for Player 1, 6, 218, 172 against 62, 208, 178 for Player 3 (the editor's lighter, less saturated). Neutral owners aren't looked at.
 
 - **Applying a camera object**: `--key m` (camera layer), `--click 1396,177` (the first camera in the palette's list,
   13 px per row), `--click 1476,119` (View Selected Camera). Three runs gave the same picture. `--look` does this:
