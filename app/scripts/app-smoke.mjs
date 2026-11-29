@@ -1178,6 +1178,27 @@ async function atmosphereTools(page, found) {
   const badStyle = await tool("set_sky", { fogStyle: "6" }).then(() => "not refused", (e) => e.message);
   if (!/Choices: .*5 = New Exponential 2/.test(badStyle)) fail(`set_sky fogStyle 6 wasn't refused with the six styles: ${badStyle}`);
 
+  // The sky model is the map's own: war3mapExtra.txt's SkyModel (Map Properties > Prefs > Sky Display), one edit, undone
+  // in one step; with a fog change in the same call it is one edit of both files.
+  {
+    const extraFile = join(root, "map", "war3mapExtra.txt");
+    const extraText = () => (existsSync(extraFile) ? readMapFile(extraFile, "utf8") : "");
+    const n1 = await edits();
+    const reply = await tool("set_sky", { sky: "Felwood Sky", fogEnd: 6500 }).catch((e) => { fail(`set_sky sky: ${e.message}`); return ""; });
+    if (!/SkyModel/.test(reply)) fail(`set_sky sky: the reply doesn't list the sky model: ${reply}`);
+    if (await edits() !== n1 + 1) fail("set_sky with a sky and a fog change wasn't one edit");
+    await tool("save_project");
+    if (!/^SkyModel=2$/m.test(extraText())) fail(`war3mapExtra.txt after set_sky sky: ${lit(extraText())}`);
+    if (read("war3map.w3i.json").fog.end !== 6500) fail("set_sky sky with fogEnd didn't change the w3i too");
+    await tool("undo_last_edit");
+    await tool("save_project");
+    if (/SkyModel/.test(extraText())) fail(`one undo didn't take SkyModel back: ${lit(extraText())}`);
+    // "none" with no SkyModel there is no change, and no edit.
+    const n2 = await edits();
+    await tool("set_sky", { sky: "none" }).catch((e) => fail(`set_sky sky none: ${e.message}`));
+    if (await edits() !== n2) fail("set_sky sky none on a map without a SkyModel made an edit");
+  }
+
   // Weather: global, then a region's.
   await tool("set_weather", { effect: "RAlr" });
   await tool("add_region", { name: "Storm", left: -512, bottom: -512, right: 512, top: 512 });

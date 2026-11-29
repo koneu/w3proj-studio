@@ -1,6 +1,9 @@
 import { fogOf } from "../../lib/model/fog";
 import { namedTerrainFog } from "../../lib/formats/terrainfog";
 import { ambientSound, WeatherSound, type AmbientSound } from "./weathersound";
+import { MAP_EXTRA_PATH, readProjectMapExtra, type MapExtra } from "../../lib/formats/mapextra";
+import { mapFixedHour, mapSkyPath } from "./mapprefs";
+import type { SkyChoice } from "../../lib/terrain/skies";
 import { GAME_LIGHT_FILL, toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
 import { watchContextLoss } from "../../lib/model/contextloss";
@@ -2205,7 +2208,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The running cycle's hour (setting terrain.lighting.dayNightCycle); the stored hour stays as the user set it. */
         let cycleHour = lightHour();
         const cycleOn = () => w3.settings.get<boolean>("terrain.lighting.dayNightCycle", false) === true;
-        const lightHourNow = () => (cycleOn() ? cycleHour : lightHour());
+        /** The map's own preferences (war3mapExtra.txt: sky model, time of day), as last read; none until then. They go
+         *  before the view's own sky and hour: a map that names them is shown so (Use Editor Preference leaves them). */
+        let mapExtra: MapExtra = {};
+        /** The hour the map fixes (Prefs > Time of Day), else the cycle's or the chosen one. */
+        const lightHourNow = () => mapFixedHour(mapExtra) ?? (cycleOn() ? cycleHour : lightHour());
         const lightBox = h("input", { type: "checkbox", checked: lightOn(), onchange: () => { void w3.settings.set("terrain.lighting.enabled", lightBox.checked); keysToMap(); } });
         const lightSelect = h("select", { onchange: () => { void w3.settings.set("terrain.lighting.hour", Number(lightSelect.value)); keysToMap(); } },
           ...Array.from({ length: 24 }, (_, hr) => h("option", { value: String(hr), selected: lightHour() === hr }, `${hr}:00`)));
@@ -2246,7 +2253,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           lightBox.checked = on;
           lightBox.disabled = gameViewOn() || !!preview;
           lightSelect.value = String(Math.floor(hour));
-          lightSelect.disabled = !on || cycleOn() || !!preview;
+          const fixed = mapFixedHour(mapExtra) !== null;
+          lightSelect.disabled = !on || cycleOn() || !!preview || fixed;
+          lightSelect.title = fixed ? "Time of day: fixed by the map (Map Properties > Prefs)" : "Time of day";
           renderer.gameView = on;
           // The game's own lighting models light HD's real shadows more than a map's own do (tone.ts GAME_LIGHT_FILL).
           const filled = (l: SceneLight | null, own: boolean | undefined): SceneLight | null => (l && !own ? { ...l, fill: GAME_LIGHT_FILL } : l);
@@ -2288,20 +2297,46 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         renderer.showFog = w3.settings.get<boolean>("terrain.fog", false) === true;
         /** The game's skies, for the view: a map doesn't keep one, the World Editor has it as a preference. */
         const skySelect = h("select", { title: "The sky in this view. It isn't part of the map", onchange: () => { void w3.settings.set("terrain.sky", skySelect.value); keysToMap(); } }, h("option", { value: "" }, "No sky"));
+        /** The game's sky list (war3mapExtra.txt's SkyModel is a number of it); empty until read. */
+        let skies: SkyChoice[] = [];
+        let skySeq = 0;
         const showSkyChoice = async () => {
-          const path = w3.settings.get<string>("terrain.sky", "") ?? "";
+          // The map's sky (Prefs > Sky Display) wins over the view's own choice, which the box then can't change.
+          const fromMap = mapSkyPath(mapExtra, skies);
+          const path = fromMap ?? w3.settings.get<string>("terrain.sky", "") ?? "";
           skySelect.value = path;
+          skySelect.disabled = fromMap !== null;
+          skySelect.title = fromMap !== null ? "The sky in this view: the map's (Map Properties > Prefs > Sky Display)" : "The sky in this view. It isn't part of the map";
+          const mine = ++skySeq;
           if (!path) { renderer.sky = null; redraw(); return; }
           const { batches, failed } = await loader.loadModels("sky", [{ path: path.replace(/\.mdl$/i, ".mdx"), replaceable: {}, instances: [{ world: new Float32Array(16), team: 0 } as unknown as ObjectInstance] }]);
+          // Another sky was asked for while this one loaded, or the view closed.
+          if (mine !== skySeq || disposed) return;
           if (failed.length) { void w3.window.showWarning(`The sky didn't load: ${failed[0].error}`); return; }
           const b = bounds(batches[0].gpu.model);
           renderer.sky = { gpu: batches[0].gpu, radius: Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) / 2 };
           redraw();
         };
         Promise.all([w3.game.readText("UI\\WorldEditData.txt"), w3.game.readText("UI\\WorldEditStrings.txt")]).then(([data, strings]) => {
-          skySelect.append(...skyList(data, strings).map((s) => h("option", { value: s.path }, s.name)));
+          skies = skyList(data, strings);
+          skySelect.append(...skies.map((s) => h("option", { value: s.path }, s.name)));
           return showSkyChoice();
         }).catch(() => { /* no list, no sky */ });
+        // The map's preferences: read now and again when war3mapExtra.txt is saved (Map Properties, the AI tools). A file
+        // that's there but can't be read leaves the view's own choices (it says nothing); the newest read wins.
+        let extraSeq = 0;
+        const loadMapExtra = async () => {
+          const mine = ++extraSeq;
+          const now = await readProjectMapExtra((p) => w3.workspace.readText(p)).catch(() => ({} as MapExtra));
+          if (mine !== extraSeq || disposed) return;
+          const before = JSON.stringify([mapExtra.skyModel, mapExtra.timeOfDay]);
+          mapExtra = now;
+          if (JSON.stringify([mapExtra.skyModel, mapExtra.timeOfDay]) === before) return;
+          void showSkyChoice();
+          applyLight();
+        };
+        void loadMapExtra();
+        const stopExtraSaves = w3.workspace.onDidSave((path) => { if (path.toLowerCase() === MAP_EXTRA_PATH.toLowerCase()) void viewWork.track(loadMapExtra()); });
         void loadBorder();
         /** The map's weather as last shown, so that only a change starts it over. */
         let weatherShown = "";
@@ -7590,6 +7625,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             minimapSeq++;
             stopWeatherWatch.dispose();
             stopWeatherSaves.dispose();
+            stopExtraSaves.dispose();
             stopShadows();
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
