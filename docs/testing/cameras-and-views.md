@@ -115,8 +115,13 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   stands 37 px over the unit's ground point, above a fixed item (rat6, `make-random-group-input.mjs ... item`) 23 to 24; its
   height differs with the drawn model (a flying creep carries it far higher). Studio (branch feat-water-marks-creeps,
   2026-11-29): the mark now goes above every cycled line (before: random objects' lines only); `QUESTION_LIFT` unit 62 gives
-  34 px (37 in the editor), item 53 gives 23 (90 gave 35; the old 1 to 7 px were another camera). Studio's mark is white
-  where the editor's is red (HD, the placed random object's team colour or its texture: not looked into).
+  34 px (37 in the editor), item 53 gives 23 (90 gave 35; the old 1 to 7 px were another camera). Studio's mark was white
+  where the editor's is red: **the mark is the owner's team colour** (branch feat-hd-water-cube, 2026-11-29, HD and SD,
+  `random-group.w3m` with the group unit owned by Player 1 and by Player 3, Cycle Next: red and teal; a random-level
+  creep, randomType 0, owned by Player 3 is drawn as a dragon under a teal mark, where Studio draws the mark alone). The
+  model's texture is plain white with no team layer, so Studio multiplies it by the owner's colour (objects.ts
+  `questionPaint`, the batch's paint as a unit's Tinting Color): the mark's pixels 201, 32, 14 against the editor's 215, 55,
+  52 for Player 1, 6, 218, 172 against 62, 208, 178 for Player 3 (the editor's lighter, less saturated). Neutral owners aren't looked at.
 
 - **Applying a camera object**: `--key m` (camera layer), `--click 1396,177` (the first camera in the palette's list,
   13 px per row), `--click 1476,119` (View Selected Camera). Three runs gave the same picture. `--look` does this:

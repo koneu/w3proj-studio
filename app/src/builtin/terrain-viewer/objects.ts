@@ -12,7 +12,7 @@ import { createTexture, drawnTextures } from "../../lib/model/gltexture";
 import { placeholderImage, placeholderModel } from "../../lib/model/placeholder";
 import { worldSphere } from "../../lib/model/frustum";
 import { skinTextures } from "../../lib/model/replaceable";
-import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standClock, type Mat4 } from "../../lib/model/renderer";
+import { bounds, hdSlots, mat4, ModelGpu, poseNodes, standClock, TEAM_COLORS, type Mat4 } from "../../lib/model/renderer";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { artValue, reforgedArt } from "../../lib/objects/artset";
 import { SKIN_KINDS, SkinIds } from "../../lib/objects/skinids";
@@ -160,6 +160,18 @@ export function paintOf(skin: Pick<Skin, "red" | "green" | "blue"> & { varColors
 
 /** Random unit, building and item (war3mapUnits.doo) and the object kind each is placed as. */
 export const RANDOM_KINDS: readonly (readonly [string, string])[] = [["uDNR", "w3u"], ["bDNR", "w3u"], ["iDNR", "w3t"]];
+/**
+ * The colour of a random object's question mark: its owner's team colour. The editor's mark is the owner's colour, SD
+ * and HD alike (we-drive, 2026-11-29, random-group.w3m's group unit owned by Player 1 and by Player 3 under Cycle
+ * Random Groups - Next: red, teal), the model's own texture being plain white; the model has no team colour layer to
+ * show it, so the colour multiplies the texture (the batch's `paint`, as a unit's Tinting Color does). Undefined for an
+ * owner without a team colour (neutral players: not looked at).
+ */
+export function questionPaint(team: number): [number, number, number] | undefined {
+  const c = Number.isInteger(team) ? TEAM_COLORS[team]?.[1] : undefined;
+  return c ? [c[0] / 255, c[1] / 255, c[2] / 255] : undefined;
+}
+
 /** How far above a concrete model drawn for a random object its question mark floats (units and buildings, items). The
  *  mark is above every cycled line, a plain footman's too. The editor's pictures (we-drive 2026-11-29,
  *  random-group-special.w3m and make-random-group-input.mjs ... item, Cycle Random Groups - Next with auto cycle off, the
@@ -908,7 +920,8 @@ export class ObjectLoader {
       const more = looksOf?.(p, skin).filter((l) => !skin.animProps?.includes(l)) ?? [];
       const props = more.length ? [...(skin.animProps ?? []), ...more] : skin.animProps;
       const own = texturesOf?.(p, skin);
-      const paint = paintOf(skin, p.variation);
+      // A random object's own model is its question mark: in its owner's colour (questionPaint).
+      const paint = paintOf(skin, p.variation) ?? (other === undefined && RANDOM_KINDS.some(([id]) => id === p.id) ? questionPaint(teamOf(p)) : undefined);
       const key = `${path}|${reforgedModelPath(skin, p.variation) ?? ""}|${own ? `=${own.key}` : skin.texFile}|${props ?? ""}|${paint ?? ""}`;
       let entry = byModel.get(key);
       if (!entry) {
@@ -927,10 +940,11 @@ export class ObjectLoader {
       // A random object drawn as a concrete one (Cycle Random Groups): the question mark stays above it, not picked.
       const mark = other !== undefined && questionAbove?.(p) ? skinFor(p.id) : undefined;
       if (mark) {
-        const qPath = modelPath(mark, 0), qKey = `${qPath}|${reforgedModelPath(mark, 0) ?? ""}|${mark.texFile}|${mark.animProps ?? ""}|`;
+        const qPath = modelPath(mark, 0), qPaint = questionPaint(teamOf(p));
+        const qKey = `${qPath}|${reforgedModelPath(mark, 0) ?? ""}|${mark.texFile}|${mark.animProps ?? ""}|${qPaint ?? ""}`;
         let q = byModel.get(qKey);
         if (!q) {
-          q = { req: { path: qPath, plain: plainModelPath(mark), ...reforgedRequest(mark, 0), replaceable: skinTextures(mark), props: mark.animProps, instances: [] }, items: [] };
+          q = { req: { path: qPath, plain: plainModelPath(mark), ...reforgedRequest(mark, 0), replaceable: skinTextures(mark), props: mark.animProps, instances: [], ...(qPaint ? { paint: qPaint } : {}) }, items: [] };
           byModel.set(qKey, q);
         }
         q.req.instances.push({ world: placement({ ...p, scale: [1, 1, 1], angle: 0 }, mark.modelScale, (z ?? p.position[2]) + QUESTION_LIFT[skin.kind === "w3t" ? "item" : "unit"]), team: teamOf(p) });

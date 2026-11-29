@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { drawsParticles, ObjectLoader, type Placed, QUESTION_LIFT, type Skin } from "./objects";
+import { TEAM_COLORS } from "../../lib/model/renderer";
 import type { ParticleEmitter2, RibbonEmitter } from "../../lib/model/mdx";
 import { unitLooks, unitSwims } from "./objheights";
 import { standClock } from "../../lib/model/renderer";
@@ -167,4 +168,30 @@ test("the question mark floats QUESTION_LIFT above a unit's and above an item's 
     assert.equal(mark.world[14] - body.world[14], QUESTION_LIFT[kind === "w3t" ? "item" : "unit"], kind);
   }
   assert.notEqual(QUESTION_LIFT.item, QUESTION_LIFT.unit);
+});
+
+test("the question mark is in its owner's team colour (the editor's red for Player 1, teal for Player 3), also alone as a random object's stand-in", async () => {
+  const model = mdxOfSequences([["Stand", 0, 1000]]);
+  const questionSkin: Skin = { ...nagaSkin, kind: "w3u", file: "Objects\\RandomObject\\RandomObject", moveType: undefined };
+  const skins = new Map([["nmyr", nagaSkin], ["uDNR", questionSkin]]);
+  const random: Placed = { id: "uDNR", variation: 0, position: [64, 32, 10], angle: 0, scale: [1, 1, 1] };
+  const paintOfMark = async (team: number, options: Record<string, unknown>) => {
+    const loader = new ObjectLoader(fakeGl(), () => Promise.resolve(model), () => {});
+    const out = await loader.load("units", [random], skins, () => team, { heightOf: () => 10, ...options });
+    // The mark is the instance nobody can pick.
+    return out.batches.find((b) => b.instances.some((i) => !i.pick) || (!options.shownAs && b.instances.length))?.paint;
+  };
+  const teamColour = (team: number) => TEAM_COLORS[team][1].map((v) => v / 255);
+  assert.deepEqual(teamColour(0), [1, 3 / 255, 3 / 255], "Player 1's colour");
+  assert.notDeepEqual(teamColour(0), teamColour(2), "another owner, another colour");
+  assert.equal(await paintOfMark(40, {}), undefined, "an owner without a team colour keeps the plain model");
+  for (const team of [0, 2]) {
+    assert.deepEqual(await paintOfMark(team, { shownAs: () => "nmyr", questionAbove: () => true }), teamColour(team), `the mark above a cycled line, owner ${team}`);
+    assert.deepEqual(await paintOfMark(team, {}), teamColour(team), `the stand-in alone, owner ${team}`);
+  }
+  // Control: the concrete model under the mark isn't painted.
+  const loader = new ObjectLoader(fakeGl(), () => Promise.resolve(model), () => {});
+  const out = await loader.load("units", [random], skins, () => 0, { shownAs: () => "nmyr", questionAbove: () => true, heightOf: () => 10 });
+  const body = out.batches.find((b) => b.instances.some((i) => i.pick));
+  assert.equal(body?.paint, undefined);
 });
