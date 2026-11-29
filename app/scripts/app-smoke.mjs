@@ -1904,8 +1904,14 @@ async function heightKit(page, name) {
       await settled(page);
     },
     tab: async (label) => {
-      await page.evaluate(`[...document.querySelectorAll(".terrain-tab")].find((b) => b.textContent === ${lit(label)}).click()`);
-      await until(`the ${label} tab`, () => page.evaluate(`document.querySelector(".terrain-tab.on")?.textContent === ${lit(label)}`), 5000);
+      // Clicked again until it is the open tab: right after the editor (re)opens, its tab bar can still be rebuilt and a
+      // click on the old one is lost or throws (seen under load in areaReplaceCt0).
+      await until(`the ${label} tab`, () => page.evaluate(`(() => {
+        const on = () => document.querySelector(".terrain-tab.on")?.textContent === ${lit(label)};
+        if (on()) return true;
+        try { [...document.querySelectorAll(".terrain-tab")].find((b) => b.textContent === ${lit(label)})?.click(); } catch { return false; }
+        return on();
+      })()`), 10000);
       await settled(page);
     },
     focusMap: () => page.evaluate(`document.querySelector(".model-stage canvas").focus()`),
