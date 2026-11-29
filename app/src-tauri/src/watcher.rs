@@ -43,9 +43,6 @@ impl Debounce {
         self.first.get_or_insert(now);
         self.last = Some(now);
     }
-    pub fn pending(&self) -> bool {
-        self.last.is_some()
-    }
     /// How long until the report is due (None: nothing waits).
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         let (first, last) = (self.first?, self.last?);
@@ -145,13 +142,13 @@ mod tests {
         let t0 = Instant::now();
         let ms = Duration::from_millis;
         let mut d = Debounce::new(ms(250), ms(2000));
-        assert!(!d.pending() && d.wait(t0).is_none() && !d.take(t0));
+        assert!(d.wait(t0).is_none() && !d.take(t0));
         d.note(t0);
         d.note(t0 + ms(100));
         assert!(!d.take(t0 + ms(300)), "100 + 250 not reached");
         assert!(d.take(t0 + ms(350)));
         assert!(!d.take(t0 + ms(400)), "once");
-        assert!(!d.pending());
+        assert!(d.wait(t0 + ms(400)).is_none());
     }
 
     #[test]
