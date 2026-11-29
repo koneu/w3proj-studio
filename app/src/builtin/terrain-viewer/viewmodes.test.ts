@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { WHEEL_ZOOM } from "./wheelzoom";
-import { ACQUIRE_RGB, acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, CAMERA_COMMANDS, CAMERA_STEPS, cameraBoundsCorners, cameraMoveOf, DROP_RING, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lineAlong, dropRings, lightRings, nextTerrainLook, pathingSwitch, shownView, subterrainOutline, type ViewSet } from "./viewmodes";
+import { ACQUIRE_RGB, acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, CAMERA_COMMANDS, CAMERA_STEPS, cameraBoundsCorners, cameraMoveOf, DROP_RING, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lineAlong, dropRings, LIGHT_DISC_RADIUS, lightDisc, lightRings, nextTerrainLook, pathingSwitch, shownView, subterrainOutline, type ViewSet } from "./viewmodes";
 import { HELD_COMMANDS, KEY_COMMANDS, runsAsCommand, selectionEditOf } from "./selectionkeys";
 import { commandsFor, defaultBindings, eventChord, keyLabel, primaryKey } from "../../lib/keybindings";
 import { repoPath } from "../../lib/testhelpers/testutil";
@@ -228,6 +228,40 @@ test("lightRings: as far as the World Editor's Light Ranges ring reaches, by the
   assert.deepEqual(lightRings(at0, [0, 0, 0], light(white, 1.5), "sd"), []);
   assert.equal(lightRings(at0, [0, 0, 0], light(white, 1.5), "hd").length, 1);
   assert.deepEqual(lightRings(at0, [0, 0, 0], light(white, 1.5), "hd"), lightRings(at0, [0, 0, 0], light(white, 1.5)));
+});
+
+test("lightDisc: the editor's fixed green disc at the light's height, whatever its brightness", () => {
+  const at0 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  // Placed at (1000, 500, 20), the light 50 up in the model: the disc stands at 70, 48 across, green, a disc.
+  const world = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1000, 500, 20, 1];
+  assert.deepEqual(lightDisc(world, [0, 0, 50]), [{ x: 1000, y: 500, z: 70, r: LIGHT_DISC_RADIUS, rgb: [0, 255, 0], filled: true }]);
+  assert.equal(LIGHT_DISC_RADIUS, 48);
+  // The size of the object turns the light's height, not the disc's size.
+  const big = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1];
+  assert.equal(lightDisc(big, [0, 0, 50])[0].z, 100);
+  assert.equal(lightDisc(big, [0, 0, 50])[0].r, 48);
+  assert.deepEqual(lightDisc(at0, [0, 0, 0], "sd"), []);
+  assert.deepEqual(lightDisc([NaN, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], [0, 0, 0]), []);
+});
+
+test("lightRings: a ring follows its light's intensity track at the moment it is drawn, the mean without one", () => {
+  const at0 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  // Intensity 0.5 at 0 ms, 2.5 at 1000 ms, linear (interp 1), in a sequence of 0 to 1000.
+  const light = { color: [1, 1, 1], intensity: 0.5, intensityTrack: { interp: 1 as const, globalSeq: -1, times: new Uint32Array([0, 1000]), values: new Float32Array([0.5, 2.5]), size: 1 } };
+  const at = (frame: number) => ({ clock: { frame, seqStart: 0, seqEnd: 1000, time: frame }, globalSeqs: [] as number[] });
+  const radius = (frame?: number) => lightRings(at0, [0, 0, 0], light, "hd", frame === undefined ? undefined : at(frame))[0].r;
+  const dim = radius(0), mid = radius(500), bright = radius(1000);
+  assert.ok(dim < mid && mid < bright, `${dim} ${mid} ${bright}`);
+  // The same brightness as a steady light of that value (the editor's own measured radius).
+  const steady = (intensity: number) => lightRings(at0, [0, 0, 0], { color: [1, 1, 1], intensity })[0].r;
+  assert.equal(dim, steady(0.5));
+  assert.equal(mid, steady(1.5));
+  assert.equal(bright, steady(2.5));
+  // Not asked for a moment, it is the mean (1.5), as before.
+  assert.equal(radius(), steady(1.5));
+  // A track without times (a bare mean) stays the mean at any moment.
+  const bare = { color: [1, 1, 1], intensity: 0, intensityTrack: { values: new Float32Array([0.5, 2.5]), size: 1 } };
+  assert.equal(lightRings(at0, [0, 0, 0], bare, "hd", at(0))[0].r, steady(1.5));
 });
 
 test("View and camera keys the webview calls Unidentified (WebKitGTK) go by the physical key (lib/keys.ts)", () => {

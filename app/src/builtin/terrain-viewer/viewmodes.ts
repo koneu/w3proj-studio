@@ -5,6 +5,8 @@
 
 import type { GridSize } from "./viewcmds";
 import { WHEEL_ZOOM } from "./wheelzoom";
+import { sample, type Clock } from "../../lib/model/renderer";
+import type { Track } from "../../lib/model/mdx";
 
 export type TerrainLook = "textured" | "wireframe" | "hidden";
 export const TERRAIN_LOOKS: readonly TerrainLook[] = ["textured", "wireframe", "hidden"];
@@ -152,16 +154,22 @@ export function groundLayersDrawn(shown: Pick<ViewSet, GroundLayer>, activeGroup
 
 // ---- light ranges ------------------------------------------------------------------------------
 
-/** A circle on the ground: centre, radius, colour 0–255. */
-export interface RangeRing { x: number; y: number; r: number; rgb: [number, number, number] }
+/** A circle on the ground: centre, radius, colour 0–255. With `z` it stands at that height instead of following the
+ *  ground, `filled` is a disc instead of a line. */
+export interface RangeRing { x: number; y: number; r: number; rgb: [number, number, number]; z?: number; filled?: boolean }
 
 /** What lightRings needs of a model's light (lib/model/mdx.ts ModelLight). */
 export interface RangeLight {
   color: readonly number[];
   intensity: number;
   colorTrack?: { values: ArrayLike<number>; size: number };
-  intensityTrack?: { values: ArrayLike<number>; size: number };
+  /** With a model's Track (times and all) the ring can pulse (LightPulse); a bare one is taken as its mean. */
+  intensityTrack?: { values: ArrayLike<number>; size: number } & Partial<Pick<Track, "times" | "globalSeq" | "interp" | "inTan" | "outTan">>;
 }
+
+/** The moment of the light's model animation a pulsing ring is drawn at: its Stand sequence's clock and the model's
+ *  global sequence lengths (lib/model/renderer.ts sample). */
+export interface LightPulse { clock: Clock; globalSeqs: number[] }
 
 /** The mean of a track's keys, component `k` of `size`; null without keys. */
 function keyMean(track: { values: ArrayLike<number>; size: number } | undefined, k: number): number | null {
@@ -172,10 +180,17 @@ function keyMean(track: { values: ArrayLike<number>; size: number } | undefined,
   return n > 0 && Number.isFinite(sum) ? sum / n : null;
 }
 
-/** A light's colour (as stored, 0–1 each) and intensity, the mean of their keys when they're animated. */
-function lightLook(light: RangeLight): { color: [number, number, number]; intensity: number } {
+/** A light's colour (as stored, 0–1 each) and intensity, the mean of their keys when they're animated; with `pulse`
+ *  the intensity at that moment of its track (the ring follows the light's brightness as it flickers). */
+function lightLook(light: RangeLight, pulse?: LightPulse): { color: [number, number, number]; intensity: number } {
   const color = [0, 1, 2].map((k) => keyMean(light.colorTrack?.size === 3 ? light.colorTrack : undefined, k) ?? light.color[k] ?? 1) as [number, number, number];
-  return { color, intensity: keyMean(light.intensityTrack, 0) ?? light.intensity };
+  const mean = keyMean(light.intensityTrack, 0) ?? light.intensity;
+  const track = light.intensityTrack;
+  if (pulse && track?.times && track.times.length > 0 && track.size === 1) {
+    const [v] = sample(track as Track, pulse.clock, pulse.globalSeqs, [mean]);
+    if (Number.isFinite(v)) return { color, intensity: v };
+  }
+  return { color, intensity: mean };
 }
 
 /**
@@ -197,9 +212,32 @@ export function lightRangeRadius(brightness: number): number {
 /** A light's brightness for its Light Ranges ring: intensity times the colour's length (white of 1 is √3, pure red,
  *  green or blue 1: those three drew the same ring, white one √3 times as bright, grey 0.5 at 3 the same as white at
  *  1.5). */
-export function lightBrightness(light: RangeLight): number {
-  const { color, intensity } = lightLook(light);
+export function lightBrightness(light: RangeLight, pulse?: LightPulse): number {
+  const { color, intensity } = lightLook(light, pulse);
   return intensity * Math.hypot(...color);
+}
+
+/** Where a light is in the world: its pivot in the model through the object's `world` matrix (column-major 4×4). */
+function lightPoint(world: ArrayLike<number>, pivot: readonly number[]): [number, number, number] {
+  const [px, py, pz] = [pivot[0] ?? 0, pivot[1] ?? 0, pivot[2] ?? 0];
+  return [
+    world[0] * px + world[4] * py + world[8] * pz + world[12],
+    world[1] * px + world[5] * py + world[9] * pz + world[13],
+    world[2] * px + world[6] * py + world[10] * pz + world[14],
+  ];
+}
+
+/** The fixed disc the World Editor draws at a light besides its ring: green, this far across (measured: about 48). */
+export const LIGHT_DISC_RADIUS = 48;
+export const LIGHT_DISC_RGB: [number, number, number] = [0, 255, 0];
+
+/** The Light Ranges disc of one light: green, at the light's height, whatever its brightness (the ring is lightRings').
+ *  None in SD (the editor drew nothing there) and for a light with no place. */
+export function lightDisc(world: ArrayLike<number>, pivot: readonly number[], graphicsMode = "hd"): RangeRing[] {
+  if (graphicsMode === "sd") return [];
+  const [x, y, z] = lightPoint(world, pivot);
+  if (![x, y, z].every(Number.isFinite)) return [];
+  return [{ x, y, z, r: LIGHT_DISC_RADIUS, rgb: LIGHT_DISC_RGB, filled: true }];
 }
 
 /**
@@ -209,12 +247,10 @@ export function lightBrightness(light: RangeLight): number {
  * read as red, green, blue, as the editor shows it; brightest channel full). None for a light that reaches nowhere,
  * and none in SD (classic graphics, `graphicsMode` "sd"): the editor drew no rings there (light-radius, 2026-11-13).
  */
-export function lightRings(world: ArrayLike<number>, pivot: readonly number[], light: RangeLight, graphicsMode = "hd"): RangeRing[] {
+export function lightRings(world: ArrayLike<number>, pivot: readonly number[], light: RangeLight, graphicsMode = "hd", pulse?: LightPulse): RangeRing[] {
   if (graphicsMode === "sd") return [];
-  const [px, py, pz] = [pivot[0] ?? 0, pivot[1] ?? 0, pivot[2] ?? 0];
-  const x = world[0] * px + world[4] * py + world[8] * pz + world[12];
-  const y = world[1] * px + world[5] * py + world[9] * pz + world[13];
-  const r = lightRangeRadius(lightBrightness(light));
+  const [x, y] = lightPoint(world, pivot);
+  const r = lightRangeRadius(lightBrightness(light, pulse));
   if (!(r > 0) || !Number.isFinite(x) || !Number.isFinite(y)) return [];
   const { color } = lightLook(light);
   const top = Math.max(...color);

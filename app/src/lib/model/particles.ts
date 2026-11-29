@@ -9,6 +9,7 @@
 // the sprite cell walks through the head interval in the first part of the life and the
 // decay interval in the second. "Tail" particles are streaks along their motion.
 
+import { particleFog, setFog, FOG_FS, FOG_VS, type Fog } from "./fog";
 import { compile, sample, type Clock, type Mat4, type Vec3 } from "./renderer";
 import { PRE2_FLAGS, type Model, type ParticleEmitter2, type RibbonEmitter } from "./mdx";
 
@@ -175,7 +176,8 @@ const VS = `#version 300 es
 in vec3 aPos; in vec2 aUv; in vec4 aColor;
 uniform mat4 uViewProj;
 out vec2 vUv; out vec4 vColor;
-void main() { vUv = aUv; vColor = aColor; gl_Position = uViewProj * vec4(aPos, 1.0); }`;
+${FOG_VS}
+void main() { vUv = aUv; vColor = aColor; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; }`;
 const FS = `#version 300 es
 precision mediump float;
 in vec2 vUv; in vec4 vColor;
@@ -184,10 +186,12 @@ uniform sampler2D uTex; uniform float uAlphaTest;
 // colour that changes nothing (white for modulate, grey for modulate 2x) where it's clear.
 uniform float uNeutral;
 out vec4 outColor;
+${FOG_FS}
 void main() {
   vec4 c = texture(uTex, vUv) * vColor;
   if (c.a < uAlphaTest) discard;
-  outColor = uNeutral > 0.0 ? vec4(mix(vec3(uNeutral), c.rgb, c.a), 1.0) : c;
+  vec4 o = uNeutral > 0.0 ? vec4(mix(vec3(uNeutral), c.rgb, c.a), 1.0) : c;
+  outColor = vec4(fogged(o.rgb), o.a);
 }`;
 
 /** Floats per vertex: position 3, uv 2, colour 4. */
@@ -232,19 +236,20 @@ export class ParticleRenderer {
 
   /** Draws after the scene's opaque geometry (depth test on, depth writes off).
    *  `eye`: the camera position (quads face it); `textures`: the GPU textures of the emitters'
-   *  model (by texture id; null: not loaded yet, drawn white). */
-  draw(viewProj: Mat4, eye: Vec3, items: { particles: ParticleInstance; textures: (WebGLTexture | null)[]; world: Mat4 }[]) {
+   *  model (by texture id; null: not loaded yet, drawn white). `fog`: the map's, over what is drawn (an item with
+   *  `fogged: false` stays clear: a weather whose table row says it isn't fogged). */
+  draw(viewProj: Mat4, eye: Vec3, items: { particles: ParticleInstance; textures: (WebGLTexture | null)[]; world: Mat4; fogged?: boolean }[], fog?: Fog | null) {
     const gl = this.gl;
     // Quads grouped by texture and blend mode.
-    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[] }>();
+    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[]; fogged: boolean }>();
     for (const it of items) {
       for (const s of it.particles.emitters) {
         if (!s.particles.length) continue;
         const e = s.e;
         const tex = it.textures[e.textureId] ?? this.white;
-        const key = `${e.filterMode}|${e.priorityPlane}|${e.textureId}|${it.particles.model.name}`;
+        const key = `${e.filterMode}|${e.priorityPlane}|${e.textureId}|${it.particles.model.name}|${it.fogged !== false}`;
         let g = groups.get(key);
-        if (!g) groups.set(key, (g = { tex, filter: e.filterMode, prio: e.priorityPlane, quads: [] }));
+        if (!g) groups.set(key, (g = { tex, filter: e.filterMode, prio: e.priorityPlane, quads: [], fogged: it.fogged !== false }));
         this.quads(g.quads, s, eye, (e.node.flags & PRE2_FLAGS.modelSpace) !== 0 ? it.world : null);
       }
       for (const s of it.particles.ribbons) {
@@ -256,9 +261,9 @@ export class ParticleRenderer {
         const texId = layer?.textureIds[0] ?? -1;
         const filter = [0, 4, 0, 1, 1, 2, 3][layer?.filterMode ?? 2] ?? 0;
         const prio = mat?.priorityPlane ?? 0;
-        const key = `ribbon|${filter}|${prio}|${texId}|${it.particles.model.name}`;
+        const key = `ribbon|${filter}|${prio}|${texId}|${it.particles.model.name}|${it.fogged !== false}`;
         let g = groups.get(key);
-        if (!g) groups.set(key, (g = { tex: it.textures[texId] ?? this.white, filter, prio, quads: [] }));
+        if (!g) groups.set(key, (g = { tex: it.textures[texId] ?? this.white, filter, prio, quads: [], fogged: it.fogged !== false }));
         ribbonQuads(g.quads, s);
       }
     }
@@ -279,6 +284,7 @@ export class ParticleRenderer {
       this.data.set(g.quads);
       gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, floats), gl.STREAM_DRAW);
       gl.bindTexture(gl.TEXTURE_2D, g.tex);
+      setFog(gl, (name) => gl.getUniformLocation(this.prog, name), particleFog(fog, g.filter, g.fogged));
       gl.uniform1f(gl.getUniformLocation(this.prog, "uAlphaTest"), g.filter === 4 ? 0.75 : 0.003);
       gl.uniform1f(gl.getUniformLocation(this.prog, "uNeutral"), g.filter === 2 ? 1 : g.filter === 3 ? 0.5 : 0);
       switch (g.filter) {
