@@ -128,6 +128,22 @@ test("a new item has the World Editor's level 0 and target acquisition 0, a unit
   assert.equal(blank.targetAcquisition, 0);
 });
 
+test("a freshly placed creep (Neutral Hostile) and a unit of another player have target acquisition -1, as the World Editor saves them", () => {
+  // we-drive 2026-11-29 (tests/we-compare/creep-acquisition.json): the editor's Unit Palette, Neutral Hostile's first creep
+  // and Player 1's peasant, saved: both -1 (Normal). A camp's -2 is not written by placing, so a creep copied from a
+  // camp's (-2) is -1 again, and a placed start location keeps 0.
+  const camp = { ...(newEntry(file("units", 8, 11), "nrdk", [0, 0, 0], 24, "w3u") as unknown as Record<string, unknown>), targetAcquisition: -2 };
+  for (const list of [[], [camp]] as unknown as Placed[][]) {
+    const f = file("units", 8, 11, {}, list);
+    for (const [id, player] of [["nrdk", 24], ["hpea", 0], ["hfoo", 5]] as const) {
+      const u = newEntry(f, id, [64, 0, 0], player, "w3u") as unknown as Record<string, unknown>;
+      assert.equal(u.targetAcquisition, -1, `${id} of player ${player}`);
+      assert.equal(u.player, player);
+    }
+  }
+  assert.equal((newEntry(file("units", 8, 11), "sloc", [0, 0, 0], 0, "w3u") as unknown as Record<string, unknown>).targetAcquisition, 0);
+});
+
 test("a new placed unit has the start gold the World Editor writes: 12500, or the map's Agld Gld1", () => {
   // Real maps: 12500 on every placed unit of the melee maps in smoketest_maps (start locations and items 0); a Tides of
   // Darkness chapter's units the campaign's Agld Gld1 (99000).

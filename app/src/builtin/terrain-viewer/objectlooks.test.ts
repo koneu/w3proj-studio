@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { drawsParticles, ObjectLoader, type Placed, type Skin } from "./objects";
+import { drawsParticles, ObjectLoader, type Placed, QUESTION_LIFT, type Skin } from "./objects";
 import type { ParticleEmitter2, RibbonEmitter } from "../../lib/model/mdx";
 import { unitLooks, unitSwims } from "./objheights";
 import { standClock } from "../../lib/model/renderer";
@@ -152,4 +152,19 @@ test("a random object drawn as a concrete one has the question mark above it, no
   assert.equal(mark.length, 1);
   assert.deepEqual([mark[0].world[12], mark[0].world[13]], [64, 32], "over the same spot");
   assert.ok(mark[0].world[14] > picked[0].world[14] + 50, "above it");
+});
+
+test("the question mark floats QUESTION_LIFT above a unit's and above an item's concrete model, the editor's two heights", async () => {
+  const model = mdxOfSequences([["Stand", 0, 1000]]);
+  const questionSkin = (kind: "w3u" | "w3t"): Skin => ({ ...nagaSkin, kind, file: "Objects\\RandomObject\\RandomObject", moveType: undefined });
+  for (const [kind, random, shown] of [["w3u", "uDNR", "nmyr"], ["w3t", "iDNR", "ratc"]] as const) {
+    const placed: Placed = { id: random, variation: 0, position: [64, 32, 10], angle: 0, scale: [1, 1, 1] };
+    const skins = new Map([[shown, { ...nagaSkin, kind, moveType: undefined }], [random, questionSkin(kind)]]);
+    const loader = new ObjectLoader(fakeGl(), () => Promise.resolve(model), () => {});
+    const out = await loader.load("units", [placed], skins, () => 0, { shownAs: () => shown, questionAbove: () => true, heightOf: () => 10 });
+    const all = out.batches.flatMap((b) => b.instances), body = all.find((i) => i.pick), mark = all.find((i) => !i.pick);
+    assert.ok(body && mark, `${kind}: the model and the mark`);
+    assert.equal(mark.world[14] - body.world[14], QUESTION_LIFT[kind === "w3t" ? "item" : "unit"], kind);
+  }
+  assert.notEqual(QUESTION_LIFT.item, QUESTION_LIFT.unit);
 });

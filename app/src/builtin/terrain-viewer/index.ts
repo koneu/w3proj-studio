@@ -3171,15 +3171,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** Counts the turns of the cycle: a random object is drawn as another member of its pool after each. */
         let cycleStamp = 0;
         /** What a placed object from a random group is drawn as: its line's type, a line that is a random object as one
-         *  of that object's pool (stable until the next turn of the cycle); `random`: with the question mark above. */
-        const cycledDrawn = (p: Placed): { id: string; random: boolean } | undefined => {
+         *  of that object's pool (stable until the next turn of the cycle). The question mark goes above every one of
+         *  them, a plain footman line too (the editor's). */
+        const cycledDrawn = (p: Placed): { id: string } | undefined => {
           const line = groupCycle > 0 ? cycledId(p as Placed & { randomType?: number }, randomGroups, groupCycle - 1) : undefined;
           if (line === undefined) return undefined;
-          if (!isRandomLine(line) || !randomPools) return { id: line, random: false };
+          if (!isRandomLine(line) || !randomPools) return { id: line };
           let pool = poolOf.get(line);
           if (!pool) poolOf.set(line, pool = randomPool(line, randomPools));
           const pick = pickFromPool(pool, `${cycleStamp}|${p.position[0]}|${p.position[1]}|${line}`);
-          return pick === undefined ? { id: line, random: false } : { id: pick, random: true };
+          return { id: pick ?? line };
         };
         const setGroupCycle = (n: number) => { groupCycle = n; cycleStamp++; canvas.dataset.randomLine = String(n); if (cycleLine) cycleLine.el.textContent = cycleText(cycleLine.pl); };
         /** What a placed unit or item is drawn as: a random group's line while cycling, else its skin (the World Editor
@@ -3396,7 +3397,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           specialPlaced.forEach((p, i) => specialTileOf.set(p, rects[i]));
           const look = specialLooks(specialPlaced, rects);
           const [d, u, s, sp] = await Promise.all([loader.load("doodads", doodads, skins, () => 0, { baseOf, shownAs: skinShown }),
-            loader.load("units", units, skins, team, { baseOf, heightOf: (p, skin) => drawnZ(p, skin.moveType, skin), shownAs, questionAbove: (p) => cycledDrawn(p)?.random === true,
+            loader.load("units", units, skins, team, { baseOf, heightOf: (p, skin) => drawnZ(p, skin.moveType, skin), shownAs, questionAbove: (p) => cycledDrawn(p) !== undefined,
               looksOf: (p, skin) => unitLooks(isUprooted(p), swims(p, skin.moveType)) }),
             loader.load("units", startPreviews(units, startRaces, startHidden), skins, team, { placeholders: false }),
             loader.load("specials", specialPlaced, skins, () => 0, { baseOf, placeholders: false, texturesOf: specialLook })]);
