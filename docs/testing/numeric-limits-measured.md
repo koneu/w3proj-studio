@@ -93,6 +93,13 @@ after the letters are gone ("+5", "-", "1.2.3") is 0 (only "+5" and "+7.5" were 
 With the zoom boxes at 0 (Force ... camera zoom unticked), Studio's Map Properties save writes 1250 into each, as the
 editor's (`map-info/save.ts`); pack and unpack keep the 0.
 
+The editor's plain save (Map Properties not opened) keeps a zoom of 0: smoketest_maps' `empty_map_on_newest_world_editor.w3m`,
+`cliff.w3m` and `light_map.w3m`, all saved by editor 7003 (w3i version 39), hold 0, 0, 0 (branch feat/wts-prune-rest,
+2026-11-29, read by `w3proj unpack`). So the terrain editor's own write of war3map.w3i (a start location placed, moved
+or removed, Melee taken off) keeps the 0 as well, as it does: the 1250 comes only from Map Properties' save,
+set_map_text and Map Size. The real-map-save smoke check (cliff.w3m, `realMapSaveRound`) holds it: the terrain save
+changes nothing in war3map.w3i but the start and the ally priorities.
+
 ## Random groups and item tables (Advanced menu)
 
 Advanced (260,41) > Random Groups... (300,77): random-group.w3m's group Three (Footman 34, Knight 33, Rifleman 33); a set's
