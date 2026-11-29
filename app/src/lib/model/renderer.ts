@@ -587,6 +587,9 @@ function boundsOfGeosets(model: Model): Pick<Extent, "min" | "max"> {
   return min[0] <= max[0] ? { min, max } : { min: [-50, -50, 0], max: [50, 50, 100] };
 }
 
+/** How many moments of a sequence the phases past the first are blended from (ModelGpu.posePhases). */
+export const PHASE_BINS = 64;
+
 /** Bytes per instance in an instance buffer: its world matrix, 16 floats, column-major. Element 3 (column 0, row 3),
  *  0 in any placement, carries the instance's phase instead: which of the start moments posePhases posed it stands in
  *  (0 for the first; the shader reads it and puts the 0 back). */
@@ -820,7 +823,9 @@ export class ModelGpu {
    *  the nodes particles follow), and the bones of every other one into rows of their own of the bone texture, where
    *  an instance naming that phase (INSTANCE_BYTES) takes them. So the copies of one model move out of step and are
    *  still one draw. A null clock is a phase no instance names: left as it was. A sequence in which nothing moves
-   *  needs only the first. */
+   *  needs only the first. The other phases' bones come from poses at PHASE_BINS moments of the sequence, made once
+   *  each and blended between (phaseBones): posing every phase anew each frame cost GoldRush's view 7 times the
+   *  posing time. */
   posePhases(clocks: readonly (Clock | null)[]) {
     const first = clocks[0];
     if (this.freed || !first) return;
@@ -838,11 +843,44 @@ export class ModelGpu {
     for (let k = 1; k < clocks.length; k++) {
       const c = clocks[k];
       if (!c) continue;
-      const world = poseNodes(this.model, c), at = k * per;
-      for (const id of this.nodeOrder) this.boneData.set(world[id], at + id * 16);
+      this.phaseBones(c, k * per);
     }
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, rows, 1024, rows * (clocks.length - 1), gl.RGBA, gl.FLOAT, this.boneData.subarray(per, per * clocks.length));
     this.phasesPosed = clocks.length;
+  }
+
+  /** Poses of the sequence at PHASE_BINS moments evenly over it (bin b at seqStart + b × span / PHASE_BINS), each
+   *  the node matrices in nodeOrder: made when first asked for, for the sequence of the last ask. */
+  private bins: { start: number; end: number; poses: (Float32Array | undefined)[] } | null = null;
+  /** Whether a node moves by a global sequence: then a pose depends on more than the sequence's frame (no bins). */
+  private globalNodes: boolean | null = null;
+
+  /** Writes a phase's bone matrices into boneData from `at` on: blended between the two bins around its frame. */
+  private phaseBones(c: Clock, at: number) {
+    const m = this.model, order = this.nodeOrder, span = c.seqEnd - c.seqStart;
+    this.globalNodes ??= m.nodes.some((n) => n && [n.translation, n.rotation, n.scaling].some((t) => t && t.globalSeq >= 0 && t.times.length > 1));
+    if (this.globalNodes || !(span > 0)) {
+      const world = poseNodes(m, c);
+      for (const id of order) this.boneData.set(world[id], at + id * 16);
+      return;
+    }
+    let bins = this.bins;
+    if (!bins || bins.start !== c.seqStart || bins.end !== c.seqEnd) this.bins = bins = { start: c.seqStart, end: c.seqEnd, poses: [] };
+    const bin = (b: number): Float32Array => {
+      let p = bins.poses[b];
+      if (!p) {
+        const world = poseNodes(m, { frame: c.seqStart + (b * span) / PHASE_BINS, seqStart: c.seqStart, seqEnd: c.seqEnd, time: 0 });
+        p = bins.poses[b] = new Float32Array(order.length * 16);
+        order.forEach((id, k) => p!.set(world[id], k * 16));
+      }
+      return p;
+    };
+    const pos = Math.min(Math.max(((c.frame - c.seqStart) / span) * PHASE_BINS, 0), PHASE_BINS), b0 = Math.floor(pos) % PHASE_BINS, f = pos - Math.floor(pos);
+    const a = bin(b0), b = f > 0 ? bin((b0 + 1) % PHASE_BINS) : a, out = this.boneData;
+    for (let k = 0; k < order.length; k++) {
+      const o = at + order[k] * 16, from = k * 16;
+      for (let i = 0; i < 16; i++) out[o + i] = a[from + i] + (b[from + i] - a[from + i]) * f;
+    }
   }
 
   /** How many phases the last pose filled (posePhases): an instance naming one past them stands in the first. */

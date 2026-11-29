@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ModelGpu, poseNodes, type Clock, type InstanceRuns } from "./renderer";
+import { ModelGpu, PHASE_BINS, poseNodes, type Clock, type InstanceRuns } from "./renderer";
 
 /** A WebGL2 context that does nothing and counts the calls made to it, by name, with their arguments. */
 function countingGl() {
@@ -127,4 +127,27 @@ test("a model in which nothing moves is posed once, in a single phase, however m
   const moving = new ModelGpu(countingGl().gl, turning());
   moving.posePhases([at(0), at(250), at(500)]);
   assert.equal(moving.phases, 3);
+});
+
+test("a phase between two of the sequence's bins is the blend of their poses; a node on a global sequence is posed as is", () => {
+  const { gl, calls } = countingGl();
+  const m = turning();
+  const gpu = new ModelGpu(gl, m);
+  const step = 1000 / PHASE_BINS, frame = 5 * step + 0.25 * step;
+  const from = calls.length;
+  gpu.posePhases([at(0), at(frame)]);
+  const row = (calls.slice(from).filter((c) => c.name === "texSubImage2D").at(-1)!.args[8] as Float32Array).subarray(0, 16);
+  const a = poseNodes(m, at(5 * step))[0], b = poseNodes(m, at(6 * step))[0];
+  [...row].forEach((v, i) => assert.ok(Math.abs(v - (a[i] + (b[i] - a[i]) * 0.25)) < 1e-6, `element ${i}`));
+  // Control: the blend is not the exact pose there (the node turns along an arc), so the bins are what was used.
+  const exact = poseNodes(m, at(frame))[0];
+  assert.ok([...row].some((v, i) => Math.abs(v - exact[i]) > 1e-6));
+  // A node turned by a global sequence moves with the clock's time, not the frame: posed exactly.
+  const g = turning() as unknown as { nodes: { rotation: { globalSeq: number } }[]; globalSequences: number[] };
+  g.nodes[0].rotation.globalSeq = 0; g.globalSequences = [1000];
+  const gm = g as unknown as ConstructorParameters<typeof ModelGpu>[1];
+  const gg = countingGl(), ggpu = new ModelGpu(gg.gl, gm);
+  ggpu.posePhases([at(0), at(frame)]);
+  const grow = (gg.named("texSubImage2D").at(-1)!.args[8] as Float32Array).subarray(0, 16);
+  assert.deepEqual([...grow], [...poseNodes(gm, at(frame))[0]]);
 });
