@@ -23,9 +23,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const [cli, game] = process.argv.slice(2, 4).map((p) => (p ? resolve(p) : p));
 // The mode: none, b, c|d|e|f or "far <1..4 distances>"; anything else must not overwrite camps.w3x.
 const args = modeArgs();
-requireValid(args.length === 0 || (args.length === 1 && ["b", "c", "d", "e", "f"].includes(args[0]))
+requireValid(args.length === 0 || (args.length === 1 && ["b", "c", "d", "e", "f", "g"].includes(args[0]))
   || (args[0] === "far" && args.length === 2 && args[1].split(",").length <= 4 && args[1].split(",").every((n) => Number(n) > 0 && Number.isFinite(Number(n)))),
-  "usage: make-camps.mjs <w3proj cli> <game folder> [b | c | d | e | f | far d1[,d2,d3,d4]]");
+  "usage: make-camps.mjs <w3proj cli> <game folder> [b | c | d | e | f | g | far d1[,d2,d3,d4]]");
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
 if (!game) { console.error("usage: make-camps.mjs <w3proj cli> <game folder>"); process.exit(2); }
 const run = (...args) => {
@@ -39,7 +39,7 @@ const chain = [["nmrl", -400, 0], ["nmrl", 0, 0], ["nmrl", 400, 0]];
 const far = args[0] === "far" ? args[1].split(",").map(Number) : null;
 const FAR_SLOTS = [[-1700, 2800], [1700, 2800], [-1700, -2800], [1700, -2800]];
 // [c] camps-c.w3x, [d] camps-d.w3x: the diagonal and chain cases (spacing 1800, nothing of one camp within 832 of another's)
-const m = (id, dx, dy) => [id, dx, dy];
+const m = (id, dx, dy, level) => (level === undefined ? [id, dx, dy] : [id, dx, dy, level]);
 const dg = (d) => [m("nmrl", -d / 2, -d / 2), m("nmrl", d / 2, d / 2)]; // d on both axes
 const dxy = (dx, dy) => [m("nmrl", -dx / 2, -dy / 2), m("nmrl", dx / 2, dy / 2)];
 const SLOTS = [[-1800, 1800], [0, 1800], [1800, 1800], [-1800, 0], [0, 0], [1800, 0], [-1800, -1800], [0, -1800], [1800, -1800]];
@@ -47,6 +47,10 @@ const grid = (cases) => cases.map((c, i) => [...SLOTS[i], c]);
 const xs = (...x) => x.map((v) => m("nmrl", v, 0)); // a row of murlocs at these x, in creation order
 const ys = (...y) => y.map((v) => m("nmrl", 0, v));
 const GRIDS = {
+  // [g] camps-g.w3x: camps by total level, for Export Minimap's creep camp icons (tests/we-compare/minimap-camps.json): 9 (7+1+1), 10, 19, 20, a hero
+  // of level 12 alone, 30, two murlocs written with level 5 (10 if the unit's own level counts, 2 if not)
+  g: grid([[m("nogl", -60, 0), m("nmrl", 60, 0), m("nmrl", 0, 60)], [m("nadr", 0, 0)], [m("nadr", -60, 0), m("nogl", 60, 0), m("nmrl", 0, 60), m("nmrl", 0, -60)],
+    [m("nadr", -40, 0), m("nadr", 40, 0)], [m("Hpal", 0, 0, 12)], [m("nadr", -60, 0), m("nadr", 60, 0), m("nadr", 0, 60)], [m("nmrl", -40, 0, 5), m("nmrl", 40, 0, 5)]]),
   f: grid([dxy(820, 100), dxy(700, 440), dxy(440, 700), dxy(826, 50), dxy(830, 40), dxy(831, 40), dxy(831, 45), dxy(100, 832), dxy(40, 831)]),
   e: grid([xs(-400, 0, 400), xs(-400, 400, 0), xs(0, -400, 400), xs(0, 400, -400), xs(400, -400, 0), xs(400, 0, -400), xs(-400, 0, 400), xs(-400, 0, 400), xs(-400, 0, 400)]),
   c: grid([dg(588), dg(589), dg(600), dg(700), dxy(800, 300), dxy(820, 150), xs(400, -400, 0), xs(0, -400, 400), xs(-400, 400, 0)]),
@@ -75,10 +79,10 @@ try {
   const template = doc.units[0];
   let n = 1;
   for (const [cx, cy, units] of CAMPS) {
-    for (const [id, dx, dy] of units) {
+    for (const [id, dx, dy, level] of units) {
       doc.units.push({
         ...template, id, skinId: id, position: [cx + dx, cy + dy, 0], angle: 0, player: 24,
-        hp: -1, mana: -1, level: 1, gold: 0, targetAcquisition: -1, editorId: n++, trailer: [0, 0],
+        hp: -1, mana: -1, level: level ?? 1, gold: 0, targetAcquisition: -1, editorId: n++, trailer: [0, 0],
       });
     }
   }

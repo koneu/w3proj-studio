@@ -853,7 +853,10 @@ export const PINNED_MINIMAP_PREFS = Object.freeze({ "Show Creep Camps": "false" 
  *  this run opened. */
 export function withEditorPrefs(text, mode, dayNight, keep = false) {
   const misc = setPrefs(text, "Misc", editorPrefs(mode, dayNight, keep));
-  return keep ? misc : clearPrefs(setPrefs(misc, "Minimap", PINNED_MINIMAP_PREFS), "Recent Documents");
+  // [Last Minimap Export] (File, Options as a bit set, Size, Smoothing) is the Export Minimap dialog as the last export left it:
+  // the boxes --export-minimap clicks are measured from the dialog's defaults, which a fresh prefix has (an export with Include Creep
+  // Camp Icons ticked left it ticked, the next run's click unticked it and exported no camps; branch feat/minimap-camps).
+  return keep ? misc : clearPrefs(clearPrefs(setPrefs(misc, "Minimap", PINNED_MINIMAP_PREFS), "Recent Documents"), "Last Minimap Export");
 }
 
 /** Removes every key of one section of an INI-like text (the section's head stays); every other line as it was. */
