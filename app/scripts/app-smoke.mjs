@@ -6901,8 +6901,8 @@ async function cameraEditing(page, found) {
   await settled(page);
   const low = await eyeNow();
   if (!(low.eye - floor < 40 && low.eye - floor > 10)) fail(`40 wheel notches in Free view left the eye ${Math.round(low.eye - floor)} over the ground`);
-  // A turn drag (the right button, the view's default) upward.
-  const turn = (type, y, buttons) => page.evaluate(`(${type === "mousedown" ? 'document.querySelector(".model-stage canvas")' : "window"}).dispatchEvent(new MouseEvent(${lit(type)}, { button: 2, buttons: ${buttons}, bubbles: true, cancelable: true, clientX: ${canvas.x}, clientY: ${y} }))`);
+  // A turn drag (the right button with Ctrl, the World Editor's: Ctrl+Right Button) upward.
+  const turn = (type, y, buttons) => page.evaluate(`(${type === "mousedown" ? 'document.querySelector(".model-stage canvas")' : "window"}).dispatchEvent(new MouseEvent(${lit(type)}, { button: 2, buttons: ${buttons}, ctrlKey: true, bubbles: true, cancelable: true, clientX: ${canvas.x}, clientY: ${y} }))`);
   await turn("mousedown", canvas.y, 2);
   await turn("mousemove", canvas.y - 400, 2);
   await turn("mouseup", canvas.y - 400, 0);
@@ -10905,6 +10905,83 @@ async function gridDefault(page, found) {
     }
   } finally {
     await page.evaluate(`w3.settings.set("terrain.grid.default", ${userGrid === null ? "undefined" : lit(userGrid)}, "user")`);
+    await restoreWindow(page);
+  }
+}
+
+/** The World Editor's camera mouse drags (we-drive 2026-11-29, spec camera-mouse): the right button pans, with Ctrl it
+ *  turns and tilts, with Shift it zooms, with Ctrl+Shift it moves the far clipping (a drag down: farther); the middle
+ *  and left buttons leave the camera. Each is a binding of the Keyboard Shortcuts editor, so one rebound there moves it. */
+async function cameraMouseDrags(page, found) {
+  const fail = (what) => found.push(`camera mouse drags: ${what}`);
+  const k = await heightKit(page, "CameraMouse");
+  try {
+    const cam = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state() ?? null)()`)).camera;
+    const where = await k.hands.where(".model-stage canvas");
+    /** A drag of `dx`, `dy` pixels in four moves (the zoom and the clipping count every move), as page events. */
+    const drag = async (button, mods, dx, dy) => {
+      const at = (i) => `clientX: ${where.x + (dx * i) / 4}, clientY: ${where.y + (dy * i) / 4}`;
+      const ev = (type, i, buttons) => `new MouseEvent(${lit(type)}, { button: ${button}, buttons: ${buttons}, ctrlKey: ${!!mods.ctrl}, shiftKey: ${!!mods.shift}, altKey: ${!!mods.alt}, bubbles: true, cancelable: true, ${at(i)} })`;
+      await page.evaluate(`document.querySelector(".model-stage canvas").dispatchEvent(${ev("mousedown", 0, [1, 4, 2][button])})`);
+      for (let i = 1; i <= 4; i++) await page.evaluate(`window.dispatchEvent(${ev("mousemove", i, [1, 4, 2][button])})`);
+      await page.evaluate(`window.dispatchEvent(${ev("mouseup", 4, 0)})`);
+      await settled(page);
+    };
+    await k.look(0, 0);
+    await k.focusMap();
+    const start = await cam();
+    if (start.farZ !== 50000) fail(`the far clipping is ${start.farZ} when the map opens, not 50000`);
+    const moved = (a, b) => Math.hypot(a.target[0] - b.target[0], a.target[1] - b.target[1]);
+    // The right button pans: 120 px across and 120 down move the target, 1.4748 times as far down as across (the
+    // editor's 170.92 and 252.08), and leave the angles, the distance and the clipping.
+    await drag(2, {}, 120, 0);
+    const across = await cam();
+    await drag(2, {}, 0, 120);
+    const down = await cam();
+    const a = moved(start, across), b = moved(across, down);
+    if (!(a > 1) || across.yaw !== start.yaw || across.pitch !== start.pitch || across.distance !== start.distance || across.farZ !== start.farZ) fail(`a right drag of 120 px gave ${lit(across)} from ${lit(start)}`);
+    if (Math.abs(b / a - 1.4748) > 0.02) fail(`pans of ${a} across and ${b} down for 120 px each: not the editor's ratio of 1.4748`);
+    // Ctrl: turns by 0.0668 degrees a pixel across and tilts by 0.0985 down, the target and the distance stay.
+    const before = await cam();
+    await drag(2, { ctrl: true }, 120, 120);
+    const turned = await cam();
+    const deg = (r) => (r * 180) / Math.PI;
+    if (Math.abs(deg(before.yaw - turned.yaw) - 8.012) > 0.05) fail(`Ctrl+right drag of 120 px across turned the yaw by ${deg(before.yaw - turned.yaw)} degrees, not 8.012`);
+    if (Math.abs(deg(turned.pitch - before.pitch) - 11.816) > 0.05) fail(`Ctrl+right drag of 120 px down tilted the pitch by ${deg(turned.pitch - before.pitch)} degrees, not 11.816`);
+    if (moved(before, turned) > 1e-6 || turned.distance !== before.distance) fail(`Ctrl+right drag moved the target or the distance: ${lit(turned)} from ${lit(before)}`);
+    // Shift: a drag down zooms out, one up back in; Studio's distance times 1 + 0.00035 a pixel down, per move.
+    await drag(2, { shift: true }, 0, 120);
+    const out = await cam();
+    if (!(Math.abs(out.distance / turned.distance - 1.0427) < 0.002)) fail(`Shift+right drag of 120 px down took the distance from ${turned.distance} to ${out.distance}, not 4.27% farther`);
+    if (out.yaw !== turned.yaw || out.pitch !== turned.pitch || out.farZ !== turned.farZ) fail(`Shift+right drag turned the view or moved the clipping: ${lit(out)}`);
+    await drag(2, { shift: true }, 0, -120);
+    if (!((await cam()).distance < out.distance)) fail("Shift+right drag up didn't bring the view nearer");
+    const back = await cam();
+    await drag(2, { shift: true }, 120, 0);
+    if ((await cam()).distance !== back.distance) fail(`Shift+right drag across changed the distance: ${(await cam()).distance} from ${back.distance}`);
+    // Ctrl+Shift: the far clipping 126.0 farther at the editor's distance 3000 for 120 px down; across nothing.
+    const c0 = await cam();
+    await drag(2, { ctrl: true, shift: true }, 0, 120);
+    const c1 = await cam();
+    const want = 0.00035 * 120 * c0.distance;
+    if (Math.abs(c1.farZ - c0.farZ - want) > want * 0.01) fail(`Ctrl+Shift+right drag of 120 px down moved the far clipping by ${c1.farZ - c0.farZ}, not ${want}`);
+    if (c1.distance !== c0.distance || c1.yaw !== c0.yaw || moved(c0, c1) > 1e-6) fail(`Ctrl+Shift+right drag moved the camera: ${lit(c1)} from ${lit(c0)}`);
+    await drag(2, { ctrl: true, shift: true }, 0, -120);
+    if (Math.abs((await cam()).farZ - c0.farZ) > 1e-6 * c0.farZ) fail(`the clipping drag up isn't the clipping drag down back: ${(await cam()).farZ} from ${c0.farZ}`);
+    const c2 = await cam();
+    await drag(2, { ctrl: true, shift: true }, 120, 0);
+    if ((await cam()).farZ !== c2.farZ) fail("a Ctrl+Shift drag across moved the far clipping");
+    // The middle button and the left leave the camera (the editor's, as the middle button pans nothing there); the
+    // bindings are the Keyboard Shortcuts editor's.
+    const still = await cam();
+    await drag(1, {}, 120, 120);
+    await drag(0, {}, 120, 120);
+    const after = await cam();
+    if (JSON.stringify(after) !== JSON.stringify(still)) fail(`a middle and a left drag moved the camera: ${lit(after)} from ${lit(still)}`);
+    const keys = await page.evaluate(`w3.keybindings.labelFor("w3.terrain.camera.translate") + "|" + w3.keybindings.labelFor("w3.terrain.camera.rotate") + "|" + w3.keybindings.labelFor("w3.terrain.camera.zoomDrag") + "|" + w3.keybindings.labelFor("w3.terrain.camera.clipDrag")`);
+    if (keys !== "Right Button|Ctrl+Right Button|Shift+Right Button|Ctrl+Shift+Right Button") fail(`the drags are bound to ${keys}`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`);
     await restoreWindow(page);
   }
 }
@@ -22873,6 +22950,7 @@ async function run() {
         atmosphereTools,
         byHand,
         cameraEditing,
+        cameraMouseDrags,
         campaignFieldFocus,
         campaignNumbersRefused,
         campaignPresets,
@@ -23224,6 +23302,7 @@ const CHECKS = [
   [areaLevels, "area levels"],
   [areaReplaceCt0, "area replace (custom tilesets 0)"],
   [cameraEditing, "camera editing"],
+  [cameraMouseDrags, "camera mouse drags"],
   [terrainSelectCameras, "terrain select and cameras"],
   [viewModes, "view modes"],
   [terrainTabKeys, "terrain tab keys"],

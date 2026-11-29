@@ -378,3 +378,18 @@ test("rolledAxes: no roll is the level view, a roll turns right and up about the
   assert.ok(Math.abs(dot(t.up, [0.3, 0.5, -0.8])) < 1e-9, "up stays square to the line of sight");
   assert.deepEqual(rolledAxes(f, NaN), level, "no number: no roll");
 });
+
+test("ViewClipping.moveFar: a drag of Adjust Clipping adds to the far clipping, kept within 101 and 100000", () => {
+  const clip = new ViewClipping();
+  clip.moveFar(126);
+  assert.equal(clip.current().farZ, 50126);
+  clip.moveFar(-252);
+  assert.equal(clip.current().farZ, 49874);
+  assert.equal(clip.current().nearZ, EDITOR_VIEW_CLIP.nearZ, "the near clipping stays");
+  clip.moveFar(1e9);
+  assert.equal(clip.current().farZ, FAR_CLIP.max);
+  clip.moveFar(-1e9);
+  assert.equal(clip.current().farZ, FAR_CLIP.min);
+  clip.moveFar(Number.NaN);
+  assert.equal(clip.current().farZ, FAR_CLIP.min, "no number, no change");
+});

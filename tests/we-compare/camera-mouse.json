@@ -1,0 +1,51 @@
+[
+  {
+    "limit": 40,
+    "name": "camera-mouse",
+    "description": "The camera's mouse drags (branch feat/we-mouse-parity, 2026-11-29, SD, camera-farz.w3m's opening view 0, 0 from 3000): the right button alone pans, with Ctrl turns and tilts, with Shift zooms, with Ctrl+Shift moves the far clipping; a middle-button drag moves nothing. Each drag is 120 px at 700,500 over 400 ms (four frames at the editor's 10 a second; Studio: four mouse moves); the camera is read back through Create Camera after each: base; right 120 across (target -170.92); right 120 down (+252.08); Ctrl+right 120 across (rotation 90 to 81.988); Ctrl+right 120 down (angle of attack 304 to 292.184); Shift+right 120 down (distance 3000 to 3128.26) and 120 up (back to 2996.93); Ctrl+Shift+right 120 down (far 50000 to 50126) and 240 up (49874); a middle drag across and down (nothing; a copy of the base). Amounts are by pixels, not time (120 px in 100 ms and 1600 ms the same, probe2): Ctrl 0.0668 degrees a pixel across and 0.0985 down, pan 0.0004748 and 0.0007002 of the distance, zoom 1 + 0.00035 a pixel per frame, clipping 0.00035 times the distance a pixel. The editor doesn't stop the tilt (angle of attack went from 304 to 91, 14.9 after 351): Studio does. Studio puts the target back after a zoom drag (the editor's camera target stays, Studio's view target slides with the zoom's pivot: Create from view would read it). Expected MATCH within the tolerances (zoom: the editor's frames aren't four equal ones)",
+    "input": { "map": "${REPO}/tests/fixtures/we-compare/camera-farz.w3m" },
+    "we": {
+      "mode": "sd",
+      "saveAccept": ["Warning"],
+      "steps": [
+        ["--key", "m"], ["--sleep", "500"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "3"], ["--drag", "700,500:820,500"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "3"], ["--drag", "700,500:700,620"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "3"], ["--drag-mod", "ctrl"], ["--drag", "700,500:820,500"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "3"], ["--drag-mod", "ctrl"], ["--drag", "700,500:700,620"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "3"], ["--drag-mod", "shift"], ["--drag", "700,500:700,620"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "3"], ["--drag-mod", "shift"], ["--drag", "700,500:700,380"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "3"], ["--drag-mod", "ctrl+shift"], ["--drag", "700,500:700,620"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "3"], ["--drag-mod", "ctrl+shift"], ["--drag", "700,500:700,260"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"],
+        ["--drag-button", "2"], ["--drag", "700,500:820,620"], ["--sleep", "300"],
+        ["--click", "1476,80"], ["--sleep", "1200"], ["--key", "Escape"], ["--sleep", "400"]
+      ]
+    },
+    "studio": {
+      "steps": [
+        { "setting": ["script.generateOnSave", false] },
+        { "terrain": true },
+        { "ui": [["view", "we:0,0,3000"], ["tab", "Cameras"]] },
+        {
+          "eval": "const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const ed = window.__driveEd; const RAD = Math.PI / 180; const jump = document.querySelector('select[title=\"Go to a camera\"]'); if (!jump) throw new Error('no Cameras tab'); for (let i = 0; i < 40 && jump.options.length < 9; i++) await wait(250); const btn = (sel, t) => { const b = [...document.querySelectorAll(sel)].find((b) => b.textContent === t); if (!b) throw new Error('no ' + t + ' button'); return b; }; const create = async () => { btn('.terrain-group-tools button', 'Create from view').click(); await wait(800); }; const canvas = document.querySelector('.model-stage canvas'); const box = canvas.getBoundingClientRect(); const x0 = box.left + box.width / 2, y0 = box.top + box.height / 2; const drag = async (button, mods, dx, dy) => { const init = (i, buttons) => ({ button, buttons, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: false, bubbles: true, cancelable: true, clientX: x0 + (dx * i) / 4, clientY: y0 + (dy * i) / 4 }); const held = [1, 4, 2][button]; canvas.dispatchEvent(new MouseEvent('mousedown', init(0, held))); for (let i = 1; i <= 4; i++) { window.dispatchEvent(new MouseEvent('mousemove', init(i, held))); await wait(30); } window.dispatchEvent(new MouseEvent('mouseup', init(4, 0))); await wait(300); }; ed.lookAt(0, 0); await wait(300); ed.setView({ target: ed.view().target, yaw: 270 * RAD, pitch: 56 * RAD, distance: 3000, fov: 2 * Math.atan(Math.tan(35 * RAD) / ed.aspect()) }); await wait(300); canvas.focus(); await create(); await drag(2, {}, 120, 0); await create(); await drag(2, {}, 0, 120); await create(); await drag(2, { ctrl: true }, 120, 0); await create(); await drag(2, { ctrl: true }, 0, 120); await create(); const zoom = async (dy) => { const t = [...ed.view().target]; await drag(2, { shift: true }, 0, dy); ed.setView({ ...ed.view(), target: t }); await wait(300); }; await zoom(120); await create(); await zoom(-120); await create(); await drag(2, { ctrl: true, shift: true }, 0, 120); await create(); await drag(2, { ctrl: true, shift: true }, 0, -240); await create(); await drag(1, {}, 120, 120); await create(); await w3.editors.saveAll();"
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.w3c",
+        "as": "parsed",
+        "tolerance": { "cameras[].distance": 0.6, "cameras[].targetX": 0.1, "cameras[].targetY": 0.1, "cameras[].rotation": 0.01, "cameras[].angleOfAttack": 0.01, "cameras[].farZ": 0.5, "default": 0.01 }
+      }
+    ]
+  }
+]

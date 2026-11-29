@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { WHEEL_ZOOM } from "./wheelzoom";
-import { ACQUIRE_RGB, acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, CAMERA_COMMANDS, CAMERA_STEPS, cameraBoundsCorners, cameraMoveOf, DROP_RING, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lineAlong, dropRings, lightRings, nextTerrainLook, pathingSwitch, shownView, subterrainOutline, type ViewSet } from "./viewmodes";
+import { ACQUIRE_RGB, acquireRings, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor, MOUSE_DRAG, anyGroundLayer, CAMERA_BOUNDS_RGB, CAMERA_COMMANDS, CAMERA_STEPS, cameraBoundsCorners, cameraMoveOf, DROP_RING, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lineAlong, dropRings, lightRings, nextTerrainLook, pathingSwitch, shownView, subterrainOutline, type ViewSet } from "./viewmodes";
 import { HELD_COMMANDS, KEY_COMMANDS, runsAsCommand, selectionEditOf } from "./selectionkeys";
 import { commandsFor, defaultBindings, eventChord, keyLabel, primaryKey } from "../../lib/keybindings";
 import { repoPath } from "../../lib/testhelpers/testutil";
@@ -300,4 +300,33 @@ test("acquireRings: a ring round each creep as far as it acquires targets, none 
   assert.ok(rings.every((r) => r.rgb === ACQUIRE_RGB));
   assert.equal(shownView({ ...chosen, acquireRanges: true }, true).acquireRanges, false, "an editor's mark, gone in game view");
   assert.ok(manifest.contributes.commands.some((c) => c.id === "w3.terrain.toggleAcquireRanges"));
+});
+
+// The right button's camera drags, measured in the World Editor (we-drive 2026-11-29, spec camera-mouse): the camera read
+// back through Create Camera after drags of 120 and 240 pixels from the opening view (distance 3000).
+test("mouse drags: pan, turn, zoom and clip reproduce what the World Editor's Create Camera read after drags of 120 and 240 pixels", () => {
+  const studioD = 3000;
+  // Pan: 120 px right 170.92 across, 120 px down 252.08 along; at 1156.63, 65.90 and 97.19.
+  const pan = dragPanScale(studioD);
+  assert.ok(Math.abs(120 * pan.across - 170.92) < 0.1, String(120 * pan.across));
+  assert.ok(Math.abs(120 * pan.along - 252.08) < 0.1, String(120 * pan.along));
+  const near = dragPanScale(1156.63);
+  assert.ok(Math.abs(120 * near.across - 65.9) < 0.1 && Math.abs(120 * near.along - 97.19) < 0.1);
+  // Turn: 120 px right -8.012 on the rotation, 120 px down -11.816 on the angle of attack (in degrees; Studio's yaw and pitch go the other way round).
+  const t = dragTurn(120, 120);
+  assert.ok(Math.abs((t.yaw * 180) / Math.PI - 8.012) < 0.001 && Math.abs((t.pitch * 180) / Math.PI - 11.816) < 0.001);
+  assert.deepEqual(dragTurn(-120, 0).yaw, -dragTurn(120, 0).yaw, "left turns the other way");
+  // Zoom: four moves of 30 px out took 3000 to 3128.26, 240 px as four of 60 to 3260.47, 240 px in as four of -60 from 1206.02 to 1107.95.
+  const zoom = (d: number, steps: number[]) => steps.reduce((x, dy) => x * dragZoomFactor(dy), d);
+  assert.ok(Math.abs(zoom(3000, [30, 30, 30, 30]) - 3128.26) < 0.5);
+  assert.ok(Math.abs(zoom(3000, [60, 60, 60, 60]) - 3260.47) < 0.5);
+  assert.ok(Math.abs(zoom(1206.02, [-60, -60, -60, -60]) - 1107.95) < 0.5);
+  assert.equal(dragZoomFactor(0), 1);
+  assert.ok(dragZoomFactor(-1e9) > 0, "never turns the distance over");
+  assert.equal(dragZoomFactor(Number.NaN), 1);
+  // Clip: 120 px down added 126.0 at distance 3000 and 48.6 at 1156.63, whatever the far clipping was.
+  assert.ok(Math.abs(dragClipDelta(120, studioD) - 126) < 0.01);
+  assert.ok(Math.abs(dragClipDelta(120, 1156.63) - 48.58) < 0.05);
+  assert.ok(Math.abs(dragClipDelta(-240, studioD) + 252) < 0.01, "up takes it nearer, in a straight line");
+  assert.equal(dragClipDelta(Number.NaN, studioD), 0);
 });

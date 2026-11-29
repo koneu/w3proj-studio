@@ -81,7 +81,12 @@ export interface ZoomView {
  * distance (`out` zooms out), about the point at the middle column's zoomPivotRow, the distance kept within [min, max].
  */
 export function zoomStep(view: ZoomView, out: boolean, min: number, max: number): { target: Vec3; distance: number } {
-  const next = wheelZoomDistance(view.distance, out, min, max);
+  return zoomBy(view, out ? WHEEL_ZOOM : 1 / WHEEL_ZOOM, min, max);
+}
+
+/** The same zoom by any `factor` of the distance (above 1 out): a drag's (viewmodes.ts dragZoomFactor) instead of a notch. */
+export function zoomBy(view: ZoomView, factor: number, min: number, max: number): { target: Vec3; distance: number } {
+  const next = Math.max(min, Math.min(max, view.distance * factor));
   const pivot = wheelPivot(view.ray(view.width / 2, zoomPivotRow(view.height)), view.target, view.distance * 20);
   return { target: wheelZoomTarget(view.target, pivot, view.distance, next), distance: next };
 }

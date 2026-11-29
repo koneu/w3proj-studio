@@ -283,6 +283,63 @@ export function cameraMoveOf(commands: readonly string[]): CameraMove | null {
   return null;
 }
 
+/**
+ * The World Editor's mouse drags of the camera (we-drive 2026-11-29, branch feat/we-mouse-parity, camera-farz.w3m at
+ * its opening view, 1184 x 844: a drag of the right button, the camera read back through Create Camera after each; spec
+ * tests/we-compare/camera-mouse.json; its Configure Controls dialog doesn't open under Proton here, so the bindings
+ * were found by trying them): the right button alone pans, with Ctrl it turns and tilts, with Shift it zooms, with
+ * Ctrl+Shift it moves the far clipping; every other combination (Alt in any, the left and middle buttons) leaves the
+ * camera as it is, so the middle button pans nothing (as docs/testing/cameras-and-views.md noted). Amounts follow the
+ * pixels dragged, not the time (a 120 px drag in 100 ms and in 1600 ms the same), straight lines in the distance moved:
+ *  - pan: 120 px right moved the camera target 170.92 across (1.4243 a pixel at the editor's distance 3000), 120 px
+ *    down 252.08 along: 0.0004748 and 0.0007002 of the distance a pixel, the ground following the pointer; the
+ *    same at 1156.63 (65.90 and 97.19) and at another tilt, so not the picture's geometry. The view's distance counts
+ *    as the camera's, as Create from view takes it (the same picture is 0.9127 of the editor's distance in Studio:
+ *    wheelzoom.ts, so a drag moves the picture about 9% less here).
+ *  - turn (Ctrl): 120 px right turned the rotation by -8.012 (0.066767 degrees a pixel), 120 px down the angle of attack
+ *    by -11.816 (0.098467 a pixel; to the same 1.4748 as the pan: down counts that much more than across). The editor
+ *    doesn't stop the tilt at straight down or level: it went through (angle of attack 304 down to 91 and 14.9 after
+ *    351). Studio keeps its limits (the picture can't turn over).
+ *  - zoom (Shift): the distance times 1 + 0.00035 a pixel down (out), every mouse move once: 120 px down in four moves
+ *    of 30 gave 3000 to 3128.26 (1.0105^4), 240 px 3260.47 (1.021^4), up 240 px 1206.02 to 1107.95 (0.979^4); about the
+ *    camera target, which stayed (Create Camera: 0, 0).
+ *  - clip (Ctrl+Shift): the far clipping plus 0.00035 times the distance a pixel down (nearer: up), the same
+ *    amount at far 50000 and 12120: 126.0 per 120 px at distance 3000, 48.6 at 1156.63. Horizontal moves do nothing.
+ * Moves of more than about 75 px between two frames count 75 (a 600 px drag in 400 ms at 10 frames a second gave 300):
+ * a frame-rate effect of the editor that mouse events one at a time don't show.
+ */
+export const MOUSE_DRAG = Object.freeze({
+  /** Pan: the distance times this, a pixel across and a pixel along. */
+  pan: { across: 0.0004748, along: 0.0007002 },
+  /** Turn (Ctrl): degrees a pixel, across (the rotation) and down (the angle of attack). */
+  turn: { across: 0.0667667, down: 0.0984667 },
+  /** Zoom (Shift) and Clip (Ctrl+Shift): the share of the distance (zoom) or of the distance in units of far clipping (clip) a pixel down. */
+  zoom: 0.00035,
+  clip: 0.00035,
+});
+
+/** The ground the camera target moves for a pixel dragged to the right and down with the right button, at the view's `distance`. */
+export function dragPanScale(distance: number): { across: number; along: number } {
+  const d = Number.isFinite(distance) ? Math.max(0, distance) : 0;
+  return { across: d * MOUSE_DRAG.pan.across, along: d * MOUSE_DRAG.pan.along };
+}
+
+/** The turn of a Ctrl drag of (dx, dy) pixels: radians to take off the yaw (right turns the view's rotation down) and to add to the pitch (down tilts to straight down). */
+export function dragTurn(dx: number, dy: number): { yaw: number; pitch: number } {
+  const rad = Math.PI / 180;
+  return { yaw: dx * MOUSE_DRAG.turn.across * rad, pitch: dy * MOUSE_DRAG.turn.down * rad };
+}
+
+/** The factor a Shift drag of `dy` pixels (down: out) multiplies the distance by, for one mouse move. */
+export function dragZoomFactor(dy: number): number {
+  return Number.isFinite(dy) ? Math.max(0.1, 1 + MOUSE_DRAG.zoom * dy) : 1;
+}
+
+/** The far clipping a Ctrl+Shift drag of `dy` pixels (down: farther) adds at the view's `distance`, for one mouse move. */
+export function dragClipDelta(dy: number, distance: number): number {
+  return Number.isFinite(dy) && Number.isFinite(distance) ? MOUSE_DRAG.clip * dy * distance : 0;
+}
+
 /** Screen-edge scrolling: the pointer within `edge` CSS pixels of the view's side scrolls toward it, `speed` view
  *  heights a second (about what a held arrow key does). */
 export const EDGE_SCROLL = { edge: 6, speed: 1.5 };

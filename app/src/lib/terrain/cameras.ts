@@ -240,6 +240,11 @@ export class ViewClipping {
   }
   /** One notch of Adjust Clipping: the far clipping by stepFarClip. */
   stepFar(farther: boolean): void { this.clip = { ...this.clip, farZ: stepFarClip(this.clip.farZ, farther) }; }
+  /** A drag of Adjust Clipping (the Ctrl+Shift drag): the far clipping moved by `delta` (negative nearer), kept within FAR_CLIP. */
+  moveFar(delta: number): void {
+    if (!Number.isFinite(delta)) return;
+    this.clip = { ...this.clip, farZ: Math.min(FAR_CLIP.max, Math.max(FAR_CLIP.min, this.clip.farZ + delta)) };
+  }
   /** The clipping a camera made or set from the view takes. */
   current(): ViewClip { return { ...this.clip }; }
 }
