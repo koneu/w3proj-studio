@@ -18,29 +18,51 @@ import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtr
 
 /** Ground light without the map's lighting: soft ambient plus a light from the south-west. */
 const GROUND_DEFAULT: SceneLight = { dir: [-0.3, -0.4, 0.85], diffuse: [0.65, 0.65, 0.65], ambient: [0.45, 0.45, 0.45] };
-/** How much of HD water's own colour and reflection a model's real shadow on it keeps (linear, by channel) in water
- *  WATER_SHADE_DEPTHS[1] deep or more; up to WATER_SHADE_DEPTHS[0] deep the shadow leaves them alone and shows only on
- *  the bed seen through (with the ground's share, tone.ts GAME_SHADOW_FILL), linearly between (waterShadowKeep).
- *  Measured with scripts/water-shadows.mjs (we-drive, HD, gpu, game view off, 2026-11-22: lakes 8 to 300 deep with a
- *  tree scaled 2 in each and no units, four frames with Shadows on and four off, linear means over each shadow's core;
- *  docs/testing/lighting-and-shadows.md): the share each depth needs, from two Studio renderings (none taken, all
- *  taken) over the same pixels, falls from about 1 at 12 deep to green 0.55 to 0.64 and blue 0.76 to 0.79 from 70 deep
- *  on; with this rule Studio's kept green and blue are 0.021 off the editor's on average over 12 to 200 deep (0.062
- *  at most, 100 deep green), with the one before it (none taken up to 45 deep, 0.5 / 0.72 from 100, smoothly between)
- *  0.053 (0.122): lighter between 30 and 70 deep, darker from 100 on. Red can't be read well there (little of it in the water); 8 deep isn't fitted: the
- *  editor keeps 0.44 in every channel there, the ground's shadow, where Studio's water shows its blue. */
-const WATER_SHADE: readonly [number, number, number] = [0.9, 0.585, 0.78];
-const WATER_SHADE_DEPTHS = [12, 70] as const;
+/** How much of HD water's own colour and reflection a model's real shadow on it keeps (linear, by channel) at each of
+ *  WATER_SHADE_DEPTHS (world units; the same keep from the last on, none taken up to the first: there the shadow shows
+ *  only on the bed seen through, with the ground's share, tone.ts GAME_SHADOW_FILL), linearly between (waterShadowKeep).
+ *  Measured with scripts/water-shadows.mjs (we-drive, HD, gpu, lakes 8 to 300 deep with a tree scaled 2 in each and no
+ *  units; linear means over each shadow's core): the first fit (2026-11-22, game view off, Shadows on against off, four
+ *  frames each) took 0.9 / 0.585 / 0.78 from 70 deep on and none up to 12, linearly between. In the game view
+ *  (`--game-view on`, 2026-11-29: Shadows is locked there, so the pictures with no shadow are the same map without the
+ *  trees) the editor keeps more at 45 to 100 deep (green 0.644 at 70 against 0.580 from that rule, 0.618 at 80 against
+ *  0.566; the same from 130 deep, 0.58) and more of its red from 100 deep (1.0 against 0.825): the keep per depth
+ *  is what each of those needs, from the same two renderings' A + B × keep (see the test): Studio's green and blue now
+ *  within 0.012 of the editor's on average (before 0.02). 8 deep isn't fitted: the editor's blue there is 0.568, Studio's
+ *  0.635 (its water shows more of its bed's own brightness). */
+const WATER_SHADE_DEPTHS = [12, 20, 30, 45, 60, 70, 80, 100, 130] as const;
+const WATER_SHADE_KEEP: readonly (readonly [number, number, number])[] = [
+  [1, 1, 1], [0.996, 0.86, 0.93], [0.974, 0.79, 0.91], [0.962, 0.808, 0.888], [0.926, 0.708, 0.84],
+  [0.93, 0.69, 0.826], [0.94, 0.66, 0.788], [1, 0.611, 0.772], [1, 0.598, 0.782],
+];
 
 /** What a model's real shadow keeps of HD water's own colour and reflection, by channel, at a depth (world units) with
- *  `lit` (0 in full shadow to 1 lit) of the sun: WATER_SHADE from WATER_SHADE_DEPTHS[1] deep on, nothing taken in
- *  shallower water than WATER_SHADE_DEPTHS[0], linearly between. The water shader (WATER_FS) does the same. */
+ *  `lit` (0 in full shadow to 1 lit) of the sun: WATER_SHADE_KEEP by WATER_SHADE_DEPTHS, all of it kept up to the
+ *  first and the last's from the last on, linearly between. The water shader (WATER_FS) does the same. */
 export function waterShadowKeep(depth: number, lit: number): [number, number, number] {
-  const [a, b] = WATER_SHADE_DEPTHS;
-  const deep = Math.min(1, Math.max(0, (depth - a) / (b - a)));
+  const D = WATER_SHADE_DEPTHS, K = WATER_SHADE_KEEP;
   const l = Math.min(1, Math.max(0, lit));
-  return WATER_SHADE.map((s) => 1 + (s + (1 - s) * l - 1) * deep) as [number, number, number];
+  let full: readonly [number, number, number] = K[K.length - 1];
+  if (!(depth > D[0])) full = K[0];
+  else for (let i = 1; i < D.length; i++) {
+    if (depth <= D[i]) {
+      const t = (depth - D[i - 1]) / (D[i] - D[i - 1]);
+      full = K[i - 1].map((v, c) => v + (K[i][c] - v) * t) as [number, number, number];
+      break;
+    }
+  }
+  return full.map((k) => 1 - (1 - k) * (1 - l)) as [number, number, number];
 }
+
+/** GLSL of waterShadowKeep's table: `vec3 waterShadeKeep(float depth)`, the keep in full shadow. */
+const WATER_SHADE_GLSL = `
+const float WS_D[${WATER_SHADE_DEPTHS.length}] = float[${WATER_SHADE_DEPTHS.length}](${WATER_SHADE_DEPTHS.map((v) => v.toFixed(1)).join(", ")});
+const vec3 WS_K[${WATER_SHADE_KEEP.length}] = vec3[${WATER_SHADE_KEEP.length}](${WATER_SHADE_KEEP.map((k) => `vec3(${k.map((v) => v.toFixed(3)).join(", ")})`).join(", ")});
+vec3 waterShadeKeep(float d) {
+  if (d <= WS_D[0]) return WS_K[0];
+  for (int i = 1; i < ${WATER_SHADE_DEPTHS.length}; i++) if (d <= WS_D[i]) return mix(WS_K[i - 1], WS_K[i], (d - WS_D[i - 1]) / (WS_D[i] - WS_D[i - 1]));
+  return WS_K[${WATER_SHADE_KEEP.length - 1}];
+}`;
 
 /** HD water's dark edge: dark up to the first of these distances (world units) inside the playable map, its colour
  *  back in full at the second, by the pixel. The World Editor's HD water goes dark that far inside, hard, on all four
@@ -212,6 +234,7 @@ ${FOG_FS}
 ${TONE_FS}
 ${SUN_FS}
 ${HD_WATER_GLSL}
+${WATER_SHADE_GLSL}
 // The water a pixel shows (world units): the bed's depth, or less where a model under the surface is nearer than the bed,
 // by how far below the surface its point seen lies (viewdepth.ts waterSeenDepth, eyeDistance).
 float seenDepth(float bed) {
@@ -251,10 +274,10 @@ void main() {
     vec3 sky = ((flatSky ? uSkyFlat.rgb : hdSky(vec3(view.xy, -view.z))) + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x;
     // The tileset's deep colour, towards its shallow colour in shallow water (the same where it has none).
     vec3 own = w.y * mix(srgbDec(uHdWater), srgbDec(uHdShallow), hdShallowAt(depth));
-    // The models' real shadows fall on the water too, keeping WATER_SHADE of its own colour and reflection in deep
-    // water and none of it taken in shallow water (waterShadowKeep); past the playable map those are black (the bed
+    // The models' real shadows fall on the water too, keeping WATER_SHADE_KEEP of its own colour and reflection by
+    // depth, all of it in shallow water (waterShadowKeep); past the playable map those are black (the bed
     // seen through stays the border's dark ground).
-    vec3 shade = mix(vec3(1.0), mix(vec3(${WATER_SHADE.map((v) => v.toFixed(3)).join(", ")}), vec3(1.0), sunLit(vWorld, vec3(0.0, 0.0, 1.0))), clamp((depth - ${WATER_SHADE_DEPTHS[0].toFixed(1)}) / ${(WATER_SHADE_DEPTHS[1] - WATER_SHADE_DEPTHS[0]).toFixed(1)}, 0.0, 1.0));
+    vec3 shade = mix(waterShadeKeep(depth), vec3(1.0), sunLit(vWorld, vec3(0.0, 0.0, 1.0)));
     highp vec2 inside = min(vWorld.xy - uPlayRect.xy, uPlayRect.zw - vWorld.xy);
     float lit = mix(1.0, ${HD_WATER_EDGE_KEEP.toFixed(5)}, (1.0 - smoothstep(${HD_WATER_EDGE[0].toFixed(1)}, ${HD_WATER_EDGE[1].toFixed(1)}, min(inside.x, inside.y))) * uEdgeDark);
     vec3 through = w.x * bed * (1.0 - w.z * uReflect.y);

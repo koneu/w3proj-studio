@@ -3,10 +3,11 @@
 // we-drive; never the game).
 //
 //   node scripts/water-shadows.mjs [--steps maps,we,studio,measure] [--out DIR] [--pairs 8:70,12:80,…] [--frames N]
-//                                  [--slot N] [--app BIN] [--no-build]
+//                                  [--game-view on|off] [--slot N] [--app BIN] [--no-build]
 //
 // maps     make-water-shadows.mjs per pair of depths (shallow lake : deep lake), trees scaled 2 in each lake, no
-//          units (their shadows move): water-shadows-d<S>-D<D>-T-s2-U.w3x in <out>/maps
+//          units (their shadows move): water-shadows-d<S>-D<D>-T-s2-U.w3x in <out>/maps; with --game-view on also the
+//          same without the lake trees, water-shadows-d<S>-D<D>-U.w3x
 // we       one we-drive run (HD, gpu, game view off) per 8 maps: per map and lake, a --look at the lake's tree, then
 //          --frames pictures 0.7 s apart with View > Shadows on and as many with it off (the camera stays: only the
 //          menu item changes), <out>/pics/we-<pair>-<on|off>-<s|d>-<k>.png
@@ -16,6 +17,9 @@
 //          frames: one JSON line per pair, lake and program ({ depth, program, pixels, kept: [r, g, b] }), then a table
 //          of green and blue. Red isn't readable (little of it in water, the editor's bed brighter).
 //
+// --game-view on: the editor's game view locks View > Shadows (the item is greyed), so there the pictures "with Shadows
+// off" are those of the map without the lake trees, the same cameras (2026-11-29); Studio the same, `--compare-ready game`.
+//
 // The waves move between frames and the editor's blue comes mostly from the sky's reflection on them: one frame on
 // against one off scatters by up to 0.25 in blue in shallow water (2026-11-22), the means over 4 frames hold.
 // Default --out: target/water-shadows-round of this checkout. Needs the release CLI (target/release/w3proj) and the
@@ -23,7 +27,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gamePath } from "../../tests/gamepath.mjs";
 import { decodePng } from "./pic-compare.mjs";
@@ -38,9 +42,10 @@ const steps = new Set(opt("--steps", "maps,we,studio,measure").split(","));
 const out = resolve(opt("--out", join(repo, "target", "water-shadows-round")));
 const pairs = opt("--pairs", "8:70,12:80,20:100,30:130,45:200,60:300").split(",").map((p) => p.split(":").map(Number));
 const frames = Number(opt("--frames", "4"));
+const gameView = opt("--game-view", "off");
 const slot = opt("--slot", "1"), appBin = opt("--app"), noBuild = flag("--no-build");
-if (args.length || pairs.some(([s, d]) => !(s >= 1 && s <= 60 && d >= 61 && d <= 400)) || !(frames >= 1 && frames <= 8)) {
-  console.error("usage: water-shadows.mjs [--steps maps,we,studio,measure] [--out DIR] [--pairs S:D,…] [--frames 1-8] [--slot N] [--app BIN] [--no-build]");
+if (args.length || pairs.some(([s, d]) => !(s >= 1 && s <= 60 && d >= 61 && d <= 400)) || !(frames >= 1 && frames <= 8) || !["on", "off"].includes(gameView)) {
+  console.error("usage: water-shadows.mjs [--steps maps,we,studio,measure] [--out DIR] [--pairs S:D,…] [--frames 1-8] [--game-view on|off] [--slot N] [--app BIN] [--no-build]");
   process.exit(2);
 }
 
@@ -53,6 +58,11 @@ const LAKES = {
 };
 const name = ([s, d]) => `d${s}-D${d}`;
 const mapFile = (p) => join(out, "maps", `water-shadows-${name(p)}-T-s2-U.w3x`);
+/** The same map without the lake trees: with game view on View > Shadows is locked, so "Shadows off" is this map. */
+const bareFile = (p) => join(out, "maps", `water-shadows-${name(p)}-U.w3x`);
+/** The maps a run draws, each with the states its pictures show: game view off, one map both (View > Shadows
+ *  toggled); game view on, the tree map "on" and the bare map "off". */
+const entries = () => pairs.flatMap((p) => (gameView === "on" ? [[p, mapFile(p), ["on"]], [p, bareFile(p), ["off"]]] : [[p, mapFile(p), ["on", "off"]]]));
 const pic = (program, p, state, lake, k) => join(out, "pics", `${program}-${name(p)}-${state}-${lake}-${k}.png`);
 const run = (cmd, a, opts = {}) => {
   const r = spawnSync(cmd, a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28, ...opts });
@@ -66,48 +76,56 @@ if (steps.has("maps")) {
   for (const [s, d] of pairs) {
     run(process.execPath, [join(repo, "tests", "fixtures", "we-specs", "make-water-shadows.mjs"), cli, gamePath(here), join(out, "maps"),
       "--depth", String(s), "--deep", String(d), "--lake-trees", "--lake-tree-scale", "2", "--no-units"]);
+    if (gameView === "on") {
+      run(process.execPath, [join(repo, "tests", "fixtures", "we-specs", "make-water-shadows.mjs"), cli, gamePath(here), join(out, "maps"),
+        "--depth", String(s), "--deep", String(d), "--no-units"]);
+    }
   }
-  console.log(JSON.stringify({ step: "maps", made: pairs.map(mapFile) }));
+  console.log(JSON.stringify({ step: "maps", made: entries().map((e) => e[1]) }));
 }
 
 const shots = (program, p, state, lake) => Array.from({ length: frames }, (_, k) => pic(program, p, state, lake, k));
 
 if (steps.has("we")) {
   // 2 looks a map, at most 16 in a we-drive run
-  for (let i = 0; i < pairs.length; i += 8) {
+  const all = entries();
+  for (let i = 0; i < all.length; i += 8) {
     const a = ["--slot", slot, "--mode", "hd", "--renderer", "gpu", "--looks-every-map", "--timeout", "2400"];
-    for (const p of pairs.slice(i, i + 8)) {
-      a.push("--map", mapFile(p), "--compare-ready", "--close-modules", "--game-view", "off", "--view", "Shadows=on");
+    for (const [p, file, states] of all.slice(i, i + 8)) {
+      a.push("--map", file, "--compare-ready", "--close-modules", "--game-view", gameView);
+      // game view on locks View > Shadows (the item is greyed): the map says whether there are shadows
+      if (gameView === "off") a.push("--view", "Shadows=on");
       for (const [lake, { look }] of Object.entries(LAKES)) {
         a.push("--look", look);
-        for (const state of ["on", "off"]) {
-          if (state === "off") a.push("--view", "Shadows=off", "--sleep", "500");
+        for (const state of states) {
+          if (gameView === "off" && state === "off") a.push("--view", "Shadows=off", "--sleep", "500");
           shots("we", p, state, lake).forEach((f, k) => a.push(...(k ? ["--sleep", "700"] : []), "--shot", f));
         }
-        a.push("--view", "Shadows=on", "--sleep", "500");
+        if (gameView === "off") a.push("--view", "Shadows=on", "--sleep", "500");
       }
     }
     a.push("--close");
     run(process.execPath, [join(here, "we-drive.mjs"), ...a], { timeout: 3000_000 });
-    console.log(JSON.stringify({ step: "we", maps: pairs.slice(i, i + 8).map(name) }));
+    console.log(JSON.stringify({ step: "we", maps: all.slice(i, i + 8).map((e) => basename(e[1])) }));
   }
 }
 
 if (steps.has("studio")) {
   const set = (v) => `w3.settings.set("terrain.shadows.visible", ${v})`;
-  for (const p of pairs) {
+  for (const [p, file, states] of entries()) {
     const a = [...(noBuild || appBin ? ["--no-build"] : []), ...(appBin ? ["--app", appBin] : []), "--work", join(out, "app-drive"),
       "--set", 'terrain.grid.default="none"', "--set", "terrain.minimap.panel=false", "--set", 'game.graphicsMode="hd"',
-      "--map", mapFile(p), "--terrain", "--view-size", "1184x844", "--compare-ready", "lit"];
+      "--map", file, "--terrain", "--view-size", "1184x844", "--compare-ready", gameView === "on" ? "game" : "lit"];
     for (const [lake, { look }] of Object.entries(LAKES)) {
       a.push("--camera", `we:${look}`, "--settle");
-      for (const state of ["on", "off"]) {
-        a.push("--eval", set(state === "on"), "--settle");
+      for (const state of states) {
+        // game view off: one map, the setting toggled; on: the map itself differs
+        if (gameView === "off") a.push("--eval", set(state === "on"), "--settle");
         shots("st", p, state, lake).forEach((f, k) => a.push(...(k ? ["--sleep", "700"] : []), "--shot", f));
       }
     }
     run(process.execPath, [join(here, "app-drive.mjs"), ...a], { timeout: 1500_000, env: { ...process.env, W3_SMOKE_ID: process.env.W3_SMOKE_ID ?? "dev.w3proj.studio.smoke.water-shadows" } });
-    console.log(JSON.stringify({ step: "studio", map: name(p) }));
+    console.log(JSON.stringify({ step: "studio", map: basename(file), states }));
   }
 }
 
