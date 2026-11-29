@@ -1414,7 +1414,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const { handle } = await liveEditor("read");
       if (summary !== undefined && summary !== "full" && summary !== "findings" && summary !== "changes") throw new Error(`summary must be "full", "findings" or "changes".`);
       const root = w3.workspace.project()?.root ?? "";
-      const report = await meleeReport(w3, walkSource(handle), typeof unitSize === "number" && unitSize > 0 ? unitSize : 32);
+      const report = await meleeReport(w3, walkSource(handle), typeof unitSize === "number" && unitSize > 0 ? unitSize : DEFAULT_UNIT_SIZE);
       // Every run is what the next "changes" compares with, whatever its own summary; only for the project it was of.
       const before = lastMelee?.root === root ? lastMelee.findings : null;
       if (w3.workspace.project()?.root === root) lastMelee = { root, findings: report.findings };
