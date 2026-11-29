@@ -109,7 +109,7 @@ with doodads, custom doodad types and units added by the release CLI, the editor
   give the same picture): to see which patches of Studio's picture are the specials, rewrite war3map.doo.json with
   `specials: []` (app-drive `--eval` with `w3.workspace.writeText`) and `pic-compare` the two shots. At the first YCl2 the
   editor draws a cliff hollow exactly there, so the position fits; Studio's model shows as a hard-edged flat grass
-  square with tan rock on it (lowprio-bugs). Not compared: facing and height of other types. The editor's picture is
+  square with tan rock on it (bugs.md). Not compared: facing and height of other types. The editor's picture is
   dark on its left half there (outside the camera bounds), Studio's isn't.
 
 - **Specials, Classic conversions, portal, bounds line, variable values** (branch we-misc-3, 2026-11-17, we-drive

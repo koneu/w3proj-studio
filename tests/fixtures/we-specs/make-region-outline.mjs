@@ -1,5 +1,5 @@
 // Makes region-outline.w3m: regions that cross the playable map's edge, to measure the region outline's width and where it
-// runs against the World Editor (lowprio-bugs.md "Region outline"). From region-round.w3m (the empty 64 x 64 map, map
+// runs against the World Editor (bugs.md "Region outline"). From region-round.w3m (the empty 64 x 64 map, map
 // -4096..4096, playable -3584..3584 as the picture shows):
 //
 //   node tests/fixtures/we-specs/make-region-outline.mjs <w3proj cli>
