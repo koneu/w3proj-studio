@@ -9,6 +9,7 @@ import { IMPORTS_SERVICE, type ImportsService } from "../../extensions/services"
 import { Listeners } from "../../lib/listeners";
 import { formatBytes, h } from "../../workbench/dom";
 import { findPathRefs, findPathRefsOf, updatePathRefs } from "./references";
+import { soundSiblings } from "./siblings";
 import { clickSelection } from "../../lib/selection";
 import { BusyQueue } from "../../lib/busyqueue";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
@@ -562,6 +563,16 @@ class ImportView {
       const pathOf = (e: ImportEntry) => this.shownPath(e, this.fileOf(e, files));
       const moves = rowMoves(row, to, pathOf).filter((m) => !samePath(m.from, m.to));
       if (!to || !moves.length) return;
+      // The game takes a sound under its other formats too: offer to move those with it.
+      const inRow = new Set(moves.map((m) => m.entry));
+      const others = this.list.files.filter((e) => !inRow.has(e)).map((e) => ({ path: pathOf(e), entry: e }));
+      const siblings = moves.flatMap((m) => soundSiblings(others, m.from, m.to));
+      if (siblings.length) {
+        const names = siblings.map((s) => s.from).join(", ");
+        const pick = await this.w3.window.showInfo(`${names} ${siblings.length === 1 ? "is" : "are"} the same sound in another format, which the game plays too. Move ${siblings.length === 1 ? "it" : "them"} with it?`, "Move them too", "Only this one");
+        if (pick === undefined) return;
+        if (pick === "Move them too") moves.push(...siblings);
+      }
       await this.movePaths(moves, files, true);
     });
   }
@@ -639,14 +650,17 @@ class ImportView {
       for (const x of refs.files) found.set(x.path, (found.get(x.path) ?? 0) + x.count);
       for (const x of refs.raw) raws.add(x);
     }
-    const raw = raws.size ? ` Not changeable (kept in binary form; re-sync the project to get text): ${[...raws].map((p) => p.slice(4)).join(", ")}.` : "";
+    const raw = raws.size ? ` Not changeable (kept in binary form; run "Sync Project from .w3x…" again to get them as text): ${[...raws].map((p) => p.slice(4)).join(", ")}.` : "";
+    const built = new Map<string, Set<number>>();
+    for (const { refs } of per) for (const b of refs.built) { const set = built.get(b.path) ?? new Set<number>(); b.lines.forEach((l) => set.add(l)); built.set(b.path, set); }
+    const joined = built.size ? ` Not followed (a script builds the path from pieces; check by hand): ${[...built].map(([p, ls]) => `${p.slice(4)} line ${[...ls].sort((a, b) => a - b).join(", ")}`).join("; ")}.` : "";
     if (!found.size) {
-      void this.w3.window.showInfo(`Moved. Nothing in the map's text files or models used the old path${renames.length === 1 ? "" : "s"}.${raw}`);
+      void this.w3.window.showInfo(`Moved. Nothing in the map's text files or models used the old path${renames.length === 1 ? "" : "s"}.${raw}${joined}`);
       return;
     }
     const count = [...found.values()].reduce((n, c) => n + c, 0);
     const list = [...found].map(([p, c]) => `${p.slice(4)} (${c})`).join(", ");
-    const pick = await this.w3.window.showInfo(`Moved. ${count} reference${count === 1 ? "" : "s"} to the old path${renames.length === 1 ? "" : "s"} in ${list}.${raw}`, "Update references", "Keep them");
+    const pick = await this.w3.window.showInfo(`Moved. ${count} reference${count === 1 ? "" : "s"} to the old path${renames.length === 1 ? "" : "s"} in ${list}.${raw}${joined}`, "Update references", "Keep them");
     if (pick !== "Update references") return;
     // The files as they were, for undo (bytes: exactly, whatever the editors would make of them).
     const paths = [...found.keys()];
@@ -709,7 +723,7 @@ class ImportView {
         }
       }
       for (const [i, f] of modelFiles.entries()) {
-        if (befores[i]) await updatePathRefs(this.w3, { files: [{ path: f, count: 1 }], raw: [] }, c.named, c.renamed);
+        if (befores[i]) await updatePathRefs(this.w3, { files: [{ path: f, count: 1 }], raw: [], built: [] }, c.named, c.renamed);
       }
     }
     for (const [i, f] of modelFiles.entries()) {

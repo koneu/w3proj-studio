@@ -327,8 +327,21 @@ export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(
         if (info?.loadingScreen?.model) values.push([info.loadingScreen.model, "Map Properties › Loading screen", "w3.mapInfo.open", ["loading"]]);
         if (info?.prologue?.path) values.push([info.prologue.path, "Map Properties › Prologue", "w3.mapInfo.open", ["prologue"]]);
         const skin = await w3.workspace.readText("map/war3mapSkin.txt").catch(() => null);
+        // Which keys are files: the game's own table says (SkinMetaData.slk: icon is an image, model a model; the rest is
+        // text, a tile list of an extended editor among it). Without the table (no game folder) a value counts when it
+        // ends in an image or model extension.
+        const types = new Map<string, string>();
+        if (skin !== null) {
+          const meta = await w3.game.readText("UI\\SkinMetaData.slk", { background: true }).then(parseSlk).catch(() => null);
+          for (const r of meta ?? []) if (r.field) types.set(r.field.toLowerCase(), r.type);
+        }
+        const typeOf = (key: string) => types.get(key.toLowerCase()) ?? types.get(key.toLowerCase().replace(/_v[01]$/, ""));
         for (const [section, keys] of skin === null ? [] : parseIni(skin)) {
-          for (const [key, value] of keys) for (const part of value.split(",")) values.push([part, `Game Interface › ${section} › ${key}`, "w3.gameInterface.open"]);
+          for (const [key, value] of keys) {
+            const type = typeOf(key);
+            if (types.size && type !== "icon" && type !== "model") continue;
+            for (const part of value.split(",")) values.push([types.size && part.trim() && !/\.\w+$/.test(part.trim()) ? part.trim() + (type === "model" ? ".mdx" : ".blp") : part, `Game Interface › ${section} › ${key}`, "w3.gameInterface.open"]);
+          }
         }
         const art = (value: string) => { const p = value.trim(); return /\.(blp|dds|tga|mdx|mdl)$/i.test(p) ? { p, kind: /\.md[xl]$/i.test(p) ? "model" as const : "texture" as const } : null; };
         await files.prefetch(values.flatMap(([value]) => { const a = art(value); return a ? [[a.p, a.kind] as [string, FileKind]] : []; }));
