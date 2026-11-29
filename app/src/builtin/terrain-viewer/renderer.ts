@@ -117,7 +117,8 @@ in vec2 vUV; in vec3 vNormal; in float vShade; in highp vec3 vWorld;
 uniform sampler2D uTex;
 uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
 // The ground's shadow map (one texel per 32 × 32 cell over uShadowRect: x, y, width, height): red the baked
-// shadows, green the objects' shadow images, which lie half a cell to the north-east (uStampShift, in texels).
+// shadows, green the objects' shadow images, which lie half a cell to the north-east (uStampShift, in texels), blue those of them
+// that lie on water too (the water shader reads red and blue).
 // uShadowDark: how much of the picture a cell in full shadow of each takes away (0 without shadows).
 uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampShift; uniform vec2 uShadowDark;
 out vec4 outColor;
@@ -178,6 +179,9 @@ uniform float uEdgeDark; uniform highp vec4 uPlayRect;
 uniform sampler2D uTex; uniform vec4 uShallowMin; uniform vec4 uShallowMax; uniform vec4 uDeepMin; uniform vec4 uDeepMax;
 // Classic: how bright the light makes the water (waterLight; the map's water tint is in the ramp: waterRamp).
 uniform float uLight;
+// The ground's shadow map (see GROUND_FS): on the water the baked shadows (doodads) and the images of objects whose
+// shadow lies on water (blue).
+uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampShift; uniform vec2 uShadowDark;
 // HD (uTone 2): hdwater.ts in linear light over the picture so far (uBed, the scene copied before the water), the
 // tileset's deep colour uHdWater (uHdShallow in the shallows), the reflection's scale and dimming uReflect
 // (hdReflectScale), and the waves: the game's water normal map uWave, its two layers' sizes (world units per repeat)
@@ -207,6 +211,10 @@ float seenDepth(float bed) {
   highp float here = dot(vWorld - uEye, uForward);
   highp float seenZ = uEye.z + (vWorld.z - uEye.z) * behind / max(here, 1.0);
   return min(bed, max(vWorld.z - seenZ, 0.0));
+}
+float waterShadow() {
+  highp vec2 at = (vWorld.xy - uShadowRect.xy) / uShadowRect.zw;
+  return max(texture(uShadow, at).r * uShadowDark.x, texture(uShadow, at - uStampShift).b * uShadowDark.y);
 }
 void main() {
   const float minDepth = 10.0 / 128.0, deepLevel = 64.0 / 128.0, maxDepth = 72.0 / 128.0;
@@ -240,7 +248,7 @@ void main() {
     highp vec2 inside = min(vWorld.xy - uPlayRect.xy, uPlayRect.zw - vWorld.xy);
     float lit = mix(1.0, ${HD_WATER_EDGE_KEEP.toFixed(5)}, (1.0 - smoothstep(${HD_WATER_EDGE[0].toFixed(1)}, ${HD_WATER_EDGE[1].toFixed(1)}, min(inside.x, inside.y))) * uEdgeDark);
     vec3 through = w.x * bed * (1.0 - w.z * uReflect.y);
-    vec3 water = (own * (1.0 - w.z * uReflect.y) + w.z * sky) * shade * lit;
+    vec3 water = (own * (1.0 - w.z * uReflect.y) + w.z * sky) * shade * lit * (1.0 - waterShadow());
     // The bed came fogged already: the fog goes over the water's part only.
     vec3 c = srgbEnc(through + water);
     outColor = vec4(mix(c, fogged(c), 1.0 - w.x), 1.0);
@@ -248,7 +256,7 @@ void main() {
   }
   // Classic: the ramp's colour times the light's level (waterLight), no brighter than white, under the texture.
   vec4 w = t * vec4(min(c.rgb * uLight, vec3(1.0)), c.a);
-  outColor = vec4(fogged(w.rgb * (1.0 - vDark * uEdgeDark)), w.a);
+  outColor = vec4(fogged(w.rgb * (1.0 - vDark * uEdgeDark) * (1.0 - waterShadow())), w.a);
 }`;
 
 /** Texture unit of HD water's depth picture of the models (drawWaterDepth): beside SUN_UNIT (5). */
@@ -1260,7 +1268,7 @@ export class TerrainRenderer {
     return vao;
   }
 
-  /** The ground's shadow map: two values per 32 × 32 cell (baked, objects' images; 0 lit, 255 in shadow, see
+  /** The ground's shadow map: three values per 32 × 32 cell (baked, objects' images, those of them that lie on water too; 0 lit, 255 in shadow, see
    *  viewshadows.ts groundShadows), rows from the south, over the whole map; null: none. Filtered between cells, as
    *  the World Editor softens it. */
   setShadowMap(values: Uint8Array | null, width = 0, height = 0) {
@@ -1270,7 +1278,7 @@ export class TerrainRenderer {
     this.shadowMap ??= gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.shadowMap);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, width, height, 0, gl.RG, gl.UNSIGNED_BYTE, values);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, width, height, 0, gl.RGB, gl.UNSIGNED_BYTE, values);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -2193,7 +2201,7 @@ export class TerrainRenderer {
       gl.useProgram(this.colorProg);
     }
     if (this.showWater && this.water.count) {
-      const look = this.waterLook, frame = this.waterFrame();
+      const look = this.waterLook, frame = this.waterFrame(), groundShadow = this.groundShadow(standIns);
       this.waterFrameShown = frame;
       this.waterWaveShown = performance.now();
       gl.useProgram(this.waterProg);
@@ -2201,6 +2209,13 @@ export class TerrainRenderer {
       setFog(gl, (name) => gl.getUniformLocation(this.waterProg, name), fog);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.waterProg, "uViewProj"), false, viewProj);
       gl.uniform1i(gl.getUniformLocation(this.waterProg, "uTex"), 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, groundShadow.texture);
+      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uShadow"), 1);
+      gl.uniform4f(gl.getUniformLocation(this.waterProg, "uShadowRect"), ...groundShadow.rect);
+      gl.uniform2f(gl.getUniformLocation(this.waterProg, "uStampShift"), ...groundShadow.shift);
+      gl.uniform2f(gl.getUniformLocation(this.waterProg, "uShadowDark"), ...groundShadow.dark);
+      gl.activeTexture(gl.TEXTURE0);
       const ramp = waterRamp(look, this.waterTint);
       for (const [name, v] of [["uShallowMin", ramp.shallowMin], ["uShallowMax", ramp.shallowMax], ["uDeepMin", ramp.deepMin], ["uDeepMax", ramp.deepMax]] as const) {
         gl.uniform4fv(gl.getUniformLocation(this.waterProg, name), v);
