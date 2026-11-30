@@ -30,17 +30,17 @@ async function withVars(vars, fn) {
   }
 }
 
-test("slot 0 is today's farm and lock exactly; slot N has its own, both derived from N", () => {
+test("slot 0 is today's farm and lock; slot N has its own, both derived from N", () => {
   const main = "/m/checkout", run = scratchDir("we-slots-run-");
   const o = { main, tmp: "/t", user: "u" };
-  // Slot 0: what weDir() and lockPath() always gave.
+  // Slot 0: one consistent lock path whether or not XDG_RUNTIME_DIR is set.
   assert.deepEqual(slotPaths(0, { ...o, env: {} }), { slot: 0, dir: "/m/checkout/target/we", lock: "/t/w3proj-we-u.lock" });
-  assert.deepEqual(slotPaths(0, { ...o, env: { XDG_RUNTIME_DIR: run } }).lock, join(run, "w3proj-we.lock"));
+  assert.equal(slotPaths(0, { ...o, env: { XDG_RUNTIME_DIR: run } }).lock, "/t/w3proj-we-u.lock");
   assert.deepEqual(slotPaths(0, { ...o, env: { W3PROJ_WE_DIR: "/w", W3PROJ_WE_LOCK: "/l/lock", XDG_RUNTIME_DIR: run } }), { slot: 0, dir: "/w", lock: "/l/lock" });
   assert.equal(slotPaths(0, { ...o, env: { W3PROJ_WE_DIR: "" } }).dir, "/m/checkout/target/we", "an empty W3PROJ_WE_DIR is the default");
   // Slot 3.
   assert.deepEqual(slotPaths(3, { ...o, env: {} }), { slot: 3, dir: "/m/checkout/target/we-slot3", lock: "/t/w3proj-we-u-slot3.lock" });
-  assert.equal(slotPaths(3, { ...o, env: { XDG_RUNTIME_DIR: run } }).lock, join(run, "w3proj-we-slot3.lock"));
+  assert.equal(slotPaths(3, { ...o, env: { XDG_RUNTIME_DIR: run } }).lock, "/t/w3proj-we-u-slot3.lock");
   assert.deepEqual(slotPaths(3, { ...o, env: { W3PROJ_WE_DIR: "/w", W3PROJ_WE_LOCK: "/l/lock" } }), { slot: 3, dir: "/w/slot3", lock: "/l/lock-slot3" });
   // Every slot's folder and lock differ from every other's, under each way of naming them.
   for (const env of [{}, { XDG_RUNTIME_DIR: run }, { W3PROJ_WE_DIR: "/w", W3PROJ_WE_LOCK: "/l/lock" }]) {

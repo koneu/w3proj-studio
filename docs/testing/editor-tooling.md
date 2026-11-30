@@ -16,8 +16,8 @@ It never starts the game itself.
   wineserver of the prefix first; the editor opens the
   CASC data files for writing, so `we-rofs.c` (preloaded) turns those opens into read-only ones. One World Editor runs
   at a time per **slot** (`--slot N` of we-drive, we-compare and we-setup, or `W3PROJ_WE_SLOT`; see "Several editors"
-  below): slot 0's lock is `$XDG_RUNTIME_DIR/w3proj-we.lock` (else the temp dir, with the user name), shared by
-  every worktree and every `W3PROJ_WE_DIR`, slot N's `w3proj-we-slotN.lock` beside it, with a farm and prefix of its own
+  below): slot 0's lock is `<tmpdir>/w3proj-we-<user>.lock` (consistent whether or not `XDG_RUNTIME_DIR` is set), shared by
+  every worktree and every `W3PROJ_WE_DIR`, slot N's `w3proj-we-<user>-slotN.lock` beside it, with a farm and prefix of its own
   in `target/we-slotN` (`W3PROJ_WE_DIR/slotN`); a second run on a slot says once who holds it and since when, and waits
   (`takeLock`'s timeout; a dead pid is taken over). we-drive takes the lock before it sets the farm up, which may rebuild it
   for another game build; `setup` refuses to replace a farm another live run holds, and the folder must pass `guardedWeDir`
@@ -117,7 +117,7 @@ It never starts the game itself.
 
 **Several editors** (branch we-slots, 2026-11-19): World Editors run at once on **slots**. Slot 0 is the farm, prefix
 and lock there always were (nothing moves without `--slot`); slot N > 0 has `target/we-slotN` of the main checkout
-(`W3PROJ_WE_DIR/slotN`) and the lock `w3proj-we-slotN.lock`, both from `we-setup.mjs` `slotPaths`, so a farm is never
+(`W3PROJ_WE_DIR/slotN`) and the lock `w3proj-we-<user>-slotN.lock`, both from `we-setup.mjs` `slotPaths`, so a farm is never
 paired with another slot's lock. Its first start sets it up under its lock: farm hardlinks (a second, 1 s), a new prefix
 (0.36 GB), the welcome answered (38 s in all). `we-setup.mjs --slot N --clean` removes it. `we-drive --slot N`;
 `we-compare --slot N|auto [--slots 0,1,2]` holds the slot's lock for the whole run (its we-drive processes take it over
@@ -133,7 +133,7 @@ we-drive runs with its slot's `WINEPREFIX` (unit test: a fake wineserver logs on
 memory is `/dev/shm/wine-<inode>-fsync` of the same folder (one per running slot seen; the inode alone, but every slot's
 prefix sits beside its farm, which must be on the install's file system); **Documents/Warcraft III** (preferences, the Open list, Campaigns), Proton's
 `pfx.lock`, the caches (`XDG_CACHE_HOME`) and `we-rofs.so` are per slot folder; the network namespace is each sandbox's
-own (`--unshare-net`), so no port can clash; `$XDG_RUNTIME_DIR` holds only the slots' locks. Unit tests:
+own (`--unshare-net`), so no port can clash; the temp folder holds the slots' locks. Unit tests:
 `we-slots.test.mjs`. **A/B** (slot 1 measured, slot 2 busy with an HD game view of TwistedMeadows, drags, held keys and
 `--fps`; slot 0 ran another session's specs throughout, so "alone" means one other editor, not none): a settled view of
 cliff.w3m (HD game view, `--look center` and `0,0,1500`) gave the same PNG bytes alone and in parallel (2 + 2 runs); an

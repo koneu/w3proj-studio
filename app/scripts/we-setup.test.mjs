@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { scratchDir } from "../../tests/scratch.mjs";
 import { repoPath } from "../src/lib/testhelpers/testutil";
 import { mainCheckout } from "../../tests/gamepath.mjs";
-import { clean, compare, compareExit, guardedWeDir, lockPath, repo, setup, snapshot, takeLock } from "./we-setup.mjs";
+import { clean, compare, compareExit, guardedWeDir, lockPath, repo, setup, slotPaths, snapshot, takeLock } from "./we-setup.mjs";
 
 const test = (name, fn) => nodeTest(name, { skip: process.platform === "win32" }, fn);
 
@@ -201,6 +201,21 @@ test("the World Editor lock: a lock another run takes while a stale one is taken
     assert.match(said.join("\n"), /took over the World Editor lock of dead/);
     release();
   });
+});
+
+test("slotPaths uses one consistent lock path whether or not XDG_RUNTIME_DIR is set", () => {
+  const run = scratchDir("we-setup-xdg-");
+  try {
+    const o = { main: "/m/checkout", tmp: "/t", user: "alice" };
+    assert.equal(slotPaths(0, { ...o, env: {} }).lock, "/t/w3proj-we-alice.lock");
+    assert.equal(slotPaths(0, { ...o, env: { XDG_RUNTIME_DIR: run } }).lock, "/t/w3proj-we-alice.lock");
+    assert.equal(slotPaths(2, { ...o, env: {} }).lock, "/t/w3proj-we-alice-slot2.lock");
+    assert.equal(slotPaths(2, { ...o, env: { XDG_RUNTIME_DIR: run } }).lock, "/t/w3proj-we-alice-slot2.lock");
+    assert.equal(slotPaths(0, { ...o, env: { XDG_RUNTIME_DIR: run, W3PROJ_WE_LOCK: "/custom/l" } }).lock, "/custom/l");
+    assert.equal(slotPaths(2, { ...o, env: { XDG_RUNTIME_DIR: run, W3PROJ_WE_LOCK: "/custom/l" } }).lock, "/custom/l-slot2");
+  } finally {
+    rmSync(run, { recursive: true, force: true });
+  }
 });
 
 /** Opens a file of a read-only mount for writing (open O_RDWR, creat) as the editor's CASC reader does, in bubblewrap
