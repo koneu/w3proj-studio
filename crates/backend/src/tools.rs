@@ -9,14 +9,38 @@ use std::time::SystemTime;
 use crate::proton;
 use crate::{toolrun, CmdResult};
 
-/// Looks up the Proton prefix for `exe` once and returns its lock key: `compat_data` when `exe` lives inside a
-/// Steam prefix (so all Windows programs in that prefix serialize on one lock), falling back to `exe` itself when
-/// `proton_for` fails.
+/// Resolves a relative `exe` against `cwd` when it exists there, or against the process's cwd when it carries path
+/// separators; bare program names (`"git"`) stay as given so `Command` searches `PATH`.
+fn resolve_exe(exe: &str, cwd: &Path) -> PathBuf {
+    let p = Path::new(exe);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    let in_cwd = cwd.join(p);
+    if in_cwd.exists() {
+        return std::path::absolute(&in_cwd).unwrap_or(in_cwd);
+    }
+    if exe.contains('/') || exe.contains('\\') {
+        return std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    }
+    p.to_path_buf()
+}
+
+/// Looks up the Proton prefix for `exe` once and returns its canonicalized `compat_data` lock key (so symlinks like
+/// `~/.steam/steam -> ~/.local/share/Steam` and all Windows programs in that prefix share one lock).
 #[cfg(unix)]
-fn proton_lock_for(exe: &Path) -> (Option<proton::Proton>, PathBuf) {
-    let proton = proton::proton_for(exe).ok();
-    let key = proton.as_ref().map_or_else(|| exe.to_path_buf(), |p| p.compat_data.clone());
-    (proton, key)
+fn proton_lock_for(exe: &Path) -> Result<(proton::Proton, PathBuf), String> {
+    let proton = proton::proton_for(exe)?;
+    let key = std::fs::canonicalize(&proton.compat_data).unwrap_or_else(|_| proton.compat_data.clone());
+    Ok((proton, key))
+}
+
+#[cfg(not(windows))]
+fn proton_command(p: &proton::Proton, exe: &Path, args: &[String]) -> Command {
+    #[cfg(target_os = "linux")]
+    proton::end_stale_desktops(p);
+    let args: Vec<String> = args.iter().map(|a| proton::wine_path(a)).collect();
+    proton::command(p, exe, &args)
 }
 
 /// A program with its arguments. On Linux a Windows program (`.exe`) is started through Steam's Proton in
@@ -25,10 +49,7 @@ pub fn program(exe: &str, args: Vec<String>) -> CmdResult<Command> {
     #[cfg(not(windows))]
     if proton::is_windows_program(Path::new(exe)) {
         let p = proton::proton_for(Path::new(exe))?;
-        #[cfg(target_os = "linux")]
-        proton::end_stale_desktops(&p);
-        let args: Vec<String> = args.iter().map(|a| proton::wine_path(a)).collect();
-        return Ok(proton::command(&p, Path::new(exe), &args));
+        return Ok(proton_command(&p, Path::new(exe), &args));
     }
     let mut cmd = Command::new(exe);
     cmd.args(args);
@@ -39,8 +60,25 @@ pub fn program(exe: &str, args: Vec<String>) -> CmdResult<Command> {
 /// running from its own folder is ended then (JassHelper's error window). With a `guard` it is also ended when it goes
 /// too long without progress, or doesn't exit after writing its result (toolrun.rs). Blocks: call it off the main thread.
 pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
-    let mut cmd = program(exe, args)?;
-    cmd.current_dir(cwd);
+    let cwd_path = Path::new(cwd);
+    let resolved = resolve_exe(exe, cwd_path);
+    // A Windows program through Proton runs once at a time per Steam prefix on this machine (toolrun::one_at_a_time):
+    // two programs in the same prefix share a wineserver and can collide (e.g. World Editor and JassHelper). Acquire the
+    // lock before `end_stale_desktops` and building the command, and look up `proton_for` once.
+    #[cfg(unix)]
+    let (proton, _one, mut cmd) = if proton::is_windows_program(&resolved) {
+        let (p, key) = proton_lock_for(&resolved)?;
+        let lock = toolrun::one_at_a_time(&key, &std::env::temp_dir().join("w3proj-studio"));
+        let cmd = proton_command(&p, &resolved, &args);
+        (Some(p), lock, cmd)
+    } else {
+        let mut cmd = Command::new(&resolved);
+        cmd.args(args);
+        (None, None, cmd)
+    };
+    #[cfg(not(unix))]
+    let mut cmd = program(&resolved.to_string_lossy(), args)?;
+    cmd.current_dir(cwd_path);
     // No console to answer on: a remote that wants a password fails instead of hanging.
     if exe == "git" {
         cmd.env("GIT_TERMINAL_PROMPT", "0");
@@ -52,19 +90,12 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     // A program given by its path (not one found on PATH, like git) has a folder its own programs come from.
-    let own = Path::new(exe);
-    let own = own.is_absolute().then_some(own);
-    // A Windows program through Proton runs once at a time per Steam prefix on this machine (toolrun::one_at_a_time):
-    // two programs in the same prefix share a wineserver and can collide (e.g. World Editor and JassHelper).
-    #[cfg(unix)]
-    let proton = proton::is_windows_program(Path::new(exe)).then(|| proton_lock_for(Path::new(exe)));
-    #[cfg(unix)]
-    let _one = proton.as_ref().and_then(|(_, key)| toolrun::one_at_a_time(key, &std::env::temp_dir().join("w3proj-studio")));
-    let result = toolrun::run(cmd, exe, Path::new(cwd), own, guard);
+    let own = resolved.is_absolute().then_some(resolved.as_path());
+    let result = toolrun::run(cmd, exe, cwd_path, own, guard);
     // Whether it ended by itself, by its guard, or with an error: a Wine server with nothing but its own services
     // left in the prefix is stopped (proton::end_idle_server; a prefix with the user's programs is left alone).
     #[cfg(unix)]
-    if let Some((Some(p), _)) = proton.as_ref() {
+    if let Some(ref p) = proton {
         proton::end_idle_server(p);
     }
     result
@@ -111,12 +142,14 @@ mod tests {
         let jh = pfx1.join("drive_c/Program Files (x86)/Warcraft III/JassHelper/jasshelper.exe");
         let other_prefix = pfx2.join("drive_c/Program Files (x86)/Warcraft III/JassHelper/jasshelper.exe");
 
-        let (p_we, k_we) = proton_lock_for(&we);
-        let (p_jh, k_jh) = proton_lock_for(&jh);
-        let (p_other, k_other) = proton_lock_for(&other_prefix);
+        let (p_we, k_we) = proton_lock_for(&we).unwrap();
+        let (p_jh, k_jh) = proton_lock_for(&jh).unwrap();
+        let (p_other, k_other) = proton_lock_for(&other_prefix).unwrap();
 
-        assert!(p_we.is_some() && p_jh.is_some() && p_other.is_some());
-        assert_eq!(k_we, root1.join("steamapps/compatdata/1001"));
+        assert_eq!(p_we.app_id, "1001");
+        assert_eq!(p_jh.app_id, "1001");
+        assert_eq!(p_other.app_id, "1002");
+        assert_eq!(k_we, std::fs::canonicalize(root1.join("steamapps/compatdata/1001")).unwrap());
         assert_eq!(k_we, k_jh);
         assert_eq!(toolrun::lock_path(&k_we, &locks), toolrun::lock_path(&k_jh, &locks));
         assert_ne!(k_we, k_other);
@@ -138,12 +171,27 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true), "second program acquires lock after first drops");
         waiter.join().unwrap();
 
-        // Fallback outside any Steam prefix: per program path.
-        let (p_none_a, k_none_a) = proton_lock_for(Path::new("/outside/prefix/a.exe"));
-        let (p_none_b, k_none_b) = proton_lock_for(Path::new("/outside/prefix/b.exe"));
-        assert!(p_none_a.is_none() && p_none_b.is_none());
-        assert_eq!(k_none_a, Path::new("/outside/prefix/a.exe"));
-        assert_ne!(toolrun::lock_path(&k_none_a, &locks), toolrun::lock_path(&k_none_b, &locks));
+        // A symlinked Steam prefix path resolves to the exact same lock file as the real path.
+        let sym_root = std::env::temp_dir().join(format!("w3proj-tools-sym-{}", std::process::id()));
+        let _ = std::fs::remove_file(&sym_root);
+        std::os::unix::fs::symlink(&root1, &sym_root).unwrap();
+        let sym_jh = sym_root.join("steamapps/compatdata/1001/pfx/drive_c/Program Files (x86)/Warcraft III/JassHelper/jasshelper.exe");
+        let (_, k_sym) = proton_lock_for(&sym_jh).unwrap();
+        assert_eq!(k_sym, k_we);
+        assert_eq!(toolrun::lock_path(&k_sym, &locks), toolrun::lock_path(&k_we, &locks));
+        let _ = std::fs::remove_file(&sym_root);
+
+        // Relative exe inside cwd or with path separators resolves to an absolute path, while bare names stay relative.
+        std::fs::create_dir_all(jh.parent().unwrap()).unwrap();
+        std::fs::write(&jh, "").unwrap();
+        let rel_jh = resolve_exe("drive_c/Program Files (x86)/Warcraft III/JassHelper/jasshelper.exe", &pfx1);
+        assert!(rel_jh.is_absolute());
+        assert_eq!(proton_lock_for(&rel_jh).unwrap().1, k_we);
+        assert!(resolve_exe("sub/missing.exe", &pfx1).is_absolute());
+        assert_eq!(resolve_exe("git", &pfx1), Path::new("git"));
+
+        // Outside any Steam prefix: proton_lock_for returns Err.
+        assert!(proton_lock_for(Path::new("/outside/prefix/a.exe")).is_err());
 
         let _ = std::fs::remove_dir_all(&root1);
         let _ = std::fs::remove_dir_all(&root2);

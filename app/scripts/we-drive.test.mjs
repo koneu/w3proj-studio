@@ -1397,8 +1397,8 @@ function fakeProcTree(t, entries) {
   return { proc, add };
 }
 
-test("prefixProcesses and onlyWineServicesLeft match only the slot's prefix and distinguish idle services from programs", (t) => {
-  const ownPfx = "/repo/target/we/prefix/pfx";
+test("prefixProcesses and onlyWineServicesLeft match only the slot's prefix (UTF-8 included) and distinguish idle services from programs", (t) => {
+  const ownPfx = "/repo/target/we-ü/prefix/pfx";
   const steamPfx = "/home/u/.steam/steam/steamapps/compatdata/123/pfx";
   const { proc } = fakeProcTree(t, [
     [101, ["/proton/files/bin/wineserver", "-f"], { WINEPREFIX: ownPfx }],
@@ -1421,16 +1421,20 @@ test("prefixProcesses and onlyWineServicesLeft match only the slot's prefix and 
   assert.deepEqual(prefixProcesses("", proc), []);
 });
 
-test("Session: close() ends an idle wineserver in prefixDir() and stop() kills leftover processes strictly in prefixDir()", async (t) => {
+test("Session: close() ends an idle wineserver in prefixDir() and stop() kills leftover processes strictly in prefixDir() (skipping self and Xvfb)", async (t) => {
   const r = rig(t);
-  const { proc } = fakeProcTree(t, [
+  const xvfbPid = 777;
+  const { proc, add } = fakeProcTree(t, [
     [501, ["/proton/files/bin/wineserver", "-f"], { WINEPREFIX: r.pfx }],
     [502, ["C:\\windows\\system32\\winedevice.exe"], { WINEPREFIX: r.pfx }],
+    [process.pid, ["node", "we-drive.mjs"], { WINEPREFIX: r.pfx }],
+    [xvfbPid, ["Xvfb", ":99"], { WINEPREFIX: r.pfx }],
     [901, ["/proton/files/bin/wineserver", "-f"], { WINEPREFIX: "/home/u/.steam/steam/steamapps/compatdata/123/pfx" }],
     [902, ["/proton/files/bin/wineserver", "-f"], { WINEPREFIX: join(r.dir, "we-slot1", "prefix", "pfx") }],
   ]);
   const killed = [];
   r.s.procRoot = proc;
+  r.s.xvfb = { pid: xvfbPid, exitCode: null, signalCode: null, kill() {} };
   r.s.killPid = (pid, sig) => {
     killed.push([pid, sig]);
     rmSync(join(proc, String(pid)), { recursive: true, force: true });
@@ -1449,23 +1453,36 @@ test("Session: close() ends an idle wineserver in prefixDir() and stop() kills l
   assert.equal(closed.closed, true);
   assert.deepEqual(r.ws, ["-w", "-k", "-w"], "close() ended the lingering idle server with -k and -w");
   assert.deepEqual(killed.sort((a, b) => a[0] - b[0]), [[501, "SIGKILL"], [502, "SIGKILL"]], "stragglers of prefixDir() ended");
+  assert.ok(existsSync(join(proc, String(process.pid))), "we-drive process.pid is never killed");
+  assert.ok(existsSync(join(proc, String(xvfbPid))), "Xvfb pid is never killed by killPrefixStragglers");
   assert.ok(existsSync(join(proc, "901")), "the user's Steam prefix is never touched");
   assert.ok(existsSync(join(proc, "902")), "another slot's prefix is never touched");
 
   // Control: if a non-service program is still running in the prefix, close() does not endIdleServer().
-  const busyDir = join(proc, "503");
-  mkdirSync(busyDir);
-  writeFileSync(join(busyDir, "cmdline"), "Z:\\farm\\World Editor.exe\0");
-  writeFileSync(join(busyDir, "environ"), `WINEPREFIX=${r.pfx}\0`);
+  add(503, ["Z:\\farm\\World Editor.exe"], { WINEPREFIX: r.pfx });
   r.ws.length = 0;
   killed.length = 0;
   assert.equal(r.s.endIdleServer(), false);
   assert.deepEqual(r.ws, []);
   assert.deepEqual(killed, []);
 
-  // stop() cleans up any leftover process in prefixDir() that survived wineserver -k, leaving other prefixes untouched.
+  // stop() cleans up any leftover process in prefixDir() that survived wineserver -k, leaving self, Xvfb, and other prefixes untouched.
+  r.s.procGone = () => true;
   r.s.stop();
   assert.deepEqual(r.ws, ["-k", "-w"]);
   assert.deepEqual(killed, [[503, "SIGKILL"]]);
+  assert.ok(existsSync(join(proc, String(process.pid))) && existsSync(join(proc, String(xvfbPid))));
   assert.ok(existsSync(join(proc, "901")) && existsSync(join(proc, "902")));
+
+  // sandboxed() strips any inherited WINEPREFIX from the environment.
+  const prevWinePrefix = process.env.WINEPREFIX;
+  process.env.WINEPREFIX = "/stale/inherited/pfx";
+  try {
+    r.s.display = ":99";
+    mkdirSync(join(r.dir, "we", "install"), { recursive: true });
+    assert.equal(r.s.sandboxed("reg", []).env.WINEPREFIX, undefined);
+  } finally {
+    if (prevWinePrefix === undefined) delete process.env.WINEPREFIX;
+    else process.env.WINEPREFIX = prevWinePrefix;
+  }
 });

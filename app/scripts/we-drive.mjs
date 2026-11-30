@@ -741,7 +741,7 @@ const WINE_SERVICES = new Set(["wineserver", "services.exe", "winedevice.exe", "
 
 function readNul(file) {
   try {
-    return readFileSync(file, "latin1").split("\0").filter((s) => s !== "");
+    return readFileSync(file, "utf8").split("\0").filter((s) => s !== "");
   } catch {
     return null;
   }
@@ -750,19 +750,21 @@ function readNul(file) {
 const normalizePrefix = (p) => String(p ?? "").replace(/\/+$/, "");
 
 /** Processes (of this user) whose WINEPREFIX is strictly `prefix` (never the user's Steam prefix or another slot's). */
-export function prefixProcesses(prefix, procRoot = "/proc") {
+export function prefixProcesses(prefix, procRoot = "/proc", { ignorePids = null } = {}) {
   const target = normalizePrefix(prefix);
   if (!target || !existsSync(procRoot)) return [];
   const found = [];
   for (const name of readdirSync(procRoot)) {
     if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (ignorePids?.has(pid)) continue;
     const cmdline = readNul(join(procRoot, name, "cmdline"));
     if (!cmdline || cmdline.length === 0) continue;
     const environ = readNul(join(procRoot, name, "environ"));
     if (!environ) continue;
     const wp = environ.find((e) => e.startsWith("WINEPREFIX="))?.slice(11);
     if (!wp || normalizePrefix(wp) !== target) continue;
-    found.push({ pid: Number(name), cmdline });
+    found.push({ pid, cmdline });
   }
   return found;
 }
@@ -1086,7 +1088,9 @@ export class Session {
   async startDisplay() {
     const size = this.opts.screen ?? SIZE;
     const [cmd, args] = xvfbCommand(["-displayfd", "3", "-screen", "0", `${size[0]}x${size[1]}x24`, "-nolisten", "tcp"]);
-    const xvfb = spawn(cmd, args, { stdio: ["ignore", "ignore", "ignore", "pipe"] });
+    const env = { ...process.env };
+    delete env.WINEPREFIX;
+    const xvfb = spawn(cmd, args, { env, stdio: ["ignore", "ignore", "ignore", "pipe"] });
     this.xvfb = xvfb;
     xvfb.on("exit", () => { this.xvfbExited = true; });
     const n = await new Promise((ok, fail) => {
@@ -1150,6 +1154,7 @@ export class Session {
     if (verb !== "run" && verb !== "runinprefix") throw new Error(`we-drive: Proton verb ${verb} isn't run or runinprefix`);
     bw.push("--args", "3", join(this.proton.tool, "proton"), verb, program, ...args);
     const env = { ...process.env };
+    delete env.WINEPREFIX;
     delete env.PIPEWIRE_REMOTE;
     // Never the desktop: the editor opens on its own Xvfb or not at all.
     delete env.WAYLAND_DISPLAY;
@@ -1428,31 +1433,34 @@ export class Session {
     return join(prefixDir(), "pfx");
   }
 
-  /** Kills any remaining processes belonging strictly to this slot's prefix (never another slot's or the user's). */
-  killPrefixStragglers() {
-    for (const { pid } of prefixProcesses(this.prefixPath(), this.procRoot)) {
+  ownPrefixProcesses() {
+    const ignorePids = new Set([process.pid]);
+    if (this.xvfb?.pid) ignorePids.add(this.xvfb.pid);
+    return prefixProcesses(this.prefixPath(), this.procRoot, { ignorePids });
+  }
+
+  /** Kills any remaining processes belonging strictly to this slot's prefix (never another slot's, the user's,
+   *  we-drive itself, or its Xvfb even if WINEPREFIX was inherited). */
+  killPrefixStragglers(procs = this.ownPrefixProcesses()) {
+    for (const { pid } of procs) {
+      if (pid === process.pid || pid === this.xvfb?.pid) continue;
       try { this.killPid(pid, "SIGKILL"); } catch { /* gone */ }
     }
   }
 
   /** Ends an idle wineserver of this slot's prefix when only Wine's own services remain (proton.rs `end_idle_server`). */
   endIdleServer() {
-    const prefix = this.prefixPath();
-    if (!onlyWineServicesLeft(prefixProcesses(prefix, this.procRoot))) return false;
+    if (!onlyWineServicesLeft(this.ownPrefixProcesses())) return false;
     this.wineserver(["-k"], EXIT_WAIT_MS);
     this.wineserver(["-w"], EXIT_WAIT_MS);
-    const still = prefixProcesses(prefix, this.procRoot);
-    if (onlyWineServicesLeft(still)) {
-      for (const { pid } of still) {
-        try { this.killPid(pid, "SIGKILL"); } catch { /* gone */ }
-      }
-    }
+    const still = this.ownPrefixProcesses();
+    if (onlyWineServicesLeft(still)) this.killPrefixStragglers(still);
     return true;
   }
 
   /** Ends any process still belonging strictly to this slot's prefix after `wineserver -k` in `stop()`. */
   cleanupPrefix() {
-    if (!prefixProcesses(this.prefixPath(), this.procRoot).length) return false;
+    if (!this.ownPrefixProcesses().length) return false;
     this.wineserver(["-w"], EXIT_WAIT_MS);
     this.killPrefixStragglers();
     return true;
