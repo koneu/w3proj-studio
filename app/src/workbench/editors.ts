@@ -49,6 +49,8 @@ interface Tab {
   restoring?: string;
   /** The view state its next editor gets (remembered from the last session, or kept over a reopen in place). */
   view?: unknown;
+  /** Tail of the tab's save queue: saves of one tab run one after another. */
+  saving?: Promise<unknown>;
 }
 
 /** Size and time alike, and, where both have one, the contents' hash: a same-size write in the same millisecond
@@ -659,22 +661,32 @@ export class EditorService {
   }
 
   /** Saves a tab (asking first if its file changed on disk meanwhile). False: not saved. */
-  private async saveTab(t: Tab): Promise<boolean> {
-    if (!t.instance?.save) return false;
-    // What was typed a moment ago is saved with the rest (and isn't left unsaved after the save).
-    this.commitField(t);
-    this.flush(t);
-    if (t.instance.mergeOutside && t.stamp !== undefined) {
-      const now = await this.stampOf(t.path);
-      if (now !== undefined && !sameStamp(now, t.stamp)) await this.mergeIn(t);
-    }
-    if (!(await this.mayOverwrite(t))) return false;
-    // Typed while the question about the file on disk was open.
-    this.flush(t);
-    if (!t.instance?.save) return false;
-    await this.own(t, () => t.instance!.save!());
-    this.resolved(t);
-    return true;
+  private saveTab(t: Tab): Promise<boolean> {
+    const prev = t.saving ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async (): Promise<boolean> => {
+      if (!this.tabs.includes(t) || !t.instance?.save) return false;
+      // What was typed a moment ago is saved with the rest (and isn't left unsaved after the save).
+      this.commitField(t);
+      this.flush(t);
+      if (t.instance.mergeOutside && t.stamp !== undefined) {
+        const now = await this.stampOf(t.path);
+        if (now !== undefined && !sameStamp(now, t.stamp)) await this.mergeIn(t);
+        if (!this.tabs.includes(t) || !t.instance?.save) return false;
+      }
+      if (!(await this.mayOverwrite(t))) return false;
+      // Typed while the question about the file on disk was open.
+      this.flush(t);
+      if (!this.tabs.includes(t) || !t.instance?.save) return false;
+      await this.own(t, () => t.instance!.save!());
+      if (this.tabs.includes(t)) this.resolved(t);
+      return true;
+    });
+    const tail = run.then(
+      () => { if (t.saving === tail) t.saving = undefined; },
+      () => { if (t.saving === tail) t.saving = undefined; },
+    );
+    t.saving = tail;
+    return run;
   }
 
   /** A project file was saved inside the app (another editor, a tool, a sync). Editors of it
