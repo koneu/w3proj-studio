@@ -651,34 +651,42 @@ export class EditorService {
 
   /** Whether a tab may save: when its file changed on disk since the editor read or last wrote it
    *  (another program, git, a tool it didn't hear of), only if the user says so. */
-  private async mayOverwrite(t: Tab): Promise<boolean> {
+  private async mayOverwrite(t: Tab, instance: EditorInstance): Promise<boolean> {
     if (t.stamp === undefined) return true;
     const now = await this.stampOf(t.path);
+    if (!this.tabs.includes(t) || t.instance !== instance) return false;
     if (now === undefined || sameStamp(now, t.stamp)) return true;
     const name = t.path.split(/[/:]/).pop();
     const r = await this.confirm(`${name} changed on disk since this editor read it${now ? "" : " (it was deleted)"}. Saving writes over that change with what the editor has.`, "Overwrite", "Cancel");
     return r === "Overwrite";
   }
 
-  /** Saves a tab (asking first if its file changed on disk meanwhile). False: not saved. */
-  private saveTab(t: Tab): Promise<boolean> {
+  /** Saves a tab (asking first if its file changed on disk meanwhile). False: not saved.
+   *  Serialized per tab: `EditorInstance.save` and `mergeOutside` must not await `editors.save*` on the same tab (deadlock). */
+  private saveTab(t: Tab, when?: () => boolean): Promise<boolean> {
+    const instance = t.instance;
+    const live = () => !!instance?.save && this.tabs.includes(t) && t.instance === instance;
     const prev = t.saving ?? Promise.resolve();
     const run = prev.catch(() => {}).then(async (): Promise<boolean> => {
-      if (!this.tabs.includes(t) || !t.instance?.save) return false;
+      if (!live()) return false;
       // What was typed a moment ago is saved with the rest (and isn't left unsaved after the save).
       this.commitField(t);
       this.flush(t);
-      if (t.instance.mergeOutside && t.stamp !== undefined) {
+      if (!live()) return false;
+      if (when && !when()) return false;
+      if (instance!.mergeOutside && t.stamp !== undefined) {
         const now = await this.stampOf(t.path);
+        if (!live()) return false;
         if (now !== undefined && !sameStamp(now, t.stamp)) await this.mergeIn(t);
-        if (!this.tabs.includes(t) || !t.instance?.save) return false;
+        if (!live()) return false;
       }
-      if (!(await this.mayOverwrite(t))) return false;
+      if (!(await this.mayOverwrite(t, instance!))) return false;
+      if (!live()) return false;
       // Typed while the question about the file on disk was open.
       this.flush(t);
-      if (!this.tabs.includes(t) || !t.instance?.save) return false;
-      await this.own(t, () => t.instance!.save!());
-      if (this.tabs.includes(t)) this.resolved(t);
+      if (!live()) return false;
+      await this.own(t, () => instance!.save!());
+      if (live()) this.resolved(t);
       return true;
     });
     const tail = run.then(
@@ -785,7 +793,7 @@ export class EditorService {
       // Closed while an earlier one was saving.
       if (!this.tabs.includes(t)) continue;
       this.commitField(t);
-      if (this.unsaved(t) && (await this.saveTab(t))) n++;
+      if (this.unsaved(t) && (await this.saveTab(t, () => this.unsaved(t)))) n++;
     }
     return n;
   }
@@ -797,7 +805,7 @@ export class EditorService {
       if (!this.tabs.includes(t) || !t.dirty) continue;
       // Asked after the flush, so held-back edits count as the changes they are.
       this.flush(t);
-      if (t.instance?.viewOnlyUnsaved?.() && (await this.saveTab(t))) n++;
+      if (t.instance?.viewOnlyUnsaved?.() && (await this.saveTab(t, () => t.dirty && !!t.instance?.viewOnlyUnsaved?.()))) n++;
     }
     return n;
   }
@@ -806,9 +814,10 @@ export class EditorService {
   async saveAll(): Promise<number> {
     let n = 0;
     for (const t of [...this.tabs]) {
+      if (!this.tabs.includes(t)) continue;
       // A field typed in but not left yet has changes its tab doesn't know of.
       this.commitField(t);
-      if (this.unsaved(t) && (await this.saveTab(t))) n++;
+      if (this.unsaved(t) && (await this.saveTab(t, () => this.unsaved(t)))) n++;
     }
     return n;
   }
@@ -951,7 +960,7 @@ export class EditorService {
     if (!force && !(await this.mayDropDrafts([tab]))) return false;
     if (!force && this.unsaved(tab)) {
       const r = await this.confirm(`Save changes to ${tab.path}?`, "Save", "Don't Save");
-      if (r === "Save" && tab.instance?.save) { if (!(await this.saveTab(tab))) return false; }
+      if (r === "Save" && tab.instance?.save) { if (!(await this.saveTab(tab))) return !this.tabs.includes(tab); }
       else if (r !== "Don't Save") return false;
     }
     // Closed by something else while the question was open: splice(-1) would take another tab.

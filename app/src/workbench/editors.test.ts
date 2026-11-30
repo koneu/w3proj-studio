@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import type { EditorDocument, EditorInstance } from "../extensions/api";
 import { EditorService, type DocumentIO } from "./editors";
 
@@ -24,14 +24,32 @@ class FakeElement {
 }
 
 const g = globalThis as Record<string, unknown>;
-g.HTMLTextAreaElement ??= class {};
-g.HTMLInputElement ??= class {};
-g.document ??= {
-  activeElement: null,
-  body: new FakeElement(),
-  createElement: () => new FakeElement(),
-  createTextNode: () => ({}),
-};
+const savedGlobals: [string, PropertyDescriptor | undefined][] = [];
+
+before(() => {
+  const defaults: [string, unknown][] = [
+    ["HTMLTextAreaElement", class {}],
+    ["HTMLInputElement", class {}],
+    ["document", {
+      activeElement: null,
+      body: new FakeElement(),
+      createElement: () => new FakeElement(),
+      createTextNode: () => ({}),
+    }],
+  ];
+  for (const [k, v] of defaults) {
+    savedGlobals.push([k, Object.getOwnPropertyDescriptor(g, k)]);
+    if (g[k] === undefined) g[k] = v;
+  }
+});
+
+after(() => {
+  for (const [k, desc] of savedGlobals) {
+    if (desc) Object.defineProperty(g, k, desc);
+    else delete g[k];
+  }
+  savedGlobals.length = 0;
+});
 
 function deferred<T = void>() {
   let resolve!: (v: T) => void;
@@ -313,4 +331,137 @@ test("three queued saves with middle failure preserve strict order and tail clea
   await p3;
   assert.deepEqual(events, ["start-1", "end-1", "start-2", "start-3", "end-3"]);
 });
+
+test("reopening a tab while a save is queued makes the queued save return false without saving the new instance", async () => {
+  const { editors, docs } = setup();
+  const d1 = deferred();
+  let resolves = 0;
+  let save1Calls = 0;
+  let save2Calls = 0;
+
+  editors.registerProvider("test.ed", {
+    async resolve(_el, doc) {
+      const id = ++resolves;
+      docs.set(doc.path, doc);
+      if (id === 2) {
+        // New instance immediately has unsaved changes too: queued save from instance 1 must still refuse.
+        doc.setDirty(true);
+      }
+      return {
+        save: async () => {
+          if (id === 1) {
+            save1Calls++;
+            doc.setDirty(false);
+            await d1.promise;
+          } else {
+            save2Calls++;
+          }
+        },
+      };
+    },
+  });
+
+  await editors.open("reopen.txt", "test.ed");
+  docs.get("reopen.txt")!.setDirty(true);
+
+  const p1 = editors.saveFile("reopen.txt");
+  await flushMicrotasks();
+  assert.equal(save1Calls, 1);
+
+  // Queue second save while instance 1 is still in flight; then reopen via reload().
+  const p2 = editors.save();
+  await editors.reload(new Set(["reopen.txt"]));
+  assert.equal(resolves, 2, "tab reopened with a fresh EditorInstance");
+
+  d1.resolve();
+  assert.equal(await p1, 1);
+  await p2;
+  assert.equal(save1Calls, 1, "old instance must not be saved a second time");
+  assert.equal(save2Calls, 0, "queued save from old instance must not call new instance's save");
+});
+
+test("saveFile and saveAll skip a queued save when the in-flight save already cleared dirty", async () => {
+  const { editors, docs } = setup();
+  const d1 = deferred();
+  let saveCalls = 0;
+
+  editors.registerProvider("test.ed", {
+    async resolve(_el, doc) {
+      docs.set(doc.path, doc);
+      return {
+        save: async () => {
+          saveCalls++;
+          await d1.promise;
+          doc.setDirty(false);
+        },
+      };
+    },
+  });
+
+  await editors.open("clean.txt", "test.ed");
+  docs.get("clean.txt")!.setDirty(true);
+
+  const p1 = editors.saveFile("clean.txt");
+  const p2 = editors.saveFile("clean.txt");
+  const p3 = editors.saveAll();
+
+  await flushMicrotasks();
+  assert.equal(saveCalls, 1);
+
+  d1.resolve();
+  assert.equal(await p1, 1);
+  assert.equal(await p2, 0, "saveFile skips because first save already cleared dirty");
+  assert.equal(await p3, 0, "saveAll skips because first save already cleared dirty");
+  assert.equal(saveCalls, 1, "instance.save ran only once");
+});
+
+test("closeRelative continues closing remaining tabs if a tab was closed externally during saveTab", async () => {
+  const { editors, docs } = setup();
+  const d1 = deferred();
+  const confirmReady = deferred();
+  let closedTarget = false;
+
+  editors.confirm = async (msg) => {
+    if (msg.startsWith("Save changes to a.txt")) {
+      confirmReady.resolve();
+      return "Save";
+    }
+    return "Don't Save";
+  };
+
+  editors.registerProvider("test.ed", {
+    async resolve(_el, doc) {
+      docs.set(doc.path, doc);
+      return {
+        save: async () => {
+          if (doc.path === "a.txt") await d1.promise;
+        },
+        dispose: () => { if (doc.path === "b.txt") closedTarget = true; },
+      };
+    },
+  });
+
+  await editors.open("a.txt", "test.ed");
+  await editors.open("b.txt", "test.ed");
+  await editors.open("c.txt", "test.ed");
+  docs.get("a.txt")!.setDirty(true);
+
+  // Start saving a.txt in the background so close(a.txt)'s saveTab queues behind it.
+  const saving = editors.saveFile("a.txt");
+  await flushMicrotasks();
+
+  const closing = editors.closeRelative(undefined, "all");
+  await confirmReady.promise;
+  await flushMicrotasks();
+
+  // Externally close a.txt while close(a.txt)'s saveTab is queued behind `saving`.
+  await editors.closeWhere((p) => p === "a.txt");
+  d1.resolve();
+
+  await saving;
+  assert.equal(await closing, true, "closeRelative must succeed when a.txt was already closed externally");
+  assert.equal(closedTarget, true, "remaining tabs (b.txt) must also be closed");
+  assert.deepEqual(editors.openPaths(), []);
+});
+
 

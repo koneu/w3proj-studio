@@ -178,6 +178,7 @@ export interface EditorInstance {
   /** Where the editor is in its file (scroll position, selection; small and JSON-able: one bigger than 4096
    *  characters as JSON isn't kept): kept with the project's open tabs and given back as `EditorDocument.viewState`. */
   viewState?(): unknown;
+  /** Saves the editor's document. Serialized per tab: must not await `editors.save*` on the same tab (deadlock). */
   save?(): Promise<void>;
   /** Hot exit: the unsaved changes as text, kept in the project (build/unsaved/) while the editor is unsaved and
    *  offered back after Studio didn't close properly. Called after `doc.setDirty(true)`, a moment later at most; it
