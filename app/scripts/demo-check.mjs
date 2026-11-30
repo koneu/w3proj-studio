@@ -80,6 +80,10 @@ try {
   // Editors that run on the sample's own files.
   const opened = {};
   const activePane = ".editor-area .editor-pane:not([hidden])";
+  const excerpt = (str, re) => {
+    const m = re.exec(str);
+    return m ? str.slice(Math.max(0, m.index - 40), m.index + 120).replace(/\s+/g, " ") : "";
+  };
   for (const path of ["map/triggers", "map/war3map.w3u.json", "map/war3map.j", "notes.txt", "README.md", "map/war3map.w3i.json"]) {
     try {
       await page.evaluate(`w3Workbench.editors.open(${JSON.stringify(path)})`);
@@ -90,24 +94,31 @@ try {
         return pane.innerText.trim().length > 0 || pane.querySelectorAll(".cm-editor, input, select, textarea, canvas").length > 0;
       })()`), 10_000);
       await flushPaint();
+      const paneText = await text(activePane);
+      // Note: war3map.w3u.json legitimately notes in .obj-status that game data needs the desktop app.
+      const paneErr = path === "map/war3map.w3u.json" ? /Could not open|Can't read/ : /needs the desktop app|Could not open|Can't read/;
+      if (paneErr.test(paneText)) found.push(`${path} shows an error: ${JSON.stringify(excerpt(paneText, paneErr))}`);
       opened[path] = await page.evaluate(`document.querySelector(".tab.active")?.innerText ?? ""`);
       await shot(`file-${path.replace(/[^a-z0-9]+/gi, "_")}`);
     } catch (e) { found.push(`opening ${path}: ${e?.message ?? e}`); }
   }
   // The Trigger Editor, on the made-up trigger definitions the demo serves: the tree, a trigger's parts and its folding.
   const trigPane = ".editor-area .editor-pane.trig-editor:not([hidden])";
-  const excerpt = (str, re) => {
-    const m = re.exec(str);
-    return m ? str.slice(Math.max(0, m.index - 40), m.index + 120).replace(/\s+/g, " ") : "";
-  };
+  const errRe = /needs the desktop app|Could not open|Can't read/;
   try {
     await page.evaluate(`w3Workbench.editors.open("map/triggers")`);
     const click = (label) => page.evaluate(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(`${trigPane} *`)})].find((e) => e.children.length === 0 && e.textContent.trim() === ${lit(label)}); if (el) el.click(); return !!el; })()`);
-    await until("the trigger tree", () => page.evaluate(`(() => { const p = document.querySelector(${JSON.stringify(trigPane)}); return !!p && !p.querySelector(".trig-loading") && p.innerText.includes("Demo Timers"); })()`), 10_000);
+    await until("the trigger tree", () => page.evaluate(`(() => {
+      const p = document.querySelector(${JSON.stringify(trigPane)});
+      if (!p || p.querySelector(".trig-loading")) return false;
+      const t = p.innerText;
+      return t.includes("Demo Timers") || /needs the desktop app|Could not open|Can't read/.test(t);
+    })()`), 10_000);
     const tree = await text(trigPane);
-    for (const name of ["Demo Setup", "Demo Init", "Demo Score", "Demo Tick", "Demo Chat", "Demo Timers"]) if (!tree.includes(name)) found.push(`trigger tree lacks "${name}"`);
-    const errRe = /needs the desktop app|Could not open/;
     if (errRe.test(tree)) found.push(`the Trigger Editor shows a desktop-app error: ${JSON.stringify(excerpt(tree, errRe))}`);
+    else {
+      for (const name of ["Demo Setup", "Demo Init", "Demo Score", "Demo Tick", "Demo Chat", "Demo Timers"]) if (!tree.includes(name)) found.push(`trigger tree lacks "${name}"`);
+    }
     const toast = await text(".notifications");
     if (errRe.test(toast)) found.push(`a notification shows a desktop-app error: ${JSON.stringify(excerpt(toast, errRe))}`);
     await click("Demo Score");
