@@ -182,7 +182,8 @@ function makeHarness(opts: HarnessOpts = {}) {
     },
   };
 
-  activateScript(w3 as unknown as W3Api, { extensionId: "w3.mapScript", extensionPath: null, subscriptions: [] } as ExtensionContext);
+  const subscriptions: { dispose(): void }[] = [];
+  activateScript(w3 as unknown as W3Api, { extensionId: "w3.mapScript", extensionPath: null, subscriptions } as unknown as ExtensionContext);
 
   const registerVjass = (): ScriptLanguage => {
     const lang: ScriptLanguage = {
@@ -213,6 +214,10 @@ function makeHarness(opts: HarnessOpts = {}) {
     run,
     providers,
     setTriggerScript: (s: string) => { triggerScript = s; freshness = "stale"; },
+    triggerSave: (p: string, content: string) => {
+      files.set(p, content);
+      for (const fn of savedListeners) fn(p);
+    },
     saveFile: async (p: string, content: string) => {
       files.set(p, content);
       for (const fn of savedListeners) fn(p);
@@ -238,22 +243,40 @@ function makeHarness(opts: HarnessOpts = {}) {
       freshness = "fresh";
     },
     setMode: (m: "generated" | "kept" | null) => { mode = m; },
+    dispose: () => { for (const s of subscriptions) s.dispose(); },
   };
 }
 
-test("generated stale vJASS script: followFlags + forPack (in either order) compiles once and updates destructable flags", async () => {
+test("generated stale vJASS script: followFlags({ deferStale: true }) + forPack (in either order) compiles once and updates destructable flags", async () => {
   const h = makeHarness({ mode: "generated", freshness: "stale" });
-  await h.run("w3.script.followFlags");
+  await h.run("w3.script.followFlags", { deferStale: true });
+  assert.equal(h.compiles(), 0, "deferStale skips compiling stale generated script before forPack");
   await h.run("w3.script.forPack");
   assert.equal(h.compiles(), 1, "JassHelper compile runs once across followFlags + forPack");
   assert.deepEqual(h.doodadFlags(), [0, 2], "referenced ATtr cleared GAME_PLACED, unreferenced LOtr kept it");
-  assert.equal((await h.run("w3.script.followFlags"), h.compiles()), 1, "a subsequent followFlags does not recompile");
+  assert.equal((await h.run("w3.script.followFlags", { deferStale: true }), h.compiles()), 1, "a subsequent followFlags does not recompile");
 
   const rev = makeHarness({ mode: "generated", freshness: "stale" });
   await rev.run("w3.script.forPack");
-  await rev.run("w3.script.followFlags");
+  await rev.run("w3.script.followFlags", { deferStale: true });
   assert.equal(rev.compiles(), 1, "JassHelper compile runs once across forPack + followFlags");
   assert.deepEqual(rev.doodadFlags(), [0, 2]);
+});
+
+test("standalone w3.script.followFlags on a stale generated script still compiles and checks disk script", async () => {
+  const mismatch = makeHarness({ mode: "generated", freshness: "stale", files: { "map/war3map.j": "// stale script on disk\n" } });
+  await mismatch.run("w3.script.followFlags");
+  assert.equal(mismatch.compiles(), 1, "standalone followFlags compiles when deferStale is not set");
+  assert.deepEqual(mismatch.doodadFlags(), [2, 2], "mismatched disk script leaves destructable flags untouched");
+
+  // When the script on disk actually matches what Studio compiles (e.g., stale only in record), standalone followFlags updates flags.
+  const seed = makeHarness({ mode: "generated", freshness: "stale" });
+  await seed.run("w3.script.forPack");
+  const compiled = seed.files.get("map/war3map.j")!;
+  const matching = makeHarness({ mode: "generated", freshness: "stale", stored: true, files: { "map/war3map.j": compiled } });
+  await matching.run("w3.script.followFlags");
+  assert.equal(matching.compiles(), 1);
+  assert.deepEqual(matching.doodadFlags(), [0, 2], "standalone followFlags updates flags when disk script matches");
 });
 
 test("generated stale vJASS script: pack sequence with string-table edits between followFlags and forPack compiles once and ends fresh", async () => {
@@ -263,7 +286,7 @@ test("generated stale vJASS script: pack sequence with string-table edits betwee
     freshness: "stale",
     files: { "map/war3map.w3i.json": JSON.stringify(info) },
   });
-  await h.run("w3.script.followFlags");
+  await h.run("w3.script.followFlags", { deferStale: true });
   // Simulate map-project prepare's namesToStringTable / dropUnusedStrings editing w3i and wts and settling before forPack.
   info.players[0].name = "TRIGSTR_005";
   info.name = "";
@@ -287,7 +310,7 @@ test("generated fresh vJASS script: followFlags + forPack updates destructable f
   h.markFresh(h.files.get("map/war3map.j")!);
   assert.deepEqual(h.doodadFlags(), [2, 2], "control: ATtr starts with GAME_PLACED = 2");
 
-  await h.run("w3.script.followFlags");
+  await h.run("w3.script.followFlags", { deferStale: true });
   await h.run("w3.script.forPack");
   assert.equal(h.compiles(), 1, "no extra JassHelper run during pack for an already-compiled script");
   assert.deepEqual(h.doodadFlags(), [0, 2], "destructable flags still updated accurately");
@@ -331,7 +354,9 @@ test("Studio-owned kept vJASS script: followFlags + forPack reuses compiled scri
   // Reset ATtr flag to 2 on disk while kept script matches Studio's compiled output.
   const doo = JSON.parse(h.files.get("map/war3map.doo.json")!) as { doodads: { flags: number }[] };
   doo.doodads[0].flags = 2;
-  await h.run("w3.script.followFlags");
+  h.files.set("map/war3map.doo.json", JSON.stringify(doo));
+  assert.deepEqual(h.doodadFlags(), [2, 2], "control: ATtr starts with GAME_PLACED = 2");
+  await h.run("w3.script.followFlags", { deferStale: true });
   await h.run("w3.script.forPack");
   assert.equal(h.compiles(), 1, "Studio-owned kept script reuses cached compile");
   assert.deepEqual(h.doodadFlags(), [0, 2], "destructable flags updated when script matches");
@@ -340,7 +365,7 @@ test("Studio-owned kept vJASS script: followFlags + forPack reuses compiled scri
   doo.doodads[0].flags = 2;
   h.files.set("map/war3map.doo.json", JSON.stringify(doo));
   h.files.set("map/war3map.j", "//globals from TreeLib:\n// hand-edited\nfunction main takes nothing returns nothing\nendfunction\n");
-  await h.run("w3.script.followFlags");
+  await h.run("w3.script.followFlags", { deferStale: true });
   await h.run("w3.script.forPack");
   assert.deepEqual(h.doodadFlags(), [2, 2], "hand-edited kept script must not touch destructable flags");
 });
@@ -350,7 +375,7 @@ test("hand-edited kept vJASS script with empty cache compiles at most once and n
     mode: "kept",
     files: { "map/war3map.j": "//globals from WorldEditor:\nfunction main takes nothing returns nothing\nendfunction\n" },
   });
-  await h.run("w3.script.followFlags");
+  await h.run("w3.script.followFlags", { deferStale: true });
   await h.run("w3.script.forPack");
   assert.equal(h.compiles(), 1);
   assert.deepEqual(h.doodadFlags(), [2, 2], "World Editor kept script leaves destructable flags untouched");
@@ -409,4 +434,22 @@ test("cached compiled script is invalidated when triggers, switches, common.j, s
   h.setOnCompile(undefined);
   await h.run("w3.script.forPack");
   assert.equal(h.compiles(), 7, "new project does not reuse compile from previous project");
+});
+
+test("concurrent doodad save during language.compile is neither dropped nor falsely recorded as fresh", async () => {
+  const h = makeHarness({ mode: "generated", freshness: "stale" });
+  try {
+    h.setOnCompile(() => {
+      h.setOnCompile(undefined);
+      const edited = JSON.parse(h.files.get("map/war3map.doo.json")!) as { doodads: { position: number[]; flags: number }[] };
+      edited.doodads[0].position[0] = 256;
+      h.triggerSave("map/war3map.doo.json", JSON.stringify(edited));
+    });
+    await h.run("w3.script.forPack");
+    assert.equal((await h.scriptState()).freshness, "stale", "concurrent doodad edit during compile leaves script_state stale");
+    await new Promise((r) => setTimeout(r, 950));
+    assert.ok(h.logs.some((l) => l.startsWith("saved map/war3map.doo.json:")), `concurrent doodad save timer was not cancelled: ${h.logs.join(" | ")}`);
+  } finally {
+    h.dispose();
+  }
 });

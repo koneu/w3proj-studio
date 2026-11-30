@@ -556,15 +556,29 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // The script this map runs is this one (written now or already there): the destructables' flags follow it first,
         // so the game places each one once, from war3map.doo or from the script. A kept script is left with them as they are.
         if (decision.action !== "keep" && flags) {
+          const isDoo = (k: string) => /^war3map\.doo(\.json)?$/i.test(k) || /^terrain\/[^/]+\/doodads\.json$/i.test(k);
+          const sameDoo = (a: Record<string, string>, b: Record<string, string>) => {
+            const ka = Object.keys(a).filter(isDoo), kb = Object.keys(b).filter(isDoo);
+            return ka.length === kb.length && ka.every((k) => a[k] === b[k]);
+          };
+          const prevTimer = timer, prevPending = pending;
+          const beforeFollowSources = generated && sources && root
+            ? await w3.backend.invoke<Record<string, string>>("script_sources", { root }).catch(() => null)
+            : null;
+          if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
+          const dooUnchangedBeforeFollow = beforeFollowSources !== null && sources !== null && sameDoo(sources, beforeFollowSources);
           const followed = await followFlags(flags, root, reason);
           if (followed === "aborted") { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
-          if (pending === DOO_JSON || pending === DOO_RAW) { clearTimeout(timer); pending = null; }
-          // followFlags may have written war3map.doo after `sources` was taken: refresh only doodad entries so
-          // script_record doesn't mark this write stale immediately, while still catching other concurrent edits.
-          if (followed === "changed" && generated && sources && root && w3.workspace.project()?.root === root) {
+          // Only drop a doodad save timer triggered by followFlags itself, never a concurrent edit saved during generate().
+          if (followed === "changed" && prevPending === null && timer !== prevTimer && (pending === DOO_JSON || pending === DOO_RAW) && (!generated || dooUnchangedBeforeFollow)) {
+            clearTimeout(timer);
+            pending = null;
+          }
+          // followFlags may have written war3map.doo after `sources` was taken: refresh doodad entries only if no
+          // concurrent doodad edit landed during generate(), so a concurrent edit still leaves script_state stale.
+          if (followed === "changed" && generated && sources && root && dooUnchangedBeforeFollow && w3.workspace.project()?.root === root) {
             const freshSources = await w3.backend.invoke<Record<string, string>>("script_sources", { root });
             if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
-            const isDoo = (k: string) => /^war3map\.doo(\.json)?$/i.test(k) || /^terrain\/[^/]+\/doodads\.json$/i.test(k);
             for (const k of Object.keys(sources)) if (isDoo(k) && !(k in freshSources)) delete sources[k];
             for (const [k, v] of Object.entries(freshSources)) if (isDoo(k)) sources[k] = v;
           }
@@ -861,7 +875,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // Packing, once everything is saved and the script settled: the destructables' flags follow the script on disk again,
     // when it is the one the map's data makes (an editor that held them with unsaved edits may have had those undone
     // since, leaving the file behind the script). Nothing is written otherwise.
-    w3.commands.register("w3.script.followFlags", () => {
+    w3.commands.register("w3.script.followFlags", (opts?: { deferStale?: boolean }) => {
       running = running.catch(() => true).then(async () => {
         const root = w3.workspace.project()?.root;
         if (!root) return true;
@@ -878,13 +892,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               if (w3.workspace.project()?.root !== root) return false;
               if (state?.mode === "generated") {
                 // Fresh generated script matching Studio's stamp is Studio's: no need to run JassHelper again.
-                // A stale generated script is about to be compiled by forPack (which runs followFlags too).
-                if (staleScriptReason(state) !== null) return false;
-                const stamp = await w3.workspace.readText(STAMP).catch(() => null);
-                if (w3.workspace.project()?.root !== root) return false;
-                if (stamp !== null && stamp.trim() === scriptHash(current)) {
-                  trusted = true;
-                  return false;
+                // When pack preparation (`deferStale`) calls followFlags before forPack, a stale generated script is
+                // left to forPack (which compiles once and runs followFlags too); standalone callers compile and check.
+                if (staleScriptReason(state) !== null) {
+                  if (opts?.deferStale) return false;
+                } else {
+                  const stamp = await w3.workspace.readText(STAMP).catch(() => null);
+                  if (w3.workspace.project()?.root !== root) return false;
+                  if (stamp !== null && stamp.trim() === scriptHash(current)) {
+                    trusted = true;
+                    return false;
+                  }
                 }
               }
               return true;
