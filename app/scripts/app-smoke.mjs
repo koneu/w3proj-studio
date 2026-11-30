@@ -55,6 +55,7 @@ import { chosenGamePath, gamePath, mainCheckout } from "../../tests/gamepath.mjs
 import { withGateQueue } from "../../tests/gate-lib.mjs";
 import { lit } from "./jslit.mjs";
 import { MAX_PARTS, parsePart, splitParts } from "./smoke-parts.mjs";
+import { runWithCrashRecovery } from "./smoke-crash.mjs";
 import { wineserverReport } from "../../tests/wineservers.mjs";
 
 const LINUX = process.platform === "linux";
@@ -20171,6 +20172,7 @@ async function scriptGenerated(page, found) {
     // A source changed outside the app: stale for the CLI until the app makes it again.
     const regionsFile = join(k.root, "map", "war3map.w3r.json");
     await writeMapFile(page, regionsFile, readFileSync(regionsFile, "utf8").replace("Generated Region", "Outside Region"));
+    if (!readFileSync(regionsFile, "utf8").includes("Outside Region")) fail("writeMapFile did not write Outside Region (control)");
     const stale = pack("stale", ["--allow-terrain-only-derived"]);
     if (stale.status === 0 || !/(war3map\.w3r|regions)\.json changed/.test(stale.stderr)) fail(`w3proj pack took the script after its regions changed outside the app: ${(stale.stdout + stale.stderr).trim().slice(-300)}`);
     await page.evaluate(`w3.workspace.refresh()`);
@@ -23253,9 +23255,6 @@ async function run() {
   // part has a folder of its own, else the other part's apps clear and rewrite it under this one's feet.
   // AI client setup (mcp_client_setup) writes into other programs' settings: the debug app is pointed at a stand-in home.
   const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
-  rmSync(configDir, { recursive: true, force: true });
-  for (const dir of [configEnv.XDG_DATA_HOME, configEnv.XDG_CACHE_HOME]) if (dir) rmSync(dir, { recursive: true, force: true });
-  mkdirSync(configDir, { recursive: true });
   // AI clients on this machine would connect to a server of this build. Automatic checkpoints come by the clock
   // (the first one at the first 20-second poll that finds a project without one): which project got one, and
   // whether a command's own checkpoint was skipped because one was being made, would depend on how fast the
@@ -23265,11 +23264,17 @@ async function run() {
   // Without W3PROJ_GAME or .game-path, the folder the gate uses too (above the checkout, the Windows layout).
   // The game's programs follow game.installDir unless set: here they're set to files that aren't there, so no step
   // can start the game or the World Editor. No game-folder question at start: it would sit on top of the checks.
-  writeFileSync(join(configDir, "settings.json"), JSON.stringify({
-    "mcp.enabled": false, "mcp.writeTools": true, "mcp.saveTool": true, "checkpoints.enabled": false,
-    "game.path": join(work, "no-game", "Warcraft III.exe"), "worldEditor.path": join(work, "no-game", "World Editor.exe"),
-    "game.installDir": game ?? gamePath(repo), "game.askForFolder": false,
-  }));
+  const writeSmokeSettings = () => {
+    rmSync(configDir, { recursive: true, force: true });
+    for (const dir of [configEnv.XDG_DATA_HOME, configEnv.XDG_CACHE_HOME]) if (dir) rmSync(dir, { recursive: true, force: true });
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "settings.json"), JSON.stringify({
+      "mcp.enabled": false, "mcp.writeTools": true, "mcp.saveTool": true, "checkpoints.enabled": false,
+      "game.path": join(work, "no-game", "Warcraft III.exe"), "worldEditor.path": join(work, "no-game", "World Editor.exe"),
+      "game.installDir": game ?? gamePath(repo), "game.askForFolder": false,
+    }));
+  };
+  writeSmokeSettings();
   const triggerData = join(repo, "tests", "fixtures", "TriggerData.txt");
   // --only=worldEditorReal: "Open in World Editor" starts we-launch.mjs (the real editor in we-drive's sandbox) through a
   // wrapper; the game's own TriggerData then, as for a user (the map goes to the real editor and comes back).
@@ -23283,10 +23288,10 @@ async function run() {
   }
   // Windows: the app's WebView2 over the DevTools Protocol. Linux: WebKitGTK over WebDriver (webdriver.mjs),
   // which gives a page that takes the same calls.
-  let stop = async () => {}, exited = () => null, appStarted = false;
+  let page = null, stop = async () => {}, exited = () => null, appStarted = false, safeEventsLen = 0;
 
-  try {
-    let page;
+  const startFreshApp = async () => {
+    safeEventsLen = 0;
     if (LINUX) {
       const launched = await launch(exe, appEnv);
       ({ page, stop, exited } = launched);
@@ -23322,10 +23327,28 @@ async function run() {
     // An app built before W3PROJ_CONFIG_DIR would share its settings with the other part's.
     const settingsAt = (await page.evaluate(`w3.backend.invoke("app_paths")`)).config_dir;
     if (resolve(settingsAt) !== resolve(configDir)) throw new Error(`the app keeps its settings in ${settingsAt}, not in ${configDir}: build it again (run without --no-build)`);
-    const found = [];
     // The window's functions as they are now, for `leftOpen` to compare each check's end against.
     await page.evaluate(`w3Workbench.game.guardShared = true`);
     await page.evaluate(`window.__w3WindowOrig = Object.fromEntries(Object.entries(w3.window).filter(([, v]) => typeof v === "function"))`);
+  };
+
+  try {
+    await startFreshApp();
+    const found = [];
+    const restartApp = async () => {
+      if (page) {
+        // Only events recorded before the crashed check started (never the crashed check's own console/exception events).
+        found.push(...problems(page.events.slice(0, safeEventsLen)));
+        page.ws.close();
+      }
+      await stop().catch(() => {});
+      if (appStarted && !LINUX) await until("the app to end", () => exited() !== null, 10000).catch(() => {});
+      appStarted = false;
+      page = null;
+      writeSmokeSettings();
+      await startFreshApp();
+      checkEnded = Date.now();
+    };
     // --only=<check> runs one of the checks below on its own, for working on it. Every check of the full run below is
     // named here too (`npm run check` holds the two lists against each other: scripts/check-scripts.mjs).
     // --only=graphics is graphicsModes after the project checks.
@@ -23539,13 +23562,25 @@ async function run() {
       const names = only.split(",").filter(Boolean);
       const unknownOnly = names.filter((n) => !Object.hasOwn(onlyChecks, n));
       if (unknownOnly.length || !names.length) throw new Error(`no check "${unknownOnly.join(", ") || only}" for --only: ${Object.keys(onlyChecks).join(", ")}, graphics`);
-      for (const name of names) {
-        const before = found.length;
-        await onlyChecks[name](page, found).catch((e) => found.push(`${name}: ${e.message}`));
-        await leftOpen(page, name, found);
-        failedChecks.note(name, found.length - before);
-      }
-      found.push(...problems(page.events));
+      const res = await runWithCrashRecovery({
+        checks: names.map((name) => ({ name, label: name, fn: onlyChecks[name] })),
+        runOne: (item, curPage) => {
+          safeEventsLen = curPage.events.length;
+          return item.fn(curPage, found);
+        },
+        afterOne: async (item, curPage, before) => {
+          await leftOpen(curPage, item.name, found);
+          failedChecks.note(item.name, found.length - before);
+        },
+        noteFailure: (item, n) => failedChecks.note(item.name, n),
+        getState: () => ({ page, exited }),
+        restart: restartApp,
+        found,
+      });
+      if (res.crashed) failedChecks.crashed = true;
+      if (page) found.push(...problems(res.crashed ? page.events.slice(0, safeEventsLen) : page.events));
+      if (!res.crashed && exited() !== null) found.push(`the app exited with ${exited()}`);
+      page?.ws.close();
       return found;
     }
 
@@ -23567,15 +23602,16 @@ async function run() {
       console.log(`  took ${((Date.now() - checkEnded) / 1000).toFixed(1)} s: start (part ${part} of ${PARTS})`);
       checkEnded = Date.now();
     }
-    const made = await runChecks(page, found, project, part, PARTS);
+    const { made, crashed } = await runChecks(() => ({ page, exited }), found, project, part, PARTS, restartApp, (curPage) => { safeEventsLen = curPage.events.length; });
+    if (crashed) failedChecks.crashed = true;
     if (summary && made !== null) summary += `, ${made} new maps`;
     if (opened && process.argv.includes("--verbose")) for (const [file, r] of Object.entries(opened)) console.log(`  ${file}: ${lit(r)}`);
-    found.push(...problems(page.events));
-    if (exited() !== null) found.push(`the app exited with ${exited()}`);
+    if (page) found.push(...problems(crashed ? page.events.slice(0, safeEventsLen) : page.events));
+    if (!crashed && exited() !== null) found.push(`the app exited with ${exited()}`);
 
-    const shot = await page.send("Page.captureScreenshot", { format: "png" }).catch(() => null);
+    const shot = page ? await page.send("Page.captureScreenshot", { format: "png" }).catch(() => null) : null;
     if (shot) writeFileSync(join(work, "screen.png"), Buffer.from(shot.data, "base64"));
-    page.ws.close();
+    page?.ws.close();
     console.log(summary ?? `part ${part} of ${PARTS}: the project checks are part 1's`);
     return found;
   } finally {
@@ -23874,18 +23910,18 @@ const CHECKS = [
 /** Which checks found problems, for W3_SMOKE_RESULT: the gate's --failed runs those again instead of the whole part.
  *  A problem found outside a check (the project checks, the page's errors) is "unattributed": then the part reruns. */
 const failedChecks = {
-  names: [], attributed: 0,
+  names: [], attributed: 0, crashed: false,
   note(name, problems) { if (problems > 0) { this.names.push(name); this.attributed += problems; } },
   /** Written where W3_SMOKE_RESULT says, once the run ended normally (a run that crashed writes none: all of it reruns). */
   write(found) {
-    if (!process.env.W3_SMOKE_RESULT) return;
+    if (!process.env.W3_SMOKE_RESULT || this.crashed) return;
     writeFileSync(process.env.W3_SMOKE_RESULT, JSON.stringify({ failedChecks: this.names, unattributed: found.length - this.attributed }) + "\n");
   },
 };
 
-/** The checks of `part` of `parts` (all of them without a part), one after the other. Returns how many maps newMaps
- *  made (null when it isn't among them). */
-async function runChecks(page, found, project, part, parts) {
+/** The checks of `part` of `parts` (all of them without a part), one after the other. Returns { made, crashed } where
+ *  `made` is how many maps newMaps made (null when it isn't among them). */
+async function runChecks(getState, found, project, part, parts, restartApp, beforeEach) {
   const names = CHECKS.map(([check]) => check.name);
   const mine = part === null ? CHECKS : splitParts(names, parts, SECONDS, { first: PROJECT_CHECKS_SECONDS })[part - 1].map((i) => CHECKS[i]);
   let made = null;
@@ -23894,15 +23930,29 @@ async function runChecks(page, found, project, part, parts) {
   const skip = (process.argv.find((x) => x.startsWith("--skip="))?.slice(7) ?? "").split(",").filter(Boolean);
   const unknown = skip.filter((n) => !names.includes(n));
   if (unknown.length) throw new Error(`--skip: no check ${unknown.join(", ")}`);
+  const toRun = [];
   for (const [check, label, wants] of mine) {
     if (skip.includes(check.name)) { console.log(`${label}: skipped (--skip)`); continue; }
-    const before = found.length;
-    const got = await (wants === "project" ? check(page, found, project) : check(page, found)).catch((e) => { found.push(`${label}: ${e.message}`); return null; });
-    if (check === newMaps) made = got;
-    await leftOpen(page, check.name, found);
-    failedChecks.note(check.name, found.length - before);
+    toRun.push({ name: check.name, label, check, wants });
   }
-  return made;
+  const res = await runWithCrashRecovery({
+    checks: toRun,
+    runOne: async (item, curPage) => {
+      beforeEach(curPage);
+      const got = await (item.wants === "project" ? item.check(curPage, found, project) : item.check(curPage, found));
+      if (item.check === newMaps) made = got;
+      return got;
+    },
+    afterOne: async (item, curPage, before) => {
+      await leftOpen(curPage, item.name, found);
+      failedChecks.note(item.name, found.length - before);
+    },
+    noteFailure: (item, n) => failedChecks.note(item.name, n),
+    getState,
+    restart: restartApp,
+    found,
+  });
+  return { made, crashed: res.crashed };
 }
 
 /** The frameless window resizes from every edge and corner (as VS Code's does): eight zones, each with its resize cursor,

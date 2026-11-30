@@ -457,15 +457,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
    *  script included); it stays as it is.
    *  A generated script (map/triggers/triggers.json "script": "generated", kept in build/derived/) is always the one
    *  the data makes, and what it was made from is recorded (`w3proj pack` checks that record). */
-  const write = (reason: string, force = false, onlyFor?: string, opts: { compile?: boolean } = {}): Promise<boolean> => {
-    // The queue goes on after a failed run (the caller of that run has its error).
-    running = running.catch(() => true).then(async () => {
+  const writeBody = async (reason: string, force = false, onlyFor?: string, opts: { compile?: boolean } = {}): Promise<boolean> => {
       try {
         const root = w3.workspace.project()?.root;
         if (onlyFor !== undefined && root !== onlyFor) { out.append(`${reason}: not written: another project is open now`); return false; }
         const generated = (await scriptState(root))?.mode === "generated";
+        if (w3.workspace.project()?.root !== root) { out.append(`${reason}: not written: the project was changed meanwhile`); return false; }
         // Taken before the generator reads anything: a file saved meanwhile shows as changed in the record.
         const sources = generated && root ? await w3.backend.invoke<Record<string, string>>("script_sources", { root }) : null;
+        if (w3.workspace.project()?.root !== root) { out.append(`${reason}: not written: the project was changed meanwhile`); return false; }
         const { path, text, vjass, language, flags, deferred, printf, commonWarning } = await generate(false, undefined, { compile: opts.compile !== false });
         const file = path.slice(4);
         // Generating can take a while: this script must not land in another project.
@@ -493,7 +493,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  gets one script. */
         const dropOther = async () => {
           const other = scriptPath(path === scriptPath(false));
-          if (generated && w3.workspace.files().some((f) => f.path.toLowerCase() === other)) await w3.workspace.delete(other);
+          if (generated && w3.workspace.project()?.root === root && w3.workspace.files().some((f) => f.path.toLowerCase() === other)) await w3.workspace.delete(other);
         };
         if (vjass) {
           out.append(`${reason}: ${file} not written: ${vjass}, and no script language extension compiles it (in the app: turn on "vJASS (JassHelper)" in the Extensions view; \`w3proj rebuild\` runs JassHelper, \`w3proj pack\` doesn't); the script stays as it is.`);
@@ -502,6 +502,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         }
         const current = await readScript(path);
         const stamp = await w3.workspace.readText(STAMP).catch(() => null);
+        if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
         // A generated script is a build artifact out of git: nothing in it is anybody's but the generator's.
         const decision = scriptDecision(current, text, stamp, force || generated);
         // The script this map runs is this one (written now or already there): the destructables' flags follow it first,
@@ -513,6 +514,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // The data makes this very script (a fresh import, a script put back): it's this app's from now on.
           if (stamp?.trim() !== scriptHash(text)) await w3.workspace.writeText(STAMP, `${scriptHash(text)}
 `);
+          if (w3.workspace.project()?.root !== root) return false;
           await dropOther();
           await record();
           out.append(`${reason}: ${file} up to date`);
@@ -547,8 +549,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const before = force && !generated && current !== null ? scriptDecision(current, text, stamp) : null;
         // Strings from a file in an old code page go back as their own bytes (writeScriptFile).
         await writeScriptFile(w3.workspace, path, text);
+        if (w3.workspace.project()?.root !== root) return false;
         await w3.workspace.writeText(STAMP, `${scriptHash(text)}
 `);
+        if (w3.workspace.project()?.root !== root) return false;
         await dropOther();
         await record();
         const how = `${text.length} chars${language ? `, compiled with ${language}` : ""}${generated ? ", generated: in build/derived/, out of git" : ""}`;
@@ -564,7 +568,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         out.append(`${reason}: map script not written: ${e instanceof Error ? e.message : String(e)}`);
         throw e;
       }
-    });
+  };
+  const write = (reason: string, force = false, onlyFor?: string, opts: { compile?: boolean } = {}): Promise<boolean> => {
+    // The queue goes on after a failed run (the caller of that run has its error).
+    running = running.catch(() => true).then(() => writeBody(reason, force, onlyFor, opts));
     return running;
   };
 
@@ -589,11 +596,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   // Saves come in bursts (a map save writes several files): wait for the last one.
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** The file that started the waiting, while a run is due. */
-  let pending: string | null = null;
+  /** The file that started the waiting and the project it belongs to, while a run is due. */
+  let pending: { path: string; root: string } | null = null;
   // A generated vJASS script isn't compiled on a save (`compile: false`): JassHelper takes seconds; pack and Regenerate
   // Map Script… make it.
-  const afterSave = (path: string) => write(`saved ${path}`, false, undefined, { compile: false }).catch((e) => {
+  const afterSave = (path: string, onlyFor?: string) => write(`saved ${path}`, false, onlyFor, { compile: false }).catch((e) => {
     // Nobody is watching a save's script run, and saving goes on working: say so once.
     const key = `failed:${w3.workspace.project()?.root ?? ""}`;
     if (warned.has(key)) return;
@@ -601,11 +608,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     void w3.window.showWarning(`The map script couldn't be regenerated, so saved changes don't reach it: ${e instanceof Error ? e.message : String(e)}`);
   });
   /** With script.generateOnSave off: only the Melee flag follows the save, in the same queue as the script's runs. */
-  const meleeOnly = (path: string): Promise<boolean> => {
+  const meleeOnly = (path: string, onlyFor?: string): Promise<boolean> => {
     running = running.catch(() => true).then(async () => {
       const root = w3.workspace.project()?.root;
+      if (!root || (onlyFor !== undefined && root !== onlyFor)) return true;
       try {
-        const info = root ? await json<{ flags?: unknown }>("map/war3map.w3i") : null;
+        const info = await json<{ flags?: unknown }>("map/war3map.w3i");
         if (info && w3.workspace.project()?.root === root) await followMelee(info, false, root, `saved ${path}`);
       } catch (e) {
         out.append(`saved ${path}: the Melee flag wasn't looked at: ${e instanceof Error ? e.message : String(e)}`);
@@ -615,17 +623,18 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return running;
   };
   /** What a save is due: the script (with the flag), or only the flag. */
-  const due = (path: string) => (w3.settings.get<boolean>("script.generateOnSave") ? afterSave(path) : meleeOnly(path));
+  const due = (path: string, onlyFor?: string) => (w3.settings.get<boolean>("script.generateOnSave") ? afterSave(path, onlyFor) : meleeOnly(path, onlyFor));
 
   /** A project whose script isn't stamped as this app's (a fresh import, a sync from the World Editor, a project from
    *  before the stamp): if the script is what the map's data makes, but perhaps for the order of its placed objects,
    *  it gets the stamp, so the next save regenerates it without a question (also when that save changes the data, which
    *  the order check alone wouldn't see through). Writes nothing else; a failure only leaves the stamp out. */
-  const adopt = (why: string): Promise<void> => {
+  const adopt = (why: string, gen?: number): Promise<void> => {
     running = running.catch(() => true).then(async () => {
       try {
         const root = w3.workspace.project()?.root;
         if (!root || !w3.settings.get<boolean>("script.generateOnSave")) return true;
+        if (gen !== undefined && openGen !== gen) return true;
         const stamp = (await w3.workspace.readText(STAMP).catch(() => null))?.trim();
         for (const p of SCRIPT_FILES) {
           const t = await readScriptFile(w3.workspace, p).catch(() => null);
@@ -634,8 +643,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const { path, text, vjass, deferred } = await generate(true, undefined, { compile: false });
         if (deferred) return true;
         if (vjass || w3.workspace.project()?.root !== root) return true;
+        if (gen !== undefined && openGen !== gen) return true;
         const current = await readScript(path);
         if (typeof current !== "string" || !sameButPlacingOrder(current, text) || w3.workspace.project()?.root !== root) return true;
+        if (gen !== undefined && openGen !== gen) return true;
         // The stamp is the hash of the script as it is on disk: one that differs only in the order of its placed objects
         // (the World Editor's order) is replaced by the next save without a question too.
         await w3.workspace.writeText(STAMP, `${scriptHash(current)}
@@ -648,62 +659,89 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     });
     return running.then(() => {}, () => {});
   };
-  /** The project last seen opened: each opening is a new one, the same folder opened again too (an import over it). */
-  let openProject: object | null = null;
+  /** The project root last seen opened: `refresh()` and `externalChanges()` replace `ProjectInfo` with a new object for
+   *  the same folder and must not re-run `opened()`. */
+  let openRoot: string | null = null;
+  let openGen = 0;
+  /** The full startup chain of the latest project open, so w3.script.settle waits until refreshGenerated finishes. */
+  let opening: Promise<void> = Promise.resolve();
   const opened = () => {
-    const project = w3.workspace.project();
-    if (project === openProject) return;
-    openProject = project;
+    const root = w3.workspace.project()?.root ?? null;
+    if (root === openRoot) return;
+    openRoot = root;
+    const gen = ++openGen;
+    clearTimeout(timer);
+    pending = null;
     regen.cancel();
     questions.abort();
     questions = new AbortController();
-    if (project) void adopt("opened").then(() => refreshChapter(project.root)).then(() => refreshGenerated(project.root)).then(() => noticeNoLanguage(project.root));
+    opening = root
+      ? adopt("opened", gen)
+        .then(() => refreshChapter(root, gen))
+        .then(() => refreshGenerated(root, gen))
+        .then(() => noticeNoLanguage(root, gen))
+      : Promise.resolve();
   };
   /** A vJASS map opened while no language extension is on: told at once, not at the first save. Only the texts and the
    *  script are looked at (no generation); with any extension registered the language's own detection decides in write. */
-  const noticeNoLanguage = async (root: string) => {
+  const noticeNoLanguage = async (root: string, gen: number) => {
     try {
-      if (languages.length || w3.workspace.project()?.root !== root) return;
+      if (languages.length || openGen !== gen || w3.workspace.project()?.root !== root) return;
       const layout = await w3.workspace.readTriggers().catch(() => null);
       const custom = layout?.custom ? compiledTexts(layout.custom) : null;
       const texts = [custom?.header ?? "", ...(custom?.texts ?? []).map((t) => t ?? "")].join("\n");
       const lua = (await json<{ scriptType?: number }>("map/war3map.w3i"))?.scriptType === 1;
       const script = await readScriptFile(w3.workspace, scriptPath(false)).catch(() => "");
-      if (lua || w3.workspace.project()?.root !== root || languages.length) return;
+      if (lua || openGen !== gen || w3.workspace.project()?.root !== root || languages.length) return;
       if (VJASS_SOURCE.test(texts) || VJASS_OUTPUT.test(script)) tellNoLanguage(VJASS_OUTPUT.test(script) ? "its script was compiled from vJASS" : "its triggers contain vJASS", scriptPath(false).slice(4));
     } catch { /* a notice only */ }
   };
   /** A generated script that doesn't follow its sources when the project opens (a fresh clone has none, a pull changed
    *  the triggers) is made again, as a save would (vJASS isn't compiled: on pack and on request). Nothing for a kept
-   *  script; with script.generateOnSave off, nothing either. */
-  const refreshGenerated = async (root: string) => {
-    try {
-      if (!w3.settings.get<boolean>("script.generateOnSave") || w3.workspace.project()?.root !== root) return;
-      const state = await scriptState(root);
-      const why = staleScriptReason(state);
-      if (!why || w3.workspace.project()?.root !== root) return;
-      await write(`opened (${why})`, false, root, { compile: false });
-    } catch (e) {
-      out.append(`opened: the generated map script wasn't made again: ${e instanceof Error ? e.message : String(e)}`);
-    }
+   *  script; with script.generateOnSave off, nothing either. Runs inside `running` so freshness cannot race an already-queued write. */
+  const refreshGenerated = async (root: string, gen: number) => {
+    const p = running.catch(() => true).then(async () => {
+      try {
+        if (openGen !== gen || !w3.settings.get<boolean>("script.generateOnSave") || w3.workspace.project()?.root !== root) return false;
+        const state = await scriptState(root);
+        if (openGen !== gen || w3.workspace.project()?.root !== root) return false;
+        const why = staleScriptReason(state);
+        if (!why) return false;
+        return await writeBody(`opened (${why})`, false, root, { compile: false });
+      } catch (e) {
+        out.append(`opened: the generated map script wasn't made again: ${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      }
+    });
+    running = p;
+    await p;
   };
   /** A chapter map's script that is this app's (stamped) is made again when the project opens: its campaign's object
    *  data may have changed while it was closed (edited in the campaign project), and no save in this project tells.
    *  Nothing is written when it comes out the same; a script that isn't this app's is left alone (no question). */
-  const refreshChapter = async (root: string) => {
-    try {
-      if (!campaignOf(root) || !w3.settings.get<boolean>("script.generateOnSave") || w3.workspace.project()?.root !== root) return;
-      if (!(await findCampaign(w3, root))) return;
-      const stamp = (await w3.workspace.readText(STAMP).catch(() => null))?.trim();
-      let ours = false;
-      for (const p of SCRIPT_FILES) {
-        const t = await readScriptFile(w3.workspace, p).catch(() => null);
-        if (t !== null && stamp === scriptHash(t)) ours = true;
+  const refreshChapter = async (root: string, gen: number) => {
+    const p = running.catch(() => true).then(async () => {
+      try {
+        if (openGen !== gen || !campaignOf(root) || !w3.settings.get<boolean>("script.generateOnSave") || w3.workspace.project()?.root !== root) return false;
+        if (!(await findCampaign(w3, root))) return false;
+        if (openGen !== gen || w3.workspace.project()?.root !== root) return false;
+        const stamp = (await w3.workspace.readText(STAMP).catch(() => null))?.trim();
+        if (openGen !== gen || w3.workspace.project()?.root !== root) return false;
+        let ours = false;
+        for (const f of SCRIPT_FILES) {
+          const t = await readScriptFile(w3.workspace, f).catch(() => null);
+          if (openGen !== gen || w3.workspace.project()?.root !== root) return false;
+          if (t !== null && stamp === scriptHash(t)) ours = true;
+        }
+        if (!ours) return false;
+        return await writeBody("opened (a chapter of a campaign)", false, root, { compile: false });
+      } catch (e) {
+        out.append(`opened: the chapter's map script wasn't made again: ${e instanceof Error ? e.message : String(e)}`);
+        return false;
       }
-      if (ours && w3.workspace.project()?.root === root) await write("opened (a chapter of a campaign)", false, root, { compile: false });
-    } catch (e) {
-      out.append(`opened: the chapter's map script wasn't made again: ${e instanceof Error ? e.message : String(e)}`);
-    }
+    });
+    running = p;
+    await p;
   };
   opened();
 
@@ -759,9 +797,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       },
     }),
     w3.mcp.registerTool("build_script", async () => {
-      requireProject(w3);
+      const root = requireProject(w3).root;
       clearTimeout(timer);
-      const built = await write("build_script");
+      pending = null;
+      const built = await write("build_script", false, root);
       const lua = await readScriptFile(w3.workspace, "map/war3map.lua").catch(() => null);
       const path = lua !== null ? "map/war3map.lua" : "map/war3map.j";
       const text = lua ?? await readScriptFile(w3.workspace, path);
@@ -781,20 +820,27 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // A chapter map's script is made from its campaign's object files too.
       // Gameplay constants don't make the script, but saving them can take the Melee flag off, which generate does;
       // with generateOnSave off only the flag is looked at (meleeAfterSave).
+      const root = w3.workspace.project()?.root;
       const melee = MELEE_INPUT.test(path);
-      const input = isScriptInput(path, campaignOf(w3.workspace.project()?.root)) || melee;
-      if (!input || !w3.workspace.project() || (!melee && !w3.settings.get<boolean>("script.generateOnSave"))) return;
+      const input = isScriptInput(path, campaignOf(root)) || melee;
+      if (!input || !root || (!melee && !w3.settings.get<boolean>("script.generateOnSave"))) return;
       clearTimeout(timer);
-      pending = path;
-      timer = setTimeout(() => { pending = null; void due(path); }, 800);
+      pending = { path, root };
+      timer = setTimeout(() => { const p = pending; pending = null; if (p) void due(p.path, p.root); }, 800);
     }),
-    // What packs the map first waits here: a script still due from the last save belongs in it.
+    // What packs the map first waits here: an opening refresh and any script still due from the last save belong in it.
     w3.commands.register("w3.script.settle", async () => {
-      clearTimeout(timer);
-      const path = pending;
-      pending = null;
-      if (path) await due(path);
-      await running.catch(() => true);
+      for (;;) {
+        const openingBefore = opening;
+        await openingBefore.catch(() => {});
+        clearTimeout(timer);
+        const saved = pending;
+        pending = null;
+        if (saved) await due(saved.path, saved.root);
+        const runningBefore = running;
+        await runningBefore.catch(() => true);
+        if (opening === openingBefore && running === runningBefore && pending === null) break;
+      }
     }),
     // Packing, once everything is saved and the script settled: the destructables' flags follow the script on disk again,
     // when it is the one the map's data makes (an editor that held them with unsaved edits may have had those undone

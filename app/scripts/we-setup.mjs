@@ -72,20 +72,17 @@ function userName() {
 
 /**
  * A slot's folder and lock, derived together (so a farm can't be paired with another slot's lock). Slot 0 is the one
- * there always was: W3PROJ_WE_DIR, else target/we of the main checkout, and the lock $XDG_RUNTIME_DIR/w3proj-we.lock
- * (else the temp dir with the user name; W3PROJ_WE_LOCK overrides it). Slot N > 0: target/we-slotN of the main
- * checkout, or W3PROJ_WE_DIR/slotN, and the lock with "-slotN" added (w3proj-we-slotN.lock, W3PROJ_WE_LOCK-slotN).
- * `env`, `main`, `tmp` and `user` are parameters for the tests.
+ * there always was: W3PROJ_WE_DIR, else target/we of the main checkout, and the lock `<tmpdir>/w3proj-we-<user>.lock`
+ * (one consistent path whether or not XDG_RUNTIME_DIR is set; W3PROJ_WE_LOCK overrides it). Slot N > 0:
+ * target/we-slotN of the main checkout, or W3PROJ_WE_DIR/slotN, and the lock with "-slotN" added
+ * (`w3proj-we-<user>-slotN.lock`, `W3PROJ_WE_LOCK-slotN`). `env`, `main`, `tmp` and `user` are parameters for the tests.
  */
 export function slotPaths(slot, { env = process.env, main = repoMain(), tmp = tmpdir(), user = userName() } = {}) {
   const n = parseSlot(slot);
   const tag = n === 0 ? "" : `-slot${n}`;
   const base = env.W3PROJ_WE_DIR ? resolve(env.W3PROJ_WE_DIR) : null;
   const dir = n === 0 ? base ?? resolve(main, "target", "we") : base ? join(base, `slot${n}`) : resolve(main, "target", `we${tag}`);
-  let lock;
-  if (env.W3PROJ_WE_LOCK) lock = `${resolve(env.W3PROJ_WE_LOCK)}${tag}`;
-  else if (env.XDG_RUNTIME_DIR && existsSync(env.XDG_RUNTIME_DIR)) lock = join(env.XDG_RUNTIME_DIR, `w3proj-we${tag}.lock`);
-  else lock = join(tmp, `w3proj-we-${user}${tag}.lock`);
+  const lock = env.W3PROJ_WE_LOCK ? `${resolve(env.W3PROJ_WE_LOCK)}${tag}` : join(tmp, `w3proj-we-${user}${tag}.lock`);
   return { slot: n, dir, lock };
 }
 

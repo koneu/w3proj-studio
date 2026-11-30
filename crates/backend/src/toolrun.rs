@@ -226,17 +226,26 @@ fn is_file_ci(dir: &Path, name: &str) -> bool {
     std::fs::read_dir(dir).is_ok_and(|es| es.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase() == name && e.path().is_file()))
 }
 
-/// Waits until no other run of `program` holds its lock on this machine (any Studio, any user session sharing the temp
-/// folder), and holds it until the returned file is dropped; the system lets go of it when the process ends. Two
-/// JassHelpers at once in one Wine prefix (two apps, a smoke run's two parts and a tester, 2026-11-14): the second
-/// made an empty logs folder and exited 0 having done nothing. None when the lock can't be had (no wait then).
+/// Lock file path in `folder` for `key` (FNV-1a of the key's path, case aside). For Windows programs through Proton,
+/// `key` is the Steam prefix folder (`compat_data`) so every program in that prefix shares one lock; outside a Steam
+/// prefix it falls back to the program's own path.
 #[cfg(unix)]
-pub fn one_at_a_time(program: &Path, folder: &Path) -> Option<std::fs::File> {
+pub fn lock_path(key: &Path, folder: &Path) -> PathBuf {
+    let hash = key.to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    folder.join(format!("program-{hash:016x}.lock"))
+}
+
+/// Waits until no other run sharing `key` (a Steam/Wine prefix folder, or a program path outside one) holds its lock
+/// on this machine (any Studio, any user session sharing the temp folder), and holds it until the returned file is
+/// dropped; the system lets go of it when the process ends. Two Windows programs at once in one Wine prefix (e.g.
+/// two JassHelpers across two apps/smoke parts, 2026-11-14, or World Editor and JassHelper) collide on the prefix's
+/// wineserver: the second JassHelper made an empty logs folder and exited 0 having done nothing. None when the lock
+/// can't be had (no wait then).
+#[cfg(unix)]
+pub fn one_at_a_time(key: &Path, folder: &Path) -> Option<std::fs::File> {
     use std::os::unix::io::AsRawFd;
-    // FNV-1a of the program's path, case aside: one lock file per program.
-    let hash = program.to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     std::fs::create_dir_all(folder).ok()?;
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(folder.join(format!("program-{hash:016x}.lock"))).ok()?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path(key, folder)).ok()?;
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
             return Some(file);
