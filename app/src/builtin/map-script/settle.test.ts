@@ -1,9 +1,11 @@
 // w3.script.settle must wait for the full opened() chain (adopt -> refreshChapter -> refreshGenerated -> noticeNoLanguage),
-// and refreshGenerated must not race against an already-queued write or a project switch.
+// refreshGenerated must not race against an already-queued write or a project switch, and workspace.refresh() /
+// externalChanges() (new ProjectInfo object for the same root) must not re-run opened() or cancel regen.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
+import { SCRIPT_LANGUAGES_SERVICE, type ScriptLanguage, type ScriptLanguagesService } from "../../extensions/services";
 import { activate } from "./index";
 import { readFixture } from "../../lib/testhelpers/testutil";
 import { defaultTriggerFile } from "../../lib/triggers/defaults";
@@ -15,6 +17,7 @@ function makeHarness(opts: {
   generateOnSave?: boolean;
   onScriptState?: (root: string, call: number) => Promise<Record<string, unknown>>;
   onWrite?: (root: string, path: string, text: string) => void;
+  vjass?: boolean;
 } = {}) {
   let root = opts.initialRoot ?? "/maps/GenA";
   let currentProject: { root: string; name: string; manifest: Record<string, unknown>; default_output: string } | null =
@@ -28,9 +31,11 @@ function makeHarness(opts: {
   const commands = new Map<string, (...a: unknown[]) => unknown>();
   const changeListeners: (() => void)[] = [];
   const saveListeners: ((path: string) => void)[] = [];
+  let services: ScriptLanguagesService | undefined;
   let recorded = 0;
   let stateCalls = 0;
   let writeCount = 0;
+  let compileCount = 0;
   const none = { dispose() {} };
   const notFound = (p: string) => new Error(`${p}: No such file or directory (os error 2)`);
   const read = async (p: string) => {
@@ -39,9 +44,17 @@ function makeHarness(opts: {
     if (p in files) return files[p];
     throw notFound(p);
   };
+  const fireRefresh = () => {
+    // WorkspaceService.relist() / externalChanges() assign a fresh ProjectInfo object for the same root and fire onDidChange.
+    if (currentProject) currentProject = { ...currentProject };
+    for (const f of changeListeners) f();
+  };
   const w3 = {
     output: { channel: () => ({ append: (line: string) => logs.push(line) }) },
-    services: { provide: () => none, get: async () => null },
+    services: {
+      provide: (id: string, s: unknown) => { if (id === SCRIPT_LANGUAGES_SERVICE) services = s as ScriptLanguagesService; return none; },
+      get: async () => null,
+    },
     settings: { get: (k: string) => (k === "script.generateOnSave" ? (opts.generateOnSave ?? true) : undefined) },
     game: { readText: async () => "", read: async (p: string) => { throw notFound(p); } },
     window: { showInfo: async () => undefined, showWarning: async () => undefined, showError: async () => undefined, notify: async () => undefined },
@@ -68,13 +81,17 @@ function makeHarness(opts: {
         if (p === "map/war3map.j") writeCount++;
         opts.onWrite?.(root, p, t);
       },
-      delete: async () => {},
-      refresh: async () => {},
+      delete: async () => { fireRefresh(); },
+      refresh: async () => { fireRefresh(); },
       onDidChange: (f: () => void) => { changeListeners.push(f); return none; },
       onDidSave: (f: (path: string) => void) => { saveListeners.push(f); return none; },
       readTriggers: async () => {
         const file = JSON.parse(await read(TRIGGERS_ROOT));
-        return { file, custom: { reforged: file.reforged, version: 1, comment: "", header: null, texts: textTriggers(file).map(() => null) }, files: [], headerFile: null, stored: {}, language: "jass", script: "generated", warnings: [] };
+        return {
+          file,
+          custom: { reforged: file.reforged, version: 1, comment: "", header: opts.vjass ? "library Demo\nendlibrary" : null, texts: textTriggers(file).map(() => null) },
+          files: [], headerFile: null, stored: {}, language: "jass", script: "generated", warnings: [],
+        };
       },
     },
     backend: {
@@ -97,13 +114,23 @@ function makeHarness(opts: {
   };
   const ctx: ExtensionContext = { extensionId: "w3.mapScript", extensionPath: null, subscriptions: [] };
   activate(w3 as unknown as W3Api, ctx);
+  if (opts.vjass) {
+    const lang: ScriptLanguage = {
+      id: "vjass", title: "vJASS",
+      detect: ({ texts }) => texts.some((t) => /\blibrary\b/.test(t)),
+      compile: async ({ script }) => { compileCount++; return `// compiled\n${script}`; },
+    };
+    services!.register(lang);
+  }
   return {
     written,
     logs,
     get recorded() { return recorded; },
     get writeCount() { return writeCount; },
+    get compileCount() { return compileCount; },
     settle: () => commands.get("w3.script.settle")!() as Promise<void>,
     save: (path: string) => { for (const f of saveListeners) f(path); },
+    refresh: fireRefresh,
     switchProject: (nextRoot: string | null) => {
       root = nextRoot ?? "";
       currentProject = nextRoot ? { root: nextRoot, name: "Next", manifest: {}, default_output: "" } : null;
@@ -113,7 +140,6 @@ function makeHarness(opts: {
 }
 
 test("w3.script.settle waits for opened()'s refreshGenerated to finish", async () => {
-  // Delay script_state slightly so refreshGenerated sits behind adopt() if settle() doesn't await the opening chain.
   const h = makeHarness({
     onScriptState: async () => {
       await new Promise((r) => setTimeout(r, 25));
@@ -125,6 +151,31 @@ test("w3.script.settle waits for opened()'s refreshGenerated to finish", async (
   await h.settle();
   assert.equal(h.written.has("/maps/GenA:map/war3map.j"), true, `settle() must not resolve before refreshGenerated writes the missing generated script (logs: ${h.logs.join(" | ")})`);
   assert.equal(h.recorded, 1, "settle() must wait until script_record completes");
+});
+
+test("workspace.refresh() / externalChanges() with the same root does not re-run opened() or cancel regen", async () => {
+  let staleAfterOutsideEdit = false;
+  const h = makeHarness({
+    onScriptState: async () => (staleAfterOutsideEdit || h.recorded === 0
+      ? { mode: "generated", freshness: "stale", stored: h.recorded > 0, why: "war3map.w3r.json changed" }
+      : { mode: "generated", freshness: "fresh", stored: true }),
+  });
+  await h.settle();
+  assert.equal(h.writeCount, 1);
+
+  // Outside edit makes script_state stale, then file watcher fires externalChanges() (new ProjectInfo, same root).
+  staleAfterOutsideEdit = true;
+  h.refresh();
+  await h.settle();
+  assert.equal(h.writeCount, 1, "refresh() for the same root must not re-run opened()/refreshGenerated");
+
+  // Also verify regen isn't cancelled by refresh()/externalChanges() on the same root.
+  const v = makeHarness({ vjass: true });
+  await v.settle();
+  assert.equal(v.compileCount, 0, "initial open schedules background regen without compiling immediately");
+  v.refresh();
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.equal(v.compileCount, 1, "refresh() for the same root must not cancel pending regen");
 });
 
 test("refreshGenerated does not re-write after a queued save already made the script fresh", async () => {
@@ -140,7 +191,6 @@ test("refreshGenerated does not re-write after a queued save already made the sc
         : { mode: "generated", freshness: "stale", stored: false, why: "no derived script" };
     },
   });
-  // Queue a save write immediately while opened()'s adopt() is running.
   h.save("map/war3map.w3r.json");
   const settling = h.settle();
   releaseFirstState();
@@ -148,7 +198,7 @@ test("refreshGenerated does not re-write after a queued save already made the sc
   assert.equal(h.writeCount, 1, `a queued write and refreshGenerated must not both regenerate the script (logs: ${h.logs.join(" | ")})`);
 });
 
-test("switching projects during opened() stops the old project's refreshGenerated from writing into the new one", async () => {
+test("switching projects during opened() stops the old project and clears pending save timer", async () => {
   let stateCalls = 0;
   const h = makeHarness({
     onScriptState: async (r) => {
@@ -159,8 +209,10 @@ test("switching projects during opened() stops the old project's refreshGenerate
       return { mode: "generated", freshness: "stale", stored: false, why: "no derived script" };
     },
   });
+  h.save("map/war3map.w3r.json");
   h.switchProject("/maps/GenB");
   await h.settle();
   assert.equal(h.written.has("/maps/GenA:map/war3map.j"), false, "aborted GenA must not write after switch");
   assert.equal(h.written.has("/maps/GenB:map/war3map.j"), true, `new GenB must generate its own script (logs: ${h.logs.join(" | ")})`);
+  assert.equal(h.writeCount, 1, "pending save from GenA must not trigger an extra write on GenB");
 });
