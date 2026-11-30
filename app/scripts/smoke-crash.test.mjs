@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { detectWebviewCrash, isCrashError, runWithCrashRecovery } from "./smoke-crash.mjs";
+import { detectWebviewCrash, isCrashError, isTimeoutError, runWithCrashRecovery } from "./smoke-crash.mjs";
 
 test("isCrashError recognizes dead webview / driver errors and ignores normal failures", () => {
   assert.equal(isCrashError(new Error("the app ended: its process 123 is gone")), true);
@@ -12,22 +12,42 @@ test("isCrashError recognizes dead webview / driver errors and ignores normal fa
   assert.equal(isCrashError(new Error("timed out waiting for terrain")), false);
 });
 
-test("detectWebviewCrash uses exited(), crash errors, and probe after failure", async () => {
+test("detectWebviewCrash uses exited(), crash errors, and probe after failure, ignoring live timeouts", async () => {
   assert.equal(await detectWebviewCrash({ exited: () => 0, probe: async () => 1 }), "app exited (0)");
   assert.equal(
     await detectWebviewCrash({ error: new Error("WebDriver /screenshot: no such window"), exited: () => null, probe: async () => 1 }),
     "WebDriver /screenshot: no such window",
   );
-  // Timeout error with a failed probe -> dead webview.
-  assert.match(
-    (await detectWebviewCrash({
+  // Timeout error while app is still running must NOT be misclassified as a crash (sequential WebDriver session may still be busy).
+  let probedOnTimeout = false;
+  assert.equal(isTimeoutError(new Error("page call timed out after 60 s")), true);
+  assert.equal(
+    await detectWebviewCrash({
       error: new Error("page call timed out after 60 s"),
       exited: () => null,
-      probe: async () => { throw new Error("socket hang up"); },
-    })) ?? "",
-    /webview probe failed: socket hang up/,
+      probe: async () => { probedOnTimeout = true; throw new Error("page call timed out after 5 s"); },
+    }),
+    null,
   );
-  // Check caught crash into `found` -> probe fails -> dead webview.
+  assert.equal(probedOnTimeout, false, "must not probe on timeout while exited() === null");
+  assert.equal(
+    await detectWebviewCrash({
+      error: new Error("the app wasn't settled after 60 s"),
+      exited: () => null,
+      probe: async () => { throw new Error("page call timed out after 5 s"); },
+    }),
+    null,
+  );
+  // Caught timeout into `found` where probe also times out while app is still alive -> NOT a crash.
+  assert.equal(
+    await detectWebviewCrash({
+      foundAdded: true,
+      exited: () => null,
+      probe: async () => { throw new Error("page call timed out after 5 s"); },
+    }),
+    null,
+  );
+  // Check caught crash into `found` -> probe fails with connection/session error -> dead webview.
   assert.match(
     (await detectWebviewCrash({
       foundAdded: true,
@@ -101,7 +121,7 @@ test("runWithCrashRecovery restarts once, discards aborted found errors, and rer
   assert.ok(logs.some((l) => l.includes('webview crash during "check B"') && l.includes("restarting (1/2)")));
 });
 
-test("runWithCrashRecovery does not restart on a normal non-crash failure", async () => {
+test("runWithCrashRecovery does not restart on a normal non-crash failure or timeout", async () => {
   const ran = [];
   let restarts = 0;
   const found = ["earlier error"];
@@ -109,12 +129,14 @@ test("runWithCrashRecovery does not restart on a normal non-crash failure", asyn
   const out = await runWithCrashRecovery({
     checks: [
       { name: "bad", label: "bad check" },
+      { name: "slow", label: "slow check" },
       { name: "next", label: "next check" },
     ],
     getState: () => ({ page: { evaluate: async () => 1 }, exited: () => null }),
     runOne: async (item) => {
       ran.push(item.name);
       if (item.name === "bad") throw new Error("wrong output");
+      if (item.name === "slow") throw new Error("page call timed out after 60 s");
       return "ok";
     },
     afterOne: async (item, _p, before) => { noted.push([item.name, found.length - before]); },
@@ -124,9 +146,9 @@ test("runWithCrashRecovery does not restart on a normal non-crash failure", asyn
   });
   assert.equal(out.crashed, false);
   assert.equal(restarts, 0);
-  assert.deepEqual(ran, ["bad", "next"]);
-  assert.deepEqual(found, ["earlier error", "bad check: wrong output"]);
-  assert.deepEqual(noted, [["bad", 1], ["next", 0]]);
+  assert.deepEqual(ran, ["bad", "slow", "next"]);
+  assert.deepEqual(found, ["earlier error", "bad check: wrong output", "slow check: page call timed out after 60 s"]);
+  assert.deepEqual(noted, [["bad", 1], ["slow", 1], ["next", 0]]);
 });
 
 test("runWithCrashRecovery caps per-check retries and total restarts", async () => {

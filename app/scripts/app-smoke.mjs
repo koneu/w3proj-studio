@@ -23288,9 +23288,10 @@ async function run() {
   }
   // Windows: the app's WebView2 over the DevTools Protocol. Linux: WebKitGTK over WebDriver (webdriver.mjs),
   // which gives a page that takes the same calls.
-  let page = null, stop = async () => {}, exited = () => null, appStarted = false;
+  let page = null, stop = async () => {}, exited = () => null, appStarted = false, safeEventsLen = 0;
 
   const startFreshApp = async () => {
+    safeEventsLen = 0;
     if (LINUX) {
       const launched = await launch(exe, appEnv);
       ({ page, stop, exited } = launched);
@@ -23336,7 +23337,8 @@ async function run() {
     const found = [];
     const restartApp = async () => {
       if (page) {
-        found.push(...problems(page.events));
+        // Only events recorded before the crashed check started (never the crashed check's own console/exception events).
+        found.push(...problems(page.events.slice(0, safeEventsLen)));
         page.ws.close();
       }
       await stop().catch(() => {});
@@ -23560,19 +23562,25 @@ async function run() {
       const names = only.split(",").filter(Boolean);
       const unknownOnly = names.filter((n) => !Object.hasOwn(onlyChecks, n));
       if (unknownOnly.length || !names.length) throw new Error(`no check "${unknownOnly.join(", ") || only}" for --only: ${Object.keys(onlyChecks).join(", ")}, graphics`);
-      await runWithCrashRecovery({
+      const res = await runWithCrashRecovery({
         checks: names.map((name) => ({ name, label: name, fn: onlyChecks[name] })),
-        runOne: (item, curPage) => item.fn(curPage, found),
+        runOne: (item, curPage) => {
+          safeEventsLen = curPage.events.length;
+          return item.fn(curPage, found);
+        },
         afterOne: async (item, curPage, before) => {
           await leftOpen(curPage, item.name, found);
           failedChecks.note(item.name, found.length - before);
         },
+        noteFailure: (item, n) => failedChecks.note(item.name, n),
         getState: () => ({ page, exited }),
         restart: restartApp,
         found,
       });
-      if (page) found.push(...problems(page.events));
-      if (exited() !== null) found.push(`the app exited with ${exited()}`);
+      if (res.crashed) failedChecks.crashed = true;
+      if (page) found.push(...problems(res.crashed ? page.events.slice(0, safeEventsLen) : page.events));
+      if (!res.crashed && exited() !== null) found.push(`the app exited with ${exited()}`);
+      page?.ws.close();
       return found;
     }
 
@@ -23594,11 +23602,12 @@ async function run() {
       console.log(`  took ${((Date.now() - checkEnded) / 1000).toFixed(1)} s: start (part ${part} of ${PARTS})`);
       checkEnded = Date.now();
     }
-    const made = await runChecks(() => ({ page, exited }), found, project, part, PARTS, restartApp);
+    const { made, crashed } = await runChecks(() => ({ page, exited }), found, project, part, PARTS, restartApp, (curPage) => { safeEventsLen = curPage.events.length; });
+    if (crashed) failedChecks.crashed = true;
     if (summary && made !== null) summary += `, ${made} new maps`;
     if (opened && process.argv.includes("--verbose")) for (const [file, r] of Object.entries(opened)) console.log(`  ${file}: ${lit(r)}`);
-    if (page) found.push(...problems(page.events));
-    if (exited() !== null) found.push(`the app exited with ${exited()}`);
+    if (page) found.push(...problems(crashed ? page.events.slice(0, safeEventsLen) : page.events));
+    if (!crashed && exited() !== null) found.push(`the app exited with ${exited()}`);
 
     const shot = page ? await page.send("Page.captureScreenshot", { format: "png" }).catch(() => null) : null;
     if (shot) writeFileSync(join(work, "screen.png"), Buffer.from(shot.data, "base64"));
@@ -23901,18 +23910,18 @@ const CHECKS = [
 /** Which checks found problems, for W3_SMOKE_RESULT: the gate's --failed runs those again instead of the whole part.
  *  A problem found outside a check (the project checks, the page's errors) is "unattributed": then the part reruns. */
 const failedChecks = {
-  names: [], attributed: 0,
+  names: [], attributed: 0, crashed: false,
   note(name, problems) { if (problems > 0) { this.names.push(name); this.attributed += problems; } },
   /** Written where W3_SMOKE_RESULT says, once the run ended normally (a run that crashed writes none: all of it reruns). */
   write(found) {
-    if (!process.env.W3_SMOKE_RESULT) return;
+    if (!process.env.W3_SMOKE_RESULT || this.crashed) return;
     writeFileSync(process.env.W3_SMOKE_RESULT, JSON.stringify({ failedChecks: this.names, unattributed: found.length - this.attributed }) + "\n");
   },
 };
 
-/** The checks of `part` of `parts` (all of them without a part), one after the other. Returns how many maps newMaps
- *  made (null when it isn't among them). */
-async function runChecks(getState, found, project, part, parts, restartApp) {
+/** The checks of `part` of `parts` (all of them without a part), one after the other. Returns { made, crashed } where
+ *  `made` is how many maps newMaps made (null when it isn't among them). */
+async function runChecks(getState, found, project, part, parts, restartApp, beforeEach) {
   const names = CHECKS.map(([check]) => check.name);
   const mine = part === null ? CHECKS : splitParts(names, parts, SECONDS, { first: PROJECT_CHECKS_SECONDS })[part - 1].map((i) => CHECKS[i]);
   let made = null;
@@ -23926,9 +23935,10 @@ async function runChecks(getState, found, project, part, parts, restartApp) {
     if (skip.includes(check.name)) { console.log(`${label}: skipped (--skip)`); continue; }
     toRun.push({ name: check.name, label, check, wants });
   }
-  await runWithCrashRecovery({
+  const res = await runWithCrashRecovery({
     checks: toRun,
     runOne: async (item, curPage) => {
+      beforeEach(curPage);
       const got = await (item.wants === "project" ? item.check(curPage, found, project) : item.check(curPage, found));
       if (item.check === newMaps) made = got;
       return got;
@@ -23937,11 +23947,12 @@ async function runChecks(getState, found, project, part, parts, restartApp) {
       await leftOpen(curPage, item.name, found);
       failedChecks.note(item.name, found.length - before);
     },
+    noteFailure: (item, n) => failedChecks.note(item.name, n),
     getState,
     restart: restartApp,
     found,
   });
-  return made;
+  return { made, crashed: res.crashed };
 }
 
 /** The frameless window resizes from every edge and corner (as VS Code's does): eight zones, each with its resize cursor,

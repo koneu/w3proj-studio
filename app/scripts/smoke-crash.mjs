@@ -6,6 +6,12 @@ const CRASH_PATTERNS = [
   /\b(?:invalid session id|no such window|target window already closed|tab crashed|webview crashed|process crashed|WebKitWebProcess|SIGSEGV|ECONNREFUSED|ECONNRESET|EPIPE|socket hang up|fetch failed)\b/i,
 ];
 
+const TIMEOUT_PATTERNS = [
+  /\bpage call timed out\b/i,
+  /\bwasn't settled after\b/i,
+  /\btimed out waiting for\b/i,
+];
+
 export function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
@@ -17,20 +23,29 @@ export function isCrashError(err) {
   return CRASH_PATTERNS.some((re) => re.test(msg));
 }
 
+/** True when `err` is a page-call / settle timeout (on sequential Linux WebDriver an aborted call still holds the session). */
+export function isTimeoutError(err) {
+  if (!err) return false;
+  return TIMEOUT_PATTERNS.some((re) => re.test(errorMessage(err)));
+}
+
 /**
  * Returns a short crash reason string when the app or webview died, or null when the page is still alive.
- * `probe` is run whenever `error` was thrown or `foundAdded` is true (a check may have caught the crash into `found`).
+ * `probe` is run when `error` was thrown (except timeouts while `exited()` is null) or `foundAdded` is true.
  */
 export async function detectWebviewCrash({ error = null, foundAdded = false, exited = () => null, probe }) {
   const exit = exited?.() ?? null;
   if (exit !== null) return `app exited (${exit})`;
   if (error && isCrashError(error)) return errorMessage(error);
+  if (error && isTimeoutError(error)) return null;
   if (error || foundAdded) {
     try {
       await probe();
     } catch (probeErr) {
       const after = exited?.() ?? null;
-      return after !== null ? `app exited (${after})` : `webview probe failed: ${errorMessage(probeErr)}`;
+      if (after !== null) return `app exited (${after})`;
+      if (isTimeoutError(probeErr)) return null;
+      return `webview probe failed: ${errorMessage(probeErr)}`;
     }
     const after = exited?.() ?? null;
     if (after !== null) return `app exited (${after})`;
