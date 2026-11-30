@@ -100,10 +100,34 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const out = w3.output.channel("Map Script");
   // Script languages (extensions) that compile trigger texts into JASS.
   const languages: ScriptLanguage[] = [];
+  /** Last compiled script for the open project, keyed by all inputs so pack's followFlags and forPack share one compile. */
+  interface CompiledCache {
+    root: string;
+    openGen: number;
+    language: ScriptLanguage;
+    script: string;
+    commonJ: string;
+    blizzardJ: string;
+    switchesKey: string;
+    settingsKey: string;
+    text: string;
+  }
+  let compiledCache: CompiledCache | null = null;
+  let openGen = 0;
+  const compileSettingsKey = () => JSON.stringify([
+    w3.settings.get("vjass.debug"),
+    w3.settings.get("vjass.optimize"),
+    w3.settings.get("vjass.jassHelper"),
+    w3.settings.get("game.installDir"),
+  ]);
+  if (typeof w3.settings.onDidChange === "function") {
+    ctx.subscriptions.push(w3.settings.onDidChange(() => { compiledCache = null; }));
+  }
   const languageService: ScriptLanguagesService = {
     register(language) {
       languages.push(language);
-      return { dispose: () => { const i = languages.indexOf(language); if (i >= 0) languages.splice(i, 1); } };
+      compiledCache = null;
+      return { dispose: () => { const i = languages.indexOf(language); if (i >= 0) languages.splice(i, 1); compiledCache = null; } };
     },
     languages: () => [...languages],
     source: async (held) => {
@@ -217,9 +241,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** Builds the map script from the project's files. `look`: only to look at (the difference, whether a fresh import's
  *  script is what the data makes): nothing is written, not even the melee flag a save turns off. `compile: false`: a
  *  map whose texts a language extension compiles (vJASS: JassHelper, seconds per run) isn't compiled; `deferred` names
- *  the language instead (a generated script is made on pack and on request then, never on a save). */
-  const generate = async (look = false, held?: { triggers: TriggerFile; custom: CustomTextFile | null }, opts: { compile?: boolean } = {}): Promise<{ path: string; text: string; vjass?: string; language?: string; flags?: FlagRule; deferred?: string; printf?: PrintfIssue[]; commonWarning?: string }> => {
+ *  the language instead (a generated script is made on pack and on request then, never on a save). `useCache`: reuse
+ *  the session's last compile when every input matches (pack's followFlags / forPack); Show Difference keeps compiling
+ *  on demand. `shouldCompile`: optional gate run after `flags` and `language` are known to skip compiling when unneeded. */
+  const generate = async (
+    look = false,
+    held?: { triggers: TriggerFile; custom: CustomTextFile | null },
+    opts: { compile?: boolean; useCache?: boolean; shouldCompile?: (ctx: { path: string; flags: FlagRule; language: ScriptLanguage }) => Promise<boolean> } = {},
+  ): Promise<{ path: string; text: string; vjass?: string; language?: string; flags?: FlagRule; deferred?: string; printf?: PrintfIssue[]; commonWarning?: string }> => {
     const root = w3.workspace.project()?.root;
+    const gen = openGen;
     const bytes = (p: string) => w3.workspace.readBytes(p).catch(() => null);
     const info = await json<ScriptInput["info"]>("map/war3map.w3i");
     if (!info) throw new Error("map/war3map.w3i is missing or couldn't be read");
@@ -327,6 +358,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const printf = headerPrintfIssues(custom?.header ?? "");
     if (!language) return { path, text: script, flags, printf };
     if (opts.compile === false) return { path, text: "", deferred: language.title, flags };
+    if (opts.shouldCompile && !(await opts.shouldCompile({ path, flags, language }))) {
+      return { path, text: "", deferred: language.title, flags };
+    }
     // The language's compiler gets the script as the World Editor hands it to JassHelper, with the map's own common.j
     // and Blizzard.j instead of the game's, as the editor does, the common.j where it is compatible (owncommon.ts):
     // the same files the editors' checks take (w3.jassEnv base: the map's imported file, else a chapter map's campaign's),
@@ -336,9 +370,22 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const [gameCommon, gameBlizzard, ownCommon, ownBlizzard] = await Promise.all([w3.game.readText("Scripts\\common.j"), w3.game.readText("Scripts\\Blizzard.j"),
       own("Scripts\\common.j"), own("Scripts\\Blizzard.j")]);
     const common = commonJFor(gameCommon, ownCommon);
+    const commonJ = common.text, blizzardJ = ownBlizzard ?? gameBlizzard;
+    const switchesKey = JSON.stringify(switches ?? null);
+    const settingsKey = compileSettingsKey();
+    const hit = opts.useCache && root && compiledCache
+      && w3.workspace.project()?.root === root && gen === openGen
+      && compiledCache.root === root && compiledCache.openGen === gen
+      && compiledCache.language === language
+      && compiledCache.script === script && compiledCache.commonJ === commonJ && compiledCache.blizzardJ === blizzardJ
+      && compiledCache.switchesKey === switchesKey && compiledCache.settingsKey === settingsKey
+      ? compiledCache.text : null;
     // A failed compile names the map's file it didn't use: the errors may come from that.
-    const text = await language.compile({ script, commonJ: common.text, blizzardJ: ownBlizzard ?? gameBlizzard, ...(switches ? { switches } : {}) })
-      .catch((e: unknown) => { throw common.warning ? new Error(`${e instanceof Error ? e.message : String(e)} · ${common.warning}`) : e; });
+    const text = hit ?? await language.compile({ script, commonJ, blizzardJ, ...(switches ? { switches } : {}) })
+      .catch((e: unknown) => { compiledCache = null; throw common.warning ? new Error(`${e instanceof Error ? e.message : String(e)} · ${common.warning}`) : e; });
+    if (hit === null && root && w3.workspace.project()?.root === root && gen === openGen && languages.includes(language) && compileSettingsKey() === settingsKey) {
+      compiledCache = { root, openGen, language, script, commonJ, blizzardJ, switchesKey, settingsKey, text };
+    }
     return { path, text, language: language.title, flags, printf, commonWarning: common.warning };
   };
 
@@ -375,14 +422,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
    *  `f`: on where the script doesn't create one, off where it does (flagsToFollow). The open terrain editor of the
    *  project takes it on its own objects, so its undo history stays (and saves them unless it has unsaved edits, whose
    *  save takes them along); else the file is written, only if it changed and nobody wrote it meanwhile. A war3map.doo
-   *  that can't be read is left as it is (said in the output). False: another project is open now. */
-  const followFlags = async (f: FlagRule, root: string | undefined, reason: string): Promise<boolean> => {
+   *  that can't be read is left as it is (said in the output). "aborted": another project is open now; "changed":
+   *  war3map.doo may have been saved (file written or handled by the open terrain editor). */
+  const followFlags = async (f: FlagRule, root: string | undefined, reason: string): Promise<"changed" | "unchanged" | "aborted"> => {
     const follow: FollowFlags = (doodads) => flagsToFollow(f.rule, doodads, f.destructable);
     // The rule is this project's: another project's terrain editor must never take it.
-    if (!root || w3.workspace.project()?.root !== root) return false;
+    if (!root || w3.workspace.project()?.root !== root) return "aborted";
     const held = await w3.commands.execute<boolean>("w3.terrain.followDestructableFlags", follow, root).catch(() => false);
-    if (w3.workspace.project()?.root !== root) return false;
-    if (held === true) return true;
+    if (w3.workspace.project()?.root !== root) return "aborted";
+    if (held === true) return "changed";
     /** The file's text and whether it's the JSON form; null when there is none. */
     const read = async (): Promise<{ text: string; json: boolean } | null> => {
       try { return { text: await w3.workspace.readText(DOO_JSON), json: true }; } catch (e) { if (!isNotFoundError(e)) throw e; }
@@ -391,24 +439,25 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     };
     try {
       const was = await read();
-      if (!was || w3.workspace.project()?.root !== root) return w3.workspace.project()?.root === root;
+      if (!was || w3.workspace.project()?.root !== root) return w3.workspace.project()?.root === root ? "unchanged" : "aborted";
       const doc = JSON.parse(was.text) as { doodads?: DestructableJson[] };
       const changes = Array.isArray(doc.doodads) ? follow(doc.doodads) : [];
-      if (!changes.length) return true;
+      if (!changes.length) return "unchanged";
       for (const c of changes) doc.doodads![c.index].flags = c.flags;
       const text = JSON.stringify(doc);
       const canonical = was.json ? await w3.backend.invoke<string>("codec_canonicalize", { root, path: DOO_JSON, text }) : text;
       // Written meanwhile (a tool, an editor that opened): that write starts another run, which follows it.
       const now = await read();
-      if (w3.workspace.project()?.root !== root) return false;
-      if (now?.text !== was.text || now.json !== was.json) { out.append(`${reason}: war3map.doo was written meanwhile, its destructables' flags are looked at again after that save`); return true; }
+      if (w3.workspace.project()?.root !== root) return "aborted";
+      if (now?.text !== was.text || now.json !== was.json) { out.append(`${reason}: war3map.doo was written meanwhile, its destructables' flags are looked at again after that save`); return "unchanged"; }
       if (was.json) await w3.workspace.writeText(DOO_JSON, canonical);
       else await w3.backend.invoke("codec_write", { root, path: DOO_RAW, text });
       out.append(`${reason}: war3map.doo: ${changes.length} destructable${changes.length === 1 ? "'s" : "s'"} flag "placed by the game" set to follow the script (as the World Editor's save sets it)`);
+      return "changed";
     } catch (e) {
       out.append(`${reason}: war3map.doo: its destructables' flags weren't set to follow the script: ${e instanceof Error ? e.message : String(e)}`);
     }
-    return w3.workspace.project()?.root === root;
+    return w3.workspace.project()?.root === root ? "unchanged" : "aborted";
   };
 
   /** How the project's map script is kept (the backend's script_state, crates/backend/src/script.rs): null when it can't
@@ -457,7 +506,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
    *  script included); it stays as it is.
    *  A generated script (map/triggers/triggers.json "script": "generated", kept in build/derived/) is always the one
    *  the data makes, and what it was made from is recorded (`w3proj pack` checks that record). */
-  const write = (reason: string, force = false, onlyFor?: string, opts: { compile?: boolean } = {}): Promise<boolean> => {
+  const write = (reason: string, force = false, onlyFor?: string, opts: { compile?: boolean; useCache?: boolean } = {}): Promise<boolean> => {
     // The queue goes on after a failed run (the caller of that run has its error).
     running = running.catch(() => true).then(async () => {
       try {
@@ -466,7 +515,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const generated = (await scriptState(root))?.mode === "generated";
         // Taken before the generator reads anything: a file saved meanwhile shows as changed in the record.
         const sources = generated && root ? await w3.backend.invoke<Record<string, string>>("script_sources", { root }) : null;
-        const { path, text, vjass, language, flags, deferred, printf, commonWarning } = await generate(false, undefined, { compile: opts.compile !== false });
+        const { path, text, vjass, language, flags, deferred, printf, commonWarning } = await generate(false, undefined, { compile: opts.compile !== false, useCache: opts.useCache });
         const file = path.slice(4);
         // Generating can take a while: this script must not land in another project.
         if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
@@ -507,7 +556,18 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // The script this map runs is this one (written now or already there): the destructables' flags follow it first,
         // so the game places each one once, from war3map.doo or from the script. A kept script is left with them as they are.
         if (decision.action !== "keep" && flags) {
-          if (!(await followFlags(flags, root, reason))) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
+          const followed = await followFlags(flags, root, reason);
+          if (followed === "aborted") { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
+          if (pending === DOO_JSON || pending === DOO_RAW) { clearTimeout(timer); pending = null; }
+          // followFlags may have written war3map.doo after `sources` was taken: refresh only doodad entries so
+          // script_record doesn't mark this write stale immediately, while still catching other concurrent edits.
+          if (followed === "changed" && generated && sources && root && w3.workspace.project()?.root === root) {
+            const freshSources = await w3.backend.invoke<Record<string, string>>("script_sources", { root });
+            if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
+            const isDoo = (k: string) => /^war3map\.doo(\.json)?$/i.test(k) || /^terrain\/[^/]+\/doodads\.json$/i.test(k);
+            for (const k of Object.keys(sources)) if (isDoo(k) && !(k in freshSources)) delete sources[k];
+            for (const [k, v] of Object.entries(freshSources)) if (isDoo(k)) sources[k] = v;
+          }
         }
         if (decision.action === "same") {
           // The data makes this very script (a fresh import, a script put back): it's this app's from now on.
@@ -654,6 +714,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const project = w3.workspace.project();
     if (project === openProject) return;
     openProject = project;
+    openGen++;
+    compiledCache = null;
     regen.cancel();
     questions.abort();
     questions = new AbortController();
@@ -804,10 +866,36 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const root = w3.workspace.project()?.root;
         if (!root) return true;
         try {
-          const made = await generate(true);
+          let current: string | null | undefined;
+          let trusted = false;
+          const made = await generate(true, undefined, {
+            useCache: true,
+            shouldCompile: async ({ path }) => {
+              if (w3.workspace.project()?.root !== root) return false;
+              current = await readScript(path);
+              if (typeof current !== "string" || w3.workspace.project()?.root !== root) return false;
+              const state = await scriptState(root);
+              if (w3.workspace.project()?.root !== root) return false;
+              if (state?.mode === "generated") {
+                // Fresh generated script matching Studio's stamp is Studio's: no need to run JassHelper again.
+                // A stale generated script is about to be compiled by forPack (which runs followFlags too).
+                if (staleScriptReason(state) !== null) return false;
+                const stamp = await w3.workspace.readText(STAMP).catch(() => null);
+                if (w3.workspace.project()?.root !== root) return false;
+                if (stamp !== null && stamp.trim() === scriptHash(current)) {
+                  trusted = true;
+                  return false;
+                }
+              }
+              return true;
+            },
+          });
           if (made.vjass || !made.flags || w3.workspace.project()?.root !== root) return true;
-          const current = await readScript(made.path);
-          if (typeof current !== "string" || current !== made.text) return true;
+          if (!trusted) {
+            if (made.deferred) return true;
+            current ??= await readScript(made.path);
+            if (typeof current !== "string" || current !== made.text || w3.workspace.project()?.root !== root) return true;
+          }
           await followFlags(made.flags, root, "packing");
         } catch (e) {
           out.append(`packing: the destructables' flags weren't looked at: ${e instanceof Error ? e.message : String(e)}`);
@@ -884,10 +972,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const root = w3.workspace.project()?.root;
       if (!root) return;
       const state = await scriptState(root);
+      if (w3.workspace.project()?.root !== root) return;
       if (staleScriptReason(state)) {
-        await write("packing", false, root, { compile: true }).catch(() => false);
+        clearTimeout(timer); pending = null; regen.cancel();
+        await write("packing", false, root, { compile: true, useCache: true }).catch(() => false);
       } else if (state?.mode !== "generated" && (await noTrackedScript()) && w3.workspace.project()?.root === root) {
-        await write("packing (the map has no script)", false, root, { compile: true }).catch(() => false);
+        clearTimeout(timer); pending = null; regen.cancel();
+        await write("packing (the map has no script)", false, root, { compile: true, useCache: true }).catch(() => false);
       }
     }),
     // Export Script: the map script as it stands (a script still due from the last save is written first) copied byte for
