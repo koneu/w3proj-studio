@@ -71,37 +71,53 @@ try {
   for (let i = 0; i < views; i++) {
     await page.evaluate(`document.querySelectorAll("button.activity")[${i}].click()`);
     await flushPaint();
-    if (/Could not|is not a function|undefined/.test(await text(".sidebar"))) found.push(`side bar view ${i} shows an error`);
+    const side = await text(".sidebar");
+    const m = /Could not|is not a function|undefined/.exec(side);
+    if (m) found.push(`side bar view ${i} shows an error: ${JSON.stringify(side.slice(Math.max(0, m.index - 40), m.index + 80).replace(/\s+/g, " "))}`);
     await shot(`view-${i}`);
   }
 
   // Editors that run on the sample's own files.
   const opened = {};
+  const activePane = ".editor-area .editor-pane:not([hidden])";
   for (const path of ["map/triggers", "map/war3map.w3u.json", "map/war3map.j", "notes.txt", "README.md", "map/war3map.w3i.json"]) {
     try {
       await page.evaluate(`w3Workbench.editors.open(${JSON.stringify(path)})`);
-      await until(`tab for ${path}`, () => page.evaluate(`w3Workbench.editors.activePath() === ${JSON.stringify(path)} && !!document.querySelector(".tab.active")`), 10_000);
+      await until(`tab for ${path}`, () => page.evaluate(`(() => {
+        if (w3Workbench.editors.activePath() !== ${JSON.stringify(path)} || !document.querySelector(".tab.active")) return false;
+        const pane = document.querySelector(${JSON.stringify(activePane)});
+        if (!pane || pane.querySelector(".trig-loading")) return false;
+        return pane.innerText.trim().length > 0 || pane.querySelectorAll(".cm-editor, input, select, textarea, canvas").length > 0;
+      })()`), 10_000);
       await flushPaint();
       opened[path] = await page.evaluate(`document.querySelector(".tab.active")?.innerText ?? ""`);
       await shot(`file-${path.replace(/[^a-z0-9]+/gi, "_")}`);
     } catch (e) { found.push(`opening ${path}: ${e?.message ?? e}`); }
   }
   // The Trigger Editor, on the made-up trigger definitions the demo serves: the tree, a trigger's parts and its folding.
+  const trigPane = ".editor-area .editor-pane.trig-editor:not([hidden])";
+  const excerpt = (str, re) => {
+    const m = re.exec(str);
+    return m ? str.slice(Math.max(0, m.index - 40), m.index + 120).replace(/\s+/g, " ") : "";
+  };
   try {
     await page.evaluate(`w3Workbench.editors.open("map/triggers")`);
-    const click = (label) => page.evaluate(`(() => { const el = [...document.querySelectorAll(".editor-area *")].find((e) => e.children.length === 0 && e.textContent.trim() === ${lit(label)}); if (el) el.click(); return !!el; })()`);
-    await until("the trigger tree", () => page.evaluate(`document.body.innerText.includes("Demo Timers")`), 10_000);
-    const tree = await page.evaluate(`document.body.innerText`);
+    const click = (label) => page.evaluate(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(`${trigPane} *`)})].find((e) => e.children.length === 0 && e.textContent.trim() === ${lit(label)}); if (el) el.click(); return !!el; })()`);
+    await until("the trigger tree", () => page.evaluate(`(() => { const p = document.querySelector(${JSON.stringify(trigPane)}); return !!p && !p.querySelector(".trig-loading") && p.innerText.includes("Demo Timers"); })()`), 10_000);
+    const tree = await text(trigPane);
     for (const name of ["Demo Setup", "Demo Init", "Demo Score", "Demo Tick", "Demo Chat", "Demo Timers"]) if (!tree.includes(name)) found.push(`trigger tree lacks "${name}"`);
-    if (/needs the desktop app|Could not open/.test(tree)) found.push("the Trigger Editor shows a desktop-app error");
+    const errRe = /needs the desktop app|Could not open/;
+    if (errRe.test(tree)) found.push(`the Trigger Editor shows a desktop-app error: ${JSON.stringify(excerpt(tree, errRe))}`);
+    const toast = await text(".notifications");
+    if (errRe.test(toast)) found.push(`a notification shows a desktop-app error: ${JSON.stringify(excerpt(toast, errRe))}`);
     await click("Demo Score");
-    await until("the trigger's parts", () => page.evaluate(`document.body.innerText.includes("Score of")`), 10_000).catch(() => found.push("trigger Demo Score shows no parts"));
-    const parts = await page.evaluate(`document.body.innerText`);
+    await until("the trigger's parts", () => page.evaluate(`(document.querySelector(${JSON.stringify(trigPane)})?.innerText ?? "").includes("Score of")`), 10_000).catch(() => found.push("trigger Demo Score shows no parts"));
+    const parts = await text(trigPane);
     for (const want of ["score becomes", "If - Conditions", "Then - Actions", "Else - Actions", "Add "]) if (!parts.includes(want)) found.push(`Demo Score lacks "${want}"`);
     await shot("trigger-score");
     // The ▾ in front of the category folds it.
-    await page.evaluate(`[...document.querySelectorAll(".editor-area *")].find((e) => e.children.length === 0 && e.textContent.trim() === "\u25be")?.click()`);
-    const folded = await until("category folded", () => page.evaluate(`!document.body.innerText.includes("Demo Init")`), 5_000).then(() => false, () => true);
+    await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${trigPane} *`)})].find((e) => e.children.length === 0 && e.textContent.trim() === "\u25be")?.click()`);
+    const folded = await until("category folded", () => page.evaluate(`!(document.querySelector(${JSON.stringify(trigPane)})?.innerText ?? "").includes("Demo Init")`), 5_000).then(() => false, () => true);
     if (folded) found.push("a category does not fold");
     await flushPaint();
     await shot("trigger-folded");
