@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as drive from "./we-drive.mjs";
 import { weOutcome } from "./we-compare-core.mjs";
-import { addCamerasToMap, classify, closeAction, crashDialogs, CRASH_MESSAGE, DEFAULT_DRAG_HOLD, DEFAULT_FRAME_CAP, EditorCrashed, fileIsWholeMpq, gpuIcds, isCrashDialog, isWholeMpq, lavapipeIcds, renderEnv, vulkanDriver, pruneArtefacts, wineserverPath, xvfbCommand, editorPrefs, PINNED_MINIMAP_PREFS, PINNED_PREFS, procGone, procState, programName, isReopenedModule, mapAction, NULL_ALSA_CONF, wineOverrides, openCopyName, openQuestion, parseArgs, questionDialogs, Session, setPrefs, textLocale, VIEW_ITEMS, viewChecks, waitExit, winePath, withEditorPrefs } from "./we-drive.mjs";
+import { addCamerasToMap, classify, closeAction, crashDialogs, CRASH_MESSAGE, DEFAULT_DRAG_HOLD, DEFAULT_FRAME_CAP, EditorCrashed, fileIsWholeMpq, gpuIcds, isCrashDialog, isWholeMpq, lavapipeIcds, onlyWineServicesLeft, prefixProcesses, renderEnv, vulkanDriver, pruneArtefacts, wineserverPath, xvfbCommand, editorPrefs, PINNED_MINIMAP_PREFS, PINNED_PREFS, procGone, procState, programName, isReopenedModule, mapAction, NULL_ALSA_CONF, wineOverrides, openCopyName, openQuestion, parseArgs, questionDialogs, Session, setPrefs, textLocale, VIEW_ITEMS, viewChecks, waitExit, winePath, withEditorPrefs } from "./we-drive.mjs";
 import { lookName, PARK_NAMES } from "./we-camera.mjs";
 import { isCopied, userCompatData } from "./we-setup.mjs";
 
@@ -1382,4 +1382,90 @@ test("memory cap: the command line, the fallback without a user scope, the size 
   assert.deepEqual(wineserverCalls, []);
   const o = weOutcome(1, [{ step: "--map" }, { step: "--wait-ready", error: "the editor exited while opening: killed by the memory cap (1G) (see w.log)" }]);
   assert.match(o.errors[0], /^World Editor: .*killed by the memory cap/);
+});
+
+function fakeProcTree(t, entries) {
+  const proc = scratchDir("we-proc-");
+  t.after(() => rmSync(proc, { recursive: true, force: true }));
+  const add = (pid, cmd, env) => {
+    const dir = join(proc, String(pid));
+    mkdirSync(dir, { recursive: true });
+    if (cmd !== null) writeFileSync(join(dir, "cmdline"), cmd.map((s) => `${s}\0`).join(""));
+    if (env !== null) writeFileSync(join(dir, "environ"), Object.entries(env).map(([k, v]) => `${k}=${v}\0`).join(""));
+  };
+  for (const [pid, cmd, env] of entries) add(pid, cmd, env);
+  return { proc, add };
+}
+
+test("prefixProcesses and onlyWineServicesLeft match only the slot's prefix and distinguish idle services from programs", (t) => {
+  const ownPfx = "/repo/target/we/prefix/pfx";
+  const steamPfx = "/home/u/.steam/steam/steamapps/compatdata/123/pfx";
+  const { proc } = fakeProcTree(t, [
+    [101, ["/proton/files/bin/wineserver", "-f"], { WINEPREFIX: ownPfx }],
+    [102, ["C:\\windows\\system32\\services.exe"], { WINEPREFIX: `${ownPfx}/` }],
+    [103, ["C:\\windows\\system32\\explorer.exe", "/desktop"], { WINEPREFIX: ownPfx }],
+    [201, ["/proton/files/bin/wineserver"], { WINEPREFIX: steamPfx }],
+    [202, ["Z:\\game\\Battle.net.exe"], { WINEPREFIX: steamPfx }],
+    [301, ["/proton/files/bin/wineserver"], { WINEPREFIX: "/repo/target/we-slot1/prefix/pfx" }],
+    [302, ["/proton/files/bin/wineserver"], { WINEPREFIX: `${ownPfx}2` }],
+    ["self", ["/proton/files/bin/wineserver"], { WINEPREFIX: ownPfx }],
+  ]);
+
+  const found = prefixProcesses(ownPfx, proc);
+  assert.deepEqual(found.map((p) => p.pid).sort(), [101, 102, 103]);
+  assert.equal(onlyWineServicesLeft(found), true);
+
+  assert.equal(onlyWineServicesLeft([]), false);
+  assert.equal(onlyWineServicesLeft([...found, { pid: 104, cmdline: ["Z:\\farm\\World Editor.exe"] }]), false);
+  assert.equal(onlyWineServicesLeft([...found, { pid: 105, cmdline: ["C:\\windows\\system32\\explorer.exe", "C:\\users"] }]), false);
+  assert.deepEqual(prefixProcesses("", proc), []);
+});
+
+test("Session: close() ends an idle wineserver in prefixDir() and stop() kills leftover processes strictly in prefixDir()", async (t) => {
+  const r = rig(t);
+  const { proc } = fakeProcTree(t, [
+    [501, ["/proton/files/bin/wineserver", "-f"], { WINEPREFIX: r.pfx }],
+    [502, ["C:\\windows\\system32\\winedevice.exe"], { WINEPREFIX: r.pfx }],
+    [901, ["/proton/files/bin/wineserver", "-f"], { WINEPREFIX: "/home/u/.steam/steam/steamapps/compatdata/123/pfx" }],
+    [902, ["/proton/files/bin/wineserver", "-f"], { WINEPREFIX: join(r.dir, "we-slot1", "prefix", "pfx") }],
+  ]);
+  const killed = [];
+  r.s.procRoot = proc;
+  r.s.killPid = (pid, sig) => {
+    killed.push([pid, sig]);
+    rmSync(join(proc, String(pid)), { recursive: true, force: true });
+  };
+
+  await r.s.start(r.maps["a.w3m"]);
+  r.windows = [mainWin("a.w3m")];
+  assert.equal((await r.s.waitReady()).ready, true);
+  r.ws.length = 0;
+  const first = r.children[0];
+  // Simulate wineserver -w timing out while the editor exited, leaving only Wine services behind.
+  r.onWineserver = (args) => {
+    if (args[0] === "-w" && !first.exited) setImmediate(() => first.emit("exit", 0));
+  };
+  const closed = await r.s.close();
+  assert.equal(closed.closed, true);
+  assert.deepEqual(r.ws, ["-w", "-k", "-w"], "close() ended the lingering idle server with -k and -w");
+  assert.deepEqual(killed.sort((a, b) => a[0] - b[0]), [[501, "SIGKILL"], [502, "SIGKILL"]], "stragglers of prefixDir() ended");
+  assert.ok(existsSync(join(proc, "901")), "the user's Steam prefix is never touched");
+  assert.ok(existsSync(join(proc, "902")), "another slot's prefix is never touched");
+
+  // Control: if a non-service program is still running in the prefix, close() does not endIdleServer().
+  const busyDir = join(proc, "503");
+  mkdirSync(busyDir);
+  writeFileSync(join(busyDir, "cmdline"), "Z:\\farm\\World Editor.exe\0");
+  writeFileSync(join(busyDir, "environ"), `WINEPREFIX=${r.pfx}\0`);
+  r.ws.length = 0;
+  killed.length = 0;
+  assert.equal(r.s.endIdleServer(), false);
+  assert.deepEqual(r.ws, []);
+  assert.deepEqual(killed, []);
+
+  // stop() cleans up any leftover process in prefixDir() that survived wineserver -k, leaving other prefixes untouched.
+  r.s.stop();
+  assert.deepEqual(r.ws, ["-k", "-w"]);
+  assert.deepEqual(killed, [[503, "SIGKILL"]]);
+  assert.ok(existsSync(join(proc, "901")) && existsSync(join(proc, "902")));
 });

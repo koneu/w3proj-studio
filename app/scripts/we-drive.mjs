@@ -737,6 +737,47 @@ export function wineserverPath(tool, exists = existsSync) {
   return null;
 }
 
+const WINE_SERVICES = new Set(["wineserver", "services.exe", "winedevice.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "explorer.exe", "conhost.exe"]);
+
+function readNul(file) {
+  try {
+    return readFileSync(file, "latin1").split("\0").filter((s) => s !== "");
+  } catch {
+    return null;
+  }
+}
+
+const normalizePrefix = (p) => String(p ?? "").replace(/\/+$/, "");
+
+/** Processes (of this user) whose WINEPREFIX is strictly `prefix` (never the user's Steam prefix or another slot's). */
+export function prefixProcesses(prefix, procRoot = "/proc") {
+  const target = normalizePrefix(prefix);
+  if (!target || !existsSync(procRoot)) return [];
+  const found = [];
+  for (const name of readdirSync(procRoot)) {
+    if (!/^\d+$/.test(name)) continue;
+    const cmdline = readNul(join(procRoot, name, "cmdline"));
+    if (!cmdline || cmdline.length === 0) continue;
+    const environ = readNul(join(procRoot, name, "environ"));
+    if (!environ) continue;
+    const wp = environ.find((e) => e.startsWith("WINEPREFIX="))?.slice(11);
+    if (!wp || normalizePrefix(wp) !== target) continue;
+    found.push({ pid: Number(name), cmdline });
+  }
+  return found;
+}
+
+/** Whether `procs` (from `prefixProcesses`) holds only Wine's own services (like proton.rs `only_wine_services_left`). */
+export function onlyWineServicesLeft(procs) {
+  if (!procs.length) return false;
+  return procs.every(({ cmdline }) => {
+    const first = (cmdline[0] ?? "").toLowerCase().split(/[\\/]/).pop();
+    if (!WINE_SERVICES.has(first)) return false;
+    if (first === "explorer.exe") return (cmdline[1] ?? "").toLowerCase().startsWith("/desktop");
+    return true;
+  });
+}
+
 /** A Linux path as the Windows program sees it. */
 /** The folder the editor's Open list shows: the prefix's Documents/Warcraft III/Maps. */
 export const openMapsDir = () => join(prefixDir(), "pfx", "drive_c", "users", "steamuser", "Documents", "Warcraft III", "Maps");
@@ -1007,6 +1048,8 @@ export class Session {
     if (deps.spawnWine) this.spawnWine = deps.spawnWine;
     if (deps.wineserver) this.wineserver = deps.wineserver;
     this.procGone = deps.procGone ?? procGone;
+    this.procRoot = deps.procRoot ?? "/proc";
+    this.killPid = deps.kill ?? ((pid, sig) => process.kill(pid, sig));
     this.display = null;
     this.xvfb = null;
     this.xvfbExited = false;
@@ -1381,6 +1424,40 @@ export class Session {
     throw new EditorCrashed(dialogs, screen);
   }
 
+  prefixPath() {
+    return join(prefixDir(), "pfx");
+  }
+
+  /** Kills any remaining processes belonging strictly to this slot's prefix (never another slot's or the user's). */
+  killPrefixStragglers() {
+    for (const { pid } of prefixProcesses(this.prefixPath(), this.procRoot)) {
+      try { this.killPid(pid, "SIGKILL"); } catch { /* gone */ }
+    }
+  }
+
+  /** Ends an idle wineserver of this slot's prefix when only Wine's own services remain (proton.rs `end_idle_server`). */
+  endIdleServer() {
+    const prefix = this.prefixPath();
+    if (!onlyWineServicesLeft(prefixProcesses(prefix, this.procRoot))) return false;
+    this.wineserver(["-k"], EXIT_WAIT_MS);
+    this.wineserver(["-w"], EXIT_WAIT_MS);
+    const still = prefixProcesses(prefix, this.procRoot);
+    if (onlyWineServicesLeft(still)) {
+      for (const { pid } of still) {
+        try { this.killPid(pid, "SIGKILL"); } catch { /* gone */ }
+      }
+    }
+    return true;
+  }
+
+  /** Ends any process still belonging strictly to this slot's prefix after `wineserver -k` in `stop()`. */
+  cleanupPrefix() {
+    if (!prefixProcesses(this.prefixPath(), this.procRoot).length) return false;
+    this.wineserver(["-w"], EXIT_WAIT_MS);
+    this.killPrefixStragglers();
+    return true;
+  }
+
   /** Kills everything the editor started (its crash reporter too) instead of answering anything, and waits (bounded)
    *  until the prefix's processes are gone, so a next start doesn't meet a dying wineserver or the old editor writing
    *  its preferences. Synchronous (a crash is handled inside windows()); start() awaits the child's exit event. */
@@ -1388,6 +1465,7 @@ export class Session {
     this.wineserver(["-k"], EXIT_WAIT_MS);
     if (this.editor?.pid) try { process.kill(-this.editor.pid, "SIGKILL"); } catch { /* gone */ }
     this.wineserver(["-w"], EXIT_WAIT_MS);
+    this.killPrefixStragglers();
     this.editorExited = true;
   }
 
@@ -1852,6 +1930,7 @@ export class Session {
         this.wineserver(["-w"], EXIT_WAIT_MS);
         const exited = await waitExit(this.editor, EXIT_WAIT_MS, this.clock);
         if (!exited) this.killEditor();
+        else this.endIdleServer();
         this.editorExited = true;
         return { closed: true, answered, ...(exited ? {} : { killed: "the editor's processes stayed after its windows closed" }) };
       }
@@ -1878,6 +1957,7 @@ export class Session {
   stop() {
     this.wineserver(["-k"], EXIT_WAIT_MS);
     if (this.editor?.pid) try { process.kill(-this.editor.pid, "SIGKILL"); } catch { /* gone */ }
+    this.cleanupPrefix();
     if (this.xvfb && !this.xvfbExited && this.xvfb.exitCode === null && this.xvfb.signalCode === null) {
       try { this.xvfb.kill("SIGTERM"); } catch { /* gone */ }
       // Waited for (synchronously): gone within 5 s, else killed. A zombie counts as gone (node reaps it only when the
