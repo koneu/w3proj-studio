@@ -30,12 +30,10 @@
         "file": "war3map.doo",
         "as": "parsed",
         "ignore": [
-          "version",
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
-          "doodads[].extras",
-          "skinIds"
+          "doodads[].extras"
         ],
         "tolerance": 0.01
       }
@@ -73,12 +71,10 @@
         "file": "war3map.doo",
         "as": "parsed",
         "ignore": [
-          "version",
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
           "doodads[].extras",
-          "skinIds",
           "doodads[2213].position[2]"
         ],
         "tolerance": 0.01
@@ -117,12 +113,10 @@
         "file": "war3map.doo",
         "as": "parsed",
         "ignore": [
-          "version",
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
-          "doodads[].extras",
-          "skinIds"
+          "doodads[].extras"
         ],
         "tolerance": 0.01
       }
@@ -160,12 +154,10 @@
         "file": "war3map.doo",
         "as": "parsed",
         "ignore": [
-          "version",
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
-          "doodads[].extras",
-          "skinIds"
+          "doodads[].extras"
         ],
         "tolerance": 0.01
       }
@@ -203,12 +195,10 @@
         "file": "war3map.doo",
         "as": "parsed",
         "ignore": [
-          "version",
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
-          "doodads[].extras",
-          "skinIds"
+          "doodads[].extras"
         ],
         "tolerance": 0.01
       }
@@ -246,12 +236,10 @@
         "file": "war3map.doo",
         "as": "parsed",
         "ignore": [
-          "version",
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
           "doodads[].extras",
-          "skinIds",
           "doodads[2213].position[2]"
         ],
         "tolerance": 0.01
@@ -290,12 +278,10 @@
         "file": "war3map.doo",
         "as": "parsed",
         "ignore": [
-          "version",
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
-          "doodads[].extras",
-          "skinIds"
+          "doodads[].extras"
         ],
         "tolerance": 0.01
       }
@@ -333,12 +319,10 @@
         "file": "war3map.doo",
         "as": "parsed",
         "ignore": [
-          "version",
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
-          "doodads[].extras",
-          "skinIds"
+          "doodads[].extras"
         ],
         "tolerance": 0.01
       }
