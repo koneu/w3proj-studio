@@ -71,6 +71,7 @@ import { doodadNudgeSteps, placedNudgeSteps, doodadPose, doodadTurn, fixAsOpened
 import { applyOpenRulesToProject, openRuleSourceOf } from "./openrules";
 import { readHaloSnaps } from "./halosnap";
 import { SaveMark, Stale, saveSnapshot, serial } from "./savemark";
+import { deriveAfterSave } from "./savederived";
 import { RebuildJobs } from "./rebuildjob";
 import { isUprooted, MELEE_MAP, meleeFlagsAfter, placedText, splitOwners, type MeleeInfo } from "../../lib/terrain/owner";
 import { savedUnitsLayout } from "../../lib/terrain/tftflag";
@@ -7835,20 +7836,26 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const doodads = snap.doodads ?? (await loadPlacedFile(w3, "war3map.doo", "doodads").catch(() => null))?.list ?? [];
             // In the rebuilds' turn, which write the same files: a rebuild running now ends first (else its files, made
             // from what was saved before, could land over these, or the shadow map be read by both and one update lost).
-            // One that doesn't end in time doesn't hold the save: the files are left as they are, and the state they
-            // follow is kept, so the next save updates them from there (the minimap stays due).
-            const derived = await rebuilding.runWithin(
-              () => updateDerived(doodads, parseW3e(savedW3e), savedDoodads ?? doodads, parseW3e(snap.w3e), snap.stale, false, {
-                units: snap.units ?? null, specials: snap.specials, staleSet: snap.staleSet, ctx: snap.ctx,
-                filterPathing: (wpm) => filterWith(wpm, savedFilters),
-              }),
-              SETTLE_LIMIT,
-            );
-            if (derived.ran) {
-              savedW3e = snap.w3e;
-              savedDoodads = snap.doodads ?? structuredClone(doodads);
-            } else {
-              w3.window.showError(`Saved, but pathing, shadows and the minimap weren't updated: a rebuild of them was still running after ${Math.round(SETTLE_LIMIT / 1000)} s. The next save updates them.`);
+            // One that doesn't end in time doesn't hold the save: the update stays queued and runs when that rebuild
+            // ends (deriveAfterSave). The state the shadows were made for is read in the update's turn, so a save queued
+            // behind this one starts from what this one made.
+            const root = w3.workspace.project()?.root;
+            const derived = await deriveAfterSave(rebuilding, SETTLE_LIMIT, {
+              place: () => w3.workspace.project()?.root !== root ? "elsewhere" : disposed ? "closed" : "open",
+              update: async () => {
+                await updateDerived(doodads, parseW3e(savedW3e), savedDoodads ?? doodads, parseW3e(snap.w3e), snap.stale, false, {
+                  units: snap.units ?? null, specials: snap.specials, staleSet: snap.staleSet, ctx: snap.ctx,
+                  filterPathing: (wpm) => filterWith(wpm, savedFilters),
+                });
+                savedW3e = snap.w3e;
+                savedDoodads = snap.doodads ?? structuredClone(doodads);
+              },
+              // Closed meanwhile: made from the saved files, which have this save, starting from what they were made for.
+              handOver: () => rebuildSoon(() => ({ terrain: parseW3e(savedW3e), doodads: savedDoodads ?? doodads })),
+            });
+            if (!derived.inTime) {
+              void w3.window.showWarning(`Saved. Pathing, shadows and the minimap are updated once the rebuild of them still running after ${Math.round(SETTLE_LIMIT / 1000)} s ends.`);
+              derived.done.catch((e) => w3.window.showError(`Saved, but pathing, shadows and the minimap weren't updated: ${errorText(e)}`));
             }
           }) : undefined,
           focus: () => keysToMap(),
