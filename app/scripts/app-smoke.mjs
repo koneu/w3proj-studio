@@ -24506,7 +24506,7 @@ const ownQueue = !process.env.W3_GATE_STEP && process.env.W3_GATE_QUEUE !== "0" 
 const corpusRoot = process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps");
 async function guardedRun() {
   const before = buildOnly ? null : corpusListing(corpusRoot);
-  const found = await run();
+  const found = await run(); // top-level run
   const changed = found && corpusProblem(corpusRoot, before);
   if (changed) found.push(changed);
   return found;
