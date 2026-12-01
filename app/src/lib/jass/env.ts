@@ -64,10 +64,10 @@ export function projectJassEnv(w3: Pick<W3Api, "game" | "workspace">, warn?: (me
 }
 
 /** The trigger each function of a generated map script belongs to (by its "// Trigger: " banner). */
-export function triggerOfFunctions(script: string): Map<string, string> {
+export function triggerOfFunctions(script: string, lines: readonly string[] = script.split(/\r?\n/)): Map<string, string> {
   const out = new Map<string, string>();
   let trigger: string | null = null;
-  for (const line of script.split(/\r?\n/)) {
+  for (const line of lines) {
     const banner = /^\/\/ Trigger: (.*)$/.exec(line);
     if (banner) { trigger = banner[1]; continue; }
     // Section banners ("//*  Players") end the triggers.
