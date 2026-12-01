@@ -23,6 +23,9 @@
 //   --limit N       differences listed per file (default: the spec's "limit", else 10)
 //   --restart-per-map  the World Editor is closed and started again for each map (the old way, for timing); the default
 //                   is one editor per mode, each next map opened in it (we-drive --map on a running editor)
+//   --session-maps N  maps one editor opens before it is closed and a fresh one started (default 20, we-compare-core
+//                   SESSION_MAPS: long sessions went stale or died). A spec whose editor died under it (exited, crashed,
+//                   killed) runs once more in a fresh editor; the specs behind it run in the next process
 //   --no-we         only Studio's side (its saves are in <work>/<spec>/studio.w3x); reported NOT COMPARED, exit 3
 //   --strict-ignore an "ignore" pattern that names no path of either file fails the file (else a warning in the report)
 //
@@ -131,7 +134,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { sleep, until } from "./cdp.mjs";
 import { lit } from "./jslit.mjs";
 import { buildApp, ensureCli, mcpCall, repo, smokeId, startApp } from "./appctl.mjs";
-import { applyRoundtrip, compareExport, exportFile, selectSpecs, chooseFrameCap, chooseRenderer, compareEntry, crashExpectation, duplicateName, formatReport, generatorOf, gpuMissing, isFullRun, parseShard, parseSpecFile, readDiffersAllowlist, runOutcome, settingKeys, shardFiles, verifyOutcome, weDriveSteps, weGroupKey, weOutcome } from "./we-compare-core.mjs";
+import { applyRoundtrip, compareExport, exportFile, selectSpecs, chooseFrameCap, chooseRenderer, compareEntry, crashExpectation, duplicateName, formatReport, generatorOf, gpuMissing, isFullRun, parseShard, parseSpecFile, readDiffersAllowlist, runOutcome, settingKeys, shardFiles, SESSION_MAPS, verifyOutcome, weDriveSteps, weGroupKey, weOutcome } from "./we-compare-core.mjs";
 import { parseFrameCap } from "./we-drive.mjs";
 import { currentSlot, parseSlot, takeAllSlots, takeFreeSlot, takeLock } from "./we-setup.mjs";
 import { uiStep } from "./we-compare-ui.mjs";
@@ -142,7 +145,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const say = (m) => console.error(`we-compare: ${m}`);
 
 export function parseArgs(argv) {
-  const o = { work: null, game: null, json: null, limit: null, we: true, strictIgnore: false, files: [], renderer: process.env.W3PROJ_WE_RENDERER || "auto" };
+  const o = { work: null, game: null, json: null, limit: null, we: true, sessionMaps: SESSION_MAPS, strictIgnore: false, files: [], renderer: process.env.W3PROJ_WE_RENDERER || "auto" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); return argv[++i]; };
@@ -170,6 +173,11 @@ export function parseArgs(argv) {
     else if (a === "--frame-cap") o.frameCap = parseFrameCap(value());
     else if (a === "--keep-prefs") o.keepPrefs = true;
     else if (a === "--restart-per-map") o.restart = true;
+    else if (a === "--session-maps") {
+      const v = value();
+      if (!/^[1-9][0-9]*$/.test(v)) throw new Error(`--session-maps is a positive whole number, got ${JSON.stringify(v)}`);
+      o.sessionMaps = Number(v);
+    }
     else if (a === "-h" || a === "--help") o.help = true;
     else if (a.startsWith("--")) throw new Error(`unknown argument ${a} (see the top of we-compare.mjs)`);
     else o.files.push(resolve(a));
@@ -367,9 +375,11 @@ async function runStudio(specs, opts, game) {
 /**
  * One we-drive process for `specs` (all of one mode): per spec --map input.w3x, --wait-ready, its steps, --save we.w3x,
  * (--close after the last only). One editor for all maps; the display, the lock and the farm's setup once. A spec whose steps fail
- * stops that process (we-drive stops at a failed step): the specs after it run in the next process.
+ * stops that process (we-drive stops at a failed step): the specs after it run in the next process. Every
+ * `opts.sessionMaps` maps the editor is closed and the next map starts a fresh one; a spec whose editor went away under
+ * it (weOutcome's `lost`) gets one more try, first in the next process. `run`: runLines (the tests give a fake we-drive).
  */
-async function runWorldEditor(specs, opts, game) {
+export async function runWorldEditor(specs, opts, game, { run = runLines } = {}) {
   const { mode, saveAccept, prefs } = specs[0].we;
   let renderer = chooseRenderer({ asked: opts.renderer, specRenderer: specs[0].we.renderer, mode, fullRun: opts.fullRun });
   const auto = opts.renderer === "auto";
@@ -385,6 +395,7 @@ async function runWorldEditor(specs, opts, game) {
     // start per map, for timing the two.
     args.push(...weDriveSteps(rest, {
       restart: opts.restart,
+      sessionMaps: opts.sessionMaps ?? SESSION_MAPS,
       mapOf: (s) => join(opts.work, s.name, s.we.from === "studio" ? "studio.w3x" : "input.w3x"),
       saveOf: (s) => join(opts.work, s.name, "we.w3x"),
       exportOf: (s, x) => join(opts.work, s.name, exportFile(s.name, x, "we")),
@@ -393,7 +404,7 @@ async function runWorldEditor(specs, opts, game) {
     say(`the World Editor on ${rest.length} map${rest.length === 1 ? "" : "s"} (${mode}), one we-drive process`);
     let code, lines;
     try {
-      ({ code, lines } = await runLines(process.execPath, args));
+      ({ code, lines } = await run(process.execPath, args));
     } catch (e) {
       for (const s of rest) s.error = `World Editor: we-drive didn't start: ${e.message}`;
       return;
@@ -406,15 +417,28 @@ async function runWorldEditor(specs, opts, game) {
     if (noGpu) { say(`no hardware Vulkan driver, using the software renderer (${noGpu})`); renderer = "software"; continue; }
     if (outs.some((o) => o.skipped)) { for (const s of rest) s.error = `the World Editor can't run here: ${outs.find((o) => o.skipped).skipped}`; return; }
     say(`the World Editor part took ${Math.round((Date.now() - t0) / 1000)} s (exit ${code})`);
-    // After a failure the process stopped; the specs behind it that haven't run go again in the next process.
-    const { errors, rerun, warnings, closes } = weOutcome(rest.length, outs);
+    // After a failure the process stopped; the specs behind it that haven't run go again in the next process, and so
+    // does, once, a spec whose editor died under it (the next process starts a fresh editor).
+    const { errors, rerun, lost, warnings, closes } = weOutcome(rest.length, outs);
+    // A fresh editor that dies again on its first map, before any save, won't do better for the rest: they all get
+    // that error instead of a start each.
+    const savedAny = errors.some((e, i) => e === null && !rerun.includes(i));
+    const lostAgain = lost.find((i) => rest[i].weRetried);
+    if (!savedAny && lostAgain !== undefined) {
+      rest.forEach((s, i) => { s.error = rerun.includes(i) ? `${errors[lostAgain]} (the editor went away twice in a row: not run)` : errors[i]; });
+      return;
+    }
+    const again = rest.map((_, i) => i).filter((i) => rerun.includes(i) || (lost.includes(i) && !rest[i].weRetried));
     rest.forEach((s, i) => {
-      if (rerun.includes(i)) return;
+      if (again.includes(i)) {
+        if (!rerun.includes(i)) { s.weRetried = true; say(`${s.name}: the editor went away under it (${errors[i]}); once more in a fresh editor`); }
+        return;
+      }
       const { error, warning } = crashExpectation(s.we.expectCrash, closes[i], errors[i] ?? null, warnings[i]);
       s.error = error ?? undefined;
       if (warning) { (s.warnings ??= []).push(warning); say(`${s.name}: ${warning}`); }
     });
-    rest = rerun.map((i) => rest[i]);
+    rest = again.map((i) => rest[i]);
   }
 }
 
@@ -746,7 +770,11 @@ async function runSpecs(specs, o, game) {
   if (specs.some((s) => !s.error)) await runStudio(specs, o, game);
   const tStudio = Date.now();
   if (o.we) {
-    await runWorldEditorGroups(specs.filter((s) => !s.serial), o, game);
+    // Whatever stops the World Editor part, the specs done so far are still compared and reported.
+    try { await runWorldEditorGroups(specs.filter((s) => !s.serial), o, game); } catch (e) {
+      say(`the World Editor part stopped: ${e.message}`);
+      for (const s of specs) if (!s.serial && !s.error && !existsSync(join(o.work, s.name, "we.w3x"))) s.error = `World Editor: the run stopped before this spec (${e.message})`;
+    }
     // Serial specs last, alone on slot 0 (runSerial).
     const serial = specs.filter((s) => s.serial && !s.error);
     if (serial.length) {
