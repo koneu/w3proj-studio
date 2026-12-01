@@ -415,6 +415,57 @@ test("saveFile and saveAll skip a queued save when the in-flight save already cl
   assert.equal(saveCalls, 1, "instance.save ran only once");
 });
 
+// The hang of we-compare studio-paths-terrain-save (2026-11-28): the map script's run after a terrain save asked the
+// terrain editor to save its destructables' flags (w3.editors.save of the same tab) while the saveAll of that tab still
+// wrote its files. The second save saw its own tab's write as "changed on disk" and asked Overwrite/Cancel; nobody
+// answered, so the script's queue and the workbench's settled() waited for ever.
+test("a save asked for while the same tab's save writes its file asks nothing about the file changing on disk", async () => {
+  const io = makeIO();
+  let modified = 1;
+  io.stat = async () => ({ size: 10, modified });
+  const editors = new EditorService(io);
+  editors.projectOpened();
+  const asked: string[] = [];
+  editors.confirm = async (msg) => { asked.push(msg); return undefined; };
+  const d1 = deferred();
+  let doc!: EditorDocument;
+  let saves = 0;
+  // An edit made during a save stays unsaved after it (the editor's own version mark).
+  let edits = 0;
+  editors.registerProvider("test.ed", {
+    async resolve(_el, d) {
+      doc = d;
+      return {
+        save: async () => {
+          const n = ++saves;
+          const at = edits;
+          // The file on disk is written partway through the save (the terrain's save writes several files).
+          modified++;
+          if (n === 1) await d1.promise;
+          if (edits === at) doc.setDirty(false);
+        },
+      };
+    },
+  });
+
+  await editors.open("map/war3map.w3e.txt", "test.ed");
+  edits++;
+  doc.setDirty(true);
+  const first = editors.saveAll();
+  await flushMicrotasks();
+  assert.equal(saves, 1, "the first save is writing");
+  // What followFlags does: the flags taken into the editor, then a save of the same file.
+  edits++;
+  doc.setDirty(true);
+  const second = editors.saveFile("map/war3map.w3e.txt");
+  await flushMicrotasks();
+  d1.resolve();
+  assert.equal(await first, 1);
+  assert.equal(await second, 1, "the second save runs after the first, with the flags");
+  assert.deepEqual(asked, [], "the tab's own write is no change on disk");
+  assert.equal(saves, 2);
+});
+
 test("closeRelative continues closing remaining tabs if a tab was closed externally during saveTab", async () => {
   const { editors, docs } = setup();
   const d1 = deferred();
