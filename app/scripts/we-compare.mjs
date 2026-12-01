@@ -473,13 +473,18 @@ export function runLines(command, args, options = {}) {
 
 /** The files of the map script and the triggers as an unpack lays them out now (`project`: the unpacked folder): the
  *  triggers in map/triggers/ (war3map.wtg and war3map.wct are read as `w3proj triggers` gives them: its `file` and its
- *  `custom`), a script the generator makes from them in build/derived/ instead of map/. `triggers`: runs the CLI. */
-export function projectForms(project, triggers) {
+ *  `custom`), the object data in map/objects/ (one file per object: war3map.w3u and the rest are read as `w3proj objects`
+ *  assembles them, under their flat names `war3map.w3u.json`), a script the generator makes from them in build/derived/
+ *  instead of map/. `triggers` and `objects`: run the CLI. */
+export function projectForms(project, triggers, objects = () => ({})) {
   const derived = join(project, "build", "derived");
   const derivedNames = new Set(existsSync(derived) ? readdirSync(derived) : []);
   const layout = existsSync(join(project, "map", "triggers"));
+  const objectLayout = existsSync(join(project, "map", "objects", "objects.json"));
   let read = null;
   const tree = () => (read ??= triggers());
+  let objectsRead = null;
+  const objectTables = () => (objectsRead ??= objects());
   const TRIGGER_FILES = { "war3map.wtg": "file", "war3map.wct": "custom" };
   return {
     /** "json" for war3map.wtg / war3map.wct of a project with trigger folders, else null. */
@@ -489,6 +494,9 @@ export function projectForms(project, triggers) {
       if (v === undefined || v === null) throw new Error(`${f}: \`w3proj triggers\` gave no ${TRIGGER_FILES[f.toLowerCase()]} of map/triggers/`);
       return v;
     },
+    /** "json" for an object data file (war3map.w3u, war3mapSkin.w3a …) that map/objects/ holds, else null. */
+    objectForm: (f) => (objectLayout && Object.hasOwn(objectTables(), `${f}.json`) ? "json" : null),
+    objectJson: (f) => objectTables()[`${f}.json`],
     /** The path of a file the unpack put into build/derived/ (the generated war3map.j), else null. */
     derivedPath: (f) => (derivedNames.has(f) ? join(derived, f) : null),
   };
@@ -507,11 +515,16 @@ function makeReader(cli, project, mapFile, map) {
     const t = spawnSync(cli, ["triggers", project], { encoding: "utf8", maxBuffer: 1 << 29 });
     if (t.status !== 0) throw new Error(`w3proj triggers of ${map}'s unpack: ${String(t.stderr || t.error?.message || "").trim()}`);
     return JSON.parse(t.stdout);
+  }, () => {
+    const t = spawnSync(cli, ["objects", project], { encoding: "utf8", maxBuffer: 1 << 29 });
+    if (t.status !== 0) throw new Error(`w3proj objects of ${map}'s unpack: ${String(t.stderr || t.error?.message || "").trim()}`);
+    return JSON.parse(t.stdout);
   });
+  const objectForm = (f) => (names.has(`${f}.json`) ? null : forms.objectForm(f));
   return {
-    has: (f) => names.has(f) || names.has(`${f}.json`) || names.has(`${f}.txt`) || forms.derivedPath(f) !== null,
-    unpackedAs: (f) => (names.has(`${f}.json`) ? "json" : names.has(`${f}.txt`) ? "text" : names.has(f) ? "raw" : forms.triggerForm(f) ?? (forms.derivedPath(f) ? "raw" : null)),
-    json: (f) => (forms.triggerForm(f) && !names.has(`${f}.json`) ? forms.triggerJson(f) : JSON.parse(readFileSync(join(project, "map", `${f}.json`), "utf8"))),
+    has: (f) => names.has(f) || names.has(`${f}.json`) || names.has(`${f}.txt`) || forms.derivedPath(f) !== null || objectForm(f) !== null,
+    unpackedAs: (f) => (names.has(`${f}.json`) ? "json" : names.has(`${f}.txt`) ? "text" : names.has(f) ? "raw" : forms.triggerForm(f) ?? objectForm(f) ?? (forms.derivedPath(f) ? "raw" : null)),
+    json: (f) => (forms.triggerForm(f) && !names.has(`${f}.json`) ? forms.triggerJson(f) : objectForm(f) ? forms.objectJson(f) : JSON.parse(readFileSync(join(project, "map", `${f}.json`), "utf8"))),
     text: (f) => readFileSync(names.has(`${f}.txt`) ? join(project, "map", `${f}.txt`) : names.has(f) ? join(project, "map", f) : forms.derivedPath(f) ?? join(project, "map", f), "utf8"),
     bytes: (f) => {
       const c = spawnSync(cli, ["cat", mapFile, f], { maxBuffer: 1 << 29 });

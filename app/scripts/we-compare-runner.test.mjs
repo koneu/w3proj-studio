@@ -594,6 +594,19 @@ test("an unpack with trigger folders and a generated script: war3map.wtg / .wct 
     assert.equal(runs, 1, "the CLI runs once per unpack");
     assert.equal(forms.derivedPath("war3map.j"), join(dir, "build", "derived", "war3map.j"));
     assert.equal(forms.derivedPath("war3map.lua"), null);
+    // No map/objects/ here: no object file is claimed, and the CLI isn't asked.
+    assert.equal(forms.objectForm("war3map.w3a"), null);
+    // Object folders (map/objects/objects.json): the object data files are `w3proj objects`' tables by flat name.
+    mkdirSync(join(dir, "map", "objects"), { recursive: true });
+    writeFileSync(join(dir, "map", "objects", "objects.json"), "{}");
+    let objectRuns = 0;
+    const w3a = { format: "w3proj.objects/1", version: 3, original: [], custom: [{ id: "A000", base: "Ahea", mods: [] }] };
+    const withObjects = run.projectForms(dir, () => ({}), () => { objectRuns++; return { "war3map.w3a.json": w3a, "war3mapSkin.w3a.json": { custom: [] } }; });
+    assert.equal(withObjects.objectForm("war3map.w3a"), "json");
+    assert.equal(withObjects.objectForm("war3mapSkin.w3a"), "json");
+    assert.equal(withObjects.objectForm("war3map.w3u"), null, "a kind the map has no objects of");
+    assert.deepEqual(withObjects.objectJson("war3map.w3a"), w3a);
+    assert.equal(objectRuns, 1, "the CLI runs once per unpack");
     // Control: an unpack without trigger folders (the game's TriggerData missing) keeps the raw files: no JSON claimed.
     const flat = scratchDir("we-compare-forms-flat-");
     try {
