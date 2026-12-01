@@ -4,6 +4,7 @@
 import { tilesetTag } from "./objectinfo";
 import type { W3Api } from "../../extensions/api";
 import type { ObjectsService, PickedObject } from "../../extensions/services";
+import { firstFound } from "../../lib/together";
 import { loadKind, type KindData } from "../../lib/objects/metadata";
 import { loadEditorTypes, objectEditor } from "./fields";
 import { parseSlk } from "../../lib/formats/text";
@@ -201,15 +202,15 @@ export function objectsService(w3: W3Api, copying: Pick<ObjectsService, "typesFo
       return withSkin(await read("war3map"), await read("war3mapSkin"));
     },
     async name(id, kinds = Object.keys(KIND_LABELS)) {
-      for (const kind of kinds) {
+      // All kinds asked together; the first kind (in the order given) that knows the id still wins.
+      return firstFound(kinds, async (kind) => {
         const kd = await loadKind(w3, kind).catch(() => null);
-        if (!kd) continue;
+        if (!kd) return undefined;
         const custom = (await customOf(kind, kd)).find((c) => c.id === id);
         if (custom) return custom.name;
         const n = kd.names.get(id);
-        if (n) return stripColors(n);
-      }
-      return undefined;
+        return n ? stripColors(n) : undefined;
+      });
     },
     async icon(kind, id) {
       if (!ICON_FIELD[kind]) return null;

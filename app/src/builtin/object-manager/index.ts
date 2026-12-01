@@ -24,6 +24,7 @@ import {
 } from "./data";
 import { mentionedPaths } from "../../lib/formats/pathrefs";
 import { usedImports } from "../../lib/importrefs";
+import { readTogether } from "../../lib/together";
 
 const VIEW = "w3.objectManager.tree";
 /** The editors whose unsaved state the rows follow (by editor id). */
@@ -401,9 +402,9 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
   // Every kind's game tables asked at once, as background reads: a map opening while this view is
   // built goes first.
   const kindData = new Map(KINDS.map(([ext]) => [ext, loadKind(w3, ext, { background: true }).catch(() => null)]));
-  const savedKinds = new Map<string, KindData | null>();
   // With the Skin file's fields and objects (names, art live there in Reforged maps), as the Object Editor shows them.
-  for (const [ext] of KINDS) savedKinds.set(ext, await cached(`kind:${ext}`, () => (objects ? objects.savedObjects(ext).catch(() => null) : json<KindData>(`war3map.${ext}`))) as KindData | null);
+  // The kinds' files are read together.
+  const savedKinds = await readTogether(KINDS.map(([ext]) => ext), (ext) => cached(`kind:${ext}`, () => (objects ? objects.savedObjects(ext).catch(() => null) : json<KindData>(`war3map.${ext}`))) as Promise<KindData | null>);
   const wtg = wtgPath(w3.workspace.files());
   const savedRead = wtg
     ? await cached(`wtg:${wtg}`, () => readTriggerFiles(w3.workspace, wtg, async () => parseTriggerData(await w3.game.readText("UI\\TriggerData.txt", { background: true }))).then((r) => ({ file: r.file, custom: r.custom }), () => null))
