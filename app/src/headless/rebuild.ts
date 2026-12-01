@@ -204,6 +204,11 @@ export async function rebuild(job: Job): Promise<Report> {
     } catch (e) {
       failure = text(e);
     }
+    // The extension's work ends with the job's: its look at the script when the project opened (map-script `opened`:
+    // refreshGenerated runs after the generate, which came first in its queue). Left running, the host waited for it
+    // before reporting (ipc.ts finish, up to 10 s). The generate's own writes (the Melee flag, the destructables'
+    // flags) don't start another run (map-script followMelee, writeBody).
+    await w3.commands.execute("w3.script.settle").catch(() => {});
     const lines = h.output.get("Map Script") ?? [];
     const last = lines[lines.length - 1];
     const r = await result("script", !failure, failure ?? last);
