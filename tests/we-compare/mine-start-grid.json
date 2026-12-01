@@ -1,6 +1,6 @@
 {
   "name": "mine-start-grid",
-  "description": "Gold mines and start locations on their building grid (64n). Input: the empty 64x64 map with two camera objects (1000, 300 and -2141, 675, distance 2000: the views the clicks are aimed in, chosen on the camera palette as we-drive's --look does), Player 1's start location at -2141, 675 and four gold mines off the grid (1000, 300 and others; loading and saving leaves them so). WE: the mine at 1000, 300 box-selected (from bare ground below it), number pad 6 and 8 (1088, 384); a start location from the palette at about -1900, 500 (moves Player 1's to -1920, 512), box-selected, number pad 8 (-1920, 576), Alt-dragged to about -2000, 900 (-1984, 896); a gold mine from Neutral Passive's palette at about 1030, -470 (1024, -448). Studio: the same by its selection keys and tools; placement.ts unitGridCells. Ignored: the start location's editor id, hit points and mana (the editor's palette makes it a new object, numbered last, with 0 and 0; Studio's moves the one there, which saves -1 and -1). The input is made by tests/fixtures/we-compare/make-mine-start-input.mjs. Expected MATCH",
+  "description": "Gold mines and start locations on their building grid (64n). Input: the empty 64x64 map with two camera objects (1000, 300 and -2141, 675, distance 2000: the views the clicks are aimed in, chosen on the camera palette as we-drive's --look does), Player 1's start location at -2141, 675 and four gold mines off the grid (1000, 300 and others; loading and saving leaves them so). WE: the mine at 1000, 300 box-selected (from bare ground below it), number pad 6 and 8 (1088, 384); a start location from the palette at about -1900, 500 (moves Player 1's to -1920, 512), box-selected, number pad 8 (-1920, 576), Alt-dragged to about -2000, 900 (-1984, 896); a gold mine from Neutral Passive's palette at about 1030, -470 (1024, -448). Studio: the same by its selection keys and tools; placement.ts unitGridCells. Ignored: the start location's editor id, hit points and mana (the editor's palette makes it a new object, numbered last, with 0 and 0; Studio's moves the one there, which saves -1 and -1), and the new gold mine's editor id (units[5]: the editor gives it the start location's freed 0, Studio the next number of its split terrain's block, 10000, creationids.ts; the other mines' numbers are compared, branch eng-we-spec-hygiene). The input is made by tests/fixtures/we-compare/make-mine-start-input.mjs. Expected MATCH",
   "input": {
     "map": "${REPO}/tests/fixtures/we-compare/mine-start-grid.w3m"
   },
@@ -231,7 +231,8 @@
       "file": "war3mapUnits.doo",
       "as": "parsed",
       "ignore": [
-        "units[].editorId",
+        "units[0].editorId",
+        "units[5].editorId",
         "units[0].hp",
         "units[0].mana"
       ]

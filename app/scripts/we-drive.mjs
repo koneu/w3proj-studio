@@ -196,10 +196,45 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const VIEW_INSET = { x: 152, y: 49, w: 168, h: 93 };
 // The View menu: its title in the menu bar, and the check mark of "Lock to Game View Settings" in the open menu.
 const VIEW_MENU = { x: 78, y: 11 };
-/** File > Export Minimap… (from the main window's corner), and in its dialog (from the dialog's corner) the Image File
- *  button and OK (measured 2026-11-13). The dialog opens with the editor's defaults: 256, terrain, water, doodads,
- *  Playable Area Only. */
-const EXPORT_MINIMAP = { file: { x: 14, y: 11 }, item: { x: 61, y: 168 }, imageFile: { x: 39, y: 20 }, ok: { x: 225, y: 291 } };
+/** In the Export Minimap dialog (from the dialog's corner) the Image File button and OK (measured 2026-11-13). The
+ *  dialog opens with the editor's defaults: 256, terrain, water, doodads, Playable Area Only. */
+const EXPORT_MINIMAP = { imageFile: { x: 39, y: 20 }, ok: { x: 225, y: 291 } };
+/**
+ * The File menu: its title in the menu bar (from the main window's corner; the same place whatever the menu holds),
+ * and the items we-drive chooses, by the letter the menu underlines (a picture of the open menu, 2026-12-01). Items are
+ * never clicked by position: the menu lists the recent maps above Preferences, Configure Controls, Test Map and Exit,
+ * so a position measured once lands on another item later, and Test Map (Ctrl+F9) starts the game. Alt+F doesn't open
+ * the menu (the keys go to the terrain view, which keeps Alt for itself), so the title is clicked and the item's
+ * letter typed into the open menu. Test Map's letter is T: never one of these.
+ */
+export const FILE_MENU = Object.freeze({ title: Object.freeze({ x: 14, y: 11 }) });
+export const FILE_MENU_KEYS = Object.freeze({ "Export Minimap": "m", "Calculate Shadows and Save Map": "h" });
+
+/**
+ * The open File menu among the editor's popup windows (`menus` as classify gives them), or null: the one that drops
+ * from the File title, its left edge at the main window's and its top just under the menu bar (seen at 4,49 for a
+ * main window at 4,30; the View menu drops at 65,49).
+ */
+export function fileMenuWindow(menus, main) {
+  if (!main) return null;
+  const [mx, my] = main.rect;
+  return (menus ?? []).find((m) => Math.abs(m.rect[0] - mx) <= 8 && m.rect[1] >= my + 10 && m.rect[1] <= my + 30) ?? null;
+}
+
+/**
+ * Why a pointer step at "X,Y" is refused, or null: a position inside the open File menu (its items move with the
+ * recent maps' list; a click measured at Preferences once hit Test Map and started the game in the sandbox). Choose
+ * a File menu item by its letter instead (Session.fileMenu).
+ */
+export function fileMenuClickProblem(point, { main, menus } = {}) {
+  const menu = fileMenuWindow(menus, main);
+  const m = /^(\d+),(\d+)$/.exec(String(point ?? ""));
+  if (!menu || !m) return null;
+  const [x, y] = [Number(m[1]), Number(m[2])];
+  const [l, t, w, h] = menu.rect;
+  if (x < l || y < t || x >= l + w || y >= t + h) return null;
+  return `refused: ${point} is inside the open File menu (${menu.rect.join(",")}), whose items move with the recent maps' list (a click measured at Preferences once hit Test Map, which starts the game); choose the item by its letter (we-drive's FILE_MENU_KEYS) instead`;
+}
 /** The dialog's option boxes from its corner (x 16, a row 18 px; measured 2026-11-18 at 508,346) and which are ticked
  *  when it opens. */
 export const EXPORT_BOXES = Object.freeze({
@@ -270,9 +305,6 @@ const CAMERA_PALETTE = { row: { x: 40, y: 147 }, rowHeight: 13, view: { x: 120, 
 export const LOOK_STILL = "0.2";
 /** As many looks as the palette's list shows without scrolling (it has room for more; this is what was tried). */
 const MAX_LOOKS = 16;
-
-/** --save-shadows: the File menu, then its "Calculate Shadows and Save Map" (display positions, 1600x1000). */
-const SAVE_SHADOWS_CLICKS = ["19,41", "105,155"];
 
 const VALUE_STEPS = new Set(["--map", "--open", "--save", "--save-shadows", "--export-minimap", "--export-options", "--shot", "--shot-window", "--shot-screen", "--clipboard", "--campaign", "--key", "--numlock", "--type", "--click", "--double-click", "--drag", "--drag-mod", "--drag-button", "--drag-hold", "--move", "--wheel", "--game-view", "--fps", "--sleep", "--wait-window", "--look", "--view"]);
 
@@ -1386,10 +1418,41 @@ export class Session {
   }
 
   /** A pointer action (click, drag, move) of a step: the window list is read first, so a crash dialog that came up
-   *  since the last step is found (and the editor killed) before anything could click into it. */
+   *  since the last step is found (and the editor killed) before anything could click into it. A click or the start
+   *  of a drag inside the open File menu is refused (fileMenuClickProblem). */
   act(cmd, ...args) {
-    this.windows();
+    const w = this.windows();
+    if (cmd === "click" || cmd === "drag") {
+      const problem = fileMenuClickProblem(args[0], w);
+      if (problem) throw new Error(problem);
+    }
     return this.x(cmd, ...args);
+  }
+
+  /**
+   * Chooses a File menu item (a FILE_MENU_KEYS name): a click on the File title, then the item's underlined letter into
+   * the open menu (no --window: the menu has the keyboard while it is open). Done when the menu has closed; a menu that
+   * doesn't open, or stays open after the letter, is an error (the menu closed with Escape first).
+   */
+  async fileMenu(item) {
+    const key = FILE_MENU_KEYS[item];
+    if (!key) throw new Error(`no File menu letter for ${JSON.stringify(item)}`);
+    const { main } = this.mainOrThrow();
+    this.x("click", `${main.rect[0] + FILE_MENU.title.x},${main.rect[1] + FILE_MENU.title.y}`);
+    let menu = null;
+    for (let i = 0; i < 20 && !menu; i++) {
+      await this.wait(150);
+      menu = fileMenuWindow(this.windows().menus, main);
+    }
+    if (!menu) throw new Error(`the File menu didn't open (for ${item})`);
+    await this.wait(200);
+    this.x("key", key);
+    for (let i = 0; i < 20; i++) {
+      await this.wait(150);
+      if (!fileMenuWindow(this.windows().menus, main)) return;
+    }
+    await this.closeMenu();
+    throw new Error(`the File menu stayed open after "${key}" (${item})`);
   }
 
   /** --sleep: waits `ms`, reading the window list every second meanwhile once an editor was started, so a crash
@@ -1666,10 +1729,8 @@ export class Session {
     const stamp = () => { try { const s = statSync(this.copy); return `${s.mtimeMs}:${s.size}`; } catch { return null; } };
     const before = stamp();
     if (shadows) {
-      // --save-shadows: File menu, Calculate Shadows and Save Map (positions of docs/testing/lighting-and-shadows.md, branch we-terrain-2).
-      this.act("click", SAVE_SHADOWS_CLICKS[0]);
-      await this.wait(600);
-      this.act("click", SAVE_SHADOWS_CLICKS[1]);
+      // --save-shadows: File > Calculate Shadows and Save Map, by its letter.
+      await this.fileMenu("Calculate Shadows and Save Map");
     } else this.x("key", "--window", main.id, "ctrl+s");
     // waitedFor: the windows the save waited out (the "Progress" window, an untitled one), for the step's line.
     const deadline = this.now() + this.opts.timeout * 1000, answered = [], asked = new Map(), waitedFor = new Set();
@@ -1736,7 +1797,6 @@ export class Session {
    * dialog has closed; another dialog is reported with a picture of the screen, not answered.
    */
   async exportMinimap(dest, options = null) {
-    const { main } = this.mainOrThrow();
     const waitFor = async (title) => {
       for (let i = 0; i < 40; i++) {
         await this.wait(250);
@@ -1746,9 +1806,7 @@ export class Session {
       return null;
     };
     const at = (rect, p) => `${rect[0] + p.x},${rect[1] + p.y}`;
-    this.x("click", at(main.rect, EXPORT_MINIMAP.file));
-    await this.wait(600);
-    this.x("click", at(main.rect, EXPORT_MINIMAP.item));
+    await this.fileMenu("Export Minimap");
     const dialog = await waitFor("Export Minimap");
     if (!dialog) return { exported: false, error: "the Export Minimap dialog didn't open", screen: this.dialogShot("export") };
     this.x("click", at(dialog.rect, EXPORT_MINIMAP.imageFile));

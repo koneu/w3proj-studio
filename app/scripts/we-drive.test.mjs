@@ -68,6 +68,30 @@ test("classify tells the main window, the palettes, dialogs and menus apart", ()
   assert.equal(classify(windows.slice(3)).main, null);
 });
 
+// The open File menu as seen (2026-12-01, one recent map listed): 4,49 244x315 under a main window at 4,30; Test Map
+// is its row at y 327, Preferences at 284. The View menu drops at 65,49.
+const MAIN_4_30 = { id: 1, title: "Warcraft III World Editor - [Z:/m/a.w3x]", rect: [4, 30, 1352, 937], overrideRedirect: false };
+const FILE_MENU_OPEN = { id: 9, title: "", rect: [4, 49, 244, 315], overrideRedirect: true };
+const VIEW_MENU_OPEN = { id: 8, title: "", rect: [65, 49, 243, 483], overrideRedirect: true };
+
+test("fileMenuClickProblem refuses a position inside the open File menu, and nothing else", () => {
+  const open = { main: MAIN_4_30, menus: [FILE_MENU_OPEN] };
+  assert.match(drive.fileMenuClickProblem("60,327", open), /inside the open File menu.*Test Map/, "Test Map's row");
+  assert.match(drive.fileMenuClickProblem("54,284", open), /refused/, "Preferences' row");
+  assert.match(drive.fileMenuClickProblem("4,49", open), /refused/, "the menu's corner");
+  assert.equal(drive.fileMenuClickProblem("54,419", open), null, "below the menu");
+  assert.equal(drive.fileMenuClickProblem("248,100", open), null, "right of the menu");
+  assert.equal(drive.fileMenuClickProblem("18,41", open), null, "the File title in the menu bar");
+  assert.equal(drive.fileMenuClickProblem("60,327", { main: MAIN_4_30, menus: [] }), null, "control: the menu closed");
+  assert.equal(drive.fileMenuClickProblem("100,200", { main: MAIN_4_30, menus: [VIEW_MENU_OPEN] }), null, "the View menu isn't the File menu");
+  assert.equal(drive.fileMenuWindow([VIEW_MENU_OPEN, FILE_MENU_OPEN], MAIN_4_30), FILE_MENU_OPEN);
+  assert.equal(drive.fileMenuWindow([FILE_MENU_OPEN], null), null);
+});
+
+test("FILE_MENU_KEYS: no item is chosen by Test Map's letter", () => {
+  for (const [item, key] of Object.entries(drive.FILE_MENU_KEYS)) assert.notEqual(key.toLowerCase(), "t", item);
+});
+
 test("questionDialogs: the loading windows (untitled, \"Progress\") aren't questions; titled dialogs are", () => {
   const d = (title) => ({ id: 1, title, rect: [600, 400, 300, 100] });
   assert.deepEqual(questionDialogs([d(""), d("Progress")]), [], "a big map's \"Loading Units n/300\" window is waited for");
@@ -1149,7 +1173,9 @@ test("Session: exportMinimap types a file in the work folder, copies the TGA it 
   r.x11 = (cmd, ...rest) => {
     r.calls.push([cmd, ...rest]);
     if (cmd === "windows") return { windows: [mainWin("a.w3m"), ...shown] };
-    if (cmd === "click" && rest[0] === `${4 + 61},${30 + 168}`) shown = [exp];
+    // The File menu: opened by its title, Export Minimap chosen by its letter typed into the open menu.
+    if (cmd === "click" && rest[0] === `${4 + 14},${30 + 11}`) shown = [FILE_MENU_OPEN];
+    else if (cmd === "key" && rest.length === 1 && rest[0] === "m" && shown[0] === FILE_MENU_OPEN) shown = [exp];
     else if (cmd === "click" && rest[0] === `${500 + 39},${300 + 20}`) shown = [exp, saveAs];
     else if (cmd === "type") typed = rest.at(-1);
     else if (cmd === "key" && rest.at(-1) === "Return") shown = [exp];
@@ -1166,6 +1192,8 @@ test("Session: exportMinimap types a file in the work folder, copies the TGA it 
   const own = typed.slice(2).split("\\").join("/");
   assert.ok(own.startsWith(join(r.dir, "work")), own);
   assert.equal(existsSync(own), false, "the work folder's copy is gone");
+  const fileMenuClicks = r.calls.filter(([c, at]) => c === "click" && /^\d+,\d+$/.test(at) && drive.fileMenuClickProblem(at, { main: mainWin("a.w3m"), menus: [FILE_MENU_OPEN] }));
+  assert.deepEqual(fileMenuClicks, [], "no click inside the File menu's area");
   // The control: an error box after OK is reported, not answered.
   const base = r.x11;
   r.x11 = (cmd, ...rest) => {
@@ -1177,6 +1205,36 @@ test("Session: exportMinimap types a file in the work folder, copies the TGA it 
   assert.equal(bad.exported, false);
   assert.deepEqual(bad.dialogs.map((d) => d.title), ["Error"]);
   assert.ok(!r.calls.slice(keys).some(([c, , id]) => (c === "key" || c === "type") && id === 52), "nothing typed into it");
+});
+
+test("Session: fileMenu opens the menu by its title and types the letter; a click step inside the open menu is refused", async (t) => {
+  const r = rig(t);
+  await r.s.start(r.maps["a.w3m"]);
+  let open = false, keyedOpen = null, honoured = true;
+  r.x11 = (cmd, ...rest) => {
+    r.calls.push([cmd, ...rest]);
+    if (cmd === "windows") return { windows: [mainWin("a.w3m"), ...(open ? [FILE_MENU_OPEN] : [])] };
+    if (cmd === "click" && rest[0] === "18,41") open = true;
+    else if (cmd === "key") { keyedOpen = { open, rest }; if (honoured || rest[0] === "Escape") open = false; }
+    return { pressed: true };
+  };
+  await r.s.fileMenu("Calculate Shadows and Save Map");
+  assert.deepEqual(keyedOpen, { open: true, rest: ["h"] }, "the letter went into the open menu, without --window");
+  // A menu that ignores the letter: closed with Escape, an error.
+  honoured = false;
+  await assert.rejects(r.s.fileMenu("Calculate Shadows and Save Map"), /stayed open after "h"/);
+  assert.equal(open, false, "Escape closed it");
+  honoured = true;
+  await assert.rejects(r.s.fileMenu("Test Map"), /no File menu letter/);
+  // The guard: with the menu open, a click step at Test Map's row never reaches the X server; with it closed it does.
+  open = true;
+  const before = r.calls.length;
+  assert.throws(() => r.s.act("click", "60,327"), /inside the open File menu/);
+  assert.throws(() => r.s.act("drag", "60,300", "600,500"), /inside the open File menu/);
+  assert.deepEqual(r.calls.slice(before).filter(([c]) => c !== "windows"), [], "nothing clicked");
+  open = false;
+  r.s.act("click", "60,327");
+  assert.deepEqual(r.calls.at(-1), ["click", "60,327"], "control: the same click with the menu closed");
 });
 
 test("Session: viewItem clicks the item, waits for the view to settle (not a fixed 3 s), and reads the menu again", async (t) => {
