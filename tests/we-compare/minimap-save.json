@@ -1,43 +1,43 @@
 [
   {
     "name": "mmsave-tiles-blobs-sd",
-    "description": "the editor re-renders war3mapMap.blp on every save (the input's is flat.w3x's picture, a different map; the editor's save of this map is the picture of its ground, which Studio's rebuild matches): the ground in squares of 4 x 4 corners (tiles with two to four textures at the squares' edges), 16-pixel squares within 8 per channel (the largest was 3). SD. Not the random-corner map (minimap-tiles-rand.w3x): there the editor's JPEG itself moves the colours (its saved picture is redder than its own export by 6 to 9 on the green textures, blue 8 lower on Lrok: its encoder's chroma), squares differ by up to 15",
+    "description": "the editor re-renders war3mapMap.blp on every save (the input's is flat.w3x's picture, a different map; the editor's save of this map is the picture of its ground, which Studio's rebuild matches): the ground in squares of 4 x 4 corners (tiles with two to four textures at the squares' edges), 16-pixel squares within 5 per channel (the largest measured 3 in 3 runs, SD and HD alike, branch eng-we-spec-hygiene 2026-12-01; 2 over it; was 8). SD. Not the random-corner map (minimap-tiles-rand.w3x): there the editor's JPEG itself moves the colours (its saved picture is redder than its own export by 6 to 9 on the green textures, blue 8 lower on Lrok: its encoder's chroma), squares differ by up to 15",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-tiles-blobs.w3x" },
     "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "sd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 8 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 5 }],
     "limit": 20
   },
   {
     "name": "mmsave-tiles-blobs-hd",
-    "description": "the same in HD (the ground colours are the _Diffuse textures')",
+    "description": "the same in HD (the ground colours are the _Diffuse textures'); tolerance 5 (measured 3 in 3 runs)",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-tiles-blobs.w3x" },
     "we": { "mode": "hd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "hd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 8 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 5 }],
     "limit": 20
   },
   {
     "name": "mmsave-dots-sd",
-    "description": "48 isolated doodads of three kinds (a rock 4x4, an elven house 6x6, a goblin shipyard ruin 8x8 pathing), SD, 4 pixels a tile: the dots' colours and places agree within 12 per channel in 16-pixel squares. A dot is the tiles [u - a, u + a] touches, a = (cells - 2) / 8 (dotReach), softened at the tile edges as the editor does (before branch we-minimap-2: discs of 1.4 to 2.8 tiles, 8 in the largest square)",
+    "description": "48 isolated doodads of three kinds (a rock 4x4, an elven house 6x6, a goblin shipyard ruin 8x8 pathing), SD, 4 pixels a tile: the dots' colours and places agree within 7 per channel in 16-pixel squares (the largest measured 5 in 3 runs, branch eng-we-spec-hygiene 2026-12-01; 2 over it; was 12). A dot is the tiles [u - a, u + a] touches, a = (cells - 2) / 8 (dotReach), softened at the tile edges as the editor does (before branch we-minimap-2: discs of 1.4 to 2.8 tiles, 8 in the largest square)",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots.w3x" },
     "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "sd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 12 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 7 }],
     "limit": 20
   },
   {
     "name": "mmsave-dots-hd",
-    "description": "the same in HD (the editor's dot colours: the _Diffuse textures')",
+    "description": "the same in HD (the editor's dot colours: the _Diffuse textures'); tolerance 6 (measured 4 in 3 runs; was 12)",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots.w3x" },
     "we": { "mode": "hd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "hd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 12 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 6 }],
     "limit": 20
   },
   {
     "name": "mmsave-dots-128-sd",
-    "description": "128 x 128 tiles, 2 pixels a tile (the scale of real maps): 16 doodads each of eight kinds (4x4, 6x6, 8x8, 12x12, 8x6 and 4x6 pathing, a palisade without one, a vineyard), their centres moved a quarter pixel at a time. At 2 pixels a tile every pixel is a tile corner pixel: a one tile dot has all four pixels at 0.17 and vanishes, a 4x4 doodad is 2 x 2 tiles at a tile edge and one tile at the middle (before branch we-minimap-2 Studio drew discs). Tolerance 14: the editor's own saved BLP is its export through its JPEG encoder, whose chroma moves a 16-pixel square of the reddish elven house by 13 in red (48 against Studio's 61 in square 4,14), while the exports agree pixel for pixel (no pixel more than 30 off in any channel)",
+    "description": "128 x 128 tiles, 2 pixels a tile (the scale of real maps): 16 doodads each of eight kinds (4x4, 6x6, 8x8, 12x12, 8x6 and 4x6 pathing, a palisade without one, a vineyard), their centres moved a quarter pixel at a time. At 2 pixels a tile every pixel is a tile corner pixel: a one tile dot has all four pixels at 0.17 and vanishes, a 4x4 doodad is 2 x 2 tiles at a tile edge and one tile at the middle (before branch we-minimap-2 Studio drew discs). Tolerance 14: the editor's own saved BLP is its export through its JPEG encoder, whose chroma moves a 16-pixel square of the reddish elven house by 13 in red (48 against Studio's 61 in square 4,14), while the exports agree pixel for pixel (no pixel more than 30 off in any channel). Measured again 2026-12-01 (branch eng-we-spec-hygiene, 3 runs): 13 at square 4,14 in SD and HD every time, so 14 stays",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots-128.w3x" },
     "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "sd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
@@ -46,7 +46,7 @@
   },
   {
     "name": "mmsave-dots-128-hd",
-    "description": "the same in HD",
+    "description": "the same in HD (measured 13 in 3 runs, as SD)",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots-128.w3x" },
     "we": { "mode": "hd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "hd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
@@ -55,7 +55,7 @@
   },
   {
     "name": "mmsave-dots-more-sd",
-    "description": "a tree (its own minimap colour), a 12x12 doodad, 8x6 and 4x6 ones, the palisade (no pathing texture: a grey dot, 183 on all channels) and a vineyard, 4 pixels a tile: the full-rectangle textures are dots of tiles whatever their shape (before branch we-minimap-2 the 8x6 and 4x6 were drawn as their cells and the palisade not at all)",
+    "description": "a tree (its own minimap colour), a 12x12 doodad, 8x6 and 4x6 ones, the palisade (no pathing texture: a grey dot, 183 on all channels) and a vineyard, 4 pixels a tile: the full-rectangle textures are dots of tiles whatever their shape (before branch we-minimap-2 the 8x6 and 4x6 were drawn as their cells and the palisade not at all). Tolerance 8: the largest measured 6 in 3 runs (branch eng-we-spec-hygiene 2026-12-01), 2 over it",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots-more.w3x" },
     "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "sd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
@@ -64,47 +64,47 @@
   },
   {
     "name": "mmsave-dots-angles-fine",
-    "description": "8x6 and 4x6 footprints (LSgr, LSst) at 36 angles around the turn points (40 to 50, 130 to 140, 220 to 230, 310 to 320 degrees by 2) and 0, 90, 180, 270, 360, -45, -90, 405: the editor turns the footprint where the angle over a quarter turn (single precision, into [0, 2 pi)) rounds to an odd number (footprintTurned); the dots at 225, -45 and 405 degrees were turned the wrong way before (|cos| above 0.71)",
+    "description": "8x6 and 4x6 footprints (LSgr, LSst) at 36 angles around the turn points (40 to 50, 130 to 140, 220 to 230, 310 to 320 degrees by 2) and 0, 90, 180, 270, 360, -45, -90, 405: the editor turns the footprint where the angle over a quarter turn (single precision, into [0, 2 pi)) rounds to an odd number (footprintTurned); the dots at 225, -45 and 405 degrees were turned the wrong way before (|cos| above 0.71). Tolerance 6: the largest measured 4 in 3 runs (branch eng-we-spec-hygiene 2026-12-01), 2 over it; was 14",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots-angles-fine.w3x" },
     "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "sd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 14 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 6 }],
     "limit": 20
   },
   {
     "name": "mmsave-dots-models-sd",
-    "description": "one doodad of every type whose dot takes its model's colour (159: pathing none, 2x2, 4x4, 6x6, 8x8), SD: one colour per material (its first layer's texture, team colour black); a model the game doesn't store gets the grey 183 dot also with a pathing texture (LRsr, UGsr, YOi1, YOig). Tolerance 14: the saved BLP goes through the editor's JPEG encoder.",
+    "description": "one doodad of every type whose dot takes its model's colour (159: pathing none, 2x2, 4x4, 6x6, 8x8), SD: one colour per material (its first layer's texture, team colour black); a model the game doesn't store gets the grey 183 dot also with a pathing texture (LRsr, UGsr, YOi1, YOig). Tolerance 11: the saved BLP goes through the editor's JPEG encoder; the largest measured 9 in 3 runs (branch eng-we-spec-hygiene 2026-12-01), 2 over it; was 14.",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots-models.w3x" },
     "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "sd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 14 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 11 }],
     "limit": 20
   },
   {
     "name": "mmsave-dots-models-hd",
-    "description": "the same map in HD: the editor draws the grey 183 dot for a doodad whose model is stored only below _DE.w3mod (EOcr, LCpa, LRsr, UO*, YO*), Studio's minimap leaves that layer out in HD, saved and exported alike (minimapgen minimapBase; until branch we-compare-12 only Export Minimap did). The 16-pixel blocks within 14 don't tell one dot's colour (a model's colour passed here too): minimap.test.ts holds the rule, docs/testing/branch-rounds.md 'Branch we-compare-12' the per-dot reading",
+    "description": "the same map in HD: the editor draws the grey 183 dot for a doodad whose model is stored only below _DE.w3mod (EOcr, LCpa, LRsr, UO*, YO*), Studio's minimap leaves that layer out in HD, saved and exported alike (minimapgen minimapBase; until branch we-compare-12 only Export Minimap did). The 16-pixel blocks within 11 (measured 9 in 3 runs, branch eng-we-spec-hygiene 2026-12-01; was 14) don't tell one dot's colour (a model's colour passed here too): minimap.test.ts holds the rule, docs/testing/branch-rounds.md 'Branch we-compare-12' the per-dot reading",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots-models.w3x" },
     "we": { "mode": "hd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "hd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 14 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 11 }],
     "limit": 20
   },
   {
     "name": "mmsave-dots-dests-sd",
-    "description": "one of each destructable whose dot takes its model's colour (21: crates, barrels, boxes, rubble, the Barrens skulls; 2x2, 4x4, 8x8 pathing), SD: the mean of the textures its materials show. Tolerance 14 as for the doodads (the editor's JPEG encoder); minimap.test.ts compares each dot's colour with the editor's export (branch we-compare-13)",
+    "description": "one of each destructable whose dot takes its model's colour (21: crates, barrels, boxes, rubble, the Barrens skulls; 2x2, 4x4, 8x8 pathing), SD: the mean of the textures its materials show. Tolerance 6: the largest measured 4 in 3 runs (branch eng-we-spec-hygiene 2026-12-01), 2 over it (was 14 as for the doodads, the editor's JPEG encoder); minimap.test.ts compares each dot's colour with the editor's export (branch we-compare-13)",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots-dests.w3x" },
     "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "sd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 14 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 6 }],
     "limit": 20
   },
   {
     "name": "mmsave-dots-dests-hd",
-    "description": "the same in HD",
+    "description": "the same in HD; tolerance 8 (measured 6 in 3 runs; was 14)",
     "input": { "map": "${REPO}/tests/fixtures/we-specs/minimap-dots-dests.w3x" },
     "we": { "mode": "hd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
     "studio": { "settings": { "game.graphicsMode": "hd", "terrain.minimap.regenerate": "always" }, "steps": [{ "mcp": "rebuild_map" }] },
-    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 14 }],
+    "compare": [{ "file": "war3mapMap.blp", "as": "minimap", "tolerance": 8 }],
     "limit": 20
   }
 ]

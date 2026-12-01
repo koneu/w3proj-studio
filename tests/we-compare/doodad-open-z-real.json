@@ -42,7 +42,7 @@
   },
   {
     "name": "doodad-open-z-autumnleaves",
-    "description": "smoketest_maps blizzard/(2)AutumnLeaves_S2_v2.0.w3x opened in the terrain view and saved after an empty edit. The World Editor keeps every stored height (they are its own ground); Studio's Fix Doodads on Load rewrote 24 doodads on ramps until branch doodad-open-z-we (2026-11-16: lib/terrain/w3e.ts rampLift, objheights.ts doodadGround's sample radius, floats by the skin). Known: seaweed ZWsw 2213 (-5696.4, 3219.4) on a cliff tile, its nearest corner (19, 89) wet at 419.15 over ground 252.75 (level 4) and the corner east of it dry on level 6: the editor keeps it on the ground (379.93), Studio floats it; the 1986 other floating doodads of smoketest_maps fit floatingLevelAt.",
+    "description": "smoketest_maps blizzard/(2)AutumnLeaves_S2_v2.0.w3x opened in the terrain view and saved after an empty edit. The World Editor keeps every stored height (they are its own ground); Studio's Fix Doodads on Load rewrote 24 doodads on ramps until branch doodad-open-z-we (2026-11-16: lib/terrain/w3e.ts rampLift, objheights.ts doodadGround's sample radius, floats by the skin). Known: seaweed ZWsw 2213 (-5696.4, 3219.4) on a cliff tile, its nearest corner (19, 89) wet at 419.15 over ground 252.75 (level 4) and the corner east of it dry on level 6: the editor keeps it on the ground (379.93), Studio floats it (419.15: the file's one expected difference, expectPaths; ignored until branch eng-we-spec-hygiene); the 1986 other floating doodads of smoketest_maps fit floatingLevelAt.",
     "input": {
       "map": "${MAIN}/smoketest_maps/blizzard/(2)AutumnLeaves_S2_v2.0.w3x"
     },
@@ -74,10 +74,13 @@
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
-          "doodads[].extras",
-          "doodads[2213].position[2]"
+          "doodads[].extras"
         ],
-        "tolerance": 0.01
+        "tolerance": 0.01,
+        "expect": "differs",
+        "expectPaths": [
+          "doodads[2213].position[2]"
+        ]
       }
     ],
     "limit": 40
@@ -207,7 +210,7 @@
   },
   {
     "name": "doodad-open-z-autumnleaves-tweak",
-    "description": "autumnleaves-tweak.w3x (make-doodad-open-z-real.mjs: blizzard/(2)AutumnLeaves_S2_v2.0.w3x with some of the doodads Studio's old ground missed raised by 37.5). The World Editor puts each back on its stored height, which is so its ground; Studio's Fix Doodads on Load does the same since branch doodad-open-z-we. Known: seaweed ZWsw 2213 (-5696.4, 3219.4) on a cliff tile, its nearest corner (19, 89) wet at 419.15 over ground 252.75 (level 4) and the corner east of it dry on level 6: the editor keeps it on the ground (379.93), Studio floats it; the 1986 other floating doodads of smoketest_maps fit floatingLevelAt.",
+    "description": "autumnleaves-tweak.w3x (make-doodad-open-z-real.mjs: blizzard/(2)AutumnLeaves_S2_v2.0.w3x with some of the doodads Studio's old ground missed raised by 37.5). The World Editor puts each back on its stored height, which is so its ground; Studio's Fix Doodads on Load does the same since branch doodad-open-z-we. Known: seaweed ZWsw 2213 (-5696.4, 3219.4) on a cliff tile, its nearest corner (19, 89) wet at 419.15 over ground 252.75 (level 4) and the corner east of it dry on level 6: the editor keeps it on the ground (379.93), Studio floats it (419.15: the file's one expected difference, expectPaths; ignored until branch eng-we-spec-hygiene); the 1986 other floating doodads of smoketest_maps fit floatingLevelAt.",
     "input": {
       "map": "${REPO}/target/doodad-open-z/autumnleaves-tweak.w3x"
     },
@@ -239,10 +242,13 @@
           "doodads[].preFlags",
           "doodads[].editorId",
           "doodads[].trailer",
-          "doodads[].extras",
-          "doodads[2213].position[2]"
+          "doodads[].extras"
         ],
-        "tolerance": 0.01
+        "tolerance": 0.01,
+        "expect": "differs",
+        "expectPaths": [
+          "doodads[2213].position[2]"
+        ]
       }
     ],
     "limit": 40
