@@ -1421,7 +1421,7 @@ test("prefixProcesses and onlyWineServicesLeft match only the slot's prefix (UTF
   assert.deepEqual(prefixProcesses("", proc), []);
 });
 
-test("Session: close() ends an idle wineserver in prefixDir() and stop() kills leftover processes strictly in prefixDir() (skipping self and Xvfb)", async (t) => {
+test("Session: close() ends an idle wineserver in prefixDir() and stop() kills leftover processes strictly in prefixDir() (skipping self and Xvfb)", { skip: process.platform === "win32" && "the sandbox and its wineservers are Linux's (process.getuid)" }, async (t) => {
   const r = rig(t);
   const xvfbPid = 777;
   const { proc, add } = fakeProcTree(t, [
