@@ -80,6 +80,14 @@ It never starts the game itself.
   240x600. Keys go to the main window (without a window manager the palette keeps the keyboard otherwise). Closing
   answers the "Save changes?" box (titled "Warning") with No; system dialogs are in English.
 
+- **The File menu is never clicked by position** (branch eng-we-spec-hygiene, 2026-12-01): it lists the recent maps
+  above Preferences, Configure Controls, Test Map and Exit, so its lower items move with that list, and a click
+  measured at Preferences once hit Test Map and started the game in the sandbox. Alt+F doesn't open it (the keys go to
+  the terrain view; Alt shows the underlines and nothing more), so we-drive clicks the File title (14,11 from the main
+  window's corner) and types the item's underlined letter into the open menu (`FILE_MENU_KEYS`: Export Minimap m,
+  Calculate Shadows and Save Map h; Test Map is T). A click or drag step inside the open File menu (4,49 244x315 with
+  one recent map) is refused (`fileMenuClickProblem`, we-drive.test.mjs).
+
 - **Timings** (this machine): a warm start shows the map after 10–14 s (main window after 6 s), a start with a new
   prefix after 23 s (39 s with closing). The terrain view draws about 14 frames a second in SD and about 2 in HD.
 
