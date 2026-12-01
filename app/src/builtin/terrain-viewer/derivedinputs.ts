@@ -22,7 +22,10 @@ import type { W3Api } from "../../extensions/api";
 import { errorText, isNotFoundError } from "../../lib/oserror";
 
 export const INPUTS_FILE = ".w3proj/derived-inputs.json";
-export const INPUTS_FORMAT = "w3proj.derived-inputs/1";
+/** The format written. /2 keeps vertex indices as varint deltas and a model's shadow more compactly (shadowmap.ts
+ *  meshFact); a /1 record is read as it is (its facts' old encodings decode alike) and written anew as /2. */
+export const INPUTS_FORMAT = "w3proj.derived-inputs/2";
+const FORMATS_READ = ["w3proj.derived-inputs/1", INPUTS_FORMAT];
 export const SECTIONS = ["pathing", "shadows"] as const;
 export type Section = (typeof SECTIONS)[number];
 
@@ -185,11 +188,42 @@ export function alphaMask(cutoff: number): Codec<{ width: number; height: number
   };
 }
 
-/** Vertex indices, 16-bit where each fits. */
+/** Vertex indices as each one's difference to the one before (zigzag: 0, -1, 1, -2, … as 0, 1, 2, 3, …), LEB128: a
+ *  face's corners and the next face's lie close together, most take a byte. Read: also as 16-bit or 32-bit numbers
+ *  (format /1). */
 export const indices: Codec<Uint32Array> = {
-  encode: (v) => (v.every((x) => x < 0x10000) ? { u16: toBase64(bytesOf(Uint16Array.from(v))) } : { u32: u32.encode(v) }),
+  encode: (v) => {
+    const out: number[] = [];
+    let prev = 0;
+    for (const x of v) {
+      const d = x - prev;
+      let z = d >= 0 ? d * 2 : -d * 2 - 1;
+      while (z >= 0x80) { out.push((z % 0x80) | 0x80); z = Math.floor(z / 0x80); }
+      out.push(z);
+      prev = x;
+    }
+    return { d: toBase64(Uint8Array.from(out)) };
+  },
   decode: (j) => {
     const o = obj(j);
+    if (o.d !== undefined) {
+      const bytes = new Uint8Array(b64(o.d, 1)), out: number[] = [];
+      let prev = 0;
+      for (let i = 0; i < bytes.length;) {
+        let z = 0, shift = 0, b;
+        do {
+          if (i >= bytes.length || shift > 35) fail("vertex indices");
+          b = bytes[i++];
+          z += (b & 0x7f) * 2 ** shift;
+          shift += 7;
+        } while (b & 0x80);
+        const x = prev + (z % 2 ? -(z + 1) / 2 : z / 2);
+        if (x < 0 || x > 0xffffffff) fail("vertex indices");
+        out.push(x);
+        prev = x;
+      }
+      return Uint32Array.from(out);
+    }
     if (o.u16 !== undefined) return Uint32Array.from(new Uint16Array(b64(o.u16, 2)));
     if (o.u32 !== undefined) return u32.decode(o.u32);
     return fail("vertex indices");
@@ -252,7 +286,7 @@ export function serializeInputs(doc: InputsDoc): string {
 /** The file read back; throws when it isn't one (another format, a merge conflict left in it). */
 export function parseInputs(text: string): InputsDoc {
   const o = obj(JSON.parse(text));
-  if (o.format !== INPUTS_FORMAT) fail(`a ${INPUTS_FORMAT} file`);
+  if (!FORMATS_READ.includes(o.format as string)) fail(`a ${INPUTS_FORMAT} file`);
   const out: InputsDoc = {};
   for (const s of SECTIONS) {
     if (o[s] === undefined) continue;

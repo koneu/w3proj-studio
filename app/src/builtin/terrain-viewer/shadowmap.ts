@@ -40,16 +40,16 @@ function keptEncoding<T>(codec: Codec<T>): Codec<T> {
   };
 }
 const alphaFact = keptEncoding(alphaMask(ALPHA_CUTOFF));
-const meshFact: Codec<MeshFact> = keptEncoding<MeshFact>({
+export const meshFact: Codec<MeshFact> = keptEncoding<MeshFact>({
   encode: (m) => {
     if (typeof m === "string" || "unreadable" in m) return m;
     // Without alpha maps no face is alpha-tested (castShadow): the texture coordinates aren't needed.
     const alpha = !!(m.alphaMaps?.length && m.uvs && m.faceAlpha);
     if (alpha && m.alphaPaths?.length !== m.alphaMaps!.length) throw new Error("a model's alpha maps without their textures");
-    const w = weld(m, alpha);
+    const w = compactMesh(m, alpha);
     return {
       p: f32.encode(w.positions), f: indices.encode(w.faces),
-      ...(alpha ? { uv: f32.encode(w.uvs!), fa: i16.encode(m.faceAlpha!), ap: m.alphaPaths!.map((p) => p.toLowerCase()) } : {}),
+      ...(alpha ? { ua: f32.encode(w.uvs!), far: alphaRuns(w.faceAlpha!), ap: m.alphaPaths!.map((p) => p.toLowerCase()) } : {}),
     };
   },
   decode: (j) => {
@@ -61,32 +61,95 @@ const meshFact: Codec<MeshFact> = keptEncoding<MeshFact>({
     checkTriangles(positions.length, faces);
     if (o.ap === undefined) return { positions, faces };
     if (!Array.isArray(o.ap) || !o.ap.every((p) => typeof p === "string")) throw new Error("not alpha maps");
-    const uvs = f32.decode(o.uv), faceAlpha = i16.decode(o.fa), alphaPaths = o.ap as string[];
-    if (uvs.length !== (positions.length / 3) * 2 || faceAlpha.length !== faces.length / 3 || faceAlpha.some((a) => a < -1 || a >= alphaPaths.length)) throw new Error("not a model's shadow");
+    const alphaPaths = o.ap as string[], vertices = positions.length / 3;
+    let uvs: Float32Array, faceAlpha: Int16Array;
+    if (o.ua !== undefined) {
+      // Format /2: the coordinates of the alpha-tested faces' vertices only, which come first (compactMesh).
+      const ua = f32.decode(o.ua);
+      faceAlpha = alphaRunsDecode(o.far, faces.length / 3, alphaPaths.length);
+      if (ua.length % 2 || ua.length / 2 > vertices) throw new Error("not a model's shadow");
+      for (let f = 0; f < faceAlpha.length; f++) {
+        if (faceAlpha[f] >= 0 && Math.max(faces[f * 3], faces[f * 3 + 1], faces[f * 3 + 2]) >= ua.length / 2) throw new Error("not a model's shadow");
+      }
+      uvs = new Float32Array(vertices * 2);
+      uvs.set(ua);
+    } else {
+      uvs = f32.decode(o.uv);
+      faceAlpha = i16.decode(o.fa);
+      if (uvs.length !== vertices * 2 || faceAlpha.length !== faces.length / 3 || faceAlpha.some((a) => a < -1 || a >= alphaPaths.length)) throw new Error("not a model's shadow");
+    }
     return { positions, faces, uvs, faceAlpha, alphaMaps: [], alphaPaths };
   },
 });
 
-/** The mesh with each vertex once (the same position, and texture coordinates where `uv`): its geosets repeat them at
- *  every seam of normals and coordinates. Every vertex stays, used by a face or not (castShadow's bounds are of all), so
- *  the shadow is the same bit for bit. */
-function weld(m: ShadowMesh, uv: boolean): { positions: Float32Array; uvs?: Float32Array; faces: Uint32Array } {
-  const bits = new Uint32Array(m.positions.buffer, m.positions.byteOffset, m.positions.length);
-  const uvBits = uv && m.uvs ? new Uint32Array(m.uvs.buffer, m.uvs.byteOffset, m.uvs.length) : null;
-  const index = new Map<string, number>(), remap = new Uint32Array(m.positions.length / 3);
-  const positions: number[] = [], uvs: number[] = [];
-  for (let i = 0; i < remap.length; i++) {
-    const key = `${bits[i * 3]},${bits[i * 3 + 1]},${bits[i * 3 + 2]}${uvBits ? `,${uvBits[i * 2]},${uvBits[i * 2 + 1]}` : ""}`;
-    let at = index.get(key);
-    if (at === undefined) {
-      at = index.size;
-      index.set(key, at);
-      positions.push(m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]);
-      if (uvBits) uvs.push(m.uvs![i * 2], m.uvs![i * 2 + 1]);
-    }
-    remap[i] = at;
+/** Each face's alpha map (-1: solid) as runs: the map, how many faces in a row; a geoset's faces share one. */
+function alphaRuns(fa: Int16Array): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < fa.length; i++) {
+    if (i && fa[i] === fa[i - 1]) out[out.length - 1]++;
+    else out.push(fa[i], 1);
   }
-  return { positions: Float32Array.from(positions), ...(uvBits ? { uvs: Float32Array.from(uvs) } : {}), faces: m.faces.map((f) => remap[f]) };
+  return out;
+}
+function alphaRunsDecode(j: unknown, faces: number, maps: number): Int16Array {
+  const bad = () => new Error("not a model's shadow");
+  if (!Array.isArray(j) || j.length % 2) throw bad();
+  const out = new Int16Array(faces);
+  let at = 0;
+  for (let i = 0; i < j.length; i += 2) {
+    const a = j[i], n = j[i + 1];
+    if (!Number.isInteger(a) || a < -1 || a >= maps || !Number.isInteger(n) || n < 1 || n > faces - at) throw bad();
+    out.fill(a, at, at + n);
+    at += n;
+  }
+  if (at !== faces) throw bad();
+  return out;
+}
+
+/** The mesh as recorded, with what castShadow reads of it the same bit for bit:
+ *  - each vertex once (the same position, and where an alpha-tested face uses it the same texture coordinates): the
+ *    geosets repeat them at every seam of normals and coordinates. Every vertex stays, used by a face or not
+ *    (castShadow's bounds are of all);
+ *  - the vertices of alpha-tested faces first, and only theirs with texture coordinates (`uvs`): no other face reads
+ *    them. The order of vertices doesn't matter (each is projected on its own; the bounds are their least and most);
+ *  - no face with a corner twice (projected flat: castShadow skips it), none twice over (the same corners in the same
+ *    order and alpha map: the same heights, of which the lowest counts); the others in their order. */
+function compactMesh(m: ShadowMesh, alpha: boolean): { positions: Float32Array; uvs?: Float32Array; faces: Uint32Array; faceAlpha?: Int16Array } {
+  const n = m.positions.length / 3, bits = new Uint32Array(m.positions.buffer, m.positions.byteOffset, m.positions.length);
+  const uvBits = alpha && m.uvs ? new Uint32Array(m.uvs.buffer, m.uvs.byteOffset, m.uvs.length) : null;
+  const fa = alpha ? m.faceAlpha : undefined;
+  const alphaUsed = new Uint8Array(n);
+  if (uvBits && fa) for (let f = 0; f < fa.length; f++) if (fa[f] >= 0) alphaUsed[m.faces[f * 3]] = alphaUsed[m.faces[f * 3 + 1]] = alphaUsed[m.faces[f * 3 + 2]] = 1;
+  const index = new Map<string, number>(), remap = new Uint32Array(n);
+  const positions: number[] = [], uvs: number[] = [];
+  for (const pass of [1, 0]) {
+    for (let i = 0; i < n; i++) {
+      if (alphaUsed[i] !== pass) continue;
+      const key = `${bits[i * 3]},${bits[i * 3 + 1]},${bits[i * 3 + 2]}${pass ? `,${uvBits![i * 2]},${uvBits![i * 2 + 1]}` : ""}`;
+      let at = index.get(key);
+      if (at === undefined) {
+        at = index.size;
+        index.set(key, at);
+        positions.push(m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]);
+        if (pass) uvs.push(m.uvs![i * 2], m.uvs![i * 2 + 1]);
+      }
+      remap[i] = at;
+    }
+  }
+  const faces: number[] = [], faceAlpha: number[] = [], seen = new Set<string>();
+  for (let f = 0; f < m.faces.length / 3; f++) {
+    const a = remap[m.faces[f * 3]], b = remap[m.faces[f * 3 + 1]], c = remap[m.faces[f * 3 + 2]], k = fa ? fa[f] : -1;
+    if (a === b || b === c || a === c) continue;
+    const key = `${a},${b},${c},${k}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    faces.push(a, b, c);
+    faceAlpha.push(k);
+  }
+  return {
+    positions: Float32Array.from(positions), faces: Uint32Array.from(faces),
+    ...(uvBits ? { uvs: Float32Array.from(uvs), faceAlpha: Int16Array.from(faceAlpha) } : {}),
+  };
 }
 const cliffTypeList = json<[string, string, string][]>((v) => Array.isArray(v) && v.every((r) => Array.isArray(r) && r.length === 3 && r.every((s) => typeof s === "string")), "cliff types");
 
