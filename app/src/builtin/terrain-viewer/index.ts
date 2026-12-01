@@ -6001,6 +6001,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             c.frames = c.frameMs = c.poseMs = c.particleMs = c.waterMs = c.uploadMs = c.listMs = c.uploads = c.drawMs = 0;
             return out;
           },
+          holdAnimation: (ms) => { renderer.heldAnimTime = ms; redraw(); },
           sunShadows: () => ({ ...renderer.sunShadowState }),
           waterDepth: () => ({ ...renderer.waterDepthState }),
           renderStats: () => renderer.renderStats(),

@@ -1938,13 +1938,18 @@ export class TerrainRenderer {
   /** Placed objects play their Stand animation (see setAnimate). */
   private animate = true;
   private animStart = performance.now();
+  /** A moment (ms into the animation) the placed objects are posed at instead of the running one, for pictures that
+   *  must match (TerrainEditorHandle.holdAnimation); null: it runs. */
+  heldAnimTime: number | null = null;
+  /** Milliseconds into the placed objects' animation now. */
+  private animTime(): number { return this.heldAnimTime ?? performance.now() - this.animStart; }
   /** When the last frame with animated objects was drawn (they redraw about 30 times a second). */
   private lastAnimFrame = 0;
 
   /** Where a model's Stand animation is now, for what follows it (a light's pulsing ring): its clock and global
    *  sequence lengths. The start of the sequence while objects stand still. */
   standMoment(gpu: ModelGpu): { clock: Clock; globalSeqs: number[] } {
-    const base = standClock(gpu.model, gpu.props), t = this.animate ? performance.now() - this.animStart : 0;
+    const base = standClock(gpu.model, gpu.props), t = this.animate ? this.animTime() : 0;
     const clock: Clock = { ...base, frame: base.seqStart + (t % Math.max(1, base.seqEnd - base.seqStart)), time: t };
     return { clock, globalSeqs: gpu.model.globalSequences };
   }
@@ -1961,8 +1966,8 @@ export class TerrainRenderer {
    *  (near objects have particles in view) or that a placement preview shows: the others are posed
    *  when they come into view, before they're drawn. */
   private poseAnimated(inView: ReadonlySet<ObjectBatch>) {
-    const t = performance.now() - this.animStart;
-    const at = (c: Clock, phase = 0): Clock => {
+    const t = this.animTime();
+    const at =(c: Clock, phase = 0): Clock => {
       const span = Math.max(1, c.seqEnd - c.seqStart), moment = t + phase * span;
       return { ...c, frame: c.seqStart + (moment % span), time: moment };
     };
