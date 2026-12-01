@@ -736,12 +736,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** The project root last seen opened: `refresh()` and `externalChanges()` replace `ProjectInfo` with a new object for
    *  the same folder and must not re-run `opened()`. */
   let openRoot: string | null = null;
+  /** The number of that opening (`ProjectInfo.open`): the same folder opened again, an import over it, is a new one. */
+  let openNumber: number | undefined;
   /** The full startup chain of the latest project open, so w3.script.settle waits until refreshGenerated finishes. */
   let opening: Promise<void> = Promise.resolve();
   const opened = () => {
-    const root = w3.workspace.project()?.root ?? null;
-    if (root === openRoot) return;
+    const project = w3.workspace.project();
+    const root = project?.root ?? null;
+    if (root === openRoot && project?.open === openNumber) return;
     openRoot = root;
+    openNumber = project?.open;
     const gen = ++openGen;
     compiledCache = null;
     clearTimeout(timer);
@@ -822,7 +826,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   ctx.subscriptions.push(
     w3.workspace.onDidChange(opened),
     // After a sync from a map (the World Editor's save): a script it wrote that Studio would write too is Studio's.
-    w3.commands.register("w3.script.adopt", () => adopt("synced")),
+    // A question still open is about the script the sync replaced: it closes.
+    w3.commands.register("w3.script.adopt", () => {
+      questions.abort();
+      questions = new AbortController();
+      return adopt("synced");
+    }),
     w3.editors.registerProvider("w3.scriptDiff", {
       async resolve(el, doc) {
         const path = doc.path.slice(DIFF.length);

@@ -20,7 +20,7 @@ function makeHarness(opts: {
   vjass?: boolean;
 } = {}) {
   let root = opts.initialRoot ?? "/maps/GenA";
-  let currentProject: { root: string; name: string; manifest: Record<string, unknown>; default_output: string } | null =
+  let currentProject: { root: string; name: string; manifest: Record<string, unknown>; default_output: string; open?: number } | null =
     { root, name: "Gen", manifest: {}, default_output: "" };
   const files: Record<string, string> = {
     "map/war3map.w3i.json": readFixture("mini-map", "map", "war3map.w3i.json"),
@@ -127,10 +127,16 @@ function makeHarness(opts: {
     logs,
     get recorded() { return recorded; },
     get writeCount() { return writeCount; },
+    get stateCalls() { return stateCalls; },
     get compileCount() { return compileCount; },
     settle: () => commands.get("w3.script.settle")!() as Promise<void>,
     save: (path: string) => { for (const f of saveListeners) f(path); },
     refresh: fireRefresh,
+    /** WorkspaceService.open() of the folder that is open already: the same root, the next `ProjectInfo.open`. */
+    reopen: () => {
+      if (currentProject) currentProject = { ...currentProject, open: (currentProject.open ?? 0) + 1 };
+      for (const f of changeListeners) f();
+    },
     switchProject: (nextRoot: string | null) => {
       root = nextRoot ?? "";
       currentProject = nextRoot ? { root: nextRoot, name: "Next", manifest: {}, default_output: "" } : null;
@@ -176,6 +182,26 @@ test("workspace.refresh() / externalChanges() with the same root does not re-run
   v.refresh();
   await new Promise((r) => setTimeout(r, 1700));
   assert.equal(v.compileCount, 1, "refresh() for the same root must not cancel pending regen");
+});
+
+test("the same folder opened again is a new opening: opened() runs again", async () => {
+  const h = makeHarness({
+    onScriptState: async () => (h.recorded === 0
+      ? { mode: "generated", freshness: "stale", stored: false, why: "no derived script" }
+      : { mode: "generated", freshness: "fresh", stored: true }),
+  });
+  await h.settle();
+  const first = h.stateCalls;
+  assert.ok(first > 0, "the first opening asks for the script's state (control)");
+  // An import over the open project's folder, then w3.project.open of it: the root is the same, the opening is new.
+  h.reopen();
+  await h.settle();
+  const second = h.stateCalls;
+  assert.ok(second > first, "opening the same folder again must run opened() (stamp, refreshGenerated) again");
+  // The facts read again after that keep the opening's number: nothing runs.
+  h.refresh();
+  await h.settle();
+  assert.equal(h.stateCalls, second, "a refresh after the second opening must not run opened() a third time");
 });
 
 test("refreshGenerated does not re-write after a queued save already made the script fresh", async () => {

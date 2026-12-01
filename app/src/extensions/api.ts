@@ -268,6 +268,9 @@ export interface ProjectInfo {
   name: string;
   manifest: any;
   default_output: string;
+  /** Which opening this is, counted by the app: the same folder opened again (an import over it) has a new number,
+   *  the project's facts read again after a refresh keep theirs. */
+  open?: number;
 }
 
 export interface FileInfo {
