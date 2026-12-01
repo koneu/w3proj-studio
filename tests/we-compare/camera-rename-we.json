@@ -20,7 +20,7 @@
   },
   "compare": [
     { "file": "war3map.w3c", "as": "parsed" },
-    { "file": "war3map.wct", "as": "text" },
+    { "file": "war3map.wct", "as": "parsed" },
     { "file": "war3map.wtg", "as": "parsed" }
   ],
   "limit": 30
