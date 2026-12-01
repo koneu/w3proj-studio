@@ -970,10 +970,17 @@ export function runOutcome(results, { strictIgnore = false } = {}) {
 /** The we-drive steps that wait for the map to be shown (each reports ready: false with a layout or a timeout). */
 const READY_STEPS = new Set(["--wait-ready", "--compare-ready", "--compare-ready-unlit"]);
 
+/** A we-drive step's line that says the editor itself went away (exited, crashed, killed by the memory cap) rather
+ *  than a step of the spec failing in a live editor. */
+const editorLost = (o) => Boolean(o.crashed || (typeof o.error === "string" && /\bthe editor exited\b/.test(o.error)));
+
 /**
  * What one we-drive process did for its `n` specs, from its JSON output lines (`outs`, parsed): per spec `error` (null
  * when its save was made) and `rerun`, the indices of the specs that never ran because the process stopped at an earlier
- * one's failure (they go to the next process; a spec that was saved, or failed itself, is not run again).
+ * one's failure (they go to the next process; a spec that was saved, or failed itself, is not run again). `lost`: the
+ * indices of the specs whose failure was the editor going away under them (it exited or crashed before their save, or
+ * the we-drive process ended without a word), not a step of theirs: the runner gives each of them one more try in a
+ * fresh editor (a long session's editor has died of its own, 2026-11-22).
  */
 export function weOutcome(n, outs) {
   // Which spec each line belongs to: the --map lines start one.
@@ -991,7 +998,11 @@ export function weOutcome(n, outs) {
       state[i].warning ??= `the World Editor crashed while closing, after the save (${o.message ?? "crashed"})`;
       state[i].stopped = true;
       state[i].close = "crashed";
-    } else if (o.error || o.crashed) state[o.step === "--map" ? Math.min(at + 1, n - 1) : i].failure ??= o.error ?? "the World Editor crashed";
+    } else if (o.error || o.crashed) {
+      const s = state[o.step === "--map" ? Math.min(at + 1, n - 1) : i];
+      if (!s.failure && editorLost(o) && !s.saved) s.lost = true;
+      s.failure ??= o.error ?? "the World Editor crashed";
+    }
     else if (o.step === "--save" || o.step === "--save-shadows") { if (o.saved) state[i].saved = true; else state[i].failure ??= `the save didn't finish: ${JSON.stringify(o.dialogs ?? o.timeout ?? "")}`; }
     else if (READY_STEPS.has(o.step) && o.ready === false && o.layout) { layout ??= o.layout; state[i].failure ??= o.layout; }
     else if (READY_STEPS.has(o.step) && o.ready === false) state[i].failure ??= `the map wasn't shown: ${JSON.stringify(o.dialogs ?? o.reason ?? "")}`;
@@ -1000,14 +1011,17 @@ export function weOutcome(n, outs) {
   // Where the process stopped: a failure, a spec without its save, or a crash on close after a save.
   const stopAt = state.findIndex((s) => s.failure || !s.saved || s.stopped);
   const rerun = [];
+  const lost = [];
   const errors = state.map((s, i) => {
-    if (s.failure) return `World Editor: ${s.failure}`;
+    if (s.failure) { if (s.lost && !layout) lost.push(i); return `World Editor: ${s.failure}`; }
     if (s.saved) return null;
     if (layout) return `World Editor: ${layout}`;
     if (i > stopAt) { rerun.push(i); return null; }
+    // No failure line and no save: the process ended under this spec without saying why (killed).
+    lost.push(i);
     return "World Editor: no save (the run stopped before it)";
   });
-  return { errors, rerun, warnings: state.map((s) => (s.warning ? `World Editor: ${s.warning}` : null)), closes: state.map((s) => s.close) };
+  return { errors, rerun, lost, warnings: state.map((s) => (s.warning ? `World Editor: ${s.warning}` : null)), closes: state.map((s) => s.close) };
 }
 
 /**
@@ -1026,19 +1040,30 @@ export function crashExpectation(expectCrash, close, error, warning) {
  * The World Editor steps of one process for `specs` (one mode, accept list and prefs; in order): per spec --map, its
  * steps, --save; a --close after the last, after one with `we.expectCrash` (the crash is on close), before one with
  * `we.freshEditor` (its --map then starts a new editor: nothing of an earlier spec's toggles, palette or tree state is
- * left), and after every spec with `restart` (--restart-per-map). `mapOf(spec)` and `saveOf(spec)` are its files.
+ * left), after every spec with `restart` (--restart-per-map), and after every `sessionMaps` maps of one editor (the
+ * next --map starts a fresh one: SESSION_MAPS). `mapOf(spec)` and `saveOf(spec)` are its files.
  */
-export function weDriveSteps(specs, { restart = false, mapOf, saveOf, exportOf = () => "" }) {
+export function weDriveSteps(specs, { restart = false, sessionMaps = Infinity, mapOf, saveOf, exportOf = () => "" }) {
   const args = [];
+  let inEditor = 0;
   specs.forEach((s, i) => {
     // Export Minimap's pictures (spec.exports) after the spec's steps, before the save.
     const exported = (s.exports ?? []).flatMap((x) => ["--export-options", x.boxes, "--export-minimap", exportOf(s, x)]);
     args.push("--map", mapOf(s), "--wait-ready", ...s.we.steps.flat(), ...exported, s.we.save === "shadows" ? "--save-shadows" : "--save", saveOf(s));
+    inEditor++;
     const next = specs[i + 1];
-    if (restart || !next || s.we.expectCrash || next.we.freshEditor) args.push("--close");
+    if (restart || !next || s.we.expectCrash || next.we.freshEditor || inEditor >= sessionMaps) { args.push("--close"); inEditor = 0; }
   });
   return args;
 }
+
+/**
+ * Maps one editor opens before we-compare closes it and starts a fresh one (--session-maps). Long sessions went stale
+ * or died: an editor's 54th map ended in `free(): corrupted unsorted chunks`, its 68th kept a melee flag a fresh editor
+ * clears (start-under-shallow-water-we), its 93rd caught 4 of 5 carts in a box selection (uniform-heights); every one
+ * matched run alone (2026-11-22). 20 is well below the first of them; a restart costs about 15 s.
+ */
+export const SESSION_MAPS = 20;
 
 /** The key of a spec's World Editor process: specs share one (one editor) only with the same mode, dialogs the save
  *  answers and pinned prefs (each is an option of the whole we-drive process). */

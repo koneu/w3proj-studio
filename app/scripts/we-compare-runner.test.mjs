@@ -306,12 +306,108 @@ test("after a World Editor failure the specs behind it are run again, not left w
   assert.deepEqual(rerun, [1, 2]);
   // Control: all saved, nothing to run again.
   const all = core.weOutcome(2, [{ step: "--map" }, { step: "--save", saved: true }, { step: "--map" }, { step: "--save", saved: true }]);
-  assert.deepEqual(all, { errors: [null, null], rerun: [], warnings: [null, null], closes: [null, null] });
+  assert.deepEqual(all, { errors: [null, null], rerun: [], lost: [], warnings: [null, null], closes: [null, null] });
   // A spec saved after the failed one isn't run again; one that stopped without a save before any failure is named.
   const mid = core.weOutcome(3, [{ step: "--map" }, { step: "--save", saved: false, dialogs: ["x"] }, { step: "--map" }, { step: "--save", saved: true }]);
   assert.match(mid.errors[0], /the save didn't finish/);
   assert.equal(mid.errors[1], null);
   assert.deepEqual(mid.rerun, [2]);
+});
+
+/** A spec as runWorldEditor reads it (sd, nothing accepted, no steps). */
+const weSpec = (name, we = {}) => ({ name, compare: [], we: { mode: "sd", saveAccept: [], prefs: [], steps: [], save: "plain", from: "input", ...we } });
+
+/**
+ * A fake we-drive for runWorldEditor: reads the steps it is given and answers as we-drive does, one JSON line a step.
+ * The editor dies (`the editor exited while opening`) when it is asked for its `dieAt`th map of one session (a --close
+ * ends a session), or on every start with `dieAt: 1` and `always`. Records each process's sessions (maps per editor).
+ */
+function fakeWeDrive({ dieAt = Infinity, always = false } = {}) {
+  const log = { processes: [], saved: [] };
+  const run = async (_node, args) => {
+    const lines = [];
+    const sessions = [];
+    let inEditor = 0;
+    let died = false;
+    log.processes.push(sessions);
+    for (let i = 0; i < args.length && !died; i++) {
+      const a = args[i];
+      if (a === "--map") {
+        if (inEditor === 0) sessions.push(0);
+        inEditor++;
+        sessions[sessions.length - 1] = inEditor;
+        i++;
+        if (inEditor >= dieAt && (always || !log.diedOnce)) {
+          log.diedOnce = true;
+          lines.push(JSON.stringify({ step: "--map", error: "the editor exited while opening (see w.log)" }));
+          died = true;
+        } else lines.push(JSON.stringify({ step: "--map" }));
+      } else if (a === "--wait-ready") lines.push(JSON.stringify({ step: "--wait-ready", ready: true }));
+      else if (a === "--save") { log.saved.push(args[++i]); lines.push(JSON.stringify({ step: "--save", saved: true })); }
+      else if (a === "--close") { inEditor = 0; lines.push(JSON.stringify({ step: "--close", closed: true })); }
+      else if (a.startsWith("--") && !["--expect-layout"].includes(a)) i++; // an option and its value
+    }
+    return { code: died ? 1 : 0, lines };
+  };
+  return { run, log };
+}
+
+test("long editor sessions: a fresh editor every --session-maps maps (default SESSION_MAPS), counted per editor", async () => {
+  const of = { mapOf: (s) => `${s.name}.w3x`, saveOf: (s) => `${s.name}-we.w3x` };
+  const closes = (args) => args.map((a, i) => (a === "--close" ? args[i - 1] : null)).filter(Boolean);
+  const specs = Array.from({ length: 7 }, (_, i) => weSpec(`s${i}`));
+  assert.deepEqual(closes(core.weDriveSteps(specs, { ...of, sessionMaps: 3 })), ["s2-we.w3x", "s5-we.w3x", "s6-we.w3x"]);
+  // A freshEditor resets the count: its editor's maps count from it.
+  specs[1] = weSpec("s1", { freshEditor: true });
+  assert.deepEqual(closes(core.weDriveSteps(specs, { ...of, sessionMaps: 3 })), ["s0-we.w3x", "s3-we.w3x", "s6-we.w3x"]);
+  assert.deepEqual(closes(core.weDriveSteps([weSpec("a"), weSpec("b")], of)), ["b-we.w3x"], "control: no limit given, one editor");
+  assert.ok(core.SESSION_MAPS >= 5 && core.SESSION_MAPS < 54, "well below the 54th map, where an editor died");
+  assert.equal(run.parseArgs(["x.json"]).sessionMaps, core.SESSION_MAPS);
+  assert.equal(run.parseArgs(["--session-maps", "7", "x.json"]).sessionMaps, 7);
+  for (const bad of ["0", "-1", "2.5", "x"]) assert.throws(() => run.parseArgs(["--session-maps", bad, "x.json"]), /--session-maps/);
+
+  // 60 specs against an editor that dies at the 30th map of a session: by default no session gets that far.
+  const work = scratchDir("we-compare-sessions-");
+  const fake = fakeWeDrive({ dieAt: 30 });
+  const many = Array.from({ length: 60 }, (_, i) => weSpec(`m${i}`));
+  await run.runWorldEditor(many, { work, renderer: "software" }, "G", { run: fake.run });
+  assert.deepEqual(many.filter((s) => s.error).map((s) => [s.name, s.error]), []);
+  assert.equal(fake.log.processes.length, 1, "one we-drive process");
+  assert.deepEqual(fake.log.processes[0], [20, 20, 20], "three editors of 20 maps");
+  assert.equal(fake.log.saved.length, 60);
+  rmSync(work, { recursive: true, force: true });
+});
+
+test("an editor that dies mid-run: the spec under it runs once more in a fresh editor, the rest after it; done ones stay", async () => {
+  const work = scratchDir("we-compare-lost-");
+  // Control of the old way: one session for all, the editor dies at its 31st map.
+  const fake = fakeWeDrive({ dieAt: 31 });
+  const specs = Array.from({ length: 60 }, (_, i) => weSpec(`m${i}`));
+  await run.runWorldEditor(specs, { work, renderer: "software", sessionMaps: Infinity }, "G", { run: fake.run });
+  assert.deepEqual(specs.filter((s) => s.error).map((s) => s.name), [], "m30 was run again, not left with the dead editor's error");
+  assert.deepEqual(fake.log.processes.map((p) => p.length), [1, 1]);
+  assert.deepEqual(fake.log.processes[0], [31]);
+  assert.deepEqual(fake.log.processes[1], [30], "the next process starts at m30, in a fresh editor");
+  assert.equal(new Set(fake.log.saved).size, 60);
+  assert.ok(specs[30].weRetried);
+
+  // An editor that dies at every start: the first spec gets its error after two tries, the rest that error, not a start each.
+  const dead = fakeWeDrive({ dieAt: 1, always: true });
+  const few = Array.from({ length: 5 }, (_, i) => weSpec(`d${i}`));
+  await run.runWorldEditor(few, { work, renderer: "software" }, "G", { run: dead.run });
+  assert.equal(dead.log.processes.length, 2);
+  assert.match(few[0].error, /the editor exited while opening/);
+  for (const s of few.slice(1)) assert.match(s.error, /went away twice in a row: not run/);
+
+  // A spec's own step failing in a live editor is its error, not run again.
+  const stepFail = async () => ({ code: 1, lines: [JSON.stringify({ step: "--map" }), JSON.stringify({ step: "--key", error: "no such window" })] });
+  const one = [weSpec("k")];
+  await run.runWorldEditor(one, { work, renderer: "software" }, "G", { run: stepFail });
+  assert.match(one[0].error, /no such window/);
+  assert.equal(one[0].weRetried, undefined);
+  const lost = core.weOutcome(2, [{ step: "--map" }, { step: "--key", crashed: true, error: "the World Editor crashed" }]);
+  assert.deepEqual([lost.lost, lost.rerun], [[0], [1]]);
+  rmSync(work, { recursive: true, force: true });
 });
 
 test("--limit takes a positive whole number", () => {
@@ -498,6 +594,19 @@ test("an unpack with trigger folders and a generated script: war3map.wtg / .wct 
     assert.equal(runs, 1, "the CLI runs once per unpack");
     assert.equal(forms.derivedPath("war3map.j"), join(dir, "build", "derived", "war3map.j"));
     assert.equal(forms.derivedPath("war3map.lua"), null);
+    // No map/objects/ here: no object file is claimed, and the CLI isn't asked.
+    assert.equal(forms.objectForm("war3map.w3a"), null);
+    // Object folders (map/objects/objects.json): the object data files are `w3proj objects`' tables by flat name.
+    mkdirSync(join(dir, "map", "objects"), { recursive: true });
+    writeFileSync(join(dir, "map", "objects", "objects.json"), "{}");
+    let objectRuns = 0;
+    const w3a = { format: "w3proj.objects/1", version: 3, original: [], custom: [{ id: "A000", base: "Ahea", mods: [] }] };
+    const withObjects = run.projectForms(dir, () => ({}), () => { objectRuns++; return { "war3map.w3a.json": w3a, "war3mapSkin.w3a.json": { custom: [] } }; });
+    assert.equal(withObjects.objectForm("war3map.w3a"), "json");
+    assert.equal(withObjects.objectForm("war3mapSkin.w3a"), "json");
+    assert.equal(withObjects.objectForm("war3map.w3u"), null, "a kind the map has no objects of");
+    assert.deepEqual(withObjects.objectJson("war3map.w3a"), w3a);
+    assert.equal(objectRuns, 1, "the CLI runs once per unpack");
     // Control: an unpack without trigger folders (the game's TriggerData missing) keeps the raw files: no JSON claimed.
     const flat = scratchDir("we-compare-forms-flat-");
     try {

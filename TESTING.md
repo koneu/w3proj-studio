@@ -171,7 +171,8 @@ This is the short form.
   or a blur before an edit happens ([hygiene](docs/testing/editor-tooling.md)).
 - **World Editor parity work:** observe the editor first, write the we-compare spec (`node scripts/we-compare.mjs
   <spec.json…>`: the same steps in the editor and in Studio, both saved, files diffed) before changing Studio, and keep it.
-  One we-drive process runs one mode's specs in one editor; what a spec toggles stays for the next
+  One we-drive process runs one mode's specs in one editor, started afresh every 20 maps (`--session-maps`: longer
+  sessions went stale or died); what a spec toggles stays for the next within it
   ([rules of a round](docs/testing/verification-rounds.md)).
 - **One build per round:** `node scripts/verify-build.mjs` builds a commit once into `target/verify/<sha>/` for all
   testers (older builds are pruned, about 3.8 GB each); testers run app-drive, app-smoke and we-compare against that
