@@ -1,7 +1,6 @@
 import { fogOf } from "../../lib/model/fog";
 import { namedTerrainFog } from "../../lib/formats/terrainfog";
-import { ambientSound, WeatherSound, type AmbientSound } from "./weathersound";
-import { MAP_EXTRA_PATH, readProjectMapExtra, type MapExtra } from "../../lib/formats/mapextra";
+import { readProjectMapExtra, type MapExtra } from "../../lib/formats/mapextra";
 import { mapFixedHour, mapSkyPath } from "./mapprefs";
 import type { SkyChoice } from "../../lib/terrain/skies";
 import { GAME_LIGHT_FILL, toneOf } from "../../lib/model/tone";
@@ -10,9 +9,8 @@ import { watchContextLoss } from "../../lib/model/contextloss";
 import { newestOnly, runLayerJobs } from "./layerjobs";
 import { deriveFromProject, editMapDoc, fullShadows, infoLockText, mapDocProblem, shadowFileProblem, terrainInfoLock, updateMinimapIcons as writeMinimapIcons, writeDerived } from "./derive";
 import { Facts, INPUTS_FILE, isSplit, saveInputs } from "./derivedinputs";
-import { importOr, mapObjectData, readFile, readImport, savedObjects, typeName } from "./projectfiles";
+import { mapObjectData, readFile, savedObjects, typeName } from "./projectfiles";
 import { checkpointIfOn, checkpointOrStop } from "../../lib/checkpoint";
-import { weatherEffect, type WeatherBox } from "../../lib/model/weather";
 import { skyList } from "./skies";
 import { matchPlaced, type PlacedLike, type PlacedRef } from "../../lib/terrain/pickmatch";
 import { loadIdLayout } from "../../lib/terrain/creationids";
@@ -39,10 +37,10 @@ import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { textureCandidates } from "../../lib/model/texpath";
 import { levelFor } from "../../lib/model/gltexture";
 import { TEAM_COLORS, type Vec3 } from "../../lib/model/renderer";
-import { parseIni, parseSlk } from "../../lib/formats/text";
+import { parseSlk } from "../../lib/formats/text";
 import { loadKind } from "../../lib/objects/metadata";
 import { entryIds, renamedEntry } from "../../lib/terrain/entryids";
-import { cliffList, defaultCliffToAdd, planCliffs, weDefaultCliffType, type CliffType } from "./cliffs";
+import { cliffList, defaultCliffToAdd, weDefaultCliffType, type CliffType } from "./cliffs";
 import { inPlaceProvider, type InPlaceHost } from "./inplace";
 import { cleanUpTiles, type TileCleanup } from "./cleantiles";
 import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, unusedTiles } from "./tilecleanup";
@@ -79,7 +77,6 @@ import { addStartLocations, doodadLightsOf, groundUnits, lightless, settlePlaced
 import { editorUnitsVersion, UPGRADED_UNITS_VERSIONS } from "../../lib/terrain/unitsversion";
 import { editorDooVersion, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../../lib/terrain/dooversion";
 import { meleeAfterSave, meleeFiles, MINES, readMeleeFacts, savedMelee, startsPastPlayable, startSurroundings, surroundingsFrom, validStartPlace, type StartSurroundings } from "../../lib/terrain/meleesave";
-import { newAudio } from "../../lib/audio/mute";
 import { jsonPathOf, mapStrings, readMapDoc, readMapDocStrict, requireProject, stringNumbersTaken, terrainFacts } from "../../lib/formats/mapdoc";
 import { addLocaleStrings, isLocaleWts } from "../../lib/formats/localewts";
 import { readWts, StringTable, writeWts } from "../../lib/formats/wts";
@@ -108,24 +105,22 @@ import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
 import { removeFilterOf, removeIds, reservedWarning, reservedWarnings, selectRemovals, splitWater, thinSpots, thinningOf, twinKeep } from "./aiedits";
 import { checkWaterArgs, entryLook, restoreEntry, replaceableBy, replaceableKinds, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replacePlaced, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, viewOfArea, type Dressing, type ViewAngle, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, boundaryRefuses, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape } from "./aitools";
-import { changedTypes, changesImports, changesObjectData, changesPathing, changesViewData, DebouncedReload, importScope, terrainViewDependsOn } from "./filewatch";
+import { changedTypes, DebouncedReload, importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, roomCells, roomForReplaced, swapsOf, variationAfter, type ReplaceRequest, type ReplaceTypes } from "./replace";
 import { bounds } from "../../lib/model/renderer";
 import type { McpToolHandler } from "../../extensions/api";
 import { isTerrainText, w3eFromText, w3eToText } from "../../lib/terrain/w3etext";
 import { NO_WALK, NO_BUILD } from "../../lib/terrain/pathing";
 import { LIGHT_PREVIEW_SERVICE, type LightPreviewService, MAP_INFO_SERVICE, MCP_EDITS_SERVICE, type MapInfoService, type McpEditsService, type TerrainOccupancy, type TerrainView } from "../../extensions/services";
-import { CLIFF_SHORE_WAVES, loadMapLighting, ROLLING_SHORE_WAVES, WATER_TINTING, type MapLighting } from "./lighting";
+import { loadMapLighting, WATER_TINTING, type MapLighting } from "./lighting";
 import { HD_WATER_DEFAULTS } from "./hdwater";
-import { planShoreline, type ShoreModels } from "./shoreline";
-import { FOLIAGE_ALPHA_MIP, FOLIAGE_DELAY_MS, foliageInstances, foliageLevel, foliageTileAt, parseFoliage, planFoliage, type FoliageLevel, type FoliageTable } from "./foliage";
 import { loadSplatTable, planSplats, splatTextureFiles, type SplatDef } from "./splats";
 import { shadowLookFor, ViewShadows, type Baked } from "./viewshadows";
 import { clearShadowMeshes, predictShadows, readSpecialShadows } from "./shadowmap";
 import { judgedHidden, playerRaces, StartJudge, startPreviewHidden, startPreviews, startPreviewKey, startsKey, START_PREVIEW_ALPHA } from "./startpreview";
 import { DAY_SECONDS, stepHour } from "./daycycle";
 import { lightAt, type SceneLight } from "../../lib/model/dnclight";
-import { BLIGHT_TEXTURE, TerrainRenderer, type Marker, type ObjectBatch, type ObjectInstance } from "./renderer";
+import { TerrainRenderer, type Marker, type ObjectBatch, type ObjectInstance } from "./renderer";
 import { onBoundary, maxGroundTiles, drawnGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, groundHeight, markMapEdge, validComplements, heightAt, parseW3e, setGroundHeight, waterSurfaceAt, w3eVersionProblem, writeW3e, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { cornerFields, cornerFieldsProblem, cornerFromFields, edgeMarkProblem, parseLayoutFacts, sameFields, uncoveredCorners, type LayoutFacts } from "../../lib/terrain/defaultcorner";
 import { keyOf as eventKey } from "../../lib/keys";
@@ -148,6 +143,10 @@ import { withAllSubterrainsOpen } from "../../lib/terrain/openall";
 import { PendingWork } from "../../lib/settle";
 import { cameraBounds, camerasAfterResize, applyResizePathing, doodadStays, infoAfterResize, planPathingOverrides, playableSize, resizeGrid, resizedCameraZoom, resizeProblem, resizeSpecials, resizeTerrain, startAfterResize, unitHalf, unitStays, worldRect, type Sides } from "../../lib/terrain/resize";
 import { layOutOffscreen } from "./picturetarget";
+import { GroundArt, readGroundTexture, tilePaths } from "./groundart";
+import { TerrainModels } from "./terrainmodels";
+import { ViewWeather } from "./viewweather";
+import { changesLighting, isShadowFile, objectFileEffects, outsideChangeRoute, terrainChangeOf, viewFileEffects } from "./reload";
 
 /** Failures already shown, by message: one cause that fails many small reads is said once. */
 const reported = new Set<string>();
@@ -184,33 +183,6 @@ const keyCodeOf = (e: KeyboardEvent) => e.code || eventKey(e).toLowerCase();
 
 
 const KIND_LABELS: Record<string, string> = { w3u: "Unit", w3t: "Item", w3b: "Destructable", w3d: "Doodad" };
-
-/** Ground tile id → texture path, from TerrainArt\Terrain.slk. */
-async function tilePaths(w3: W3Api): Promise<Map<string, string>> {
-  return new Map([...(await tileCatalog(w3))].map(([id, t]) => [id, t.path]));
-}
-
-/** Every ground tile type the game knows: texture path and a readable name. */
-async function tileCatalog(w3: W3Api): Promise<Map<string, { path: string; name: string }>> {
-  const rows = parseSlk(await w3.game.readText("TerrainArt\\Terrain.slk"));
-  return new Map(rows.filter((r) => r.tileID).map((r) => [r.tileID, { path: `${r.dir}\\${r.file}.blp`, name: r.comment || r.file }]));
-}
-
-/** Maps hold at most this many ground tile types (World Editor limit). */
-
-/** A ground tile texture. The map's own import wins; otherwise HD/DE modes use
- *  the Reforged "_Diffuse" texture (the plain name is the classic one). */
-async function readGroundTexture(w3: W3Api, doc: EditorDocument, path: string): Promise<{ buf: Uint8Array; name: string }> {
-  const game = async () => {
-    if ((w3.settings.get<string>("game.graphicsMode") ?? "hd") !== "sd") {
-      const hd = path.replace(/\.\w+$/, "_Diffuse.blp");
-      try { return { buf: await w3.game.read(hd, { shared: true }), name: hd }; } catch { /* classic texture */ }
-    }
-    return { buf: await w3.game.read(path, { shared: true }), name: path };
-  };
-  if (doc.path.startsWith("game:") || !w3.workspace.project()) return game();
-  return importOr(readImport(w3, path).then((buf) => ({ buf, name: path })), game);
-}
 
 /** Flips a switch where its value is kept: a project's own setting (.w3proj/settings.json) wins over the user's, so writing the user's would do nothing. */
 const setSwitch = (w3: W3Api, key: string, value: boolean) => w3.settings.set(key, value, w3.settings.inspect(key).project !== undefined ? "project" : "user");
@@ -2460,54 +2432,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           applyLight();
         };
         void loadMapExtra();
-        const stopExtraSaves = w3.workspace.onDidSave((path) => { if (path.toLowerCase() === MAP_EXTRA_PATH.toLowerCase()) void viewWork.track(loadMapExtra()); });
+        const stopExtraSaves = w3.workspace.onDidSave((path) => { if (viewFileEffects(path).mapExtra) void viewWork.track(loadMapExtra()); });
         void loadBorder();
-        /** The map's weather as last shown, so that only a change starts it over. */
-        let weatherShown = "";
-        /** The ambient sounds of the weather types shown, and what plays them: while the weather is shown, the setting is
-         *  on and this view is in front (the page and the view visible). The app has no overall sound setting. */
-        let weatherSounds: AmbientSound[] = [];
-        const weatherAudio = new WeatherSound(async (file) => {
-          const bytes = await w3.game.read(file.replace(/\//g, "\\"), { shared: true });
-          const ext = (/\.(\w+)$/.exec(file)?.[1] ?? "").toLowerCase();
-          const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac" }));
-          return { audio: newAudio(url), dispose: () => URL.revokeObjectURL(url) };
-        });
-        const syncWeatherSound = () => {
-          const front = !disposed && !document.hidden && canvas.clientWidth > 0;
-          weatherAudio.update(weatherSounds, front && renderer.showWeather && w3.settings.get<boolean>("terrain.weatherSound", true) !== false);
-        };
-        // The view going to the back or coming forward (a tab switch changes no setting).
-        const weatherSoundTimer = setInterval(syncWeatherSound, 1000);
-        const loadWeather = async () => {
-          const [info, regions] = await Promise.all([
-            readMapDoc<{ weather?: string }>(w3, "map/war3map.w3i.json").catch(() => null),
-            readMapDoc<{ regions: ({ weather: string } & WeatherBox)[] }>(w3, "map/war3map.w3r.json").catch(() => null),
-          ]);
-          const real = (id?: string) => !!id && id !== "0x00000000";
-          const wanted = [...(real(info?.weather) ? [{ id: info!.weather!, box: null as WeatherBox | null }] : []),
-            ...(regions?.regions ?? []).filter((r) => real(r.weather)).map((r) => ({ id: r.weather, box: { left: r.left, right: r.right, bottom: r.bottom, top: r.top } as WeatherBox | null }))];
-          const key = JSON.stringify(wanted);
-          if (key === weatherShown) return;
-          weatherShown = key;
-          const rows = wanted.length ? new Map(parseSlk(await w3.game.readText("TerrainArt\\Weather.slk").catch(() => "")).map((r) => [r.effectID, r])) : new Map<string, Record<string, string>>();
-          const list = renderer.setWeather(wanted.filter((w) => rows.has(w.id)).map((w) => ({ effect: weatherEffect(rows.get(w.id)!), box: w.box })));
-          // The weather types' ambient sounds (AmbienceSounds.slk), played while the weather shows.
-          const labels = [...new Set(list.map((w) => w.effect.sound).filter(Boolean))];
-          const table = labels.length ? parseSlk(await w3.game.readText("UI\\SoundInfo\\AmbienceSounds.slk").catch(() => "")) : [];
-          if (disposed) return;
-          weatherSounds = labels.flatMap((l) => ambientSound(table, l) ?? []);
-          syncWeatherSound();
-          for (const w of list) {
-            const read = (p: string) => readFile(w3, doc, p).then((buf) => renderer.setWeatherTexture(w, decodeImage(buf, p)));
-            void textureCandidates(w.effect.texture + ".blp").reduce<Promise<void>>((p, c) => p.catch(() => read(c)), Promise.reject(new Error("no candidates"))).catch(() => { /* white streaks show it's there */ });
-          }
-          redraw();
-        };
+        // The map's weather and its sounds (viewweather.ts).
+        const weather = new ViewWeather({ w3, doc, renderer, canvas, disposed: () => disposed, redraw });
+        const { load: loadWeather, syncSound: syncWeatherSound } = weather;
         renderer.showWeather = w3.settings.get<boolean>("terrain.weather", true) !== false;
         void loadWeather();
         const stopWeatherWatch = w3.workspace.onDidChange(() => void loadWeather());
-        const stopWeatherSaves = w3.workspace.onDidSave((path) => { if (/war3map\.w3[ir]\.json$/i.test(path)) void viewWork.track(loadWeather()); if (/war3map\.w3i\.json$/i.test(path)) void viewWork.track(loadBorder()); });
+        const stopWeatherSaves = w3.workspace.onDidSave((path) => {
+          const e = viewFileEffects(path);
+          if (e.weather) void viewWork.track(loadWeather());
+          if (e.border) void viewWork.track(loadBorder());
+        });
         const stopLightSettings = w3.settings.onDidChange((key) => {
           if (key === "terrain.boundary") { renderer.showBorder = showBoundary(); void loadBorder(); }
           if (key === "terrain.minimap.panel") minimapSetting();
@@ -2534,7 +2471,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         }, () => !disposed);
         const reloadLighting = () => void viewWork.track(startLighting());
         // Saved lighting, map properties (light environment) or lighting models change the light.
-        const onLightFile = (p: string) => { if (/war3map\.w3[li](\.json)?$|\.mdl$/i.test(p)) reloadLighting(); };
+        const onLightFile = (p: string) => { if (changesLighting(p)) reloadLighting(); };
         const stopLightWatch = w3.workspace.onDidSave(onLightFile);
         reloadLighting();
 
@@ -2695,59 +2632,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
 
         // ---- side panel ---------------------------------------------------------
-        const texList = h("div.model-list");
+        // The ground tiles' textures and the tileset's art (groundart.ts); the side panel shows its list.
+        const groundArt = new GroundArt({ w3, doc, terrain, renderer, artLoad, loadRedraw, shoreFound: (models) => terrainModels.shoreFound(models) });
+        const { texList, texHeading, groundFacts, tileImages, ownReady, tilesetList, syncTileList } = groundArt;
         const markerList = h("div.model-list");
-        const status = (row: HTMLElement, cls: string, title?: string) => {
-          row.firstElementChild!.className = `model-dot ${cls}`;
-          if (title) row.title = title;
-        };
-        const texHeading = h("h4", {}, `Ground textures (${terrain.groundTiles.length})`);
-        const groundFacts = h("div");
-        /** Adds tile i's row to the side list and loads its texture. */
-        const loadTile = (i: number, paths: Map<string, string>) => {
-          const drawn = () => drawnGroundTiles(terrain, ownTiles?.get(terrain.tileset))[i];
-          const id = drawn(), path = paths.get(id);
-          const row = h("div.model-row", { title: path ?? id }, h("span.model-dot.pending", {}, "●"), h("span", {}, `${id} `), h("small.muted", {}, path?.split("\\").pop() ?? "unknown tile"));
-          texList.append(row);
-          texHeading.textContent = `Ground textures (${terrain.groundTiles.length})`;
-          groundFacts.textContent = `${terrain.groundTiles.length} ground · ${terrain.cliffTiles.length} cliff textures`;
-          if (!path) { status(row, "missing"); return; }
-          let img = tileImages.get(id);
-          if (!img) {
-            img = readGroundTexture(w3, doc, path).then(({ buf, name }) => ({ img: decodeImage(buf, name), name }));
-            tileImages.set(id, img);
-          }
-          void artLoad(img.then(({ img: mip, name }) => {
-            // The list may have changed meanwhile; only the current index gets it.
-            if (drawn() !== id) return;
-            renderer.setGroundTexture(i, mip);
-            row.title = name;
-            status(row, "ok");
-            loadRedraw();
-          }).catch((e) => status(row, "missing", `${path}: ${(e as Error).message ?? e}`)));
-        };
-        /** Decoded ground textures by tile id. */
-        const tileImages = new Map<string, Promise<{ img: DecodedImage; name: string }>>();
-        /** Rebuilds the side list and the renderer's textures after the tile list changed. */
-        const syncTileList = async () => {
-          const paths = await tilePaths(w3);
-          await ownReady;
-          // Emptied only now: rows added meanwhile (another sync, a tile being added) would stay otherwise.
-          texList.replaceChildren();
-          texHeading.textContent = `Ground textures (${terrain.groundTiles.length})`;
-          groundFacts.textContent = `${terrain.groundTiles.length} ground · ${terrain.cliffTiles.length} cliff textures`;
-          terrain.groundTiles.forEach((_, i) => loadTile(i, paths));
-        };
-
-        /** Each tileset's own ground tiles, once read: a tile list equal to its tileset's isn't custom. */
-        let ownTiles: Map<string, string[]> | null = null;
-        const tilesetList = () => loadTilesets(w3).then((d) => {
-          const sets = d.sets.map((s) => ({ id: s.id, name: s.name, tiles: s.tiles.map((t) => t.id) }));
-          ownTiles = new Map(sets.map((s) => [s.id, s.tiles]));
-          return sets;
-        });
-        /** Settles once the own lists are read (or failed: then the file's list is drawn). */
-        const ownReady = tilesetList().then(() => undefined, () => undefined /* the flag stays set; the palettes say what's missing */);
         /** Changes the map's ground tile list: `tiles` is the new list, `map`
          *  gives each old index's new index. Corners and cliff types are
          *  remapped; one undo step. */
@@ -2769,7 +2657,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const before = snap();
           // Cliff types follow the ground tile order (see cliffs.ts); the custom tiles flag follows the list: exactly
           // the tileset's own (a template) isn't custom, as the World Editor writes it.
-          applyTileList(terrain, tiles, map, cliffData?.types ?? new Map<string, CliffType>(), ownTiles?.get(terrain.tileset));
+          applyTileList(terrain, tiles, map, terrainModels.cliffData?.types ?? new Map<string, CliffType>(), groundArt.ownTiles?.get(terrain.tileset));
           const after = snap();
           pushEdit({ undo: () => restore(before), redo: () => restore(after), terrain: true, objects: false });
           void syncTileList();
@@ -2782,16 +2670,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  game's cliff types are read, since what a cliff is made of isn't known before. */
         const removeTiles = (remove: readonly number[], replace: ReadonlyMap<number, number>): string[] => {
           if (!editable) throw new Error("This terrain is read-only.");
-          if (!cliffData) throw new Error("The game's cliff types aren't read yet, so it isn't known which tiles cliffs use. Try again in a moment.");
-          const plan = planRemoval(terrain.groundTiles, remove, replace, tileUse(terrain, cliffData.types));
+          if (!terrainModels.cliffData) throw new Error("The game's cliff types aren't read yet, so it isn't known which tiles cliffs use. Try again in a moment.");
+          const plan = planRemoval(terrain.groundTiles, remove, replace, tileUse(terrain, terrainModels.cliffData.types));
           changeTileList(plan.tiles, plan.map);
           return plan.removed;
         };
         /** Removes the tiles nothing uses (one undo step; none, no step): their ids, or null while the cliff types
          *  aren't read. */
         const removeUnusedTiles = (): string[] | null => {
-          if (!cliffData) return null;
-          const unused = unusedTiles(tileUse(terrain, cliffData.types));
+          if (!terrainModels.cliffData) return null;
+          const unused = unusedTiles(tileUse(terrain, terrainModels.cliffData.types));
           // A list nothing uses at all (no corners): the first tile stays.
           const remove = unused.length === terrain.groundTiles.length ? unused.slice(1) : unused;
           return remove.length ? removeTiles(remove, new Map()) : [];
@@ -2821,8 +2709,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const cliffTypesForEdit = () => {
           if (!editable) throw new Error("This terrain is read-only.");
           if (glDead) throw new Error(VIEW_LOST);
-          if (!cliffData) throw new Error("The game's cliff types aren't read yet. Try again in a moment.");
-          return cliffData.types;
+          if (!terrainModels.cliffData) throw new Error("The game's cliff types aren't read yet. Try again in a moment.");
+          return terrainModels.cliffData.types;
         };
         /** Adds a game cliff type to the end of the map's cliff list (one undo step): its number. Throws when refused. */
         const addCliffType = (id: string): number => {
@@ -2834,7 +2722,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  first (defaultCliffToAdd). The addition is the stroke's: commitTerrain takes it into its undo step through
          *  pendingTiles and gives it back when it refuses the stroke; `takeBack` removes it when no stroke follows. */
         const claimDefaultCliffType = (): { type: number; takeBack(): void } => {
-          const types = cliffData?.types;
+          const types = terrainModels.cliffData?.types;
           const type = () => weDefaultCliffType(cliffList(terrain, types ?? new Map()), terrain.tileset, types);
           const id = editable && types ? defaultCliffToAdd(terrain.cliffTiles, terrain.tileset, types, MAX_CLIFF_TYPES) : null;
           if (id === null) return { type: type(), takeBack: () => {} };
@@ -2861,53 +2749,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           changeCliffList(() => applyCliffRemoval(terrain, plan));
           return plan.removed;
         };
-        /** What the tileset decides besides the tiles: blight, water, shoreline, default lighting. */
-        const loadTilesetArt = () => {
-        loadBlightAndWater();
-        Promise.all([tilePaths(w3), ownReady]).then(([paths]) => terrain.groundTiles.forEach((_, i) => loadTile(i, paths)))
-          .catch((e) => texList.replaceChildren(h("div.model-warn", {}, `Terrain.slk: ${(e as Error).message ?? e}`)));
-        };
-        /** The tileset's blight texture and water frames (also read again when the map's imports changed). */
-        const loadBlightAndWater = () => {
-        // The tileset's blight texture (UI\WorldEditData.txt, [TileSets]: name,texture).
-        void artLoad(w3.game.readText("UI\\WorldEditData.txt").then(async (text) => {
-          const entry = parseIni(text).get("TileSets")?.get(terrain.tileset.toLowerCase());
-          const path = entry?.split(",")[1]?.trim();
-          if (!path) return;
-          const { buf, name } = await readGroundTexture(w3, doc, `${path}.blp`);
-          renderer.setGroundTexture(BLIGHT_TEXTURE, decodeImage(buf, name));
-          loadRedraw();
-        }).catch(() => { /* blight shows as the placeholder colour */ }));
-        // The tileset's water (TerrainArt\Water.slk, row "<tileset>Sha"): animation frames
-        // <texFile>00…, frames per second, and the shallow/deep colour ramp (alpha, r, g, b).
-        void artLoad(w3.game.readText("TerrainArt\\Water.slk").then((text) => {
-          const rows = parseSlk(text);
-          const row = rows.find((r) => r.waterID === `${terrain.tileset}Sha`) ?? rows.find((r) => r.waterID?.toLowerCase() === `${terrain.tileset}sha`.toLowerCase());
-          if (!row) return;
-          // Shoreline models: <shoreDir>\<file>\<file>0.mdx.
-          const shore = (file: string) => `${row.shoreDir}\\${file}\\${file}0.mdx`;
-          if (row.shoreDir && row.shoreSFile) {
-            shoreModels = { straight: shore(row.shoreSFile), outside: shore(row.shoreOCFile || row.shoreSFile), inside: shore(row.shoreICFile || row.shoreSFile) };
-            void replanShore();
-          }
-          const argb = (k: string) => [`${k}_R`, `${k}_G`, `${k}_B`, `${k}_A`].map((c) => Number(row[c] ?? 255) / 255);
-          const frames = Math.max(1, Number(row.numTex) || 1);
-          // `lighting` 0 (Dungeon, Underground, Felwood): the map's lighting leaves the water as it is.
-          renderer.setWaterLook({ rate: Number(row.texRate) || 1, shallowMin: argb("Smin"), shallowMax: argb("Smax"), deepMin: argb("Dmin"), deepMax: argb("Dmax"), lit: Number(row.lighting ?? 1) !== 0 }, frames);
-          for (let i = 0; i < frames; i++) {
-            const path = frames > 1 ? `${row.texFile}${String(i).padStart(2, "0")}.blp` : `${row.texFile}.blp`;
-            // The tileset's own water frames (`_Tilesets/<letter>.w3mod`) where it has them.
-            void artLoad(readFile(w3, doc, path, terrain.tileset).then((buf) => { renderer.setWaterFrame(i, decodeImage(buf, path)); loadRedraw(); }, () => {}));
-          }
-        }).catch(() => { /* the default water colour */ }));
-        };
-        loadTilesetArt();
-        // HD water's waves: the game's water normal map (the HD art has one; without it the water is flat). The same
-        // for every tileset, so read once; a graphics mode change opens the editor again.
-        if (artMode() !== "sd") {
-          const path = "ReplaceableTextures\\Water\\Water_Normal.blp";
-          void artLoad(readFile(w3, doc, path).then((buf) => { renderer.setWaterWave(decodeImage(buf, path)); loadRedraw(); }, () => {}));
-        }
+        groundArt.loadTilesetArt();
+        groundArt.loadWaterWave(artMode());
         const thumbCache = new Map<string, Promise<string | null>>();
         const tileThumbById = new Map<string, Promise<string | null>>();
         /** Data URL of a ground texture's first cell (the plain tile). */
@@ -2940,7 +2783,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const addTile = (id: string): number | null => {
           // The slot drawn as the tile: with the flag 0 by the tileset's own list, not the file's (paintSlot).
-          const own = ownTiles?.get(terrain.tileset);
+          const own = groundArt.ownTiles?.get(terrain.tileset);
           const listed = terrain.groundTiles.length;
           const have = paintSlot(terrain, id, own);
           if (have >= 0) {
@@ -2957,19 +2800,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           settleDrawnList(terrain, own);
           terrain.groundTiles.push(id);
           // The tile list no longer matches the tileset's default (as a rule).
-          terrain.customTilesetsRaw = customTilesFlag(terrain.groundTiles, ownTiles?.get(terrain.tileset));
+          terrain.customTilesetsRaw = customTilesFlag(terrain.groundTiles, groundArt.ownTiles?.get(terrain.tileset));
           terrain.customTilesets = terrain.customTilesetsRaw !== 0;
           // A tile with its own cliff type adds that type (cliff indices follow the tile order), while the cliff list
           // has room: a full one keeps its cliffs (Cliffs… adds and removes cliff types).
-          if (cliffData) {
-            const ct = [...cliffData.types.values()].find((c) => c.groundTile === id);
+          if (terrainModels.cliffData) {
+            const ct = [...terrainModels.cliffData.types.values()].find((c) => c.groundTile === id);
             if (ct && !terrain.cliffTiles.includes(ct.cliffID) && terrain.cliffTiles.length < MAX_CLIFF_TYPES) terrain.cliffTiles.push(ct.cliffID);
           }
           const added = terrain.groundTiles.length - 1;
           // Load in the background so the stroke starts right away. A paste that was refused took it out again meanwhile.
           // The flag going from 0 to 1 changes what the other slots are drawn with (drawnGroundTiles): all of them reload.
           if (drawnAsOwn && terrain.customTilesetsRaw !== 0) void syncTileList();
-          else void tilePaths(w3).then((paths) => { if (terrain.groundTiles[added] === id) loadTile(added, paths); });
+          else void tilePaths(w3).then((paths) => { if (terrain.groundTiles[added] === id) groundArt.loadTile(added, paths); });
           minimapStale.set();
           return terrain.groundTiles.length - 1;
         };
@@ -3035,14 +2878,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               ...game.slice(0, 20).map((x) => line(x, "muted")))] : []));
           texInfo.title = list.map(([p, e]) => `${p}: ${e}`).join("\n");
         });
-        const cliffInfo = h("div.muted", {}, "Loading cliffs…");
-        /** Cliff types and the game's file list, once loaded. */
-        let cliffData: { types: Map<string, CliffType>; exists: (p: string) => boolean } | null = null;
-        /** The ground tiles of the cliff types a terrain's cliffs are drawn with (savedTerrain adds the missing ones);
-         *  none while the cliff types aren't read. */
-        const cliffGroundOf = (t: Terrain) => (cliffData ? cliffGroundInUse(t, cliffData.types) : []);
-        /** Bumped per re-plan so a slow older one can't overwrite a newer one. */
-        let cliffGen = 0;
         /** The special doodads as last drawn, the tiles they cover (same order), and their cliff textures and heights
          *  then (specialLooks): a cliff re-plan that changes those (the cliff types once known, a cliff type painted,
          *  a layer raised) draws the objects again. The cliff models leave the covered tiles to them. */
@@ -3051,138 +2886,27 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const specialTileOf = new WeakMap<Placed, TileRect>();
         /** A special's textures: its cliff type's (specialTextures), unless its type names a texture of its own. */
         const specialLook = (p: Placed, skin: Skin | undefined) => {
-          if (!cliffData || (skin && Object.keys(skinTextures(skin)).length)) return undefined;
+          if (!terrainModels.cliffData || (skin && Object.keys(skinTextures(skin)).length)) return undefined;
           const tile = specialTileOf.get(p);
-          const list = cliffList(terrain, cliffData.types);
+          const list = cliffList(terrain, terrainModels.cliffData.types);
           const type = tile ? specialTileCliffType(terrain, list, tile) : specialCliffType(terrain, list, p.position[0], p.position[1]);
           return type ? specialTextures(type) : undefined;
         };
         const specialLooks = (placed: readonly Placed[], rects: readonly TileRect[]) =>
           placed.map((p, i) => `${specialLook(p, undefined)?.key ?? ""}@${specialBase(terrain, rects[i])}`).join("|");
-        /** The tiles the cliffs were last planned without (specialCliffTiles), as a key. */
-        let cliffsHidden = "";
-        /** The tileset's shoreline models (from Water.slk), once known. */
-        let shoreModels: ShoreModels | null = null;
-        let shoreGen = 0;
-        /** Places shoreline foam where water meets the ground (initially and after edits). */
-        async function replanShore() {
-          if (!shoreModels) return;
-          const gen = ++shoreGen;
-          const flags = lighting?.flags ?? CLIFF_SHORE_WAVES | ROLLING_SHORE_WAVES;
-          const waves = { cliffShores: (flags & CLIFF_SHORE_WAVES) !== 0, rollingShores: (flags & ROLLING_SHORE_WAVES) !== 0 };
-          // A partial load draws no shore in the closed subterrains.
-          const plan = planShoreline(terrain, shoreModels, waves).map((r) => (partial ? { ...r, instances: r.instances.filter((i) => !partialHiddenAt(i.world[12], i.world[13])) } : r));
-          const { batches } = await loader.loadModels("shoreline", plan.filter((r) => r.instances.length));
-          if (gen !== shoreGen) return;
-          renderer.setGroup("shoreline", batches);
-          redraw();
-        }
-        /** The game's foliage table (Environment\Foliage\Foliage.txt), read on first use; null when it can't be read. */
-        let foliageTable: Promise<FoliageTable | null> | null = null;
-        /** The cliffs' ground tiles by corner (planCliffs' groundOverrides), as last planned: no foliage there. */
-        let foliageOverrides: ReadonlyMap<number, number> = new Map();
-        let foliageGen = 0;
-        let foliageTimer: ReturnType<typeof setTimeout> | undefined;
-        const foliageInfo = h("div.muted", {}, "");
-        /** Counts the changes of what the foliage stands on (the ground, the cliffs' ground tiles, the loaded models);
-         *  `foliagePlanned` is the count and level the drawn foliage was planned for. */
-        let foliageVersion = 0;
-        let foliagePlanned: { version: number; level: FoliageLevel } | null = null;
-        /** Plans and loads the ground foliage (View > Foliage, HD and the 3.0 art). Hidden, it isn't planned (applyView
-         *  hides the group); what was planned stays for when it's shown again, unless the ground changed meanwhile. */
-        async function replanFoliage() {
-          clearTimeout(foliageTimer);
-          foliageTimer = undefined;
-          foliageRunning++;
-          try { await replanFoliageNow(); } finally { foliageRunning--; }
-        }
-        /** Plans running (replanFoliage), for settleView. */
-        let foliageRunning = 0;
-        /** Until no foliage plan waits or runs (at most 30 s: a plan per frame would never end by itself). */
-        const settleFoliage = async () => {
-          for (let i = 0; i < 600 && (foliageTimer !== undefined || foliageRunning > 0) && !disposed; i++) await new Promise((done) => setTimeout(done, 50));
-        };
-        async function replanFoliageNow() {
-          const gen = ++foliageGen, version = foliageVersion;
-          const level = foliageLevel(w3.settings.get("terrain.foliage.density"));
-          if (artMode() === "sd" || !shown.foliage || (foliagePlanned?.version === version && foliagePlanned.level === level)) return;
-          foliageTable ??= w3.game.readText("Environment\\Foliage\\Foliage.txt").then(parseFoliage, () => null);
-          const table = await foliageTable;
-          if (gen !== foliageGen || disposed) return;
-          if (!table) { foliageInfo.textContent = "Foliage: the game's Environment\\Foliage\\Foliage.txt can't be read"; return; }
-          const drawn = drawnGroundTiles(terrain, ownTiles?.get(terrain.tileset));
-          const plan = planFoliage(terrain, table, { level, tileAt: foliageTileAt(terrain, drawn, foliageOverrides), keep: partial ? (x, y) => !partialHiddenAt(x, y) : undefined });
-          const { batches, failed } = await loader.loadModels("foliage", plan.models.map((m) => ({ path: m.path, replaceable: {}, instances: [] })));
-          if (gen !== foliageGen || disposed) return;
-          // The batches come in the plan's order, without the models that failed.
-          const broken = new Set(failed.map((f) => f.index));
-          const loaded = plan.models.filter((_, i) => !broken.has(i));
-          renderer.setGroup("foliage", batches.map((b, i) => ({ ...b, fixed: foliageInstances(loaded[i], bounds(b.gpu.model)), alphaMip: FOLIAGE_ALPHA_MIP })));
-          foliagePlanned = { version, level };
-          foliageInfo.textContent = plan.count ? `Foliage: ${plan.count.toLocaleString()} clumps of ${loaded.length} models${plan.kept < 1 ? ` (${Math.round(plan.kept * 100)} % of the level's: the most a map gets)` : ""}${failed.length ? ` · ${failed.length} failed` : ""}` : "";
-          foliageInfo.title = failed.map((f) => f.error).join("\n");
-          redraw();
-        }
-        /** The foliage as planned and as the last frame drew it (the view's state(), for the smoke test). */
-        const foliageState = () => {
-          const batches = renderer.batches.filter((b) => b.group === "foliage");
-          return {
-            level: foliagePlanned?.level ?? null, models: batches.length,
-            clumps: batches.reduce((n, b) => n + (b.fixed ? b.fixed.data.length / 16 : 0), 0),
-            drawn: { ...renderer.fixedDrawn }, shown: renderer.groupShown("foliage"),
-          };
-        };
-        /** replanFoliage after a pause (terrain strokes plan it once at their end). */
-        const foliageSoon = () => {
-          clearTimeout(foliageTimer);
-          foliageTimer = setTimeout(() => void replanFoliage(), FOLIAGE_DELAY_MS);
-        };
-        /** Places cliff models for the current layers (initially and after edits). */
-        async function replanCliffs(shore = true) {
-          if (shore) void replanShore();
-          if (!cliffData) return;
-          const gen = ++cliffGen;
-          const hidden = specialCliffTiles(terrain, specialRects);
-          cliffsHidden = [...hidden].join();
-          // A partial load places no cliffs in the closed subterrains (their tiles aren't drawn either).
-          const noCliffs = partial ? new Set([...hidden, ...partialHiddenTiles()]) : hidden;
-          const { requests, groundOverrides, hiddenTiles } = planCliffs(terrain, cliffData.types, cliffData.exists, noCliffs);
-          // The specials take the cliff texture and the layer of their ground.
-          if (specialsPlaced.length && specialLooks(specialsPlaced, specialRects) !== specialsLook) void rebuildObjects();
-          const { batches, failed } = await loader.loadModels("cliffs", requests);
-          if (gen !== cliffGen) return;
-          const broken = new Set(failed.map((f) => f.index));
-          renderer.setGroup("cliffs", batches.map((b) => ({ ...b, followGround: true })));
-          renderer.setCliffTiles(new Set([...requests.flatMap((r, i) => (broken.has(i) ? [] : r.tiles)), ...hiddenTiles]), groundOverrides);
-          foliageOverrides = groundOverrides;
-          foliageVersion++;
-          foliageSoon();
-          const tiles = requests.reduce((n, r) => n + r.tiles.length, 0);
-          cliffInfo.textContent = `${tiles.toLocaleString()} cliff tiles · ${requests.length} cliff models${failed.length ? ` · ${failed.length} failed` : ""}`;
-          cliffInfo.title = failed.map((f) => f.error).join("\n");
-          redraw();
-        }
-        /** Cliffs during a stroke: one replan at a time and the newest state after it, or a drag faster than
-         *  the models load would never see any. The shore, which takes longer, waits for the end of the stroke. */
-        let cliffsBusy = false, cliffsAgain = false;
-        const liveCliffs = async () => {
-          if (cliffsBusy) { cliffsAgain = true; return; }
-          cliffsBusy = true;
-          try {
-            do { cliffsAgain = false; await replanCliffs(false); } while (cliffsAgain);
-          } finally { cliffsBusy = false; }
-        };
-        Promise.all([w3.game.readText("TerrainArt\\CliffTypes.slk"), w3.game.list()]).then(async ([slk, list]) => {
-          const types = new Map(parseSlk(slk).filter((r) => r.cliffID).map((r) => [r.cliffID, r as unknown as CliffType]));
-          // Stored paths look like "War3.w3mod:_HD.w3mod:Doodads/…". Only the art
-          // layers of the current graphics mode count: HD has cliff variations
-          // the classic art lacks.
-          const mode = w3.settings.get<string>("game.graphicsMode") ?? "hd";
-          const skip = mode === "sd" ? /_(hd|de)\.w3mod:/i : mode === "hd" ? /_de\.w3mod:/i : null;
-          const files = new Set(list.filter((p) => !skip?.test(p)).map((p) => p.slice(p.lastIndexOf(":") + 1).toLowerCase()));
-          cliffData = { types, exists: (p) => files.has(p.replace(/\\/g, "/").toLowerCase()) };
-          await replanCliffs();
-        }).catch((e) => { cliffInfo.textContent = `Cliffs: ${(e as Error).message ?? e}`; });
+        // The cliffs, the shoreline and the foliage, planned from the ground (terrainmodels.ts).
+        const terrainModels = new TerrainModels({
+          w3, terrain, partial, partialHiddenAt, partialHiddenTiles, loader, renderer, redraw,
+          disposed: () => disposed, artMode, foliageShown: () => shown.foliage,
+          ownTiles: () => groundArt.ownTiles?.get(terrain.tileset), lightingFlags: () => lighting?.flags,
+          specialRects: () => specialRects,
+          specialsAfterPlan: () => { if (specialsPlaced.length && specialLooks(specialsPlaced, specialRects) !== specialsLook) void rebuildObjects(); },
+        });
+        const { cliffInfo, foliageInfo, replanShore, replanFoliage, settleFoliage, foliageState, replanCliffs, liveCliffs } = terrainModels;
+        /** The ground tiles of the cliff types a terrain's cliffs are drawn with (savedTerrain adds the missing ones);
+         *  none while the cliff types aren't read. */
+        const cliffGroundOf = (t: Terrain) => (terrainModels.cliffData ? cliffGroundInUse(t, terrainModels.cliffData.types) : []);
+        terrainModels.loadCliffTypes();
 
         // ---- placed objects -----------------------------------------------------------
         let dooFile: PlacedFile | null = null, unitsFile: PlacedFile | null = null;
@@ -3359,7 +3083,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }, SHADOW_EDIT_DELAY);
         };
         // Saving (or a rebuild after a tool's edit) wrote the shadow map: it's what's stored now.
-        const onShadowFile = (path: string) => { if (path.toLowerCase() === "map/war3map.shd") void viewWork.track(viewShadows.reloadBaked()); };
+        const onShadowFile = (path: string) => { if (isShadowFile(path)) void viewWork.track(viewShadows.reloadBaked()); };
         const stopShadowSaves = w3.workspace.onDidSave(onShadowFile);
         const stopShadowSetting = w3.settings.onDidChange((key) => {
           if (key !== "terrain.shadows.visible" && key !== "terrain.gameView") return;
@@ -3474,7 +3198,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           specialRects = rects;
           specialsLook = look;
           // The cliff models leave the specials' tiles to them.
-          if ([...specialCliffTiles(terrain, rects)].join() !== cliffsHidden) void replanCliffs(false);
+          if ([...specialCliffTiles(terrain, rects)].join() !== terrainModels.cliffsHidden) void replanCliffs(false);
           drawnSpecials = sp.batches.flatMap((b) => b.instances.flatMap((i) => (i.pick ? [{ id: i.pick.id, x: i.world[12], y: i.world[13], z: i.world[14], model: i.pick.model }] : [])));
           for (const b of sp.batches) for (const inst of b.instances) delete inst.pick;
           // Like the cliff models, they stand on a layer and follow the ground's height per vertex (specialBase), and
@@ -3557,9 +3281,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               // Ground textures the map imports: read again for the tiles, without touching the tile list itself.
               tileImages.clear();
               await syncTileList();
-              loadBlightAndWater();
+              groundArt.loadBlightAndWater();
               // The foliage's models are read again too (an import may replace one).
-              foliageVersion++;
+              terrainModels.foliageStale();
               void replanFoliage();
             }
             // Footprints come from the object data, which the skins don't show: read them again.
@@ -3594,18 +3318,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
         },(e) => void w3.window.showError(`The placed objects couldn't be loaded again after the save: ${(e as Error).message ?? e}`));
         const onObjectFile = (p: string) => {
-          if (projectObjects && /(^|\/)war3map\.w3i(\.json)?$/i.test(p)) void viewWork.track(reloadRaces());
-          if (projectObjects && groupCycle > 0 && /(^|\/)war3map\.w3i(\.json)?$/i.test(p)) void viewWork.track(readRandomGroups().then((g) => { if (g && !disposed) { randomGroups = g; return rebuildObjects(); } }));
+          const e = objectFileEffects(p, { projectObjects, cycling: groupCycle > 0 });
+          if (e.races) void viewWork.track(reloadRaces());
+          if (e.randomGroups) void viewWork.track(readRandomGroups().then((g) => { if (g && !disposed) { randomGroups = g; return rebuildObjects(); } }));
           // The properties panel reads its lists and the types' facts anew.
-          if (/(^|\/)war3map(\.w3[ir]|\.wts)(\.json)?$/i.test(p)) mapLists = null;
-          if (/(^|\/)war3map(Skin)?\.w3[ua](\.json)?$|(^|\/)war3mapMisc\.txt$/i.test(p)) { factsData = null; acquireRangesAgain(); }
-          if (/(^|\/)war3(map|campaign)(Skin)?\.w3a(\.json)?$/i.test(p)) readStartGold();
-          const art = changesObjectData(p);
-          const imported = changesImports(p);
+          if (e.mapLists) mapLists = null;
+          if (e.facts) { factsData = null; acquireRangesAgain(); }
+          if (e.startGold) readStartGold();
           // Also before the first load is done (see objectReload): it may have read the file before this save.
-          if (!projectObjects || (!art && !imported)) return;
-          importsChanged ||= imported;
-          pathingChanged ||= changesPathing(p);
+          if (!e.objects) return;
+          importsChanged ||= e.objects.imports;
+          pathingChanged ||= e.objects.pathing;
           objectReload.schedule();
         };
         const stopObjectWatch = w3.workspace.onDidSave(onObjectFile);
@@ -4621,7 +4344,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               const added = tryEnsureTile(to), number = added.slot;
               if (number === null) { void w3.window.showWarning("This map can't take another ground tile."); return; }
               // After adding: that may have settled the list (each slot drawn as before).
-              const was = replaceSlots(terrain, from, ownTiles?.get(terrain.tileset));
+              const was = replaceSlots(terrain, from, groundArt.ownTiles?.get(terrain.tileset));
               const st = changeArea(terrain, a, (c) => { if (!was.includes(c.texture) || was.includes(number)) return false; c.texture = number; return true; });
               if (!st.corners.length) added.takeBack();
               commit(st);
@@ -4651,7 +4374,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const inside = { left: worldX(a.x0), right: worldX(a.x1), bottom: worldY(a.y0), top: worldY(a.y1) };
           const items = !a.objects ? [] : ([["doodads", dooFile], ["units", unitsFile]] as const).flatMap(([list, f]) => (f?.list ?? [])
             .filter((p) => p.id !== "sloc" && inArea(p.position[0], p.position[1], inside)).map((entry) => ({ list, entry })));
-          clipboard = { ...fragmentOf(items, (x, y) => heightAt(terrain, x, y), centre), ground: groundOf(terrain, a, centre, ownTiles?.get(terrain.tileset)) };
+          clipboard = { ...fragmentOf(items, (x, y) => heightAt(terrain, x, y), centre), ground: groundOf(terrain, a, centre, groundArt.ownTiles?.get(terrain.tileset)) };
           takeTypes(clipboard);
         };
         /** Where the fragment's centre lands for a pointer on the ground: objects alone on the World Editor's 64 grid
@@ -5597,7 +5320,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (f === dooFile) upgradeDoodads(f);
             await savePlacedFile(w3, f);
           }
-          await writeTerrainBytes(doc.path, writeW3e(savedTerrain(next, ownTiles?.get(next.tileset), cliffGroundOf(next))), doc);
+          await writeTerrainBytes(doc.path, writeW3e(savedTerrain(next, groundArt.ownTiles?.get(next.tileset), cliffGroundOf(next))), doc);
           let infoStrings: { num: number; text: string }[] = [];
           await editDoc("war3map.w3i", (info) => {
             // Its plain texts become strings of the table, the crest race and game data set as the editor's Map Size leaves them.
@@ -5703,12 +5426,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               terrain.tileset = v;
               terrain.customTilesetsRaw = custom;
               terrain.customTilesets = custom !== 0;
-              loadTilesetArt();
+              groundArt.loadTilesetArt();
               reloadLighting();
             };
             const before = terrain.tileset, customBefore = terrain.customTilesetsRaw;
             // The tile list is custom or not by the tileset's own list.
-            const custom = customTilesFlag(terrain.groundTiles, ownTiles?.get(id));
+            const custom = customTilesFlag(terrain.groundTiles, groundArt.ownTiles?.get(id));
             pushEdit({ undo: () => set(before, customBefore), redo: () => set(id, custom), terrain: true, objects: false });
             set(id, custom);
             redraw();
@@ -5733,7 +5456,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (disposed) return;
             if (version === terrain.version) return;
             // The terrain as the save writes it (with the flag 0 the tileset's own list, and the cliffs' ground tiles).
-            const problem = w3eVersionProblem(savedTerrain(terrain, ownTiles?.get(terrain.tileset), cliffGroundOf(terrain)), version)
+            const problem = w3eVersionProblem(savedTerrain(terrain, groundArt.ownTiles?.get(terrain.tileset), cliffGroundOf(terrain)), version)
               ?? (version === 11 && dc?.current && (dc.current.texture > 15 || dc.current.textureBits !== 0) ? `the default corner (map/terrain/terrain.json) has ground tile ${dc.current.texture} and texture bits ${dc.current.textureBits}, version 11 holds tiles 0 to 15 and no texture bits` : null);
             if (problem) throw new Error(`The terrain can't be w3e version ${version}: ${problem}.`);
             const before = terrain.version;
@@ -5769,7 +5492,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           ensureGroundTile: async (id) => { await ownReady; return ensureTile(id); },
           paletteGroundTiles: async () => {
             await ownReady;
-            const own = ownTiles?.get(terrain.tileset);
+            const own = groundArt.ownTiles?.get(terrain.tileset);
             return [...new Set([...drawnGroundTiles(terrain, own), ...(terrain.customTilesetsRaw === 0 ? own ?? [] : [])])];
           },
           groundTileUsage: () => {
@@ -5792,7 +5515,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const shift = (i: number) => (i > index ? i - 1 : i);
             changeTileList(tiles, (old) => shift(old === index ? replacement : old));
           },
-          groundTileUse: () => (cliffData ? tileUse(terrain, cliffData.types) : null),
+          groundTileUse: () => (terrainModels.cliffData ? tileUse(terrain, terrainModels.cliffData.types) : null),
           removeGroundTiles: (remove, replace) => removeTiles(remove, replace),
           removeUnusedGroundTiles: removeUnusedTiles,
           // Per tile id, kept: the palette asks again at every click (and the Slk parse behind the path is not cheap).
@@ -5949,11 +5672,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             },
           },
           pushEdit: (e) => pushEdit(e),
-          cliffGroundTiles: () => (cliffData ? cliffList(terrain, cliffData.types).map((c) => c?.groundTile ?? "") : []),
-          defaultCliffType: () => weDefaultCliffType(cliffList(terrain, cliffData?.types ?? new Map()), terrain.tileset, cliffData?.types),
+          cliffGroundTiles: () => (terrainModels.cliffData ? cliffList(terrain, terrainModels.cliffData.types).map((c) => c?.groundTile ?? "") : []),
+          defaultCliffType: () => weDefaultCliffType(cliffList(terrain, terrainModels.cliffData?.types ?? new Map()), terrain.tileset, terrainModels.cliffData?.types),
           claimDefaultCliffType: () => claimDefaultCliffType(),
-          gameCliffTypes: () => (cliffData ? [...cliffData.types.values()].map((c) => ({ id: c.cliffID, groundTile: c.groundTile })) : []),
-          cliffTypeUse: () => (cliffData ? cliffEntryUse(terrain, cliffData.types) : null),
+          gameCliffTypes: () => (terrainModels.cliffData ? [...terrainModels.cliffData.types.values()].map((c) => ({ id: c.cliffID, groundTile: c.groundTile })) : []),
+          cliffTypeUse: () => (terrainModels.cliffData ? cliffEntryUse(terrain, terrainModels.cliffData.types) : null),
           addCliffType: (id) => addCliffType(id),
           removeCliffType: (index, replacement) => removeCliffType(index, replacement),
           setBrush: (r) => { renderer.setBrush(r); redraw(); },
@@ -6232,7 +5955,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (kind === "cliffs") {
               // Counted by cliff type number, the w3e's cliff list, not through the ground tile list (which with the
               // flag 0 isn't the one drawn): cliffTypeUse.
-              const use = cliffData ? cliffTypeUse(terrain, cliffData.types) : [];
+              const use = terrainModels.cliffData ? cliffTypeUse(terrain, terrainModels.cliffData.types) : [];
               const from = handle.cliffGroundTiles().flatMap((g, n) => (g ? [{ id: g, label: `${tileLabel(g)} cliff`, count: use[n] ?? 0 }] : []));
               return { from, to: from, selected: 0 };
             }
@@ -6260,7 +5983,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 // The tiles by the list drawn (with the flag 0 the tileset's own: replaceTileNames), once the own lists are read.
                 await ownReady;
                 if (glDead) throw new Error(VIEW_LOST);
-                const names = replaceTileNames(terrain, ownTiles?.get(terrain.tileset)).map((n) => n.id);
+                const names = replaceTileNames(terrain, groundArt.ownTiles?.get(terrain.tileset)).map((n) => n.id);
                 if (!names.includes(req.from)) throw new Error(`${req.from} isn't one of this map's ground tiles: ${names.join(", ")}.`);
                 // From here to the commit there is no wait: a run that replaces nothing takes the added tile back.
                 const added = tryEnsureTile(req.to);
@@ -6268,7 +5991,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 to = added.slot;
                 takeBack = added.takeBack;
                 // Taken after adding: that may have settled the list (settleDrawnList), each slot drawn as before.
-                from = replaceSlots(terrain, req.from, ownTiles?.get(terrain.tileset));
+                from = replaceSlots(terrain, req.from, groundArt.ownTiles?.get(terrain.tileset));
                 if (!from.length) { takeBack(); return 0; }
               } else {
                 const grounds = handle.cliffGroundTiles();
@@ -7569,18 +7292,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (path === doc.path.toLowerCase()) {
             const bytes = await readTerrainBytes(doc.path, doc), fresh = parseW3e(bytes);
             // Another size or place needs everything built anew: the editor opens again (camera and selection stay).
-            const sameGrid = fresh.width === terrain.width && fresh.height === terrain.height && fresh.offsetX === terrain.offsetX && fresh.offsetY === terrain.offsetY;
-            if (!sameGrid) return reopenInstead();
+            const change = terrainChangeOf(terrain, fresh);
+            if (change.reopen) return reopenInstead();
+            const { tilesChanged, tilesetChanged } = change;
             fresh.corners.forEach((c, i) => Object.assign(terrain.corners[i], c));
-            // A new ground tile (an AI tool painting one the map didn't have), another list or tileset: taken in place too.
-            const tilesChanged = fresh.groundTiles.join() !== terrain.groundTiles.join() || fresh.cliffTiles.join() !== terrain.cliffTiles.join()
-              || fresh.customTilesetsRaw !== terrain.customTilesetsRaw;
-            const tilesetChanged = fresh.tileset !== terrain.tileset;
             Object.assign(terrain, {
               version: fresh.version, trailer: fresh.trailer, groundTiles: fresh.groundTiles, cliffTiles: fresh.cliffTiles,
               customTilesets: fresh.customTilesets, customTilesetsRaw: fresh.customTilesetsRaw, tileset: fresh.tileset,
             });
-            if (tilesetChanged) { loadTilesetArt(); reloadLighting(); }
+            if (tilesetChanged) { groundArt.loadTilesetArt(); reloadLighting(); }
             if (tilesChanged || tilesetChanged) void syncTileList();
             savedW3e = bytes;
             // The edits the shadows were predicted for are gone with the undo steps.
@@ -7636,13 +7356,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // Being resized: the resize changes the files and opens the editor again on them; its lists aren't swapped
           // under it meanwhile.
           if (superseded) return Promise.resolve(true);
+          const route = outsideChangeRoute(path, doc.path, projectObjects);
           // Imported art changed on disk: the loaded models and textures go and the objects are drawn anew (no undo or selection change).
-          if (projectObjects && path !== doc.path.toLowerCase() && changesViewData(path)) {
+          if (route === "viewData") {
             // Map properties, lighting, strings, object data, baked shadows saved by something else: as after our own save.
             onObjectFile(path); onLightFile(path); onShadowFile(path);
             return objectReload.settled().then(() => true);
           }
-          if (projectObjects && path !== doc.path.toLowerCase() && changesImports(path)) {
+          if (route === "imports") {
             onLightFile(path);
             importsChanged = true;
             objectReload.schedule();
@@ -7761,7 +7482,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               take: () => ({
                 // With the flag 0 the tileset's own list, and the cliffs' ground tiles the list lacks, as the World
                 // Editor's save writes it (the terrain kept).
-                w3e: writeW3e(savedTerrain(terrain, ownTiles?.get(terrain.tileset), cliffGroundOf(terrain))),
+                w3e: writeW3e(savedTerrain(terrain, groundArt.ownTiles?.get(terrain.tileset), cliffGroundOf(terrain))),
                 // The placement files in the World Editor's version 13 (upgradeUnits, upgradeDoodads), here where they are taken.
                 placed: objectsTouched ? [dooFile, unitsFile].filter((f): f is PlacedFile => !!f).map((f) => {
                   if (f === unitsFile) upgradeUnits(f);
@@ -7880,8 +7601,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (toolGroups.heightCommands.get(doc.path) === heightCommands) toolGroups.heightCommands.delete(doc.path);
             if (toolGroups.replaceTypes.get(doc.path) === replaceTypes) toolGroups.replaceTypes.delete(doc.path);
             clearTimeout(layerTimer);
-            clearTimeout(foliageTimer);
-            foliageGen++;
+            terrainModels.dispose();
             layerSeq++;
             for (const g of groupInsts.values()) g.dispose?.();
             cancelAnimationFrame(raf);
@@ -7899,8 +7619,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             stopLightSettings.dispose();
             clearInterval(cycleTimer);
             clearInterval(lightsPulseTimer);
-            clearInterval(weatherSoundTimer);
-            weatherAudio.dispose();
+            weather.dispose();
             // The minimap panel's picture still due, or being made, isn't drawn any more.
             clearTimeout(minimapTimer);
             minimapSeq++;
