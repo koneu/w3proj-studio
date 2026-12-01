@@ -56,6 +56,7 @@ import { withGateQueue } from "../../tests/gate-lib.mjs";
 import { lit } from "./jslit.mjs";
 import { MAX_PARTS, parsePart, splitParts } from "./smoke-parts.mjs";
 import { runWithCrashRecovery } from "./smoke-crash.mjs";
+import { corpusListing, corpusProblem } from "./corpus-guard.mjs";
 import { wineserverReport } from "../../tests/wineservers.mjs";
 
 const LINUX = process.platform === "linux";
@@ -24501,10 +24502,19 @@ async function startDeleteUndoRound(page, map, stray, found) {
 // its folders). W3_GATE_QUEUE=0 or --no-queue: not queued. Shell wait loops on `pgrep -x node` don't work under Node 26
 // (its process is named node-MainThread), which is why this is here.
 const ownQueue = !process.env.W3_GATE_STEP && process.env.W3_GATE_QUEUE !== "0" && !process.argv.includes("--no-queue") && !buildOnly;
+// The map corpus is read-only (scripts/corpus-guard.mjs): a run that changed it fails.
+const corpusRoot = process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps");
+async function guardedRun() {
+  const before = buildOnly ? null : corpusListing(corpusRoot);
+  const found = await run();
+  const changed = found && corpusProblem(corpusRoot, before);
+  if (changed) found.push(changed);
+  return found;
+}
 try {
   const found = ownQueue
-    ? await withGateQueue(join(mainCheckout(repo), "target", "gate-queue"), { repo, exclusive: false }, (m) => console.log(`app smoke: ${m}`), () => run())
-    : await run();
+    ? await withGateQueue(join(mainCheckout(repo), "target", "gate-queue"), { repo, exclusive: false }, (m) => console.log(`app smoke: ${m}`), () => guardedRun())
+    : await guardedRun();
   if (found === null) {
     console.log("app build ok");
     process.exit(0);
