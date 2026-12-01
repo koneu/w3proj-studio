@@ -34,7 +34,8 @@ async function named(w3: W3Api, path: string): Promise<Uint8Array | null> {
     if (await w3.backend.invoke<boolean>("fs_exists", { path: file }).catch(() => false)) return w3.backend.readBytes(file);
   }
   if (absolute(path)) return null;
-  return w3.game.read(`War3.w3mod:${path.replace(/\\/g, "/")}`).catch(() => w3.game.read(path).catch(() => null));
+  // Shared: the bytes are only decoded, parsed and written out (never patched in place; the patched copies are new strings/arrays).
+  return w3.game.read(`War3.w3mod:${path.replace(/\\/g, "/")}`, { shared: true }).catch(() => w3.game.read(path, { shared: true }).catch(() => null));
 }
 
 /** The script a computer slot runs, or null for the game's own AI; its name as shown in the game. */

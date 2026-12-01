@@ -38,8 +38,8 @@ const ENDFUNCTION_LINE = /^\s*endfunction\b/;
 
 /** Errors first, each with what a reader needs to fix it without opening the script: the code at
  *  that line, and which trigger wrote the function around it. */
-export function describeProblems(text: string, found: Found[], triggers: ReadonlyMap<string, string>, work?: Work) {
-  const lines = text.split("\n");
+export function describeProblems(text: string, found: Found[], triggers: ReadonlyMap<string, string>, work?: Work, split?: readonly string[]) {
+  const lines = split ?? text.split("\n");
   const starts = lineStarts(text, work);
   // The function a line belongs to, found in one pass over the lines up to the last one asked about:
   // `before[i]` is the function open at line i counting an `endfunction` there as closing it.

@@ -887,11 +887,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const lua = await readScriptFile(w3.workspace, "map/war3map.lua").catch(() => null);
       const path = lua !== null ? "map/war3map.lua" : "map/war3map.j";
       const text = lua ?? await readScriptFile(w3.workspace, path);
+      const lines = text.split(/\r?\n/); // split once for the line count, the trigger banners and the problem lines
       const found = lua !== null ? checkLua(text, await mapLuaNames((p) => w3.game.readText(p), [])) : checkJass(text, await jassEnv.service.base());
       return {
         // Not rebuilt: what's checked is the old script, so it can't say anything about the latest change.
         rebuilt: built, ...(built ? {} : { note: "The script wasn't rebuilt: it isn't the script Studio wrote last (changed by hand or by another program, or code the triggers don't make; the user can replace it from the warning in the app), or it's in a language no extension compiles. See the Map Script output in the app. What follows is about the old script." }),
-        language: lua !== null ? "lua" : "jass", lines: text.split("\n").length, ...describeProblems(text, found, triggerOfFunctions(text)),
+        language: lua !== null ? "lua" : "jass", lines: lines.length, ...describeProblems(text, found, triggerOfFunctions(text, lines), undefined, lines),
       };
     }),
     w3.mcp.registerTool("search_script_api", async ({ filter, kind, limit }) => {

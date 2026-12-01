@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JassSymbol } from "../../lib/jass/env";
+import { triggerOfFunctions } from "../../lib/jass/env";
 import { describeProblems, findSymbols } from "./scriptinfo";
 
 const script = ["globals", "endglobals", "function First takes nothing returns nothing", "    call Oops()", "endfunction", "", "    stray", "function Second takes nothing returns nothing", "    local x y", "endfunction"].join("\n");
@@ -100,4 +101,17 @@ test("names match in any case, the closest first, and locals and keywords stay o
   assert.deepEqual(findSymbols(all, "hashtable", "native").map((s) => s.name), ["InitHashtable"]);
   assert.deepEqual(findSymbols(all, "x", "local"), []);
   assert.deepEqual(findSymbols(all, "load")[0], { name: "LoadUnitHandle", kind: "native", signature: "native LoadUnitHandle" });
+});
+
+test("describeProblems and triggerOfFunctions give the same with lines passed in, also for CRLF text", () => {
+  for (const text of [script, script.replace(/\n/g, "\r\n")]) {
+    const lines = text.split(/\r?\n/);
+    const banner = ["// Trigger: Fire", ...text.split(/\r?\n/)].join(text.includes("\r") ? "\r\n" : "\n");
+    assert.deepEqual(triggerOfFunctions(banner, banner.split(/\r?\n/)), triggerOfFunctions(banner));
+    const found = [{ from: text.indexOf("call Oops"), message: "unknown function", severity: "error" as const }];
+    const triggers = new Map([["First", "Fire"]]);
+    assert.deepEqual(describeProblems(text, found, triggers, undefined, lines), describeProblems(text, found, triggers));
+    assert.equal(describeProblems(text, found, triggers, undefined, lines).problems[0].code, "call Oops()");
+    assert.equal(lines.length, text.split("\n").length);
+  }
 });
