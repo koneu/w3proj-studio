@@ -827,8 +827,14 @@ fn a_split_project_packs_pathing_and_shadows_without_the_game_from_its_record() 
     let store = project.join("build/derived");
     let (wpm, shd) = (fs::read(store.join("war3map.wpm")).unwrap(), fs::read(store.join("war3map.shd")).unwrap());
     let record = fs::read_to_string(project.join(".w3proj/derived-inputs.json")).expect("the rebuild recorded the game's facts");
-    // The mini map's trough casts (its model's triangles are recorded) and the tree wall has a footprint.
-    assert!(record.contains("\"mesh:doodads\\\\lordaeronsummer\\\\props\\\\trough\\\\trough0.mdx\": {\"p\""), "{record}");
+    // The mini map's trough casts (its model's triangles are recorded, in the models' file the record names) and the
+    // tree wall has a footprint.
+    let meshes = fs::read(project.join(".w3proj/derived-meshes.bin")).expect("the models' file");
+    assert!(meshes.starts_with(b"W3PMESH\0"));
+    let trough: &[u8] = b"mesh:doodads\\lordaeronsummer\\props\\trough\\trough0.mdx";
+    assert!(meshes.windows(trough.len()).any(|w| w == trough), "the trough in the models' file");
+    assert!(record.contains(&format!("\"meshes\": {{\"file\":\".w3proj/derived-meshes.bin\",\"bytes\":{},", meshes.len())), "{record}");
+    assert!(!record.contains("\"mesh:"), "{record}");
     assert!(record.contains("\"destructable:ATtr\""), "{record}");
 
     // A fresh clone: what git has (no build/), no game.
@@ -857,6 +863,15 @@ fn a_split_project_packs_pathing_and_shadows_without_the_game_from_its_record() 
     assert_eq!(fs::read(rebuilt.join("build/derived/war3map.wpm")).unwrap(), wpm);
     assert_eq!(fs::read(rebuilt.join("build/derived/war3map.shd")).unwrap(), shd);
     assert!(!rebuilt.join("build/derived/war3mapMap.blp").exists());
+
+    // A clone without the models' file (Git LFS not fetched, or not committed): refused, saying so; never packed as if
+    // no model cast a shadow.
+    let unfetched = clone("unfetched");
+    fs::remove_file(unfetched.join(".w3proj/derived-meshes.bin")).unwrap();
+    let o = w3proj(&["pack", s(&unfetched), "-o", s(&dir.join("unfetched.w3x")), "--keep-script"], "none");
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains(".w3proj/derived-meshes.bin is missing") && said.contains("git lfs pull"), "{said}");
 
     // Control: without the record the clone can't make them and is refused, as before, saying why.
     let bare = clone("bare");

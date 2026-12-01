@@ -670,9 +670,11 @@ wrote last is kept; a vJASS map's script is compiled with the game's JassHelper 
 saying so when the game isn't there. A campaign (`w3proj rebuild <campaign>`) rebuilds every chapter map in one call. A rebuild is recorded in `build/derived-from.json` only when pathing,
 shadows and the minimap all follow the terrain and doodads. In a project whose terrain is split, Studio and a rebuild
 with the game record what pathing and shadows need of the game (pathing textures, the models' casting triangles, cliff
-heights, table values) in `.w3proj/derived-inputs.json`, which git keeps; a rebuild or pack without the game (a fresh
-clone, CI) makes those two from it, the same bytes, and refuses when it lacks a type placed since. The minimap needs the
-tilesets' textures and isn't made without the game. A 4v4 map's record in HD is about 2 MB (1 MB compressed).
+heights, table values) in `.w3proj/derived-inputs.json`, which git keeps, and the models' triangles in
+`.w3proj/derived-meshes.bin` beside it, which goes to Git LFS (`.gitattributes`); a rebuild or pack without the game (a
+fresh clone, CI) makes those two from them, the same bytes, and refuses when it lacks a type placed since or when the
+models' file is missing or a Git LFS pointer (run `git lfs pull`). The minimap needs the tilesets' textures and isn't
+made without the game. A 4v4 map's record in HD is about 46 KB plus a 1.2 MB models' file.
 
 `w3proj check` runs the same way (`app/src/headless/check.ts`), for an AI after its edits or for CI: the Problems
 view's checks as the view and Build run them, and check_melee / check_path on the saved files as the MCP tools answer

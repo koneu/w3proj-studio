@@ -14,18 +14,23 @@
 //
 // The minimap needs the tilesets' textures and is not recorded.
 //
-// The file: `{"format", "pathing": {"settings", "facts"}, "shadows": {...}}`, one fact a line, keys sorted, so two
-// branches that each placed a new type merge by line.
+// The file: `{"format", "pathing": {"settings", "facts"}, "shadows": {"settings", "meshes", "facts"}}`, one fact a
+// line, keys sorted, so two branches that each placed a new type merge by line. The models' shadows and alpha maps are
+// in `.w3proj/derived-meshes.bin` (derivedmeshes.ts, Git LFS), which `meshes` names by its length and SHA-256.
 
 import { fromBase64, toBase64 } from "../../lib/hotexit";
 import type { W3Api } from "../../extensions/api";
 import { errorText, isNotFoundError } from "../../lib/oserror";
+import { encodeMeshes, isBulky, loadMeshes, MESHES_FILE, refOf, withMeshesRule, type MeshesRef } from "./derivedmeshes";
 
 export const INPUTS_FILE = ".w3proj/derived-inputs.json";
 /** The format written. /2 keeps vertex indices as varint deltas and a model's shadow more compactly (shadowmap.ts
- *  meshFact); a /1 record is read as it is (its facts' old encodings decode alike) and written anew as /2. */
-export const INPUTS_FORMAT = "w3proj.derived-inputs/2";
-const FORMATS_READ = ["w3proj.derived-inputs/1", INPUTS_FORMAT];
+ *  meshFact); /3 keeps the models' shadows and alpha maps in MESHES_FILE (derivedmeshes.ts), named by the shadows
+ *  section's `meshes`. /1 and /2 records (every fact inline) are read as they are and written anew as /3. */
+export const INPUTS_FORMAT = "w3proj.derived-inputs/3";
+const FORMATS_READ = ["w3proj.derived-inputs/1", "w3proj.derived-inputs/2", INPUTS_FORMAT];
+/** The section whose bulky facts (isBulky) go into MESHES_FILE. */
+const BULKY_SECTION: Section = "shadows";
 export const SECTIONS = ["pathing", "shadows"] as const;
 export type Section = (typeof SECTIONS)[number];
 
@@ -264,7 +269,9 @@ export function checkTriangles(positions: number, faces: ArrayLike<number>) {
 
 // ---------------------------------------------------------------- the file
 
-export interface SectionDoc { settings: Record<string, unknown>; facts: Record<string, unknown> }
+/** A section as the file keeps it. `meshes`: its bulky facts are in MESHES_FILE, which is that long and has that
+ *  SHA-256 (only as read, before loadSections; a section in memory has all its facts in `facts`). */
+export interface SectionDoc { settings: Record<string, unknown>; facts: Record<string, unknown>; meshes?: MeshesRef }
 export type InputsDoc = Partial<Record<Section, SectionDoc>>;
 
 /** The file's text: one fact a line, keys sorted, ending in a line break. */
@@ -277,7 +284,8 @@ export function serializeInputs(doc: InputsDoc): string {
     const settings = Object.keys(sec.settings).sort().map((k) => [k, sec.settings[k]]);
     const facts = Object.keys(sec.facts).sort().map((k) => `    ${JSON.stringify(k)}: ${JSON.stringify(sec.facts[k])}`);
     const body = facts.length ? `   "facts": {\n${facts.join(",\n")}\n   }` : `   "facts": {}`;
-    lines.push(`  ${JSON.stringify(s)}: {`, `   "settings": ${JSON.stringify(Object.fromEntries(settings))},`, body, "  }");
+    const meshes = sec.meshes ? [`   "meshes": ${JSON.stringify({ file: MESHES_FILE, bytes: sec.meshes.bytes, sha256: sec.meshes.sha256 })},`] : [];
+    lines.push(`  ${JSON.stringify(s)}: {`, `   "settings": ${JSON.stringify(Object.fromEntries(settings))},`, ...meshes, body, "  }");
   }
   lines.push("}");
   return lines.join("\n") + "\n";
@@ -292,11 +300,31 @@ export function parseInputs(text: string): InputsDoc {
     if (o[s] === undefined) continue;
     const sec = obj(o[s]);
     out[s] = { settings: { ...obj(sec.settings) }, facts: { ...obj(sec.facts) } };
+    if (sec.meshes !== undefined) {
+      const m = obj(sec.meshes);
+      if (s !== BULKY_SECTION || m.file !== MESHES_FILE || !Number.isSafeInteger(m.bytes) || (m.bytes as number) < 0 || typeof m.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(m.sha256)) fail("a reference to the models' file");
+      out[s]!.meshes = { bytes: m.bytes as number, sha256: m.sha256 as string };
+    }
   }
   return out;
 }
 
-/** The project's record: null when there is none; `problem` when it is there but can't be read or parsed. */
+/** `doc` with each section's bulky facts read from MESHES_FILE into its `facts`. A section whose file can't be had
+ *  (missing, an LFS pointer, another version, damaged) is left out of the doc, and `problem` says why. */
+async function loadSections(w3: W3Api, doc: InputsDoc): Promise<{ doc: InputsDoc; problem?: string; lost?: Section }> {
+  const sec = doc[BULKY_SECTION];
+  if (!sec?.meshes) return { doc };
+  const got = await loadMeshes(w3, sec.meshes);
+  if ("problem" in got) {
+    const rest = { ...doc };
+    delete rest[BULKY_SECTION];
+    return { doc: rest, problem: got.problem, lost: BULKY_SECTION };
+  }
+  return { doc: { ...doc, [BULKY_SECTION]: { settings: sec.settings, facts: { ...sec.facts, ...got.facts } } } };
+}
+
+/** The project's record: null when there is none; `problem` when it is there but can't be read or parsed (the doc
+ *  then null), or when its models' file can't be had (the doc then without the shadows section). */
 export async function readInputs(w3: W3Api): Promise<{ doc: InputsDoc | null; problem?: string }> {
   let text: string;
   try {
@@ -304,11 +332,14 @@ export async function readInputs(w3: W3Api): Promise<{ doc: InputsDoc | null; pr
   } catch (e) {
     return isNotFoundError(e) ? { doc: null } : { doc: null, problem: `${INPUTS_FILE} can't be read (${errorText(e)})` };
   }
+  let doc: InputsDoc;
   try {
-    return { doc: parseInputs(text) };
+    doc = parseInputs(text);
   } catch (e) {
     return { doc: null, problem: `${INPUTS_FILE} isn't a record of derived inputs (${errorText(e)})` };
   }
+  const { doc: loaded, problem } = await loadSections(w3, doc);
+  return problem ? { doc: loaded, problem } : { doc: loaded };
 }
 
 /** Whether the open project keeps its terrain split (map/terrain/): only then are the inputs recorded. */
@@ -316,11 +347,27 @@ export const isSplit = (w3: W3Api) => w3.workspace.files().some((f) => f.path.to
 
 let writing: Promise<unknown> = Promise.resolve();
 
+/** The project's .gitattributes with the models' file's LFS line (derivedmeshes.ts MESHES_GIT_RULE), added when no line
+ *  names it; a .gitattributes there but unreadable is left alone. */
+async function addMeshesRule(w3: W3Api, root: string): Promise<void> {
+  let text: string | null = null;
+  try {
+    text = await w3.workspace.readText(".gitattributes");
+  } catch (e) {
+    if (!isNotFoundError(e)) return;
+  }
+  const next = withMeshesRule(text);
+  if (next !== null && w3.workspace.project()?.root === root) await w3.workspace.writeText(".gitattributes", next);
+}
+
 /** Writes what `made` recorded into the project's record, one section each: in place of the section (`merge` false: it
  *  was made from the whole map) or added to it (a partial load's, which saw only part of the doodads). Only for a
  *  split project, only while `root` is still the project open, and only when the text changes. One write at a time:
  *  two runs finishing together each add theirs. A record that can't be read is written anew from the whole map, and
- *  left as it is by a part's facts. */
+ *  left as it is by a part's facts. The models' shadows go into MESHES_FILE (written first, then the JSON naming it;
+ *  the project's .gitattributes gets its LFS line the first time). A models' file that can't be had is the same: a
+ *  part's shadow facts leave the record as it is, the whole map's write it anew; another section's write keeps the
+ *  shadows section and its file untouched. */
 export function saveInputs(w3: W3Api, root: string, made: Partial<Record<Section, Facts>>, merge: boolean): Promise<void> {
   const run = writing.then(async () => {
     if (w3.workspace.project()?.root !== root || !isSplit(w3)) return;
@@ -337,11 +384,43 @@ export function saveInputs(w3: W3Api, root: string, made: Partial<Record<Section
     // One that can't be read (a merge conflict left in it) is written anew only from the whole map: a part's facts
     // added to nothing would stand for all, and the file left as it is says the record is to be mended.
     if (!readable && merge) return;
+    // The shadows section's models, where they are kept (a part's are added to them) or the section stays as it is.
+    let keepBulky = false;
+    const bulky = doc[BULKY_SECTION];
+    if (bulky?.meshes) {
+      const replaced = sections.includes(BULKY_SECTION) && !merge;
+      if (replaced) {
+        delete bulky.meshes;
+      } else {
+        const loaded = await loadSections(w3, doc);
+        if (loaded.lost && sections.includes(BULKY_SECTION)) return;
+        if (loaded.lost) keepBulky = true;
+        else doc = loaded.doc;
+      }
+    }
     for (const s of sections) {
       const sec = made[s]!.section();
       doc[s] = merge && doc[s] ? { settings: { ...doc[s]!.settings, ...sec.settings }, facts: { ...doc[s]!.facts, ...sec.facts } } : sec;
     }
+    // The bulky facts out of the JSON, into the models' file.
+    let meshes: Uint8Array | null = null;
+    const sec = doc[BULKY_SECTION];
+    if (sec && !keepBulky) {
+      const inline: Record<string, unknown> = {}, apart: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(sec.facts)) (isBulky(k) ? apart : inline)[k] = v;
+      if (Object.keys(apart).length) {
+        meshes = encodeMeshes(apart);
+        doc[BULKY_SECTION] = { settings: sec.settings, facts: inline, meshes: await refOf(meshes) };
+      }
+    }
     const text = serializeInputs(doc);
+    if (meshes) {
+      let onDisk: Uint8Array | null = null;
+      try { onDisk = await w3.workspace.readBytes(MESHES_FILE); } catch { /* written below */ }
+      if (w3.workspace.project()?.root !== root) return;
+      if (!onDisk || onDisk.length !== meshes.length || onDisk.some((b, i) => b !== meshes![i])) await w3.workspace.writeBytes(MESHES_FILE, meshes);
+      await addMeshesRule(w3, root);
+    }
     if (text === before || w3.workspace.project()?.root !== root) return;
     await w3.workspace.writeText(INPUTS_FILE, text);
   });
