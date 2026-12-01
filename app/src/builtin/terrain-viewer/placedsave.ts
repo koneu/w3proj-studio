@@ -74,20 +74,36 @@ export const lightless = (d: Placed) => { const x = (d as unknown as { extras?: 
 export type ModelOf = (skin: Skin, variation: number) => Promise<Pick<Model, "lights"> | null>;
 
 /** The light blocks of the models of the doodads in `list` without lights of their own (dooversion.ts lightBlocks), for
- *  editorDooVersion. A doodad whose type or model can't be read gets none (null), and keeps its []. */
+ *  editorDooVersion. A doodad whose type or model can't be read gets none (null), and keeps its []. `list` is read again
+ *  when the lookups end: a doodad of a type or variation not looked up yet that was placed meanwhile (the live list of
+ *  an open editor, while its save waits here) is looked up too, up to LIGHT_ROUNDS times, so the save that follows
+ *  with no await gives it its lights rather than [] until the next save. */
 export async function doodadLightsOf(list: readonly Placed[], skinOf: (p: Placed) => Skin | undefined, modelOf: ModelOf): Promise<DoodadLights> {
   const known = new Map<string, number[][] | null>();
+  const tried = new Set<string>();
   const keyOf = (d: Readonly<Record<string, unknown>>) => `${String(d.id)}|${Number(d.variation) || 0}`;
-  const due = new Map<string, Placed>();
-  for (const d of list) if (lightless(d)) due.set(keyOf(d as unknown as Record<string, unknown>), d);
-  await Promise.all([...due].map(async ([key, d]) => {
-    const skin = skinOf(d);
-    if (!skin) return;
-    const model = await modelOf(skin, Number(d.variation) || 0).catch(() => null);
-    if (model) known.set(key, lightBlocks(model.lights));
-  }));
+  for (let round = 0; round < LIGHT_ROUNDS; round++) {
+    const due = new Map<string, Placed>();
+    for (const d of list) {
+      if (!lightless(d)) continue;
+      const key = keyOf(d as unknown as Record<string, unknown>);
+      if (!tried.has(key)) due.set(key, d);
+    }
+    if (!due.size) break;
+    for (const key of due.keys()) tried.add(key);
+    await Promise.all([...due].map(async ([key, d]) => {
+      const skin = skinOf(d);
+      if (!skin) return;
+      const model = await modelOf(skin, Number(d.variation) || 0).catch(() => null);
+      if (model) known.set(key, lightBlocks(model.lights));
+    }));
+  }
   return (d) => known.get(keyOf(d)) ?? null;
 }
+
+/** How often doodadLightsOf looks again for doodads placed while it looked: a user placing a new type during every
+ *  lookup doesn't hold a save for ever (what is left keeps its [] until the next save). */
+const LIGHT_ROUNDS = 8;
 
 /** Whether a place may change: on a partial load (Open Subterrains…) only inside the open subterrains. */
 export type OpenAt = (p: { position: readonly number[] }) => boolean;

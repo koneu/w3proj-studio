@@ -10,26 +10,25 @@ export class Turns {
     return run;
   }
 
-  /** As `run`, but when the jobs before it haven't ended within `ms` it gives up: `job` never runs (and later jobs
-   *  don't wait for it), and the result is `{ ran: false }`. A job that has started is waited for to its end. */
-  async runWithin<T>(job: () => Promise<T>, ms: number): Promise<{ ran: true; value: T } | { ran: false }> {
-    let state: "waiting" | "started" | "dropped" = "waiting";
+  /** As `run`, but the caller waits at most `ms` for the jobs before it. When they haven't ended by then, the result is
+   *  `{ ran: false, later }`: `job` stays queued and runs in its turn all the same (later jobs wait for it), `later`
+   *  being its outcome. A job that has started is waited for to its end. */
+  async runWithin<T>(job: () => Promise<T>, ms: number): Promise<{ ran: true; value: T } | { ran: false; later: Promise<T> }> {
+    let started = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = this.run(async () => {
+      started = true;
       clearTimeout(timer);
-      if (state === "dropped") return { ran: false as const };
-      state = "started";
-      return { ran: true as const, value: await job() };
+      return job();
     });
-    const timeout = new Promise<{ ran: false }>((done) => {
-      timer = setTimeout(() => {
-        if (state !== "waiting") return;
-        state = "dropped";
-        done({ ran: false });
-      }, ms);
+    // The caller may never look at `later`: its failure isn't an unhandled rejection here (it is `later`'s to report).
+    run.catch(() => {});
+    const timeout = new Promise<"late">((done) => {
+      timer = setTimeout(() => { if (!started) done("late"); }, ms);
     });
     try {
-      return await Promise.race([run, timeout]);
+      const first = await Promise.race([run.then((value) => ({ ran: true as const, value })), timeout]);
+      return first === "late" ? { ran: false, later: run } : first;
     } finally {
       clearTimeout(timer);
     }

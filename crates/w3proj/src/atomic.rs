@@ -9,8 +9,13 @@
 //!
 //! - **Symbolic links**: the write goes through to the file the link points at (the link stays a link).
 //! - **Hard links**: the target becomes a file of its own; other names of the old file keep the old bytes.
-//! - **Permissions**: the old file's go over to the new one (Unix). A read-only target is refused, as
-//!   writing into it would be.
+//! - **Permissions**: the old file's go over to the new one (Unix). A read-only target is refused on
+//!   every platform, as a plain overwrite (`fs::write`) refuses it on both: the rename would replace it
+//!   on Unix (only the folder's permission counts there) and fail on Windows, so the check is ours.
+//!   A folder without write permission (Unix) is refused too, though a plain overwrite of a writable
+//!   file in it would work: in place, a write cut short damages the file. On Windows a folder's
+//!   read-only attribute doesn't stop files being made in it (Explorer sets it on many folders), so
+//!   the write goes through there as a plain overwrite would.
 //! - **Windows**: `fs::rename` replaces an existing file (it is opened for deletion, so a file another
 //!   program holds open without sharing deletion can't be replaced, just as it couldn't be truncated).
 //!   A rename refused for a moment (a virus scanner or indexer looking at the new file) is tried again.
@@ -77,7 +82,15 @@ fn replace(path: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result<()>, flus
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dir.join(format!("{}{}-{n}.tmp", temp_prefix(&name), std::process::id()));
     let done = (|| -> io::Result<()> {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        // A folder the user may not write in (Unix: no write permission) can't take the temporary file. The file is
+        // left as it is, though writing into it in place might have worked: a write cut short there would damage it.
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| {
+            if e.kind() == io::ErrorKind::PermissionDenied {
+                io::Error::new(e.kind(), format!("{} can't be written: its folder {} is read-only ({e})", path.display(), dir.display()))
+            } else {
+                e
+            }
+        })?;
         fill(&mut f)?;
         if flush == Flush::Always || old.is_some() {
             f.sync_all()?;
@@ -270,11 +283,46 @@ mod tests {
         let mut perm = fs::metadata(&p).unwrap().permissions();
         perm.set_readonly(true);
         fs::set_permissions(&p, perm.clone()).unwrap();
-        assert_eq!(write(&p, b"new").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        // A plain overwrite refuses it too, on Windows and on Unix (unless run as root, whom permissions don't stop:
+        // then it went through, and the old bytes go back for the check below).
+        if fs::write(&p, b"plain").is_ok() {
+            fs::write(&p, b"old").unwrap();
+        }
+        for e in [write(&p, b"new").unwrap_err(), write_lazily(&p, b"new").unwrap_err()] {
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert!(e.to_string().ends_with("a is read-only"), "{e}");
+        }
         assert_eq!(fs::read(&p).unwrap(), b"old");
+        assert_eq!(names(&dir), ["a"], "no temporary file is left");
         #[allow(clippy::permissions_set_readonly_false)]
         perm.set_readonly(false);
         fs::set_permissions(&p, perm).unwrap();
+        // Writable again: written.
+        write(&p, b"new").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_write_permission_is_refused_with_the_file_left_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("rodir");
+        let sub = dir.join("map");
+        fs::create_dir_all(&sub).unwrap();
+        let p = sub.join("war3map.w3i");
+        fs::write(&p, b"old").unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root isn't stopped by permissions: nothing to pin there.
+        let root = fs::write(sub.join("probe"), b"").is_ok();
+        if !root {
+            let e = write(&p, b"new").unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert!(e.to_string().contains("its folder") && e.to_string().contains("is read-only"), "{e}");
+            assert_eq!(fs::read(&p).unwrap(), b"old");
+            assert_eq!(names(&sub), ["war3map.w3i"]);
+        }
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 

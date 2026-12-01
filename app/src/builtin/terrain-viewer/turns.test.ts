@@ -30,18 +30,31 @@ test("a failed job doesn't hold the next, and its caller gets the failure", asyn
   assert.equal(await t.run(async () => 1), 1);
 });
 
-test("runWithin gives up on jobs before it that don't end in time: its job never runs, later ones don't wait for it", async () => {
-  const t = new Turns();
+test("runWithin stops waiting for jobs before it that don't end in time, but its job still runs in its turn", async () => {
+  const t = new Turns(), log: string[] = [];
   let release!: () => void;
   const hung = t.run(() => new Promise<void>((r) => { release = r; }));
-  let ran = false;
-  const r = await t.runWithin(async () => { ran = true; }, 20);
-  assert.deepEqual(r, { ran: false });
-  const after = t.run(async () => "after");
+  const r = await t.runWithin(async () => { log.push("late job"); return "late"; }, 20);
+  assert.equal(r.ran, false);
+  assert.equal(log.length, 0, "not run while the job before it holds the turn");
+  const after = t.run(async () => { log.push("after"); return "after"; });
   release();
   await hung;
   assert.equal(await after, "after");
-  assert.equal(ran, false);
+  assert.equal(r.ran === false && await r.later, "late");
+  assert.deepEqual(log, ["late job", "after"], "in its turn: before the jobs queued after it");
+});
+
+test("a late job's failure is its `later`'s, not an unhandled rejection", async () => {
+  const t = new Turns();
+  let release!: () => void;
+  const hung = t.run(() => new Promise<void>((r) => { release = r; }));
+  const r = await t.runWithin(async () => { throw new Error("late failure"); }, 10);
+  release();
+  await hung;
+  assert.equal(r.ran, false);
+  if (!r.ran) await assert.rejects(r.later, /late failure/);
+  assert.equal(await t.run(async () => "next"), "next");
 });
 
 test("a job that has started is waited for past the time limit", async () => {
