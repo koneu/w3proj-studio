@@ -1,54 +1,41 @@
 import type { ExtensionContext, W3Api, MenuItem } from "../../extensions/api";
-import { rangeNote } from "../../lib/objects/limits";
-import { keyOf } from "../../lib/keys";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { ObjectLedger, type Touched } from "./objectledger";
 import { startOpenReads } from "./openreads";
-import { constantWarning, GAME_CONSTANT_FILES, MAP_CONSTANTS, readGameplayLimits, type GameplayLimits } from "../../lib/objects/constlimits";
+import { GAME_CONSTANT_FILES, MAP_CONSTANTS, readGameplayLimits, type GameplayLimits } from "../../lib/objects/constlimits";
 import { OBJECTS_SERVICE, type LiveObjectData } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
 import { h } from "../../workbench/dom";
 import { restoreScroll } from "../../lib/scrollrestore";
-import { withColorTools } from "../../extensions/colortools";
-import { objectFieldContext } from "../../lib/text/colorcontext";
-import { loadKind, nextFreeId, type FieldMeta, type KindData, type ValueType } from "../../lib/objects/metadata";
+import { loadKind, nextFreeId, type FieldMeta, type KindData } from "../../lib/objects/metadata";
 import { pickBaseObject } from "./picker";
-import { campaignObjects, iconLoader, imageLoader, objectsService, soundLabels, stripColors } from "./service";
+import { campaignObjects, iconLoader, imageLoader, objectsService, stripColors } from "./service";
 import { findCampaign, readCampaignMisc } from "../../lib/objects/campaign";
-import { importedPathFor } from "../../lib/imports";
 import { joinPath } from "../../lib/paths";
-import { fieldSound, soundSets } from "./browse";
-import { parseSlk } from "../../lib/formats/text";
-import { CHOICE_TYPES, orderChoices, splatChoices } from "./choices";
-import { PATH_KIND, pickChoice, pickFile, pickLabel, soundPlayer, type FileKind } from "./filepicker";
-import { textCodec, UnencodableError } from "../../lib/formats/codepage";
+import { soundPlayer } from "./filepicker";
+import { textCodec } from "../../lib/formats/codepage";
 import { prunedRecordOf, prunedTextsOf } from "../../lib/formats/prunedstrings";
 import { readWts, StringTable, writeWts, WtsCutError } from "../../lib/formats/wts";
 import { mergeChanged, sameObjects, type ObjectConflict } from "./merge";
 import { WtsSession, fileIsMissing, findPackedMap, mapFolderStop, isNotFoundError, recreatedMessage, attempt, runSave, type WtsSnapshot } from "./wtssession";
-import { addListEntries, loadEditorTypes, OBJECT_CODE, OBJECT_LIST, objectEditor, typeEditor, type EditorType, type MixedValues } from "./fields";
-import { ModelPreview } from "../../lib/model/preview";
-import { mdxPathOf } from "../../lib/model/mdxpath";
-import { MODEL_FIELD, ICON_FIELD, KINDS, trigstrText } from "./shared";
-import { REPLACEABLE, TEAM_COLORS } from "../../lib/model/renderer";
-import { ABILITY_ART, abilityArt, freshPicks, modelAt, modelList, previewTeam, previewTextures, syncPicks } from "./previewart";
+import { loadEditorTypes, type EditorType } from "./fields";
+import { KINDS, trigstrText } from "./shared";
 import { projectWithFiles, readMapDocStrict } from "../../lib/formats/mapdoc";
 import { exportAllObjectData, exportObjects, importObjectData } from "./w3ofiles";
 import { convertVersion, describeConversion, mergeSkin } from "./w3o";
-import { answerHolds, signature, summary, summaryTypes, writeInto, mergeObjects, autoFillText, autoFill, copyOf, negativeRefused, clampsToZero, valueRefused, NEGATIVE_REALS_SETTING, pastedObject, rawOnlySkin, type EditFile, type EditObject } from "./objectedit";
+import { answerHolds, signature, summary, summaryTypes, writeInto, mergeObjects, copyOf, pastedObject, rawOnlySkin, type EditFile, type EditObject } from "./objectedit";
 import { referencedBy, type Copied } from "../../lib/objects/copydeps";
 import { applyPlan, prepareCopy, settle, settleEditors, viewMap } from "./copyalong";
 import { editorSuffix, labelWithSuffix, type MapObject } from "./objectinfo";
-import { standardGroups } from "./standard";
-import { hasMods, keptStandard, listedObjects, ownIconOf, rowShows, matchesStandard, modLists, objectKey, orderedSelection, primaryMods, rangeSelection, sortStandard, toggleSelection, type Mod, type Obj } from "./objectlist";
-import { fieldLevels, fieldMatches, hiddenByToggles, levelsNote, multiRowClass, noFieldsText, pasteRefusal, rawAdd, sharesValue, boolNote, boxValue, commonFields as commonFieldRows, effectiveText, fieldTooltip, findMod, LEVEL_FIELD, levelsOf, mixedPlaceholder, mixedShown, newMod, OPT_INTS, overRange as modOverRange, parseValue, rawKind, removeMod, resetTitle, rowClass, rowValue, valueClass } from "./fieldtable";
-import { createListView, type Entry } from "./listview";
+import { hasMods, keptStandard, modLists, objectKey, type Obj } from "./objectlist";
+import { findMod, OPT_INTS } from "./fieldtable";
 import { isCampaignFiles, registerObjectTools } from "./tools";
-import { campaignCounterpart, inheritedMod, inheritedValue, removeEmptyOverrides, setOverrideField, virtualOverride } from "./campaignoverride";
+import { campaignCounterpart, inheritedValue, removeEmptyOverrides, virtualOverride } from "./campaignoverride";
 import { isSkinField, listedPath, skinChanged, skinPathOf, skinWatches, skinWritable, splitSkin, withLists } from "./skin";
-
-// Mirrors w3proj::objdata's JSON (format "w3proj.objects/1").
-interface ObjectFile { format: string; version: number; original: Obj[]; custom: Obj[] }
+import { FORMAT, type EditorState, type ObjectFile } from "./editorstate";
+import { createObjectList } from "./listrender";
+import { createDetail } from "./detail";
+import { setValue } from "./fieldrows";
 
 /** Copied objects by kind, for the session: they paste into any open map. `along` is what they refer to
  *  in the map they were copied from (its custom abilities and the like), found while the user goes on. */
@@ -56,10 +43,6 @@ const clipboard: Record<string, { count: number; ready: Promise<{ objects: Obj[]
 /** What the terrain view was told about types, per project and set of types: the answer to the question
  *  and the ids it left in the map. A later paste of the same asks nothing while those are still there. */
 const answered = new Map<string, { renames: Map<string, string>; targets: Map<string, string> }>();
-/** A field value copied by the field menu: goes into any field of the same type. */
-let fieldClip: { type: string; value: number | string } | null = null;
-
-const FORMAT = "w3proj.objects/1";
 
 /** The packed map to point at when war3map.wts had to be recreated (build output, else the newest
  *  checkpoint); null when there is none, or finding it takes more than a moment. */
@@ -418,6 +401,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let fieldFilter = "";
         let modifiedOnly = false;
         let outsideOnly = false;
+        /** The list's order: as in the file, or by name. */
+        let sortByName = false;
         /** Folded multi-selection blocks ("same" / "different"); kept across re-renders. */
         const foldedBlocks = new Set<string>();
         // What would be written: standard objects without modifications are
@@ -584,31 +569,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (kept.main && !(await mergeOutside())) throw new Error("what changed on disk since can't be merged with the kept changes");
         };
 
-        /** Their object in place of the editor's (or the removal of it), as one edit. */
-        const takeTheirObject = (o: Obj, c: ObjectConflict) => {
-          if (doc.readOnly) return;
-          const list = o.id ? file.custom : file.original;
-          const at = list.indexOf(o);
-          if (at < 0) return;
-          const theirs = c.theirs && (structuredClone(c.theirs) as Obj);
-          if (theirs) list[at] = theirs;
-          else list.splice(at, 1);
-          conflicts.delete(c.key);
-          select(theirs ?? (o.id ? list[Math.min(at, list.length - 1)] ?? null : standardOf(o.base)));
-          markDirty([]);
-          renderDetail();
-        };
-        /** The bar over an object that was changed on both sides. */
-        const conflictNote = (o: Obj): HTMLElement | null => {
-          const c = conflicts.get(objectKey(o));
-          if (!c) return null;
-          const names = c.fields.map((id) => kd?.fieldById.get(id)?.label ?? id);
-          return h("div.obj-conflict-note", {},
-            h("span", {}, c.theirs === null ? "Removed outside while you had unsaved edits here: yours is kept."
-              : `Changed outside too. Your unsaved edits are kept${c.fields.length ? `; both changed ${names.join(", ")}, where yours stands` : " beside the other changes"}.`),
-            h("button", { disabled: doc.readOnly, title: c.theirs === null ? "Removes it, as outside" : "Drops your changes to this object", onclick: () => takeTheirObject(o, c) }, "Take Theirs"),
-            h("button", { title: "Removes the mark; the object stays as shown", onclick: () => { conflicts.delete(c.key); renderDetail(); } }, "Keep Mine"));
-        };
         /** The Gameplay Constants that limit fields (map first, else the game's); empty until read, and while the
          *  map's file can't be read (it may set any of them). */
         let gameplayLimits: GameplayLimits = {};
@@ -635,134 +595,31 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const detailEl = h("div.obj-detail", { tabindex: -1 });
         const status = h("div.obj-status");
         const search = h("input.obj-search", { placeholder: "Filter by id or name…", oninput: () => { filter = search.value.toLowerCase(); renderList(); } });
-
-        /** Icon of an object: its own art field if modified, else the base object's. */
-        const itemIcon = (o: Obj) => {
-          const img = h("img.obj-icon", { alt: "" });
-          if (kd) {
-            const own = ownIconOf(o, ICON_FIELD[kind]) as string | undefined;
-            void icons(kd, kind, o.id ?? o.base, o.base, own).then((src) => { if (src) img.src = src; else img.classList.add("none"); });
-          } else img.classList.add("none");
-          return img;
+        /** ▶ beside a sound field, to hear what it's set to without opening anything. */
+        const sounds = soundPlayer(w3);
+        /** What the parts of the editor share (editorstate.ts): the variables that change are the ones above. */
+        const st: EditorState = {
+          w3, el, doc, objects, icons, images, sounds, kind, kindInfo, optInts, file, ledger, wts, hasWts, wtsPath: WTS, wtsName, codec, campaign, campaignError, conflicts, foldedBlocks,
+          get kd() { return kd; }, set kd(v) { kd = v; },
+          get editorTypes() { return editorTypes; }, set editorTypes(v) { editorTypes = v; },
+          get selected() { return selected; }, set selected(v) { selected = v; },
+          get selection() { return selection; }, set selection(v) { selection = v; },
+          get visible() { return visible; }, set visible(v) { visible = v; },
+          get filter() { return filter; }, set filter(v) { filter = v; },
+          get fieldFilter() { return fieldFilter; }, set fieldFilter(v) { fieldFilter = v; },
+          get modifiedOnly() { return modifiedOnly; }, set modifiedOnly(v) { modifiedOnly = v; },
+          get outsideOnly() { return outsideOnly; }, set outsideOnly(v) { outsideOnly = v; },
+          get sortByName() { return sortByName; }, set sortByName(v) { sortByName = v; },
+          get gameplayLimits() { return gameplayLimits; }, set gameplayLimits(v) { gameplayLimits = v; },
+          get closed() { return closed; },
+          listEl, detailEl, fieldSearch, search, status,
+          trigRef, resolveStr, baseName, nameOf, labelOf, campaignOf, campaignName, campaignStr, campaignListed, inheritedOf, standardOf, overrideOf, isUntouched, select, markDirty,
+          renderDetail: () => renderDetail(), renderList: () => renderList(), removeSelection: () => removeSelection(), failed: (e) => failed(e),
         };
 
-        /** The list's order: as in the file, or by name. */
-        let sortByName = false;
-        /** The list's rows by object, with what each shows (`shows`). A click redraws the list with the detail, and a
-         *  row is made again only when what it shows changed: making all of them anew took a 1000-object list seconds
-         *  to lay out and paint on every click. */
-        const rows = new WeakMap<Obj, { shows: string; el: HTMLElement }>();
-        const rowOf = (o: Obj, name: string, ofCampaign: boolean, selected: boolean) => {
-          const base = stripColors(baseName(o));
-          const ownIcon = ownIconOf(o, ICON_FIELD[kind]);
-          // The icon is the base's while the object has none of its own: the game data and the graphics mode decide it.
-          const clash = !ofCampaign && conflicts.has(objectKey(o));
-          // The chapter's own object that replaces one of its campaign's (the World Editor shows these in magenta).
-          const overrides = !ofCampaign && !!campaignOf(o);
-          const shows = rowShows({ ofCampaign, overrides, id: o.id ?? null, base: o.base, name, baseName: base, ownIcon: ownIcon ?? null, hasData: !!kd, graphicsMode: w3.settings.get<string>("game.graphicsMode") ?? "", clash });
-          let row = rows.get(o);
-          if (row?.shows !== shows) {
-            const el = h(`div.obj-item${ofCampaign ? ".obj-campaign" : ""}${overrides ? ".obj-overrides" : ""}`, ofCampaign
-              ? { title: `${o.id ? "A custom object" : "A game object the campaign changes"}${o.id ? " of the campaign" : ""}: changing a field gives this map its own override`, onclick: () => { select(overrideOf(o)); renderDetail(); } }
-              : { onclick: (e: MouseEvent) => clickItem(o, e), oncontextmenu: (e: MouseEvent) => itemMenu(o, e), ...(overrides ? { title: "Overrides the campaign's object in this map (only the fields changed)" } : {}) },
-            ICON_FIELD[kind] ? itemIcon(o) : null,
-            h("code", {}, o.id ?? o.base),
-            o.id ? h("small", { title: base }, `← ${o.base}`) : null,
-            h("span", {}, name),
-            ofCampaign ? h("span.badge", {}, "campaign") : null,
-            overrides ? h("span.badge.obj-override-badge", {}, "overrides campaign") : null,
-            clash ? h("span.badge.obj-conflict", { title: "Changed outside while you had unsaved edits to it" }, "changed outside") : null);
-            rows.set(o, (row = { shows, el }));
-          }
-          row.el.classList.toggle("selected", selected);
-          return row.el;
-        };
-        const listView = createListView(listEl, () => closed);
-        const head = listView.head;
-        const renderList = () => {
-          // Each object's name is asked for several times (the order, the filter, the row).
-          const names = new Map<Obj, string>();
-          const named = (of: (o: Obj) => string) => (o: Obj) => { let n = names.get(o); if (n === undefined) names.set(o, (n = of(o))); return n; };
-          const listed = (objs: Obj[], name: (o: Obj) => string, sortKey: (o: Obj) => string) =>
-            listedObjects(objs, { filter, sortByName, name, sortKey, searchText: (base) => kd?.searchText(base) ?? "" });
-          const plainName = named(nameOf);
-          const own = named((o) => labelOf(o, nameOf(o), resolveStr));
-          const custom = listed(file.custom, own, plainName), standard = listed(file.original, own, plainName);
-          // With a filter, only the listed entries are cleaned up.
-          const unchanged = standard.filter((o) => !hasMods(o));
-          const cleanUp = unchanged.length
-            ? h("button.link-inline", {
-              title: filter ? "Remove the listed standard objects that have no modified fields" : "Remove standard objects that have no modified fields",
-              onclick: () => { const going = new Set(unchanged); cleanUpStandard((o) => going.has(o)); },
-            }, `Clean up (${unchanged.length})`)
-            : undefined;
-          visible = [...standard, ...custom];
-          const out: Entry[] = [head("standard", `Modified standard (${standard.length})`, { action: cleanUp }), ...standard.map((o) => () => rowOf(o, own(o), false, selection.has(o)))];
-          // A chapter map's campaign's objects: a change to a field makes this map's own override (the World Editor does the same).
-          // After the standard ones and before the map's own custom ones, as the World Editor's chapter Object Editor
-          // puts its "Campaign Units" after the standard races and before "Custom Units".
-          if (campaignError) out.push(head("campaign-error", "Campaign: its object data can't be read", { title: campaignError, cls: ".obj-campaign-error" }));
-          else if (campaign) {
-            const theirs = named((o) => labelOf(o, campaignName(o), campaignStr)), items = listed(campaignListed(), theirs, named(campaignName));
-            out.push(head("campaign", `Campaign (${items.length})`, { title: `The campaign's ${kindInfo?.label.toLowerCase() ?? "objects"} (war3campaign.${kind}): this map has them too. Changing a field of one gives this map its own override of it (the campaign's stays).` }),
-              ...items.map((o) => () => rowOf(o, theirs(o), true, !!selected && selection.size === 1 && isUntouched(selected) && objectKey(selected) === objectKey(o))));
-          }
-          out.push(head("custom", `Custom (${custom.length})`), ...custom.map((o) => () => rowOf(o, own(o), false, selection.has(o))));
-          out.push(...standardRows(visible));
-          listView.setEntries(out);
-        };
-        /** Which of the standard objects' headings are open: "" for the whole list, else a group's label. */
-        const openStandard = new Set<string>();
-        /** The standard objects the map doesn't change (nor its campaign, which lists its own). With a filter, the
-         *  headings holding a match are open. Rows shown are added to `shown`. */
-        const standardRows = (shown: Obj[]): Entry[] => {
-          if (!kd) return [];
-          const elsewhere = new Set([...file.original, ...((campaign?.original ?? []) as Obj[])].map((o) => o.base));
-          const groups = standardGroups(kd, elsewhere).map((g) => {
-            // Names are only looked up where they're needed: with a filter, or in an open group.
-            const entry = (base: string) => {
-              const o = standardOf(base);
-              const name = nameOf(o);
-              return { o, name, label: labelOf(o, name, resolveStr) };
-            };
-            const matching = filter
-              ? g.ids.map(entry).filter((e) => matchesStandard(filter, e, kd!.searchText(e.o.base)))
-              : null;
-            return { label: g.label, count: matching?.length ?? g.ids.length, entries: () => matching ?? g.ids.map(entry) };
-          }).filter((g) => g.count);
-          const total = groups.reduce((n, g) => n + g.count, 0);
-          const fold = (key: string) => (filter ? undefined : () => { if (!openStandard.delete(key)) openStandard.add(key); renderList(); });
-          const all = !!filter || openStandard.has("");
-          const out: Entry[] = [head("game", `Standard (${total})`, { title: "The game's objects this map doesn't change. Changing a field adds the object to the map.", open: all, toggle: fold("") })];
-          if (!all) return out;
-          for (const g of groups) {
-            const open = !!filter || openStandard.has(g.label);
-            out.push(head(`game:${g.label}`, `${g.label} (${g.count})`, { cls: ".obj-subgroup", open, toggle: fold(g.label) }));
-            if (!open) continue;
-            for (const e of sortStandard(g.entries())) {
-              shown.push(e.o);
-              out.push(() => rowOf(e.o, e.label, false, selection.has(e.o)));
-            }
-          }
-          return out;
-        };
-        /** Opens the headings a standard object is under. */
-        const reveal = (base: string) => {
-          if (!kd) return;
-          const group = standardGroups(kd, new Set()).find((g) => g.ids.includes(base));
-          if (group) { openStandard.add(""); openStandard.add(group.label); }
-        };
-
-        const clickItem = (o: Obj, e: MouseEvent) => {
-          if (e.shiftKey && selected && visible.includes(selected)) {
-            selection = rangeSelection(visible, selected, o);
-          } else if (e.ctrlKey || e.metaKey) {
-            selected = toggleSelection(selection, selected, o);
-          } else {
-            select(o);
-          }
-          renderDetail();
-        };
+        /** The list (listrender.ts). */
+        const list = createObjectList(st, { itemMenu: (o, e) => itemMenu(o, e), cleanUpStandard: (which) => cleanUpStandard(which) });
+        const renderList = () => list.renderList();
 
         /** Right click: on an object outside the selection, that object alone. */
         const itemMenu = (o: Obj, e: MouseEvent) => {
@@ -914,590 +771,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           return true;
         };
 
-        const levelCount = (o: Obj) => {
-          if (!kd) return 1;
-          const lf = LEVEL_FIELD[kind];
-          const override = lf ? findMod(o, lf, 0)?.m.value : undefined;
-          const theirs = lf && override === undefined ? inheritedMod(campaignOf(o) as never, lf, 0)?.value : undefined;
-          return levelsOf(override, theirs, kd.levels(o.base));
-        };
-
-        /** Current value of a field: the modification, else the inherited one. */
-        const effective = (o: Obj, f: FieldMeta, level: number): string => {
-          const found = findMod(o, f.id, level);
-          return effectiveText(found, inheritedOf(o, f, level));
-        };
-        /** Sets a field; creates a modification only if it differs from the inherited value. */
-        const setValue = (o: Obj, f: FieldMeta, level: number, v: number | string) => {
-          // An override of a campaign object keeps only what differs from the campaign's (campaignoverride.ts).
-          setOverrideField(o as never, campaignOf(o) as never, f.id, level, v, inheritedOf(o, f, level), () => {
-            return newMod(f, level, v, optInts) as never;
-          });
-        };
-        const resetValue = (o: Obj, f: FieldMeta, level: number) => {
-          const found = findMod(o, f.id, level);
-          if (found) removeMod(found);
-        };
-
-        /** Icons and textures as a thumbnail; models with a button opening the model viewer. */
-        const artPreview = (metaType: string, value: string): HTMLElement | null => {
-          const path = value.split(",")[0]?.trim();
-          if (!path || path === "_") return null;
-          if (metaType === "icon" || metaType === "texture") {
-            const img = h("img.obj-art-thumb", { alt: "", title: path });
-            void images(/\.\w+$/.test(path) ? path : `${path}.blp`).then((src) => { if (src) img.src = src; else img.remove(); });
-            return img;
-          }
-          if (metaType === "model" || metaType === "modelList") {
-            // Data names .mdl; the game stores .mdx. The map's imports come first.
-            const mdx = mdxPathOf(path);
-            return h("button.obj-art-view", { title: `Open ${mdx} in the model viewer`, onclick: async () => {
-              // The import under its name on disk, whatever the case the field names (as the game finds it).
-              const imported = importedPathFor(w3, mdx, w3.settings.get<string>("game.graphicsMode") ?? "hd");
-              await w3.editors.open(imported ?? `game:${mdx}`).catch((e) => w3.window.showError(String(e)));
-            } }, "View");
-          }
-          return null;
-        };
-        /** "Browse…" for path fields: a file from the map's imports or the game. List fields
-         *  (modelList) get the file added to the list. */
-        const browseButton = (metaType: string, value: string, onCommit: (v: number | string) => void, each?: MixedValues["each"]): HTMLElement | null => {
-          const kind: FileKind | undefined = PATH_KIND[metaType];
-          if (!kind) return null;
-          const list = metaType.endsWith("List");
-          return h("button.obj-art-view", {
-            title: list ? "Add a file to the list" : "Choose a file from the map's imports or the game",
-            onclick: async () => {
-              const path = await pickFile(w3, el, { title: list ? "Add a model" : kind === "model" ? "Choose a model" : "Choose an image", kind, current: value, thumb: images });
-              if (path === null) return;
-              // Several objects: the file goes to each one's own list, or is the value of all.
-              if (each) { each((old) => (list ? addListEntries(old, [path]) : path)); return; }
-              const rest = value.split(",").map((x) => x.trim()).filter((x) => x && x !== "_");
-              onCommit(list && rest.length ? [...rest, path].join(",") : path);
-            },
-          }, "Browse…");
-        };
-        /** A sound label from the game's tables. */
-        const labelButton = (metaType: string, value: string, onCommit: (v: number | string) => void): HTMLElement | null => (metaType !== "soundLabel" && metaType !== "unitSound" ? null
-          : h("button.obj-art-view", { title: metaType === "unitSound" ? "Choose one of the game's unit sound sets" : "Choose one of the game's sound labels", onclick: async () => {
-            const sets = metaType === "unitSound";
-            const label = await pickLabel(w3, el, {
-              title: sets ? "Choose a unit sound set" : "Choose a sound label", current: value,
-              labels: async () => (sets ? soundSets(await soundLabels(w3)) : soundLabels(w3)),
-              playAs: async (entry) => fieldSound(metaType, entry, await soundLabels(w3)),
-            });
-            if (label !== null) onCommit(label);
-          } }, "Choose…"));
-        /** One of the known values of an order string or ground texture field, from a searchable list. */
-        const choiceButton = (metaType: string, value: string, onCommit: (v: number | string) => void): HTMLElement | null => (!CHOICE_TYPES[metaType] ? null
-          : h("button.obj-art-view", { title: metaType === "orderString" ? "Choose one of the orders the game's abilities use" : "Choose one of the game's ground textures", onclick: async () => {
-            const picked = await pickChoice(el, {
-              ...CHOICE_TYPES[metaType], current: value,
-              choices: async () => (metaType === "orderString" ? orderChoices(kd!) : splatChoices(parseSlk(await w3.game.readText("Splats\\UberSplatData.slk")))),
-            });
-            if (picked !== null) onCommit(picked);
-          } }, "Choose…"));
-        /** ▶ beside a sound field, to hear what it's set to without opening anything. */
-        const sounds = soundPlayer(w3);
-        const playButton = (metaType: string, value: string): HTMLElement | null => (!["soundLabel", "unitSound", "combatSound"].includes(metaType) ? null
-          : h("button.obj-art-view", { title: "Play this sound", onclick: async () => {
-            const label = fieldSound(metaType, value, await soundLabels(w3));
-            if (!label) { void w3.window.showInfo("This field has no sound to play."); return; }
-            await sounds.play(label).catch((e) => w3.window.showWarning(String((e as Error).message ?? e)));
-          } }, "▶"));
-        /** What was typed into a text box that showed `stored`, as stored (the map's text encoding); null, with the box
-         *  marked and a word why, when the encoding can't write it. */
-        const encoded = (input: HTMLInputElement, stored: string): string | null => {
-          try {
-            return codec.store(input.value, stored);
-          } catch (e) {
-            if (!(e instanceof UnencodableError)) throw e;
-            input.classList.add("invalid");
-            void w3.window.showWarning(e.message);
-            return null;
-          }
-        };
-        /** Editor for one field value. `mixed`: the differing values of a multi-selection, and
-         *  how to change each object's own one (flags and lists tick per object). */
-        const valueEditor = (type: ValueType, metaType: string, current: number | string, inherited: boolean, onCommit: (v: number | string) => void, mixed?: string[], each?: MixedValues["each"], fieldId?: string) => {
-          const context = fieldId ? objectFieldContext(fieldId) : undefined;
-          if (metaType === "bool") {
-            const box = h("input", { type: "checkbox", checked: !mixed && Number(current) === 1, onchange: () => onCommit(box.checked ? 1 : 0) });
-            if (mixed) box.indeterminate = true;
-            return h("label.obj-bool", {}, box, h("span.muted", {}, boolNote(!!mixed, inherited)));
-          }
-          // A string kept in war3map.wts: the text itself is edited (shared by everything using it).
-          const ref = mixed || type !== "string" ? null : trigRef(current);
-          if (ref !== null) {
-            const text = wts.table.get(ref) ?? "";
-            const input = h(`input.obj-value${inherited ? ".inherited" : ""}`, {
-              value: codec.show(text), title: `Text of TRIGSTR_${ref} in ${wtsName} (every use of this string changes)`,
-              onchange: () => {
-                const typed = encoded(input, text);
-                if (typed === null) return;
-                wts.set(ref, typed); markDirty([]); renderDetail();
-              },
-            });
-            return h("div.obj-value-cell", {}, withColorTools(input, { commit: true, context }), h("div.obj-resolved", {}, h("code", {}, `TRIGSTR_${ref}`), " · map string"));
-          }
-          // Object codes and lists of them: the object browser; the value types of UnitEditorData:
-          // a choice, a list or flags.
-          if (OBJECT_CODE[metaType] || OBJECT_LIST[metaType]) {
-            return objectEditor(objects, el, OBJECT_CODE[metaType] ?? OBJECT_LIST[metaType], !!OBJECT_LIST[metaType], mixed ? "" : current, onCommit, mixed ? (each ? { values: mixed, each } : true) : false);
-          }
-          const et = editorTypes?.get(metaType);
-          if (et) {
-            const editor = typeEditor(et, mixed ? "" : current, type !== "string", onCommit, mixed && each ? { values: mixed, each } : undefined);
-            const play = mixed ? null : playButton(metaType, String(current));
-            return play ? h("div.obj-sound-cell", {}, editor, play) : editor;
-          }
-          const resolved = mixed ? null : resolveStr(current) ?? (typeof current === "string" && kd && /^WESTRING_/i.test(current) && kd.westring(current) !== current ? kd.westring(current) : null);
-          const shown = mixed && mixedShown(mixed, (v) => stripColors(resolveStr(v) ?? v), codec.show);
-          const input = h(`input.obj-value${valueClass(inherited, !!mixed)}`, {
-            value: boxValue(type, current, !!mixed, codec.show),
-            placeholder: shown ? mixedPlaceholder(shown) : "",
-            title: shown ? shown.join("\n") : (resolved ?? ""),
-            onchange: () => {
-              const allowNegative = w3.settings.get<boolean>(NEGATIVE_REALS_SETTING) === true;
-              // The World Editor's Modify Selected Field takes a typed negative for a real of the game's unsigned kind as 0
-              // (Cast Range 350, -7 typed: 0.000), where it asks for none (docs/testing/branch-rounds.md "Negative reals").
-              if (clampsToZero(type, input.value, allowNegative)) input.value = "0";
-              // A text as stored: a field that showed a text in an old code page keeps its bytes where it wasn't changed.
-              const text = type === "string" ? encoded(input, mixed ? "" : String(current)) : input.value;
-              if (text === null) return;
-              const v = parseValue(type, text, allowNegative);
-              if (v === null) {
-                input.classList.add("invalid");
-                const n = Number(input.value);
-                const why = valueRefused(type, n, allowNegative);
-                if (why) void w3.window.showWarning(`${input.value} ${why}.`);
-                return;
-              }
-              input.classList.remove("invalid");
-              onCommit(v);
-            },
-          });
-          return h("div.obj-value-cell", {}, type === "string" && metaType === "string" && !mixed ? withColorTools(input, { commit: true, context }) : input, resolved ? h("div.obj-resolved", {}, codec.show(stripColors(resolved))) : null,
-            browseButton(metaType, mixed ? "" : String(current), onCommit, mixed ? each : undefined), labelButton(metaType, mixed ? "" : String(current), onCommit), choiceButton(metaType, mixed ? "" : String(current), onCommit),
-            mixed ? null : playButton(metaType, String(current)),
-            mixed ? null : artPreview(metaType, String(current)));
-        };
-
-        /** Whether an object sets a field past the World Editor's range. Only what the map sets
-         *  counts: inherited values are the game's own. */
-        const overRange = (o: Obj, f: FieldMeta, level: number) => {
-          return modOverRange(findMod(o, f.id, level), f);
-        };
-        /** A value past what a Gameplay Constant (or the unit's own clamp) lets the game use, when the map
-         *  made it so (see constantWarning); null otherwise. */
-        const overConstant = (o: Obj, f: FieldMeta, level: number) => {
-          if (!kd || kind !== "w3u") return null;
-          const found = findMod(o, f.id, level);
-          const value = found ? found.m.value : (inheritedOf(o, f, level) ?? "");
-          const warning = constantWarning(f.id, value, !!found, gameplayLimits, (id) => {
-            const other = kd!.fieldById.get(id);
-            if (!other) return undefined;
-            const m = findMod(o, id, 0);
-            return { value: m ? m.m.value : (kd!.defaultValue(o.base, other, 0) ?? ""), set: !!m };
-          });
-          return warning?.setByMap ? warning : null;
-        };
-        const overLimit = (o: Obj, f: FieldMeta, level: number) => overRange(o, f, level) || !!overConstant(o, f, level);
-        /** Puts a number field's range, and a Gameplay Constant it runs into, in its tooltip, under what the tooltip
-         *  already says. */
-        const withRange = (cell: HTMLElement, f: FieldMeta, objs: Obj[], level: number) => {
-          const constant = objs.map((o) => overConstant(o, f, level)).find((w) => w);
-          const note = [rangeNote(f.range, objs.some((o) => overRange(o, f, level))), constant?.text ?? ""].filter(Boolean).join("\n");
-          const target = cell.matches("input") ? cell : cell.querySelector("input");
-          if (note && target) target.title = [target.title, note].filter(Boolean).join("\n");
-          if (constant) cell.dataset.constantLimit = constant.text;
-          return cell;
-        };
-        const outsideToggle = (label: string) => h("label", { title: "Show only values past the World Editor's range, or past what Gameplay Constants let the game use" },
-          h("input", { type: "checkbox", checked: outsideOnly, onchange: (e: Event) => { outsideOnly = (e.target as HTMLInputElement).checked; renderDetail(); } }), ` ${label}`);
-        /** The World Editor's Auto Fill Levels, with its preview. */
-        const openAutoFill = (o: Obj, f: FieldMeta, levels: number) => {
-          const text = f.valueType === "string";
-          const number = (label: string, value: string, step = "any") => {
-            const input = h("input", { type: "number", step, value, oninput: preview });
-            return { input, row: h("div.terrain-sel-row", {}, h("span.muted", {}, label), input) };
-          };
-          const fromEl = h("select", { onchange: () => { base.input.value = effective(o, f, Number(fromEl.value)); baseText.value = effective(o, f, Number(fromEl.value)); preview(); } },
-            ...Array.from({ length: levels }, (_, i) => h("option", { value: String(i + 1) }, String(i + 1))));
-          const base = number("Base value", effective(o, f, 1)), previous = number("Previous value factor", "1"), level = number("Level factor", "0"), constant = number("Constant factor", "0");
-          const baseText = h("input", { value: effective(o, f, 1), oninput: preview }), mark = h("input", { value: "#", size: 3, maxLength: 8, oninput: preview });
-          const rows = h("div.obj-autofill-rows");
-          const values = () => {
-            const from = Number(fromEl.value);
-            if (text) return autoFillText(baseText.value, mark.value, from, levels);
-            // A real the game reads as unsigned takes no level below 0 while Allow negative real values is off, as in the
-            // World Editor's Auto Fill Levels (its preview shows 0.00 where the sum is negative).
-            const floor = negativeRefused(f.valueType, -1, w3.settings.get<boolean>(NEGATIVE_REALS_SETTING) === true) ? 0 : undefined;
-            const raw = autoFill({ from, to: levels, base: Number(base.input.value), previous: Number(previous.input.value), level: Number(level.input.value), constant: Number(constant.input.value) }, floor);
-            return raw.map((r) => ({ level: r.level, value: f.valueType === "int" ? Math.round(r.value) : Math.round(r.value * 1000) / 1000 }));
-          };
-          function preview() { rows.replaceChildren(...values().map((r) => h("div.terrain-sel-row", {}, h("span.muted", {}, `Level ${r.level}`), h("span", {}, String(r.value))))); }
-          const close = () => { overlay.remove(); };
-          const apply = () => {
-            for (const r of values()) setValue(o, f, r.level, r.value);
-            close();
-            markDirty([o]);
-            renderDetail();
-          };
-          const overlay = h("div.picker-overlay", { onmousedown: (e: MouseEvent) => { if (e.target === overlay) close(); }, onkeydown: (e: KeyboardEvent) => { if (keyOf(e) === "Escape") close(); } },
-            h("div.picker.obj-autofill", {},
-              h("h3", {}, `Auto Fill Levels: ${f.label}`),
-              h("div.terrain-sel-row", {}, h("span.muted", {}, "Start from level"), fromEl),
-              ...(text
-                ? [h("div.terrain-sel-row", {}, h("span.muted", {}, "Base text"), baseText), h("div.terrain-sel-row", {}, h("span.muted", {}, "Replace with level"), mark)]
-                : [base.row, previous.row, level.row, constant.row]),
-              h("div.terrain-sel-sub.muted", {}, "Preview"), rows,
-              h("div.obj-toolbar-buttons", {}, h("button.primary-inline", { onclick: apply }, "OK"), h("button", { onclick: close }, "Cancel"))));
-          el.append(overlay);
-          preview();
-          (text ? baseText : base.input).focus();
-        };
-        /** Right-click on a field, as in the World Editor. */
-        const fieldMenu = (o: Obj, f: FieldMeta, level: number, levels: number, current: number | string, e: MouseEvent) => {
-          e.preventDefault();
-          const held = fieldClip, fits = !!held && held.type === f.valueType;
-          w3.window.showContextMenu({ x: e.clientX, y: e.clientY }, [
-            { label: "Copy value", run: () => { fieldClip = { type: f.valueType, value: current }; } },
-            { label: "Paste value", disabled: !fits, hint: pasteRefusal(held, f.valueType), run: () => {
-              const value = (held as { value: number | string }).value;
-              // A negative real is refused here as when typed (the editor has no field paste; its Paste Ability copies whole objects).
-              const why = typeof value === "number" ? negativeRefused(f.valueType, value, w3.settings.get<boolean>(NEGATIVE_REALS_SETTING) === true) : null;
-              if (why) { void w3.window.showWarning(`${value} ${why}.`); return; }
-              setValue(o, f, level, value); markDirty([o]); renderDetail();
-            } },
-            { label: "Reset to default", disabled: !findMod(o, f.id, level), run: () => { resetValue(o, f, level); markDirty([o]); renderDetail(); } },
-            ...(levels > 1 ? ["-" as const, { label: "Auto Fill Levels…", run: () => openAutoFill(o, f, levels) }] : []),
-          ]);
-        };
-        const fieldRow = (o: Obj, f: FieldMeta, level: number, levels: number) => {
-          const found = findMod(o, f.id, level);
-          const def = inheritedOf(o, f, level);
-          const inherited = !found;
-          const current = rowValue(found, def, f.valueType);
-          const commit = (v: number | string) => {
-            setValue(o, f, level, v);
-            markDirty([o]);
-            renderDetail();
-          };
-          const over = overLimit(o, f, level);
-          return h(rowClass(inherited, !!over), { oncontextmenu: (e: MouseEvent) => fieldMenu(o, f, level, levels, current, e) },
-            h("td", { title: fieldTooltip(f) },
-              h("span.obj-field-label", {}, f.label),
-              h("code", {}, f.id)),
-            h("td.muted", {}, levels > 1 ? String(level) : ""),
-            h("td", {}, withRange(valueEditor(f.valueType, f.type, current, inherited, commit, undefined, undefined, f.id), f, [o], level)),
-            h("td", {}, found
-              ? h("button.icon-button", {
-                  title: resetTitle(def, !!campaignOf(o)),
-                  onclick: () => { removeMod(found); markDirty([o]); renderDetail(); },
-                }, "↺")
-              : null),
-          );
-        };
-
-        /** Raw table for mods without metadata (or when game data is unavailable). */
-        const rawTable = (o: Obj, mods: Mod[], title: string) => {
-          if (!mods.length && kd) return null;
-          const hasLevels = mods.some((m) => m.level !== undefined) || optInts;
-          const newField = h("input", { placeholder: "field", maxLength: 4, size: 6 });
-          const newType = h("select", {}, ...["string", "int", "real", "unreal"].map((t) => h("option", { value: t }, t)));
-          const newLevel = h("input", { placeholder: "lvl", size: 3, value: "0" });
-          const newValue = h("input", { placeholder: "value" });
-          const add = () => {
-            const made = rawAdd({ field: newField.value, type: newType.value as ValueType, level: newLevel.value, value: newValue.value, hasLevels, allowNegative: w3.settings.get<boolean>(NEGATIVE_REALS_SETTING) === true });
-            if ("warning" in made) return w3.window.showWarning(made.warning);
-            primaryMods(o).push(made.mod);
-            markDirty([o]);
-            renderDetail();
-          };
-          return h("section.obj-section", {},
-            h("h3", {}, title),
-            h("table.obj-table.obj-raw-table", {},
-              h("tbody", {},
-                ...mods.map((m) =>
-                  h("tr.modified", {},
-                    h("td", {}, h("code", {}, m.field)),
-                    h("td.muted", {}, rawKind(m)),
-                    h("td", {}, valueEditor(m.type, m.type, m.value, false, (v) => { m.value = v; markDirty([o]); }, undefined, undefined, m.field)),
-                    h("td", {}, h("button.icon-button", { title: "Remove modification", onclick: () => {
-                      for (const l of modLists(o)) { const i = l.mods.indexOf(m); if (i >= 0) l.mods.splice(i, 1); }
-                      markDirty([o]); renderDetail();
-                    } }, "×")),
-                  ),
-                ),
-                h("tr.obj-add", {},
-                  h("td", {}, newField), h("td", {}, newType, hasLevels ? newLevel : null),
-                  h("td", {}, newValue), h("td", {}, h("button", { onclick: add }, "Add")),
-                ),
-              ),
-            ),
-          );
-        };
-
-        const renderDetail = () => {
-          const focused = document.activeElement === fieldSearch;
-          const caret = [fieldSearch.selectionStart, fieldSearch.selectionEnd] as const;
-          const inside = el.contains(document.activeElement);
-          renderDetailInner();
-          if (focused) {
-            fieldSearch.focus();
-            fieldSearch.setSelectionRange(caret[0], caret[1]);
-          } else if (inside && !el.contains(document.activeElement)) {
-            // The focused field was redrawn: keep the keys (Ctrl+Z) in the editor.
-            detailEl.focus({ preventScroll: true });
-          }
-        };
-        // A live view of the selected object's model (units, items, doodads, destructables).
-        const preview = MODEL_FIELD[kind] || kind === "w3a" ? new ModelPreview(w3) : null;
-        // What the user chose to look at: a player colour, a replaceable texture (destructables), an ability's art field.
-        const picks = freshPicks();
-        const fieldValue = (o: Obj, id: string): string => { const f = kd?.fieldById.get(id); return f ? effective(o, f, 0) : ""; };
-        const abilityModel = (o: Obj) => abilityArt((id) => fieldValue(o, id), picks.art, picks.model);
-        /** The model the object shows (its first variation). */
-        const modelOf = (o: Obj): string | null => {
-          if (kind === "w3a") return abilityModel(o)?.path ?? null;
-          const mf = MODEL_FIELD[kind], f = kd?.fieldById.get(mf.model);
-          if (!f) return null;
-          const path = modelAt(effective(o, f, 0), picks.model);
-          if (!path) return null;
-          const vf = mf.variations ? kd!.fieldById.get(mf.variations) : undefined;
-          const variations = vf ? Number(effective(o, vf, 0)) || 1 : 1;
-          return variations > 1 ? `${path.replace(/\.(mdl|mdx)$/i, "")}0` : path;
-        };
-        /** The look it shows, for a model that holds several (Animprops). */
-        const looksOf = (o: Obj): string => {
-          const f = kind === "w3u" ? kd?.fieldById.get("uani") : undefined;
-          return f ? effective(o, f, 0) : "";
-        };
-        /** Shows the object's model with the colour and textures chosen. */
-        const showPreview = (o: Obj) => {
-          if (!preview) return;
-          syncPicks(picks, objectKey(o));
-          const num = (id: string) => { const v = fieldValue(o, id).trim(); return v === "" ? NaN : Number(v); };
-          preview.setTeamColor(previewTeam(picks.team, kind === "w3u" ? num("utco") : null));
-          const pick = picks.texture !== null ? { id: num("btxi") > 0 ? num("btxi") : picks.texture, path: REPLACEABLE[picks.texture] } : undefined;
-          preview.setReplaceable(kind === "w3b" ? previewTextures({ texId: num("btxi"), texFile: fieldValue(o, "btxf") }, pick) : {});
-          preview.show(modelOf(o), looksOf(o));
-        };
-        /** The preview's choices: player colour, a tree texture (destructables), an ability's art field. */
-        const previewControls = (o: Obj): HTMLElement => {
-          const team = h("select", { title: "Player colour of the team colour and glow textures", onchange: () => { picks.team = Number(team.value); showPreview(o); } },
-            ...TEAM_COLORS.map(([name], i) => h("option", { value: String(i) }, name))) as HTMLSelectElement;
-          team.value = String(previewTeam(picks.team, kind === "w3u" ? Number(fieldValue(o, "utco")) || 0 : null));
-          const out: HTMLElement[] = [team];
-          if (kind === "w3b") {
-            const tex = h("select", { title: "Replaceable texture of the model", onchange: () => { picks.texture = tex.value === "" ? null : Number(tex.value); showPreview(o); } },
-              h("option", { value: "" }, "Texture: the type's own"),
-              ...Object.entries(REPLACEABLE).map(([id, path]) => h("option", { value: id }, path.split("\\").pop()!.replace(/\.blp$/i, "")))) as HTMLSelectElement;
-            tex.value = picks.texture === null ? "" : String(picks.texture);
-            out.push(tex);
-          }
-          if (kind === "w3a") {
-            const shown = abilityModel(o);
-            const art = h("select", { title: "Which of the ability's models to show", onchange: () => { picks.art = art.value; picks.model = 0; showPreview(o); renderDetail(); } },
-              ...ABILITY_ART.map((a) => h("option", { value: a.id }, `${a.label}${abilityArt((id) => fieldValue(o, id), a.id)?.id === a.id ? "" : " (none)"}`))) as HTMLSelectElement;
-            art.value = shown?.id ?? picks.art ?? ABILITY_ART[0].id;
-            out.push(art);
-          }
-          // A model field holding a comma list: choose among its models (the first is the default).
-          const listed = modelList(kind === "w3a" ? fieldValue(o, abilityModel(o)?.id ?? "") : fieldValue(o, MODEL_FIELD[kind]?.model ?? ""));
-          if (listed.length > 1) {
-            const model = h("select", { title: "Which model of the list to show", onchange: () => { picks.model = Number(model.value); showPreview(o); } },
-              ...listed.map((p, i) => h("option", { value: String(i) }, `${i + 1}. ${p.split("\\").pop()}`))) as HTMLSelectElement;
-            model.value = String(Math.min(picks.model, listed.length - 1));
-            out.push(model);
-          }
-          return h("div.obj-preview-controls", {}, ...out);
-        };
-        /** Values of the shown object past the World Editor's range. */
-        let overCount = 0;
-        const renderDetailInner = () => {
-          // Edits can change names and the clean-up count in the list too.
-          dropStale();
-          renderList();
-          const scroll = detailEl.scrollTop;
-          if (!selected) {
-            detailEl.replaceChildren(h("div.muted", {}, kd ? `No ${kindInfo?.label.toLowerCase() ?? "objects"} yet — use "+ New".` : "No objects in this file."));
-            return;
-          }
-          if (selection.size > 1) {
-            renderMulti();
-            detailEl.scrollTop = scroll;
-            return;
-          }
-          const o = selected;
-          const sections: (HTMLElement | null)[] = [];
-          const known = new Set<Mod>();
-          if (kd) {
-            const levels = levelCount(o);
-            const q = fieldFilter.toLowerCase();
-            const byCategory = new Map<string, HTMLElement[]>();
-            overCount = 0;
-            for (const f of kd.fieldsFor(o.base)) {
-              for (const lv of fieldLevels(f, levels)) {
-                const found = findMod(o, f.id, lv);
-                if (found) known.add(found.m);
-                const over = overLimit(o, f, lv);
-                if (over) overCount++;
-                if (hiddenByToggles(modifiedOnly, outsideOnly, !!found, over)) continue;
-                if (!fieldMatches(q, f)) continue;
-                const rows = byCategory.get(f.category) ?? [];
-                rows.push(fieldRow(o, f, lv, f.repeat > 0 ? levels : 1));
-                byCategory.set(f.category, rows);
-              }
-            }
-            for (const [cat, rows] of byCategory) {
-              sections.push(h("section.obj-section", {},
-                h("h3", {}, cat),
-                h("table.obj-table", {},
-                  h("thead", {}, h("tr", {}, h("th", {}, "Field"), h("th", {}, "Lvl"), h("th", {}, "Value"), h("th", {}))),
-                  h("tbody", {}, ...rows)),
-              ));
-            }
-            if (!byCategory.size) sections.push(h("div.muted", {}, noFieldsText(outsideOnly, modifiedOnly)));
-          }
-          // Mods the field table didn't show: unknown fields, or levels beyond the level count.
-          const other = modLists(o).flatMap((l) => l.mods).filter((m) => !known.has(m));
-          sections.push(rawTable(o, other, kd ? "Other modifications" : "Modifications"));
-
-          // The model preview stands beside the fields, not floated into them: a float pushed the first table under
-          // it (a gap under its heading) and gave the tables beside it a narrower value column than those below.
-          const fields = h("div.obj-fields", {}, ...sections);
-          const parts: (HTMLElement | null)[] = [
-            h("div.obj-detail-header", {},
-              h("h2", {}, nameOf(o) || "(unnamed)"),
-              h("code", {}, o.id ? `${o.id} (based on ${o.base}${baseName(o) ? ` · ${stripColors(baseName(o))}` : ""})` : o.base),
-              campaignOf(o)
-                ? h("span.muted.obj-campaign-note", {}, isUntouched(o)
-                  ? `${o.id ? "A custom object" : "A change to a game object"} of the campaign (war3campaign.${kind}): changing a field gives this map its own override (only the changed fields); the campaign's stays.`
-                  : "Overrides the campaign's object in this map: the fields set here win, the others are the campaign's. The campaign's own stays.")
-                : isUntouched(o)
-                  ? h("span.muted.obj-standard-note", {}, "Standard object: changing a field adds it to this map.")
-                  : undefined,
-              campaignOf(o) && !isUntouched(o) ? h("button", { title: "Delete key also removes the selection", onclick: removeSelection }, "Remove override") : null,
-              !campaignOf(o) && !isUntouched(o) ? h("button", { title: "Delete key also removes the selection", onclick: removeSelection }, "Remove object") : null,
-              campaignOf(o) ? h("button.obj-edit-in-campaign", {
-                title: "Opens the campaign project (this map closes) and its Object Editor at this object: a change there reaches every chapter",
-                onclick: () => void w3.commands.execute("w3.objectEditor.openInCampaign", kind, o.id ?? o.base).catch(failed),
-              }, "Edit in the Campaign…") : null,
-            ),
-            conflictNote(o),
-            kd ? h("div.obj-detail-toolbar", {},
-              fieldSearch,
-              h("label", {}, h("input", { type: "checkbox", checked: modifiedOnly, onchange: (e: Event) => { modifiedOnly = (e.target as HTMLInputElement).checked; renderDetail(); } }), " Modified only"),
-              outsideToggle(`Outside limits${overCount ? ` (${overCount})` : ""}`),
-              LEVEL_FIELD[kind] ? h("span.muted", {}, levelsNote(levelCount(o))) : null,
-            ) : null,
-            preview && kd ? h("div.obj-detail-body", {}, h("div.obj-preview-box", {}, (showPreview(o), preview.el), previewControls(o)), fields) : fields,
-          ];
-          detailEl.replaceChildren(...parts.filter((p): p is HTMLElement => p !== null));
-          detailEl.scrollTop = scroll;
-        };
-
-        /** Fields every selected object has, with the level count they share. */
-        const commonFields = (objs: Obj[]) => {
-          return commonFieldRows(objs.map((o) => kd!.fieldsFor(o.base)), Math.min(...objs.map(levelCount)));
-        };
-        const ordered = () => orderedSelection(visible, selection);
-
-        /** Several objects: shared values on top, differing values below; edits apply to all. */
-        const renderMulti = () => {
-          const objs = ordered();
-          const header = h("div.obj-detail-header", {},
-            h("h2", {}, `${objs.length} objects selected`),
-            h("code.obj-multi-ids", { title: objs.map((o) => `${o.id || o.base} ${nameOf(o)}`).join("\n") }, objs.map((o) => o.id || o.base).join(", ")),
-            h("div.obj-toolbar-buttons", {},
-              kd ? h("button", { title: "Compare the selected objects side by side", onclick: () => showDiff(objs) }, "Diff") : null,
-              h("button", { title: "Delete key also removes the selection", onclick: removeSelection }, `Remove ${objs.length} objects`)));
-          if (!kd) {
-            detailEl.replaceChildren(header, h("div.muted", {}, "Editing several objects at once needs the game data. Select one object to edit its modifications."));
-            return;
-          }
-          const q = fieldFilter.toLowerCase();
-          const same = new Map<string, HTMLElement[]>(), diff = new Map<string, HTMLElement[]>();
-          let sameCount = 0, diffCount = 0;
-          for (const { f, level } of commonFields(objs)) {
-            if (!fieldMatches(q, f)) continue;
-            const values = objs.map((o) => effective(o, f, level));
-            const anyModified = objs.some((o) => findMod(o, f.id, level));
-            if (modifiedOnly && !anyModified) continue;
-            const over = objs.some((o) => overLimit(o, f, level));
-            if (outsideOnly && !over) continue;
-            const isSame = sharesValue(values);
-            const commit = (v: number | string) => { for (const o of objs) setValue(o, f, level, v); markDirty(objs); renderDetail(); };
-            const each = (change: (old: string) => number | string) => { for (const o of objs) setValue(o, f, level, change(effective(o, f, level))); markDirty(objs); renderDetail(); };
-            const row = h(multiRowClass(anyModified, over), {},
-              h("td", { title: `${f.category} · ${f.type}` }, h("span.obj-field-label", {}, f.label), h("code", {}, f.id)),
-              h("td.muted", {}, level ? String(level) : ""),
-              h("td", {}, withRange(valueEditor(f.valueType, f.type, isSame ? values[0] : "", !anyModified, commit, isSame ? undefined : values, each, f.id), f, objs, level)),
-              h("td", {}, anyModified
-                ? h("button.icon-button", { title: "Reset all selected to their inherited values", onclick: () => { for (const o of objs) resetValue(o, f, level); markDirty(objs); renderDetail(); } }, "↺")
-                : null));
-            const target = isSame ? same : diff;
-            if (isSame) sameCount++; else diffCount++;
-            target.set(f.category, [...(target.get(f.category) ?? []), row]);
-          }
-          const block = (key: string, title: string, hint: string, groups: Map<string, HTMLElement[]>) => {
-            const folded = foldedBlocks.has(key);
-            const toggle = () => {
-              if (folded) foldedBlocks.delete(key);
-              else foldedBlocks.add(key);
-              renderDetail();
-            };
-            return h("section.obj-multi-block", {},
-              h("h2.obj-multi-title", { title: folded ? "Click to expand" : "Click to collapse", onclick: toggle },
-                h("span.twistie", {}, folded ? "▸" : "▾"), title, h("small.muted", {}, hint)),
-              ...(folded ? [] : groups.size ? [...groups].map(([cat, rows]) => h("section.obj-section", {},
-                h("h3", {}, cat),
-                h("table.obj-table", {}, h("tbody", {}, ...rows)))) : [h("div.muted", {}, "None.")]));
-          };
-          detailEl.replaceChildren(
-            header,
-            h("div.obj-detail-toolbar", {},
-              fieldSearch,
-              h("label", {}, h("input", { type: "checkbox", checked: modifiedOnly, onchange: (e: Event) => { modifiedOnly = (e.target as HTMLInputElement).checked; renderDetail(); } }), " Modified in any"),
-              outsideToggle("Outside limits in any")),
-            block("same", `Same in all (${sameCount})`, " — editing changes every selected object", same),
-            block("different", `Different (${diffCount})`, " — a value entered here overrides all selected", diff),
-          );
-        };
-
-        /** Side-by-side table of the fields whose values differ. */
-        const showDiff = (objs: Obj[]) => {
-          const rows: HTMLElement[] = [];
-          for (const { f, level } of commonFields(objs)) {
-            const values = objs.map((o) => effective(o, f, level));
-            if (sharesValue(values)) continue;
-            rows.push(h("tr", {},
-              h("td.diff-field", { title: f.id }, f.label, level ? h("small.muted", {}, ` lvl ${level}`) : null),
-              ...objs.map((o, i) => {
-                const modified = !!findMod(o, f.id, level);
-                const text = stripColors(resolveStr(values[i]) ?? values[i]);
-                return h(`td${modified ? ".diff-modified" : ".diff-inherited"}`, { title: modified ? "modified" : "inherited" }, text || "—");
-              })));
-          }
-          const close = () => overlay.remove();
-          const overlay = h("div.picker-overlay", { tabindex: -1, onmousedown: (e: MouseEvent) => { if (e.target === overlay) close(); }, onkeydown: (e: KeyboardEvent) => { if (keyOf(e) === "Escape") close(); } },
-            h("div.picker.diff-dialog", {},
-              h("div.picker-header", {},
-                h("strong", {}, `Diff — ${objs.length} objects`),
-                h("span.muted", {}, `${rows.length} differing fields · gold = modified, grey = inherited`),
-                h("button.icon-button", { title: "Close (Esc)", onclick: close }, "×")),
-              h("div.diff-scroll", {},
-                rows.length
-                  ? h("table.diff-table", {},
-                      h("thead", {}, h("tr", {}, h("th", {}, "Field"), ...objs.map((o) => h("th", {}, h("code", {}, o.id || o.base), h("div", {}, nameOf(o)))))),
-                      h("tbody", {}, ...rows))
-                  : h("div.muted", {}, "All shared fields have the same values."))));
-          el.append(overlay);
-          overlay.focus();
-        };
-
+        /** The detail view (detail.ts). */
+        const detail = createDetail(st, { dropStale });
+        const renderDetail = () => detail.renderDetail();
         /** Asks for a game object; the selected object's base is offered first. */
         let waitingForData = false;
         const pickBase = async (placeholder: string): Promise<string | undefined> => {
@@ -1685,7 +961,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             }
             // The file may have got it while the game data loaded.
             kd ??= k;
-            reveal(id);
+            list.reveal(id);
             select(file.original.find((c) => c.base === id) ?? standardOf(id));
             status.textContent = `${k.names.get(id)} (${id}): game object, unchanged in this map — edits change it for this map.`;
             renderList();
@@ -1708,7 +984,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (!f) throw new Error(`${id} has no name field.`);
             const level = f.repeat > 0 ? 1 : 0;
             const ref = trigRef(findMod(o, f.id, level)?.m.value);
-            if (ref !== null) wts.set(ref, name); else setValue(o, f, level, name);
+            if (ref !== null) wts.set(ref, name); else setValue(st, o, f, level, name);
             select(o);
             markDirty([o]);
             renderList();
@@ -1884,7 +1160,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // The selected object, kept with the project's open tabs.
           viewState: () => ({ scroll: Math.round(listEl.scrollTop), ...(selected ? (file.custom.includes(selected) ? { custom: selected.id } : { original: selected.base }) : {}) }),
           dispose: () => {
-            closed = true; stopScroll(); listView.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); if (listKeyTarget === listKeys) listKeyTarget = null; preview?.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
+            closed = true; stopScroll(); list.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); if (listKeyTarget === listKeys) listKeyTarget = null; detail.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
             // Closed: the saved file is what there is again.
             if (liveData.get(doc.path)?.data === liveNow) { liveData.delete(doc.path); edits.fire(kind); }
           },
