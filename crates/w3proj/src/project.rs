@@ -973,16 +973,24 @@ map/triggers/** -text
 # The map's own images (minimap, preview) are small and regenerated: plain git.
 /map/war3map*.blp !filter !diff !merge
 /map/war3map*.tga !filter !diff !merge
+# W3Proj Studio's recorded model shadows (binary, large): Git LFS where it is installed.
+/.w3proj/derived-meshes.bin filter=lfs diff=lfs merge=lfs -text
 ";
 
 /// The lines `GITATTRIBUTES` got with the trigger folders (`crate::trigger_layout`).
 const GITATTRIBUTES_TRIGGERS: [&str; 2] = ["*.vjass diff\n", "# Trigger texts keep their own line endings, CRLF in one and LF in the next.\nmap/triggers/** -text\n"];
 
+/// The lines `GITATTRIBUTES` got with the record's models' file (`.w3proj/derived-meshes.bin`, written by the app:
+/// app/src/builtin/terrain-viewer/derivedmeshes.ts `MESHES_GIT_RULE`, which adds the same lines to a project that has
+/// another `.gitattributes`).
+const GITATTRIBUTES_MESHES: &str = "# W3Proj Studio's recorded model shadows (binary, large): Git LFS where it is installed.\n/.w3proj/derived-meshes.bin filter=lfs diff=lfs merge=lfs -text\n";
+
 /// Whether a project's `.gitattributes` is an earlier default (before the LFS rules, before the trigger folders'
-/// lines): replaced by the current one on the next sync (a changed file is left alone).
+/// lines, before the models' file): replaced by the current one on the next sync (a changed file is left alone).
 fn outdated_gitattributes(old: &[u8]) -> bool {
-    let v2 = GITATTRIBUTES_TRIGGERS.iter().fold(GITATTRIBUTES.to_string(), |s, l| s.replace(l, ""));
-    old == GITATTRIBUTES_V1.as_bytes() || old == v2.as_bytes()
+    let v3 = GITATTRIBUTES.replace(GITATTRIBUTES_MESHES, "");
+    let v2 = GITATTRIBUTES_TRIGGERS.iter().fold(v3.clone(), |s, l| s.replace(l, ""));
+    old == GITATTRIBUTES_V1.as_bytes() || old == v2.as_bytes() || old == v3.as_bytes()
 }
 
 /// The default `.gitattributes` before the LFS rules.
@@ -2233,6 +2241,19 @@ pub fn verify(map: &Path, codecs: &Registry, more_names: Option<&NameSource>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The default `.gitattributes` keeps the record's models' file in LFS; the default before it is replaced on a sync
+    /// (as the ones before), the current one and a file the user changed are not.
+    #[test]
+    fn the_default_gitattributes_keeps_the_models_file_in_lfs_and_replaces_the_one_before() {
+        assert!(GITATTRIBUTES.contains("/.w3proj/derived-meshes.bin filter=lfs diff=lfs merge=lfs -text\n"));
+        let before = GITATTRIBUTES.replace(GITATTRIBUTES_MESHES, "");
+        assert_ne!(before, GITATTRIBUTES);
+        assert!(outdated_gitattributes(before.as_bytes()), "the default before the models' file");
+        assert!(outdated_gitattributes(GITATTRIBUTES_V1.as_bytes()), "the first default");
+        assert!(!outdated_gitattributes(GITATTRIBUTES.as_bytes()), "the current default");
+        assert!(!outdated_gitattributes(format!("{before}*.psd filter=lfs\n").as_bytes()), "one the user changed");
+    }
     use crate::format::{decode, encode, load_definitions};
 
     fn w3i_bytes(version: u32, editor_version: u32) -> Vec<u8> {
