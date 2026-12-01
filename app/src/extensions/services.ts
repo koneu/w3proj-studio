@@ -24,7 +24,8 @@ export interface ObjectsService {
    *  object kinds ("w3u", "w3t", "w3b", "w3d", …) with a tab per kind,
    *  including the map's custom objects. Shown over `host`. */
   pick(host: HTMLElement, opts: { title: string; kinds: string[]; extra?: { id: string; name: string }[]; remember?: string; /** A turning 3D view of the highlighted object beside the list. */ preview?: boolean }): Promise<PickedObject | undefined>;
-  /** Icon of an object (custom ids use the map's own art, else their base's) as a data URL, or null. */
+  /** Icon of an object (custom ids use the map's own art, else their base's) as a URL for an <img> (an object URL,
+   *  revoked when another project opens), or null. */
   icon(kind: string, id: string): Promise<string | null>;
   /** Display name of an object id (custom objects: the map's name), searching `kinds` (default: all). */
   name(id: string, kinds?: string[]): Promise<string | undefined>;
@@ -37,7 +38,8 @@ export interface ObjectsService {
   pickSoundLabel(host: HTMLElement, opts: { title: string; current: string }): Promise<string | null>;
   /** The game's music (the labels of UI\\SoundInfo\\Music.slk) to choose from; null when cancelled. */
   pickMusic(host: HTMLElement, opts: { title: string; current: string }): Promise<string | null>;
-  /** An image of the map's imports or the game as a data URL, or null. */
+  /** An image of the map's imports or the game as a URL for an <img> (an object URL, revoked when another project
+   *  opens), or null. */
   image(path: string): Promise<string | null>;
   /** The object editor's control for a field holding object ids (one, or a comma list). */
   objectField(host: HTMLElement, opts: { kinds: string[]; list: boolean; current: string; onCommit: (value: string) => void }): HTMLElement;

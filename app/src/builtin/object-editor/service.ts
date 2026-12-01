@@ -13,11 +13,9 @@ import { gameSoundRows, mapSoundRows, pickChoice, pickFile, pickLabel } from "./
 import { pickObject } from "./picker";
 import { firstShownModel } from "./previewart";
 import { ModelPreview } from "../../lib/model/preview";
-import { decodeImage } from "../../lib/image/index.ts";
-import { levelFor } from "../../lib/model/gltexture";
 import { readWts, StringTable } from "../../lib/formats/wts";
 import { readMapDoc } from "../../lib/formats/mapdoc";
-import { readImportedFor } from "../../lib/imports";
+import { imageLoader } from "./imagecache";
 import { findCampaign, readCampaignObjects } from "../../lib/objects/campaign";
 import { isNotFoundError } from "../../lib/oserror";
 import { joinPath } from "../../lib/paths";
@@ -103,44 +101,10 @@ export async function campaignObjects(w3: W3Api, kind: string, root?: string): P
 }
 
 /** The side of a list icon in pixels: rows show them at 20 to 24, doubled on a dense screen. A Reforged icon is
- *  256 a side, and as a data URL of that size 100 KB that every row's picture decodes again. */
+ *  256 a side, 100 KB as a picture that every row would decode again. */
 export const LIST_ICON_SIZE = 64;
 
-/** Images (icons, textures) as data URLs: the map's imports first, then the game's files (cached). `maxSize`: the
- *  picture is made no larger than about this a side (its first mip level at least that tall, scaled down if the
- *  file has none that small). */
-export function imageLoader(w3: W3Api, maxSize?: number): (path: string) => Promise<string | null> {
-  const cache = new Map<string, Promise<string | null>>();
-  // Icons of a list fill in as they come: the reads someone waits on (a map opening) go first.
-  const background = { background: true, shared: true };
-  return (path: string) => {
-    const key = path.toLowerCase();
-    let p = cache.get(key);
-    if (!p) {
-      p = (async () => {
-        const project = w3.workspace.project();
-        // The map's import under its name on disk, whatever the case the field names (as the game finds it); in
-        // Reforged its Reforged version (_HD.w3mod\) first.
-        const own = project ? await readImportedFor(w3, path, w3.settings.get<string>("game.graphicsMode") ?? "hd").catch(() => null) : null;
-        const bytes = own ?? await w3.game.read(path, background);
-        const image = decodeImage(bytes, path), mip = image.mip(maxSize ? levelFor(image, maxSize) : 0);
-        const canvas = document.createElement("canvas");
-        canvas.width = mip.width;
-        canvas.height = mip.height;
-        canvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(mip.rgba), mip.width, mip.height), 0, 0);
-        if (!maxSize || mip.height <= maxSize * 2) return canvas.toDataURL();
-        // No small level in the file: scaled here.
-        const small = document.createElement("canvas");
-        small.height = maxSize;
-        small.width = Math.max(1, Math.round((mip.width * maxSize) / mip.height));
-        small.getContext("2d")!.drawImage(canvas, 0, 0, small.width, small.height);
-        return small.toDataURL();
-      })().catch(() => null);
-      cache.set(key, p);
-    }
-    return p;
-  };
-}
+export { imageLoader };
 
 export function iconLoader(w3: W3Api) {
   const load = imageLoader(w3, LIST_ICON_SIZE);
