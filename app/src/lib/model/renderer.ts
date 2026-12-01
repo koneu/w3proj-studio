@@ -116,8 +116,13 @@ export function sample(track: Track | undefined, clock: Clock, globalSeqs: numbe
 /** sample() for a layer's alpha and texture animation: where none of the track's keys lies in the sequence, the game
  *  shows the track's first key (DefendCaster's shockwave in "Nothing"), not the static value. */
 export function sampleHeld(track: Track | undefined, clock: Clock, globalSeqs: number[], fallback: number[]): number[] {
-  const v = sampleInto(track, clock, globalSeqs, fallback, []);
-  return v === fallback && track && track.times.length > 0 ? keyInto(track.values, track.size, 0, []) : v;
+  return sampleHeldInto(track, clock, globalSeqs, fallback, []);
+}
+
+/** sampleHeld() into `out`, as sampleInto() does. */
+export function sampleHeldInto(track: Track | undefined, clock: Clock, globalSeqs: number[], fallback: number[], out: number[]): number[] {
+  const v = sampleInto(track, clock, globalSeqs, fallback, out);
+  return v === fallback && track && track.times.length > 0 ? keyInto(track.values, track.size, 0, out) : v;
 }
 
 /** sample(), with the value written into `out` (made `size` long) instead of a new array: `out`, or
@@ -207,17 +212,26 @@ const IDENTITY3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 /** A layer's texture coordinate transform (column-major 3×3) at a moment: scaled and turned
  *  about the texture's centre, then moved; identity without an animation. */
 export function textureMatrix(anim: TextureAnim | undefined, clock: Clock, globalSeqs: number[]): Float32Array {
-  if (!anim) return IDENTITY3;
-  const [tx, ty] = sampleHeld(anim.translation, clock, globalSeqs, [0, 0, 0]);
-  const q = sampleHeld(anim.rotation, clock, globalSeqs, [0, 0, 0, 1]);
-  const [sx, sy] = sampleHeld(anim.scaling, clock, globalSeqs, [1, 1, 1]);
+  return anim ? textureMatrixInto(anim, clock, globalSeqs, new Float32Array(9)) : IDENTITY3;
+}
+
+/** textureMatrix() of an animation into `out` (all of it written). */
+function textureMatrixInto(anim: TextureAnim, clock: Clock, globalSeqs: number[], out: Float32Array): Float32Array {
+  const tr = sampleHeldInto(anim.translation, clock, globalSeqs, NO_MOVE, TEX_T);
+  const tx = tr[0], ty = tr[1];
+  const q = sampleHeldInto(anim.rotation, clock, globalSeqs, NO_TURN, TEX_R);
+  const sc = sampleHeldInto(anim.scaling, clock, globalSeqs, NO_SCALE, TEX_S);
+  const sx = sc[0], sy = sc[1];
   // Only the turn about Z applies to a 2D texture.
   const angle = 2 * Math.atan2(q[2], q[3]);
   const c = Math.cos(angle), s = Math.sin(angle);
   const ax = c * sx, ay = s * sx, bx = -s * sy, by = c * sy;
   // uv' = centre + R·S·(uv − centre) + t
-  return new Float32Array([ax, ay, 0, bx, by, 0, 0.5 + tx - (ax + bx) * 0.5, 0.5 + ty - (ay + by) * 0.5, 1]);
+  out[0] = ax; out[1] = ay; out[2] = 0; out[3] = bx; out[4] = by; out[5] = 0;
+  out[6] = 0.5 + tx - (ax + bx) * 0.5; out[7] = 0.5 + ty - (ay + by) * 0.5; out[8] = 1;
+  return out;
 }
+const TEX_T: number[] = [], TEX_R: number[] = [], TEX_S: number[] = [];
 
 /** Nodes parents first (cached per model). */
 const nodeOrders = new WeakMap<Model, number[]>();
@@ -239,21 +253,35 @@ const NO_MOVE = [0, 0, 0], NO_TURN = [0, 0, 0, 1], NO_SCALE = [1, 1, 1];
 
 /** Model-space matrix of every node (by object id) at a moment of an animation. */
 export function poseNodes(model: Model, clock: Clock): Mat4[] {
-  const world: Mat4[] = [];
+  return poseNodesInto(model, clock, []);
+}
+
+/** poseNodes() into `world`: the matrices already in it are written over (a pose made frame after frame makes no new
+ *  ones), the missing ones made. */
+export function poseNodesInto(model: Model, clock: Clock, world: Mat4[]): Mat4[] {
   // The samples go into the same three arrays node after node: mat4.node only reads them.
-  const T: number[] = [], R: number[] = [], S: number[] = [], pivot: Vec3 = [0, 0, 0];
+  const T = POSE_T, R = POSE_R, S = POSE_S, pivot = POSE_PIVOT;
+  // Which nodes this pose has made: a parent only counts once it has (a broken file's parent loop, or a parent posed
+  // after its child, finds last pose's matrix in `world`, which poseNodes never had).
+  if (posedStamp.length < model.nodes.length) posedStamp = new Uint32Array(Math.max(model.nodes.length, posedStamp.length * 2));
+  const stamp = ++poseStamp;
   for (const id of nodeOrder(model)) {
     const n = model.nodes[id];
     pivot[0] = model.pivots[id * 3] ?? 0; pivot[1] = model.pivots[id * 3 + 1] ?? 0; pivot[2] = model.pivots[id * 3 + 2] ?? 0;
     const t = sampleInto(n.translation, clock, model.globalSequences, NO_MOVE, T) as Vec3;
     const r = sampleInto(n.rotation, clock, model.globalSequences, NO_TURN, R);
     const s = sampleInto(n.scaling, clock, model.globalSequences, NO_SCALE, S) as Vec3;
-    const parent = n.parentId >= 0 ? world[n.parentId] : undefined;
-    // A child's own matrix is only a step on the way: it's made in a scratch matrix, and only the result is new.
-    world[id] = parent ? mat4.mul(parent, mat4.node(pivot, t, r, s, LOCAL)) : mat4.node(pivot, t, r, s);
+    const parent = n.parentId >= 0 && posedStamp[n.parentId] === stamp ? world[n.parentId] : undefined;
+    posedStamp[id] = stamp;
+    // A child's own matrix is only a step on the way: it's made in a scratch matrix.
+    const out = world[id] ?? (world[id] = new Float32Array(16));
+    if (parent) mat4.mul(parent, mat4.node(pivot, t, r, s, LOCAL), out); else mat4.node(pivot, t, r, s, out);
   }
   return world;
 }
+/** poseNodesInto's samples, node after node (nothing keeps them past the node's matrix). */
+const POSE_T: number[] = [], POSE_R: number[] = [], POSE_S: number[] = [], POSE_PIVOT: Vec3 = [0, 0, 0];
+let posedStamp = new Uint32Array(256), poseStamp = 0;
 /** poseNodes' scratch matrix for a child node's own transform. */
 const LOCAL = new Float32Array(16);
 
@@ -382,9 +410,10 @@ uniform mat3 uTexMatrix;
 // The layer's texture coordinate set (CoordId): 1 takes aUV2 (the geoset's second set, else its first).
 uniform float uCoord;
 uniform highp sampler2D uBones;
-// The start moments (phases) of the animation posed one after the other in uBones: x how many, y texels apart. An
-// instance names its phase in its world matrix's element [0][3], which a placement leaves 0 (see INSTANCE_BYTES).
-uniform ivec2 uPhases;
+// The start moments (phases) of the animation posed one after the other in uBones from texel uBoneBase on (the model's
+// range of the texture every model shares: BoneStore): x how many, y texels apart. An instance names its phase in its
+// world matrix's element [0][3], which a placement leaves 0 (see INSTANCE_BYTES).
+uniform ivec2 uPhases; uniform int uBoneBase;
 // Optional ground height map (R32F, one texel per terrain corner): cliff models
 // follow it. uHeightRect = world x/y of corner (0,0), corners per row/column.
 uniform highp sampler2D uHeight; uniform float uUseHeight; uniform vec4 uHeightRect; uniform float uCliffFoot;
@@ -419,7 +448,7 @@ void main() {
   mat4 placed = aWorld;
   int phase = max(int(placed[0][3] + 0.5), 0) % max(uPhases.x, 1);
   placed[0][3] = 0.0;
-  int at = phase * uPhases.y;
+  int at = uBoneBase + phase * uPhases.y;
   mat4 m = aWeights.x * bone(aBones.x, at) + aWeights.y * bone(aBones.y, at) + aWeights.z * bone(aBones.z, at) + aWeights.w * bone(aBones.w, at);
   if (aWeights.x + aWeights.y + aWeights.z + aWeights.w < 0.001) m = mat4(1.0);
   vNormal = mat3(placed) * mat3(m) * aNormal;
@@ -612,6 +641,58 @@ function boundsOfGeosets(model: Model): Pick<Extent, "min" | "max"> {
   return min[0] <= max[0] ? { min, max } : { min: [-50, -50, 0], max: [50, 50, 100] };
 }
 
+/** The (up to) four bones of every vertex of a geoset and their weights, as the shader takes them (aBones, aWeights):
+ *  HD skin weights, or a classic vertex group's bones, weighed alike. */
+function vertexBones(g: Model["geosets"][number]): { bones: Float32Array; weights: Float32Array } {
+  const n = g.positions.length / 3;
+  const bones = new Float32Array(n * 4), weights = new Float32Array(n * 4);
+  for (let v = 0; v < n; v++) {
+    if (g.skin) {
+      for (let k = 0; k < 4; k++) {
+        bones[v * 4 + k] = g.groups[g.skin[v * 8 + k]]?.[0] ?? 0;
+        weights[v * 4 + k] = g.skin[v * 8 + 4 + k] / 255;
+      }
+    } else {
+      const group = g.groups[g.vertexGroups[v]] ?? [];
+      const used = group.slice(0, 4);
+      used.forEach((id, k) => { bones[v * 4 + k] = id; weights[v * 4 + k] = 1 / used.length; });
+    }
+  }
+  return { bones, weights };
+}
+
+/** What a pick reads of a geoset (terrain-viewer meshpick rayMesh). */
+export type PickGeoset = Pick<Model["geosets"][number], "positions" | "faces" | "lod">;
+/** A model's geosets as a pose draws them (ModelGpu.posedMesh), and the box of their full-detail vertices (null: none). */
+export interface PosedMesh { geosets: readonly PickGeoset[]; box: { min: Vec3; max: Vec3 } | null }
+
+/** vertexBones per geoset, made when a pick first needs them. */
+const pickBones = new WeakMap<Model["geosets"][number], { bones: Float32Array; weights: Float32Array }>();
+
+/** A geoset's vertices moved by bone matrices as the shader moves them (VS main: the weighed sum of the vertex's bones'
+ *  matrices; none weighed: where it is), the matrices read from `data` (column-major, node id × 16 floats after `at`). */
+function skinnedPositions(g: Model["geosets"][number], data: Float32Array, at: number): Float32Array {
+  let skin = pickBones.get(g);
+  if (!skin) pickBones.set(g, (skin = vertexBones(g)));
+  const { bones, weights } = skin, p = g.positions, n = p.length / 3, out = new Float32Array(p.length);
+  for (let v = 0; v < n; v++) {
+    const x = p[v * 3], y = p[v * 3 + 1], z = p[v * 3 + 2];
+    const w0 = weights[v * 4], w1 = weights[v * 4 + 1], w2 = weights[v * 4 + 2], w3 = weights[v * 4 + 3];
+    if (w0 + w1 + w2 + w3 < 0.001) { out[v * 3] = x; out[v * 3 + 1] = y; out[v * 3 + 2] = z; continue; }
+    let ox = 0, oy = 0, oz = 0;
+    for (let j = 0; j < 4; j++) {
+      const w = weights[v * 4 + j];
+      if (w === 0) continue;
+      const o = at + bones[v * 4 + j] * 16;
+      ox += w * (data[o] * x + data[o + 4] * y + data[o + 8] * z + data[o + 12]);
+      oy += w * (data[o + 1] * x + data[o + 5] * y + data[o + 9] * z + data[o + 13]);
+      oz += w * (data[o + 2] * x + data[o + 6] * y + data[o + 10] * z + data[o + 14]);
+    }
+    out[v * 3] = ox; out[v * 3 + 1] = oy; out[v * 3 + 2] = oz;
+  }
+  return out;
+}
+
 /** How many moments of a sequence the phases past the first are blended from (ModelGpu.posePhases). */
 export const PHASE_BINS = 64;
 
@@ -629,7 +710,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the HD water's depth picture (6) and the sun's map (5). */
 const EDGE_UNIT = 7;
@@ -640,6 +721,123 @@ const GROUND_SHADOW_UNIT = 6;
  *  and for a layer that multiplies what's behind it the colour that changes nothing there (fogColorForBlend), since
  *  what's behind it is shaded already. */
 export const edgeColorForBlend = (filterMode: number) => fogColorForBlend(filterMode, [0, 0, 0]);
+
+/** sampleInto's fallback and result for one value at a time (pose: a layer's opacity, a geoset's colour; read at once). */
+const SAMPLE_FALLBACK: number[] = [0], SAMPLE_OUT: number[] = [];
+
+/** Uploads what the poses wrote into a bone store since its last upload (BoneStore.flush), timed into poseCost. */
+function flushStore(store: BoneStore) {
+  if (!store.pending) return;
+  const started = performance.now();
+  store.flush();
+  poseCost.uploadMs += performance.now() - started;
+  poseCost.uploads++;
+}
+
+/** Uploads the bones every model of the context posed since the last draw, now (the first draw does it anyway): so a
+ *  frame's poses are timed with the posing. */
+export function flushBones(gl: WebGL2RenderingContext) {
+  flushStore(shared(gl).bones);
+}
+
+/** Texels in a row of the bone texture (BoneStore); a matrix is 4 of them. */
+const BONE_ROW = 1024;
+
+/** Every model's bone matrices in one float texture per context (RGBA32F, BONE_ROW texels a row, a matrix 4 texels in
+ *  a row's order), each model in a range of texels of its own (alloc). Poses write into `data` and say which texels
+ *  they wrote (written); the first draw after them uploads all of those in one call (flush). So a frame's poses are one
+ *  upload, not one per model, and a model whose pose didn't change adds nothing to it. */
+export class BoneStore {
+  readonly texture: WebGLTexture;
+  data: Float32Array;
+  rows: number;
+  /** Free ranges of texels, [start, length], in order of start, none touching another. */
+  private gaps: [number, number][];
+  /** The texels written since the last upload: [lo, hi). */
+  private lo = Infinity;
+  private hi = 0;
+  /** Uploads made (flush's and the texture's growth): for tests. */
+  uploads = 0;
+
+  constructor(private readonly gl: WebGL2RenderingContext, rows = 4) {
+    this.rows = rows;
+    this.data = new Float32Array(rows * BONE_ROW * 4);
+    this.gaps = [[0, rows * BONE_ROW]];
+    this.texture = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_ROW, rows, 0, gl.RGBA, gl.FLOAT, this.data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  }
+
+  /** The start (texel) of a range of `texels` of its own, all zero (an unposed model draws as nothing, as with a texture
+   *  of its own). The texture grows when no gap is long enough. */
+  alloc(texels: number): number {
+    texels = Math.max(1, Math.ceil(texels));
+    for (;;) {
+      for (let i = 0; i < this.gaps.length; i++) {
+        const [start, length] = this.gaps[i];
+        if (length < texels) continue;
+        if (length === texels) this.gaps.splice(i, 1); else this.gaps[i] = [start + texels, length - texels];
+        this.data.fill(0, start * 4, (start + texels) * 4);
+        this.written(start, texels);
+        return start;
+      }
+      this.grow(texels);
+    }
+  }
+
+  /** Gives a range back (alloc's start and length). */
+  release(start: number, texels: number) {
+    texels = Math.max(1, Math.ceil(texels));
+    const gaps = this.gaps;
+    let i = 0;
+    while (i < gaps.length && gaps[i][0] < start) i++;
+    gaps.splice(i, 0, [start, texels]);
+    // Joined with the gap after it, then with the one before.
+    if (i + 1 < gaps.length && gaps[i][0] + gaps[i][1] === gaps[i + 1][0]) { gaps[i][1] += gaps[i + 1][1]; gaps.splice(i + 1, 1); }
+    if (i > 0 && gaps[i - 1][0] + gaps[i - 1][1] === gaps[i][0]) { gaps[i - 1][1] += gaps[i][1]; gaps.splice(i, 1); }
+  }
+
+  /** `texels` texels from `start` on were written in `data`: the next flush uploads them. */
+  written(start: number, texels: number) {
+    if (start < this.lo) this.lo = start;
+    if (start + texels > this.hi) this.hi = start + texels;
+  }
+
+  /** Whether texels are waiting for an upload. */
+  get pending(): boolean { return this.lo < this.hi; }
+
+  /** Uploads what was written since the last upload, in one call (the rows from the first texel written to the last). */
+  flush() {
+    if (this.lo >= this.hi) return;
+    const gl = this.gl, r0 = Math.floor(this.lo / BONE_ROW), r1 = Math.min(this.rows, Math.ceil(this.hi / BONE_ROW));
+    this.lo = Infinity; this.hi = 0;
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, BONE_ROW, r1 - r0, gl.RGBA, gl.FLOAT, this.data.subarray(r0 * BONE_ROW * 4, r1 * BONE_ROW * 4));
+    this.uploads++;
+  }
+
+  /** Room for `texels` more at the end at least: twice the rows, or more. The whole texture is made again (its data
+   *  uploaded with it). */
+  private grow(texels: number) {
+    const gl = this.gl, last = this.gaps.at(-1), end = this.rows * BONE_ROW;
+    // A gap that reaches the end grows into the new rows.
+    const needed = texels - (last && last[0] + last[1] === end ? last[1] : 0);
+    let rows = this.rows * 2;
+    while ((rows - this.rows) * BONE_ROW < needed) rows *= 2;
+    const data = new Float32Array(rows * BONE_ROW * 4);
+    data.set(this.data);
+    this.data = data;
+    if (last && last[0] + last[1] === end) last[1] += (rows - this.rows) * BONE_ROW;
+    else this.gaps.push([end, (rows - this.rows) * BONE_ROW]);
+    this.rows = rows;
+    this.lo = Infinity; this.hi = 0;
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_ROW, rows, 0, gl.RGBA, gl.FLOAT, data);
+    this.uploads++;
+  }
+}
 
 /** Resources shared by every model drawn into one context. */
 interface Shared {
@@ -657,6 +855,8 @@ interface Shared {
   noSun: WebGLTexture;
   /** The context was lost since these were made: they are gone, and are made again on the next use. */
   stale: boolean;
+  /** Every model's bone matrices. */
+  bones: BoneStore;
 }
 const sharedByContext = new WeakMap<WebGL2RenderingContext, Shared>();
 
@@ -698,6 +898,7 @@ function shared(gl: WebGL2RenderingContext): Shared {
       team: TEAM_COLORS.map(([, c]) => solid([...c, 255])),
       glow: TEAM_COLORS.map(([, c]) => glow(c)),
       noSun: depthTexture(gl, 1, new Uint16Array([65535]))!,
+      bones: new BoneStore(gl),
     };
     sharedByContext.set(gl, s);
     const made = s;
@@ -841,13 +1042,17 @@ export class ModelGpu {
   phase = 0;
   private sh: Shared;
   private geosets: GpuGeoset[] = [];
-  private boneTex: WebGLTexture;
-  /** The bone matrices of every phase posed, one after the other (`boneRows` texture rows of 1024 texels each). */
-  private boneData: Float32Array;
-  private boneRows: number;
-  /** How many phases the bone texture has room for, and how many the last pose filled (posePhases). */
+  /** Where the model's bone matrices are in the context's bone texture (BoneStore): every phase posed, one after the
+   *  other, from texel `boneBase` on, `boneStride` texels each (4 per node id). -1: none (disposed). */
+  private boneBase: number;
+  private readonly boneStride: number;
+  /** How many phases the model's range has room for, and how many the last pose filled (posePhases). */
   private phaseRoom = 1;
   private phasesPosed = 1;
+  /** The frames of the phases past the first at the last posePhases (NaN: not posed, or a phase no instance named). */
+  private phaseFrames: number[] = [];
+  /** The sequence (start, end) of the first phase at the last posePhases. */
+  private phaseSpan = [NaN, NaN];
   private nodeOrder: number[];
   /** The layers to draw at the last pose, with what the pose gives them: opacity (layer times geoset),
    *  colour (r, g, b), texture coordinate transform and texture. Every instance shares them. */
@@ -864,40 +1069,54 @@ export class ModelGpu {
     if (this.freed || !first) return;
     this.pose(first);
     if (clocks.length < 2 || this.posed.still) return;
-    const gl = this.gl, rows = this.boneRows, per = rows * 4096;
-    gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
+    const store = this.sh.bones, stride = this.boneStride;
     if (this.phaseRoom < clocks.length) {
-      const data = new Float32Array(per * clocks.length);
-      data.set(this.boneData.subarray(0, per));
-      this.boneData = data;
+      // A longer range of its own, the first phase taken along; the phases past it are posed below.
+      const base = store.alloc(stride * clocks.length);
+      store.data.copyWithin(base * 4, this.boneBase * 4, (this.boneBase + stride) * 4);
+      store.release(this.boneBase, stride * this.phaseRoom);
+      this.boneBase = base;
       this.phaseRoom = clocks.length;
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, rows * clocks.length, 0, gl.RGBA, gl.FLOAT, data);
+      this.phaseFrames = [];
     }
+    // A phase at the frame of the last time, in the same sequence, is as it was: its bones depend on nothing else (but
+    // with nodes on global sequences, which move by the clock's time: posed anew).
+    const sameSpan = this.phaseSpan[0] === first.seqStart && this.phaseSpan[1] === first.seqEnd && !this.globalMoves();
+    this.phaseSpan[0] = first.seqStart; this.phaseSpan[1] = first.seqEnd;
+    let lo = Infinity, hi = 0;
     for (let k = 1; k < clocks.length; k++) {
       const c = clocks[k];
-      if (!c) continue;
-      this.phaseBones(c, k * per);
+      if (!c) { this.phaseFrames[k] = NaN; continue; }
+      if (sameSpan && this.phaseFrames[k] === c.frame && c.seqStart === first.seqStart && c.seqEnd === first.seqEnd) continue;
+      this.phaseFrames[k] = c.frame;
+      this.phaseBones(c, (this.boneBase + k * stride) * 4);
+      lo = Math.min(lo, k); hi = k + 1;
     }
-    const upStart = performance.now();
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, rows, 1024, rows * (clocks.length - 1), gl.RGBA, gl.FLOAT, this.boneData.subarray(per, per * clocks.length));
-    poseCost.uploadMs += performance.now() - upStart;
-    poseCost.uploads++;
+    if (lo < hi) { store.written(this.boneBase + lo * stride, (hi - lo) * stride); this.bonesVersion++; }
     this.phasesPosed = clocks.length;
+  }
+
+  /** Whether a node moves by a global sequence: then a pose depends on more than the sequence's frame. */
+  private globalMoves(): boolean {
+    return (this.globalNodes ??= this.model.nodes.some((n) => n && [n.translation, n.rotation, n.scaling].some((t) => t && t.globalSeq >= 0 && t.times.length > 1)));
   }
 
   /** Poses of the sequence at PHASE_BINS moments evenly over it (bin b at seqStart + b × span / PHASE_BINS), each
    *  the node matrices in nodeOrder: made when first asked for, for the sequence of the last ask. */
   private bins: { start: number; end: number; poses: (Float32Array | undefined)[] } | null = null;
-  /** Whether a node moves by a global sequence: then a pose depends on more than the sequence's frame (no bins). */
+  /** Whether a node moves by a global sequence (globalMoves): then a pose depends on more than the sequence's frame (no
+   *  bins). */
   private globalNodes: boolean | null = null;
+  /** The node matrices of a phase posed exactly (phaseBones), made over each time. */
+  private phaseWorld: Mat4[] = [];
 
-  /** Writes a phase's bone matrices into boneData from `at` on: blended between the two bins around its frame. */
+  /** Writes a phase's bone matrices into the bone store's data from float `at` on: blended between the two bins around
+   *  its frame. */
   private phaseBones(c: Clock, at: number) {
-    const m = this.model, order = this.nodeOrder, span = c.seqEnd - c.seqStart;
-    this.globalNodes ??= m.nodes.some((n) => n && [n.translation, n.rotation, n.scaling].some((t) => t && t.globalSeq >= 0 && t.times.length > 1));
-    if (this.globalNodes || !(span > 0)) {
-      const world = poseNodes(m, c);
-      for (const id of order) this.boneData.set(world[id], at + id * 16);
+    const m = this.model, order = this.nodeOrder, span = c.seqEnd - c.seqStart, data = this.sh.bones.data;
+    if (this.globalMoves() || !(span > 0)) {
+      const world = poseNodesInto(m, c, this.phaseWorld);
+      for (const id of order) data.set(world[id], at + id * 16);
       return;
     }
     let bins = this.bins;
@@ -912,7 +1131,7 @@ export class ModelGpu {
       return p;
     };
     const pos = Math.min(Math.max(((c.frame - c.seqStart) / span) * PHASE_BINS, 0), PHASE_BINS), b0 = Math.floor(pos) % PHASE_BINS, f = pos - Math.floor(pos);
-    const a = bin(b0), b = f > 0 ? bin((b0 + 1) % PHASE_BINS) : a, out = this.boneData;
+    const a = bin(b0), b = f > 0 ? bin((b0 + 1) % PHASE_BINS) : a, out = data;
     for (let k = 0; k < order.length; k++) {
       const o = at + order[k] * 16, from = k * 16;
       for (let i = 0; i < 16; i++) out[o + i] = a[from + i] + (b[from + i] - a[from + i]) * f;
@@ -922,17 +1141,64 @@ export class ModelGpu {
   /** How many phases the last pose filled (posePhases): an instance naming one past them stands in the first. */
   get phases(): number { return this.phasesPosed; }
 
+  /** The model's range of the context's bone texture (BoneStore): its first texel, the texels per phase, and how many
+   *  phases it has room for. For tests. */
+  get boneRange(): { base: number; stride: number; room: number } { return { base: this.boneBase, stride: this.boneStride, room: this.phaseRoom }; }
+
+  /** Counts the changes to the model's bones (a pose or a phase posed anew): what posedGeosets made stays good until it changes. */
+  private bonesVersion = 0;
+  private posedCache: { version: number; byPhase: Map<number, PosedMesh | null> } = { version: -1, byPhase: new Map() };
+
+  /** The geosets with their vertices where the last pose draws them for an instance naming `phase` (INSTANCE_BYTES; one
+   *  past the phases posed wraps, as in the shader), the full-detail ones skinned by the bones, and the box of those:
+   *  what a click picks (terrain-viewer meshpick). Null when the model's own geosets are where it is drawn: never posed,
+   *  or a pose that moves no vertex (every bone where it stands). Made once per pose and phase. */
+  posedMesh(phase = 0): PosedMesh | null {
+    const m = this.model;
+    if (this.freed || this.fullPoses === 0) return null;
+    const k = (Math.max(Math.floor(phase + 0.5), 0) || 0) % Math.max(this.phasesPosed, 1);
+    const cache = this.posedCache;
+    if (cache.version !== this.bonesVersion) { cache.version = this.bonesVersion; cache.byPhase.clear(); }
+    let made = cache.byPhase.get(k);
+    if (made !== undefined) return made;
+    const data = this.sh.bones.data, at = (this.boneBase + k * this.boneStride) * 4;
+    // A pose in which every node's matrix is the identity draws the vertices as they are stored.
+    let moved = false;
+    for (const id of this.nodeOrder) {
+      const o = at + id * 16;
+      for (let i = 0; i < 16 && !moved; i++) if (data[o + i] !== (i % 5 === 0 ? 1 : 0)) moved = true;
+      if (moved) break;
+    }
+    made = null;
+    if (moved) {
+      const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+      const geosets = m.geosets.map((g): PickGeoset => {
+        if (g.lod !== 0) return g;
+        const positions = skinnedPositions(g, data, at);
+        for (let i = 0; i < positions.length; i++) {
+          const v = positions[i], c = i % 3;
+          if (v < min[c]) min[c] = v;
+          if (v > max[c]) max[c] = v;
+        }
+        return { positions, faces: g.faces, lod: g.lod };
+      });
+      made = { geosets, box: min[0] <= max[0] ? { min, max } : null };
+    }
+    cache.byPhase.set(k, made);
+    return made;
+  }
+
   /** The posed layers in the order their file modes give, and those of them that are blend layers. */
   private base: ModelGpu["draws"] = [];
   private blend2: ModelGpu["draws"] = [];
-  private poseSeq = 0;
-  private classCache: { pose: number; refs: (WebGLTexture | null)[]; list: ModelGpu["draws"] } | null = null;
+  /** The order classified() made last, and the blend layers' modes it was made for. */
+  private classCache: { modes: number[]; list: ModelGpu["draws"] } | null = null;
   private geoAlpha = new Map<number, number>();
   private geoColor = new Map<number, number[]>();
   private clock: Clock = { frame: 0, seqStart: 0, seqEnd: 0, time: 0 };
   /** The sequence (start, end) of the last full pose, whether nothing moves in it (see poseStill), and
    *  the version of `hidden` it was made with. */
-  private posed = { start: NaN, end: NaN, still: false, hidden: -1 };
+  private posed = { start: NaN, end: NaN, still: false, hidden: -1, frame: NaN, time: NaN };
   /** Full poses made (not counting those a still sequence skipped): for tests. */
   fullPoses = 0;
   /** Model-space matrix of every node (by object id) at the last pose; emitters follow them. */
@@ -948,14 +1214,8 @@ export class ModelGpu {
     // shapes in between) is a hole in the array, which spreads as undefined and makes the maximum NaN.
     let maxId = 0;
     model.nodes.forEach((n, i) => { if (n && i > maxId) maxId = i; });
-    const texels = (maxId + 1) * 4;
-    this.boneRows = Math.ceil(texels / 1024);
-    this.boneData = new Float32Array(1024 * this.boneRows * 4);
-    this.boneTex = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, this.boneRows, 0, gl.RGBA, gl.FLOAT, this.boneData);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    this.boneStride = (maxId + 1) * 4;
+    this.boneBase = this.sh.bones.alloc(this.boneStride);
 
     this.nodeOrder = nodeOrder(model);
 
@@ -984,19 +1244,7 @@ export class ModelGpu {
 
   private upload(g: Model["geosets"][number], geosetId: number): GpuGeoset {
     const gl = this.gl, n = g.positions.length / 3;
-    const bones = new Float32Array(n * 4), weights = new Float32Array(n * 4);
-    for (let v = 0; v < n; v++) {
-      if (g.skin) {
-        for (let k = 0; k < 4; k++) {
-          bones[v * 4 + k] = g.groups[g.skin[v * 8 + k]]?.[0] ?? 0;
-          weights[v * 4 + k] = g.skin[v * 8 + 4 + k] / 255;
-        }
-      } else {
-        const group = g.groups[g.vertexGroups[v]] ?? [];
-        const used = group.slice(0, 4);
-        used.forEach((id, k) => { bones[v * 4 + k] = id; weights[v * 4 + k] = 1 / used.length; });
-      }
-    }
+    const { bones, weights } = vertexBones(g);
     const prog = this.sh.prog;
     // By data: a geoset without a second UV set gives its first to both attributes, in one buffer.
     const buffers = new Map<Float32Array, WebGLBuffer>();
@@ -1069,18 +1317,20 @@ export class ModelGpu {
   /** Whether dispose() ran: a disposed model poses and draws nothing. */
   get disposed() { return this.freed; }
 
-  /** Deletes the bone texture and every vertex array and buffer this made (the wireframe's only if a wireframe was
-   *  drawn). Not the textures in `textures`: whoever made them owns them (the terrain's ObjectLoader shares them
-   *  between models). Safe to call twice, and after the context was lost (what was on it is gone already). */
+  /** Gives its range of the bone texture back and deletes every vertex array and buffer this made (the wireframe's only
+   *  if a wireframe was drawn). Not the textures in `textures`: whoever made them owns them (the terrain's ObjectLoader
+   *  shares them between models). Safe to call twice, and after the context was lost (what was on it is gone already). */
   dispose() {
     if (this.freed) return;
     this.freed = true;
+    this.sh.bones.release(this.boneBase, this.boneStride * this.phaseRoom);
     if (this.gl.isContextLost()) return;
-    this.gl.deleteTexture(this.boneTex);
     for (const g of this.geosets) g.free();
   }
 
-  /** Bone matrices and geoset animation state for a moment of an animation. */
+  /** Bone matrices and geoset animation state for a moment of an animation. Nothing is done again for the moment of
+   *  the last pose (or any moment of a sequence in which nothing moves) while the geosets shown stay the same; the
+   *  bones go to the GPU at the next draw (BoneStore.flush), with every other model's posed since. */
   pose(clock: Clock) {
     if (this.freed) return;
     const m = this.model;
@@ -1090,75 +1340,100 @@ export class ModelGpu {
     // (unless the geosets shown changed). The clock still moves on, for the particles that follow it.
     const p = this.posed, sameSpan = p.start === clock.seqStart && p.end === clock.seqEnd;
     if (!sameSpan) p.still = poseStill(m, clock.seqStart, clock.seqEnd);
-    if (p.still && sameSpan && p.hidden === this.hidden.version) return;
-    p.start = clock.seqStart; p.end = clock.seqEnd; p.hidden = this.hidden.version;
+    const sameHidden = p.hidden === this.hidden.version;
+    if (sameSpan && sameHidden && (p.still || (p.frame === clock.frame && p.time === clock.time))) return;
+    p.start = clock.seqStart; p.end = clock.seqEnd; p.hidden = this.hidden.version; p.frame = clock.frame; p.time = clock.time;
     this.fullPoses++;
-    const world = poseNodes(m, clock);
-    this.nodeWorld = world;
-    for (const id of this.nodeOrder) this.boneData.set(world[id], id * 16);
-    const gl = this.gl;
-    const upStart = performance.now();
-    gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, this.boneRows, gl.RGBA, gl.FLOAT, this.boneData.subarray(0, this.boneRows * 4096));
+    const world = poseNodesInto(m, clock, this.nodeWorld);
+    const store = this.sh.bones, data = store.data, at = this.boneBase * 4;
+    for (const id of this.nodeOrder) data.set(world[id], at + id * 16);
+    store.written(this.boneBase, this.boneStride);
+    this.bonesVersion++;
     const listStart = performance.now();
-    poseCost.uploadMs += listStart - upStart;
-    poseCost.uploads++;
+    if (!sameHidden || !this.layersMade) this.makeLayers();
 
-    this.geoAlpha.clear();
-    this.geoColor.clear();
+    const gs = m.globalSequences, one = SAMPLE_FALLBACK, out = SAMPLE_OUT;
     for (const ga of m.geosetAnims) {
-      this.geoAlpha.set(ga.geosetId, sample(ga.alphaTrack, clock, m.globalSequences, [ga.alpha])[0]);
+      one[0] = ga.alpha;
+      this.geoAlpha.set(ga.geosetId, sampleInto(ga.alphaTrack, clock, gs, one, out)[0]);
       // A colour track's keys are stored blue, green, red: the World Editor draws RuneArt's key (0, 0, 1) red, the lava
       // cracks' red, GCracks' (1, 0.85, 0) cyan (we-look-4). The static colour is red, green, blue as stored: a key
       // (1, 0, 0) is blue there and a static (1, 0, 0) red, AzsharaStatue's static (0.31, 0.78, 0.86) a teal pedestal,
-      // ShimmeringPortal's (0.47, 0, 0.99) a violet rim (we-specials-5, SD and HD). `sample` gives the static colour
+      // ShimmeringPortal's (0.47, 0, 0.99) a violet rim (we-specials-5, SD and HD). `sampleInto` gives the static colour
       // itself where no key falls in the sequence.
-      const c = sample(ga.colorTrack, clock, m.globalSequences, ga.color);
-      this.geoColor.set(ga.geosetId, c === ga.color ? [c[0], c[1], c[2]] : [c[2], c[1], c[0]]);
+      const c = sampleInto(ga.colorTrack, clock, gs, ga.color, out), color = this.geoColor.get(ga.geosetId)!;
+      if (c === ga.color) { color[0] = c[0]; color[1] = c[1]; color[2] = c[2]; } else { color[0] = c[2]; color[1] = c[1]; color[2] = c[0]; }
     }
+    // The layers' values at this moment, in place: their list stays (makeLayers).
+    for (const d of this.draws) {
+      const geoAlpha = this.geoAlpha.get(d.g.geosetId) ?? 1, layer = d.layer;
+      // A geoset its animation hides draws nothing (alpha 0 is never drawn).
+      if (geoAlpha <= 0.01) { d.alpha = 0; continue; }
+      one[0] = layer.alpha;
+      d.alpha = sampleHeldInto(layer.alphaTrack, clock, gs, one, out)[0] * geoAlpha;
+      if (layer.textureTrack) { one[0] = layer.textureIds[0]; d.texIndex = sampleInto(layer.textureTrack, clock, gs, one, out)[0]; }
+      const anim = m.textureAnims[layer.textureAnimId];
+      if (anim) textureMatrixInto(anim, clock, gs, d.texMatrix);
+    }
+    poseCost.listMs += performance.now() - listStart;
+  }
 
-    // Opaque layers first, then blended ones (by priority plane).
+  /** Whether the layers' list was made (makeLayers), and how many times it was: for tests. */
+  private layersMade = false;
+  layerLists = 0;
+
+  /** The list of layers to draw, made when the geosets shown change (the values in it are the pose's): every layer of
+   *  every geoset shown, in the file's order, those that are blend layers, and all of them opaque ones first (by
+   *  priority plane) as their file modes give. */
+  private makeLayers() {
+    const m = this.model;
+    this.layersMade = true;
+    this.layerLists++;
+    this.geoColor.clear();
+    for (const ga of m.geosetAnims) if (!this.geoColor.has(ga.geosetId)) this.geoColor.set(ga.geosetId, [1, 1, 1]);
     this.draws = [];
     for (const g of this.geosets) {
-      if (this.hidden.has(g.geosetId) || (this.geoAlpha.get(g.geosetId) ?? 1) <= 0.01) continue;
+      if (this.hidden.has(g.geosetId)) continue;
       const mat = m.materials[g.materialId];
       if (!mat) continue;
       const color = this.geoColor.get(g.geosetId) ?? [1, 1, 1];
       for (const layer of mat.layers) {
-        const alpha = sampleHeld(layer.alphaTrack, clock, m.globalSequences, [layer.alpha])[0] * (this.geoAlpha.get(g.geosetId) ?? 1);
-        const texIndex = layer.textureTrack ? sample(layer.textureTrack, clock, m.globalSequences, [layer.textureIds[0]])[0] : layer.textureIds[0];
-        const texMatrix = textureMatrix(m.textureAnims[layer.textureAnimId], clock, m.globalSequences);
-        this.draws.push({ g, layer, prio: mat.priorityPlane, blended: layer.filterMode >= 2, mode: layer.filterMode, alpha, texIndex, color, texMatrix });
+        const texMatrix = m.textureAnims[layer.textureAnimId] ? new Float32Array(9) : IDENTITY3;
+        this.draws.push({ g, layer, prio: mat.priorityPlane, blended: layer.filterMode >= 2, mode: layer.filterMode, alpha: 0, texIndex: layer.textureIds[0], color, texMatrix });
       }
     }
     this.blend2 = this.draws.filter((d) => d.layer.filterMode === 2);
     this.base = this.draws.slice().sort((a, b) => Number(a.blended) - Number(b.blended) || a.prio - b.prio);
-    this.poseSeq++;
     this.classCache = null;
-    poseCost.listMs += performance.now() - listStart;
   }
 
-  /** The posed layers with the filter mode each is drawn with, opaque ones first. A blend layer's class
-   *  depends on its texture, which arrives after the first pose (and a still model is posed once), so
-   *  it is checked at every draw, but only redone when a pose or one of those textures has changed. */
+  /** The posed layers with the filter mode each is drawn with, opaque ones first. A blend layer's class depends on its
+   *  opacity at the pose and on its texture, which arrives after the first pose (and a still model is posed once), so
+   *  it is worked out at every draw; the order is only made again when one of them changed class. */
   private classified() {
     if (!this.blend2.length) return this.base;
-    const c = this.classCache, refs = this.blend2.map((d) => this.textures[d.texIndex]);
-    if (c && c.pose === this.poseSeq && refs.every((t, i) => t === c.refs[i])) return c.list;
-    const m = this.model;
+    const m = this.model, c = this.classCache;
     // `base` has every blend layer as blended (its file mode): any drawn as opaque now needs its own order.
-    let changed = false;
-    for (const [i, d] of this.blend2.entries()) {
-      const tex = m.textures[d.texIndex];
-      const mode = effectiveFilterMode(2, d.alpha, !tex?.replaceableId && isOpaqueTexture(refs[i]));
+    let changed = false, same = c !== null;
+    for (let i = 0; i < this.blend2.length; i++) {
+      const d = this.blend2[i], tex = m.textures[d.texIndex];
+      const mode = effectiveFilterMode(2, d.alpha, !tex?.replaceableId && isOpaqueTexture(this.textures[d.texIndex]));
       if (mode !== 2) changed = true;
+      if (c && c.modes[i] !== mode) same = false;
       d.mode = mode;
       d.blended = mode >= 2;
     }
+    if (same && c) return c.list;
     const list = changed ? this.draws.slice().sort((a, b) => Number(a.blended) - Number(b.blended) || a.prio - b.prio) : this.base;
-    this.classCache = { pose: this.poseSeq, refs, list };
+    this.classCache = { modes: this.blend2.map((d) => d.mode), list };
+    this.layerSorts++;
     return list;
   }
+  /** How many times classified() put the layers in order: for tests. */
+  layerSorts = 0;
+
+  /** The layers as the next draw takes them (classified): for tests. */
+  get drawList(): readonly { layer: Layer; mode: number; alpha: number; texIndex: number }[] { return this.classified(); }
 
   /** Draws the posed model with a world transform. */
   draw(viewProj: Mat4, world: Mat4, opts: DrawOptions = {}) {
@@ -1187,9 +1462,12 @@ export class ModelGpu {
     setSunShadow(gl, (name) => (u as Record<string, WebGLUniformLocation | null>)[name], shadow ? null : opts.sun, sh.noSun);
     gl.uniformMatrix4fv(u.uViewProj, false, viewProj);
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
+    // The poses made since the last draw, every model's, go up in one upload.
+    flushStore(sh.bones);
+    gl.bindTexture(gl.TEXTURE_2D, sh.bones.texture);
     gl.uniform1i(u.uBones, 1);
-    gl.uniform2i(u.uPhases, this.phasesPosed, this.boneRows * 1024);
+    gl.uniform2i(u.uPhases, this.phasesPosed, this.boneStride);
+    gl.uniform1i(u.uBoneBase, this.boneBase);
     gl.uniform1i(u.uOrm, 2);
     gl.uniform1i(u.uEmissive, 4);
     const hm = opts.heightMap;
