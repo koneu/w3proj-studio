@@ -11,13 +11,12 @@ import { loadKind, nextFreeId, type FieldMeta, type KindData } from "../../lib/o
 import { pickBaseObject } from "./picker";
 import { campaignObjects, iconLoader, imageLoader, objectsService, stripColors } from "./service";
 import { findCampaign, readCampaignMisc } from "../../lib/objects/campaign";
-import { joinPath } from "../../lib/paths";
 import { soundPlayer } from "./filepicker";
 import { textCodec } from "../../lib/formats/codepage";
 import { prunedRecordOf, prunedTextsOf } from "../../lib/formats/prunedstrings";
-import { readWts, StringTable, writeWts, WtsCutError } from "../../lib/formats/wts";
-import { mergeChanged, sameObjects, type ObjectConflict } from "./merge";
-import { WtsSession, fileIsMissing, findPackedMap, mapFolderStop, isNotFoundError, recreatedMessage, attempt, runSave, type WtsSnapshot } from "./wtssession";
+import { readWts, StringTable } from "../../lib/formats/wts";
+import type { ObjectConflict } from "./merge";
+import { WtsSession, type WtsSnapshot } from "./wtssession";
 import { loadEditorTypes, type EditorType } from "./fields";
 import { KINDS, trigstrText } from "./shared";
 import { projectWithFiles, readMapDocStrict } from "../../lib/formats/mapdoc";
@@ -31,10 +30,11 @@ import { hasMods, keptStandard, modLists, objectKey, type Obj } from "./objectli
 import { findMod, OPT_INTS } from "./fieldtable";
 import { isCampaignFiles, registerObjectTools } from "./tools";
 import { campaignCounterpart, inheritedValue, removeEmptyOverrides, virtualOverride } from "./campaignoverride";
-import { isSkinField, listedPath, skinChanged, skinPathOf, skinWatches, skinWritable, splitSkin, withLists } from "./skin";
+import { listedPath, skinPathOf, skinWatches, withLists } from "./skin";
 import { FORMAT, type EditorState, type ObjectFile } from "./editorstate";
 import { createObjectList } from "./listrender";
 import { createDetail } from "./detail";
+import { createSaving } from "./editorsave";
 import { setValue } from "./fieldrows";
 
 /** Copied objects by kind, for the session: they paste into any open map. `along` is what they refer to
@@ -43,22 +43,6 @@ const clipboard: Record<string, { count: number; ready: Promise<{ objects: Obj[]
 /** What the terrain view was told about types, per project and set of types: the answer to the question
  *  and the ids it left in the map. A later paste of the same asks nothing while those are still there. */
 const answered = new Map<string, { renames: Map<string, string>; targets: Map<string, string> }>();
-
-/** The packed map to point at when war3map.wts had to be recreated (build output, else the newest
- *  checkpoint); null when there is none, or finding it takes more than a moment. */
-async function packedMapPath(w3: W3Api): Promise<string | null> {
-  const project = w3.workspace.project();
-  if (!project) return null;
-  const find = async () => {
-    const output = project.default_output;
-    // Not known whether the build output is there: no map is pointed at rather than perhaps the wrong one.
-    const exists = await w3.backend.invoke<boolean>("fs_exists", { path: output }).catch(() => null);
-    if (exists === null) return null;
-    const newest = exists ? null : await w3.commands.execute<string | null>("w3.checkpoints.newest").catch(() => null);
-    return findPackedMap(output, exists, newest);
-  };
-  return Promise.race([find(), new Promise<null>((r) => setTimeout(() => r(null), 1500))]);
-}
 
 /** An object data file without objects, in the version of the map's other object data (else
  *  Reforged's). */
@@ -278,8 +262,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (mainRead.format !== FORMAT) throw new Error(`unsupported format ${mainRead.format}`);
         const skinRead = await reads.skin;
         /** The two files as they are on disk (after the last save here): a save splits against them. */
-        let savedMain: EditFile | null = isNew ? null : withLists(structuredClone(mainRead) as unknown as EditFile);
-        let savedSkin: EditFile | null = skinRead && withLists(skinRead);
+        const savedMain: EditFile | null = isNew ? null : withLists(structuredClone(mainRead) as unknown as EditFile);
+        const savedSkin: EditFile | null = skinRead && withLists(skinRead);
         const file = mergeSkin(withLists(mainRead as unknown as EditFile), savedSkin, { addSkinOnly: true }) as unknown as ObjectFile;
         const kindInfo = KINDS.find((k) => k.ext === kind);
         const optInts = OPT_INTS.has(kind);
@@ -491,84 +475,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** Objects changed both here and outside, by objectKey: flagged until the user takes theirs or keeps theirs
          *  own (merge.ts). */
         const conflicts = new Map<string, ObjectConflict>();
-        /** Takes a change of the two files by another program into the edits here. False, nothing changed, when they
-         *  (or the strings) can't be taken in: the workbench then asks, as for any editor. */
-        const takeOutside = async (): Promise<boolean> => {
-          if (doc.readOnly || !savedMain) return false;
-          let main: EditFile, skin: EditFile | null;
-          try {
-            main = JSON.parse(await doc.readText()) as EditFile;
-            if (main.format !== FORMAT) return false;
-            withLists(main);
-            const read = skinPath === doc.path ? null : await readMapDocStrict<EditFile>(w3, skinPath);
-            skin = read && withLists(read);
-          } catch { return false; }
-          if (closed) return false;
-          const shown = (m: EditFile, sk: EditFile | null) => mergeSkin(m, sk, { addSkinOnly: true });
-          const base = shown(savedMain, savedSkin), theirs = shown(main, skin);
-          const changed = theirs.version !== file.version || !sameObjects(base, theirs);
-          if (changed && hasWts) {
-            const text = await readWts(w3.workspace, WTS).catch(() => null);
-            if (closed || text === null || !wts.rebase(text)) return false;
-          }
-          // What a save splits against is what is on disk now, also when only its writing changed.
-          [savedMain, savedSkin] = [main, skin];
-          if (!changed) return true;
-          const merged = mergeChanged(base, file as unknown as EditFile, theirs);
-          const keys = new Set([...selection].map(objectKey)), anchor = selected ? objectKey(selected) : null;
-          Object.assign(file, merged.file);
-          for (const key of [...untouched.keys()]) if (file.original.some((o) => o.base === key)) untouched.delete(key);
-          ledger.markSaved(ledger.pointOf(fileHead(), theirs.custom as Obj[], theirs.original as Obj[]));
-          // Flags from an earlier change stay while their object does.
-          for (const key of [...conflicts.keys()]) if (![...file.custom, ...file.original].some((o) => objectKey(o) === key)) conflicts.delete(key);
-          for (const c of merged.conflicts) conflicts.set(c.key, c);
-          reselect(keys, anchor);
-          // The steps before would take the outside change back with them.
-          ledger.reset();
-          doc.setDirty(isDirty());
-          renderDetail();
-          told();
-          const ids = (list: ObjectConflict[]) => list.map((c) => c.key.slice(2)).join(", ");
-          const both = merged.conflicts.filter((c) => !c.removedHere), gone = merged.conflicts.filter((c) => c.removedHere);
-          void w3.window.showInfo(`${doc.path.slice(4).replace(/\.json$/, "")} changed outside: read in${isDirty() ? ", your unsaved edits kept" : ""}. Undo starts again from here.${
-            both.length ? ` Changed on both sides, marked in the list: ${ids(both)}.` : ""}${gone.length ? ` Changed outside but removed here, so still removed: ${ids(gone)}.` : ""}`);
-          return true;
-        };
-        /** One at a time: the workbench's check for outside changes and a save can both ask. */
-        let merging: Promise<unknown> = Promise.resolve();
-        const mergeOutside = (): Promise<boolean> => {
-          const next = merging.then(takeOutside, takeOutside);
-          merging = next.catch(() => {});
-          return next;
-        };
-        const restoreBackup = async (data: string) => {
-          const kept = JSON.parse(data) as { file: ObjectFile; main: EditFile | null; skin: EditFile | null; strings: [number, string, string][] };
-          if (kept.file?.format !== FORMAT || !Array.isArray(kept.file.custom) || !Array.isArray(kept.file.original) || !Array.isArray(kept.strings)) throw new Error("the kept changes aren't this editor's");
-          const keys = new Set([...selection].map(objectKey)), anchor = selected ? objectKey(selected) : null;
-          // A file the editor made itself had nothing on disk to compare with.
-          if (kept.main) {
-            [savedMain, savedSkin] = [kept.main, kept.skin];
-            const base = mergeSkin(kept.main, kept.skin, { addSkinOnly: true }) as unknown as ObjectFile;
-            ledger.markSaved(ledger.pointOf(JSON.stringify({ ...base, custom: undefined, original: undefined }), base.custom, base.original));
-          }
-          Object.assign(file, kept.file);
-          for (const key of [...untouched.keys()]) if (file.original.some((o) => o.base === key)) untouched.delete(key);
-          // A string that also changed on disk since: the kept text is put back, and said.
-          const clash: number[] = [];
-          for (const [n, was, mine] of kept.strings) {
-            const now = wts.table.get(n);
-            if (now === undefined) continue;
-            if (now !== was && now !== mine) clash.push(n);
-            wts.set(n, mine);
-          }
-          reselect(keys, anchor);
-          markDirty();
-          renderDetail();
-          if (clash.length) void w3.window.showWarning(`${clash.length === 1 ? `String ${clash[0]}` : `Strings ${clash.join(", ")}`} of ${wtsName} changed on disk since the unsaved changes were kept: the kept text is back; saving writes it over theirs.`);
-          // Now what changed on disk since the snapshot comes in.
-          if (kept.main && !(await mergeOutside())) throw new Error("what changed on disk since can't be merged with the kept changes");
-        };
-
         /** The Gameplay Constants that limit fields (map first, else the game's); empty until read, and while the
          *  map's file can't be read (it may set any of them). */
         let gameplayLimits: GameplayLimits = {};
@@ -620,6 +526,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The list (listrender.ts). */
         const list = createObjectList(st, { itemMenu: (o, e) => itemMenu(o, e), cleanUpStandard: (which) => cleanUpStandard(which) });
         const renderList = () => list.renderList();
+        /** The files on disk: merges, the backup, the save (editorsave.ts). */
+        const saving = createSaving(st, { savedMain, savedSkin, skinPath, rawSkin: !!rawSkin, isNew, exists, untouched, fileHead, serialize, reselect, isDirty, told });
 
         /** Right click: on an object outside the selection, that object alone. */
         const itemMenu = (o: Obj, e: MouseEvent) => {
@@ -1041,121 +949,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         return {
           undo: () => step(-1),
           redo: () => step(1),
-          mergeOutside,
-          // The unsaved objects and strings, with the files' state they came from: restored, what changed on disk since
-          // is merged as any outside change is.
-          backup: () => (doc.readOnly ? null : JSON.stringify({ file: JSON.parse(serialize()), main: savedMain, skin: savedSkin, strings: hasWts ? wts.changes() : [] })),
+          mergeOutside: saving.mergeOutside,
+          backup: saving.backup,
           restoreMergesDisk: true,
-          restoreBackup,
-          async save() {
-            // What another program changed since is taken in first, so the save doesn't write over it.
-            await mergeOutside();
-            // Nothing is written into a vanished map folder: it would leave a lone file there.
-            const root = w3.workspace.project()?.root;
-            if (root) {
-              const stop = await mapFolderStop(() => w3.backend.invoke<boolean>("fs_exists", { path: joinPath(root, "map") }), { isNew, hasWts });
-              if (stop) {
-                w3.window.showError(stop);
-                return;
-              }
-            }
-            // A text with a `}` would be cut by the game: nothing is saved, before the object file is written.
-            const cuts = hasWts ? wts.table.cuts() : [];
-            if (cuts.length) throw new WtsCutError(cuts);
-            // A string another editor saved meanwhile that this one changed too: the user decides before anything is written.
-            let tookTheirs = false;
-            if (hasWts) {
-              const onDisk = await readWts(w3.workspace, WTS).catch(() => null);
-              const clash = onDisk === null ? [] : wts.collisions(onDisk);
-              if (onDisk !== null && clash.length) {
-                const which = clash.length === 1 ? `String ${clash[0]}` : `Strings ${clash.join(", ")}`;
-                const answer = await w3.window.showWarning(`${which} of ${wtsName} ${clash.length === 1 ? "was" : "were"} saved by another editor since this one read ${clash.length === 1 ? "it" : "them"}. Saving writes over ${clash.length === 1 ? "that text" : "those texts"} with what this editor has.`, "Overwrite", "Keep theirs");
-                if (answer === "Keep theirs") { wts.takeTheirs(onDisk, clash); tookTheirs = true; }
-                else if (answer !== "Overwrite") return; // dismissed: nothing is saved, the tab stays unsaved
-              }
-            }
-            // The backend encodes the JSON to binary (validating it) and returns
-            // it in canonical formatting, so diffs stay minimal.
-            let result: { shown: boolean; recreated: boolean } | undefined;
-            /** What the save splits off into the Skin file: its text when that changed, and the files split. */
-            let split: { main: EditFile; skin: EditFile | null; skinText: string | null } | null = null;
-            const fieldsKnown = kd ?? await loadKind(w3, kind).catch(() => null);
-            // What this save writes, taken with its text: an edit made while it runs stays unsaved.
-            let written = ledger.point();
-            await runSave({
-              serialize: () => { written = ledger.point(); return serialize(); },
-              // Both files are encoded (and so checked) before either is written.
-              canonicalize: async (text) => {
-                const parts = splitSkin(JSON.parse(text) as EditFile, savedMain, savedSkin, {
-                  toSkin: (field) => (fieldsKnown ? isSkinField(fieldsKnown.fieldById.get(field)) : undefined),
-                  // A file of another name has no Skin file: nothing goes to one.
-                  skinWritable: skinPath !== doc.path && skinWritable(file.version, rawSkin ? "raw" : savedSkin ? "json" : "none"),
-                });
-                let skinText: string | null = null;
-                if (skinChanged(savedSkin, parts.skin)) {
-                  if (rawSkin) throw new Error(`${skinPath.slice(4).replace(/\.json$/, "")} is kept raw in this project and holds fields of what was changed, so it can't be saved here.`);
-                  skinText = await w3.backend.invoke<string>("objects_canonicalize", { name: skinPath, text: JSON.stringify(parts.skin) });
-                }
-                split = { ...parts, skinText };
-                return w3.backend.invoke<string>("objects_canonicalize", { name: doc.path, text: JSON.stringify(parts.main) });
-              },
-              write: async (text) => {
-                const s = split!;
-                // The Skin file first: a field moving into it is never missing from both files on disk.
-                if (s.skinText !== null) {
-                  // Written by its project path: into another project opened meanwhile it must not go.
-                  if (w3.workspace.project()?.root !== root) throw new Error("Another project was opened meanwhile; nothing was saved.");
-                  const created = !w3.workspace.files().some((f) => f.path.toLowerCase() === skinPath.toLowerCase());
-                  await w3.workspace.writeText(skinPath, s.skinText);
-                  savedSkin = s.skin;
-                  if (created) await w3.workspace.refresh();
-                }
-                await doc.writeText(text);
-                savedMain = s.main;
-              },
-              afterWrite: async () => {
-                if (isNew && !exists()) await w3.workspace.refresh();
-                // Edited strings go to war3map.wts (war3campaign.wts), merged onto the file as it is now (other editors
-                // may have saved strings meanwhile; only changed blocks are rewritten).
-                if (!hasWts) return;
-                const outcome = await attempt(async () => {
-                  // Only a file that is really gone is recreated; any other failed read stops the save.
-                  const isMissing = async (error: unknown) => {
-                    if (!isNotFoundError(error)) return false;
-                    const refreshed = await w3.workspace.refresh().then(() => true, () => false);
-                    const paths = w3.workspace.files().map((f) => f.path.toLowerCase());
-                    return fileIsMissing({
-                      error,
-                      refreshed,
-                      listed: paths.includes(WTS.toLowerCase()),
-                      otherMapFiles: paths.some((p) => p.startsWith("map/") && p !== WTS.toLowerCase() && p !== doc.path.toLowerCase()),
-                    });
-                  };
-                  return wts.save(() => readWts(w3.workspace, WTS), (t) => writeWts(w3.workspace, WTS, t), isMissing);
-                });
-                if (!outcome.ok) {
-                  // The object file is written; saving again rewrites it unchanged and retries the strings.
-                  await w3.workspace.refresh().catch(() => {});
-                  w3.window.showError(`${wtsName}: strings not saved (${outcome.error instanceof Error ? outcome.error.message : outcome.error})`);
-                } else {
-                  result = outcome.value;
-                }
-              },
-              setSaved: () => { ledger.markSaved(written); doc.setDirty(isDirty()); },
-              followUps: async () => {
-                if (result?.recreated) {
-                  await w3.workspace.refresh().catch(() => {});
-                  void packedMapPath(w3).then((packed) => w3.window.showWarning(recreatedMessage(packed)));
-                }
-                // A text changed by the save (another editor's was kept) shows at once.
-                const renderNeeded = !!result?.shown || tookTheirs;
-                if (renderNeeded) {
-                  try { renderDetail(); } catch (e) { w3.window.showError(`Saved, but the detail view failed to redraw (${e})`); }
-                }
-                w3.views.refresh("w3.objects.kinds");
-              },
-            });
-          },
+          restoreBackup: saving.restoreBackup,
+          save: saving.save,
           focus: () => search.focus(),
           // The selected object, kept with the project's open tabs.
           viewState: () => ({ scroll: Math.round(listEl.scrollTop), ...(selected ? (file.custom.includes(selected) ? { custom: selected.id } : { original: selected.base }) : {}) }),
