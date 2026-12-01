@@ -4,9 +4,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { cameraOf, evalSource, isWeCamera, parseArgs, parseViewSize } from "./app-drive.mjs";
+import { cameraOf, evalSource, isWeCamera, parseArgs, parseViewSize, settingProblems } from "./app-drive.mjs";
 import { parseChord } from "./cdp.mjs";
+import { repoPath } from "../src/lib/testhelpers/testutil";
 
 /** As the page answers: the script's value, awaited. */
 const page = async (source) => await runInNewContext(source, { Promise, setTimeout });
@@ -84,4 +86,16 @@ test("arguments: options, repeatable --set (JSON or text), steps in order, and t
   assert.throws(() => parseArgs(["--set", "novalue"]), /KEY=JSON/);
   assert.throws(() => parseArgs(["--set", "=1"]), /KEY=JSON/);
   assert.throws(() => parseArgs(["--bogus"]), /unknown argument --bogus/);
+});
+
+test("--set: a key the app doesn't declare, or a value that doesn't fit, is named with the keys it looks like", () => {
+  // The terrain view's settings as the app declares them (its extension.json), as w3.settings.declared() lists them.
+  const terrain = JSON.parse(readFileSync(repoPath("app", "src", "builtin", "terrain-viewer", "extension.json"), "utf8"));
+  const declared = Object.keys(terrain.contributes.configuration.properties).map((key) => ({ key }));
+  const { opts } = parseArgs(["--set", "terrain.grid=false", "--set", "terrain.fog=true", "--set", "terrain.grid.default=\"none\""]);
+  assert.deepEqual(settingProblems(opts.settings, declared), ["--set terrain.grid: the app has no such setting (did you mean terrain.grid.default?)"]);
+  // Control: the declared keys pass.
+  assert.deepEqual(settingProblems({ "terrain.fog": true, "terrain.grid.default": "none" }, declared), []);
+  // A value the app's own check (w3.settings.issues) finds wrong, for a key given here only.
+  assert.deepEqual(settingProblems({ "terrain.fog": "yes" }, declared, [{ key: "terrain.fog", message: "expected a boolean" }, { key: "other", message: "x" }]), ["--set terrain.fog: expected a boolean"]);
 });
