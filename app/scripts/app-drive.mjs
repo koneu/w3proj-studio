@@ -13,7 +13,10 @@
 //                       runs with different --work folders can use one binary at once
 //   --game DIR          the game's folder (default: W3PROJ_GAME, .game-path, or the folder above the checkout)
 //   --work DIR          scratch folder (default: target/app-drive); projects are copied or unpacked into it
-//   --set KEY=JSON      a setting for this run (repeatable), e.g. --set terrain.grid=true
+//   --set KEY=JSON      a setting for this run (repeatable), written before the app starts, e.g. --set terrain.fog=true or
+//                       --set terrain.grid.default='"none"' (the grid a terrain view opens with; a view already open keeps
+//                       its grid: --command w3.terrain.cycleGrid changes it). A key the app doesn't declare, or a value
+//                       that doesn't fit, stops the run
 //   --strict            exit 1 if the page reported a problem
 //
 // Steps:
@@ -111,6 +114,25 @@ export function parseArgs(argv) {
   return { opts, steps };
 }
 
+/**
+ * What is wrong with the --set settings `given` ({ key: value }) against the app's declared settings (`declared`:
+ * w3.settings.declared(), and the values' issues: w3.settings.issues()): one line per key no setting has (with the
+ * declared keys it starts or ends like), and one per value that doesn't fit its declaration. The app takes any key and
+ * value without a word, so a wrong one did nothing in a run (`--set terrain.grid=false`: the setting is
+ * terrain.grid.default).
+ */
+export function settingProblems(given, declared, issues = []) {
+  const keys = new Set(declared.map((d) => d.key));
+  const out = [];
+  for (const key of Object.keys(given)) {
+    if (keys.has(key)) continue;
+    const like = [...keys].filter((k) => k.startsWith(key) || key.startsWith(k)).sort().slice(0, 5);
+    out.push(`--set ${key}: the app has no such setting${like.length ? ` (did you mean ${like.join(", ")}?)` : ""}`);
+  }
+  for (const i of issues) if (i.key in given) out.push(`--set ${i.key}: ${i.message}`);
+  return out;
+}
+
 const deg = (d) => (d * Math.PI) / 180;
 /** The game's default camera: 1650 from its target, angle of attack 304° (56° down), a 70° field of view
  *  across a 4:3 screen (the renderer's fov is vertical). */
@@ -184,6 +206,9 @@ async function main() {
   try {
     // The extensions activate on demand; commands and tools need them.
     await page.evaluate(`(async () => { const h = w3Workbench.host; await Promise.all(h.extensions.filter((e) => !e.disabled).map((e) => h.activate(e))); })()`);
+    // Every extension's settings are declared now: a --set the app doesn't know stops the run, before any step.
+    const wrong = settingProblems(opts.settings, await page.evaluate(`w3.settings.declared().map((d) => ({ key: d.key }))`), await page.evaluate(`w3.settings.issues("user")`));
+    if (wrong.length) throw new Error(wrong.join("\n"));
     // The terrain editor's handle (camera, view), as a tool group of another extension would get it.
     await page.evaluate(`(async () => {
       const s = await w3.services.get("w3.terrain");

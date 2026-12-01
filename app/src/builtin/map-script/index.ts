@@ -208,11 +208,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return text === null ? null : JSON.parse(text) as T;
   };
 
+  /** How many times followMelee wrote war3map.w3i.json (writeBody: a generated script's record takes the new file). */
+  let meleeWrites = 0;
   /** The Melee flag as the World Editor's save leaves it (lib/terrain/meleesave): set in `info`, the flags the script is
    *  made with, and written into war3map.w3i.json unless `look`. Off, or back on when Studio can tell every rule is met.
    *  Not written while Map Properties holds
    *  unsaved changes (it gets its turn when that's saved), nor into a w3i kept raw (left as it is, as the placing tools
-   *  do), nor into another project than `root` (the reads take a while). */
+   *  do), nor into another project than `root` (the reads take a while). Each write counts in `meleeWrites`. */
   const followMelee = async (info: { flags?: unknown }, look: boolean, root: string | undefined, reason?: string) => {
     if (typeof info.flags !== "number" && typeof info.flags !== "string") return;
     const flags = Number(info.flags);
@@ -230,7 +232,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     now.flags = melee.flags;
     const canonical = await w3.backend.invoke<string>("codec_canonicalize", { root, path: INFO_JSON, text: JSON.stringify(now) });
     if (w3.workspace.project()?.root !== root) return;
+    const prevTimer = timer, prevPending = pending;
     await w3.workspace.writeText(INFO_JSON, canonical);
+    // This write is a save of a script input (onDidSave): the run it schedules would make again the script being made
+    // from `info` now (or follow only this flag again), seconds of work for nothing; `w3proj rebuild` waited for it.
+    // Dropped only when nothing else was due: another save's run stays.
+    meleeWrites++;
+    if (prevPending === null && timer !== prevTimer && pending?.path === INFO_JSON) {
+      clearTimeout(timer);
+      pending = null;
+    }
     // Flag 0x4000 (Requires The Frozen Throne data) can change alone; only a changed Melee flag is told.
     if ((melee.flags ^ flags) & MELEE_MAP) {
       out.append(`${reason ? `${reason}: ` : ""}war3map.w3i: ${melee.flags & MELEE_MAP ? "a melee map again (it meets the World Editor's melee rules, whose save makes it one)"
@@ -515,10 +526,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // Taken before the generator reads anything: a file saved meanwhile shows as changed in the record.
         const sources = generated && root ? await w3.backend.invoke<Record<string, string>>("script_sources", { root }) : null;
         if (w3.workspace.project()?.root !== root) { out.append(`${reason}: not written: the project was changed meanwhile`); return false; }
+        const meleeBefore = meleeWrites;
         const { path, text, vjass, language, flags, deferred, printf, commonWarning } = await generate(false, undefined, { compile: opts.compile !== false, useCache: opts.useCache });
         const file = path.slice(4);
         // Generating can take a while: this script must not land in another project.
         if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
+        // The Melee flag written by this generate (followMelee, after `sources` was taken; its own save's run is dropped):
+        // the record takes the w3i as written, unless another save of it is due, whose run records again.
+        if (meleeWrites !== meleeBefore && generated && sources && root && pending?.path !== INFO_JSON) {
+          const fresh = await w3.backend.invoke<Record<string, string>>("script_sources", { root });
+          if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
+          const isInfo = (k: string) => /^war3map\.w3i(\.json)?$/i.test(k);
+          for (const k of Object.keys(sources)) if (isInfo(k) && !(k in fresh)) delete sources[k];
+          for (const [k, v] of Object.entries(fresh)) if (isInfo(k)) sources[k] = v;
+        }
         if (printf?.length) out.append(`${reason}: ${file}: ${printfIssuesText(printf)}`);
         if (commonWarning) out.append(`${reason}: ${file}: ${commonWarning}`);
         if (deferred) {

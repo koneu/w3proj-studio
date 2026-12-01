@@ -52,8 +52,18 @@ pub fn state(root: &str) -> CmdResult<State> {
 /// "script_sources": the files the map script is made from, as they are now, taken before the generator reads them: one
 /// written meanwhile shows as changed in the record. With subterrains closed the generator sees part of the map, and the
 /// record says so (`w3proj::derived::script_sources_open`).
+///
+/// Refused while a generated project has a script left in `map/` (`flatview::script_left_in_map`): the generator asks
+/// first, so it stops before it writes anything (the Melee flag, the destructables' flags), not at the script.
 pub fn sources(root: &str) -> CmdResult<BTreeMap<String, String>> {
-    derived::script_sources_open(Path::new(root)).map_err(err)
+    let project = Path::new(root);
+    let map_dir = project.join(w3proj::project::MAP_DIR);
+    if trigger_layout::script_mode_on_disk(&map_dir).map_err(err)? == Some(ScriptMode::Generated) {
+        if let Some(left) = crate::flatview::script_left_in_map(&map_dir)? {
+            return Err(format!("the map script isn't made: {}", crate::flatview::left_in_map_message(project, &left)));
+        }
+    }
+    derived::script_sources_open(project).map_err(err)
 }
 
 /// "script_record": records that the generated script in the store was made from `sources` (`sources`). Only for a
@@ -195,6 +205,48 @@ mod tests {
         fs::remove_dir_all(dir.join("map/triggers")).unwrap();
         assert!(set_mode(&root, "generated").unwrap_err().contains("stays a tracked file"));
         assert_eq!(state(&root).unwrap().mode, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// triggers.json says generated while a script is still in map/ (a pull or a merge left the tracked copy): that file
+    /// is the script for the file list and every read, the store's isn't listed beside it under either name, and
+    /// nothing writes the script (the generator's first question, `sources`, and any write are refused naming both
+    /// files), so neither is written over. Deleting the map/ file is the way out: the store's is answered again.
+    #[test]
+    fn a_script_left_in_map_is_the_script_and_isnt_written_over() {
+        let dir = mini("left");
+        let root = dir.to_string_lossy().into_owned();
+        let j = dir.join("map").join("war3map.j");
+        let lua = dir.join("map").join("war3map.lua");
+        let store = dir.join("build").join("derived");
+        set_mode(&root, "generated").unwrap();
+        let generated = fs::read(store.join("war3map.j")).unwrap();
+        // The tracked copy back in map/, edited, and the store's script under the other language's name too.
+        fs::write(&j, b"// mine\n").unwrap();
+        fs::write(store.join("war3map.lua"), b"-- stored").unwrap();
+        let (listed, _) = crate::walk_project(&dir, false).unwrap();
+        let scripts: Vec<_> = listed.iter().filter(|f| f.path.starts_with("map/war3map.")).filter(|f| f.path.ends_with(".j") || f.path.ends_with(".lua")).map(|f| (f.path.as_str(), f.is_virtual)).collect();
+        assert_eq!(scripts, [("map/war3map.j", false)], "the file in map/ is listed, as itself, and only it");
+        assert_eq!(crate::read_bytes(&j).unwrap(), b"// mine\n", "reads follow the list");
+        assert_eq!(crate::stat(&j).map(|s| s.size), Some(8));
+        assert!(!crate::exists(&lua).unwrap(), "the store's other script isn't answered beside it");
+        for target in [&j, &lua] {
+            let e = crate::write_bytes(target, b"// generated").unwrap_err();
+            assert!(e.contains("map/war3map.j") && e.contains("build/derived/war3map.") && e.contains("\"script\": \"kept\""), "{e}");
+        }
+        let e = sources(&root).unwrap_err();
+        assert!(e.contains("map/war3map.j") && e.contains("build/derived/"), "{e}");
+        assert_eq!(fs::read(&j).unwrap(), b"// mine\n", "the map/ script isn't written over");
+        assert_eq!(fs::read(store.join("war3map.j")).unwrap(), generated, "nor the store's");
+        assert!(!lua.exists());
+
+        // The way out: the map/ file deleted, the store's script is the script again.
+        crate::flatview::delete_view(&j).map(|handled| assert!(!handled, "a file of its own: the caller deletes it")).unwrap();
+        fs::remove_file(&j).unwrap();
+        assert_eq!(crate::read_bytes(&j).unwrap(), generated);
+        assert!(sources(&root).is_ok());
+        crate::write_bytes(&j, b"// generated").unwrap();
+        assert!(!j.exists() && fs::read(store.join("war3map.j")).unwrap() == b"// generated");
         let _ = fs::remove_dir_all(&dir);
     }
 }
