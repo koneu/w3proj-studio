@@ -145,8 +145,9 @@ export class WorkspaceService {
 
   async open(path: string) {
     const info = await invoke<ProjectInfo>("project_open", { path });
+    const gen = ++this.openGen;
     // Another project's list (or this one's from before) isn't this one's: none until it's read.
-    this.info = info;
+    this.info = this.numbered(info);
     this.listedRoot = null;
     this.setList([]);
     this.folderList = [];
@@ -162,7 +163,7 @@ export class WorkspaceService {
     const seen = new Set([recentKey(root)]);
     const others = this.settings.get<string[]>("recentProjects", []).filter((p) => !seen.has(recentKey(p)) && !!seen.add(recentKey(p)));
     await this.settings.set("recentProjects", [root, ...others].slice(0, 10));
-    this.tidying = this.tidyRecents(root, ++this.openGen);
+    this.tidying = this.tidyRecents(root, gen);
     this.onDidChange.fire();
     if (listFailed) throw listFailed;
   }
@@ -170,6 +171,11 @@ export class WorkspaceService {
   private tidying: Promise<void> = Promise.resolve();
   /** Counts the opens: a tidy that finishes after a later open is out of date and writes nothing. */
   private openGen = 0;
+  /** The project's facts read again keep the number of the open they belong to (`ProjectInfo.open`). */
+  private numbered(info: ProjectInfo): ProjectInfo {
+    info.open = this.openGen;
+    return info;
+  }
   /** Resolves when the recent list has been tidied after the last open(). */
   recentsTidied() {
     return this.tidying;
@@ -217,7 +223,7 @@ export class WorkspaceService {
     const folders = await invoke<string[]>("project_folders", { root });
     // Another project was opened meanwhile (or none): this list isn't its.
     if (this.info?.root !== root) return;
-    this.info = info;
+    this.info = this.numbered(info);
     this.folderList = folders;
     this.unreadableList = unreadable;
     this.setList(this.keepNoticed(list, listedBefore, ownBefore));
@@ -292,7 +298,8 @@ export class WorkspaceService {
     this.listedRoot = root;
     for (const [k, v] of ownBefore) if (this.ownWrites.get(k) === v) this.ownWrites.delete(k);
     if (changed.size || !baseline || unreadableChanged) {
-      this.info = await invoke<ProjectInfo>("project_open", { path: root });
+      const again = await invoke<ProjectInfo>("project_open", { path: root });
+      if (this.info?.root === root) this.info = this.numbered(again);
       this.onDidChange.fire();
     }
     return changed;

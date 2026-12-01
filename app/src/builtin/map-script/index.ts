@@ -736,12 +736,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** The project root last seen opened: `refresh()` and `externalChanges()` replace `ProjectInfo` with a new object for
    *  the same folder and must not re-run `opened()`. */
   let openRoot: string | null = null;
+  /** The number of that opening (`ProjectInfo.open`): the same folder opened again, an import over it, is a new one. */
+  let openNumber: number | undefined;
   /** The full startup chain of the latest project open, so w3.script.settle waits until refreshGenerated finishes. */
   let opening: Promise<void> = Promise.resolve();
   const opened = () => {
-    const root = w3.workspace.project()?.root ?? null;
-    if (root === openRoot) return;
+    const project = w3.workspace.project();
+    const root = project?.root ?? null;
+    if (root === openRoot && project?.open === openNumber) return;
     openRoot = root;
+    openNumber = project?.open;
     const gen = ++openGen;
     compiledCache = null;
     clearTimeout(timer);
