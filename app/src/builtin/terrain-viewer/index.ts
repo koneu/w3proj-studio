@@ -7749,8 +7749,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               if (removed?.length) void w3.window.showInfo(`Saving removed the ground tiles nothing uses: ${removed.join(", ")} (setting Remove Unused Tiles on Save). Undo takes it back.`);
             }
             // The lights of the doodads' models, which the doodads file gets as the World Editor's save gives them
-            // (upgradeDoodads): looked up here, before the files are taken without an await. A doodad placed meanwhile
-            // keeps its [] until the next save.
+            // (upgradeDoodads): looked up here, before the files are taken without an await. The live list is read again
+            // when the lookups end, so a doodad placed meanwhile is looked up too (doodadLightsOf).
             const dooLights = objectsTouched && dooFile && !partial ? await doodadLights(dooFile) : undefined;
             // Below, everything the save writes is taken in one go with no await, so the files agree with
             // each other and with the undo position. An edit made while they are written is not in them,

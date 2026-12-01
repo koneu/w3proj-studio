@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { readModel } from "../../lib/model/mdl";
 import type { Model } from "../../lib/model/mdx";
-import { lightBlocks } from "../../lib/terrain/dooversion";
+import { editorDooVersion, lightBlocks } from "../../lib/terrain/dooversion";
 import { placedText } from "../../lib/terrain/owner";
 import { startLocations } from "../../lib/terrain/startlocations";
 import { REQUIRES_TFT } from "../../lib/terrain/tftflag";
@@ -140,6 +140,32 @@ test("an AI tool's doodads edit writes version 13 with the models' lights, the s
     // A model that can't be read gives none: the next save tries again.
     for (const d of closed.list.filter((e) => e.id === "LOtr")) assert.deepEqual(d.extras, []);
   }
+});
+
+test("a doodad placed while the save's light lookup is pending gets its model's lights in that save", async () => {
+  const tree = await readModel(["Doodads/Tree.mdx"], readArt);
+  const want = lightBlocks(tree.lights);
+  const doodad = (variation: number) => ({ id: "ATtr", variation, position: [0, 0, 0], extras: [] }) as unknown as Entry;
+  // The editor's live list: the save looks its lights up while the user places another variation.
+  const list: Entry[] = [doodad(0)];
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const asked: number[] = [];
+  const pending = doodadLightsOf(list, skinOf, async (_s, v) => { asked.push(v); if (asked.length === 1) await held; return tree; });
+  await new Promise((r) => setImmediate(r));
+  const placed = doodad(1);
+  list.push(placed);
+  release();
+  const lights = await pending;
+  const doc = { version: 13, subversion: 11, doodads: list } as Record<string, unknown>;
+  editorDooVersion(doc, lights);
+  assert.deepEqual(list[0].extras, want);
+  assert.deepEqual(placed.extras, want, "the doodad placed during the lookup has its lights, not []");
+  assert.deepEqual(asked, [0, 1]);
+  // Without such a race nothing is looked up twice: one lookup per type and variation.
+  const once: number[] = [];
+  await doodadLightsOf([doodad(0), doodad(0), doodad(2)], skinOf, async (_s, v) => { once.push(v); return tree; });
+  assert.deepEqual(once, [0, 2]);
 });
 
 test("an AI tool's units edit gives the player without a start one, the units their ground and version 13, open or closed", async () => {
