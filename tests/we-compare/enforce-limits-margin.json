@@ -45,7 +45,7 @@
   },
   {
     "name": "limits-off-doodad-margin",
-    "description": "a Summer Tree Wall (LTlt, the Doodad palette's first row, 1410,184) placed in the margin (800,400) and at its far end (940,300) of edge-last-step.w3m, switch off. Studio: the map's tree selected, Select In Tool Palette, the Objects tab, the same clicks. Ignored: the new trees' variation and scale (both editors draw them at random). MATCH (2026-11-15): both placed, on the tree's grid (3584, 0 and 3968, 384), with the switch on too",
+    "description": "a Summer Tree Wall (LTlt, the Doodad palette's first row, 1410,184) placed in the margin (800,400) and at its far end (940,300) of edge-last-step.w3m, switch off. Studio: the map's tree selected, Select In Tool Palette, the Objects tab, the same clicks. Ignored: the new trees' variation and scale (both editors draw them at random). MATCH (2026-11-15): both placed, on the tree's grid (3584, 0 and 3968, 384), with the switch on too. Expected to differ in the new trees' creation numbers (doodads[2..3].trailer[0]): the map has 0 and 1, the editor gives one past them (2, 3), Studio's unpacked project is split (map/terrain/, one subterrain with idRange [10000, 19999], docs/terrain-subterrains-spec.md) and gives the lowest free number of that range (10000, 10001), on purpose",
     "input": { "map": "${REPO}/tests/fixtures/we-compare/edge-last-step.w3m" },
     "we": {
       "mode": "sd",
@@ -67,12 +67,12 @@
         { "eval": "const c = document.querySelector('.model-stage canvas'); c.focus(); for (const type of ['keydown', 'keyup']) c.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', bubbles: true })); await new Promise((r) => setTimeout(r, 300)); await w3.editors.saveAll();" }
       ]
     },
-    "compare": [{ "file": "war3map.doo", "as": "parsed", "ignore": ["doodads[2].variation", "doodads[3].variation", "doodads[2].scale", "doodads[3].scale"] }],
+    "compare": [{ "file": "war3map.doo", "as": "parsed", "ignore": ["doodads[2].variation", "doodads[3].variation", "doodads[2].scale", "doodads[3].scale"], "expect": "differs", "expectPaths": ["doodads[2].trailer[0]", "doodads[3].trailer[0]"] }],
     "limit": 40
   },
   {
     "name": "limits-on-doodad-margin",
-    "description": "limits-off-doodad-margin with Enforce Terrain Limits ticked first: the same trees. MATCH (2026-11-15)",
+    "description": "limits-off-doodad-margin with Enforce Terrain Limits ticked first: the same trees. MATCH (2026-11-15); the creation numbers differ as there (Studio's split layout's id range)",
     "input": { "map": "${REPO}/tests/fixtures/we-compare/edge-last-step.w3m" },
     "we": {
       "mode": "sd",
@@ -96,7 +96,7 @@
         { "eval": "const c = document.querySelector('.model-stage canvas'); c.focus(); for (const type of ['keydown', 'keyup']) c.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', bubbles: true })); await new Promise((r) => setTimeout(r, 300)); await w3.editors.saveAll();" }
       ]
     },
-    "compare": [{ "file": "war3map.doo", "as": "parsed", "ignore": ["doodads[2].variation", "doodads[3].variation", "doodads[2].scale", "doodads[3].scale"] }, { "file": "war3mapExtra.txt", "as": "bytes" }],
+    "compare": [{ "file": "war3map.doo", "as": "parsed", "ignore": ["doodads[2].variation", "doodads[3].variation", "doodads[2].scale", "doodads[3].scale"], "expect": "differs", "expectPaths": ["doodads[2].trailer[0]", "doodads[3].trailer[0]"] }, { "file": "war3mapExtra.txt", "as": "bytes" }],
     "limit": 40
   },
   {
