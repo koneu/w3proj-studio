@@ -8,7 +8,7 @@ import { FOG_FS, FOG_VS, setFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, noSunTexture, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
+import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { BAKED_SHADOW_TINT_GLSL, hdLight, hdModelLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
@@ -2061,7 +2061,7 @@ export class TerrainRenderer {
   /** CPU time of the frames drawn (ms, by performance.now): all of render, posing the placed models
    *  in it, the particles, and HD water's depth picture of the models in it (drawWaterDepth). For measuring (see
    *  TerrainEditorHandle.frameCost). */
-  readonly frameCost = { frames: 0, frameMs: 0, poseMs: 0, particleMs: 0, waterMs: 0 };
+  readonly frameCost = { frames: 0, frameMs: 0, poseMs: 0, particleMs: 0, waterMs: 0, uploadMs: 0, listMs: 0, uploads: 0, drawMs: 0 };
 
   render() {
     const started = performance.now();
@@ -2138,12 +2138,15 @@ export class TerrainRenderer {
       }
     }
     if (this.animate) {
-      const started = performance.now();
+      const started = performance.now(), up = poseCost.uploadMs, list = poseCost.listMs, uploads = poseCost.uploads;
       // Only what's in view moves: a model that only casts into it keeps the pose it was last seen in (a model never
       // posed yet is, so its shadow isn't missing), which saves half a millisecond on GoldRush's trees.
       this.poseAnimated(new Set([...gathered.map(([b]) => b), ...casting.filter(([b]) => b.gpu.fullPoses === 0).map(([b]) => b)]));
       this.lastAnimFrame = performance.now();
       this.frameCost.poseMs += this.lastAnimFrame - started;
+      this.frameCost.uploadMs += poseCost.uploadMs - up;
+      this.frameCost.listMs += poseCost.listMs - list;
+      this.frameCost.uploads += poseCost.uploads - uploads;
     }
     const sun = sunFit ? this.drawSunMap(sunFit, casting) : null;
     this.sunShadowState.drawn = !!sun;
@@ -2286,6 +2289,7 @@ export class TerrainRenderer {
     // for all its instances in view. Past the playable map they're shaded as the ground there, by the same texture.
     const edge = this.edgeShade(textured);
     const edges = new Map<EdgeShade["mode"], EdgeShade>();
+    const drawStarted = performance.now();
     for (const pass of ["opaque", "blended"] as const) {
       for (const [b, list, flat] of gathered) {
         const unitSlot = lightSlotOf(b.group) === "unit";
@@ -2299,6 +2303,7 @@ export class TerrainRenderer {
           groundShadow: b.followGround && textured ? under : null, cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0 });
       }
     }
+    this.frameCost.drawMs += performance.now() - drawStarted;
     if (this.showEffects || this.showWeather) {
       const started = performance.now();
       this.drawParticles(viewProj, this.eye(), fog);

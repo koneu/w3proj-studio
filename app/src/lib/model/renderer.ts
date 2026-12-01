@@ -817,6 +817,11 @@ export class VersionedSet<T> extends Set<T> {
   clear() { if (this.size) this.version++; super.clear(); }
 }
 
+/** CPU time (ms, by performance.now) the poses spent uploading bones and making their layers' draw list, and how many
+ *  bone uploads they made, summed over every model since the counter was last reset: for measuring a frame's parts
+ *  (the terrain view's frameCost). */
+export const poseCost = { uploadMs: 0, listMs: 0, uploads: 0 };
+
 /** One model's GPU resources in a WebGL2 context: pose it for a moment of an
  *  animation, then draw it any number of times. */
 export class ModelGpu {
@@ -873,7 +878,10 @@ export class ModelGpu {
       if (!c) continue;
       this.phaseBones(c, k * per);
     }
+    const upStart = performance.now();
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, rows, 1024, rows * (clocks.length - 1), gl.RGBA, gl.FLOAT, this.boneData.subarray(per, per * clocks.length));
+    poseCost.uploadMs += performance.now() - upStart;
+    poseCost.uploads++;
     this.phasesPosed = clocks.length;
   }
 
@@ -1089,8 +1097,12 @@ export class ModelGpu {
     this.nodeWorld = world;
     for (const id of this.nodeOrder) this.boneData.set(world[id], id * 16);
     const gl = this.gl;
+    const upStart = performance.now();
     gl.bindTexture(gl.TEXTURE_2D, this.boneTex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, this.boneRows, gl.RGBA, gl.FLOAT, this.boneData.subarray(0, this.boneRows * 4096));
+    const listStart = performance.now();
+    poseCost.uploadMs += listStart - upStart;
+    poseCost.uploads++;
 
     this.geoAlpha.clear();
     this.geoColor.clear();
@@ -1123,6 +1135,7 @@ export class ModelGpu {
     this.base = this.draws.slice().sort((a, b) => Number(a.blended) - Number(b.blended) || a.prio - b.prio);
     this.poseSeq++;
     this.classCache = null;
+    poseCost.listMs += performance.now() - listStart;
   }
 
   /** The posed layers with the filter mode each is drawn with, opaque ones first. A blend layer's class
