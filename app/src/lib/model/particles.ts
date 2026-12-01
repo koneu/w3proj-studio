@@ -61,6 +61,13 @@ const mul = (a: Mat4, b: Mat4): Mat4 => {
   return o;
 };
 
+/** Moves a particle on for `t` seconds under `gravity` (exactly: the same however the time is cut into steps). */
+function fly(p: Particle, gravity: number, t: number) {
+  p.x += p.vx * t; p.y += p.vy * t;
+  p.z += p.vz * t - 0.5 * gravity * t * t;
+  p.vz -= gravity * t;
+}
+
 /** The particles of one placed model. Step it with the model's pose, then hand it to a ParticleRenderer. */
 export class ParticleInstance {
   readonly emitters: EmitterState[];
@@ -89,8 +96,7 @@ export class ParticleInstance {
       for (const p of s.particles) {
         p.age += dt;
         if (p.age >= e.lifespan) continue;
-        p.vz -= gravity * dt;
-        p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+        fly(p, gravity, dt);
         s.particles[keep++] = p;
       }
       s.particles.length = keep;
@@ -108,11 +114,16 @@ export class ParticleInstance {
             if (k > s.lastFrame && k <= clock.frame && k >= clock.seqStart && k <= clock.seqEnd) spawn += t.values[i];
           }
         }
-      } else if (visible) {
+      }
+      // When in the step each of them came out (seconds before its end): the emission is steady, not a burst per step,
+      // so stepping 30 times a second gives what 60 do.
+      const carried = s.carry;
+      if (!e.squirt && visible) {
         s.carry += rate * dt;
         spawn = Math.floor(s.carry);
         s.carry -= spawn;
       }
+      const ageAt = (i: number) => (e.squirt || !(rate > 0) ? 0 : Math.min(dt, Math.max(0, dt - (i + 1 - carried) / rate)));
       s.lastFrame = clock.frame;
       if (!visible || spawn <= 0 || !node) continue;
 
@@ -132,7 +143,10 @@ export class ParticleInstance {
         const [x, y, z] = transformPoint(toWorld, lx, ly, lz);
         const d = transformDir(toWorld, Math.sin(polar) * Math.cos(azimuth), Math.sin(polar) * Math.sin(azimuth), Math.cos(polar));
         const dl = Math.hypot(d[0], d[1], d[2]) || 1;
-        s.particles.push({ x, y, z, vx: (d[0] / dl) * sp, vy: (d[1] / dl) * sp, vz: (d[2] / dl) * sp, age: 0 });
+        const p = { x, y, z, vx: (d[0] / dl) * sp, vy: (d[1] / dl) * sp, vz: (d[2] / dl) * sp, age: ageAt(i) };
+        // Out since then: it has flown so far already.
+        if (p.age > 0) fly(p, gravity, p.age);
+        if (p.age < e.lifespan) s.particles.push(p);
       }
     }
   }

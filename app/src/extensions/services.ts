@@ -275,9 +275,13 @@ export interface TerrainEditorHandle {
    *  keeps the view's. */
   lookThroughClip(c: Partial<import("../lib/terrain/cameras").ViewClip>): void;
   /** CPU time of the frames drawn since the last call (ms, by performance.now): the whole frame, posing
-   *  the placed models in it, the particles, and HD water's depth picture of the models in it. For measuring
+   *  the placed models in it (of that: uploading their bones, making their layers' draw lists, and how many bone
+   *  uploads), drawing them, the particles, and HD water's depth picture of the models in it. For measuring
    *  (app-drive's --frame-cost). */
-  frameCost(): { frames: number; frameMs: number; poseMs: number; particleMs: number; waterMs: number };
+  frameCost(): { frames: number; frameMs: number; poseMs: number; particleMs: number; waterMs: number; uploadMs: number; listMs: number; uploads: number; drawMs: number };
+  /** Poses the placed objects at this moment of their animation (ms from its start) instead of the running one, so
+   *  pictures taken at different times match; null lets it run again. For measuring and comparing pictures. */
+  holdAnimation(ms: number | null): void;
   /** The last frame's real shadows (HD): whether they were cast, how big a texel of the sun's shadow map was on the
    *  ground (world units), and how many objects cast into it. For tests and measuring. */
   sunShadows(): { drawn: boolean; texel: number; casters: number };

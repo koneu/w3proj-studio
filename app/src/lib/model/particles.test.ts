@@ -45,9 +45,33 @@ test("particles start at the pivot, fly along +Z at their speed and fall with gr
   assert.deepEqual([first.x, first.y, first.z], [0, 0, 100]);
   assert.equal(first.vz, 100);
   const falling = run(model({ emissionRate: 1, lifespan: 10, gravity: 50 }), 3, 1).emitters[0].particles[0];
-  // Spawned in the first step, then two steps of 1 s: v = 100 - 2·50, z = 100 + 50 + 0.
+  // Spawned at the end of the first step, then 2 s of flight: v = 100 - 2·50, z = 100 + 100·2 - ½·50·2².
   assert.equal(falling.vz, 0);
-  assert.equal(falling.z, 150);
+  assert.equal(falling.z, 200);
+});
+
+/** A random stream that is the same every run (a linear congruential generator). */
+const seeded = (seed: number) => () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+
+test("stepped half as often, the particles are the same: steady emission and exact flight (frames at 30 a second)", () => {
+  // A fire: slow, spread, no gravity; a waterfall: fast, along a line, falling. Rates and steps exact in binary (64
+  // and 32 steps a second stand for 60 and 30).
+  const fire = model({ speed: 60, variation: 0.3, latitude: 20, width: 40, length: 40, emissionRate: 40, lifespan: 1.5 });
+  const fall = model({ speed: 400, variation: 0.1, latitude: 5, width: 200, emissionRate: 96, lifespan: 2, gravity: 600 });
+  for (const [name, m] of [["fire", fire], ["waterfall", fall]] as const) {
+    const at = (steps: number) => {
+      const p = new ParticleInstance(m, seeded(7));
+      const nodes = poseNodes(m, clock);
+      for (let i = 0; i < steps * 3; i++) p.step(1 / steps, clock, nodes, mat4.identity());
+      return p.emitters[0].particles;
+    };
+    const often = at(64), half = at(32);
+    assert.ok(often.length > 50, `${name}: a stream of ${often.length}`);
+    assert.equal(half.length, often.length, `${name}: as many particles`);
+    let worst = 0;
+    often.forEach((p, i) => { const q = half[i]; worst = Math.max(worst, Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), Math.abs(p.age - q.age)); });
+    assert.ok(worst < 1e-6, `${name}: each particle where the other stepping has it (${worst} apart at most)`);
+  }
 });
 
 test("visibility off stops emission; squirt emits a burst only when passing a key", () => {

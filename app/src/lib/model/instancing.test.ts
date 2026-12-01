@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ModelGpu, PHASE_BINS, poseNodes, type Clock, type InstanceRuns } from "./renderer";
+import { flushBones, ModelGpu, PHASE_BINS, poseNodes, type Clock, type InstanceRuns } from "./renderer";
 
 /** A WebGL2 context that does nothing and counts the calls made to it, by name, with their arguments. */
 function countingGl() {
@@ -80,37 +80,55 @@ function turning(still = false) {
 }
 const at = (frame: number): Clock => ({ frame, seqStart: 0, seqEnd: 1000, time: frame });
 
-test("posePhases poses each phase into its own rows of the bone texture, and the draw says how many and how far apart", () => {
+/** The bone texture's upload since call `from` (BoneStore.flush: one texSubImage2D), and node 0's matrix of a model's
+ *  phase in it. */
+function uploaded(calls: { name: string; args: unknown[] }[], from: number) {
+  const ups = calls.slice(from).filter((c) => c.name === "texSubImage2D");
+  const last = ups.at(-1);
+  const row = (last?.args[3] as number) ?? 0, data = last?.args[8] as Float32Array | undefined;
+  return {
+    count: ups.length,
+    rows: (last?.args[5] as number) ?? 0,
+    node0: (gpu: ModelGpu, phase: number) => {
+      const { base, stride } = gpu.boneRange, o = (base + phase * stride - row * 1024) * 4;
+      return [...data!.subarray(o, o + 16)];
+    },
+  };
+}
+
+test("posePhases poses each phase into its own part of the model's range of the bone texture, and the draw says how many and how far apart", () => {
   const { gl, named, calls } = countingGl();
   const m = turning();
   const gpu = new ModelGpu(gl, m);
   const from = calls.length;
   gpu.posePhases([at(0), at(250), null, at(750)]);
-  const after = calls.slice(from);
-  // Room for four phases of one row each (one node: 4 texels), made once.
-  const made = after.filter((c) => c.name === "texImage2D");
-  assert.deepEqual(made.map((c) => c.args[4]), [4], "the texture grows to four phases' rows");
-  const ups = after.filter((c) => c.name === "texSubImage2D");
-  assert.deepEqual(ups.map((c) => [c.args[3], c.args[5]]), [[0, 1], [1, 3]], "the first phase's row, then the others' after it");
-  const rows = ups[1].args[8] as Float32Array;
-  for (const [k, frame] of [[1, 250], [3, 750]] as const) {
-    assert.deepEqual([...rows.subarray((k - 1) * 4096, (k - 1) * 4096 + 16)], [...poseNodes(m, at(frame))[0]], `phase ${k} holds the pose at ${frame}`);
+  assert.equal(calls.slice(from).filter((c) => c.name === "texSubImage2D").length, 0, "nothing uploaded by the pose itself");
+  flushBones(gl);
+  // Room for four phases of 4 texels each (one node), all in the context's texture, which had room.
+  assert.equal(calls.slice(from).filter((c) => c.name === "texImage2D").length, 0, "the shared texture had room");
+  assert.deepEqual(gpu.boneRange.room, 4);
+  const up = uploaded(calls, from);
+  assert.equal(up.count, 1, "the first phase and the others in one upload");
+  for (const [k, frame] of [[0, 0], [1, 250], [3, 750]] as const) {
+    assert.deepEqual(up.node0(gpu, k), [...poseNodes(m, at(frame))[0]], `phase ${k} holds the pose at ${frame}`);
   }
-  assert.notDeepEqual([...rows.subarray(0, 16)], [...rows.subarray(2 * 4096, 2 * 4096 + 16)], "phases 1 and 3 differ");
+  assert.notDeepEqual(up.node0(gpu, 1), up.node0(gpu, 3), "phases 1 and 3 differ");
   assert.equal(gpu.phases, 4);
   assert.equal(gpu.fullPoses, 1, "one pose of the model (layers, geoset animation) however many phases");
-  // Drawn: one draw for every instance whatever phase each names; the shader is told 4 phases, 1024 texels apart.
+  // Drawn: one draw for every instance whatever phase each names; the shader is told 4 phases, 4 texels apart, and
+  // where the model's range starts.
   const before = calls.length;
   gpu.drawInstances(viewProj, runs, { pass: "all" });
   assert.deepEqual(calls.slice(before).filter((c) => c.name === "drawElementsInstanced").map((d) => d.args[4]), [8]);
-  assert.deepEqual(named("uniform2i").at(-1)?.args.slice(1), [4, 1024]);
-  // A plain pose afterwards (animation off): everyone in the first phase again, the texture not made anew.
+  assert.deepEqual(named("uniform2i").at(-1)?.args.slice(1), [4, 4]);
+  assert.ok(calls.slice(before).some((c) => c.name === "uniform1i" && c.args[1] === gpu.boneRange.base), "the range's start");
+  // A plain pose afterwards (animation off): everyone in the first phase again, the range kept.
+  const range = gpu.boneRange.base;
   gpu.pose(at(0));
   gpu.drawInstances(viewProj, runs, { pass: "all" });
-  assert.deepEqual(named("uniform2i").at(-1)?.args.slice(1), [1, 1024]);
-  const again = calls.length;
+  assert.deepEqual(named("uniform2i").at(-1)?.args.slice(1), [1, 4]);
   gpu.posePhases([at(10), at(20)]);
-  assert.equal(calls.slice(again).filter((c) => c.name === "texImage2D").length, 0, "a second posePhases with fewer phases reuses the room");
+  assert.equal(gpu.boneRange.base, range, "a second posePhases with fewer phases reuses the room");
   assert.equal(gpu.phases, 2);
 });
 
@@ -120,9 +138,10 @@ test("a model in which nothing moves is posed once, in a single phase, however m
   const from = calls.length;
   gpu.posePhases([at(0), at(250), at(500)]);
   assert.equal(gpu.phases, 1);
-  assert.equal(calls.slice(from).filter((c) => c.name === "texSubImage2D").length, 1, "only the first phase's rows");
+  assert.equal(gpu.boneRange.room, 1, "no room made for phases");
   gpu.drawInstances(viewProj, runs, { pass: "all" });
-  assert.deepEqual(named("uniform2i").at(-1)?.args.slice(1), [1, 1024]);
+  assert.equal(uploaded(calls, from).count, 1, "the first phase's bones, once");
+  assert.deepEqual(named("uniform2i").at(-1)?.args.slice(1), [1, 4]);
   // Control: the same model turning fills three.
   const moving = new ModelGpu(countingGl().gl, turning());
   moving.posePhases([at(0), at(250), at(500)]);
@@ -136,7 +155,8 @@ test("a phase between two of the sequence's bins is the blend of their poses; a 
   const step = 1000 / PHASE_BINS, frame = 5 * step + 0.25 * step;
   const from = calls.length;
   gpu.posePhases([at(0), at(frame)]);
-  const row = (calls.slice(from).filter((c) => c.name === "texSubImage2D").at(-1)!.args[8] as Float32Array).subarray(0, 16);
+  flushBones(gl);
+  const row = uploaded(calls, from).node0(gpu, 1);
   const a = poseNodes(m, at(5 * step))[0], b = poseNodes(m, at(6 * step))[0];
   [...row].forEach((v, i) => assert.ok(Math.abs(v - (a[i] + (b[i] - a[i]) * 0.25)) < 1e-6, `element ${i}`));
   // Control: the blend is not the exact pose there (the node turns along an arc), so the bins are what was used.
@@ -148,6 +168,6 @@ test("a phase between two of the sequence's bins is the blend of their poses; a 
   const gm = g as unknown as ConstructorParameters<typeof ModelGpu>[1];
   const gg = countingGl(), ggpu = new ModelGpu(gg.gl, gm);
   ggpu.posePhases([at(0), at(frame)]);
-  const grow = (gg.named("texSubImage2D").at(-1)!.args[8] as Float32Array).subarray(0, 16);
-  assert.deepEqual([...grow], [...poseNodes(gm, at(frame))[0]]);
+  flushBones(gg.gl);
+  assert.deepEqual(uploaded(gg.calls, 0).node0(ggpu, 1), [...poseNodes(gm, at(frame))[0]]);
 });

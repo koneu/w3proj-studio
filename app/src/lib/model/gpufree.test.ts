@@ -15,11 +15,12 @@ function warm() {
   return Object.assign(c, { before: c.snapshot() });
 }
 
-test("ModelGpu.dispose deletes exactly what the model made: bone texture, vertex arrays and buffers", () => {
+test("ModelGpu.dispose deletes exactly what the model made: vertex arrays and buffers", () => {
   const c = warm();
   const gpu = new ModelGpu(c.gl, parseModel(tinyMdx("a.tga", 3)));
   gpu.pose(still);
-  // Per geoset: its vertex array, six attribute buffers (a geoset without a second UV set shares one) and the indices; plus the bone texture.
+  // Per geoset: its vertex array, six attribute buffers (a geoset without a second UV set shares one) and the indices
+  // (the bones are in the context's shared texture: bonestore.test.ts).
   assert.equal(c.since(c.before).length > 3 * 3, true, "something was made");
   gpu.dispose();
   assert.deepEqual(c.since(c.before), [], "everything made is deleted");
@@ -83,7 +84,7 @@ test("ModelRenderer.free deletes what the renderer made, its textures included, 
   const r = renderer(c);
   r.setTexture(0, decodeImage(tinyTga(), "a.tga"));
   r.setTexture(0, decodeImage(tinyTga(), "a.tga"));
-  assert.equal(c.since(c.before).filter((o) => (o as { kind: string }).kind === "texture").length, 2, "the replaced texture was deleted at once, the new one is live (plus the bone texture)");
+  assert.equal(c.since(c.before).filter((o) => (o as { kind: string }).kind === "texture").length, 1, "the replaced texture was deleted at once, the new one is live (the bones are in the context's shared texture)");
   r.free();
   assert.deepEqual(c.since(c.before), [], "everything the renderer made is gone");
   const deletes = { ...c.deletes };

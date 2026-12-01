@@ -6,9 +6,9 @@ import { crispPixels, widenPixels } from "./crispline";
 import type { DecodedImage } from "../../lib/image/index";
 import { FOG_FS, FOG_VS, setFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
-import { rayBox, rayMesh } from "./meshpick";
+import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, noSunTexture, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
+import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { BAKED_SHADOW_TINT_GLSL, hdLight, hdModelLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
@@ -31,6 +31,11 @@ const GROUND_DEFAULT: SceneLight = { dir: [-0.3, -0.4, 0.85], diffuse: [0.65, 0.
  *  within 0.012 of the editor's on average (before 0.02). 8 deep isn't fitted: the editor's blue there is 0.568, Studio's
  *  0.635 (its water shows more of its bed's own brightness). */
 const WATER_SHADE_DEPTHS = [12, 20, 30, 45, 60, 70, 80, 100, 130] as const;
+
+/** How long a frame of what moves by itself (placed objects' animation, particles) stays up at least: about 30 a second,
+ *  two frames of a 60 Hz display (33.3 ms) less the frame's own lateness (drawn a little after the display's beat, a
+ *  bound of 33 waited three beats every so often: 25 a second). */
+export const ANIM_FRAME_MS = 28;
 const WATER_SHADE_KEEP: readonly (readonly [number, number, number])[] = [
   [1, 1, 1], [0.996, 0.86, 0.93], [0.974, 0.79, 0.91], [0.962, 0.808, 0.888], [0.926, 0.708, 0.84],
   [0.93, 0.69, 0.826], [0.94, 0.66, 0.788], [1, 0.611, 0.772], [1, 0.598, 0.782],
@@ -1782,8 +1787,8 @@ export class TerrainRenderer {
     extra: readonly { group: string; inst: ObjectInstance }[] = []): ObjectInstance | null {
     const { origin: o, dir: d } = ray;
     let best: ObjectInstance | null = null, bestT = Infinity;
-    const sources = [...this.batches.map((b) => ({ group: b.group, instances: b.instances, editorOnly: b.editorOnly, box: b.gpu?.model ? bounds(b.gpu.model) : undefined, geosets: b.gpu?.model?.geosets })),
-      ...extra.map((s) => ({ group: s.group, instances: [s.inst], editorOnly: s.inst.pick?.id === "sloc", box: undefined, geosets: undefined }))];
+    const sources = [...this.batches.map((b) => ({ group: b.group, instances: b.instances, editorOnly: b.editorOnly, box: b.gpu?.model ? bounds(b.gpu.model) : undefined, geosets: b.gpu?.model?.geosets, gpu: b.gpu as ModelGpu | undefined })),
+      ...extra.map((s) => ({ group: s.group, instances: [s.inst], editorOnly: s.inst.pick?.id === "sloc", box: undefined, geosets: undefined, gpu: undefined }))];
     for (const b of sources) {
       // By the toggles alone: what's left out otherwise (the shoreline) has nothing to pick. Nor have the start
       // locations in game view.
@@ -1802,7 +1807,13 @@ export class TerrainRenderer {
         if (meshed) {
           const ox = o[0] - cx, oy = o[1] - cy, oz = o[2] - cz;
           const p = ox * d[0] + oy * d[1] + oz * d[2], q = ox * ox + oy * oy + oz * oz - sr * sr;
-          if (p * p - q >= 0 && rayBox(b.box!, inst.world, o, d) < Infinity) t = b.geosets?.some((g) => g.lod === 0 && g.faces.length >= 3) ? rayMesh(b.geosets, inst.world, o, d) : rayBox(b.box!, inst.world, o, d);
+          if (p * p - q >= 0) {
+            // Where the model is drawn: an animated one (a swaying tree) by its vertices in the pose of the instance's
+            // phase, in the box of those and the standing pose's; one its pose doesn't move by the model's own.
+            const posed = typeof b.gpu?.posedMesh === "function" ? b.gpu.posedMesh(inst.phase ?? 0) : null;
+            const box = posed?.box ? unionBox(b.box!, posed.box) : b.box!, geosets = posed?.geosets ?? b.geosets;
+            if (rayBox(box, inst.world, o, d) < Infinity) t = geosets?.some((g) => g.lod === 0 && g.faces.length >= 3) ? rayMesh(geosets, inst.world, o, d) : rayBox(box, inst.world, o, d);
+          }
         }
         if (r === undefined) {
           if (!meshed) {
@@ -1938,13 +1949,18 @@ export class TerrainRenderer {
   /** Placed objects play their Stand animation (see setAnimate). */
   private animate = true;
   private animStart = performance.now();
+  /** A moment (ms into the animation) the placed objects are posed at instead of the running one, for pictures that
+   *  must match (TerrainEditorHandle.holdAnimation); null: it runs. */
+  heldAnimTime: number | null = null;
+  /** Milliseconds into the placed objects' animation now. */
+  private animTime(): number { return this.heldAnimTime ?? performance.now() - this.animStart; }
   /** When the last frame with animated objects was drawn (they redraw about 30 times a second). */
   private lastAnimFrame = 0;
 
   /** Where a model's Stand animation is now, for what follows it (a light's pulsing ring): its clock and global
    *  sequence lengths. The start of the sequence while objects stand still. */
   standMoment(gpu: ModelGpu): { clock: Clock; globalSeqs: number[] } {
-    const base = standClock(gpu.model, gpu.props), t = this.animate ? performance.now() - this.animStart : 0;
+    const base = standClock(gpu.model, gpu.props), t = this.animate ? this.animTime() : 0;
     const clock: Clock = { ...base, frame: base.seqStart + (t % Math.max(1, base.seqEnd - base.seqStart)), time: t };
     return { clock, globalSeqs: gpu.model.globalSequences };
   }
@@ -1961,8 +1977,8 @@ export class TerrainRenderer {
    *  (near objects have particles in view) or that a placement preview shows: the others are posed
    *  when they come into view, before they're drawn. */
   private poseAnimated(inView: ReadonlySet<ObjectBatch>) {
-    const t = performance.now() - this.animStart;
-    const at = (c: Clock, phase = 0): Clock => {
+    const t = this.animTime();
+    const at =(c: Clock, phase = 0): Clock => {
       const span = Math.max(1, c.seqEnd - c.seqStart), moment = t + phase * span;
       return { ...c, frame: c.seqStart + (moment % span), time: moment };
     };
@@ -1990,11 +2006,16 @@ export class TerrainRenderer {
     if (this.showWater && this.water.count && this.waterLook.frames.length > 1 && this.waterFrame() !== this.waterFrameShown) return true;
     // HD's waves drift whether or not the tileset's classic water has frames (Outland's has one): 15 pictures a second.
     if (this.showWater && this.water.count && this.tone === 2 && this.waterWave && performance.now() - this.waterWaveShown > 66) return true;
-    if (this.animate && performance.now() - this.lastAnimFrame > 33
+    if (this.animate && performance.now() - this.lastAnimFrame > ANIM_FRAME_MS
       && this.batches.some((b) => b.instances.length && b.gpu.model.sequences.length && this.groupShown(b.group))) return true;
+    // Particles move on by the time since their last step (steady emission, exact flight: lib/model/particles), so 30
+    // steps a second look as 60 do: they redraw at the animation's rate too.
+    if (performance.now() - this.lastFrameAt <= ANIM_FRAME_MS) return false;
     if (this.showWeather && this.weather.length) return true;
     return this.showEffects && this.batches.some((b) => b.instances.length && b.effects && this.groupShown(b.group));
   }
+  /** When the last frame was drawn (performance.now). */
+  private lastFrameAt = -Infinity;
 
   /** Weather to draw from now on. */
   setWeather(list: { effect: WeatherEffect; box: WeatherBox | null }[]) {
@@ -2061,10 +2082,11 @@ export class TerrainRenderer {
   /** CPU time of the frames drawn (ms, by performance.now): all of render, posing the placed models
    *  in it, the particles, and HD water's depth picture of the models in it (drawWaterDepth). For measuring (see
    *  TerrainEditorHandle.frameCost). */
-  readonly frameCost = { frames: 0, frameMs: 0, poseMs: 0, particleMs: 0, waterMs: 0 };
+  readonly frameCost = { frames: 0, frameMs: 0, poseMs: 0, particleMs: 0, waterMs: 0, uploadMs: 0, listMs: 0, uploads: 0, drawMs: 0 };
 
   render() {
     const started = performance.now();
+    this.lastFrameAt = started;
     try {
       this.drawFrame();
     } finally {
@@ -2138,12 +2160,17 @@ export class TerrainRenderer {
       }
     }
     if (this.animate) {
-      const started = performance.now();
+      const started = performance.now(), up = poseCost.uploadMs, list = poseCost.listMs, uploads = poseCost.uploads;
       // Only what's in view moves: a model that only casts into it keeps the pose it was last seen in (a model never
       // posed yet is, so its shadow isn't missing), which saves half a millisecond on GoldRush's trees.
       this.poseAnimated(new Set([...gathered.map(([b]) => b), ...casting.filter(([b]) => b.gpu.fullPoses === 0).map(([b]) => b)]));
+      // Every model's new bones in one upload.
+      flushBones(gl);
       this.lastAnimFrame = performance.now();
       this.frameCost.poseMs += this.lastAnimFrame - started;
+      this.frameCost.uploadMs += poseCost.uploadMs - up;
+      this.frameCost.listMs += poseCost.listMs - list;
+      this.frameCost.uploads += poseCost.uploads - uploads;
     }
     const sun = sunFit ? this.drawSunMap(sunFit, casting) : null;
     this.sunShadowState.drawn = !!sun;
@@ -2286,6 +2313,7 @@ export class TerrainRenderer {
     // for all its instances in view. Past the playable map they're shaded as the ground there, by the same texture.
     const edge = this.edgeShade(textured);
     const edges = new Map<EdgeShade["mode"], EdgeShade>();
+    const drawStarted = performance.now();
     for (const pass of ["opaque", "blended"] as const) {
       for (const [b, list, flat] of gathered) {
         const unitSlot = lightSlotOf(b.group) === "unit";
@@ -2299,6 +2327,7 @@ export class TerrainRenderer {
           groundShadow: b.followGround && textured ? under : null, cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0 });
       }
     }
+    this.frameCost.drawMs += performance.now() - drawStarted;
     if (this.showEffects || this.showWeather) {
       const started = performance.now();
       this.drawParticles(viewProj, this.eye(), fog);

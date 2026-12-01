@@ -45,9 +45,15 @@ export function rayBox(box: { min: readonly number[]; max: readonly number[] }, 
   return t0 > 0 ? t0 : t1 > 0 ? t1 : Infinity;
 }
 
+/** The box around two boxes. */
+export function unionBox(a: { min: readonly number[]; max: readonly number[] }, b: { min: readonly number[]; max: readonly number[] }): { min: number[]; max: number[] } {
+  return { min: [0, 1, 2].map((k) => Math.min(a.min[k]!, b.min[k]!)), max: [0, 1, 2].map((k) => Math.max(a.max[k]!, b.max[k]!)) };
+}
+
 /**
- * The distance along the ray to the nearest triangle of the model's full-detail geosets placed by `world` (standing
- * pose, either side of a triangle), or Infinity.
+ * The distance along the ray to the nearest triangle of the model's full-detail geosets placed by `world` (either
+ * side of a triangle), or Infinity. The geosets' vertices are where the model is drawn: the standing pose's, or an
+ * animated model's posed ones (ModelGpu.posedMesh).
  */
 export function rayMesh(geosets: readonly Pick<Geoset, "positions" | "faces" | "lod">[], world: ArrayLike<number>, origin: Vec3, dir: Vec3): number {
   const inv = inverseAffine(world);

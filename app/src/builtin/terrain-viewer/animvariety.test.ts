@@ -175,7 +175,8 @@ test("the placed models are posed at the moments their instances name, each mode
   const tree = gpu("tree"), rock = gpu("rock");
   const batches = [{ group: "doodads", gpu: tree, instances: [{ phase: 2 }, { phase: 6 }] }, { group: "doodads", gpu: tree, instances: [{ phase: 3 }] },
     { group: "doodads", gpu: rock, instances: [{}, {}] }] as unknown as ObjectBatch[];
-  const self = { animStart: performance.now(), ghost: null, ghosts: [], batches, groupShown: () => true };
+  const animTime = (TerrainRenderer.prototype as unknown as { animTime: () => number }).animTime;
+  const self = { animStart: performance.now(), heldAnimTime: null, animTime, ghost: null, ghosts: [], batches, groupShown: () => true };
   (TerrainRenderer.prototype as unknown as { poseAnimated: (v: Set<ObjectBatch>) => void }).poseAnimated.call(self, new Set(batches));
   const tc = posed.get("tree")!;
   assert.deepEqual(tc.map((c) => c !== null), [true, false, true, true, false, false, true], "phases 0, 2, 3, 6");

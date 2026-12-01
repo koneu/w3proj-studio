@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Track } from "./mdx";
-import { mat4, ModelGpu, poseNodes, poseStill, standClock, trackStill, type Vec3 } from "./renderer";
+import { flushBones, mat4, ModelGpu, poseNodes, poseStill, standClock, trackStill, type Vec3 } from "./renderer";
 
 const track = (times: number[], values: number[], size: number, interp = 1, extra: Partial<Track> = {}): Track =>
   ({ interp, globalSeq: -1, times: new Uint32Array(times), values: new Float32Array(values), size, ...extra }) as unknown as Track;
@@ -54,9 +54,12 @@ test("a model in which nothing moves is posed once; its clock still moves on", (
   const { g, uploads } = gl();
   const gpu = new ModelGpu(g, still);
   gpu.pose(at(0));
+  flushBones(g);
   const before = uploads();
+  assert.equal(before, 1, "the first pose's bones go up");
   gpu.pose(at(400));
   gpu.pose(at(800));
+  flushBones(g);
   assert.equal(gpu.fullPoses, 1);
   assert.equal(uploads(), before, "no bone upload for the same pose");
   assert.equal(gpu.poseClock.frame, 800, "particles go by the clock");
