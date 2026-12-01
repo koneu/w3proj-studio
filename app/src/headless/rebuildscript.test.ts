@@ -4,16 +4,19 @@
 // extension answered by generating the script again 800 ms later: seconds of work on a real map, still running when
 // the job reported, so the host waited for it (ipc.ts finish, up to 10 s). Now the generate's own write starts no run
 // (map-script followMelee), and a generated script's record takes the w3i as written (writeBody).
+//
+// A project whose triggers.json says "generated" while a script is still in map/: the job refuses, naming both files,
+// and writes nothing (backend flatview::script_of, script::sources).
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rustBackend } from "./rustbackend";
 import type { ExtensionManifest } from "../extensions/api";
 import { fixturePath, repoPath } from "../lib/testhelpers/testutil";
 
-const cache = join(repoPath("app", "node_modules"), ".cache", "w3-rebuildsettle-test");
+const cache = join(repoPath("app", "node_modules"), ".cache", "w3-rebuildscript-test");
 mkdirSync(cache, { recursive: true });
 const work = mkdtempSync(join(cache, "run-"));
 const backend = rustBackend();
@@ -96,4 +99,43 @@ test("in the app: a save whose script run writes the Melee flag records the w3i 
   await h.w3.commands.execute("w3.script.settle");
   assert.notEqual(flags(), wrong, "the save's run wrote the flag");
   assert.deepEqual(await scriptState(root), ["generated", "fresh", []]);
+});
+
+/** Every file of a folder and its bytes, by path. */
+function snapshot(dir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else out.set(p, readFileSync(p).toString("base64"));
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+test("rebuild --only script on a generated project with its script still in map/: refused naming both files, nothing written", async () => {
+  // The Melee flag the wrong way too: the generate would write war3map.w3i.json before the script.
+  const { root } = flipped("left-in-map");
+  await invoke("script_set_mode", { root, mode: "generated" });
+  // A pull brings the tracked script back into map/.
+  writeFileSync(join(root, "map", "war3map.j"), "// mine\n");
+  const before = snapshot(root);
+  const report = await rebuild({ root, parts: ["script"], force: true, settings: settings(root) });
+  const script = report.parts.find((p) => p.part === "script");
+  assert.equal(script?.status, "failed", JSON.stringify(report));
+  assert.match(script?.note ?? "", /map\/war3map\.j is there too/);
+  assert.match(script?.note ?? "", /build\/derived\/war3map\.j/);
+  assert.deepEqual(report.alsoChanged, []);
+  assert.deepEqual(snapshot(root), before, "no file written");
+  // The file list and the reads agree: map/war3map.j is the file in map/.
+  const h = headless([], settings(root));
+  await h.workspace.open(root);
+  assert.deepEqual(h.w3.workspace.files().map((f) => f.path).filter((p) => /^map\/war3map\.(j|lua)$/i.test(p)), ["map/war3map.j"]);
+  assert.equal(await h.w3.workspace.readText("map/war3map.j"), "// mine\n");
+  // Control: with the file in map/ gone, the job makes the script into the store.
+  rmSync(join(root, "map", "war3map.j"));
+  const made = (await rebuild({ root, parts: ["script"], force: true, settings: settings(root) })).parts.find((p) => p.part === "script");
+  assert.notEqual(made?.status, "failed", JSON.stringify(made));
 });

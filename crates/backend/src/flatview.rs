@@ -108,7 +108,28 @@ pub fn derived_of(path: &Path) -> CmdResult<Option<PathBuf>> {
 /// project's store `build/derived/` it is kept as (the name there in any case, else the one asked for), so the app's
 /// generator writes it there and git never sees it. None for any other file and for a kept script (a tracked file). A
 /// `triggers.json` that is there but can't be read is an error, never "a file of its own".
+///
+/// None too while a script is left in `map/` (`script_left_in_map`): that file is the project's script then, as the file
+/// list shows it and `w3proj pack` packs it (while the store has none); writing the script is refused meanwhile
+/// (`write_view`), so neither file is written over.
 pub fn script_of(path: &Path) -> CmdResult<Option<PathBuf>> {
+    let Some((map_dir, project)) = generated_script_dirs(path)? else { return Ok(None) };
+    if script_left_in_map(map_dir)?.is_some() {
+        return Ok(None);
+    }
+    let file = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let store = w3proj::derived::store_dir(project);
+    let stored = match std::fs::read_dir(&store) {
+        Ok(entries) => entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.eq_ignore_ascii_case(file)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", store.display())),
+    };
+    Ok(Some(store.join(stored.as_deref().unwrap_or(file))))
+}
+
+/// A map script's path (`map/war3map.j` or `map/war3map.lua`, any case) in a project whose script is generated: its
+/// `map/` folder and project folder. None for any other path and for a kept script.
+fn generated_script_dirs(path: &Path) -> CmdResult<Option<(&Path, &Path)>> {
     let Some(file) = path.file_name().and_then(|n| n.to_str()) else { return Ok(None) };
     if !w3proj::derived::SCRIPT_FILES.iter().any(|s| s.eq_ignore_ascii_case(file)) {
         return Ok(None);
@@ -121,13 +142,49 @@ pub fn script_of(path: &Path) -> CmdResult<Option<PathBuf>> {
     if w3proj::trigger_layout::script_mode_on_disk(map_dir).map_err(err)? != Some(w3proj::trigger_layout::ScriptMode::Generated) {
         return Ok(None);
     }
-    let store = w3proj::derived::store_dir(project);
-    let stored = match std::fs::read_dir(&store) {
-        Ok(entries) => entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.eq_ignore_ascii_case(file)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{}: {e}", store.display())),
+    Ok(Some((map_dir, project)))
+}
+
+/// The name of a map script on disk in `map_dir` (`war3map.j` or `war3map.lua`, any case), whatever the script mode:
+/// in a project whose script is generated, one left there by a merge or a pull, or put there by hand. None when there
+/// is none; a folder that can't be read is an error, never "none".
+pub fn script_left_in_map(map_dir: &Path) -> CmdResult<Option<String>> {
+    let entries = match std::fs::read_dir(map_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", map_dir.display())),
     };
-    Ok(Some(store.join(stored.as_deref().unwrap_or(file))))
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", map_dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if w3proj::derived::SCRIPT_FILES.iter().any(|s| s.eq_ignore_ascii_case(&name)) && entry.file_type().is_ok_and(|t| t.is_file()) {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuses to write the map script `path` of a project whose script is generated while a script is left in `map/`
+/// (`script_left_in_map`): written into the store, it would be another script than the one listed and packed; written
+/// into `map/`, it would replace a file the generator doesn't own. The error names both files and the way out.
+pub fn refuse_script_left_in_map(path: &Path) -> CmdResult<()> {
+    let Some((map_dir, project)) = generated_script_dirs(path)? else { return Ok(()) };
+    let Some(left) = script_left_in_map(map_dir)? else { return Ok(()) };
+    Err(left_in_map_message(project, &left))
+}
+
+/// Why a generated map script isn't made or written while `map/<left>` is there.
+pub fn left_in_map_message(project: &Path, left: &str) -> String {
+    let map = w3proj::project::MAP_DIR;
+    let store = w3proj::derived::STORE_DIR.join("/");
+    let stored = w3proj::derived::read_script_store(project).ok().and_then(|s| s.into_keys().next());
+    let store_file = format!("{store}/{}", stored.as_deref().unwrap_or(left));
+    format!(
+        "the project's map script is generated ({map}/{} \"script\": \"generated\"), so it is kept as {store_file}, but {map}/{left} is there \
+         too (a tracked copy, left by a merge or put there by hand), and it is the script while it is there: nothing writes the script until \
+         one of them goes. Delete {map}/{left} to have the script generated, or make the script a tracked file (\"script\": \"kept\")",
+        w3proj::trigger_layout::ROOT_FILE
+    )
 }
 
 /// The Pathing tool's `.w3proj/pathing.json` of a split project (`w3proj::terrain_pathing`): its project folder. None for
@@ -292,7 +349,10 @@ pub fn write_view(path: &Path, bytes: &[u8]) -> CmdResult<Option<Stamp>> {
         Some(View::Derived(real) | View::Script(real)) => Some(write_derived(path, &real, bytes)?),
         Some(View::Pathing(project)) => Some(write_pathing(&project, bytes)?),
         Some(View::Objects(o)) => Some(o.write(bytes)?),
-        None => write_adopted(path, bytes)?,
+        None => {
+            refuse_script_left_in_map(path).map_err(|e| format!("{} wasn't written: {e}", path.display()))?;
+            write_adopted(path, bytes)?
+        }
     })
 }
 
@@ -495,6 +555,10 @@ pub fn list_scripts(root: &Path, files: &mut Vec<FileInfo>) {
     for map in maps {
         let map_dir = map.split('/').fold(root.to_path_buf(), |p, part| p.join(part));
         if w3proj::trigger_layout::script_mode_on_disk(&map_dir).ok().flatten() != Some(w3proj::trigger_layout::ScriptMode::Generated) {
+            continue;
+        }
+        // A script left in map/ is the script (`script_of`): the store's isn't listed beside it, under either name.
+        if !matches!(script_left_in_map(&map_dir), Ok(None)) {
             continue;
         }
         let Some(project) = map_dir.parent() else { continue };
@@ -953,8 +1017,9 @@ mod tests {
         (flat, split)
     }
 
-    /// A generated script's file that isn't in the store (map/triggers/triggers.json says generated, the script is still
-    /// in map/): the read's error names the store file looked at, and the file isn't taken from map/.
+    /// A generated script's file that isn't in the store (map/triggers/triggers.json says generated, no script in map/
+    /// either: a fresh clone): the read's error names the store file looked at. (A script still in map/ is read as
+    /// itself: script.rs a_script_left_in_map_is_the_script_and_isnt_written_over.)
     #[test]
     fn a_generated_script_missing_from_the_store_names_the_store_file() {
         let dir = std::env::temp_dir().join(format!("w3proj-backend-flat-genscript-{}", std::process::id()));
@@ -964,7 +1029,7 @@ mod tests {
         let text = fs::read_to_string(&triggers).unwrap();
         assert!(text.contains("\"script\": \"kept\""));
         fs::write(&triggers, text.replace("\"script\": \"kept\"", "\"script\": \"generated\"")).unwrap();
-        fs::write(dir.join("map/war3map.lua"), "-- by hand").unwrap();
+        fs::remove_file(dir.join("map/war3map.j")).unwrap();
         let e = read_bytes(&dir.join("map/war3map.lua")).unwrap_err();
         let store = dir.join("build/derived/war3map.lua");
         // Windows prints the joined path with backslashes: compare with one separator.

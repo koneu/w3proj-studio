@@ -297,7 +297,12 @@ fn a_generated_script_is_packed_only_while_it_follows_its_sources() {
     fs::write(project.join("build/derived/war3map.j"), &script).unwrap();
     fs::write(project.join("map/war3map.j"), &script).unwrap();
     let o = pack(&project, &out, &["--allow-stale-script"]);
-    assert!(!o.status.success() && text(&o).contains("are both there"), "{}", text(&o));
+    assert!(!o.status.success() && text(&o).contains("map/war3map.j is there too") && text(&o).contains("build/derived/war3map.j"), "{}", text(&o));
+    // Only in map/ (the store's gone): refused all the same, naming both, not packed from map/.
+    fs::remove_file(project.join("build/derived/war3map.j")).unwrap();
+    let o = pack(&project, &out, &["--allow-stale-script"]);
+    assert!(!o.status.success() && text(&o).contains("map/war3map.j is there too"), "{}", text(&o));
+    fs::write(project.join("build/derived/war3map.j"), &script).unwrap();
     // The World Editor saved it again (another script): kept, back in map/, the store's goes.
     fs::remove_file(project.join("map/war3map.j")).unwrap();
     let src = dir.join("source");

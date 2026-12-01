@@ -445,6 +445,10 @@ fn check_script(project: &std::path::Path, allow_stale: bool) -> Result<()> {
             continue;
         }
         let store = format!("{at}build/derived/");
+        // A script left in map/ beside it: not packed until one of them goes (backend::flatview::script_of).
+        if let Some(left) = backend::flatview::script_left_in_map(&dir.join(w3proj::project::MAP_DIR)).map_err(|e| anyhow::anyhow!("{e}"))? {
+            anyhow::bail!("{at}map/{left}: {}", backend::flatview::left_in_map_message(&dir, &left));
+        }
         if read_script_store(&dir)?.is_empty() {
             anyhow::bail!(
                 "the map script is missing in {store} ({at}map/{} says it is generated, so it isn't in git): {fix}. A map without a script is never packed",
