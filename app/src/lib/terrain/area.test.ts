@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BORDER_ALPHA, BORDER_PATCH, BORDER_SPREAD, borderPatch, borderReach, borderShade, borderShadeRect, borderStretch, darkWaterCorners, hdBorderKeep, isBackdrop, stretchedBorderAlpha, type BorderSpread } from "./area";
+import { BORDER_ALPHA, BORDER_PATCH, BORDER_SPREAD, borderPatch, borderReach, borderShade, borderShadeRect, borderStretch, darkWaterCorners, hdBorderKeep, hdBorderKnee, isBackdrop, stretchedBorderAlpha, type BorderSpread } from "./area";
 import { mapEdgeTiles, markMapEdge, onBoundary, playableEdgeTiles, setWaterLevel, validComplements, type Corner, type Terrain } from "./w3e";
 
 /** A terrain of `tilesX` by `tilesY` tiles, its map edge marked for these complements (left, right, bottom, top). */
@@ -94,20 +94,21 @@ function fadeAt(t: Terrain, edge: Uint8Array, spread: BorderSpread, x: number, y
 test("the reach grows the dark into the playable map: the fade's halves where the editor's are", () => {
   const t = marked(10, 10, [2, 2, 2, 2]), edge = mapEdgeTiles(t);
   const sides = (spread: BorderSpread) => {
-    const at = (x: number, y: number) => fadeAt(t, edge, spread, x, y);
+    const at = (x: number, y: number) => (spread.knee ? hdBorderKnee(fadeAt(t, edge, spread, x, y)) : fadeAt(t, edge, spread, x, y));
     return {
       west: halfInside((d) => at(256 + d, 640)), east: halfInside((d) => at(1024 - d, 640)),
       south: halfInside((d) => at(640, 256 + d)), north: halfInside((d) => at(640, 1024 - d)),
     };
   };
-  assert.deepEqual(borderReach(t, BORDER_SPREAD.hd), [5 / 1280, 5 / 1280]);
+  assert.deepEqual(borderReach(t, BORDER_SPREAD.hd), [3 / 1280, 3 / 1280]);
   assert.deepEqual(borderReach(t, { x: true, y: true }), [0, 0], "none without a reach");
   assert.deepEqual(borderReach(t, { x: true, y: false, reach: [3, 1] }), [3 / 1280, 1 / 1312], "x and y apart");
   // The editor: HD 37 on every side (we-drive 2026-11-19, nv-L); SD south 13.5 and north 22.4 (the same), west 32.7
   // and east 42.5 (2026-12-02, the checker map from above at 1200, the fade with the ground's texture divided out by
   // a copy of the map whose playable part reaches 2 tiles further: the same round as the next test; 2026-11-19's
-  // oblique look on nv-L gave 30.6 and 39.0).
-  assert.deepEqual(sides(BORDER_SPREAD.hd), { west: 37, east: 37, south: 37, north: 37 });
+  // oblique look on nv-L gave 30.6 and 39.0). HD with its knee (hdBorderKnee): the 2026-12-02 round from above put the
+  // editor's half 39.4 units in on the west and east, a little further than that oblique 37.
+  assert.deepEqual(sides(BORDER_SPREAD.hd), { west: 40, east: 40, south: 40, north: 40 });
   const sd = sides(BORDER_SPREAD.sd), editorSd = { west: 32.7, east: 42.5, south: 13.5, north: 22.4 };
   for (const [k, v] of Object.entries(editorSd)) assert.ok(Math.abs(sd[k as keyof typeof sd] - v) <= 1.1, `${k}: ${sd[k as keyof typeof sd]} against ${v}`);
 });
@@ -128,6 +129,31 @@ test("SD's fade across the west and east edges is the editor's within 4 levels a
   assert.ok(worst(BORDER_SPREAD.sd) <= 4, `${worst(BORDER_SPREAD.sd).toFixed(1)} levels`);
   // The control: Studio before (reach 2.5 both ways, no stretch) was up to 9 to 11 levels brighter mid-fade.
   assert.ok(worst({ ...BORDER_SPREAD.sd, reach: 2.5, stretch: undefined }) > 6);
+});
+
+test("HD's fade across the west and east edges is the editor's within 4 levels at every 4 pixels", () => {
+  // The same map, looks and pictures as the SD test above (we-drive 2026-12-02), HD: per column the alpha that turns
+  // the lit picture into the border picture under hdBorderKeep's rule (rows 200 to 600, the channels together), every
+  // 4 pixels across each fade; the lit grass's green there about 100 (west) and 117 (east).
+  const t = { ...marked(64, 64, [6, 6, 4, 8]), offsetX: -4096, offsetY: -4096 }, edge = mapEdgeTiles(t);
+  const west = [[868, 0.85], [872, 0.834], [876, 0.782], [880, 0.713], [884, 0.654], [888, 0.562], [892, 0.397], [896, 0.238], [900, 0.08], [904, 0], [908, 0]];
+  const east = [[316, 0.85], [312, 0.85], [308, 0.794], [304, 0.731], [300, 0.674], [296, 0.604], [292, 0.438], [288, 0.276], [284, 0.117], [280, 0], [276, 0]];
+  const dec = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const enc = (l: number) => 255 * (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055);
+  const green = (lit: number, a: number) => enc(dec(lit / 255) * hdBorderKeep(a));
+  const worst = (spread: BorderSpread) => Math.max(...([[-3600, west, 100], [3600, east, 117]] as const).flatMap(([camera, list, lit]) => list.map(([px, editor]) => {
+    const x = camera + (px - 592) / 0.961, a = fadeAt(t, edge, spread, x, 0);
+    return Math.abs(green(lit, spread.knee ? hdBorderKnee(a) : a) - green(lit, editor));
+  })));
+  assert.ok(worst(BORDER_SPREAD.hd) <= 4, `${worst(BORDER_SPREAD.hd).toFixed(1)} levels`);
+  // The control: Studio before (reach 5, the straight fade) was up to 12 levels brighter mid-fade.
+  assert.ok(worst({ ...BORDER_SPREAD.hd, reach: 5, knee: false }) > 9);
+  // The knee: the full shade and none stay, half way along the fade it keeps the full shade's square root.
+  const full = BORDER_ALPHA / 255;
+  assert.equal(hdBorderKnee(full), full);
+  assert.equal(hdBorderKnee(1), 1, "a tile mode's black");
+  assert.equal(hdBorderKnee(0), 0);
+  assert.ok(Math.abs(1 - hdBorderKnee(full / 2) - Math.sqrt(1 - full)) < 1e-9);
 });
 
 test("the stretched fade keeps its dark end and lights the extra cells' share further in, and nothing else", () => {

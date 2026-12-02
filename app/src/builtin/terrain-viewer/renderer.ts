@@ -8,7 +8,7 @@ import { FOG_FS, FOG_VS, setFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { BORDER_ALPHA_GLSL, bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
+import { BORDER_ALPHA_GLSL, bounds, compile, DEFAULT_LIGHT, HD_BORDER_KNEE_GLSL, INSTANCE_BYTES,mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { BAKED_SHADOW_TINT_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
@@ -613,14 +613,16 @@ void main() {
 // The border's shade in HD (area.ts hdBorderKeep): the World Editor's HD picture multiplies the linear light under it
 // by the shade's 1 - a taken as sRGB, dec(1 - a), not the sRGB value by 1 - a as SD and OVERLAY_FS do. The pixels under
 // it are the picture so far, copied (TerrainRenderer.copyScene); the fog goes over the dark part as OVERLAY_FS's.
+// uKnee: the full shade's alpha for the fade's knee (area.ts hdBorderKnee), 0 for none.
 const BORDER_HD_FS = `#version 300 es
-precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform sampler2D uDst; uniform vec2 uReach; out vec4 outColor;
+precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform sampler2D uDst; uniform vec2 uReach; uniform float uKnee; out vec4 outColor;
 ${FOG_FS}
 ${REACHED_ALPHA_GLSL}
+${HD_BORDER_KNEE_GLSL}
 vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
 vec3 enc(vec3 l) { l = max(l, vec3(0.0)); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
 void main() {
-  float a = reachedAlpha(uTex, vUV, uReach);
+  float a = hdBorderKnee(reachedAlpha(uTex, vUV, uReach), uKnee);
   if (a < 0.01) discard;
   float keep = dec(vec3(1.0 - a)).r;
   vec3 d = texelFetch(uDst, ivec2(gl_FragCoord.xy), 0).rgb;
@@ -1782,7 +1784,12 @@ export class TerrainRenderer {
   private edgeShade(textured: boolean): EdgeShade | null {
     if (!textured || !this.showBorder || !this.border) return null;
     // Four texels a tile (borderShade: one per pathing cell's corner or middle; the one at 4 t + 2 lies in tile t).
-    return { texture: this.border.tex, rect: this.borderRect(), tiles: [this.terrain.offsetX, this.terrain.offsetY, 128, 4], mode: "pixel", reach: borderReach(this.terrain, this.borderSpread), stretch: borderStretch(this.terrain, this.borderSpread) };
+    return { texture: this.border.tex, rect: this.borderRect(), tiles: [this.terrain.offsetX, this.terrain.offsetY, 128, 4], mode: "pixel", reach: borderReach(this.terrain, this.borderSpread), stretch: borderStretch(this.terrain, this.borderSpread), knee: this.borderKnee() };
+  }
+
+  /** The full shade's alpha for HD's fade knee (area.ts hdBorderKnee), 0 where the shade made has none. */
+  private borderKnee(): number {
+    return this.borderSpread.knee ? BORDER_ALPHA / 255 : 0;
   }
 
   /** Whether the ground's shader draws the border's shade (SD with the shade shown: GROUND_FS, so an object's shadow
@@ -2946,6 +2953,7 @@ export class TerrainRenderer {
     const rect = this.borderRect(), reach = borderReach(this.terrain, this.borderSpread);
     gl.uniform4f(gl.getUniformLocation(prog, "uRect"), rect[0], rect[1], rect[2], rect[3]);
     gl.uniform2f(gl.getUniformLocation(prog, "uReach"), reach[0], reach[1]);
+    gl.uniform1f(gl.getUniformLocation(prog, "uKnee"), this.borderKnee());
     gl.uniform1i(gl.getUniformLocation(prog, "uDst"), 1);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, layer.tex);
