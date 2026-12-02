@@ -48,7 +48,7 @@ test("a truncated or empty image is not known to be opaque", () => {
 test("the class follows textures that land after the pose", async () => {
   const { ModelGpu } = await import("./renderer");
   const { createTexture } = await import("./gltexture");
-  const gl = new Proxy({ getExtension: (n: string) => (n === "WEBGL_compressed_texture_s3tc" ? { COMPRESSED_RGBA_S3TC_DXT5_EXT: 1, COMPRESSED_RGBA_S3TC_DXT1_EXT: 2, COMPRESSED_RGBA_S3TC_DXT3_EXT: 3 } : null), getError: () => 0, getAttribLocation: () => 0, NO_ERROR: 0 } as Record<string, unknown>, {
+  const gl = new Proxy({ getExtension: (n: string) => (n === "WEBGL_compressed_texture_s3tc" ? { COMPRESSED_RGBA_S3TC_DXT5_EXT: 1, COMPRESSED_RGBA_S3TC_DXT1_EXT: 2, COMPRESSED_RGBA_S3TC_DXT3_EXT: 3 } : null), getError: () => 0, isContextLost: () => false, getAttribLocation: () => 0, NO_ERROR: 0 } as Record<string, unknown>, {
     get: (t, k) => (k in t ? t[k as string] : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
   }) as unknown as WebGL2RenderingContext;
   const layer = { filterMode: 2, shadingFlags: 0, textureIds: [0], textureAnimId: -1, coordId: 0, alpha: 1 };
@@ -75,7 +75,7 @@ test("the class follows textures that land after the pose", async () => {
 test("a later texture keeps the order an earlier one gave: opaque layers stay first", async () => {
   const { ModelGpu } = await import("./renderer");
   const { createTexture } = await import("./gltexture");
-  const gl = new Proxy({ getExtension: (n: string) => (n === "WEBGL_compressed_texture_s3tc" ? { COMPRESSED_RGBA_S3TC_DXT5_EXT: 1, COMPRESSED_RGBA_S3TC_DXT1_EXT: 2, COMPRESSED_RGBA_S3TC_DXT3_EXT: 3 } : null), getError: () => 0, getAttribLocation: () => 0, NO_ERROR: 0 } as Record<string, unknown>, {
+  const gl = new Proxy({ getExtension: (n: string) => (n === "WEBGL_compressed_texture_s3tc" ? { COMPRESSED_RGBA_S3TC_DXT5_EXT: 1, COMPRESSED_RGBA_S3TC_DXT1_EXT: 2, COMPRESSED_RGBA_S3TC_DXT3_EXT: 3 } : null), getError: () => 0, isContextLost: () => false, getAttribLocation: () => 0, NO_ERROR: 0 } as Record<string, unknown>, {
     get: (t, k) => (k in t ? t[k as string] : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
   }) as unknown as WebGL2RenderingContext;
   // Two blend layers, the first drawn before the second in the file; the second's texture turns out opaque.

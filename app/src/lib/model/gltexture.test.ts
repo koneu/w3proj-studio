@@ -4,21 +4,35 @@ import { decodeImage, type BlockImage, type DecodedImage } from "../image/index"
 import { createTexture, drawnTextures, emissiveSlot, levelFor, uploadableLevels } from "./gltexture";
 import type { Layer, Model } from "./mdx";
 
-/** Records what's done to it. `refuse`: the next error the context reports. */
+/** Records what's done to it. `refuse`: the next error the context reports. `lost`: the context is lost (set it to
+ *  give it back); a lost context reports CONTEXT_LOST_WEBGL once, as WebGL does. */
 function fakeGl(s3tc = true, refuse = 0) {
   const calls: { fn: string; args: unknown[] }[] = [];
   const count = (fn: string) => calls.filter((c) => c.fn === fn).length;
+  const state = { lost: false, lostReported: false, loseOnUpload: false };
   const gl = {
-    NO_ERROR: 0, INVALID_OPERATION: 0x502, TEXTURE_2D: 1, RGBA: 2, UNSIGNED_BYTE: 3, TEXTURE_MAX_LEVEL: 4, TEXTURE_MIN_FILTER: 5, LINEAR_MIPMAP_LINEAR: 6,
+    NO_ERROR: 0, INVALID_OPERATION: 0x502, CONTEXT_LOST_WEBGL: 0x9242, TEXTURE_2D: 1, RGBA: 2, UNSIGNED_BYTE: 3, TEXTURE_MAX_LEVEL: 4, TEXTURE_MIN_FILTER: 5, LINEAR_MIPMAP_LINEAR: 6,
     TEXTURE_WRAP_S: 7, TEXTURE_WRAP_T: 8, REPEAT: 9, CLAMP_TO_EDGE: 10,
     getExtension: (name: string) => (s3tc && name === "WEBGL_compressed_texture_s3tc"
       ? { COMPRESSED_RGBA_S3TC_DXT1_EXT: 101, COMPRESSED_RGBA_S3TC_DXT3_EXT: 103, COMPRESSED_RGBA_S3TC_DXT5_EXT: 105 } : null),
+    isContextLost: () => state.lost,
+    compressedTexImage2D(...args: unknown[]) {
+      calls.push({ fn: "compressedTexImage2D", args });
+      if (state.loseOnUpload) { state.loseOnUpload = false; state.lost = true; state.lostReported = false; }
+    },
     getError() {
       calls.push({ fn: "getError", args: [] });
+      if (state.lost && !state.lostReported) { state.lostReported = true; return 0x9242; }
       // An upload has to happen before there's an error to report.
       if (refuse && count("compressedTexImage2D")) { const e = refuse; refuse = 0; return e; }
       return 0;
     },
+  };
+  /** Lost now (true), given back (false), or lost in the middle of the next upload ("upload"). */
+  const loseContext = (lost: boolean | "upload") => {
+    if (lost === "upload") { state.loseOnUpload = true; return; }
+    state.lost = lost;
+    state.lostReported = false;
   };
   const texture = new Proxy(gl as unknown as WebGL2RenderingContext, {
     get(target, key) {
@@ -27,7 +41,7 @@ function fakeGl(s3tc = true, refuse = 0) {
     },
   });
   const parameter = (name: number) => calls.filter((c) => c.fn === "texParameteri" && c.args[1] === name).map((c) => c.args[2]);
-  return { gl: texture, calls, count, parameter };
+  return { gl: texture, calls, count, parameter, loseContext };
 }
 
 const level = (width: number, height: number, bytes: number) => ({ width, height, data: new Uint8Array(bytes) });
@@ -131,6 +145,33 @@ test("a format the GPU refuses is decoded, now and from then on", () => {
   createTexture(f.gl, second, CLAMP);
   assert.deepEqual(second.decoded, [0]);
   assert.equal(f.count("compressedTexImage2D"), 1, "it isn't tried again");
+});
+
+test("a context lost during the first upload isn't a refusal: once it's back, the format goes up as blocks", () => {
+  const f = fakeGl(), image = undecoded(dxt1(level(8, 8, 32)));
+  // The upload's error is the loss's (CONTEXT_LOST_WEBGL), not the format's.
+  f.loseContext("upload");
+  createTexture(f.gl, decodable(dxt1(level(8, 8, 32))), CLAMP);
+  f.loseContext(false);
+  createTexture(f.gl, image, CLAMP);
+  assert.equal(f.count("compressedTexImage2D"), 2, "the blocks went up again after the loss");
+});
+
+test("a loss drops what the context answered before: the format is asked about again once it's back", () => {
+  const f = fakeGl(), image = undecoded(dxt1(level(4, 4, 8)));
+  createTexture(f.gl, image, CLAMP);
+  const asked = f.count("getError");
+  f.loseContext(true);
+  createTexture(f.gl, decodable(dxt1(level(4, 4, 8))), CLAMP);
+  f.loseContext(false);
+  const before = f.count("getError");
+  createTexture(f.gl, image, CLAMP);
+  assert.ok(f.count("getError") > before, "asked again after the loss");
+  // Control: without a loss, the answer is kept (no new question).
+  const kept = f.count("getError");
+  createTexture(f.gl, image, CLAMP);
+  assert.equal(f.count("getError"), kept);
+  assert.ok(asked >= 1);
 });
 
 test("the GPU is asked about a format once", () => {

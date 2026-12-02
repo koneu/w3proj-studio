@@ -45,6 +45,9 @@ function parameters(gl: WebGL2RenderingContext, { repeat }: TextureOptions) {
 }
 
 function compressed(gl: WebGL2RenderingContext, image: DecodedImage, options: TextureOptions): WebGLTexture | null {
+  // A lost context answers nothing: what it said before goes (the context given back may be another GPU's), and
+  // nothing is asked of it now.
+  if (gl.isContextLost()) { answers.delete(gl); return null; }
   const blocks = image.blocks, s3tc = blocks && gl.getExtension("WEBGL_compressed_texture_s3tc");
   if (!blocks || !s3tc) return null;
   let known = answers.get(gl);
@@ -63,6 +66,8 @@ function compressed(gl: WebGL2RenderingContext, image: DecodedImage, options: Te
   parameters(gl, options);
   if (answer) return texture;
   const taken = gl.getError() === gl.NO_ERROR;
+  // Lost during the upload: its error is the loss's, not the format's, and isn't kept.
+  if (gl.isContextLost()) { answers.delete(gl); return null; }
   known.set(blocks.format, taken);
   if (taken) return texture;
   gl.deleteTexture(texture);

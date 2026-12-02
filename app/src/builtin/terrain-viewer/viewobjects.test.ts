@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { EditorDocument, W3Api } from "../../extensions/api";
+import type { Terrain } from "../../lib/terrain/w3e";
+import type { LoadResult } from "./objects";
+import { ViewObjects, type ViewObjectsHost } from "./viewobjects";
+
+/** A W3Api that has no game and no project files: every read fails, as for a map without object data. */
+const w3 = {
+  settings: { get: () => undefined },
+  game: { readText: () => Promise.reject(new Error("no game")) },
+  workspace: { files: () => [], readText: () => Promise.reject(new Error("absent")), project: () => null },
+} as unknown as W3Api;
+const terrain = { width: 3, height: 3, offsetX: 0, offsetY: 0, tileset: "L" } as unknown as Terrain;
+
+/** A host whose loader answers each `load` when the test says so; what is drawn and handed back is logged. */
+function fixture({ answerAtOnce = false } = {}) {
+  const log: string[] = [];
+  const pending: { group: string; done: (r: LoadResult) => void }[] = [];
+  const result = (tag: string): LoadResult => ({ batches: [{ group: tag, instances: [] } as never], unresolved: [], strays: [], problems: [] } as unknown as LoadResult);
+  let importsFail = 0;
+  const host: ViewObjectsHost = {
+    w3, doc: { path: "terrain" } as EditorDocument, terrain, projectObjects: true,
+    loader: { load: (group: string) => (answerAtOnce ? Promise.resolve(result(group)) : new Promise<LoadResult>((done) => { pending.push({ group, done }); })) },
+    renderer: {
+      setGroup: (group: string, batches: { group: string }[]) => { log.push(`setGroup ${group} ${batches.map((b) => b.group).join(",")}`); },
+      setMarkers: () => {}, setSplats: () => {}, setSplatTexture: () => {}, batches: [], showEditorOnly: true,
+    } as unknown as ViewObjectsHost["renderer"],
+    disposed: () => false, redraw: () => {}, loadRedraw: () => {}, artLoad: (p) => p, track: (p) => p,
+    doodads: () => null, units: () => null,
+    opened: async () => true, firstCycle: async () => true, firstBuilt: async () => {},
+    team: () => 0, drawnZ: () => 0, swims: () => false, shownAs: () => undefined, skinShown: () => undefined, questionAbove: () => false,
+    cycling: () => false, ensureRandomPools: async () => {},
+    cliffData: () => null, cliffsHidden: () => "", replanCliffs: () => {},
+    listed: () => {}, problemsFound: () => {}, typesPlaced: () => {}, shadowObjects: () => {},
+    rebuilt: () => { log.push("rebuilt"); },
+    importsChanged: async () => { log.push("importsChanged"); if (importsFail-- > 0) throw new Error("imports unreadable"); },
+    pathingChanged: () => { log.push("pathingChanged"); }, typesChanged: () => {},
+    reloadFailed: () => { log.push("reloadFailed"); },
+    startHidden: () => false, startsEdited: () => {},
+  };
+  const objects = new ViewObjects(host);
+  objects.ctx = { skins: new Map(), bases: new Map() };
+  /** Answers the loads asked for so far (the doodads' with `tag`), oldest first. */
+  const answer = (tag: string) => { for (const p of pending.splice(0)) p.done(result(p.group === "doodads" ? tag : p.group)); };
+  return { objects, log, answer, failImports: (n: number) => { importsFail = n; } };
+}
+const turn = () => new Promise((done) => setTimeout(done, 0));
+
+test("a rebuild overtaken by a newer one draws nothing: only the newer one's models are drawn, and handed back once", async () => {
+  const { objects, log, answer } = fixture();
+  const older = objects.rebuild();
+  await turn();
+  const newer = objects.rebuild();
+  await turn();
+  // The newer rebuild's loads were asked for last; the older one's land after them.
+  answer("new");
+  await newer;
+  answer("old");
+  await older;
+  assert.deepEqual(log.filter((l) => l.startsWith("setGroup doodads") || l === "rebuilt"), ["setGroup doodads new", "rebuilt"]);
+});
+
+test("control: a rebuild alone draws its models and hands back", async () => {
+  const { objects, log, answer } = fixture();
+  const one = objects.rebuild();
+  await turn();
+  answer("only");
+  await one;
+  assert.deepEqual(log.filter((l) => l.startsWith("setGroup doodads") || l === "rebuilt"), ["setGroup doodads only", "rebuilt"]);
+});
+
+test("a reload whose imports can't be taken in keeps them due: the next reload takes them in again", async () => {
+  const { objects, log, failImports } = fixture({ answerAtOnce: true });
+  failImports(1);
+  objects.objectsSaved(true, true);
+  await objects.objectReload.settled();
+  assert.deepEqual(log, ["importsChanged", "reloadFailed"]);
+  log.length = 0;
+  // Saved again without imports: the imports and the footprints that failed before are still taken in.
+  objects.objectsSaved(false, false);
+  await objects.objectReload.settled();
+  assert.deepEqual(log.slice(0, 2), ["importsChanged", "pathingChanged"]);
+  log.length = 0;
+  // Control: once taken in, a save without imports doesn't take them in again.
+  objects.objectsSaved(false, false);
+  await objects.objectReload.settled();
+  assert.equal(log.includes("importsChanged"), false);
+});
