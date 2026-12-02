@@ -30,12 +30,12 @@ test("usedImports: a file refers to other imports, not to itself", async () => {
 
 test("usedImports: thousands of imports and files don't cost a lookup of every import for each file", async () => {
   const n = 3000;
-  const imports = Array.from({ length: n }, (_, i) => `war3mapImported\\f${i}.txt`);
-  const files = Object.fromEntries(imports.map((i, k) => [`map/${i.replace(/\\/g, "/")}`, `nothing ${k}`]));
-  const started = performance.now();
+  const names = Array.from({ length: n }, (_, i) => `war3mapImported\\f${i}.txt`);
+  const files = Object.fromEntries(names.map((i, k) => [`map/${i.replace(/\\/g, "/")}`, `nothing ${k}`]));
+  // Counts how often an import of the list is read: a lookup of every import for each file is n * n = 9 million.
+  let reads = 0;
+  const imports = new Proxy(names, { get(target, key, receiver) { if (typeof key === "string" && /^\d+$/.test(key)) reads++; return Reflect.get(target, key, receiver); } });
   const used = await usedImports(projectOf(files), imports);
-  const took = performance.now() - started;
   assert.equal(used.size, 0);
-  // The lookup of each file's own import took a path made for each of the 3000 imports, 9 million in all: seconds.
-  assert.ok(took < 1500, `took ${Math.round(took)} ms`);
+  assert.ok(reads < 10 * n, `${reads} reads of the import list for ${n} imports and files`);
 });

@@ -18,7 +18,14 @@ export const RAW_DATA = /^map\/war3(map|mapskin|campaign)\.(w3[utbdahqis]|wtg|wc
  *  its own import. A file that can't be read counts as referring to every import it could (err on the side of used). */
 export async function usedImports(w3: W3Api, imports: readonly string[]): Promise<Set<string>> {
   const used = new Set<string>();
-  const rest = () => imports.filter((p) => !used.has(p));
+  // The imports no file has referred to yet, made again only when one more is found: a list of thousands, filtered
+  // once per file, was millions of steps on a big map.
+  let left = [...imports];
+  let leftAt = 0;
+  const rest = () => {
+    if (leftAt !== used.size) { left = left.filter((p) => !used.has(p)); leftAt = used.size; }
+    return left;
+  };
   // Which import each project file is (the first of that file's path), looked up once: a map has thousands of both.
   const importOf = new Map<string, string>();
   for (const i of imports) { const key = projectPath(i).toLowerCase(); if (!importOf.has(key)) importOf.set(key, i); }
