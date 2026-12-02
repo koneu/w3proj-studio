@@ -105,6 +105,7 @@ import { ParticleInstance, ParticleRenderer, type SpriteItem } from "../../lib/m
 import { PopcornInstance } from "../../lib/model/popcorn/instance";
 import type { PopcornEffect } from "../../lib/model/popcorn/effect";
 import { terrainScene } from "../../lib/model/popcorn/scene";
+import { PopcornWeather } from "../../lib/model/popcorn/weather";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import type { Placed } from "./objects";
 import { PHASES, phasesNamed } from "./animvariety";
@@ -961,8 +962,12 @@ export class TerrainRenderer {
   /** What their particles collide with (`scene.intersect`): the ground and the water over it. */
   private readonly popcornScene = terrainScene(() => this.terrain);
   private lastParticleTime = -1;
-  /** The map's weather: over its box, or following the view without one. */
-  weather: { effect: WeatherEffect; particles: ParticleInstance; texture: WebGLTexture | null; box: WeatherBox | null }[] = [];
+  /** The map's weather: over its box, or following the view without one. In HD a weather whose model has PopcornFX
+   *  effects runs them (`popcorn`, with their pictures by game path) instead of the table row's particles. */
+  weather: { effect: WeatherEffect; particles: ParticleInstance; texture: WebGLTexture | null; box: WeatherBox | null;
+    popcorn: PopcornWeather | null; pictures: Map<string, WebGLTexture | null> }[] = [];
+  /** The last frame's PopcornFX weather: weathers on, particles alive, quads drawn, and those by picture. */
+  weatherDrawn: { running: number; particles: number; quads: number; pictures: Record<string, number> } = { running: 0, particles: 0, quads: 0, pictures: {} };
   showWeather = true;
   /** Object groups (models and markers) that aren't drawn. */
   hiddenGroups = new Set<string>();
@@ -1162,8 +1167,9 @@ export class TerrainRenderer {
   /** Per setter (and name), its last call: what contextRestored makes again on the new context. A call that clears
    *  takes its entry out. */
   private replays = new Map<string, () => void>();
-  /** The weather's textures as given (setWeatherTexture), for contextRestored. */
+  /** The weather's textures as given (setWeatherTexture, setWeatherPicture), for contextRestored. */
   private weatherImages = new WeakMap<TerrainRenderer["weather"][number], DecodedImage>();
+  private weatherPictures = new WeakMap<TerrainRenderer["weather"][number], Map<string, DecodedImage>>();
 
   /**
    * The canvas's context was lost and is back: the same context object, with nothing on it any more. The GPU side is
@@ -1214,6 +1220,7 @@ export class TerrainRenderer {
     for (const w of this.weather) {
       const img = this.weatherImages.get(w);
       w.texture = img ? createTexture(this.gl, img, { repeat: [false, false] }) : null;
+      for (const [name, pic] of this.weatherPictures.get(w) ?? []) w.pictures.set(name, createTexture(this.gl, pic, { repeat: [false, false] }));
     }
     for (const again of [...this.replays.values()]) again();
   }
@@ -2169,14 +2176,38 @@ export class TerrainRenderer {
   private lastFrameAt = -Infinity;
 
   /** Weather to draw from now on. */
-  setWeather(list: { effect: WeatherEffect; box: WeatherBox | null }[]) {
-    this.weather = list.map((w) => ({ ...w, particles: new ParticleInstance(w.effect.model, Math.random, MOST_PARTICLES), texture: null }));
+  /** Weather to draw from now on. `popcorn`: the effects of the weather's HD model, run instead of the row's particles
+   *  (none, or empty: the row's particles). The textures of the weather it replaces are deleted. */
+  setWeather(list: { effect: WeatherEffect; box: WeatherBox | null; popcorn?: readonly PopcornEffect[] | null }[]) {
+    for (const old of this.weather) {
+      if (old.texture) this.gl.deleteTexture(old.texture);
+      for (const tex of old.pictures.values()) if (tex) this.gl.deleteTexture(tex);
+    }
+    this.weather = list.map(({ effect, box, popcorn }) => {
+      const run = popcorn?.length ? new PopcornWeather(popcorn, effect.height) : null;
+      if (run) run.scene = this.popcornScene;
+      return { effect, box, particles: new ParticleInstance(effect.model, Math.random, MOST_PARTICLES), texture: null, popcorn: run, pictures: new Map() };
+    });
     return this.weather;
   }
 
+  /** The texture of a weather's particles. A weather no longer shown (setWeather replaced it) is left alone. */
   setWeatherTexture(w: TerrainRenderer["weather"][number], img: DecodedImage) {
+    if (!this.weather.includes(w)) return;
     this.weatherImages.set(w, img);
+    if (w.texture) this.gl.deleteTexture(w.texture);
     w.texture = createTexture(this.gl, img, { repeat: [false, false] });
+  }
+
+  /** A picture of a weather's PopcornFX effects by its game path (effectTextures). As setWeatherTexture. */
+  setWeatherPicture(w: TerrainRenderer["weather"][number], name: string, img: DecodedImage) {
+    if (!this.weather.includes(w)) return;
+    const pictures = this.weatherPictures.get(w) ?? new Map<string, DecodedImage>();
+    pictures.set(name, img);
+    this.weatherPictures.set(w, pictures);
+    const old = w.pictures.get(name);
+    if (old) this.gl.deleteTexture(old);
+    w.pictures.set(name, createTexture(this.gl, img, { repeat: [false, false] }));
   }
 
   /** Steps and draws the particles of placed objects near the view. */
@@ -2223,7 +2254,22 @@ export class TerrainRenderer {
       this.popcornDrawn.instances++;
       for (const q of batches) this.popcornDrawn.quads += q.quads.length / 54;
     }
+    this.weatherDrawn = { running: 0, particles: 0, quads: 0, pictures: {} };
     if (this.showWeather) for (const w of this.weather) {
+      if (w.popcorn) {
+        // HD: the model's effects around what the camera looks at, a region's while that is inside it (popcorn/weather.ts).
+        const [x, y] = this.target;
+        w.popcorn.step(dt, w.box, x, y, this.groundHeight(x, y), eye);
+        const batches = w.popcorn.quads(eye);
+        if (batches.length) sprites.push({ batches, textures: w.pictures });
+        if (w.popcorn.running) this.weatherDrawn.running++;
+        this.weatherDrawn.particles += w.popcorn.count;
+        for (const q of batches) {
+          this.weatherDrawn.quads += q.quads.length / 54;
+          this.weatherDrawn.pictures[q.texture] = (this.weatherDrawn.pictures[q.texture] ?? 0) + q.quads.length / 54;
+        }
+        continue;
+      }
       const box = w.box ?? viewBox(this.target[0], this.target[1]);
       const world = placeWeather(w.effect, box, w.box ? this.groundHeight((box.left + box.right) / 2, (box.bottom + box.top) / 2) : this.target[2]);
       w.particles.step(dt, WEATHER_CLOCK, WEATHER_NODES, world);
