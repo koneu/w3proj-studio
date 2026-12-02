@@ -199,11 +199,22 @@ uniform sampler2D uTex; uniform float uAlphaTest;
 // Modulate modes multiply the scene by the colour, which ignores alpha: fade toward the
 // colour that changes nothing (white for modulate, grey for modulate 2x) where it's clear.
 uniform float uNeutral;
+// 1: the quads' colours are linear light (an HD PopcornFX effect, SpriteItem.linear): the texture is taken from sRGB to
+// linear and multiplied by them; additive quads add that as it is, blended ones mix in its sRGB value.
+uniform float uLinear;
 out vec4 outColor;
 ${FOG_FS}
+vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+vec3 linearToSrgb(vec3 c) {
+  c = clamp(c, 0.0, 1.0);
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
 void main() {
-  vec4 c = texture(uTex, vUv) * vColor;
+  vec4 t = texture(uTex, vUv);
+  if (uLinear > 0.0) t.rgb = srgbToLinear(t.rgb);
+  vec4 c = t * vColor;
   if (c.a < uAlphaTest) discard;
+  if (uLinear > 1.5) c.rgb = linearToSrgb(c.rgb);
   vec4 o = uNeutral > 0.0 ? vec4(mix(vec3(uNeutral), c.rgb, c.a), 1.0) : c;
   outColor = vec4(fogged(o.rgb), o.a);
 }`;
@@ -213,6 +224,9 @@ void main() {
 export interface SpriteItem {
   batches: { texture: string; filter: number; quads: number[] }[];
   textures: ReadonlyMap<string, WebGLTexture | null>;
+  /** The colours are linear light, as the HD game blends its PopcornFX effects (before its exposure and curve, tone.ts):
+   *  the textures are taken from sRGB to linear first. */
+  linear?: boolean;
 }
 
 /** Floats per vertex: position 3, uv 2, colour 4. */
@@ -287,7 +301,7 @@ export class ParticleRenderer {
   draw(viewProj: Mat4, eye: Vec3, items: { particles: ParticleInstance; textures: (WebGLTexture | null)[]; world: Mat4; fogged?: boolean }[], fog?: Fog | null, sprites: SpriteItem[] = []) {
     const gl = this.gl;
     // Quads grouped by texture and blend mode.
-    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[] | Float32Array; fogged: boolean }>();
+    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[] | Float32Array; fogged: boolean; linear?: boolean }>();
     // Ready-made quads (PopcornFX effects): those of one picture and blend mode go in one draw.
     const ids = this.textureIds;
     for (const it of sprites) {
@@ -295,10 +309,10 @@ export class ParticleRenderer {
         const tex = it.textures.get(b.texture) ?? this.softTexture();
         let id = ids.get(tex);
         if (id === undefined) ids.set(tex, (id = this.nextTextureId++));
-        const key = `sprite|${b.filter}|${id}`;
+        const key = `sprite|${b.filter}|${id}|${!!it.linear}`;
         const g = groups.get(key);
         // The first batch's own array takes the others' quads: batches are made for one draw.
-        if (!g) groups.set(key, { tex, filter: b.filter, prio: 0, quads: b.quads, fogged: true });
+        if (!g) groups.set(key, { tex, filter: b.filter, prio: 0, quads: b.quads, fogged: true, linear: !!it.linear });
         else { const q = g.quads as number[]; for (let i = 0; i < b.quads.length; i++) q.push(b.quads[i]); }
       }
     }
@@ -347,6 +361,7 @@ export class ParticleRenderer {
       setFog(gl, (name) => gl.getUniformLocation(this.prog, name), particleFog(fog, g.filter, g.fogged));
       gl.uniform1f(gl.getUniformLocation(this.prog, "uAlphaTest"), g.filter === 4 ? 0.75 : 0.003);
       gl.uniform1f(gl.getUniformLocation(this.prog, "uNeutral"), g.filter === 2 ? 1 : g.filter === 3 ? 0.5 : 0);
+      gl.uniform1f(gl.getUniformLocation(this.prog, "uLinear"), g.linear ? (g.filter === 1 ? 1 : 2) : 0);
       switch (g.filter) {
         case 1: gl.blendFunc(gl.SRC_ALPHA, gl.ONE); break;
         case 2: gl.blendFunc(gl.ZERO, gl.SRC_COLOR); break;

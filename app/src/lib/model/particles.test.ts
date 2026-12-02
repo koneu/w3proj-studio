@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Model, ParticleEmitter2, Track } from "./mdx";
-import { ParticleInstance, spriteCell } from "./particles";
+import { ParticleInstance, ParticleRenderer, spriteCell, type SpriteItem } from "./particles";
 import { mat4, poseNodes, type Clock } from "./renderer";
 
 /** A model with one emitter at (0, 0, 100) shooting straight up. */
@@ -135,4 +135,30 @@ test("an emitter turned by a track on a global sequence of length 0 shoots along
   m.globalSequences = [1000];
   const up = run(m, 1, 1).emitters[0].particles[0];
   assert.ok(Math.abs(up.vz - 100) < 1e-3, "upright");
+});
+
+/** The uLinear values a ParticleRenderer draw of these sprite items set, one per group drawn. */
+function linearOf(sprites: SpriteItem[]): number[] {
+  const floats: [string, number][] = [];
+  const base: Record<string, unknown> = {
+    getExtension: () => null, getError: () => 0, getAttribLocation: () => 0, NO_ERROR: 0, isContextLost: () => false,
+    getUniformLocation: (_p: unknown, name: string) => name,
+    uniform1f: (loc: string, v: number) => { floats.push([loc, v]); },
+  };
+  const gl = new Proxy(base, {
+    get: (t, k) => (k in t ? t[k as string] : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
+  }) as unknown as WebGL2RenderingContext;
+  new ParticleRenderer(gl).draw(mat4.identity(), [0, 0, 0], [], null, sprites);
+  return floats.filter(([n]) => n === "uLinear").map(([, v]) => v);
+}
+
+test("PopcornFX quads of an HD view blend in linear light: additive ones add it, blended ones mix its sRGB value", () => {
+  const quad = Array(54).fill(0);
+  const batches = (filter: number) => [{ texture: "a.dds", filter, quads: [...quad] }];
+  assert.deepEqual(linearOf([{ batches: batches(1), textures: new Map(), linear: true }]), [1]);
+  assert.deepEqual(linearOf([{ batches: batches(0), textures: new Map(), linear: true }]), [2]);
+  // Control: classic views and the model viewer keep the colours as they are.
+  assert.deepEqual(linearOf([{ batches: batches(1), textures: new Map() }]), [0]);
+  // One of each in one draw: two groups, not merged.
+  assert.deepEqual(linearOf([{ batches: batches(1), textures: new Map(), linear: true }, { batches: batches(1), textures: new Map() }]).sort(), [0, 1]);
 });

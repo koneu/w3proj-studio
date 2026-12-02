@@ -219,15 +219,20 @@ Stand-ins (the effect runs, this part of it doesn't do what the game does):
 
 - Units: 1 of PopcornFX's is **100 of the game's** (`sim.ts` `UNIT`): an aura's ground ring has a size of 0.55 and
   lies 0.15 above its emitter, gravity is (0, 0, −10), a torch's flames are 0.1–0.2. A billboard's size is its
-  half-width. An effect isn't scaled with the object it is on (only the emitter's place is): scripts that want the
-  scale read `Game.Scale`.
-  Held against the World Editor once (2026-11-29, HD, unlit, a Lordaeron torch `LOth` at scale 2 from 400 away, one
-  picture each): the fire's glow is as wide in both (the middle half of its red spans 59 px in the editor, 60 in
-  Studio) and the flame sits at the same place. A torch at scale 1 beside it, seen from 900 away, has a glow about as
-  large as the scaled one's in the editor too (0.75 of its area in a window that cuts part of it off; an effect scaled
-  with its torch would have a quarter): a rough reading, one picture.
-  Studio's picture is stronger: 1.4 times the red in all, and the smoke above the flame shows more (the editor
-  blends in linear light and tone-maps, Studio adds the colours as they are and clips them).
+  half-width. The whole effect is scaled by its emitter's matrix (the placed object's scale times the emitter node's):
+  places, sizes, speeds and gravity (`PopcornSim.step` runs it in units of 100 × that scale). The HD torch `LOth`'s
+  emitter sits on a node scaled 0.5 and its scripts never read the scale, yet the World Editor's flame is half the
+  effect's own size; torches placed at the type's 0.8 and 1.2 show flames in that ratio (we-drive, HD, game view,
+  2026-12-02, `make-torch-necro.mjs`). (An earlier reading, 2026-11-29, took a torch stored at scale 2 as scale 2: the
+  editor draws it at its type's most, 1.2.) `Game.Scale` is still handed to the scripts; 37 of the first 400 HD
+  effects name it, and those may now be scaled twice (not measured).
+- Blending (HD views, `SpriteItem.linear`): a quad's texture is taken from sRGB to linear light and multiplied by its
+  colour; additive quads add that to the picture, blended ones mix in its sRGB value: the game blends in linear light
+  before its exposure and curve (tone.ts), and its curve adds about 1:1 over mid-bright ground. The classic view, the
+  model viewer and HD weather keep the colours as they are. The torch at scale 1 from 500 away (red above the ground,
+  over a 230 × 205 window, less the same window over bare ground): editor 223–234 thousand, Studio 1918–1979 before,
+  351–363 with both changes (1.5 times; the editor's glow is whiter, its curve compresses the bright flame where Studio
+  clips it per quad).
 - Billboards (every mode, flipbooks, rotation in degrees) and ribbons (a strip through a layer's particles in spawn
   order) with additive or alpha blending, through the classic particles' renderer. Colours above 1 (the effects are
   authored for HDR) saturate. A picture the game doesn't store (`Popcorn/…`) is a soft dot.
