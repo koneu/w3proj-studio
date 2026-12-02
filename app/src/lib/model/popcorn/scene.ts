@@ -16,7 +16,7 @@ export function terrainScene(terrain: () => Terrain | null): PopcornScene {
     surfaceAt(x, y) {
       const t = terrain();
       if (!t || !t.corners.length || !Number.isFinite(x) || !Number.isFinite(y)) return NaN;
-      const ground = heightAt(t, x, y), water = waterSurfaceAt(t, x, y);
+      const ground = heightAt(t, x, y), water = waterSurfaceAt(t, x, y, ground);
       return water !== null && water > ground ? water : ground;
     },
   };
@@ -38,35 +38,45 @@ const SLOPE = 8;
  *  (normal x, y, z, distance), or NO_HIT. A ray that starts under the surface hits nothing (the surface is one-sided,
  *  as a mesh's triangles are), so a particle that is below stays free instead of hitting at every step. */
 export function intersectScene(scene: PopcornScene, start: readonly number[], dir: readonly number[], length: number): number[] {
-  const [sx, sy, sz] = start;
-  const dl = Math.hypot(dir[0], dir[1], dir[2]);
-  if (!(dl > 1e-12) || !(length > 0) || !Number.isFinite(length) || !Number.isFinite(sx + sy + sz)) return [...NO_HIT];
-  const dx = dir[0] / dl, dy = dir[1] / dl, dz = dir[2] / dl;
+  const out = [0, 0, 0, 0];
+  intersectInto(scene, start[0], start[1], start[2], dir[0], dir[1], dir[2], length, out);
+  return out;
+}
+
+/** intersectScene without arrays: the result goes into `out` (four numbers). The rain asks this for each of its drops
+ *  every frame. */
+export function intersectInto(scene: PopcornScene, sx: number, sy: number, sz: number, ux: number, uy: number, uz: number, length: number, out: number[]): void {
+  const dl = Math.hypot(ux, uy, uz);
+  if (!(dl > 1e-12) || !(length > 0) || !Number.isFinite(length) || !Number.isFinite(sx + sy + sz)) return none(out);
+  const dx = ux / dl, dy = uy / dl, dz = uz / dl;
   // Height above the surface at distance t along the ray; NaN where there is no surface.
-  const above = (t: number) => sz + dz * t - scene.surfaceAt(sx + dx * t, sy + dy * t);
-  if (!(above(0) > 0)) return [...NO_HIT];
+  if (!(sz - scene.surfaceAt(sx, sy) > 0)) return none(out);
   const steps = Math.min(MOST_STEPS, Math.max(1, Math.ceil((length * Math.hypot(dx, dy)) / STEP)));
   let t0 = 0;
   for (let i = 1; i <= steps; i++) {
-    const t1 = (length * i) / steps, now = above(t1);
+    const t1 = (length * i) / steps, now = sz + dz * t1 - scene.surfaceAt(sx + dx * t1, sy + dy * t1);
     if (now <= 0) {
       // Under between t0 and t1: halve the span, keeping one end above and the other under.
       let lo = t0, hi = t1;
       for (let k = 0; k < REFINE; k++) {
         const mid = (lo + hi) / 2;
-        if (above(mid) > 0) lo = mid; else hi = mid;
+        if (sz + dz * mid - scene.surfaceAt(sx + dx * mid, sy + dy * mid) > 0) lo = mid; else hi = mid;
       }
       // Between the two ends by their heights (exact on a flat stretch).
-      const a = above(lo), b = above(hi), t = a > 0 && b <= 0 ? lo + ((hi - lo) * a) / (a - b) : hi;
+      const a = sz + dz * lo - scene.surfaceAt(sx + dx * lo, sy + dy * lo), b = sz + dz * hi - scene.surfaceAt(sx + dx * hi, sy + dy * hi);
+      const t = a > 0 && b <= 0 ? lo + ((hi - lo) * a) / (a - b) : hi;
       const hx = sx + dx * t, hy = sy + dy * t;
       const gx = (scene.surfaceAt(hx + SLOPE, hy) - scene.surfaceAt(hx - SLOPE, hy)) / (2 * SLOPE);
       const gy = (scene.surfaceAt(hx, hy + SLOPE) - scene.surfaceAt(hx, hy - SLOPE)) / (2 * SLOPE);
       const nx = Number.isFinite(gx) ? -gx : 0, ny = Number.isFinite(gy) ? -gy : 0, nl = Math.hypot(nx, ny, 1);
-      return [nx / nl, ny / nl, 1 / nl, t];
+      out[0] = nx / nl; out[1] = ny / nl; out[2] = 1 / nl; out[3] = t;
+      return;
     }
     // No surface there: the ray leaves the world without a hit.
-    if (!(now > 0)) return [...NO_HIT];
+    if (!(now > 0)) return none(out);
     t0 = t1;
   }
-  return [...NO_HIT];
+  return none(out);
 }
+
+function none(out: number[]) { out[0] = 0; out[1] = 0; out[2] = 0; out[3] = Infinity; }

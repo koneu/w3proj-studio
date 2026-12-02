@@ -52,7 +52,7 @@ import { launch } from "./webdriver.mjs";
 import { ensureCli, smokeId, startApp } from "./appctl.mjs";
 import { checkFresh, sourceFingerprint, staleAllowed, writeStamp } from "../../tests/binfresh.mjs";
 import { chosenGamePath, gamePath, mainCheckout } from "../../tests/gamepath.mjs";
-import { withGateQueue } from "../../tests/gate-lib.mjs";
+import { holdFolder, releaseFolder, withGateQueue } from "../../tests/gate-lib.mjs";
 import { lit } from "./jslit.mjs";
 import { MAX_PARTS, parsePart, splitParts } from "./smoke-parts.mjs";
 import { runWithCrashRecovery } from "./smoke-crash.mjs";
@@ -24695,6 +24695,11 @@ const ownQueue = !process.env.W3_GATE_STEP && process.env.W3_GATE_QUEUE !== "0" 
 // The map corpus is read-only (scripts/corpus-guard.mjs): a run that changed it fails.
 const corpusRoot = process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps");
 async function guardedRun() {
+  // The run's folder is its alone: another run in it (a gate's parts without folders of their own) would delete this
+  // one's project, settings and webview storage under its feet, and the checks would fail by turns.
+  const holder = holdFolder(work, repo);
+  if (holder) throw new Error(`another app smoke run (process ${holder.pid}, ${holder.repo}, since ${holder.since}) uses ${work}: give this one its own W3_SMOKE_DIR`);
+  process.on("exit", () => releaseFolder(work));
   const before = buildOnly ? null : corpusListing(corpusRoot);
   const found = await run(); // top-level run
   const changed = found && corpusProblem(corpusRoot, before);

@@ -112,3 +112,27 @@ test("an effect's scene.intersect is answered in its own units, by the scene it 
   assert.deepEqual(hitOf(new PopcornSim(askingEffect(4))), [...NO_HIT]);
   assert.equal(UNIT, 100);
 });
+
+test("the terrain's surface under a drop: ground, or water above it, bilinear as the water is drawn", () => {
+  // Water at 50 on two of the four corners of a tile whose ground is 0, 20, 60, 80: dry corners take the wet level.
+  const t = terrain([["60", "80w", "0"], ["0w", "20", "0"], ["0", "0", "0"]]);
+  const scene = terrainScene(() => t);
+  const reference = (x: number, y: number) => {
+    const fx = Math.min(Math.max(x / 128, 0), t.width - 1.000001), fy = Math.min(Math.max(y / 128, 0), t.height - 1.000001);
+    const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+    const c = [t.corners[j * t.width + i], t.corners[j * t.width + i + 1], t.corners[(j + 1) * t.width + i], t.corners[(j + 1) * t.width + i + 1]];
+    const ground = (c[0].height * (1 - u) + c[1].height * u) * (1 - v) + (c[2].height * (1 - u) + c[3].height * u) * v;
+    const wet = c.filter((k) => k.hasWater);
+    if (!wet.length || c.every((k) => k.water <= k.height)) return ground;
+    const level = Math.max(...wet.map((k) => k.water)), w = c.map((k) => (k.hasWater ? k.water : level));
+    const surface = (w[0] * (1 - u) + w[1] * u) * (1 - v) + (w[2] * (1 - u) + w[3] * u) * v;
+    return surface > ground ? surface : ground;
+  };
+  let wet = 0;
+  for (let x = -20; x <= 280; x += 17) for (let y = -20; y <= 280; y += 13) {
+    const got = scene.surfaceAt(x, y);
+    assert.ok(Math.abs(got - reference(x, y)) < 1e-9, `at ${x}, ${y}: ${got} is not ${reference(x, y)}`);
+    if (got > 40) wet++;
+  }
+  assert.ok(wet > 3, "some places are water");
+});

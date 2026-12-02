@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertInTable, cgroupHeadroomMb, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, cgroupPath, checkFloors, gamePrefixBusy, memAvailableMb, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "../../tests/gate-lib.mjs";
+import { assertInTable, cgroupHeadroomMb, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, cgroupPath, checkFloors, gamePrefixBusy, holdFolder, memAvailableMb, memoryBudget, missingDeps, processLines, releaseFolder, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "../../tests/gate-lib.mjs";
 
 // The tests run bundled elsewhere, so the repository is found from app/, where `npm test` starts.
 const repo = join(process.cwd(), "..");
@@ -245,6 +245,39 @@ test("the lock between gates, control: one held by a process that runs is not ta
   await holder;
   await waiter;
   assert.equal(entered, true);
+});
+
+// ---- a smoke run's own folder ----
+
+test("a smoke run's folder: free it is taken, one a running process holds is refused, one left by a gone process taken over", async () => {
+  const dir = join(base, "smoke-folder");
+  const held = `${dir}.held`;
+  assert.equal(holdFolder(dir, "/me"), null);
+  assert.equal(JSON.parse(readFileSync(held, "utf8")).pid, process.pid);
+  // Again from the same process: still its own.
+  assert.equal(holdFolder(dir, "/me"), null);
+  releaseFolder(dir);
+  assert.equal(existsSync(held), false);
+
+  // Held by another process that runs (a second smoke part in the same folder): refused, named, and left as it was.
+  const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: "ignore" });
+  try {
+    writeFileSync(held, JSON.stringify({ pid: other.pid, started: null, repo: "/other", since: "now" }));
+    const refused = holdFolder(dir, "/me");
+    assert.equal(refused?.pid, other.pid);
+    assert.equal(refused?.repo, "/other");
+    releaseFolder(dir);
+    assert.equal(JSON.parse(readFileSync(held, "utf8")).pid, other.pid, "a release by another process removed the holder's file");
+  } finally {
+    other.kill("SIGKILL");
+  }
+  await new Promise((r) => (other.exitCode !== null || other.signalCode !== null ? r() : other.on("exit", r)));
+  await until(() => !alive(other.pid), "the other process gone");
+
+  // Control: the same file once its process is gone is taken over.
+  assert.equal(holdFolder(dir, "/me"), null);
+  assert.equal(JSON.parse(readFileSync(held, "utf8")).pid, process.pid);
+  releaseFolder(dir);
 });
 
 // ---- the queue between gates ----

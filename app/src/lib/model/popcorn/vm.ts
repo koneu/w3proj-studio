@@ -67,7 +67,18 @@ export interface Program {
   /** How many externals and functions the instructions name (the caller checks its lists against these). */
   externals: number;
   functions: number;
+  /** How often `run` has run it, and (once that is often) its compiled form (`compile`); null: it can't be compiled. */
+  runs?: number;
+  compiled?: Compiled | null;
+  /** The field offsets the compiled form has written in (field, offset), and the host last checked to match them. */
+  layout?: [number, number][];
+  layoutOk?: unknown;
+  /** The compiled form's argument lists. */
+  K?: number[][];
 }
+
+/** A script as a JavaScript function over its registers; `K` is the instructions' argument lists. */
+export type Compiled = (R: Float64Array, h: Host, K: number[][], F: Float64Array | undefined) => void;
 
 /** What a script reaches outside itself. */
 export interface Host {
@@ -76,6 +87,10 @@ export interface Host {
   store(ext: number, R: Float64Array, off: number, n: number): void;
   /** Calls function `fn` (of external `obj`, -1: a free function); the result goes to `R[d…]` (d = -1: none). */
   call(fn: number, obj: number, R: Float64Array, d: number, n: number, args: number[], argN: number[]): void;
+  /** Optional, for compiled scripts: where in `f` the external `ext` lives (-1: not a plain lane array: `load` and
+   *  `store` take it), and the array now (the particle's fields). */
+  fieldBase?(ext: number): number;
+  readonly f?: Float64Array;
 }
 
 /** Most register slots and instructions one script may have (the game's largest: about 13,000 and 6,000). */
@@ -214,8 +229,164 @@ const f32 = new Float32Array(1), i32 = new Int32Array(f32.buffer);
 export const bitsToFloat = (v: number) => { i32[0] = v; return f32[0]; };
 export const floatToBits = (v: number) => { f32[0] = v; return i32[0]; };
 
-/** Runs a script once (for one particle). */
+/** Runs after which a script is compiled: the game's effects run each of their scripts for every particle of every
+ *  frame, which is where an interpreter's dispatch costs most; one that runs a few times stays interpreted. */
+export const COMPILE_AFTER = 64;
+
+/** Runs a script once (for one particle): interpreted, and compiled once it has run often. */
 export function run(prog: Program, host: Host): void {
+  let fn = prog.compiled;
+  if (fn === undefined) {
+    prog.runs = (prog.runs ?? 0) + 1;
+    if (prog.runs > COMPILE_AFTER) { fn = prog.compiled = compile(prog, host); prog.layoutOk = host; }
+  }
+  // The compiled form has the first host's field offsets written in: another host (a layer with another field layout)
+  // uses it only if it puts every field read there at the same offset, checked once per host.
+  if (fn && prog.layoutOk !== host) {
+    if ((prog.layout ?? []).every(([ref, o]) => (host.fieldBase?.(ref) ?? -1) === o)) prog.layoutOk = host;
+    else fn = null;
+  }
+  if (fn) fn(prog.regs, host, prog.K!, host.f);
+  else interpret(prog, host);
+}
+
+/** The script as a JavaScript function that does what `interpret` does, one statement a lane: no dispatch, offsets
+ *  written in. Everything in the source is a number taken from the decoded script (an offset, a lane count, an
+ *  operation), never text from the file. Null when it can't be made (a runtime without `new Function`). */
+export function compile(prog: Program, host?: Host): Compiled | null {
+  try {
+    const out: string[] = [];
+    const K: number[][] = [];
+    const layout: [number, number][] = [];
+    const baseOf = (ref: number) => { const o = host?.fieldBase?.(ref) ?? -1; layout.push([ref, o]); return o; };
+    for (const I of prog.instrs) {
+      const { d, n, a, b, c } = I;
+      const R = (o: number, k: number) => `R[${o + k}]`;
+      // Lane k of an operand with `lanes` lanes, read broadcast when it has one.
+      const rd = (o: number, lanes: number, k: number) => R(o, lanes === 1 ? 0 : k);
+      switch (I.op) {
+        // An operation the compiler doesn't know: no compiled form at all (the interpreter runs the script).
+        default: return null;
+        case OP.load: {
+          const o = baseOf(I.ref);
+          if (o >= 0) for (let k = 0; k < n; k++) out.push(`${R(d, k)}=F[${o + k}];`);
+          else out.push(`h.load(${I.ref},R,${d},${n});`);
+          break;
+        }
+        case OP.store: {
+          const o = baseOf(I.ref);
+          if (o >= 0) for (let k = 0; k < I.an; k++) out.push(`F[${o + k}]=${R(a, k)};`);
+          else out.push(`h.store(${I.ref},R,${a},${I.an});`);
+          break;
+        }
+        case OP.call:
+          K.push(I.args, I.argN);
+          out.push(`h.call(${I.ref},${I.obj},R,${d},${n},K[${K.length - 2}],K[${K.length - 1}]);`);
+          break;
+        case OP.quatCast: case OP.intToFloat:
+          for (let k = 0; k < n; k++) out.push(`${R(d, k)}=${R(a, k < I.an ? k : 0)};`);
+          break;
+        case OP.build: {
+          let k = 0;
+          for (let i = 0; i < I.args.length; i++) for (let j = 0; j < I.argN[i]; j++) out.push(`${R(d, k++)}=${R(I.args[i], j)};`);
+          break;
+        }
+        case OP.swizzle: {
+          out.push(`{const x=R[${a}],y=R[${a + 1}],z=R[${a + 2}],w=R[${a + 3}];`);
+          for (let k = 0; k < n; k++) {
+            const s = I.pick[k];
+            out.push(`${R(d, k)}=${s === 0 ? "x" : s === 1 ? "y" : s === 2 ? "z" : s === 3 ? "w" : s === -1 ? "0" : "1"};`);
+          }
+          out.push("}");
+          break;
+        }
+        case OP.binary: {
+          for (let k = 0; k < n; k++) {
+            const x = rd(a, I.an, k), y = b < 0 ? "0" : rd(b, I.bn, k), dst = R(d, k);
+            switch (I.sub) {
+              case BIN.add: out.push(`${dst}=${x}+${y};`); break;
+              case BIN.sub: out.push(`${dst}=${x}-${y};`); break;
+              case BIN.mul: out.push(`${dst}=${x}*${y};`); break;
+              case BIN.div: out.push(I.int ? `{const y=${y};${dst}=y===0?0:Math.trunc(${x}/y);}` : `${dst}=${x}/${y};`); break;
+              case BIN.mod: out.push(`{const y=${y};${dst}=y===0?0:${x}%y;}`); break;
+              case BIN.neg: out.push(`${dst}=-${x};`); break;
+              case BIN.and: out.push(`${dst}=${x}!==0&&${y}!==0?1:0;`); break;
+              case BIN.or: out.push(`${dst}=${x}!==0||${y}!==0?1:0;`); break;
+              case BIN.not: out.push(`${dst}=${x}!==0?0:1;`); break;
+              case BIN.lt: out.push(`${dst}=${x}<${y}?1:0;`); break;
+              case BIN.le: out.push(`${dst}=${x}<=${y}?1:0;`); break;
+              case BIN.gt: out.push(`${dst}=${x}>${y}?1:0;`); break;
+              case BIN.ge: out.push(`${dst}=${x}>=${y}?1:0;`); break;
+              case BIN.eq: out.push(`${dst}=${x}===${y}?1:0;`); break;
+              case BIN.ne: out.push(`${dst}=${x}!==${y}?1:0;`); break;
+              default: out.push(`throw new Error("popcorn script: binary operation ${I.sub | 0}");`);
+            }
+          }
+          break;
+        }
+        case OP.unary: {
+          if (I.sub === UN.sincos) { out.push(`{const x=R[${a}];R[${d}]=Math.sin(x);R[${d + 1}]=Math.cos(x);}`); break; }
+          if (I.sub === UN.all) {
+            out.push(`R[${d}]=${Array.from({ length: I.an }, (_, k) => `R[${a + k}]!==0`).join("&&") || "true"}?1:0;`);
+            break;
+          }
+          for (let k = 0; k < n; k++) {
+            const x = R(a, k), dst = R(d, k);
+            switch (I.sub) {
+              case UN.sqrt: out.push(`${dst}=Math.sqrt(${x});`); break;
+              case UN.rsqrt: out.push(`${dst}=1/Math.sqrt(${x});`); break;
+              case UN.exp: out.push(`${dst}=Math.exp(${x});`); break;
+              case UN.rcp: out.push(`${dst}=1/${x};`); break;
+              case UN.abs: out.push(`${dst}=Math.abs(${x});`); break;
+              case UN.sign: out.push(`{const x=${x};${dst}=x>0?1:x<0?-1:0;}`); break;
+              case UN.fract: case UN.fract2: out.push(`{const x=${x};${dst}=x-Math.floor(x);}`); break;
+              case UN.saturate: out.push(`{const x=${x};${dst}=x<0?0:x>1?1:x;}`); break;
+              case UN.sin: out.push(`${dst}=Math.sin(${x});`); break;
+              case UN.expNeg: out.push(`${dst}=Math.exp(-${x});`); break;
+              case UN.isFinite: out.push(`${dst}=Number.isFinite(${x})?1:0;`); break;
+              default: out.push(`throw new Error("popcorn script: unary operation ${I.sub | 0}");`);
+            }
+          }
+          break;
+        }
+        case OP.binary2: {
+          if (I.sub === BIN2.dot) { out.push(`R[${d}]=0${Array.from({ length: I.an }, (_, k) => `+R[${a + k}]*R[${b + k}]`).join("")};`); break; }
+          if (I.sub === BIN2.cross) {
+            out.push(`{const x=R[${a + 1}]*R[${b + 2}]-R[${a + 2}]*R[${b + 1}],y=R[${a + 2}]*R[${b}]-R[${a}]*R[${b + 2}],z=R[${a}]*R[${b + 1}]-R[${a + 1}]*R[${b}];R[${d}]=x;R[${d + 1}]=y;R[${d + 2}]=z;}`);
+            break;
+          }
+          for (let k = 0; k < n; k++) {
+            const x = R(a, k), y = R(b, I.bn === 1 ? 0 : k), dst = R(d, k);
+            switch (I.sub) {
+              case BIN2.pow: out.push(`${dst}=Math.pow(${x},${y});`); break;
+              case BIN2.min: out.push(`{const x=${x},y=${y};${dst}=x<y?x:y;}`); break;
+              case BIN2.max: out.push(`{const x=${x},y=${y};${dst}=x>y?x:y;}`); break;
+              default: out.push(`throw new Error("popcorn script: binary operation 2.${I.sub | 0}");`);
+            }
+          }
+          break;
+        }
+        case OP.ternary: {
+          if (I.sub !== 0) { out.push(`throw new Error("popcorn script: ternary operation ${I.sub | 0}");`); break; }
+          for (let k = 0; k < n; k++) out.push(`{const x=${R(a, k)};${R(d, k)}=x+(${R(b, k)}-x)*${rd(c, I.cn, k)};}`);
+          break;
+        }
+        case OP.select:
+          for (let k = 0; k < n; k++) out.push(`${R(d, k)}=${rd(c, I.cn, k)}!==0?${rd(b, I.bn, k)}:${rd(a, I.an, k)};`);
+          break;
+      }
+    }
+    const fn = new Function("R", "h", "K", "F", out.join("\n")) as Compiled;
+    prog.K = K;
+    prog.layout = layout;
+    return fn;
+  } catch {
+    return null;
+  }
+}
+
+/** Runs a script once, instruction by instruction (see `run`). */
+export function interpret(prog: Program, host: Host): void {
   const R = prog.regs;
   for (const I of prog.instrs) {
     const { d, n, a, b, c } = I;
@@ -240,28 +411,27 @@ export function run(prog: Program, host: Host): void {
       }
       case OP.binary: {
         const bs = I.bn === 1 ? 0 : 1, as = I.an === 1 ? 0 : 1;
-        for (let k = 0; k < n; k++) {
-          const x = R[a + k * as], y = b < 0 ? 0 : R[b + k * bs];
-          let v: number;
-          switch (I.sub) {
-            case BIN.add: v = x + y; break;
-            case BIN.sub: v = x - y; break;
-            case BIN.mul: v = x * y; break;
-            case BIN.div: v = I.int ? (y === 0 ? 0 : Math.trunc(x / y)) : x / y; break;
-            case BIN.mod: v = y === 0 ? 0 : x % y; break;
-            case BIN.neg: v = -x; break;
-            case BIN.and: v = x !== 0 && y !== 0 ? 1 : 0; break;
-            case BIN.or: v = x !== 0 || y !== 0 ? 1 : 0; break;
-            case BIN.not: v = x !== 0 ? 0 : 1; break;
-            case BIN.lt: v = x < y ? 1 : 0; break;
-            case BIN.le: v = x <= y ? 1 : 0; break;
-            case BIN.gt: v = x > y ? 1 : 0; break;
-            case BIN.ge: v = x >= y ? 1 : 0; break;
-            case BIN.eq: v = x === y ? 1 : 0; break;
-            case BIN.ne: v = x !== y ? 1 : 0; break;
-            default: throw new Error(`popcorn script: binary operation ${I.sub}`);
-          }
-          R[d + k] = v;
+        // One loop per operation (the operation is the same in every lane).
+        switch (I.sub) {
+          case BIN.add: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] + (b < 0 ? 0 : R[b + k * bs]); break;
+          case BIN.sub: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] - (b < 0 ? 0 : R[b + k * bs]); break;
+          case BIN.mul: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] * (b < 0 ? 0 : R[b + k * bs]); break;
+          case BIN.div:
+            if (I.int) for (let k = 0; k < n; k++) { const y = b < 0 ? 0 : R[b + k * bs]; R[d + k] = y === 0 ? 0 : Math.trunc(R[a + k * as] / y); }
+            else for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] / (b < 0 ? 0 : R[b + k * bs]);
+            break;
+          case BIN.mod: for (let k = 0; k < n; k++) { const y = b < 0 ? 0 : R[b + k * bs]; R[d + k] = y === 0 ? 0 : R[a + k * as] % y; } break;
+          case BIN.neg: for (let k = 0; k < n; k++) R[d + k] = -R[a + k * as]; break;
+          case BIN.and: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] !== 0 && (b < 0 ? 0 : R[b + k * bs]) !== 0 ? 1 : 0; break;
+          case BIN.or: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] !== 0 || (b < 0 ? 0 : R[b + k * bs]) !== 0 ? 1 : 0; break;
+          case BIN.not: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] !== 0 ? 0 : 1; break;
+          case BIN.lt: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] < (b < 0 ? 0 : R[b + k * bs]) ? 1 : 0; break;
+          case BIN.le: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] <= (b < 0 ? 0 : R[b + k * bs]) ? 1 : 0; break;
+          case BIN.gt: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] > (b < 0 ? 0 : R[b + k * bs]) ? 1 : 0; break;
+          case BIN.ge: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] >= (b < 0 ? 0 : R[b + k * bs]) ? 1 : 0; break;
+          case BIN.eq: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] === (b < 0 ? 0 : R[b + k * bs]) ? 1 : 0; break;
+          case BIN.ne: for (let k = 0; k < n; k++) R[d + k] = R[a + k * as] !== (b < 0 ? 0 : R[b + k * bs]) ? 1 : 0; break;
+          default: throw new Error(`popcorn script: binary operation ${I.sub}`);
         }
         break;
       }
