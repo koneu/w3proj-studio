@@ -2,6 +2,26 @@
 
 Rounds that measured several unrelated things at once (we-compare-N, we-misc-N): kept whole, one paragraph per round. Part of the [testing guide](../../TESTING.md); index in [README](README.md).
 
+- **Branch fix-we-looks-3** (2026-12-02, SD, slot 0, software renderer; game view, `we-drive --compare-ready --look X,Y,D[,aoa,fov,rot]`
+  against `app-drive --compare-ready game --view-size 1184x844 --camera we:` the same). (1) **AutumnLeaves' "rock" at
+  (-5504,-3456)** (`Enforce Camera Boundaries=0`; also -5568,-3968 at 1000 from above and at aoa 330 from the east and
+  west): it is no ramp or cliff-plan matter. The narrow layer-7 pillar (corners 19..20, 31..33, layer 5 round it) has a
+  slide special on each side, YCg2 (Slide1, tile 18,31) and YCg4 (Slide3, tile 20,31), 1 x 2 tiles, models z 0..258, both
+  fitting their two-level step (specialfit.ts). The editor's picture with both slides taken out of war3map.doo (a copy
+  packed by the CLI) has the same rounded silhouette: the slides change only detail inside it (cracks). Studio leaves the
+  cliff models off the slides' tiles and draws the slides: a straight-edged slab whose footprint edge (the model's
+  grass-topped cliff texture meeting the ground) and end faces show as vertical seams. Drawing the cliff models under the
+  slides as well (a trial) still leaves the slab in front. On a plain two-level face (`make-slides.mjs`: YCg4/YCp4 east,
+  YCg2/YCp2 west) the editor also leaves the cliffs off under both slide and collapse (the collapse's hollow shows),
+  as Studio; there, from above, Studio's slide again has a hard straight edge to the plateau's grass where the editor's
+  blends. Cause not found; ramp lift (rampLift) is not involved. (2) **ramp-diag-low-step's hole** (diamond.w3x after the
+  editor's Ramp click 490,591, saved by the editor and opened in both; `--look -640,-512,900`): white in both now (pixels
+  with every channel 245 or more in 400..700 x 0..300: editor 797 in 527..590 x 143..184, Studio 864 in 527..589 x
+  130..177). (3) **A new map's flat ground** (flat.w3x is the editor's own new 64 x 64 map, every corner's ground variation
+  drawn at random; slides.w3x keeps its ground; `--look 960,-128,1200`, two dirt strips): grey mean 108.6 / 106.2, pixel
+  sd 13.6 / 13.3, sd of 32 px block means 2.80 / 3.12 (editor / Studio); the same variation tiles in the same places, no
+  patchiness of Studio's own. (The editor's Ctrl+N with game view on opened no Create dialog in 300 s.)
+
 - **Branch we-compare-6** (2026-11-18, SD). **Number pad with nothing selected** (flat.w3x, pointer over the view, `--numlock
   on`): KP_6, KP_8, Ctrl+KP_2/4/8 leave the picture as it was (mean difference under 1.1, the start ring's animation);
   with Num Lock off KP_6 pans and Ctrl+KP_8 zooms (they are the arrows). Studio's numpad camera bindings are gone
