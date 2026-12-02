@@ -7,7 +7,8 @@
 //   click    --click, --double-click, --drag, --move, --wheel         menu  --view, --view-menu, --game-view, --close-modules
 //   picture  the next step takes a picture or reads the clipboard     sleep another --sleep before it
 //   other    anything else (first step, --windows, --fps…)
-// Studio side: `{ "sleep": MS }` steps by the step before: open, command, eval, mcp, ui, setting, terrain, sleep, first.
+// Studio side: `{ "sleep": MS }` steps by the step before: open, command, eval, mcp, ui, setting, terrain, sleep, first;
+// "tail" are the sleeps at the end of the steps, which the runner drops (it settles the app instead): they cost no time.
 // The totals are in steps and in milliseconds. "Waiting" in a run comes from these plus the fixed waits inside
 // we-drive's own steps (300 ms after a key or click…), which this doesn't count.
 import { readdirSync, readFileSync } from "node:fs";
@@ -66,8 +67,10 @@ export function inventory(specs) {
       if (name === "--sleep") { bump(r.we, weKind(we, i), Number(v)); any = true; }
     });
     const st = spec.studio?.steps ?? [];
+    let end = st.length;
+    while (end > 0 && st[end - 1].sleep !== undefined) end--;   // the runner drops these and settles instead (we-compare.mjs)
     st.forEach((s, i) => {
-      if (s.sleep !== undefined) { bump(r.studio, studioKind(st, i), s.sleep); any = true; }
+      if (s.sleep !== undefined) { bump(r.studio, i >= end ? "tail" : studioKind(st, i), s.sleep); any = true; }
     });
     if (any) r.withSleep++;
   }
