@@ -52,3 +52,35 @@ test("the ramp's own middle corner keeps its painted ground, so the grass blends
   const plan = planCliffs(t, types, () => true);
   assert.equal(plan.groundOverrides.get(7 * t.width + 12), undefined);
 });
+
+/** Level 3 west of x 6 (rows 0..11) and one corner sticking out of that east face at (7, 6); a ramp down the face, corners
+ *  x 6..8 of rows 2..`top` flagged. Older Studio's Ramp brush flagged up to row 5, beside the bend (ramp-black-polygon,
+ *  2026-11-14; the brush now stops at row 4). Grass Cliff on every corner. */
+function bentFaceRamp(top: number): Terrain {
+  const width = 12, height = 12;
+  const high = (x: number, y: number) => x <= 6 || (x === 7 && y === 6);
+  const corners = Array.from({ length: width * height }, (_, i) => {
+    const x = i % width, y = Math.floor(i / width);
+    return {
+      height: high(x, y) ? 128 : 0, water: 0, texture: 0, variation: 0, cliffVariation: 0, cliffTexture: 1, layer: high(x, y) ? 3 : 2,
+      ramp: x >= 6 && x <= 8 && y >= 2 && y <= top, blight: false, hasWater: false, boundary: false, rawHeight: 0x2000, rawWater: 0x2000, texExtra: 0,
+    };
+  });
+  return { version: 12, tileset: "L", customTilesets: false, customTilesetsRaw: 0, groundTiles: ["Ldrt", "Lgrs"], cliffTiles: ["CLdi", "CLgr"],
+    width, height, offsetX: 0, offsetY: 0, trailer: new Uint8Array(0), corners };
+}
+
+test("a ramp row ending beside a bent cliff gets ordinary cliffs there, not a side piece that leaves a hole", () => {
+  const tw = 11;
+  const pieceTiles = (t: Terrain) => planCliffs(t, types, () => true).requests.filter((r) => r.path.includes("CliffTrans")).flatMap((r) => r.tiles).sort((a, b) => a - b);
+  // Control: the ramp that stops a row short of the bend has both side pieces, south (row 1) and north (row 4).
+  assert.deepEqual(pieceTiles(bentFaceRamp(4)), [1 * tw + 6, 1 * tw + 7, 4 * tw + 6, 4 * tw + 7]);
+  // Up to the row beside the bend: the north block's far middle corner (7, 6) is a level up, so no piece there; its two
+  // tiles are ordinary cliffs that meet the bend's cliff.
+  const t = bentFaceRamp(5);
+  assert.deepEqual(pieceTiles(t), [1 * tw + 6, 1 * tw + 7]);
+  const plan = planCliffs(t, types, () => true);
+  const cliffAt = (i: number) => plan.requests.find((r) => r.path.includes("Cliffs\\Cliffs") && r.tiles.includes(i))?.path;
+  assert.match(cliffAt(5 * tw + 6) ?? "", /CliffsBBBA\d\.mdx$/);
+  assert.match(cliffAt(5 * tw + 7) ?? "", /CliffsABAA\d\.mdx$/);
+});

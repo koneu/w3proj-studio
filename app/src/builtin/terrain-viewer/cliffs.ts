@@ -136,6 +136,14 @@ export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (p
   const hiddenTiles = [...hidden].filter((i) => i >= 0 && i < tw * (t.height - 1));
   // The blocks (rampSides) a model of the cliff type's ramp folder exists for; the others are ordinary cliffs.
   rampSides(t, ({ x: bx, y: by, w: bw, h: bh, outer, base, tiles }) => {
+    // The piece's far side falls high, low, low: its middle corner on the ramp's low layer, as along a straight cliff. A
+    // ramp row ending beside a corner that sticks out of a bent cliff (flags of older Studio's Ramp brush) has that
+    // corner a level up: the piece's edge would drop where the cliff beside it doesn't and leave a hole the size of the
+    // tile. Ordinary cliffs are drawn there instead, as the World Editor does: what is left is its thin sliver between
+    // the ramp's lifted middle corner and the cliff's foot (ramp-black-polygon, we-drive 2026-11-14).
+    const lowRamp = Math.min(...outer.filter((c) => c.ramp).map((c) => c.layer));
+    const farMiddle = bw === 2 ? corner(bx + 1, outer[0].ramp ? by + 1 : by) : corner(outer[0].ramp ? bx + 1 : bx, by + 1);
+    if (farMiddle.layer !== lowRamp) return false;
     const name = outer.map((c) => (c.ramp ? "LHX" : "ABC")[c.layer - base]).join("");
     // The cliff type of the ramp corners, or the block's other corners, that have one, not the bottom-left corner's,
     // which can hold the 15 of no cliff: the piece's floor takes the type's texture, and both side pieces of the editor's
