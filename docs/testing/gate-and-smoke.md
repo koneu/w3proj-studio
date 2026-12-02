@@ -61,7 +61,10 @@ list can be cut anywhere: `--part=<k>/<n>` takes any n up to 16, and `app/script
 its order, into n runs that take about as long, by the seconds in `app/scripts/app-smoke-times.json` (a check it
 doesn't know counts as 15 s, so a new check needs no entry). When the parts' times in the gate's summary drift apart,
 write the table again from a run's logs: `node scripts/smoke-times.mjs ../target/gate-logs/batch-<pid>/appsmoke*.log`
-(in `app/`). Each part has its own folder (`target/app-smoke-part<k>`, or `W3_SMOKE_DIR` with `-part<k>`), its
+(in `app/`). Each part has its own folder (`target/app-smoke-part<k>`, or `W3_SMOKE_DIR` with `-part<k>`; the batch
+gate's parts of picked checks, `--only=a,b,…`, get the same through `W3_SMOKE_DIR`: in one folder they deleted each
+other's projects, settings and webview storage, and checks failed by turns. A run refuses a folder another live run
+holds, `<folder>.held`), its
 settings in it (the app reads `W3PROJ_CONFIG_DIR`, since all have the build's identifier; app-smoke stops when the app
 doesn't say it listened), and its own Xvfb display and WebDriver ports (Linux; a driver that loses the race for a
 display starts again) or DevTools port and WebView2 folder (Windows). The copy of the release CLI next to the app (for

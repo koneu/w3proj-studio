@@ -185,6 +185,38 @@ export async function withFileLock(dir, repo, say, body, { pollMs = 1000 } = {})
   }
 }
 
+/**
+ * Takes the run folder `dir` (app-smoke.mjs's `work`) for this process, without waiting: the file `<dir>.held` names its
+ * holder. Null when it is this process's now; else the holder that still runs ({ pid, repo, since }). Two runs in one
+ * folder delete each other's projects, settings and webview storage while they run (the batch gate's picked smoke parts
+ * shared target/app-smoke, and checks failed by turns), so the second is to stop. A holder that is gone is taken over.
+ */
+export function holdFolder(dir, repo) {
+  const file = `${dir}.held`;
+  for (let tries = 0; tries < 5; tries++) {
+    try {
+      writeFileSync(file, JSON.stringify({ pid: process.pid, started: startedAt(process.pid), repo, since: new Date().toISOString() }), { flag: "wx" });
+      return null;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      const held = lockOwner(file);
+      if (held?.pid === process.pid && held.started === startedAt(process.pid)) return null;
+      if (held ? holds(held) : ageMs(file) <= 10000) return held ?? { pid: null, repo: "(being written)", since: "" };
+      // Gone: removed unless another run took it over meanwhile (its owner is read once more right before).
+      const again = lockOwner(file);
+      if (again && again.pid !== held?.pid) continue;
+      rmSync(file, { force: true });
+    }
+  }
+  return lockOwner(file) ?? { pid: null, repo: "(unknown)", since: "" };
+}
+
+/** Gives the folder `holdFolder` took back (only this process's hold). */
+export function releaseFolder(dir) {
+  const file = `${dir}.held`;
+  if (lockOwner(file)?.pid === process.pid) rmSync(file, { force: true });
+}
+
 /** The gates in the queue folder that still run: each file's entry, with `file`. What a gate that is gone left is removed. */
 function queueEntries(dir) {
   const entries = [];

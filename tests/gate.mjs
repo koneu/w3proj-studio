@@ -344,12 +344,16 @@ let chosen = only ? withPrerequisites(steps, only) : steps.filter((s) => tiers[t
 // W3_GATE_FULL_FILE: another file for this clock (to look at a plan without the forced full run, or to keep a test away from the real one).
 const fullFile = process.env.W3_GATE_FULL_FILE ?? join(mainCheckout(), "target", "gate-full-last.json");
 const SMOKE_TIMES = join(app, "scripts", "app-smoke-times.json");
-/** Aims the smoke steps at `groups` (lists of checks, one app each) instead of --part=k/n: only these steps run. */
+/** Aims the smoke steps at `groups` (lists of checks, one app each) instead of --part=k/n: only these steps run. Each
+ *  app has a folder of its own, the one --part=k/n gives it: in one folder they deleted each other's projects, settings
+ *  and webview storage, and checks failed by turns (toggleGroups, extensionsLive, workbenchState; app-smoke.mjs now
+ *  refuses a folder another run holds). */
 function applySmokeGroups(groups) {
   smokeParts.forEach((s, i) => {
     if (i >= groups.length) return;
     s.name = `the real app on the checks the diff touches (part ${i + 1}/${groups.length}: ${groups[i].length} checks)`;
-    s.run = (ctx) => shell(`node scripts/app-smoke.mjs --only=${groups[i].join(",")} --no-build`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_RESULT: smokeResultFile(s.id) } })(ctx);
+    const W3_SMOKE_DIR = join(repo, "target", `app-smoke-part${i + 1}`);
+    s.run = (ctx) => shell(`node scripts/app-smoke.mjs --only=${groups[i].join(",")} --no-build`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_DIR, W3_SMOKE_RESULT: smokeResultFile(s.id) } })(ctx);
   });
 }
 /** The steps a batch run leaves out, and why: { plan, smoke, skipped: {id: reason}, groups, kind, diff }. */
