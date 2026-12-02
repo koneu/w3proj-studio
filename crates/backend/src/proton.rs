@@ -73,6 +73,15 @@ pub fn wine_path(p: &str) -> String {
     if p.starts_with('/') { format!("Z:{}", p.replace('/', "\\")) } else { p.to_string() }
 }
 
+/// A tool's argument as the Windows program gets it: a path on this machine becomes Wine's `Z:\…`, the rest stays.
+/// A path is one that is there, or a file to write in a folder that is there other than `/`; so a Windows flag
+/// (`/c`, `/out:x.j`) isn't turned into `Z:\c`.
+pub fn wine_arg(a: &str) -> String {
+    let p = Path::new(a);
+    let is_path = a.starts_with('/') && (p.exists() || p.parent().is_some_and(|d| d.parent().is_some() && d.is_dir()));
+    if is_path { wine_path(a) } else { a.to_string() }
+}
+
 /// The graphics libraries Proton can put into a prefix: each name, and the folder of the build it comes from.
 const GRAPHICS_DLLS: [(&str, &str); 8] = [
     ("d3d9", "dxvk"),
@@ -556,6 +565,29 @@ mod tests {
         assert_eq!(wine_path("/home/u/maps/a b.w3x"), r"Z:\home\u\maps\a b.w3x");
         assert_eq!(wine_path("input.j"), "input.j");
         assert_eq!(wine_path("-launch"), "-launch");
+    }
+
+    /// A tool's arguments: a path on this machine (there, or a file to write in a folder that is there) becomes Wine's;
+    /// a Windows flag like `/c` or `/out:x` stays as given.
+    #[test]
+    fn only_arguments_that_are_paths_here_become_z_drive_paths() {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("w3proj-proton-args-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("in.j"), "").unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let z = |p: PathBuf| wine_path(&s(p));
+        #[cfg(unix)]
+        {
+            assert_eq!(wine_arg(&s(dir.join("in.j"))), z(dir.join("in.j")));
+            assert_eq!(wine_arg(&s(dir.join("out.j"))), z(dir.join("out.j")), "a file to write in a folder that is there");
+            assert_eq!(wine_arg(&s(dir.clone())), z(dir.clone()));
+            assert_eq!(wine_arg("/tmp"), r"Z:\tmp");
+        }
+        for flag in ["/c", "/q", "/out:x.j", "/D", "/nonexistent-w3proj/a.j", "-launch", "input.j"] {
+            assert_eq!(wine_arg(flag), flag);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
