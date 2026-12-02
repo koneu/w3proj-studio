@@ -414,6 +414,14 @@ export const BORDER_ALPHA_GLSL = `highp float borderAlpha(sampler2D t, highp vec
   return s.w * (1.0 - clamp(lit, 0.0, 1.0));
 }`;
 
+/** HD's border fade with its knee (area.ts hdBorderKnee): `a` the shade's alpha with its plain fade, `full` the full
+ *  shade's (0: no knee, `a` as it is). */
+export const HD_BORDER_KNEE_GLSL = `highp float hdBorderKnee(highp float a, highp float full) {
+  if (a <= 0.0 || full <= 0.0 || a >= full) return max(a, 0.0);
+  highp float t = 1.0 - a / full, dark = 1.0 - full, mid = sqrt(dark);
+  return 1.0 - (t < 0.5 ? mix(dark, mid, 2.0 * t) : mix(mid, 1.0, 2.0 * t - 1.0));
+}`;
+
 const VS = `#version 300 es
 precision highp float;
 in vec3 aPos; in vec3 aNormal; in vec2 aUV; in vec2 aUV2; in vec4 aBones; in vec4 aWeights;
@@ -515,6 +523,7 @@ uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
 // to black. uEdgeMode 1: the shade's alpha at the pixel's world x, y; 2 and 3: worked out per instance (vEdge).
 ${EDGE_UNIFORMS}
 uniform vec3 uEdgeColor;
+uniform highp float uEdgeKnee;
 flat in float vEdge;
 // The ground's shadows (GroundShadow), for the models that are part of the ground; uGroundDark 0 for the others.
 uniform float uGroundLit; uniform sampler2D uGroundShadow; uniform highp vec4 uGroundRect; uniform vec2 uGroundShift; uniform vec2 uGroundDark;
@@ -524,6 +533,7 @@ ${TONE_FS}
 ${SUN_FS}
 ${REACHED_ALPHA_GLSL}
 ${BORDER_ALPHA_GLSL}
+${HD_BORDER_KNEE_GLSL}
 float edgeShade() {
   if (uEdgeMode < 0.5) return 0.0;
   return uEdgeMode < 1.5 ? borderAlpha(uEdge, (vWorldPos.xy - uEdgeRect.xy) / uEdgeRect.zw, uEdgeReach, uEdgeStretch) : vEdge;
@@ -535,6 +545,7 @@ vec3 edgeEnc(vec3 l) { l = max(l, vec3(0.0)); return mix(1.055 * pow(l, vec3(1.0
 vec3 edged(vec3 c, float s) {
   if (s <= 0.0) return c;
   if (uTone < 1.5) return mix(c, fogged(uEdgeColor), s);
+  s = hdBorderKnee(s, uEdgeKnee);
   return edgeEnc(mix(edgeDec(fogged(uEdgeColor)), edgeDec(c), edgeDec(vec3(1.0 - s)).r));
 }
 void main() {
@@ -730,7 +741,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the HD water's depth picture (6) and the sun's map (5). */
 const EDGE_UNIT = 7;
@@ -990,6 +1001,8 @@ export interface EdgeShade {
   /** "pixel": the fade stretched (area.ts borderStretch: further reach x, y, the stretch over a cell, the full shade;
    *  BORDER_ALPHA_GLSL); none when left out. */
   stretch?: readonly [number, number, number, number];
+  /** HD: the full shade's alpha for the fade's knee (HD_BORDER_KNEE_GLSL, area.ts hdBorderKnee); none when left out. */
+  knee?: number;
 }
 
 const EDGE_MODES = { pixel: 1, object: 2, tile: 3 } as const;
@@ -1537,6 +1550,7 @@ export class ModelGpu {
       }
       gl.uniform2f(u.uEdgeReach, edge?.reach?.[0] ?? 0, edge?.reach?.[1] ?? 0);
       gl.uniform4f(u.uEdgeStretch, edge?.stretch?.[0] ?? 0, edge?.stretch?.[1] ?? 0, edge?.stretch?.[2] ?? 0, edge?.stretch?.[3] ?? 0);
+      gl.uniform1f(u.uEdgeKnee, edge?.knee ?? 0);
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.uTex, 0);
