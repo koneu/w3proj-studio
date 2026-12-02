@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireFresh } from "../../binfresh.mjs";
+import { lightFileName, lightMdl } from "./lightmodel.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -36,46 +37,7 @@ const ground = table("TerrainArt/Terrain.slk", "tileID").map(([id]) => id).filte
 const cliffs = table("TerrainArt/CliffTypes.slk", "cliffID,groundTile").filter(([, g]) => g.startsWith(TILESET)).slice(0, 2).map(([id]) => id);
 
 const tag = `s${sun}-a${amb}-t${tilt}-c${cr}.${cg}.${cb}-i${shadow}`.replace(/[^a-z0-9.-]/gi, "_");
-const hex = (s) => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; return h.toString(16).padStart(8, "0"); };
-const guid = (n) => `${hex(tag + n)}-1111-4111-8111-${hex(tag + n + "x").padStart(8, "0")}1111`;
-const SLOT1 = `${guid(1)}.mdl`;
-const half = (tilt * Math.PI) / 360;
-const q = [Math.sin(half), 0, 0, Math.cos(half)];
-const lightMdl = (name) => `Version {
-\tFormatVersion 800,
-}
-Model "${name}" {
-\tNumLights 1,
-\tBlendTime 150,
-}
-Sequences 1 {
-\tAnim "Stand" {
-\t\tInterval { 333, 60333 },
-\t}
-}
-GlobalSequences 1 {
-\tDuration 0,
-}
-Light "FDirectSun" {
-\tDirectional,
-\tstatic AttenuationStart 80,
-\tstatic AttenuationEnd 200,
-\tstatic Intensity ${sun},
-\tstatic Color { ${cb}, ${cg}, ${cr} },
-\tstatic AmbIntensity ${amb},
-\tstatic AmbColor { ${cb}, ${cg}, ${cr} },
-\tstatic ShadowIntensity ${shadow},
-\tRotation 2 {
-\t\tDontInterp,
-\t\tGlobalSeqId 0,
-\t\t333: { ${q.join(", ")} },
-\t\t17235: { ${q.join(", ")} },
-\t}
-}
-PivotPoints 1 {
-\t{ 0, 0, 400 },
-}
-`;
+const SLOT1 = lightFileName(tag);
 
 mkdirSync(dirname(out), { recursive: true });
 const scratch = mkdtempSync(join(tmpdir(), "we-light-hd-"));
@@ -120,7 +82,7 @@ try {
     doo.doodads.push({ id, variation: 0, position: [x, y, 0], angle: 4.712389, scale: [1, 1, 1], skinId: id, preFlags: 4294967295, flags: 2, life: 100, itemTable: -1, itemSets: [], editorId: n, trailer: [n, 0, 0], extras: [] }));
   writeFileSync(m("war3map.doo.json"), JSON.stringify(doo, null, 2));
 
-  writeFileSync(m(SLOT1), lightMdl("HdLight"));
+  writeFileSync(m(SLOT1), lightMdl("HdLight", { sun, amb, color: [cr, cg, cb], shadow, tilt }));
   writeFileSync(m("war3map.imp.json"), JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 29, path: SLOT1 }] }, null, 2));
   const w3l = JSON.parse(readFileSync(m("war3map.w3l.json"), "utf8"));
   Object.assign(w3l, { terrainModel: SLOT1, unitModel: SLOT1, terrainEnabled: 1, unitEnabled: 1 });
