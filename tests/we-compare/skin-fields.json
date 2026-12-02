@@ -2,7 +2,7 @@
   {
     "limit": 40,
     "name": "skin-fields-paste",
-    "description": "Paste of objects whose names live in the Skin files (skin-fields.w3x, tests/fixtures/we-specs/make-skin-fields.mjs: H001 on Hpal with unam and upro in war3mapSkin.w3u and hit points in war3map.w3u, A001 on AHhb with anam in war3mapSkin.w3a, B001 on BHab with fnam and ftip in war3mapSkin.w3h; 2026-11-20): the Object Editor (F6) on Abilities, Units and Buffs/Effects, each custom object selected (End, Right), Edit > Copy, Edit > Paste, the Object ID dialog's default taken with Return. The editor keeps the copy's Skin fields in the Skin file (H000, A000, B000 there, their hit points and levels in the main file), as Studio's Ctrl+C, Ctrl+V. The editor's save makes every plain text of the Skin files a string of war3map.wts (TRIGSTR_003 on, in the order units, abilities, buffs; also unchanged ones, as its plain save of the input does), so the Skin files' values and war3map.wts are left out: where each field lands is the question",
+    "description": "Paste of objects whose names live in the Skin files (skin-fields.w3x, tests/fixtures/we-specs/make-skin-fields.mjs: H001 on Hpal with unam and upro in war3mapSkin.w3u and hit points in war3map.w3u, A001 on AHhb with anam in war3mapSkin.w3a, B001 on BHab with fnam and ftip in war3mapSkin.w3h; 2026-11-20): the Object Editor (F6) on Abilities, Units and Buffs/Effects, each custom object selected (End, Right), Edit > Copy, Edit > Paste, the Object ID dialog's default taken with Return. The editor keeps the copy's Skin fields in the Skin file (H000, A000, B000 there, their hit points and levels in the main file), as Studio's Ctrl+C, Ctrl+V. The editor's save makes every plain text of the Skin files a string of war3map.wts (TRIGSTR_003 on, in the order units, abilities, buffs; also unchanged ones, as its plain save of the input does), so the Skin files' values and war3map.wts are left out: where each field lands is the question. Order: the editor's save appends the copy (H001, H000), Studio's lists the custom objects by id (H000, H001: the object layout lists no new object in order.txt, object_layout.rs write_flat); the game finds an object by its id, the two copies have the same fields, so only custom[].id differs by index: expected (2026-12-02)",
     "input": { "map": "${REPO}/target/skin-fields/skin-fields.w3x", "make": "make-skin-fields.mjs" },
     "we": {
       "mode": "sd",
@@ -34,12 +34,12 @@
       ]
     },
     "compare": [
-      { "file": "war3map.w3u", "as": "parsed" },
-      { "file": "war3map.w3a", "as": "parsed" },
-      { "file": "war3map.w3h", "as": "parsed" },
-      { "file": "war3mapSkin.w3u", "as": "parsed", "ignore": ["custom[].mods[].value"] },
-      { "file": "war3mapSkin.w3a", "as": "parsed", "ignore": ["custom[].mods[].value"] },
-      { "file": "war3mapSkin.w3h", "as": "parsed", "ignore": ["custom[].mods[].value"] }
+      { "file": "war3map.w3u", "as": "parsed", "expect": "differs", "expectPaths": ["custom[].id"] },
+      { "file": "war3map.w3a", "as": "parsed", "expect": "differs", "expectPaths": ["custom[].id"] },
+      { "file": "war3map.w3h", "as": "parsed", "expect": "differs", "expectPaths": ["custom[].id"] },
+      { "file": "war3mapSkin.w3u", "as": "parsed", "ignore": ["custom[].mods[].value"], "expect": "differs", "expectPaths": ["custom[].id"] },
+      { "file": "war3mapSkin.w3a", "as": "parsed", "ignore": ["custom[].mods[].value"], "expect": "differs", "expectPaths": ["custom[].id"] },
+      { "file": "war3mapSkin.w3h", "as": "parsed", "ignore": ["custom[].mods[].value"], "expect": "differs", "expectPaths": ["custom[].id"] }
     ]
   },
   {
