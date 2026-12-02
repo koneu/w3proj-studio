@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Model, ParticleEmitter2, Track } from "./mdx";
-import { ParticleInstance, spriteCell } from "./particles";
+import { ParticleInstance, spriteCell, tailQuad } from "./particles";
 import { mat4, poseNodes, type Clock } from "./renderer";
 
 /** A model with one emitter at (0, 0, 100) shooting straight up. */
@@ -135,4 +135,30 @@ test("an emitter turned by a track on a global sequence of length 0 shoots along
   m.globalSequences = [1000];
   const up = run(m, 1, 1).emitters[0].particles[0];
   assert.ok(Math.abs(up.vz - 100) < 1e-3, "upright");
+});
+
+test("a weather's tail runs its texture's u from the drop up the streak, a scale wide; a model's v, twice the scale", () => {
+  // A drop at the origin falling at 1200 with a 0.14 s tail (RLhr), seen from the side (+x); scale 1.5.
+  const corners = (kind: string) => {
+    const out: number[] = [];
+    tailQuad(out, { node: { name: "", objectId: 0, parentId: -1, flags: 0, kind }, tailLength: 0.14, rows: 1, columns: 1 }, [0, 0, 0], [0, 0, -1200], [1000, 0, 0], 1.5, 0, [1, 1, 1, 1]);
+    assert.equal(out.length, 6 * 9);
+    return Array.from({ length: 6 }, (_, i) => ({ y: out[i * 9 + 1], z: out[i * 9 + 2], u: out[i * 9 + 3], v: out[i * 9 + 4] }));
+  };
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-4;
+  const rain = corners("weather");
+  for (const c of rain) {
+    // u: 0 at the drop (z 0), 1 at the tail's end 168 up; v across.
+    assert.ok(near(c.u, c.z / 168), `u ${c.u} at z ${c.z}`);
+    assert.ok(near(Math.abs(c.y), 0.75), `y ${c.y}`);
+  }
+  // v: one edge of the picture along each side.
+  const vOf = (side: number) => new Set(rain.filter((c) => Math.sign(c.y) === side).map((c) => c.v));
+  assert.deepEqual([[...vOf(1)].length, [...vOf(-1)].length], [1, 1]);
+  assert.deepEqual(new Set([...vOf(1), ...vOf(-1)]), new Set([0, 1]));
+  assert.ok(near(Math.max(...rain.map((c) => c.y)) - Math.min(...rain.map((c) => c.y)), 1.5), "a scale wide");
+  // The control: a model's tail keeps its v along the streak, the scale to either side.
+  const model = corners("pre2");
+  assert.ok(near(Math.max(...model.map((c) => c.y)) - Math.min(...model.map((c) => c.y)), 3));
+  for (const c of model) assert.ok(near(c.v, 1 - c.z / 168), `v ${c.v} at z ${c.z}`);
 });

@@ -52,16 +52,32 @@ test("a small region has as thick a rain, a big one is capped", () => {
 });
 
 test("it starts at its height over the ground", () => {
-  const at = placeWeather(weatherEffect(rain), box(1000), 50);
-  assert.deepEqual([at[12], at[13], at[14]], [0, 0, 818]);
+  const w = weatherEffect(rain), at = placeWeather(w, box(1000), 50);
+  assert.equal(at[14], 818);
+  // Over the box's middle, less half the way the rain goes sideways (the row leans 15 and 15).
+  assert.ok(Math.abs(at[12] + w.drift[0] / 2) < 1e-3 && Math.abs(at[13] + w.drift[1] / 2) < 1e-3);
 });
 
-test("rain falls straight down whatever angx and angy say", () => {
-  for (const [angx, angy] of [["15", "15"], ["10", "10"], ["-50", "0"]]) {
-    const { tilt, drift } = weatherEffect({ ...rain, angx, angy });
-    assert.deepEqual([tilt[8], tilt[9], tilt[10]], [0, 0, 1]);
-    assert.deepEqual(drift, [0, 0]);
+test("rain leans by angx toward +y and by angy toward -x, as the editor's streaks", () => {
+  // we-drive SD 2026-12-02 (weather.ts weatherTilt): the streaks' vanishing points give the world direction they fall
+  // in, per unit down: RLhr (angx, angy 10) -0.204, +0.206 from four views; RLlr (5) -0.094, +0.146 from one.
+  const seen = [{ ang: "10", x: -0.204, y: 0.206 }, { ang: "5", x: -0.094, y: 0.146 }];
+  for (const { ang, x, y } of seen) {
+    const w = weatherEffect({ ...rain, angx: ang, angy: ang });
+    // The emitter's +Z times the (negative) speed: where a drop goes.
+    const fall = [w.tilt[8] * -1200, w.tilt[9] * -1200, w.tilt[10] * -1200];
+    const perDown = [fall[0] / -fall[2], fall[1] / -fall[2]];
+    assert.ok(Math.abs(perDown[0] - x) < 0.04 && Math.abs(perDown[1] - y) < 0.06, `${perDown} against ${x}, ${y}`);
+    // The control: straight down is 0.2 off for RLhr.
+    if (ang === "10") assert.ok(Math.abs(0 - x) > 0.15 && Math.abs(0 - y) > 0.15);
+    // The box starts upwind by half its sideways way, so the rain comes down over it.
+    const at = placeWeather(w, box(1000), 0);
+    assert.ok(at[12] > 0 && at[13] < 0, `${at[12]}, ${at[13]}`);
+    assert.ok(Math.abs(w.drift[0] - fall[0] * 0.9) < 1e-3 && Math.abs(w.drift[1] - fall[1] * 0.9) < 1e-3);
   }
+  // No angles: straight down, no drift.
+  const still = weatherEffect({ ...rain, angx: "0", angy: "0" });
+  assert.deepEqual([still.tilt[8], still.tilt[9], still.tilt[10], ...still.drift].map((v) => v + 0), [0, 0, 1, 0, 0]);
 });
 
 test("the box is a game view's size at any distance", () => {
