@@ -61,8 +61,11 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   one doesn't look through it: the view looks straight down (angle of attack 270) at the ground under it from its
   height (Studio's View looks through it, on purpose). The marker has one size (as a camera of distance about 384 with
   its arrow's tip at the free camera's target; from the selection circle, radius 36.8, and the model's length).
-  On hills the editor's view sits lower than Studio's (37 and 33 units on two spots of AutumnLeaves), so a camera made
-  from the same view stands that much higher in Studio.
+  On hills the editor's view sat lower than Studio's (37 and 33 units at 1792,2048 and 0,0 of AutumnLeaves, camera Z
+  offset 0, distance 1500, angle of attack 304; free camera Pos Absolute Z 1493.49 at the first): a camera's target
+  stands on the ground smoothed by a bell of 3.5 tiles, not on the ground (branch fix-hill-camera-height; the only
+  kernel of those tried to fit both spots). Studio: lib/terrain/cameraground.ts `cameraGroundAt`, for the view's
+  target and every camera's Z offset. Not measured: cliffs, water and the map's edge.
 
 - **A new camera's clipping** (branch camera-farz-we, 2026-11-15, SD; specs `tests/we-compare/camera-farz.json`, input
   `camera-farz.w3m`: eight cameras at 0, 0 from 500 to 5000, every second with far 9000 / near 50): Create Camera, Create
