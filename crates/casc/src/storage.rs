@@ -67,6 +67,10 @@ pub fn read_build_info(install: &Path) -> Result<Vec<BuildInfo>> {
 
 /// `key = value [value…]` config files under `Data/config/xx/yy/<hash>`.
 pub fn read_config(data_dir: &Path, key: &str) -> Result<HashMap<String, Vec<String>>> {
+    // The key names the folders it lies in: a key that isn't hex can't name them.
+    if key.len() < 4 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Storage(format!("config key {key:?} is not a hash")));
+    }
     let path = data_dir.join("config").join(&key[0..2]).join(&key[2..4]).join(key);
     let text = std::fs::read_to_string(&path)
         .map_err(|e| Error::Storage(format!("config {key}: {e}")))?;
@@ -146,7 +150,10 @@ impl Storage {
     }
 
     pub fn read_ekey(&self, ekey: &[u8]) -> Result<Vec<u8>> {
-        let short: [u8; 9] = ekey[..9].try_into().unwrap();
+        let short: [u8; 9] = ekey
+            .get(..9)
+            .and_then(|k| k.try_into().ok())
+            .ok_or_else(|| Error::NotFound(format!("encoding key {} is too short", hex(ekey))))?;
         let loc = *self
             .index
             .get(&short)
@@ -161,9 +168,15 @@ impl Storage {
                     files.entry(loc.archive).or_insert(f)
                 }
             };
-            let mut buf = vec![0u8; loc.size as usize];
+            // The size comes from the index: reserve what a real entry needs and let the read show
+            // whether the data file really holds that much.
+            let size = loc.size as usize;
+            let mut buf = Vec::with_capacity(size.min(INITIAL_CAPACITY));
             file.seek(SeekFrom::Start(loc.offset as u64))?;
-            file.read_exact(&mut buf)?;
+            file.by_ref().take(size as u64).read_to_end(&mut buf)?;
+            if buf.len() != size {
+                return Err(Error::Corrupt("archive entry past the end of its data file"));
+            }
             buf
         };
         // 30-byte local header: reversed ekey hash, size, flags, checksums.
@@ -197,33 +210,46 @@ fn read_indices(dir: &Path) -> Result<HashMap<[u8; 9], Location>> {
     let mut index = HashMap::new();
     for (_, path) in latest.values() {
         let d = std::fs::read(path)?;
-        let u32le = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
-        let header_len = u32le(0) as usize;
-        let h = 8;
-        if d.len() < h + header_len || u16::from_le_bytes([d[h], d[h + 1]]) != 7 {
-            return Err(Error::Storage(format!("{}: unsupported index version", path.display())));
-        }
-        let (size_len, offset_len, key_len, offset_bits) = (d[h + 4] as usize, d[h + 5] as usize, d[h + 6] as usize, d[h + 7] as u32);
-        if key_len != 9 || size_len != 4 || offset_len != 5 {
-            return Err(Error::Storage(format!("{}: unexpected index layout", path.display())));
-        }
-        let entries_at = (h + header_len).div_ceil(16) * 16;
-        let entries_len = u32le(entries_at) as usize;
-        let start = entries_at + 8;
-        let entry = key_len + offset_len + size_len;
-        for e in d[start..(start + entries_len).min(d.len())].chunks_exact(entry) {
-            let key: [u8; 9] = e[..9].try_into().unwrap();
-            let packed = e[9..14].iter().fold(0u64, |a, &b| (a << 8) | b as u64);
-            let loc = Location {
-                archive: (packed >> offset_bits) as u16,
-                offset: (packed & ((1u64 << offset_bits) - 1)) as u32,
-                size: u32::from_le_bytes(e[14..18].try_into().unwrap()),
-            };
-            index.entry(key).or_insert(loc);
-        }
+        read_index(&d, &mut index).map_err(|e| Error::Storage(format!("{}: {e}", path.display())))?;
     }
     Ok(index)
 }
+
+/// Adds one `.idx` file's entries to `index`; first entry for a key wins.
+fn read_index(d: &[u8], index: &mut HashMap<[u8; 9], Location>) -> std::result::Result<(), &'static str> {
+    let u32le = |o: usize| -> Option<usize> { Some(u32::from_le_bytes(d.get(o..o.checked_add(4)?)?.try_into().ok()?) as usize) };
+    let header_len = u32le(0).ok_or("truncated index")?;
+    let h = 8;
+    let header = d.get(h..h + 8).filter(|_| d.len() >= h + header_len).ok_or("truncated index")?;
+    if u16::from_le_bytes([header[0], header[1]]) != 7 {
+        return Err("unsupported index version");
+    }
+    let (size_len, offset_len, key_len, offset_bits) = (header[4] as usize, header[5] as usize, header[6] as usize, header[7] as u32);
+    // Five offset bytes hold the archive number above the offset: more than 40 bits of offset leave no archive.
+    if key_len != 9 || size_len != 4 || offset_len != 5 || offset_bits > 40 {
+        return Err("unexpected index layout");
+    }
+    let entries_at = (h + header_len).div_ceil(16) * 16;
+    let entries_len = u32le(entries_at).ok_or("index entries missing")?;
+    let start = entries_at + 8;
+    let entry = key_len + offset_len + size_len;
+    let entries = d.get(start..start.saturating_add(entries_len).min(d.len())).ok_or("index entries missing")?;
+    for e in entries.chunks_exact(entry) {
+        let key: [u8; 9] = e[..9].try_into().unwrap();
+        let packed = e[9..14].iter().fold(0u64, |a, &b| (a << 8) | b as u64);
+        let loc = Location {
+            archive: (packed >> offset_bits) as u16,
+            offset: (packed & ((1u64 << offset_bits) - 1)) as u32,
+            size: u32::from_le_bytes(e[14..18].try_into().unwrap()),
+        };
+        index.entry(key).or_insert(loc);
+    }
+    Ok(())
+}
+
+/// The most any buffer reserves up front from a size the storage claims; it grows past this only
+/// as data really arrives.
+const INITIAL_CAPACITY: usize = 1 << 20;
 
 /// Decodes a BLTE stream (raw, zlib and nested frames).
 pub fn blte_decode(d: &[u8]) -> Result<Vec<u8>> {
@@ -243,7 +269,7 @@ fn blte_decode_at(d: &[u8], depth: usize) -> Result<Vec<u8>> {
     let header_size = u32::from_be_bytes(d[4..8].try_into().unwrap()) as usize;
     let mut out = Vec::new();
     if header_size == 0 {
-        decode_chunk(&d[8..], &mut out, depth)?;
+        decode_chunk(&d[8..], None, &mut out, depth)?;
         return Ok(out);
     }
     if d.len() < 12 {
@@ -258,21 +284,30 @@ fn blte_decode_at(d: &[u8], depth: usize) -> Result<Vec<u8>> {
     for i in 0..count {
         let info = 12 + i * 24;
         let comp = u32::from_be_bytes(d[info..info + 4].try_into().unwrap()) as usize;
+        let size = u32::from_be_bytes(d[info + 4..info + 8].try_into().unwrap()) as usize;
         let chunk = d.get(p..p + comp).ok_or(Error::Corrupt("BLTE chunk out of range"))?;
-        decode_chunk(chunk, &mut out, depth)?;
+        decode_chunk(chunk, Some(size), &mut out, depth)?;
         p += comp;
     }
     Ok(out)
 }
 
-fn decode_chunk(c: &[u8], out: &mut Vec<u8>, depth: usize) -> Result<()> {
+/// Decodes one chunk onto `out`. `size` is the decoded size the chunk table claims (a lone chunk has
+/// none): a zlib chunk stops one byte past it and is refused, so it can't decode without end.
+fn decode_chunk(c: &[u8], size: Option<usize>, out: &mut Vec<u8>, depth: usize) -> Result<()> {
     let (&mode, body) = c.split_first().ok_or(Error::Corrupt("empty BLTE chunk"))?;
     match mode {
         b'N' => out.extend_from_slice(body),
         b'Z' => {
+            let before = out.len();
+            let limit = size.map_or(u64::MAX, |n| n as u64 + 1);
             flate2::read::ZlibDecoder::new(body)
+                .take(limit)
                 .read_to_end(out)
                 .map_err(|_| Error::Corrupt("zlib chunk"))?;
+            if size.is_some_and(|n| out.len() - before > n) {
+                return Err(Error::Corrupt("zlib chunk decodes past its size"));
+            }
         }
         b'F' => out.extend(blte_decode_at(body, depth + 1)?),
         b'E' => return Err(Error::Encrypted),
@@ -291,10 +326,15 @@ fn parse_encoding(d: &[u8]) -> Result<HashMap<CKey, EKey>> {
         return Err(Error::Corrupt("unexpected key sizes in encoding file"));
     }
     let page_size = u16::from_be_bytes([d[5], d[6]]) as usize * 1024;
+    if page_size == 0 {
+        return Err(Error::Corrupt("encoding file pages of size zero"));
+    }
     let page_count = u32::from_be_bytes(d[9..13].try_into().unwrap()) as usize;
     let espec_size = u32::from_be_bytes(d[18..22].try_into().unwrap()) as usize;
     let pages_at = 22 + espec_size + page_count * 32;
-    let mut map = HashMap::with_capacity(page_count * 64);
+    // Only pages the file holds count; the claimed count can be anything.
+    let page_count = page_count.min(d.len().saturating_sub(pages_at) / page_size);
+    let mut map = HashMap::with_capacity((page_count * 64).min(INITIAL_CAPACITY));
     for page in 0..page_count {
         let base = pages_at + page * page_size;
         let Some(p) = d.get(base..base + page_size) else { break };
@@ -339,9 +379,9 @@ mod tests {
         let mut d = b"BLTE".to_vec();
         d.extend((header_size as u32).to_be_bytes());
         d.extend([0x0F, 0, 0, chunks.len() as u8]);
-        for c in &chunks {
+        for (c, size) in chunks.iter().zip([3u32, 9]) {
             d.extend((c.len() as u32).to_be_bytes());
-            d.extend(0u32.to_be_bytes()); // decompressed size (unused)
+            d.extend(size.to_be_bytes()); // decompressed size
             d.extend([0u8; 16]); // checksum (unused)
         }
         for c in &chunks {
@@ -407,6 +447,26 @@ mod tests {
         assert!(matches!(blte_decode(&short), Err(Error::Corrupt(_))));
         // A header size that ends before its own entries.
         assert!(matches!(blte_decode(&stream(1, 20)), Err(Error::Corrupt(_))));
+    }
+
+    /// A zlib chunk that decodes to far more than the chunk table says is refused once it passes that
+    /// size, not decoded to its end. The control: the same chunk with its true size decodes.
+    #[test]
+    fn blte_zlib_chunk_past_its_size() {
+        let body = vec![0u8; 8 << 20];
+        let chunk = [b"Z".as_slice(), &zlib(&body)].concat();
+        let stream = |size: u32| {
+            let mut d = b"BLTE".to_vec();
+            d.extend(36u32.to_be_bytes());
+            d.extend([0x0F, 0, 0, 1]);
+            d.extend((chunk.len() as u32).to_be_bytes());
+            d.extend(size.to_be_bytes());
+            d.extend([0u8; 16]);
+            d.extend(&chunk);
+            d
+        };
+        assert_eq!(blte_decode(&stream(body.len() as u32)).unwrap().len(), body.len());
+        assert!(matches!(blte_decode(&stream(4096)), Err(Error::Corrupt(_))));
     }
 
     #[test]
