@@ -675,9 +675,8 @@ fn project_folders(root: String) -> CmdResult<Vec<String>> {
 #[tauri::command]
 fn fs_mkdir(root: String, path: String) -> CmdResult<()> {
     let target = Path::new(&path);
-    if target.components().any(|c| matches!(c, std::path::Component::ParentDir)) || !target.starts_with(&root) {
-        return Err(format!("{path} is outside the project"));
-    }
+    // Through any link on the way: a linked folder that leads out of the project gets no folders made in it.
+    backend::write_lands_inside(Path::new(&root), target)?;
     std::fs::create_dir_all(target).map_err(|e| format!("{path}: {e}"))
 }
 
@@ -720,10 +719,11 @@ fn fs_remove_held(root: String, path: String) -> CmdResult<()> {
 fn fs_delete(root: String, path: String) -> CmdResult<()> {
     // A split project's flat files can't be deleted; its derived files go from the store, the Pathing tool's file from
     // the subterrains (backend::flatview).
+    // Checked first: a split project's file outside this project isn't deleted either.
+    let p = inside(&root, &path)?;
     if backend::flatview::delete_view(Path::new(&path))? {
         return Ok(());
     }
-    let p = inside(&root, &path)?;
     std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     remove_empty_parents(&root, &p)
 }
@@ -749,11 +749,9 @@ fn remove_empty_parents(root: &str, file: &Path) -> CmdResult<()> {
 fn fs_rename(root: String, from: String, to: String) -> CmdResult<()> {
     backend::flatview::refuse_moving(Path::new(&from))?;
     let src = inside(&root, &from)?;
-    // Checked as written before any folder is created, then again resolved.
+    // Checked through any link on the way before any folder is created, then again resolved.
     let target = Path::new(&to);
-    if target.components().any(|c| matches!(c, std::path::Component::ParentDir)) || !target.starts_with(&root) {
-        return Err(format!("{to} is outside the project"));
-    }
+    backend::write_lands_inside(Path::new(&root), target.parent().ok_or_else(|| format!("{to} is outside the project"))?)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
@@ -818,42 +816,53 @@ async fn project_fix_stray(root: String, path: String) -> CmdResult<strays::Fixe
 
 #[tauri::command]
 fn reveal_in_explorer(path: String) -> CmdResult<()> {
-    reveal_command(&path).spawn().map(|_| ()).map_err(err)
+    reveal_command(&path)?.spawn().map(|_| ()).map_err(err)
+}
+
+/// What of `path` is there: the path itself, else the deepest folder above it that is (a split project's flat file
+/// is shown by its folder). Only a full path of this computer: a URL or a relative path, which `xdg-open` / `open`
+/// would hand to another program or read as an option, and Explorer would take apart at a `"`, is refused.
+fn existing_part(path: &str) -> CmdResult<PathBuf> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return Err(format!("{path} isn't a full path on this computer"));
+    }
+    p.ancestors().find(|a| a.exists()).map(Path::to_path_buf).ok_or_else(|| format!("{path}: nothing of it is there"))
 }
 
 /// Shows a file in the system's file manager: selected in Explorer (Windows) and Finder (macOS); on Linux its
 /// folder is opened with xdg-open, as there's no common way to select a file. A folder is opened itself.
-fn reveal_command(path: &str) -> Command {
+fn reveal_command(path: &str) -> CmdResult<Command> {
+    let path = existing_part(path)?;
     #[cfg(windows)]
     {
         // Explorer only understands backslashes, and needs `/select,"path"` as one
-        // raw argument (Rust would quote the whole thing, which it misreads).
+        // raw argument (Rust would quote the whole thing, which it misreads). A path that is there holds no `"`.
         use std::os::windows::process::CommandExt;
-        let native = path.replace('/', "\\");
+        let native = path.to_string_lossy().replace('/', "\\");
         let mut cmd = Command::new("explorer");
         if Path::new(&native).is_file() {
             cmd.raw_arg(format!("/select,\"{native}\""));
         } else {
             cmd.raw_arg(format!("\"{native}\""));
         }
-        cmd
+        Ok(cmd)
     }
     #[cfg(target_os = "macos")]
     {
         let mut cmd = Command::new("open");
-        if Path::new(path).is_file() {
+        if path.is_file() {
             cmd.arg("-R");
         }
-        cmd.arg(path);
-        cmd
+        cmd.arg(&path);
+        Ok(cmd)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let p = Path::new(path);
-        let folder = if p.is_file() { p.parent().unwrap_or(p) } else { p };
+        let folder = if path.is_file() { path.parent().unwrap_or(&path) } else { path.as_path() };
         let mut cmd = Command::new("xdg-open");
         cmd.arg(folder);
-        cmd
+        Ok(cmd)
     }
 }
 
@@ -1534,12 +1543,61 @@ mod fs_tests {
     fn on_linux_a_file_is_shown_by_opening_its_folder_with_xdg_open() {
         let (dir, root) = project();
         let file = dir.join("map/sub/a.txt");
-        let cmd = reveal_command(&file.to_string_lossy());
+        let cmd = reveal_command(&file.to_string_lossy()).unwrap();
         assert_eq!(cmd.get_program(), "xdg-open");
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), [dir.join("map/sub").as_os_str()]);
-        let cmd = reveal_command(&root);
+        let cmd = reveal_command(&root).unwrap();
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), [dir.as_os_str()]);
+        // A file that isn't there (a split project's flat file): its folder that is.
+        let cmd = reveal_command(&dir.join("map/sub/gone/x.txt").to_string_lossy()).unwrap();
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), [dir.join("map/sub").as_os_str()]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder of the project linked to one outside it: making a folder in it, or moving a file into it, is refused
+    /// before anything is made out there; deleting a file of another project (named with this one's root) is refused
+    /// before the split project's views are asked. Inside the project all three work as before.
+    #[cfg(unix)]
+    #[test]
+    fn folders_files_and_deletes_stay_inside_the_project_through_links() {
+        let (dir, root) = project();
+        let outside = dir.with_extension("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("map/link")).unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        assert!(fs_mkdir(root.clone(), s(dir.join("map/link/made"))).is_err());
+        assert!(!outside.join("made").exists(), "no folder made outside");
+        assert!(fs_rename(root.clone(), s(dir.join("map/sub/a.txt")), s(dir.join("map/link/deeper/a.txt"))).is_err());
+        assert!(!outside.join("deeper").exists(), "no folder made outside");
+        assert!(dir.join("map/sub/a.txt").is_file(), "the file stays");
+        // Another project, whose map script is generated (kept in its store): this project's fs_delete leaves it.
+        let other = outside.join("other");
+        let triggers = other.join("map/triggers");
+        std::fs::create_dir_all(&triggers).unwrap();
+        std::fs::write(other.join(w3proj::project::MANIFEST), b"format = 1\n").unwrap();
+        std::fs::write(triggers.join("triggers.json"), b"{\"script\": \"generated\"}\n").unwrap();
+        let stored = w3proj::derived::store_dir(&other).join("war3map.j");
+        std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        std::fs::write(&stored, b"// generated").unwrap();
+        let script = other.join("map/war3map.j");
+        assert_eq!(backend::flatview::script_of(&script), Ok(Some(stored.clone())), "control: the script is the store's file");
+        assert!(fs_delete(root.clone(), s(script)).is_err());
+        assert!(stored.exists(), "another project's stored script stays");
+        // Inside: as before.
+        fs_mkdir(root.clone(), s(dir.join("map/new/deeper"))).unwrap();
+        fs_rename(root.clone(), s(dir.join("map/sub/a.txt")), s(dir.join("map/new/b/a.txt"))).unwrap();
+        fs_delete(root.clone(), s(dir.join("map/new/b/a.txt"))).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// Only a full path of this computer is shown: a URL or a relative path (xdg-open / open would hand it to a
+    /// browser, or read `-x` as an option) is refused before anything starts.
+    #[test]
+    fn reveal_refuses_what_isnt_a_path_of_this_computer() {
+        for bad in ["https://example.invalid/x", "--help", "map/a.txt", ""] {
+            assert!(reveal_command(bad).is_err(), "{bad}");
+        }
     }
 
     #[cfg(not(windows))]
