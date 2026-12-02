@@ -78,7 +78,8 @@ It never starts the game itself.
 
 - **Layout** in the fixed display: main window 4,30 1352x937, terrain view 156,79 1184x844, tool palette 1356,30
   240x600. Keys go to the main window (without a window manager the palette keeps the keyboard otherwise). Closing
-  answers the "Save changes?" box (titled "Warning") with No; system dialogs are in English.
+  answers the "Save changes?" box (titled "Warning") with No; system dialogs are in English. The menus drop at 4,49
+  (File), 65,49 (View), 231,49 (Advanced) under their titles at 18,41, 82,41, 258,41.
 
 - **The File menu is never clicked by position** (branch eng-we-spec-hygiene, 2026-12-01): it lists the recent maps
   above Preferences, Configure Controls, Test Map and Exit, so its lower items move with that list, and a click
@@ -96,7 +97,40 @@ It never starts the game itself.
 
 - **Dialogs that don't draw at once**: Scenario > Player Properties (window "Scenario Properties") draws about 3 s
   after the click; before that it is a blank white rectangle in the hidden display. Take pictures at least 3 s after
-  a click. A menu left open at `--close` can't be answered by it: never leave one open.
+  a click.
+
+- **Round 2's limits, measured again** (branch eng-we-drive-limits, 2026-12-02, cliff.w3m SD unless named):
+  - *Early keys are lost*: Ctrl+Shift+H sent right after `--map` didn't toggle Reset Fixed Object Heights; the same
+    after `--wait-ready` (about 11 s after the start) did, and F5 at 11 s opened the Sound Editor, so it is the load,
+    not a fixed 28 s. The input steps (`INPUT_STEPS`: keys, the pointer, menus, saves) after `--map`, `--open` or
+    `--start` now wait as `--wait-ready` does (`Session.ensureReady`, `"waitedReadyMs"` in the step's line).
+  - *Chords*: Ctrl+Shift+H and Ctrl+Shift+W into the main window toggle their Advanced switches (read in a picture of
+    the menu); round 2's miss was the early key above. Into a module window they do nothing (Ctrl+Shift+W, the Sound
+    Editor's Close Module, didn't close it). `--advanced NAME=on|off|status` reads a switch's check mark and sets it
+    by clicking the item (rows in `ADVANCED_ITEMS`); doodad-water-z's nudge specs state theirs with it.
+  - *Menus*: one Escape closes the drop-down but leaves the menu bar active, and the main window then ignores its close
+    (`--close` sent it again after an Escape: `"closeResent": 1`). Two Escapes or a second click on the title close it
+    (`closeMenu`, `menuTitlePoint`); `--close` closes a menu left open first (`"menuClosed"`).
+  - *`--save` dialogs*: answered with Return: "Reminder" (default map name), the "Warning" that the map is no longer a
+    melee map (known by its text), `--save-accept`'s titles (`saveAnswer`). Another stops the save with its text: Ctrl+C
+    into a message box puts "---/title/---/text/---/buttons/---" on the clipboard (`messageBoxText`); seen with a
+    read-only map folder: `"Error": Unable to save file '…'`, buttons OK.
+  - *`--wheel N@X,Y`* (a wheel at a position) and the pinned switches of the shared prefix (`PINNED_PREFS`) were done
+    before; `--numlock on|off` sets a known Num Lock.
+  - *The Sound Editor* ignores WM_DELETE_WINDOW, Escape, Alt+F4 and Ctrl+Shift+W in this display; its own File > Close
+    Module (the last row; Test Map is the one above) closes it for the editor, but the X window stays mapped on top
+    (Wine doesn't restack without a window manager; unmapped by hand, F5 never brought it back), and after any close
+    its menu bar takes no click. `--close-modules` chooses Close Module (Up in the open menu, the selected row checked
+    in a picture, Return), raises the main window over it and counts it closed; F5 raises it again (`reshowModule`).
+    A Sound Editor the editor reopens at its start (`Visible UI Elements` bit 128, e.g. `--keep-prefs` after a run that
+    closed with it open) is closed the same way by `--wait-ready`. The sound specs then open the next map in the same
+    editor (`"via": "open"`), all MATCH.
+  - *The "Warning" save question at `--close`* (an unsaved terrain stroke, the Sound Editor open): answered "n", closed;
+    the module window no longer stops the close.
+  - *Cleanup, live* (slot 1): after each closed run no process of the slot's prefix is left (we-drive's own
+    `prefixProcesses` over `/proc`) and nothing listens on its wineserver socket. A run killed with SIGKILL while the
+    editor was up left nothing 8 s later (bwrap's `--die-with-parent` took Proton and Wine along); its lock named the
+    dead pid and the next run took it over, started and closed cleanly.
 
 - **Testers' hygiene**: a number field needs Enter (`\r`) or a blur, or `change` never fires and no edit happens (a
   hidden-app dirty-flag reading looked wrong for this reason). Kill processes by PID, never by pattern: a `pkill` by
