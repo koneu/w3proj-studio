@@ -992,7 +992,7 @@ function fakeStudio(dies) {
         async evaluate(expr) {
           if (gone) throw new Error("WebDriver /execute/async: session deleted because of page crash or hang");
           const root = / dir: "([^"]*)"/.exec(expr)?.[1];
-          if (root) current = root.split("/").at(-2);
+          if (root) current = root.split(/[\\/]+/).at(-2); // a Windows path comes JSON-escaped with backslashes
           if (current && dies(session, current) && expr.includes("project_pack")) { gone = true; throw new Error("WebDriver /execute/async: session deleted because of page crash or hang"); }
           if (expr.includes("w3.workspace.project()?.root ===")) return true;
           if (expr.includes("w3.workspace.project()?.root")) return "/p";
