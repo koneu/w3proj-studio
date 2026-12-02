@@ -27,6 +27,20 @@ test("numbers the map hasn't got stay out, and are counted", () => {
   assert.equal(r.text, map);
 });
 
+test("StringTable.set of a number the table lacks changes nothing: it isn't dirty with a string no save writes", () => {
+  const t = new StringTable(map);
+  t.set(99, "Nobody");
+  assert.equal(t.dirty, false);
+  assert.equal(t.has(99), false);
+  assert.equal(t.get(99), undefined);
+  assert.equal(t.serialize(), map);
+  // Control: a number it has is changed and written.
+  t.set(2, "Ein Held");
+  assert.equal(t.dirty, true);
+  t.markSaved();
+  assert.equal(t.serialize(), map.replace("A hero", "Ein Held"));
+});
+
 test("the same text in other line ends is no change", () => {
   const two = "STRING 1\r\n{\r\nLine one\r\nLine two\r\n}\r\n";
   const r = importStrings(two, "STRING 1\n{\nLine one\nLine two\n}\n");
