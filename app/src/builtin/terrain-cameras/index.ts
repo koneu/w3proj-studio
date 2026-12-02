@@ -10,7 +10,7 @@
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { TERRAIN_SERVICE, TRIGGERS_SERVICE, type TerrainEditorHandle, type TerrainService, type TerrainToolGroupInstance, type TerrainView, type TriggersService } from "../../extensions/services";
-import { heightAt } from "../../lib/terrain/w3e";
+import { cameraGroundAt } from "../../lib/terrain/cameraground";
 import { moveInList, stepInList, type ListCommand } from "../../lib/terrain/objectlist";
 import { horizontalFov, verticalFov } from "../../lib/terrain/camerafov";
 import { CAMERA_FIELDS, cameraMarkers, markerHandles, nameDepthOfField, segmentDistance, targetInCameraBounds, typedCameraValue, VIEW_OUTSIDE_BOUNDS, viewInCameraBounds, type CameraField, isFreeCamera, freeCameraAt, lookCamera, markerCamera, sightPoint } from "../../lib/terrain/cameras";
@@ -156,7 +156,8 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   const load = read().catch((e) => w3.window.showError(`Cameras: ${(e as Error).message ?? e}`));
 
   // ---- geometry ----------------------------------------------------------------------
-  const ground = (x: number, y: number) => heightAt(t, x, y);
+  /** The ground a camera's Z offset counts from: smoothed, as the World Editor's (cameraground.ts). */
+  const ground = (x: number, y: number) => cameraGroundAt(t, x, y);
   /** How high a camera's target stands: its height offset over the ground. */
   const targetZ = (c: Camera) => ground(c.targetX, c.targetY) + (c.zOffset ?? 0);
   /** A camera whose target has numbers (else it has no marker or circle). */

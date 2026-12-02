@@ -427,6 +427,12 @@ pub fn prepare_for_pack(project: &Path, at: &str, game: &str, formats: &[PathBuf
     let skipped = |why: String| {
         eprintln!("warning: {at}placed objects packed as the project has them ({why}): the app's Pack Map would first put doodads on their grids and give them the values the World Editor saves (--keep-objects packs them as they are without trying)");
     };
+    // Snap and Fix Doodads on Load go by the game's doodad and destructable tables and pathing textures; the project
+    // has none of them (a pack with the game writes their result into it, and later packs without it take that).
+    if game.eq_ignore_ascii_case("none") {
+        skipped("--game none: the grids, scales and flags come from the game's doodad and destructable tables and pathing textures, so pathing and shadows follow the doodads as stored; a pack with the game may give other doodads and another war3map.shd".into());
+        return Ok(());
+    }
     if let Err(e) = server.game.get(game) {
         skipped(format!("the game's data can't be read: {e}"));
         return Ok(());

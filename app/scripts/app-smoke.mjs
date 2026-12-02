@@ -2384,6 +2384,41 @@ async function popcornFx(page, found) {
   }
 }
 
+/** HD weather (lib/model/popcorn/weather.ts): on a new HD map with Lordaeron Rain (Light, Splash), RLls, the terrain
+ *  view runs the weather model's PopcornFX effect, whose drops splash rings on the ground (the effect's
+ *  CleanwaveBlur picture: a ring is drawn only for a drop that hit the terrain); in Classic no PopcornFX weather runs
+ *  (the row's particles show; the control). */
+async function hdWeather(page, found) {
+  const fail = (what) => found.push(`HD weather: ${what}`);
+  if (!game) return fail("needs W3PROJ_GAME");
+  const userMode = await page.evaluate(`w3.settings.inspect("game.graphicsMode").user ?? null`);
+  try {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "hd")`);
+    const tool = mcpTool(page);
+    const folder = join(work, "hdweather");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+    await tool("new_map", { name: "Rain", width: 32, height: 32, folder, baseTile: "Lgrs" });
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state()?.weatherDrawn ?? null)()`);
+    let last = await state();
+    if (!last || last.running !== 0) fail(`a map without weather runs PopcornFX weather: ${lit(last)}`);
+    await tool("set_weather", { effect: "RLls" });
+    const rings = (s) => Object.entries(s?.pictures ?? {}).filter(([name]) => /CleanwaveBlur/i.test(name)).reduce((n, [, q]) => n + q, 0);
+    await until("splash rings of the HD rain", async () => { await settled(page); last = await state(); return !!last && last.running >= 1 && last.particles > 0 && rings(last) > 0; }, 60000)
+      .catch(() => fail(`RLls on an HD map: ${lit(last)} drawn`));
+    console.log(`  HD weather: ${last?.running} on, ${last?.particles} particles, ${rings(last)} splash rings`);
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "sd")`);
+    await until("the terrain view in Classic", async () => { await settled(page); last = await state(); return !!last && last.running === 0 && last.quads === 0; }, 60000)
+      .catch(() => fail(`Classic runs PopcornFX weather: ${lit(last)}`));
+  } finally {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", ${userMode === null ? "undefined" : lit(userMode)})`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The cycle steps twice a second: two ticks' time, in which the view has seen the clock it has now. */
 const sleepTicks = (page) => sleep(1100);
 
@@ -7953,14 +7988,35 @@ async function heightsLimits(page, found) {
   }
   await k.save();
   const w3e = join(k.root, "map", "war3map.w3e.txt"), raised = hash(w3e);
+  // The editor's handle, for onScreen below (a hidden tool group: registered before the tools are chosen).
+  await page.evaluate(`(async () => {
+    const s = await w3.services.get("w3.terrain");
+    window.__limitsGroup?.dispose();
+    window.__limitsGroup = s.registerToolGroup({ id: "smoke-limits", title: "smoke-limits", hidden: true, create: (ed) => { window.__limitsEd = ed; return { toolbar: document.createElement("div") }; } });
+  })()`);
+  await until("the editor's handle", () => page.evaluate(`!!window.__limitsEd`), 20000).catch(() => fail("no terrain editor handle for the limits check"));
   await k.tab("Terrain");
   await page.evaluate(`document.querySelector('button.tool-button[title^="Deep:"]').click()`);
   await k.clearToasts();
-  // The middle of the picture is the point looked at, which for the mound is its very tip; so a stroke on the mound
-  // starts a little below it, on the upper slope, which is above 2048 as well. `down` is how far, in pixels.
+  // Where a ground point is on the screen: the view's camera stands on the ground smoothed round it (cameraground.ts),
+  // so the middle of the picture isn't the mound's tip; the editor's handle (a hidden tool group) projects the point.
+  const onScreen = async (x, y) => {
+    const p = await page.evaluate(`(() => {
+      const ed = window.__limitsEd, t = ed.terrain;
+      const fx = Math.min(Math.max((${x} - t.offsetX) / 128, 0), t.width - 1.000001), fy = Math.min(Math.max((${y} - t.offsetY) / 128, 0), t.height - 1.000001);
+      const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j, h = (a, b) => t.corners[(j + b) * t.width + i + a].height;
+      const z = (h(0, 0) * (1 - u) + h(1, 0) * u) * (1 - v) + (h(0, 1) * (1 - u) + h(1, 1) * u) * v;
+      return ed.project([${x}, ${y}, z]);
+    })()`);
+    if (!p) throw new Error(`${x}, ${y} isn't on the screen`);
+    return { x: p[0], y: p[1] };
+  };
+  const dropLimitsGroup = () => page.evaluate(`window.__limitsGroup?.dispose(); window.__limitsGroup = null; window.__limitsEd = null;`);
+  // A stroke on the mound starts a little below its tip, on the upper slope, which is above 2048 as well. `down` is
+  // how far, in pixels.
   const stroke = async (x, y, down = 0) => {
     await k.look(x, y);
-    const c = await hands.where(".model-stage canvas");
+    const c = await onScreen(x, y);
     await hands.drag({ x: c.x - (down ? 6 : 40), y: c.y + down }, { x: c.x + (down ? 6 : 40), y: c.y + down });
     await k.save();
   };
@@ -7990,7 +8046,8 @@ async function heightsLimits(page, found) {
   await k.clearToasts();
   await hands.click(".chip", "Area");
   await k.look(1280, 1088);
-  const c = await hands.where(".model-stage canvas");
+  const c = await onScreen(1280, 1088);
+  await dropLimitsGroup();
   await hands.drag({ x: c.x - 15, y: c.y - 15 }, { x: c.x + 15, y: c.y + 15 });
   const areaShown = () => page.evaluate(`/\\d+ × \\d+ tiles/.test(document.querySelector(".terrain-selection")?.textContent ?? "")`);
   await until("the area", areaShown, 8000).catch(() => fail("no area was selected for the copy"));
@@ -8046,6 +8103,7 @@ async function heightsLimits(page, found) {
   await k.tab("Select");
   await k.verify(fail);
   } finally {
+    await page.evaluate(`window.__limitsGroup?.dispose(); window.__limitsGroup = null; window.__limitsEd = null;`).catch(() => {});
     await k?.reset().catch(() => {});
     await page.evaluate(`w3.settings.set("terrain.doodads.snapOnLoad", undefined)`).catch(() => {});
     await restoreWindow(page);
@@ -23543,6 +23601,7 @@ async function run() {
         graphicsModes,
         gridDefault,
         groundTextureReload,
+        hdWeather,
         heightsLimits,
         heightsPreserve,
         heightsUniform,
@@ -24025,6 +24084,7 @@ const CHECKS = [
   [floatingDoodads, "floating doodads"],
   [foliage, "foliage"],
   [popcornFx, "PopcornFX effects"],
+  [hdWeather, "HD weather"],
   [mapSizeUi, "map size by the UI"],
   [campaignFieldFocus, "campaign number field focus"],
   [startDeleteUndo, "start delete and undo"],

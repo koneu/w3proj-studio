@@ -11,6 +11,7 @@ import { drawable, effectTextures, parseEffect, type PopcornEffect } from "./eff
 import { PopcornInstance, effectFile, guideAllows } from "./instance";
 import type { PopcornScene } from "./scene";
 import { PopcornSim, UNIT } from "./sim";
+import { PopcornWeather, WEATHER_SIZE } from "./weather";
 
 const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 const EYE: [number, number, number] = [400, -400, 400];
@@ -174,6 +175,41 @@ test("HD's light rain with splashes: drops that reach the ground splash on it; w
     assert.ok(pos[2] > -0.01 && pos[2] < 0.15 && Math.abs(pos[0]) <= 10 && Math.abs(pos[1]) <= 10, `ring at ${pos}`);
   }
   assert.ok(wet.quads(EYE).some((b) => /Shockwave/.test(b.texture)), "the rings are drawn");
+});
+
+test("HD weather around the camera: drops start the row's height over the ground, splash on it; a region's only while the camera is in it", (ctx) => {
+  const effect = effectOf(`${HD}Environment/Weather/RainLightSplash.pkb`);
+  if (!effect) return skipOrFail(ctx, WHY);
+  const box = { left: 0, right: 4096, bottom: 0, top: 4096 };
+  const sim = (w: PopcornWeather) => (w as unknown as { sims: PopcornSim[] }).sims[0];
+  const run = (scene: PopcornScene | null, x = 1000, steps = 60, w = new PopcornWeather([effect], 768, mulberry32(3))) => {
+    w.scene = scene;
+    for (let i = 0; i < steps; i++) w.step(1 / 30, box, x, 1000, 200, EYE);
+    assert.deepEqual(w.errors, []);
+    return w;
+  };
+  const wet = run(terrainSceneOf(200));
+  assert.equal(wet.running, true);
+  const drops = particles(sim(wet), 2).map((p) => fieldLike(p, /Position/));
+  assert.ok(drops.length >= 20, `${drops.length} drops`);
+  // Born at 968 (2 + 7.68 in the effect's units) and falling, inside the square around the camera's target.
+  for (const d of drops) assert.ok(d[2] <= 9.68 + 1e-6 && d[2] > 1.9 && Math.abs(d[0] - 10) <= WEATHER_SIZE / UNIT / 2 + 1e-6 && Math.abs(d[1] - 10) <= WEATHER_SIZE / UNIT / 2 + 1e-6, `drop at ${d}`);
+  const rings = particles(sim(wet), 3).map((p) => fieldLike(p, /__Position$/));
+  assert.ok(rings.length >= 10, `${rings.length} rings`);
+  for (const pos of rings) assert.ok(pos[2] > 1.99 && pos[2] < 2.15, `ring at ${pos}`);
+  assert.ok(wet.quads(EYE).some((b) => /Cleanwave/.test(b.texture)), "the rings are drawn");
+  // The control: with nothing to land on, no drop splashes.
+  const dry = run(null);
+  assert.ok(dry.count > 0);
+  assert.equal(dry.quads(EYE).some((b) => /Cleanwave/.test(b.texture)), false);
+  // The camera leaves the region: no new drops, and what fell lives out; back in, it rains again at once (warmed up).
+  run(terrainSceneOf(200), -500, 120, wet);
+  assert.equal(wet.running, false);
+  assert.equal(particles(sim(wet), 2).length, 0);
+  run(terrainSceneOf(200), 1000, 1, wet);
+  assert.ok(particles(sim(wet), 2).length >= 20);
+  // Off from the start: nothing runs.
+  assert.equal(run(terrainSceneOf(200), -500).count, 0);
 });
 
 test("the HD torch's model: its emitters name the effect, and run it", (ctx) => {
