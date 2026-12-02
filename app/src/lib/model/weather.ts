@@ -35,16 +35,24 @@ export const GAME_VIEW = 2400;
  *  by 1408 with RLhr and RLlr on the checker map, `--look ±1728,0,1650,304,70,90`, six pictures each against the same
  *  view without weather, streaks as joined blobs of brighter pixels): the editor's 185 and 87 streaks against Studio's
  *  76 and 37 with a quarter, so 0.6. (A quarter came from 2026-11-20's HD pixel counts, ambiguous as Studio's streaks
- *  are longer and wider: about as many streak pixels then as now.) */
+ *  were longer and wider then; with the streaks drawn as the editor's, particles.ts tailQuad, 185 and 80 streaks.) */
 export const WEATHER_DENSITY = 0.6;
 /** The most particles of one weather, on a big region or from far away. */
 export const MOST_PARTICLES = 6000;
 
 const number = (row: Record<string, string>, key: string) => Number(row[key]) || 0;
 
-/** Straight down. The row's angx and angy are not drawn: the World Editor's streaks are vertical in the world with
- *  both at 10 (we-compare looks, branch we-compare-5), where leaning them by the angles made them all lean one way. */
-const STRAIGHT_DOWN: Mat4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+/** The emitter turned by the row's angx about the world's x axis, then by angy about its y axis (degrees), so that a
+ *  falling particle goes toward -x by angy and +y by angx. The World Editor's classic rain leans so, the same way in the
+ *  world from every side (we-drive SD, branch fix-rain-grass, 2026-12-02: RLhr's streaks, angx and angy 10, meet in one
+ *  vanishing point per view, from four cameras, 57 and 20 degrees down, facing north, east and west, which one world
+ *  direction fits: 11.5 degrees toward -x and 11.6 toward +y; RLlr's, both 5, 5.4 and 8.3 from one view). Branch
+ *  we-compare-5 had read them as upright by eye, and Studio drew them straight down since. */
+export function weatherTilt(angx: number, angy: number): Mat4 {
+  const ax = (angx * Math.PI) / 180, ay = (angy * Math.PI) / 180;
+  const [sx, cx, sy, cy] = [Math.sin(ax), Math.cos(ax), Math.sin(ay), Math.cos(ay)];
+  return new Float32Array([cy, 0, -sy, 0, sx * sy, cx, sx * cy, 0, cx * sy, -sx, cx * cy, 0, 0, 0, 0, 1]);
+}
 
 /** The effect of a Weather.slk row. */
 export function weatherEffect(row: Record<string, string>): WeatherEffect {
@@ -71,10 +79,11 @@ export function weatherEffect(row: Record<string, string>): WeatherEffect {
     geosets: [], geosetAnims: [], nodes: [emitter.node], pivots: new Float32Array(3), particleEmitters2: [emitter], ribbons: [],
     textureAnims: [], skipped: [], warnings: [],
   };
-  const tilt = STRAIGHT_DOWN;
+  const tilt = weatherTilt(number(row, "angx"), number(row, "angy"));
   return {
     model, texture: `${row.texDir}\\${row.texFile}`, height: number(row, "height"), particles: number(row, "particles"),
-    tilt, drift: [0, 0],
+    // How far a particle goes sideways over its life (the emitter's +Z times its speed, negative for falling).
+    tilt, drift: [tilt[8] * speed * lifespan, tilt[9] * speed * lifespan],
     // A row without the column is fogged as before.
     fogged: row.useFog === undefined || named(row.useFog) === "" ? true : Number(row.useFog) !== 0,
     sound: named(row.AmbientSound),

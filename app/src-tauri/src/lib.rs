@@ -1111,6 +1111,14 @@ fn launch_world_editor(exe: &str, map: &str, hook: Option<PathBuf>) -> CmdResult
     }
 }
 
+/// The program whose prefix gets its idle Wine server ended after the World Editor exits (proton::end_idle_server_of):
+/// the configured editor, unless the hook started it (elsewhere: the configured editor's prefix is the user's and
+/// this run didn't use it).
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+fn idle_server_exe_after_editor<'a>(exe: &'a str, hook: Option<&Path>) -> Option<&'a Path> {
+    hook.is_none().then(|| Path::new(exe))
+}
+
 fn world_editor_hook_command(hook: &Path, map: &str) -> Command {
     let mut cmd = Command::new(hook);
     cmd.args(["-launch", "-loadfile", map]);
@@ -1132,6 +1140,8 @@ fn audio_muted() -> bool {
 #[tauri::command]
 fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: String, root: String) -> CmdResult<()> {
     let hook = we_launch_hook(std::env::var_os("W3PROJ_WE_LAUNCH"), cfg!(debug_assertions));
+    #[cfg(unix)]
+    let hooked = hook.clone();
     let mut child = launch_world_editor(&exe, &map, hook)?;
     let map_path = PathBuf::from(&map);
     watches.0.lock().unwrap().push(map_path.clone());
@@ -1152,9 +1162,12 @@ fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: 
                 let _ = app.emit("w3://world-editor-exited", serde_json::json!({ "map": map, "root": root }));
                 let w = app.state::<Watches>();
                 w.0.lock().unwrap().retain(|p| p != &map_path);
-                // A Wine server with nothing but its services left in the prefix is ended, as after tool_run.
+                // A Wine server with nothing but its services left in the prefix is ended, as after tool_run; not
+                // after the hook, which ran the editor elsewhere.
                 #[cfg(unix)]
-                proton::end_idle_server_of(Path::new(&exe));
+                if let Some(exe) = idle_server_exe_after_editor(&exe, hooked.as_deref()) {
+                    proton::end_idle_server_of(exe);
+                }
                 break;
             }
         }
@@ -2015,8 +2028,8 @@ mod mute_flag_tests {
 
 #[cfg(test)]
 mod we_launch_hook_tests {
-    use super::{launch_world_editor, we_launch_hook, world_editor_hook_command};
-    use std::path::PathBuf;
+    use super::{idle_server_exe_after_editor, launch_world_editor, we_launch_hook, world_editor_hook_command};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn the_hook_is_honoured_only_when_set_in_a_test_build() {
@@ -2033,6 +2046,15 @@ mod we_launch_hook_tests {
         assert_eq!(cmd.get_program(), "/t/we-launch.sh");
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["-launch", "-loadfile", "/p/build/p.edit.w3x"]);
+    }
+
+    /// After the editor: the configured editor's prefix gets its idle server ended; after the hook it isn't touched, since
+    /// the hook ran the editor elsewhere (we-drive's sandbox) and the configured editor's prefix is the user's.
+    #[test]
+    fn after_the_hook_the_configured_editors_prefix_is_left_alone() {
+        let exe = "/s/steamapps/compatdata/1/pfx/drive_c/World Editor.exe";
+        assert_eq!(idle_server_exe_after_editor(exe, None), Some(Path::new(exe)));
+        assert_eq!(idle_server_exe_after_editor(exe, Some(Path::new("/t/we-launch.sh"))), None);
     }
 
     #[test]
