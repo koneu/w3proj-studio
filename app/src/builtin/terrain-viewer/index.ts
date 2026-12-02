@@ -43,7 +43,7 @@ import { gameMinimapSource, panelExport, exportMinimap, exportPicture, type Expo
 import { MINIMAP_SIZE, minimapFrame } from "./minimap";
 import { MinimapPanel, viewOutline } from "./minimappanel";
 import { buildMinimap, clearTileColors, iconKinds, minimapBase, minimapIconImage, minimapSettings, partialPicture } from "./minimapgen";
-import { openGroups } from "./opengroups";
+import { toolbarBoxes } from "./toolbar";
 import { askNewMap, createMap, type NewMapPreset } from "./newmap";
 import { compileExpr, compileFilter, evalFor, type ObjVars } from "./massedit";
 import { Occupancy, roomShape, type RoomShape } from "./occupancy";
@@ -4108,6 +4108,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             return out;
           },
           holdAnimation: (ms) => { renderer.heldAnimTime = ms; redraw(); },
+          foliageWind: (scale) => { renderer.windScale = scale; redraw(); },
           sunShadows: () => ({ ...renderer.sunShadowState }),
           waterDepth: () => ({ ...renderer.waterDepthState }),
           renderStats: () => renderer.renderStats(),
@@ -4833,31 +4834,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
         toolGroups.viewCommands.set(doc.path, viewCommands);
-        /** "Label (key)" for a toolbar box's tooltip: the key the command has now. */
-        const withKey = (title: string, command: string) => { const k = w3.keybindings.labelFor(command); return k ? `${title} (${k})` : title; };
-        /** A tooltip naming the command's key, which follows when the key is changed (stopKeyTitles, below). */
-        const keyTitle = (title: string, command: string) => ({ title: withKey(title, command), "data-key-title": title, "data-key-command": command });
-        /** A toolbar box for a View item: game view greys it out (the World Editor's View menu does so too). */
-        const layerToggle = (label: string, title: string, layer: ToggleLayer | "water", command?: string) => {
-          const box = h("input", { type: "checkbox", checked: viewState[layer as ToggleLayer], onchange: () => { if (viewState[layer as ToggleLayer] !== box.checked) toggleLayer(layer); keysToMap(); } });
-          // The Regions, Pathing and Cameras tabs' own pictures are those layers: on, and not to be turned off, while the tab is open.
-          const byTab = () => shownByTab(layer);
-          // Greyed in game view, a box shows what the view draws then (the choice itself is kept for afterwards).
-          viewSyncs.push(() => { box.checked = gameViewOn() ? shown[layer as ToggleLayer] : viewState[layer as ToggleLayer] || byTab(); box.disabled = gameViewOn() || byTab(); });
-          const el = h("label.model-toggle", command ? keyTitle(title, command) : { title }, box, ` ${label}`);
-          greyTip(el, () => (gameViewOn() ? FORCED_NOTE : byTab() ? TAB_LAYERS[layer]!.note : null));
-          return el;
-        };
-        /** A box for one of the Advanced switches; the command and the box are the same setting. Game view greys it
-         *  out when `forced` (View > Shadows in the World Editor). */
-        const switchBox = (label: string, title: string, key: string, standard: boolean, forced = false) => {
-          const box = h("input", { type: "checkbox", checked: switchedOn(w3, key, standard), onchange: () => { void setSwitch(w3, key, box.checked); keysToMap(); } });
-          // A forced switch shows what game view draws: on (Shadows, the only one).
-          viewSyncs.push(() => { box.checked = (forced && gameViewOn()) || switchedOn(w3, key, standard); if (forced) box.disabled = gameViewOn(); });
-          const el = h("label.model-toggle", { title }, box, ` ${label}`);
-          if (forced) greyTip(el, () => (gameViewOn() ? FORCED_NOTE : null));
-          return el;
-        };
+        const { withKey, keyTitle, layerToggle, switchBox, toggle, toggleGroup } = toolbarBoxes({
+          w3, viewState, shown: () => shown, viewSyncs, gameViewOn, toggleLayer, shownByTab, tabNote: (layer) => TAB_LAYERS[layer]!.note,
+          greyTip, forcedNote: FORCED_NOTE, keysToMap, redraw, setSwitch: (key, value) => setSwitch(w3, key, value),
+        });
         const gridSelect = h("select", { ...keyTitle("Grid: lines every 32 (small, the pathing cells), 128 (medium, the tiles) or 512 (large) units", "w3.terrain.cycleGrid"), onchange: () => { setGrid(gridSelect.value as GridSize); keysToMap(); } },
           ...(["none", "small", "medium", "large"] as const).map((g) => h("option", { value: g }, g === "none" ? "No grid" : `${g[0].toUpperCase()}${g.slice(1)} grid`)));
         viewSyncs.push(() => { gridSelect.value = shown.grid; gridSelect.disabled = gameViewOn(); });
@@ -4868,16 +4848,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         greyTip(terrainSelect, () => (gameViewOn() ? FORCED_NOTE : null));
         const gameViewBox = h("input", { type: "checkbox", checked: gameViewOn(), onchange: () => { if (gameViewBox.checked !== gameViewOn()) void toggleGameView(); keysToMap(); } });
         viewSyncs.push(() => { gameViewBox.checked = gameViewOn(); });
-
-        /** A box for a setting of the view's; game view greys it out when `forced`. */
-        const toggle = (label: string, get: () => boolean, set: (v: boolean) => void, forced: false | (() => boolean) = false, title?: string | ReturnType<typeof keyTitle>) => {
-          const box = h("input", { type: "checkbox", checked: get(), onchange: () => { set(box.checked); redraw(); keysToMap(); } });
-          // `forced`: what game view draws for it, which the greyed box shows instead of its own choice.
-          viewSyncs.push(() => { box.checked = forced && gameViewOn() ? forced() : get(); if (forced) box.disabled = gameViewOn(); });
-          const el = h("label.model-toggle", title === undefined ? {} : typeof title === "string" ? { title } : title, box, ` ${label}`);
-          if (forced) greyTip(el, () => (gameViewOn() ? FORCED_NOTE : null));
-          return el;
-        };
 
         // ---- Minimap panel (minimappanel.ts) ----------------------------------------------------------------
         /** The camera margins the picture leaves out (war3map.w3i), as the picture was last made with. */
@@ -4949,24 +4919,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         minimapSetting = applyMinimapSetting;
         applyMinimapSetting();
-        /** The toolbar's toggles in labelled groups (the World Editor's Layer menu is not copied as a menu). A group is
-         *  folded to its name until that is clicked; the open ones are kept per user and follow the folded ones. */
-        const toggleGroup = (name: string, hint: string, ...items: (HTMLElement | null)[]) => {
-          const header = h("button.model-toggle-group-title", { type: "button", onclick: () => {
-            const open = openGroups.read();
-            openGroups.write(open.includes(name) ? open.filter((n) => n !== name) : [...open, name]);
-            show();
-            keysToMap();
-          } }, name);
-          const group = h("div.model-toggle-group", { role: "group", "aria-label": name, "data-group": name, title: hint }, header, ...items.filter((x) => x));
-          const show = () => {
-            const open = openGroups.read().includes(name);
-            group.classList.toggle("closed", !open);
-            header.setAttribute("aria-expanded", String(open));
-          };
-          show();
-          return group;
-        };
         const lightingLabel = h("label.model-toggle", keyTitle("The map's day and night lighting; off: an even light", "w3.terrain.toggleLighting"), lightBox, " Lighting");
         greyTip(lightingLabel, () => (gameViewOn() ? FORCED_NOTE : null));
         greyTip(lightSelect, () => (gameViewOn() ? FORCED_NOTE : null));

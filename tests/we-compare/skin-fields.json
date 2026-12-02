@@ -7,7 +7,7 @@
     "we": {
       "mode": "sd",
       "steps": [
-        ["--click", "700,500"], ["--key", "F6"], ["--sleep", "90000"],
+        ["--click", "700,500"], ["--key", "F6"], ["--wait-window", "Object Editor"],
         ["--click", "458,198"], ["--sleep", "3000"],
         ["--click", "200,240"], ["--sleep", "500"], ["--key", "End"], ["--sleep", "500"],
         ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--sleep", "1500"],
@@ -50,7 +50,7 @@
     "we": {
       "mode": "sd",
       "steps": [
-        ["--click", "700,500"], ["--key", "F6"], ["--sleep", "90000"],
+        ["--click", "700,500"], ["--key", "F6"], ["--wait-window", "Object Editor"],
         ["--click", "155,198"], ["--sleep", "3000"],
         ["--click", "200,240"], ["--sleep", "500"], ["--key", "End"], ["--sleep", "500"],
         ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--key", "Right"], ["--sleep", "1500"],

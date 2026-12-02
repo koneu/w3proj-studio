@@ -282,6 +282,8 @@ export interface TerrainEditorHandle {
   /** Poses the placed objects at this moment of their animation (ms from its start) instead of the running one, so
    *  pictures taken at different times match; null lets it run again. For measuring and comparing pictures. */
   holdAnimation(ms: number | null): void;
+  /** Scales the foliage's wind (1: Foliage.txt's WindStrength, 0: the blades stand still), for pictures. */
+  foliageWind(scale: number): void;
   /** The last frame's real shadows (HD): whether they were cast, how big a texel of the sun's shadow map was on the
    *  ground (world units), and how many objects cast into it. For tests and measuring. */
   sunShadows(): { drawn: boolean; texel: number; casters: number };

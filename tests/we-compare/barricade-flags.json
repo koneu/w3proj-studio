@@ -7,7 +7,7 @@
     "studio": { "steps": [
       { "setting": ["script.generateOnSave", true] },
       { "terrain": true },
-      { "sleep": 2000 },
+      { "eval": "await w3Workbench.settled();" },
       { "command": "w3.script.generate" },
       { "sleep": 2000 }
     ] },
@@ -24,7 +24,7 @@
     "studio": { "steps": [
       { "setting": ["script.generateOnSave", true] },
       { "terrain": true },
-      { "sleep": 2000 },
+      { "eval": "await w3Workbench.settled();" },
       { "command": "w3.script.generate" },
       { "sleep": 2000 }
     ] },

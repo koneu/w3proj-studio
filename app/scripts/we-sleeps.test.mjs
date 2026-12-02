@@ -22,6 +22,6 @@ test("inventory counts steps and milliseconds on both sides", () => {
   assert.equal(r.specs, 2);
   assert.equal(r.withSleep, 1);
   assert.deepEqual(r.we, { key: { steps: 1, ms: 2000 }, sleep: { steps: 1, ms: 300 } });
-  assert.deepEqual(r.studio, { open: { steps: 1, ms: 500 }, command: { steps: 1, ms: 100 } });
+  assert.deepEqual(r.studio, { open: { steps: 1, ms: 500 }, tail: { steps: 1, ms: 100 } });
   assert.equal(studioKind([{ sleep: 1 }], 0), "first");
 });

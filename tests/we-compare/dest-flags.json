@@ -24,7 +24,7 @@
           "terrain": true
         },
         {
-          "sleep": 2000
+          "eval": "await w3Workbench.settled();"
         },
         {
           "command": "w3.script.generate"
@@ -79,7 +79,7 @@
           "terrain": true
         },
         {
-          "sleep": 2000
+          "eval": "await w3Workbench.settled();"
         },
         {
           "command": "w3.script.generate"

@@ -90,6 +90,8 @@ export function parseFoliage(text: string): FoliageTable {
  *  and per chunk the range and the box its clumps' origins lie in. */
 export interface FoliageBatchPlan {
   path: string;
+  /** The model's WindStrength. */
+  wind: number;
   data: Float32Array;
   chunks: { first: number; count: number; min: [number, number, number]; max: [number, number, number] }[];
 }
@@ -233,7 +235,7 @@ export function planFoliage(t: Terrain, table: FoliageTable, opts: FoliageOption
   };
   const chunksX = Math.ceil(tw / FOLIAGE_CHUNK);
   const chunkOf = (px: number, py: number) => Math.floor((py - t.offsetY) / 128 / FOLIAGE_CHUNK) * chunksX + Math.floor((px - t.offsetX) / 128 / FOLIAGE_CHUNK);
-  const byPath = new Map<string, { path: string; data: Float32Array; chunk: Int32Array; n: number }>();
+  const byPath = new Map<string, { path: string; wind: number; data: Float32Array; chunk: Int32Array; n: number }>();
   let count = 0;
   for (const [id, [cx0, cy0, cx1, cy1]] of [...boxes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const models = table.get(id)!;
@@ -255,7 +257,7 @@ export function planFoliage(t: Terrain, table: FoliageTable, opts: FoliageOption
       if (!foliageKept(r, share) || typeAt(px, py) !== id || bare(px, py) || (opts.keep && !opts.keep(px, py))) continue;
       const m = models[mi], key = m.path.toLowerCase();
       let entry = byPath.get(key);
-      if (!entry) byPath.set(key, (entry = { path: m.path, data: new Float32Array(16 * 64), chunk: new Int32Array(64), n: 0 }));
+      if (!entry) byPath.set(key, (entry = { path: m.path, wind: m.wind, data: new Float32Array(16 * 64), chunk: new Int32Array(64), n: 0 }));
       if (entry.n === entry.chunk.length) {
         const data = new Float32Array(entry.data.length * 2), chunk = new Int32Array(entry.chunk.length * 2);
         data.set(entry.data); chunk.set(entry.chunk);
@@ -281,7 +283,7 @@ export function planFoliage(t: Terrain, table: FoliageTable, opts: FoliageOption
       c.count++;
       for (let k = 0; k < 3; k++) { c.min[k] = Math.min(c.min[k], data[at * 16 + 12 + k]); c.max[k] = Math.max(c.max[k], data[at * 16 + 12 + k]); }
     });
-    return { path: e.path, data, chunks };
+    return { path: e.path, wind: e.wind, data, chunks };
   });
   models.sort((a, b) => (a.path.toLowerCase() < b.path.toLowerCase() ? -1 : 1));
   return { models, count, kept };

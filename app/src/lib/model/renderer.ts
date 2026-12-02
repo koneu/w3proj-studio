@@ -6,6 +6,7 @@ import { fogColorForBlend, FOG_FS, FOG_VS, setFog, type Fog } from "./fog";
 import type { DecodedImage } from "../image/index";
 import { createTexture, emissiveSlot, isOpaqueTexture } from "./gltexture";
 import { standSequences } from "./stand";
+import { SWAY_GLSL } from "./sway";
 import type { Extent, Model, TextureAnim, Track } from "./mdx";
 import { ParticleInstance, ParticleRenderer } from "./particles";
 import { PopcornInstance } from "./popcorn/instance";
@@ -417,6 +418,8 @@ uniform ivec2 uPhases; uniform int uBoneBase;
 // Optional ground height map (R32F, one texel per terrain corner): cliff models
 // follow it. uHeightRect = world x/y of corner (0,0), corners per row/column.
 uniform highp sampler2D uHeight; uniform float uUseHeight; uniform vec4 uHeightRect; uniform float uCliffFoot;
+// The wind (sway.ts): x the time in seconds, y the strength; 0 strength: still.
+uniform vec2 uSway;
 ${EDGE_UNIFORMS}
 out vec3 vNormal; out vec2 vUV; out highp vec3 vWorldPos;
 // The border shade of the whole instance, at its origin (EdgeShade's "object" and "tile").
@@ -431,6 +434,7 @@ float instanceEdge() {
   ivec2 t = ivec2(floor((o - uEdgeTiles.xy) / uEdgeTiles.z) * uEdgeTiles.w + 0.5 * uEdgeTiles.w);
   return texelFetch(uEdge, clamp(t, ivec2(0), textureSize(uEdge, 0) - 1), 0).a > 0.0 ? 1.0 : 0.0;
 }
+${SWAY_GLSL}
 float groundAt(vec2 p) {
   vec2 g = clamp((p - uHeightRect.xy) / 128.0, vec2(0.0), uHeightRect.zw - 1.0);
   ivec2 i0 = ivec2(floor(g)), i1 = min(i0 + 1, ivec2(uHeightRect.zw) - 1);
@@ -454,6 +458,7 @@ void main() {
   vNormal = mat3(placed) * mat3(m) * aNormal;
   vUV = (uTexMatrix * vec3(uCoord > 0.5 ? aUV2 : aUV, 1.0)).xy;
   vec4 world = placed * m * vec4(aPos, 1.0);
+  if (uSway.y > 0.0) world.xy += swayOffset(uSway.x, uSway.y, world.z - placed[3].z, placed[3].xy);
   if (uUseHeight > 0.5) {
     world.z += groundAt(world.xy);
     // A cliff's top and foot are ground: shaded with the ground's normal there (as the terrain works it out,
@@ -710,7 +715,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the HD water's depth picture (6) and the sun's map (5). */
 const EDGE_UNIT = 7;
@@ -951,6 +956,8 @@ export interface DrawOptions {
   /** How much a cut-out layer's alpha grows per mip level read (0 or none: not at all): thin shapes such as the
    *  ground foliage's grass blades, whose alpha the smaller mips average under the cut, keep their size afar. */
   alphaMip?: number;
+  /** The wind that sways the instances (sway.ts): the time in seconds and the strength (Foliage.txt's WindStrength). */
+  sway?: { time: number; strength: number };
 }
 
 /** A texture whose alpha says per world x, y how far toward black a pixel goes (the border shade over the ground: area.ts
@@ -1474,6 +1481,7 @@ export class ModelGpu {
     gl.uniform1i(u.uEmissive, 4);
     const hm = opts.heightMap;
     gl.uniform1f(u.uUseHeight, hm ? 1 : 0);
+    gl.uniform2f(u.uSway, opts.sway?.time ?? 0, opts.sway?.strength ?? 0);
     gl.uniform1f(u.uCliffFoot, hm ? opts.cliffFoot ?? 0 : 0);
     if (hm) {
       gl.activeTexture(gl.TEXTURE3);
