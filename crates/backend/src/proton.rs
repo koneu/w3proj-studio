@@ -192,7 +192,7 @@ pub fn end_idle_server(proton: &Proton) -> bool {
         if look > 0 {
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
-        let left = prefix_cmdlines(&prefix);
+        let left = prefix_cmdlines(Path::new("/proc"), &prefix);
         if left.is_empty() {
             return false;
         }
@@ -218,20 +218,30 @@ pub fn end_idle_server(proton: &Proton) -> bool {
     }
 }
 
-/// The command lines of the processes (of this user) whose WINEPREFIX is `prefix`.
+/// The command lines of the processes (of this user) whose WINEPREFIX is `prefix`; `proc` is `/proc` (a fake tree in
+/// the tests). Steam's folder has several names that are links to one folder (`~/.steam/steam`,
+/// `~/.steam/debian-installation`, `~/.local/share/Steam`), and the user's Battle.net may run in the prefix under
+/// another name than the one Studio found it by: missing it would end the server under it. So both sides are compared
+/// as the folders they are (symlinks resolved, each WINEPREFIX once per scan), and also as written.
 #[cfg(unix)]
-fn prefix_cmdlines(prefix: &Path) -> Vec<Vec<u8>> {
-    let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
+fn prefix_cmdlines(proc: &Path, prefix: &Path) -> Vec<Vec<u8>> {
+    let Ok(procs) = std::fs::read_dir(proc) else { return Vec::new() };
+    let real_prefix = std::fs::canonicalize(prefix).ok();
+    let mut resolved: std::collections::HashMap<Vec<u8>, bool> = std::collections::HashMap::new();
+    let mut is_prefix = |v: &[u8]| {
+        *resolved.entry(v.to_vec()).or_insert_with(|| {
+            let lossy = String::from_utf8_lossy(v);
+            let path = Path::new(lossy.trim_end_matches('/'));
+            path == prefix || real_prefix.as_ref().is_some_and(|real| std::fs::canonicalize(path).is_ok_and(|p| &p == real))
+        })
+    };
     let mut found = Vec::new();
     for p in procs.flatten() {
         if !p.file_name().to_str().is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())) {
             continue;
         }
         let (Ok(environ), Ok(cmdline)) = (std::fs::read(p.path().join("environ")), std::fs::read(p.path().join("cmdline"))) else { continue };
-        let ours = environ
-            .split(|b| *b == 0)
-            .find_map(|e| e.strip_prefix(b"WINEPREFIX="))
-            .is_some_and(|v| Path::new(String::from_utf8_lossy(v).trim_end_matches('/')) == prefix);
+        let ours = environ.split(|b| *b == 0).find_map(|e| e.strip_prefix(b"WINEPREFIX=")).is_some_and(&mut is_prefix);
         if ours && !cmdline.is_empty() {
             found.push(cmdline);
         }
@@ -372,6 +382,56 @@ mod tests {
         let _ = busy.kill();
         let _ = service.wait();
         let _ = busy.wait();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Steam's folder has several names (`~/.steam/steam`, `~/.steam/debian-installation`, `~/.local/share/Steam`, links
+    /// to one folder): the user's Battle.net started by Steam under one name is in the prefix Studio found under
+    /// another, so the prefix's server is busy and is not ended. A fake /proc tree; nothing of the machine's is read.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_in_the_prefix_under_another_name_of_steams_folder_counts() {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("w3proj-proton-proc-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("debian-installation");
+        let pfx = real.join("steamapps/compatdata/4104009084/pfx");
+        std::fs::create_dir_all(&pfx).unwrap();
+        let other = real.join("steamapps/compatdata/7/pfx");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(root.join("dot-steam")).unwrap();
+        std::os::unix::fs::symlink(&real, root.join("dot-steam/steam")).unwrap();
+        std::os::unix::fs::symlink(&real, root.join("Steam")).unwrap();
+        let proc = root.join("proc");
+        let process = |pid: &str, wine_prefix: &Path, cmdline: &str| {
+            let dir = proc.join(pid);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("environ"), format!("HOME=/h\0WINEPREFIX={}\0", wine_prefix.display())).unwrap();
+            std::fs::write(dir.join("cmdline"), cmdline.replace('|', "\0")).unwrap();
+        };
+        process("10", &root.join("dot-steam/steam/steamapps/compatdata/4104009084/pfx"), "/t/files/bin/wineserver|");
+        process("11", &pfx, "Z:\\b\\Battle.net.exe|");
+        process("12", &root.join("Steam/steamapps/compatdata/4104009084/pfx/"), "C:\\windows\\system32\\services.exe|");
+        // The controls: another prefix (also under a link), a WINEPREFIX that isn't there, a process without one.
+        process("13", &root.join("Steam/steamapps/compatdata/7/pfx"), "Z:\\o\\other.exe|");
+        process("14", &root.join("gone/pfx"), "Z:\\g\\gone.exe|");
+        std::fs::create_dir_all(proc.join("15")).unwrap();
+        std::fs::write(proc.join("15/environ"), "HOME=/h\0").unwrap();
+        std::fs::write(proc.join("15/cmdline"), "Z:\\n\\none.exe\0").unwrap();
+        std::fs::create_dir_all(proc.join("self")).unwrap();
+        let names = |seen: Vec<Vec<u8>>| {
+            let mut v: Vec<String> = seen.iter().map(|c| String::from_utf8_lossy(c.split(|b| *b == 0).next().unwrap()).into_owned()).collect();
+            v.sort();
+            v
+        };
+        let all = ["/t/files/bin/wineserver", "C:\\windows\\system32\\services.exe", "Z:\\b\\Battle.net.exe"];
+        // Studio's prefix under each name of Steam's folder sees all three.
+        for studio in [pfx.clone(), root.join("dot-steam/steam/steamapps/compatdata/4104009084/pfx"), root.join("Steam/steamapps/compatdata/4104009084/pfx")] {
+            let seen = prefix_cmdlines(&proc, &studio);
+            assert_eq!(names(seen.clone()), all, "seen from {}", studio.display());
+            assert!(!only_wine_services_left(&seen), "Battle.net under another name of the prefix wasn't seen from {}", studio.display());
+        }
+        assert_eq!(names(prefix_cmdlines(&proc, &other)), ["Z:\\o\\other.exe"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
