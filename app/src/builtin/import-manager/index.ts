@@ -59,6 +59,9 @@ let openView: ImportView | null = null;
 const importEdits = new Listeners();
 const openLists: { root: string; list: ImportsDoc }[] = [];
 
+/** How long import_file waits for the user's answer, as the terrain tools' questions do. */
+const IMPORT_CONFIRM_TIME = 90_000;
+
 export function activate(w3: W3Api, ctx: ExtensionContext) {
   const service: ImportsService = {
     liveImports: (root) => { const o = openLists.filter((e) => e.root === root).at(-1); return o ? o.list.files.map((f) => f.path) : null; },
@@ -86,6 +89,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       if (typeof source !== "string" || !source.trim()) throw new Error("source must be the file's full path on this computer.");
       const from = source.trim();
       if (!(await w3.backend.invoke<boolean>("fs_exists", { path: from }).catch(() => false))) throw new Error(`There's no file ${from} on this computer.`);
+      // Any file of this computer can be named: the user says yes to this one first (it would be packed into the map,
+      // and read_file reads it back), unless they turned the question off.
+      if (w3.settings.get<boolean>("mcp.confirmImport", true) !== false) {
+        const project = w3.workspace.project()?.root;
+        const asked = Date.now();
+        const agreed = await w3.window.confirm(`AI request: copy ${from} from this computer into the map${typeof path === "string" && path.trim() ? ` as ${path.trim()}` : ""}? It is packed into the map, and AI tools can read it there.`, "Import", IMPORT_CONFIRM_TIME);
+        if (!agreed) {
+          if (Date.now() - asked >= IMPORT_CONFIRM_TIME - 500) throw new Error("Nobody answered in Studio within 90 seconds, so nothing was imported. Tell the user to look there, and try again.");
+          throw new Error("The user said no in Studio, so nothing was imported. Ask them what they'd like instead.");
+        }
+        // The yes was for the project open when it was asked.
+        if (w3.workspace.project()?.root !== project) throw new Error("Not imported: the open project changed while the user was asked.");
+      }
       const { files, name, folder, doc } = await importFacts();
       const target = importTarget(doc, files, from, path, folder);
       // Asked before anything is copied: the list's edit below is refused while an editor has unsaved changes.

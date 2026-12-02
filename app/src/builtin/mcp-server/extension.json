@@ -22,7 +22,8 @@
         "mcp.saveTool": { "type": "boolean", "scope": "user", "default": false, "description": "Also let AI tools save everything unsaved in the editors, your own work included. Off, they ask you to save." },
         "mcp.ignoreUndoSteps": { "type": "boolean", "scope": "user", "default": false, "description": "Tell AI tools not to plan around undo steps. Undo still works; they just stop grouping their work for it." },
         "mcp.confirmTileset": { "type": "boolean", "scope": "user", "default": true, "description": "Ask in Studio before an AI tool changes the map's tileset. Off, it just happens, after a checkpoint." },
-        "mcp.confirmResize": { "type": "boolean", "scope": "user", "default": true, "description": "Ask in Studio before an AI tool resizes the map. Off, it just happens, after a checkpoint." }
+        "mcp.confirmResize": { "type": "boolean", "scope": "user", "default": true, "description": "Ask in Studio before an AI tool resizes the map. Off, it just happens, after a checkpoint." },
+        "mcp.confirmImport": { "type": "boolean", "scope": "user", "default": true, "description": "Ask in Studio, naming the file, before an AI tool imports a file from this computer into the map (import_file). Off, an AI client can copy any file you can read into the map." }
       }
     },
     "mcpTools": [

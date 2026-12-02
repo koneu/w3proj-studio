@@ -20745,6 +20745,18 @@ async function aiDocTools(page, found) {
     // Imports: a file from disk lands in the import folder and the list; removed with its file.
     const src = join(work, "ai-tools-import.txt");
     writeFileSync(src, "imported by a tool\n");
+    // Any file of this computer can be named: the user is asked first, the question naming it; a no copies nothing.
+    await page.evaluate(`(() => { window.__importAsked = []; window.__importAnswer = false; window.__importConfirm = w3.window.confirm; w3.window.confirm = async (m) => { window.__importAsked.push(m); return window.__importAnswer; }; })()`);
+    try {
+      const said = await refused("import_file", { source: src });
+      const asked = await page.evaluate(`window.__importAsked`);
+      if (!said || !/said no/.test(said) || asked.length !== 1 || !asked[0].includes(src)) fail(`import_file without the user's yes: ${lit(said)}, asked ${lit(asked)}`);
+      if (existsSync(join(k.root, "map", "war3mapImported", "ai-tools-import.txt"))) fail("import_file copied the file the user said no to");
+      await page.evaluate(`window.__importAnswer = true`);
+    } catch (e) {
+      await page.evaluate(`(() => { w3.window.confirm = window.__importConfirm; })()`).catch(() => {});
+      throw e;
+    }
     const imported = json(await k.tool("import_file", { source: src }));
     await settled(page);
     const list = () => k.read("war3map.imp.json").files.map((f) => f.path);
@@ -20757,6 +20769,7 @@ async function aiDocTools(page, found) {
     await k.tool("remove_import", { path: imported.imported, deleteFile: true });
     await settled(page);
     if (list().length || existsSync(join(k.root, "map", "war3mapImported", "ai-tools-import.txt"))) fail("remove_import with deleteFile left the entry or the file");
+    await page.evaluate(`(() => { w3.window.confirm = window.__importConfirm; })()`);
 
     // An AI file: made, shown by the AI Editor opened on it, changed under it, undone.
     const made = json(await k.tool("set_ai", { file: "map/Smoke.wai", create: true, name: "Smoke Rush", initialDelay: 90 }));
