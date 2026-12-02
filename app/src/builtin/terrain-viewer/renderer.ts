@@ -721,6 +721,8 @@ export interface ObjectBatch {
   fixed?: FixedInstances;
   /** DrawOptions.alphaMip of its cut-out layers (the foliage's grass). */
   alphaMip?: number;
+  /** Foliage.txt's WindStrength: the clumps sway by it (sway.ts); 0 or none: still. */
+  wind?: number;
 }
 
 /** ObjectBatch.fixed. */
@@ -2044,6 +2046,12 @@ export class TerrainRenderer {
    *  must match (TerrainEditorHandle.holdAnimation); null: it runs. */
   heldAnimTime: number | null = null;
   /** Milliseconds into the placed objects' animation now. */
+  /** The share of the foliage's WindStrength that sways it (TerrainEditorHandle.foliageWind). */
+  windScale = 1;
+  /** The wind that sways a batch's clumps now (DrawOptions.sway); none for a batch without WindStrength. */
+  private swayOf(b: ObjectBatch): { time: number; strength: number } | undefined {
+    return b.wind && this.windScale > 0 ? { time: this.animate ? this.animTime() / 1000 : 0, strength: b.wind * this.windScale } : undefined;
+  }
   private animTime(): number { return this.heldAnimTime ?? performance.now() - this.animStart; }
   /** When the last frame with animated objects was drawn (they redraw about 30 times a second). */
   private lastAnimFrame = 0;
@@ -2098,7 +2106,7 @@ export class TerrainRenderer {
     // HD's waves drift whether or not the tileset's classic water has frames (Outland's has one): 15 pictures a second.
     if (this.showWater && this.water.count && this.tone === 2 && this.waterWave && performance.now() - this.waterWaveShown > 66) return true;
     if (this.animate && performance.now() - this.lastAnimFrame > ANIM_FRAME_MS
-      && this.batches.some((b) => b.instances.length && b.gpu.model.sequences.length && this.groupShown(b.group))) return true;
+      && this.batches.some((b) => (b.wind && this.windScale > 0 && b.fixed && this.groupShown(b.group)) || b.instances.length && b.gpu.model.sequences.length && this.groupShown(b.group))) return true;
     // Particles move on by the time since their last step (steady emission, exact flight: lib/model/particles), so 30
     // steps a second look as 60 do: they redraw at the animation's rate too.
     if (performance.now() - this.lastFrameAt <= ANIM_FRAME_MS) return false;
@@ -2246,6 +2254,13 @@ export class TerrainRenderer {
     if (sunFit) {
       const sunPlanes = frustumPlanes(sunFit.viewProj);
       for (const b of this.batches) {
+        if (b.fixed) {
+          // The ground's foliage casts too, culled by chunk as it is drawn.
+          if (!this.batchShown(b) || b.tint) continue;
+          const own = this.gatherFixed(b, b.fixed, sunPlanes);
+          if (own.runs.length) casting.push([b, own]);
+          continue;
+        }
         if (!this.casts(b)) continue;
         const list = this.gatherInstances(b, b.followGround ? null : sunPlanes, this.sunInstanceBuffers);
         if (list.runs.length) casting.push([b, list]);
@@ -2415,7 +2430,7 @@ export class TerrainRenderer {
         const mode = edgeMode(b, this.tone);
         const shade = edge && (edges.get(mode) ?? edges.set(mode, { ...edge, mode }).get(mode));
         // What is part of the ground (cliffs, special doodads) is lit and shadowed as the ground, a cliff's foot too.
-        b.gpu.drawInstances(viewProj, list, { pass: b.tint ? "all" : pass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint, paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade, alphaMip: b.alphaMip,
+        b.gpu.drawInstances(viewProj, list, { pass: b.tint ? "all" : pass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint, paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade, alphaMip: b.alphaMip, sway: this.swayOf(b),
           groundShadow: b.followGround && textured ? under : null, cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0 });
       }
     }
@@ -2661,7 +2676,7 @@ export class TerrainRenderer {
     gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.5, 3);
-    for (const [b, list] of casting) b.gpu.drawInstances(fit.viewProj, list, { shadowPass: true, heightMap: b.followGround ? this.heightMap : undefined });
+    for (const [b, list] of casting) b.gpu.drawInstances(fit.viewProj, list, { shadowPass: true, heightMap: b.followGround ? this.heightMap : undefined, alphaMip: b.alphaMip, sway: this.swayOf(b) });
     gl.disable(gl.POLYGON_OFFSET_FILL);
     return this.sunMap.end(fit.lookup, fit.texel);
   }

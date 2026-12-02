@@ -143,7 +143,7 @@ export class TerrainModels {
     // The batches come in the plan's order, without the models that failed.
     const broken = new Set(failed.map((f) => f.index));
     const loaded = plan.models.filter((_, i) => !broken.has(i));
-    renderer.setGroup("foliage", batches.map((b, i) => ({ ...b, fixed: foliageInstances(loaded[i], bounds(b.gpu.model)), alphaMip: FOLIAGE_ALPHA_MIP })));
+    renderer.setGroup("foliage", batches.map((b, i) => ({ ...b, fixed: foliageInstances(loaded[i], bounds(b.gpu.model)), alphaMip: FOLIAGE_ALPHA_MIP, wind: loaded[i].wind })));
     this.foliagePlanned = { version, level };
     this.foliageInfo.textContent = plan.count ? `Foliage: ${plan.count.toLocaleString()} clumps of ${loaded.length} models${plan.kept < 1 ? ` (${Math.round(plan.kept * 100)} % of the level's: the most a map gets)` : ""}${failed.length ? ` · ${failed.length} failed` : ""}` : "";
     this.foliageInfo.title = failed.map((f) => f.error).join("\n");
