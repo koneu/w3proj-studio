@@ -5,7 +5,7 @@
 
 import type { EditorDocument, W3Api } from "../../extensions/api";
 import { h } from "../../workbench/dom";
-import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
+import { ddsSliceCount, decodeDdsSlice, decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { drawnGroundTiles, type Terrain } from "../../lib/terrain/w3e";
 import { importOr, readFile, readImport } from "./projectfiles";
@@ -39,12 +39,37 @@ export async function readGroundTexture(w3: W3Api, doc: EditorDocument, path: st
 }
 
 /** What the ground art needs of the editor that holds it. */
+/** HD water's environment map: a DDS array of two cubes, the first a blurred light cube, the second the sky with a
+ *  forest skyline that the water mirrors (docs/testing/terrain-and-water.md "HD water's environment cube"). The game
+ *  has it for Lordaeron Summer only, and the editor's water shows it on every tileset but Outland (hdSkyFlat). */
+export const HD_WATER_CUBE = "Environment\\EnvironmentMap\\LordaeronSummer\\Water_IBL.dds";
+
+/** The six faces (+x, −x, +y, −y, +z, −z) of the sky cube in HD_WATER_CUBE's bytes: its second cube, at most 256
+ *  texels a side (the water's waves blur it anyway); null when the file isn't two cubes of square faces. */
+export function hdCubeFaces(bytes: Uint8Array): DecodedImage[] | null {
+  try {
+    if (ddsSliceCount(bytes) !== 12) return null;
+    const faces = Array.from({ length: 6 }, (_, i) => decodeDdsSlice(bytes, 6 + i));
+    const size = faces[0].width;
+    if (!faces.every((f) => f.width === size && f.height === size && f.mipCount > 0)) return null;
+    // The largest mip of at most 256 texels: the same level of every face.
+    let level = 0;
+    while ((size >> level) > 256 && level + 1 < faces[0].mipCount) level++;
+    return faces.map((f) => {
+      const m = f.mip(level);
+      return { format: f.format, width: m.width, height: m.height, hasAlpha: f.hasAlpha, mipCount: 1, mip: () => m };
+    });
+  } catch {
+    return null;
+  }
+}
+
 export interface GroundArtHost {
   w3: W3Api;
   doc: EditorDocument;
   /** The view's terrain: edited in place by the editor, read here at each load. */
   terrain: Terrain;
-  renderer: Pick<TerrainRenderer, "setGroundTexture" | "setWaterLook" | "setWaterFrame" | "setWaterWave">;
+  renderer: Pick<TerrainRenderer, "setGroundTexture" | "setWaterLook" | "setWaterFrame" | "setWaterWave" | "setWaterCube">;
   /** Tracks a load a picture waits for (the editor's artLoad). */
   artLoad<T>(load: Promise<T>): Promise<T>;
   /** A texture came in: drawn with the next frame the load lets through. */
@@ -172,5 +197,10 @@ export class GroundArt {
     const { w3, doc, renderer } = this.host;
     const path = "ReplaceableTextures\\Water\\Water_Normal.blp";
     void this.host.artLoad(readFile(w3, doc, path).then((buf) => { renderer.setWaterWave(decodeImage(buf, path)); this.host.loadRedraw(); }, () => {}));
+    // The sky the water mirrors: the second cube of Lordaeron's water environment map (hdCubeFaces).
+    void this.host.artLoad(readFile(w3, doc, HD_WATER_CUBE).then((buf) => {
+      renderer.setWaterCube(hdCubeFaces(buf));
+      this.host.loadRedraw();
+    }, () => {}));
   }
 }

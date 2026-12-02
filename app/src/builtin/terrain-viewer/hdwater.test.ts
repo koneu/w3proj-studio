@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  decode, encode, HD_PATH_FLATTEST, HD_REFLECT_DEPTH, HD_WATER_TILT, HD_SHALLOW_DEPTHS, HD_SHALLOW_SHARE, HD_WATER_DEFAULTS, HD_WATER_DEPTHS, HD_WATER_GLSL, HD_WATER_OWN, HD_WATER_PATHS, HD_WATER_THROUGH, HD_WAVE_LIGHT,
+  decode, encode, HD_PATH_FLATTEST, HD_REFLECT_DEPTH, HD_WATER_TILT, HD_TILT_MOST, HD_SHALLOW_DEPTHS, HD_SHALLOW_SHARE, HD_WATER_DEFAULTS, HD_WATER_DEPTHS, HD_WATER_GLSL, HD_WATER_OWN, HD_WATER_PATHS, HD_WATER_THROUGH, HD_WAVE_LIGHT,
   HD_WAVE_RED, HD_WAVES, HD_DEPTH_EXTRA, HD_DEPTH_EXTRA_FULL, hdDepthExtra, hdTableDepth, hdReflectScale, hdTintReflect, hdShallowAt, hdSky, hdSkyFlat, HD_SKY_FLAT, type FlatSky, hdWaterAt, hdWaterPath, hdWaterPixel, hdWaterSettings, hdWaveLean, hdWaveLight,
-  hdWaveShift,
+  hdWaveShift, HD_CUBE_GAIN, HD_CUBE_TO_SKY, HD_GRAZE, hdCubeDir, hdCubeToSky, hdGraze, hdReflected, type SkyCube,
 } from "./hdwater";
 import { HD_DEEP, HD_SHALLOW, HD_TINT_CAP, hdWaterColor, hdWaterShallow } from "./renderer";
 
@@ -60,19 +60,48 @@ test("HD water's tables: none of the water at 0, all of it from 200 deep, linear
   assert.ok(near(hdWaterPath(50, [0, 3, -4]), 50), "the side of a straight-down camera's picture");
   assert.ok(near(hdWaterPath(50, [0, 3, -4], [0, 0, -7]), 50));
   assert.equal(hdWaterPath(50, [0, 0, 0]), 50, "no view: the depth");
-  // A camera 0.8 below the horizon (sine), looking along the view: the path, 1 − 0.2 × HD_WATER_TILT of it.
-  const tilt = 1 - HD_WATER_TILT * 0.2;
-  assert.ok(near(hdWaterPath(50, [0, 3, -4], [0, 6, -8]), 62.5 * tilt));
-  assert.ok(near(hdWaterPath(50, [0, 0, -1], [0, 3, -4]), 50 * 0.8 * tilt), "straight down through that camera's picture");
-  assert.ok(near(hdWaterPath(50, [1, 0, 0], [1, 0, 0]), (50 / HD_PATH_FLATTEST) * (1 - HD_WATER_TILT)), "along the surface: no flatter than 0.2");
-  assert.ok(near(hdWaterPath(50, [0, 0, -1], [1, 0, 0]), 50 * HD_PATH_FLATTEST * (1 - HD_WATER_TILT)), "never less than the flattest share of the view");
+  // A camera 0.9 below the horizon (sine), looking along the view: the path, 1 − 0.1 × HD_WATER_TILT of it.
+  const s9 = Math.sqrt(0.19), tilt = 1 - HD_WATER_TILT * 0.1;
+  assert.ok(near(hdWaterPath(50, [0, s9, -0.9], [0, 2 * s9, -1.8]), (50 / 0.9) * tilt));
+  assert.ok(near(hdWaterPath(50, [0, 0, -1], [0, s9, -0.9]), 50 * 0.9 * tilt), "straight down through that camera's picture");
+  // A camera flatter than 1 − HD_TILT_MOST (the angle of attack 304's) counts the tilt as that camera does: 0.8 below
+  // the horizon, and one looking along the surface.
+  const most = 1 - HD_WATER_TILT * HD_TILT_MOST;
+  assert.ok(HD_TILT_MOST < 0.2 && HD_TILT_MOST > 1 - Math.sin((56 * Math.PI) / 180) - 0.01, "304's tilt, 56° below the horizon");
+  assert.ok(near(hdWaterPath(50, [0, 3, -4], [0, 6, -8]), 62.5 * most));
+  assert.ok(near(hdWaterPath(50, [1, 0, 0], [1, 0, 0]), (50 / HD_PATH_FLATTEST) * most), "along the surface: no flatter than 0.2");
+  assert.ok(near(hdWaterPath(50, [0, 0, -1], [1, 0, 0]), 50 * HD_PATH_FLATTEST * most), "never less than the flattest share of the view");
   // The shader holds the same tables, in the same places: the depths, the paths, then hdWaterAt's through, own,
   // reflect in that order, and the same flattest view.
   assert.deepEqual(glslTables(/const float HD_DEPTHS\[8\] = (float\[8\]\([^)]*\))/), [[...HD_WATER_DEPTHS]]);
   assert.deepEqual(glslTables(/const float HD_PATHS\[\d+\] = (float\[\d+\]\([^)]*\))/), [[...HD_WATER_PATHS]]);
   assert.deepEqual(glslTables(/vec3 hdWaterAt\(float d, float p\) \{\s*return vec3\((.*?)\);\s*\}/s), [[...HD_WATER_THROUGH], [...HD_WATER_OWN], [...HD_REFLECT_DEPTH]]);
-  const glslPath = /return d \/ max\(-view\.z, ([\d.]+)\) \* max\(dot\(view, forward\), ([\d.]+)\) \* \(1\.0 - ([\d.]+) \* \(1\.0 \+ forward\.z\)\);/.exec(HD_WATER_GLSL);
-  assert.deepEqual([Number(glslPath?.[1]), Number(glslPath?.[2]), Number(glslPath?.[3])], [HD_PATH_FLATTEST, HD_PATH_FLATTEST, HD_WATER_TILT]);
+  const glslPath = /return d \/ max\(-view\.z, ([\d.]+)\) \* max\(dot\(view, forward\), ([\d.]+)\) \* \(1\.0 - ([\d.]+) \* min\(1\.0 \+ forward\.z, ([\d.]+)\)\);/.exec(HD_WATER_GLSL);
+  assert.deepEqual([1, 2, 3, 4].map((i) => Number(glslPath?.[i])), [HD_PATH_FLATTEST, HD_PATH_FLATTEST, HD_WATER_TILT, HD_TILT_MOST]);
+});
+
+test("the grazing green: none straight down, most along the surface; the shader's the same; none without the cube", () => {
+  assert.equal(hdGraze([0, 0, -5]), 0);
+  assert.ok(Math.abs(hdGraze([1, 0, 0]) - HD_GRAZE.share) < 1e-12);
+  assert.ok(Math.abs(hdGraze([0, Math.cos(0.5), -Math.sin(0.5)]) - HD_GRAZE.share * (1 - Math.sin(0.5)) ** HD_GRAZE.power) < 1e-12);
+  const glsl = /float hdGraze\(vec3 view\) \{ return ([\d.]+) \* pow\(1\.0 - clamp\(-view\.z, 0\.0, 1\.0\), ([\d.]+)\); \}/.exec(HD_WATER_GLSL);
+  assert.deepEqual([Number(glsl?.[1]), Number(glsl?.[2])], [HD_GRAZE.share, HD_GRAZE.power]);
+  const gain = /const vec3 HD_CUBE_GAIN = vec3\(([^)]*)\);/.exec(HD_WATER_GLSL)?.[1].split(",").map(Number);
+  assert.deepEqual(gain, [...HD_CUBE_GAIN]);
+  // The cube's colour times the gain, its green times the graze; HD_SKY and no green without it.
+  const grey: SkyCube = () => [0.5, 0.5, 0.5], view = [0, 1, -0.1];
+  const seen = hdReflected([0, 1, 0.1], view, grey);
+  assert.deepEqual(seen.sky, HD_CUBE_GAIN.map((g) => 0.5 * g));
+  assert.ok(Math.abs(seen.green - 0.5 * hdGraze(view)) < 1e-12);
+  assert.deepEqual(hdReflected([0, 1, 0.1], view), { sky: hdSky([0, 1, 0.1]), green: 0 });
+  // The cube is looked up with its y up.
+  assert.deepEqual(hdCubeDir([1, 2, 3]), [1, 3, -2]);
+  // Higher up HD_SKY takes over (smoothly; the shader's smoothstep over the same heights).
+  assert.deepEqual([0.4, 0.6, 0.8].map(hdCubeToSky), [0, 0.5, 1]);
+  const up = [0, 0.3, 0.95];
+  assert.deepEqual(hdReflected(up, [0, 0.3, -0.95], grey).sky, hdSky(up));
+  const glslBlend = /float hdCubeToSky\(float z\) \{ return smoothstep\(([\d.]+), ([\d.]+), z\); \}/.exec(HD_WATER_GLSL);
+  assert.deepEqual([Number(glslBlend?.[1]), Number(glslBlend?.[2])], [...HD_CUBE_TO_SKY]);
 });
 
 /** The `float[n](…)` tables inside the part of the shader a pattern's first group matches, as numbers. */
