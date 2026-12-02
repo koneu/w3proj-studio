@@ -4,7 +4,8 @@ import { applySky } from "../../lib/terrain/atmosphere";
 import { BORDER_ALPHA, BORDER_SPREAD, borderShade, hdBorderKeep } from "../../lib/terrain/area";
 import { mapEdgeTiles, markMapEdge, type Terrain } from "../../lib/terrain/w3e";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { castsSunShadow, edgeMode, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
+import { groundFloor, groundLight, groundNormal, shadeWrap } from "../../lib/model/tone";
+import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
 
 test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline waves or see-through previews", () => {
   const one = [{ world: new Float32Array(16), team: 0 }];
@@ -331,4 +332,15 @@ test("a shore corner's water depth and surface are its own stored level's: the w
   assert.deepEqual(waterTile([wet(235.9), wet(226.9), cliffTop, cliffTop])!.z, [247.9, 247.9, 247.9, 247.9], "the cliff's dry corners keep the lake's level");
   assert.equal(waterTile([dry(-90), dry(-90), dry(-90), dry(-90)]), null, "no wet corner");
   assert.equal(waterTile([{ ...wet(250), water: 247.9 }, dry(247.9), dry(247.9), dry(247.9)]), null, "the ground above the surface everywhere");
+});
+
+test("with Lighting off the ground is evenly lit, slopes as bright as flat ground (the World Editor's, SD and HD)", () => {
+  // we-drive 2026-12-02 (branch fix-slope-light): the editor's planes falling up to 1.5 a tile within 0.03 / 0.05 of flat ground.
+  const l = GROUND_DEFAULT;
+  for (const tone of [1, 2] as const) {
+    const at = (n: number[]) => groundLight(l.ambient[1], l.diffuse[1], groundNormal(tone, n), l.dir, shadeWrap(tone, l), 0, 1, groundFloor(tone, l));
+    const flat = at([0, 0, 1]);
+    assert.ok(Math.abs(flat - 1) < 1e-9, `flat ground keeps its texture's colour (${flat})`);
+    for (const n of [[0.83, 0, 0.55], [-0.83, 0, 0.55], [0, 0.6, 0.8], [0.3, -0.4, 0.87]]) assert.ok(Math.abs(at(n) - flat) < 1e-9, `tone ${tone}, normal ${n}: ${at(n)}`);
+  }
 });

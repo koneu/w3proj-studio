@@ -11,13 +11,16 @@ import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustu
 import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { BAKED_SHADOW_TINT_GLSL, hdLight, hdModelLight, setTone, shadeWrap, sunLight, TONE_FS, type Tone } from "../../lib/model/tone";
+import { BAKED_SHADOW_TINT_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { ViewDepth } from "../../lib/model/viewdepth";
 import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
 
-/** Ground light without the map's lighting: soft ambient plus a light from the south-west. */
-const GROUND_DEFAULT: SceneLight = { dir: [-0.3, -0.4, 0.85], diffuse: [0.65, 0.65, 0.65], ambient: [0.45, 0.45, 0.45] };
+/** Ground light without the map's lighting: an even light, slopes as bright as flat ground. The World Editor's view
+ *  with Lighting off shows its planes falling 0.125 to 1.5 a tile within 0.03 of flat ground in SD and within 0.05 in HD
+ *  (we-drive, branch fix-slope-light, 2026-12-02), where the soft ambient and light from the south-west this was took
+ *  0.34 off a plane falling 1.5 a tile east. */
+export const GROUND_DEFAULT: SceneLight = { dir: [0, 0, 1], diffuse: [0, 0, 0], ambient: [1, 1, 1] };
 /** How much of HD water's own colour and reflection a model's real shadow on it keeps (linear, by channel) at each of
  *  WATER_SHADE_DEPTHS (world units; the same keep from the last on, none taken up to the first: there the shadow shows
  *  only on the bed seen through, with the ground's share, tone.ts GAME_SHADOW_FILL), linearly between (waterShadowKeep).
@@ -157,6 +160,7 @@ uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampSh
 out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
+${GROUND_LIGHT_FS}
 ${SUN_FS}
 void main() {
   vec4 c = texture(uTex, vUV);
@@ -167,7 +171,8 @@ void main() {
   vec3 dark = max(vec3(baked * uShadowDark.x) * ${BAKED_SHADOW_TINT_GLSL}, vec3(stamped * uShadowDark.y));
   // HD: the models' real shadows from the sun (SUN_FS), which change the shading rather than darken the picture.
   float lit = sunLit(vWorld, vNormal);
-  vec3 light = sunLight(uAmbient, uDiffuse, vNormal, uLightDir, lit);
+  // The light by the ground's own rule (GROUND_LIGHT_FS: in HD the slopes lit twice as steep, a floor turned from the sun).
+  vec3 light = groundLight(uAmbient, uDiffuse, groundNormal(vNormal), uLightDir, lit);
   outColor = vec4(fogged(toned(c.rgb, light) * vShade * (1.0 - dark)), c.a);
 }`;
 
@@ -945,8 +950,8 @@ export class TerrainRenderer {
    *  sun gets there (0: in the real shadows' full shadow, see tone.ts sunLight). */
   private flatLight(sun: SceneLight | null, lit = 1): number[] {
     if (!sun) return [1, 1, 1];
-    const wrap = shadeWrap(this.tone, sun);
-    return [0, 1, 2].map((k) => sunLight(sun.ambient[k], sun.diffuse[k], [0, 0, 1], sun.dir, wrap, sun.fill ?? 0, lit));
+    const wrap = shadeWrap(this.tone, sun), floor = groundFloor(this.tone, sun);
+    return [0, 1, 2].map((k) => groundLight(sun.ambient[k], sun.diffuse[k], [0, 0, 1], sun.dir, wrap, sun.fill ?? 0, lit, floor));
   }
   /** Particle effects (fires, glows, …) of placed objects. */
   showEffects = true;
@@ -2423,12 +2428,13 @@ export class TerrainRenderer {
     gl.useProgram(this.groundProg);
     setFog(gl, (name) => gl.getUniformLocation(this.groundProg, name), fog);
     gl.uniformMatrix4fv(gl.getUniformLocation(this.groundProg, "uViewProj"), false, viewProj);
-    const groundLight = terrainLight ?? GROUND_DEFAULT;
+    const groundSun = terrainLight ?? GROUND_DEFAULT;
     setSunShadow(gl, (name) => gl.getUniformLocation(this.groundProg, name), sun, noSun);
-    setTone(gl, (name) => gl.getUniformLocation(this.groundProg, name), this.tone, groundLight);
-    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uLightDir"), groundLight.dir);
-    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uDiffuse"), groundLight.diffuse);
-    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uAmbient"), groundLight.ambient);
+    setTone(gl, (name) => gl.getUniformLocation(this.groundProg, name), this.tone, groundSun);
+    setGroundLight(gl, (name) => gl.getUniformLocation(this.groundProg, name), this.tone, groundSun);
+    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uLightDir"), groundSun.dir);
+    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uDiffuse"), groundSun.diffuse);
+    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uAmbient"), groundSun.ambient);
     gl.uniform1i(gl.getUniformLocation(this.groundProg, "uTex"), 0);
     const shadowMap = this.showShadows ? this.shadowMap : null;
     gl.activeTexture(gl.TEXTURE1);

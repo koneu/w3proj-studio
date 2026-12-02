@@ -216,3 +216,29 @@ at 0.85 would keep flat ground under a sun straight down as it is (1.0) and lift
 own lights add the shadow intensity's lift on top, TwistedMeadows' slopes away from the sun are the opposite case).
 
 **Shadows on HD water in the game view** (branch fix/water-cluster, 2026-11-29; `app/scripts/water-shadows.mjs --game-view on --slot 0`: the same eleven depths, 8 to 300, four frames each, but the pictures "with Shadows off" come from the same map without the lake trees: with game view on View > Shadows is locked, so there is no toggle; Studio `--compare-ready game`). The open point's "darker on deep water (green 0.31 against 0.42) and lighter on 30 deep (0.44 against 0.35)" was not seen in this measurement (those were absolute pixels in a shadow, which carry the lit water's own difference too). Kept light over the shadow (linear, editor / Studio before the change), green and blue: 12 deep 0.466 0.695 / 0.472 0.708, 20 0.509 0.772 / 0.526 0.805, 30 0.545 0.825 / 0.570 0.845, 45 0.615 0.862 / 0.599 0.848, 60 0.642 0.856 / 0.621 0.843, 70 0.644 0.840 / 0.580 0.798, 80 0.618 0.779 / 0.566 0.772, 100 0.595 0.763 / 0.576 0.774, 130 0.581 0.771 / 0.581 0.776, 200 0.583 0.767 / 0.584 0.778: the old rule (nothing taken to 12 deep, 0.585 / 0.78 from 70, linear between) was 0.06 too dark at 70 and 80 deep and 0.025 too light at 30. renderer.ts `WATER_SHADE_KEEP` is now a table per depth (12, 20, 30, 45, 60, 70, 80, 100, 130); with it the editor / Studio pair is within 0.016 everywhere from 12 to 200 deep (mean 0.008 green, 0.007 blue; four frames scatter Studio's own waves by about 0.02). The editor keeps all of its red from 100 deep (1.0; Studio's 0.8 to 0.9 scatters most, there is little red in the water), kept so. **Not matched**: 8 deep, where the editor's blue under a shadow is 0.568 and Studio's 0.634 (the bed's brightness in the water, as before); the length of a shadow on deep water (148 against 120 pixels at 80 deep, as above: the shadow map's lookup on the surface, not measured again); the editor's softer, fatter blob. The editor's picture also shows a mirror image of the tree under its waterline (a screen-space reflection of models) that Studio's water has none of.
+
+**Ground slopes** (branch fix-slope-light, 2026-12-02; `make-ramp-normals.mjs` planes falling 0.125 to 1.5 a tile east
+(x 24..30) and west (x 34..40), its `--sun S --amb A --tilt D --toward west` variants with the map's own light; we-drive
+straight-down looks `X,Y,3000,270,70,90` at x 0 and y -2176/-640/896/2432 (and the bug's ±1536 looks for Lordaeron HD),
+Studio `--camera we:…`; lit (game view) over unlit, 9 × 9 pixels at each corner, 5 corners × 5 rows a plane). **Lighting
+off is even in the editor**: its unlit planes are within 0.03 (SD) and 0.05 (HD) of flat ground; Studio's lit them from
+the south-west (GROUND_DEFAULT), 0.66 of flat on the 1.5 plane falling east, which inflated Studio's old ratios on that
+side (the bug's 0.89/0.82/0.58): now an even light (renderer.ts GROUND_DEFAULT). **SD is the plain cosine to
+cornerNormal**: sun straight down 0.968/0.893/0.801/0.705 for 0.25/0.5/0.75/1.0 (1/√(1+s²): 0.970/0.894/0.800/0.707), sun
+45° from the west flat 0.705, east 0.515/0.319/0.146/0.005, west 0.854/0.944/0.986/0.993, all within 0.01 of the cosine;
+Studio's SD rule was already this (the remaining SD gap is a uniform 0.03-0.04 lower Studio ratio, also on saturated
+planes and flat ground, e.g. flat 0.955 against 0.982: not slope light). **HD lights the slopes about twice as steep**
+(tone.ts HD_GROUND, groundNormal / groundLight): the 45° sun's brightest plane facing it is 0.5 (doubled 45°), the far
+planes are black from 0.5 on; and **the shadow intensity keeps a floor** turned from the sun (Lordaeron 0.265: 0.135/0.112
+linear on the 1.0/1.5 planes, none with shadow intensity 0). Lordaeron HD at 06:00, sRGB ratio, editor / Studio before /
+after: east 0.125 0.894/0.910/0.872, 0.25 0.854/0.897/0.803, 0.5 0.660/0.837/0.626, 0.75 0.433/0.762/0.456, 1.0
+0.370/0.707/0.349, 1.5 0.335/0.541/0.349; west 0.125 0.954/0.940/0.964, 0.25 0.981/0.955/0.980, 0.5 0.984/0.952/0.942,
+0.75 0.884/0.937/0.887, 1.0 0.828/0.946/0.864, 1.5 0.784/0.924/0.809; flat 0.93-0.94 / 0.93-0.95 / 0.94-0.96 (the 0.375
+band's ±1536 look frames differently in Studio, not compared). SD (x 0 looks) editor / before / after: east 0.125
+0.861/0.842/0.828, 0.25 0.753/0.750/0.712, 0.375 0.635/0.629/0.577, 0.5 0.515/0.550/0.480, 0.75 0.313/0.338/0.272, 1.0
+0.205/0.226/0.166, 1.5 0.209/0.260/0.165; west 0.99-1.0 / 0.94-0.97 / 0.94-0.97. Not matched: the editor's HD response
+isn't one function of the cosine: with the sun straight down its gentle planes are lighter (0.25: 0.961 against 0.915)
+and its steep ones darker (1.0: 0.469 against 0.655) than any steepness gives; under the 45° and 70° suns its flat
+ground is darker (0.78 / 0.47 against 0.82 / 0.57). Mount Hyjal's ramps (`--look -6144,∓2100,1500,304`, corners x 31..33),
+HD middle column editor 0.36-0.46 / Studio before 0.76-0.79 / after 0.48-0.56, sides 0.48-0.80 / 0.92-0.93 / 0.69-0.80;
+SD middle 0.20-0.36 / 0.23-0.41 / 0.20-0.36, north ramp 0.24-0.26 / 0.34 / 0.29-0.30.

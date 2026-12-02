@@ -242,6 +242,68 @@ export function shadeWrap(tone: Tone | undefined, light?: SceneLight | null): nu
 }
 
 /**
+ * How the HD view lights the ground's slopes, where the classic view lights them by the cosine to the corner normals
+ * (w3e.ts cornerNormal) as they are. Measured (we-drive, branch fix-slope-light, 2026-12-02, straight-down looks at
+ * `make-ramp-normals.mjs`'s planes falling 0.125 to 1.5 a tile east and west, lit over Lighting off, the tone curve
+ * inverted per pixel; Lordaeron's game light at 06:00 and the map's own sun of intensity 1 straight down, 45° and
+ * 70° from straight up towards the west):
+ * - `slope`: the HD ground is lit as if it were about twice as steep. Under the sun 45° from the west the planes facing
+ *   it are brightest at a fall of 0.5 a tile (a 45° tilt when doubled; 1.0 without) and those turned away from it are
+ *   dark from 0.5 on (the cosine's 0 when doubled), the 70° sun the same; with the sun straight down the planes falling
+ *   0.5 / 1.0 a tile keep 0.65 / 0.23 of flat ground's light, steeper than even the doubled cosine (0.71 / 0.45), and
+ *   the classic view's 0.89 / 0.71 is the plain cosine (the classic pictures fit it within 0.01). 1.85 rather than 2:
+ *   the gentle planes turned from Lordaeron's and the 45° sun (0.25 to 0.5 a tile) came out 0.06 too dark at 2 (sRGB
+ *   ratio), and Lordaeron's steep ones as dark as the editor's either way.
+ * - `floor`: the light's shadow intensity keeps a floor of light on the ground turned from the sun, this share of it
+ *   (Lordaeron's 0.265: the planes falling 1.0 and 1.5 a tile east, away from its sun, kept 0.135 and 0.112 of the
+ *   unlit light, where the cosine leaves the shadeWrap lift alone, 0.025; 0.45 makes their pictures' ratio the
+ *   editor's); with shadow intensity 0 none (the 45° and 70° suns' far planes went black). Ground the sun lights more
+ *   than the floor keeps as it was (the shadow intensity's lift on lit ground stays shadeWrap's, fitted on flat ground
+ *   and walls).
+ * Left: with the sun straight down the editor's gentle planes are lighter and its steep ones darker than this; under
+ * the tilted suns flat ground is 0.05 to 0.1 darker (linear): not one function of the cosine.
+ */
+export const HD_GROUND = { slope: 1.85, floor: 0.45 };
+
+/** The normal the ground is lit with in tone `tone`: in HD, `n`'s tilt made HD_GROUND.slope times steeper (the
+ *  ground shader's `groundNormal` does the same). */
+export function groundNormal(tone: Tone | undefined, n: readonly number[]): [number, number, number] {
+  const k = tone === 2 ? HD_GROUND.slope : 1;
+  const x = n[0] * k, y = n[1] * k, z = n[2], l = Math.hypot(x, y, z) || 1;
+  return [x / l, y / l, z / l];
+}
+
+/** The floor of the sun's light the ground turned from it keeps (HD_GROUND.floor), as a share of the light's diffuse
+ *  colour: in HD the light's shadow intensity times HD_GROUND.floor, else none. */
+export function groundFloor(tone: Tone | undefined, light?: SceneLight | null): number {
+  return tone === 2 ? HD_GROUND.floor * Math.max(0, light?.shadow ?? 0) : 0;
+}
+
+/** The light on the ground at a point of (already groundNormal'd) normal `n` that gets `lit` of the sun: sunLight, and
+ *  where the cosine to the sun is below `floor` (groundFloor), the diffuse light up to it where the sun reaches. The
+ *  ground shader's `groundLight` does the same per channel. */
+export function groundLight(ambient: number, diffuse: number, n: readonly number[], l: readonly number[], wrap: number, fill: number, lit: number, floor: number): number {
+  const ln = Math.hypot(l[0], l[1], l[2]) || 1, nn = Math.hypot(n[0], n[1], n[2]) || 1;
+  const d = Math.max(0, (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) / (ln * nn));
+  return sunLight(ambient, diffuse, n, l, wrap, fill, lit) + diffuse * Math.max(0, floor - d) * Math.min(1, Math.max(0, lit));
+}
+
+/** For the ground's fragment shader (after TONE_FS): `groundNormal(n)` and `groundLight(ambient, diffuse, n, l, lit)`
+ *  as above, by the uniforms uGroundSlope (HD_GROUND.slope in HD, else 1) and uGroundFloor (groundFloor). */
+export const GROUND_LIGHT_FS = `uniform float uGroundSlope; uniform float uGroundFloor;
+vec3 groundNormal(vec3 n) { return normalize(vec3(n.xy * uGroundSlope, n.z)); }
+vec3 groundLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
+  float d = max(dot(normalize(n), normalize(l)), 0.0);
+  return sunLight(ambient, diffuse, n, l, lit) + diffuse * max(uGroundFloor - d, 0.0) * clamp(lit, 0.0, 1.0);
+}`;
+
+/** Sets the ground shader's GROUND_LIGHT_FS uniforms for tone `tone` and `light`. */
+export function setGroundLight(gl: WebGL2RenderingContext, where: (name: string) => WebGLUniformLocation | null, tone: Tone | undefined, light?: SceneLight | null) {
+  gl.uniform1f(where("uGroundSlope"), tone === 2 ? HD_GROUND.slope : 1);
+  gl.uniform1f(where("uGroundFloor"), groundFloor(tone, light));
+}
+
+/**
  * A lighting model's light (lightAt) as it reaches the HD picture. Fitted on lighting models with one directional
  * light (we-drive, flat ground; the factor the light gives the texture after the exposure, from the tone curve's fit):
  * the sun's intensity 0.5, 1, 2 straight down gave 0.80, 1, 1.43 of the intensity 1 light, linear in the angle

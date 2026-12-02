@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAKED_SHADOW_TINT, BAKED_SHADOW_TINT_GLSL, facing, GAME_LIGHT_FILL, HD_MODEL, HD_EXPOSURE, HD_SATURATION, hdLight, hdModelLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
+import { BAKED_SHADOW_TINT, BAKED_SHADOW_TINT_GLSL, facing, GAME_LIGHT_FILL, groundFloor, groundLight, groundNormal, HD_GROUND, HD_MODEL, HD_EXPOSURE, HD_SATURATION, hdLight, hdModelLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
 import type { SceneLight } from "./dnclight";
+import { cornerNormal, type Corner, type Terrain } from "../terrain/w3e";
 
 const near = (a: number, b: number, tol: number, what: string) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} not within ${tol} of ${b}`);
 
@@ -236,4 +237,58 @@ test("classic ground: a full baked shadow cell keeps 0.54, 0.56, 0.72 (red, gree
   near(keeps[1], 0.56, 0.005, "green");
   near(keeps[2], 0.72, 0.005, "blue");
   assert.match(BAKED_SHADOW_TINT_GLSL, /^vec3\(1\.314, 1\.257, 0\.800\)$/);
+});
+
+// The ground's slopes (make-ramp-normals.mjs's plain planes, we-drive 2026-12-02, branch fix-slope-light): the editor's
+// light on a plane falling `s` a tile east (negative: west), lit over its Lighting off, the tone curve inverted (HD).
+
+/** The corner normal (w3e.ts cornerNormal) in the middle of a plane falling `s` a tile towards the east. */
+function planeNormal(s: number): [number, number, number] {
+  const corners: Corner[] = [];
+  for (let y = 0; y < 3; y++) for (let x = 0; x < 5; x++) corners.push({ layer: 2, ramp: false, height: -s * 128 * x, rawHeight: 0x2000 - s * 512 * x } as Corner);
+  return cornerNormal({ width: 5, height: 3, offsetX: 0, offsetY: 0, corners } as Terrain, 2, 1);
+}
+/** The ground's light (green) on the plane falling `s` a tile under `l` in `tone`, as the ground shader takes it. */
+function planeLight(l: SceneLight, s: number, tone: 1 | 2): number {
+  const h = tone === 2 ? hdLight(l) : l;
+  return groundLight(h.ambient[1], h.diffuse[1], groundNormal(tone, planeNormal(s)), h.dir, shadeWrap(tone, h), 0, 1, groundFloor(tone, h));
+}
+/** A sun of intensity 1 `tilt` degrees from straight down towards the west (lightmodel.mjs), no ambient, no shadow intensity. */
+const westSun = (tilt: number): SceneLight => sun(1, [-Math.sin((tilt * Math.PI) / 180), 0, Math.cos((tilt * Math.PI) / 180)]);
+
+test("HD ground: slopes under Lordaeron's game light as dark as the editor's, away from the sun and towards it", () => {
+  // DNCLordaeronTerrain (HD) at 06:00 as lightAt reads it.
+  const lordaeron: SceneLight = { dir: [-0.392, -0.169, 0.904], diffuse: [1.026, 1.026, 1.199], ambient: [-0.03, -0.03, -0.03], shadow: 0.265 };
+  // Over flat ground's (0.865 in the editor's picture: the game view's fog and the curve's top take some off both).
+  const editor: [number, number][] = [[0.25, 0.719], [0.5, 0.423], [0.75, 0.189], [1, 0.135], [1.5, 0.112], [-0.25, 0.945], [-0.5, 0.947], [-1, 0.686], [-1.5, 0.623]];
+  const flat = planeLight(lordaeron, 0, 2);
+  // Linear light, 0.11 (in the picture's sRGB about half that); the plain cosine was 0.2 to 0.3 off from 0.5 to 1.0.
+  for (const [s, want] of editor) near(planeLight(lordaeron, s, 2) / flat, want / 0.865, 0.11, `plane falling ${s} a tile east`);
+});
+
+test("HD ground: lit as if about twice as steep (the editor's planes under a sun 45° from the west)", () => {
+  const l = westSun(45);
+  const facing = [0.25, 0.5, 0.75, 1, 1.5].map((s) => planeLight(l, -s, 2));
+  assert.equal(facing.indexOf(Math.max(...facing)), 1, `the plane falling 0.5 towards the sun is the brightest (${facing.map((v) => v.toFixed(2))})`);
+  near(planeLight(l, 0.5, 2), 0.022, 0.03, "the plane falling 0.5 away from it is dark");
+  near(planeLight(l, 0.25, 2), 0.367, 0.06, "the plane falling 0.25 away from it");
+  // Straight down the editor's planes falling 0.5 / 1.0 keep 0.65 / 0.23 of flat ground's light, the classic 0.89 / 0.71.
+  assert.ok(planeLight(westSun(0), 0.5, 2) < 0.75, `straight down, 0.5: ${planeLight(westSun(0), 0.5, 2)}`);
+  assert.ok(planeLight(westSun(0), 1, 2) < 0.5, `straight down, 1.0: ${planeLight(westSun(0), 1, 2)}`);
+  near(planeLight(westSun(0), 0.5, 1), 0.893, 0.01, "classic, straight down, 0.5");
+});
+
+test("HD ground: the shadow intensity keeps a floor on the ground turned from the sun; without it none", () => {
+  const away = (shadow: number) => planeLight({ ...westSun(45), shadow }, 1, 2);
+  near(away(0), 0, 1e-9, "no shadow intensity: black");
+  near(away(0.265), HD_GROUND.floor * 0.265 + 0.265 * (1 - Math.SQRT1_2), 1e-9, "the floor and shadeWrap's lift");
+  // Lit ground keeps its light: flat under the 45° sun gets the cosine and the lift, no floor.
+  near(planeLight({ ...westSun(45), shadow: 0.265 }, 0, 2), Math.SQRT1_2 + 0.265 * (1 - Math.SQRT1_2), 1e-9, "flat");
+});
+
+test("classic ground: the plain cosine to the corner normals (the editor's SD planes within 0.01)", () => {
+  const editor: [number, number, number][] = [[0, 0.25, 0.968], [0, 0.5, 0.893], [0, 1, 0.705], [45, 0.25, 0.515], [45, 0.5, 0.319], [45, 0.75, 0.146], [45, -0.25, 0.854], [45, -0.5, 0.944], [45, 0, 0.705]];
+  for (const [tilt, s, want] of editor) near(planeLight(westSun(tilt), s, 1), want, 0.012, `sun ${tilt}° from the west, plane falling ${s}`);
+  assert.deepEqual(groundNormal(1, planeNormal(0.75)), planeNormal(0.75));
+  assert.equal(groundFloor(1, { ...westSun(45), shadow: 5 }), 0);
 });
