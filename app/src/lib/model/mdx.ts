@@ -755,7 +755,9 @@ export function renameTextures(buf: Uint8Array, rename: (path: string, index: nu
   for (let p = 4; p + 8 <= out.length;) {
     const size = dv.getUint32(p + 4, true);
     if (tag(p) === "TEXS") {
-      for (let e = p + 8, i = 0; e + 268 <= p + 8 + size; e += 268, i++) {
+      // Only entries the file holds: a damaged size of billions would walk millions of absent ones.
+      const end = Math.min(p + 8 + size, out.length);
+      for (let e = p + 8, i = 0; e + 268 <= end; e += 268, i++) {
         const raw = out.subarray(e + 4, e + 264);
         const end = raw.indexOf(0);
         const old = new TextDecoder("latin1").decode(end < 0 ? raw : raw.subarray(0, end));
