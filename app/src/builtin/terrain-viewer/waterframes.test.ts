@@ -14,7 +14,7 @@ const look = { rate: 15, shallowMin: [0, 0, 0, 0], shallowMax: [0, 0, 0, 0], dee
 function waterOnly() {
   const c = countingGl();
   const r = Object.create(TerrainRenderer.prototype) as TerrainRenderer;
-  Object.assign(r, { gl: c.gl, waterLook: { ...look, frames: [] }, waterFrameShown: -1 });
+  Object.assign(r, { gl: c.gl, waterLook: { ...look, frames: [] }, waterFrameShown: -1, replays: new Map() });
   return { c, r };
 }
 
