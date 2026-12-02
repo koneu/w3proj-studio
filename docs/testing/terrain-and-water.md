@@ -219,3 +219,16 @@ still lifts low ground under the brush (as with it on) and only leaves the dry r
   `WEATHER_DENSITY` 0.25 76 and 37, with 0.6 154 and 87 (threshold 15: 165/84 against 151/85; 40: 164/83 against
   186/78). Studio's streaks are longer (median 83 and 50 px against 51 and 36) and wider, so it now has about 2.3
   times the editor's streak pixels (33716 against 14366, 7471 against 3732); with a quarter about as many.
+- **Classic rain's streaks, fixed** (branch fix-rain-grass, 2026-12-02, SD, the same maps and looks): per streak the
+  principal axis's length, pixels over length as its width, and the point all streaks' lines meet (least squares,
+  the median streak 2 degrees off it). The editor's streaks meet at 367,814 (RLhr) and 477,936 (RLlr), where
+  straight down meets at 592,1148: they lean. Looks from three more cameras (facing east and west, and 20 degrees
+  down; `--look -1728,0,1650,304,70,0|180` and `…,340,70,90`, six pictures each, the median picture as background)
+  fit one world direction, 0.204 toward -x and 0.206 toward +y per unit down for RLhr (angx and angy 10), so the
+  row's angles turn the emitter again (weather.ts `weatherTilt`; it drew straight down since branch we-compare-5).
+  Widths 1.27 and 1.04 px against Studio's 1.93 and 1.46: rainTail is 32 by 16 with the streak along u, bright at
+  its head, which Studio drew across the streak, and a weather's tail is a scale wide in all, not to either side
+  (particles.ts `tailQuad`). Editor against Studio before → after, as above: median length 50.9/35.8 against
+  82.6/49.7 → 50.5/34.1; streak pixels 14366/3732 against 33716/7471 → 15167/3638; streaks 185/87 against
+  154/87 → 185/80; meeting points 380,887 and 479,1008. The editor's streaks are brighter (57 to 61 over the
+  ground, channel sum, against 40 to 42).

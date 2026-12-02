@@ -35,21 +35,23 @@ fn proton_lock_for(exe: &Path) -> Result<(proton::Proton, PathBuf), String> {
     Ok((proton, key))
 }
 
+/// `translate`: how an argument reaches the Windows program (proton::wine_path, proton::wine_arg).
 #[cfg(not(windows))]
-fn proton_command(p: &proton::Proton, exe: &Path, args: &[String]) -> Command {
+fn proton_command(p: &proton::Proton, exe: &Path, args: &[String], translate: fn(&str) -> String) -> Command {
     #[cfg(target_os = "linux")]
     proton::end_stale_desktops(p);
-    let args: Vec<String> = args.iter().map(|a| proton::wine_path(a)).collect();
+    let args: Vec<String> = args.iter().map(|a| translate(a)).collect();
     proton::command(p, exe, &args)
 }
 
 /// A program with its arguments. On Linux a Windows program (`.exe`) is started through Steam's Proton in
-/// the Steam prefix it's in (proton.rs), and full paths among the arguments become Wine's `Z:\…`.
+/// the Steam prefix it's in (proton.rs), and full paths among the arguments become Wine's `Z:\…` (the app's own
+/// starts of the game and the World Editor: their only `/…` argument is the map).
 pub fn program(exe: &str, args: Vec<String>) -> CmdResult<Command> {
     #[cfg(not(windows))]
     if proton::is_windows_program(Path::new(exe)) {
         let p = proton::proton_for(Path::new(exe))?;
-        return Ok(proton_command(&p, Path::new(exe), &args));
+        return Ok(proton_command(&p, Path::new(exe), &args, proton::wine_path));
     }
     let mut cmd = Command::new(exe);
     cmd.args(args);
@@ -69,7 +71,8 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
     let (proton, _one, mut cmd) = if proton::is_windows_program(&resolved) {
         let (p, key) = proton_lock_for(&resolved)?;
         let lock = toolrun::one_at_a_time(&key, &std::env::temp_dir().join("w3proj-studio"));
-        let cmd = proton_command(&p, &resolved, &args);
+        // Any tool's arguments: only paths here become Wine's, a Windows flag like `/c` stays (proton::wine_arg).
+        let cmd = proton_command(&p, &resolved, &args, proton::wine_arg);
         (Some(p), lock, cmd)
     } else {
         let mut cmd = Command::new(&resolved);
