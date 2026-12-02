@@ -189,7 +189,15 @@ Decoded and run by `sim.ts`:
 - `generate(carry, amount, per, 0, 1, ctx)` → int3: `amount ÷ per` more particles are due (`dt × rate ÷ 1`, or a
   distance moved ÷ a spacing); the carry keeps the fraction and the count so far; the third lane is how many now.
   `EventStream.generate(carry, previous age, age, …)`: how many of the stream's times were passed.
-  `EventStream.duration`. `trigger(condition, count, ctx)`: `count` particles when the condition holds.
+  `EventStream.duration`. `trigger(condition, moment, ctx)`: one particle when the condition holds. The second
+  argument is no count: it is 1 in the game's constant calls, and RainLightSplash passes how far through its move a
+  drop hit the ground (a fraction below 1), where a count would spawn no splash at all.
+- `scene.intersect(start, direction, length, enabled, filter, ctx)` → float4 (normal, distance; an endless distance is
+  no hit), in the effect's world space: the start and direction of a particle's move this step. Studio answers it
+  against the terrain (`scene.ts`): the ground, or water drawn above it, marched in quarter-cell steps and halved down
+  to the crossing; a move that starts under the surface hits nothing. RainLightSplash's drops die where they hit and
+  spawn a ring and droplets there (`popcorn.game.test.ts`). Only the terrain view gives effects a scene (the model
+  viewer has no ground).
 - `initPayload` → `buildPayloadElement(generated, value before, value now, kind, ctx)` → `appendPayload(payload,
   index, element)` → `kick(payload, …)` on an event: spawns in the event's layers. A spawned particle gets each value
   between "before" and "now" by its place in the step. `extractPayloadElement…(index, ctx)` in the spawned layer's
@@ -201,7 +209,8 @@ Decoded and run by `sim.ts`:
 
 Stand-ins (the effect runs, this part of it doesn't do what the game does):
 
-- `scene.intersect`, a shape's `intersect`/`project` (190 calls: rain splashes, collisions): never hit.
+- A shape's `intersect`/`project`: never hit. `scene.intersect` sees only the terrain (no doodads, units or
+  buildings).
 - Spatial layers (`closestF3`, `insert`, 62 files): nothing is ever near.
 - `sample` of a spectrum or animation track (5 calls), `sampleNormal`, `samplePCoords` and kin (80): zero.
 - `_pksi_War3.HasTeleported_SI`: no.

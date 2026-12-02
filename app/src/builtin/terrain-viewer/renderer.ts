@@ -104,6 +104,7 @@ export function playRect(t: Pick<Terrain, "width" | "height" | "offsetX" | "offs
 import { ParticleInstance, ParticleRenderer, type SpriteItem } from "../../lib/model/particles";
 import { PopcornInstance } from "../../lib/model/popcorn/instance";
 import type { PopcornEffect } from "../../lib/model/popcorn/effect";
+import { terrainScene } from "../../lib/model/popcorn/scene";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import type { Placed } from "./objects";
 import { PHASES, phasesNamed } from "./animvariety";
@@ -930,6 +931,8 @@ export class TerrainRenderer {
   popcornDrawn = { instances: 0, quads: 0 };
   /** The PopcornFX emitters of placed Reforged models, running. */
   private popcornStates = new WeakMap<ObjectInstance, PopcornInstance>();
+  /** What their particles collide with (`scene.intersect`): the ground and the water over it. */
+  private readonly popcornScene = terrainScene(() => this.terrain);
   private lastParticleTime = -1;
   /** The map's weather: over its box, or following the view without one. */
   weather: { effect: WeatherEffect; particles: ParticleInstance; texture: WebGLTexture | null; box: WeatherBox | null }[] = [];
@@ -2153,7 +2156,10 @@ export class TerrainRenderer {
     for (const { b, inst } of popcorn) {
       const fx = b.effects!, source = fx.popcorn!;
       let pop = this.popcornStates.get(inst);
-      if (!pop || pop.model !== fx.model) this.popcornStates.set(inst, (pop = new PopcornInstance(fx.model, source.effects)));
+      if (!pop || pop.model !== fx.model) {
+        this.popcornStates.set(inst, (pop = new PopcornInstance(fx.model, source.effects)));
+        pop.scene = this.popcornScene;
+      }
       pop.step(dt, b.gpu.poseClock, b.gpu.nodeWorld, inst.world, eye);
       const batches = pop.quads(eye);
       if (batches.length) sprites.push({ batches, textures: source.textures });

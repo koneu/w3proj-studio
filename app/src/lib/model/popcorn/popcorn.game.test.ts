@@ -9,6 +9,7 @@ import { mulberry32, skipOrFail } from "../../testhelpers/testutil";
 import { parseMdx } from "../mdx";
 import { drawable, effectTextures, parseEffect, type PopcornEffect } from "./effect";
 import { PopcornInstance, effectFile, guideAllows } from "./instance";
+import type { PopcornScene } from "./scene";
 import { PopcornSim, UNIT } from "./sim";
 
 const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
@@ -29,7 +30,9 @@ function particles(sim: PopcornSim, layer: number): Record<string, number[]>[] {
   const l = (sim as unknown as { layers: { def: { fields: string[] }; parts: { f: Float64Array }[] }[] }).layers[layer];
   return l.parts.map((p) => Object.fromEntries(l.def.fields.map((name, i) => [name, [...p.f.subarray(i * 4, i * 4 + 4)]])));
 }
-const fieldLike = (p: Record<string, number[]>, re: RegExp) => { const k = Object.keys(p).find((n) => re.test(n)); assert.ok(k, `no field ${re}`); return p[k]; };
+/** Flat ground at `z` (game units) everywhere. */
+const terrainSceneOf = (z: number): PopcornScene => ({ surfaceAt: () => z });
+const fieldLike =(p: Record<string, number[]>, re: RegExp) => { const k = Object.keys(p).find((n) => re.test(n)); assert.ok(k, `no field ${re}`); return p[k]; };
 
 test("the Boneyard's working glow: three a second, 0.8 s each, green, growing smaller", (ctx) => {
   const effect = effectOf(`${HD}Buildings/Undead/BoneYard/BoneYard_Working.pkb`);
@@ -141,6 +144,36 @@ test("effects of every family read whole and run without a script failing", (ctx
     for (const b of sim.quads(EYE)) assert.ok(b.quads.length % 54 === 0 && b.quads.every(Number.isFinite), name);
   }
   assert.ok(scripts > 150 && instructions > 2500, `${scripts} scripts, ${instructions} instructions`);
+});
+
+test("HD's light rain with splashes: drops that reach the ground splash on it; with nothing to hit, none do", (ctx) => {
+  const effect = effectOf(`${HD}Environment/Weather/RainLightSplash.pkb`);
+  if (!effect) return skipOrFail(ctx, WHY);
+  // Layers: the root, the drops' emitter, the drops, the splash's ring, the emitter of its droplets, the droplets.
+  assert.equal(effect.layers.length, 6);
+  const rain = (scene: PopcornScene | null) => {
+    const sim = new PopcornSim(effect, mulberry32(1));
+    sim.scene = scene;
+    // The drops start over the weather's tile centre, 1000 above a ground at 0 (the effect's 10).
+    sim.setAttribute("Weather.TileCenter", [0, 0, 10]);
+    sim.setAttribute("Weather.Size", [20, 20]);
+    sim.start();
+    for (let i = 0; i < 90; i++) sim.step(1 / 30, IDENTITY, EYE);
+    assert.deepEqual(sim.errors, []);
+    return sim;
+  };
+  const dry = rain(null);
+  assert.ok(particles(dry, 2).length > 20, "drops fall");
+  assert.deepEqual([3, 4, 5].map((l) => particles(dry, l).length), [0, 0, 0], "no splash without ground (the control)");
+  const wet = rain(terrainSceneOf(0));
+  const rings = particles(wet, 3), droplets = particles(wet, 5);
+  assert.ok(rings.length >= 2 && droplets.length >= 4, `${rings.length} rings, ${droplets.length} droplets`);
+  // A ring lies on the ground (within 15 game units of it, where the drop hit), inside the weather's area.
+  for (const p of rings) {
+    const pos = fieldLike(p, /__Position$/);
+    assert.ok(pos[2] > -0.01 && pos[2] < 0.15 && Math.abs(pos[0]) <= 10 && Math.abs(pos[1]) <= 10, `ring at ${pos}`);
+  }
+  assert.ok(wet.quads(EYE).some((b) => /Shockwave/.test(b.texture)), "the rings are drawn");
 });
 
 test("the HD torch's model: its emitters name the effect, and run it", (ctx) => {
