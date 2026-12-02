@@ -15730,8 +15730,10 @@ async function paletteMouse(page, found) {
  *  RaysOfLight.dds and Clouds8x8.blp; loaded only for a map that names a sky: 121, 148, 145). Five more read and four
  *  more textures since HD draws the ground's foliage (View > Foliage, on by default; feat/foliage, foliage.ts):
  *  Environment\Foliage\Foliage.txt, the two grass models the scene's few Lgrs corners get at Low and their Diffuse and
- *  ORM textures, and the two models' bone textures (measured alone 2026-11-29: 126, 153, 149). */
-const GAME_READS_RECORDED = { reads: 126, asked: 153, textures: 149 };
+ *  ORM textures, and the two models' bone textures (measured alone 2026-11-29: 126, 153, 149). One more read since HD
+ *  water reflects the cube near the horizon (feat-hd-water-sky, groundart.ts hdCubeFaces: Water_IBL.dds), measured in
+ *  the batch 11 gate 2026-12-02: 127, 152, 143. */
+const GAME_READS_RECORDED = { reads: 127, asked: 152, textures: 143 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {
