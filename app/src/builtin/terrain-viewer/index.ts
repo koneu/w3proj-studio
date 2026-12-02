@@ -4830,7 +4830,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           toggleGrid: (size) => refusedInGameView() ?? (setGrid(toggleGrid(viewState.grid, size)), viewState.grid),
           cycleGrid: () => refusedInGameView() ?? (setGrid(nextGrid(viewState.grid)), viewState.grid),
           state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14] }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
-            foliageDrawn: foliageState(), popcornDrawn: { ...renderer.popcornDrawn } }),
+            foliageDrawn: foliageState(), popcornDrawn: { ...renderer.popcornDrawn }, weatherDrawn: { ...renderer.weatherDrawn } }),
         };
         const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
         toolGroups.viewCommands.set(doc.path, viewCommands);

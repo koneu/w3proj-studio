@@ -2384,6 +2384,41 @@ async function popcornFx(page, found) {
   }
 }
 
+/** HD weather (lib/model/popcorn/weather.ts): on a new HD map with Lordaeron Rain (Light, Splash), RLls, the terrain
+ *  view runs the weather model's PopcornFX effect, whose drops splash rings on the ground (the effect's
+ *  CleanwaveBlur picture: a ring is drawn only for a drop that hit the terrain); in Classic no PopcornFX weather runs
+ *  (the row's particles show; the control). */
+async function hdWeather(page, found) {
+  const fail = (what) => found.push(`HD weather: ${what}`);
+  if (!game) return fail("needs W3PROJ_GAME");
+  const userMode = await page.evaluate(`w3.settings.inspect("game.graphicsMode").user ?? null`);
+  try {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "hd")`);
+    const tool = mcpTool(page);
+    const folder = join(work, "hdweather");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+    await tool("new_map", { name: "Rain", width: 32, height: 32, folder, baseTile: "Lgrs" });
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state()?.weatherDrawn ?? null)()`);
+    let last = await state();
+    if (!last || last.running !== 0) fail(`a map without weather runs PopcornFX weather: ${lit(last)}`);
+    await tool("set_weather", { effect: "RLls" });
+    const rings = (s) => Object.entries(s?.pictures ?? {}).filter(([name]) => /CleanwaveBlur/i.test(name)).reduce((n, [, q]) => n + q, 0);
+    await until("splash rings of the HD rain", async () => { await settled(page); last = await state(); return !!last && last.running >= 1 && last.particles > 0 && rings(last) > 0; }, 60000)
+      .catch(() => fail(`RLls on an HD map: ${lit(last)} drawn`));
+    console.log(`  HD weather: ${last?.running} on, ${last?.particles} particles, ${rings(last)} splash rings`);
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "sd")`);
+    await until("the terrain view in Classic", async () => { await settled(page); last = await state(); return !!last && last.running === 0 && last.quads === 0; }, 60000)
+      .catch(() => fail(`Classic runs PopcornFX weather: ${lit(last)}`));
+  } finally {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", ${userMode === null ? "undefined" : lit(userMode)})`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The cycle steps twice a second: two ticks' time, in which the view has seen the clock it has now. */
 const sleepTicks = (page) => sleep(1100);
 
@@ -23541,6 +23576,7 @@ async function run() {
         graphicsModes,
         gridDefault,
         groundTextureReload,
+        hdWeather,
         heightsLimits,
         heightsPreserve,
         heightsUniform,
@@ -24023,6 +24059,7 @@ const CHECKS = [
   [floatingDoodads, "floating doodads"],
   [foliage, "foliage"],
   [popcornFx, "PopcornFX effects"],
+  [hdWeather, "HD weather"],
   [mapSizeUi, "map size by the UI"],
   [campaignFieldFocus, "campaign number field focus"],
   [startDeleteUndo, "start delete and undo"],
