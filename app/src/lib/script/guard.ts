@@ -143,6 +143,52 @@ export function scriptDecision(current: string | null | undefined, generated: st
   return { action: "keep", lost: current === undefined ? [] : lostFunctions(current, generated) };
 }
 
+/** `call DefineStartLocation(i, x, y)` (JASS) or `DefineStartLocation(i, x, y)` (Lua): before x, the index, x, between,
+ *  y, the rest of the line. */
+const DEFINE_START = /^(\s*(?:call\s+)?DefineStartLocation\s*\(\s*(\d+)\s*,\s*)([^,()]+?)(\s*,\s*)([^,()]+?)(\s*\).*)$/;
+const NUMBER = /^-?(?:\d+\.?\d*|\.\d+)$/;
+
+/** The start locations `config` defines: line index and parts per start location index. Null when the script has no
+ *  `config`, a start location index comes twice or a place isn't a plain number (code of the map's own). */
+function configStarts(lines: readonly string[]): Map<number, { at: number; m: RegExpExecArray }> | null {
+  const begin = lines.findIndex((l) => /^function\s+config(?:\s+takes\b|\s*\()/.test(l));
+  if (begin < 0) return null;
+  const out = new Map<number, { at: number; m: RegExpExecArray }>();
+  for (let at = begin + 1; at < lines.length && !/^(?:endfunction|end)\b/.test(lines[at]); at++) {
+    const m = DEFINE_START.exec(lines[at]);
+    if (!m) continue;
+    const index = Number(m[2]);
+    if (out.has(index) || !NUMBER.test(m[3]) || !NUMBER.test(m[5])) return null;
+    out.set(index, { at, m });
+  }
+  return out;
+}
+
+/**
+ * A kept script (not regenerated: `scriptDecision` "keep") with the places of its start locations as `generated` has
+ * them, which come from the players' starts in war3map.w3i: in the game a player starts where `config`'s
+ * DefineStartLocation puts it, so a start location placed or moved (the terrain view's save gives every player without
+ * one a start location, and moves the player's start there) would otherwise leave the players starting at the old
+ * places. Only the numbers of those lines change; the rest of the script stays as it is. Null when they can't be
+ * matched: no `config` in either, other start location indices (players added or removed: only regenerating writes
+ * those), or a place that isn't a plain number. The same text when nothing differs.
+ */
+export function withStartsOf(current: string, generated: string): string | null {
+  const lines = current.split("\n");
+  const own = configStarts(lines.map((l) => l.replace(/\r$/, "")));
+  const made = configStarts(generated.split("\n").map((l) => l.replace(/\r$/, "")));
+  if (!own || !made || !own.size || own.size !== made.size || [...own.keys()].some((k) => !made.has(k))) return null;
+  let changed = false;
+  for (const [index, { at, m }] of own) {
+    const want = made.get(index)!.m;
+    if (Number(m[3]) === Number(want[3]) && Number(m[5]) === Number(want[5])) continue;
+    const cr = lines[at].endsWith("\r") ? "\r" : "";
+    lines[at] = `${m[1]}${want[3]}${m[4]}${want[5]}${m[6]}${cr}`;
+    changed = true;
+  }
+  return changed ? lines.join("\n") : current;
+}
+
 /** The backend's script_state (crates/backend/src/script.rs): "generated" (in build/derived/, out of git, with a
  *  record of its sources), "kept" (a tracked map/war3map.j|lua), null (no map/triggers/: tracked as in "kept").
  *  `freshness` only for a generated one. */

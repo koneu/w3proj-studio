@@ -7,7 +7,7 @@ import { soundDurationMs } from "../../lib/audio/duration";
 import { soundVariants } from "../../lib/audio/variants";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { readWts, StringTable } from "../../lib/formats/wts";
-import { isScriptInput, KEPT_SCRIPT_WORDS, lostFunctions, readScriptFile, SCRIPT_FILES, SCRIPT_STAMP, sameButPlacingOrder, scriptDecision, scriptHash, staleScriptReason,
+import { isScriptInput, KEPT_SCRIPT_WORDS, lostFunctions, readScriptFile, SCRIPT_FILES, SCRIPT_STAMP, sameButPlacingOrder, scriptDecision, scriptHash, staleScriptReason, withStartsOf,
   type ScriptState, writeScriptFile } from "../../lib/script/guard";
 import { isNotFoundError } from "../../lib/oserror";
 import { h } from "../../workbench/dom";
@@ -618,6 +618,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (decision.action === "keep") {
           const { lost } = decision;
           const here = root ?? "";
+          // The players start where its config's DefineStartLocation puts them: those places follow the w3i's starts
+          // (placed or moved start locations), the rest of the kept script stays as it is (withStartsOf). Not while it has
+          // unsaved changes in an editor: those are the user's, and its save writes them.
+          const followed = typeof current === "string" && !w3.editors.isDirty(path) ? withStartsOf(current, text) : null;
+          if (followed !== null && followed !== current) {
+            if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
+            await writeScriptFile(w3.workspace, path, followed);
+            out.append(`${reason}: ${file}: the start locations its config defines (DefineStartLocation) moved to the players' starts in war3map.w3i; the rest of it stays as it is`);
+          }
           // Once per project on saves; asked for by name, always.
           const key = `${lost.length ? "custom" : "edited"}:${here}`;
           const tell = reason === "command" || !warned.has(key);
