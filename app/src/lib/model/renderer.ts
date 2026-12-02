@@ -115,7 +115,9 @@ export function sample(track: Track | undefined, clock: Clock, globalSeqs: numbe
 }
 
 /** sample() for a layer's alpha and texture animation: where none of the track's keys lies in the sequence, the game
- *  shows the track's first key (DefendCaster's shockwave in "Nothing"), not the static value. */
+ *  holds the last key before the sequence (the classic Necropolis's walls, faded in over "birth", stand in "Stand"),
+ *  and where none is before it either, the track's first key (DefendCaster's shockwave in "Nothing"), never the static
+ *  value. */
 export function sampleHeld(track: Track | undefined, clock: Clock, globalSeqs: number[], fallback: number[]): number[] {
   return sampleHeldInto(track, clock, globalSeqs, fallback, []);
 }
@@ -123,7 +125,12 @@ export function sampleHeld(track: Track | undefined, clock: Clock, globalSeqs: n
 /** sampleHeld() into `out`, as sampleInto() does. */
 export function sampleHeldInto(track: Track | undefined, clock: Clock, globalSeqs: number[], fallback: number[], out: number[]): number[] {
   const v = sampleInto(track, clock, globalSeqs, fallback, out);
-  return v === fallback && track && track.times.length > 0 ? keyInto(track.values, track.size, 0, out) : v;
+  if (v !== fallback || !track || track.times.length === 0) return v;
+  // The latest key before the sequence (keys may be stored out of order), else the first.
+  const times = track.times, start = clock.seqStart;
+  let held = 0;
+  if (track.globalSeq < 0) for (let k = 0; k < times.length; k++) if (times[k] < start && (times[held] >= start || times[k] >= times[held])) held = k;
+  return keyInto(track.values, track.size, held, out);
 }
 
 /** sample(), with the value written into `out` (made `size` long) instead of a new array: `out`, or
@@ -1397,7 +1404,9 @@ export class ModelGpu {
       // A geoset its animation hides draws nothing (alpha 0 is never drawn).
       if (geoAlpha <= 0.01) { d.alpha = 0; continue; }
       one[0] = layer.alpha;
-      d.alpha = sampleHeldInto(layer.alphaTrack, clock, gs, one, out)[0] * geoAlpha;
+      // An opaque layer (filter mode None) doesn't take its layer alpha: the classic Necropolis's team colour layer,
+      // whose alpha track holds only zeros, shows its roofs' red in the World Editor (we-drive, SD, 2026-12-02).
+      d.alpha = layer.filterMode === 0 ? geoAlpha : sampleHeldInto(layer.alphaTrack, clock, gs, one, out)[0] * geoAlpha;
       if (layer.textureTrack) { one[0] = layer.textureIds[0]; d.texIndex = sampleInto(layer.textureTrack, clock, gs, one, out)[0]; }
       const anim = m.textureAnims[layer.textureAnimId];
       if (anim) textureMatrixInto(anim, clock, gs, d.texMatrix);
