@@ -93,6 +93,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         { icon: "📁", title: "Open User Extensions Folder", command: "w3.extensions.openFolder" },
         { icon: "⟳", title: "Reload Window", command: "workbench.reload" },
       ],
+      // Extensions are enabled and disabled outside this view too (w3.extensions.setEnabled from another extension):
+      // shown again, the list is drawn as they are now, not as they were when it was last drawn.
+      shown() {
+        w3.views.refresh("w3.extensions.installed");
+      },
       render(el) {
         const all = w3.extensions.all();
         const disabledIds = w3.settings.get<string[]>("extensions.disabled", []);
