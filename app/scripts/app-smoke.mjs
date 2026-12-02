@@ -3923,10 +3923,14 @@ async function techtreeRandomLevels(page, found) {
     try {
       await page.evaluate(`new Promise((r) => { const t = setTimeout(r, 1000); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(); })); })`);
       const m = await page.evaluate(`(() => { const row = document.querySelector(${lit(`${cell(0)} .techtree-object`)}), l = row.querySelector(".techtree-name");
-        let p = row.parentElement; while (p && !/(auto|scroll|hidden)/.test(getComputedStyle(p).overflowX)) p = p.parentElement;
+        // The group's own box scrolls sideways when its cells are wider than the pane (boxOverflow); the label is judged against the pane.
+        const box = row.closest(".techtree-table");
+        let p = box.parentElement; while (p && !/(auto|scroll|hidden)/.test(getComputedStyle(p).overflowX)) p = p.parentElement;
         const lr = l.getBoundingClientRect(), pr = (p ?? document.documentElement).getBoundingClientRect();
-        return { right: lr.right, paneRight: pr.right, cut: l.scrollWidth > l.clientWidth, title: l.title, text: l.textContent, w: lr.width }; })()`);
-      if (m.w < 1 || (m.right > m.paneRight + 0.5 && !(m.cut && m.title === m.text))) fail(`at 900 px the random row's name label ends at ${m.right}, past its pane's ${m.paneRight}, and is not cut with a tooltip: ${lit(m)}`);
+        return { right: lr.right, paneRight: pr.right, cut: l.scrollWidth > l.clientWidth, title: l.title, text: l.textContent, w: lr.width,
+          boxOverflow: box.scrollWidth > box.clientWidth + 1 ? getComputedStyle(box).overflowX : "fits" }; })()`);
+      if (m.boxOverflow !== "fits" && !/^(auto|scroll)$/.test(m.boxOverflow)) fail(`at 900 px the random group's cells run past its box, which doesn't scroll (overflow-x ${m.boxOverflow}): the Random… row is cut off`);
+      if (m.w < 1 || (m.boxOverflow === "fits" && m.right > m.paneRight + 0.5 && !(m.cut && m.title === m.text))) fail(`at 900 px the random row's name label ends at ${m.right}, past its pane's ${m.paneRight}, and is not cut with a tooltip: ${lit(m)}`);
     } finally { await page.evaluate(`document.getElementById("app").style.width = ""`); }
     if (!(await dirty())) fail("choosing a random object didn't mark Map Properties changed");
 
