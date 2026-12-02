@@ -2,6 +2,24 @@
 
 Rounds that measured several unrelated things at once (we-compare-N, we-misc-N): kept whole, one paragraph per round. Part of the [testing guide](../../TESTING.md); index in [README](README.md).
 
+- **Branch fix-slides-look** (2026-12-02, SD, slot 0, software renderer; slides.w3x, the east face's YCg4 from the east,
+  `--look 960,-512,700,330,70,180` and from above `960,-512,600`; app-drive with `--set 'game.graphicsMode="sd"'`, which
+  the editor's SD pictures need: Studio's default HD draws another model). **The slab is the baked shadow**: with
+  Lighting off and an empty war3map.shd the two slides are alike (slide mean 87, 85, 63 editor, 87, 84, 61 Studio); the
+  model, its UVs (Lords_Cliff1's rock on the face, its grass on the two flaps), CollapsedWall2's blend (alpha 0..236, the
+  lumpy outline) and the placement match. The picture with the map's war3map.shd against one with it emptied (each
+  region's median, editor / Studio): the top flap 1.00 / 1.00, the bulging lower-left rock 0.59 / 0.56, the slide's north
+  third 1.00 / 0.66, the cliffs beside it 0.53 / 0.59; Studio's slide (12 against the editor's 19, lit) is darker than its
+  cliffs (17; editor 13), a dark slab with hard edges. Without the shd the editor's slide is lit like its cliffs (25 / 24),
+  Studio's darker (19 / 30). Probe shd files (every cell shaded south of y = -512 (`v1`), or east of x = 960 in rows
+  96..127 (`v2`); the map's other files kept) give the editor's slide v1: top flap 0.59, lower-left 0.58, north third
+  0.75; v2: 1.00, 0.58, 0.74 to 0.94. Lookups tried in Studio for the specials, none fitting all three: the world position
+  per pixel (as now: the north third), per vertex (the same), the origin plus the unturned offset (the top flap 0.56),
+  no baked shadow (the lower-left rock), the whole shd half a cell (16) north-east (the north third 0.88, but the
+  cliffs then 0.80 against 0.53; the editor's edge on the ground is also softer than Studio's, from y 382 to beyond 424
+  against 388 to 424 on the v1 top view). The editor shades its cliffs evenly (0.53 to their top, where world cells are
+  lit) and its slides by position, so the two take the shd differently; the rule is not found.
+
 - **Branch fix-we-looks-3** (2026-12-02, SD, slot 0, software renderer; game view, `we-drive --compare-ready --look X,Y,D[,aoa,fov,rot]`
   against `app-drive --compare-ready game --view-size 1184x844 --camera we:` the same). (1) **AutumnLeaves' "rock" at
   (-5504,-3456)** (`Enforce Camera Boundaries=0`; also -5568,-3968 at 1000 from above and at aoa 330 from the east and
