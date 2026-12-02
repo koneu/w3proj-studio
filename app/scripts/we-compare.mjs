@@ -134,7 +134,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { sleep, until } from "./cdp.mjs";
 import { lit } from "./jslit.mjs";
 import { buildApp, ensureCli, mcpCall, repo, smokeId, startApp } from "./appctl.mjs";
-import { applyRoundtrip, compareExport, exportFile, selectSpecs, chooseFrameCap, chooseRenderer, compareEntry, crashExpectation, duplicateName, formatReport, generatorOf, gpuMissing, isFullRun, parseShard, parseSpecFile, readDiffersAllowlist, runOutcome, settingKeys, shardFiles, SESSION_MAPS, verifyOutcome, weDriveSteps, weGroupKey, weOutcome } from "./we-compare-core.mjs";
+import { applyRoundtrip, compareExport, exportFile, selectSpecs, chooseFrameCap, chooseRenderer, compareEntry, crashExpectation, duplicateName, formatReport, generatorOf, gpuMissing, isFullRun, parseShard, parseSpecFile, readDiffersAllowlist, runOutcome, settingKeys, shardFiles, MAX_STUDIO_RESTARTS, SESSION_MAPS, pageGone, verifyOutcome, weDriveSteps, weGroupKey, weOutcome } from "./we-compare-core.mjs";
 import { parseFrameCap } from "./we-drive.mjs";
 import { currentSlot, parseSlot, takeAllSlots, takeFreeSlot, takeLock } from "./we-setup.mjs";
 import { uiStep } from "./we-compare-ui.mjs";
@@ -297,25 +297,35 @@ async function packProject(page, output) {
 }
 
 /** Studio's side of every spec in one app: writes <dir>/input.w3x (the World Editor's input) and <dir>/studio.w3x. */
-async function runStudio(specs, opts, game) {
+export async function runStudio(specs, opts, game, { start = startApp, build = buildApp, maxRestarts = MAX_STUDIO_RESTARTS } = {}) {
   const id = smokeId();
   const work = join(opts.work, "studio-app");
   rmSync(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   mkdirSync(work, { recursive: true });
-  buildApp(id, work);
-  const { page, stop } = await startApp({ id, work, game });
-  try {
+  build(id, work);
+  let page, stop;
+  const begin = async () => {
+    ({ page, stop } = await start({ id, work, game }));
     await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
     await page.evaluate(`(async () => { const h = w3Workbench.host; await Promise.all(h.extensions.filter((e) => !e.disabled).map((e) => h.activate(e))); })()`);
+  };
+  // This instance's own stop (its processes only); a failure of it is no reason to lose the run.
+  const end = async () => { const s = stop; stop = null; try { await s?.(); } catch (e) { say(`Studio: the old instance wasn't stopped cleanly: ${e.message}`); } };
+  let restarts = 0;
+  let dead = null; // why no Studio is running (a restart failed or the cap is spent): the rest of the specs get it
+  try {
+    await begin();
     for (const spec of specs) {
       // A spec whose input is missing (main) has its error already: nothing to make.
       if (spec.error) continue;
+      if (dead) { spec.error = `Studio: ${dead}`; continue; }
+      let gone = false;
       const dir = join(opts.work, spec.name);
       const t0 = Date.now();
       // Put back after the spec, so the next one starts from the app's: every setting the spec changes (its
       // studio.settings and its "setting" steps; the user layer as it was, absent included), the functions of
       // w3.window its evals stub, and the window globals they make (isolateSnapshot).
-      const kept = {};
+      let kept = {};
       let isolated = false;
       try {
         await page.evaluate(`(async () => { window.__driveEd = null; await w3.editors.closeAll(); })()`);
@@ -355,7 +365,9 @@ async function runStudio(specs, opts, game) {
       } catch (e) {
         spec.error = `Studio: ${e.message}`;
         say(`${spec.name}: ${spec.error}`);
+        gone = pageGone(e);
       } finally {
+        if (gone) { kept = {}; isolated = false; }
         for (const [k, v] of Object.entries(kept)) {
           await page.evaluate(`w3.settings.set(${JSON.stringify(k)}, ${v === undefined ? "undefined" : JSON.stringify(v)})`).catch((e) => say(`${spec.name}: the setting ${k} wasn't put back: ${e.message}`));
         }
@@ -364,9 +376,19 @@ async function runStudio(specs, opts, game) {
           if (back?.length) say(`${spec.name}: put back ${back.join(", ")}`);
         }
       }
+      if (gone) {
+        // The page or session is gone: every later call on it would only time out. Stop this instance, start a fresh one.
+        await end();
+        if (restarts >= maxRestarts) dead = `Studio's page died ${restarts + 1} times in this run (after ${spec.name}); no more restarts`;
+        else {
+          restarts++;
+          say(`${spec.name}: Studio's page is gone; starting a fresh Studio (restart ${restarts} of ${maxRestarts})`);
+          try { await begin(); } catch (e) { await end(); dead = `Studio didn't restart after ${spec.name}: ${e.message}`; }
+        }
+      }
     }
   } finally {
-    await stop();
+    await end();
   }
 }
 

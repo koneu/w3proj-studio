@@ -976,3 +976,66 @@ test("a palette setting that stays for the editor's session (the brush shape) is
   assert.throws(() => parseSpec(we(["--key t", "--click 1424,624"]), "/s"), /brush shape square/, "the string form of a step too");
   assert.doesNotThrow(() => parseSpec(we(steps("1424,624", "748,500", "1392,624")), "/s"));
 });
+
+// ---------------------------------------------------------------- Studio's page dying mid-run
+
+/** A fake Studio driver: each start is a new session; `dies(session, spec)` says when a session's page is gone. */
+function fakeStudio(dies) {
+  const log = { starts: 0, stops: [], packed: [] };
+  const start = async () => {
+    const session = ++log.starts;
+    let current = null;
+    let gone = false;
+    return {
+      stop: async () => { log.stops.push(session); },
+      page: {
+        async evaluate(expr) {
+          if (gone) throw new Error("WebDriver /execute/async: session deleted because of page crash or hang");
+          const root = / dir: "([^"]*)"/.exec(expr)?.[1];
+          if (root) current = root.split("/").at(-2);
+          if (current && dies(session, current) && expr.includes("project_pack")) { gone = true; throw new Error("WebDriver /execute/async: session deleted because of page crash or hang"); }
+          if (expr.includes("w3.workspace.project()?.root ===")) return true;
+          if (expr.includes("w3.workspace.project()?.root")) return "/p";
+          const out = / output: "([^"]*)"/.exec(expr)?.[1];
+          if (out) { writeFileSync(out, "x"); log.packed.push([session, current]); }
+          return undefined;
+        },
+      },
+    };
+  };
+  return { log, start };
+}
+
+function studioSpecs(work, names) {
+  const map = join(work, "in.w3x");
+  writeFileSync(map, "m");
+  return names.map((name) => ({ name, input: { map }, studio: { settings: {}, steps: [] }, exports: [] }));
+}
+
+test("Studio: a spec whose page died is ERROR, Studio is stopped and restarted, and the next spec runs on the new session", async () => {
+  const work = scratchDir("we-compare-studio-restart-");
+  const specs = studioSpecs(work, ["a", "b", "c"]);
+  const { log, start } = fakeStudio((session, spec) => session === 1 && spec === "b");
+  await run.runStudio(specs, { work }, null, { start, build: () => {}, maxRestarts: 3 });
+  assert.equal(specs[0].error, undefined);
+  assert.match(specs[1].error, /^Studio: .*session deleted because of page crash or hang/);
+  assert.equal(specs[2].error, undefined);
+  assert.deepEqual(log.packed.map(([s, n]) => `${s}:${n}`), ["1:a", "2:c"]);
+  assert.equal(log.starts, 2);
+  assert.deepEqual(log.stops, [1, 2]);
+});
+
+test("Studio: restarts are capped, the specs after the cap are ERROR, and a non-crash failure restarts nothing", async () => {
+  const work = scratchDir("we-compare-studio-cap-");
+  const specs = studioSpecs(work, ["a", "b", "c", "d", "e"]);
+  const { log, start } = fakeStudio(() => true);
+  await run.runStudio(specs, { work }, null, { start, build: () => {}, maxRestarts: 2 });
+  assert.equal(log.starts, 3);
+  assert.deepEqual(log.stops, [1, 2, 3]);
+  for (const s of specs) assert.ok(s.error, s.name);
+  assert.match(specs[3].error, /no more restarts/);
+  assert.match(specs[4].error, /no more restarts/);
+  assert.equal(core.pageGone(new Error("in the page: x is not defined")), false);
+  assert.equal(core.pageGone(new Error("the app ended: its process 5 is gone")), true);
+  assert.equal(core.pageGone(new Error("the connection to the page closed")), true);
+});
