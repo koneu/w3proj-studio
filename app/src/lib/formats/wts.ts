@@ -263,8 +263,10 @@ export class StringTable {
     return n === null ? value : this.values.get(n) ?? value;
   }
 
+  /** Changes a string the table has. A number it lacks is ignored (serialize rewrites blocks, it adds none: a new string
+   *  goes in with appendStrings), so the table isn't dirty with a string no save would write. */
   set(n: number, value: string) {
-    if (this.values.get(n) === value) return;
+    if (!this.values.has(n) || this.values.get(n) === value) return;
     this.values.set(n, value);
     this.changed.add(n);
   }

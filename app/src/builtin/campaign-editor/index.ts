@@ -25,6 +25,7 @@ import { parseIni } from "../../lib/formats/text";
 import { imagePresetOf, parseImagePresets, parsePresets, presetOptions, type ImagePreset, type Preset } from "./presets";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { describeCampaign, setCampaignInfo, type ToolCampaign } from "./tools";
+import { saveCampaignStrings } from "./strings";
 import { FOG_UNSET_DENSITY, FOG_UNSET_Z, askNewCampaign, createCampaign } from "./newcampaign";
 
 const FILE = "map/war3campaign.w3f.json", WTS = "map/war3campaign.wts";
@@ -230,7 +231,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           view.saved(taken);
           await view.cleanHold().catch((e) => console.error("cleaning build/campaign-maps failed", e));
         };
-        const view: CampaignView = new CampaignView(w3, el, info, wtsText !== null ? new StringTable(wtsText) : null, !doc.readOnly, (d) => doc.setDirty(d), save);
+        const view: CampaignView = new CampaignView(w3, el, info, wtsText, !doc.readOnly, (d) => doc.setDirty(d), save);
         void view.cleanHold().catch((e) => console.error("cleaning build/campaign-maps failed", e));
         if (requested) { view.show(requested.section, requested.chapter); requested = null; }
         openViews.add(view);
@@ -265,8 +266,14 @@ class CampaignView {
   /** The map text encoding as chosen when this editor opened: texts that aren't UTF-8 are shown and typed in it. */
   private codec: TextCodec;
 
-  constructor(private w3: W3Api, private el: HTMLElement, public info: CampaignInfo, private strings: StringTable | null,
+  /** war3campaign.wts as read or last saved here (null: it wasn't there), and its strings. */
+  private stringsBase: string | null;
+  private strings: StringTable | null;
+
+  constructor(private w3: W3Api, private el: HTMLElement, public info: CampaignInfo, wtsText: string | null,
     private editable: boolean, private setDirty: (dirty: boolean) => void, private save: () => Promise<void>) {
+    this.stringsBase = wtsText;
+    this.strings = wtsText !== null ? new StringTable(wtsText) : null;
     this.root = w3.workspace.project()?.root;
     this.codec = textCodec((k) => w3.settings.get(k));
     el.classList.add("camp-editor");
@@ -300,11 +307,13 @@ class CampaignView {
   }
 
   async saveStrings() {
-    if (!this.strings || !this.texts.size) return;
-    for (const [n, t] of this.texts) this.strings.set(n, t);
-    if (!this.strings.dirty) return;
-    await writeWts(this.w3.workspace, WTS, this.strings.serialize());
-    this.strings.markSaved();
+    if (this.stringsBase === null || !this.texts.size) return;
+    // Onto the file as it is now: strings another editor saved meanwhile stay.
+    const saved = await saveCampaignStrings({ read: () => readWts(this.w3.workspace, WTS), write: (t) => writeWts(this.w3.workspace, WTS, t) },
+      this.stringsBase, this.texts);
+    if (saved === null) return;
+    this.stringsBase = saved;
+    this.strings = new StringTable(saved);
   }
 
   // ---- changes and undo ---------------------------------------------------------------
