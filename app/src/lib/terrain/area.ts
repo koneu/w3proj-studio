@@ -34,17 +34,71 @@ type EdgeGrid = Pick<Terrain, "width" | "height">;
  *  south, 5 to 11 px further out on the east and north). `reach`: the dark grown by so many world units on every side
  *  (the renderers' REACHED_ALPHA_GLSL, borderReach), the fade moved that much further in: what the texels' places leave,
  *  37 against 32 units in HD (the editor's fade 4 to 5 px further in on every side and tileset, the same rounds), 2.5
- *  in SD (the halves 34.8 and 18 against 32 and 16). */
-export interface BorderSpread { x: boolean; y: boolean; shift?: readonly [number, number]; reach?: number }
+ *  in SD (the halves 34.8 and 18 against 32 and 16); a pair: x and y apart. `stretch`: along the spread axes the fade
+ *  made so many world units longer than its cell, its dark end where it was (borderStretch, stretchedBorderAlpha).
+ *  The editor's SD fade on the west and east edges (we-drive 2026-12-02, checker map, game view from above at 1200,
+ *  about a pixel a unit, the ground's texture divided out by a copy whose playable part reaches 2 tiles further)
+ *  starts 0.8 and 1.5 pixels further in than Studio's did and runs 33.3 and 31.3 pixels against its 30.5, so Studio was
+ *  up to 9 (west) and 11 (east) levels brighter mid-fade: x reach 3.7, stretch 3 and the shift's x -4.5 bring both
+ *  within 2 (area.test.ts). */
+export interface BorderSpread { x: boolean; y: boolean; shift?: readonly [number, number]; reach?: number | readonly [number, number]; stretch?: number }
 export const BORDER_SPREAD: Readonly<Record<"sd" | "hd", BorderSpread>> = Object.freeze({
-  sd: Object.freeze({ x: true, y: false, shift: Object.freeze([-4, -4] as const), reach: 2.5 }),
+  sd: Object.freeze({ x: true, y: false, shift: Object.freeze([-4.5, -4] as const), reach: Object.freeze([3.7, 2.5] as const), stretch: 3 }),
   hd: Object.freeze({ x: true, y: true, reach: 5 }),
 });
 
 /** `spread.reach` in borderShade's texture units over borderShadeRect (x, y), for the shaders' reachedAlpha. */
 export function borderReach(t: Pick<Terrain, "width" | "height" | "offsetX" | "offsetY">, spread: BorderSpread): [number, number] {
   const [, , w, h] = borderShadeRect(t, spread), r = spread.reach ?? 0;
-  return [w > 0 ? r / w : 0, h > 0 ? r / h : 0];
+  const [rx, ry] = typeof r === "number" ? [r, r] : r;
+  return [w > 0 ? rx / w : 0, h > 0 ? ry / h : 0];
+}
+
+/** The pathing cell: one texel of borderShade, the length of its plain fade. */
+const BORDER_CELL = 32;
+
+/** `spread.stretch` for the shaders' borderAlpha (lib/model/renderer.ts BORDER_ALPHA_GLSL): the further reach in
+ *  texture units along the spread axes (x, y), the stretch over one cell (k), and the full shade's alpha (0 to 1). All
+ *  0 without a stretch: the plain reachedAlpha. */
+export function borderStretch(t: Pick<Terrain, "width" | "height" | "offsetX" | "offsetY">, spread: BorderSpread): [number, number, number, number] {
+  const s = spread.stretch ?? 0;
+  if (!(s > 0) || (!spread.x && !spread.y)) return [0, 0, 0, 0];
+  const [, , w, h] = borderShadeRect(t, spread);
+  return [spread.x && w > 0 ? s / w : 0, spread.y && h > 0 ? s / h : 0, s / BORDER_CELL, BORDER_ALPHA / 255];
+}
+
+/** The stretched fade (borderStretch), as BORDER_ALPHA_GLSL works it out: `a0` the shade's alpha with the plain reach,
+ *  `a1` with the reach grown by the stretch along the spread axes, `k` the stretch over a cell, `full` the full shade.
+ *  Across an edge of a spread axis the plain fade lights 1 - a0 / full of the way over 32 units from its dark end and
+ *  the grown one the same k cells further in, so the lit share of a 32 (1 + k) unit fade is (that of a1 + k) / (1 + k)
+ *  (or, within k of the dark end, where a1 is still full, that of a0 / (1 + k)). Where the grown reach changes nothing
+ *  (an edge of the other axis, all lit, all dark) the plain alpha stays. */
+export function stretchedBorderAlpha(a0: number, a1: number, k: number, full: number): number {
+  if (!(k > 0) || !(full > 0)) return a0;
+  const l0 = Math.min(1, Math.max(0, 1 - a0 / full)), l1 = Math.min(1, Math.max(0, 1 - a1 / full));
+  if (l0 - l1 < 1e-4) return a0;
+  const lit = (l1 > 1e-3 ? l1 + k : l0) / (1 + k);
+  return full * (1 - Math.min(1, Math.max(0, lit)));
+}
+
+/** Past the playable map, under an object's shadow image (the classic view's stamps), the World Editor's SD ground
+ *  goes `alpha` of the way from the lit ground to the dark blue `color` (0 to 1), not under the border's black shade:
+ *  a soft lighter patch round the black trees there (we-drive 2026-12-02, SD, game view from above at 1200, a checker
+ *  map with six LTlt trees past the west edge against the same map without them, and with them inside for the lit
+ *  ground: the patch's core 0.30 G + (8.7, 9.3, 18.3) on grass and dirt alike, green 44 on grass where the shade leaves
+ *  16, 40 on dirt where it leaves 15; the shadow image inside the map is 0.51 G + (5, 4, 12) the same way). */
+export const BORDER_PATCH = Object.freeze({ alpha: 0.7, color: Object.freeze([12.4 / 255, 13.3 / 255, 26.1 / 255] as const) });
+
+/** The ground past the playable map with BORDER_PATCH (per channel, 0 to 1): `shaded` the ground under the border's
+ *  shade, `lit` the ground's lit colour, `stamped` the shadow image's share there (0 to 1), `a` the shade's alpha. The
+ *  patch takes the stamp's share where the shade is full, less as the shade fades out into the playable map, none
+ *  inside it. The ground shader (terrain-viewer GROUND_FS) does the same. */
+export function borderPatch(shaded: readonly number[], lit: readonly number[], stamped: number, a: number, full = BORDER_ALPHA / 255): number[] {
+  const w = Math.min(1, Math.max(0, stamped)) * Math.min(1, Math.max(0, full > 0 ? a / full : 0));
+  return shaded.map((v, i) => {
+    const patch = lit[i] + (BORDER_PATCH.color[i] - lit[i]) * BORDER_PATCH.alpha;
+    return v + (patch - v) * w;
+  });
 }
 
 /** The dark over the map's border: black at BORDER_ALPHA over each tile past the playable map (`edge`: 1 per tile,

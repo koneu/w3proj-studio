@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, darkWaterCorners, hdBorderKeep, isBackdrop, type BorderSpread } from "./area";
+import { BORDER_ALPHA, BORDER_PATCH, BORDER_SPREAD, borderPatch, borderReach, borderShade, borderShadeRect, borderStretch, darkWaterCorners, hdBorderKeep, isBackdrop, stretchedBorderAlpha, type BorderSpread } from "./area";
 import { mapEdgeTiles, markMapEdge, onBoundary, playableEdgeTiles, setWaterLevel, validComplements, type Corner, type Terrain } from "./w3e";
 
 /** A terrain of `tilesX` by `tilesY` tiles, its map edge marked for these complements (left, right, bottom, top). */
@@ -58,34 +58,43 @@ test("the border's shade reaches a further half cell in where the editor's does:
   // west, 39.0 east, 13.5 south, 22.4 north. Corners on every side (Studio before, the control) put it at 16.
   assert.deepEqual(sides({ x: false, y: false }), { west: 16, east: 16, south: 16, north: 16 });
   assert.deepEqual(sides(BORDER_SPREAD.hd), { west: 32, east: 32, south: 32, north: 32 });
-  // SD moved 4 units south-west (branch we-compare-18): within 3 units of the editor on every side, where the centred
-  // shade (the control) was 1.4 to 7 off, 6.4 too little in the north.
-  assert.deepEqual(sides(BORDER_SPREAD.sd), { west: 28, east: 36, south: 12, north: 20 });
-  const editorSd = { west: 30.6, east: 39.0, south: 13.5, north: 22.4 };
+  // SD moved 4 units south (branch we-compare-18) and 4.5 west (2026-12-02): within 3 units of the editor in the south
+  // and north, where the centred shade (the control) was 6.4 too little in the north. West and east, where the reach
+  // and the stretch come in too, are compared in the next test.
+  assert.deepEqual(sides(BORDER_SPREAD.sd), { west: 27.5, east: 36.5, south: 12, north: 20 });
+  const editorSd = { south: 13.5, north: 22.4 };
   const off = (s: Record<string, number>) => Math.max(...Object.entries(editorSd).map(([k, v]) => Math.abs(s[k] - v)));
   assert.ok(off(sides(BORDER_SPREAD.sd)) <= 3);
   assert.ok(off(sides({ x: true, y: false })) > 6, "control: not moved");
   // Past the edge and well inside, the same as before: full shade one cell out, none two cells in.
   for (const spread of [BORDER_SPREAD.hd, BORDER_SPREAD.sd]) {
-    assert.equal(shadeAt(t, edge, spread, 256 - 32, 640), BORDER_ALPHA / 255);
-    assert.equal(shadeAt(t, edge, spread, 640, 1024 + 32), BORDER_ALPHA / 255);
-    assert.equal(shadeAt(t, edge, spread, 256 + 64, 640), 0);
-    assert.equal(shadeAt(t, edge, spread, 640, 640), 0);
+    // (Within rounding: SD's half-unit shift leaves the linear filter's weights a hair off whole numbers.)
+    assert.ok(Math.abs(shadeAt(t, edge, spread, 256 - 32, 640) - BORDER_ALPHA / 255) < 1e-12);
+    assert.ok(Math.abs(shadeAt(t, edge, spread, 640, 1024 + 32) - BORDER_ALPHA / 255) < 1e-12);
+    assert.ok(Math.abs(shadeAt(t, edge, spread, 256 + 64, 640)) < 1e-12);
+    assert.ok(Math.abs(shadeAt(t, edge, spread, 640, 640)) < 1e-12);
   }
   // The texture's size and place: a texel per cell's middle along a spread axis, per corner along the other.
-  assert.deepEqual(borderShadeRect(t, BORDER_SPREAD.sd), [-4, -20, 1280, 1312]);
+  assert.deepEqual(borderShadeRect(t, BORDER_SPREAD.sd), [-4.5, -20, 1280, 1312]);
   const { width, height } = borderShade(t, edge, BORDER_SPREAD.sd);
   assert.deepEqual([width, height], [40, 41]);
 });
 
+/** The border shade's alpha at world (x, y) as the shaders read it (lib/model/renderer.ts BORDER_ALPHA_GLSL): the
+ *  reachedAlpha over shadeAt (the largest of the shade there and `reach` away along each axis; borderReach gives the
+ *  shaders that distance in texture units), and with the reach grown by the stretch, the two put together by
+ *  stretchedBorderAlpha (borderStretch). */
+function fadeAt(t: Terrain, edge: Uint8Array, spread: BorderSpread, x: number, y: number): number {
+  const [ru, rv] = borderReach(t, spread), [su, sv, k, full] = borderStretch(t, spread), [, , rw, rh] = borderShadeRect(t, spread);
+  const reached = (rx: number, ry: number) => Math.max(shadeAt(t, edge, spread, x, y), shadeAt(t, edge, spread, x - rx, y), shadeAt(t, edge, spread, x + rx, y), shadeAt(t, edge, spread, x, y - ry), shadeAt(t, edge, spread, x, y + ry));
+  const a0 = reached(ru * rw, rv * rh);
+  return k > 0 ? stretchedBorderAlpha(a0, reached((ru + su) * rw, (rv + sv) * rh), k, full) : a0;
+}
+
 test("the reach grows the dark into the playable map: the fade's halves where the editor's are", () => {
   const t = marked(10, 10, [2, 2, 2, 2]), edge = mapEdgeTiles(t);
-  // The shaders' reachedAlpha (lib/model/renderer.ts REACHED_ALPHA_GLSL) over shadeAt: the largest of the shade there and
-  // `reach` away along each axis; borderReach gives the shaders that distance in texture units.
   const sides = (spread: BorderSpread) => {
-    const [ru, rv] = borderReach(t, spread), [, , rw, rh] = borderShadeRect(t, spread);
-    const rx = ru * rw, ry = rv * rh;
-    const at = (x: number, y: number) => Math.max(shadeAt(t, edge, spread, x, y), shadeAt(t, edge, spread, x - rx, y), shadeAt(t, edge, spread, x + rx, y), shadeAt(t, edge, spread, x, y - ry), shadeAt(t, edge, spread, x, y + ry));
+    const at = (x: number, y: number) => fadeAt(t, edge, spread, x, y);
     return {
       west: halfInside((d) => at(256 + d, 640)), east: halfInside((d) => at(1024 - d, 640)),
       south: halfInside((d) => at(640, 256 + d)), north: halfInside((d) => at(640, 1024 - d)),
@@ -93,10 +102,72 @@ test("the reach grows the dark into the playable map: the fade's halves where th
   };
   assert.deepEqual(borderReach(t, BORDER_SPREAD.hd), [5 / 1280, 5 / 1280]);
   assert.deepEqual(borderReach(t, { x: true, y: true }), [0, 0], "none without a reach");
-  // The editor (we-drive 2026-11-19, nv-L): HD 37 on every side; SD 30.6, 39.0, 13.5, 22.4.
+  assert.deepEqual(borderReach(t, { x: true, y: false, reach: [3, 1] }), [3 / 1280, 1 / 1312], "x and y apart");
+  // The editor: HD 37 on every side (we-drive 2026-11-19, nv-L); SD south 13.5 and north 22.4 (the same), west 32.7
+  // and east 42.5 (2026-12-02, the checker map from above at 1200, the fade with the ground's texture divided out by
+  // a copy of the map whose playable part reaches 2 tiles further: the same round as the next test; 2026-11-19's
+  // oblique look on nv-L gave 30.6 and 39.0).
   assert.deepEqual(sides(BORDER_SPREAD.hd), { west: 37, east: 37, south: 37, north: 37 });
-  const sd = sides(BORDER_SPREAD.sd), editorSd = { west: 30.6, east: 39.0, south: 13.5, north: 22.4 };
+  const sd = sides(BORDER_SPREAD.sd), editorSd = { west: 32.7, east: 42.5, south: 13.5, north: 22.4 };
   for (const [k, v] of Object.entries(editorSd)) assert.ok(Math.abs(sd[k as keyof typeof sd] - v) <= 1.1, `${k}: ${sd[k as keyof typeof sd]} against ${v}`);
+});
+
+test("SD's fade across the west and east edges is the editor's within 4 levels at every 4 pixels", () => {
+  // checker.w3x (make-camera-checker.mjs: 64 by 64 tiles from -4096, complements 6, 6, 4, 8: the playable edges at x
+  // -3328 and 3328), we-drive 2026-12-02, SD, game view, `--look ±3600,0,1200,270,70,90`, 0.961 pixels a unit with
+  // the camera's x at pixel 592. The editor's share of the lit ground (the picture over the same view of a copy whose
+  // playable part reaches 2 tiles further, so the texture divides out; rows 30 to 810, the channels summed) every
+  // 4 pixels across each fade, the lit grass's green there about 105.
+  const t = { ...marked(64, 64, [6, 6, 4, 8]), offsetX: -4096, offsetY: -4096 }, edge = mapEdgeTiles(t);
+  const west = [[864, 0.158], [868, 0.158], [872, 0.26], [876, 0.353], [880, 0.46], [884, 0.553], [888, 0.655], [892, 0.757], [896, 0.859], [900, 0.965], [904, 1]];
+  const east = [[310, 0.163], [306, 0.174], [302, 0.275], [298, 0.37], [294, 0.472], [290, 0.568], [286, 0.674], [282, 0.775], [278, 0.881], [274, 0.998], [270, 0.999]];
+  const worst = (spread: BorderSpread) => Math.max(...[[-3600, west], [3600, east]].flatMap(([camera, list]) => (list as number[][]).map(([px, editor]) => {
+    const x = (camera as number) + (px - 592) / 0.961;
+    return Math.abs(1 - fadeAt(t, edge, spread, x, 0) - editor) * 105;
+  })));
+  assert.ok(worst(BORDER_SPREAD.sd) <= 4, `${worst(BORDER_SPREAD.sd).toFixed(1)} levels`);
+  // The control: Studio before (reach 2.5 both ways, no stretch) was up to 9 to 11 levels brighter mid-fade.
+  assert.ok(worst({ ...BORDER_SPREAD.sd, reach: 2.5, stretch: undefined }) > 6);
+});
+
+test("the stretched fade keeps its dark end and lights the extra cells' share further in, and nothing else", () => {
+  const full = BORDER_ALPHA / 255, k = 0.1;
+  // A straight fade along a spread axis: the plain one lights u of the way at u cells from its dark end, the grown one
+  // u - k; the stretched one u / (1 + k), out to 1 + k cells.
+  const plain = (u: number) => full * (1 - Math.min(1, Math.max(0, u)));
+  for (const u of [0, 0.05, 0.1, 0.3, 0.5, 0.9, 1, 1.05, 1.1, 1.3]) {
+    const got = stretchedBorderAlpha(plain(u), plain(u - k), k, full);
+    assert.ok(Math.abs(got - full * (1 - Math.min(1, u / (1 + k)))) < 1e-9, `at ${u}: ${got}`);
+  }
+  // Where the grown reach changes nothing (an edge of the other axis, or all lit or dark) the plain alpha stays.
+  for (const a of [0, 0.3, full]) assert.equal(stretchedBorderAlpha(a, a, k, full), a);
+  assert.equal(stretchedBorderAlpha(0.3, 0.5, 0, full), 0.3, "no stretch");
+  assert.deepEqual(borderStretch(marked(10, 10, [2, 2, 2, 2]), BORDER_SPREAD.hd), [0, 0, 0, 0], "HD keeps its fade");
+  assert.deepEqual(borderStretch(marked(10, 10, [2, 2, 2, 2]), BORDER_SPREAD.sd), [3 / 1280, 0, 3 / 32, full], "SD along x only");
+});
+
+test("past the edge an object's shadow image lightens the SD border shade to the editor's patch", () => {
+  // we-drive 2026-12-02, SD, the checker map with six LTlt trees past the west edge, from above at 1200: the patch's
+  // core on grass and dirt (the editor's colours), the same ground lit inside the map and under the border's shade.
+  const full = BORDER_ALPHA / 255, s = (c: number[]) => c.map((v) => v / 255);
+  const seen = [
+    { lit: [36.0, 115.8, 23.7], shaded: [6.2, 16.5, 5.8], patch: [19.6, 43.9, 25.3] }, // grass
+    { lit: [142.9, 99.4, 52.8], shaded: [20.6, 14.9, 9.9], patch: [52.2, 39.5, 34.2] }, // dirt
+  ];
+  for (const { lit, shaded, patch } of seen) {
+    const got = borderPatch(s(shaded), s(lit), 1, full).map((v) => v * 255);
+    got.forEach((v, i) => assert.ok(Math.abs(v - patch[i]) <= 4, `${lit}: ${got.map((g) => g.toFixed(1))} against ${patch}`));
+    // The control: Studio before darkened the shaded ground further under the image (keeping 0.59 of it).
+    assert.ok(Math.max(...shaded.map((v, i) => Math.abs(v * 0.59 - patch[i]))) > 20);
+    // No image, or inside the playable map (no shade): the ground as it was.
+    assert.deepEqual(borderPatch(s(shaded), s(lit), 0, full), s(shaded));
+    assert.deepEqual(borderPatch(s(lit), s(lit), 1, 0), s(lit));
+  }
+  // Half the image's share, or half the shade, goes half way.
+  const half = borderPatch([0.1, 0.1, 0.1], [0.5, 0.5, 0.5], 0.5, full)[0], whole = borderPatch([0.1, 0.1, 0.1], [0.5, 0.5, 0.5], 1, full)[0];
+  assert.ok(Math.abs(half - (0.1 + whole) / 2) < 1e-9);
+  assert.ok(Math.abs(borderPatch([0.1, 0.1, 0.1], [0.5, 0.5, 0.5], 1, full / 2)[0] - half) < 1e-9);
+  assert.ok(BORDER_PATCH.alpha > 0 && BORDER_PATCH.color[2] > BORDER_PATCH.color[0], "a dark blue");
 });
 
 test("the tiles past the playable map come from the w3i's complements, whatever the terrain's marks say", () => {

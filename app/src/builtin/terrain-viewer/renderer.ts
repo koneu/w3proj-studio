@@ -8,7 +8,7 @@ import { FOG_FS, FOG_VS, setFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
+import { BORDER_ALPHA_GLSL, bounds, compile, DEFAULT_LIGHT, INSTANCE_BYTES, mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { BAKED_SHADOW_TINT_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
@@ -119,7 +119,7 @@ import type { Placed } from "./objects";
 import { PHASES, phasesNamed } from "./animvariety";
 import { campPaint, isCampUnit } from "./viewmodes";
 import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Corner, type Terrain } from "../../lib/terrain/w3e";
-import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
+import { BORDER_ALPHA, BORDER_PATCH, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, borderStretch, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
 import { levelAxes, rollMatrix, rollPoint, unrollPoint, viewDepthRange } from "../../lib/terrain/cameras";
 import { zoomPivotRow } from "./wheelzoom";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
@@ -162,11 +162,17 @@ uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
 // that lie on water too (the water shader reads red and blue).
 // uShadowDark: how much of the picture a cell in full shadow of each takes away (0 without shadows).
 uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampShift; uniform vec2 uShadowDark;
+// SD: the border's shade (area.ts borderShade over uBorderRect, its reach and stretch: borderReach, borderStretch), drawn
+// here rather than over the ground so an object's shadow image past the edge can give way to the ambient light
+// (area.ts borderPatch); uBorderOn 0: none here (HD draws it over the picture, BORDER_HD_FS).
+uniform highp sampler2D uBorder; uniform highp vec4 uBorderRect; uniform highp vec2 uBorderReach; uniform highp vec4 uBorderStretch; uniform float uBorderOn;
 out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
 ${GROUND_LIGHT_FS}
 ${SUN_FS}
+${REACHED_ALPHA_GLSL}
+${BORDER_ALPHA_GLSL}
 void main() {
   vec4 c = texture(uTex, vUV);
   highp vec2 at = (vWorld.xy - uShadowRect.xy) / uShadowRect.zw;
@@ -178,7 +184,17 @@ void main() {
   float lit = sunLit(vWorld, vNormal);
   // The light by the ground's own rule (GROUND_LIGHT_FS: in HD the slopes lit twice as steep, a floor turned from the sun).
   vec3 light = groundLight(uAmbient, uDiffuse, groundNormal(vNormal), uLightDir, lit);
-  outColor = vec4(fogged(toned(c.rgb, light) * vShade * (1.0 - dark)), c.a);
+  vec3 lighted = toned(c.rgb, light) * vShade;
+  vec3 col = lighted * (1.0 - dark);
+  if (uBorderOn > 0.5) {
+    float a = borderAlpha(uBorder, (vWorld.xy - uBorderRect.xy) / uBorderRect.zw, uBorderReach, uBorderStretch);
+    // Under an object's shadow image the lit ground goes BORDER_PATCH's way instead, by the image's share where the
+    // shade is full (area.ts borderPatch: the World Editor's lighter patch round a tree past the edge).
+    float w = (uShadowDark.y > 0.0 ? stamped : 0.0) * clamp(a / ${(BORDER_ALPHA / 255).toFixed(6)}, 0.0, 1.0);
+    vec3 patched = mix(lighted, vec3(${BORDER_PATCH.color.map((v) => v.toFixed(6)).join(", ")}), ${BORDER_PATCH.alpha.toFixed(6)});
+    col = mix(col * (1.0 - a), patched, w);
+  }
+  outColor = vec4(fogged(col), c.a);
 }`;
 
 const COLOR_VS = `#version 300 es
@@ -1766,7 +1782,13 @@ export class TerrainRenderer {
   private edgeShade(textured: boolean): EdgeShade | null {
     if (!textured || !this.showBorder || !this.border) return null;
     // Four texels a tile (borderShade: one per pathing cell's corner or middle; the one at 4 t + 2 lies in tile t).
-    return { texture: this.border.tex, rect: this.borderRect(), tiles: [this.terrain.offsetX, this.terrain.offsetY, 128, 4], mode: "pixel", reach: borderReach(this.terrain, this.borderSpread) };
+    return { texture: this.border.tex, rect: this.borderRect(), tiles: [this.terrain.offsetX, this.terrain.offsetY, 128, 4], mode: "pixel", reach: borderReach(this.terrain, this.borderSpread), stretch: borderStretch(this.terrain, this.borderSpread) };
+  }
+
+  /** Whether the ground's shader draws the border's shade (SD with the shade shown: GROUND_FS, so an object's shadow
+   *  image past the edge can lighten it as the World Editor's does), rather than the overlay after it. */
+  private borderInGround(textured: boolean): boolean {
+    return textured && this.showBorder && !!this.border && this.tone !== 2;
   }
 
   /** The overlay program, compiled the first time; null once the context is gone (the editor closed
@@ -2449,6 +2471,18 @@ export class TerrainRenderer {
     gl.uniform4f(gl.getUniformLocation(this.groundProg, "uShadowRect"), ...under.rect);
     gl.uniform2f(gl.getUniformLocation(this.groundProg, "uStampShift"), ...under.shift);
     gl.uniform2f(gl.getUniformLocation(this.groundProg, "uShadowDark"), ...under.dark);
+    // SD's border shade goes with the ground (GROUND_FS); HD's over the picture after it (drawHdBorder).
+    const borderInGround = this.borderInGround(textured);
+    gl.uniform1f(gl.getUniformLocation(this.groundProg, "uBorderOn"), borderInGround ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, borderInGround && this.border ? this.border.tex : this.noShadow);
+    gl.uniform1i(gl.getUniformLocation(this.groundProg, "uBorder"), 2);
+    if (borderInGround) {
+      const rect = this.borderRect(), reach = borderReach(this.terrain, this.borderSpread), stretch = borderStretch(this.terrain, this.borderSpread);
+      gl.uniform4f(gl.getUniformLocation(this.groundProg, "uBorderRect"), rect[0], rect[1], rect[2], rect[3]);
+      gl.uniform2f(gl.getUniformLocation(this.groundProg, "uBorderReach"), reach[0], reach[1]);
+      gl.uniform4f(gl.getUniformLocation(this.groundProg, "uBorderStretch"), stretch[0], stretch[1], stretch[2], stretch[3]);
+    }
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -2468,6 +2502,7 @@ export class TerrainRenderer {
     for (const layer of onGround ? [textured && this.showBorder ? this.border : null, this.viewLayer?.linear ? null : this.viewLayer, this.overlay] : []) {
       if (!layer || !this.overlayProg) continue;
       if (layer === this.border && this.tone === 2) { this.drawHdBorder(viewProj, fog); continue; }
+      if (layer === this.border && borderInGround) continue;
       const t = this.terrain;
       gl.useProgram(this.overlayProg);
       // The border is part of the map, and fades with it. What a tool shows has to stay readable.
