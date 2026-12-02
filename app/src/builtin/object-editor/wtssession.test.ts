@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, mock } from "node:test";
 import { StringTable } from "../../lib/formats/wts";
-import { WtsSession, fileIsMissing, mapFolderGone, mapFolderStop, findPackedMap, isNotFoundError, recreatedMessage, attempt, isDirtyNow, runSave } from "./wtssession";
+import { WtsSession, fileIsMissing, mapFolderGone, mapFolderStop, findPackedMap, isNotFoundError, recreatedMessage, attempt, runSave } from "./wtssession";
 
 // The editor only changes strings that are already in the file (it needs the number to be in the
 // table), so it never adds a string and numbers can't collide: neither is covered here.
@@ -387,18 +387,8 @@ test("runSave: an edit typed during the awaits stays dirty; saved is the text ta
     followUps: async () => { log.push("followUps"); },
   });
   assert.equal(saved, "v1");
-  assert.equal(isDirtyNow(doc, saved, false), true);
+  assert.notEqual(doc, saved, "the text typed during the save differs from the saved one");
   assert.deepEqual(log, ["canon", "write canonical(v1)", "wts", "setSaved", "followUps"]);
-});
-
-test("runSave: with no edit during the save the editor ends clean; unsaved strings keep it dirty", async () => {
-  let saved = "";
-  await runSave({
-    serialize: () => "v1", canonicalize: async (t) => t, write: async () => {},
-    afterWrite: async () => {}, setSaved: (t) => { saved = t; }, followUps: async () => {},
-  });
-  assert.equal(isDirtyNow("v1", saved, false), false);
-  assert.equal(isDirtyNow("v1", saved, true), true);
 });
 
 test("runSave: a failing follow-up still leaves saved recorded", async () => {

@@ -49,21 +49,6 @@ export function imagePresetOf(presets: readonly ImagePreset[], stored: string): 
 const unknownName = (n: number) => `Preset ${n}`;
 const CUSTOM_NAME = "Custom file";
 
-/** What the dropdown shows for `n`. */
-export function presetName(presets: readonly Preset[], n: number): string {
-  if (n === CUSTOM_PRESET) return CUSTOM_NAME;
-  return presets.find((p) => p.n === n)?.name ?? unknownName(n);
-}
-
-/** The number a dropdown entry stands for; undefined for a name that is none of them. */
-export function presetNumber(presets: readonly Preset[], name: string): number | undefined {
-  if (name === CUSTOM_NAME) return CUSTOM_PRESET;
-  const p = presets.find((x) => x.name === name);
-  if (p) return p.n;
-  const m = /^Preset (-?\d+)$/.exec(name);
-  return m ? Number(m[1]) : undefined;
-}
-
 /** The dropdown's entries: the custom file, the presets, and `current` as "Preset N" when it is none of those. */
 export function presetOptions(presets: readonly Preset[], current: number): [number, string][] {
   const o: [number, string][] = [[CUSTOM_PRESET, CUSTOM_NAME], ...presets.map((p): [number, string] => [p.n, p.name])];
