@@ -18,3 +18,16 @@ export function mapFixedHour(extra: MapExtra): number | null {
 export function mapSkyPath(extra: MapExtra, skies: readonly SkyChoice[]): string | null {
   return typeof extra.skyModel === "number" ? skies.find((s) => s.id === extra.skyModel)?.path ?? null : null;
 }
+
+/** The sky number of a fresh World Editor's own preference (WorldEditPreferences.txt [Misc] "Sky Model=0"). */
+export const EDITOR_SKY_MODEL = 0;
+
+/**
+ * The sky the view draws ("" none): the map's (mapSkyPath), else the view's own choice `own` (terrain.sky), else in game
+ * view the World Editor's own preference as a fresh editor has it (EDITOR_SKY_MODEL), which its game view draws whether
+ * View > Sky is on or not (we-drive, HD, 2026-12-02, wt-L.w3x from 340: Blizzard Sky above the horizon, and Felwood's
+ * green one with the preference "Sky Model=2"; the water below it the same).
+ */
+export function shownSkyPath(extra: MapExtra, skies: readonly SkyChoice[], own: string, gameView: boolean): string {
+  return mapSkyPath(extra, skies) ?? (own || (gameView ? skies.find((s) => s.id === EDITOR_SKY_MODEL)?.path ?? "" : ""));
+}

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { countingGl, tinyTga } from "../../lib/testhelpers/countinggl";
 import { decodeImage } from "../../lib/image/index";
 import { TerrainRenderer } from "./renderer";
+import { hdCubeFaces } from "./groundart";
 
 // The water's animation frames are textures of the view: a reload of the tileset's art (an import changed) sets the
 // look and its frames again, and the frames before must be deleted, not left to the garbage collector.
@@ -40,4 +41,32 @@ test("water frames: a frame set twice deletes the one it replaces; one past the 
   assert.equal(c.live.texture.size, 1);
   assert.equal(c.deletes.texture, 1);
   assert.deepEqual(c.bad, []);
+});
+
+test("HD water's sky cube: one texture, the one before deleted on a reload, none for faces that aren't six squares", () => {
+  const { c, r } = waterOnly();
+  const faces = () => Array.from({ length: 6 }, img);
+  for (let n = 0; n < 4; n++) r.setWaterCube(faces());
+  assert.equal(c.live.texture.size, 1, "the cubes before are gone");
+  // Five faces, or one of another size, set none (and take the old cube away); null takes it away too.
+  r.setWaterCube(faces().slice(0, 5));
+  assert.equal(c.live.texture.size, 0);
+  r.setWaterCube(faces());
+  r.setWaterCube([...faces().slice(0, 5), { ...img(), width: 4, height: 4 }]);
+  assert.equal(c.live.texture.size, 0);
+  r.setWaterCube(faces());
+  r.setWaterCube(null);
+  assert.equal(c.live.texture.size, 0);
+  assert.deepEqual(c.bad, [], "nothing deleted twice");
+  // What a lost context makes again: the last cube set, or nothing after a clear.
+  const replays = (r as unknown as { replays: Map<string, () => void> }).replays;
+  assert.equal(replays.has("waterCube"), false);
+  r.setWaterCube(faces());
+  assert.equal(replays.has("waterCube"), true);
+});
+
+test("HD water's sky cube file: the second cube's six faces, at most 256 a side; null for another image or broken bytes", () => {
+  assert.equal(hdCubeFaces(tinyTga()), null, "not a cube");
+  assert.equal(hdCubeFaces(new Uint8Array([0x44, 0x44, 0x53, 0x20, 1, 2, 3])), null, "a broken DDS");
+  assert.equal(hdCubeFaces(new Uint8Array(0)), null, "nothing");
 });
