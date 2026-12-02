@@ -746,6 +746,14 @@ export interface EffectSource {
 /** The order object groups are drawn in; others come after, in the order they came. */
 export const GROUP_ORDER = ["cliffs", "specials", "shoreline", "doodads", "units"];
 
+/** Whether a group's particles are drawn after the water, over it: the shoreline's waves. The World Editor's foam on a
+ *  shore tile whose surface tilts down to its dry corners lies over that water (SD, `make-water-lake.mjs --depth 100`,
+ *  16 frames with and without the map's shore waves, branch fix-foam-dots 2026-12-03); drawn before it, as every other
+ *  model's particles are (a footman's under the surface stays under it), the water covered most of it. */
+export function particlesAfterWater(group: string): boolean {
+  return group === "shoreline";
+}
+
 /** The batches with one group's replaced, at the group's place in GROUP_ORDER. */
 export function withGroup<B extends { group: string }>(batches: readonly B[], group: string, replacement: readonly B[]): B[] {
   const rank = (g: string) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? GROUP_ORDER.length : i; };
@@ -993,6 +1001,8 @@ export class TerrainRenderer {
   /** What their particles collide with (`scene.intersect`): the ground and the water over it. */
   private readonly popcornScene = terrainScene(() => this.terrain);
   private lastParticleTime = -1;
+  /** The time step of this frame's particles (seconds), for the pass drawn after the water. */
+  private particleDt = 0;
   /** The map's weather: over its box, or following the view without one. In HD a weather whose model has PopcornFX
    *  effects runs them (`popcorn`, with their pictures by game path) instead of the table row's particles. */
   weather: { effect: WeatherEffect; particles: ParticleInstance; texture: WebGLTexture | null; box: WeatherBox | null;
@@ -2253,19 +2263,25 @@ export class TerrainRenderer {
   }
 
   /** Steps and draws the particles of placed objects near the view. */
-  private drawParticles(viewProj: Mat4, eye: Vec3, fog: Fog | null) {
-    const now = performance.now();
-    const dt = this.lastParticleTime < 0 ? 0 : Math.min(0.1, (now - this.lastParticleTime) / 1000);
-    this.lastParticleTime = now;
+  /** `afterWater`: the second pass, after the water: only the groups `particlesAfterWater` names, stepped by the first
+   *  pass's time step; the first pass draws the others and the weather. */
+  private drawParticles(viewProj: Mat4, eye: Vec3, fog: Fog | null, afterWater = false) {
+    let dt = this.particleDt;
+    if (!afterWater) {
+      const now = performance.now();
+      dt = this.lastParticleTime < 0 ? 0 : Math.min(0.1, (now - this.lastParticleTime) / 1000);
+      this.lastParticleTime = now;
+      this.particleDt = dt;
+    }
     // Far objects aren't simulated (they keep their particles until the view comes back).
     const reach = this.distance * 2.5 + 1024;
     const items: Parameters<ParticleRenderer["draw"]>[2] = [];
     const sprites: SpriteItem[] = [];
-    this.popcornDrawn = { instances: 0, quads: 0 };
+    if (!afterWater) this.popcornDrawn = { instances: 0, quads: 0 };
     const popcorn: { b: ObjectBatch; inst: ObjectInstance; away: number }[] = [];
     for (const b of this.showEffects ? this.batches : []) {
       const fx = b.effects;
-      if (!fx || !this.groupShown(b.group)) continue;
+      if (!fx || !this.groupShown(b.group) || particlesAfterWater(b.group) !== afterWater) continue;
       for (const inst of b.instances) {
         const away = Math.hypot(inst.world[12] - this.target[0], inst.world[13] - this.target[1]);
         if (away > reach) continue;
@@ -2296,8 +2312,8 @@ export class TerrainRenderer {
       this.popcornDrawn.instances++;
       for (const q of batches) this.popcornDrawn.quads += q.quads.length / 54;
     }
-    this.weatherDrawn = { running: 0, particles: 0, quads: 0, pictures: {} };
-    if (this.showWeather) for (const w of this.weather) {
+    if (!afterWater) this.weatherDrawn = { running: 0, particles: 0, quads: 0, pictures: {} };
+    if (this.showWeather && !afterWater) for (const w of this.weather) {
       if (w.popcorn) {
         // HD: the model's effects around what the camera looks at, a region's while that is inside it (popcorn/weather.ts).
         const [x, y] = this.target;
@@ -2720,6 +2736,17 @@ export class TerrainRenderer {
     }
     // The units' shadows that lie on the water's surface, over the water just drawn.
     if (unitShadowsOn) this.drawUnitShadows(true, viewProj, fog, noSun);
+    // The shoreline's waves over the water (particlesAfterWater).
+    if (this.showEffects) {
+      const started = performance.now(), culled = gl.isEnabled(gl.CULL_FACE);
+      this.drawParticles(viewProj, this.eye(), fog, true);
+      this.frameCost.particleMs += performance.now() - started;
+      // What follows is drawn in the state the water left (the particles' renderer turns culling back on).
+      if (!culled) gl.disable(gl.CULL_FACE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.colorProg);
+    }
     // Regions and Pathing - Ground over the playable map: after the water, blended in linear light (setViewLayer's `linear`).
     if (onGround && this.viewLayer?.linear) this.drawLinearLayer(viewProj);
     // The View layers' part over the border, over the water too (setViewLayer's `top`).
