@@ -1,0 +1,219 @@
+//! Sizes an archive claims must not decide how much memory a read takes: a block table entry can
+//! claim a 4 GiB file in a 100-byte map, and a compressed sector can decode to far more than the
+//! sector holds (a zip bomb). Random damage (`crates/w3proj/tests/robustness.rs`) almost never
+//! builds these, so each is crafted here.
+//!
+//! The test binary's allocator records the largest single allocation per thread and refuses any
+//! over 1 GiB, so a regression aborts the run instead of taking the machine's memory.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::io::Write;
+
+use mpq::{flags, Archive, BlockEntry};
+
+struct Watch;
+
+const REFUSE: usize = 1 << 30;
+
+thread_local! {
+    static PEAK: Cell<usize> = const { Cell::new(0) };
+}
+
+fn note(size: usize) {
+    let _ = PEAK.try_with(|p| p.set(p.get().max(size)));
+}
+
+unsafe impl GlobalAlloc for Watch {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        note(layout.size());
+        if layout.size() > REFUSE {
+            return std::ptr::null_mut();
+        }
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        note(new_size);
+        if new_size > REFUSE {
+            return std::ptr::null_mut();
+        }
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: Watch = Watch;
+
+/// The largest single allocation `body` made on this thread.
+fn peak<T>(body: impl FnOnce() -> T) -> (T, usize) {
+    PEAK.with(|p| p.set(0));
+    let out = body();
+    (out, PEAK.with(|p| p.get()))
+}
+
+/// What a read of a crafted file may reserve at most: real sectors are 4 KiB, and the reader's
+/// first reservation is 1 MiB.
+const LIMIT: usize = 4 << 20;
+
+/// An archive with an empty hash table whose file data starts at offset 32.
+fn archive(sector_shift: u16, payload: &[u8]) -> Archive {
+    let mut data = vec![0u8; 32];
+    data[..4].copy_from_slice(b"MPQ\x1A");
+    data[4..8].copy_from_slice(&32u32.to_le_bytes());
+    data[8..12].copy_from_slice(&((32 + payload.len()) as u32).to_le_bytes());
+    data[14..16].copy_from_slice(&sector_shift.to_le_bytes());
+    data.extend_from_slice(payload);
+    Archive::from_bytes(data).unwrap()
+}
+
+fn block(payload: &[u8], file_size: u32, flags: u32) -> BlockEntry {
+    BlockEntry {
+        file_pos: 32,
+        compressed_size: payload.len() as u32,
+        file_size,
+        flags: flags::EXISTS | flags,
+    }
+}
+
+/// A sectored file of one sector: its offset table, then `sector`.
+fn one_sector(sector: &[u8]) -> Vec<u8> {
+    let mut out = 8u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&(8 + sector.len() as u32).to_le_bytes());
+    out.extend_from_slice(sector);
+    out
+}
+
+fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+fn bzip2(data: &[u8]) -> Vec<u8> {
+    let mut e = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+/// A PKWARE DCL stream of `copies` back-references of 518 bytes each after one zero byte: about
+/// 190 times smaller than what it decodes to. Codes are canonical Huffman, written inverted and
+/// most significant bit first; plain values are least significant bit first.
+fn implode_bomb(copies: usize) -> Vec<u8> {
+    struct Bits {
+        out: Vec<u8>,
+        n: u32,
+    }
+    impl Bits {
+        fn put(&mut self, value: u32, count: u32) {
+            for k in 0..count {
+                if self.n.is_multiple_of(8) {
+                    self.out.push(0);
+                }
+                if value >> k & 1 != 0 {
+                    *self.out.last_mut().unwrap() |= 1 << (self.n % 8);
+                }
+                self.n += 1;
+            }
+        }
+        /// A Huffman code: `count` bits, most significant first, inverted.
+        fn code(&mut self, code: u32, count: u32) {
+            for k in (0..count).rev() {
+                self.put(!(code >> k) & 1, 1);
+            }
+        }
+    }
+    // Uncoded literals, a 4-bit distance dictionary.
+    let mut b = Bits { out: vec![0, 4], n: 16 };
+    b.put(0, 1);
+    b.put(0, 8);
+    for _ in 0..copies {
+        b.put(1, 1);
+        // Length symbol 15 (code 1111111): 264 + 254 extra = 518.
+        b.code(0b111_1111, 7);
+        b.put(254, 8);
+        // Distance symbol 0 (code 00), no extra: distance 1.
+        b.code(0b00, 2);
+        b.put(0, 4);
+    }
+    // The end code: length symbol 15 with 255 extra = 519.
+    b.put(1, 1);
+    b.code(0b111_1111, 7);
+    b.put(255, 8);
+    b.out
+}
+
+#[test]
+fn the_implode_stream_builder_decodes_to_what_it_claims() {
+    // Control: the bomb below only counts if the stream really expands.
+    let stream = implode_bomb(3);
+    let sector = 1 + 3 * 518;
+    let a = archive(3, &one_sector(&stream));
+    let out = a.read_block(&block(&one_sector(&stream), sector as u32, flags::IMPLODE), None).unwrap();
+    assert_eq!(out, vec![0u8; sector]);
+}
+
+#[test]
+fn a_claimed_huge_file_reserves_no_huge_buffer() {
+    // 512 MiB sectors (the largest shift the reader accepts) and a 4 GiB file: an offset table of
+    // nine entries, each sector empty.
+    let table: Vec<u8> = (0..9).flat_map(|_| 36u32.to_le_bytes()).collect();
+    let a = archive(20, &table);
+    let (res, most) = peak(|| a.read_block(&block(&table, u32::MAX, flags::COMPRESS), None));
+    assert!(res.is_err());
+    assert!(most <= LIMIT, "reserved {most} bytes for a file of empty sectors");
+}
+
+#[test]
+fn a_claimed_huge_single_unit_file_reserves_no_huge_buffer() {
+    for mask in [0x01u8, 0x02, 0x08, 0x10, 0x40, 0x80, 0x41] {
+        let payload = [mask, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        let a = archive(3, &payload);
+        let (_, most) = peak(|| {
+            a.read_block(&block(&payload, u32::MAX, flags::COMPRESS | flags::SINGLE_UNIT), None)
+        });
+        assert!(most <= LIMIT, "mask {mask:#04x}: reserved {most} bytes for 13 bytes of data");
+    }
+}
+
+/// Reads a 64 KiB file (one sector) whose data decodes to many MiB, as a sectored and a single-unit
+/// file. Only data shorter than its sector counts as compressed, so each bomb stays under 64 KiB.
+fn assert_bomb_refused(what: &str, sector: &[u8], kind: u32) {
+    const FILE: u32 = 64 << 10;
+    assert!(sector.len() < FILE as usize, "{what}: the bomb is too big to count as compressed");
+    let sectored = one_sector(sector);
+    for (payload, flags) in [(sectored, kind), (sector.to_vec(), kind | flags::SINGLE_UNIT)] {
+        let a = archive(7, &payload);
+        let (res, most) = peak(|| a.read_block(&block(&payload, FILE, flags), None));
+        assert!(res.is_err(), "{what} (flags {flags:#x}): a sector that decodes past its size came through");
+        assert!(most <= LIMIT, "{what} (flags {flags:#x}): reserved {most} bytes for a {FILE}-byte file");
+    }
+}
+
+const BOMB: usize = 32 << 20;
+
+#[test]
+fn a_zlib_bomb_is_refused_without_decoding_it() {
+    let mut sector = vec![0x02];
+    sector.extend(zlib(&vec![0u8; BOMB]));
+    assert_bomb_refused("zlib", &sector, flags::COMPRESS);
+}
+
+#[test]
+fn a_bzip2_bomb_is_refused_without_decoding_it() {
+    let mut sector = vec![0x10];
+    sector.extend(bzip2(&vec![0u8; BOMB]));
+    assert_bomb_refused("bzip2", &sector, flags::COMPRESS);
+}
+
+#[test]
+fn a_pkware_bomb_is_refused_without_decoding_it() {
+    // About 11 MiB: PKWARE expands far less than zlib.
+    let stream = implode_bomb(21_000);
+    assert_bomb_refused("implode", &stream, flags::IMPLODE);
+    let mut sector = vec![0x08];
+    sector.extend(&stream);
+    assert_bomb_refused("pkware", &sector, flags::COMPRESS);
+}
