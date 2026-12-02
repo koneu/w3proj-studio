@@ -459,8 +459,10 @@ export function heightAt(t: Terrain, wx: number, wy: number): number {
   const fx = Math.min(Math.max((wx - t.offsetX) / 128, 0), t.width - 1.000001);
   const fy = Math.min(Math.max((wy - t.offsetY) / 128, 0), t.height - 1.000001);
   const x = Math.floor(fx), y = Math.floor(fy), u = fx - x, v = fy - y;
-  const c = (i: number, j: number) => t.corners[(y + j) * t.width + x + i].height + rampLift(t, x + i, y + j);
-  return (c(0, 0) * (1 - u) + c(1, 0) * u) * (1 - v) + (c(0, 1) * (1 - u) + c(1, 1) * u) * v;
+  const w = t.width, k = y * w + x, cs = t.corners;
+  const c00 = cs[k].height + rampLift(t, x, y), c10 = cs[k + 1].height + rampLift(t, x + 1, y);
+  const c01 = cs[k + w].height + rampLift(t, x, y + 1), c11 = cs[k + w + 1].height + rampLift(t, x + 1, y + 1);
+  return (c00 * (1 - u) + c10 * u) * (1 - v) + (c01 * (1 - u) + c11 * u) * v;
 }
 
 /** The water level a floating doodad (Doodads.slk `floats` 1: lily pads, seaweed, bubbles) stands on at a world position,
@@ -518,17 +520,22 @@ export function pickGroundOn(t: Terrain, ray: { origin: readonly number[]; dir: 
 /** Height of the water surface at a world position, as the terrain viewer draws it: a tile with water at a
  *  corner and above the ground at one, its dry corners at the wet ones' level, bilinear between. Null where
  *  no water is drawn, or where the ground there rises through the surface. Past the edge the nearest tile counts. */
-export function waterSurfaceAt(t: Terrain, wx: number, wy: number): number | null {
+export function waterSurfaceAt(t: Terrain, wx: number, wy: number, ground?: number): number | null {
   const fx = Math.min(Math.max((wx - t.offsetX) / 128, 0), t.width - 1.000001);
   const fy = Math.min(Math.max((wy - t.offsetY) / 128, 0), t.height - 1.000001);
   const x = Math.floor(fx), y = Math.floor(fy), u = fx - x, v = fy - y;
-  const cs = [t.corners[y * t.width + x], t.corners[y * t.width + x + 1], t.corners[(y + 1) * t.width + x], t.corners[(y + 1) * t.width + x + 1]];
-  const wet = cs.filter((c) => c.hasWater);
-  if (!wet.length || cs.every((c) => c.water <= c.height)) return null;
-  const level = Math.max(...wet.map((c) => c.water));
-  const [a, b, c, d] = cs.map((k) => (k.hasWater ? k.water : level));
+  // No allocations: the particles' scene asks this for every drop of the rain every frame.
+  const k = y * t.width + x, c0 = t.corners[k], c1 = t.corners[k + 1], c2 = t.corners[k + t.width], c3 = t.corners[k + t.width + 1];
+  if (!(c0.hasWater || c1.hasWater || c2.hasWater || c3.hasWater)) return null;
+  if (c0.water <= c0.height && c1.water <= c1.height && c2.water <= c2.height && c3.water <= c3.height) return null;
+  let level = -Infinity;
+  if (c0.hasWater) level = Math.max(level, c0.water);
+  if (c1.hasWater) level = Math.max(level, c1.water);
+  if (c2.hasWater) level = Math.max(level, c2.water);
+  if (c3.hasWater) level = Math.max(level, c3.water);
+  const a = c0.hasWater ? c0.water : level, b = c1.hasWater ? c1.water : level, c = c2.hasWater ? c2.water : level, d = c3.hasWater ? c3.water : level;
   const surface = (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
-  return surface > heightAt(t, wx, wy) ? surface : null;
+  return surface > (ground ?? heightAt(t, wx, wy)) ? surface : null;
 }
 
 /** Why `t` can't be saved as w3e version `to`, or null. 12 holds everything 11 does (its texture word is wider), so

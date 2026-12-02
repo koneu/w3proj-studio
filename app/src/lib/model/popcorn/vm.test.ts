@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mulberry32 } from "../../testhelpers/testutil";
 import { Asm, con, none, reg } from "./testasm";
-import { BIN, BIN2, OP, TYPE, UN, bitsToFloat, decode, floatToBits, lanes, run, swizzle, swizzleCode, type Host } from "./vm";
+import { BIN, BIN2, COMPILE_AFTER, OP, TYPE, UN, bitsToFloat, compile, decode, floatToBits, interpret, lanes, run, swizzle, swizzleCode, type Host, type Program } from "./vm";
 
 /** A host whose externals are plain arrays and whose one function sums its arguments' first lanes. */
 function host(externals: number[][]) {
@@ -252,4 +252,90 @@ test("a damaged script is decoded or refused, and what decodes runs", () => {
     ran++;
   }
   assert.ok(ran > 200 && refused > 200, `${ran} ran, ${refused} refused: the round needs both`);
+});
+
+/** The compiled form of a script does what the interpreter does, whatever the script: the same registers (bit for bit,
+ *  NaN and -0 included), the same stores and calls in the same order, the same throw. */
+function sameBothWays(prog: Program, what: string) {
+  const a = { ...prog, regs: prog.regs.slice(), compiled: undefined, runs: 0 }, b = { ...prog, regs: prog.regs.slice(), compiled: undefined, runs: 0 };
+  const externals = () => Array.from({ length: prog.externals }, () => [1.5, -2, 0, 4]);
+  const ea = host(externals()), eb = host(externals());
+  const fn = compile(b);
+  assert.ok(fn, `${what}: compiles`);
+  let ta = "", tb = "";
+  try { interpret(a, ea.h); } catch (e) { ta = String(e); }
+  try { fn!(b.regs, eb.h, b.K!); } catch (e) { tb = String(e); }
+  assert.equal(tb, ta, `${what}: throws`);
+  assert.deepEqual([...b.regs].map((v) => Object.is(v, -0) ? "-0" : String(v)), [...a.regs].map((v) => Object.is(v, -0) ? "-0" : String(v)), `${what}: registers`);
+  assert.deepEqual(eb.externals, ea.externals, `${what}: stores`);
+  assert.deepEqual(eb.calls, ea.calls, `${what}: calls`);
+}
+
+test("a compiled script does what the interpreter does: every operation, and damaged scripts", () => {
+  const a = new Asm();
+  const x = a.load(reg(0, TYPE.float3), 0), k = a.constant(TYPE.float3, 1, 2, 3), one = a.constant(TYPE.float, 3);
+  const sum = a.binary(BIN.add, reg(1, TYPE.float3), x, k);
+  for (const sub of [BIN.sub, BIN.mul, BIN.div, BIN.mod, BIN.lt, BIN.le, BIN.gt, BIN.ge, BIN.eq, BIN.ne, BIN.and, BIN.or]) a.store(a.binary(sub, reg(10 + sub, TYPE.float3), sum, one), 1);
+  a.store(a.binary(BIN.neg, reg(30, TYPE.float3), sum), 1);
+  a.store(a.binary(BIN.not, reg(31, TYPE.float3), sum), 1);
+  a.store(a.binary(BIN.div, reg(32, TYPE.int), a.load(reg(33, TYPE.int), 0), a.constant(TYPE.int, 0)), 1);
+  for (const sub of [UN.sqrt, UN.rsqrt, UN.exp, UN.rcp, UN.abs, UN.sign, UN.fract, UN.saturate, UN.sin, UN.expNeg, UN.isFinite]) a.store(a.unary(sub, reg(40 + sub, TYPE.float3), sum), 1);
+  a.store(a.unary(UN.sincos, reg(90, TYPE.float2), sum), 1);
+  a.store(a.unary(UN.all, reg(91), sum), 1);
+  for (const sub of [BIN2.pow, BIN2.min, BIN2.max]) a.store(a.binary2(sub, reg(100 + sub, TYPE.float3), sum, k), 1);
+  const dot = a.binary2(BIN2.dot, reg(2), sum, sum);
+  a.store(a.binary2(BIN2.cross, reg(3, TYPE.float3), sum, k), 1);
+  const len = a.unary(UN.sqrt, reg(4), dot);
+  const wide = a.swizzle(reg(5, TYPE.float3), len, [0, 0, -1]);
+  const pick = a.select(reg(6, TYPE.float3), sum, wide, a.binary(BIN.lt, reg(7, TYPE.bool), len, a.constant(TYPE.float, 4)));
+  a.store(a.lerp(reg(8, TYPE.float3), pick, x, wide), 1);
+  a.store(a.call(0, 2, reg(9, TYPE.float4), a.build(reg(10, TYPE.float4), pick, len), len), 3);
+  const good = a.bytes, pool = a.constants;
+  sameBothWays(decode(good, pool), "the script");
+  const rnd = mulberry32(11);
+  let same = 0;
+  for (let round = 0; round < 2000; round++) {
+    const code = good.slice();
+    for (let n = 1 + Math.floor(rnd() * 3); n > 0; n--) code[Math.floor(rnd() * code.length)] = Math.floor(rnd() * 256);
+    let prog;
+    try { prog = decode(code, pool); } catch { continue; }
+    sameBothWays(prog, `damaged script ${round}`);
+    same++;
+  }
+  assert.ok(same > 100, `${same} damaged scripts compared`);
+});
+
+test("run interprets a script until it has run often, then runs its compiled form: the same results", () => {
+  const a = new Asm();
+  a.store(a.binary(BIN.mul, reg(1), a.load(reg(0), 0), a.constant(TYPE.float, 3)), 1);
+  const prog = decode(a.bytes, a.constants);
+  for (let i = 0; i < COMPILE_AFTER + 10; i++) {
+    const env = host([[i], []]);
+    run(prog, env.h);
+    assert.deepEqual(env.externals[1], [i * 3], `run ${i}`);
+    assert.equal(typeof prog.compiled, i < COMPILE_AFTER ? "undefined" : "function", `run ${i}`);
+  }
+});
+
+test("a compiled script reads and writes a host's plain fields directly, and leaves the others to load and store", () => {
+  const a = new Asm();
+  a.store(a.binary(BIN.add, reg(2, TYPE.float2), a.load(reg(0, TYPE.float2), 0), a.load(reg(1, TYPE.float2), 1)), 2);
+  const prog = decode(a.bytes, a.constants);
+  for (let i = 0; i < COMPILE_AFTER + 5; i++) {
+    // External 0 is a plain field at lane 4 and 2 one at lane 8 (the same numbers as `other` has for them); 1 is not.
+    const f = new Float64Array([0, 0, 0, 0, 7 + i, 8, 0, 0, 0, 0, 0, 0]);
+    const other: number[][] = [[7 + i, 8], [100, 200], []];
+    const calls: number[] = [];
+    const h: Host = {
+      f,
+      fieldBase: (ext) => (ext === 0 ? 4 : ext === 2 ? 8 : -1),
+      load(ext, R, off, n) { calls.push(ext); for (let k = 0; k < n; k++) R[off + k] = other[ext][k] ?? 0; },
+      store(ext, R, off, n) { calls.push(-ext); other[ext] = Array.from(R.subarray(off, off + n)); },
+      call() { /* none */ },
+    };
+    run(prog, h);
+    const want = [107 + i, 208];
+    if (i < COMPILE_AFTER) assert.deepEqual([calls, other[2]], [[0, 1, -2], want], `run ${i}`);
+    else assert.deepEqual([calls, [...f.subarray(8, 10)]], [[1], want], `run ${i}`);
+  }
 });
