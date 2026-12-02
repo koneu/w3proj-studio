@@ -1065,6 +1065,20 @@ export function weDriveSteps(specs, { restart = false, sessionMaps = Infinity, m
  */
 export const SESSION_MAPS = 20;
 
+/** Studio restarts (after its page or session died) one run may spend before the rest of its specs are ERROR. */
+export const MAX_STUDIO_RESTARTS = 3;
+
+/**
+ * Whether an error of a page call says the page or WebDriver/DevTools session itself is gone (crashed, deleted, closed,
+ * the app ended), so that no later call on it can work. Read from the error's text, never from how long a call took:
+ * webdriver.mjs's "the app ended", cdp.mjs's closed connection, WebDriver's "session deleted because of page crash or
+ * hang", "invalid session id", "no such window", "chrome not reachable".
+ */
+export function pageGone(error) {
+  const m = String(error?.message ?? error ?? "");
+  return /session deleted|invalid session id|no such window|page crash|not reachable|the app ended|the connection to the page (is )?closed|no DevTools connection|target (window )?already closed|web view not found/i.test(m);
+}
+
 /** The key of a spec's World Editor process: specs share one (one editor) only with the same mode, dialogs the save
  *  answers and pinned prefs (each is an option of the whole we-drive process). */
 export const weGroupKey = (s) => JSON.stringify([s.we.mode, s.we.saveAccept, s.we.prefs ?? [], s.we.renderer ?? null, s.we.frameCap ?? null, s.we.nullAudio ?? false]);
