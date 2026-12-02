@@ -3,7 +3,7 @@
     "limit": 40,
     "name": "skin-fields-paste",
     "description": "Paste of objects whose names live in the Skin files (skin-fields.w3x, tests/fixtures/we-specs/make-skin-fields.mjs: H001 on Hpal with unam and upro in war3mapSkin.w3u and hit points in war3map.w3u, A001 on AHhb with anam in war3mapSkin.w3a, B001 on BHab with fnam and ftip in war3mapSkin.w3h; 2026-11-20): the Object Editor (F6) on Abilities, Units and Buffs/Effects, each custom object selected (End, Right), Edit > Copy, Edit > Paste, the Object ID dialog's default taken with Return. The editor keeps the copy's Skin fields in the Skin file (H000, A000, B000 there, their hit points and levels in the main file), as Studio's Ctrl+C, Ctrl+V. The editor's save makes every plain text of the Skin files a string of war3map.wts (TRIGSTR_003 on, in the order units, abilities, buffs; also unchanged ones, as its plain save of the input does), so the Skin files' values and war3map.wts are left out: where each field lands is the question",
-    "input": { "map": "${REPO}/target/skin-fields/skin-fields.w3x" },
+    "input": { "map": "${REPO}/target/skin-fields/skin-fields.w3x", "make": "make-skin-fields.mjs" },
     "we": {
       "mode": "sd",
       "steps": [
@@ -46,7 +46,7 @@
     "limit": 40,
     "name": "skin-fields-rename",
     "description": "A name renamed in the Object Editor where the Skin file holds it and war3map.w3u hides another (skin-fields-hidden.w3x of make-skin-fields.mjs: H001's unam 'Skin Hero' in war3mapSkin.w3u, 'Main Hero' in war3map.w3u; 2026-11-20): Units, H001 selected, the field list's End, a double-click on Text - Name (380,775), 'Edit Unit Value - String', Ctrl+A, 'Renamed Hero', Return. The editor writes the new name into war3mapSkin.w3u as TRIGSTR_003 (war3map.wts: '// Units: H001 (Renamed Hero), Name (Name)'; the proper name and the other kinds' texts become strings too, unchanged as they are) and drops 'Main Hero' from war3map.w3u, as Studio does (skin.ts: a changed field leaves the other file). Studio writes the typed text into war3mapSkin.w3u itself, and the unchanged proper name stays plain: the expected difference, by path",
-    "input": { "map": "${REPO}/target/skin-fields/skin-fields-hidden.w3x" },
+    "input": { "map": "${REPO}/target/skin-fields/skin-fields-hidden.w3x", "make": "make-skin-fields.mjs" },
     "we": {
       "mode": "sd",
       "steps": [
@@ -73,7 +73,7 @@
     "limit": 40,
     "name": "skin-fields-studio-resave",
     "description": "A Studio edit of a Skin field reopened in the editor (skin-fields-hidden.w3x; 2026-11-20): Studio renames H001 to 'Renamed Hero' and saves (war3mapSkin.w3u gets the text, 'Main Hero' leaves war3map.w3u), the editor opens Studio's map and saves it unchanged: every Skin field stays in the Skin file where Studio put it (the editor's values are its TRIGSTR_ strings, left out), the main files keep only the main fields",
-    "input": { "map": "${REPO}/target/skin-fields/skin-fields-hidden.w3x" },
+    "input": { "map": "${REPO}/target/skin-fields/skin-fields-hidden.w3x", "make": "make-skin-fields.mjs" },
     "we": { "mode": "sd", "from": "studio", "steps": [] },
     "studio": {
       "steps": [

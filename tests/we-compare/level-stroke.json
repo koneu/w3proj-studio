@@ -10,7 +10,7 @@
   {
     "name": "level-stroke-far-corner",
     "description": "bugs.md 'A Level click at 300,800 in the \"we\" view of lone-LCc0.w3x paints nothing in Studio': Level with Grass Cliff at size 3 at 300,800 types the stencil round corner 24,23 and takes the cave out. Studio's click there landed on its minimap in the view's lower left (the editor's view has none): we-compare-ui hides it and refuses a press something of Studio's covers (branch fix/level-stroke-we, 2026-11-23)",
-    "input": { "map": "${REPO}/target/specials-look/lone-LCc0.w3x" },
+    "input": { "map": "${REPO}/target/specials-look/lone-LCc0.w3x", "make": "make-specials-look.mjs" },
     "we": { "mode": "sd", "freshEditor": true, "saveAccept": ["Warning"], "steps": [["--key", "t"], ["--click", "1456,569"], ["--click", "1473,282"], ["--click", "1409,367"], ["--click", "300,800"], ["--sleep", "1500"]] },
     "studio": { "steps": [{ "terrain": true }, { "ui": [["tab", "Terrain"], ["view", "we"], ["tool", "Level:"], ["cliff", "Grass"], ["tool", "Level:"], ["size", 3], ["click", 300, 800]] }, { "sleep": 1000 }] },
     "compare": [{ "file": "war3map.doo", "as": "parsed" }, { "file": "war3map.w3e", "as": "w3e" }]

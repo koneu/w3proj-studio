@@ -1,17 +1,17 @@
 [
   {
     "name": "mp3-durations",
-    "description": "SetSoundDuration of mp3s (bugs.md 'SetSoundDuration of an mp3 with a Xing header'; branch we-batch-5, 2026-11-20): mp3-durations.w3x (tests/fixtures/we-specs/make-mp3-durations.mjs with the CSW_Tides_Of_Darkness project (unpacked from smoketest_maps/campaign/CSW_Tides_Of_Darkness.w3n): flat.w3x with the 867 mp3s the campaign's chapter scripts give a SetSoundDuration, imported at their paths, one sound each), the editor's save with an audio device (we-drive --null-audio) against Studio's script of the same map. The editor wrote the chapters' own values for all 867. Studio matches 813 since the MPEG-2 Xing rule (lib/audio/duration.ts: the Xing count at 1152 samples a frame; 774 before, the 39 MPEG-2 files with Xing at half the editor's value); the other 54 are counted files a frame (26 ms) or more off (fable.md's mp3 item), so the lines are compared as a set with those listed",
-    "input": { "map": "${REPO}/target/mp3-durations/mp3-durations.w3x" },
+    "description": "SetSoundDuration of mp3s (bugs.md 'SetSoundDuration of an mp3 with a Xing header'; branch we-batch-5, 2026-11-20): mp3-durations.w3x (tests/fixtures/we-specs/make-mp3-durations.mjs, which unpacks smoketest_maps/campaign/CSW_Tides_Of_Darkness.w3n itself: flat.w3x with the 867 mp3s the campaign's chapter scripts give a SetSoundDuration, imported at their paths, one sound each, its variable gg_snd_M plus 8 hex digits of the FNV-1a hash of its lower-cased path: named by path, so a different unpack never moves a name to another file; the first measurement, 2026-11-23, had 867 files numbered by list place and is not kept: today's unpack has 939, measured again 2026-12-02), the editor's save with an audio device (we-drive --null-audio) against Studio's script of the same map. The editor wrote the chapters' own values for all 939 (measured 2026-12-02). Studio matches 885 (the MPEG-2 Xing rule of lib/audio/duration.ts); the other 54 are counted files 26 to 1306 ms off (fable.md's mp3 item): 54 were off in the first measurement of 2026-11-23 too (867 files then, numbered by list place, so those numbers are not carried over), so the lines are compared as a set with those 54 variables listed",
+    "input": { "map": "${REPO}/target/mp3-durations/mp3-durations.w3x", "make": "make-mp3-durations.mjs" },
     "we": { "mode": "sd", "nullAudio": true, "steps": [] },
     "studio": { "settings": { "script.generateOnSave": true, "game.graphicsMode": "sd" }, "steps": [{ "command": "w3.script.generate", "args": { "quiet": true } }] },
     "compare": [
       { "file": "war3map.j", "as": "text-set", "lines": "^    call SetSoundDuration", "expect": "differs",
         "expectLines": {
-          "we": ["^    call SetSoundDuration\\( gg_snd_M(002|026|112|114|204|205|219|220|225|227|229|311|339|340|341|346|353|423|430|450|454|479|486|487|489|490|499|563|568|577|578|589|679|680|681|687|689|691|724|725|726|743|745|748|749|800|801|804|807|827|828|833|859|860), \\d+ \\)$"],
-          "studio": ["^    call SetSoundDuration\\( gg_snd_M(002|026|112|114|204|205|219|220|225|227|229|311|339|340|341|346|353|423|430|450|454|479|486|487|489|490|499|563|568|577|578|589|679|680|681|687|689|691|724|725|726|743|745|748|749|800|801|804|807|827|828|833|859|860), \\d+ \\)$"]
+          "we": ["^    call SetSoundDuration\\( gg_snd_M(09ed7b29|0e1baaf5|0e811532|0ed7b4aa|12c38eec|15edea9b|2d0ab2f2|338404dc|3a845d0f|418950b8|45948bcd|49932b79|4deb632e|5371e7fb|65dc65d2|6d229346|702967ea|73b6b6fd|781f47d1|7b71e36b|7d0d68d7|7f73f6b8|815fbeea|826d0b5f|82ee81b3|862e7d92|87876d08|87c9069a|89983f93|8d0450ef|98f5dac9|99a50318|9a984988|9af33509|9f57087b|a15e331e|ad4c4d7a|af5f1e6b|b53642e4|b9a8be46|c16f4fd3|cc55119f|d0e3f839|d4905335|d734e714|d881f29c|dc6e89e4|de6d9024|e342c1d9|e41557c9|e82b1357|f565edd6|fbb7993d|fd667e64), \\d+ \\)$"],
+          "studio": ["^    call SetSoundDuration\\( gg_snd_M(09ed7b29|0e1baaf5|0e811532|0ed7b4aa|12c38eec|15edea9b|2d0ab2f2|338404dc|3a845d0f|418950b8|45948bcd|49932b79|4deb632e|5371e7fb|65dc65d2|6d229346|702967ea|73b6b6fd|781f47d1|7b71e36b|7d0d68d7|7f73f6b8|815fbeea|826d0b5f|82ee81b3|862e7d92|87876d08|87c9069a|89983f93|8d0450ef|98f5dac9|99a50318|9a984988|9af33509|9f57087b|a15e331e|ad4c4d7a|af5f1e6b|b53642e4|b9a8be46|c16f4fd3|cc55119f|d0e3f839|d4905335|d734e714|d881f29c|dc6e89e4|de6d9024|e342c1d9|e41557c9|e82b1357|f565edd6|fbb7993d|fd667e64), \\d+ \\)$"]
         } }
     ],
-    "limit": 60
+    "limit": 1000
   }
 ]

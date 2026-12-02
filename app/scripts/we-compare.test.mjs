@@ -254,6 +254,9 @@ test("no spec under tests/we-compare reads openpoints, and every input map is in
   // e.g. the game's own): that generator has to name the file and its folder.
   const gens = readdirSync(resolve(root, "..", "fixtures", "we-specs")).filter((n) => /^make-.*\.mjs$/.test(n)).map((n) => readFileSync(resolve(root, "..", "fixtures", "we-specs", n), "utf8"));
   const generated = (map) => isGenerated(map, vars.REPO, gens);
+  // ... and the spec names that generator as input.make (the run makes the map itself: no hand-run step before it).
+  const genTexts = Object.fromEntries(readdirSync(resolve(root, "..", "fixtures", "we-specs")).filter((n) => /^make-.*\.mjs$/.test(n)).map((n) => [n, readFileSync(resolve(root, "..", "fixtures", "we-specs", n), "utf8")]));
+  const namesMake = (s) => s.input.make !== undefined && s.input.make in genTexts && core.generatorOf(s.input.map, vars.REPO, [{ name: s.input.make, text: genTexts[s.input.make] }]) !== null;
   // smoketest_maps/ is the user's own folder of real maps (read only, not in the repository): a spec may name one in
   // the main checkout's (${MAIN}), and only there.
   const userMaps = resolve(vars.MAIN, "smoketest_maps") + sep;
@@ -263,6 +266,7 @@ test("no spec under tests/we-compare reads openpoints, and every input map is in
     if (/openpoints/i.test(text)) out.push(`${f} mentions openpoints`);
     for (const s of parseSpecFile(text, f, vars, { differsWithoutPaths: core.readDiffersAllowlist(vars.REPO) })) {
       if (s.input.map && !resolve(s.input.map).startsWith(userMaps) && !existsSync(s.input.map) && !generated(s.input.map)) out.push(`${f}: ${s.name}: no input map at ${s.input.map}`);
+      if (s.input.map && !relative(join(vars.REPO, "target"), s.input.map).startsWith("..") && !namesMake(s)) out.push(`${f}: ${s.name}: ${s.input.map} is made under target/ but input.make names no generator that writes it`);
     }
     return out;
   };
@@ -274,7 +278,12 @@ test("no spec under tests/we-compare reads openpoints, and every input map is in
   assert.ok(problems(spec("${MAIN}/openpoints/x.w3x"), "c.json").some((p) => /openpoints/.test(p)));
   assert.deepEqual(problems(spec("${MAIN}/smoketest_maps/zz-nothing.w3x"), "c.json"), []);
   assert.equal(problems(spec("${REPO}/smoketest_maps_x/zz-nothing.w3x"), "c.json").length, 1);
-  assert.equal(problems(spec("${REPO}/target/smoketest_maps/zz-nothing.w3x"), "c.json").length, 1);
+  assert.ok(problems(spec("${REPO}/target/smoketest_maps/zz-nothing.w3x"), "c.json").some((p) => /no input map/.test(p)));
+  // A target/ input whose spec has no input.make is caught, one that names the generator is not (the control for namesMake).
+  const made = (make) => JSON.stringify([{ name: "control", description: "x", input: { map: "${REPO}/target/studio-paths/echo-plain.w3x", ...(make ? { make } : {}) }, we: { mode: "sd", steps: [] }, studio: { steps: [] }, compare: ["war3map.w3i"] }]);
+  assert.ok(problems(made(null), "c.json").some((p) => /input\.make names no generator/.test(p)));
+  assert.ok(problems(made("make-studio-paths.mjs"), "c.json").every((p) => !/input\.make names no generator/.test(p)));
+  assert.ok(problems(made("make-ford.mjs"), "c.json").some((p) => /input\.make names no generator/.test(p)));
   // Controls: a target/ input needs a generator that names it; anything outside target/ never counts as generated.
   const gen = ['// into <repo>/target/studio-paths/\n// echo-plain.w3x  unpack, pack\nconst out = join(repo, "target", "studio-paths");'];
   const repo = vars.REPO;
