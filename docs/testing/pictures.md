@@ -111,6 +111,23 @@ with doodads, custom doodad types and units added by the release CLI, the editor
   editor draws a cliff hollow exactly there, so the position fits; Studio's model shows as a hard-edged flat grass
   square with tan rock on it (bugs.md). Not compared: facing and height of other types. The editor's picture is
   dark on its left half there (outside the camera bounds), Studio's isn't.
+  Measured again (branch fix-special-floors, 2026-12-02, SD, app-drive `--camera we:-6208,-5376,1200 --compare-ready
+  game` against the editor's `we-sd.png` of that day; no new editor run): (1) the **ruined floors** (YCx3 at tile 12,42,
+  YCx7 at 13,24, YCx6 at 114,47; RuinedFloor2x2/4x2/4x4, a flat quad at z 0 over the whole footprint: cliff texture
+  slot 11 opaque, CrackedFloor blended over it with the second UV set) are drawn whole. They showed only in parts
+  because the ground was drawn at the floor's own height under it and won the depth test in most places (putting back
+  planCliffs' old cliff-tiles-only `hiddenTiles` brings exactly that picture back: one sliver of the crack patch on YCx7);
+  f3ae44cc (no ground on any tile of a special) fixed it, and 62bce5ca the black tiles of YCx7 past the playable edge
+  (it takes the ground's border shade now). Proof: specials.test.ts "a special on flat ground leaves its whole footprint
+  without ground" (fails with cliffs.ts of f3ae44cc~1), app-smoke specialDoodads (groundUnderSpecial,
+  borderShadeOfModels). (2) The slide there (a YCg: the patch that leaves the picture with the YCg taken out; its CollapsedWall overlay,
+  region 680,520,300,220): brightness
+  percentiles p10/p50/p90/p98 22/53/92/124 against the editor's 24/50/89/129, no longer lighter; plain ground beside it
+  (900,650,200,120) is the brighter one (p50 51 against 43). (3) The straight edge at the west side of that slide's
+  footprint (the model's cliff texture meeting the ground's tile) is in the editor's picture too: a step of 12 levels
+  there, 22 in Studio, where Studio's ground west of it is the brighter part (68 against 61), as the plain ground is.
+  The SD RuinedFloor4x2_0 itself has a gap one unit wide (vertices at x -1 and 0 on its tile line): a thin dark line
+  across the west half of YCx7 from above.
 
 - **Specials, Classic conversions, portal, bounds line, variable values** (branch we-misc-3, 2026-11-17, we-drive
   `--mode hd` (its default) and `sd` against app-drive with `--set game.graphicsMode='"sd"'` (Studio's default is HD);
