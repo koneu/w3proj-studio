@@ -399,20 +399,28 @@ export class ParticleRenderer {
         const cell = spriteCell(first ? e.headIntervals : e.headDecayIntervals, f);
         quad(out, pos, right, up, scale, scale, cell, cols, rows, c);
       }
-      if (tail) {
-        // A streak from the particle back along its velocity.
-        const back: Vec3 = [-vel[0] * e.tailLength, -vel[1] * e.tailLength, -vel[2] * e.tailLength];
-        const len = Math.hypot(...back) / 2;
-        if (len > 0) {
-          const centre: Vec3 = [pos[0] + back[0] / 2, pos[1] + back[1] / 2, pos[2] + back[2] / 2];
-          const along = norm(back);
-          const side = norm(cross(along, toEye));
-          const cell = spriteCell(first ? e.tailIntervals : e.tailDecayIntervals, f);
-          quad(out, centre, side, along, scale, len, cell, cols, rows, c);
-        }
-      }
+      if (tail) tailQuad(out, e, pos, vel, toEye, scale, spriteCell(first ? e.tailIntervals : e.tailDecayIntervals, f), c);
     }
   }
+}
+
+/** A particle's tail: a streak from the particle `pos` back along its velocity for `tailLength` seconds, facing the
+ *  eye (`toEye`: from the particle to the eye), as two triangles into `out` (9 floats a corner: position, uv, colour).
+ *  A model's emitter: `scale` to either side, its texture's v along the streak. A weather's (Weather.slk; weather.ts):
+ *  the texture's u along it from the particle (0) to the tail's end (1) and `scale` wide in all: its picture
+ *  (rainTail, 32 by 16) is the streak lying along u, bright at its head; drawn as the model's, Studio's classic rain
+ *  had 1.4 to 1.9 times the editor's streak widths and lengths on screen (we-drive SD, RLhr and RLlr, branch
+ *  fix-rain-grass, 2026-12-02; median width 1.12 against 1.27 px now, length 48 against 51). */
+export function tailQuad(out: number[], e: Pick<ParticleEmitter2, "node" | "tailLength" | "rows" | "columns">, pos: Vec3, vel: Vec3, toEye: Vec3, scale: number, cell: number, color: number[]) {
+  const cols = Math.max(1, e.columns), rows = Math.max(1, e.rows);
+  const back: Vec3 = [-vel[0] * e.tailLength, -vel[1] * e.tailLength, -vel[2] * e.tailLength];
+  const len = Math.hypot(...back) / 2;
+  if (!(len > 0)) return;
+  const centre: Vec3 = [pos[0] + back[0] / 2, pos[1] + back[1] / 2, pos[2] + back[2] / 2];
+  const along = norm(back);
+  const side = norm(cross(along, toEye));
+  if (e.node.kind === "weather") quad(out, centre, along, side, len, scale / 2, cell, cols, rows, color);
+  else quad(out, centre, side, along, scale, len, cell, cols, rows, color);
 }
 
 /** A ribbon as quads from its head (the emitter) back through its segments, newest first;

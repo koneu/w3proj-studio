@@ -831,9 +831,12 @@ export const CLIFF_FOOT = { classic: 40, hd: 17 };
  *  ("object": a tree on the corner line is shaded whole, a hay cart 32 inside lit; three tiles out a tree keeps 0.107,
  *  a hay cart 0.071, the HD ground 0.088). The shore's waves lie on the border's black water: black. */
 export function edgeMode(b: Pick<ObjectBatch, "group" | "followGround">, tone: Tone): EdgeShade["mode"] {
-  if (b.group === "cliffs" || b.followGround) return "pixel";
-  // The ground's foliage (HD only) as the doodads: not measured at the border, it fades there as the ground under it.
-  return (b.group === "doodads" || b.group === "foliage") && tone === 2 ? "object" : "tile";
+  // The ground's foliage (HD only) fades per pixel as the ground under it: the editor's clumps in the fade keep the
+  // ground's light there (checker map, `--look -3600,0,1200,270`, columns 870 to 900: green 69 on ground of 71), where
+  // "object"'s unspread shade at their origins left Studio's twice as bright as the ground (119 on 59; branch
+  // fix-rain-grass, 2026-12-02).
+  if (b.group === "cliffs" || b.group === "foliage" || b.followGround) return "pixel";
+  return b.group === "doodads" && tone === 2 ? "object" : "tile";
 }
 
 /** Which of the map's two lights a batch's models take (the unit light: the World Editor's for units; lighting.ts

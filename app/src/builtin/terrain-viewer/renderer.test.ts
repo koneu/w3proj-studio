@@ -37,6 +37,9 @@ test("past the playable map cliffs and specials shade as the ground, placed mode
   }
   assert.equal(edgeMode({ group: "doodads" }, 1), "tile", "SD doodads and trees");
   assert.equal(edgeMode({ group: "doodads" }, 2), "object", "HD doodads and trees");
+  // The ground's foliage (HD) fades as the ground per pixel: the World Editor's clumps in the border fade keep the
+  // ground's light (green 69 on 71), where shading each clump by its origin left them twice the ground's (119 on 59).
+  assert.equal(edgeMode({ group: "foliage" }, 2), "pixel", "HD foliage");
 });
 
 test("the map's two lights: units, doodads and trees by the unit light, the ground's own models by the terrain light", () => {
