@@ -5,6 +5,7 @@
 import { sample, type Clock, type Mat4, type Vec3 } from "../renderer";
 import type { Model, PopcornEmitter } from "../mdx";
 import type { PopcornEffect } from "./effect";
+import type { PopcornScene } from "./scene";
 import { PopcornSim, type SpriteBatch } from "./sim";
 
 /** The game's file of an emitter's effect: `….pkfx` is stored as `….pkb`. "" when the emitter names no file. */
@@ -54,6 +55,9 @@ export class PopcornInstance {
   }
 
   get count() { return this.states.reduce((n, s) => n + (s.sim?.count ?? 0), 0); }
+
+  /** What the effects' particles collide with (PopcornSim.scene). */
+  set scene(scene: PopcornScene | null) { for (const s of this.states) if (s.sim) s.sim.scene = scene; }
 
   /** Script failures of the effects (see PopcornSim.errors). */
   get errors(): string[] { return this.states.flatMap((s) => s.sim?.errors ?? []); }

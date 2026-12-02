@@ -1,12 +1,13 @@
 // One running PopcornFX effect: its layers' particles, spawned by events and moved by the effect's own scripts
 // (vm.ts), and the quads its renderers draw. See docs/formats/popcornfx.md for what was worked out and what is a
-// stand-in (turbulence, collisions, spatial layers, meshes).
+// stand-in (turbulence, shape collisions, spatial layers, meshes). `scene.intersect` asks the scene (scene.ts).
 //
 // The effect lives in PopcornFX's units: 1 is 100 of the game's (an aura's ring has a size of 0.55, gravity is
 // (0, 0, -10)). Positions go into the simulation divided by UNIT and come out multiplied by it.
 
 import type { Mat4, Vec3 } from "../renderer";
 import type { Curve, Layer, PopcornEffect, Renderer, Sampler, Script, Shape } from "./effect";
+import { intersectScene, NO_HIT, type PopcornScene } from "./scene";
 import { bitsToFloat, floatToBits, run, type Host } from "./vm";
 
 export const UNIT = 100;
@@ -41,7 +42,7 @@ const FN = [
   "rand", "vrand", "sample", "samplePosition", "effect.isRunning", "effect.age", "effect.position", "effect.axisUp", "effect.axisForward",
   "effect.axisSide", "self.kill", "hsv2rgb", "rgb2hsv", "generate", "duration", "trigger", "initPayload", "buildPayloadElement", "appendPayload",
   "kick", "extractPayloadElement", "xform", "scene.orientation_f_norm", "orientation_axisSide", "orientation_axisUp", "orientation_axisForward",
-  "rotate", "radians.rotate", "orientation_mult", "view.position", "view.distance", "noHit", "zero", "one", "infinite",
+  "rotate", "radians.rotate", "orientation_mult", "view.position", "view.distance", "scene.intersect", "noHit", "zero", "one", "infinite",
 ] as const;
 type Fn = (typeof FN)[number];
 interface FnLink { fn: Fn; obj: ExtLink | null; point: boolean; inverse: boolean; identity: boolean }
@@ -82,7 +83,7 @@ function link(layer: Layer, script: Script | null): Linked | null {
     if (type === "SpatialLayerType") return { ...base, fn: name === "closestF3" ? "infinite" : "zero" };
     if (name.startsWith("extractPayloadElement")) return { ...base, fn: "extractPayloadElement" };
     if (name === "generate" || name === "duration" || (FN as readonly string[]).includes(name)) return { ...base, fn: name as Fn };
-    if (name === "scene.intersect" || name === "intersect" || name === "project") return { ...base, fn: "noHit" };
+    if (name === "intersect" || name === "project") return { ...base, fn: "noHit" };
     if (name === "contains") return { ...base, fn: "one" };
     return base;
   });
@@ -189,6 +190,8 @@ export class PopcornSim implements Host {
   private elements: PayloadElement[] = [];
   /** Script failures seen (a script that throws stops its layer). */
   readonly errors: string[] = [];
+  /** The world the effect's particles collide with (`scene.intersect`); null: nothing to hit. */
+  scene: PopcornScene | null = null;
 
   constructor(readonly effect: PopcornEffect, private random: () => number = Math.random, private limit = MAX_PER_LAYER) {
     this.layers = effect.layers.map((def, index) => ({
@@ -394,7 +397,9 @@ export class PopcornSim implements Host {
         break;
       }
       case "duration": { const s = L.obj?.sampler; set([s?.kind === "events" ? Math.max(...s.times) : 0]); break; }
-      case "trigger": { const count = arg(0) !== 0 ? Math.max(0, Math.min(MAX_PER_EVENT, Math.floor(arg(1)))) : 0; set([0, 0, count]); break; }
+      // (condition, moment, ctx): one particle when the condition holds. The moment is where in the step it happens
+      // (1 its end; a collision passes how far through its move the particle hit), not a count.
+      case "trigger": set([0, 0, arg(0) !== 0 ? 1 : 0]); break;
       case "initPayload": {
         const g = vec(1, 3);
         this.payloads.push({ count: g[2], first: g[1] - g[2], elements: [] });
@@ -461,7 +466,15 @@ export class PopcornSim implements Host {
       }
       case "view.position": set(this.eye); break;
       case "view.distance": { const v = vec(0, 3); set([Math.hypot(v[0] - this.eye[0], v[1] - this.eye[1], v[2] - this.eye[2])]); break; }
-      case "noHit": set([0, 0, 0, Infinity]); break;
+      case "scene.intersect": {
+        // (start, direction, length, …) of the particle's move, in the world: (normal, distance) of the first hit.
+        const scene = this.scene;
+        if (!scene) { set([...NO_HIT]); break; }
+        const [x, y, z] = vec(0, 3), hit = intersectScene(scene, [x * UNIT, y * UNIT, z * UNIT], vec(1, 3), arg(2) * UNIT);
+        set([hit[0], hit[1], hit[2], hit[3] / UNIT]);
+        break;
+      }
+      case "noHit": set([...NO_HIT]); break;
       case "infinite": set([Infinity, Infinity, Infinity, Infinity]); break;
       case "one": set([1, 1, 1, 1]); break;
       default: set([]);
