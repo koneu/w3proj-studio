@@ -427,6 +427,7 @@ pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> E
         }
     }
 
+    let taken = raw_paths(named.values().filter(|n| !names::is_meta(n)));
     let mut files = BTreeMap::new();
     let mut unnamed = BTreeMap::new();
     for slot in archive.slots() {
@@ -456,7 +457,7 @@ pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> E
                 continue;
             }
         };
-        add_file(name, bytes, codecs, &mut files, &mut report);
+        add_file(name, bytes, codecs, &taken, &mut files, &mut report);
     }
 
     let prefix = archive.prefix();
@@ -473,9 +474,24 @@ pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> E
     finish(files, unnamed, report, prefix, settings, codecs, extra)
 }
 
+/// The project paths of the map files `names` as they are (raw), in lower case: a codec's output must not take one
+/// (`add_file`).
+fn raw_paths<'a>(names: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
+    names.map(|n| paths::to_project_path(n).to_ascii_lowercase()).collect()
+}
+
 /// One named file of a map into the project's files, through the first codec that reads it back
-/// to the same bytes (else raw).
-fn add_file(name: &str, bytes: Vec<u8>, codecs: &Registry, files: &mut BTreeMap<String, Vec<u8>>, report: &mut UnpackReport) {
+/// to the same bytes (else raw). `taken`: `raw_paths` of all the map's files; a codec whose project path is one of them
+/// (war3map.w3i's war3map.w3i.json when the map has a file of that name too, in any case) isn't used, so neither file
+/// overwrites the other.
+fn add_file(
+    name: &str,
+    bytes: Vec<u8>,
+    codecs: &Registry,
+    taken: &BTreeSet<String>,
+    files: &mut BTreeMap<String, Vec<u8>>,
+    report: &mut UnpackReport,
+) {
     let base_path = paths::to_project_path(name);
     if files.contains_key(&base_path) {
         return; // same file under another locale
@@ -490,6 +506,10 @@ fn add_file(name: &str, bytes: Vec<u8>, codecs: &Registry, files: &mut BTreeMap<
     };
     let mut stored = None;
     for codec in codecs.for_archive_name(name).filter(|c| c.unpacks()) {
+        if taken.contains(&format!("{base_path}{}", codec.suffix()).to_ascii_lowercase()) {
+            entry.note = Some(format!("{}: the map has a file of its own named like its output", codec.id()));
+            continue;
+        }
         match codec.decode_with_notes(name, &bytes) {
             Ok((decoded, info)) => match codec.encode(name, &decoded) {
                 Ok(re) if re == bytes => {
@@ -720,9 +740,10 @@ pub fn extract_dir(dir: &Path, codecs: &Registry) -> Result<Extracted> {
         }
     }
     found.sort();
+    let taken = raw_paths(found.iter().map(|(name, _)| name));
     for (name, path) in found {
         match fs::read(&path) {
-            Ok(bytes) => add_file(&name, bytes, codecs, &mut files, &mut report),
+            Ok(bytes) => add_file(&name, bytes, codecs, &taken, &mut files, &mut report),
             Err(e) => report.errors.push((name, e.to_string())),
         }
     }
@@ -2641,5 +2662,47 @@ mod tests {
         out.clear();
         split_terrain_round_trip(&odd, &codecs, "", &mut out);
         assert!(out.len() == 1 && out[0].contains("war3mapUnits.doo.json can't go into map/terrain/"), "{out:?}");
+    }
+
+    /// A map file named like another one's codec output (war3map.w3i.json beside war3map.w3i, in any case): both are
+    /// kept, the codec's file stays raw so their project paths differ, and the pack gives both back byte for byte.
+    /// Before, the one added second overwrote the first or was skipped as "the same file under another locale".
+    /// Control: war3map.w3i alone is still decoded.
+    #[test]
+    fn a_file_named_like_a_codec_output_keeps_both_files() {
+        let codecs = Registry::default();
+        let w3i = w3i_bytes(31, 6114);
+        let import = b"an import that happens to have this name".to_vec();
+        let check = |ex: &Extracted, json_name: &str| {
+            assert!(ex.files.contains_key("war3map.w3i"), "the w3i stays raw: {:?}", ex.files.keys().collect::<Vec<_>>());
+            assert_eq!(ex.files["war3map.w3i"], w3i);
+            assert_eq!(ex.files[json_name], import);
+            assert_eq!(ex.report.files.len(), 2, "one entry each: {:?}", ex.report.files);
+            let paths: BTreeSet<String> = ex.report.files.iter().map(|e| e.project_path.to_ascii_lowercase()).collect();
+            assert_eq!(paths.len(), 2, "two project paths: {paths:?}");
+            let packed = Archive::from_bytes(pack_extracted(ex, &codecs).unwrap()).unwrap();
+            assert_eq!(packed.read("war3map.w3i").unwrap(), w3i);
+            assert_eq!(packed.read(json_name).unwrap(), import);
+        };
+        for json_name in ["war3map.w3i.json", "WAR3MAP.W3I.JSON"] {
+            let mut b = ArchiveBuilder::new(WriteOptions::default());
+            b.add("war3map.w3i", w3i.clone());
+            b.add(json_name, import.clone());
+            let ex = extract_with(&Archive::from_bytes(b.write(b"").unwrap()).unwrap(), &codecs, &[]);
+            check(&ex, json_name);
+
+            let dir = std::env::temp_dir().join(format!("w3proj-codec-name-{}-{}", json_name.starts_with('W'), std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("war3map.w3i"), &w3i).unwrap();
+            fs::write(dir.join(json_name), &import).unwrap();
+            check(&extract_dir(&dir, &codecs).unwrap(), json_name);
+            let _ = fs::remove_dir_all(&dir);
+        }
+        // Control: alone, the w3i is decoded.
+        let mut b = ArchiveBuilder::new(WriteOptions::default());
+        b.add("war3map.w3i", w3i.clone());
+        let ex = extract_with(&Archive::from_bytes(b.write(b"").unwrap()).unwrap(), &codecs, &[]);
+        assert!(ex.files.contains_key("war3map.w3i.json") && !ex.files.contains_key("war3map.w3i"));
     }
 }
