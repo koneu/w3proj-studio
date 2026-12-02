@@ -24,6 +24,7 @@ import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID
 import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraMoveOf, campTintShown, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
+import { cameraGroundAt } from "../../lib/terrain/cameraground";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { textureCandidates } from "../../lib/model/texpath";
 import { levelFor } from "../../lib/model/gltexture";
@@ -4085,7 +4086,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           focus: () => keysToMap(),
           cycleRandomGroups,
-          lookAt: (x, y) => { renderer.target = [x, y, heightAt(terrain, x, y)]; redraw(); },
+          lookAt: (x, y) => { renderer.target = [x, y, cameraGroundAt(terrain, x, y)]; redraw(); },
           view: () => ({ target: [...renderer.target], yaw: renderer.yaw, pitch: renderer.pitch, distance: renderer.distance, fov: renderer.fov }),
           setFreeView: (on) => {
             if (on === !!freeView) return;
@@ -4264,7 +4265,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             // Close enough to see a camp, and all of what's shown when it's spread out.
             const span = Math.max(0, ...entries.map((p) => Math.hypot(p.position[0] - cx, p.position[1] - cy)));
             renderer.distance = Math.max(900, Math.min(renderer.distance, 1600, 900 + span * 2));
-            renderer.target = [cx, cy, heightAt(terrain, cx, cy)];
+            renderer.target = [cx, cy, cameraGroundAt(terrain, cx, cy)];
             selectEntries(entries.filter((p) => fileOf(p)));
             redraw();
             keysToMap();
@@ -4284,7 +4285,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           toolGroups.dropSourcesChanged.fire();
         }
         const look = (x: number, y: number, ref?: PlacedRef) => {
-          renderer.target = [x, y, heightAt(terrain, x, y)];
+          renderer.target = [x, y, cameraGroundAt(terrain, x, y)];
           // Normal selection (side panel, keys); no undo step, nothing dirty. Models may still be
           // loading: then it waits for the end of rebuildObjects.
           if (ref) { pendingSel = null; if (!trySelect(ref)) pendingSel = ref; }
@@ -4480,7 +4481,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const [x, y] = entries[i]?.position ?? [];
           if (Number.isFinite(x) && Number.isFinite(y)) {
             viewedEntry = entries[i];
-            renderer.target = [x, y, heightAt(terrain, x, y)];
+            renderer.target = [x, y, cameraGroundAt(terrain, x, y)];
             redraw();
             return null;
           }
@@ -4577,7 +4578,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (on.cameras) {
               late.push(camerasNow().then((cams) => {
                 if (!latest()) return;
-                renderer.setShapes("cameras", cameraMarkers(cams, (x, y) => heightAt(terrain, x, y)));
+                renderer.setShapes("cameras", cameraMarkers(cams, (x, y) => cameraGroundAt(terrain, x, y)));
                 redraw();
               }));
             }
@@ -4856,7 +4857,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const [wx, wy] = minimapFrame(terrain, minimapMargins, MINIMAP_SIZE).toWorld(px, py);
           const x = Math.max(terrain.offsetX, Math.min(terrain.offsetX + (terrain.width - 1) * 128, wx));
           const y = Math.max(terrain.offsetY, Math.min(terrain.offsetY + (terrain.height - 1) * 128, wy));
-          renderer.target = [x, y, heightAt(terrain, x, y)];
+          renderer.target = [x, y, cameraGroundAt(terrain, x, y)];
           redraw();
         });
         /** The panel's three toggles (settings terrain.minimap.*): neutral buildings and creep camp icons default on. */
