@@ -1,7 +1,7 @@
 [
   {
     "name": "v8-empty-skinids-matrix",
-    "description": "MatrixPCDefense_v4.3 (w3i v25 editorVersion 6059, empty 16-byte v8.11 war3mapUnits.doo): Studio opens terrain view and saves, adding all 9 start locations without skinId (skinIds: false); then the World Editor opens Studio's saved map (from: studio) and saves cleanly without crashing, with all 9 starts and ally masks matching Studio.",
+    "description": "MatrixPCDefense_v4.3 (w3i v25 editorVersion 6059, empty 16-byte v8.11 war3mapUnits.doo): Studio opens terrain view and saves, adding all 9 start locations, the units file written as version 13 with each start's type as its skin id, as the editor's save writes a pre-Reforged units file (units-v13-autumn-noskin, lib/terrain/unitsversion.ts; before that upgrade Studio kept version 8 without skin ids, which this eval checked until 2026-12-02); then the World Editor opens Studio's saved map (from: studio) and saves cleanly without crashing, with all 9 starts and ally masks matching Studio.",
     "input": {
       "map": "${REPO}/target/studio-paths/matrix.w3x",
       "make": "make-studio-paths.mjs"
@@ -20,7 +20,7 @@
           "terrain": true
         },
         {
-          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.units; i++) await new Promise((r) => setTimeout(r, 500)); await w3.commands.execute('workbench.save'); await w3Workbench.settled(); const doc = JSON.parse(await w3.workspace.readText('map/war3mapUnits.doo.json')); if (doc.skinIds !== false) throw new Error(`expected skinIds false, got ${doc.skinIds}`); const starts = doc.units.filter((u) => u.id === 'sloc'); if (starts.length !== 9) throw new Error(`expected 9 starts, got ${starts.length}`); if (starts.some((u) => 'skinId' in u)) throw new Error('pre-Reforged unit got skinId');"
+          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.units; i++) await new Promise((r) => setTimeout(r, 500)); await w3.commands.execute('workbench.save'); await w3Workbench.settled(); const doc = JSON.parse(await w3.workspace.readText('map/war3mapUnits.doo.json')); if (doc.version !== 13) throw new Error(`expected units version 13, got ${doc.version}`); const starts = doc.units.filter((u) => u.id === 'sloc'); if (starts.length !== 9) throw new Error(`expected 9 starts, got ${starts.length}`); if (starts.some((u) => u.skinId !== 'sloc')) throw new Error(`a start's skin id isn't sloc: ${starts.map((u) => u.skinId)}`);"
         },
         {
           "sleep": 1000
@@ -72,7 +72,7 @@
   },
   {
     "name": "v8-empty-skinids-crazyhero",
-    "description": "CrazyHeroSiegeAI_v2.0 (w3i v25 editorVersion 6059, empty 16-byte v8.11 war3mapUnits.doo): Studio opens terrain view and saves, adding all 9 start locations without skinId (skinIds: false); then the World Editor opens Studio's saved map (from: studio) and saves cleanly without crashing, with all 9 starts and ally masks matching Studio.",
+    "description": "CrazyHeroSiegeAI_v2.0 (w3i v25 editorVersion 6059, empty 16-byte v8.11 war3mapUnits.doo): Studio opens terrain view and saves, adding all 9 start locations, the units file written as version 13 with each start's type as its skin id, as the editor's save writes a pre-Reforged units file (units-v13-autumn-noskin, lib/terrain/unitsversion.ts; before that upgrade Studio kept version 8 without skin ids, which this eval checked until 2026-12-02); then the World Editor opens Studio's saved map (from: studio) and saves cleanly without crashing, with all 9 starts and ally masks matching Studio.",
     "input": {
       "map": "${REPO}/target/corpus-saves/zero-crazyherosiege.w3x",
       "make": "make-corpus-saves.mjs"
@@ -91,7 +91,7 @@
           "terrain": true
         },
         {
-          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.units; i++) await new Promise((r) => setTimeout(r, 500)); await w3.commands.execute('workbench.save'); await w3Workbench.settled(); const doc = JSON.parse(await w3.workspace.readText('map/war3mapUnits.doo.json')); if (doc.skinIds !== false) throw new Error(`expected skinIds false, got ${doc.skinIds}`); const starts = doc.units.filter((u) => u.id === 'sloc'); if (starts.length !== 9) throw new Error(`expected 9 starts, got ${starts.length}`); if (starts.some((u) => 'skinId' in u)) throw new Error('pre-Reforged unit got skinId');"
+          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.units; i++) await new Promise((r) => setTimeout(r, 500)); await w3.commands.execute('workbench.save'); await w3Workbench.settled(); const doc = JSON.parse(await w3.workspace.readText('map/war3mapUnits.doo.json')); if (doc.version !== 13) throw new Error(`expected units version 13, got ${doc.version}`); const starts = doc.units.filter((u) => u.id === 'sloc'); if (starts.length !== 9) throw new Error(`expected 9 starts, got ${starts.length}`); if (starts.some((u) => u.skinId !== 'sloc')) throw new Error(`a start's skin id isn't sloc: ${starts.map((u) => u.skinId)}`);"
         },
         {
           "sleep": 1000

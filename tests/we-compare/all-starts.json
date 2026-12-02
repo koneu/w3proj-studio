@@ -1,7 +1,7 @@
 [
   {
     "name": "all-starts-mixed",
-    "description": "No start location, six players of every controller (user 0 and 7, computer 1, neutral 2, rescuable 3, controller 0 for 5; make-melee-valid.mjs ns-mixed): the editor's save gives each one a start at a random valid place of the playable map (the w3i's start the drawn point, within 32 of it); Studio's the valid place nearest to the w3i's start (meleesave.ts newStartPlaces). Positions ignored (random); the users' ally masks (0 and 7 each other's High) compared; Studio's eval checks the starts: one per w3i player, on the 64 grid, squares inside the playable map and apart, the w3i's starts on them (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences",
+    "description": "No start location, six players of every controller (user 0 and 7, computer 1, neutral 2, rescuable 3, controller 0 for 5; make-melee-valid.mjs ns-mixed): the editor's save gives each one a start at a random valid place of the playable map (the w3i's start the drawn point, within 32 of it); Studio's the valid place nearest to the w3i's start (meleesave.ts newStartPlaces). Positions ignored (random); the users' ally masks (0 and 7 each other's High) compared; Studio's eval checks the starts: one per w3i player, on the 64 grid, squares inside the playable map and apart, the w3i's starts on them (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences. The added starts' creation numbers: the editor's 0 on (one past the highest), Studio's from the subterrain's id range (10000 on: the unpack splits the terrain, lib/terrain/creationids.ts allocateNumber); a start location has no gg_unit_ global, the numbers only have to be unique: expected (2026-12-02)",
     "input": {
       "map": "${REPO}/target/melee-valid/melee-valid-ns-mixed.w3x",
       "make": "make-melee-valid.mjs"
@@ -58,7 +58,8 @@
         "expect": "differs",
         "expectPaths": [
           "units[].hp",
-          "units[].mana"
+          "units[].mana",
+          "units[].editorId"
         ]
       }
     ],
@@ -66,7 +67,7 @@
   },
   {
     "name": "all-starts-partial",
-    "description": "Three players, only player 0 with a start location (ns-partial): the editor's save adds starts for players 1 (user) and 2 (computer) and keeps player 0's; positions ignored, ally masks compared (0 and 1 each other's High); Studio's eval as in all-starts-mixed (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences",
+    "description": "Three players, only player 0 with a start location (ns-partial): the editor's save adds starts for players 1 (user) and 2 (computer) and keeps player 0's; positions ignored, ally masks compared (0 and 1 each other's High); Studio's eval as in all-starts-mixed (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences. The added starts' creation numbers: the editor's 0 on (one past the highest), Studio's from the subterrain's id range (10000 on: the unpack splits the terrain, lib/terrain/creationids.ts allocateNumber); a start location has no gg_unit_ global, the numbers only have to be unique: expected (2026-12-02)",
     "input": {
       "map": "${REPO}/target/melee-valid/melee-valid-ns-partial.w3x",
       "make": "make-melee-valid.mjs"
@@ -123,7 +124,8 @@
         "expect": "differs",
         "expectPaths": [
           "units[].hp",
-          "units[].mana"
+          "units[].mana",
+          "units[].editorId"
         ]
       }
     ],
@@ -131,7 +133,7 @@
   },
   {
     "name": "all-starts-strip",
-    "description": "Four users, no start location, all of the map but a strip along the west edge under shallow water (ns-strip): every start in the strip, its square on buildable ground and apart from the others, in both; positions and the masks worked out from them ignored (random in the editor); Studio's eval as in all-starts-mixed (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences",
+    "description": "Four users, no start location, all of the map but a strip along the west edge under shallow water (ns-strip): every start in the strip, its square on buildable ground and apart from the others, in both; positions and the masks worked out from them ignored (random in the editor); Studio's eval as in all-starts-mixed (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences. The added starts' creation numbers: the editor's 0 on (one past the highest), Studio's from the subterrain's id range (10000 on: the unpack splits the terrain, lib/terrain/creationids.ts allocateNumber); a start location has no gg_unit_ global, the numbers only have to be unique: expected (2026-12-02)",
     "input": {
       "map": "${REPO}/target/melee-valid/melee-valid-ns-strip.w3x",
       "make": "make-melee-valid.mjs"
@@ -190,7 +192,8 @@
         "expect": "differs",
         "expectPaths": [
           "units[].hp",
-          "units[].mana"
+          "units[].mana",
+          "units[].editorId"
         ]
       }
     ],
@@ -198,7 +201,7 @@
   },
   {
     "name": "all-starts-mines",
-    "description": "Six users, no start location, 25 gold mines 1536 apart (ns-mines): every start at least 750 from every mine in both (18 of 18 editor starts in three saves; a random place would be in only a quarter of the map); positions and masks ignored; Studio's eval checks the 750 too (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences",
+    "description": "Six users, no start location, 25 gold mines 1536 apart (ns-mines): every start at least 750 from every mine in both (18 of 18 editor starts in three saves; a random place would be in only a quarter of the map); positions and masks ignored; Studio's eval checks the 750 too (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences. The added starts' creation numbers: the editor's 0 on (one past the highest), Studio's from the subterrain's id range (10000 on: the unpack splits the terrain, lib/terrain/creationids.ts allocateNumber); a start location has no gg_unit_ global, the numbers only have to be unique: expected (2026-12-02)",
     "input": {
       "map": "${REPO}/target/melee-valid/melee-valid-ns-mines.w3x",
       "make": "make-melee-valid.mjs"
@@ -257,7 +260,8 @@
         "expect": "differs",
         "expectPaths": [
           "units[].hp",
-          "units[].mana"
+          "units[].mana",
+          "units[].editorId"
         ]
       }
     ],
@@ -321,7 +325,7 @@
   },
   {
     "name": "all-starts-matrix",
-    "description": "MatrixPCDefense_v4.3 with echo's triggers (make-studio-paths.mjs matrix.w3x): no start location, eight users and computer player 11: all nine get one, in the editor at random (inside the playable map, not the camera bounds: -9024 against -8960 in one run), in Studio by newStartPlaces; positions and masks ignored. Ignored as in studio-paths-matrix-masks: scriptType, supportedModes, gameDataVersion and the enemy masks of the editor's newer w3i version (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences",
+    "description": "MatrixPCDefense_v4.3 with echo's triggers (make-studio-paths.mjs matrix.w3x): no start location, eight users and computer player 11: all nine get one, in the editor at random (inside the playable map, not the camera bounds: -9024 against -8960 in one run), in Studio by newStartPlaces; positions and masks ignored. Ignored as in studio-paths-matrix-masks: scriptType, supportedModes, gameDataVersion and the enemy masks of the editor's newer w3i version (branch all-starts) The editor counts the added starts as an edit (saves 1 to 2; Studio's save never counts) and writes hit points and mana 0 on them (its next save -1, which Studio's writes at once: owner.ts savedUnitValues): expected differences. The added starts' creation numbers: the editor's 0 on (one past the highest), Studio's from the subterrain's id range (10000 on: the unpack splits the terrain, lib/terrain/creationids.ts allocateNumber); a start location has no gg_unit_ global, the numbers only have to be unique: expected (2026-12-02)",
     "input": {
       "map": "${REPO}/target/studio-paths/matrix.w3x",
       "make": "make-studio-paths.mjs"
@@ -385,7 +389,8 @@
         "expect": "differs",
         "expectPaths": [
           "units[].hp",
-          "units[].mana"
+          "units[].mana",
+          "units[].editorId"
         ]
       }
     ],

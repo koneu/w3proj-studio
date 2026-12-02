@@ -1908,6 +1908,11 @@ fn pack_bytes_refs(
             Err(why) => warnings.push(why),
         }
     }
+    // A placement file of version 13 under a pre-Reforged editorVersion: the World Editor would crash
+    // on it (`skin_editor_version_w3i`). Before the ally priorities, which work from this w3i.
+    if let Some((key, raised)) = skin_editor_version_w3i(&encoded, codecs) {
+        encoded.insert(key, raised);
+    }
     // The ally priorities the World Editor's save works out (`allies`); a map whose masks already
     // match goes in byte for byte. The script stays as it is: when its priorities aren't those, it
     // was made from other start locations or players; only the app's generator makes it again (its
@@ -1944,6 +1949,45 @@ fn pack_bytes_refs(
     listed.extend(chapter_listed);
     let count = encoded.len();
     Ok((build_archive_with(&manifest, &prefix, encoded, attributes)?, count, own_refs))
+}
+
+/// The version of a placement file (`war3map.doo`, `war3mapUnits.doo`: "W3do", then a u32).
+fn placement_version(bytes: &[u8]) -> Option<u32> {
+    let head = bytes.get(..8)?;
+    (&head[..4] == b"W3do").then(|| u32::from_le_bytes([head[4], head[5], head[6], head[7]]))
+}
+
+/// The war3map.w3i (its archive name and bytes) with `editorVersion` raised to
+/// `REFORGED_SKIN_ID_EDITOR_VERSION`, when a `war3map.doo` or `war3mapUnits.doo` of version 13 (whose
+/// entries carry a skin id) goes into the map with a lower one; `None` when nothing changes, or the
+/// w3i can't be read back byte for byte (then it goes in as it is).
+///
+/// The World Editor reads those files' skin ids by the w3i's editorVersion: measured 2026-12-02 with
+/// we-drive on MatrixPCDefense_v4.3 (w3i version 25, editorVersion 6059) as Studio's terrain save
+/// writes it (both files upgraded to 13, as the editor's own save does: unitsversion.ts,
+/// dooversion.ts), the editor crashed opening it; with either file alone too; with editorVersion
+/// 6088 too, with 6089 it opened (tests/we-compare/v8-empty-skinids.json). The editor's own save writes
+/// its build (7003) there.
+fn skin_editor_version_w3i(encoded: &BTreeMap<String, Vec<u8>>, codecs: &Registry) -> Option<(String, Vec<u8>)> {
+    let skins = encoded.iter().any(|(k, v)| {
+        (k.eq_ignore_ascii_case("war3map.doo") || k.eq_ignore_ascii_case("war3mapUnits.doo"))
+            && placement_version(v).is_some_and(|version| version >= 13)
+    });
+    if !skins {
+        return None;
+    }
+    let (key, bytes) = encoded.iter().find(|(k, _)| k.eq_ignore_ascii_case("war3map.w3i"))?;
+    let def = allies::mapinfo_definition(codecs)?;
+    let mut value = crate::format::decode(def, bytes).ok()?.value;
+    if crate::format::encode(def, &value).ok()?.as_slice() != bytes.as_slice() {
+        return None;
+    }
+    let editor = value.get("editorVersion")?.as_u64()?;
+    if editor >= REFORGED_SKIN_ID_EDITOR_VERSION as u64 {
+        return None;
+    }
+    value["editorVersion"] = serde_json::Value::from(REFORGED_SKIN_ID_EDITOR_VERSION);
+    Some((key.clone(), crate::format::encode(def, &value).ok()?))
 }
 
 /// Whether a project's files (relative to `map/`) are a campaign's: it has campaign info.
@@ -2402,6 +2446,38 @@ mod tests {
         assert!(text.contains("hash_table_size = 1024"), "{text}");
         let back: ArchiveSettings = toml::from_str(&text).unwrap();
         assert_eq!(back.hash_table_size, Some(1024));
+    }
+
+    /// Packs a project unpacked from a map of these files and gives the packed w3i's editorVersion.
+    fn packed_editor_version(tag: &str, w3i: &[u8], units: &[u8], doodads: &[u8]) -> u64 {
+        let codecs = Registry::with_formats(&[]).unwrap();
+        let ex = extract_with(&make_archive(Some(w3i), units, doodads), &codecs, &[]);
+        let dir = std::env::temp_dir().join(format!("w3proj-skin-ed-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        write_files(&dir.join("p"), ex).unwrap();
+        let out = dir.join("out.w3x");
+        pack(&dir.join("p"), Some(&out), &codecs).unwrap();
+        let packed = Archive::from_bytes(fs::read(&out).unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let def = load_definitions(&[]).unwrap().into_iter().find(|d| d.name == "w3i").unwrap();
+        decode(&def, &packed.read("war3map.w3i").unwrap()).unwrap().value["editorVersion"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn pack_raises_a_pre_reforged_editor_version_under_version_13_placements() {
+        // Studio's terrain save upgrades both files to 13 (skin ids); the World Editor read them by the
+        // w3i's editorVersion 6059 and crashed (MatrixPCDefense_v4.3, 2026-12-02).
+        let mut v13 = empty_v8_doo(false);
+        v13[4..8].copy_from_slice(&13u32.to_le_bytes());
+        let v8 = empty_v8_doo(false);
+        let v8_doo = empty_v8_doo(true);
+        assert_eq!(packed_editor_version("units13", &w3i_bytes(25, 6059), &v13, &v8_doo), 6089);
+        assert_eq!(packed_editor_version("edge", &w3i_bytes(28, 6088), &v13, &v8_doo), 6089);
+        // Controls: version 8 files keep the w3i's version (their skin ids follow it), a Reforged one stays.
+        assert_eq!(packed_editor_version("v8", &w3i_bytes(25, 6059), &v8, &v8_doo), 6059);
+        assert_eq!(packed_editor_version("reforged", &w3i_bytes(31, 6114), &v13, &v8_doo), 6114);
+        assert_eq!(placement_version(b"W3d"), None, "a file too short to have a version");
+        assert_eq!(placement_version(b"XXXX\x0d\0\0\0"), None, "not a placement file");
     }
 
     #[test]

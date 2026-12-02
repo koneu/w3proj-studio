@@ -1009,9 +1009,22 @@ export function editorPrefs(mode, dayNight, keep = false) {
  * at its start: 11 in every farm's prefix through the spec runs; a run that closed the editor with the Campaign Editor
  * open left 75 (bit 64), after which every start reopened it, the close of answerKnown didn't shut it, and the specs'
  * --key went into it ("t" typed into the campaign's name: no terrain palette, nothing painted; branch we-recheck-onhold,
- * 2026-11-20). `--keep-prefs` leaves these as they are.
+ * 2026-11-20). "<Kind> Editor Divider Position" is where the Object Editor's tab splits its object tree from the field
+ * list: 180 (the editor's default) in every prefix through the spec runs; slot 0's had 976 for Abilities and Units on
+ * 2026-12-02, the field list started at x 1105, and the specs' clicks at x 380 (oe-typed-limits, skin-fields-rename)
+ * landed in the tree: the value dialog never opened. `--keep-prefs` leaves these as they are.
  */
-export const PINNED_PREFS = Object.freeze({ "Enforce Water Limits": "true", "Enforce Camera Boundaries": "1", "Reset Fixed Z When Moving Objects": "false", "Visible UI Elements": "11" });
+export const PINNED_PREFS = Object.freeze({
+  "Enforce Water Limits": "true", "Enforce Camera Boundaries": "1", "Reset Fixed Z When Moving Objects": "false", "Visible UI Elements": "11",
+  ...Object.fromEntries(["Ability", "Buff", "Destructable", "Doodad", "Item", "Unit", "Upgrade"].map((k) => [`${k} Editor Divider Position`, "180"])),
+});
+
+/**
+ * The [Object Editor] switch pinned the same way: File > Preferences' Allow negative values, which a spec sets with
+ * "prefs" (oe-typed-limits, paste-negative-reals; --pref, applied after these) and the editor then keeps: slot 0's
+ * prefix still had it on from negative-typed-allow-true on 2026-12-02. Off, as the specs without prefs were measured.
+ */
+export const PINNED_OBJECT_EDITOR_PREFS = Object.freeze({ "Allow Negative Values": "false" });
 
 /**
  * The [Minimap] toggle pinned the same way: the editor keeps the "Show Creep Camp Icon" box under the minimap as it
@@ -1032,7 +1045,9 @@ export function withEditorPrefs(text, mode, dayNight, keep = false) {
   // [Last Minimap Export] (File, Options as a bit set, Size, Smoothing) is the Export Minimap dialog as the last export left it:
   // the boxes --export-minimap clicks are measured from the dialog's defaults, which a fresh prefix has (an export with Include Creep
   // Camp Icons ticked left it ticked, the next run's click unticked it and exported no camps; branch feat/minimap-camps).
-  return keep ? misc : clearPrefs(clearPrefs(setPrefs(misc, "Minimap", PINNED_MINIMAP_PREFS), "Recent Documents"), "Last Minimap Export");
+  if (keep) return misc;
+  const pinned = setPrefs(setPrefs(misc, "Minimap", PINNED_MINIMAP_PREFS), "Object Editor", PINNED_OBJECT_EDITOR_PREFS);
+  return clearPrefs(clearPrefs(pinned, "Recent Documents"), "Last Minimap Export");
 }
 
 /** Removes every key of one section of an INI-like text (the section's head stays); every other line as it was. */

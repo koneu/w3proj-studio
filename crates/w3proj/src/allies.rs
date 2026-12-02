@@ -94,7 +94,7 @@ pub fn apply_ally_priorities(info: &mut Value) -> bool {
 }
 
 /// The map info definition among the registry's codecs.
-fn mapinfo_definition(codecs: &Registry) -> Option<&Definition> {
+pub(crate) fn mapinfo_definition(codecs: &Registry) -> Option<&Definition> {
     codecs
         .for_archive_name("war3map.w3i")
         .filter_map(|c| c.as_format())
