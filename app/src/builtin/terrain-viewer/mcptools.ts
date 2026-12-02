@@ -160,7 +160,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     const infoProblem = await mapDocProblem(w3, "war3map.w3i");
     if (infoProblem) throw new Error(infoLockText(infoProblem));
     const open = await openAreaTest(w3);
-    let before: Placed[] = [];
+    // The doodads before and after the edit: the shadows were last made for one of them when it is undone or redone.
+    let before: Placed[] = [], after: Placed[] = [];
     let starts: Awaited<ReturnType<typeof settlePlacedEdit>> | null = null;
     const name = key === "units" ? "war3mapUnits.doo" : "war3map.doo", path = jsonPathOf(w3, name);
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
@@ -202,7 +203,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         flagsAfter: async (info, placed) => (await savedMelee(meleeFiles(w3), info, placed)).flags }, placedSaveIo(open, read));
       const infoAfter = settled.infoText;
       starts = settled;
-      const files = [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: placedText(doc) }) }];
+      after = key === "doodads" ? structuredClone(list) : [];
+      const files =[{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: placedText(doc) }) }];
       if (infoAfter !== null) files.push({ path: infoPath, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path: infoPath, text: infoAfter }) });
       return files;
     }, async (undoing) => {
@@ -210,7 +212,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (!undoing && starts?.startsNotOpen.length) void w3.window.showWarning(startsNotOpenText(starts.startsNotOpen));
       if (!undoing && starts?.startsAdded.length) void w3.window.showInfo(startsAddedText(starts.startsAdded, starts.surroundingsRead));
       // Doodads block pathing and cast shadows. With no editor open the ground is the project's, as the rebuild finds it.
-      if (key === "doodads") return rebuildSoon(() => ({ doodads: before }));
+      // The rebuild starts from the doodads the shadows were made for: before the edit, or after it when it is undone.
+      if (key === "doodads") return rebuildSoon(() => ({ doodads: undoing ? after : before }));
       // Units are on the minimap (start locations, gold mines) and their file is one the record of the derived files
       // names, so `w3proj pack` takes the files for outdated until they are made again. The doodads stay as they are.
       // Doodads that can't be read: no rebuild, as it couldn't tell the shadows' change.

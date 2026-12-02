@@ -4969,6 +4969,31 @@ async function unitEditRederives(page, found) {
   }
 }
 
+/** A doodad an AI tool placed bakes its shadow into war3map.shd, and undo_last_edit takes the shadow out again: the
+ *  shadow map is as before the edit. Before, the undo's rebuild started from the doodads as before the edit, which is
+ *  what the file holds after the undo, so it saw no change and the shadow stayed. */
+async function doodadUndoShadows(page, found) {
+  const fail = (what) => found.push(`doodad undo shadows: ${what}`);
+  const k = await heightKit(page, "DoodadUndoShadow");
+  try {
+    await k.save();
+    await settled(page);
+    const shd = join(k.root, "map", "war3map.shd");
+    const was = hash(shd), count = k.doodads().length;
+    // Rib bones bake a shadow (shadow=1 in its skin).
+    await k.tool("place_objects", { objects: [{ id: "LOrb", x: 0, y: 0 }] });
+    if (k.doodads().length !== count + 1) return fail(`place_objects left ${k.doodads().length} doodads, ${count} before (control)`);
+    if (!(await soon(async () => hash(shd) !== was, 60000))) return fail("the placed doodad's shadow didn't reach war3map.shd (control)");
+    await settled(page);
+    await k.tool("undo_last_edit");
+    if (k.doodads().length !== count) return fail(`undo_last_edit left ${k.doodads().length} doodads, ${count} before the edit`);
+    if (!(await soon(async () => hash(shd) === was, 60000))) fail("war3map.shd keeps the undone doodad's shadow");
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The minimap panel's three toggles: Show Neutral Buildings (a gold mine's icon), Show Creep Camp icons (a camp of two
  *  creeps) and View Game Minimap (the stored picture, which has no units: a footman's dot goes). Each changes the picture,
  *  and switched back it is the same picture again (the control); the commands switch the settings. */
@@ -23581,6 +23606,7 @@ async function run() {
         doodadRulesEdit,
         doodadSnapOnLoad,
         doodadTilt,
+        doodadUndoShadows,
         drawCalls,
         dropChancesRefused,
         earlyPageErrors,
@@ -23955,6 +23981,7 @@ const CHECKS = [
   [objectEditorMultiLists, "object editor multi lists"],
   [hotExit, "hot exit"],
   [unitEditRederives, "unit edit rederives"],
+  [doodadUndoShadows, "doodad undo shadows"],
   [minimapPanelToggles, "minimap panel toggles"],
   [triggerCodeWarning, "trigger code warning"],
   [triggerValueLimits, "trigger value limits"],
