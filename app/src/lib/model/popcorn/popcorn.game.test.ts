@@ -235,3 +235,32 @@ test("the HD torch's model: its emitters name the effect, and run it", (ctx) => 
   const zs = inst.quads(EYE).flatMap((b) => b.quads.filter((_, i) => i % 9 === 2));
   assert.ok(pivotZ > 20 && Math.min(...zs) > pivotZ - 1.5 * UNIT, `pivot at ${pivotZ}, quads from ${Math.min(...zs)}`);
 });
+
+test("HD heavy rain: compiled scripts make the same particles as interpreted ones, and the rain's work is counted", (ctx) => {
+  const file = `${HD}Environment/Weather/RainHeavySplash.pkb`;
+  if (!effectOf(file)) return skipOrFail(ctx, WHY);
+  /** The rain over a hilly ground with water on part of it, 150 steps; `compile` false keeps every script interpreted. */
+  const rain = (compile: boolean) => {
+    const effect = effectOf(file)!;
+    const programs = effect.layers.flatMap((l) => [l.init, l.evolve]).filter((x) => !!x).map((x) => x!.program);
+    if (!compile) for (const p of programs) p.compiled = null;
+    const w = new PopcornWeather([effect], 768, mulberry32(5));
+    w.scene = terrainSceneOf(100);
+    let loads = 0;
+    const orig = PopcornSim.prototype.load;
+    PopcornSim.prototype.load = function (...a) { loads++; return orig.apply(this, a); };
+    try { for (let i = 0; i < 150; i++) w.step(1 / 30, null, 0, 0, 100, EYE); } finally { PopcornSim.prototype.load = orig; }
+    assert.deepEqual(w.errors, []);
+    return { w, loads, programs };
+  };
+  const a = rain(true), b = rain(false);
+  assert.ok(a.programs.some((p) => typeof p.compiled === "function"), "the heavy scripts are compiled");
+  assert.ok(b.programs.every((p) => p.compiled === null));
+  const parts = (w: PopcornWeather) => (w as unknown as { sims: { layers: { parts: { f: Float64Array }[] }[] }[] }).sims[0].layers.map((l) => l.parts.map((p) => [...p.f].map((v) => Object.is(v, -0) ? 0 : v)));
+  assert.ok(a.w.count > 500, `${a.w.count} particles`);
+  assert.deepEqual(parts(a.w), parts(b.w));
+  assert.deepEqual(a.w.quads(EYE), b.w.quads(EYE));
+  // The compiled scripts read the particle's fields themselves: the host is asked for the scene's and the clock's
+  // values only (the interpreter asks for every field). A bound on the work, not a time.
+  assert.ok(a.loads * 3 < b.loads, `${a.loads} loads compiled, ${b.loads} interpreted`);
+});

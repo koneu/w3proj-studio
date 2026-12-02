@@ -7,7 +7,7 @@
 
 import type { Mat4, Vec3 } from "../renderer";
 import type { Curve, Layer, PopcornEffect, Renderer, Sampler, Script, Shape } from "./effect";
-import { intersectScene, NO_HIT, type PopcornScene } from "./scene";
+import { intersectInto, NO_HIT, type PopcornScene } from "./scene";
 import { bitsToFloat, floatToBits, run, type Host } from "./vm";
 
 export const UNIT = 100;
@@ -31,8 +31,9 @@ interface Particle {
   serial: number;
 }
 
-interface PayloadElement { prev: number[]; cur: number[]; code: number }
-interface Payload { count: number; first: number; elements: (PayloadElement | undefined)[] }
+/** `kept`: a kick queued it, so it may not be reused (the payload and element pools below). */
+interface PayloadElement { prev: number[]; cur: number[]; code: number; kept: boolean }
+interface Payload { count: number; first: number; elements: (PayloadElement | undefined)[]; kept: boolean }
 interface Spawn { count: number; first: number; names: string[]; elements: (PayloadElement | undefined)[]; parent: Particle | null }
 
 const Ext = { field: 0, dt: 1, time: 2, attribute: 3, other: 4 } as const;
@@ -45,9 +46,13 @@ const FN = [
   "rotate", "radians.rotate", "orientation_mult", "view.position", "view.distance", "scene.intersect", "noHit", "zero", "one", "infinite",
 ] as const;
 type Fn = (typeof FN)[number];
-interface FnLink { fn: Fn; obj: ExtLink | null; point: boolean; inverse: boolean; identity: boolean }
+const F_rand = 0, F_vrand = 1, F_sample = 2, F_samplePosition = 3, F_effect_isRunning = 4, F_effect_age = 5, F_effect_position = 6, F_effect_axisUp = 7, F_effect_axisForward = 8, F_effect_axisSide = 9, F_self_kill = 10, F_hsv2rgb = 11, F_rgb2hsv = 12, F_generate = 13, F_duration = 14, F_trigger = 15, F_initPayload = 16, F_buildPayloadElement = 17, F_appendPayload = 18, F_kick = 19, F_extractPayloadElement = 20, F_xform = 21, F_scene_orientation_f_norm = 22, F_orientation_axisSide = 23, F_orientation_axisUp = 24, F_orientation_axisForward = 25, F_rotate = 26, F_radians_rotate = 27, F_orientation_mult = 28, F_view_position = 29, F_view_distance = 30, F_scene_intersect = 31, F_noHit = 32, F_zero = 33, F_one = 34, F_infinite = 35;
+/** The function's number (the order of FN). */
+const FN_CODE = new Map<string, number>(FN.map((n, i) => [n, i]));
 
-interface Linked { script: Script; ext: ExtLink[]; fns: FnLink[] }
+interface FnLink { fn: Fn; /** Its number, for the dispatch. */ code: number; obj: ExtLink | null; point: boolean; inverse: boolean; identity: boolean }
+
+interface Linked { script: Script; ext: ExtLink[]; fns: FnLink[]; /** FnLinks made for a call that names another external than the function's, by function and external. */ variants: Map<number, FnLink> }
 
 interface LayerState {
   def: Layer;
@@ -77,17 +82,17 @@ function link(layer: Layer, script: Script | null): Linked | null {
   });
   const fns: FnLink[] = script.functions.map(({ name, obj }) => {
     const o = obj >= 0 ? ext[obj] : null, type = obj >= 0 ? script.externals[obj].type : "";
-    const base: FnLink = { fn: "zero", obj: o, point: false, inverse: false, identity: false };
+    const base: FnLink = { fn: "zero", code: F_zero, obj: o, point: false, inverse: false, identity: false };
     const x = /^xform_(l2w|w2l|w2w)_([fd])_masked$/.exec(name);
-    if (x) return { ...base, fn: "xform", point: x[2] === "f", inverse: x[1] === "w2l", identity: x[1] === "w2w" };
-    if (type === "SpatialLayerType") return { ...base, fn: name === "closestF3" ? "infinite" : "zero" };
-    if (name.startsWith("extractPayloadElement")) return { ...base, fn: "extractPayloadElement" };
-    if (name === "generate" || name === "duration" || (FN as readonly string[]).includes(name)) return { ...base, fn: name as Fn };
-    if (name === "intersect" || name === "project") return { ...base, fn: "noHit" };
-    if (name === "contains") return { ...base, fn: "one" };
+    if (x) return { ...base, fn: "xform", code: F_xform, point: x[2] === "f", inverse: x[1] === "w2l", identity: x[1] === "w2w" };
+    if (type === "SpatialLayerType") return name === "closestF3" ? { ...base, fn: "infinite", code: F_infinite } : base;
+    if (name.startsWith("extractPayloadElement")) return { ...base, fn: "extractPayloadElement", code: F_extractPayloadElement };
+    if (name === "generate" || name === "duration" || (FN as readonly string[]).includes(name)) return { ...base, fn: name as Fn, code: FN_CODE.get(name)! };
+    if (name === "intersect" || name === "project") return { ...base, fn: "noHit", code: F_noHit };
+    if (name === "contains") return { ...base, fn: "one", code: F_one };
     return base;
   });
-  return { script, ext, fns };
+  return { script, ext, fns, variants: new Map() };
 }
 
 const quatToMat = (x: number, y: number, z: number, w: number): number[] => {
@@ -160,6 +165,26 @@ function hsv2rgb(h: number, s: number, v: number): number[] {
   const i = Math.floor(h), f = h - i, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
   return i === 0 ? [v, t, p] : i === 1 ? [q, v, p] : i === 2 ? [p, v, t] : i === 3 ? [p, q, v] : i === 4 ? [t, p, v] : [v, p, q];
 }
+/** hsv2rgb into `out[o..o+2]` (the arguments may be that very slot). */
+function hsv2rgbInto(out: Float64Array, o: number, h: number, s: number, v: number) {
+  h = (h - Math.floor(h)) * 6;
+  s = Math.min(1, Math.max(0, s));
+  const i = Math.floor(h), f = h - i, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+  switch (i) {
+    case 0: out[o] = v; out[o + 1] = t; out[o + 2] = p; break;
+    case 1: out[o] = q; out[o + 1] = v; out[o + 2] = p; break;
+    case 2: out[o] = p; out[o + 1] = v; out[o + 2] = t; break;
+    case 3: out[o] = p; out[o + 1] = q; out[o + 2] = v; break;
+    case 4: out[o] = t; out[o + 1] = p; out[o + 2] = v; break;
+    default: out[o] = v; out[o + 1] = p; out[o + 2] = q; break;
+  }
+}
+function rgb2hsvInto(out: Float64Array, o: number, r: number, g: number, b: number) {
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  let h = 0;
+  if (d > 0) h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  out[o] = h / 6; out[o + 1] = max > 0 ? d / max : 0; out[o + 2] = max;
+}
 function rgb2hsv(r: number, g: number, b: number): number[] {
   const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
   let h = 0;
@@ -186,8 +211,12 @@ export class PopcornSim implements Host {
   private part!: Particle;
   private linked!: Linked;
   private work = 0;
+  // The payloads and elements the script run now has built (the first `np` and `ne` of the pools, which a script run
+  // refills: most runs kick nothing, and a kicked one is replaced by a new object).
   private payloads: Payload[] = [];
   private elements: PayloadElement[] = [];
+  private np = 0;
+  private ne = 0;
   /** Script failures seen (a script that throws stops its layer). */
   readonly errors: string[] = [];
   /** The world the effect's particles collide with (`scene.intersect`); null: nothing to hit. */
@@ -253,7 +282,7 @@ export class PopcornSim implements Host {
     this.work += linked.script.program.instrs.length;
     if (this.work > MAX_WORK) return true;
     this.state = state; this.part = p; this.linked = linked;
-    this.payloads.length = 0; this.elements.length = 0;
+    this.np = 0; this.ne = 0;
     try {
       run(linked.script.program, this);
       return true;
@@ -285,23 +314,25 @@ export class PopcornSim implements Host {
     const def = state.def;
     if (def.broken) return;
     const count = Math.min(s.count, MAX_PER_EVENT);
+    // Where the event sent each of the layer's inputs (its elements' index), looked up once for all its particles.
+    const kinds = def.inputs, sentTo = kinds.map((name) => s.names.indexOf(name));
+    const posK = s.names.indexOf("Position"), oriK = s.names.indexOf("Orientation");
     for (let i = 0; i < count; i++) {
       if (state.parts.length >= this.limit) return;
       // How far through the step this one comes: the last of them at its end.
       const t = (i + 1) / count;
       const p: Particle = { f: new Float64Array(def.fields.length * 4), origin: s.parent?.origin ?? null, payload: [], dead: false, serial: state.serial++ };
-      const sent = (name: string): number[] | null => {
-        const k = s.names.indexOf(name), e = k >= 0 ? s.elements[k] : undefined;
-        if (!e) return null;
-        if (e.code >> 8 === 3) return [s.first + i];
-        return e.cur.map((c, j) => { const a = e.prev[j] ?? c; return a + (c - a) * t; });
-      };
-      p.payload = def.inputs.map((name) => sent(name) ?? (
-        name === "EmittedCount" ? [s.first + i]
-          : name === "LifeRatio" ? [s.parent && this.lifeOf(s.parent) || 0]
-            : name === "Size" ? [1] : name === "Color" ? [1, 1, 1, 1] : null));
-      const position = sent("Position"), orientation = sent("Orientation");
+      const payload = p.payload;
+      for (let j = 0; j < kinds.length; j++) {
+        const name = kinds[j];
+        payload.push(this.sent(s, sentTo[j], i, t) ?? (
+          name === "EmittedCount" ? [s.first + i]
+            : name === "LifeRatio" ? [s.parent && this.lifeOf(s.parent) || 0]
+              : name === "Size" ? [1] : name === "Color" ? [1, 1, 1, 1] : null));
+      }
+      const position = this.sent(s, posK, i, t);
       if (position && position.length >= 3) {
+        const orientation = this.sent(s, oriK, i, t);
         const r = orientation && orientation.length >= 4 ? quatToMat(orientation[0], orientation[1], orientation[2], orientation[3]) : p.origin?.r ?? [...this.turn];
         p.origin = { p: position.slice(0, 3), r };
       }
@@ -311,10 +342,26 @@ export class PopcornSim implements Host {
     }
   }
 
+  /** What the event `s` sent through its element `k` to its particle `i` (of `t` through the step): the element's
+   *  value between its two ends, or the particle's number; null: nothing. */
+  private sent(s: Spawn, k: number, i: number, t: number): number[] | null {
+    const e = k >= 0 ? s.elements[k] : undefined;
+    if (!e) return null;
+    if (e.code >> 8 === 3) return [s.first + i];
+    const { prev, cur } = e, out: number[] = [];
+    for (let j = 0; j < cur.length; j++) { const c = cur[j], a = prev[j] ?? c; out.push(a + (c - a) * t); }
+    return out;
+  }
+
+  private tmp4 = [0, 0, 0, 0];
+  private hit = [0, 0, 0, 0];
   private parentLife = new WeakMap<Particle, number>();
   private lifeOf(p: Particle): number { return this.parentLife.get(p) ?? 0; }
 
   // ---------------------------------------------------------------- Host
+
+  fieldBase(ext: number): number { const e = this.linked.ext[ext]; return e.kind === Ext.field ? e.index * 4 : -1; }
+  get f(): Float64Array { return this.part.f; }
 
   load(ext: number, R: Float64Array, off: number, n: number): void {
     const e = this.linked.ext[ext];
@@ -338,95 +385,159 @@ export class PopcornSim implements Host {
     for (let k = 0; k < n; k++) f[o + k] = R[off + k];
   }
 
+  // The call being run (see call): where its result goes and its arguments.
+  private cd = -1;
+  private cn = 0;
+  private cR: Float64Array = new Float64Array(0);
+  private cArgs: number[] = [];
+  private cArgN: number[] = [];
+  private put(v: number[]) { const R = this.cR, d = this.cd; if (d >= 0) for (let k = 0, n = this.cn; k < n; k++) R[d + k] = v[k] ?? 0; }
+  /** put([a]), put([a, b, c]) and put([a, b, c, e]) without the array. */
+  private put1(a: number) { const R = this.cR, d = this.cd; if (d >= 0) { R[d] = a; for (let k = 1, n = this.cn; k < n; k++) R[d + k] = 0; } }
+  private put3(a: number, b: number, c: number) {
+    const R = this.cR, d = this.cd, n = this.cn;
+    if (d < 0) return;
+    if (n > 0) R[d] = a;
+    if (n > 1) R[d + 1] = b;
+    if (n > 2) R[d + 2] = c;
+    for (let k = 3; k < n; k++) R[d + k] = 0;
+  }
+  private put4(a: number, b: number, c: number, e: number) {
+    const R = this.cR, d = this.cd, n = this.cn;
+    if (d < 0) return;
+    if (n > 0) R[d] = a;
+    if (n > 1) R[d + 1] = b;
+    if (n > 2) R[d + 2] = c;
+    if (n > 3) R[d + 3] = e;
+    for (let k = 4; k < n; k++) R[d + k] = 0;
+  }
+  private vec(i: number, len = this.cArgN[i] ?? 0): number[] { const o = this.cArgs[i], R = this.cR, out: number[] = []; for (let k = 0; k < len; k++) out.push(o >= 0 ? R[o + k] : 0); return out; }
+  /** vec(i) into `to` (no new array). */
+  private fillVec(to: number[], i: number) {
+    const o = this.cArgs[i], len = this.cArgN[i] ?? 0, R = this.cR;
+    to.length = len;
+    for (let k = 0; k < len; k++) to[k] = o >= 0 ? R[o + k] : 0;
+  }
+  private arg(i: number) { const o = this.cArgs[i]; return o >= 0 ? this.cR[o] : 0; }
+
   call(fn: number, obj: number, R: Float64Array, d: number, n: number, args: number[], argN: number[]): void {
     const F = this.linked.fns[fn], rnd = this.random;
     // The call names the external it works on (one `sample` serves every curve of a script).
-    const L = obj >= 0 && this.linked.ext[obj] !== F.obj ? { ...F, obj: this.linked.ext[obj] } : F;
-    const set = (v: number[]) => { if (d >= 0) for (let k = 0; k < n; k++) R[d + k] = v[k] ?? 0; };
-    const vec = (i: number, len = argN[i] ?? 0): number[] => { const o = args[i], out: number[] = []; for (let k = 0; k < len; k++) out.push(o >= 0 ? R[o + k] : 0); return out; };
-    const arg = (i: number) => (args[i] >= 0 ? R[args[i]] : 0);
+    let L = F;
+    if (obj >= 0 && this.linked.ext[obj] !== F.obj) {
+      const key = fn * 65536 + obj;
+      L = this.linked.variants.get(key) as FnLink;
+      if (!L) this.linked.variants.set(key, (L = { ...F, obj: this.linked.ext[obj] }));
+    }
+    this.cd = d; this.cn = n; this.cR = R; this.cArgs = args; this.cArgN = argN;
     const origin = this.part.origin;
     const at = origin ? origin.p : this.at, turn = origin ? origin.r : this.turn;
-    switch (L.fn) {
-      case "rand": for (let k = 0; k < n; k++) { const a = R[args[0] + (argN[0] > 1 ? k : 0)], b = R[args[1] + (argN[1] > 1 ? k : 0)]; if (d >= 0) R[d + k] = a + (b - a) * rnd(); } break;
-      case "vrand": {
+    switch (L.code) {
+      case F_rand: for (let k = 0; k < n; k++) { const a = R[args[0] + (argN[0] > 1 ? k : 0)], b = R[args[1] + (argN[1] > 1 ? k : 0)]; if (d >= 0) R[d + k] = a + (b - a) * rnd(); } break;
+      case F_vrand: {
         const z = rnd() * 2 - 1, a = rnd() * Math.PI * 2, s = Math.sqrt(1 - z * z);
-        const len = args.length >= 3 ? arg(0) + (arg(1) - arg(0)) * rnd() : 1;
-        set([Math.cos(a) * s * len, Math.sin(a) * s * len, z * len]);
+        const len = args.length >= 3 ? this.arg(0) + (this.arg(1) - this.arg(0)) * rnd() : 1;
+        this.put([Math.cos(a) * s * len, Math.sin(a) * s * len, z * len]);
         break;
       }
-      case "sample": {
+      case F_sample: {
         const s = L.obj?.sampler;
         if (s?.kind === "curve") {
-          if (d >= 0) { for (let k = s.dim; k < n; k++) R[d + k] = 0; const tmp = [0, 0, 0, 0]; sampleCurve(s, arg(0), tmp); for (let k = 0; k < n; k++) R[d + k] = tmp[k]; }
+          if (d >= 0) {
+            const tmp = this.tmp4;
+            tmp.fill(0);
+            sampleCurve(s, this.arg(0), tmp);
+            for (let k = 0; k < n; k++) R[d + k] = tmp[k];
+          }
         } else if (s?.kind === "turbulence") {
           // A stand-in for PopcornFX's turbulence field: a smooth field of the same reach and strength.
-          const [x, y, z] = vec(0, 3), q = 1 / s.scale;
+          const [x, y, z] = this.vec(0, 3), q = 1 / s.scale;
           const w = (a: number, b: number, c: number) => Math.sin(a * q * 1.7 + b * q * 2.3 + 1.3) * Math.cos(c * q * 1.9 + a * q * 0.7 + 0.5);
-          set([w(x, y, z) * s.strength, w(y, z, x) * s.strength, w(z, x, y) * s.strength]);
-        } else set([]);
+          this.put([w(x, y, z) * s.strength, w(y, z, x) * s.strength, w(z, x, y) * s.strength]);
+        } else this.put([]);
         break;
       }
-      case "samplePosition": { const s = L.obj?.sampler; set(s?.kind === "shape" ? sampleShape(s, rnd) : [0, 0, 0]); break; }
-      case "effect.isRunning": set([this.running ? 1 : 0]); break;
-      case "effect.age": set([this.age]); break;
-      case "effect.position": set(this.at); break;
-      case "effect.axisSide": set(this.turn.slice(0, 3)); break;
-      case "effect.axisForward": set(this.turn.slice(3, 6)); break;
-      case "effect.axisUp": set(this.turn.slice(6, 9)); break;
-      case "self.kill": if (arg(0) !== 0) this.part.dead = true; break;
-      case "hsv2rgb": { const v = vec(0, 4); set([...hsv2rgb(v[0], v[1], v[2]), v[3]]); break; }
-      case "rgb2hsv": { const v = vec(0, 4); set([...rgb2hsv(v[0], v[1], v[2]), v[3]]); break; }
-      case "generate": {
+      case F_samplePosition: { const s = L.obj?.sampler; this.put(s?.kind === "shape" ? sampleShape(s, rnd) : [0, 0, 0]); break; }
+      case F_effect_isRunning: this.put1(this.running ? 1 : 0); break;
+      case F_effect_age: this.put1(this.age); break;
+      case F_effect_position: this.put(this.at); break;
+      case F_effect_axisSide: this.put(this.turn.slice(0, 3)); break;
+      case F_effect_axisForward: this.put(this.turn.slice(3, 6)); break;
+      case F_effect_axisUp: this.put(this.turn.slice(6, 9)); break;
+      case F_self_kill: if (this.arg(0) !== 0) this.part.dead = true; break;
+      case F_hsv2rgb: {
+        const o = args[0];
+        if (o >= 0 && d >= 0 && n >= 4) { const w = R[o + 3]; hsv2rgbInto(R, d, R[o], R[o + 1], R[o + 2]); R[d + 3] = w; break; }
+        const v = this.vec(0, 4); this.put([...hsv2rgb(v[0], v[1], v[2]), v[3]]);
+        break;
+      }
+      case F_rgb2hsv: {
+        const o = args[0];
+        if (o >= 0 && d >= 0 && n >= 4) { const w = R[o + 3]; rgb2hsvInto(R, d, R[o], R[o + 1], R[o + 2]); R[d + 3] = w; break; }
+        const v = this.vec(0, 4); this.put([...rgb2hsv(v[0], v[1], v[2]), v[3]]);
+        break;
+      }
+      case F_generate: {
         if (L.obj) {
           // An event stream: (carry, previous age, age, …): the events whose time lies in [previous age, age).
-          const s = L.obj.sampler, prev = arg(1), now = arg(2);
+          const s = L.obj.sampler, prev = this.arg(1), now = this.arg(2);
           const times = s?.kind === "events" ? s.times : [0];
           const count = times.filter((t) => t >= prev && t < now).length;
-          set([R[args[0]], R[args[0] + 1] + count, count]);
+          this.put3(R[args[0]], R[args[0] + 1] + count, count);
           break;
         }
         // (carry, amount, per, …): `amount / per` more particles are due; the carry keeps the fraction (a float in
         // an int lane) and how many were made.
-        const per = arg(2);
-        let due = bitsToFloat(R[args[0]]) + (per > 0 ? arg(1) / per : arg(1));
+        const per = this.arg(2);
+        let due = bitsToFloat(R[args[0]]) + (per > 0 ? this.arg(1) / per : this.arg(1));
         if (!Number.isFinite(due) || due < 0) due = 0;
         const count = Math.min(MAX_PER_EVENT, Math.floor(due));
         due = Math.min(1, due - Math.floor(due));
-        set([floatToBits(due), R[args[0] + 1] + count, count]);
+        this.put3(floatToBits(due), R[args[0] + 1] + count, count);
         break;
       }
-      case "duration": { const s = L.obj?.sampler; set([s?.kind === "events" ? Math.max(...s.times) : 0]); break; }
+      case F_duration: { const s = L.obj?.sampler; this.put([s?.kind === "events" ? Math.max(...s.times) : 0]); break; }
       // (condition, moment, ctx): one particle when the condition holds. The moment is where in the step it happens
       // (1 its end; a collision passes how far through its move the particle hit), not a count.
-      case "trigger": set([0, 0, arg(0) !== 0 ? 1 : 0]); break;
-      case "initPayload": {
-        const g = vec(1, 3);
-        this.payloads.push({ count: g[2], first: g[1] - g[2], elements: [] });
-        set([this.payloads.length]);
+      case F_trigger: this.put3(0, 0, this.arg(0) !== 0 ? 1 : 0); break;
+      case F_initPayload: {
+        const R = this.cR, o = this.cArgs[1], g1 = o >= 0 ? R[o + 1] : 0, g2 = o >= 0 ? R[o + 2] : 0;
+        let pl = this.payloads[this.np];
+        if (!pl || pl.kept) this.payloads[this.np] = pl = { count: 0, first: 0, elements: [], kept: false };
+        pl.count = g2; pl.first = g1 - g2; pl.elements.length = 0;
+        this.np++;
+        this.put1(this.np);
         break;
       }
-      case "buildPayloadElement": this.elements.push({ prev: vec(1), cur: vec(2), code: arg(3) }); set([this.elements.length]); break;
-      case "appendPayload": {
-        const p = this.payloads[arg(0) - 1], e = this.elements[arg(2) - 1], index = arg(1);
+      case F_buildPayloadElement: {
+        let e = this.elements[this.ne];
+        if (!e || e.kept) this.elements[this.ne] = e = { prev: [], cur: [], code: 0, kept: false };
+        this.fillVec(e.prev, 1); this.fillVec(e.cur, 2);
+        e.code = this.arg(3);
+        this.ne++;
+        this.put1(this.ne);
+        break;
+      }
+      case F_appendPayload: {
+        const pi = this.arg(0) - 1, ei = this.arg(2) - 1, p = pi >= 0 && pi < this.np ? this.payloads[pi] : undefined, e = ei >= 0 && ei < this.ne ? this.elements[ei] : undefined, index = this.arg(1);
         if (p && e && index >= 0 && index < 64) p.elements[index] = e;
-        set([arg(0)]);
+        this.put1(this.arg(0));
         break;
       }
-      case "kick": {
-        const p = this.payloads[arg(0) - 1], out = L.obj ? this.state.def.outputs.get(L.obj.name) : undefined;
+      case F_kick: {
+        const pi = this.arg(0) - 1, p = pi >= 0 && pi < this.np ? this.payloads[pi] : undefined, out = L.obj ? this.state.def.outputs.get(L.obj.name) : undefined;
         if (!p || !out || !(p.count > 0)) break;
         if (this.state.life >= 0) this.parentLife.set(this.part, this.part.f[this.state.life * 4]);
         for (const t of out.targets) {
           const target = this.layers[t];
-          if (target && target.queue.length < 4096) target.queue.push({ count: p.count, first: p.first, names: out.payload, elements: p.elements, parent: this.part });
+          if (target && target.queue.length < 4096) { p.kept = true; for (const e of p.elements) if (e) e.kept = true; target.queue.push({ count: p.count, first: p.first, names: out.payload, elements: p.elements, parent: this.part }); }
         }
         break;
       }
-      case "extractPayloadElement": set(this.part.payload[arg(0)] ?? []); break;
-      case "xform": {
-        const v = vec(0, 3), mask = arg(1);
-        if (L.identity) { set(v); break; }
+      case F_extractPayloadElement: this.put(this.part.payload[this.arg(0)] ?? []); break;
+      case F_xform: {
+        const v = this.vec(0, 3), mask = this.arg(1);
+        if (L.identity) { this.put(v); break; }
         let [x, y, z] = v;
         if (L.inverse) {
           if (L.point && mask & 1) { x -= at[0]; y -= at[1]; z -= at[2]; }
@@ -437,47 +548,50 @@ export class PopcornSim implements Host {
           if (mask & 2) [x, y, z] = rot(turn, x, y, z);
           if (L.point && mask & 1) { x += at[0]; y += at[1]; z += at[2]; }
         }
-        set([x, y, z]);
+        this.put([x, y, z]);
         break;
       }
-      case "scene.orientation_f_norm": {
+      case F_scene_orientation_f_norm: {
         // The turn that takes "forward" (y) to the direction, by the shortest way.
-        const [x, y, z] = vec(0, 3), l = Math.hypot(x, y, z);
-        if (!(l > 1e-12)) { set([0, 0, 0, 1]); break; }
+        const o = this.cArgs[0], R = this.cR;
+        const x = o >= 0 ? R[o] : 0, y = o >= 0 ? R[o + 1] : 0, z = o >= 0 ? R[o + 2] : 0, l = Math.hypot(x, y, z);
+        if (!(l > 1e-12)) { this.put4(0, 0, 0, 1); break; }
         const dx = x / l, dy = y / l, dz = z / l;
-        if (dy < -0.999999) { set([0, 0, 1, 0]); break; }
-        const q = [dz, 0, -dx, 1 + dy], ql = Math.hypot(...q);
-        set(q.map((c) => c / ql));
+        if (dy < -0.999999) { this.put4(0, 0, 1, 0); break; }
+        const ql = Math.hypot(dz, 0, -dx, 1 + dy);
+        this.put4(dz / ql, 0 / ql, -dx / ql, (1 + dy) / ql);
         break;
       }
-      case "orientation_axisSide": set(quatRotate(vec(0, 4), [1, 0, 0])); break;
-      case "orientation_axisForward": set(quatRotate(vec(0, 4), [0, 1, 0])); break;
-      case "orientation_axisUp": set(quatRotate(vec(0, 4), [0, 0, 1])); break;
-      case "rotate": set(quatRotate(vec(1, 4), vec(0, 3))); break;
-      case "radians.rotate": {
-        const axis = vec(1, 3), l = Math.hypot(...axis) || 1, h = arg(2) / 2, s = Math.sin(h) / l;
-        set(quatRotate([axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(h)], vec(0, 3)));
+      case F_orientation_axisSide: this.put(quatRotate(this.vec(0, 4), [1, 0, 0])); break;
+      case F_orientation_axisForward: this.put(quatRotate(this.vec(0, 4), [0, 1, 0])); break;
+      case F_orientation_axisUp: this.put(quatRotate(this.vec(0, 4), [0, 0, 1])); break;
+      case F_rotate: this.put(quatRotate(this.vec(1, 4), this.vec(0, 3))); break;
+      case F_radians_rotate: {
+        const axis = this.vec(1, 3), l = Math.hypot(...axis) || 1, h = this.arg(2) / 2, s = Math.sin(h) / l;
+        this.put(quatRotate([axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(h)], this.vec(0, 3)));
         break;
       }
-      case "orientation_mult": {
-        const [ax, ay, az, aw] = vec(0, 4), [bx, by, bz, bw] = vec(1, 4);
-        set([aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]);
+      case F_orientation_mult: {
+        const [ax, ay, az, aw] = this.vec(0, 4), [bx, by, bz, bw] = this.vec(1, 4);
+        this.put([aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]);
         break;
       }
-      case "view.position": set(this.eye); break;
-      case "view.distance": { const v = vec(0, 3); set([Math.hypot(v[0] - this.eye[0], v[1] - this.eye[1], v[2] - this.eye[2])]); break; }
-      case "scene.intersect": {
+      case F_view_position: this.put(this.eye); break;
+      case F_view_distance: { const v = this.vec(0, 3); this.put1(Math.hypot(v[0] - this.eye[0], v[1] - this.eye[1], v[2] - this.eye[2])); break; }
+      case F_scene_intersect: {
         // (start, direction, length, …) of the particle's move, in the world: (normal, distance) of the first hit.
         const scene = this.scene;
-        if (!scene) { set([...NO_HIT]); break; }
-        const [x, y, z] = vec(0, 3), hit = intersectScene(scene, [x * UNIT, y * UNIT, z * UNIT], vec(1, 3), arg(2) * UNIT);
-        set([hit[0], hit[1], hit[2], hit[3] / UNIT]);
+        if (!scene) { this.put(NO_HIT as number[]); break; }
+        const R = this.cR, o = this.cArgs[0], v = this.cArgs[1], hit = this.hit;
+        intersectInto(scene, (o >= 0 ? R[o] : 0) * UNIT, (o >= 0 ? R[o + 1] : 0) * UNIT, (o >= 0 ? R[o + 2] : 0) * UNIT, v >= 0 ? R[v] : 0, v >= 0 ? R[v + 1] : 0, v >= 0 ? R[v + 2] : 0, this.arg(2) * UNIT, hit);
+        hit[3] /= UNIT;
+        this.put(hit);
         break;
       }
-      case "noHit": set([...NO_HIT]); break;
-      case "infinite": set([Infinity, Infinity, Infinity, Infinity]); break;
-      case "one": set([1, 1, 1, 1]); break;
-      default: set([]);
+      case F_noHit: this.put([...NO_HIT]); break;
+      case F_infinite: this.put([Infinity, Infinity, Infinity, Infinity]); break;
+      case F_one: this.put([1, 1, 1, 1]); break;
+      default: this.put([]);
     }
   }
 
@@ -505,74 +619,94 @@ export class PopcornSim implements Host {
 const cross = (a: number[], b: number[]): number[] => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const unit = (v: number[]): number[] => { const l = Math.hypot(v[0], v[1], v[2]); return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 0]; };
 
-/** Colour of a particle for a renderer: its field (HDR, kept below 8), white without one. "Additive without alpha"
- *  draws at full strength. */
-function colour(f: Float64Array, r: Renderer): number[] | null {
-  const o = r.color * 4;
-  const c = r.color >= 0 ? [f[o], f[o + 1], f[o + 2], f[o + 3]] : [1, 1, 1, 1];
+const COLOUR = [0, 0, 0, 0];
+/** Colour of a particle for a renderer into COLOUR: its field (HDR, kept below 8), white without one. "Additive without
+ *  alpha" draws at full strength. False when it isn't seen. */
+function colour(f: Float64Array, r: Renderer): boolean {
+  const o = r.color * 4, c = COLOUR;
+  if (r.color >= 0) { c[0] = f[o]; c[1] = f[o + 1]; c[2] = f[o + 2]; c[3] = f[o + 3]; } else { c[0] = c[1] = c[2] = c[3] = 1; }
   if (r.blend === 1) c[3] = 1;
   for (let k = 0; k < 4; k++) c[k] = Number.isFinite(c[k]) ? Math.min(8, Math.max(0, c[k])) : 0;
   c[3] = Math.min(1, c[3]);
-  return c[3] > 0 && c[0] + c[1] + c[2] > 0 ? c : null;
+  return c[3] > 0 && c[0] + c[1] + c[2] > 0;
 }
 
 function shown(f: Float64Array, r: Renderer): boolean {
   return r.enabled < 0 || f[r.enabled * 4] !== 0;
 }
 
+// Scratch of billboard: the quad's right and up vectors.
+let rx = 0, ry = 0, rz = 0, ux = 0, uy = 0, uz = 0;
+/** The unit vector of (x, y, z) into (ox, oy, oz) of the scratch above, `which` 0: right, 1: up; zero when too short. */
+function setUnit(which: number, x: number, y: number, z: number) {
+  const l = Math.hypot(x, y, z), k = l > 1e-9 ? 1 / l : 0;
+  if (which === 0) { rx = x * k; ry = y * k; rz = z * k; } else { ux = x * k; uy = y * k; uz = z * k; }
+}
+
 function billboard(out: number[], f: Float64Array, r: Renderer, eye: Vec3) {
   if (!shown(f, r)) return;
-  const c = colour(f, r);
-  if (!c) return;
+  if (!colour(f, r)) return;
+  const c = COLOUR, c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3];
   const po = r.position * 4;
-  const pos = [f[po] * UNIT, f[po + 1] * UNIT, f[po + 2] * UNIT];
+  const px = f[po] * UNIT, py = f[po + 1] * UNIT, pz = f[po + 2] * UNIT;
   let w = r.size >= 0 ? f[r.size * 4] : 1, h = w;
   if (r.size2 >= 0) { w = f[r.size2 * 4]; h = f[r.size2 * 4 + 1]; }
   w *= UNIT; h *= UNIT;
-  if (!pos.every(Number.isFinite) || !Number.isFinite(w) || !Number.isFinite(h) || (w === 0 && h === 0)) return;
-  const toEye = unit([eye[0] - pos[0], eye[1] - pos[1], eye[2] - pos[2]]);
-  let right: number[], up: number[];
-  const axis = r.axis >= 0 ? [f[r.axis * 4], f[r.axis * 4 + 1], f[r.axis * 4 + 2]] : [0, 0, 1];
+  if (!Number.isFinite(px + py + pz) || !Number.isFinite(w) || !Number.isFinite(h) || (w === 0 && h === 0)) return;
+  // The unit vector to the eye.
+  let ex = eye[0] - px, ey = eye[1] - py, ez = eye[2] - pz;
+  const el = Math.hypot(ex, ey, ez), ek = el > 1e-9 ? 1 / el : 0;
+  ex *= ek; ey *= ek; ez *= ek;
+  const ao = r.axis * 4, ax = r.axis >= 0 ? f[ao] : 0, ay = r.axis >= 0 ? f[ao + 1] : 0, az = r.axis >= 0 ? f[ao + 2] : 1;
   if (r.mode === 5) {
     // In the plane of its normal, "up" along its axis.
-    const normal = unit(r.normal >= 0 ? [f[r.normal * 4], f[r.normal * 4 + 1], f[r.normal * 4 + 2]] : [0, 0, 1]);
-    right = unit(cross(normal, axis));
-    if (!right[0] && !right[1] && !right[2]) right = unit(cross(normal, [1, 0, 0]));
-    up = cross(right, normal);
+    const no = r.normal * 4;
+    let nx = r.normal >= 0 ? f[no] : 0, ny = r.normal >= 0 ? f[no + 1] : 0, nz = r.normal >= 0 ? f[no + 2] : 1;
+    const nl = Math.hypot(nx, ny, nz), nk = nl > 1e-9 ? 1 / nl : 0;
+    nx *= nk; ny *= nk; nz *= nk;
+    setUnit(0, ny * az - nz * ay, nz * ax - nx * az, nx * ay - ny * ax);
+    if (!rx && !ry && !rz) setUnit(0, 0, nz, -ny);
+    ux = ry * nz - rz * ny; uy = rz * nx - rx * nz; uz = rx * ny - ry * nx;
   } else if (r.mode >= 2 && r.mode <= 4) {
     // Along its axis, turned toward the camera; its length is the axis's (plus the size at both ends for 3 and 4).
-    const len = Math.hypot(axis[0], axis[1], axis[2]) * UNIT;
-    up = unit(axis);
-    right = unit(cross(up, toEye));
+    const len = Math.hypot(ax, ay, az) * UNIT;
+    setUnit(1, ax, ay, az);
+    setUnit(0, uy * ez - uz * ey, uz * ex - ux * ez, ux * ey - uy * ex);
     h = len / 2 + (r.mode === 2 ? 0 : h);
     if (!(h > 0)) return;
   } else {
-    right = unit(cross([0, 0, 1], toEye));
-    if (!right[0] && !right[1] && !right[2]) right = [1, 0, 0];
-    up = unit(cross(toEye, right));
+    setUnit(0, -ey, ex, 0);
+    if (!rx && !ry && !rz) { rx = 1; ry = 0; rz = 0; }
+    setUnit(1, ey * rz - ez * ry, ez * rx - ex * rz, ex * ry - ey * rx);
   }
   // Turned in its plane (degrees), except those along an axis.
   const angle = r.rotation >= 0 && (r.mode < 2 || r.mode === 5) ? (f[r.rotation * 4] * Math.PI) / 180 : 0;
   if (angle && Number.isFinite(angle)) {
     const cs = Math.cos(angle), sn = Math.sin(angle);
-    [right, up] = [right.map((x, k) => x * cs + up[k] * sn), up.map((x, k) => x * cs - right[k] * sn)];
+    const nrx = rx * cs + ux * sn, nry = ry * cs + uy * sn, nrz = rz * cs + uz * sn;
+    const nux = ux * cs - rx * sn, nuy = uy * cs - ry * sn, nuz = uz * cs - rz * sn;
+    rx = nrx; ry = nry; rz = nrz; ux = nux; uy = nuy; uz = nuz;
   }
-  const [cols, rows] = r.atlas;
+  const cols = r.atlas[0], rows = r.atlas[1];
   let cell = r.textureId >= 0 ? Math.floor(f[r.textureId * 4]) : 0;
   cell = Number.isFinite(cell) ? ((cell % (cols * rows)) + cols * rows) % (cols * rows) : 0;
   const u0 = (cell % cols) / cols, v0 = Math.floor(cell / cols) / rows, u1 = u0 + 1 / cols, v1 = v0 + 1 / rows;
-  const corner = (sx: number, sy: number, u: number, v: number) => out.push(
-    pos[0] + right[0] * w * sx + up[0] * h * sy, pos[1] + right[1] * w * sx + up[1] * h * sy, pos[2] + right[2] * w * sx + up[2] * h * sy,
-    u, v, c[0], c[1], c[2], c[3]);
-  corner(-1, -1, u0, v1); corner(1, -1, u1, v1); corner(1, 1, u1, v0);
-  corner(-1, -1, u0, v1); corner(1, 1, u1, v0); corner(-1, 1, u0, v0);
+  const wx = rx * w, wy = ry * w, wz = rz * w, hx = ux * h, hy = uy * h, hz = uz * h;
+  // Corners (-1,-1), (1,-1), (1,1), (-1,1).
+  const ax0 = px - wx - hx, ay0 = py - wy - hy, az0 = pz - wz - hz;
+  const bx = px + wx - hx, by = py + wy - hy, bz = pz + wz - hz;
+  const cx = px + wx + hx, cy = py + wy + hy, cz = pz + wz + hz;
+  const dx = px - wx + hx, dy = py - wy + hy, dz = pz - wz + hz;
+  out.push(
+    ax0, ay0, az0, u0, v1, c0, c1, c2, c3, bx, by, bz, u1, v1, c0, c1, c2, c3, cx, cy, cz, u1, v0, c0, c1, c2, c3,
+    ax0, ay0, az0, u0, v1, c0, c1, c2, c3, cx, cy, cz, u1, v0, c0, c1, c2, c3, dx, dy, dz, u0, v0, c0, c1, c2, c3);
 }
 
 /** A ribbon through a layer's particles in the order they were made, as wide as their size, facing the camera. */
 function ribbon(out: number[], parts: Particle[], r: Renderer, eye: Vec3) {
   const points: { p: number[]; w: number; c: number[] }[] = [];
   for (const part of [...parts].sort((a, b) => a.serial - b.serial)) {
-    const f = part.f, c = shown(f, r) ? colour(f, r) : null;
+    const f = part.f, c = shown(f, r) && colour(f, r) ? [...COLOUR] : null;
     const po = r.position * 4, p = [f[po] * UNIT, f[po + 1] * UNIT, f[po + 2] * UNIT];
     const w = (r.size >= 0 ? f[r.size * 4] : 1) * UNIT;
     if (c && p.every(Number.isFinite) && Number.isFinite(w)) points.push({ p, w, c });
