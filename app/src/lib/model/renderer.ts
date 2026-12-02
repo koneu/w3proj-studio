@@ -940,6 +940,8 @@ export interface DrawOptions {
   mix?: [number, number, number, number];
   /** Draw over everything (no depth test), e.g. a preview that must stay visible. */
   onTop?: boolean;
+  /** Every layer unshaded (its texture's colour, no light), whatever its flags say: a sky, which the game draws so. */
+  unshaded?: boolean;
   /** Scene light (default: DEFAULT_LIGHT). */
   light?: SceneLight;
   /** How the lit colour becomes a pixel (tone.ts; default 0, colour × light). */
@@ -1554,7 +1556,7 @@ export class ModelGpu {
       }
 
       const sf = layer.shadingFlags;
-      gl.uniform1f(u.uUnshaded, sf & 0x1 ? 1 : 0);
+      gl.uniform1f(u.uUnshaded, sf & 0x1 || opts.unshaded ? 1 : 0);
       if (sf & 0x10) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); }
       if (sf & 0x40) gl.disable(gl.DEPTH_TEST); else gl.enable(gl.DEPTH_TEST);
       const rule = layerAlpha(mode);

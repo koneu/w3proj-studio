@@ -3,7 +3,11 @@
 // that depends on where the view looks (the editor's water is lighter towards the west and the south: its environment
 // map is bright there), scaled by the map's water settings (war3map.w3i: reflectivity, environment map reflectivity).
 //
-//   out = enc(through(p) · dec(bed) + own(p) · dec(deep) + reflect(d) · (k · sky(R) − dim · (through · bed + own · deep)))
+//   out = enc(through(p) · dec(bed) + own(p) · dec(deep) + reflect(d) · (k · sky(R) + green − dim · (through · bed + own · deep)))
+//
+// sky(R) the game's sky cube along R near the horizon, HD_SKY higher up (HD_CUBE_GAIN, HD_CUBE_TO_SKY; HD_SKY alone where
+// the cube isn't read), green the cube's green along R at
+// grazing views, in the green channel only (hdGraze; none without the cube).
 //
 // d the depth (world units, ground to surface), p the water's thickness along the camera's axis (hdWaterPath: the view's
 // path through it, d over the cosine of the view's angle from straight down, times the cosine of the view's angle from
@@ -42,9 +46,17 @@ export const HD_WATER_OWN = [0, 0.026, 0.061, 0.116, 0.171, 0.222, 0.272, 0.328,
  * (1 − the sine of the camera's angle below the horizon)). Through the same thickness the editor's angle of attack 304
  * shows more of the bed than its straight-down camera, in one session alike (48 deep: 0.42 of it where straight down
  * shows 0.36 at that thickness; 80 deep 0.124 against 0.098): as through 0.90 to 0.96 of the thickness. Fitted on
- * those two cameras only (a camera nearer the horizon is a guess).
+ * those two cameras only. A camera nearer the horizon counts no less than 304 does (HD_TILT_MOST).
  */
 export const HD_WATER_TILT = 0.38;
+/**
+ * The most the tilt counts (1 − the sine of the camera's angle below the horizon, at most this): the angle of attack
+ * 304's. Cameras flatter than that show no more of the bed (we-drive, HD, game view, branch feat-hd-water-sky,
+ * 2026-12-02: wt-L.w3x with the w3i's reflectivity 0, `--look center,1200,A,70,R` at 330 and 340 turned to the four
+ * sides): taken further, as before, the bed showed 10 to 30 % brighter than the editor's in the bottom half (red 121
+ * against 79 linear ×1000 at 340 looking south), and the pictures' mean difference at 330 and 340 was 0.2 to 2.4 higher.
+ */
+export const HD_TILT_MOST = 0.17;
 /** The flattest view the path is taken for (the cosine of its angle from straight down): a view along the surface
  *  would make the path endless. */
 export const HD_PATH_FLATTEST = 0.2;
@@ -186,7 +198,7 @@ export function hdWaterPath(depth: number, view: readonly number[], forward: rea
   const path = depth / Math.max(len > 0 ? -view[2] / len : 1, HD_PATH_FLATTEST);
   if (!(len > 0 && flen > 0)) return path;
   const along = (view[0] * forward[0] + view[1] * forward[1] + view[2] * forward[2]) / (len * flen);
-  return path * Math.max(along, HD_PATH_FLATTEST) * (1 - HD_WATER_TILT * (1 + forward[2] / flen));
+  return path * Math.max(along, HD_PATH_FLATTEST) * (1 - HD_WATER_TILT * Math.min(1 + forward[2] / flen, HD_TILT_MOST));
 }
 
 /** HD water at a depth (world units) seen along a path through it (world units, hdWaterPath; the depth itself
@@ -216,6 +228,66 @@ export function hdSky(r: readonly number[]): [number, number, number] {
   const [x, y, z] = skyDir(r);
   const f = [1, x, y, z, x * y, y * z, x * z, x * x - y * y, 3 * z * z - 1];
   return HD_SKY.map((c) => Math.max(0, c.reduce((a, v, i) => a + v * f[i], 0))) as [number, number, number];
+}
+
+/**
+ * The game's water sky cube (terrain-viewer groundart.ts HD_WATER_CUBE) as a lookup: its colour (linear light) along a
+ * direction of the cube's own axes (hdCubeDir). Where it is read, the water reflects it in place of HD_SKY.
+ */
+export type SkyCube = (dir: readonly number[]) => readonly [number, number, number];
+/** A direction R (z up) as the cube is looked up: the cube's y is up, so (x, z, −y) (hdwatercube.test.ts). */
+export const hdCubeDir = (r: readonly number[]): [number, number, number] => [r[0], r[2], -r[1]];
+/**
+ * How much of the cube the water reflects along R (linear light, red, green, blue; at the w3i's default reflectivity 10
+ * and environment map reflectivity 100, which scale it as they scale HD_SKY). The cube's second half, looked up
+ * along R as it is, without a share by the view's angle: the editor's reflection (its reflectivity 10 picture less its
+ * reflectivity 0 one, the same view; reflectivity 20 gives twice that) is grey and follows the cube's brightness near
+ * the horizon too (we-drive, HD, game view, branch feat-hd-water-sky, 2026-12-02, wt-L.w3x, `--look center,1200,340,70,R`,
+ * linear ×1000 at 6 to 17° below the horizon: looking west 69, south 40 to 72, east 12 to 19, north 5, where the cube's
+ * west is its brightest, its north darkest), and gets no stronger towards it (40 at 6°, 72 at 17° looking south). 0.105
+ * (the gain that fits HD_SKY's shape) made the pictures up to 3.1 levels further from the editor's than this.
+ */
+export const HD_CUBE_GAIN: readonly [number, number, number] = [0.09, 0.09, 0.0874];
+/**
+ * Where the reflection goes from the cube to HD_SKY: R's height (its z, unit) from which HD_SKY takes over, smoothly, to
+ * where it has it all. HD_SKY was fitted where the camera looks steeply (270 to 304) and fits the editor there better
+ * than the cube (304 looking west: mean difference 5.0 with HD_SKY above 0.7, 6.7 with the cube everywhere); near
+ * the horizon, which it doesn't reach (HD_SKY_LOWEST), the cube is better at every angle measured (330 and 340: 0.1 to
+ * 4.9 levels; straight down the cube alone was 1.7 better looking east, 0.2 north).
+ */
+export const HD_CUBE_TO_SKY: readonly [number, number] = [0.5, 0.7];
+
+/** HD_SKY's share of the reflection along a direction R of height `z` (unit): 0 to HD_CUBE_TO_SKY[0], 1 from [1]. */
+export function hdCubeToSky(z: number): number {
+  const t = Math.min(1, Math.max(0, (z - HD_CUBE_TO_SKY[0]) / (HD_CUBE_TO_SKY[1] - HD_CUBE_TO_SKY[0])));
+  return t * t * (3 - 2 * t);
+}
+/**
+ * Green the water adds at grazing views, by the cube's green along R, whatever the w3i's reflectivity says (it is there
+ * at reflectivity 0 too, red and blue untouched): share · (1 − cos)^power · cube green, cos the view's angle from straight
+ * down. The same pictures with reflectivity 0: deep Lordaeron water at 340 is 0, 87, 60 (linear ×1000) looking south
+ * where its own colour is 0, 30, 60, looking west 0, 114, 59, east 0, 48, 60, north 0, 36, 60 (the cube's green along R
+ * in that order), the excess falling from 55 at 8° below the horizon to 8 at 29° (looking south): share 0.24 and power
+ * 4.6 fit that fall; 0.2 the pictures, which the waves blur.
+ */
+export const HD_GRAZE = { share: 0.2, power: 4.6 } as const;
+
+/** HD_GRAZE's factor of the cube's green for a view (from the eye to the point; any length). */
+export function hdGraze(view: readonly number[]): number {
+  const len = Math.hypot(view[0], view[1], view[2]) || 1;
+  return HD_GRAZE.share * (1 - Math.min(1, Math.max(0, -view[2] / len))) ** HD_GRAZE.power;
+}
+
+/** What the water reflects along R and the green it adds at its view (both linear light, at the default settings):
+ *  where there is a cube, the cube's near the horizon and HD_SKY higher up (HD_CUBE_TO_SKY), and the cube's green;
+ *  else HD_SKY and no green (HD_SKY doesn't reach the horizon, where it is). */
+export function hdReflected(r: readonly number[], view: readonly number[], cube: SkyCube | null = null): { sky: [number, number, number]; green: number } {
+  const fitted = hdSky(r);
+  if (!cube) return { sky: fitted, green: 0 };
+  const len = Math.hypot(r[0], r[1], r[2]) || 1;
+  const c = cube(hdCubeDir([r[0] / len, r[1] / len, r[2] / len]));
+  const share = hdCubeToSky(r[2] / len);
+  return { sky: [0, 1, 2].map((i) => c[i] * HD_CUBE_GAIN[i] * (1 - share) + fitted[i] * share) as [number, number, number], green: hdGraze(view) * c[1] };
 }
 
 /**
@@ -292,19 +364,23 @@ export const encode = (l: number): number => { const c = Math.min(1, Math.max(0,
  * water settings; `shallow` the tileset's shallow colour where it has one (sRGB 0–1, hdWaterShallow; else the deep colour
  * all the way); `lean` where a wave is (the normal map's green away from its mean, both layers added: HD_WAVE_LIGHT;
  * 0 for flat water); `flatSky` the tileset's sky where it has one of its own (hdSkyFlat); `forward` the camera's axis
- * (any length; straight down when not given: hdWaterPath); `extra` the tileset's HD_DEPTH_EXTRA (hdDepthExtra). What
- * the water shader draws, without its shadows, edge and fog.
+ * (any length; straight down when not given: hdWaterPath); `extra` the tileset's HD_DEPTH_EXTRA (hdDepthExtra); `cube`
+ * the game's sky cube where it was read (hdReflected; HD_SKY without). What the water shader draws, without its shadows,
+ * edge and fog.
  */
-export function hdWaterPixel(bed: readonly number[], depth: number, deep: readonly number[], view: readonly number[], settings: HdReflectSettings & { waves?: number } = HD_WATER_DEFAULTS, shallow: readonly number[] = deep, lean = 0, flatSky: FlatSky | null = null, forward: readonly number[] = [0, 0, -1], extra = 0): [number, number, number] {
+export function hdWaterPixel(bed: readonly number[], depth: number, deep: readonly number[], view: readonly number[], settings: HdReflectSettings & { waves?: number } = HD_WATER_DEFAULTS, shallow: readonly number[] = deep, lean = 0, flatSky: FlatSky | null = null, forward: readonly number[] = [0, 0, -1], extra = 0, cube: SkyCube | null = null): [number, number, number] {
   const { through, own, reflect } = hdWaterAt(depth, hdWaterPath(hdTableDepth(depth, extra), view, forward));
   const [k, dim] = hdReflectScale(settings);
-  const sky = flatSky?.sky ?? hdSky([view[0], view[1], -view[2]]);
+  const seen = hdReflected([view[0], view[1], -view[2]], view, cube);
+  const sky = flatSky?.sky ?? seen.sky;
+  // The grazing green: not on a tileset with a sky of its own (not measured there).
+  const green = flatSky ? 0 : seen.green;
   const wave = hdWaveLight({ waves: settings.waves ?? HD_WATER_DEFAULTS.waves }).map((v) => v * (flatSky?.waves ?? 1));
   const share = hdShallowAt(depth);
   return [0, 1, 2].map((i) => {
     const colour = decode(deep[i] * 255) + (decode(shallow[i] * 255) - decode(deep[i] * 255)) * share;
     const under = through * decode(bed[i]) + own * colour;
-    return encode(under + reflect * (k * (sky[i] + wave[i] * lean) - dim * under));
+    return encode(under + reflect * (k * (sky[i] + wave[i] * lean) + (i === 1 ? green : 0) - dim * under));
   }) as [number, number, number];
 }
 
@@ -322,12 +398,16 @@ float ${name}(float t[${k.length}], float d) {
 }`;
 
 /** GLSL of the above: hdWaterPath, hdWaterAt (as vec3 through, own, reflect), hdShallowAt, hdTableDepth, hdSky,
- *  hdWaveLean, srgbDec, srgbEnc. */
+ *  hdGraze, HD_CUBE_GAIN, hdCubeToSky, hdWaveLean, srgbDec, srgbEnc. */
 export const HD_WATER_GLSL = `${tableGlsl("hdTable", "HD_DEPTHS", HD_WATER_DEPTHS)}${tableGlsl("hdPathTable", "HD_PATHS", HD_WATER_PATHS)}${tableGlsl("hdShallowTable", "HD_SHALLOW_DEPTHS", HD_SHALLOW_DEPTHS)}
 // view: unit, from the eye to the point; forward: unit, the camera's axis.
 float hdWaterPath(float d, vec3 view, vec3 forward) {
-  return d / max(-view.z, ${f(HD_PATH_FLATTEST)}) * max(dot(view, forward), ${f(HD_PATH_FLATTEST)}) * (1.0 - ${f(HD_WATER_TILT)} * (1.0 + forward.z));
+  return d / max(-view.z, ${f(HD_PATH_FLATTEST)}) * max(dot(view, forward), ${f(HD_PATH_FLATTEST)}) * (1.0 - ${f(HD_WATER_TILT)} * min(1.0 + forward.z, ${f(HD_TILT_MOST)}));
 }
+// view: unit, from the eye to the point.
+float hdGraze(vec3 view) { return ${f(HD_GRAZE.share)} * pow(1.0 - clamp(-view.z, 0.0, 1.0), ${f(HD_GRAZE.power)}); }
+const vec3 HD_CUBE_GAIN = vec3(${HD_CUBE_GAIN.map(f).join(", ")});
+float hdCubeToSky(float z) { return smoothstep(${f(HD_CUBE_TO_SKY[0])}, ${f(HD_CUBE_TO_SKY[1])}, z); }
 vec3 hdWaterAt(float d, float p) {
   return vec3(hdPathTable(${arr(HD_WATER_THROUGH)}, p), hdPathTable(${arr(HD_WATER_OWN)}, p), hdTable(${arr(HD_REFLECT_DEPTH)}, d));
 }

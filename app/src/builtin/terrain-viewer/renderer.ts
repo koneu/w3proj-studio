@@ -235,6 +235,8 @@ uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampSh
 // uDepthExtra: how much deeper the tileset's water hides the bed than it is (hdwater.ts HD_DEPTH_EXTRA, hdTableDepth).
 uniform vec3 uHdWater; uniform vec3 uHdShallow; uniform sampler2D uBed; uniform vec2 uReflect; uniform vec4 uSkyFlat; uniform float uDepthExtra;
 uniform sampler2D uWave; uniform highp vec2 uWaveSize; uniform highp vec4 uWaveShift; uniform vec2 uWaveMean; uniform vec3 uWaveLight;
+// The game's sky cube the water mirrors (setWaterCube), uCubeOn 1 where it was read.
+uniform samplerCube uSkyCube; uniform float uCubeOn;
 // HD: the depth picture of the models under the water (uSceneOn 1; drawWaterDepth), at the view's size (uViewSize), from
 // the eye uEye looking along uForward with the projection's near and far planes (uNearFar).
 uniform highp sampler2D uScene; uniform float uSceneOn; uniform highp vec2 uViewSize;
@@ -268,7 +270,7 @@ void main() {
   if (uTone > 1.5) {
     // The bed, the deep colour and the sky's reflection by the depth and the water's thickness along the camera's axis
     // (hdWaterAt, hdWaterPath), the depth being that of the water in front of what's behind (seenDepth); the sky along the
-    // view reflected on the flat surface (hdSky).
+    // view reflected on the flat surface (the cube, or hdSky).
     float depth = seenDepth(vDepth * 128.0) * t.a;
     // In high precision: the squares of world distances overflow medium precision (16-bit floats on some drivers).
     highp vec3 view = normalize(vWorld - uEye);
@@ -281,7 +283,15 @@ void main() {
     // A tileset with a sky of its own reflects it alike in every direction, with weaker waves (hdwater.ts HD_SKY_FLAT:
     // uSkyFlat.w the waves' share, 0 for the others).
     bool flatSky = uSkyFlat.w > 0.0;
-    vec3 sky = ((flatSky ? uSkyFlat.rgb : hdSky(vec3(view.xy, -view.z))) + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x;
+    // The others reflect the game's sky cube along the mirrored view near the horizon and the fitted sky higher up
+    // (uCubeOn 1; hdwater.ts HD_CUBE_GAIN, hdCubeDir, HD_CUBE_TO_SKY), else the fitted sky alone (hdSky), and grazing
+    // views add the cube's green, whatever the reflectivity (hdGraze; none without the cube: hdReflected).
+    vec3 rr = vec3(view.xy, -view.z);
+    vec3 cubeAt = srgbDec(texture(uSkyCube, vec3(rr.x, rr.z, -rr.y)).rgb);
+    vec3 skyAt = uCubeOn > 0.5 ? mix(cubeAt * HD_CUBE_GAIN, hdSky(rr), hdCubeToSky(rr.z)) : hdSky(rr);
+    float green = flatSky || uCubeOn < 0.5 ? 0.0 : hdGraze(view) * cubeAt.g;
+    vec3 sky = ((flatSky ? uSkyFlat.rgb : skyAt) + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x + vec3(0.0, green, 0.0);
+    float dimmed = 1.0 - w.z * uReflect.y;
     // The tileset's deep colour, towards its shallow colour in shallow water (the same where it has none).
     vec3 own = w.y * mix(srgbDec(uHdWater), srgbDec(uHdShallow), hdShallowAt(depth));
     // The models' real shadows fall on the water too, keeping WATER_SHADE_KEEP of its own colour and reflection by
@@ -290,8 +300,8 @@ void main() {
     vec3 shade = mix(waterShadeKeep(depth), vec3(1.0), sunLit(vWorld, vec3(0.0, 0.0, 1.0)));
     highp vec2 inside = min(vWorld.xy - uPlayRect.xy, uPlayRect.zw - vWorld.xy);
     float lit = mix(1.0, ${HD_WATER_EDGE_KEEP.toFixed(5)}, (1.0 - smoothstep(${HD_WATER_EDGE[0].toFixed(1)}, ${HD_WATER_EDGE[1].toFixed(1)}, min(inside.x, inside.y))) * uEdgeDark);
-    vec3 through = w.x * bed * (1.0 - w.z * uReflect.y);
-    vec3 water = (own * (1.0 - w.z * uReflect.y) + w.z * sky) * shade * lit * (1.0 - waterShadow());
+    vec3 through = w.x * bed * dimmed;
+    vec3 water = (own * dimmed + w.z * sky) * shade * lit * (1.0 - waterShadow());
     // The bed came fogged already: the fog goes over the water's part only.
     vec3 c = srgbEnc(through + water);
     outColor = vec4(mix(c, fogged(c), 1.0 - w.x), 1.0);
@@ -308,6 +318,17 @@ const WATER_DEPTH_UNIT = 6;
 const WATER_BED_UNIT = 7;
 /** Texture unit of the normal map of HD water's waves (setWaterWave). */
 const WATER_WAVE_UNIT = 8;
+/** Texture unit of HD water's sky cube (setWaterCube). */
+const WATER_CUBE_UNIT = 9;
+/**
+ * How far below the eye the sky model's middle lies, in its drawn radius: its horizon shows 11° below the eye's level.
+ * The editor's game view (we-drive, HD, branch feat-hd-water-sky, 2026-12-02: Blizzard Sky over wt-L.w3x from 340,
+ * the strip above the map's edge) shows the bright band of clouds over the sky texture's horizon there: 186, 222, 225
+ * against Studio's 95, 126, 134 with the sky's middle at the eye (its upper clouds), 183, 212, 216 lowered by 0.2 of
+ * the radius (0.4: its dark sea). The sky is drawn unlit (the HD skies' layers carry no Unshaded flag, but the editor's
+ * is as bright as the texture).
+ */
+const SKY_DROP = 0.2;
 
 /** Tiles around a water tile whose models count as possibly under its surface (wetLevels), and how far above the
  *  surface a model's origin may be and still count (underWater). */
@@ -847,6 +868,10 @@ export class TerrainRenderer {
   /** HD water's waves: the game's water normal map and its mean red and green (meanRedGreen); null until it's read
    *  (and where the game has none): flat water. */
   private waterWave: { tex: WebGLTexture; mean: [number, number] } | null = null;
+  /** HD water's sky cube (setWaterCube); null until it's read and where the game has none. */
+  private waterCube: WebGLTexture | null = null;
+  /** A black cube bound in place of waterCube when there is none (a sampler always has a texture). */
+  private waterCubeBlank!: WebGLTexture;
   /** When the water was last drawn (performance.now): HD's waves have drifted on since (animating). */
   private waterWaveShown = 0;
   /** White texture for untextured water. */
@@ -1124,6 +1149,9 @@ export class TerrainRenderer {
     this.waterWhite = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.waterWhite);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+    this.waterCubeBlank = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterCubeBlank);
+    for (let f = 0; f < 6; f++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
     this.noShadow = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.noShadow);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
@@ -1186,6 +1214,7 @@ export class TerrainRenderer {
     this.waterLook = { ...this.waterLook, frames: this.waterLook.frames.map(() => null) };
     this.waterFrameShown = -1;
     this.waterWave = null;
+    this.waterCube = null;
     this.ranges = [];
     this.makeGpu();
     for (const w of this.weather) {
@@ -1553,6 +1582,26 @@ export class TerrainRenderer {
     if (this.waterWave) this.gl.deleteTexture(this.waterWave.tex);
     const mean = img && meanRedGreen(img);
     this.waterWave = img && mean ? { tex: createTexture(this.gl, img, { repeat: [true, true] }), mean } : null;
+  }
+
+  /** HD water's sky cube: six square faces of one size (+x, −x, +y, −y, +z, −z, as a DDS cube stores them; the cube's
+   *  y is up: hdwater.ts hdCubeDir), or null to take it away. Faces of other sizes, or not six, set none. */
+  setWaterCube(faces: readonly DecodedImage[] | null) {
+    const gl = this.gl;
+    const size = faces?.[0]?.width ?? 0;
+    const ok = !!faces && faces.length === 6 && size > 0 && faces.every((f) => f.width === size && f.height === size);
+    this.replay("waterCube", ok ? () => this.setWaterCube(faces) : null);
+    if (this.waterCube) gl.deleteTexture(this.waterCube);
+    this.waterCube = null;
+    if (!ok) return;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
+    faces.forEach((f, i) => gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, f.mip(0).rgba));
+    gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    for (const wrap of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_CUBE_MAP, wrap, gl.CLAMP_TO_EDGE);
+    this.waterCube = tex;
   }
 
   /** The water animation frame for now. */
@@ -2358,12 +2407,12 @@ export class TerrainRenderer {
     gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.CULL_FACE);
 
-    // The sky: behind everything, around the camera, as far as the view reaches.
+    // The sky: behind everything, around the camera, as far as the view reaches, unlit and lowered by SKY_DROP.
     if (this.sky && this.showSky) {
       const s = (far * 0.7) / Math.max(1, this.sky.radius), [x, y, z] = this.eye();
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
-      this.sky.gpu.draw(viewProj, new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z, 1]), { onTop: true, pass: "all", fog: fog?.overSky ? fog : null });
+      this.sky.gpu.draw(viewProj, new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z - SKY_DROP * far * 0.7, 1]), { onTop: true, unshaded: true, pass: "all", fog: fog?.overSky ? fog : null });
       gl.depthMask(true);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);
@@ -2576,6 +2625,10 @@ export class TerrainRenderer {
       gl.uniform4fv(gl.getUniformLocation(this.waterProg, "uWaveShift"), hdWaveShift(performance.now() / 1000));
       gl.uniform2fv(gl.getUniformLocation(this.waterProg, "uWaveMean"), wave?.mean ?? [0, 0]);
       gl.uniform3fv(gl.getUniformLocation(this.waterProg, "uWaveLight"), wave ? hdWaveLight(this.hdWater) : [0, 0, 0]);
+      gl.activeTexture(gl.TEXTURE0 + WATER_CUBE_UNIT);
+      gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterCube ?? this.waterCubeBlank);
+      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uSkyCube"), WATER_CUBE_UNIT);
+      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uCubeOn"), this.waterCube ? 1 : 0);
       // HD water blends over the picture so far itself, in linear light (hdwater.ts): a copy of it before the water.
       const hd = this.tone === 2;
       gl.activeTexture(gl.TEXTURE0 + WATER_BED_UNIT);

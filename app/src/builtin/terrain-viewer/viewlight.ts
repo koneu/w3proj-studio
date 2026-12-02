@@ -18,7 +18,7 @@ import { bounds } from "../../lib/model/renderer";
 import type { SkyChoice } from "../../lib/terrain/skies";
 import { playableArea, type Area } from "../../lib/terrain/area";
 import { validComplements, type Terrain } from "../../lib/terrain/w3e";
-import { mapFixedHour, mapSkyPath } from "./mapprefs";
+import { mapFixedHour, mapSkyPath, shownSkyPath } from "./mapprefs";
 import { skyList } from "./skies";
 import { newestOnly } from "./layerjobs";
 import { HD_WATER_DEFAULTS } from "./hdwater";
@@ -182,8 +182,11 @@ export class ViewLight {
     const { skySelect } = this;
     // The map's sky (Prefs > Sky Display) wins over the view's own choice, which the box then can't change.
     const fromMap = mapSkyPath(this.mapExtra, this.skies);
-    const path = fromMap ?? w3.settings.get<string>("terrain.sky", "") ?? "";
-    skySelect.value = path;
+    const own = w3.settings.get<string>("terrain.sky", "") ?? "";
+    // Game view without a sky of the map's or the view's own draws the World Editor's (shownSkyPath); the box keeps
+    // showing the view's own choice.
+    const path = shownSkyPath(this.mapExtra, this.skies, own, this.host.gameViewOn());
+    skySelect.value = fromMap ?? own;
     skySelect.disabled = fromMap !== null;
     skySelect.title = fromMap !== null ? "The sky in this view: the map's (Map Properties > Prefs > Sky Display)" : "The sky in this view. It isn't part of the map";
     const mine = ++this.skySeq;

@@ -1001,7 +1001,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (key === "terrain.boundary") light.boundaryChanged();
           if (key === "terrain.minimap.panel") minimapSetting();
           else if (key.startsWith("terrain.minimap.")) minimapPanelSoon();
-          if (key === "terrain.sky") void showSkyChoice();
+          if (key === "terrain.sky" || key === "terrain.gameView") void showSkyChoice();
           if (key === "terrain.preserveCopiedHeight" || key === "terrain.enforceWaterLimits" || key === "terrain.enforceCameraBounds" || key === "terrain.resetFixedHeights" || key === "terrain.animate" || key === "terrain.boundary" || /^terrain\.minimap\.(showNeutralBuildings|showCreepCamps|gameMinimap)$/.test(key)) viewSyncs.forEach((f) => f());
           if (key.startsWith("terrain.lighting.")) light.lightSettingChanged(key);
           if (key === "terrain.gameView" || key === "terrain.fog" || key === "terrain.weather") viewChanged();
