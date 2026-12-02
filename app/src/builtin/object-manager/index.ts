@@ -22,7 +22,7 @@ import {
   ProjectGuard, buildTree, editCommand, editLabel, groupActions, guiWords, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf,
   type KindData, type MapContents, type Node as TreeNode, type Target,
 } from "./data";
-import { mentionedPaths } from "../../lib/formats/pathrefs";
+import { mentionedPathsInTurns } from "../../lib/formats/pathrefs";
 import { usedImports } from "../../lib/importrefs";
 import { readTogether } from "../../lib/together";
 
@@ -462,7 +462,7 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
       const files = await cached(`imports-used:${importPaths.join("|")}`, () => usedImports(w3, importPaths));
       const mentions = [JSON.stringify(objectData), JSON.stringify(sounds), JSON.stringify(triggers), ...texts, ...(liveScript ? [liveScript.text] : []), ...(liveCustom ? [JSON.stringify(liveCustom)] : [])];
       importsUsed = new Set(files);
-      for (const t of mentions) for (const p of mentionedPaths(t, importPaths.filter((x) => !importsUsed!.has(x)))) importsUsed.add(p);
+      for (const t of mentions) for (const p of await mentionedPathsInTurns(t, importPaths.filter((x) => !importsUsed!.has(x)))) importsUsed.add(p);
       importsUsed = new Set([...importsUsed].map((p) => p.toLowerCase()));
     } catch { importsUsed = null; }
   }

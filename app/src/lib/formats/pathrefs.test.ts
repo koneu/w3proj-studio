@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { builtPathLines, countPathRefs, mentionedPaths, replacePathRefs, samePathRef } from "./pathrefs";
+import { builtPathLines, countPathRefs, mentionedPaths, mentionedPathsInTurns, replacePathRefs, samePathRef } from "./pathrefs";
 
 test("JSON (escaped backslashes), keeping the reference's case of the rest", () => {
   const json = '{"field":"umdl","value":"war3mapImported\\\\Hero.mdl"},{"field":"uico","value":"War3mapImported\\\\BTNHero.blp"}';
@@ -78,4 +78,65 @@ test("scripts: lines that build the path from pieces are listed, whole literals 
   ].join("\n");
   assert.deepEqual(builtPathLines(jass, "war3mapImported\\fx\\Boom.mdx"), [2, 4]); // line 3 holds the whole model path without extension: that one is updated
   assert.deepEqual(builtPathLines(jass, "Other\\Thing.mdx"), []);
+});
+
+/** What mentionedPaths answers by looking at the whole text for each path (the plain reading of its doc). */
+function mentionedSlowly(text: string, paths: string[]): string[] {
+  const flat = text.toLowerCase().replace(/\\\\|\//g, "\\");
+  return paths.filter((p) => {
+    const stem = p.replace(/\.[^.\\/]*$/, "");
+    const name = stem.split(/[\\/]/).pop()!.toLowerCase();
+    if (!name || !text.toLowerCase().includes(name)) return false;
+    return countPathRefs(text, p) > 0 || ((stem.includes("\\") || stem.includes("/")) && flat.includes(stem.replace(/\//g, "\\").toLowerCase()));
+  });
+}
+
+test("mentionedPaths: finds what a whole-text search finds, at the text's edges and among near misses", () => {
+  const paths = ["Fx\\Boom.blp", "Fx\\boom2.blp", "Hero.mdx", "A\\B\\Hero.mdx", "x.tga", "Units\\Orc\\Grunt.mdl", "Fx.blp"];
+  const texts = [
+    "Fx\\Boom.blp", "xFx\\Boom.blp", "Fx\\Boom.blpx", "a Fx/boom.BLP b", '"Fx\\\\Boom"', "Fx\\Boom2.blp Fx\\Boom.blp.bak",
+    '"Hero.mdl"', '"A\\\\B\\\\Hero"', "a.B.Hero.mdx", "x.tga", "x.tgax", ".x.tga", "Units/Orc/Grunt\n", "Units\\Orc\\Grunt", "x Units\\Orc\\Grunt2",
+    "Fx.blp", "Fx.blp.", "-Fx.blp", "zz".repeat(50) + "Fx\\Boom.blp" + "zz".repeat(50), "nothing",
+  ];
+  for (const t of texts) assert.deepEqual([...mentionedPaths(t, paths)].sort(), mentionedSlowly(t, paths).sort(), JSON.stringify(t));
+});
+
+test("mentionedPaths: a large text with many imports is not searched whole for each of them", () => {
+  // As a big map: megabytes of object data, and hundreds of imports whose file names stand in it a few times as words.
+  const filler = '{"field":"unam","type":"string","level":0,"data":0,"value":"Footman of the Hall"},';
+  const mentions = Array.from({ length: 400 }, (_, i) => `"note n${i} n${i} n${i}"`).join(",");
+  const text = filler.repeat(Math.ceil(4_000_000 / filler.length)) + mentions;
+  const paths = Array.from({ length: 400 }, (_, i) => `war3mapImported\\n${i}.blp`);
+  // What the pattern is run over, in characters: every call of exec, which match and test go through.
+  const exec = RegExp.prototype.exec;
+  let scanned = 0;
+  RegExp.prototype.exec = function (this: RegExp, s: string) { scanned += String(s).length; return exec.call(this, s); };
+  let used: Set<string>;
+  try { used = mentionedPaths(text, paths); } finally { RegExp.prototype.exec = exec; }
+  assert.equal(used.size, 0);
+  // Searching the whole text for each path is 400 times its length (half a minute in the webview); the places of the names are a few thousand characters each.
+  assert.ok(scanned < text.length * 4, `ran the pattern over ${scanned} characters of a text of ${text.length}`);
+  // Control: a reference at the very end is still found, and the count does see a whole search.
+  assert.deepEqual([...mentionedPaths(text + '"war3mapImported\\\\n7.blp"', paths)], ["war3mapImported\\n7.blp"]);
+  scanned = 0;
+  RegExp.prototype.exec = function (this: RegExp, s: string) { scanned += String(s).length; return exec.call(this, s); };
+  try { countPathRefs(text, paths[0]); } finally { RegExp.prototype.exec = exec; }
+  assert.ok(scanned >= text.length, "countPathRefs reads the whole text");
+});
+
+test("mentionedPathsInTurns: the same answer as mentionedPaths, with the event loop given a turn every budget", async () => {
+  const paths = Array.from({ length: 50 }, (_, i) => `war3mapImported\\fx${i}.blp`);
+  const text = '"war3mapImported\\\\fx3.blp" "war3mapImported\\\\fx41" fx7';
+  let clock = 0, pauses = 0;
+  // Each look at a path costs 1 ms on this clock; a turn is 10 ms.
+  const turns = { budgetMs: 10, now: () => clock++, pause: async () => { pauses++; } };
+  const found = await mentionedPathsInTurns(text, paths, undefined, turns);
+  assert.deepEqual([...found].sort(), [...mentionedPaths(text, paths)].sort());
+  // fx3 as a whole reference, fx41 as folder and name without the extension, and fx4 as the start of that (the rule errs toward "used").
+  assert.deepEqual([...found].sort(), ["war3mapImported\\fx3.blp", "war3mapImported\\fx4.blp", "war3mapImported\\fx41.blp"].sort());
+  assert.ok(pauses >= 2, `paused ${pauses} times`);
+  // Control: with a budget no work reaches there is no pause.
+  pauses = 0;
+  await mentionedPathsInTurns(text, paths, undefined, { ...turns, budgetMs: 1e9 });
+  assert.equal(pauses, 0);
 });
