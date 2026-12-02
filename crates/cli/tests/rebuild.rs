@@ -795,6 +795,42 @@ fn pack_puts_the_placed_objects_on_their_grids_as_the_app_does() {
     assert!(again.status.success() && !text(&again).contains("written    the placed objects"), "{}", text(&again));
 }
 
+/// A pack without the game can't apply Snap and Fix Doodads on Load (they go by the game's tables and pathing textures):
+/// it packs the placed objects as stored and says so, naming the fixes and that shadows follow the doodads as stored,
+/// rather than giving other doodads and another war3map.shd than a pack with the game without a word. Control:
+/// `--keep-objects` asks for exactly that, and says nothing. Needs no game.
+#[test]
+fn a_pack_without_the_game_says_the_doodad_fixes_were_left_out() {
+    let dir = workdir("pack-prepare-no-game");
+    let project = dir.join("project");
+    copy_dir(&fixture(), &project);
+    // A tree off its grid, which a pack with the game moves (pack_puts_the_placed_objects_on_their_grids_as_the_app_does).
+    let doo = project.join("map/war3map.doo.json");
+    let mut list: serde_json::Value = serde_json::from_slice(&fs::read(&doo).unwrap()).unwrap();
+    let x = list["doodads"][0]["position"][0].as_f64().unwrap();
+    list["doodads"][0]["position"][0] = ((x / 32.0).floor() * 32.0 + 13.0).into();
+    fs::write(&doo, serde_json::to_vec_pretty(&list).unwrap()).unwrap();
+    let stored = fs::read(&doo).unwrap();
+    let pack = |name: &str, more: &[&str]| {
+        let out = dir.join(name);
+        let mut args = vec!["pack", s(&project), "-o", s(&out), "--keep-script", "--force-stale"];
+        args.extend_from_slice(more);
+        w3proj(&args, "none")
+    };
+
+    let kept = pack("kept.w3x", &["--keep-objects"]);
+    assert!(kept.status.success(), "{}", text(&kept));
+    assert!(!text(&kept).contains("placed objects packed as the project has them"), "{}", text(&kept));
+
+    let packed = pack("out.w3x", &[]);
+    let said = text(&packed);
+    assert!(packed.status.success(), "{said}");
+    assert!(said.contains("warning: placed objects packed as the project has them (--game none:"), "{said}");
+    assert!(said.contains("put doodads on their grids") && said.contains("war3map.shd"), "{said}");
+    assert_eq!(fs::read(&doo).unwrap(), stored, "the project's doodads as they were");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A file of a packed map, by `w3proj cat`.
 fn packed_file(map: &Path, name: &str) -> Vec<u8> {
     let o = common::w3proj_cmd().args(["cat", s(map), name]).output().unwrap();
