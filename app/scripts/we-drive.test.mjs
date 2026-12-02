@@ -1544,3 +1544,218 @@ test("Session: close() ends an idle wineserver in prefixDir() and stop() kills l
     else process.env.WINEPREFIX = prevWinePrefix;
   }
 });
+
+// ---- the limits of round 2 (branch eng-we-drive-limits, measured 2026-12-02) -------------------------------------
+
+/** A picture for a fake "shot": w x h of the menu's white, rows [from, to) in the selection's blue, and dark check
+ *  marks at the given rows (x 4..12, 6 rows high). */
+function writeMenuPng(file, w, h, { blue = null, checks = [] } = {}) {
+  const rgba = new Uint8Array(w * h * 4).fill(255);
+  if (blue) for (let y = blue[0]; y < blue[1]; y++) for (let x = 0; x < w; x++) rgba.set([48, 150, 250, 255], (y * w + x) * 4);
+  for (const cy of checks) for (let y = cy - 3; y < cy + 3; y++) for (let x = 4; x < 12; x++) rgba.set([10, 10, 10, 255], (y * w + x) * 4);
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, encodePng(w, h, rgba));
+}
+
+test("messageBoxText reads Wine's Ctrl+C text of a message box (the real Warning's), anything else as plain text", () => {
+  const raw = "---------------------------\nWarning\n---------------------------\nSave changes to 'Z:/w/maps/cliff.w3m'?\n---------------------------\nYes   No   Cancel   \n---------------------------\n";
+  assert.deepEqual(drive.messageBoxText(raw), { title: "Warning", text: "Save changes to 'Z:/w/maps/cliff.w3m'?", buttons: ["Yes", "No", "Cancel"] });
+  assert.deepEqual(drive.messageBoxText(raw.replace(/\n/g, "\r\n")).buttons, ["Yes", "No", "Cancel"], "CRLF too");
+  assert.deepEqual(drive.messageBoxText("some selected text"), { text: "some selected text" });
+  assert.equal(drive.messageBoxText(""), null);
+  assert.equal(drive.messageBoxText(null), null);
+});
+
+test("saveAnswer: the Reminder and the melee notice (by its text) are answered, --save-accept's titles too, nothing else", () => {
+  assert.equal(drive.saveAnswer("Reminder", null), "Return");
+  assert.equal(drive.saveAnswer("Warning", "This map is no longer considered a melee map because: Custom unit data have been specified"), "Return");
+  assert.equal(drive.saveAnswer("Warning", "Save changes to 'x.w3m'?"), null, "the save question is another Warning");
+  assert.equal(drive.saveAnswer("Warning", null), null, "a Warning whose text couldn't be read isn't answered");
+  assert.equal(drive.saveAnswer("Warning", null, ["Warning"]), "Return", "--save-accept answers it whatever it says");
+  assert.equal(drive.saveAnswer("Error", "Could not save"), null);
+});
+
+test("barMenus: drop-downs under the main window's or a module's menu bar; menuTitlePoint clicks their title", () => {
+  const main = mainWin("a.w3m"), se = dialogWin(20, "Sound Editor", [94, 120, 1442, 776]), warning = dialogWin(21, "Warning", [651, 468, 298, 89]);
+  const view = { id: 30, rect: [65, 49, 243, 483], overrideRedirect: true }, adv = { id: 31, rect: [231, 49, 268, 416], overrideRedirect: true };
+  const seFile = { id: 32, rect: [94, 139, 273, 289], overrideRedirect: true };
+  // Seen on the Warning save question: a popup over its default button, no menu at all.
+  const onButton = { id: 33, rect: [677, 518, 76, 36], overrideRedirect: true }, tooltip = { id: 34, rect: [700, 600, 120, 20], overrideRedirect: true };
+  const got = drive.barMenus({ main, dialogs: [se, warning], menus: [view, adv, seFile, onButton, tooltip] }).map((m) => m.id);
+  assert.deepEqual(got, [30, 31, 32]);
+  assert.deepEqual([view, adv, seFile].map(drive.menuTitlePoint), ["77,41", "243,41", "106,131"], "inside the View, Advanced and module File titles");
+});
+
+test("highlightedRows finds the selected row of a menu picture, or none", () => {
+  const blue = (w, h, from, to) => {
+    const rgba = new Uint8Array(w * h * 4).fill(255);
+    for (let y = from; y < to; y++) for (let x = 0; x < w; x++) rgba.set([48, 150, 250, 255], (y * w + x) * 4);
+    return { width: w, height: h, rgba };
+  };
+  assert.deepEqual(drive.highlightedRows(blue(50, 289, 268, 285)), { top: 268, bottom: 284 });
+  assert.equal(drive.highlightedRows(blue(50, 289, 0, 0)), null);
+});
+
+test("Session: an input step right after the start waits for the editor; once ready it doesn't; a dialog that stays is an error", async (t) => {
+  const r = rig(t);
+  await r.s.start(r.maps["a.w3m"]);
+  const t0 = r.clock.t;
+  // The main window comes after 6 s, and the view draws (not black) after 11 s.
+  r.windows = () => (r.clock.t - t0 < 6000 ? [] : [mainWin("a.w3m")]);
+  const drawAt = t0 + 11000;
+  r.x11 = (cmd, ...rest) => {
+    r.calls.push([cmd, ...rest]);
+    if (cmd === "windows") return { windows: r.windows() };
+    if (cmd === "stats") return r.clock.t < drawAt ? { pixels: 100, blackPixels: 100 } : { pixels: 100, blackPixels: 0 };
+    return { pressed: true };
+  };
+  const waited = await r.s.ensureReady();
+  assert.equal(waited.ready, true);
+  assert.ok(r.clock.t - t0 >= 11000, `the step went after the view drew (${r.clock.t - t0} ms)`);
+  const t1 = r.clock.t;
+  assert.equal(await r.s.ensureReady(), null, "ready already: no second wait");
+  assert.equal(r.clock.t, t1);
+  // Control: a new start makes the next input step wait again; a question that stays fails it with the title.
+  r.s.editorExited = true;
+  r.children.at(-1).emit("exit", 0);
+  await r.s.start(r.maps["b.w3m"]);
+  r.windows = () => [mainWin("b.w3m"), dialogWin(40, "Error")];
+  await assert.rejects(r.s.ensureReady(), /wasn't ready for this step: a dialog stayed open \(Error\)/);
+});
+
+test("Session: save reads an unknown dialog's text and stops with it; the melee notice is answered by its text", async (t) => {
+  const r = rig(t);
+  await r.s.start(r.maps["a.w3m"]);
+  const clip = { 50: "---------------------------\nError\n---------------------------\nUnable to write the map file.\n---------------------------\nOK   \n---------------------------\n",
+    51: "---------------------------\nWarning\n---------------------------\nThis map is no longer considered a melee map because: Custom unit data have been specified\n---------------------------\nOK   \n---------------------------\n" };
+  let copied = null, open = [50], written = false;
+  r.x11 = (cmd, ...rest) => {
+    r.calls.push([cmd, ...rest]);
+    if (cmd === "windows") {
+      if (!open.length && !written) { writeFileSync(r.s.copy, fakeMap("saved")); written = true; }
+      return { windows: [mainWin("a.w3m"), ...open.map((id) => dialogWin(id, id === 50 ? "Error" : "Warning"))] };
+    }
+    if (cmd === "key" && rest[2] === "ctrl+c") copied = rest[1];
+    if (cmd === "key" && rest[2] === "Return") open = open.filter((id) => id !== rest[1]);
+    if (cmd === "clipboard") { writeFileSync(rest[0], clip[copied] ?? ""); return { bytes: (clip[copied] ?? "").length }; }
+    return { pressed: true };
+  };
+  const res = await r.s.save(join(r.dir, "out.w3m"));
+  assert.equal(res.saved, false);
+  assert.deepEqual(res.dialogs.map((d) => [d.title, d.text, d.buttons]), [["Error", "Unable to write the map file.", ["OK"]]]);
+  assert.match(res.error, /doesn't answer: "Error": Unable to write the map file\./);
+  assert.ok(!r.calls.some(([c, , id, k]) => c === "key" && id === 50 && k === "Return"), "the unknown dialog got no Return");
+  // The melee notice: read, answered with Return, and the save goes on.
+  open = [51];
+  const ok = await r.s.save(join(r.dir, "out.w3m"));
+  assert.equal(ok.saved, true, JSON.stringify(ok));
+  assert.deepEqual(ok.answered, ["Warning"]);
+  // Control: the same Warning with another text is reported, not answered.
+  clip[51] = clip[51].replace(/This map is no longer considered a melee map because: [^\n]*/, "Something else.");
+  open = [51];
+  written = true;
+  const other = await r.s.save(join(r.dir, "out.w3m"));
+  assert.equal(other.saved, false);
+  assert.deepEqual(other.dialogs.map((d) => d.text), ["Something else."]);
+});
+
+test("Session: close shuts a menu left open by its title, leaves a module window to the editor, and answers the Warning", async (t) => {
+  const r = rig(t);
+  await r.s.start(r.maps["a.w3m"]);
+  const se = dialogWin(20, "Sound Editor", [94, 120, 1442, 776]), adv = { id: 31, title: "", class: null, rect: [231, 49, 268, 416], pid: 5, overrideRedirect: true };
+  let menu = true, closed = false, warning = false, gone = false;
+  r.x11 = (cmd, ...rest) => {
+    r.calls.push([cmd, ...rest]);
+    if (cmd === "windows") return { windows: gone ? [] : [mainWin("a.w3m"), se, ...(menu ? [adv] : []), ...(warning ? [dialogWin(22, "Warning")] : [])] };
+    // Escape doesn't close this one (as the bar stays active); a click on its title does.
+    if (cmd === "click" && rest[0] === "243,41") menu = false;
+    if (cmd === "close" && rest[0] === 1 && !menu) { closed = true; warning = true; }
+    if (cmd === "key" && rest[1] === 22 && rest[2] === "n") gone = true;
+    return { pressed: true };
+  };
+  r.onWineserver = (args) => { if (args[0] === "-w") setImmediate(() => r.children.at(-1).emit("exit", 0)); };
+  const res = await r.s.close();
+  assert.equal(res.closed, true, JSON.stringify(res));
+  assert.equal(res.menuClosed, "title");
+  assert.deepEqual(res.answered, ["Warning"], "the Sound Editor isn't a question; the Warning got its n");
+  assert.ok(closed);
+  assert.ok(r.calls.findIndex(([c, a]) => c === "click" && a === "243,41") < r.calls.findIndex(([c, a]) => c === "close" && a === 1), "the menu went before the close");
+});
+
+test("Session: close sends Escape and the close again when the main window stays with nothing asked (the menu bar active)", async (t) => {
+  const r = rig(t, { timeout: 60 });
+  await r.s.start(r.maps["a.w3m"]);
+  let barActive = true, gone = false;
+  r.x11 = (cmd, ...rest) => {
+    r.calls.push([cmd, ...rest]);
+    if (cmd === "windows") return { windows: gone ? [] : [mainWin("a.w3m")] };
+    if (cmd === "key" && rest[2] === "Escape") barActive = false;
+    if (cmd === "close" && rest[0] === 1 && !barActive) gone = true;
+    return { pressed: true };
+  };
+  r.onWineserver = (args) => { if (args[0] === "-w") setImmediate(() => r.children.at(-1).emit("exit", 0)); };
+  const res = await r.s.close();
+  assert.equal(res.closed, true, JSON.stringify(res));
+  assert.equal(res.closeResent, 1);
+});
+
+test("Session: --close-modules closes the Sound Editor by its File > Close Module (checked to be the selected last row), F5 shows it again", async (t) => {
+  const r = rig(t);
+  await r.s.start(r.maps["a.w3m"]);
+  const se = dialogWin(20, "Sound Editor", [94, 120, 1442, 776]), file = { id: 32, title: "", class: null, rect: [94, 139, 273, 289], pid: 5, overrideRedirect: true };
+  let menu = false, selected = null, closedByEditor = false, order = [];
+  r.x11 = (cmd, ...rest) => {
+    r.calls.push([cmd, ...rest]);
+    // The X window stays after the close (as for real); the stacking is only in `order`.
+    if (cmd === "windows") return { windows: [mainWin("a.w3m"), se, ...(menu ? [file] : [])] };
+    if (cmd === "click" && rest[0] === "109,131") menu = !menu;
+    if (cmd === "key" && rest[0] === "Up" && menu) selected = "last";
+    if (cmd === "key" && rest[0] === "Return" && menu) { closedByEditor = selected === "last"; menu = false; }
+    if (cmd === "key" && rest[0] === "Escape") menu = false;
+    if (cmd === "shot") writeMenuPng(rest[0], 273, 289, selected === "last" ? { blue: [268, 285] } : {});
+    if (cmd === "focus") order.push(rest[0]);
+    return { pressed: true };
+  };
+  const res = await r.s.closeModules();
+  assert.deepEqual(res, { closed: ["Sound Editor"], byMenu: ["Sound Editor"] });
+  assert.ok(closedByEditor, "Return went to the selected Close Module");
+  assert.ok(!r.calls.some(([c, id]) => c === "close" && id === 20), "no WM close for it: after one its menu takes no click");
+  assert.ok(!r.calls.some(([c, w]) => c === "key" && w === "--window"), "the menu's keys without --window (focusing closes the menu)");
+  assert.deepEqual(order, [1], "the main window raised over it");
+  assert.deepEqual(r.s.windows().dialogs, [], "counted as closed");
+  assert.equal(r.s.reshowModule("v"), null);
+  assert.equal(r.s.reshowModule("F5"), "Sound Editor");
+  assert.deepEqual(order, [1, 20], "F5: raised back over the main window");
+  assert.deepEqual(r.s.windows().dialogs.map((d) => d.title), ["Sound Editor"]);
+  // Control: Up that selects another row (Test Map is the one above) is never chosen: the menu closes, nothing pressed.
+  selected = null;
+  r.x11 = ((inner) => (cmd, ...rest) => (cmd === "key" && rest[0] === "Up" ? (r.calls.push([cmd, ...rest]), { pressed: true }) : inner(cmd, ...rest)))(r.x11);
+  r.calls.length = 0;
+  const bad = await r.s.closeModules();
+  assert.deepEqual(bad.stayed, ["Sound Editor"]);
+  assert.match(bad.why[0], /didn't select File > Close Module/);
+  assert.ok(!r.calls.some(([c, k]) => c === "key" && k === "Return"), "no Return");
+});
+
+test("Session: --advanced reads a switch's check mark, clicks it when it differs, and reads it again", async (t) => {
+  const r = rig(t);
+  await r.s.start(r.maps["a.w3m"]);
+  const adv = { id: 31, title: "", class: null, rect: [231, 49, 268, 416], pid: 5, overrideRedirect: true };
+  const reset = drive.ADVANCED_ITEMS.find((v) => v.item === "Reset Fixed Object Heights").y;
+  const water = drive.ADVANCED_ITEMS.find((v) => v.item === "Enforce Water Height Limits").y;
+  let open = false, on = false;
+  r.x11 = (cmd, ...rest) => {
+    r.calls.push([cmd, ...rest]);
+    if (cmd === "windows") return { windows: [mainWin("a.w3m"), ...(open ? [adv] : [])] };
+    if (cmd === "click" && rest[0] === "258,41") open = true;
+    else if (cmd === "click" && rest[0] === `${231 + 60},${49 + reset}`) { on = !on; open = false; }
+    else if (cmd === "key" && rest[0] === "Escape") open = false;
+    else if (cmd === "shot") writeMenuPng(rest[0], 18, 416, { checks: [water, ...(on ? [reset] : [])] });
+    return { pressed: true };
+  };
+  assert.deepEqual(await r.s.advancedItem("Reset Fixed Object Heights", "status"), { item: "Reset Fixed Object Heights", state: "off", was: "off", clicks: 0 });
+  assert.deepEqual(await r.s.advancedItem("reset fixed object heights", "on"), { item: "Reset Fixed Object Heights", state: "on", was: "off", clicks: 1 });
+  assert.deepEqual(await r.s.advancedItem("Enforce Water Height Limits", "on"), { item: "Enforce Water Height Limits", state: "on", was: "on", clicks: 0 });
+  await assert.rejects(r.s.advancedItem("Modify Tileset", "on"), /no Advanced menu switch/);
+  assert.equal(open, false, "the menu is closed after each read");
+});

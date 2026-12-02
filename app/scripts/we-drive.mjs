@@ -37,8 +37,9 @@
 //   --keyboard LAYOUT   the display's keyboard layout (setxkbmap, e.g. de) before the editor starts. --key names keysyms,
 //                       so under de the key named z is the physical key US keyboards call Y
 //   --mode sd|hd|de     the editor's graphics (default hd; de = the 3.0 art): written into its preferences before the start
-//   --save-accept T1,T2  titles of dialogs --save answers with Return besides "Reminder" (e.g. "Warning": the notice that the
-//                       map is no longer a melee map); another dialog still stops the save
+//   --save-accept T1,T2  titles of dialogs --save answers with Return besides the ones it knows (saveAnswer: "Reminder",
+//                       and the "Warning" that the map is no longer a melee map, known by its text); another dialog still
+//                       stops the save
 //   --keep-prefs        leave Enforce Water Limits, Enforce Camera Boundaries and the minimap's Show Creep Camp Icon in
 //                       the preferences as they are (default: written as the editor's defaults before each start, so a
 //                       run doesn't depend on the last one)
@@ -54,7 +55,9 @@
 //   --expect-layout     --wait-ready fails ("layout": why) when the main window isn't at 4,30 1352x937 or the tool
 //                       palette not at 1356,30: the layout spec clicks are measured in (we-compare passes it)
 //
-// Steps (in the order given; each prints one JSON line):
+// Steps (in the order given; each prints one JSON line). The steps that send input (keys, the pointer, menus, saves:
+// INPUT_STEPS) right after --map, --open or --start first wait for the editor as --wait-ready does ("waitedReadyMs" in
+// their line): what is sent while it loads is lost.
 //   --map FILE          start the editor with a copy of this map (`World Editor.exe -launch -loadfile Z:\…`)
 //                       Another --map while the editor runs opens the map in it (as --open; if that fails, the editor is
 //                       stopped and started again with the map: "via": "open" or "restart" says which); after a --close
@@ -112,8 +115,9 @@
 //   --move X,Y          move the pointer there without a click (e.g. to the terrain view's edge, which scrolls it)
 //   --wheel N[@X,Y][+MOD]  turn the mouse wheel over the terrain view (its middle, or at X,Y of the display): N
 //                       notches, positive zooms in; +ctrl (+alt, +shift) holds that key meanwhile
-//   --close-modules     close the module windows this run opened (Sound Editor after F5, …): the next map of a run
-//                       (--map/--open) starts from the map's own view, and a window left open ended one (sound-order-sort)
+//   --close-modules     close the module windows open now (Sound Editor after F5, …): the next map of a run
+//                       (--map/--open) starts from the map's own view, and a window left open ended one (sound-order-sort).
+//                       The Sound Editor ignores its window's close: its own File > Close Module ("byMenu")
 //   --windows           list the editor's windows: title, rect, and which are dialogs
 //   --game-view STATE   "on", "off" or "status": the state of View > Lock to Game View Settings, read from the
 //                       picture of the View menu's check mark; on/off press V until it matches, and check again.
@@ -122,6 +126,9 @@
 //   --view-menu         the View menu's items, their shortcuts and check marks (read from a picture of the open menu)
 //   --view NAME=STATE   set a View menu item ("Lighting=off", "Info Display=off") by clicking it, "NAME=status" reads it.
 //                       With game view on the items above it are greyed: their marks then read as unchecked
+//   --advanced NAME=STATE  an Advanced menu switch (Auto Cycle Random Groups, Enforce Water Height Limits, Enforce Camera
+//                       Bounds, Reset Fixed Object Heights, Preserve Copied Object Height) from its check mark: "on"/"off"
+//                       click it when it differs and read it again, "status" only reads ("was", "state")
 //   --fps MS            how often the terrain view's picture changes during MS (it animates day and night); another
 //                       editor running at the same time lowers it (use --alone), and the frame cap bounds it (printed
 //                       as "frameCap"; --frame-cap 0 for the editor's own rate)
@@ -133,8 +140,10 @@
 //                       400 ms, at most --timeout (default 300 s): an error names the title. For the window a key or click
 //                       just opened (F5 the Sound Editor), instead of a --sleep of its guessed opening time
 //   --sleep MS          wait (the windows read every second meanwhile: a crash dialog stops the run when it comes)
-//   --save FILE         save the map (Ctrl+S; the "Reminder" about the default map name answered with Return) and copy
-//                       what the editor wrote to FILE. Another dialog is reported (with a picture), not answered
+//   --save FILE         save the map (Ctrl+S) and copy what the editor wrote to FILE. The dialogs it knows are answered
+//                       with Return (saveAnswer: the "Reminder" about the default map name, the "Warning" that the map is
+//                       no longer a melee map, --save-accept's titles); another stops the save, reported with its text
+//                       (Ctrl+C into the box, read from the clipboard) and a picture
 //   --save-shadows FILE as --save, through File > Calculate Shadows and Save Map instead of Ctrl+S (a plain save keeps
 //                       the stored war3map.shd byte for byte); the melee notice wants --save-accept Warning
 //   --export-minimap FILE   File > Export Minimap… with the dialog's defaults (256, terrain, water, doodads, Playable
@@ -145,7 +154,8 @@
 //                       printed as "optionsShot"
 //   --type TEXT         type TEXT into the open dialog (else the main window), Shift where a character needs it; printable
 //                       ASCII only (a text with another character types nothing and fails)
-//   --close             quit without saving: closes the main window and answers "don't save" questions
+//   --close             quit without saving: closes a menu left open (by its title), closes the main window and answers
+//                       "don't save" questions; a module window open goes with the editor
 //                       (a crash-report dialog is never answered: the editor is killed, "crashed": true, nothing sent)
 //
 // Whatever happens, the editor (wineserver -k for its prefix) and the Xvfb display are stopped at the end (an uncaught
@@ -235,6 +245,92 @@ export function fileMenuClickProblem(point, { main, menus } = {}) {
   if (x < l || y < t || x >= l + w || y >= t + h) return null;
   return `refused: ${point} is inside the open File menu (${menu.rect.join(",")}), whose items move with the recent maps' list (a click measured at Preferences once hit Test Map, which starts the game); choose the item by its letter (we-drive's FILE_MENU_KEYS) instead`;
 }
+
+/**
+ * Where to click to close an open menu by its title (the title sits in the bar just above the menu's left part: the
+ * View menu drops at 65,49 under its title at 82,41, Advanced at 231,49 under 258,41, a module's File menu at 94,139
+ * under 109,131). A second click on the title is what closes a menu for sure: one Escape closes the drop-down but leaves
+ * the menu bar active, and the main window then ignores its close (measured 2026-12-02).
+ */
+export function menuTitlePoint(menu) {
+  return `${menu.rect[0] + 12},${menu.rect[1] - 8}`;
+}
+
+/**
+ * The drop-down menus among the popup windows (`classify`'s menus) that hang from a menu bar: their top 10 to 30 px
+ * under the top of the main window or of a dialog (module window), their left edge inside it. Other popups (a tooltip,
+ * the one Wine shows on a message box's default button) are left out: clicking "their title" would click into the view.
+ */
+export function barMenus({ main, dialogs = [], menus = [] } = {}) {
+  const owners = [main, ...dialogs].filter(Boolean);
+  return menus.filter((m) => owners.some((o) => m.rect[1] >= o.rect[1] + 10 && m.rect[1] <= o.rect[1] + 30 && m.rect[0] >= o.rect[0] - 8 && m.rect[0] < o.rect[0] + o.rect[2]));
+}
+
+/**
+ * A message box's text as Wine puts it on the clipboard for Ctrl+C (seen 2026-12-02 on the "Warning" save question):
+ * dashed lines around the title, the message and the buttons ("---\nWarning\n---\nSave changes to '…'?\n---\nYes   No
+ * Cancel\n---\n"). Returns { title, text, buttons } (buttons as a list), or { text } for anything else, or null for
+ * nothing.
+ */
+export function messageBoxText(raw) {
+  const s = String(raw ?? "").replace(/\r\n/g, "\n").trim();
+  if (!s) return null;
+  const parts = s.split(/^-{5,}$/m).map((p) => p.trim());
+  // "", title, text, buttons, "" for the box's own format.
+  if (parts.length === 5 && parts[0] === "" && parts[4] === "") {
+    return { title: parts[1], text: parts[2], buttons: parts[3].split(/\s{2,}/).map((b) => b.trim()).filter(Boolean) };
+  }
+  return { text: s };
+}
+
+/**
+ * The highlighted row of an open menu from a picture of it (decoded: { width, height, rgba }): the first and last
+ * picture rows where most of the width is the selection's blue (48,150,250 in the hidden display), or null.
+ */
+export function highlightedRows(img) {
+  let top = -1, bottom = -1;
+  for (let y = 0; y < img.height; y++) {
+    let blue = 0;
+    for (let x = 0; x < img.width; x++) {
+      const o = (y * img.width + x) * 4, [r, g, b] = [img.rgba[o], img.rgba[o + 1], img.rgba[o + 2]];
+      if (b > 200 && r < 120 && g > 100 && g < 200) blue++;
+    }
+    if (blue >= img.width * 0.5) {
+      if (top < 0) top = y;
+      bottom = y;
+    }
+  }
+  return top < 0 ? null : { top, bottom };
+}
+
+/**
+ * The module windows whose close (WM_DELETE_WINDOW, Escape, Alt+F4 and Ctrl+Shift+W sent to them) doesn't take, and
+ * which their own File > Close Module (the menu's last item) closes (measured 2026-12-02). They get no WM_DELETE_WINDOW
+ * at all: after one, the window stays and its menu bar takes no click any more. Chosen with Up in the open
+ * menu (no selection yet: Up selects the last item), checked in a picture to be the last row, then Return: Test Map is
+ * the row above it, and its letters are never typed.
+ */
+export const MENU_CLOSED_MODULES = Object.freeze(new Set(["Sound Editor"]));
+/** The key that shows a MENU_CLOSED_MODULES window again (the editor's own shortcut): after it, we-drive raises the X
+ *  window it left under the main window (Session.reshowModule). */
+export const MODULE_KEYS = Object.freeze({ F5: "Sound Editor" });
+
+/** The File title of a module window, from its corner (the same place as the main window's). */
+const MODULE_FILE_TITLE = { x: 15, y: 11 };
+
+/**
+ * The Advanced menu: its title from the main window's corner, and the switches with a check mark at the end of the
+ * menu (this build, English; rows measured in a picture of the open menu, 2026-12-02: the menu drops at 231,49 for a
+ * main window at 4,30, so y here is from its top). Each persists in WorldEditPreferences.txt; we-drive pins the second
+ * to fourth (PINNED_PREFS).
+ */
+const ADVANCED_MENU = { x: 254, y: 11 };
+export const ADVANCED_ITEMS = Object.freeze([
+  ["Auto Cycle Random Groups", "Ctrl+G", 328], ["Enforce Water Height Limits", "Ctrl+Shift+W", 345],
+  ["Enforce Camera Bounds", "Ctrl+Shift+B", 362], ["Reset Fixed Object Heights", "Ctrl+Shift+H", 379],
+  ["Preserve Copied Object Height", "Ctrl+Shift+Z", 396],
+].map(([item, key, y]) => Object.freeze({ item, key, y })));
+
 /** The dialog's option boxes from its corner (x 16, a row 18 px; measured 2026-11-18 at 508,346) and which are ticked
  *  when it opens. */
 export const EXPORT_BOXES = Object.freeze({
@@ -306,7 +402,11 @@ export const LOOK_STILL = "0.2";
 /** As many looks as the palette's list shows without scrolling (it has room for more; this is what was tried). */
 const MAX_LOOKS = 16;
 
-const VALUE_STEPS = new Set(["--map", "--open", "--save", "--save-shadows", "--export-minimap", "--export-options", "--shot", "--shot-window", "--shot-screen", "--clipboard", "--campaign", "--key", "--numlock", "--type", "--click", "--double-click", "--drag", "--drag-mod", "--drag-button", "--drag-hold", "--move", "--wheel", "--game-view", "--fps", "--sleep", "--wait-window", "--look", "--view"]);
+const VALUE_STEPS = new Set(["--map", "--open", "--save", "--save-shadows", "--export-minimap", "--export-options", "--shot", "--shot-window", "--shot-screen", "--clipboard", "--campaign", "--key", "--numlock", "--type", "--click", "--double-click", "--drag", "--drag-mod", "--drag-button", "--drag-hold", "--move", "--wheel", "--game-view", "--fps", "--sleep", "--wait-window", "--look", "--view", "--advanced"]);
+
+/** The steps that send the editor input (keys, the pointer, menus): after --map, --open or --start they wait until the
+ *  editor is ready first (Session.ensureReady). */
+export const INPUT_STEPS = new Set(["--key", "--numlock", "--type", "--click", "--double-click", "--drag", "--move", "--wheel", "--game-view", "--view-menu", "--view", "--advanced", "--close-modules", "--save", "--save-shadows", "--export-minimap", "--look"]);
 
 /** The main window and the tool palette in the 1600x1000 display, where every spec's clicks were measured (docs/testing/editor-tooling.md
  *  "Layout"). */
@@ -1008,6 +1108,24 @@ const LOCALE_MS = 120000;
 /** --close types "n" into a dialog again only this long after the last time, and at most this often. */
 const CLOSE_RETYPE_MS = 5000;
 const CLOSE_TYPES = 3;
+/** --close sends the main window's close again (after an Escape) when it is still there with nothing asked this long after. */
+const CLOSE_RESEND_MS = 5000;
+/** How often --save tries to read a dialog's text (one poll each) before it reports the dialog without it. */
+const SAVE_TEXT_TRIES = 3;
+
+/**
+ * The dialogs --save answers, with the key it answers them by, or null for one it reports (with its text) and stops at:
+ * - "Reminder": the map still has the default name ("Just another Warcraft III map"); Return keeps it and saves.
+ * - "Warning" saying "This map is no longer considered a melee map because: …" (custom unit data, start positions);
+ *   Return is its OK and the save goes on. Known by its text (dialogText): a "Warning" saying something else is reported.
+ * - any title of --save-accept (`accept`), whatever it says.
+ */
+export function saveAnswer(title, text, accept = []) {
+  if (title === "Reminder" || accept.includes(title)) return "Return";
+  if (title === "Warning" && /no longer considered a melee map/i.test(text ?? "")) return "Return";
+  return null;
+}
+
 /** A saved file that stood still this long and still isn't a whole MPQ is reported, not copied. */
 const SAVE_NOT_MPQ_MS = 10000;
 /** How many dialog pictures of earlier runs stay in the work folder (pruneArtefacts). */
@@ -1091,8 +1209,29 @@ export class Session {
     this.editorExited = false;
     this.mapName = null;
     this.startedAt = 0;
+    // Whether waitReady has seen the editor ready since its last start or open (ensureReady).
+    this.ready = false;
+    // The module windows closed through their File > Close Module whose X window stays mapped (closeModuleByMenu).
+    this.menuClosed = new Map();
+    this.menuTried = new Set();
     this.clicked = new Map();
     this.log = join(opts.work, "editor.log");
+  }
+
+  /**
+   * Input steps (--key, --type, --click, a menu, …) right after --map, --open or --start wait for the editor first, as
+   * --wait-ready does: what is sent before it has loaded is lost (measured 2026-12-02: Ctrl+Shift+H right after --map
+   * didn't toggle Reset Fixed Object Heights, the same after --wait-ready did). Returns null when the editor was ready
+   * already (or isn't running: the step then says so itself), else waitReady's result; a wait that fails is an error.
+   */
+  async ensureReady() {
+    if (this.ready || !this.running()) return null;
+    const r = await this.waitReady();
+    if (!r.ready) {
+      const why = r.timeout ? `not ready within ${r.timeout} s` : r.layout ? r.layout : `a dialog stayed open (${(r.dialogs ?? []).map((d) => d.title || "(untitled)").join(", ")})`;
+      throw new Error(`the editor wasn't ready for this step: ${why} (see ${r.screen})`);
+    }
+    return r;
   }
 
   now() { return this.clock.now(); }
@@ -1372,6 +1511,9 @@ export class Session {
     this.clicked = new Map();
     this.copy = null;
     this.mapName = null;
+    this.ready = false;
+    this.menuClosed = new Map();
+    this.menuTried = new Set();
     const exe = join(farmDir(), "_retail_", "x86_64", "World Editor.exe");
     const args = ["-launch"];
     if (map && this.opts.inPlace) {
@@ -1414,7 +1556,11 @@ export class Session {
     const all = this.x("windows", ...flags).windows;
     const crash = crashDialogs(all, programOfPid);
     if (crash.length) this.crashed(crash.map((w) => ({ title: w.title, class: w.class, program: programOfPid(w) })));
-    return { ...classify(all), all };
+    const c = classify(all);
+    // A module closed through its menu is gone for the editor, though its X window stays under the main window, until
+    // its key shows it again (reshowModule).
+    if (this.menuClosed.size) c.dialogs = c.dialogs.filter((d) => !this.menuClosed.has(d.id));
+    return { ...c, all };
   }
 
   /** A pointer action (click, drag, move) of a step: the window list is read first, so a crash dialog that came up
@@ -1453,6 +1599,92 @@ export class Session {
     }
     await this.closeMenu();
     throw new Error(`the File menu stayed open after "${key}" (${item})`);
+  }
+
+  /**
+   * Closes a module window through its own File > Close Module (MENU_CLOSED_MODULES: the Sound Editor ignores every
+   * other close): a click on its File title, Up in the open menu (no --window: the menu has the keyboard, and focusing
+   * the window closes the menu), a picture of the menu to check that the last row is the one selected, then Return. A
+   * menu that doesn't open, or another row selected, is closed again (Escape, its title) and reported, never chosen.
+   * Returns null when the window went, else why not.
+   */
+  async closeModuleByMenu(d) {
+    const title = { x: d.rect[0] + MODULE_FILE_TITLE.x, y: d.rect[1] + MODULE_FILE_TITLE.y };
+    this.x("click", `${title.x},${title.y}`);
+    let menu = null;
+    for (let i = 0; i < 20 && !menu; i++) {
+      await this.wait(150);
+      menu = barMenus(this.windows()).find((m) => Math.abs(m.rect[0] - d.rect[0]) <= 8 && m.rect[1] > d.rect[1]) ?? null;
+    }
+    if (!menu) return `its File menu didn't open (clicked ${title.x},${title.y})`;
+    await this.wait(200);
+    this.x("key", "Up");
+    await this.wait(300);
+    const file = join(this.opts.work, "module-menu.png");
+    this.shot(file, menu.rect);
+    const row = highlightedRows(decodePng(readFileSync(file)));
+    // Close Module's row: the last 22 px of the menu (its middle 11 px above the bottom; Test Map's is 37 px above).
+    if (!row || (row.top + row.bottom) / 2 < menu.rect[3] - 22) {
+      await this.closeMenu();
+      return `Up didn't select File > Close Module, the menu's last row (selected: ${row ? `${row.top}-${row.bottom} of ${menu.rect[3]}` : "none"}); nothing chosen`;
+    }
+    this.x("key", "Return");
+    const gone = async () => {
+      for (let i = 0; i < 7; i++) {
+        await this.wait(150);
+        if (!this.windows().dialogs.some((w) => w.id === d.id)) return true;
+      }
+      return false;
+    };
+    if (await gone()) return null;
+    // The editor closed the module (its menu bar takes no click after this, F5 shows it again), but its X window stays
+    // mapped on top (seen 2026-12-02): without a window manager Wine doesn't restack the X windows when the editor
+    // puts the main window first, and unmapped by hand the window never came back for F5. So the main window is raised
+    // over it, as the editor's own order has it, and the window counts as closed (windows()) until its key shows it
+    // again, when we-drive raises it (reshowModule; the editor doesn't, for the same reason).
+    const { main } = this.mainOrThrow();
+    this.x("focus", main.id);
+    this.menuClosed.set(d.id, d.title);
+    if (await gone()) return null;
+    this.menuClosed.delete(d.id);
+    return "it stayed after File > Close Module";
+  }
+
+  /** After a --key: the key that shows a module closed through its menu (MODULE_KEYS, F5 the Sound Editor) raises its
+   *  X window over the main window again, where the editor shows it. Returns the title raised, or null. */
+  reshowModule(key) {
+    const title = MODULE_KEYS[key];
+    if (!title) return null;
+    for (const [id, t] of this.menuClosed) {
+      if (t !== title) continue;
+      this.menuClosed.delete(id);
+      this.x("focus", id);
+      return title;
+    }
+    return null;
+  }
+
+  /**
+   * --close-modules: closes the module windows open now (the Sound Editor after F5, one the editor reopened): the
+   * window's close first, File > Close Module for those that ignore it (MENU_CLOSED_MODULES). Returns the titles asked,
+   * those closed through the menu, and those still open (the Trigger Editor ignores its close: the next --map restarts
+   * the editor for it), with why.
+   */
+  async closeModules() {
+    const mods = this.windows().dialogs.filter((d) => isReopenedModule(d.title));
+    // Not the window's close for the Sound Editor: after it the window stays and its menu bar takes no click any more
+    // (measured 2026-12-02), so its File > Close Module is chosen straight away.
+    const asked = mods.filter((d) => !MENU_CLOSED_MODULES.has(d.title));
+    for (const d of asked) this.x("close", d.id);
+    if (asked.length) await this.wait(1000);
+    const byMenu = [], stayed = [];
+    for (const d of mods) {
+      if (!this.windows().dialogs.some((w) => w.id === d.id)) continue;
+      const why = MENU_CLOSED_MODULES.has(d.title) ? await this.closeModuleByMenu(d) : "it ignores the close";
+      if (why === null) byMenu.push(d.title);
+      else stayed.push({ title: d.title, why });
+    }
+    return { closed: mods.map((d) => d.title), ...(byMenu.length ? { byMenu } : {}), ...(stayed.length ? { stayed: stayed.map((s) => s.title), why: stayed.map((s) => `${s.title}: ${s.why}`) } : {}) };
   }
 
   /** --sleep: waits `ms`, reading the window list every second meanwhile once an editor was started, so a crash
@@ -1538,6 +1770,7 @@ export class Session {
     this.wineserver(["-w"], EXIT_WAIT_MS);
     this.killPrefixStragglers();
     this.editorExited = true;
+    this.ready = false;
   }
 
   viewRect(main) {
@@ -1565,6 +1798,10 @@ export class Session {
           this.clicked.set(d.id, this.now());
           this.answered = [...(this.answered ?? []), d.title];
         }
+      } else if (MENU_CLOSED_MODULES.has(d.title) && !this.menuTried?.has(d.id)) {
+        // The Sound Editor: no window close (after one its menu takes no click), waitReady closes it through its own
+        // File > Close Module once the map is up.
+        continue;
       } else if (isReopenedModule(d.title)) {
         // A module window the editor opens again because a run before closed the editor with it open (the farm's
         // prefix is shared): closed, and again every 3 s while it stays (a close that comes before the editor has
@@ -1587,6 +1824,33 @@ export class Session {
     const file = join(this.opts.work, `dialog-${name}-${this.now()}.png`);
     this.shot(file);
     return file;
+  }
+
+  /**
+   * What a dialog says, for a report: Ctrl+C into it (a message box puts its title, text and buttons on the clipboard;
+   * in another dialog it copies a selection at most, and presses nothing), then the clipboard read (messageBoxText).
+   * Only a text naming the dialog's title counts (else the clipboard held something older). null when there is none.
+   */
+  dialogText(d) {
+    try {
+      const r = this.x("key", "--window", d.id, "ctrl+c");
+      if (r?.pressed === false) return null;
+      mkdirSync(this.opts.work, { recursive: true });
+      const file = join(this.opts.work, `dialog-text-${this.now()}.txt`);
+      const got = this.x("clipboard", file);
+      if (!got?.bytes) return null;
+      const text = messageBoxText(readFileSync(file, "utf8"));
+      rmSync(file, { force: true });
+      if (!text || (d.title && text.title !== d.title && !text.text.includes(d.title))) return null;
+      return text.buttons ? { text: text.text, buttons: text.buttons } : { text: text.text };
+    } catch {
+      return null;
+    }
+  }
+
+  /** The dialogs of a report ({ title, rect }), each with what it says when that can be read (dialogText). */
+  describeDialogs(dialogs) {
+    return dialogs.map((d) => ({ title: d.title, rect: d.rect, ...(this.dialogText(d) ?? {}) }));
   }
 
   /**
@@ -1654,6 +1918,7 @@ export class Session {
         this.mapName = basename(copy);
         this.answered = answered;
         this.startedAt = this.now();
+        this.ready = false;
         if (withLooks) ({ looks: this.looks, parks: this.parks } = withLooks);
         return { answered, loading, copy };
       }
@@ -1670,6 +1935,15 @@ export class Session {
       const { main, dialogs, palettes } = this.windows();
       if (main && !mainAt) mainAt = this.now() - this.startedAt;
       const unknown = this.answerKnown(dialogs, main);
+      // A Sound Editor the editor opened again (a run before left it open, --keep-prefs' Visible UI Elements): closed
+      // through its File > Close Module once the map's name is in the title (once; failing that, as any module below).
+      const byMenu = main && (!this.mapName || main.title.includes(this.mapName)) ? dialogs.find((d) => MENU_CLOSED_MODULES.has(d.title) && !this.menuTried.has(d.id)) : null;
+      if (byMenu) {
+        this.menuTried.add(byMenu.id);
+        const why = await this.closeModuleByMenu(byMenu);
+        this.answered = [...(this.answered ?? []), why === null ? `${byMenu.title} (File > Close Module)` : byMenu.title];
+        continue;
+      }
       if (dialogs.some((d) => isReopenedModule(d.title))) moduleSince ||= this.now();
       else moduleSince = 0;
       // A loading window (no title, or "Progress") comes and goes while the map loads; a titled dialog that stays is
@@ -1708,6 +1982,7 @@ export class Session {
           // A reopened module that ignored every close (the Trigger Editor, with --keep-prefs' Visible UI Elements) is
           // still open behind the main window: said, as it takes keys and changes the save (mapAction's comment).
           const modulesLeft = dialogs.filter((d) => isReopenedModule(d.title)).map((d) => d.title);
+          this.ready = true;
           return { ready: true, title: main.title, mainWindowMs: mainAt, readyMs: this.now() - this.startedAt, view: this.viewRect(main), answered: this.answered ?? [], progressPolls, render: this.renderInfo(main), ...(modulesLeft.length ? { modulesLeft } : {}) };
         }
       } else readySince = 0;
@@ -1733,7 +2008,7 @@ export class Session {
       await this.fileMenu("Calculate Shadows and Save Map");
     } else this.x("key", "--window", main.id, "ctrl+s");
     // waitedFor: the windows the save waited out (the "Progress" window, an untitled one), for the step's line.
-    const deadline = this.now() + this.opts.timeout * 1000, answered = [], asked = new Map(), waitedFor = new Set();
+    const deadline = this.now() + this.opts.timeout * 1000, answered = [], asked = new Map(), waitedFor = new Set(), texts = new Map();
     let last = before, stillSince = 0, idleSince = this.now();
     // How the file grew: each change of its time or size seen (every 500 ms), ms after the key and the size then, and
     // whether it was a whole MPQ at that moment (what a watcher of the file, Studio's World Editor sync, would read).
@@ -1744,20 +2019,34 @@ export class Session {
       const { dialogs } = this.windows();
       // A module window the run opened itself (the Sound Editor, F5) stays beside the map: not a question.
       const questions = questionDialogs(dialogs).filter((d) => !isReopenedModule(d.title));
-      // The reminder about the default map name, and any dialog --save-accept names (e.g. "Warning", the "no longer
-      // considered a melee map" notice): answered with Return, once per dialog (a dialog still there 10 s after its
-      // Return didn't take it and is reported).
-      const reminder = questions.find((d) => d.title === "Reminder" || this.opts.saveAccept.includes(d.title));
-      if (reminder && !asked.has(reminder.id)) {
-        this.x("key", "--window", reminder.id, "Return");
-        asked.set(reminder.id, this.now());
-        answered.push(reminder.title);
+      // The dialogs the save knows (saveAnswer: the default-name "Reminder", the melee notice by its text) and those
+      // --save-accept names: answered with Return, once per dialog (a dialog still there 10 s after its Return didn't
+      // take it and is reported). What a dialog says is read once it can be (dialogText; a box that hasn't taken the
+      // Ctrl+C yet is tried again, at most SAVE_TEXT_TRIES times, then reported as unknown).
+      const fresh = questions.filter((d) => !asked.has(d.id));
+      for (const d of fresh) {
+        const t = texts.get(d.id);
+        if (!t?.text && (t?.tries ?? 0) < SAVE_TEXT_TRIES && saveAnswer(d.title, null, this.opts.saveAccept) === null) {
+          texts.set(d.id, { tries: (t?.tries ?? 0) + 1, ...(this.dialogText(d) ?? {}) });
+        }
+      }
+      const answer = fresh.find((d) => saveAnswer(d.title, texts.get(d.id)?.text ?? null, this.opts.saveAccept) !== null);
+      if (answer) {
+        this.x("key", "--window", answer.id, "Return");
+        asked.set(answer.id, this.now());
+        answered.push(answer.title);
         stillSince = 0;
         idleSince = this.now();
         continue;
       }
-      const stuck = questions.filter((d) => !asked.has(d.id) || this.now() - asked.get(d.id) > 10000);
-      if (stuck.length) return { saved: false, dialogs: stuck.map((d) => ({ title: d.title, rect: d.rect })), screen: this.dialogShot("save") };
+      const stuck = questions.filter((d) => (asked.has(d.id) ? this.now() - asked.get(d.id) > 10000 : !!texts.get(d.id)?.text || (texts.get(d.id)?.tries ?? 0) >= SAVE_TEXT_TRIES));
+      if (stuck.length) {
+        const screen = this.dialogShot("save");
+        const dialogs = stuck.map((d) => { const { text, buttons } = texts.get(d.id) ?? {}; return { title: d.title, rect: d.rect, ...(text ? { text } : {}), ...(buttons ? { buttons } : {}) }; });
+        const said = dialogs.map((d) => `"${d.title || "(untitled)"}"${d.text ? `: ${d.text}` : ""}`).join("; ");
+        return { saved: false, error: `the save met a dialog it doesn't answer: ${said}`, dialogs, answered, screen };
+      }
+      if (fresh.length) { idleSince = this.now(); stillSince = 0; continue; }
       const now = stamp();
       if (now !== last) {
         last = now;
@@ -1869,10 +2158,71 @@ export class Session {
     return menu;
   }
 
+  /** Closes the open menu: Escape twice (the first closes the drop-down, the second leaves the menu bar: one alone left
+   *  it active, and the main window then ignored its close), then a click on the title of any menu still open (the way
+   *  that closes it for sure, menuTitlePoint). Returns how ("escape", "title", or "stayed" when one is still listed). */
   async closeMenu() {
     this.x("key", "Escape");
     this.x("key", "Escape");
     await this.wait(200);
+    let menus = barMenus(this.windows());
+    if (!menus.length) return "escape";
+    for (let i = 0; i < 2 && menus.length; i++) {
+      this.x("click", menuTitlePoint(menus[0]));
+      await this.wait(300);
+      menus = barMenus(this.windows());
+    }
+    return menus.length ? "stayed" : "title";
+  }
+
+  /** Opens the Advanced menu; returns its window (the drop-down under its title). */
+  async openAdvancedMenu() {
+    const { main } = this.mainOrThrow();
+    const x = main.rect[0] + ADVANCED_MENU.x;
+    this.x("click", `${x},${main.rect[1] + ADVANCED_MENU.y}`);
+    let menu = null;
+    for (let i = 0; i < 20 && !menu; i++) {
+      await this.wait(150);
+      menu = barMenus(this.windows()).find((m) => m.rect[0] <= x && m.rect[0] >= x - 40 && m.rect[3] > 300) ?? null;
+    }
+    if (!menu) throw new Error("the Advanced menu didn't open");
+    await this.wait(200);
+    return menu;
+  }
+
+  /** The Advanced menu's switches and their check marks (a picture of its check-mark column, as the View menu's). */
+  async advancedMenu() {
+    const menu = await this.openAdvancedMenu();
+    const file = join(this.opts.work, "advanced-menu-checks.png");
+    try {
+      this.shot(file, [menu.rect[0] + VIEW_CHECK.x, menu.rect[1], VIEW_CHECK.w, menu.rect[3]]);
+      return viewChecks(decodePng(readFileSync(file)), ADVANCED_ITEMS);
+    } finally {
+      await this.closeMenu();
+    }
+  }
+
+  /**
+   * --advanced NAME=on|off|status: an Advanced menu switch (Enforce Water Height Limits, Reset Fixed Object Heights, …)
+   * read from its check mark, and set by clicking its item when it differs (read again after). A spec that relies on a
+   * switch's state says so with it, instead of a blind Ctrl+Shift+… that toggles from whatever the state was.
+   */
+  async advancedItem(name, want) {
+    if (!["on", "off", "status"].includes(want)) throw new Error("--advanced wants NAME=on, NAME=off or NAME=status");
+    const spec = ADVANCED_ITEMS.find((v) => v.item.toLowerCase() === name.toLowerCase());
+    if (!spec) throw new Error(`no Advanced menu switch "${name}" (${ADVANCED_ITEMS.map((v) => v.item).join(", ")})`);
+    const state = async () => (await this.advancedMenu()).find((v) => v.item === spec.item).checked;
+    const was = await state();
+    let on = was, clicks = 0;
+    while (want !== "status" && on !== (want === "on")) {
+      if (clicks >= 2) throw new Error(`Advanced > ${spec.item} is still ${on ? "on" : "off"} after clicking it ${clicks} times`);
+      const menu = await this.openAdvancedMenu();
+      this.x("click", `${menu.rect[0] + 60},${menu.rect[1] + spec.y}`);
+      clicks++;
+      await this.wait(300);
+      on = await state();
+    }
+    return { item: spec.item, state: on ? "on" : "off", was: was ? "on" : "off", clicks };
   }
 
   /** The View menu's items and their check marks (from a picture of its check-mark column). */
@@ -1981,8 +2331,15 @@ export class Session {
   }
 
   async closeSteps(answered) {
-    const { main } = this.windows();
+    let first = this.windows(), menu = null;
+    // A menu left open (a --click on a title): the main window ignores its close meanwhile, so it is closed first.
+    if (barMenus(first).length) {
+      menu = await this.closeMenu();
+      first = this.windows();
+    }
+    const { main } = first;
     if (main) this.x("close", main.id);
+    let closeSent = this.now(), resent = 0;
     const deadline = this.now() + Math.min(this.opts.timeout, 120) * 1000;
     // The dialogs "n" was typed into, per window: again only after 5 s (a key that didn't take), at most 3 times; one
     // that stays then is left alone up to the deadline, not typed into every half second.
@@ -1998,9 +2355,21 @@ export class Session {
         if (!exited) this.killEditor();
         else this.endIdleServer();
         this.editorExited = true;
-        return { closed: true, answered, ...(exited ? {} : { killed: "the editor's processes stayed after its windows closed" }) };
+        return { closed: true, answered, ...(menu ? { menuClosed: menu } : {}), ...(resent ? { closeResent: resent } : {}), ...(exited ? {} : { killed: "the editor's processes stayed after its windows closed" }) };
       }
-      for (const d of w.dialogs) {
+      // A module window the run opened (the Sound Editor) goes with the editor: not a question to answer.
+      const asking = w.dialogs.filter((d) => !isReopenedModule(d.title));
+      // The main window still there and nothing asked 5 s after its close: the menu bar is active (an Escape after a
+      // menu leaves it so, and the close is ignored meanwhile). Escape into it leaves the bar; then the close again.
+      if (w.main && !asking.length && this.now() - closeSent >= CLOSE_RESEND_MS && resent < 2) {
+        this.x("key", "--window", w.main.id, "Escape");
+        await this.wait(200);
+        this.x("close", w.main.id);
+        closeSent = this.now();
+        resent++;
+        continue;
+      }
+      for (const d of asking) {
         // "Save changes to …?" is a message box titled "Warning" (Yes, No, Cancel): "n" is its "No".
         const action = closeAction(d, w.main);
         if (action === "crash") this.crashed([{ title: d.title, class: d.class, program: programOfPid(d) }]);
@@ -2011,7 +2380,8 @@ export class Session {
           typed.set(d.id, { at: this.now(), count: (t?.count ?? 0) + 1 });
           if (!t) answered.push(d.title || "(untitled)");
         } else {
-          return { closed: false, dialogs: [{ title: d.title, rect: d.rect }], screen: this.dialogShot("close") };
+          const screen = this.dialogShot("close");
+          return { closed: false, dialogs: this.describeDialogs([d]), screen };
         }
       }
     }
@@ -2046,7 +2416,9 @@ async function main() {
     console.log(head.slice(0, Math.max(1, head.findIndex((l) => !l.startsWith("//")))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
     return 0;
   }
-  const out = (o) => console.log(JSON.stringify(o));
+  // stepExtra: what the step's own line also says (the wait for the editor an input step did first: ensureReady).
+  let stepExtra = null;
+  const out = (o) => console.log(JSON.stringify(stepExtra ? { ...o, ...stepExtra } : o));
   // The slot decides the farm, the prefix and the lock together (we-setup slotPaths): set before any of them is read.
   if (opts.slot !== undefined) process.env.W3PROJ_WE_SLOT = String(opts.slot);
   const game = gameDir(opts.game ?? undefined);
@@ -2096,7 +2468,13 @@ async function main() {
     s = new Session(opts, game);
     await s.startDisplay();
     for (const [step, arg] of steps) {
+      stepExtra = null;
       try {
+        // Keys, clicks and menus before the editor has loaded are lost: wait for it as --wait-ready does.
+        if (INPUT_STEPS.has(step)) {
+          const r = await s.ensureReady();
+          if (r) stepExtra = { waitedReadyMs: r.readyMs };
+        }
         if (step === "--map") {
           const map = resolve(arg);
           if (!existsSync(map)) throw new Error(`no map at ${map}`);
@@ -2150,6 +2528,10 @@ async function main() {
           const eq = arg.lastIndexOf("=");
           if (eq < 1) throw new Error("--view wants NAME=on|off|status");
           out({ step, ...(await s.viewItem(arg.slice(0, eq), arg.slice(eq + 1))) });
+        } else if (step === "--advanced") {
+          const eq = arg.lastIndexOf("=");
+          if (eq < 1) throw new Error("--advanced wants NAME=on|off|status");
+          out({ step, ...(await s.advancedItem(arg.slice(0, eq), arg.slice(eq + 1))) });
         } else if (step === "--shot") {
           const { main } = s.mainOrThrow();
           out({ step, ...s.shot(arg, s.viewRect(main)) });
@@ -2169,7 +2551,9 @@ async function main() {
           const to = w.dialogs.at(-1) ?? w.main;
           const r = s.x("key", ...(to ? ["--window", to.id] : []), m[1], ...(m[2] ? ["--hold", m[2]] : []));
           await s.wait(300);
-          out({ step, key: m[1], ...(m[2] ? { holdMs: Number(m[2]) } : {}), ...(r.pressed === false ? { pressed: false, reason: r.reason } : {}), dialogs: s.windows().dialogs.map((d) => d.title) });
+          // F5 after --close-modules: the Sound Editor's X window back over the main window, where the editor shows it.
+          const reshown = r.pressed === false ? null : s.reshowModule(m[1]);
+          out({ step, key: m[1], ...(m[2] ? { holdMs: Number(m[2]) } : {}), ...(r.pressed === false ? { pressed: false, reason: r.reason } : {}), ...(reshown ? { reshown } : {}), dialogs: s.windows().dialogs.map((d) => d.title) });
         } else if (step === "--numlock") {
           // Num Lock as the X server holds it (it outlives an editor on the display): Num_Lock is pressed, into the
           // main window as --key does, only when the state differs, then read again.
@@ -2223,14 +2607,9 @@ async function main() {
           await s.wait(500);
           out({ step, notches: n, at, ...(mod ? { mod } : {}) });
         } else if (step === "--close-modules") {
-          const mods = s.windows().dialogs.filter((d) => isReopenedModule(d.title));
-          for (const d of mods) s.x("close", d.id);
-          await s.wait(1000);
-          // "closed" are the ones asked; the Trigger Editor ignores the close: "stayed" names what is still open (the
-          // next --map restarts the editor for it).
-          const ids = new Set(s.windows().dialogs.map((d) => d.id));
-          const stayed = mods.filter((d) => ids.has(d.id)).map((d) => d.title);
-          out({ step, closed: mods.map((d) => d.title), ...(stayed.length ? { stayed } : {}) });
+          // "closed" are the ones asked; "byMenu" went through their own File > Close Module (the Sound Editor); the
+          // Trigger Editor ignores the close: "stayed" names what is still open (the next --map restarts the editor for it).
+          out({ step, ...(await s.closeModules()) });
         } else if (step === "--windows") {
           const w = s.windows();
           const brief = (x) => ({ title: x.title, rect: x.rect });
