@@ -1,7 +1,7 @@
 // Makes the inputs of the doodad-open-z-*-tweak specs (tests/we-compare/doodad-open-z-real.json) into <repo>/target/doodad-open-z/
 // from maps of smoketest_maps (the user's, never committed):
 //
-//   node tests/fixtures/we-specs/make-doodad-open-z-real.mjs <w3proj cli> <game folder> <smoketest_maps folder>
+//   node tests/fixtures/we-specs/make-doodad-open-z-real.mjs <w3proj cli> <game folder> [<smoketest_maps folder>]
 //
 // snowarebay-tweak.w3x, autumnleaves-tweak.w3x, firebrand-tweak.w3x, hammerfall-tweak.w3x: the map unpacked, the listed
 // doodads' stored z raised by 37.5, packed. The World Editor keeps a stored height that is its own ground's and works out
@@ -12,10 +12,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireFresh } from "../../binfresh.mjs";
+import { mainCheckout } from "../../gamepath.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "..", "..", "..");
-const [cli, game, maps] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
+const [cli, game, mapsArg] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
+// Without the third argument (we-compare's input.make gives two): the main checkout's smoketest_maps.
+const maps = mapsArg ?? (cli && game ? join(mainCheckout(repo), "smoketest_maps") : undefined);
 if (!maps) { console.error("usage: make-doodad-open-z-real.mjs <w3proj cli> <game folder> <smoketest_maps folder>"); process.exit(2); }
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
 const run = (...args) => {

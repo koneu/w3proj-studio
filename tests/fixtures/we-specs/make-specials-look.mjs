@@ -13,6 +13,8 @@
 // one special ID on tile 31,31 (world -128,-128), under the editor's opening camera (test.md "Painting a layer under a
 // special redraws it": a special no doodad hides).
 //
+// Without --lone both maps are made: specials-look.w3x and lone-LCc0.w3x (what the specs' input.make needs).
+//
 // A tile (x, y) is world -4096 + x * 128, -4096 + y * 128. Look at a group with we-drive `--look X,Y,D` and
 // app-drive `--camera we:X,Y,D`: flatA 0,-2560; flatB 0,-1792; flatC 0,1536; the plateau 0,-128.
 import { spawnSync } from "node:child_process";
@@ -35,7 +37,6 @@ for (let i = 2; i < argv.length; i++) {
   else if (argv[i] !== "--allow-stale") throw new Error(`unknown argument ${argv[i]}`);
 }
 if (lone !== null && !/^[A-Za-z0-9]{4}$/.test(lone)) { console.error(`--lone takes a doodad id of 4 letters or digits, not ${lone}`); process.exit(2); }
-const outName = lone ? `lone-${lone}.w3x` : "specials-look.w3x";
 const run = (...args) => {
   const r = spawnSync(cli, args, { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`w3proj ${args.join(" ")}: ${r.stderr}${r.stdout}`);
@@ -50,20 +51,27 @@ const SPECIALS = [
   { id: "LCc0", z: 0, x: 25, y: 29 }, { id: "YCr2", z: 0, x: 25, y: 32 },
   { id: "YCd1", z: 0, x: 38, y: 29 }, { id: "YCc3", z: 0, x: 38, y: 32 },
 ];
-const scratch = mkdtempSync(join(tmpdir(), "we-specials-look-"));
-try {
-  const dir = join(scratch, "map");
-  run("unpack", join(here, lone ? "flat.w3x" : "plateau.w3x"), dir, "--game", game);
-  // An unpack writes the terrain and placed objects split (map/terrain/); this script edits them as single files.
-  if (existsSync(join(dir, "map", "terrain", "terrain.json"))) run("terrain", "merge", dir);
-  const dooFile = join(dir, "map", "war3map.doo.json");
-  const doo = JSON.parse(readFileSync(dooFile, "utf8"));
-  doo.specials = lone ? [{ id: lone, z: 0, x: 31, y: 31 }] : SPECIALS;
-  writeFileSync(dooFile, JSON.stringify(doo, null, 1));
-  run("rebuild", dir, "--only", "wpm,shd,minimap", "--game", game);
-  mkdirSync(out, { recursive: true });
-  run("pack", "--keep-objects", dir, "-o", join(out, outName), "--force-stale");
-} finally {
-  rmSync(scratch, { recursive: true, force: true });
+// One map: the plateau's specials-look.w3x, or (a lone special id) flat.w3x with that one special.
+function make(lone) {
+  const outName = lone ? `lone-${lone}.w3x` : "specials-look.w3x";
+  const scratch = mkdtempSync(join(tmpdir(), "we-specials-look-"));
+  try {
+    const dir = join(scratch, "map");
+    run("unpack", join(here, lone ? "flat.w3x" : "plateau.w3x"), dir, "--game", game);
+    // An unpack writes the terrain and placed objects split (map/terrain/); this script edits them as single files.
+    if (existsSync(join(dir, "map", "terrain", "terrain.json"))) run("terrain", "merge", dir);
+    const dooFile = join(dir, "map", "war3map.doo.json");
+    const doo = JSON.parse(readFileSync(dooFile, "utf8"));
+    doo.specials = lone ? [{ id: lone, z: 0, x: 31, y: 31 }] : SPECIALS;
+    writeFileSync(dooFile, JSON.stringify(doo, null, 1));
+    run("rebuild", dir, "--only", "wpm,shd,minimap", "--game", game);
+    mkdirSync(out, { recursive: true });
+    run("pack", "--keep-objects", dir, "-o", join(out, outName), "--force-stale");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  console.log(`made ${join(out, outName)}`);
 }
-console.log(`made ${join(out, outName)}`);
+// With no --lone: both of the maps the specs name (specials-look.w3x and lone-LCc0.w3x); we-compare's input.make runs it so.
+if (lone) make(lone);
+else { make(null); make("LCc0"); }

@@ -1,7 +1,7 @@
 // Inputs for tests/we-compare/corpus-saves.json: real maps (the game's own, the smoketest maps of the main checkout)
 // and small variants of them, for the World Editor's open-and-save against Studio's save of the same map, into
 // <repo>/target/corpus-saves/<name>.w3x. Nothing is committed: the game's maps and the smoketest maps aren't ours.
-//   node tests/fixtures/we-specs/make-corpus-saves.mjs [--only NAME,NAME]
+//   node tests/fixtures/we-specs/make-corpus-saves.mjs [<w3proj cli> <game folder>] [--only NAME,NAME]
 // Needs the game (W3PROJ_GAME / .game-path), the main checkout's smoketest_maps and a fresh release CLI (this
 // checkout's, else the main checkout's, as make-studio-paths.mjs).
 //
@@ -52,7 +52,9 @@ requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_ST
 const game = chosenGamePath();
 const env = { ...process.env, W3PROJ_GAME: game };
 const maps = join(main, "smoketest_maps");
+// we-compare's input.make passes `<w3proj cli> <game folder>` first; this script finds both itself.
 const argv = process.argv.slice(2).filter((a) => a !== "--allow-stale");
+if (argv.length >= 2 && !argv[0].startsWith("--") && !argv[1].startsWith("--")) argv.splice(0, 2);
 let only = null;
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === "--only" && argv[i + 1]) only = new Set(argv[++i].split(","));
@@ -88,6 +90,13 @@ function unpack(name, src) {
   run("unpack", src, dir, "--game", game);
   // An unpack writes the terrain and placed objects split (map/terrain/); this script edits them as single files.
   if (existsSync(join(dir, "map", "terrain", "terrain.json"))) run("terrain", "merge", dir);
+  // Object data is split too (map/objects/, one file per object); the edits below are made on the flat files
+  // (war3map.w3u.json ...), which pack takes when there is no map/objects/.
+  if (existsSync(join(dir, "map", "objects"))) {
+    const tables = JSON.parse(run("objects", dir).toString("utf8"));
+    for (const [file, table] of Object.entries(tables)) writeJson(join(dir, "map", file), table);
+    rmSync(join(dir, "map", "objects"), { recursive: true, force: true });
+  }
   return dir;
 }
 function pack(dir, name) { run("pack", "--keep-objects", dir, "-o", join(out, `${name}.w3x`), "--force-stale"); }
