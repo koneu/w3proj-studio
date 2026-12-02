@@ -11386,8 +11386,11 @@ async function toggleGroups(page, found) {
     const shape = () => page.evaluate(`(() => Object.fromEntries([...document.querySelectorAll(".model-toggle-group")].map((g) => [g.dataset.group,
       { open: g.querySelector(".model-toggle-group-title").getAttribute("aria-expanded"), shown: [...g.querySelectorAll(".model-toggle")].filter((l) => l.getBoundingClientRect().width > 0).length, x: g.getBoundingClientRect().x, y: g.getBoundingClientRect().y }])))()`);
     const press = (name) => page.evaluate(`document.querySelector(${lit(`.model-toggle-group[data-group="${name}"] > .model-toggle-group-title`)}).click()`);
-    // Earlier checks of the run may have left some open (kept per user): fold those first.
-    await page.evaluate(`document.querySelectorAll(".model-toggle-group:not(.closed) > .model-toggle-group-title").forEach((b) => b.click())`);
+    // Earlier checks of the run may have left some open (kept per user): fold those first. A click flips the kept list,
+    // not the box, so a box open against an empty list (a toolbar of an earlier check still in the page) is clicked twice.
+    await page.evaluate(`localStorage.setItem("w3.terrain.openGroups", "[]")`);
+    await page.evaluate(`document.querySelectorAll(".model-toggle-group:not(.closed) > .model-toggle-group-title").forEach((b) => { b.click(); b.click(); })`);
+    await page.evaluate(`localStorage.setItem("w3.terrain.openGroups", "[]")`);
     const folded = await shape();
     if (Object.values(folded).some((g) => g.open !== "false" || g.shown)) fail(`the groups don't fold: ${lit(folded)}`);
     await press("View");
@@ -11508,6 +11511,10 @@ async function toolbarNarrow(page, found) {
 
 /** viewCommandsOn on a new map as newMaps makes the deep-water one (NEW_MAPS: Grass, 128 × 96, with the doodads, the
  *  footman and the item placed and saved), the check of its own. */
+/** The terrain view's settings (they outlive a map and an editor): back to their defaults, for a check that relies on them
+ *  (viewCommands leaves toolbar groups unfolded, which move the view's middle for the checks after it). */
+const resetViewSettings = (page) => page.evaluate(`localStorage.setItem("w3.terrain.openGroups", "[]"); Promise.all(${lit(["terrain.animate", "terrain.weather", "terrain.fog", "terrain.sky", "terrain.boundary", "terrain.gameView", "terrain.lighting.hour", "terrain.lighting.enabled", "terrain.lighting.dayNightCycle", "terrain.shadows.sunElevation", "terrain.shadows.sunAzimuth"])}.map((key) => w3.settings.set(key, undefined)))`);
+
 async function viewCommands(page, found) {
   const { args, size } = NEW_MAPS.find((m) => m.args.water === "deep");
   const fail = (what) => found.push(`new map "${args.name}": ${what}`);
@@ -11526,6 +11533,7 @@ async function viewCommands(page, found) {
     await viewCommandsOn(page, fail, join(work, "view-shots"), size);
   } finally {
     await restoreWindow(page);
+    await resetViewSettings(page).catch(() => {});
   }
 }
 
@@ -18399,6 +18407,8 @@ async function shouldHaves(page, found) {
 async function placerAndCampaign(page, found) {
   try {
   const fail = (what) => found.push(`placer and campaign: ${what}`);
+  // Before the map opens: the toolbar's open groups (viewCommands unfolds some) make it taller and move the view's middle.
+  await resetViewSettings(page);
   const k = await heightKit(page, "Placer");
   const settings = ["terrain.placement.randomVariation", "terrain.placement.randomRotation", "terrain.placement.randomScale", "terrain.placement.autoCycleRandomGroups"];
   const doodads = () => k.doodads().filter((d) => d.id === "ARrk");
@@ -18407,6 +18417,8 @@ async function placerAndCampaign(page, found) {
   /** A click in the middle of the view over (x, y) (k.look waits until it's drawn there), then the app at rest. */
   const click = async (x, y) => { await k.look(x, y); await k.clickMiddle(); await settled(page); };
   try {
+    // Settings an earlier check may have left (game view draws other things, the placer's choices are settings): the defaults.
+    await page.evaluate(`Promise.all(${lit([...settings, "terrain.placement.scatter", "terrain.placement.preview3d"])}.map((key) => w3.settings.set(key, undefined)))`);
     // The defaults are random (rotation, symmetric scale), as a fresh World Editor's; the checks below place plain first.
     await page.evaluate(`Promise.all([w3.settings.set("terrain.placement.randomRotation", false), w3.settings.set("terrain.placement.randomScale", "off")])`);
     // Opening the Objects tab with nothing chosen shows its toolbar: the object browser didn't open over it by itself.
