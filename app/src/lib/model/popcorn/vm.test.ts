@@ -264,7 +264,7 @@ function sameBothWays(prog: Program, what: string) {
   assert.ok(fn, `${what}: compiles`);
   let ta = "", tb = "";
   try { interpret(a, ea.h); } catch (e) { ta = String(e); }
-  try { fn!(b.regs, eb.h, b.K!); } catch (e) { tb = String(e); }
+  try { fn!(b.regs, eb.h, b.K!, undefined); } catch (e) { tb = String(e); }
   assert.equal(tb, ta, `${what}: throws`);
   assert.deepEqual([...b.regs].map((v) => Object.is(v, -0) ? "-0" : String(v)), [...a.regs].map((v) => Object.is(v, -0) ? "-0" : String(v)), `${what}: registers`);
   assert.deepEqual(eb.externals, ea.externals, `${what}: stores`);
