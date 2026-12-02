@@ -59,6 +59,10 @@
       },
       "steps": [
         [
+          "--advanced",
+          "Reset Fixed Object Heights=on"
+        ],
+        [
           "--key",
           "d"
         ],
@@ -144,6 +148,10 @@
         }
       },
       "steps": [
+        [
+          "--advanced",
+          "Reset Fixed Object Heights=off"
+        ],
         [
           "--key",
           "d"
