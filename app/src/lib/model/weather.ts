@@ -30,10 +30,13 @@ const named = (v: string | undefined): string => { const t = (v ?? "").trim(); r
 
 /** The ground a game camera sees, which a row's particle count is taken to fill. */
 export const GAME_VIEW = 2400;
-/** How much of a row's `particles` is alive at once over a game view: a quarter. Measured with RLhr (1800 particles) in
- *  a region of 1408 by 1408 seen from 1650 (we-drive, 2026-11-20, docs/testing/branch-rounds.md): the editor draws a
- *  fourth of the streaks Studio drew with the full count. */
-export const WEATHER_DENSITY = 0.25;
+/** How much of a row's `particles` is alive at once over a game view (the classic weather; HD's goes by
+ *  popcorn/weather.ts). Counted in SD against the World Editor at the same camera (we-drive 2026-12-02, regions of 1408
+ *  by 1408 with RLhr and RLlr on the checker map, `--look ±1728,0,1650,304,70,90`, six pictures each against the same
+ *  view without weather, streaks as joined blobs of brighter pixels): the editor's 185 and 87 streaks against Studio's
+ *  76 and 37 with a quarter, so 0.6. (A quarter came from 2026-11-20's HD pixel counts, ambiguous as Studio's streaks
+ *  are longer and wider: about as many streak pixels then as now.) */
+export const WEATHER_DENSITY = 0.6;
 /** The most particles of one weather, on a big region or from far away. */
 export const MOST_PARTICLES = 6000;
 

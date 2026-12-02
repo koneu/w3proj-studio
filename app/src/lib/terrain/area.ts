@@ -41,11 +41,29 @@ type EdgeGrid = Pick<Terrain, "width" | "height">;
  *  starts 0.8 and 1.5 pixels further in than Studio's did and runs 33.3 and 31.3 pixels against its 30.5, so Studio was
  *  up to 9 (west) and 11 (east) levels brighter mid-fade: x reach 3.7, stretch 3 and the shift's x -4.5 bring both
  *  within 2 (area.test.ts). */
-export interface BorderSpread { x: boolean; y: boolean; shift?: readonly [number, number]; reach?: number | readonly [number, number]; stretch?: number }
+export interface BorderSpread { x: boolean; y: boolean; shift?: readonly [number, number]; reach?: number | readonly [number, number]; stretch?: number; knee?: boolean }
+/** HD: `knee` (hdBorderKnee), and the reach that puts the kneed fade's dark and lit ends on the editor's (we-drive
+ *  2026-12-02, the checker map as for SD above, west and east: the editor's fade from 871 to 902.6 and 281 to 312.3
+ *  pixels, Studio's straight one with reach 5 2 to 3 pixels further in and up to 12.5 levels brighter mid-fade). */
 export const BORDER_SPREAD: Readonly<Record<"sd" | "hd", BorderSpread>> = Object.freeze({
   sd: Object.freeze({ x: true, y: false, shift: Object.freeze([-4.5, -4] as const), reach: Object.freeze([3.7, 2.5] as const), stretch: 3 }),
-  hd: Object.freeze({ x: true, y: true, reach: 5 }),
+  hd: Object.freeze({ x: true, y: true, reach: 3, knee: true }),
 });
+
+/** The World Editor's HD fade across the border's edge is two straight pieces in the share it keeps (1 - a), not one:
+ *  from the full shade's 1 - `full` to its square root over the first half of the cell, on to 1 over the second, as if
+ *  two shades of half the dark lay one after the other (we-drive 2026-12-02, HD, the checker map from above at 1200
+ *  against the copy whose playable part reaches 2 tiles further, the alpha fitted per column under hdBorderKeep's
+ *  rule: west 0.850 at pixel 871, 0.604 at 887 (sqrt 0.145 is 0.381, a 0.619), 0 at 902.6; east the same mirrored, 281
+ *  to 312.3; Studio's straight fade was 0.51 at the editor's 0.62). `a` the shade's alpha with its plain linear fade
+ *  (0 to 1); from `full` on (a tile mode's full black) it stays. lib/model/renderer.ts HD_BORDER_KNEE_GLSL does the
+ *  same in the shaders. */
+export function hdBorderKnee(a: number, full = BORDER_ALPHA / 255): number {
+  if (!(a > 0) || !(full > 0) || a >= full) return Math.max(0, a);
+  const t = 1 - a / full, dark = 1 - full, mid = Math.sqrt(dark);
+  const keep = t < 0.5 ? dark + (mid - dark) * 2 * t : mid + (1 - mid) * (2 * t - 1);
+  return 1 - keep;
+}
 
 /** `spread.reach` in borderShade's texture units over borderShadeRect (x, y), for the shaders' reachedAlpha. */
 export function borderReach(t: Pick<Terrain, "width" | "height" | "offsetX" | "offsetY">, spread: BorderSpread): [number, number] {

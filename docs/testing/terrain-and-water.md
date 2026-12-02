@@ -202,3 +202,20 @@ still lifts low ground under the brush (as with it on) and only leaves the dry r
   inside the map too (viewshadows.ts `stampShift`). HD: no patch in either; Studio's pictures unchanged (mean
   difference 0.04 at most). HD's fade starts and ends with the editor's but Studio is up to 14 levels brighter
   mid-fade (west 884 to 888, east 294 to 298): not changed here.
+- **HD border fade, fixed** (branch fix-hd-fade-rain, 2026-12-02, the same pictures as above, HD): per column the
+  alpha that turns the lit copy's picture into the border picture under hdBorderKeep's rule. The editor's is two
+  straight pieces: west 0.850 at pixel 871, 0.604 at 887, 0 at 902.6; east mirrored, 281 to 312.3, 0.604 at 296 (the
+  middle keeps sqrt(0.145) = 0.381); Studio's was one straight fade 2 to 3 px further in. area.ts `hdBorderKnee`
+  (`BORDER_SPREAD.hd` knee, reach 5 to 3; lib/model/renderer.ts `HD_BORDER_KNEE_GLSL` in BORDER_HD_FS and the models'
+  edge shade). Green levels against the editor's every 4 px (fade.mjs, the texture divided out), rows 20 to 240: west
+  within 7.0 (before 22.6), east 1.7 (before 12.9); rows 640 to 760: 2.1 (11.2) and 4.0 (14.8). The rest of rows 20 to
+  240 west and 380 to 600 east is Studio's own: its HD grass has light yellow blades the editor's lacks, and they stand
+  out of the fade in both Studio pictures (before too). SD pictures byte for byte as branch fix-border-shade's.
+- **Classic rain's streak count** (branch fix-hd-fade-rain, 2026-12-02, SD): the checker map with regions of 1408 by
+  1408, RLhr at x -2432 to -1024 and RLlr at 1024 to 2432 (y -704 to 704), and a copy without weather; `we-drive --mode
+  sd --look ±1728,0,1650,304,70,90`, six pictures 0.6 s apart, against `app-drive --compare-ready game --camera
+  we:…`. Streaks: pixels whose channel sum is over the weatherless picture's by more than 24, joined within 2 px, at
+  least 8 pixels, above row 770 (the editor's log text). Editor 185 (RLhr) and 87 (RLlr) streaks; Studio with
+  `WEATHER_DENSITY` 0.25 76 and 37, with 0.6 154 and 87 (threshold 15: 165/84 against 151/85; 40: 164/83 against
+  186/78). Studio's streaks are longer (median 83 and 50 px against 51 and 36) and wider, so it now has about 2.3
+  times the editor's streak pixels (33716 against 14366, 7471 against 3732); with a quarter about as many.

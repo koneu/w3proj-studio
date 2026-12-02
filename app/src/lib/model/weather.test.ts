@@ -23,11 +23,24 @@ test("head or tail or both", () => {
   assert.deepEqual([kind("1", "0"), kind("0", "1"), kind("1", "1")], [0, 1, 2]);
 });
 
-test("a game view holds a quarter of the row's particles (the editor draws a fourth of what the full count did)", () => {
+test("a region holds about as many streaks as the editor draws over it", () => {
+  // we-drive 2026-12-02, SD, 1408 by 1408 regions seen from 1650 (weather.ts WEATHER_DENSITY): the editor drew 185
+  // (RLhr, 1800 particles) and 87 (RLlr, 880) streaks where Studio drew 76 and 37 with 0.25 of the row alive over a
+  // game view, so its streaks follow the particles alive: the editor's are about 0.25 * 185 / 76 and 0.25 * 87 / 37.
+  const seen = [{ particles: "1800", editor: 185, studio: 76 }, { particles: "880", editor: 87, studio: 37 }];
+  for (const { particles, editor, studio } of seen) {
+    const w = weatherEffect({ ...rain, particles }), e = w.model.particleEmitters2[0];
+    placeWeather(w, box(1408), 0);
+    const alive = e.emissionRate * e.lifespan, before = (Number(particles) * 0.25 * 1408 * 1408) / (GAME_VIEW * GAME_VIEW);
+    const streaks = (alive / before) * studio;
+    assert.ok(Math.abs(streaks - editor) / editor < 0.15, `${streaks.toFixed(0)} streaks against the editor's ${editor}`);
+    // The control: a quarter drew well under half of the editor's.
+    assert.ok(studio / editor < 0.45);
+  }
   const w = weatherEffect(rain), e = w.model.particleEmitters2[0];
   placeWeather(w, box(GAME_VIEW), 0);
   assert.equal(e.width, GAME_VIEW);
-  assert.ok(Math.abs(e.emissionRate * e.lifespan - 450) < 1e-6);
+  assert.ok(Math.abs(e.emissionRate * e.lifespan - 1800 * WEATHER_DENSITY) < 1e-6);
 });
 
 test("a small region has as thick a rain, a big one is capped", () => {
