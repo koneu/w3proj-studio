@@ -1044,8 +1044,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Pack { project, output, keep_unused_strings, attributes, list_locale_tables, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
             check_trigger_data(&trigger_data)?;
             check_derived(&project, force_stale, allow_terrain_only_derived, &game, &extra)?;
-            // The placed objects as the app's Pack Map leaves them, before the script reads them.
-            if !keep_objects && game != "none" {
+            // The placed objects as the app's Pack Map leaves them, before the script reads them (without the game: said
+            // to be left as they are).
+            if !keep_objects {
                 for (at, dir) in packed_projects(&project) {
                     rebuild::prepare_for_pack(&dir, &at, &game, &extra)?;
                 }

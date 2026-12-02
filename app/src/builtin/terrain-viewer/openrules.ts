@@ -162,7 +162,14 @@ export async function applyOpenRulesToProject(w3: W3Api, root: string, rules: { 
     done.notes.push(`the object types can't be read (${errText(e)}): the doodads are left as they are`);
     return done;
   }
-  const scales = !objects.unread.some((p) => /\.w3[bd]\.json$/i.test(p));
+  // No type at all: the game's doodad and destructable tables weren't read (no game set, or it can't be read; loadSkins
+  // reads each as ""). The grids, scales and heights go by them: kept (a height wouldn't know which types float), and
+  // said rather than left out without a word.
+  const typesRead = objects.skins.size > 0;
+  if (doodads.length && !typesRead) {
+    done.notes.push("the game's doodad and destructable tables can't be read: the doodads aren't put on their grids and keep their scales and heights, so pathing and shadows follow them as stored");
+  }
+  const scales = typesRead && !objects.unread.some((p) => /\.w3[bd]\.json$/i.test(p));
   // Each doodad type's pathing texture (doodadgrid.ts snapSize); a type whose texture can't be read has none here.
   const sizes = new Map<string, PathSize | null>();
   if (rules.snap && doodads.length) {
@@ -179,7 +186,7 @@ export async function applyOpenRulesToProject(w3: W3Api, root: string, rules: { 
   }
   const info = await readMapDoc<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json").catch(() => null);
   if (!info && rules.fix) done.notes.push("the map's w3i can't be read: the doodads' flags are kept");
-  if (!scales && rules.fix) done.notes.push("the map's doodad or destructable data can't be read: the doodads' scales are kept");
+  if (typesRead && !scales && rules.fix) done.notes.push("the map's doodad or destructable data can't be read: the doodads' scales are kept");
   if (!still()) return done;
   const src = openRuleSourceOf({ terrain, skins: objects.skins, bases: objects.bases, sizeOf: (id) => sizes.get(id) ?? null, fixedRotKnown: scales, scales, edge: info ? playableArea(info, terrain) : null });
   const count = rulesAsOpened(doodads, uf?.list ?? [], src, rules);

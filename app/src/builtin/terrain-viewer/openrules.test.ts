@@ -112,6 +112,31 @@ test("both settings off: no file is written", async () => {
   } finally { p.dispose(); }
 });
 
+test("without the game's tables the doodads keep their places, scales and heights, and that is said", async () => {
+  const p = project();
+  try {
+    const doo = p.read(DOO);
+    const lotr = doo.doodads.find((d: { id: string }) => d.id === "LOtr");
+    lotr.position = [lotr.position[0], lotr.position[1], 300];
+    lotr.flags = (lotr.flags ?? 0) & ~4;
+    writeFileSync(p.abs(DOO), JSON.stringify(doo, null, 2));
+    const before = p.read(DOO).doodads.map((d: { position: number[]; scale: number[] }) => [d.position, d.scale]);
+    const none: OpenRulesIo = { ...io(), objects: async () => ({ skins: new Map(), bases: new Map(), unread: [] }), pathing: async () => ({ placedTex: () => null } as unknown as PathingData) };
+    // Control: with the tables the same doodad comes down to the ground.
+    const withGame = project();
+    try {
+      writeFileSync(withGame.abs(DOO), JSON.stringify(doo, null, 2));
+      await applyOpenRulesToProject(withGame.w3, withGame.root, { snap: true, fix: true }, io());
+      assert.notEqual(withGame.read(DOO).doodads.find((d: { id: string }) => d.id === "LOtr").position[2], 300);
+    } finally { withGame.dispose(); }
+
+    const done = await applyOpenRulesToProject(p.w3, p.root, { snap: true, fix: true }, none);
+    assert.deepEqual(p.read(DOO).doodads.map((d: { position: number[]; scale: number[] }) => [d.position, d.scale]), before);
+    assert.equal(done.snapped, 0);
+    assert.ok(done.notes.some((n) => /game's doodad and destructable tables can't be read/.test(n)), done.notes.join("; "));
+  } finally { p.dispose(); }
+});
+
 test("a doodad file that is there but can't be read is left as it is, and said", async () => {
   const p = project();
   try {
