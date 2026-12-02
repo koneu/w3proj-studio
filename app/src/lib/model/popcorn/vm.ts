@@ -70,6 +70,9 @@ export interface Program {
   /** How often `run` has run it, and (once that is often) its compiled form (`compile`); null: it can't be compiled. */
   runs?: number;
   compiled?: Compiled | null;
+  /** The field offsets the compiled form has written in (field, offset), and the host last checked to match them. */
+  layout?: [number, number][];
+  layoutOk?: unknown;
   /** The compiled form's argument lists. */
   K?: number[][];
 }
@@ -235,7 +238,13 @@ export function run(prog: Program, host: Host): void {
   let fn = prog.compiled;
   if (fn === undefined) {
     prog.runs = (prog.runs ?? 0) + 1;
-    if (prog.runs > COMPILE_AFTER) fn = prog.compiled = compile(prog, host);
+    if (prog.runs > COMPILE_AFTER) { fn = prog.compiled = compile(prog, host); prog.layoutOk = host; }
+  }
+  // The compiled form has the first host's field offsets written in: another host (a layer with another field layout)
+  // uses it only if it puts every field read there at the same offset, checked once per host.
+  if (fn && prog.layoutOk !== host) {
+    if ((prog.layout ?? []).every(([ref, o]) => (host.fieldBase?.(ref) ?? -1) === o)) prog.layoutOk = host;
+    else fn = null;
   }
   if (fn) fn(prog.regs, host, prog.K!, host.f);
   else interpret(prog, host);
@@ -248,20 +257,24 @@ export function compile(prog: Program, host?: Host): Compiled | null {
   try {
     const out: string[] = [];
     const K: number[][] = [];
+    const layout: [number, number][] = [];
+    const baseOf = (ref: number) => { const o = host?.fieldBase?.(ref) ?? -1; layout.push([ref, o]); return o; };
     for (const I of prog.instrs) {
       const { d, n, a, b, c } = I;
       const R = (o: number, k: number) => `R[${o + k}]`;
       // Lane k of an operand with `lanes` lanes, read broadcast when it has one.
       const rd = (o: number, lanes: number, k: number) => R(o, lanes === 1 ? 0 : k);
       switch (I.op) {
+        // An operation the compiler doesn't know: no compiled form at all (the interpreter runs the script).
+        default: return null;
         case OP.load: {
-          const o = host?.fieldBase?.(I.ref) ?? -1;
+          const o = baseOf(I.ref);
           if (o >= 0) for (let k = 0; k < n; k++) out.push(`${R(d, k)}=F[${o + k}];`);
           else out.push(`h.load(${I.ref},R,${d},${n});`);
           break;
         }
         case OP.store: {
-          const o = host?.fieldBase?.(I.ref) ?? -1;
+          const o = baseOf(I.ref);
           if (o >= 0) for (let k = 0; k < I.an; k++) out.push(`F[${o + k}]=${R(a, k)};`);
           else out.push(`h.store(${I.ref},R,${a},${I.an});`);
           break;
@@ -365,6 +378,7 @@ export function compile(prog: Program, host?: Host): Compiled | null {
     }
     const fn = new Function("R", "h", "K", "F", out.join("\n")) as Compiled;
     prog.K = K;
+    prog.layout = layout;
     return fn;
   } catch {
     return null;

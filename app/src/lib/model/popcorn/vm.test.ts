@@ -339,3 +339,32 @@ test("a compiled script reads and writes a host's plain fields directly, and lea
     else assert.deepEqual([calls, [...f.subarray(8, 10)]], [[1], want], `run ${i}`);
   }
 });
+
+test("a compiled script with one host's field offsets written in isn't used for a host whose fields lie elsewhere", () => {
+  const a = new Asm();
+  a.store(a.binary(BIN.mul, reg(1), a.load(reg(0), 0), a.constant(TYPE.float, 3)), 1);
+  const prog = decode(a.bytes, a.constants);
+  // A host whose externals 0 and 1 are plain fields at `at0` and `at1`.
+  const hostAt = (at0: number, at1: number, x: number) => {
+    const f = new Float64Array(8);
+    f[at0] = x;
+    const h: Host = {
+      f,
+      fieldBase: (ext) => (ext === 0 ? at0 : ext === 1 ? at1 : -1),
+      // The interpreter goes through load and store: they read and write the same fields.
+      load(ext, R, off, n) { const o = ext === 0 ? at0 : at1; for (let k = 0; k < n; k++) R[off + k] = f[o + k]; },
+      store(ext, R, off, n) { const o = ext === 0 ? at0 : at1; for (let k = 0; k < n; k++) f[o + k] = R[off + k]; },
+      call() { /* none */ },
+    };
+    return { f, h };
+  };
+  for (let i = 0; i <= COMPILE_AFTER; i++) run(prog, hostAt(0, 1, i).h);
+  assert.equal(typeof prog.compiled, "function");
+  const same = hostAt(0, 1, 5);
+  run(prog, same.h);
+  assert.equal(same.f[1], 15, "the same layout: the compiled form");
+  const moved = hostAt(4, 6, 5);
+  run(prog, moved.h);
+  assert.equal(moved.f[6], 15, "another layout: interpreted, its own fields");
+  assert.equal(moved.f[1], 0, "nothing written where the first host's field was");
+});
