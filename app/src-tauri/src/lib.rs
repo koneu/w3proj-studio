@@ -1308,7 +1308,7 @@ fn shown_text(bytes: Vec<u8>, lossless: bool) -> CmdResult<String> {
 #[tauri::command]
 async fn git_show(root: String, path: String, rev: Option<String>, lossless: Option<bool>) -> CmdResult<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let spec = format!("{}:./{path}", rev.as_deref().unwrap_or("HEAD"));
+        let spec = git_spec(rev.as_deref(), &path)?;
         if git(&root, &["cat-file", "-e", &spec]).is_err() {
             return Ok(None);
         }
@@ -1319,11 +1319,27 @@ async fn git_show(root: String, path: String, rev: Option<String>, lossless: Opt
     .map_err(err)?
 }
 
+/// `<rev>:./<path>`, a file of the project (the folder git runs in) in a commit or the index: a path that climbs out of
+/// the project (`..`, a leading `/`) is refused, as it would read the outer repository's files, and so is a revision
+/// git would take for an option.
+fn git_spec(rev: Option<&str>, path: &str) -> CmdResult<String> {
+    let rev = rev.unwrap_or("HEAD");
+    if rev.is_empty() || rev.starts_with('-') {
+        return Err(format!("{rev}: not a revision"));
+    }
+    // On Linux a `\` is part of a file name.
+    let seps: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    if path.starts_with(seps) || path.split(seps).any(|c| c == "..") {
+        return Err(format!("{path} is outside the project"));
+    }
+    Ok(format!("{rev}:./{path}"))
+}
+
 /// Size of a file in HEAD (for binary files), or None.
 #[tauri::command]
 async fn git_size(root: String, path: String, rev: Option<String>) -> CmdResult<Option<u64>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let spec = format!("{}:./{path}", rev.as_deref().unwrap_or("HEAD"));
+        let spec = git_spec(rev.as_deref(), &path)?;
         Ok(git(&root, &["cat-file", "-s", &spec]).ok().and_then(|b| String::from_utf8_lossy(&b).trim().parse().ok()))
     })
     .await
@@ -1543,6 +1559,37 @@ mod fs_tests {
         assert_eq!(keep_spelling(r"Z:"), r"Z:\");
         assert_eq!(keep_spelling(r"Z:\maps\p\"), r"Z:\maps\p");
         assert_eq!(keep_spelling("Z:/maps/p"), "Z:/maps/p");
+    }
+
+    /// git_show and git_size read the project's files only: in a project that is a folder of a bigger repository, a
+    /// path climbing out (`..`) is refused, and so is a revision git would take for an option; the project's own
+    /// files are read as before.
+    #[test]
+    fn git_show_reads_only_the_project_s_files() {
+        let (dir, _) = project();
+        let proj = dir.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(dir.join("secret.txt"), b"outer").unwrap();
+        std::fs::write(proj.join("a.txt"), b"inner").unwrap();
+        let git = |args: &[&str]| {
+            let o = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(&dir).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let root = proj.to_string_lossy().into_owned();
+        let show = |path: &str, rev: Option<&str>| tauri::async_runtime::block_on(git_show(root.clone(), path.into(), rev.map(Into::into), None));
+        let size = |path: &str, rev: Option<&str>| tauri::async_runtime::block_on(git_size(root.clone(), path.into(), rev.map(Into::into)));
+        assert_eq!(show("a.txt", None), Ok(Some("inner".into())));
+        assert_eq!(size("a.txt", Some("HEAD")), Ok(Some(5)));
+        for path in ["../secret.txt", "x/../../secret.txt", "/secret.txt"] {
+            assert!(show(path, None).is_err(), "{path}");
+            assert!(size(path, None).is_err(), "{path}");
+        }
+        assert!(show("a.txt", Some("--output=x")).is_err());
+        assert!(size("a.txt", Some("-p")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
