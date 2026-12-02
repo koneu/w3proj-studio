@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ABILITY_ART, abilityArt, firstModel, freshPicks, modelAt, modelList, previewTeam, previewTextures, syncPicks, firstShownModel } from "./previewart";
+import { ABILITY_ART, abilityArt, freshPicks, modelAt, modelList, previewTeam, previewTextures, syncPicks, firstShownModel } from "./previewart";
 import { skinTextures } from "../../lib/model/replaceable";
 
 test("a tree's own texture is btxf under btxi, with .blp added when it has no extension", () => {
@@ -37,7 +37,6 @@ test("an ability's art: the chosen field with a model, else the first that has o
   assert.deepEqual(abilityArt(get, "amat"), { id: "amat", path: "Abilities\\M.mdl" });
   assert.deepEqual(abilityArt(get, "aeat"), { id: "atat", path: "Abilities\\T.mdl" }, "a chosen field without a model falls back");
   assert.equal(abilityArt(() => ""), null);
-  assert.equal(firstModel(" , x"), null);
   assert.equal(new Set(ABILITY_ART.map((a) => a.id)).size, 6);
 });
 

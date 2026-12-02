@@ -9,12 +9,6 @@ export const ABILITY_ART: readonly { id: string; label: string }[] = [
   { id: "aeat", label: "Effect art" }, { id: "aaea", label: "Area effect art" }, { id: "amat", label: "Missile art" },
 ];
 
-/** The model a (comma-separated) art value names: its first entry, none for an empty or "_" one. */
-export function firstModel(value: string): string | null {
-  const path = value.split(",")[0]?.trim();
-  return !path || path === "_" ? null : path;
-}
-
 /** The models a (comma-separated) value lists, in order; empty entries and "_" are left out. */
 export function modelList(value: string): string[] {
   return value.split(",").map((p) => p.trim()).filter((p) => p && p !== "_");
