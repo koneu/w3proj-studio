@@ -1,17 +1,11 @@
-import { fogOf } from "../../lib/model/fog";
-import { namedTerrainFog } from "../../lib/formats/terrainfog";
-import { readProjectMapExtra, type MapExtra } from "../../lib/formats/mapextra";
-import { mapFixedHour, mapSkyPath } from "./mapprefs";
-import type { SkyChoice } from "../../lib/terrain/skies";
-import { GAME_LIGHT_FILL, toneOf } from "../../lib/model/tone";
+import { toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
 import { watchContextLoss } from "../../lib/model/contextloss";
-import { newestOnly, runLayerJobs } from "./layerjobs";
+import { runLayerJobs } from "./layerjobs";
 import { deriveFromProject, editMapDoc, fullShadows, infoLockText, mapDocProblem, shadowFileProblem, terrainInfoLock, updateMinimapIcons as writeMinimapIcons, writeDerived } from "./derive";
 import { Facts, INPUTS_FILE, isSplit, saveInputs } from "./derivedinputs";
 import { mapObjectData, readFile, savedObjects, typeName } from "./projectfiles";
 import { checkpointIfOn, checkpointOrStop } from "../../lib/checkpoint";
-import { skyList } from "./skies";
 import { matchPlaced, type PlacedLike, type PlacedRef } from "../../lib/terrain/pickmatch";
 import { loadIdLayout } from "../../lib/terrain/creationids";
 import { openAreaTest } from "../../lib/terrain/openarea";
@@ -25,12 +19,12 @@ import { SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { heldPan, wheelPivot, zoomBy as zoomByFactor, zoomPivotRow, zoomStep } from "./wheelzoom";
 import { toolWaterRefusal } from "./toollimits";
 import { givenNumber, placedValueProblem } from "./values";
-import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, placedDrawZ, resetFixedHeight, samplesGround, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitLooks, unitSwims } from "./objheights";
+import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, placedDrawZ, resetFixedHeight, samplesGround, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitSwims } from "./objheights";
 import { fitsSnapped, insetBy, strictlyInside, pasteSkipText, scaledNudge, waterLimitHits, waterLimitText, type Bounds, type PasteSkips } from "./limits";
 import { errorView, h } from "../../workbench/dom";
 import { flyStep, lookAround, panReach } from "./freelook";
 import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, regionColors, nextGrid, toggleGrid, viewOfBox, viewOfMap, type Box, type GridSize, type RegionBox } from "./viewcmds";
-import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraBoundsCorners, cameraMoveOf, campTintShown, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
+import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraMoveOf, campTintShown, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
@@ -45,7 +39,7 @@ import { inPlaceProvider, type InPlaceHost } from "./inplace";
 import { cleanUpTiles, type TileCleanup } from "./cleantiles";
 import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, unusedTiles } from "./tilecleanup";
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
-import { loadSkins, ObjectLoader, objectsInRect, placement, readTypeModel, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type Placed, type Skin, type Stray } from "./objects";
+import { loadSkins, ObjectLoader, objectsInRect, placement, readTypeModel, selectableObjects, savedScaleRange, scaleRange, unitsEntryKind, withObjectArt, type LoadProblem, type Placed, type Skin } from "./objects";
 import { isRandomLine, pickFromPool, randomPool, type RandomPools } from "../../lib/terrain/randompool";
 import { loadGamePools, loadRandomPools } from "./randompools";
 import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
@@ -59,8 +53,7 @@ import { compileExpr, compileFilter, evalFor, type ObjVars } from "./massedit";
 import { Occupancy, roomShape, type RoomShape } from "./occupancy";
 import { applyTilesetWater } from "./wateroffset";
 import { buildPathingMap, loadPathingData, specialsOf, type PathImage, type PathingData } from "./pathmap";
-import { specialBase, specialCliffTiles, specialCliffType, specialFootprints, specialPlacements, specialTextures, specialTileCliffType, specialTiles, type TileRect } from "./specials";
-import { skinTextures } from "../../lib/model/replaceable";
+import { specialFootprints } from "./specials";
 import type { FollowFlags } from "../../lib/script/destructables";
 import { copyCentre, DEFAULT_START_GOLD, loadPlacedFile, newEntry, onBuildingGrid, pastedEntry, pasteCentreAt, resolveV8SkinIds, savePlacedFile, START_CELLS, unitGridCells, type PlacedFile } from "./placement";
 import { hasPathSize, presetFixedRot, snapSize, type PathSize } from "./doodadgrid";
@@ -71,7 +64,7 @@ import { readHaloSnaps } from "./halosnap";
 import { SaveMark, Stale, saveSnapshot, serial } from "./savemark";
 import { deriveAfterSave } from "./savederived";
 import { RebuildJobs } from "./rebuildjob";
-import { isUprooted, MELEE_MAP, meleeFlagsAfter, placedText, splitOwners, type MeleeInfo } from "../../lib/terrain/owner";
+import { MELEE_MAP, meleeFlagsAfter, placedText, splitOwners, type MeleeInfo } from "../../lib/terrain/owner";
 import { savedUnitsLayout } from "../../lib/terrain/tftflag";
 import { addStartLocations, doodadLightsOf, groundUnits, lightless, settlePlacedEdit, startsAddedText, startsNotOpenText, startsWanted, storedFlags, type ModelOf, type SaveRulesIo } from "./placedsave";
 import { editorUnitsVersion, UPGRADED_UNITS_VERSIONS } from "../../lib/terrain/unitsversion";
@@ -105,23 +98,18 @@ import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
 import { removeFilterOf, removeIds, reservedWarning, reservedWarnings, selectRemovals, splitWater, thinSpots, thinningOf, twinKeep } from "./aiedits";
 import { checkWaterArgs, entryLook, restoreEntry, replaceableBy, replaceableKinds, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replacePlaced, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, viewOfArea, type Dressing, type ViewAngle, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, boundaryRefuses, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape } from "./aitools";
-import { changedTypes, DebouncedReload, importScope, terrainViewDependsOn } from "./filewatch";
+import { importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, roomCells, roomForReplaced, swapsOf, variationAfter, type ReplaceRequest, type ReplaceTypes } from "./replace";
 import { bounds } from "../../lib/model/renderer";
 import type { McpToolHandler } from "../../extensions/api";
 import { isTerrainText, w3eFromText, w3eToText } from "../../lib/terrain/w3etext";
 import { NO_WALK, NO_BUILD } from "../../lib/terrain/pathing";
-import { LIGHT_PREVIEW_SERVICE, type LightPreviewService, MAP_INFO_SERVICE, MCP_EDITS_SERVICE, type MapInfoService, type McpEditsService, type TerrainOccupancy, type TerrainView } from "../../extensions/services";
-import { loadMapLighting, WATER_TINTING, type MapLighting } from "./lighting";
-import { HD_WATER_DEFAULTS } from "./hdwater";
-import { loadSplatTable, planSplats, splatTextureFiles, type SplatDef } from "./splats";
+import { MAP_INFO_SERVICE, MCP_EDITS_SERVICE, type MapInfoService, type McpEditsService, type TerrainOccupancy, type TerrainView } from "../../extensions/services";
 import { shadowLookFor, ViewShadows, type Baked } from "./viewshadows";
 import { clearShadowMeshes, predictShadows, readSpecialShadows } from "./shadowmap";
-import { judgedHidden, playerRaces, StartJudge, startPreviewHidden, startPreviews, startPreviewKey, startsKey, START_PREVIEW_ALPHA } from "./startpreview";
-import { DAY_SECONDS, stepHour } from "./daycycle";
-import { lightAt, type SceneLight } from "../../lib/model/dnclight";
-import { TerrainRenderer, type Marker, type ObjectBatch, type ObjectInstance } from "./renderer";
-import { onBoundary, maxGroundTiles, drawnGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, groundHeight, markMapEdge, validComplements, heightAt, parseW3e, setGroundHeight, waterSurfaceAt, w3eVersionProblem, writeW3e, type Corner, type Terrain } from "../../lib/terrain/w3e";
+import { judgedHidden, StartJudge, startPreviewHidden, startsKey } from "./startpreview";
+import { TerrainRenderer, type ObjectInstance } from "./renderer";
+import { onBoundary, maxGroundTiles, drawnGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, groundHeight, markMapEdge, heightAt, parseW3e, setGroundHeight, waterSurfaceAt, w3eVersionProblem, writeW3e, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { cornerFields, cornerFieldsProblem, cornerFromFields, edgeMarkProblem, parseLayoutFacts, sameFields, uncoveredCorners, type LayoutFacts } from "../../lib/terrain/defaultcorner";
 import { keyOf as eventKey } from "../../lib/keys";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
@@ -145,8 +133,10 @@ import { cameraBounds, camerasAfterResize, applyResizePathing, doodadStays, info
 import { layOutOffscreen } from "./picturetarget";
 import { GroundArt, readGroundTexture, tilePaths } from "./groundart";
 import { TerrainModels } from "./terrainmodels";
+import { ViewObjects } from "./viewobjects";
+import { ViewLight } from "./viewlight";
 import { ViewWeather } from "./viewweather";
-import { changesLighting, isShadowFile, objectFileEffects, outsideChangeRoute, terrainChangeOf, viewFileEffects } from "./reload";
+import { isShadowFile, objectFileEffects, outsideChangeRoute, terrainChangeOf, viewFileEffects } from "./reload";
 
 /** Failures already shown, by message: one cause that fails many small reads is said once. */
 const reported = new Set<string>();
@@ -2288,30 +2278,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The subterrain overlay's names (showSubterrains), when it is on. */
         let subterrainLabels: { x: number; y: number; el: HTMLElement }[] = [];
 
-        // ---- day/night lighting ---------------------------------------------------------
+        // ---- day/night lighting, sky, the map's preferences, the border (viewlight.ts) ----------
         // Settings: on/off (off: an even light) and the hour; both remembered across maps.
-        let lighting: MapLighting | null = null;
-        const lightOn = () => w3.settings.get<boolean>("terrain.lighting.enabled", true) !== false;
-        let lightPreview: LightPreviewService | null = null;
-        let lightPreviewWatch: { dispose(): void } | null = null;
-        void w3.services.get<LightPreviewService>(LIGHT_PREVIEW_SERVICE).then((service) => {
-          if (disposed) return;
-          lightPreview = service;
-          lightPreviewWatch = service.onDidChange(() => applyLight());
-          if (service.current()) applyLight();
-        }, () => {});
-        const lightHour = () => Math.max(0, Math.min(23, Math.round(Number(w3.settings.get<number>("terrain.lighting.hour", 12)) || 0)));
-        /** The running cycle's hour (setting terrain.lighting.dayNightCycle); the stored hour stays as the user set it. */
-        let cycleHour = lightHour();
-        const cycleOn = () => w3.settings.get<boolean>("terrain.lighting.dayNightCycle", false) === true;
-        /** The map's own preferences (war3mapExtra.txt: sky model, time of day), as last read; none until then. They go
-         *  before the view's own sky and hour: a map that names them is shown so (Use Editor Preference leaves them). */
-        let mapExtra: MapExtra = {};
-        /** The hour the map fixes (Prefs > Time of Day), else the cycle's or the chosen one. */
-        const lightHourNow = () => mapFixedHour(mapExtra) ?? (cycleOn() ? cycleHour : lightHour());
-        const lightBox = h("input", { type: "checkbox", checked: lightOn(), onchange: () => { void w3.settings.set("terrain.lighting.enabled", lightBox.checked); keysToMap(); } });
-        const lightSelect = h("select", { onchange: () => { void w3.settings.set("terrain.lighting.hour", Number(lightSelect.value)); keysToMap(); } },
-          ...Array.from({ length: 24 }, (_, hr) => h("option", { value: String(hr), selected: lightHour() === hr }, `${hr}:00`)));
+        const light = new ViewLight({
+          w3, terrain, renderer, canvas, redraw, keysToMap,
+          get loader() { return loader; },
+          disposed: () => disposed, track: (job) => viewWork.track(job), gameViewOn: () => gameViewOn(),
+          lightingRead: () => void replanShore(),
+          cameraBoundsRead: (corners) => { cameraCorners = corners; showCameraBounds(); },
+          playableMoved: () => layersAfterBorder(),
+        });
+        const { lightOn, applyLight, loadBorder, showSkyChoice, loadMapExtra, reloadLighting, onLightFile, showBoundary, lightBox, lightSelect, skySelect } = light;
         /** Game view (V, View > Lock to Game View Settings): the map as the game shows it (viewmodes.ts shownView).
          *  A setting, so it holds for every terrain editor and stays for the next session. */
         const gameViewOn = () => w3.settings.get<boolean>("terrain.gameView", false) === true;
@@ -2339,98 +2316,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let layersAfterBorder = () => {};
         /** The toolbar's boxes after the tab changed (the Regions tab holds the Regions box on). */
         let viewSyncsAfterTab = () => {};
-        const applyLight = () => {
-          // Game view lights the map whatever the Lighting box says (the box keeps its choice for afterwards).
-          // A light being edited in the Lighting side bar: shown at its preview's time, whatever the box says.
-          const edited = lightPreview?.current();
-          const preview = edited && edited.root === w3.workspace.project()?.root ? edited : null;
-          const on = lightOn() || gameViewOn() || !!preview, hour = preview?.hour ?? lightHourNow();
-          // Greyed in game view, the box shows the lighting drawn then.
-          lightBox.checked = on;
-          lightBox.disabled = gameViewOn() || !!preview;
-          lightSelect.value = String(Math.floor(hour));
-          const fixed = mapFixedHour(mapExtra) !== null;
-          lightSelect.disabled = !on || cycleOn() || !!preview || fixed;
-          lightSelect.title = fixed ? "Time of day: fixed by the map (Map Properties > Prefs)" : "Time of day";
-          renderer.gameView = on;
-          // The game's own lighting models light HD's real shadows more than a map's own do (tone.ts GAME_LIGHT_FILL).
-          const filled = (l: SceneLight | null, own: boolean | undefined): SceneLight | null => (l && !own ? { ...l, fill: GAME_LIGHT_FILL } : l);
-          const model = (kind: "terrain" | "unit") => preview?.[kind] ?? lighting?.[kind] ?? null;
-          const own = (kind: "terrain" | "unit") => !!preview?.[kind] || lighting?.own[kind];
-          renderer.terrainLight = on && model("terrain") ? filled(lightAt(model("terrain")!, hour), own("terrain")) : null;
-          renderer.waterTint = lighting && lighting.flags & WATER_TINTING ? lighting.waterTint : null;
-          renderer.hdWater = lighting?.water ?? HD_WATER_DEFAULTS;
-          renderer.unitLight = on && model("unit") ? filled(lightAt(model("unit")!, hour), own("unit")) : null;
-          redraw();
-        };
-        // The running cycle: a step twice a second, none while the page or the view is hidden.
-        let cycleAt = 0;
-        const cycleTimer = setInterval(() => {
-          if (disposed || !cycleOn() || document.hidden || canvas.clientWidth <= 0) { cycleAt = 0; return; }
-          const now = performance.now();
-          if (cycleAt) cycleHour = stepHour(cycleHour, (now - cycleAt) / 1000, DAY_SECONDS);
-          cycleAt = now;
-          applyLight();
-        }, 500);
-        const showBoundary = () => w3.settings.get<boolean>("terrain.boundary", true) !== false;
-        /** The playable part as last read from the map; null until then. */
-        let playableEdge: Area | null = null;
-        const loadBorder = async () => {
-          const info = await readMapDoc<{ cameraComplements?: number[]; cameraBounds?: number[] } & Parameters<typeof fogOf>[0]>(w3, "map/war3map.w3i.json").catch(() => null);
-          // Closed while it was read: the renderer is gone. A w3i missing or unreadable leaves the border as it is.
-          if (!info || disposed) return;
-          cameraCorners = cameraBoundsCorners(info);
-          showCameraBounds();
-          renderer.fog = fogOf({ ...info, terrainFog: info.terrainFog ? namedTerrainFog(info.terrainFog) : undefined });
-          playableEdge = playableArea(info, terrain);
-          // The border's shade and black water go by the w3i's complements, as the editor's (not the terrain's marks).
-          // The layers over the ground go by the edge too (renderer.edgeTiles): made again when it moved.
-          const moved = renderer.setPlayable(validComplements(info.cameraComplements));
-          redraw();
-          if (moved) layersAfterBorder();
-        };
         renderer.showBorder = showBoundary();
         renderer.showFog = w3.settings.get<boolean>("terrain.fog", false) === true;
-        /** The game's skies, for the view: a map doesn't keep one, the World Editor has it as a preference. */
-        const skySelect = h("select", { title: "The sky in this view. It isn't part of the map", onchange: () => { void w3.settings.set("terrain.sky", skySelect.value); keysToMap(); } }, h("option", { value: "" }, "No sky"));
-        /** The game's sky list (war3mapExtra.txt's SkyModel is a number of it); empty until read. */
-        let skies: SkyChoice[] = [];
-        let skySeq = 0;
-        const showSkyChoice = async () => {
-          // The map's sky (Prefs > Sky Display) wins over the view's own choice, which the box then can't change.
-          const fromMap = mapSkyPath(mapExtra, skies);
-          const path = fromMap ?? w3.settings.get<string>("terrain.sky", "") ?? "";
-          skySelect.value = path;
-          skySelect.disabled = fromMap !== null;
-          skySelect.title = fromMap !== null ? "The sky in this view: the map's (Map Properties > Prefs > Sky Display)" : "The sky in this view. It isn't part of the map";
-          const mine = ++skySeq;
-          if (!path) { renderer.sky = null; redraw(); return; }
-          const { batches, failed } = await loader.loadModels("sky", [{ path: path.replace(/\.mdl$/i, ".mdx"), replaceable: {}, instances: [{ world: new Float32Array(16), team: 0 } as unknown as ObjectInstance] }]);
-          // Another sky was asked for while this one loaded, or the view closed.
-          if (mine !== skySeq || disposed) return;
-          if (failed.length) { void w3.window.showWarning(`The sky didn't load: ${failed[0].error}`); return; }
-          const b = bounds(batches[0].gpu.model);
-          renderer.sky = { gpu: batches[0].gpu, radius: Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) / 2 };
-          redraw();
-        };
-        Promise.all([w3.game.readText("UI\\WorldEditData.txt"), w3.game.readText("UI\\WorldEditStrings.txt")]).then(([data, strings]) => {
-          skies = skyList(data, strings);
-          skySelect.append(...skies.map((s) => h("option", { value: s.path }, s.name)));
-          return showSkyChoice();
-        }).catch(() => { /* no list, no sky */ });
-        // The map's preferences: read now and again when war3mapExtra.txt is saved (Map Properties, the AI tools). A file
-        // that's there but can't be read leaves the view's own choices (it says nothing); the newest read wins.
-        let extraSeq = 0;
-        const loadMapExtra = async () => {
-          const mine = ++extraSeq;
-          const now = await readProjectMapExtra((p) => w3.workspace.readText(p)).catch(() => ({} as MapExtra));
-          if (mine !== extraSeq || disposed) return;
-          const before = JSON.stringify([mapExtra.skyModel, mapExtra.timeOfDay]);
-          mapExtra = now;
-          if (JSON.stringify([mapExtra.skyModel, mapExtra.timeOfDay]) === before) return;
-          void showSkyChoice();
-          applyLight();
-        };
+        light.loadSkies();
+        // The map's preferences: read now and again when war3mapExtra.txt is saved (Map Properties, the AI tools).
         void loadMapExtra();
         const stopExtraSaves = w3.workspace.onDidSave((path) => { if (viewFileEffects(path).mapExtra) void viewWork.track(loadMapExtra()); });
         void loadBorder();
@@ -2446,32 +2335,18 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (e.border) void viewWork.track(loadBorder());
         });
         const stopLightSettings = w3.settings.onDidChange((key) => {
-          if (key === "terrain.boundary") { renderer.showBorder = showBoundary(); void loadBorder(); }
+          if (key === "terrain.boundary") light.boundaryChanged();
           if (key === "terrain.minimap.panel") minimapSetting();
           else if (key.startsWith("terrain.minimap.")) minimapPanelSoon();
           if (key === "terrain.sky") void showSkyChoice();
           if (key === "terrain.preserveCopiedHeight" || key === "terrain.enforceWaterLimits" || key === "terrain.enforceCameraBounds" || key === "terrain.resetFixedHeights" || key === "terrain.animate" || key === "terrain.boundary" || /^terrain\.minimap\.(showNeutralBuildings|showCreepCamps|gameMinimap)$/.test(key)) viewSyncs.forEach((f) => f());
-          if (key === "terrain.lighting.dayNightCycle") { cycleHour = lightHour(); cycleAt = 0; }
-          if (key === "terrain.lighting.hour" && !cycleOn()) cycleHour = lightHour();
-          if (key.startsWith("terrain.lighting.")) applyLight();
+          if (key.startsWith("terrain.lighting.")) light.lightSettingChanged(key);
           if (key === "terrain.gameView" || key === "terrain.fog" || key === "terrain.weather") viewChanged();
           if (key === "terrain.weatherSound" || key === "terrain.weather" || key === "terrain.gameView") syncWeatherSound();
           if (key === "terrain.animate") { renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false); redraw(); }
         });
         renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false);
-        // Only the newest load applies: an older one finishing late (a save during a slow read, a tileset switch)
-        // would put back the old light.
-        const startLighting = newestOnly(() => loadMapLighting(w3, terrain.tileset), (l) => {
-          lighting = l;
-          lightBox.title = `The map's day/night lighting (${l.source}); off: an even light`;
-          lightSelect.title = "Time of day";
-          applyLight();
-          // The map's wave flags decide where shoreline foam goes.
-          void replanShore();
-        }, () => !disposed);
-        const reloadLighting = () => void viewWork.track(startLighting());
         // Saved lighting, map properties (light environment) or lighting models change the light.
-        const onLightFile = (p: string) => { if (changesLighting(p)) reloadLighting(); };
         const stopLightWatch = w3.workspace.onDidSave(onLightFile);
         reloadLighting();
 
@@ -2490,7 +2365,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  Not held to the camera bounds, as the World Editor's moves aren't. */
         const moveBounds = (e: Placed): Bounds => dooFile?.list.includes(e) ? strictlyInside(wholeMap(handle))
           : e.id === "sloc" ? insetBy(wholeMap(handle), START_CELLS.map((c) => c * 16) as [number, number])
-            : insetBy(playableEdge ?? wholeMap(handle), unitHalves.get(e.id) ?? [0, 0]);
+            : insetBy(light.playableEdge ?? wholeMap(handle), unitHalves.get(e.id) ?? [0, 0]);
         /** One undoable change: a terrain stroke or an object edit. */
         interface Edit { undo(): void; redo(): void; terrain: boolean; objects: boolean }
         /** Undo history; `at` edits are applied, `mark` knows which position the files match. */
@@ -2613,7 +2488,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const dooDoc = dooFile?.doc;
           const specialsBefore = st.specials && dooDoc && Array.isArray(dooDoc.specials) ? dooDoc.specials as unknown[] : null;
           const specialsKept = specialsBefore
-            ? specialsAfterCliffs(terrain, specialsBefore, (id) => specialSizes.get(id), partial ? (i) => partial!.corners[i] === OPEN_CORNER : undefined)
+            ? specialsAfterCliffs(terrain, specialsBefore, (id) => objects.specialSizes.get(id), partial ? (i) => partial!.corners[i] === OPEN_CORNER : undefined)
             : null;
           const specialsAfter = specialsKept?.removed.length ? specialsKept.kept : null;
           const putSpecials = (list: unknown[] | null) => { if (list && dooDoc) dooDoc.specials = list; };
@@ -2878,29 +2753,40 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               ...game.slice(0, 20).map((x) => line(x, "muted")))] : []));
           texInfo.title = list.map(([p, e]) => `${p}: ${e}`).join("\n");
         });
-        /** The special doodads as last drawn, the tiles they cover (same order), and their cliff textures and heights
-         *  then (specialLooks): a cliff re-plan that changes those (the cliff types once known, a cliff type painted,
-         *  a layer raised) draws the objects again. The cliff models leave the covered tiles to them. */
-        let specialsPlaced: Placed[] = [], specialRects: TileRect[] = [], specialsLook = "";
-        /** Each drawn special's own tile, for the cliff type it takes (specialTileCliffType). */
-        const specialTileOf = new WeakMap<Placed, TileRect>();
-        /** A special's textures: its cliff type's (specialTextures), unless its type names a texture of its own. */
-        const specialLook = (p: Placed, skin: Skin | undefined) => {
-          if (!terrainModels.cliffData || (skin && Object.keys(skinTextures(skin)).length)) return undefined;
-          const tile = specialTileOf.get(p);
-          const list = cliffList(terrain, terrainModels.cliffData.types);
-          const type = tile ? specialTileCliffType(terrain, list, tile) : specialCliffType(terrain, list, p.position[0], p.position[1]);
-          return type ? specialTextures(type) : undefined;
-        };
-        const specialLooks = (placed: readonly Placed[], rects: readonly TileRect[]) =>
-          placed.map((p, i) => `${specialLook(p, undefined)?.key ?? ""}@${specialBase(terrain, rects[i])}`).join("|");
+        /** A project's terrain has placed objects from the project's object data; a game map's view has none. */
+        const projectObjects = !doc.path.startsWith("game:") && !!w3.workspace.project();
+        // The placed objects as they load and are drawn (viewobjects.ts); the files, the selection and the panels are
+        // the editor's (below).
+        const objects = new ViewObjects({
+          w3, doc, terrain, loader, renderer, projectObjects, redraw, loadRedraw, artLoad,
+          disposed: () => disposed, track: (job) => viewWork.track(job),
+          doodads: () => dooFile, units: () => unitsFile,
+          opened: (df, uf, unread) => openPlaced(df, uf, unread), firstCycle: () => firstCycle(), firstBuilt: (df) => firstBuilt(df),
+          team: (p) => team(p), drawnZ: (p, moveType, skin) => drawnZ(p, moveType, skin), swims: (p, moveType) => swims(p, moveType),
+          shownAs: (p) => shownAs(p), skinShown: (p) => skinShown(p), questionAbove: (p) => cycledDrawn(p) !== undefined,
+          cycling: () => groupCycle > 0, ensureRandomPools: () => ensureRandomPools(),
+          cliffData: () => terrainModels.cliffData, cliffsHidden: () => terrainModels.cliffsHidden, replanCliffs: () => void replanCliffs(false),
+          listed: (doodads, units) => markerList.replaceChildren(markerToggle("doodads", "Doodads", doodads), markerToggle("units", "Units & items", units)),
+          problemsFound: (found) => showProblems(found),
+          typesPlaced: (doodads, units) => {
+            for (const id of new Set(units.map((p) => p.id))) void loadCells(id).catch(() => { /* stays free */ });
+            // The doodads' grids, for moving them (doodadedit.ts).
+            for (const id of new Set(doodads.map((p) => p.id))) void loadDoodadCells(id).catch(() => { /* stays where it is put */ });
+          },
+          shadowObjects: () => showShadowObjects(),
+          rebuilt: () => afterRebuild(),
+          importsChanged: () => importsChanged(), pathingChanged: () => pathingChanged(), typesChanged: (changed) => typesChanged(changed),
+          reloadFailed: (e) => void w3.window.showError(`The placed objects couldn't be loaded again after the save: ${(e as Error).message ?? e}`),
+          startHidden: (x, y) => startHidden(x, y), startsEdited: (units) => startJudge.changed(`${edits}|${startsKey(units)}`),
+        });
+        const { rebuild: rebuildObjects, refreshStartPreviews, drawMarkers, allInstances, shownInstances, findInstance, showSplats, objectReload } = objects;
         // The cliffs, the shoreline and the foliage, planned from the ground (terrainmodels.ts).
         const terrainModels = new TerrainModels({
           w3, terrain, partial, partialHiddenAt, partialHiddenTiles, loader, renderer, redraw,
           disposed: () => disposed, artMode, foliageShown: () => shown.foliage,
-          ownTiles: () => groundArt.ownTiles?.get(terrain.tileset), lightingFlags: () => lighting?.flags,
-          specialRects: () => specialRects,
-          specialsAfterPlan: () => { if (specialsPlaced.length && specialLooks(specialsPlaced, specialRects) !== specialsLook) void rebuildObjects(); },
+          ownTiles: () => groundArt.ownTiles?.get(terrain.tileset), lightingFlags: () => light.lighting?.flags,
+          specialRects: () => objects.specialRects,
+          specialsAfterPlan: () => objects.specialsAfterPlan(),
         });
         const { cliffInfo, foliageInfo, replanShore, replanFoliage, settleFoliage, foliageState, replanCliffs, liveCliffs } = terrainModels;
         /** The ground tiles of the cliff types a terrain's cliffs are drawn with (savedTerrain adds the missing ones);
@@ -2914,7 +2800,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let savedStarts = new Map<number, number[]>();
         /** Doodads as last saved (shadow baseline, like savedW3e). */
         let savedDoodads: Placed[] | null = null;
-        let objCtx: { skins: Awaited<ReturnType<typeof loadSkins>>; bases: Map<string, string> } | null = null;
         /** The gold a new placed unit gets (typefacts.ts loadStartGold), read now and after the ability data is saved;
          *  the last read started wins. One that fails leaves the game's 12500, said once. */
         let startGold = DEFAULT_START_GOLD, startGoldRead = 0;
@@ -2979,56 +2864,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const shownAs = (p: Placed) => cycledDrawn(p)?.id ?? (skinOfEntry(p) !== p.id ? skinOfEntry(p) : undefined);
         /** A placed doodad or destructable is drawn as its skin's type (when it names another). */
         const skinShown = (p: Placed) => (skinOfEntry(p) !== p.id ? skinOfEntry(p) : undefined);
-        const marker =(p: Placed, rgb: Vec3): Marker => ({ x: p.position[0], y: p.position[1], z: drawnZ(p), rgb });
         // Units take their player's colour; neutral players (24+) show as Coal.
         const team = (p: Placed) => (p.player !== undefined && p.player < TEAM_COLORS.length ? p.player : NEUTRAL);
         const NEUTRALS: Record<number, string> = { 24: "Neutral Hostile", 25: "Neutral Extra", 26: "Neutral Victim", 27: "Neutral Passive" };
         const ownerName = (n: number) => (n < 24 ? `Player ${n + 1} (${TEAM_COLORS[n]?.[0] ?? "?"})` : NEUTRALS[n] ?? `Player ${n + 1}`);
-        /** Stand-ins for the objects that only show as markers (unknown ids, models that didn't load), so
-         *  they can be selected like the others. */
-        let strays: Stray[] = [];
-        let unresolvedDoodads: Placed[] = [], unresolvedUnits: Placed[] = [];
-        const drawMarkers = () => {
-          renderer.setMarkers("doodads", unresolvedDoodads.map((p) => marker(p, [90, 200, 90])));
-          renderer.setMarkers("units", unresolvedUnits.filter((p) => p.id !== "sloc").map((p) => marker(p, TEAM_COLORS[team(p)][1])));
-          // Start locations without their model: hidden with the units, and in game view.
-          renderer.setMarkers("starts", unresolvedUnits.filter((p) => p.id === "sloc").map((p) => marker(p, [255, 255, 255])));
-        };
-        /** Every selectable placed object: those with a model and the strays. */
-        const allInstances = (): Stray[] => [...renderer.batches.flatMap((b) => b.instances.map((inst) => ({ group: b.group, inst }))), ...strays];
-        /** Those a box or Select All can take: not the start locations while game view leaves them out. */
-        const shownInstances = (): Stray[] => (renderer.showEditorOnly ? allInstances()
-          : [...renderer.batches.filter((b) => !b.editorOnly).flatMap((b) => b.instances.map((inst) => ({ group: b.group, inst }))), ...strays.filter((s) => s.inst.pick?.id !== "sloc")]);
-        const findInstance = (entry: Placed): ObjectInstance | null => {
-          for (const b of renderer.batches) for (const inst of b.instances) if (inst.pick?.placed === entry) return inst;
-          return strays.find((s) => s.inst.pick?.placed === entry)?.inst ?? null;
-        };
-        /** Models for the current entries (initially and after object edits). */
-        /** Splats\UberSplatData.slk, once read; splat textures asked for. */
-        let splatTable: Promise<Map<string, SplatDef>> | null = null;
-        const splatImages = new Set<string>();
-        /** The ground marks, from where the buildings are now. */
-        const showSplats = async () => {
-          if (!objCtx) return;
-          const { skins, bases } = objCtx;
-          const table = await (splatTable ??= loadSplatTable(w3).catch(() => new Map<string, SplatDef>()));
-          const splats = planSplats(unitsFile?.list ?? [], skins, table, (id) => bases.get(id));
-          renderer.setSplats(splats.map((s) => ({ x: s.x, y: s.y, scale: s.def.scale, texture: s.def.texture, blend: s.def.blend, color: s.def.color })));
-          for (const tex of new Set(splats.map((s) => s.def.texture))) {
-            if (splatImages.has(tex.toLowerCase())) continue;
-            splatImages.add(tex.toLowerCase());
-            const files = splatTextureFiles(tex, w3.settings.get<string>("game.graphicsMode") ?? "hd");
-            const first = async (): Promise<{ buf: Uint8Array; name: string }> => {
-              let last: unknown;
-              for (const name of files) {
-                try { return { buf: await readFile(w3, doc, name, terrain.tileset), name }; } catch (e) { last = e; }
-              }
-              throw last;
-            };
-            void artLoad(first().then(({ buf, name }) => { renderer.setSplatTexture(tex, decodeImage(buf, name)); loadRedraw(); }, () => {}));
-          }
-          redraw();
-        };
         /** Set while a redraw of the marks is on its way: a drag moves a building many times a frame. */
         let splatsDue = false;
         const moveSplats = () => {
@@ -3058,17 +2897,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           predict: editable ? async (t, doodads, pause, memo) => {
             const sun = { azimuth: w3.settings.get<number>("terrain.shadows.sunAzimuth") ?? 225, elevation: w3.settings.get<number>("terrain.shadows.sunElevation") ?? 30 };
-            const skins = objCtx?.skins ?? new Map();
+            const skins = objects.ctx?.skins ?? new Map();
             // The special doodads aren't edited here: the saved state's prediction and the edits' read the same ones.
             const specials = await readSpecialShadows(w3, specialsOf(dooFile?.doc), skins, (p) => readFile(w3, doc, p, terrain.tileset));
-            return predictShadows(t, doodads, skins, (id) => objCtx?.bases.get(id), (p) => readFile(w3, doc, p), sun, pause, artMode, undefined, specials, undefined, memo);
+            return predictShadows(t, doodads, skins, (id) => objects.ctx?.bases.get(id), (p) => readFile(w3, doc, p), sun, pause, artMode, undefined, specials, undefined, memo);
           } : null,
         });
         void artLoad(viewShadows.reloadBaked());
         /** Whether units and doodads are shown (View, Ctrl+U, Ctrl+D): hidden ones leave no shadow on the ground either. */
         const shadowsOf = { units: true, doodads: true };
         const showShadowObjects = () => {
-          if (objCtx) void viewShadows.objectsChanged(shadowsOf.units ? unitsFile?.list ?? [] : [], shadowsOf.doodads ? dooFile?.list ?? [] : [], skinOf);
+          if (objects.ctx) void viewShadows.objectsChanged(shadowsOf.units ? unitsFile?.list ?? [] : [], shadowsOf.doodads ? dooFile?.list ?? [] : [], skinOf);
         };
         /** Set while a new prediction of the shadow map is due: it waits for the edits to pause. */
         let shadowTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3077,7 +2916,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           viewShadows.editing();
           clearTimeout(shadowTimer);
           shadowTimer = setTimeout(() => {
-            if (disposed || !objCtx) return;
+            if (disposed || !objects.ctx) return;
             const key = savedW3e, saved = savedDoodads ?? NO_DOODADS;
             void viewShadows.editsChanged({ key, terrain: () => parseW3e(key), doodads: saved }, structuredClone(dooFile?.list ?? []));
           }, SHADOW_EDIT_DELAY);
@@ -3111,14 +2950,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const cells = unitGridCells(id, buildingCells.get(id));
           return cells ? [onBuildingGrid(x, cells[0]), onBuildingGrid(y, cells[1])] : [x, y];
         };
-        /** Object data being taken in by a reload, until it's drawn. */
-        let nextCtx: { skins: Awaited<ReturnType<typeof loadSkins>>; bases: Map<string, string> } | null = null;
-        /** Each rebuild takes a number: one that is overtaken by a later one drops its result, or an older
-         *  load finishing last would draw old skins over new. */
-        let rebuildGen = 0;
         /** A placed object's type's skin, and its movement type (units; see Skin.moveType). */
         function skinOf(p: Placed): Skin | undefined {
-          return objCtx?.skins.get(p.id) ?? objCtx?.skins.get(objCtx.bases.get(p.id) ?? "");
+          const ctx = objects.ctx;
+          return ctx?.skins.get(p.id) ?? ctx?.skins.get(ctx.bases.get(p.id) ?? "");
         }
         function moveTypeOf(p: Placed): string | undefined {
           return skinOf(p)?.moveType;
@@ -3161,72 +2996,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (selected?.pick) selectObject(selected);
           if (group.length) { groupRingsStale = true; refreshGroupRings(); }
         }
-        /** The specials' footprints by type id (null: unreadable), and what is drawn of them now (for tests). */
-        const specialSizes = new Map<string, PathImage | null>();
-        let drawnSpecials: { id: string; x: number; y: number; z: number; model: string }[] = [];
-        async function rebuildObjects() {
-          const ctx = nextCtx ?? objCtx;
-          if (!ctx) return;
-          const gen = ++rebuildGen;
-          if (groupCycle > 0) { await ensureRandomPools(); if (gen !== rebuildGen) return; }
-          const { skins, bases } = ctx;
-          const doodads = dooFile?.list ?? [], units = unitsFile?.list ?? [];
-          markerList.replaceChildren(markerToggle("doodads", "Doodads", doodads.length), markerToggle("units", "Units & items", units.length));
-          const baseOf = (id: string) => bases.get(id);
-          // The special doodads (cliff and cave models, placed by tile) are drawn with the doodads, but only drawn:
-          // no pick, so nothing selects, moves or saves them.
-          const specialList = specialsOf(dooFile?.doc);
-          const unsized = specialList.filter((sp) => !specialSizes.has(sp.id));
-          if (unsized.length) {
-            const found = await specialFootprints(w3, unsized, (p) => readFile(w3, doc, p, terrain.tileset)).catch(() => new Map<string, PathImage>());
-            for (const sp of unsized) specialSizes.set(sp.id, found.get(sp.id) ?? null);
-          }
-          if (gen !== rebuildGen) return;
-          const specialPlaced = specialPlacements(specialList, skins, (id) => specialSizes.get(id) ?? undefined,
-            { x: terrain.offsetX, y: terrain.offsetY }, (_x, _y, tiles) => specialBase(terrain, tiles));
-          const rects = specialList.filter((sp) => skins.has(sp.id)).map((sp) => specialTiles(sp, specialSizes.get(sp.id) ?? undefined));
-          specialPlaced.forEach((p, i) => specialTileOf.set(p, rects[i]));
-          const look = specialLooks(specialPlaced, rects);
-          const [d, u, s, sp] = await Promise.all([loader.load("doodads", doodads, skins, () => 0, { baseOf, shownAs: skinShown }),
-            loader.load("units", units, skins, team, { baseOf, heightOf: (p, skin) => drawnZ(p, skin.moveType, skin), shownAs, questionAbove: (p) => cycledDrawn(p) !== undefined,
-              looksOf: (p, skin) => unitLooks(isUprooted(p), swims(p, skin.moveType)) }),
-            loader.load("units", startPreviews(units, startRaces, startHidden), skins, team, { placeholders: false }),
-            loader.load("specials", specialPlaced, skins, () => 0, { baseOf, placeholders: false, texturesOf: specialLook })]);
-          // The later rebuild does the selection and the rest.
-          if (gen !== rebuildGen) return;
-          specialsPlaced = specialPlaced;
-          specialRects = rects;
-          specialsLook = look;
-          // The cliff models leave the specials' tiles to them.
-          if ([...specialCliffTiles(terrain, rects)].join() !== terrainModels.cliffsHidden) void replanCliffs(false);
-          drawnSpecials = sp.batches.flatMap((b) => b.instances.flatMap((i) => (i.pick ? [{ id: i.pick.id, x: i.world[12], y: i.world[13], z: i.world[14], model: i.pick.model }] : [])));
-          for (const b of sp.batches) for (const inst of b.instances) delete inst.pick;
-          // Like the cliff models, they stand on a layer and follow the ground's height per vertex (specialBase), and
-          // a group of their own: the World Editor's View > Doodads off keeps them, so no hole opens (we-drive,
-          // AutumnLeaves_S2, branch we-compare-8); they go with the cliffs.
-          renderer.setGroup("doodads", d.batches);
-          renderer.setGroup("specials", sp.batches.map((b) => ({ ...b, followGround: true })));
-          // The start buildings inside the start locations' rings: drawn see-through without their particles
-          // (the editor shows no fire on an orc hall's preview), never picked (no pick), shown and hidden with
-          // the units; a town hall that doesn't load is just left out.
-          for (const b of s.batches) for (const inst of b.instances) delete inst.pick;
-          // The start locations' model and the start buildings are the editor's: game view leaves them out.
-          const startsOnly = (b: { instances: ObjectInstance[] }) => b.instances.length > 0 && b.instances.every((i) => i.pick?.id === "sloc");
-          previewBatches = s.batches.map(lookOfPreview);
-          previewKey = startPreviewKey(units, startRaces, startHidden);
-          renderer.setGroup("units", [...u.batches.map((b) => (startsOnly(b) ? { ...b, editorOnly: true } : b)), ...previewBatches]);
-          void artLoad(showSplats());
-          showShadowObjects();
-          for (const id of new Set(units.map((p) => p.id))) void loadCells(id).catch(() => { /* stays free */ });
-          // The doodads' grids, for moving them (doodadedit.ts).
-          for (const id of new Set(doodads.map((p) => p.id))) void loadDoodadCells(id).catch(() => { /* stays where it is put */ });
-          // Objects without a model (start locations, unknown ids) stay markers.
-          unresolvedDoodads = d.unresolved;
-          unresolvedUnits = u.unresolved;
-          strays = [...d.strays, ...u.strays];
-          drawMarkers();
-          // Each problem shows its objects when clicked; those without a model can be removed at once.
-          const found = [...d.problems, ...u.problems];
+        /** A rebuild's problem list: each problem shows its objects when clicked; those without a model can be removed
+         *  at once. */
+        const showProblems = (found: LoadProblem[]) => {
           const broken = found.flatMap((p) => p.items);
           problems.replaceChildren(
             ...found.slice(0, 20).map((p) => h("div.model-warn.clickable", {
@@ -3246,6 +3018,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 if (c === "Delete" && !refuseLost()) deleteEntries(broken);
               },
             }, `Remove ${broken.length} without a model`)] : []));
+        };
+        /** A rebuild drew the objects: the selection stays on the same entries, the rest follows. */
+        const afterRebuild = () => {
           // Keep the selection on the same entries.
           if (group.length) selectEntries(group.filter((p) => fileOf(p)));
           else {
@@ -3260,83 +3035,45 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           showDropRings();
           minimapPanelSoon();
           redraw();
-        }
-        // Object data (models, scales, …), the import list or imported files saved elsewhere (the
-        // Object Editor, a Problems fix, the Import Manager): the placed objects are loaded
-        // again, imports read anew, and the problem list follows.
-        let importsChanged = false;
-        // Waited for by ready(): a tool that follows the save (create_object, then place_objects)
-        // sees the new types. Selection, camera, undo steps and the dirty flag aren't touched.
-        let pathingChanged = false;
-        /** A project's terrain has placed objects from the project's object data; a game map's view has none. */
-        const projectObjects = !doc.path.startsWith("game:") && !!w3.workspace.project();
-        const objectReload = new DebouncedReload(async () => {
-          // A save while the first load still reads: that load may have read the old files, so this reload follows it.
-          await firstLoad.catch(() => {});
-          const imports = importsChanged, pathing = pathingChanged;
-          importsChanged = pathingChanged = false;
-          try {
-            if (imports) {
-              loader.reset();
-              // Ground textures the map imports: read again for the tiles, without touching the tile list itself.
-              tileImages.clear();
-              await syncTileList();
-              groundArt.loadBlightAndWater();
-              // The foliage's models are read again too (an import may replace one).
-              terrainModels.foliageStale();
-              void replanFoliage();
-            }
-            // Footprints come from the object data, which the skins don't show: read them again.
-            if (pathing) {
-              pathingData = null;
-              buildingCells.clear();
-              doodadCells.clear();
-              roomShapes.clear();
-              unitHalves.clear();
-              occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
-            }
-            const before = objCtx;
-            const [skins, { bases, art: data }] = await Promise.all([loadSkins(w3), mapObjectData(w3)]);
-            const next = { skins: withObjectArt(skins, data), bases };
-            // Only what is placed with a type that looks different is drawn again; models stay loaded.
-            const placedTypes = new Set([...(dooFile?.list ?? []), ...(unitsFile?.list ?? [])].map((p) => p.id));
-            const changed = before ? changedTypes(before, next, placedTypes) : placedTypes;
-            for (const id of changed) { buildingCells.delete(id); doodadCells.delete(id); }
-            if (changed.size) roomShapes.clear();
-            if (changed.size) occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
-            // A rebuild that starts meanwhile (a file taken in place) draws with the new data too.
-            nextCtx = next;
-            try {
-              if (imports || changed.size) await rebuildObjects();
-              objCtx = next;
-            } finally { nextCtx = null; }
-          } catch (e) {
-            // What changed is still to be taken in: the next reload compares against what is drawn.
-            importsChanged ||= imports;
-            pathingChanged ||= pathing;
-            throw e;
-          }
-        },(e) => void w3.window.showError(`The placed objects couldn't be loaded again after the save: ${(e as Error).message ?? e}`));
+        };
+        // What the placed objects' reload after a save (viewobjects.ts) clears of the editor's.
+        /** The map's imports changed: the loaded art goes, the ground's imported textures are read again. */
+        const importsChanged = async () => {
+          loader.reset();
+          // Ground textures the map imports: read again for the tiles, without touching the tile list itself.
+          tileImages.clear();
+          await syncTileList();
+          groundArt.loadBlightAndWater();
+          // The foliage's models are read again too (an import may replace one).
+          terrainModels.foliageStale();
+          void replanFoliage();
+        };
+        /** Footprints come from the object data, which the skins don't show: read them again. */
+        const pathingChanged = () => {
+          pathingData = null;
+          buildingCells.clear();
+          doodadCells.clear();
+          roomShapes.clear();
+          unitHalves.clear();
+          occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
+        };
+        const typesChanged = (changed: ReadonlySet<string>) => {
+          for (const id of changed) { buildingCells.delete(id); doodadCells.delete(id); }
+          if (changed.size) roomShapes.clear();
+          if (changed.size) occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
+        };
         const onObjectFile = (p: string) => {
           const e = objectFileEffects(p, { projectObjects, cycling: groupCycle > 0 });
-          if (e.races) void viewWork.track(reloadRaces());
+          if (e.races) void viewWork.track(objects.reloadRaces());
           if (e.randomGroups) void viewWork.track(readRandomGroups().then((g) => { if (g && !disposed) { randomGroups = g; return rebuildObjects(); } }));
           // The properties panel reads its lists and the types' facts anew.
           if (e.mapLists) mapLists = null;
           if (e.facts) { factsData = null; acquireRangesAgain(); }
           if (e.startGold) readStartGold();
           // Also before the first load is done (see objectReload): it may have read the file before this save.
-          if (!e.objects) return;
-          importsChanged ||= e.objects.imports;
-          pathingChanged ||= e.objects.pathing;
-          objectReload.schedule();
+          if (e.objects) objects.objectsSaved(e.objects.imports, e.objects.pathing);
         };
         const stopObjectWatch = w3.workspace.onDidSave(onObjectFile);
-        /** Player id → race (war3map.w3i), for the start buildings the start locations show. A file that can't
-         *  be read keeps the races last read: they only change what is drawn. */
-        let startRaces = new Map<number, number>();
-        /** What the previews drawn now were made from (startPreviewKey), and their batches in the units group. */
-        let previewKey = "";
         /** The rest of the editor's rule for leaving a preview out (trees, doodads, pathing blockers, Lrok and cliffs in
          *  the town hall's square, another start too close), judged on the view's pathing data (the tables and pathing
          *  textures its placing already read: nothing read twice) a while after an edit, off the frame; until then the
@@ -3357,34 +3094,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }, ground, dooText, near);
           return around && !disposed ? judgedHidden(ground, placed, around) : null;
         }, redraw);
-        const startHidden = (x: number, y: number) => startPreviewHidden(terrain, specialRects, x, y) || startJudge.hiddenAt(x, y);
-        let previewBatches: ObjectBatch[] = [];
-        let previewGen = 0;
-        function lookOfPreview<B extends { instances: ObjectInstance[] }>(b: B) {
-          for (const inst of b.instances) delete inst.pick;
-          return { ...b, effects: undefined, tint: [1, 1, 1, START_PREVIEW_ALPHA] as [number, number, number, number], editorOnly: true };
-        }
-        /** Makes only the start buildings again when the start locations or the races changed (checked on each drawn
-         *  frame: every edit, undo, paste and MCP call asks for one). Whatever the Melee flag, as in the World Editor
-         *  (startPreviews). */
-        function refreshStartPreviews() {
-          const ctx = nextCtx ?? objCtx;
-          if (!ctx || !unitsFile) return;
-          const units = unitsFile.list;
-          startJudge.changed(`${edits}|${startsKey(units)}`);
-          const key = startPreviewKey(units, startRaces, startHidden);
-          if (key === previewKey) return;
-          previewKey = key;
-          const gen = ++previewGen, rebuilt = rebuildGen;
-          void viewWork.track(loader.load("units", startPreviews(units, startRaces, startHidden), ctx.skins, team, { placeholders: false }).then((s) => {
-            // A full rebuild in between made them itself; a newer change makes them again.
-            if (disposed || gen !== previewGen || rebuilt !== rebuildGen) return;
-            const fresh = s.batches.map(lookOfPreview);
-            renderer.setGroup("units", [...renderer.batches.filter((b) => b.group === "units" && !previewBatches.includes(b)), ...fresh]);
-            previewBatches = fresh;
-            redraw();
-          }));
-        }
+        const startHidden = (x: number, y: number) => startPreviewHidden(terrain, objects.specialRects, x, y) || startJudge.hiddenAt(x, y);
         /** Map Properties' random groups; null when war3map.w3i can't be read (what is shown stays). */
         const readRandomGroups = async (): Promise<RandomGroup[] | null> => {
           // A file that isn't there has no groups; one that can't be read keeps what is shown.
@@ -3407,7 +3117,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let lastGhost: Parameters<typeof handle.objects.setGhost>[0] = null;
         /** One tick of Auto Cycle Random Groups (the World Editor's timer): a random line of the groups. */
         const autoCycleTick = async () => {
-          if (disposed || !autoCycleOn() || !objCtx) return;
+          if (disposed || !autoCycleOn() || !objects.ctx) return;
           const groups = (await readRandomGroups()) ?? randomGroups;
           if (disposed || !autoCycleOn()) return;
           randomGroups = groups;
@@ -3427,70 +3137,56 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           stopAutoCycleTimer = startAutoCycle(() => autoCycleTick());
         });
         const stopAutoCycle = () => { stopAutoCycleTimer(); stopAutoCycleSetting.dispose(); };
-        const readRaces = async (): Promise<{ races: Map<number, number> } | null> => {
-          const info = await readMapDoc<Parameters<typeof playerRaces>[0]>(w3, "map/war3map.w3i.json").catch(() => null);
-          return info ? { races: playerRaces(info) } : null;
+        // The first load (viewobjects.ts startFirstLoad) reads the placed files and the types; the editor takes the
+        // files and applies its rules on opening (openPlaced), the cycle's first line (firstCycle), and after the
+        // first rebuild the doodads' lights (firstBuilt).
+        /** The files as read on opening, and the types already taken. False: the view closed meanwhile. */
+        const openPlaced = async (df: PlacedFile | null, uf: PlacedFile | null, unread: readonly string[]): Promise<boolean> => {
+          dooFile = df;
+          savedDoodads = structuredClone(df?.list ?? []);
+          unitsFile = uf;
+          savedStarts = startLocations(uf?.list ?? []);
+          if (kept) {
+            const restored = [restorePlaced(df, kept.doodads), restorePlaced(uf, kept.units)];
+            if (restored.some(Boolean)) objectsTouched = true;
+          }
+          // A map's own doodad or destructable data that can't be read may change a type's range: scales stay then.
+          scalesKnown = !unread.some((p) => /\.w3[bd]\.json$/i.test(p));
+          // The map's own unit data that can't be read may change a type's movement type: heights stay then.
+          unitMovesKnown = !unread.some((p) => /\.w3u\.json$/i.test(p));
+          // The w3i is read while the snap runs, so the flags are fixed right after it (a slow read left the snapped doodads unfixed for a moment).
+          const w3iRead = df && fixesDoodads() ? readMapDoc<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json").catch(() => null) : undefined;
+          if (df && snapsDoodads()) await snapOnOpen(df);
+          if (df && !disposed && fixesDoodads()) await fixOnOpen(df, scalesKnown, false, w3iRead);
+          if (disposed) return false;
+          // The facings the World Editor reads war3mapUnits.doo with (doodadedit.ts unitAnglesAsOpened), with the
+          // doodads' (setting Snap Doodads on Load): not an edit either; the next save writes them.
+          // A file of version 7 or 8 too: the World Editor's save writes it as version 13 (unitsversion.ts), so the next save does.
+          const anglesFixed = !!uf && unitsFile === uf && snapsDoodads() && unitAnglesAsOpened(partial ? uf.list.filter(inOpenArea) : uf.list) > 0;
+          if (uf && unitsFile === uf && (anglesFixed || unitsUpgradeDue(uf))) objectsTouched = unitAnglesUnsaved = true;
+          // A doodads file of version 7, 8 or 12 the same (dooversion.ts): not an edit, the next save writes it as 13.
+          if (df && dooFile === df && dooUpgradeDue(df)) objectsTouched = true;
+          return true;
         };
-        /** After the map's players were saved (Map Properties): the start buildings follow their races. */
-        const reloadRaces = async () => {
-          await firstLoad.catch(() => {});
-          const info = await readRaces();
-          if (!info || disposed) return;
-          startRaces = info.races;
-          refreshStartPreviews();
+        /** Auto Cycle Random Groups: a group's objects are drawn as one of its lines from the start, a random one.
+         *  False: the view closed meanwhile. */
+        const firstCycle = async (): Promise<boolean> => {
+          if (autoCycleOn()) {
+            const g = await readRandomGroups();
+            if (disposed) return false;
+            if (g) { randomGroups = g; setGroupCycle(autoCycleLine(mostLines(g))); }
+          }
+          return true;
         };
-        let objectsPlaced: Promise<void> = Promise.resolve();
-        /** The first load of the placed objects and their types. */
-        let firstLoad: Promise<void> = Promise.resolve();
-        if (projectObjects) {
-          objectsPlaced = firstLoad = Promise.all([
-            loadPlacedFile(w3, "war3map.doo", "doodads").catch(() => null),
-            loadPlacedFile(w3, "war3mapUnits.doo", "units").catch(() => null),
-            loadSkins(w3),
-            mapObjectData(w3),
-            readRaces(),
-          ]).then(async ([df, uf, skins, { bases, art, unread }, races]) => {
-            if (races) startRaces = races.races;
-            dooFile = df;
-            savedDoodads = structuredClone(df?.list ?? []);
-            unitsFile = uf;
-            savedStarts = startLocations(uf?.list ?? []);
-            if (kept) {
-              const restored = [restorePlaced(df, kept.doodads), restorePlaced(uf, kept.units)];
-              if (restored.some(Boolean)) objectsTouched = true;
-            }
-            objCtx = { skins: withObjectArt(skins, art), bases };
-            // A map's own doodad or destructable data that can't be read may change a type's range: scales stay then.
-            scalesKnown = !unread.some((p) => /\.w3[bd]\.json$/i.test(p));
-            // The map's own unit data that can't be read may change a type's movement type: heights stay then.
-            unitMovesKnown = !unread.some((p) => /\.w3u\.json$/i.test(p));
-            // The w3i is read while the snap runs, so the flags are fixed right after it (a slow read left the snapped doodads unfixed for a moment).
-            const w3iRead = df && fixesDoodads() ? readMapDoc<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json").catch(() => null) : undefined;
-            if (df && snapsDoodads()) await snapOnOpen(df);
-            if (df && !disposed && fixesDoodads()) await fixOnOpen(df, scalesKnown, false, w3iRead);
-            if (disposed) return;
-            // The facings the World Editor reads war3mapUnits.doo with (doodadedit.ts unitAnglesAsOpened), with the
-            // doodads' (setting Snap Doodads on Load): not an edit either; the next save writes them.
-            // A file of version 7 or 8 too: the World Editor's save writes it as version 13 (unitsversion.ts), so the next save does.
-            const anglesFixed = !!uf && unitsFile === uf && snapsDoodads() && unitAnglesAsOpened(partial ? uf.list.filter(inOpenArea) : uf.list) > 0;
-            if (uf && unitsFile === uf && (anglesFixed || unitsUpgradeDue(uf))) objectsTouched = unitAnglesUnsaved = true;
-            // A doodads file of version 7, 8 or 12 the same (dooversion.ts): not an edit, the next save writes it as 13.
-            if (df && dooFile === df && dooUpgradeDue(df)) objectsTouched = true;
-            // Auto Cycle Random Groups: a group's objects are drawn as one of its lines from the start, a random one.
-            if (autoCycleOn()) {
-              const g = await readRandomGroups();
-              if (disposed) return;
-              if (g) { randomGroups = g; setGroupCycle(autoCycleLine(mostLines(g))); }
-            }
-            await rebuildObjects();
-            // A doodad without lights of its own whose model has some: the World Editor's save gives them, so the
-            // next save writes the doodads file (dooversion.ts); not an edit, as the version's upgrade above.
-            if (df && dooFile === df && !partial && !objectsTouched && df.list.some(lightless)) {
-              const lights = await doodadLights(df);
-              if (!disposed && dooFile === df && df.list.some((d) => lightless(d) && !!lights(d as unknown as Record<string, unknown>)?.length)) objectsTouched = true;
-            }
-          });
-        }
+        /** A doodad without lights of its own whose model has some: the World Editor's save gives them, so the next
+         *  save writes the doodads file (dooversion.ts); not an edit, as the version's upgrade on opening. */
+        const firstBuilt = async (df: PlacedFile | null) => {
+          if (df && dooFile === df && !partial && !objectsTouched && df.list.some(lightless)) {
+            const lights = await doodadLights(df);
+            if (!disposed && dooFile === df && df.list.some((d) => lightless(d) && !!lights(d as unknown as Record<string, unknown>)?.length)) objectsTouched = true;
+          }
+        };
+        objects.startFirstLoad();
         /** Whether the scale ranges are known: false while the map's own doodad or destructable data can't be read. */
         let scalesKnown = true;
         /** Whether the units' movement types are known: false while the map's own unit data can't be read. */
@@ -3521,7 +3217,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  unitZTolerance of the one wanted is left as it is (0.01; 32 where unitGround has no rule), so a map the World
          *  Editor saved isn't rewritten for rounding. True when one changed. */
         const groundUnitsForSave = (): boolean => {
-          if (!unitsFile || !objCtx || !unitMovesKnown) return false;
+          if (!unitsFile || !objects.ctx || !unitMovesKnown) return false;
           if (!switchedOn(w3, "terrain.units.groundOnSave", SWITCH_DEFAULTS["terrain.units.groundOnSave"])) return false;
           // A partial load: what lies outside the open subterrains is read-only (the backend refuses its change).
           return groundUnits(unitsFile.list, terrain, skinOf, inOpenArea);
@@ -3570,13 +3266,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const ok = roomForReplaced(others, changed.map((p) => ({ before: cellsOf(beforeKind(p), was.get(p)!), after: cellsOf(units ? unitRoomKind(p) : "w3d", p) })));
           return new Set(changed.filter((_, i) => !ok[i]));
         };
-        const skinById = (id: string) => objCtx?.skins.get(id) ?? objCtx?.skins.get(objCtx.bases.get(id) ?? "");
+        const skinById = (id: string) => objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? "");
         const isDoodadType = (id: string) => { const k = skinById(id)?.kind; return k === "w3d" || k === "w3b"; };
         /** Whether type `id` is a doodad that stands on the water where there is water (Skin.floats: lily pads, …). */
         const floatsType = (id: string) => { const s = skinById(id); return s?.kind === "w3d" && !!s.floats; };
         /** A destructable type's Elevation Sample Radius (Skin.elevRadius; none for a custom type, whose own entry
          *  hasn't one), 0 for anything else. */
-        const elevRadiusOf = (id: string) => { const s = objCtx?.skins.get(id); return s?.kind === "w3b" ? s.elevRadius ?? 0 : 0; };
+        const elevRadiusOf = (id: string) => { const s = objects.ctx?.skins.get(id); return s?.kind === "w3b" ? s.elevRadius ?? 0 : 0; };
         /** The height an object of type `id` without a height of its own stands at, x, y: the water's level for a
          *  floating doodad over water, the mean round a destructable with an Elevation Sample Radius (objheights.ts
          *  doodadGround), otherwise the ground. */
@@ -3638,7 +3334,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** What Snap and Fix Doodads on Load go by now (doodadedit.ts). A fixed rotation the map's own data may change
          *  isn't known while that data can't be read: angles only come into 0..360 then. */
         const openRuleSource = (edge: Area | null, scales = scalesKnown): OpenRuleSource => openRuleSourceOf({
-          terrain, skins: objCtx?.skins, bases: objCtx?.bases, sizeOf: (id) => doodadCells.get(id) ?? null, fixedRotKnown: scalesKnown, scales, edge,
+          terrain, skins: objects.ctx?.skins, bases: objects.ctx?.bases, sizeOf: (id) => doodadCells.get(id) ?? null, fixedRotKnown: scalesKnown, scales, edge,
         });
         /** Gives the doodads of the map just opened the scale and flags the World Editor saves them with
          *  (doodadrules.ts; setting terrain.doodads.fixOnLoad): the scale in its type's range, the outside flag from
@@ -3658,7 +3354,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  `still` is false after the wait or the types aren't loaded. */
         async function fixList(list: Placed[], scales: boolean, still: () => boolean, w3iRead?: Promise<{ cameraComplements?: number[] } | null>): Promise<number> {
           const info = await (w3iRead ?? readMapDoc<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json").catch(() => null));
-          if (!still() || !objCtx) return 0;
+          if (!still() || !objects.ctx) return 0;
           if (!info) console.warn("doodad flags kept: the map's w3i couldn't be read");
           if (!scales) console.warn("doodad scales kept: the map's doodad or destructable data couldn't be read");
           return fixAsOpened(partial ? list.filter(inOpenArea) : list, openRuleSource(info ? playableArea(info, terrain) : null, scales));
@@ -3666,7 +3362,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** What opening the map does to the doodads of a list (Snap and Fix Doodads on Load, as the settings have them
          *  now), in place: an AI tool's edit of war3map.doo starts from the doodads as the open editor holds them. */
         const openRules = async (list: Placed[]) => {
-          await firstLoad.catch(() => {});
+          await objects.firstLoad.catch(() => {});
           if (snapsDoodads()) await snapList(list, () => !disposed);
           if (!disposed && fixesDoodads()) await fixList(list, scalesKnown, () => !disposed);
         };
@@ -3715,7 +3411,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (inst.bounds) inst.sphere = worldSphere(inst.world, inst.bounds);
             else if (inst.sphere) inst.sphere = [inst.sphere[0] + dx, inst.sphere[1] + dy, inst.sphere[2] + dz, inst.sphere[3]];
             if (inst === selected) selectObject(inst);
-            if (strays.some((s) => s.inst === inst)) drawMarkers();
+            if (objects.strays.some((s) => s.inst === inst)) drawMarkers();
           }
           if (group.includes(entry)) groupRingsStale = true;
           redraw();
@@ -4052,7 +3748,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const kd = await loadKind(w3, k).catch(() => null);
             if (kd) for (const [id, n] of kd.names) names.set(id, n);
           }
-          const nameOf = (id: string) => typeName(names, objCtx?.bases, id) ?? id;
+          const nameOf = (id: string) => typeName(names, objects.ctx?.bases, id) ?? id;
           const found = allPlaced().filter((o) => boxKinds.has(o.kind) && test({ ...varsOf(o.p), id: o.id, kind: o.kind, name: nameOf(o.id) })).map((o) => o.p);
           selectEntries(found);
           if (!found.length) w3.window.showInfo("No objects match.");
@@ -4119,7 +3815,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const look = (p: Placed): Look => entryLook(p);
           let before = swapped.map(look);
           const numVar = (id: string) => handle.objects.type(id)?.numVar ?? 1;
-          replacePlaced(swapped as Parameters<typeof replacePlaced>[0], swaps, null, numVar, (id) => objCtx?.skins?.get(id)?.kind);
+          replacePlaced(swapped as Parameters<typeof replacePlaced>[0], swaps, null, numVar, (id) => objects.ctx?.skins?.get(id)?.kind);
           swapped.forEach((p, i) => {
             if (newVariations && p.variation !== undefined) p.variation = Math.floor(Math.random() * numVar(p.id));
             else if (p.variation !== undefined && before[i].variation !== undefined) p.variation = variationAfter(before[i].variation as number, numVar(p.id));
@@ -4550,7 +4246,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (!file) { skips.noFile++; continue; }
             if (!spot) { skips.offMap++; continue; }
             // Units and items can't stand past the playable map, trees and doodads can.
-            if (o.list !== "doodads" && playableEdge && !inArea(spot[0], spot[1], playableEdge)) { skips.pastPlayable++; continue; }
+            if (o.list !== "doodads" && light.playableEdge && !inArea(spot[0], spot[1], light.playableEdge)) { skips.pastPlayable++; continue; }
             // A type given another id here: its skin, and the items and abilities the object has, follow.
             const made = pastedEntry(file, renames.size ? { ...o, entry: renamedEntry(o.entry, renames) } : o, spot);
             const madeFlags = (made as Placed & { flags?: number }).flags;
@@ -4686,11 +4382,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let standingPromise: Promise<Uint8Array> | null = null;
         let pathingData: Promise<PathingData> | null = null;
         /** The footprints of the game's and the map's types, read once (until the object data changes). */
-        function pathing(): Promise<PathingData> { return (pathingData ??= loadPathingData(w3, (p) => readFile(w3, doc, p), (id) => objCtx?.bases.get(id))); }
+        function pathing(): Promise<PathingData> { return (pathingData ??= loadPathingData(w3, (p) => readFile(w3, doc, p), (id) => objects.ctx?.bases.get(id))); }
         const occupancy = () => {
           occupancyPromise ??= (async () => {
             pathingData = pathing();
-            const kindOf = (id: string) => (objCtx?.skins.get(id) ?? objCtx?.skins.get(objCtx.bases.get(id) ?? ""))?.kind;
+            const kindOf = (id: string) => (objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? ""))?.kind;
             const placed = [
               ...(dooFile?.list ?? []).map((entry) => ({ entry, kind: "w3d" })),
               ...(unitsFile?.list ?? []).map((entry) => ({ entry, kind: unitsEntryKind(entry, kindOf(entry.id)) })),
@@ -4728,7 +4424,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const base = k.names.get(p.base ?? p.id);
             if (base) nameEl.textContent = p.base ? `${p.id} (custom, based on ${base})` : base;
           }).catch(() => { /* raw id stays */ });
-          const skin = objCtx?.skins.get(p.id) ?? objCtx?.skins.get(p.base ?? "");
+          const skin = objects.ctx?.skins.get(p.id) ?? objects.ctx?.skins.get(p.base ?? "");
           const numVar = skin?.numVar ?? 1;
           // Editable fields commit on Enter/blur; each change is one undo step.
           const num = (value: number, step: string, commit: (v: number) => void) =>
@@ -4895,7 +4591,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const shown = rows.slice(0, 12);
           list.append(...shown.map((c) => {
             const name = h("span", {}, c.id);
-            loadKind(w3, c.kind).then((k) => { const n = typeName(k.names, objCtx?.bases, c.id); if (n) name.textContent = n; }).catch(() => { /* id */ });
+            loadKind(w3, c.kind).then((k) => { const n = typeName(k.names, objects.ctx?.bases, c.id); if (n) name.textContent = n; }).catch(() => { /* id */ });
             return h("div.terrain-sel-row", {}, h("span.muted", {}, `${c.n} ×`), name,
               h("button.icon-button.terrain-sel-open", {
                 title: `Open ${c.id} in the Object Editor`,
@@ -4903,7 +4599,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               }, "↗"));
           }), ...(rows.length > shown.length ? [h("div.muted", {}, `… ${rows.length - shown.length} more types`)] : []));
           // Owner for all selected units at once.
-          const units = group.filter((p) => p.player !== undefined && objCtx?.skins.get(p.id)?.kind !== "w3t");
+          const units = group.filter((p) => p.player !== undefined && objects.ctx?.skins.get(p.id)?.kind !== "w3t");
           const ownerSel = units.length ? (() => {
             const first = units[0].player!, same = units.every((u) => u.player === first);
             const sel = h("select", { onchange: () => setGroupOwner(units, Number(sel.value)) },
@@ -4997,7 +4693,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const rect = canvas.getBoundingClientRect();
           const ray = renderer.ray(e.clientX - rect.left, e.clientY - rect.top);
           // Objects shown only as markers are clicked through their stand-ins, as a box selects them.
-          const inst = renderer.pickObject(ray, pickRadius, strays);
+          const inst = renderer.pickObject(ray, pickRadius, objects.strays);
           // Shift+click adds or removes an object, as in the World Editor; so does Ctrl+click with nothing
           // selected yet, when it has no point to face.
           if (e.shiftKey || e.ctrlKey || e.metaKey) {
@@ -5135,7 +4831,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // The placed objects are what the resize writes the doodad and unit files from: none loaded while the file is
           // there means it couldn't be read when the editor opened.
           if (projectObjects) {
-            await firstLoad.catch(() => {});
+            await objects.firstLoad.catch(() => {});
             const files = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
             for (const [f, name] of [[dooFile, "war3map.doo"], [unitsFile, "war3mapUnits.doo"]] as const) {
               const lower = `map/${name}`.toLowerCase();
@@ -5538,7 +5234,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           objects: {
             type: (id) => {
-              const skin = objCtx?.skins.get(id) ?? objCtx?.skins.get(objCtx.bases.get(id) ?? "");
+              const skin = objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? "");
               // A destructable whose type has no pathing texture isn't turned to its fixed rotation by the World Editor
               // (placed: any angle, as a doodad; moved: it stays; doodad-turn-we spec): none, and none while the texture is unread (a path that skipped ready).
               const fixedRot = skin ? presetFixedRot(skin.kind, skin.fixedRot, doodadCells.get(id)) : null;
@@ -5551,7 +5247,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               // A partial load: only into the open subterrains (the save would refuse it), said at once.
               if (!inOpenArea({ position: [at.x, at.y] })) return notOpenText("Not placed: the spot", at.x, at.y);
               // A ship in water on the surface, as the World Editor saves it; anything else on the ground.
-              const moveType = kind === "w3u" ? (objCtx?.skins.get(id) ?? objCtx?.skins.get(objCtx.bases.get(id) ?? ""))?.moveType : undefined;
+              const moveType = kind === "w3u" ? (objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? ""))?.moveType : undefined;
               const entry = newEntry(f, id, [at.x, at.y, savedUnitZ(moveType, kind === "w3d" ? groundFor(id, at.x, at.y) : heightAt(terrain, at.x, at.y), waterSurfaceAt(terrain, at.x, at.y))], at.player, kind, startGold);
               entry.angle = at.angle;
               repositioned.add(entry);
@@ -5584,8 +5280,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               for (const e of entries) if (isDoodadType(e.id)) settleDoodad(e as typeof e & { flags?: number }, rules, (x, y) => groundFor(e.id, x, y), what);
             },
             openRules: (entries) => openRules(entries as Placed[]),
-            doodadLights: async (entries) => { await objectsPlaced.catch(() => {}); return doodadLightsIn(entries as Placed[]); },
-            backdrop: (kind, x, y) => isBackdrop(kind, x, y, playableEdge, wholeMap(handle)),
+            doodadLights: async (entries) => { await objects.objectsPlaced.catch(() => {}); return doodadLightsIn(entries as Placed[]); },
+            backdrop: (kind, x, y) => isBackdrop(kind, x, y, light.playableEdge, wholeMap(handle)),
             update: () => {
               objectsTouched = true;
               void rebuildObjects();
@@ -5608,7 +5304,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               lastGhost = g;
               if (!g) { renderer.ghost = null; redraw(); return; }
               const shown = (g.group && groupCycle > 0 ? cycledId({ id: g.id, randomType: 1, randomGroup: g.group.group, randomPosition: g.group.position }, randomGroups, groupCycle - 1) : undefined) ?? g.id;
-              const skin = objCtx?.skins.get(shown) ?? objCtx?.skins.get(objCtx.bases.get(shown) ?? "");
+              const skin = objects.ctx?.skins.get(shown) ?? objects.ctx?.skins.get(objects.ctx.bases.get(shown) ?? "");
               if (!skin) { renderer.ghost = null; redraw(); return; }
               const req = ghostReq;
               const entry = { id: shown, variation: g.variation ?? 0, position: [g.x, g.y, groundFor(shown, g.x, g.y)] as [number, number, number], angle: g.angle, scale: [1, 1, 1] as [number, number, number], player: g.player };
@@ -5632,16 +5328,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             standing: () => (standingPromise ??= (async () => {
               pathingData = pathing();
               const data = await pathingData;
-              const isDestructable = (id: string) => (objCtx?.skins.get(id) ?? objCtx?.skins.get(objCtx.bases.get(id) ?? ""))?.kind === "w3b";
+              const isDestructable = (id: string) => (objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? ""))?.kind === "w3b";
               const placed = [
                 ...(dooFile?.list ?? []).filter((e) => !isDestructable(e.id)).map((entry) => ({ entry, kind: "w3d" })),
                 ...(unitsFile?.list ?? []).filter((e) => data.unitShape(e.id)?.path).map((entry) => ({ entry, kind: "w3u" })),
               ];
               return Occupancy.mask(terrain, data, placed);
             })()),
-            baseOf: (id) => objCtx?.bases.get(id),
+            baseOf: (id) => objects.ctx?.bases.get(id),
             modelShape: async (id) => {
-              const skin = objCtx?.skins.get(id) ?? objCtx?.skins.get(objCtx.bases.get(id) ?? "");
+              const skin = objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? "");
               if (!skin) return null;
               const gpu = await loader.modelFor(skin, 0).catch(() => null);
               if (!gpu) return null;
@@ -5651,7 +5347,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             },
             destructables: () => (destructablePromise ??= (async () => {
               pathingData = pathing();
-              const isDestructable = (id: string) => (objCtx?.skins.get(id) ?? objCtx?.skins.get(objCtx.bases.get(id) ?? ""))?.kind === "w3b";
+              const isDestructable = (id: string) => (objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? ""))?.kind === "w3b";
               const placed = (dooFile?.list ?? []).filter((e) => isDestructable(e.id)).map((entry) => ({ entry, kind: "w3b" }));
               return Occupancy.mask(terrain, await pathingData, placed);
             })()),
@@ -5728,8 +5424,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           sunShadows: () => ({ ...renderer.sunShadowState }),
           waterDepth: () => ({ ...renderer.waterDepthState }),
           renderStats: () => renderer.renderStats(),
-          drawnSpecials: () => drawnSpecials.map((d) => ({ ...d })),
-          drawnStartBuildings: () => renderer.batches.filter((b) => previewBatches.includes(b)).flatMap((b) => b.instances.map((i) => ({ x: i.world[12], y: i.world[13] }))),
+          drawnSpecials: () => objects.drawnSpecials.map((d) => ({ ...d })),
+          drawnStartBuildings: () => renderer.batches.filter((b) => objects.previewBatches.includes(b)).flatMap((b) => b.instances.map((i) => ({ x: i.world[12], y: i.world[13] }))),
           drawnUnits: (group = "units") => renderer.batches.filter((b) => b.group === group).flatMap((b) => b.instances.flatMap((i) => {
             const p = i.pick?.placed;
             return p ? [{ id: p.id, x: p.position[0], y: p.position[1], z: i.world[14], team: i.team, model: i.pick!.model, radius: i.bounds?.[3], world: [...i.world] }] : [];
@@ -5747,7 +5443,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         else if (remembered) handle.setView(remembered);
         // The objects selected when it last closed, once they are loaded, unless something was selected meanwhile.
         if (carried?.selection.length) {
-          void firstLoad.then(() => {
+          void objects.firstLoad.then(() => {
             if (disposed || selected || group.length) return;
             if (reselect(carried.selection)) redraw();
           }, () => {});
@@ -5853,7 +5549,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const dropSource: DropsSource = {
           root: w3.workspace.project()?.root ?? "",
           droppers: async () => {
-            await objectsPlaced;
+            await objects.objectsPlaced;
             const entries = [...(unitsFile?.list ?? []), ...(dooFile?.list ?? [])].filter((e) => "itemSets" in e && e.id !== "sloc");
             const [items] = await Promise.all([factsOf(entries), loadMapLists()]);
             return items.filter((it) => fieldsFor(it.entry, it.facts).includes("drops")).map((it) => ({ ...it, kind: it.facts.kind }));
@@ -6068,7 +5764,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           redraw();
         };
         const viewEntireMap = () => {
-          const p = playableEdge && playableEdge.right > playableEdge.left && playableEdge.top > playableEdge.bottom ? playableEdge : null;
+          const edge = light.playableEdge;
+          const p = edge && edge.right > edge.left && edge.top > edge.bottom ? edge : null;
           // Framed over the ground in the playable part's middle, as the World Editor frames map 03 (its lake lower
           // down doesn't bring the camera closer).
           const mx = p ? Math.round(((p.left + p.right) / 2 - terrain.offsetX) / 128) : (terrain.width - 1) >> 1;
@@ -6108,7 +5805,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         /** The object's kind by the file it's placed in: units and items, or doodads and destructables. Models don't come into it. */
         const kindOfPlaced = (p: Placed) => {
-          const skin = (id: string) => objCtx?.skins.get(id) ?? objCtx?.skins.get(objCtx.bases.get(id) ?? "");
+          const skin = (id: string) => objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? "");
           if (unitsFile?.list.includes(p)) return unitsEntryKind(p, skin(p.id)?.kind);
           if (dooFile?.list.includes(p)) return skin(p.id)?.kind === "w3b" ? "w3b" : "w3d";
           return undefined;
@@ -6785,7 +6482,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (others.length && lateKeys(others, false)) { e.preventDefault(); return; }
           if (e.button === 0) {
             const rect = canvas.getBoundingClientRect();
-            const inst = editable && !e.ctrlKey && !e.shiftKey ? renderer.pickObject(renderer.ray(e.clientX - rect.left, e.clientY - rect.top), pickRadius, strays) : null;
+            const inst = editable && !e.ctrlKey && !e.shiftKey ? renderer.pickObject(renderer.ray(e.clientX - rect.left, e.clientY - rect.top), pickRadius, objects.strays) : null;
             // Dragging a selected object moves the whole selection.
             const entries = selectedEntries();
             const anchor = inst?.pick && entries.includes(inst.pick.placed) ? groundAt(e) : null;
@@ -7069,7 +6766,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  running rebuild doesn't reach the files it derives (it reaches the next save's). */
         const updateDerived = async (doodads: Placed[], baseTerrain: Terrain, baseDoodads: Placed[], now: Terrain = terrain, staleAt: number = minimapStale.take(), unsaved = false, taken: Partial<DerivedTaken> = {}) => {
           const units = taken.units !== undefined ? taken.units : unitsFile ? unitsFile.list : null;
-          const ctx = taken.ctx !== undefined ? taken.ctx : objCtx;
+          const ctx = taken.ctx !== undefined ? taken.ctx : objects.ctx;
           await writeDerived(w3, {
             unsaved, partial,
             now, doodads, specials: taken.specials ?? specialsOf(dooFile?.doc), baseTerrain, baseDoodads,
@@ -7083,7 +6780,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           });
         };
 
-        const ready = () => Promise.all([objectsPlaced.catch(() => {}), objectReload.settled()]).then(() => {});
+        const ready = () => Promise.all([objects.objectsPlaced.catch(() => {}), objectReload.settled()]).then(() => {});
         /** The view at rest: the objects placed and reloaded after saves, the models and textures asked for loaded, and a
          *  frame drawn with no change left to draw (a view that can't draw, hidden or lost, doesn't hold it up). */
         const settleView = async () => {
@@ -7365,13 +7062,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
           if (route === "imports") {
             onLightFile(path);
-            importsChanged = true;
-            objectReload.schedule();
+            objects.objectsSaved(true, false);
             return objectReload.settled().then(() => true);
           }
           // One at a time, in order; tools wait for them through ready().
           changes = changes.catch(() => true).then(() => takeChange(path));
-          objectsPlaced = Promise.all([objectsPlaced, changes]).then(() => {});
+          objects.objectsPlaced = Promise.all([objects.objectsPlaced, changes]).then(() => {});
           return changes;
         };
 
@@ -7496,7 +7192,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 // What else the derived files are made from, as it is now (updateDerived).
                 staleSet: minimapStale.isSet(),
                 specials: structuredClone(specialsOf(dooFile?.doc)),
-                ctx: objCtx,
+                ctx: objects.ctx,
               }),
               write: async (t) => {
                 // Placed or removed starts sync the players into war3map.w3i: an unreadable one refuses the whole save
@@ -7613,11 +7309,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             startJudge.dispose();
             lastView = { key: viewKey, view: handle.view(), selection: selectionRefs() };
             stopLightWatch.dispose();
-            lightPreviewWatch?.dispose();
             stopObjectWatch.dispose();
             objectReload.cancel();
             stopLightSettings.dispose();
-            clearInterval(cycleTimer);
+            light.dispose();
             clearInterval(lightsPulseTimer);
             weather.dispose();
             // The minimap panel's picture still due, or being made, isn't drawn any more.
