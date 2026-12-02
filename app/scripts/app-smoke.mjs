@@ -21193,11 +21193,23 @@ async function triggerMultiSelect(page, found) {
 
     // A variable the map has with another type: kept as it is, the paste says so and marks the line (auto-create on creates the missing marks).
     await k.save();
-    await k.tool("add_trigger_variable", { name: "score", type: "real" });
-    await said();
-    await click(1);
-    await key("v", { ctrl: true });
-    const clashed = await said();
+    // The open editor takes the tool's change in on its own time (the workbench's fileSaved after the tool's writes, a
+    // debounced read of the trigger folders), not before the tool answers: a paste before that pastes into the old
+    // variables. On a loaded machine that came late enough twice to fail this step; here it is always late (a second
+    // more), so a check that doesn't wait for the app at rest fails every time.
+    await page.evaluate(`(() => { const ed = w3Workbench.editors, saved = ed.fileSaved; window.__slowTrig = () => { ed.fileSaved = saved; };
+      ed.fileSaved = (...a) => new Promise((r) => setTimeout(r, 1000)).then(() => saved.apply(ed, a)); })()`);
+    let clashed = [];
+    try {
+      await k.tool("add_trigger_variable", { name: "score", type: "real" });
+      await settled(page);
+      await said();
+      await click(1);
+      await key("v", { ctrl: true });
+      clashed = await said();
+    } finally {
+      await page.evaluate(`window.__slowTrig()`);
+    }
     if ((await lines()) !== 7) fail(`Paste with a clashing variable gave ${await lines()} lines, not 7`);
     if (!clashed.some((m) => /another type: score \(real here, integer in the copy\)/.test(m))) fail(`the paste doesn't name the clashing score: ${lit(clashed)}`);
     if (clashed.some((m) => /another type:.*marks/.test(m))) fail("the paste named marks, which has no clash");
