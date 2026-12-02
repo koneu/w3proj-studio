@@ -18,6 +18,7 @@ import { loadSkins, savedScaleRange, withObjectArt, type Placed, type Skin } fro
 import { loadPathingData, type PathingData } from "./pathmap";
 import { loadPlacedFile, savePlacedFile, type PlacedFile } from "./placement";
 import { mapObjectData, readFile } from "./projectfiles";
+import { doodadTypes } from "./shadowmap";
 import { borderFlags } from "./selectionkeys";
 
 /** What the rules on opening go by, as the terrain view or a pack has it. */
@@ -111,14 +112,18 @@ export interface ProjectOpenRules extends OpenRulesCount { doodadsBefore: Placed
 /** The parts of the app the rules read through; tests give their own. */
 export interface OpenRulesIo {
   /** The types and the map's object data (projectfiles.ts mapObjectData: `unread` are its files that can't be read). */
-  objects(): Promise<{ skins: Map<string, Skin>; bases: Map<string, string>; unread: string[] }>;
+  /** `tablesRead`: whether the game's doodad and destructable tables were read (without it: whether there is any type). */
+  objects(): Promise<{ skins: Map<string, Skin>; bases: Map<string, string>; unread: string[]; tablesRead?: boolean }>;
   pathing(bases: ReadonlyMap<string, string>): Promise<PathingData>;
 }
 
 export const appOpenRulesIo = (w3: W3Api): OpenRulesIo => ({
   objects: async () => {
     const [skins, { bases, art, unread }] = await Promise.all([loadSkins(w3), mapObjectData(w3)]);
-    return { skins: withObjectArt(skins, art), bases, unread };
+    // loadSkins always has the start location and the random types (no table names them): the tables were read when
+    // they gave a doodad or destructable type, before the map's own types are added.
+    const tablesRead = doodadTypes(skins) > 0;
+    return { skins: withObjectArt(skins, art), bases, unread, tablesRead };
   },
   // A project's file (an import) before the game's, as the terrain view reads them.
   pathing: (bases) => loadPathingData(w3, (p) => readFile(w3, { path: "map/war3map.w3e" }, p), (id) => bases.get(id)),
@@ -165,14 +170,15 @@ export async function applyOpenRulesToProject(w3: W3Api, root: string, rules: { 
   // No type at all: the game's doodad and destructable tables weren't read (no game set, or it can't be read; loadSkins
   // reads each as ""). The grids, scales and heights go by them: kept (a height wouldn't know which types float), and
   // said rather than left out without a word.
-  const typesRead = objects.skins.size > 0;
+  const typesRead = objects.tablesRead ?? objects.skins.size > 0;
   if (doodads.length && !typesRead) {
     done.notes.push("the game's doodad and destructable tables can't be read: the doodads aren't put on their grids and keep their scales and heights, so pathing and shadows follow them as stored");
   }
   const scales = typesRead && !objects.unread.some((p) => /\.w3[bd]\.json$/i.test(p));
   // Each doodad type's pathing texture (doodadgrid.ts snapSize); a type whose texture can't be read has none here.
   const sizes = new Map<string, PathSize | null>();
-  if (rules.snap && doodads.length) {
+  // Without the tables no doodad goes on a grid (said above): the pathing data, also the game's, isn't read.
+  if (rules.snap && doodads.length && typesRead) {
     try {
       const data = await io.pathing(objects.bases);
       await Promise.all([...new Set(doodads.map((p) => p.id))].map(async (id) => {
