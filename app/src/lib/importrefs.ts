@@ -2,7 +2,7 @@
 // Manager's reference search (builtin/import-manager/references.ts) looks in).
 
 import type { W3Api } from "../extensions/api";
-import { mentionedPaths, samePathRef } from "./formats/pathrefs";
+import { mentionedPathsInTurns, samePathRef } from "./formats/pathrefs";
 import { projectPath } from "./imports";
 import { parseMdx } from "./model/mdx";
 
@@ -19,14 +19,17 @@ export const RAW_DATA = /^map\/war3(map|mapskin|campaign)\.(w3[utbdahqis]|wtg|wc
 export async function usedImports(w3: W3Api, imports: readonly string[]): Promise<Set<string>> {
   const used = new Set<string>();
   const rest = () => imports.filter((p) => !used.has(p));
+  // Which import each project file is (the first of that file's path), looked up once: a map has thousands of both.
+  const importOf = new Map<string, string>();
+  for (const i of imports) { const key = projectPath(i).toLowerCase(); if (!importOf.has(key)) importOf.set(key, i); }
   for (const f of w3.workspace.files()) {
     if (!rest().length) break;
     const p = f.path;
     if (!p.toLowerCase().startsWith("map/") || IMPORT_LISTS.test(p)) continue;
-    const self = imports.find((i) => projectPath(i).toLowerCase() === p.toLowerCase());
+    const self = importOf.get(p.toLowerCase());
     try {
       if (TEXT.test(p)) {
-        for (const i of mentionedPaths(await w3.workspace.readText(p), rest(), self)) used.add(i);
+        for (const i of await mentionedPathsInTurns(await w3.workspace.readText(p), rest(), self)) used.add(i);
       } else if (/\.mdx$/i.test(p)) {
         const textures = parseMdx(await w3.workspace.readBytes(p)).textures.map((t) => t.path);
         for (const i of rest()) if (i !== self && textures.some((t) => samePathRef(t, i))) used.add(i);

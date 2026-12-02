@@ -77,25 +77,89 @@ export function builtPathLines(text: string, from: string): number[] {
 }
 
 /** The same archive path (case and separators aside; models with either extension). */
+const normRef = (p: string) => p.replace(/\//g, "\\").toLowerCase().replace(/\.mdl$/, ".mdx");
 export function samePathRef(a: string, b: string): boolean {
-  const norm = (p: string) => p.replace(/\//g, "\\").toLowerCase().replace(/\.mdl$/, ".mdx");
-  return norm(a) === norm(b);
+  return normRef(a) === normRef(b);
+}
+
+/** A path's stem (without its extension), file name in lower case and samePathRef's form, which every text asks of every path: kept. */
+const stems = new Map<string, { stem: string; name: string; norm: string }>();
+function stemOf(path: string): { stem: string; name: string; norm: string } {
+  let s = stems.get(path);
+  if (!s) {
+    const stem = path.replace(/\.[^.\\/]*$/, "");
+    s = { stem, name: stem.split(/[\\/]/).pop()!.toLowerCase(), norm: normRef(path) };
+    if (stems.size > 100_000) stems.clear();
+    stems.set(path, s);
+  }
+  return s;
+}
+
+/** Whether the text refers to the path as a whole (`countPathRefs(text, path) > 0`) without the whole text being run
+ *  through the pattern: a whole-word match of the path holds its file name, so only the places where `low` (the text in
+ *  lower case) has `name` are looked at, each with room for the rest of the path and one character either side (what
+ *  the pattern's look-behind and look-ahead read). A text of megabytes and some hundred imports took half a minute. */
+function referredTo(text: string, low: string, path: string, name: string): boolean {
+  // Some letters change length in lower case: the places in `low` aren't the text's then.
+  if (low.length !== text.length) return countPathRefs(text, path) > 0;
+  const re = pattern(path);
+  const { stem } = stemOf(path);
+  // A separator is up to two characters in the text, one in the path; what follows the name is the extension (the
+  // model's either one) and the one character the look-ahead reads.
+  const before = stem.length * 2 + 4, after = name.length + (path.length - stem.length) + 12;
+  let at = low.indexOf(name), windows = 0;
+  while (at >= 0) {
+    // Past what the whole text costs (a name that stands everywhere), the whole text is searched instead.
+    if (++windows * (before + after) > text.length) return countPathRefs(text, path) > 0;
+    const from = Math.max(0, at - before);
+    const part = text.slice(from, at + after);
+    re.lastIndex = 0;
+    for (let m = re.exec(part); m; m = re.exec(part)) {
+      // A match at the window's start was cut off from the character before it (look-behind), unless that is the text's start.
+      if (m.index > 0 || from === 0) return true;
+      re.lastIndex = m.index + 1;
+    }
+    at = low.indexOf(name, at + 1);
+  }
+  return false;
 }
 
 /** Which of `paths` (archive paths) a text mentions: as a whole reference (`countPathRefs`), or, to err on the side of
  *  "used", as its folder and name without the extension (object data may name a texture so). `self`: a path the text
  *  doesn't count for (the file that is that import). */
 export function mentionedPaths(text: string, paths: Iterable<string>, self?: string): Set<string> {
+  const steps = mentionedSteps(text, paths, self);
+  for (;;) { const r = steps.next(); if (r.done) return r.value; }
+}
+
+/** mentionedPaths for a text of megabytes and thousands of paths, which add up to seconds: the work is done in turns,
+ *  `pause` (the event loop's turn, by default) awaited whenever a turn has run `budgetMs` (`now`: the clock), so the page
+ *  stays alive meanwhile. */
+export async function mentionedPathsInTurns(text: string, paths: Iterable<string>, self?: string,
+  turns: { budgetMs?: number; now?: () => number; pause?: () => Promise<void> } = {}): Promise<Set<string>> {
+  const { budgetMs = 20, now = () => performance.now(), pause = () => new Promise<void>((r) => setTimeout(r, 0)) } = turns;
+  const steps = mentionedSteps(text, paths, self);
+  let began = now();
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+    if (now() - began >= budgetMs) { await pause(); began = now(); }
+  }
+}
+
+/** The work of mentionedPaths, stopping after each path looked at. */
+function* mentionedSteps(text: string, paths: Iterable<string>, self?: string): Generator<void, Set<string>> {
   const out = new Set<string>();
   const low = text.toLowerCase();
   // One text, many paths: a path whose file name isn't in the text at all is no reference (cheap), the rest is looked at.
   let flat: string | undefined;
+  const own = self === undefined ? undefined : normRef(self);
   for (const p of paths) {
-    if (self !== undefined && samePathRef(p, self)) continue;
-    const stem = p.replace(/\.[^.\\/]*$/, "");
-    const name = stem.split(/[\\/]/).pop()!.toLowerCase();
+    yield;
+    const { stem, name, norm } = stemOf(p);
+    if (norm === own) continue;
     if (!name || !low.includes(name)) continue;
-    if (countPathRefs(text, p) > 0) { out.add(p); continue; }
+    if (referredTo(text, low, p, name)) { out.add(p); continue; }
     flat ??= low.replace(/\\\\|\//g, "\\");
     if (stem.includes("\\") || stem.includes("/")) { if (flat.includes(stem.replace(/\//g, "\\").toLowerCase())) out.add(p); }
   }
