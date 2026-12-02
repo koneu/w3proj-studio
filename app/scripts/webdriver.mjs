@@ -111,14 +111,24 @@ function keyValue(key, code) {
 let hookText = null;
 const hook = () => hookText ??= readFileSync(join(dirname(fileURLToPath(import.meta.url)), "smoke-hook.js"), "utf8");
 
+/** What a value the page's code threw reads as (run in the page: evaluateScript embeds its source). WebKit's stack
+ *  holds only the frames, not the message (an error thrown at an eval's top is "@"), so the message comes first. */
+export function thrownText(e) {
+  if (!(e instanceof Error)) return String(e);
+  const head = String(e), stack = typeof e.stack === "string" ? e.stack : "";
+  return !stack ? head : stack.includes(e.message) ? stack : `${head}\n${stack}`;
+}
+
 // Runs an expression (or statements, as DevTools' Runtime.evaluate takes them), awaits a promise it gives,
-// and answers with JSON text, plus what the hook collected since the last call.
+// and answers with JSON text, plus what the hook collected since the last call. A throw comes back as `thrown`: an
+// `error` field is WebDriver's own failure (request() reads it so), and once took the page's text for one.
 const evaluateScript = () => `const [expression, done] = arguments;
 ${hook()}
 const drain = () => window.__w3smoke.splice(0);
+const thrownText = ${thrownText.toString()};
 Promise.resolve().then(() => (0, eval)(expression)).then(
   (v) => { let json; try { json = JSON.stringify({ v }); } catch { json = "{}"; } done({ json, log: drain() }); },
-  (e) => done({ error: e instanceof Error ? (e.stack ?? String(e)) : String(e), log: drain() }));`;
+  (e) => done({ thrown: thrownText(e), log: drain() }));`;
 
 export class WebDriverPage {
   events = [];
@@ -179,7 +189,7 @@ export class WebDriverPage {
       throw new Error(`${e.message}, evaluating: ${expression.replace(/\s+/g, " ").slice(0, 160)}`);
     });
     this.events.push(...(r.log ?? []));
-    if (r.error !== undefined) throw new Error(`in the page: ${r.error}`);
+    if (r.thrown !== undefined) throw new Error(`in the page: ${r.thrown}`);
     return JSON.parse(r.json).v;
   }
 
