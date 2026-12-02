@@ -98,7 +98,9 @@ export class PopcornInstance {
         M[13] += M[1] * px + M[5] * py + M[9] * pz;
         M[14] += M[2] * px + M[6] * py + M[10] * pz;
         M[15] = 1;
-        sim.setAttribute("Game.Scale", [Math.hypot(M[0], M[1], M[2]) || 1]);
+        // The simulation scales the whole effect by the emitter's scale (PopcornSim.step): a script that multiplies by
+        // Game.Scale itself sees 1, so the scale counts once.
+        sim.setAttribute("Game.Scale", [1]);
       }
       sim.step(dt, M, eye);
     }

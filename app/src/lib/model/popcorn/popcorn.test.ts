@@ -251,6 +251,27 @@ function emitterModel(over: Partial<PopcornEmitter> = {}): Model {
   } as unknown as Model;
 }
 
+test("an effect whose script reads Game.Scale on an object placed at scale 2 is scaled once, not twice", () => {
+  /** The largest quad's size after a second, of an instance placed at `scale`. */
+  const largest = (sizeByScale: boolean, scale: number) => {
+    const inst = new PopcornInstance(emitterModel(), [parseEffect(miniEffect({ sizeByScale }))], mulberry32(2));
+    const world = at(1000, 0, 0);
+    world[0] = world[5] = world[10] = scale;
+    for (let i = 0; i < 30; i++) inst.step(1 / 30, { frame: i * 33, seqStart: 0, seqEnd: 1000, time: i * 33 }, [IDENTITY], world, EYE);
+    const q = inst.quads(EYE)[0].quads;
+    let most = 0;
+    for (let i = 0; i < q.length; i += 54) most = Math.max(most, Math.hypot(q[i + 9] - q[i], q[i + 10] - q[i + 1], q[i + 11] - q[i + 2]));
+    return most;
+  };
+  const plain = largest(false, 1);
+  assert.ok(plain > 0);
+  // Control: the whole effect follows the placed scale.
+  assert.ok(Math.abs(largest(false, 2) / plain - 2) < 0.02, `plain effect ${largest(false, 2) / plain}x`);
+  // A script that multiplies by Game.Scale sees 1: the effect is already as large as its emitter.
+  assert.ok(Math.abs(largest(true, 1) / plain - 1) < 0.02, `reader at 1: ${largest(true, 1) / plain}x`);
+  assert.ok(Math.abs(largest(true, 2) / plain - 2) < 0.02, `reader at 2: ${largest(true, 2) / plain}x (4 is scaled twice)`);
+});
+
 test("a model's emitter: runs in the animations its guide allows, at its node's pivot, and stops in the others", () => {
   const inst = new PopcornInstance(emitterModel(), [parseEffect(miniEffect())], mulberry32(2));
   const stand = (frame: number) => ({ frame, seqStart: 0, seqEnd: 1000, time: frame });

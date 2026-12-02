@@ -224,8 +224,10 @@ Stand-ins (the effect runs, this part of it doesn't do what the game does):
   emitter sits on a node scaled 0.5 and its scripts never read the scale, yet the World Editor's flame is half the
   effect's own size; torches placed at the type's 0.8 and 1.2 show flames in that ratio (we-drive, HD, game view,
   2026-12-02, `make-torch-necro.mjs`). (An earlier reading, 2026-11-29, took a torch stored at scale 2 as scale 2: the
-  editor draws it at its type's most, 1.2.) `Game.Scale` is still handed to the scripts; 37 of the first 400 HD
-  effects name it, and those may now be scaled twice (not measured).
+  editor draws it at its type's most, 1.2.) `Game.Scale` is handed to the scripts as 1, so a script that multiplies
+  by it isn't scaled twice. Of the 912 HD effects, 153 name it somewhere in their bytes but only 5 layer scripts read
+  it (Hero_Glow, Infernal, IcecrownObeliskTeamColor, OgreCastFX AttackSlam and Spell); Hero_Glow multiplies its
+  sizes by it, so its glow grows with the scale as before, now with its 17-unit offset too (not compared).
 - Blending (HD views, `SpriteItem.linear`): a quad's texture is taken from sRGB to linear light and multiplied by its
   colour; additive quads add that to the picture, blended ones mix in its sRGB value: the game blends in linear light
   before its exposure and curve (tone.ts), and its curve adds about 1:1 over mid-bright ground. The classic view, the

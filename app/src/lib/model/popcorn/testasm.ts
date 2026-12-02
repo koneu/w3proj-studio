@@ -139,8 +139,9 @@ export function scriptRecord(w: PkbWriter, asm: Asm, externals: [string, string]
 export const MINI = { rate: 10, life: 0.5, offset: [0, 0, 1], size: 2, colour: [1, 0.5, 0.25, 1], texture: "_HD.w3mod/Textures/FX/Made/Up.tif" };
 
 /** A whole made-up effect: a root layer that fires `Signal` once, an emitter layer that lives while the effect runs
- *  and spawns `MINI.rate` sparks a second, and the sparks with a billboard renderer. */
-export function miniEffect(): Uint8Array {
+ *  and spawns `MINI.rate` sparks a second, and the sparks with a billboard renderer. `sizeByScale`: the sparks' size
+ *  is also multiplied by the `Game.Scale` attribute, as a script that scales itself would. */
+export function miniEffect({ sizeByScale = false } = {}): Uint8Array {
   const w = new PkbWriter();
   w.str("CParticleEffect");
   const field = (name: string) => w.rec("CLayerCompileCacheField", [[0, "u", w.str(name)]]);
@@ -182,9 +183,10 @@ export function miniEffect(): Uint8Array {
   born.store(born.call(0, -1, reg(0, TYPE.float3), born.constant(TYPE.float3, ...MINI.offset), born.constant(TYPE.int, 19), reg(9, TYPE.ptr)), 1);
   const sparkInit = scriptRecord(w, born, [["self.invLife", "float"], ["Position", "float3"]], [["xform_l2w_f_masked", -1]]);
   const live = new Asm();
-  live.store(live.binary(2, reg(1), live.load(reg(0), 0), live.constant(TYPE.float, MINI.size)), 1);
+  const grown = live.binary(2, reg(1), live.load(reg(0), 0), live.constant(TYPE.float, MINI.size));
+  live.store(sizeByScale ? live.binary(2, reg(3), grown, live.load(reg(2), 3)) : grown, 1);
   live.store(live.constant(TYPE.float4, ...MINI.colour), 2);
-  const sparkScript = scriptRecord(w, live, [["self.lifeRatio", "float"], ["Size", "float"], ["Color", "float4"]]);
+  const sparkScript = scriptRecord(w, live, [["self.lifeRatio", "float"], ["Size", "float"], ["Color", "float4"], ...(sizeByScale ? [["__a_Game.Scale", "float"] as [string, string]] : [])]);
   const input = (which: number, fieldIndex: number, name?: string) => w.rec("CLayerCompileCacheRendererParticleInput",
     name ? [[0, "u", which], [1, "u", fieldIndex], [2, "u", w.str(name)]] : [[0, "u", which], [1, "u", fieldIndex]]);
   const on = new Uint8Array(16).fill(255);
