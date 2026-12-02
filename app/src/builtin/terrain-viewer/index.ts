@@ -4108,6 +4108,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             return out;
           },
           holdAnimation: (ms) => { renderer.heldAnimTime = ms; redraw(); },
+          foliageWind: (scale) => { renderer.windScale = scale; redraw(); },
           sunShadows: () => ({ ...renderer.sunShadowState }),
           waterDepth: () => ({ ...renderer.waterDepthState }),
           renderStats: () => renderer.renderStats(),
