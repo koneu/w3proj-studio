@@ -218,3 +218,16 @@ with doodads, custom doodad types and units added by the release CLI, the editor
   match Studio's within 5 and the editor's blue is 31-43 higher, the same at the top and bottom of the view (not a Fresnel
   term): the HD material shading (environment light) Studio's model shader doesn't have, not this model's data.
   The Ruins Fountain (ZOfo) has `defScale:hd=1.45` in DoodadSkins.txt (125 against 80 px at 3000 in (c) above): not tested.
+
+- **Map 16 again** (branch fix-we-water-map16, 2026-12-02; `16_Particles_Doodads.w3x`, slot 0, gpu, `we-drive
+  --compare-ready --look X,Y,D[,270]` against `app-drive --compare-ready game --camera we:…`, 3 to 16 frames 300 to 600
+  ms apart). **HD**: Rising Water's plane is the same size in both and CrystalShield's base the same tan (the v900/v1000
+  material fix); left: Rising Water and the Sun Well's water (blend, alpha 0.5 to 0.7, ORM roughness 33, the
+  EnvironmentMap slot) bluer and more opaque in the editor, the Sun Well's inner WaterSpray cylinders (alpha 0.5) white
+  in Studio and faint in the editor: (4) above, the HD environment light. **SD**: the Rising Water "smaller in the
+  editor" of a single picture is its animation (the plane rises from -73 and its ends fold up over the 5 s Stand; the
+  editor's frames show both states). Its XY-quad foam (ShorelineParticleXY, additive, not Unshaded) lies flat in both
+  with the crest across the motion; Studio's adds about 1.4 times the editor's light over a full cycle (16 frames from
+  above at 900: 15.5 against 11.3 grey levels over the grass south of the plane) and looks denser. Not the cause: the
+  lighting (the editor's lit and unlit pictures alike, ground lit = unlit at 06:00), the quad lying in the emitter's own
+  XY plane or standing up (streaks the editor doesn't show). Cause not found.
