@@ -2,7 +2,10 @@
 // normals, w3e.ts cornerNormal), from flat.w3x (the World Editor's own new 64x64 Lordaeron Summer map: ground 0 on
 // level 2; playable corners x 6..58, y 8..60):
 //
-//   node tests/fixtures/we-specs/make-ramp-normals.mjs <w3proj cli> <game folder> [out file]
+//   node tests/fixtures/we-specs/make-ramp-normals.mjs <w3proj cli> <game folder> [out file] [--sun S --amb A --tilt D --toward west|south --shadow I]
+//
+// With --sun the map lights itself (war3map.w3l, both slots) by one sun of intensity S and ambient A, D degrees from
+// straight down towards the west (default) or south, shadow intensity I (lightmodel.mjs); without, the tileset's light.
 //
 // Two north-south walls with a ramp through each in every band of rows, and between them plain planes:
 //   wall A  corners x <= 16 one level up; a ramp down to the east over corner columns 16 (upper level), 17 (lower level,
@@ -20,10 +23,18 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireFresh } from "../../binfresh.mjs";
+import { lightFileName, lightMdl } from "./lightmodel.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const [cli, game, outArg] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
-if (!game) { console.error("usage: make-ramp-normals.mjs <w3proj cli> <game folder> [out file]"); process.exit(2); }
+const args = process.argv.slice(2);
+const LIGHT_OPTS = ["--sun", "--amb", "--tilt", "--toward", "--shadow"];
+const opt = (name, def) => { const i = args.indexOf(name); return i < 0 ? def : args[i + 1]; };
+const [cli, game, outArg] = args.filter((a, i) => !a.startsWith("--") && !LIGHT_OPTS.includes(args[i - 1])).map((p) => resolve(p));
+if (!game) { console.error("usage: make-ramp-normals.mjs <w3proj cli> <game folder> [out file] [--sun S --amb A --tilt D --toward west|south --shadow I]"); process.exit(2); }
+/** --sun: the map gets its own lighting model (lightmodel.mjs) for both slots instead of the tileset's. */
+const light = opt("--sun", null) === null ? null : {
+  sun: Number(opt("--sun")), amb: Number(opt("--amb", "0")), tilt: Number(opt("--tilt", "0")), toward: opt("--toward", "west"), shadow: Number(opt("--shadow", "0")),
+};
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
 const run = (...args) => {
   const r = spawnSync(cli, args, { encoding: "utf8" });
@@ -97,6 +108,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       text.push(lines[k]);
     }
     writeFileSync(w3e, text.join("\n"));
+    if (light) {
+      const m = (f) => join(dir, "map", f);
+      const file = lightFileName(`rn-s${light.sun}-a${light.amb}-t${light.tilt}${light.toward}-i${light.shadow}`.replace(/[^a-z0-9.-]/gi, "_"));
+      writeFileSync(m(file), lightMdl("RampLight", light));
+      writeFileSync(m("war3map.imp.json"), JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 29, path: file }] }, null, 2));
+      const w3l = JSON.parse(readFileSync(m("war3map.w3l.json"), "utf8"));
+      Object.assign(w3l, { terrainModel: file, unitModel: file, terrainEnabled: 1, unitEnabled: 1 });
+      writeFileSync(m("war3map.w3l.json"), JSON.stringify(w3l, null, 2));
+    }
     run("rebuild", dir, "--only", "wpm,minimap", "--game", game);
     run("pack", "--keep-objects", dir, "-o", out, "--force-stale"); // the shadow file stays empty on purpose
   } finally {
