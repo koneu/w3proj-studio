@@ -259,9 +259,17 @@ test("classic water is lit by the unit light's intensities alone, as the World E
 });
 
 test("a real shadow on HD water darkens its own colour and reflection by depth, as the editor's", () => {
-  // Shallow water: nothing taken (the shadow shows on the bed seen through); deep water: the measured share; lit: all.
-  assert.deepEqual(waterShadowKeep(8, 0), [1, 1, 1]);
+  // 10 to 12 deep: nothing taken (the shadow shows on the bed seen through); deep water: the measured share; lit: all.
+  assert.deepEqual(waterShadowKeep(10, 0), [1, 1, 1]);
   assert.deepEqual(waterShadowKeep(12, 0), [1, 1, 1]);
+  // 8 deep and shallower (water-shadows.mjs --game-view on, 2026-12-02): the editor's blue kept over a shadow is 0.547 on
+  // average of three rounds, green 0.447; Studio's water keeps A + B × keep of it, A 0.291 / 0.390 (all its own light
+  // taken) and B 0.342 / 0.059 (none taken gave 0.633 / 0.449): the keep it needs is 0.75 blue, 0.97 green.
+  for (const depth of [8, 6, 2]) {
+    const k = waterShadowKeep(depth, 0);
+    assert.ok(Math.abs(0.291 + 0.342 * k[2] - 0.547) < 0.03 && Math.abs(0.39 + 0.059 * k[1] - 0.447) < 0.01, `${depth} deep: ${k}`);
+  }
+  assert.deepEqual(waterShadowKeep(8, 1), [1, 1, 1]);
   assert.deepEqual(waterShadowKeep(200, 1), [1, 1, 1]);
   const deep = waterShadowKeep(130, 0);
   assert.deepEqual(waterShadowKeep(400, 0), deep);
@@ -283,7 +291,7 @@ test("a real shadow on HD water darkens its own colour and reflection by depth, 
     const keep = waterShadowKeep(depth, 0);
     assert.ok(Math.abs(keep[1] - g) < 0.02 && Math.abs(keep[2] - b) < 0.02, `${depth} deep: ${keep.map((v) => v.toFixed(3))} against ${g}, ${b}`);
   }
-  // shallower than 12 deep nothing is taken, deeper than 130 the keep stays
+  // from 10 to 12 deep nothing is taken, deeper than 130 the keep stays
   assert.deepEqual(waterShadowKeep(11, 0), [1, 1, 1]);
   assert.ok(waterShadowKeep(130, 0)[1] < waterShadowKeep(60, 0)[1] && waterShadowKeep(60, 0)[1] < waterShadowKeep(20, 0)[1], "darker with depth");
 });
