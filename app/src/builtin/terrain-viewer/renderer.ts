@@ -825,16 +825,17 @@ const rollPivotY = (cssHeight: number): number => {
 
 export class TerrainRenderer {
   readonly gl: WebGL2RenderingContext;
-  private groundProg: WebGLProgram;
-  private colorProg: WebGLProgram;
-  private shapeProg: WebGLProgram;
-  private ground: WebGLVertexArrayObject;
+  // Made by makeGpu (from the constructor, and again in contextRestored).
+  private groundProg!: WebGLProgram;
+  private colorProg!: WebGLProgram;
+  private shapeProg!: WebGLProgram;
+  private ground!: WebGLVertexArrayObject;
   /** Index range per ground texture, in draw order. */
   private ranges: { texture: number; offset: number; count: number }[] = [];
   private textures: ({ tex: WebGLTexture; extended: boolean } | null)[];
-  private placeholder: WebGLTexture;
-  private water: Mesh;
-  private waterProg: WebGLProgram;
+  private placeholder!: WebGLTexture;
+  private water!: Mesh;
+  private waterProg!: WebGLProgram;
   /** The tileset's water (see setWaterLook); the default ramp until then. */
   private waterLook: WaterLook = WATER_DEFAULT;
   /** Water frame shown by the last render (the view redraws when it changes). */
@@ -845,12 +846,12 @@ export class TerrainRenderer {
   /** When the water was last drawn (performance.now): HD's waves have drifted on since (animating). */
   private waterWaveShown = 0;
   /** White texture for untextured water. */
-  private waterWhite: WebGLTexture;
+  private waterWhite!: WebGLTexture;
   /** The map's water tint as stored (b, g, r, a in 0–255; see waterRamp) when tinting is on; null: none. */
   waterTint: number[] | null = null;
   /** The map's HD water settings (war3map.w3i's `water`: the reflection's strength, hdwater.ts). */
   hdWater: HdWaterSettings = HD_WATER_DEFAULTS;
-  private splatProg: WebGLProgram;
+  private splatProg!: WebGLProgram;
   /** Splat meshes by texture path and blend mode. */
   private splats: { texture: string; blend: number; color: number[]; vao: WebGLVertexArrayObject; count: number }[] = [];
   private splatTextures = new Map<string, WebGLTexture>();
@@ -862,7 +863,7 @@ export class TerrainRenderer {
   shadowLook: { baked: number; stamp: number; unit: number; stampShift: [number, number] } = { baked: 0, stamp: 0, unit: 0, stampShift: [0, 0] };
   private shadowMap: WebGLTexture | null = null;
   /** No shadow anywhere: what the ground samples without a shadow map. */
-  private noShadow: WebGLTexture;
+  private noShadow!: WebGLTexture;
   private unitShadows: { texture: string; wet: boolean; vao: WebGLVertexArrayObject; count: number }[] = [];
   /** HD: the sun's shadow map of the models (sunshadow.ts), made on first use. */
   private sunMap: SunShadowMap | null = null;
@@ -1078,7 +1079,7 @@ export class TerrainRenderer {
   target: Vec3;
   readonly center: Vec3;
   /** Ground heights without cliff layers, for models that follow the terrain. */
-  private heightMap: HeightMap;
+  private heightMap!: HeightMap;
   /** Tiles covered by cliff models and the cliff ground rim, kept for rebuilds. */
   private cliffTiles = new Set<number>();
   private groundOverrides = new Map<number, number>();
@@ -1091,6 +1092,20 @@ export class TerrainRenderer {
     const gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
     if (!gl) throw new Error("WebGL2 is not available");
     this.gl = gl;
+    this.textures = terrain.groundTiles.map(() => null);
+    this.partial = partial && { hidden: partial.hiddenTiles, halo: partial.haloTiles, locked: partial.locked.map((index) => ({ index, corner: { ...terrain.corners[index] } })) };
+    this.makeGpu();
+
+    const t = terrain, w = (t.width - 1) * 128, h = (t.height - 1) * 128;
+    this.center = [t.offsetX + w / 2, t.offsetY + h / 2, 0];
+    this.target = [...this.center];
+    this.distance = Math.max(w, h) * 0.9;
+  }
+
+  /** What every frame needs on the GPU: the programs, the small textures, and the ground, water, height map and
+   *  border made from the terrain (with the cliffs' tiles and the playable map as set). */
+  private makeGpu() {
+    const gl = this.gl;
     this.groundProg = compile(gl, GROUND_VS, GROUND_FS);
     this.colorProg = compile(gl, COLOR_VS, COLOR_FS);
     this.shapeProg = compile(gl, SHAPE_VS, SHAPE_FS);
@@ -1102,20 +1117,71 @@ export class TerrainRenderer {
     this.noShadow = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.noShadow);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
-    this.textures =terrain.groundTiles.map(() => null);
-    this.partial = partial && { hidden: partial.hiddenTiles, halo: partial.haloTiles, locked: partial.locked.map((index) => ({ index, corner: { ...terrain.corners[index] } })) };
     this.placeholder = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.placeholder);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([110, 110, 100, 255]));
-    this.ground = this.buildGround();
+    this.ground = this.buildGround(this.cliffTiles, this.groundOverrides);
     this.water = this.buildWater();
     this.heightMap = this.buildHeightMap();
     this.refreshBorder();
+  }
 
-    const t = terrain, w = (t.width - 1) * 128, h = (t.height - 1) * 128;
-    this.center = [t.offsetX + w / 2, t.offsetY + h / 2, 0];
-    this.target = [...this.center];
-    this.distance = Math.max(w, h) * 0.9;
+  /** Per setter (and name), its last call: what contextRestored makes again on the new context. A call that clears
+   *  takes its entry out. */
+  private replays = new Map<string, () => void>();
+  /** The weather's textures as given (setWeatherTexture), for contextRestored. */
+  private weatherImages = new WeakMap<TerrainRenderer["weather"][number], DecodedImage>();
+
+  /**
+   * The canvas's context was lost and is back: the same context object, with nothing on it any more. The GPU side is
+   * made again from what this holds (the terrain, the cliffs' tiles, the playable map, the camera and every toggle stay
+   * as they are), and each setter's last call is made again (replays): ground and water textures, ground marks,
+   * shadows, overlays, layers, rings, markers and shapes. What came from the view's model loader (the batches, the
+   * sky, the placement previews) is emptied: the view loads it again with a loader on the new context. Nothing made
+   * before the loss is deleted: it went with the old context.
+   */
+  contextRestored() {
+    this.vaoBuffers.clear();
+    for (const store of [this.instanceBuffers, this.campBuffers, this.sunInstanceBuffers, this.wetInstanceBuffers, this.fixedBuffers]) store.clear();
+    this.batches.length = 0;
+    this.sky = null;
+    this.ghost = null;
+    this.ghosts = [];
+    this.particleRenderer = null;
+    this.particleStates = new WeakMap();
+    this.popcornStates = new WeakMap();
+    this.lastParticleTime = -1;
+    this.sunMap = null;
+    this.waterDepth = null;
+    this.sceneCopy = null;
+    this.crispVao = this.crispBuf = null;
+    this.overlayProg = this.gridProg = this.linearProg = this.borderHdProg = null;
+    this.gridMesh = null;
+    this.terrainWire = null;
+    this.overlay = this.border = null;
+    this.borderMarks = null;
+    this.viewLayer = null;
+    this.held = null;
+    this.brush = this.regionOutlines = null;
+    this.selection = [];
+    this.markers.clear();
+    this.shapes.clear();
+    this.ringSets.clear();
+    this.splats = [];
+    this.splatTextures.clear();
+    this.unitShadows = [];
+    this.shadowMap = null;
+    this.textures = this.textures.map(() => null);
+    this.waterLook = { ...this.waterLook, frames: this.waterLook.frames.map(() => null) };
+    this.waterFrameShown = -1;
+    this.waterWave = null;
+    this.ranges = [];
+    this.makeGpu();
+    for (const w of this.weather) {
+      const img = this.weatherImages.get(w);
+      w.texture = img ? createTexture(this.gl, img, { repeat: [false, false] }) : null;
+    }
+    for (const again of [...this.replays.values()]) again();
   }
 
   private corner(x: number, y: number) {
@@ -1339,6 +1405,7 @@ export class TerrainRenderer {
   /** Building ground marks: squares (half-size `scale`) draped over the ground in 32-unit
    *  cells, grouped by texture, blend mode and colour. */
   setSplats(list: { x: number; y: number; scale: number; texture: string; blend: number; color: number[] }[]) {
+    this.replay("splats", list.length ? () => this.setSplats(list) : null);
     for (const s of this.splats) this.freeVao(s.vao);
     const groups = new Map<string, { texture: string; blend: number; color: number[]; data: number[] }>();
     for (const s of list) {
@@ -1385,6 +1452,7 @@ export class TerrainRenderer {
    *  viewshadows.ts groundShadows), rows from the south, over the whole map; null: none. Filtered between cells, as
    *  the World Editor softens it. */
   setShadowMap(values: Uint8Array | null, width = 0, height = 0) {
+    this.replay("shadowMap", values && (() => this.setShadowMap(values, width, height)));
     const gl = this.gl;
     if (!values) { if (this.shadowMap) gl.deleteTexture(this.shadowMap); this.shadowMap = null; return; }
     if (gl.isContextLost()) return;
@@ -1402,6 +1470,7 @@ export class TerrainRenderer {
    *  each over its rectangle (x0, y0 the south-west corner). One with `onWater` that reaches water lies on the water's
    *  surface (drawn after the water), the others on the ground. */
   setUnitShadows(list: { x0: number; y0: number; w: number; h: number; texture: string; onWater?: boolean }[]) {
+    this.replay("unitShadows", list.length ? () => this.setUnitShadows(list) : null);
     for (const s of this.unitShadows) this.freeVao(s.vao);
     const groups = new Map<string, { texture: string; wet: boolean; data: number[] }>();
     for (const s of list) {
@@ -1444,19 +1513,23 @@ export class TerrainRenderer {
   }
 
   setSplatTexture(path: string, img: DecodedImage) {
+    this.replay(`splatTexture ${path.toLowerCase()}`, () => this.setSplatTexture(path, img));
     this.splatTextures.set(path.toLowerCase(), createTexture(this.gl, img, { repeat: [false, false] }));
   }
 
   /** The tileset's water (frames are filled in by setWaterFrame as they load). */
   setWaterLook(look: Omit<WaterLook, "frames">, frames: number) {
-    // The frames of the look before go with it (a reload of the tileset's art sets the look again).
+    // The frames of the look before go with it (a reload of the tileset's art sets the look again). The look itself
+    // stays through a lost context (contextRestored): only its frames are made again.
     for (const old of this.waterLook.frames) if (old) this.gl.deleteTexture(old);
+    for (let i = 0; i < this.waterLook.frames.length; i++) this.replay(`waterFrame ${i}`, null);
     this.waterLook = { ...look, frames: new Array(frames).fill(null) };
     this.waterFrameShown = -1;
   }
 
   setWaterFrame(i: number, img: DecodedImage) {
     if (i >= this.waterLook.frames.length) return;
+    this.replay(`waterFrame ${i}`, () => this.setWaterFrame(i, img));
     const old = this.waterLook.frames[i];
     if (old) this.gl.deleteTexture(old);
     this.waterLook.frames[i] = createTexture(this.gl, img, { repeat: [true, true] });
@@ -1464,6 +1537,7 @@ export class TerrainRenderer {
 
   /** The normal map of HD water's waves (the game's ReplaceableTextures\Water\Water_Normal); null takes it away. */
   setWaterWave(img: DecodedImage | null) {
+    this.replay("waterWave", img && (() => this.setWaterWave(img)));
     if (this.waterWave) this.gl.deleteTexture(this.waterWave.tex);
     const mean = img && meanRedGreen(img);
     this.waterWave = img && mean ? { tex: createTexture(this.gl, img, { repeat: [true, true] }), mean } : null;
@@ -1509,8 +1583,11 @@ export class TerrainRenderer {
     this.showFog = false;
     this.showSky = false;
     this.showWeather = false;
+    const overlayAgain = this.replays.get("overlay");
     return () => {
       this.setGroundOverlay(null);
+      // The overlay put aside comes back (Object.assign below), and with it what a lost context makes again.
+      this.replay("overlay", overlayAgain ?? null);
       const held = this.held;
       this.held = null;
       // Rings set while this lasted (none: the picture is taken in one go) replace the ones put aside.
@@ -1520,6 +1597,7 @@ export class TerrainRenderer {
   }
 
   setGroundOverlay(rgba: Uint8Array | null, width = 0, height = 0) {
+    this.replay("overlay", rgba && (() => this.setGroundOverlay(rgba, width, height)));
     const gl = this.gl;
     if (!rgba) {
       if (this.overlay) { this.freeVao(this.overlay.vao); gl.deleteTexture(this.overlay.tex); }
@@ -1536,6 +1614,7 @@ export class TerrainRenderer {
 
   /** The View toggles' picture (one texel per pathing cell, rows from the south); null removes it. */
   setViewLayer(rgba: Uint8Array | null, width = 0, height = 0, top: Uint8Array | null = null, linear = false, under: Uint8Array | null = null) {
+    this.replay("viewLayer", rgba && (() => this.setViewLayer(rgba, width, height, top, linear, under)));
     const gl = this.gl;
     // While showEverything lasts the layer lives in `held`; the picture taken doesn't show it.
     const slot = this.held ?? (this as unknown as NonNullable<TerrainRenderer["held"]>);
@@ -1696,6 +1775,7 @@ export class TerrainRenderer {
 
   /** Replaces a named group of point markers (e.g. "doodads", "units"). */
   setMarkers(name: string, markers: Marker[]) {
+    this.replay(`markers ${name}`, () => this.setMarkers(name, markers));
     const old = this.markers.get(name);
     if (old) this.freeVao(old.vao);
     this.markers.set(name, this.colorMesh(markers.flatMap((m) => [m.x, m.y, m.z + 8, m.rgb[0] / 255, m.rgb[1] / 255, m.rgb[2] / 255, 1])));
@@ -1705,6 +1785,7 @@ export class TerrainRenderer {
    *  in 0..1: the colour before light), drawn with depth over the ground and models and lit as the units are
    *  (SHAPE_FS); null or [] removes it. Like the view layer, left out of showEverything's picture. */
   setShapes(name: string, triangles: readonly number[] | null) {
+    this.replay(`shapes ${name}`, triangles?.length ? () => this.setShapes(name, triangles) : null);
     const old = this.shapes.get(name);
     if (old) this.freeVao(old.vao);
     this.shapes.delete(name);
@@ -1745,6 +1826,7 @@ export class TerrainRenderer {
   }
 
   setGroundTexture(i: number, img: DecodedImage) {
+    this.replay(`groundTexture ${i}`, () => this.setGroundTexture(i, img));
     // Deeper mip levels would blend neighbouring cells together.
     const tex = createTexture(this.gl, img, { repeat: [false, false], maxLevel: Math.max(0, Math.log2(img.height / 4) - 3) });
     const old = this.textures[i];
@@ -1857,12 +1939,14 @@ export class TerrainRenderer {
   setSelection(sel: Ring | Ring[] | null) {
     for (const m of this.selection) this.freeVao(m.vao);
     const rings = sel === null ? [] : Array.isArray(sel) ? sel : [sel];
+    this.replay("selection", rings.length ? () => this.setSelection(rings) : null);
     this.selection = rings.map((r) => this.ring(r, rings.length > 50 ? 16 : 64));
   }
 
   /** A named set of rings (the light ranges), drawn until replaced; [] removes it. A ring with `z` stays at that
    *  height, the others follow the ground. */
   setRings(name: string, rings: readonly Ring[]) {
+    this.replay(`rings ${name}`, rings.length ? () => this.setRings(name, rings) : null);
     this.ringSets.get(name)?.forEach((m) => this.freeVao(m.vao));
     if (rings.length) this.ringSets.set(name, rings.map((r) => this.ring(r, rings.length > 50 ? 24 : 64)));
     else this.ringSets.delete(name);
@@ -1885,6 +1969,7 @@ export class TerrainRenderer {
   /** The Regions layer's outlines (viewcmds.ts regionOutline: black strips on the ground along each box's edges, drawn
    *  after the layer's fill, over the border too); null or none removes them. */
   setRegionOutlines(boxes: readonly RegionBox[] | null) {
+    this.replay("regionOutlines", boxes?.length ? () => this.setRegionOutlines(boxes) : null);
     if (this.regionOutlines) this.freeVao(this.regionOutlines.vao);
     this.regionOutlines = null;
     if (!boxes?.length) return;
@@ -1912,8 +1997,14 @@ export class TerrainRenderer {
 
   /** The brush outline (editing tools); null hides it. */
   setBrush(b: Ring | null) {
+    this.replay("brush", b && (() => this.setBrush(b)));
     if (this.brush) this.freeVao(this.brush.vao);
     this.brush = b ? this.ring(b) : null;
+  }
+
+  /** Keeps `again` as what contextRestored makes again under `key`; null takes the entry out. */
+  private replay(key: string, again: (() => void) | null) {
+    if (again) this.replays.set(key, again); else this.replays.delete(key);
   }
 
   private ring(r: Ring, segments = 64): Mesh {
@@ -2024,6 +2115,7 @@ export class TerrainRenderer {
   }
 
   setWeatherTexture(w: TerrainRenderer["weather"][number], img: DecodedImage) {
+    this.weatherImages.set(w, img);
     w.texture = createTexture(this.gl, img, { repeat: [false, false] });
   }
 

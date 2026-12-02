@@ -17700,8 +17700,8 @@ async function drawCalls(page, found) {
 }
 
 /** A lost WebGL context (a GPU reset, a driver hiccup), made with WEBGL_lose_context. The terrain viewer stops drawing,
- *  says so, keeps the unsaved edit, saves it, and opens again only once nothing is unsaved; the model viewer draws
- *  again once the context is given back. */
+ *  says so, keeps the unsaved edit, saves it while lost, and opens again only once nothing is unsaved; the model viewer
+ *  draws again once the context is given back. (The terrain view made again on a restored context: glContextRestore.) */
 async function contextLoss(page, found) {
   try {
   // The mini map's script isn't one Studio wrote, so a terrain edit saved here asks about it: "Keep it" for this check only.
@@ -17807,14 +17807,9 @@ async function contextLossChecks(page, found) {
   await sleep(800);
   const same = await page.evaluate(`window.__lostCanvas.isConnected`);
   if (!same || !(await dirty())) fail("Reopen with unsaved edits opened the terrain editor again: the edits are gone");
-  await glCall("restoreContext");
-  // The context back (its restored event has fired with it) and a frame later: the message must still be there.
-  await until("the context restored", () => page.evaluate(`!window.__lostCanvas.getContext("webgl2").isContextLost()`), 5000);
-  await framesPassed();
-  await settled(page);
-  if (!(await lostShown())) fail("the terrain view's message went when the context came back, but its renderer has nothing on the GPU any more");
+  // A context that doesn't come back (the restored view is glContextRestore's): saved while lost, then Reopen.
   await page.evaluate(`w3.editors.saveAll()`);
-  if (await dirty()) fail("saving after the loss left the terrain unsaved");
+  if (await dirty()) fail("saving while the view was lost left the terrain unsaved");
   const saved = readMapFile(join(root, "map", "war3map.w3e.txt"), "utf8");
   if (saved === readFileSync(join(FIXTURE, "map", "war3map.w3e.txt"), "utf8")) fail("the edit made before the loss isn't in the saved terrain");
   await clickReopen();
@@ -17845,6 +17840,113 @@ async function contextLossChecks(page, found) {
   const err = await page.evaluate(`(() => { const gl = window.__lostCanvas.getContext("webgl2"); return gl.isContextLost() ? "lost" : gl.getError(); })()`);
   if (err !== 0) fail(`the restored model view gives GL error ${err}`);
   await page.evaluate(`w3.editors.closeAll()`);
+}
+
+/** A lost WebGL context given back (WEBGL_lose_context): the terrain view is made again in place from what it holds
+ *  (renderer.ts contextRestored, then the models through a new loader). Afterwards it draws the same picture as before
+ *  the loss (the ground pathing layer, the selected footman's ring, the camera, every model), nothing is unsaved, and
+ *  a terrain edit works, draws and undoes. Fails without it: the message over the view stays and nothing is drawn. */
+async function glContextRestore(page, found) {
+  const fail = (what) => found.push(`WebGL context restored: ${what}`);
+  const ground = "map/war3map.w3e.txt";
+  let layerOn = false;
+  try {
+    const root = join(work, "gl-restore");
+    rmSync(root, { recursive: true, force: true });
+    cpSync(FIXTURE, root, { recursive: true });
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(root)}); })()`);
+    await until("the project", () => page.evaluate(`w3.workspace.project()?.root === ${lit(root)}`));
+    await countFrames(page);
+    const frames = () => framesDrawn(page);
+    const lostShown = () => page.evaluate(`(() => { const c = ${SHOWN_CANVAS}; const m = c?.parentElement.querySelector(".gl-lost"); return !!m && !m.hidden; })()`);
+    const dirty = () => page.evaluate(`w3.editors.isDirty(${lit(ground)})`);
+    const glCall = async (what) => {
+      const r = await page.evaluate(`(() => {
+        const c = ${SHOWN_CANVAS};
+        if (!c) return "no canvas";
+        window.__lostCanvas = c;
+        const ext = window.__loseExt = c.getContext("webgl2")?.getExtension("WEBGL_lose_context") ?? window.__loseExt;
+        if (!ext) return "no WEBGL_lose_context";
+        ext.${what}();
+        return null;
+      })()`);
+      if (r) throw new Error(`${what}: ${r}`);
+    };
+    await page.evaluate(`w3.editors.open(${lit(ground)})`);
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === ${lit(ground)} && !!(${SHOWN_CANVAS})`), 20000);
+    await until("a frame of the terrain (control: the view draws)", async () => (await frames()) > 0, 20000);
+    // The editor's handle, through a tool group of the smoke's own (made for the open editor at once).
+    await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__glGroup = s.registerToolGroup({ id: "smoke-gl", title: "SmokeGl", order: 996, create: (ed) => { window.__glEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
+    if (!(await page.evaluate(`!!window.__glEd`))) return fail("no handle of the terrain editor (control)");
+    await settled(page);
+    // A terrain edit: painted by mouse in the Terrain tab with the camera the view opened with, unsaved, drawn, and
+    // undone. Once on the live view (the control), once after the restore.
+    const hands = new Hands(page);
+    const cameraOpened = await page.evaluate(`JSON.stringify(window.__glEd.view())`);
+    const paintAndUndo = async (when) => {
+      await page.evaluate(`window.__glEd.setView(${cameraOpened})`);
+      await page.evaluate(`[...document.querySelectorAll("button, .tab, [role=tab]")].find((b) => b.textContent.trim() === "Terrain")?.click()`);
+      await until("the Terrain tab", () => page.evaluate(`document.querySelector(".terrain-tab.on")?.textContent.trim() === "Terrain"`), 10000);
+      const plain = await settledMapPicture(page);
+      const at = await page.evaluate(`(() => { const r = (${SHOWN_CANVAS}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      await hands.drag({ x: at.x - 80, y: at.y }, { x: at.x + 80, y: at.y });
+      await settled(page);
+      if (!(await dirty())) return fail(`painting ${when} left the terrain without unsaved changes`);
+      const painted = await settledMapPicture(page);
+      if ((await pixelsApart(page, plain, painted)) < 200) fail(`painting ${when} didn't change the picture`);
+      await page.evaluate(`(${SHOWN_CANVAS}).focus()`);
+      await hands.key("z", "KeyZ", 90, 2);
+      if (!(await soon(async () => !(await dirty()), 5000))) fail(`Ctrl+Z ${when} didn't take the paint back`);
+    };
+    // The footman selected (its ring is in the pictures below; the paints are made with it selected too).
+    await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(${lit(ground)})(0, 0, { id: "hfoo", x: 0, y: 0 }))()`);
+    const failedBefore = found.length;
+    await paintAndUndo("on the live view (control)");
+    if (found.length > failedBefore) return;
+    // The same moment of the animations in both pictures; the ground pathing layer on (the renderer's view layer), the
+    // camera turned away from where the view opened.
+    await page.evaluate(`window.__glEd.holdAnimation(0)`);
+    await page.evaluate(`w3.commands.execute("w3.terrain.toggleGroundPathing")`);
+    layerOn = true;
+    await page.evaluate(`window.__glEd.setView({ yaw: -1.2, pitch: 0.9, distance: 1400 })`);
+    const stats = () => page.evaluate(`JSON.stringify(window.__glEd.renderStats())`);
+    const camera = () => page.evaluate(`JSON.stringify(window.__glEd.view())`);
+    const before = await settledMapPicture(page);
+    const [statsBefore, cameraBefore] = [await stats(), await camera()];
+    if (!JSON.parse(statsBefore).groups.units?.instances) return fail(`no units drawn before the loss (control): ${statsBefore}`);
+    const plainBefore = await pixelsApart(page, before, before);
+    if (plainBefore !== 0) return fail(`a picture compared with itself is ${plainBefore} pixels apart (control)`);
+
+    await glCall("loseContext");
+    await until("the message over the lost view (control)", lostShown, 5000);
+    await glCall("restoreContext");
+    if (!(await soon(async () => !(await lostShown()), 10000))) return fail("the message over the view stayed after the context came back: the view wasn't made again");
+    const back = await frames();
+    if (!(await soon(async () => (await frames()) > back, 10000))) fail("the view doesn't draw again after the context came back");
+    const after = await settledMapPicture(page);
+    const size = await page.evaluate(`(() => { const c = ${SHOWN_CANVAS}; return c.clientWidth * c.clientHeight; })()`);
+    const apart = await pixelsApart(page, before, after);
+    // A few edge pixels of the models may round differently; anything missing (a texture, a model group, the layer, the
+    // ring) is thousands.
+    if (apart > size / 500) fail(`the view after the restore is ${apart} of ${size} pixels apart from before the loss`);
+    if ((await stats()) !== statsBefore) fail(`what the view draws changed: ${statsBefore} before the loss, ${await stats()} after`);
+    if ((await camera()) !== cameraBefore) fail(`the camera moved: ${cameraBefore} before the loss, ${await camera()} after`);
+    if (await dirty()) fail("the map has unsaved changes after the restore");
+    const err = await page.evaluate(`(() => { const gl = window.__lostCanvas.getContext("webgl2"); return gl.isContextLost() ? "lost" : gl.getError(); })()`);
+    if (err !== 0) fail(`the restored terrain view gives GL error ${err}`);
+
+    // A terrain edit after the restore, as the control's.
+    await page.evaluate(`w3.commands.execute("w3.terrain.toggleGroundPathing")`);
+    layerOn = false;
+    await page.evaluate(`window.__glEd.holdAnimation(null)`);
+    await paintAndUndo("after the restore");
+  } finally {
+    await page.evaluate(`(() => { try { const c = window.__lostCanvas; if (c?.getContext("webgl2")?.isContextLost()) window.__loseExt?.restoreContext(); } catch {} })()`).catch(() => {});
+    if (layerOn) await page.evaluate(`w3.commands.execute("w3.terrain.toggleGroundPathing")`).catch(() => {});
+    await page.evaluate(`window.__glEd?.holdAnimation(null); window.__glGroup?.dispose(); window.__glGroup = window.__glEd = window.__lostCanvas = window.__loseExt = null;`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
 }
 
 /** Calculate Shadows reads a banner's alpha texture (named .tif by Reforged, stored as .dds) as the .dds first: the game has no .tif,
@@ -23411,6 +23513,7 @@ async function run() {
         flyingHeights,
         foliage,
         gameReadsOnce,
+        glContextRestore,
         graphicsModes,
         gridDefault,
         groundTextureReload,
@@ -23901,6 +24004,7 @@ const CHECKS = [
   [startDeleteUndo, "start delete and undo"],
   [editorUndoStacks, "editor undo stacks"],
   [contextLoss, "context loss"],
+  [glContextRestore, "WebGL context restored"],
   [jassLiveNames, "jass live names"],
   [textEditorOwnCommon, "text editor own common.j"],
   [textEditorTabs, "text editor Tab keys"],

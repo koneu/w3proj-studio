@@ -429,10 +429,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     await w3.editors.save(path);
     await w3.editors.reopen(path, "w3.terrainViewer");
   };
-  /** Terrain editors (by document path) whose 3D view was lost (a GPU reset): nothing is edited there
-   *  until it is opened again, so no edit lands on a view that isn't drawn. Saving still works. */
+  /** Terrain editors (by document path) whose 3D view is lost (a GPU reset): nothing is edited there until the view
+   *  comes back (or it is opened again), so no edit lands on a view that isn't drawn. Saving still works. */
   const lostViews = new Set<string>();
-  const VIEW_LOST = "The terrain editor's 3D view stopped (the graphics device was reset): save, then reopen the editor. Nothing is edited there until then.";
+  const VIEW_LOST = "The terrain editor's 3D view stopped (the graphics device was reset): nothing is edited there until it comes back. Saving works; if it doesn't come back, save, then reopen the editor.";
   /** A palette change a partial open refuses (spec "Working on Part of the Map": the palettes are global). */
   /** A split terrain's layout file (docs/terrain-subterrains-spec.md). */
   const LAYOUT_JSON = "map/terrain/terrain.json";
@@ -858,15 +858,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           return {};
         }
         // A lost context (a GPU reset, a driver hiccup) takes every texture, mesh and model on the GPU
-        // with it, and they come from a long load (ground, cliffs, doodads, units, splats, shadows,
-        // weather) that this view can't run again in place. Opening the editor again would, but it reads
-        // the terrain from disk: unsaved edits would be gone. So drawing stops for good and a message says
-        // so, over the view. No edit lands on a view that isn't drawn: the message takes the mouse, the
-        // toolbar and panels go inert, keys, undo and redo do nothing, and the commands and MCP tools that
-        // edit refuse (lostViews). The edits stay in memory and saving works as before; Reopen is refused
-        // while some are unsaved.
-        /** Set at a loss, and never cleared: the renderer's GPU objects are gone even once the context is back. */
+        // with it. Drawing stops and a message says so, over the view. No edit lands on a view that isn't
+        // drawn: the message takes the mouse, the toolbar and panels go inert, keys, undo and redo do
+        // nothing, and the commands and MCP tools that edit refuse (lostViews). The edits stay in memory and
+        // saving works as before. When the context comes back, the view is made again in place from what it
+        // holds (the renderer's contextRestored, then the models through a new loader: afterRestore), with
+        // the terrain, the placed objects, the undo steps, the selection, the camera and the toggles as they
+        // were; nothing is read from the map again. If that fails, the message stays and offers Reopen (refused
+        // while edits are unsaved: it reads the terrain from disk).
+        /** Set from a loss until the view is made again on the restored context. */
         let glDead = false;
+        /** What the toolbar and panels lost to the message (inert), given back once the view is made again. */
+        let glInert: HTMLElement[] = [];
+        /** Set with the paste (below): the models loaded again with the new loader, the batches, cliffs, sky and previews. */
+        let afterRestore = () => {};
         const glMessage = h("div.gl-lost-text");
         const glLost = h("div.gl-lost", { hidden: true }, glMessage);
         const reopenAfterLoss = async () => {
@@ -882,14 +887,32 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             glDead = true;
             lostViews.add(doc.path);
             // The toolbar, the tool tabs and the side panels can't be used either: only the message and saving.
-            for (const x of el.querySelectorAll<HTMLElement>(".model-main > :not(.model-stage), .model-side")) x.inert = true;
+            glInert = [...el.querySelectorAll<HTMLElement>(".model-main > :not(.model-stage), .model-side")].filter((x) => !x.inert);
+            for (const x of glInert) x.inert = true;
             glMessage.replaceChildren(
               h("div", {}, "The graphics device was reset (WebGL context lost), and the 3D view stopped."),
-              h("div", {}, "Your edits are kept, and saving works. Save (Ctrl+S), then open the editor again to see the map."),
+              h("div", {}, "Your edits are kept, and saving works. The view comes back when the graphics device does; if it doesn't, save (Ctrl+S), then open the editor again."),
               h("button", { onclick: () => void reopenAfterLoss() }, "Reopen editor"));
             glLost.hidden = false;
           },
-          restored: () => {},
+          restored: () => {
+            try {
+              renderer.contextRestored();
+            } catch (e) {
+              glMessage.replaceChildren(
+                h("div", {}, `The graphics device came back, but the 3D view couldn't be made again: ${errorText(e)}`),
+                h("div", {}, "Your edits are kept, and saving works. Save (Ctrl+S), then open the editor again to see the map."),
+                h("button", { onclick: () => void reopenAfterLoss() }, "Reopen editor"));
+              return;
+            }
+            glDead = false;
+            lostViews.delete(doc.path);
+            for (const x of glInert) x.inert = false;
+            glInert = [];
+            glLost.hidden = true;
+            afterRestore();
+            redraw();
+          },
         });
         let dirty = true, loadDirty = false;
         /** What the view does after a file was saved (lighting, weather, bounds, races read again): settleView waits for it. */
@@ -1365,7 +1388,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const texInfo = h("div.muted");
         /** The loader's missing textures as last listed (ObjectLoader.missingVersion). */
         let missingListed = 0;
-        const loader = new ObjectLoader(renderer.gl, (p) => readFile(w3, doc, p, terrain.tileset), () => {
+        /** The view's models and their textures, on the renderer's context: a new one after a lost context came back
+         *  (afterRestore), so the modules take it through a getter. */
+        const makeLoader = () => new ObjectLoader(renderer.gl, (p) => readFile(w3, doc, p, terrain.tileset), () => {
           loadRedraw();
           // Called for every texture that lands, hundreds of times as a map opens: the list is only made again when
           // what is missing changed.
@@ -1393,12 +1418,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               ...game.slice(0, 20).map((x) => line(x, "muted")))] : []));
           texInfo.title = list.map(([p, e]) => `${p}: ${e}`).join("\n");
         });
+        let loader = makeLoader();
         /** A project's terrain has placed objects from the project's object data; a game map's view has none. */
         const projectObjects = !doc.path.startsWith("game:") && !!w3.workspace.project();
         // The placed objects as they load and are drawn (viewobjects.ts); the files, the selection and the panels are
         // the editor's (below).
         const objects = new ViewObjects({
-          w3, doc, terrain, loader, renderer, projectObjects, redraw, loadRedraw, artLoad,
+          w3, doc, terrain, get loader() { return loader; }, renderer, projectObjects, redraw, loadRedraw, artLoad,
           disposed: () => disposed, track: (job) => viewWork.track(job),
           doodads: () => dooFile, units: () => unitsFile,
           opened: (df, uf, unread) => openPlaced(df, uf, unread), firstCycle: () => firstCycle(), firstBuilt: (df) => firstBuilt(df),
@@ -1422,7 +1448,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const { rebuild: rebuildObjects, refreshStartPreviews, drawMarkers, allInstances, shownInstances, findInstance, showSplats, objectReload } = objects;
         // The cliffs, the shoreline and the foliage, planned from the ground (terrainmodels.ts).
         const terrainModels = new TerrainModels({
-          w3, terrain, partial, partialHiddenAt, partialHiddenTiles, loader, renderer, redraw,
+          w3, terrain, partial, partialHiddenAt, partialHiddenTiles, get loader() { return loader; }, renderer, redraw,
           disposed: () => disposed, artMode, foliageShown: () => shown.foliage,
           ownTiles: () => groundArt.ownTiles?.get(terrain.tileset), lightingFlags: () => light.lighting?.flags,
           specialRects: () => objects.specialRects,
@@ -2547,10 +2573,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let pasteModels: ({ gpu: Ghost["gpu"]; modelScale: number; scaleRange?: readonly [number, number] } | null)[] = [];
         // What the loader must keep when it deletes the models an import change made it forget (loader.reset): all that is
         // drawn, and the models held for pasting.
-        loader.live = () => {
+        const loaderLive = () => {
           const used = renderer.inUse();
           return { gpus: [...used.gpus, ...pasteModels.flatMap((m) => (m ? [m.gpu] : []))], effects: used.effects };
         };
+        loader.live = loaderLive;
         /** More would slow the view down, and the shape shows long before that. */
         const MAX_GHOSTS = 300;
         /** What's copied: start locations belong to their players. */
@@ -2790,17 +2817,37 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // The clipboard may come from another map, with buildings this one hasn't met.
           for (const id of new Set(f.objects.filter((o) => o.list === "units").map((o) => String(o.entry.id)))) void loadCells(id).catch(() => { /* stays free */ });
           for (const id of new Set(f.objects.filter((o) => o.list === "doodads").map((o) => String(o.entry.id)))) void loadDoodadCells(id).catch(() => { /* stays where it is put */ });
+          loadPasteModels(f);
+          return true;
+        };
+        /** The models of what's being pasted (the first MAX_GHOSTS), shown where the pointer is once loaded. Dropped
+         *  when another paste began meanwhile, or the loader was replaced (a lost context came back: afterRestore). */
+        const loadPasteModels = (f: Fragment) => {
+          const by = loader;
           void Promise.all(f.objects.slice(0, MAX_GHOSTS).map(async (o) => {
             const skin = skinOf(o.entry as unknown as Placed);
             if (!skin) return null;
-            const gpu = await loader.modelFor(skin, Number(o.entry.variation) || 0).catch(() => null);
+            const gpu = await by.modelFor(skin, Number(o.entry.variation) || 0).catch(() => null);
             return gpu ? { gpu, modelScale: skin.modelScale, scaleRange: scaleRange(skin) } : null;
           })).then((models) => {
-            if (!pasting) return;
+            if (pasting !== f || by !== loader) return;
             pasteModels = models;
             if (pasteAt) showPaste(pasteAt);
           });
-          return true;
+        };
+        afterRestore = () => {
+          // The models came from a loader on the lost context: a new loader loads them again (the renderer emptied
+          // the batches, the sky and the previews), each through the load that made it first.
+          loader = makeLoader();
+          loader.live = loaderLive;
+          missingListed = -1;
+          terrainModels.foliageStale();
+          void replanCliffs();
+          void replanFoliage();
+          void rebuildObjects();
+          void light.showSkyChoice();
+          if (pasting) { pasteModels = []; loadPasteModels(pasting); }
+          if (lastGhost) handle.objects.setGhost(lastGhost);
         };
         const endPaste = () => {
           pasting = null;
