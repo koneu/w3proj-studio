@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lostFunctions, SCRIPT_INPUTS, scriptDecision, scriptHash } from "./guard";
+import { lostFunctions, SCRIPT_INPUTS, scriptDecision, scriptHash, withStartsOf } from "./guard";
 
 test("saving what the script is made from regenerates it: the destructables' and the skin files' object data too", () => {
   // Destructable tints (war3map.w3b, war3mapSkin.w3b) and hero abilities (war3mapSkin.w3a) go into the script.
@@ -135,4 +135,22 @@ test("a script's hash follows its text", () => {
   assert.match(scriptHash(""), /^[0-9a-f]{8}$/);
   // The values `w3proj pack` checks the record with (crates/cli/src/rebuild.rs script_hash): UTF-16 code units.
   assert.deepEqual([scriptHash(""), scriptHash("abc"), scriptHash("ä€\u{1F600}")], ["811c9dc5", "1a47e90b", "3702d130"]);
+});
+
+test("withStartsOf: a kept script's config takes the generated start places, in JASS and Lua; anything else stays", () => {
+  const jass = (a: string, b: string) => ["function config takes nothing returns nothing", `    call DefineStartLocation(0, ${a})`,
+    `    call DefineStartLocation(1, ${b}) // own note`, "endfunction", "function Own takes nothing returns nothing",
+    "    call DefineStartLocation(0, 1.0, 1.0)", "endfunction"].join("\r\n");
+  const made = ["function config takes nothing returns nothing", "    call DefineStartLocation( 0, -4480.0, -6464.0 )",
+    "    call DefineStartLocation( 1, 64.0, 128.0 )", "endfunction", ""].join("\n");
+  // Only config's lines, only the numbers; a line end and a note after the call kept.
+  assert.equal(withStartsOf(jass("-4480.0, -6210.0", "64, 128"), made), jass("-4480.0, -6464.0", "64, 128"));
+  assert.equal(withStartsOf(jass("-4480, -6464", "64.0, 128.0"), made), jass("-4480, -6464", "64.0, 128.0"), "the same places: the same text");
+  const lua = (a: string) => ["function config()", `    DefineStartLocation(0, ${a})`, "    DefineStartLocation(1, 64.0, 128.0)", "end", ""].join("\n");
+  assert.equal(withStartsOf(lua("0.0, 0.0"), made), lua("-4480.0, -6464.0"));
+  // Not matched: other start indices (players added or removed), a place that isn't a plain number, no config.
+  assert.equal(withStartsOf(lua("0.0, 0.0").replace(/\n {4}DefineStartLocation\(1[^\n]*/, ""), made), null);
+  assert.equal(withStartsOf(lua("udg_x, 0.0"), made), null);
+  assert.equal(withStartsOf("function main takes nothing returns nothing\nendfunction\n", made), null);
+  assert.equal(withStartsOf(lua("0.0, 0.0"), "function main takes nothing returns nothing\nendfunction\n"), null);
 });
