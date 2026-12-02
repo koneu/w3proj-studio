@@ -181,3 +181,24 @@ still lifts low ground under the brush (as with it on) and only leaves the dry r
 
 
 - **Border shade, measured again, not changed** (branch fix-specials-cameras-border, 2026-11-29, SD, slot 4, game view, checker map and a copy with six LTlt trees; `we-drive --look X,Y,1200,270` against `app-drive --camera we:…`): the fade across the edge begins at the same pixel in both (west 856, east 296: green 23 against 22) but the editor's rise is slower and steadier: west 23, 33, 43, 50, 58, 68, 72 at 4 px steps against Studio's 22, 37, 46, 60, 64, 72, 90, east 56, 48, 40 against 67, 53, 40, so Studio is brighter by about 10 levels, 3 to 4 px, in the middle only (the half-way pixel: west 880 against 872, east 307 against 311). The north and south edges can't be compared at aoa 270: the `we:` fit is off by 20 px vertically there. **A tree's shadow past the edge**: in the editor a soft lighter patch lies round the black tree silhouettes (green 51 against the ground's 18 at 250,380 of the 1184x844 picture with trees at x -3712 and -3840; AutumnLeaves_S2 at -6350,-4900 shows the same grey halos), Studio's ground there stays 12 to 18. Particles past the edge: not measured.
+- **SD border fade and the patch under shadow images, fixed** (branch fix-border-shade, 2026-12-02, SD and HD, game
+  view, `we-drive --look ±3600,0,1200,270,70,90` and `-2600,0` against `app-drive --compare-ready game --view-size
+  1184x844 --camera we:…`; make-camera-checker.mjs's checker map, a copy with six LTlt trees at x -3712 and -3840
+  (y -256, 0, 256) past the west edge, the same trees 1024 further east inside, and a copy whose w3i complements are
+  4, 4, 4, 8 so the ground at x ±3328 is lit: the border picture over that one takes the texture out). **Fade**: the
+  editor's share of the lit ground every 4 px, west from pixel 864: 0.158, 0.158, 0.260, 0.353, 0.460, 0.553, 0.655,
+  0.757, 0.859, 0.965, 1; east from 310: 0.163, 0.174, 0.275, 0.370, 0.472, 0.568, 0.674, 0.775, 0.881, 0.998. Studio
+  began 0.8 (west) and 1.5 (east) px further out and ran 30.5 px against 33.3 and 31.3: up to 8.8 and 10.9 green
+  levels brighter mid-fade. area.ts `BORDER_SPREAD.sd` (x reach 3.7, stretch 3, shift x -4.5), `borderStretch`,
+  `stretchedBorderAlpha` (lib/model/renderer.ts `BORDER_ALPHA_GLSL`): now within 1.2 mid-fade, 2.0 at the dark end (the
+  editor's border is 0.158 to 0.163 of the lit ground, Studio's 0.145). South and north unchanged (mean difference
+  0.02). The border texture's coordinates at mediump were 4 units apart near the east edge (4 px steps): the border
+  GLSL is highp. **Patch**: past the edge, under a shadow image, the editor's ground is 0.30 G + (8.7, 9.3, 18.3) on
+  grass and dirt alike (G the lit ground; the image inside the map 0.51 G + (5, 4, 12)), not the border's 0.145 G:
+  `BORDER_PATCH` (alpha 0.7 toward 12.4, 13.3, 26.1), `borderPatch`, by the image's share; SD's border is drawn in
+  GROUND_FS now (`borderInGround`), HD's as before. Patch pixels (green over the bare map's by more than 6) on grass
+  17.8, 40.2, 23.2 against Studio's 15.9, 37.8, 21.9, on dirt 48.1, 36.9, 31.7 / 45.6, 35.8, 31.0 and 38.5, 33.2, 27.3 /
+  39.7, 33.8, 28.2 (before: none, Studio's darker). Studio's images lie 30 to 50 px further east than the editor's,
+  inside the map too (viewshadows.ts `stampShift`). HD: no patch in either; Studio's pictures unchanged (mean
+  difference 0.04 at most). HD's fade starts and ends with the editor's but Studio is up to 14 levels brighter
+  mid-fade (west 884 to 888, east 294 to 298): not changed here.

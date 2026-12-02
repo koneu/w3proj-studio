@@ -388,16 +388,30 @@ export const REPLACEABLE: Record<number, string> = {
  *  height), the tiles' grid uEdgeTiles (x, y of the first tile, its size, texels per tile), uEdgeMode (0: none,
  *  1: per pixel, 2: per instance by the shade at its origin, 3: per instance, full where the tile under its origin is
  *  shaded). */
-const EDGE_UNIFORMS = "uniform highp sampler2D uEdge; uniform highp vec4 uEdgeRect; uniform highp vec4 uEdgeTiles; uniform highp float uEdgeMode; uniform highp vec2 uEdgeReach;";
+const EDGE_UNIFORMS = "uniform highp sampler2D uEdge; uniform highp vec4 uEdgeRect; uniform highp vec4 uEdgeTiles; uniform highp float uEdgeMode; uniform highp vec2 uEdgeReach; uniform highp vec4 uEdgeStretch;";
 
 /** The border shade's alpha at `uv`, its dark grown by `r` (texture units, x and y; area.ts BorderSpread.reach): the
  *  largest of the texel there and one `r` away along each axis, so a straight fade moves `r` further into the playable
- *  map, unchanged in shape. The ground's shade (terrain-viewer OVERLAY_FS, BORDER_HD_FS) and the models' (edgeShade) read
- *  it alike. */
-export const REACHED_ALPHA_GLSL = `float reachedAlpha(sampler2D t, vec2 uv, vec2 r) {
-  float a = texture(t, uv).a;
+ *  map, unchanged in shape. The ground's shade (terrain-viewer GROUND_FS, OVERLAY_FS, BORDER_HD_FS) and the models'
+ *  (edgeShade) read it alike. highp whatever the shader's default: a big map's texture coordinates at mediump are
+ *  4 units apart near its far edge (the SD fade came out in 4 pixel steps on the east edge). */
+export const REACHED_ALPHA_GLSL = `highp float reachedAlpha(sampler2D t, highp vec2 uv, highp vec2 r) {
+  highp float a = texture(t, uv).a;
   if (r.x <= 0.0 && r.y <= 0.0) return a;
   return max(a, max(max(texture(t, uv - vec2(r.x, 0.0)).a, texture(t, uv + vec2(r.x, 0.0)).a), max(texture(t, uv - vec2(0.0, r.y)).a, texture(t, uv + vec2(0.0, r.y)).a)));
+}`;
+
+/** The border shade's alpha with its fade stretched (area.ts borderStretch: s.xy the further reach in texture units,
+ *  s.z the stretch over a cell, s.w the full shade; all 0: reachedAlpha as it is), as area.ts stretchedBorderAlpha:
+ *  the fade made longer by the stretch on its lit side, its dark end where it was. Needs REACHED_ALPHA_GLSL before it. */
+export const BORDER_ALPHA_GLSL = `highp float borderAlpha(sampler2D t, highp vec2 uv, highp vec2 r, highp vec4 s) {
+  highp float a0 = reachedAlpha(t, uv, r);
+  if (s.z <= 0.0 || s.w <= 0.0) return a0;
+  highp float a1 = reachedAlpha(t, uv, r + s.xy);
+  highp float l0 = clamp(1.0 - a0 / s.w, 0.0, 1.0), l1 = clamp(1.0 - a1 / s.w, 0.0, 1.0);
+  if (l0 - l1 < 1e-4) return a0;
+  highp float lit = (l1 > 1e-3 ? l1 + s.z : l0) / (1.0 + s.z);
+  return s.w * (1.0 - clamp(lit, 0.0, 1.0));
 }`;
 
 const VS = `#version 300 es
@@ -509,9 +523,10 @@ ${FOG_FS}
 ${TONE_FS}
 ${SUN_FS}
 ${REACHED_ALPHA_GLSL}
+${BORDER_ALPHA_GLSL}
 float edgeShade() {
   if (uEdgeMode < 0.5) return 0.0;
-  return uEdgeMode < 1.5 ? reachedAlpha(uEdge, (vWorldPos.xy - uEdgeRect.xy) / uEdgeRect.zw, uEdgeReach) : vEdge;
+  return uEdgeMode < 1.5 ? borderAlpha(uEdge, (vWorldPos.xy - uEdgeRect.xy) / uEdgeRect.zw, uEdgeReach, uEdgeStretch) : vEdge;
 }
 vec3 edgeDec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
 vec3 edgeEnc(vec3 l) { l = max(l, vec3(0.0)); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
@@ -715,7 +730,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the HD water's depth picture (6) and the sun's map (5). */
 const EDGE_UNIT = 7;
@@ -972,6 +987,9 @@ export interface EdgeShade {
   mode: "pixel" | "object" | "tile";
   /** "pixel": the dark grown by so much along x and y, in texture units (REACHED_ALPHA_GLSL); none when left out. */
   reach?: readonly [number, number];
+  /** "pixel": the fade stretched (area.ts borderStretch: further reach x, y, the stretch over a cell, the full shade;
+   *  BORDER_ALPHA_GLSL); none when left out. */
+  stretch?: readonly [number, number, number, number];
 }
 
 const EDGE_MODES = { pixel: 1, object: 2, tile: 3 } as const;
@@ -1518,6 +1536,7 @@ export class ModelGpu {
         gl.uniform4f(u.uEdgeTiles, edge.tiles[0], edge.tiles[1], edge.tiles[2], edge.tiles[3]);
       }
       gl.uniform2f(u.uEdgeReach, edge?.reach?.[0] ?? 0, edge?.reach?.[1] ?? 0);
+      gl.uniform4f(u.uEdgeStretch, edge?.stretch?.[0] ?? 0, edge?.stretch?.[1] ?? 0, edge?.stretch?.[2] ?? 0, edge?.stretch?.[3] ?? 0);
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.uTex, 0);
