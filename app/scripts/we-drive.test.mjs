@@ -534,6 +534,21 @@ test("withEditorPrefs unticks the minimap's Show Creep Camp Icon before each sta
   assert.match(withEditorPrefs("", "sd", "fixed"), /\[Minimap\]\nShow Creep Camps=false/, "a fresh file gets it too");
 });
 
+test("withEditorPrefs puts the Object Editor's dividers and Allow negative values back to the defaults, a spec's --pref over them", () => {
+  // Slot 0's prefix on 2026-12-02: the Abilities and Units tabs' dividers dragged to 976, Allow negative values left on.
+  const left = "[Misc]\nAbility Editor Divider Position=976\nBuff Editor Divider Position=180\nUnit Editor Divider Position=976\n\n[Object Editor]\nAllow Negative Values=true\nLast Tab=0\n";
+  const out = withEditorPrefs(left, "sd", "fixed");
+  assert.match(out, /^Ability Editor Divider Position=180$/m);
+  assert.match(out, /^Unit Editor Divider Position=180$/m);
+  assert.doesNotMatch(out, /=976$/m, "control: the dragged value is replaced, not kept beside");
+  assert.match(out, /\[Object Editor\]\nAllow Negative Values=false\nLast Tab=0/);
+  const spec = drive.withExtraPrefs(out, parseArgs(["--pref", "Object Editor/Allow Negative Values=true"]).opts.prefs);
+  assert.match(spec, /^Allow Negative Values=true$/m, "a spec's prefs (applied after) still win");
+  const kept = withEditorPrefs(left, "sd", "fixed", true);
+  assert.match(kept, /^Unit Editor Divider Position=976$/m, "control: --keep-prefs leaves them");
+  assert.match(kept, /^Allow Negative Values=true$/m);
+});
+
 test("withEditorPrefs forgets the Export Minimap dialog's last options (its boxes are clicked from the defaults), unless kept", () => {
   const left = "[Last Minimap Export]\r\nFile=Z:/a/minimap.tga\r\nOptions=1163\r\nSize=256\r\nSmoothing=1\r\n\r\n[Minimap]\r\nShow Icons=0\r\n";
   const out = withEditorPrefs(left, "sd", "fixed");
