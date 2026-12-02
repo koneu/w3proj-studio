@@ -350,7 +350,8 @@ fn write_prim(p: Prim, v: &Value, out: &mut Vec<u8>, what: &str) -> Result<()> {
             }
         }
         Prim::Bytes(n) => {
-            let s = v.as_str().filter(|s| s.len() == n * 2).ok_or_else(bad)?;
+            // ASCII only: the slices below cut by bytes, and a byte inside a character can't be cut at.
+            let s = v.as_str().filter(|s| s.len() == n * 2 && s.is_ascii()).ok_or_else(bad)?;
             for i in 0..n {
                 out.push(u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| bad())?);
             }

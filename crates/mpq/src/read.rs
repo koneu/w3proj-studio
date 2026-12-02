@@ -292,7 +292,9 @@ impl Archive {
             crypto::decrypt(&mut table, k.wrapping_sub(1));
         }
 
-        let mut out = Vec::with_capacity(file_size);
+        // `file_size` comes from the block table: reserve what a real file needs, grow past it only
+        // as sectors actually decode.
+        let mut out = Vec::with_capacity(file_size.min(INITIAL_CAPACITY));
         for i in 0..n {
             let (s, e) = (table[i] as usize, table[i + 1] as usize);
             let mut sect = raw
@@ -313,32 +315,43 @@ impl Archive {
     }
 }
 
+/// The most any buffer reserves up front from a size the archive claims; it grows past this only
+/// as data really decodes.
+pub(crate) const INITIAL_CAPACITY: usize = 1 << 20;
+
+/// Decodes `reader` into at most `expected` bytes: a stream that would decode to more is refused
+/// before it can fill memory (a zip bomb), not read to its end.
+fn read_capped(reader: impl Read, expected: usize, what: &'static str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(expected.min(INITIAL_CAPACITY));
+    reader
+        .take(expected as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| Error::Decompress(what))?;
+    if out.len() > expected {
+        return Err(Error::Decompress(what));
+    }
+    Ok(out)
+}
+
 fn decompress(buf: &[u8], expected: usize, block_flags: u32) -> Result<Vec<u8>> {
     if block_flags & flags::IMPLODE != 0 {
-        return explode::explode(buf).map_err(|_| Error::Decompress("pkware"));
+        return read_capped(explode::ExplodeReader::new(buf), expected, "pkware");
     }
     let (&mask, data) = buf.split_first().ok_or(Error::Corrupt("empty sector"))?;
     if mask & !(0x10 | 0x08 | 0x02 | 0x01 | 0x40 | 0x80) != 0 {
         return Err(Error::UnsupportedCompression(mask));
     }
-    // Decompression runs in the reverse order of Storm's compression order.
+    // Decompression runs in the reverse order of Storm's compression order. No stage may yield
+    // more than the sector holds.
     let mut cur = data.to_vec();
     if mask & 0x10 != 0 {
-        let mut out = Vec::with_capacity(expected);
-        bzip2::read::BzDecoder::new(&cur[..])
-            .read_to_end(&mut out)
-            .map_err(|_| Error::Decompress("bzip2"))?;
-        cur = out;
+        cur = read_capped(bzip2::read::BzDecoder::new(&cur[..]), expected, "bzip2")?;
     }
     if mask & 0x08 != 0 {
-        cur = explode::explode(&cur).map_err(|_| Error::Decompress("pkware"))?;
+        cur = read_capped(explode::ExplodeReader::new(&cur[..]), expected, "pkware")?;
     }
     if mask & 0x02 != 0 {
-        let mut out = Vec::with_capacity(expected);
-        flate2::read::ZlibDecoder::new(&cur[..])
-            .read_to_end(&mut out)
-            .map_err(|_| Error::Decompress("zlib"))?;
-        cur = out;
+        cur = read_capped(flate2::read::ZlibDecoder::new(&cur[..]), expected, "zlib")?;
     }
     // Sounds: ADPCM, then Huffman on top (older maps' WAV files use 0x41).
     if mask & 0x01 != 0 {

@@ -74,7 +74,19 @@ impl ArchiveBuilder {
     }
 
     /// Writes `prefix` (padded to 512 bytes) followed by the archive.
-    pub fn write(mut self, prefix: &[u8]) -> Result<Vec<u8>> {
+    pub fn write(self, prefix: &[u8]) -> Result<Vec<u8>> {
+        self.write_within(prefix, u32::MAX as usize)
+    }
+
+    /// `write`, refusing an archive past `limit` bytes: MPQ v1 holds its offsets and sizes in 32 bits, and one past
+    /// them would wrap into an archive that points at the wrong bytes.
+    fn write_within(mut self, prefix: &[u8], limit: usize) -> Result<Vec<u8>> {
+        let offset = |n: usize| -> Result<u32> {
+            if n > limit {
+                return Err(Error::Corrupt("archive too large for MPQ v1 (4 GiB)"));
+            }
+            Ok(n as u32)
+        };
         self.files
             .sort_by_key(|(n, _)| n.to_ascii_uppercase());
         if self.options.listfile {
@@ -106,10 +118,12 @@ impl ArchiveBuilder {
         let sector = crate::sector_size(self.options.sector_size_shift);
         let mut blocks: Vec<[u32; 4]> = Vec::with_capacity(self.files.len());
         for (name, data) in &self.files {
-            let pos = (out.len() - base) as u32;
+            let pos = offset(out.len() - base)?;
             let (bytes, fl) = encode_file(data, sector, self.options.compress && !is_nested_map(name))?;
             out.extend_from_slice(&bytes);
-            blocks.push([pos, bytes.len() as u32, data.len() as u32, fl]);
+            // The archive's end bounds the block's stored size; its file size is checked on its own.
+            offset(out.len() - base)?;
+            blocks.push([pos, bytes.len() as u32, offset(data.len())?, fl]);
         }
 
         let size = hash_table_size_for(self.files.len(), self.options.min_hash_table_size);
@@ -127,11 +141,11 @@ impl ArchiveBuilder {
             ];
         }
 
-        let hash_pos = (out.len() - base) as u32;
+        let hash_pos = offset(out.len() - base)?;
         write_table(&mut out, &hash, "(hash table)");
-        let block_pos = (out.len() - base) as u32;
+        let block_pos = offset(out.len() - base)?;
         write_table(&mut out, &blocks, "(block table)");
-        let archive_size = (out.len() - base) as u32;
+        let archive_size = offset(out.len() - base)?;
 
         let h = &mut out[base..base + 32];
         h[0..4].copy_from_slice(b"MPQ\x1A");
@@ -196,4 +210,30 @@ fn encode_file(data: &[u8], sector: usize, compress: bool) -> Result<(Vec<u8>, u
     }
     out.extend_from_slice(&body);
     Ok((out, flags::EXISTS | flags::COMPRESS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An archive past what 32-bit offsets hold is refused, not wrapped into one that points at the wrong bytes. Four
+    /// GiB is too much for a test, so the limit is lowered: the same code with the real limit is `write`. The control:
+    /// the archive at the limit is written, and reads back.
+    #[test]
+    fn an_archive_past_32_bit_offsets_is_refused() {
+        let build = || {
+            let mut b = ArchiveBuilder::new(WriteOptions { compress: false, ..WriteOptions::default() });
+            b.add("a.bin", vec![1; 3000]);
+            b.add("b.bin", vec![2; 3000]);
+            b
+        };
+        let whole = build().write(&[]).unwrap();
+        let size = whole.len();
+        assert_eq!(build().write_within(&[], size).unwrap(), whole);
+        let back = crate::Archive::from_bytes(whole).unwrap();
+        assert_eq!(back.read("b.bin").unwrap(), vec![2; 3000]);
+        for limit in [size - 1, 4000, 3000, 100] {
+            assert!(build().write_within(&[], limit).is_err(), "{limit}");
+        }
+    }
 }

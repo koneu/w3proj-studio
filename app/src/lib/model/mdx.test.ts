@@ -237,6 +237,19 @@ test("texture paths are renamed in place; the rest of the file stays", () => {
   assert.throws(() => renameTextures(src, () => "x".repeat(300)));
 });
 
+test("renaming walks only the texture entries a file holds, whatever its TEXS size claims", () => {
+  const src = model(["A.blp", "B.blp"]);
+  const at = [...src.keys()].find((i) => String.fromCharCode(...src.subarray(i, i + 4)) === "TEXS")!;
+  const seen = (buf: Uint8Array) => { const paths: string[] = []; renameTextures(buf, (p) => (paths.push(p), p)); return paths; };
+  // The control: the true size walks both entries.
+  assert.deepEqual(seen(src), ["A.blp", "B.blp"]);
+  // A size of billions over the same bytes: the two entries there, not 16 million absent ones.
+  const damaged = src.slice();
+  new DataView(damaged.buffer).setUint32(at + 4, 0xfffffff0, true);
+  assert.deepEqual(seen(damaged).slice(0, 2), ["A.blp", "B.blp"]);
+  assert.ok(seen(damaged).length <= damaged.length / 268, `${seen(damaged).length} entries walked in ${damaged.length} bytes`);
+});
+
 test("a geoset that claims more vertices than the file holds is refused before anything that large is made", () => {
   const parts: number[] = [];
   const u32 = (v: number) => parts.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255);
