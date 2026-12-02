@@ -46,8 +46,17 @@ numbers: [tests/we-compare/foliage-counts.md](../../tests/we-compare/foliage-cou
   pixels against 4.9 %; alike on the dry grass of the top row (1.0 to 6.0 against 0.2 to 4.3 by cell), less under its
   shallow water and near the camera (0.8 to 4.3 against 3.8 to 7.8: Studio's HD water hides more of the bed).
 - Not matched: the places themselves (unknown generator), FoliageSnap (read as the largest tilt toward the slope in
-  degrees; not measured), wind (none), shadows (foliage casts none), the border (shaded as HD doodads, not measured),
+  degrees; not measured), wind (none), shadows (foliage casts none),
   a cliff type whose ground tile has foliage (CLgr: none on its cliff tiles, not measured).
+- **The border** (branch fix-rain-grass, 2026-12-02, checker map, `--look -3600,0,1200,270,70,90`, editor
+  `--pref Video/Foliage=1` against its picture with Foliage Off; Studio's lit pictures with View > Foliage on and
+  off; foliage pixels = the two pictures differing by more than 30 in the channel sum, rows 0 to 260): in the fade
+  (columns 870 to 900) the editor's clumps are about the ground's light (green 69 on ground of 71, 153 px; 2 px in
+  840 to 870), Studio's were twice it (119 on 59, 747 px; 40 px further out), shaded as HD doodads by the shade at
+  their origins without the ground's spread. Now per pixel as the ground (renderer.ts `edgeMode` "pixel"): 88 on
+  78, 426 px, none in 840 to 870. Inside the map the clumps' colour was alike already (columns 900 to 1000: editor
+  76, 137 on 4, 123; Studio 59, 140 on 6, 128). The open point's "blades the editor lacks" came from the editor's
+  pictures taken with Foliage Off, its default on the farm.
 
 ## Cost
 
