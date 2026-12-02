@@ -903,11 +903,11 @@ pub fn would_delete(project: &Path, ex: &Extracted, codecs: &Registry) -> Result
         }
         match target {
             ChapterFolder::Same(k) | ChapterFolder::Rename(k) => out.extend(
-                would_delete(&maps_dir.join(&old), &ex.nested[&k], codecs)?
+                would_delete(&paths::join_rel(&maps_dir, &old), &ex.nested[&k], codecs)?
                     .into_iter()
                     .map(|p| format!("{MAPS_DIR}/{old}/{p}")),
             ),
-            ChapterFolder::Gone if !holds_strays(&maps_dir.join(&old))? => out.push(format!("{MAPS_DIR}/{old}/")),
+            ChapterFolder::Gone if !holds_strays(&paths::join_rel(&maps_dir, &old))? => out.push(format!("{MAPS_DIR}/{old}/")),
             ChapterFolder::Gone => {}
         }
     }
@@ -1227,7 +1227,12 @@ fn write_project(project: &Path, mut ex: Extracted, top: bool, overwrite_mdl_hea
             // Its name in another case, on a file system that tells them apart: renamed, so what else the
             // folder holds (its manifest, build/) stays, and the sync below sees what it had.
             ChapterFolder::Rename(new) => {
-                fs::rename(maps_dir.join(&old), maps_dir.join(&new))?;
+                let to = paths::join_rel(&maps_dir, &new);
+                // A chapter in a folder: the folder in the new case may not be there yet.
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::rename(paths::join_rel(&maps_dir, &old), to)?;
                 folders.remove(&old);
                 folders.insert(new);
                 true
@@ -1235,17 +1240,17 @@ fn write_project(project: &Path, mut ex: Extracted, top: bool, overwrite_mdl_hea
             ChapterFolder::Gone => false,
         };
         if !keep {
-            if holds_strays(&maps_dir.join(&old))? {
+            if holds_strays(&paths::join_rel(&maps_dir, &old))? {
                 report.strays.push(format!("{MAPS_DIR}/{old}/"));
             } else {
-                fs::remove_dir_all(maps_dir.join(&old))?;
+                fs::remove_dir_all(paths::join_rel(&maps_dir, &old))?;
                 report.deleted += 1;
             }
         }
     }
     let has_chapters = !ex.nested.is_empty();
     for (dir, inner) in std::mem::take(&mut ex.nested) {
-        let r = write_project(&maps_dir.join(&dir), inner, false, overwrite_mdl_headers)?;
+        let r = write_project(&paths::join_rel(&maps_dir, &dir), inner, false, overwrite_mdl_headers)?;
         report.written += r.written;
         report.unchanged += r.unchanged;
         report.deleted += r.deleted;
@@ -1565,33 +1570,47 @@ pub fn default_output(project: &Path, manifest: &Manifest) -> Result<PathBuf> {
 }
 
 /// Packs a project into a `.w3x`. Writes atomically via a temp file.
-/// Folders under `maps/` that are projects (chapter maps of a campaign).
+/// Folders under `maps/` that are projects (chapter maps of a campaign), at any depth (a chapter the archive holds in a
+/// folder, `Chapters\One.w3x`, is `Chapters/One.w3x`); a project's own folders aren't looked into.
 fn nested_projects(maps_dir: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    if is_folder(maps_dir)? {
-        for entry in fs::read_dir(maps_dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() && there(&entry.path().join(MANIFEST))? {
-                out.push(entry.file_name().to_string_lossy().into_owned());
-            }
+    for (rel, project) in folders_below(maps_dir)? {
+        if project {
+            out.push(rel);
         }
     }
     out.sort();
     Ok(out)
 }
 
-/// The names of all folders in `dir` (none when it isn't there).
-fn subfolders(dir: &Path) -> Result<BTreeSet<String>> {
-    let mut out = BTreeSet::new();
-    if is_folder(dir)? {
-        for entry in fs::read_dir(dir)? {
+/// The folders under `dir` as `/`-separated paths from it (none when it isn't there), whether each is a project; a
+/// project's own folders aren't looked into.
+fn folders_below(dir: &Path) -> Result<Vec<(String, bool)>> {
+    let mut out = Vec::new();
+    if !is_folder(dir)? {
+        return Ok(out);
+    }
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+    while let Some((at, prefix)) = stack.pop() {
+        for entry in fs::read_dir(&at)? {
             let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                out.insert(entry.file_name().to_string_lossy().into_owned());
+            if !entry.file_type()?.is_dir() {
+                continue;
             }
+            let rel = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            let project = there(&entry.path().join(MANIFEST))?;
+            if !project {
+                stack.push((entry.path(), format!("{rel}/")));
+            }
+            out.push((rel, project));
         }
     }
     Ok(out)
+}
+
+/// The folders under `dir` (`folders_below`; none when it isn't there).
+fn subfolders(dir: &Path) -> Result<BTreeSet<String>> {
+    Ok(folders_below(dir)?.into_iter().map(|(rel, _)| rel).collect())
 }
 
 /// What a sync does with an existing chapter folder (see `chapter_for`).
@@ -1625,7 +1644,7 @@ fn chapter_for<'a>(
         if folders.contains(w.as_str()) {
             continue;
         }
-        return if maps_dir.join(w).is_dir() { ChapterFolder::Same(w.clone()) } else { ChapterFolder::Rename(w.clone()) };
+        return if paths::join_rel(maps_dir, w).is_dir() { ChapterFolder::Same(w.clone()) } else { ChapterFolder::Rename(w.clone()) };
     }
     ChapterFolder::Gone
 }
@@ -1872,7 +1891,7 @@ fn pack_bytes_refs(
         let (mut inner, mut inner_listed) = (Vec::new(), Vec::new());
         let mut outcome = wts::PruneOutcome::default();
         let pruning = prune.is_some();
-        let (bytes, _, refs) = pack_bytes_refs(&maps_dir.join(&dir), codecs, pruning.then_some(&mut outcome), &mut inner, &mut inner_listed, how)?;
+        let (bytes, _, refs) = pack_bytes_refs(&paths::join_rel(&maps_dir, &dir), codecs, pruning.then_some(&mut outcome), &mut inner, &mut inner_listed, how)?;
         chapter_warnings.extend(inner.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
         chapter_listed.extend(inner_listed.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
         if let (Ok(all), Some(refs)) = (&mut chapter_refs, refs) {
