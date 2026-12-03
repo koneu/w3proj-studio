@@ -1,5 +1,5 @@
 //! The file commands as the page calls them, each held to the backend's scope (`scope.rs`) before the command of the
-//! same name in `lib.rs` runs; and the commands that widen the scope: a project opened or made, a dialog's pick.
+//! same name in `commands/` runs; and the commands that widen the scope: a project opened or made, a dialog's pick.
 //!
 //! Every command that takes a path, and how it is held (the test `every_command_that_takes_a_path_is_checked` keeps
 //! this list whole):
