@@ -6,7 +6,7 @@ import { join, relative } from "node:path";
 import { fixturePath, repoPath } from "../../lib/testhelpers/testutil";
 import type { ExtensionManifest, W3Api } from "../../extensions/api";
 import { ExtensionHost } from "../../extensions/host";
-import { applyOpenRulesToProject, type OpenRulesIo } from "./openrules";
+import { applyOpenRulesToProject, appOpenRulesIo, type OpenRulesIo } from "./openrules";
 import type { PathingData } from "./pathmap";
 import type { Skin } from "./objects";
 
@@ -134,6 +134,26 @@ test("without the game's tables the doodads keep their places, scales and height
     assert.deepEqual(p.read(DOO).doodads.map((d: { position: number[]; scale: number[] }) => [d.position, d.scale]), before);
     assert.equal(done.snapped, 0);
     assert.ok(done.notes.some((n) => /game's doodad and destructable tables can't be read/.test(n)), done.notes.join("; "));
+  } finally { p.dispose(); }
+});
+
+test("the app's own reads with no game: the tables count as unread although the start location's type is always there", async () => {
+  const p = project();
+  try {
+    const doo = p.read(DOO);
+    const lotr = doo.doodads.find((d: { id: string }) => d.id === "LOtr");
+    lotr.position = [lotr.position[0], lotr.position[1], 300];
+    lotr.flags = (lotr.flags ?? 0) & ~4;
+    writeFileSync(p.abs(DOO), JSON.stringify(doo, null, 2));
+    const places = () => p.read(DOO).doodads.map((d: { position: number[]; scale: number[] }) => [d.position, d.scale]);
+    const before = places();
+    const gone = (path: string) => Promise.reject(new Error(`The game's data couldn't be opened (${path})`));
+    const w3 = { ...p.w3, game: { readText: gone, read: gone }, settings: { get: () => undefined } } as unknown as W3Api;
+    const done = await applyOpenRulesToProject(w3, p.root, { snap: true, fix: true }, appOpenRulesIo(w3));
+    // The flags follow the playable area, which needs no table.
+    assert.deepEqual(places(), before, "places, heights and scales kept");
+    assert.ok(done.notes.some((n) => /game's doodad and destructable tables can't be read/.test(n)), done.notes.join("; "));
+    assert.ok(!done.notes.some((n) => /pathing data can't be read/.test(n)), `the pathing data isn't looked for: ${done.notes.join("; ")}`);
   } finally { p.dispose(); }
 });
 

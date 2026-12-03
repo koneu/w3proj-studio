@@ -4969,6 +4969,31 @@ async function unitEditRederives(page, found) {
   }
 }
 
+/** A doodad an AI tool placed bakes its shadow into war3map.shd, and undo_last_edit takes the shadow out again: the
+ *  shadow map is as before the edit. Before, the undo's rebuild started from the doodads as before the edit, which is
+ *  what the file holds after the undo, so it saw no change and the shadow stayed. */
+async function doodadUndoShadows(page, found) {
+  const fail = (what) => found.push(`doodad undo shadows: ${what}`);
+  const k = await heightKit(page, "DoodadUndoShadow");
+  try {
+    await k.save();
+    await settled(page);
+    const shd = join(k.root, "map", "war3map.shd");
+    const was = hash(shd), count = k.doodads().length;
+    // Rib bones bake a shadow (shadow=1 in its skin).
+    await k.tool("place_objects", { objects: [{ id: "LOrb", x: 0, y: 0 }] });
+    if (k.doodads().length !== count + 1) return fail(`place_objects left ${k.doodads().length} doodads, ${count} before (control)`);
+    if (!(await soon(async () => hash(shd) !== was, 60000))) return fail("the placed doodad's shadow didn't reach war3map.shd (control)");
+    await settled(page);
+    await k.tool("undo_last_edit");
+    if (k.doodads().length !== count) return fail(`undo_last_edit left ${k.doodads().length} doodads, ${count} before the edit`);
+    if (!(await soon(async () => hash(shd) === was, 60000))) fail("war3map.shd keeps the undone doodad's shadow");
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The minimap panel's three toggles: Show Neutral Buildings (a gold mine's icon), Show Creep Camp icons (a camp of two
  *  creeps) and View Game Minimap (the stored picture, which has no units: a footman's dot goes). Each changes the picture,
  *  and switched back it is the same picture again (the control); the commands switch the settings. */
@@ -23581,6 +23606,7 @@ async function run() {
         doodadRulesEdit,
         doodadSnapOnLoad,
         doodadTilt,
+        doodadUndoShadows,
         drawCalls,
         dropChancesRefused,
         earlyPageErrors,
@@ -23619,6 +23645,7 @@ async function run() {
         itemDrops,
         itemTablesAccess,
         jassLiveNames,
+        keptScriptStarts,
         keybindings,
         keyChords,
         lightNumbersRefused,
@@ -23651,6 +23678,7 @@ async function run() {
         objectEditorMerge,
         objectEditorMultiLists,
         objectEditorRawSkin,
+        objectEditorWtsTwoTabs,
         objectEditorWtsWriteFail,
         objectFilePicker: (p, f) => objectFilePicker(p, f, project),
         objectLayout: (p, f) => objectLayout(p, f, project),
@@ -23667,6 +23695,7 @@ async function run() {
         oldLocalFiles,
         packAttributes,
         packLocaleTables,
+        packNoGameTables,
         paletteMouse,
         pasteWaitsForSizes,
         pathingImport,
@@ -23955,6 +23984,7 @@ const CHECKS = [
   [objectEditorMultiLists, "object editor multi lists"],
   [hotExit, "hot exit"],
   [unitEditRederives, "unit edit rederives"],
+  [doodadUndoShadows, "doodad undo shadows"],
   [minimapPanelToggles, "minimap panel toggles"],
   [triggerCodeWarning, "trigger code warning"],
   [triggerValueLimits, "trigger value limits"],
@@ -24086,6 +24116,9 @@ const CHECKS = [
   [popcornFx, "PopcornFX effects"],
   [hdWeather, "HD weather"],
   [mapSizeUi, "map size by the UI"],
+  [keptScriptStarts, "kept script starts"],
+  [packNoGameTables, "pack without the game's tables"],
+  [objectEditorWtsTwoTabs, "Object Editor wts in two tabs"],
   [campaignFieldFocus, "campaign number field focus"],
   [startDeleteUndo, "start delete and undo"],
   [editorUndoStacks, "editor undo stacks"],
@@ -24356,6 +24389,267 @@ async function mapSizeUi(page, found) {
     if (shd !== after.tiles[0] * 4 * after.tiles[1] * 4) fail(`the shadow map has ${shd} cells for ${after.tiles.join(" x ")} tiles`);
   } finally {
     await page.evaluate(`(() => { if (window.__sizeAsk) w3.window.showWarning = window.__sizeAsk; window.__sizeAsk = null; })()`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** A map with its own kept script (map/war3map.j changed by hand, so the save keeps it: scriptDecision "keep"): a
+ *  start-location move and a Map Size that moves the start rewrite only its config's DefineStartLocation, to the w3i's
+ *  new start (guard.ts withStartsOf); every other line stays as it was. While the script has unsaved changes in its
+ *  editor tab the file isn't written: those are the user's. */
+async function keptScriptStarts(page, found) {
+  const fail = (what) => found.push(`kept script starts: ${what}`);
+  try {
+    const k = await heightKit(page, "KeptStarts");
+    const { hands, root } = k;
+    const scriptFile = join(root, "map", "war3map.j");
+    const start = () => k.read("war3map.w3i.json").players.find((p) => p.id === 0)?.start;
+    const sloc = () => { const units = k.units(); const i = units.findIndex((u) => u.id === "sloc" && u.player === 0); return { i, at: units[i]?.position.slice(0, 2) }; };
+    const startLine = (text) => text.split("\n").find((l) => /^\s*(?:call\s+)?DefineStartLocation\s*\(\s*0\s*,/.test(l));
+    const startOf = (text) => { const m = /DefineStartLocation\s*\(\s*0\s*,\s*([-0-9.]+)\s*,\s*([-0-9.]+)\s*\)/.exec(startLine(text) ?? ""); return m ? [Number(m[1]), Number(m[2])] : null; };
+    const near = (a, b) => !!a && !!b && Math.abs(a[0] - b[0]) < 0.1 && Math.abs(a[1] - b[1]) < 0.1;
+    /** Null when `b` is `a` but for the line of start location 0, else where they differ. */
+    const otherLines = (a, b) => {
+      const x = a.split("\n"), y = b.split("\n");
+      if (x.length !== y.length) return `${x.length} lines, now ${y.length}`;
+      const bad = x.flatMap((l, i) => (l === y[i] || /DefineStartLocation\s*\(\s*0\s*,/.test(l) ? [] : [i]));
+      return bad.length ? bad.slice(0, 3).map((i) => `${i + 1}: ${lit(x[i])} → ${lit(y[i])}`).join(" | ") : null;
+    };
+    const settle = async () => { await settled(page); await page.evaluate(`w3.commands.execute("w3.script.settle")`); await settled(page); };
+    const scriptLog = () => page.evaluate(`(w3Workbench.output.channels.get("Map Script") ?? []).slice(-3).join(" | ")`);
+    // The script tracked in map/ (a new map's is generated in build/derived/), made by a save.
+    await k.save();
+    await setScriptMode(page, root, "kept");
+    await page.evaluate(`w3.commands.execute("w3.script.generate", { quiet: true }).catch(() => null)`);
+    await settle();
+    if (!existsSync(scriptFile)) return fail(`no map/war3map.j after switching the script to kept (control; Map Script: ${await scriptLog()})`);
+    const made = readDiskFile(scriptFile, "utf8");
+    if (!near(startOf(made), start())) return fail(`the made script's start ${lit(startOf(made))} isn't the w3i's ${lit(start())} (control)`);
+    // Code of the map's own: the save keeps the script from now on (and asks; answered Keep it).
+    const own = made.replace(/\r?\n$/, "") + "\r\n\r\n// Hand code, not made by the triggers\r\nfunction KeptStartsOwn takes nothing returns nothing\r\n    call BJDebugMsg(\"own\")\r\nendfunction\r\n";
+    writeFileSync(scriptFile, own);
+    await page.evaluate(`w3.workspace.refresh()`);
+    await page.evaluate(`(() => { window.__ksAsked = []; window.__ksNotify = w3.window.notify; w3.window.notify = (s, m, a, o) => { if (/war3map\\.j/.test(m)) { window.__ksAsked.push(m); return Promise.resolve("Keep it"); } return window.__ksNotify(s, m, a, o); }; })()`);
+
+    // 1. The script open in its editor with an unsaved change: a start nudged in the terrain editor and saved there
+    //    (the AI tools refuse while the script is unsaved) leaves the file alone.
+    await page.evaluate(`void w3.editors.open("map/war3map.j", "w3.textEditor")`);
+    await until("war3map.j in the text editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.j" && !!document.querySelector(".editor-pane:not([hidden]) .cm-content")`), 20000);
+    await hands.click(".editor-pane:not([hidden]) .cm-content");
+    await hands.key("End", "End", 35, 2);
+    await hands.type("// typed");
+    if (!(await page.evaluate(`w3.editors.isDirty("map/war3map.j")`))) return fail("typing into war3map.j didn't mark it unsaved (control)");
+    const s0 = sloc();
+    if (s0.i < 0) return fail("a new map has no start location for player 1 (control)");
+    await page.evaluate(`w3.editors.open("map/war3map.w3e.txt")`);
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    await k.tab("Select");
+    await k.look(s0.at[0], s0.at[1], { id: "sloc", x: s0.at[0], y: s0.at[1] });
+    await k.focusMap();
+    await hands.key("6", "Numpad6", 102);
+    await settled(page);
+    await page.evaluate(`w3.editors.save("map/war3map.w3e.txt")`);
+    await settle();
+    if (!near(start(), [s0.at[0] + 64, s0.at[1]])) return fail(`the w3i's start is ${lit(start())} after a nudge east from ${lit(s0.at)} (control)`);
+    if (readDiskFile(scriptFile, "utf8") !== own) fail(`map/war3map.j was written while its tab had unsaved changes (start ${lit(startOf(readDiskFile(scriptFile, "utf8")))})`);
+    if (!(await page.evaluate(`w3.editors.isDirty("map/war3map.j")`))) fail("the script's tab lost its unsaved change");
+    await page.evaluate(`w3.editors.close("map/war3map.j")`);
+    await settled(page);
+
+    // 2. A start-location move with no unsaved script: its DefineStartLocation follows, the rest stays.
+    const s1 = sloc(), to = [-3200, 256];
+    await k.tool("move_object", { kind: "units", index: s1.i, id: "sloc", x: to[0], y: to[1] });
+    await settle();
+    if (!near(start(), to)) return fail(`the w3i's start is ${lit(start())} after the move to ${lit(to)} (control)`);
+    const moved = readDiskFile(scriptFile, "utf8");
+    if (!near(startOf(moved), to)) fail(`after a start-location move the kept script's start is ${lit(startOf(moved))}, the w3i's ${lit(start())} (Map Script: ${await scriptLog()})`);
+    const movedOther = otherLines(own, moved);
+    if (movedOther) fail(`the start-location move changed more of the kept script than its start: ${movedOther}`);
+
+    // 3. Map Size cutting the start off (32 tiles on the left): the start is moved into the map, the script follows.
+    await page.evaluate(`(() => { window.__sizeAsk = w3.window.showWarning; w3.window.showWarning = async () => "Apply"; })()`);
+    await page.evaluate(`w3.editors.open("map/war3map.w3e.txt")`);
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    await settled(page);
+    await page.evaluate(`w3.commands.execute("w3.terrainMapSize.edit")`);
+    await until("the Map Size tab", () => page.evaluate(`document.querySelectorAll(".mapsize-num").length > 1`), 10000);
+    await page.evaluate(`(() => { const i = document.querySelectorAll(".mapsize-num")[0]; i.value = "-32"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await settled(page);
+    const before = start();
+    await hands.click(".mapsize-buttons button.primary");
+    if (!(await soon(async () => { await settled(page); return !near(start(), before); }, 30000))) return fail(`Map Size left the w3i's start at ${lit(start())} (control: the left 32 tiles with the start at ${lit(before)} cut off)`);
+    await settle();
+    const resized = readDiskFile(scriptFile, "utf8");
+    if (!near(startOf(resized), start())) fail(`after Map Size the kept script's start is ${lit(startOf(resized))}, the w3i's ${lit(start())} (Map Script: ${await scriptLog()})`);
+    const resizedOther = otherLines(own, resized);
+    if (resizedOther) fail(`Map Size changed more of the kept script than its start: ${resizedOther}`);
+    if (!resized.includes("function KeptStartsOwn takes nothing")) fail("the kept script's own code is gone after Map Size");
+    const asked = await page.evaluate(`window.__ksAsked.length`);
+    if (!asked) fail("the save never said it keeps the script (control: the script wasn't kept)");
+  } finally {
+    await page.evaluate(`(() => { if (window.__sizeAsk) w3.window.showWarning = window.__sizeAsk; window.__sizeAsk = null; if (window.__ksNotify) w3.window.notify = window.__ksNotify; window.__ksNotify = null; })()`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** Pack Map without the game's doodad tables (game.installDir a folder that isn't there): Snap and Fix Doodads on Load
+ *  can't tell which types float, so a raised doodad off its grid keeps its place, height and scale in the packed
+ *  war3map.doo (its flags follow the playable area as with the tables), and the Project output says the tables can't be
+ *  read (openrules.ts; it said the pathing data can't be read: the start location's type counted as tables read). The
+ *  control: the same doodad packed with the game's tables comes down to the ground. */
+async function packNoGameTables(page, found) {
+  const fail = (what) => found.push(`pack without the game's tables: ${what}`);
+  const installWas = await page.evaluate(`w3.settings.inspect("game.installDir").user ?? null`);
+  try {
+    const k = await heightKit(page, "PackNoTables");
+    const { root } = k;
+    await k.tool("place_objects", { objects: [{ id: "LTlt", x: 0, y: 0 }], ignoreRoom: true });
+    await k.save();
+    // The script tracked as it is: without the game it can't be made again, and the pack takes the one there.
+    await page.evaluate(`w3.commands.execute("w3.script.settle")`);
+    await setScriptMode(page, root, "kept");
+    await page.evaluate(`w3.editors.closeAll()`);
+    await settled(page);
+    const DOO = join(root, "map", "war3map.doo.json");
+    const doc = JSON.parse(readMapFile(DOO, "utf8"));
+    const tree = doc.doodads.find((d) => d.id === "LTlt");
+    if (!tree) return fail(`the placed tree isn't in war3map.doo (control): ${lit(doc.doodads.map((d) => d.id))}`);
+    const RAISED = { position: [37, -21, 300], scale: [0.8, 0.8, 1.2], flags: (tree.flags ?? 0) & ~4 };
+    Object.assign(tree, RAISED);
+    const raisedText = JSON.stringify(doc, null, 2);
+    const built = resolve(root, await page.evaluate(`w3.workspace.project().default_output`));
+    const projectLog = () => page.evaluate(`(w3Workbench.output.channels.get("Project") ?? []).join("\\n")`);
+    const f32 = (v) => v.map(Math.fround);
+    /** Packs through the app (Pack Map, its questions answered Pack anyway) and reads the packed tree back. */
+    const packTree = async (label) => {
+      await writeMapFile(page, DOO, raisedText);
+      await page.evaluate(`w3.workspace.refresh()`);
+      await settled(page);
+      rmSync(built, { force: true });
+      const logFrom = (await projectLog()).length;
+      await page.evaluate(`(() => { window.__pnAsk ??= w3.window.showWarning; w3.window.showWarning = async (m, ...a) => (a.includes("Pack anyway") ? "Pack anyway" : window.__pnAsk(m, ...a)); })()`);
+      await page.evaluate(`void w3.commands.execute("w3.project.pack")`);
+      if (!(await soon(() => existsSync(built), 90000))) { fail(`${label}: Pack Map wrote no map (Project: ${(await projectLog()).slice(logFrom).slice(-400)})`); return null; }
+      await settled(page);
+      const back = join(work, "heights", `PackNoTables-${label.replace(/\W+/g, "-")}`);
+      rmSync(back, { recursive: true, force: true });
+      const unpack = spawnSync(cli, ["unpack", built, back], { encoding: "utf8", env: { ...process.env, W3PROJ_GAME: "none" } });
+      if (unpack.status !== 0) { fail(`${label}: the packed map doesn't unpack: ${(unpack.stdout + unpack.stderr).slice(-300)}`); return null; }
+      const packed = JSON.parse(readMapFile(join(back, "map", "war3map.doo.json"), "utf8")).doodads.find((d) => d.id === "LTlt");
+      return { tree: packed, log: (await projectLog()).slice(logFrom) };
+    };
+    // The control: with the game's tables the tree comes down to the ground (Fix Doodads on Load).
+    const withGame = await packTree("with the game");
+    if (!withGame) return;
+    if (!withGame.tree || Math.abs(withGame.tree.position[2] - 300) < 0.5) return fail(`with the game's tables the raised tree packed at ${lit(withGame.tree?.position)}: the rules didn't touch it (control)`);
+    // No game: the tables can't be read.
+    const nowhere = join(work, "no-game", "pack-no-tables");
+    await page.evaluate(`w3.settings.set("game.installDir", ${lit(nowhere)}, "user")`);
+    await settled(page);
+    const read = await page.evaluate(`w3.game.readText("Units\\\\DestructableData.slk").then(() => "read", () => null)`);
+    if (read !== null) return fail("the game's tables are still read with game.installDir set to a folder that isn't there (control)");
+    const noGame = await packTree("without the game");
+    if (!noGame) return;
+    const t = noGame.tree;
+    if (!t) return fail("the tree is gone from the packed war3map.doo");
+    if (JSON.stringify(f32(t.position)) !== JSON.stringify(f32(RAISED.position))) fail(`without the game's tables the raised tree packed at ${lit(t.position)}, not ${lit(RAISED.position)}`);
+    if (JSON.stringify(f32(t.scale)) !== JSON.stringify(f32(RAISED.scale))) fail(`without the game's tables the tree's scale packed as ${lit(t.scale)}, not ${lit(RAISED.scale)}`);
+    // The flags follow the playable area (Fix Doodads on Load), which needs no table: as packed with the game.
+    if ((t.flags ?? 0) !== (withGame.tree.flags ?? 0)) fail(`without the game's tables the tree's flags packed as ${t.flags}, with them ${withGame.tree.flags}`);
+    if (!/Snap and Fix Doodads on Load: the game's doodad and destructable tables can't be read/.test(noGame.log)) fail(`the Project output doesn't say the tables can't be read: ${lit(noGame.log.slice(-400))}`);
+  } finally {
+    await page.evaluate(`w3.settings.set("game.installDir", ${installWas === null ? "undefined" : lit(installWas)}, "user")`).catch(() => {});
+    await page.evaluate(`(() => { if (window.__pnAsk) w3.window.showWarning = window.__pnAsk; window.__pnAsk = null; })()`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await settled(page).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** Two dirty Object Editor tabs (units and items) whose objects share a string of war3map.wts: the first saves, then the
+ *  second's save of the same string asks Overwrite / Keep theirs (editorsave.ts). Keep theirs leaves the first's text on
+ *  disk; Overwrite writes the second's, and the first tab's later unsaved edit of another string stays and saves without
+ *  a question. */
+async function objectEditorWtsTwoTabs(page, found) {
+  const fail = (what) => found.push(`Object Editor wts in two tabs: ${what}`);
+  try {
+    const k = await heightKit(page, "ObjEdTwoTabs");
+    const { hands } = k;
+    const strings = join(k.root, "map", "war3map.wts");
+    const UNITS = "map/war3map.w3u.json", ITEMS = "map/war3map.w3t.json";
+    const u1 = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    const u2 = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    const i1 = JSON.parse(await k.tool("create_object", { kind: "items", base: "ratc" })).id;
+    const wtsWas = existsSync(strings) ? readDiskFile(strings, "utf8") : "";
+    writeFileSync(strings, `${wtsWas.replace(/\s*$/, "")}${wtsWas.trim() ? "\r\n\r\n" : ""}STRING 900\r\n{\r\nShared Name\r\n}\r\n\r\nSTRING 901\r\n{\r\nSecond Name\r\n}\r\n`);
+    await page.evaluate(`w3.workspace.refresh()`);
+    await k.tool("set_object_fields", { kind: "units", id: u1, changes: [{ field: "unam", value: "TRIGSTR_900" }] });
+    await k.tool("set_object_fields", { kind: "units", id: u2, changes: [{ field: "unam", value: "TRIGSTR_901" }] });
+    await k.tool("set_object_fields", { kind: "items", id: i1, changes: [{ field: "unam", value: "TRIGSTR_900" }] });
+    await settled(page);
+    const text = (n) => new RegExp(`STRING ${n}\\r?\\n(?://[^\\n]*\\n)?\\{\\r?\\n([^]*?)\\r?\\n\\}`).exec(readDiskFile(strings, "utf8"))?.[1] ?? null;
+    if (text(900) !== "Shared Name" || text(901) !== "Second Name") return fail(`the strings written for the check read ${lit([text(900), text(901)])} (control)`);
+    const pane = ".editor-pane:not([hidden])";
+    const field = `${pane} .obj-table .obj-value-cell input:not(.color-tools-picker)`;
+    /** Opens `id` of `ext` in its tab, its fields filtered to the name; the name field's value. */
+    const openName = async (ext, id) => {
+      await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", ${lit(ext)}, ${lit(id)})`);
+      // Its detail shown (the field search typed before may still filter its fields to the name).
+      await until(`${id}'s fields`, () => page.evaluate(`(document.querySelector(${lit(`${pane} .obj-detail`)})?.textContent ?? "").includes(${lit(`${id} (based on`)}) && document.querySelectorAll(${lit(`${pane} .obj-table .obj-value-cell`)}).length > 0`), 30000)
+        .catch(async (e) => { throw new Error(`${e.message} (tabs ${lit(await page.evaluate(`w3.editors.openPaths()`))}, in front ${await page.evaluate(`w3.editors.activePath()`)}, cells shown ${await page.evaluate(`document.querySelectorAll(${lit(`${pane} .obj-table .obj-value-cell`)}).length`)})`); });
+      await settled(page);
+      await retype(hands, `${pane} input.obj-field-search`, "unam");
+      await until(`${id}'s name field`, () => page.evaluate(`document.querySelectorAll(${lit(field)}).length === 1`), 5000);
+      return page.evaluate(`document.querySelector(${lit(field)}).value`);
+    };
+    const rename = async (ext, id, name) => { await openName(ext, id); await retype(hands, field, name); await settled(page); };
+    const dirty = (path) => page.evaluate(`w3.editors.isDirty(${lit(path)})`);
+    await page.evaluate(`(() => { window.__twAsked = []; window.__twAnswer = undefined; window.__twWarn = w3.window.showWarning; w3.window.showWarning = async (m, ...a) => { if (/saved by another editor/.test(m)) { window.__twAsked.push({ m, a }); return window.__twAnswer; } return window.__twWarn(m, ...a); }; })()`);
+    const asked = () => page.evaluate(`window.__twAsked.splice(0)`);
+    const save = async (path, answer) => { await page.evaluate(`window.__twAnswer = ${lit(answer)}`); await page.evaluate(`w3.editors.save(${lit(path)})`); await settled(page); };
+    const shown = await openName("w3u", u1);
+    if (shown !== "Shared Name") return fail(`the unit's name field shows ${lit(shown)}, not its string's text (control)`);
+
+    // 1. Keep theirs: the units tab's text stays on disk.
+    await rename("w3u", u1, "From Units");
+    await rename("w3t", i1, "From Items");
+    if (!(await dirty(UNITS)) || !(await dirty(ITEMS))) return fail(`the two tabs aren't both unsaved after typing (control): units ${await dirty(UNITS)}, items ${await dirty(ITEMS)}`);
+    await save(UNITS, undefined);
+    if (text(900) !== "From Units") return fail(`the units tab saved string 900 as ${lit(text(900))} (control)`);
+    const first = await asked();
+    if (first.length) fail(`the first save asked: ${lit(first[0].m)}`);
+    await save(ITEMS, "Keep theirs");
+    const kept = await asked();
+    if (kept.length !== 1 || lit(kept[0].a) !== lit(["Overwrite", "Keep theirs"])) fail(`saving the items tab over string 900 asked ${lit(kept)}, not once with Overwrite / Keep theirs`);
+    if (text(900) !== "From Units") fail(`Keep theirs: string 900 is ${lit(text(900))} on disk, not the units tab's "From Units"`);
+    if (await dirty(ITEMS)) fail("Keep theirs: the items tab is still unsaved");
+
+    // 2. Overwrite, with another unsaved edit of the units tab (string 901) open meanwhile.
+    await rename("w3u", u1, "Units Two");
+    await rename("w3t", i1, "Items Two");
+    await save(UNITS, undefined);
+    if (text(900) !== "Units Two") return fail(`the units tab saved string 900 as ${lit(text(900))} (control)`);
+    await rename("w3u", u2, "Units Three");
+    if (!(await dirty(UNITS))) return fail("the second unit's new name left the units tab saved (control)");
+    await asked();
+    await save(ITEMS, "Overwrite");
+    const over = await asked();
+    if (over.length !== 1 || lit(over[0].a) !== lit(["Overwrite", "Keep theirs"])) fail(`saving the items tab over string 900 again asked ${lit(over)}, not once with Overwrite / Keep theirs`);
+    if (text(900) !== "Items Two") fail(`Overwrite: string 900 is ${lit(text(900))} on disk, not the items tab's "Items Two"`);
+    if (text(901) !== "Second Name") fail(`Overwrite: the units tab's unsaved string 901 reached the disk as ${lit(text(901))} with the items tab's save`);
+    if (await dirty(ITEMS)) fail("Overwrite: the items tab is still unsaved");
+    if (!(await dirty(UNITS))) fail("Overwrite: the units tab's unsaved edit is gone (the tab is marked saved)");
+    if ((await openName("w3u", u2)) !== "Units Three") fail(`Overwrite: the units tab shows ${lit(await page.evaluate(`document.querySelector(${lit(field)})?.value`))} for the second unit, not its unsaved "Units Three"`);
+    await save(UNITS, undefined);
+    const last = await asked();
+    if (last.length) fail(`saving the units tab's own string 901 asked: ${lit(last[0].m)}`);
+    if (text(901) !== "Units Three") fail(`the units tab's edit of string 901 saved as ${lit(text(901))}, not "Units Three"`);
+    if (text(900) !== "Items Two") fail(`the units tab's later save changed string 900 to ${lit(text(900))}; the items tab's "Items Two" was overwritten`);
+    if (await dirty(UNITS)) fail("the units tab is still unsaved after its save");
+  } finally {
+    await page.evaluate(`(() => { if (window.__twWarn) w3.window.showWarning = window.__twWarn; window.__twWarn = null; })()`).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
