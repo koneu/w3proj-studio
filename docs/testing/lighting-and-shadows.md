@@ -304,3 +304,35 @@ lit over unlit, sRGB, 21 x 21 pixels at 25 corners a plane): the worst plane bef
 (the planes falling 1.0 and 1.5: 0.474 / 0.685 / 0.529, 0.414 / 0.589 / 0.473), 45° 0.112 / 0.045, 70° 0.141 / 0.035,
 Lordaeron 0.078 / 0.063 (tone.ts `HD_GROUND`: a tilt table, the cosine to the power 1.35, the floor over the lift). Left:
 straight down wants the steepest planes darker, Lordaeron's (sun 25° from straight up) lighter; no tilt table does both.
+
+**The shadow intensity on HD slopes** (branch fix-hd-slopes-hyjal, 2026-12-03, HD, we-drive gpu, game view, the same
+planes and looks; `make-ramp-normals.mjs --sun 1 --tilt 25 --shadow 0 / 0.265 / 1`, `--tilt 0 --shadow 1`, `--tilt 45
+--shadow 1`). What split Lordaeron from the straight-down sun was its shadow intensity, not its sun's height: the 25° sun
+with 0.265 gives Lordaeron's planes (falling 1.0 east 0.338 against 0.342, west 0.864 against 0.838), with 0 its far
+planes are black (0.005); straight down with 1 the plane falling 1.0 is 0.93 where 0 leaves 0.48. Per unit of the
+intensity the HD ground gets about 1 - c (c: the cosine of the tilted normal to the sun) while c is above 0.4, at most
+about 0.6 near c = 0, falling as the plane turns away (the 45° sun's far planes 0.23 to 0.32); steep planes a little
+more, and the planes facing the 45° and 70° suns keep 0.9 to 0.95 of the sun (tone.ts `HD_GROUND.lift`, `keep`, refitted
+`tilt`, `pow` 1.44, `floor` 0.23; groundLight's `hd`). The model of the picture (the dirt's mean colour) against the
+editor, worst plane, before / after: straight down 0.048 / 0.019, 45° 0.043 / 0.019, 70° 0.058 / 0.027, Lordaeron 0.062 /
+0.031, the 25° sun with 0 / 0.265 / 1 0.047 / 0.021, – / 0.018, – / 0.025, straight down with 1 – / 0.023, 45° with 1
+0.26 / 0.034. Studio's game view against the editor's, the same pixels and camera heights (Studio's lit view draws
+the editor marks over the planes: 0.03 to 0.09 on black ones), worst plane: straight down 0.040, 45° 0.032, 70° 0.043,
+Lordaeron 0.042, the 25° sun with 0.265 0.035, straight down with 1 0.039 (the 0.375 band's west plane the worst in
+most; 0.048 with the inner three columns only). In the sun's real shadows the lift stays (1 - z) × the intensity; models
+lit as the ground keep theirs.
+`make-ramp-normals.mjs --across U` adds ground rising north by U a tile round the walls (the ramps across a slope).
+
+**Ramp corners** (the same branch; Mount Hyjal 4v4's ramps through the north-south wall, corners x 31..33, rows 64..73
+and 87..96, straight-down looks `-6144,Y,1500,270,70,90` for Y -1519, -879, 1425, 2065, lit (game view) over Lighting
+off, 9 x 9 pixels a corner, HD and SD; and `make-ramp-normals.mjs --across 48`'s wall A ramps of bands 0 and 3, looks
+`-1920,-2287|401,1500,270,70,90`; Studio's `we:` camera agrees with the editor's there, not over band 5 and 6's higher
+ground). The editor's ramp corners take the wide difference on both axes, along the climb and across it (w3e.ts
+cornerNormal: two corners out on a side whose opposite neighbour is a ramp corner, one across a cliff, over 256).
+Mean |editor - Studio| over the ramps' corners before / after: Hyjal HD 0.095 / 0.065 (with the new HD lift; 0.084 with
+the old one and the old rule), SD 0.072 / 0.057; the across map HD 0.092 / 0.055, SD 0.048 / 0.032 (its sides 0.83 /
+0.74 against the editor's 0.75, the SD middle 0.65 / 0.75 against 0.73-0.76). Hyjal's middle columns are within 0.1 in
+HD and SD on the ramps' inner rows (SD row 72 0.54 against 0.71). Not matched: the ramps' first and last rows (Hyjal
+(32,64) 0.73 against 0.39 in HD, (32,73) 0.84 against 0.65, (32,87) 0.61 against 0.86; the across map's (17,14) 0.59
+against 0.34), the side corner (31,65) in HD (0.59 against 0.44), and dark spots only Studio has at (33,72) and (33,88)
+in both modes (0.44 against 0.68, 0.44 against 0.64). The ramp-end tile (31,63): 0.87 / 0.83 HD, 0.71 / 0.66 SD.

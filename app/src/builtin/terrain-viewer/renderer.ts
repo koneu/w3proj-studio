@@ -1080,7 +1080,7 @@ export class TerrainRenderer {
   private flatLight(sun: SceneLight | null, lit = 1): number[] {
     if (!sun) return [1, 1, 1];
     const wrap = shadeWrap(this.tone, sun), floor = groundFloor(this.tone, sun);
-    return [0, 1, 2].map((k) => groundLight(sun.ambient[k], sun.diffuse[k], [0, 0, 1], sun.dir, wrap, sun.fill ?? 0, lit, floor, groundPow(this.tone)));
+    return [0, 1, 2].map((k) => groundLight(sun.ambient[k], sun.diffuse[k], [0, 0, 1], sun.dir, wrap, sun.fill ?? 0, lit, floor, groundPow(this.tone), this.tone === 2));
   }
   /** Particle effects (fires, glows, …) of placed objects. */
   showEffects = true;
