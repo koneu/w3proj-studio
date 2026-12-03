@@ -48,6 +48,32 @@ const sane = (text: string) => text.replace(/\u{10FF00}/gu, "  ");
 const lineAt = (text: string, at: number) => text.slice(0, at).split("\n").length;
 const editorOffset = (text: string, at: number) => text.slice(0, at).replace(/\r\n/g, "\n").length;
 
+/** `lineAt` and `editorOffset` for many places in one large text (a map script of megabytes with thousands of findings):
+ *  the text's line breaks are found once, each place is then a binary search instead of a copy of everything before it. */
+export function textPositions(text: string): { line: (at: number) => number; editorOffset: (at: number) => number } {
+  let breaks: number[] | null = null, crlf: number[] | null = null;
+  const index = () => {
+    breaks = []; crlf = [];
+    for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) {
+      breaks.push(i);
+      if (i > 0 && text.charCodeAt(i - 1) === 13) crlf.push(i);
+    }
+  };
+  /** How many entries of the sorted list lie before `end`. */
+  const before = (list: number[], end: number) => {
+    let lo = 0, hi = list.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] < end) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  // Where text.slice(0, at) ends.
+  const end = (at: number) => (at < 0 ? Math.max(0, text.length + at) : Math.min(at, text.length));
+  return {
+    line: (at) => { if (!breaks) index(); return before(breaks!, end(at)) + 1; },
+    // A CRLF pair counts as one character when both of its characters lie before the place.
+    editorOffset: (at) => { if (!crlf) index(); const e = end(at); return e - before(crlf!, e); },
+  };
+}
+
 /** Whether the file's first line (after a BOM) is the frontmatter. */
 export function hasFrontmatter(text: string, lua: boolean): boolean {
   return new RegExp(`^\\uFEFF?${lua ? "--" : "//"} @w3proj(?:[ \\t{]|$)`, "m").test(text.split("\n", 1)[0]);
@@ -110,13 +136,14 @@ export function placeScriptDiagnostics<D extends { from: number; message: string
   const rs = regions(script, texts, language);
   if (!rs.length) return { kept: diags, moved: [] };
   const had = new Set(perFile.map((d) => `${d.path}\n${d.line}`));
-  const s = script.replace(/\r\n/g, "\n");
+  const inScript = textPositions(script), inEditor = textPositions(script.replace(/\r\n/g, "\n"));
   const kept: D[] = [], moved: TextDiagnostic[] = [];
   for (const d of diags) {
-    const at = editorOffset(script, d.from);
+    const at = inScript.editorOffset(d.from);
     const r = rs.find((x) => at >= x.start && at < x.end);
     if (!r) { kept.push(d); continue; }
-    const line = r.before + lineAt(s.slice(r.start), at - r.start);
+    // The line within the region: the editor text's line breaks from the region's start up to the place.
+    const line = r.before + inEditor.line(at) - inEditor.line(r.start) + 1;
     if (had.has(`${r.path}\n${line}`)) continue;
     had.add(`${r.path}\n${line}`);
     moved.push({ path: r.path, line, offset: r.bodyOffset + (at - r.start), message: d.message, severity: d.severity });

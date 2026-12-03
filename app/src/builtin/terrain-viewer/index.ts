@@ -1477,7 +1477,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           reloadFailed: (e) => void w3.window.showError(`The placed objects couldn't be loaded again after the save: ${(e as Error).message ?? e}`),
           startHidden: (x, y) => startHidden(x, y), startsEdited: (units) => startJudge.changed(`${edits}|${startsKey(units)}`),
         });
-        const { rebuild: rebuildObjects, refreshStartPreviews, drawMarkers, allInstances, shownInstances, findInstance, showSplats, objectReload } = objects;
+        const { rebuild: rebuildObjects, refreshStartPreviews, drawMarkers, allInstances, shownInstances, findInstance, findInstances, showSplats, objectReload } = objects;
         // The cliffs, the shoreline and the foliage, planned from the ground (terrainmodels.ts).
         const terrainModels = new TerrainModels({
           w3, terrain, partial, partialHiddenAt, partialHiddenTiles, get loader() { return loader; }, renderer, redraw,
@@ -2119,7 +2119,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const refreshGroupRings = () => {
           if (!groupRingsStale) return;
           groupRingsStale = false;
-          renderer.setSelection(group.map(findInstance).filter((i): i is ObjectInstance => !!i?.pick).map(ringOf));
+          renderer.setSelection(findInstances(group).filter((i): i is ObjectInstance => !!i?.pick).map(ringOf));
         };
         type Pose = { position: [number, number, number]; angle: number; flags?: number };
         const poseOf = (p: Placed): Pose => ({ position: [...p.position] as [number, number, number], angle: p.angle, flags: flagsOf(p) });
@@ -2542,7 +2542,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The selection becomes another type where it stands, as one undo step. */
         const replaceSelected = async () => {
           const entries = selectedEntries().filter((p) => p.id !== "sloc");
-          const kinds = new Map(entries.map((p) => [p, findInstance(p)?.pick?.kind ?? (dooFile?.list.includes(p) ? "w3d" : "w3u")]));
+          const found = findInstances(entries);
+          const kinds = new Map(entries.map((p, i) => [p, found[i]?.pick?.kind ?? (dooFile?.list.includes(p) ? "w3d" : "w3u")]));
           if (!kinds.size) return;
           const objects = await w3.services.get<ObjectsService>(OBJECTS_SERVICE);
           const chosen = await objects.pick(el, { title: `Replace ${entries.length === 1 ? "this" : `these ${entries.length}`} with…`, kinds: replaceableKinds(kinds.values()) });
@@ -3276,7 +3277,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           radiusOf(inst.pick!.kind, inst.pick!.id) ?? Math.min(96, Math.max(24, (inst.sphere?.[3] ?? 64) * 0.4));
         /** Redraws the selection rings (after a size became known). */
         const refreshRings = () => {
-          const insts = (group.length ? group : selected?.pick ? [selected.pick.placed] : []).map(findInstance).filter((i): i is ObjectInstance => !!i?.pick);
+          const insts = findInstances(group.length ? group : selected?.pick ? [selected.pick.placed] : []).filter((i): i is ObjectInstance => !!i?.pick);
           renderer.setSelection(insts.map(ringOf));
           redraw();
         };
@@ -3292,7 +3293,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const selectEntries = (entries: Placed[]) => {
           pendingSel = null;
           const open = partial ? entries.filter(inOpenArea) : entries;
-          const insts = open.map(findInstance).filter((i): i is ObjectInstance => !!i?.pick);
+          const insts = findInstances(open).filter((i): i is ObjectInstance => !!i?.pick);
           if (!insts.length) { clearSelection(); if (open.length < entries.length) selInfo.replaceChildren(READ_ONLY_PICK); return; }
           if (insts.length === 1) { group = []; selectObject(insts[0]); return; }
           selected = null;

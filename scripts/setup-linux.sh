@@ -32,6 +32,8 @@ done
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NODE_MAJOR=26           # the current LTS (Vite 8 needs 20.19+ or 22.12+; CI and @types/node are 26)
 NVM_VERSION=v0.40.3
+# sha256 of that version's install.sh (raw.githubusercontent.com/nvm-sh/nvm/<version>/install.sh): change both together.
+NVM_INSTALL_SHA256=2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f
 ACTIONLINT_VERSION=1.7.7
 
 # Tauri's build dependencies on Linux, plus what the app smoke test needs:
@@ -78,10 +80,24 @@ if command -v rustup >/dev/null; then
 else
   miss "rustup"
   if (( ! CHECK_ONLY )); then
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-    # shellcheck disable=SC1091
-    source "$HOME/.cargo/env"
-    (cd "$REPO" && rustup toolchain install)
+    # rustup-init itself rather than `curl | sh`: downloaded whole, its checksum compared with the one rustup
+    # publishes next to it, and only then run (a cut-off download never runs half).
+    url="https://static.rust-lang.org/rustup/dist/$(uname -m)-unknown-linux-gnu"
+    tmp="$(mktemp -d)"
+    if curl --proto '=https' --tlsv1.2 -sSfL -o "$tmp/rustup-init" "$url/rustup-init" \
+       && curl --proto '=https' --tlsv1.2 -sSfL -o "$tmp/rustup-init.sha256" "$url/rustup-init.sha256" \
+       && (cd "$tmp" && echo "$(cut -d' ' -f1 rustup-init.sha256)  rustup-init" | sha256sum -c --quiet -); then
+      chmod +x "$tmp/rustup-init"
+      "$tmp/rustup-init" -y --default-toolchain none
+      rm -rf "$tmp"
+      # shellcheck disable=SC1091
+      source "$HOME/.cargo/env"
+      (cd "$REPO" && rustup toolchain install)
+    else
+      rm -rf "$tmp"
+      echo "  couldn't download or verify rustup-init; install rustup by hand (https://rustup.rs)" >&2
+      exit 1
+    fi
   fi
 fi
 
@@ -93,7 +109,18 @@ export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 if command -v nvm >/dev/null; then ok "nvm"; else
   miss "nvm"
   if (( ! CHECK_ONLY )); then
-    curl -o- "https://raw.githubusercontent.com/nvm-sh/nvm/$NVM_VERSION/install.sh" | bash
+    # The installer of exactly $NVM_VERSION (a tag can move): downloaded whole and run only with the checksum below.
+    tmp="$(mktemp -d)"
+    if curl --proto '=https' --tlsv1.2 -sSfL -o "$tmp/install.sh" \
+         "https://raw.githubusercontent.com/nvm-sh/nvm/$NVM_VERSION/install.sh" \
+       && (cd "$tmp" && echo "$NVM_INSTALL_SHA256  install.sh" | sha256sum -c --quiet -); then
+      bash "$tmp/install.sh"
+      rm -rf "$tmp"
+    else
+      rm -rf "$tmp"
+      echo "  couldn't download or verify nvm's installer $NVM_VERSION; install nvm by hand" >&2
+      exit 1
+    fi
     # shellcheck disable=SC1091
     source "$NVM_DIR/nvm.sh"
   fi
