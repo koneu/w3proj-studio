@@ -82,6 +82,15 @@ pub fn resolved(path: &Path) -> CmdResult<PathBuf> {
     }
 }
 
+fn outside(path: &str) -> String {
+    format!("{path} is outside the open project and the files picked in Studio: it isn't read or written")
+}
+
+/// A resolved path as a command takes it: on Windows without the `\\?\` that resolving puts in front.
+fn spelled(real: &Path) -> String {
+    backend::strip_verbatim(&real.to_string_lossy())
+}
+
 impl Scope {
     /// Lets in everything below `folder` (a project opened, a folder picked). One that can't be resolved stays out.
     pub fn allow_folder(&self, folder: &Path) {
@@ -148,9 +157,15 @@ impl Scope {
     }
 
     pub fn allows(&self, path: &Path) -> bool {
-        let Ok(real) = resolved(path) else { return false };
+        self.admitted(path).is_some()
+    }
+
+    /// `path` resolved, when it is in the scope.
+    fn admitted(&self, path: &Path) -> Option<PathBuf> {
+        let real = resolved(path).ok()?;
         let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.folders.iter().any(|f| real.starts_with(f)) || g.files.contains(&real) || g.calls.iter().any(|(_, k, p)| *k == Named::File && *p == real)
+        let ok = g.folders.iter().any(|f| real.starts_with(f)) || g.files.contains(&real) || g.calls.iter().any(|(_, k, p)| *k == Named::File && *p == real);
+        ok.then_some(real)
     }
 
     /// A file the file commands never write (`protected`).
@@ -161,13 +176,13 @@ impl Scope {
     }
 
     /// Ok when the page may write, delete or replace `path` through the file commands: in the scope and not protected.
-    pub fn check_write(&self, path: &str) -> CmdResult<()> {
-        self.check(path)?;
-        let real = resolved(Path::new(path))?;
+    /// Its answer is the path as `check`'s.
+    pub fn check_write(&self, path: &str) -> CmdResult<String> {
+        let real = self.admitted(Path::new(path)).ok_or_else(|| outside(path))?;
         if self.0.lock().unwrap_or_else(|e| e.into_inner()).protected.contains(&real) {
             return Err(format!("{path} is written only through Studio's settings and Workspace Trust, not as a file"));
         }
-        Ok(())
+        Ok(spelled(&real))
     }
 
     /// A path the user picked in a dialog, or an install game_find found.
@@ -186,12 +201,10 @@ impl Scope {
     }
 
     /// Ok when the page may read or write `path`; else an error that says why.
-    pub fn check(&self, path: &str) -> CmdResult<()> {
-        if self.allows(Path::new(path)) {
-            Ok(())
-        } else {
-            Err(format!("{path} is outside the open project and the files picked in Studio: it isn't read or written"))
-        }
+    /// Its answer is the path as checked: resolved through any link, so that the command reads or writes what was
+    /// checked, not what a link swapped in after the check leads to.
+    pub fn check(&self, path: &str) -> CmdResult<String> {
+        self.admitted(Path::new(path)).map(|real| spelled(&real)).ok_or_else(|| outside(path))
     }
 
     /// Whether a new project may be made in `dir` (project_create, project_unpack): a folder let in already (inside a
@@ -308,6 +321,25 @@ mod tests {
         assert!(scope.check(&s(dir.join("project/out/new.txt"))).is_err());
         assert!(scope.check(&s(dir.join("project/secret.txt"))).is_err());
         assert!(scope.check(&s(dir.join("project/gone.txt"))).is_err(), "a dangling link would make its target");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The command works on the path as checked: a link swapped after the check doesn't move it out.
+    #[cfg(unix)]
+    #[test]
+    fn the_checked_path_is_the_one_resolved_at_the_check() {
+        let dir = folder("swap");
+        let scope = Scope::default();
+        scope.allow_folder(&dir.join("project"));
+        let link = dir.join("project/ln");
+        std::os::unix::fs::symlink(dir.join("project/map/a.txt"), &link).unwrap();
+        let checked = scope.check(&s(link.clone())).unwrap();
+        assert_eq!(Path::new(&checked), std::fs::canonicalize(dir.join("project/map/a.txt")).unwrap());
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(dir.join("other/secret.txt"), &link).unwrap();
+        assert_eq!(std::fs::read_to_string(&checked).unwrap(), "a", "the swapped link's target was read");
+        assert!(scope.check(&s(link)).is_err(), "checked again, the link leads out");
+        assert_eq!(Path::new(&scope.check_write(&s(dir.join("project/map/new.txt"))).unwrap()), std::fs::canonicalize(dir.join("project/map")).unwrap().join("new.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

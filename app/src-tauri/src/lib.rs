@@ -552,15 +552,14 @@ fn fs_write_text(path: String, text: String) -> CmdResult<Stamp> {
 
 /// Writes the raw request body to the file named by the (URI-encoded) `path`
 /// header; binary files skip JSON encoding this way.
-/// `check`: whether the page may write the path (scoped.rs).
-fn fs_write_bytes(request: tauri::ipc::Request<'_>, check: impl FnOnce(&str) -> CmdResult<()>) -> CmdResult<Stamp> {
+/// `check`: whether the page may write the path (scoped.rs); its answer, the path as checked, is what is written.
+fn fs_write_bytes(request: tauri::ipc::Request<'_>, check: impl FnOnce(&str) -> CmdResult<String>) -> CmdResult<Stamp> {
     let path = request
         .headers()
         .get("path")
         .and_then(|v| v.to_str().ok())
         .ok_or("missing path header")?;
-    let path = percent_decode(path)?;
-    check(&path)?;
+    let path = check(&percent_decode(path)?)?;
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected a raw byte body".into());
     };

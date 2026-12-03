@@ -157,7 +157,7 @@ pub async fn workspace_trust_set(app: AppHandle, scope: State<'_, Scope>, root: 
 // what it writes stays inside that root.
 
 fn check_opt(scope: &Scope, path: Option<&str>) -> CmdResult<()> {
-    path.map_or(Ok(()), |p| scope.check(p))
+    path.map_or(Ok(()), |p| scope.check(p).map(|_| ()))
 }
 
 #[tauri::command]
@@ -502,13 +502,13 @@ pub async fn game_find(scope: State<'_, Scope>) -> CmdResult<Vec<crate::gamefind
 
 #[tauri::command]
 pub fn fs_read_text(scope: State<'_, Scope>, path: String) -> CmdResult<String> {
-    scope.check(&path)?;
+    let path = scope.check(&path)?;
     super::fs_read_text(path)
 }
 
 #[tauri::command]
 pub fn fs_write_text(scope: State<'_, Scope>, path: String, text: String) -> CmdResult<Stamp> {
-    scope.check_write(&path)?;
+    let path = scope.check_write(&path)?;
     super::fs_write_text(path, text)
 }
 
@@ -519,7 +519,7 @@ pub fn fs_write_bytes(scope: State<'_, Scope>, request: tauri::ipc::Request<'_>)
 
 #[tauri::command]
 pub fn fs_read_bytes(scope: State<'_, Scope>, path: String) -> CmdResult<tauri::ipc::Response> {
-    scope.check(&path)?;
+    let path = scope.check(&path)?;
     super::fs_read_bytes(path)
 }
 
@@ -572,14 +572,14 @@ pub fn fs_rename(scope: State<'_, Scope>, root: String, from: String, to: String
 
 #[tauri::command]
 pub async fn fs_copy(scope: State<'_, Scope>, from: String, to: String) -> CmdResult<()> {
-    scope.check(&from)?;
-    scope.check_write(&to)?;
+    let from = scope.check(&from)?;
+    let to = scope.check_write(&to)?;
     super::fs_copy(from, to).await
 }
 
 #[tauri::command]
 pub async fn fs_list_tree(scope: State<'_, Scope>, path: String) -> CmdResult<Vec<String>> {
-    scope.check(&path)?;
+    let path = scope.check(&path)?;
     super::fs_list_tree(path).await
 }
 
@@ -587,25 +587,25 @@ pub async fn fs_list_tree(scope: State<'_, Scope>, path: String) -> CmdResult<Ve
 
 #[tauri::command]
 pub fn objects_export(scope: State<'_, Scope>, name: String, text: String, path: String) -> CmdResult<()> {
-    scope.check_write(&path)?;
+    let path = scope.check_write(&path)?;
     super::objects_export(name, text, path)
 }
 
 #[tauri::command]
 pub fn objects_import(scope: State<'_, Scope>, name: String, path: String) -> CmdResult<String> {
-    scope.check(&path)?;
+    let path = scope.check(&path)?;
     super::objects_import(name, path)
 }
 
 #[tauri::command]
 pub fn w3o_export(scope: State<'_, Scope>, parts: Vec<super::W3oPart>, path: String) -> CmdResult<()> {
-    scope.check_write(&path)?;
+    let path = scope.check_write(&path)?;
     super::w3o_export(parts, path)
 }
 
 #[tauri::command]
 pub fn w3o_import(scope: State<'_, Scope>, path: String) -> CmdResult<Vec<super::W3oPart>> {
-    scope.check(&path)?;
+    let path = scope.check(&path)?;
     super::w3o_import(path)
 }
 
@@ -613,7 +613,7 @@ pub fn w3o_import(scope: State<'_, Scope>, path: String) -> CmdResult<Vec<super:
 
 fn check_project_file(scope: &Scope, root: &str, path: &str) -> CmdResult<()> {
     scope.check(root)?;
-    scope.check(&Path::new(root).join(path).to_string_lossy())
+    scope.check(&Path::new(root).join(path).to_string_lossy()).map(|_| ())
 }
 
 #[tauri::command]
