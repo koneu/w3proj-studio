@@ -1,0 +1,389 @@
+// The app smoke test's checks of source control: merges, history and checkpoints.
+// app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
+
+import { basename, cpSync, dirname, existsSync, FIXTURE, heightKit, join, lit, mcpTool, mkdirSync, readdirSync,
+  readFileSync, restoreWindow, rmSync, run, settled, sleep, spawnSync, statSync, until, work, writeFileSync } from "../app-smoke.mjs";
+
+/** The merge editor: a real merge conflict (git, in a scratch project) in a text file, a JSON file of keyed entries and a
+ *  third file. The text file is solved per conflict (Accept Both, Accept Incoming), the JSON merges by entry (only the
+ *  entry both sides changed is a conflict; Accept Current), Complete Merge writes and stages each; discarding the third,
+ *  still conflicted file asks for a version and checks out the base. */
+async function sourceControlMerge(page, found) {
+  try {
+  const fail = (what) => found.push(`source control merge: ${what}`);
+  const folder = join(work, "scm-merge");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+  await mcpTool(page)("new_map", { name: "ScmMerge", width: 64, height: 64, folder });
+  const root = await page.evaluate(`w3.workspace.project().root`);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], { cwd: root, encoding: "utf8", env });
+  if (git("init", "-q", "-b", "main").status !== 0) return fail("git init failed");
+  mkdirSync(join(root, "merge"), { recursive: true });
+  const units = (list) => JSON.stringify({ format: "w3proj.units/1", units: list }, null, 2) + "\n";
+  const unit = (editorId, player = 0, extra = {}) => ({ id: "hfoo", editorId, player, ...extra });
+  const notes = (a, b) => `top\n${a}\nmiddle\nmore\nmore\n${b}\nend\n`;
+  const files = {
+    "merge/notes.txt": [notes("a0", "b0"), notes("a-ours", "b-ours"), notes("a-theirs", "b-theirs")],
+    "merge/units.json": [units([unit(1), unit(2), unit(3)]), units([unit(1, 5), unit(2, 0, { angle: 1 }), unit(3), unit(4)]), units([unit(1, 7), unit(2, 9), unit(5)])],
+    "merge/third.txt": ["base\n", "ours\n", "theirs\n"],
+  };
+  const put = (i) => { for (const [f, v] of Object.entries(files)) writeFileSync(join(root, f), v[i]); };
+  put(0);
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  git("switch", "-q", "-c", "other");
+  put(2);
+  git("commit", "-q", "-am", "theirs");
+  git("switch", "-q", "main");
+  put(1);
+  git("commit", "-q", "-am", "ours");
+  const merged = git("merge", "--no-edit", "other");
+  if (merged.status === 0) return fail("the scratch merge had no conflict");
+  const unmerged = () => git("ls-files", "-u").stdout.split("\n").filter(Boolean).map((l) => l.split("\t")[1]);
+  if (lit([...new Set(unmerged())].sort()) !== lit(["merge/notes.txt", "merge/third.txt", "merge/units.json"])) return fail(`the conflicts are ${lit(unmerged())}`);
+  await page.evaluate(`(() => {
+    window.__asked = [];
+    w3.window.showWarning = async (m) => { window.__asked.push(m); return /in conflict/.test(m) ? "Base" : /not resolved/.test(m) ? "Complete" : "Discard"; };
+  })()`);
+  await page.evaluate(`w3.workspace.refresh().then(() => w3.commands.execute("w3.scm.show"))`);
+  await page.evaluate(`w3.commands.execute("w3.scm.refresh")`);
+  const conflicts = () => page.evaluate(`document.querySelectorAll(".merge-conflict").length`);
+  const click = (n, cls) => page.evaluate(`document.querySelector('.merge-conflict[data-conflict="${n}"] .${cls}').click()`);
+  const resultText = () => page.evaluate(`document.querySelector(".merge-result .cm-content").textContent`);
+  const complete = async (path) => {
+    await page.evaluate(`document.querySelector(".merge-complete").click()`);
+    await until(`${path} staged`, () => !unmerged().includes(path), 15000).catch(() => fail(`Complete Merge left ${path} unmerged`));
+    await settled(page);
+  };
+
+  // The text file: two conflicts; Accept Both on the first, Accept Incoming on the second.
+  await page.evaluate(`w3.commands.execute("w3.scm.resolve", "merge/notes.txt")`);
+  await until("the merge editor", async () => (await conflicts()) === 2, 20000).catch(async () => fail(`the merge editor shows ${await conflicts()} conflicts for the text file, not 2`));
+  if (!/a0/.test(await resultText())) fail(`before any choice the Result doesn't hold the base: ${lit(await resultText())}`);
+  await click(0, "merge-both");
+  await click(1, "merge-theirs");
+  await until("the Result built from the choices", async () => /a-oursa-theirs/.test(await resultText()) && /b-theirs/.test(await resultText()), 10000).catch(async () => fail(`the Result is ${lit(await resultText())}`));
+  await complete("merge/notes.txt");
+  if (readFileSync(join(root, "merge/notes.txt"), "utf8") !== "top\na-ours\na-theirs\nmiddle\nmore\nmore\nb-theirs\nend\n") fail(`the text file holds ${lit(readFileSync(join(root, "merge/notes.txt"), "utf8"))}`);
+  if (git("diff", "--name-only", "--cached", "--", "merge/notes.txt").stdout.trim() === "" && git("status", "--porcelain", "--", "merge/notes.txt").stdout.startsWith("UU")) fail("the text file isn't staged");
+
+  // The JSON file: by entry, one conflict (unit 1's player); unit 2's fields, 4 and 5 merge on their own.
+  await page.evaluate(`w3.commands.execute("w3.scm.resolve", "merge/units.json")`);
+  await until("the merge editor for JSON", async () => (await conflicts()) === 1, 20000).catch(async () => fail(`the merge editor shows ${await conflicts()} conflicts for the JSON file, not 1 (entries not merged by id?)`));
+  if (!/merged by entry/.test(await page.evaluate(`document.querySelector(".merge-pane .diff-head").textContent`))) fail("the JSON file wasn't merged by entry");
+  await click(0, "merge-ours");
+  await until("the Result with Current", async () => /"editorId": 5/.test(await resultText()), 10000).catch(async () => fail(`the JSON Result is ${lit(await resultText())}`));
+  await complete("merge/units.json");
+  let out;
+  try { out = JSON.parse(readFileSync(join(root, "merge/units.json"), "utf8")); } catch (e) { return fail(`the merged JSON doesn't parse: ${e.message}`); }
+  const summary = out.units.map((u) => `${u.editorId}:${u.player}:${u.angle ?? ""}`).join(",");
+  if (summary !== "1:5:,2:9:1,5:0:,4:0:") fail(`the merged units are ${summary}`);
+
+  // Discarding the file that's still in conflict asks which version stays, and takes the base (control: nothing else asked).
+  await page.evaluate(`w3.commands.execute("w3.scm.discardAll")`);
+  await until("the conflict resolved by discarding", () => !unmerged().length, 20000).catch(() => fail("Discard on a conflicted file left it unmerged"));
+  await settled(page);
+  if (readFileSync(join(root, "merge/third.txt"), "utf8") !== "base\n") fail(`discarding with Base left ${lit(readFileSync(join(root, "merge/third.txt"), "utf8"))}`);
+  if (!(await page.evaluate(`window.__asked.some((m) => /in conflict/.test(m))`))) fail("discarding a conflicted file asked no question about the version");
+  } finally {
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
+/** Source Control's history and branches in a scratch repository of 260 tiny commits (made with git fast-import in the
+ *  project folder): the first page is 200, Load more adds the rest, the search finds by message, author and path (and says
+ *  "No matches."), and branches are renamed and deleted: the current one and an unmerged one only after a question. */
+async function sourceControlHistory(page, found) {
+  try {
+  const fail = (what) => found.push(`source control history: ${what}`);
+  const folder = join(work, "scm-history");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+  await mcpTool(page)("new_map", { name: "ScmHistory", width: 64, height: 64, folder });
+  const root = await page.evaluate(`w3.workspace.project().root`);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], { cwd: root, encoding: "utf8", env });
+  const branchNames = () => git("branch", "--format=%(refname:short)").stdout.split("\n").filter(Boolean).sort();
+  if (git("init", "-q", "-b", "main").status !== 0) return fail("git init failed");
+  // 260 commits, each changing hist.txt; #7 adds special/marker.txt, #123 says "needle", every 50th is by Bob.
+  const stream = [];
+  const data = (s) => `data ${Buffer.byteLength(s)}\n${s}\n`;
+  for (let i = 0; i < 260; i++) {
+    const who = i % 50 === 0 ? "Bob" : "Ann";
+    const at = `${who} <${who.toLowerCase()}@example.invalid> ${1700000000 + i} +0000`;
+    stream.push(`commit refs/heads/main\nauthor ${at}\ncommitter ${at}\n${data(i === 123 ? "the needle" : `tiny commit ${i}`)}M 644 inline hist.txt\n${data(`${i}\n`)}`);
+    if (i === 7) stream.push(`M 644 inline special/marker.txt\n${data("marker\n")}`);
+  }
+  const imported = spawnSync("git", ["fast-import", "--quiet"], { cwd: root, input: stream.join(""), encoding: "utf8", env });
+  if (imported.status !== 0) return fail(`fast-import: ${imported.stderr}`);
+  git("reset", "-q", "--hard");
+  const count = git("rev-list", "--count", "HEAD").stdout.trim();
+  if (count !== "260") return fail(`the scratch repository has ${count} commits, not 260`);
+  const rows = () => page.evaluate(`document.querySelectorAll(".scm-log-row").length`);
+  const hasMore = () => page.evaluate(`!!document.querySelector(".scm-log-more")`);
+  const search = async (text) => {
+    await page.evaluate(`(() => { const b = document.querySelector(".scm-log-search"); b.value = ${lit(text)}; b.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  };
+  const subjects = () => page.evaluate(`[...document.querySelectorAll(".scm-log-subject")].map((e) => e.textContent)`);
+  await page.evaluate(`w3.commands.execute("w3.scm.show")`);
+  await until("the first page", async () => (await rows()) === 200, 20000)
+    .catch(async () => fail(`the first page has ${await rows()} commits, not 200`));
+  if (!(await hasMore())) fail("no Load more after the first page of a 260 commit history");
+  await page.evaluate(`document.querySelector(".scm-log-more").click()`);
+  await until("all commits", async () => (await rows()) === 260, 20000)
+    .catch(async () => fail(`Load more: ${await rows()} commits, not 260`));
+  if (await hasMore()) fail("Load more is still there after the last commit");
+  if (new Set(await subjects()).size !== 260) fail("a commit is listed twice or not at all after Load more");
+  // The search: by message, by author, by path; none; and cleared it is the first page again.
+  await search("needle");
+  await until("the message search", async () => (await rows()) === 1, 10000).catch(async () => fail(`searching "needle" gives ${await rows()} rows`));
+  if ((await subjects())[0] !== "the needle") fail(`searching "needle" shows ${lit(await subjects())}`);
+  await search("author:Bob");
+  await until("the author search", async () => (await rows()) === 6, 10000).catch(async () => fail(`author:Bob gives ${await rows()} rows, not 6`));
+  await search("path:special/marker.txt");
+  await until("the path search", async () => (await rows()) === 1, 10000).catch(async () => fail(`path:special/marker.txt gives ${await rows()} rows`));
+  if ((await subjects())[0] !== "tiny commit 7") fail(`the path search shows ${lit(await subjects())}`);
+  await search("no such words anywhere");
+  await until("the empty search", async () => (await rows()) === 0 && (await page.evaluate(`document.querySelector(".scm-log-empty")?.textContent`)) === "No matches.", 10000)
+    .catch(async () => fail(`a search without a match shows ${await rows()} rows and ${lit(await page.evaluate(`document.querySelector(".scm-log-empty")?.textContent`))}`));
+  await search("");
+  await until("the cleared search", async () => (await rows()) === 200 && await hasMore(), 10000).catch(async () => fail(`the cleared search shows ${await rows()} rows`));
+
+  // Branches. The question dialogs and pickers are answered here.
+  await page.evaluate(`(() => {
+    window.__asked = [];
+    window.__answer = "Cancel";
+    window.__typed = undefined;
+    w3.window.showWarning = async (m) => { window.__asked.push(m); return window.__answer; };
+    w3.window.inputBox = async () => window.__typed;
+  })()`);
+  const run = (cmd, ...args) => page.evaluate(`w3.commands.execute(${lit(cmd)}, ...${lit(args)}).then(() => null, (e) => String(e && e.message || e))`);
+  const typed = (v) => page.evaluate(`window.__typed = ${lit(v)}`);
+  git("branch", "merged");
+  git("switch", "-q", "-c", "unmerged");
+  git("commit", "-q", "--allow-empty", "-m", "only here");
+  git("switch", "-q", "main");
+  const err1 = await run("w3.scm.deleteBranch", "main");
+  if (!/branch the project is on/.test(err1 ?? "") || !branchNames().includes("main")) fail(`deleting the current branch: ${err1}`);
+  const err2 = await run("w3.scm.deleteBranch", "--delete");
+  if (!err2) fail("a branch called --delete was taken");
+  await run("w3.scm.deleteBranch", "merged");
+  if (branchNames().includes("merged")) fail("a merged branch wasn't deleted");
+  if ((await page.evaluate(`window.__asked.length`)) !== 0) fail("deleting a merged branch asked a question");
+  await run("w3.scm.deleteBranch", "unmerged");
+  if (!branchNames().includes("unmerged") || (await page.evaluate(`window.__asked.length`)) !== 1) fail(`an unmerged branch: ${lit(branchNames())}, asked ${await page.evaluate(`window.__asked.length`)} (Cancel keeps it)`);
+  await page.evaluate(`window.__answer = "Delete Branch"`);
+  await run("w3.scm.deleteBranch", "unmerged");
+  if (branchNames().includes("unmerged")) fail("an unmerged branch wasn't deleted after the question was answered Delete Branch");
+  // Rename: refused names change nothing; the current branch and another one are renamed.
+  git("branch", "side");
+  for (const bad of ["--delete", "a b", "x..y", "a; rm -rf"]) {
+    await typed(bad);
+    const e = await run("w3.scm.renameBranch", "side");
+    if (!e || lit(branchNames()) !== lit(["main", "side"])) fail(`renaming to ${lit(bad)}: ${e}, branches ${lit(branchNames())}`);
+  }
+  await typed("main");
+  if ((await run("w3.scm.renameBranch", "side")) === null) fail("renaming onto an existing branch was taken");
+  await typed("topic/one");
+  const e3 = await run("w3.scm.renameBranch", "side");
+  if (e3 || !branchNames().includes("topic/one") || branchNames().includes("side")) fail(`renaming another branch: ${e3}, ${lit(branchNames())}`);
+  await typed("trunk");
+  const e4 = await run("w3.scm.renameBranch", "main");
+  if (e4 || git("branch", "--show-current").stdout.trim() !== "trunk") fail(`renaming the current branch: ${e4}, now ${git("branch", "--show-current").stdout.trim()}`);
+  await until("the status bar to show the new name", () => page.evaluate(`document.body.textContent.includes("⎇ trunk")`), 10000)
+    .catch(() => fail("the status bar doesn't show the renamed current branch"));
+
+  // The history's Revert Commit and Take This Version (the questions are answered by __answer, as above).
+  git("config", "user.name", "Smoke");
+  git("config", "user.email", "smoke@example.invalid");
+  const histFile = join(root, "hist.txt");
+  const commits = () => git("rev-list", "--count", "HEAD").stdout.trim();
+  const toasts = () => page.evaluate(`[...document.querySelectorAll(".notification, .toast")].map((e) => e.textContent).join(" | ")`);
+  const clearToasts = () => page.evaluate(`document.querySelectorAll(".notification, .toast").forEach((e) => e.remove())`);
+  const openRow = async (subject) => {
+    await until(`the commit ${subject} listed`, async () => (await subjects())[0] === subject, 10000);
+    // A commit that is open already stays open (a click would fold it).
+    await page.evaluate(`(() => { const r = document.querySelector(".scm-log-row"); if (!r.querySelector(".scm-log-revert")) r.click(); })()`);
+    await until(`the files of ${subject}`, () => page.evaluate(`!!document.querySelector(".scm-log-file") && !!document.querySelector(".scm-log-revert")`), 10000);
+  };
+  const was = commits();
+  await search("needle");
+  await openRow("the needle");
+  // Cancel: nothing happens (control).
+  await page.evaluate(`(() => { window.__asked = []; window.__answer = "Cancel"; document.querySelector(".scm-log-take").click(); })()`);
+  await until("the Take This Version question", () => page.evaluate(`window.__asked.length === 1`), 10000).catch(() => fail("Take This Version asked nothing"));
+  await settled(page);
+  if (readFileSync(histFile, "utf8") !== "259\n") fail("Take This Version answered Cancel changed the file");
+  // Taken: the working copy holds the old version, as a change; no commit is made.
+  await page.evaluate(`(() => { window.__answer = "Take This Version"; document.querySelector(".scm-log-take").click(); })()`);
+  await until("the old version of hist.txt", () => readFileSync(histFile, "utf8") === "123\n", 15000).catch(async () => fail(`Take This Version left hist.txt as ${lit(readFileSync(histFile, "utf8"))}; ${await toasts()}`));
+  if (git("status", "--porcelain", "--", "hist.txt").stdout !== " M hist.txt\n" || commits() !== was) fail(`after Take This Version git says ${lit(git("status", "--porcelain", "--", "hist.txt").stdout)}, ${commits()} commits`);
+  git("checkout", "-q", "--", "hist.txt");
+  await settled(page);
+  // A commit later ones built on: not reverted, said, nothing changed and no revert left half done.
+  await clearToasts();
+  await search("needle");
+  await openRow("the needle");
+  await page.evaluate(`(() => { window.__answer = "Revert"; document.querySelector(".scm-log-revert").click(); })()`);
+  await until("the refusal", async () => /can't be reverted by itself/.test(await toasts()), 15000).catch(async () => fail(`reverting a commit that later ones changed says ${lit(await toasts())}`));
+  await settled(page);
+  if (commits() !== was || readFileSync(histFile, "utf8") !== "259\n" || git("status", "--porcelain", "--", "hist.txt").stdout !== "" || git("rev-parse", "-q", "--verify", "REVERT_HEAD").status === 0) fail("the refused revert left something changed");
+  await clearToasts();
+  // The last commit: reverted in a new commit.
+  await search("");
+  await openRow("tiny commit 259");
+  await page.evaluate(`document.querySelector(".scm-log-revert").click()`);
+  await until("the revert's commit", () => commits() === String(Number(was) + 1), 15000).catch(async () => fail(`Revert Commit made no commit: ${await toasts()}`));
+  if (readFileSync(histFile, "utf8") !== "258\n") fail(`after the revert hist.txt holds ${lit(readFileSync(histFile, "utf8"))}`);
+  await until("the revert in the history", async () => /^Revert "tiny commit 259"/.test((await subjects())[0] ?? ""), 10000).catch(async () => fail(`the history's first commit is ${lit((await subjects())[0])} after the revert`));
+  await clearToasts();
+
+  // Merge Branch runs Check Trigger Tree when the merge changed map/triggers/, and only then.
+  const trigDir = join(root, "map", "triggers");
+  const trigFile = existsSync(trigDir) ? ["header.j", ...readdirSync(trigDir)].map((n) => join(trigDir, n)).find((f) => existsSync(f) && statSync(f).isFile()) : undefined;
+  if (!trigFile) fail("the new map has no file in map/triggers/ to merge a change of");
+  else {
+    const here = git("branch", "--show-current").stdout.trim();
+    const mergeIn = async (branch) => {
+      await clearToasts();
+      await page.evaluate(`(() => { w3.window.quickPick = async (items) => items.find((i) => i.value === ${lit(branch)}); })()`);
+      const e = await run("w3.scm.merge");
+      if (e) fail(`merging ${branch}: ${e}`);
+      await settled(page);
+      return toasts();
+    };
+    git("add", "--", "map/triggers");
+    git("commit", "-q", "-m", "the trigger tree");
+    // A branch that changes another file only (control): merged, nothing said about the trigger tree.
+    git("switch", "-q", "-c", "plain");
+    writeFileSync(histFile, "plain\n");
+    git("commit", "-q", "-am", "plain");
+    git("switch", "-q", here);
+    const plain = await mergeIn("plain");
+    if (!/Merged plain/.test(plain) || /trigger tree/.test(plain)) fail(`merging a branch that left map/triggers/ alone says ${lit(plain)}`);
+    // A branch that leaves a conflict's markers in a trigger file: the merge says what the check found.
+    const trigWas = readFileSync(trigFile, "utf8");
+    git("switch", "-q", "-c", "marked");
+    writeFileSync(trigFile, `<<<<<<< ours\n${trigWas}\n=======\n>>>>>>> theirs\n`);
+    git("commit", "-q", "-am", "markers");
+    git("switch", "-q", here);
+    await page.evaluate(`window.__asked = []`);
+    await mergeIn("marked");
+    // Said as a warning: those are answered (and kept) by the stand-in above.
+    const marked = (await page.evaluate(`window.__asked`)).join(" | ");
+    if (!/Check Trigger Tree found \d+ problem/.test(marked)) fail(`merging a branch that broke a trigger file says ${lit(marked)}, not what Check Trigger Tree found`);
+    await until("the Problems view on the finding", () => page.evaluate(`document.body.textContent.includes("unresolved merge conflict")`), 15000).catch(() => fail("the Problems view doesn't show the trigger tree's finding after the merge"));
+    writeFileSync(trigFile, trigWas);
+    git("commit", "-q", "-am", "markers out");
+    await clearToasts();
+  }
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
+/** The Checkpoints view (w3.checkpoints.list) on a real project: two checkpoints with a file changed and one added
+ *  between them are listed, newest first, with their size and what changed since the one before; Compare with the
+ *  project now (a third change since) lists the files that differ and a click on one opens its diff (the checkpoint's
+ *  file against the working copy); Restore of the older one puts the files back, and removes the added one.
+ *  Controls: the oldest says "first checkpoint", an unchanged file isn't in the comparison. */
+async function checkpointsView(page, found) {
+  const fail = (what) => found.push(`checkpoints view: ${what}`);
+  let k;
+  try {
+    k = await heightKit(page, "CheckpointsView");
+    const { root } = k;
+    const file = (name) => join(root, "map", name);
+    const make = async () => {
+      await page.evaluate(`w3.workspace.refresh()`);
+      const said = await page.evaluate(`w3.commands.execute("w3.checkpoints.create", { quiet: true }).then(() => null, (e) => String(e?.message ?? e))`);
+      if (said) throw new Error(`the checkpoint failed: ${said}`);
+    };
+    await page.evaluate(`w3.editors.closeAll()`);
+    await k.save();
+    writeFileSync(file("cpa.txt"), "one\n");
+    // What a packed map can't hold: a notes file, kept beside the checkpoint (a pathing override is checked below, in a flat project).
+    mkdirSync(join(root, ".w3proj", "notes"), { recursive: true });
+    writeFileSync(join(root, ".w3proj", "notes", "cp.txt"), "one");
+    await make();
+    await sleep(1100); // checkpoint names go by the second
+    writeFileSync(file("cpa.txt"), "two\n");
+    writeFileSync(file("cpb.txt"), "added\n");
+    await make();
+    writeFileSync(file("cpa.txt"), "three\n");
+    await page.evaluate(`w3.workspace.refresh()`);
+    await page.evaluate(`w3.commands.execute("w3.checkpoints.show")`);
+    const rows = `[...document.querySelectorAll(".scm-log-row")].filter((r) => r.querySelector("button[title^='Compare']"))`;
+    const texts = () => page.evaluate(`${rows}.map((r) => r.textContent)`);
+    await until("two checkpoints listed", async () => (await texts()).length === 2, 20000)
+      .catch(async () => fail(`the list has ${JSON.stringify(await texts())}`));
+    if ((await texts()).length !== 2) return;
+    // What changed since the one before (an unpack of each, in the background).
+    await until("the changes of the newest", async () => /1 changed, 1 added/.test((await texts())[0] ?? ""), 60000)
+      .catch(async () => fail(`the newest checkpoint's row says ${JSON.stringify(await texts())}, not "1 changed, 1 added"`));
+    if (!/first checkpoint/.test((await texts())[1] ?? "")) fail(`the oldest checkpoint's row says ${JSON.stringify(await texts())}`);
+    if (!/\d\s?(B|KB|MB)/.test((await texts())[0] ?? "")) fail(`no size in the row: ${JSON.stringify(await texts())}`);
+    // Compare the newest with the project now: only cpa.txt differs (two -> three); cpb.txt and the rest are the same.
+    await page.evaluate(`${rows}[0].querySelector("button[title^='Compare']").click()`);
+    const files = () => page.evaluate(`[...document.querySelectorAll(".cp-compare .scm-log-file")].map((r) => r.textContent)`);
+    await until("the comparison", async () => (await files()).length > 0, 60000).catch(() => {});
+    const listed = await files();
+    if (listed.length !== 1 || !/^Mmap\/cpa\.txt$/.test(listed[0] ?? "")) fail(`Compare lists ${JSON.stringify(listed)}, not only cpa.txt`);
+    await page.evaluate(`document.querySelector(".cp-compare .scm-log-file").click()`);
+    await until("the diff", () => page.evaluate(`w3.editors.activePath()?.startsWith("w3:diff:@dir=") && !!document.querySelector(".diff-pane .cm-mergeView")`), 20000)
+      .catch(async () => fail(`the click opened ${await page.evaluate(`w3.editors.activePath()`)}`));
+    const diff = await page.evaluate(`document.querySelector(".diff-pane")?.textContent ?? ""`);
+    if (!/two/.test(diff) || !/three/.test(diff) || !/checkpoint/.test(diff)) fail(`the diff shows ${JSON.stringify(diff.slice(0, 200))}, not two against three`);
+    await page.evaluate(`w3.editors.closeAll()`);
+    // Restore the oldest: cpa.txt as it was, cpb.txt gone. The question is answered "Restore".
+    await page.evaluate(`w3.window.showWarning = async () => "Restore"`);
+    writeFileSync(join(root, ".w3proj", "notes", "later.txt"), "later");
+    writeFileSync(join(root, ".w3proj", "notes", "cp.txt"), "changed");
+    await page.evaluate(`${rows}[1].querySelector("button[title^='Restore']").click()`);
+    await until("the files restored", () => Promise.resolve(existsSync(file("cpa.txt")) && readFileSync(file("cpa.txt"), "utf8") === "one\n" && !existsSync(file("cpb.txt"))), 60000)
+      .catch(() => fail(`after Restore cpa.txt is ${existsSync(file("cpa.txt")) ? JSON.stringify(readFileSync(file("cpa.txt"), "utf8")) : "missing"} and cpb.txt ${existsSync(file("cpb.txt")) ? "is still there" : "is gone"}`));
+    // A notes file changed after the checkpoint is back as it was, and one made after it is gone.
+    await until("the formats restored", () => Promise.resolve(!existsSync(join(root, ".w3proj", "notes", "later.txt")) && readFileSync(join(root, ".w3proj", "notes", "cp.txt"), "utf8") === "one"), 60000)
+      .catch(() => fail(`after Restore notes/cp.txt is ${JSON.stringify(readFileSync(join(root, ".w3proj", "notes", "cp.txt"), "utf8"))} and notes/later.txt ${existsSync(join(root, ".w3proj", "notes", "later.txt")) ? "is still there" : "is gone"}`));
+    await settled(page);
+    // What was there is a checkpoint of its own now (three in all).
+    await until("the checkpoint made before the restore", async () => (await texts()).length === 3, 20000)
+      .catch(async () => fail(`after the restore the list has ${JSON.stringify(await texts())}`));
+    // A flat project: its pathing override (.w3proj/pathing.json) changed after a checkpoint is back as it was, an
+    // unnamed/ file with it, and a file made after the checkpoint is gone. The checkpoint holds them beside its pack.
+    const flat = join(work, "checkpoint-flat");
+    rmSync(flat, { recursive: true, force: true });
+    cpSync(FIXTURE, flat, { recursive: true });
+    mkdirSync(join(flat, ".w3proj"), { recursive: true });
+    mkdirSync(join(flat, "unnamed"), { recursive: true });
+    writeFileSync(join(flat, ".w3proj", "pathing.json"), "override A");
+    writeFileSync(join(flat, "unnamed", "u.bin"), "unnamed A");
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`w3.workspace.open(${lit(flat)}).then(() => null, (e) => String(e?.message ?? e))`);
+    await page.evaluate(`w3.workspace.filesReady().then(() => null, (e) => String(e))`);
+    const made = await page.evaluate(`w3.commands.execute("w3.checkpoints.create", { quiet: true }).then(() => null, (e) => String(e?.message ?? e))`);
+    if (made) return fail(`the flat project's checkpoint failed: ${made}`);
+    const newest = await page.evaluate(`w3.commands.execute("w3.checkpoints.newest")`);
+    if (!newest) return fail("the flat project got no checkpoint");
+    const beside = readdirSync(`${newest}.extra`, { recursive: true }).map(String).sort().join();
+    if (!/\.complete/.test(beside) || !/pathing\.json/.test(beside) || !/u\.bin/.test(beside)) fail(`the checkpoint keeps ${beside} beside its pack`);
+    writeFileSync(join(flat, ".w3proj", "pathing.json"), "override B, made after the checkpoint");
+    writeFileSync(join(flat, ".w3proj", "later.json"), "later");
+    rmSync(join(flat, "unnamed", "u.bin"));
+    await page.evaluate(`w3.commands.execute("w3.checkpoints.restore", ${lit(basename(newest))}).then(() => null, (e) => String(e?.message ?? e))`);
+    const text = (f) => (existsSync(f) ? readFileSync(f, "utf8") : null);
+    await until("the override restored", () => Promise.resolve(text(join(flat, ".w3proj", "pathing.json")) === "override A"), 30000)
+      .catch(() => fail(`after Restore the pathing override is ${lit(text(join(flat, ".w3proj", "pathing.json")))}, not override A`));
+    if (text(join(flat, "unnamed", "u.bin")) !== "unnamed A") fail("the unnamed/ file isn't back");
+    if (existsSync(join(flat, ".w3proj", "later.json"))) fail("a file made after the checkpoint is still in .w3proj/");
+  } finally {
+    await restoreWindow(page);
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await k?.reset().catch(() => {});
+  }
+}
+
+export { checkpointsView, sourceControlHistory, sourceControlMerge };

@@ -1,7 +1,8 @@
 // Checks the tooling scripts the commit gate never runs: every app/scripts/**/*.mjs, tests/*.mjs and scripts/*.mjs loads
 // (`node --check`), and app-smoke.mjs's two lists of checks, the `--only=<check>` map and the full run, name the same
-// checks. Both lists are kept by hand and drifted in merges; a merge once broke app-smoke.mjs's syntax and the commit
-// tier passed. Part of `npm run check`.
+// checks (declared in app-smoke.mjs or the check modules it imports, app/scripts/smoke/*.mjs). Both lists are kept by
+// hand and drifted in merges; a merge once broke app-smoke.mjs's syntax and the commit tier passed. Part of
+// `npm run check`.
 //
 //   node scripts/check-scripts.mjs
 
@@ -79,26 +80,30 @@ function topLevel(text) {
 /**
  * app-smoke.mjs's checks: the names in its `--only` map (`const onlyChecks = { a, b: (p, f) => b(p, f, x) };`), the
  * checks of its full run (the list `const CHECKS = [ [a, "a's name"], [b, "b's name", "project"] ];`, null when it isn't
- * found), and the functions it declares.
+ * found), and the functions it and its check modules (`modules`: name -> text, app/scripts/smoke/*.mjs) declare.
  */
-export function smokeChecks(source) {
+export function smokeChecks(source, modules = {}) {
   const map = /const onlyChecks = \{([\s\S]*?)\};/.exec(source);
   if (!map) return null;
   const only = topLevel(map[1]).map((p) => /^(\w+)/.exec(p)?.[1]).filter(Boolean);
   // \r?: a Windows checkout has the file with CRLF line ends (CI's windows job).
   const list = /^const CHECKS = \[\r?\n([\s\S]*?)\r?\n\];/m.exec(source);
   const run = list ? [...list[1].matchAll(/^\s*\[(\w+),/gm)].map((m) => m[1]) : null;
-  const declared = new Set([...source.matchAll(/^(?:async )?function (\w+)\s*\(/gm)].map((m) => m[1]));
+  const functions = (text) => [...text.matchAll(/^(?:async )?function (\w+)\s*\(/gm)].map((m) => m[1]);
+  const own = new Set(functions(source));
+  const declared = new Set([...own, ...Object.values(modules).flatMap(functions)]);
+  // What app-smoke.mjs imports from its check modules (`import { a, b } from "./smoke/x.mjs";`, on one line or more).
+  const imported = new Set([...source.matchAll(/^import \{([^}]*)\} from "\.\/smoke\/[^"]+";/gm)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean)));
   // Two names on one line of the map (`a, b,`): it's kept one per line so parallel branches don't conflict on it.
   const crowded = map[1].split("\n").filter((l) => /^\s*\w+\s*,\s*\w+/.test(l)).map((l) => l.trim());
-  return { only, run, declared, crowded };
+  return { only, run, declared, own, imported, crowded };
 }
 
-/** Where app-smoke.mjs's `--only` map and its full run disagree, as messages. */
-export function smokeListProblems(source) {
-  const checks = smokeChecks(source);
+/** Where app-smoke.mjs's `--only` map and its full run disagree, as messages. `modules`: its check modules (name -> text). */
+export function smokeListProblems(source, modules = {}) {
+  const checks = smokeChecks(source, modules);
   if (!checks) return ["app-smoke.mjs: its --only map (`const onlyChecks = { … };`) wasn't found; update check-scripts.mjs with it"];
-  const { only, run, declared, crowded } = checks;
+  const { only, run, declared, own, imported, crowded } = checks;
   if (!run) return ["app-smoke.mjs: its full run's list (`const CHECKS = [ … ];`) wasn't found; update check-scripts.mjs with it"];
   const problems = [];
   const ranTwice = run.filter((n, i) => run.indexOf(n) !== i);
@@ -115,7 +120,17 @@ export function smokeListProblems(source) {
   if (notRun.length) problems.push(`app-smoke.mjs: the --only map names checks the full run doesn't call: ${notRun.join(", ")}`);
   const unknown = [...new Set([...only, ...run])].filter((n) => !declared.has(n));
   if (unknown.length) problems.push(`app-smoke.mjs: checks named but not declared as functions: ${unknown.join(", ")}`);
+  // Declared in a check module but not imported: the run would stop at the name (a ReferenceError), not at this check.
+  const notImported = [...new Set([...only, ...run])].filter((n) => declared.has(n) && !own.has(n) && !imported.has(n));
+  if (notImported.length) problems.push(`app-smoke.mjs: checks of smoke/*.mjs it doesn't import: ${notImported.join(", ")}`);
   return problems;
+}
+
+/** app-smoke.mjs's check modules, app/scripts/smoke/*.mjs: path from the repository -> text. */
+export function smokeModules(repo) {
+  const dir = join(repo, "app", "scripts", "smoke");
+  if (!existsSync(dir)) return {};
+  return Object.fromEntries(readdirSync(dir).filter((f) => f.endsWith(".mjs")).sort().map((f) => [`app/scripts/smoke/${f}`, readFileSync(join(dir, f), "utf8")]));
 }
 
 /** The files the unpack no longer writes: a map's triggers are map/triggers/ (the flat war3map.wtg.json and war3map.wct.txt are gone). */
@@ -179,9 +194,10 @@ export function blankNonCode(source) {
  * Calls of `run(` in a top-level function of app-smoke.mjs where `run` isn't declared inside that function (its own
  * parameters, a `const run =`, a `function run`): there it is the module's `async function run()`, which starts a whole
  * smoke run inside the current one and leaks an app and Xvfb. A deliberate call of that one carries `// top-level run`
- * on its line. Calls at the module's top level are the program's own.
+ * on its line. Calls at the module's top level are the program's own. The check modules (smoke/*.mjs) import that run
+ * too: `name` is the file the messages name.
  */
-export function smokeRunProblems(source) {
+export function smokeRunProblems(source, name = "app-smoke.mjs") {
   const code = blankNonCode(source);
   const lines = source.split("\n");
   const lineOf = (at) => code.slice(0, at).split("\n").length;
@@ -208,7 +224,7 @@ export function smokeRunProblems(source) {
     for (const call of body.matchAll(/(?<![\w$.])run\(/g)) {
       const line = lineOf(open + call.index);
       if (/\/\/\s*top-level run/.test(lines[line - 1])) continue;
-      problems.push(`app-smoke.mjs:${line}: ${head[1]}() calls run( but declares no run: that is the top-level run(), which starts a whole smoke run (declare a local run, or mark a deliberate call with "// top-level run")`);
+      problems.push(`${name}:${line}: ${head[1]}() calls run( but declares no run: that is the top-level run(), which starts a whole smoke run (declare a local run, or mark a deliberate call with "// top-level run")`);
     }
   }
   return problems;
@@ -228,7 +244,9 @@ export async function checkScripts(repo) {
   const problems = (await syntaxProblems(files)).map((p) => `${relative(repo, p.file).split("\\").join("/")} doesn't load:\n    ${p.message.split("\n").join("\n    ")}`);
   const smoke = join(repo, "app", "scripts", "app-smoke.mjs");
   const smokeSource = readFileSync(smoke, "utf8");
-  problems.push(...smokeListProblems(smokeSource), ...smokeRunProblems(smokeSource));
+  const modules = smokeModules(repo);
+  problems.push(...smokeListProblems(smokeSource, modules), ...smokeRunProblems(smokeSource));
+  for (const [path, text] of Object.entries(modules)) problems.push(...smokeRunProblems(text, path.replace(/^app\/scripts\//, "")));
   const specs = join(repo, "tests", "fixtures", "we-specs");
   problems.push(...generatorProblems(Object.fromEntries(readdirSync(specs).filter((f) => /^make-.*\.mjs$/.test(f)).map((f) => [`tests/fixtures/we-specs/${f}`, readFileSync(join(specs, f), "utf8")]))));
   problems.push(...readmeProblems(repo));

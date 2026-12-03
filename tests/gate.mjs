@@ -59,7 +59,7 @@ import { fileURLToPath } from "node:url";
 import { Locks, schedule } from "./gate-scheduler.mjs";
 import { assertInTable, checkFloors, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, gamePrefixBusy, installSignalHandlers, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "./gate-lib.mjs";
 import { completedState, CORPUS_STEPS, diffSince, fullDue, nextState, plan as planBatch, readState, smokeChoice, writeState } from "./gate-diff.mjs";
-import { pickInCheckout, smokeLinesSince, uncoveredSmokeLines } from "../app/scripts/smoke-pick.mjs";
+import { isSmokeFile, pickInCheckout, smokeLinesSince, uncoveredSmokeLines } from "../app/scripts/smoke-pick.mjs";
 import { splitParts } from "../app/scripts/smoke-parts.mjs";
 import { wineserverReport } from "./wineservers.mjs";
 import { gamePath } from "./gamepath.mjs";
@@ -363,10 +363,10 @@ function selectBatch() {
   let smoke = { mode: p.smoke, checks: [], why: p.smokeFullWhy };
   let total = 0;
   if (p.smoke === "pick") {
-    const lines = diff.files.includes("app/scripts/app-smoke.mjs") ? smokeLinesSince(diff.mergeBase) : [];
+    const lines = diff.files.some(isSmokeFile) ? smokeLinesSince(diff.mergeBase) : {};
     const picked = pickInCheckout(diff.files, lines);
     total = picked.all.length;
-    const outside = uncoveredSmokeLines(picked.smoke, lines).slice(0, 3).map((l) => `app-smoke.mjs line ${l} is in no check`);
+    const outside = uncoveredSmokeLines(picked.smoke, lines).slice(0, 3).map((l) => `${l.file.replace(/^app\/scripts\//, "")} line ${l.line} is in no check`);
     smoke = smokeChoice(p, picked, outside);
   }
   const skipped = {};

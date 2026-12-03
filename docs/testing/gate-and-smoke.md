@@ -56,7 +56,7 @@ lot gets its new estimate in `tests/gate.mjs`.
 **The real-app smoke test runs as several apps at once** in the corpus tier, on one build: `app-smoke.mjs --build-only`
 builds the app (the gate's step `appbuild`), then `--part=1/3 --no-build` runs the project checks and the first third
 of the full run's checks, `--part=2/3 --no-build` the second and `--part=3/3 --no-build` the last. The checks are one
-list (`CHECKS` in app-smoke.mjs), each makes what it needs (a new map, mostly) and runs alone too (`--only`), so the
+list (`CHECKS` in app-smoke.mjs; the checks' code is in `app/scripts/smoke/<area>.mjs`), each makes what it needs (a new map, mostly) and runs alone too (`--only`), so the
 list can be cut anywhere: `--part=<k>/<n>` takes any n up to 16, and `app/scripts/smoke-parts.mjs` cuts the list, in
 its order, into n runs that take about as long, by the seconds in `app/scripts/app-smoke-times.json` (a check it
 doesn't know counts as 15 s, so a new check needs no entry). When the parts' times in the gate's summary drift apart,

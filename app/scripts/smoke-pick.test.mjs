@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkNames, checkTexts, extensionNames, pickChecks, topFunctions } from "./smoke-pick.mjs";
+import { checkNames, checkTexts, extensionNames, isSmokeFile, pickChecks, topFunctions, uncoveredSmokeLines } from "./smoke-pick.mjs";
 
 // A made-up app-smoke.mjs: two checks, a helper one of them calls, the --only map.
 const SMOKE = [
@@ -35,4 +35,35 @@ test("a change leads to the checks that say what the changed code serves", () =>
   assert.deepEqual(pickChecks({ changed: ["app/scripts/app-smoke.mjs"], sources, manifests, smoke: SMOKE, smokeLines: [2] }).checks, ["rampCheck"]);
   // Rust: broad, no guess.
   assert.deepEqual(pickChecks({ changed: ["crates/mpq/src/write.rs"], sources, manifests, smoke: SMOKE }).broad.length, 1);
+});
+
+// The same split as the real one: the runner, the --only map and a shared helper in app-smoke.mjs, the checks in a check module.
+const SPLIT = {
+  "app/scripts/app-smoke.mjs": [
+    "import { otherCheck, rampCheck } from \"./smoke/ramp.mjs\";",
+    "async function helper(page) {", "  await tool(\"set_ramp\");", "}",
+    "async function run() {", "      const onlyChecks = {", "        otherCheck,", "        rampCheck,", "      };", "}",
+  ].join("\n"),
+  "app/scripts/smoke/ramp.mjs": [
+    "// The ramp's checks.", "import { helper } from \"../app-smoke.mjs\";", "",
+    "const RAMPS = 3;", "async function rampCheck(page, found) {", "  await helper(page);", "}",
+    "async function otherCheck(page, found) {", "  await tool(\"list_problems\");", "}", "",
+    "export { otherCheck, rampCheck };",
+  ].join("\n"),
+};
+
+test("the checks of a check module: picked by its changed lines; its imports and exports touch no check, its constants all", () => {
+  assert.deepEqual(checkNames(SPLIT), ["otherCheck", "rampCheck"]);
+  assert.deepEqual(checkTexts(SPLIT).get("rampCheck").helpers, ["helper"]);
+  const pick = (smokeLines) => pickChecks({ changed: Object.keys(smokeLines), sources: {}, manifests: {}, smoke: SPLIT, smokeLines }).checks;
+  assert.deepEqual(pick({ "app/scripts/smoke/ramp.mjs": [9] }), ["otherCheck"]);
+  // The shared helper in app-smoke.mjs changed: the module's check that calls it (control: same line numbers, other file).
+  assert.deepEqual(pick({ "app/scripts/app-smoke.mjs": [3] }), ["rampCheck"]);
+  assert.deepEqual(pick({ "app/scripts/smoke/ramp.mjs": [3] }), []);
+  // Not in any check: the module's constant (every check then); not its comment, import or export lines.
+  const module = "app/scripts/smoke/ramp.mjs";
+  assert.deepEqual(uncoveredSmokeLines(SPLIT, { [module]: [1, 2, 4, 6, 12] }), [{ file: module, line: 4 }]);
+  assert.deepEqual(uncoveredSmokeLines(SPLIT, { "app/scripts/app-smoke.mjs": [1, 6] }).map((x) => x.line), [1, 6]);
+  assert.equal(isSmokeFile(module), true);
+  assert.equal(isSmokeFile("app/scripts/smoke-pick.mjs"), false);
 });

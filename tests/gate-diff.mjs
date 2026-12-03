@@ -39,7 +39,8 @@ export const CORPUS_EXEMPT = [
 
 /**
  * Paths that make the app smoke test run whole: what every check stands on, or what the picking can't see.
- * (app/src is picked by smoke-pick.mjs, except for the rows here; app-smoke.mjs by its changed lines.)
+ * (app/src is picked by smoke-pick.mjs, except for the rows here; app-smoke.mjs and its check modules, smoke/*.mjs, by
+ * their changed lines.)
  */
 export const SMOKE_FULL_RULES = [
   { re: /^(crates\/|app\/src-tauri\/|Cargo\.(toml|lock)|rust-toolchain|\.cargo\/)/, why: "Rust code or Cargo files" },
@@ -62,6 +63,8 @@ export const IGNORE_RULES = [
 ];
 
 const SMOKE = "app/scripts/app-smoke.mjs";
+/** app-smoke.mjs's check modules: picked by their changed lines like app-smoke.mjs itself. */
+export const SMOKE_MODULE = /^app\/scripts\/smoke\/[^/]+\.mjs$/;
 
 /** The first rule of `rules` (with `re`) that `path` matches, or null. */
 const hit = (rules, path) => rules.find((r) => r.re.test(path)) ?? null;
@@ -70,7 +73,7 @@ const hit = (rules, path) => rules.find((r) => r.re.test(path)) ?? null;
  * What the changed paths ask for. Returns
  *   corpus: [{ file, why }]        the files that make the corpus steps run
  *   smokeFull: [{ file, why }]     the files that make the app smoke test run whole
- *   smokePick: [file]              app/src files and app-smoke.mjs: smoke-pick.mjs decides
+ *   smokePick: [file]              app/src files, app-smoke.mjs and smoke/*.mjs: smoke-pick.mjs decides
  */
 export function classify(changed) {
   const corpus = [], smokeFull = [], smokePick = [];
@@ -79,7 +82,7 @@ export function classify(changed) {
     if (c) corpus.push({ file, why: c.why });
     const f = /^tests\/fixtures\/we-(specs|compare)\//.test(file) ? null : hit(SMOKE_FULL_RULES, file);
     if (f) { smokeFull.push({ file, why: f.why }); continue; }
-    if (file === SMOKE || (file.startsWith("app/src/") && !/\.test\.tsx?$/.test(file))) { smokePick.push(file); continue; }
+    if (file === SMOKE || SMOKE_MODULE.test(file) || (file.startsWith("app/src/") && !/\.test\.tsx?$/.test(file))) { smokePick.push(file); continue; }
     if (IGNORE_RULES.some((re) => re.test(file)) || c) continue;
     if (/\.(ts|tsx)$/.test(file) && file.startsWith("app/")) continue; // a test or tooling file inside app/ that no row names
     smokeFull.push({ file, why: "a path no rule knows" });

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { classify, completedState, diffSince, fullDue, nextState, plan, readState, smokeChoice, writeState, FULL_EVERY_RUNS } from "../../tests/gate-diff.mjs";
+import { classify, completedState, diffSince, fullDue, nextState, plan, readState, smokeChoice, writeState, FULL_EVERY_RUNS, SMOKE_MODULE } from "../../tests/gate-diff.mjs";
 
 const found = (...files) => ({ found: true, base: "dev", mergeBase: "abc", files });
 const fresh = { at: new Date().toISOString(), sinceFull: 0 };
@@ -30,9 +30,12 @@ test("docs, tests and other scripts select nothing; unknown paths run the whole 
   assert.equal(plan({ diff: found("app/scripts/webdriver.mjs") }).smoke, "full");
   assert.equal(plan({ diff: found("app/src/styles.css") }).smoke, "full");
   assert.equal(classify(["app/scripts/app-smoke.mjs"]).smokePick.length, 1);
+  // Its check modules are picked by their changed lines too; a file deeper down is no check module.
+  assert.deepEqual(classify(["app/scripts/smoke/terrain.mjs"]), { corpus: [], smokeFull: [], smokePick: ["app/scripts/smoke/terrain.mjs"] });
+  assert.equal(classify(["app/scripts/smoke/x/y.mjs"]).smokeFull.length, 1);
 });
 
-test("every module app-smoke.mjs loads, itself or through another, makes the smoke run whole", () => {
+test("every module app-smoke.mjs loads, itself or through another, makes the smoke run whole (its check modules: picked)", () => {
   // The tests run bundled elsewhere: the checkout is found from where the run started, walking up.
   let repo = process.cwd();
   while (!existsSync(join(repo, "app", "scripts", "app-smoke.mjs")) && dirname(repo) !== repo) repo = dirname(repo);
@@ -47,7 +50,11 @@ test("every module app-smoke.mjs loads, itself or through another, makes the smo
   visit(join(repo, "app", "scripts", "app-smoke.mjs"));
   const modules = [...seen].map((f) => relative(repo, f).replaceAll("\\", "/")).filter((f) => f !== "app/scripts/app-smoke.mjs");
   assert.ok(modules.includes("app/scripts/cdp.mjs") && modules.includes("tests/gate-lib.mjs"), `the imports weren't found: ${modules}`);
-  assert.deepEqual(modules.filter((f) => classify([f]).smokeFull.length === 0), []);
+  // The check modules (smoke/*.mjs) are smoke-pick's to judge, line by line, like app-smoke.mjs; all the rest runs it whole.
+  const checkModules = modules.filter((f) => SMOKE_MODULE.test(f));
+  assert.ok(checkModules.length >= 5, `the check modules weren't followed: ${modules}`);
+  assert.deepEqual(checkModules.filter((f) => classify([f]).smokePick.length !== 1), []);
+  assert.deepEqual(modules.filter((f) => !SMOKE_MODULE.test(f) && classify([f]).smokeFull.length === 0), []);
 });
 
 test("a full run is forced by --full, an empty diff, no base, and by a due full run", () => {

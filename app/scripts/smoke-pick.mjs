@@ -8,7 +8,8 @@
 // - app/src: the extensions (app/src/builtin/<x>) that are the file or import it, directly or through other files; each
 //   extension's names from its extension.json (its id, commands, MCP tools, views, services, editors, settings) are
 //   looked for in the checks' code. A file nearly every extension imports (the workbench, a common lib) is "broad".
-// - app/scripts/app-smoke.mjs: the checks whose code changed, and those that call a helper whose code changed.
+// - app/scripts/app-smoke.mjs and its check modules (app/scripts/smoke/*.mjs): the checks whose code changed, and those
+//   that call a helper whose code changed.
 // - crates/: the checks that run the CLI or name the crate's feature are not known: "broad".
 // Broad means: run the whole smoke (or the gate). The list is a guess that leans to more checks, never a proof.
 
@@ -20,10 +21,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = resolve(app, "..");
 const SMOKE = "app/scripts/app-smoke.mjs";
+/** app-smoke.mjs's check modules: the runner, shared helpers, --only map and CHECKS stay in it, the checks are here. */
+const SMOKE_DIR = "app/scripts/smoke";
+/** Whether a repository path is app-smoke.mjs or one of its check modules. */
+export const isSmokeFile = (p) => p === SMOKE || /^app\/scripts\/smoke\/[^/]+\.mjs$/.test(p);
 /** More extensions than this behind one file: broad. */
 export const BROAD_SHARE = 0.5;
 
-/** app-smoke.mjs cut into its top-level functions: name -> { start, end (lines, 1-based, end inclusive), text }. */
+/** The smoke's files as pickChecks takes them: path -> text; a lone text is app-smoke.mjs. */
+const smokeFiles = (smoke) => (typeof smoke === "string" ? { [SMOKE]: smoke } : smoke);
+
+/** A file of the smoke cut into its top-level functions: name -> { start, end (lines, 1-based, end inclusive), text }. */
 export function topFunctions(text) {
   const lines = text.split("\n");
   const out = new Map();
@@ -39,15 +47,22 @@ export function topFunctions(text) {
   return out;
 }
 
-/** The check names of app-smoke.mjs's --only map (its one-per-line list). */
+/** The top-level functions of all the smoke's files (`smoke`: path -> text, or app-smoke.mjs's text): name -> topFunctions' entry and its `file`. */
+export function smokeFunctions(smoke) {
+  const out = new Map();
+  for (const [file, text] of Object.entries(smokeFiles(smoke))) for (const [name, f] of topFunctions(text)) out.set(name, { ...f, file });
+  return out;
+}
+
+/** The check names of app-smoke.mjs's --only map (its one-per-line list); `text`: its text, or the smoke's files. */
 export function checkNames(text) {
-  const m = /const onlyChecks = \{\n([\s\S]*?)\n\s*\};/.exec(text);
+  const m = /const onlyChecks = \{\n([\s\S]*?)\n\s*\};/.exec(smokeFiles(text)[SMOKE] ?? "");
   return m ? m[1].split("\n").map((l) => l.trim().replace(/,$/, "")).filter((l) => /^\w+$/.test(l)) : [];
 }
 
-/** Each check's code with the code of the top-level helpers it calls (one level). */
+/** Each check's code with the code of the top-level helpers it calls (one level), over app-smoke.mjs and its check modules. */
 export function checkTexts(text) {
-  const fns = topFunctions(text);
+  const fns = smokeFunctions(text);
   const checks = checkNames(text), isCheck = new Set(checks);
   const out = new Map();
   for (const name of checks) {
@@ -139,8 +154,9 @@ const extensionOf = (p) => /^app\/src\/builtin\/([^/]+)\//.exec(p)?.[1] ?? null;
 
 /**
  * The checks for `changed` (repository paths). `sources`: app/src's files (path -> text); `manifests`: extension
- * folder -> its extension.json; `smoke`: app-smoke.mjs's text now; `smokeLines`: the lines of it that changed (now's
- * numbering). Returns { checks, broad: [why…], why: {check: [reason…]} }.
+ * folder -> its extension.json; `smoke`: the smoke's files now (path -> text: app-smoke.mjs and smoke/*.mjs; a lone
+ * text is app-smoke.mjs); `smokeLines`: the lines of them that changed (path -> lines, now's numbering; a lone list is
+ * app-smoke.mjs's). Returns { checks, broad: [why…], why: {check: [reason…]} }.
  */
 export function pickChecks({ changed, sources, manifests, smoke, smokeLines = [] }) {
   const texts = checkTexts(smoke);
@@ -148,11 +164,13 @@ export function pickChecks({ changed, sources, manifests, smoke, smokeLines = []
   const add = (check, reason) => { (why[check] ??= []).includes(reason) || why[check].push(reason); };
   const by = importers(sources);
   const extensions = Object.keys(manifests);
+  const changedLines = Array.isArray(smokeLines) ? { [SMOKE]: smokeLines } : smokeLines;
+  const fnsAll = smokeFunctions(smoke);
   for (const file of changed) {
-    if (file === SMOKE) {
-      const fns = topFunctions(smoke);
-      for (const line of smokeLines) {
-        const f = [...fns.values()].find((x) => line >= x.start && line <= x.end);
+    if (isSmokeFile(file)) {
+      const fns = [...fnsAll.values()].filter((x) => x.file === file);
+      for (const line of changedLines[file] ?? []) {
+        const f = fns.find((x) => line >= x.start && line <= x.end);
         if (!f) continue;
         if (texts.has(f.name)) add(f.name, "its code changed");
         else for (const [c, t] of texts) if (t.helpers.includes(f.name)) add(c, `its helper ${f.name} changed`);
@@ -201,23 +219,63 @@ function listFiles(dir, out = {}) {
 
 /** The lines of app-smoke.mjs (now's numbering) that differ from the commit `mb`. */
 export function smokeLinesSince(mb) {
-  const out = execFileSync("git", ["diff", "-U0", mb, "--", SMOKE], { cwd: repo, encoding: "utf8" });
-  const lines = [];
-  for (const m of out.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+  const out = execFileSync("git", ["diff", "-U0", "--no-renames", mb, "--", SMOKE, SMOKE_DIR], { cwd: repo, encoding: "utf8" });
+  const lines = {};
+  let file = null;
+  for (const l of out.split("\n")) {
+    if (l.startsWith("+++ ")) { file = l.startsWith("+++ b/") ? l.slice(6) : null; continue; }
+    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(l);
+    if (!m || !file || !isSmokeFile(file)) continue;
     const start = Number(m[1]), n = m[2] === undefined ? 1 : Number(m[2]);
-    for (let i = 0; i < Math.max(n, 1); i++) lines.push(start + i);
+    for (let i = 0; i < Math.max(n, 1); i++) (lines[file] ??= []).push(start + i);
   }
+  // A check module that isn't committed yet: all of its lines.
+  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "--", SMOKE_DIR], { cwd: repo, encoding: "utf8" });
+  for (const f of untracked.split("\n").filter(isSmokeFile)) lines[f] = allLines(readFileSync(join(repo, f), "utf8"));
   return lines;
 }
 
-/** The changed lines of app-smoke.mjs that no check and no helper of a check holds (constants, the runner): they touch every check. */
-export function uncoveredSmokeLines(smoke, lines) {
-  const fns = topFunctions(smoke), texts = checkTexts(smoke);
-  const covered = new Set([...texts.keys(), ...[...texts.values()].flatMap((t) => t.helpers)]);
-  return lines.filter((line) => { const f = [...fns.values()].find((x) => line >= x.start && line <= x.end); return !f || !covered.has(f.name); });
+/** 1 … the number of lines of `text`. */
+const allLines = (text) => Array.from({ length: text.split("\n").length }, (_, i) => i + 1);
+
+/** The lines of a check module (smoke/*.mjs) that are its frame, not code: what comes before its first declaration
+ *  (comments, imports) and its export list at the end. A wrong import fails every check that runs, picked or not. */
+function frameLines(text) {
+  const lines = text.split("\n");
+  const first = lines.findIndex((l) => /^(?:async )?function\*? \w+\(|^(?:const|let|class) /.test(l));
+  const exp = lines.findLastIndex((l) => /^export \{/.test(l));
+  const out = new Set();
+  lines.forEach((_, i) => { if ((first >= 0 && i < first) || (exp >= 0 && i >= exp)) out.add(i + 1); });
+  return out;
 }
 
-/** pickChecks over this checkout's app/src and app-smoke.mjs. */
+/** The changed lines of the smoke's files (`lines`: path -> lines, or app-smoke.mjs's) that no check and no helper of a
+ *  check holds (constants, the runner): they touch every check. Returns [{ file, line }]. */
+export function uncoveredSmokeLines(smoke, lines) {
+  const files = smokeFiles(smoke), fns = smokeFunctions(smoke), texts = checkTexts(smoke);
+  const covered = new Set([...texts.keys(), ...[...texts.values()].flatMap((t) => t.helpers)]);
+  const out = [];
+  for (const [file, list] of Object.entries(Array.isArray(lines) ? { [SMOKE]: lines } : lines)) {
+    const frame = file === SMOKE || files[file] === undefined ? new Set() : frameLines(files[file]);
+    const mine = [...fns.values()].filter((x) => x.file === file);
+    for (const line of list) {
+      if (frame.has(line)) continue;
+      const f = mine.find((x) => line >= x.start && line <= x.end);
+      if (!f || !covered.has(f.name)) out.push({ file, line });
+    }
+  }
+  return out;
+}
+
+/** The smoke's files in this checkout: app-smoke.mjs and its check modules, path -> text. */
+export function smokeSources() {
+  const out = { [SMOKE]: readFileSync(join(repo, SMOKE), "utf8") };
+  const dir = join(repo, SMOKE_DIR);
+  if (existsSync(dir)) for (const n of readdirSync(dir).sort()) if (n.endsWith(".mjs")) out[`${SMOKE_DIR}/${n}`] = readFileSync(join(dir, n), "utf8");
+  return out;
+}
+
+/** pickChecks over this checkout's app/src and the smoke's files; `smoke` in what it returns: those files. */
 export function pickInCheckout(changed, smokeLines) {
   const builtin = join(app, "src", "builtin");
   const manifests = {};
@@ -225,11 +283,11 @@ export function pickInCheckout(changed, smokeLines) {
     const m = join(builtin, e, "extension.json");
     if (existsSync(m)) manifests[e] = JSON.parse(readFileSync(m, "utf8"));
   }
-  const smoke = readFileSync(join(repo, SMOKE), "utf8");
+  const smoke = smokeSources();
   return { ...pickChecks({ changed, sources: listFiles(join(app, "src")), manifests, smoke, smokeLines }), smoke, all: checkNames(smoke) };
 }
 
-/** What changed since `base`'s merge base, committed or not (untracked files too), and app-smoke.mjs's changed lines. */
+/** What changed since `base`'s merge base, committed or not (untracked files too), and the smoke files' changed lines. */
 function changedSince(base) {
   const git = (...a) => execFileSync("git", a, { cwd: repo, encoding: "utf8" });
   const mb = git("merge-base", base, "HEAD").trim();
@@ -245,7 +303,7 @@ if (/(^|[\\/])smoke-pick\.mjs$/.test(process.argv[1] ?? "") && import.meta.url =
   let changed, smokeLines;
   if (fi >= 0) {
     changed = args.slice(fi + 1).filter((a) => !a.startsWith("--"));
-    smokeLines = changed.includes(SMOKE) ? Array.from({ length: readFileSync(join(repo, SMOKE), "utf8").split("\n").length }, (_, i) => i + 1) : [];
+    smokeLines = Object.fromEntries(changed.filter((f) => isSmokeFile(f) && existsSync(join(repo, f))).map((f) => [f, allLines(readFileSync(join(repo, f), "utf8"))]));
   } else {
     const base = args.find((a) => !a.startsWith("--")) ?? "dev";
     ({ files: changed, lines: smokeLines } = changedSince(base));
