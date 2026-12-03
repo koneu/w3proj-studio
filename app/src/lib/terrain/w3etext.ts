@@ -166,8 +166,9 @@ export function w3eFromText(text: string): Uint8Array {
       if (!/^[0-9a-fA-F]{1,8}$/.test(s.slice(5))) fail(`bad offset ${s}`);
       dv.setUint32(0, parseInt(s.slice(5), 16));
     } else {
-      if (!/^[+-]?\d+$/.test(s)) fail(`bad offset ${s}`);
-      dv.setFloat32(0, Number(s));
+      // A whole number a double holds exactly (w3e.rs takes the same), so it is rounded to a float once; -0 is 0 there.
+      if (!/^[+-]?\d+$/.test(s) || !Number.isSafeInteger(Number(s))) fail(`bad offset ${s}`);
+      dv.setFloat32(0, Number(s) + 0);
     }
     return dv.getUint32(0);
   };

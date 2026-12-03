@@ -179,7 +179,6 @@ fn disagreements(format: &str, read: Reader, data: &TriggerData) -> Vec<String> 
 /// it off this list (and gone with the last of them).
 const KNOWN: &[&str] = &[
     "w3e-text/cr-cr-lf",
-    "w3e-text/offset-big",
     "w3e-text/tileset-umlaut",
     "w3e-text/id-umlaut-3",
     "w3e-text/id-umlaut-4",

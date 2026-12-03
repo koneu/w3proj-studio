@@ -294,7 +294,8 @@ pub(crate) fn parse_float(s: &str) -> Result<f32> {
             u32::from_str_radix(h, 16).map(f32::from_bits).map_err(|_| err(format!("bad offset {s}")))
         }
         Some(_) => Err(err(format!("bad offset {s}"))),
-        None => s.parse::<i64>().map(|v| v as f32).map_err(|_| err(format!("bad offset {s}"))),
+        // A whole number a double holds exactly (up to 2^53 - 1, as the app's w3etext.ts takes it), rounded to a float once.
+        None => s.parse::<i64>().ok().filter(|v| v.unsigned_abs() < 1 << 53).map(|v| v as f32).ok_or_else(|| err(format!("bad offset {s}"))),
     }
 }
 

@@ -239,6 +239,9 @@ function w3eTextCases(rnd: () => number): Case[] {
   edit("corners-wide-zero", "a width past 32 bits, height 0", "corners 5 3", "corners 4294967301 0");
   edit("offset-big", "an offset past 64 bits", "offset -320", "offset 99999999999999999999");
   edit("offset-round", "an offset a float rounds", "offset -320", "offset 16777217");
+  edit("offset-safe", "an offset of 2^53 - 1", "offset -320", "offset -9007199254740991");
+  edit("offset-unsafe", "an offset of 2^53", "offset -320", "offset 9007199254740992");
+  edit("offset-minus-zero", "an offset of -0", "offset -320", "offset -0");
   edit("offset-bits-plus", "offset bits:+ff", "offset -320", "offset bits:+ff");
   edit("offset-bits-long", "offset bits with 9 digits", "offset -320", "offset bits:000000001");
   edit("offset-fraction", "offset 1.5", "offset -320", "offset 1.5");

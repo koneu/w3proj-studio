@@ -100,13 +100,26 @@
   },
   "offset-big": {
    "about": "an offset past 64 bits",
-   "ok": true,
-   "out": "fnv1a64:ea42ccc69ba90efc:316"
+   "ok": false
   },
   "offset-round": {
    "about": "an offset a float rounds",
    "ok": true,
    "out": "fnv1a64:49898af84ef8c096:316"
+  },
+  "offset-safe": {
+   "about": "an offset of 2^53 - 1",
+   "ok": true,
+   "out": "fnv1a64:4e7d671676de1baf:316"
+  },
+  "offset-unsafe": {
+   "about": "an offset of 2^53",
+   "ok": false
+  },
+  "offset-minus-zero": {
+   "about": "an offset of -0",
+   "ok": true,
+   "out": "fnv1a64:12cee996e8e056d0:316"
   },
   "offset-bits-plus": {
    "about": "offset bits:+ff",
