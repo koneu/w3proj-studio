@@ -316,6 +316,11 @@ const MARKER = {
  * `zOffset` over the ground (`groundZ`). Null for a camera with a value that isn't a number, or no distance.
  */
 function markerFrame(camera: CameraObject, groundZ: (x: number, y: number) => number): ((along: number, side: number, up: number) => number[]) | null {
+  return markerAxes(camera, groundZ)?.at ?? null;
+}
+
+/** markerFrame's point, and `turn`: a direction given as along, side and up turned into the world (unscaled). */
+function markerAxes(camera: CameraObject, groundZ: (x: number, y: number) => number): { at: (along: number, side: number, up: number) => number[]; turn: (along: number, side: number, up: number) => number[] } | null {
   if (!(camera.distance > 0)) return null;
   const c = markerCamera(camera, groundZ);
   const zOff = c.zOffset ?? 0;
@@ -328,7 +333,36 @@ function markerFrame(camera: CameraObject, groundZ: (x: number, y: number) => nu
   const s = [Math.sin(r), -Math.cos(r), 0];
   const u = [s[1] * f[2] - s[2] * f[1], s[2] * f[0] - s[0] * f[2], s[0] * f[1] - s[1] * f[0]];
   const o = [c.targetX, c.targetY, tz];
-  return (along, side, up) => [0, 1, 2].map((i) => o[i] + (-f[i] * along + s[i] * side + u[i] * up) * d);
+  const turn = (along: number, side: number, up: number) => [0, 1, 2].map((i) => -f[i] * along + s[i] * side + u[i] * up);
+  return { at: (along, side, up) => turn(along, side, up).map((v, i) => o[i] + v * d), turn };
+}
+
+/**
+ * The World Editor's camera model as a triangle mesh: Objects\CameraHelper\CameraHelper.mdx of the game (read at
+ * runtime: cameramodel.ts), in its own units, +x pointing from the camera to the target, +y to the camera's left, +z up,
+ * the arrow's tip at the origin. `alpha` is its layer's (the editor blends it: 0.5), which makes the parts behind a
+ * face show through it (seen from behind, the lens through the box).
+ */
+export interface MarkerMesh {
+  positions: ArrayLike<number>;
+  normals: ArrayLike<number>;
+  faces: ArrayLike<number>;
+  alpha: number;
+}
+
+/** How much a MarkerMesh is scaled (per unit of a camera's distance) so its back lies at MARKER's back; null for a mesh
+ *  that can't be drawn (no triangles, corners that aren't numbers or faces past them, nothing behind the tip). */
+function meshScale(mesh: MarkerMesh): { scale: number } | null {
+  const { positions: p, normals: n, faces: f } = mesh;
+  const corners = Math.floor(p.length / 3);
+  if (!corners || n.length < corners * 3 || !f.length || f.length % 3 || !Number.isFinite(mesh.alpha)) return null;
+  for (let i = 0; i < f.length; i++) if (!(f[i] >= 0 && f[i] < corners)) return null;
+  let back = 0;
+  for (let i = 0; i < corners * 3; i++) {
+    if (!Number.isFinite(p[i]) || !Number.isFinite(n[i])) return null;
+    if (i % 3 === 0) back = Math.max(back, -p[i]);
+  }
+  return back > 0 ? { scale: MARKER.body.back / back } : null;
 }
 
 /** Where a camera's marker (cameraMarkers) can be taken: its target (the arrow's tip) and its camera's box, front and
@@ -354,12 +388,33 @@ export const MARKER_STRIDE = 10;
  * face's outward normal, then r, g, b, a in 0..1: the colour before light, which the renderer adds as on a placed
  * model). The target stands `zOffset` over the ground (`groundZ`), as the game puts it. A camera with a value that
  * isn't a number, or no distance, is left out.
+ *
+ * With `mesh` (the editor's own camera model, MarkerMesh) each marker is that model, scaled so its back lies where
+ * MARKER's does (0.365 of the distance from the target) and see-through by its alpha; without it (no game files) the
+ * parts of MARKER, opaque. The editor's model seen from behind is a box taller than wide with the reels' edges in a
+ * strip above it and the lens showing through (we-drive 2026-12-03, HD, cameras of distance 2000 on flat ground and
+ * on a hill), which MARKER's flat box with small reels doesn't give.
  */
 export function cameraMarkers(cameras: readonly CameraObject[], groundZ: (x: number, y: number) => number,
-  rgb: readonly number[] = MARKER_RGB): number[] {
+  rgb: readonly number[] = MARKER_RGB, mesh: MarkerMesh | null = null): number[] {
   const out: number[] = [];
   const col = [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1];
+  const shape = mesh && meshScale(mesh);
   for (const c of cameras) {
+    if (shape && mesh) {
+      const axes = markerAxes(c, groundZ);
+      if (!axes) continue;
+      const { positions: p, normals: n, faces } = mesh;
+      const k = shape.scale, alpha = Math.min(1, Math.max(0, mesh.alpha));
+      for (const v of Array.from(faces)) {
+        const pos = axes.at(-p[v * 3] * k, -p[v * 3 + 1] * k, p[v * 3 + 2] * k);
+        let nrm = axes.turn(-n[v * 3], -n[v * 3 + 1], n[v * 3 + 2]);
+        const len = Math.hypot(nrm[0], nrm[1], nrm[2]);
+        nrm = len > 0 ? nrm.map((x) => x / len) : [0, 0, 1];
+        out.push(pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], col[0], col[1], col[2], alpha);
+      }
+      continue;
+    }
     const at = markerFrame(c, groundZ);
     if (!at) continue;
     /** A closed part from its faces (corner lists, 3 or 4 each), each shaded by its normal turned away from the part's middle. */

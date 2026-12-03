@@ -6,7 +6,8 @@ import { mapEdgeTiles, markMapEdge, type Terrain } from "../../lib/terrain/w3e";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { groundFloor, groundLight, groundNormal, shadeWrap } from "../../lib/model/tone";
 import type { Model, ParticleEmitter2 } from "../../lib/model/mdx";
-import { mat4, poseNodes, type Vec3 } from "../../lib/model/renderer";
+import { mat4, MODEL_TEXTURE_UNITS, poseNodes, type Vec3 } from "../../lib/model/renderer";
+import * as R from "./renderer";
 import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
 
 test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline waves or see-through previews", () => {
@@ -27,6 +28,25 @@ test("HD water's depth picture takes units and doodads, not the start locations:
   assert.equal(inWaterDepth({ group: "units", tint: [1, 1, 1, 0.5], editorOnly: true }), false);
   assert.equal(inWaterDepth({ group: "cliffs", followGround: true }), false);
   assert.equal(inWaterDepth({ group: "shoreline" }), false);
+});
+
+test("HD water's depth picture sits on a texture unit no model draw samples, so the models can be drawn into it", () => {
+  // It stays bound on its unit after the water; the next frame draws the models into it. On a unit the model shader
+  // samples (the ground shadows' 6, as it was) WebGL refuses those draws as a feedback loop: the picture stays empty
+  // and a footman on a 100 deep bed showed only its plume over the water.
+  assert.equal(typeof R.WATER_DEPTH_UNIT, "number");
+  assert.ok(MODEL_TEXTURE_UNITS.length >= 8, "control: the model shader's units are listed");
+  assert.ok(MODEL_TEXTURE_UNITS.includes(6), "control: the ground shadows' unit is one of them");
+  assert.ok(!MODEL_TEXTURE_UNITS.includes(R.WATER_DEPTH_UNIT), `unit ${R.WATER_DEPTH_UNIT} is sampled by the model shader`);
+  // WebGL 2 promises 16 units to a fragment shader.
+  assert.ok(R.WATER_DEPTH_UNIT >= 0 && R.WATER_DEPTH_UNIT < 16);
+});
+
+test("solid marks with a corner under full alpha are see-through (blended, writing no depth); opaque ones aren't", () => {
+  const corner = (a: number) => [0, 0, 0, 0, 0, 1, 0.3, 0.4, 0.9, a];
+  assert.equal(R.shapesSeeThrough([...corner(1), ...corner(1), ...corner(1)]), false, "control: the drawn-in marker parts");
+  assert.equal(R.shapesSeeThrough([...corner(1), ...corner(0.5), ...corner(1)]), true, "the editor's camera model at 0.5");
+  assert.equal(R.shapesSeeThrough([]), false);
 });
 
 test("past the playable map cliffs and specials shade as the ground, placed models go black (doodads as the ground in HD)", () => {

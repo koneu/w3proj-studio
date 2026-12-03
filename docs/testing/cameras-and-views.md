@@ -151,6 +151,22 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   and the circle as a pixel-exact two-pixel line (renderer `Ring.wide`, crispline.ts `widenPixels`): rows 238-239, within 1 px of
   the editor's. The editor's green is dimmer (86, 168, 33 over tan) than Studio's pure (0, 255, 0). Not looked at: raised
   ground, a camera seen from behind.
+  Branch fix-cams-deepbed (2026-12-03, HD, `--renderer gpu`; plateau.w3x with a hill 384 high, a bell 4 corners wide,
+  round 2048, 2048, and cameras of distance 2000 on flat ground, the plateau, the hill's top and its side; looks from
+  behind at 2600 and 1200, View > Lighting on and off): **the model is the game's `Objects\CameraHelper\CameraHelper.mdx`**
+  (one geoset on Textures\white.blp, geoset colour 79, 111, 247, filter mode 2 at alpha 0.5, 1107 long with its tip at
+  the origin). Seen from behind it is a box taller than wide (44 by 61 px at 1200) with the reels' edges in a strip
+  above it and the lens showing through (each face blended at 0.5, no depth written: a single face over the ground is
+  about 0.7 blue, the box from behind nearly opaque). Studio now draws that model, read from the game at runtime
+  (cameramodel.ts; cameras.ts' own parts without the game), scaled so its back lies at 0.365 of the distance; from
+  behind its outline is 41 by 130 px against the editor's 44 by 119 (Studio's includes the arrowhead under the box).
+  **Raised ground**: the marker stands on the ground itself (cameraground.ts `markerGroundAt`), not on the smoothed
+  ground the view counts from: against Studio's flat-ground offset the hilltop camera's box sat 61 and 50 px lower with
+  the smoothed ground, 21 and 10 px with the ground (the rest is the `we:` fit, which holds for the ground, not for
+  points 600 up). **Lighting off**: the editor's marker keeps its colour on every face (91, 109, 232 over brown); Studio
+  lights it as the ground then (GROUND_DEFAULT): 65, 111, 230 (was 56, 98, 203). Lit, at 06:00 on this map the editor's
+  is as bright as unlit (90, 110, 241) where Studio's is 47, 81, 181 (not changed: the colour was fitted on 12b's night
+  and cliff.w3m's day).
 
 - **Wheel zoom** (branch wheel-zoom-pivot, 2026-11-13, cliff.w3m, SD): each notch changes the camera distance by 1.1
   and keeps the camera target fixed, the eye sliding along the ray to it, wherever the pointer is: three notches in

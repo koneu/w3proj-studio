@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFixture } from "../testhelpers/testutil";
-import { CAMERA_FIELDS, CAMERA_RANGES, type CameraField, cameraFieldName, cameraMarkers, DEPTH_OF_FIELD, typedCameraValue, EDITOR_VIEW_CLIP, FAR_CLIP, MARKER_RGB, MARKER_STRIDE, markerHandles, nameDepthOfField, segmentDistance, stepFarClip, targetInCameraBounds, VIEW_OUTSIDE_BOUNDS, ViewClipping, viewDepthRange, levelAxes, rollMatrix, rollPoint, unrollPoint, viewInCameraBounds, FREE_LOOK_DISTANCE, FREE_MARKER_DISTANCE, freeCameraAt, lookCamera, markerCamera, sightPoint } from "./cameras";
+import { CAMERA_FIELDS, CAMERA_RANGES, type CameraField, cameraFieldName, cameraMarkers, DEPTH_OF_FIELD, typedCameraValue, EDITOR_VIEW_CLIP, FAR_CLIP, MARKER_RGB, MARKER_STRIDE, markerHandles, nameDepthOfField, segmentDistance, stepFarClip, targetInCameraBounds, VIEW_OUTSIDE_BOUNDS, ViewClipping, viewDepthRange, levelAxes, rollMatrix, rollPoint, unrollPoint, viewInCameraBounds, FREE_LOOK_DISTANCE, FREE_MARKER_DISTANCE, freeCameraAt, lookCamera, markerCamera, sightPoint, type MarkerMesh } from "./cameras";
 
 /** The corners of cameraMarkers' triangles as [x, y, z], their normals and their colours. */
 const part = (data: number[], from: number, to: number) => Array.from({ length: data.length / MARKER_STRIDE }, (_, i) => data.slice(i * MARKER_STRIDE + from, i * MARKER_STRIDE + to));
@@ -58,6 +58,49 @@ test("cameraMarkers: one colour before light, unit normals pointing out of each 
   assert.deepEqual(cameraMarkers([{ ...c, distance: NaN }, { ...c, distance: 0 }, { ...c, rotation: Infinity }, { ...c, zOffset: NaN }], () => 0), []);
   assert.deepEqual(cameraMarkers([c], () => NaN), [], "a target off the ground's numbers");
   assert.equal(cameraMarkers([c, { ...c, targetX: 500 }], () => 0).length, 2 * cameraMarkers([c], () => 0).length, "one marker per camera");
+});
+
+/** A made-up camera model in a MarkerMesh's units (+x to the target, +y the camera's left, +z up): a tip at the origin,
+ *  a box from 1000 to 1100 behind it, and one corner far out on the left (+y) and up, to tell the sides apart. */
+const MESH: MarkerMesh = {
+  positions: [0, 0, 0, -1000, 30, 0, -1000, -30, 0, -1100, 30, 60, -1100, -30, -50, -1050, 200, 120],
+  normals: [1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, -1, 0, 0],
+  faces: [0, 1, 2, 3, 4, 5],
+  alpha: 0.5,
+};
+
+test("cameraMarkers with the editor's model: its tip on the target, its back at 0.365 of the distance, see-through", () => {
+  // Looking east along the ground: the model's +x runs east, its left (+y) north, its up up.
+  const c = { targetX: 100, targetY: 200, zOffset: 10, rotation: 0, angleOfAttack: 0, distance: 2000, fieldOfView: 70 };
+  const data = cameraMarkers([c], () => 50, undefined, MESH);
+  assert.equal(data.length, 6 * MARKER_STRIDE, "one corner per face corner");
+  const p = corners(data), k = (0.365 * 2000) / 1100;
+  assert.deepEqual(p[0].map((v) => Math.round(v * 1e6) / 1e6), [100, 200, 60], "the tip on the target, 50 + 10 high");
+  assert.ok(Math.abs(Math.min(...p.map((v) => v[0])) - (100 - 0.365 * 2000)) < 1e-6, "the back 0.365 of the distance behind");
+  assert.ok(Math.abs(p[5][1] - (200 + 200 * k)) < 1e-6, `the model's left is the camera's left, north: ${p[5]}`);
+  assert.ok(Math.abs(p[5][2] - (60 + 120 * k)) < 1e-6, `its up is up: ${p[5]}`);
+  const n = normals(data);
+  assert.deepEqual(n[0].map(Math.round), [1, 0, 0], "a normal toward the target points east");
+  assert.deepEqual(n[1].map(Math.round), [0, 1, 0], "one to the left points north");
+  for (const col of colours(data)) assert.deepEqual(col, [...MARKER_RGB.map((v) => v / 255).slice(0, 3), 0.5], "the model's alpha, the marker's colour");
+  // Twice the distance: twice the size, as the drawn-in marker.
+  const far = corners(cameraMarkers([{ ...c, distance: 4000 }], () => 50, undefined, MESH));
+  assert.ok(Math.abs((far[5][1] - 200) - 2 * (p[5][1] - 200)) < 1e-6);
+});
+
+test("cameraMarkers: a model it can't draw falls back to the drawn-in marker", () => {
+  const c = { targetX: 0, targetY: 0, rotation: 90, angleOfAttack: 304, distance: 1000, fieldOfView: 70 };
+  const own = cameraMarkers([c], () => 0);
+  for (const bad of [
+    { ...MESH, faces: [0, 1, 6] },
+    { ...MESH, faces: [0, 1] },
+    { ...MESH, positions: [NaN, ...Array.from(MESH.positions).slice(1)] },
+    { ...MESH, normals: [0, 0, 1] },
+    { ...MESH, positions: Array.from(MESH.positions).map((v, i) => (i % 3 === 0 ? Math.abs(v) : v)) },
+    { ...MESH, alpha: NaN },
+  ]) assert.deepEqual(cameraMarkers([c], () => 0, undefined, bad), own);
+  assert.notDeepEqual(cameraMarkers([c], () => 0, undefined, MESH), own, "control: the model itself is drawn");
+  assert.deepEqual(cameraMarkers([{ ...c, distance: 0 }], () => 0, undefined, MESH), [], "a broken camera is left out with it too");
 });
 
 test("markerHandles: the arrow's tip on the target, the camera's box from its lens to its back, as drawn", () => {

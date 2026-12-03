@@ -1,7 +1,7 @@
 // The ground a camera stands over: the height a camera's target (the terrain view's, a camera object's with its Z
 // offset) is counted from. Not the ground itself (heightAt) but the ground smoothed over a few tiles round it.
 
-import { rampLift, type Terrain } from "./w3e";
+import { heightAt, rampLift, type Terrain } from "./w3e";
 
 /** How far the smoothing reaches: the bell's width (one standard deviation), in tiles. */
 export const CAMERA_GROUND_SIGMA = 3.5;
@@ -53,4 +53,15 @@ export function cameraGroundAt(t: Terrain, wx: number, wy: number): number {
     return s;
   };
   return (smoothed(0, 0) * (1 - u) + smoothed(1, 0) * u) * (1 - v) + (smoothed(0, 1) * (1 - u) + smoothed(1, 1) * u) * v;
+}
+
+/**
+ * The height a camera object's marker (cameras.ts cameraMarkers, markerHandles) stands its target on: the ground itself
+ * (heightAt), not the smoothed ground the camera's view counts from. On a hill 384 high (a bell 4 corners wide, where
+ * cameraGroundAt gives 218 on its top) the World Editor drew the marker of a camera on the top 70 to 80 pixels higher
+ * against Studio's than one on flat ground, seen alike from behind at 2600 and 1200 (we-drive 2026-12-03, HD), which
+ * the ground's 166 more fit; on flat ground the two are the same.
+ */
+export function markerGroundAt(t: Terrain, wx: number, wy: number): number {
+  return heightAt(t, wx, wy);
 }

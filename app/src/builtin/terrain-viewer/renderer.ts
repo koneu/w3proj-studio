@@ -8,7 +8,7 @@ import { FOG_FS, FOG_VS, setFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { BORDER_ALPHA_GLSL, bounds, compile, DEFAULT_LIGHT, HD_BORDER_KNEE_GLSL, INSTANCE_BYTES,mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
+import { BORDER_ALPHA_GLSL, bounds, compile, HD_BORDER_KNEE_GLSL, INSTANCE_BYTES,mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
@@ -340,8 +340,12 @@ void main() {
   outColor = vec4(fogged(w.rgb * (1.0 - vDark * uEdgeDark) * (1.0 - waterShadow())), w.a);
 }`;
 
-/** Texture unit of HD water's depth picture of the models (drawWaterDepth): beside SUN_UNIT (5). */
-const WATER_DEPTH_UNIT = 6;
+/** Texture unit of HD water's depth picture of the models (drawWaterDepth): past the water's others and every unit the
+ *  model shader samples (MODEL_TEXTURE_UNITS). It stays bound there after the water is drawn, and the next frame's
+ *  models are drawn into it: on the ground shadows' unit (6), as it was, WebGL refused every one of those draws (a
+ *  feedback loop), the picture stayed empty and the water hid all of a model under it as it hides the bed (a footman
+ *  on a 100 deep bed showed only its plume). */
+export const WATER_DEPTH_UNIT = 10;
 /** Texture unit of the picture HD water lies over (copyScene). */
 const WATER_BED_UNIT = 7;
 /** Texture unit of the normal map of HD water's waves (setWaterWave). */
@@ -874,6 +878,16 @@ interface Mesh {
   crisp?: { points: number[]; rgb: Vec3; wide?: boolean };
   /** Triangles of a disc (`Ring.filled`) instead of a closed line. */
   filled?: boolean;
+  /** Solid marks with a corner of alpha under 1 (shapesSeeThrough): blended, without writing depth. */
+  seeThrough?: boolean;
+}
+
+/** Whether a set of solid marks (setShapes' triangles, 10 floats a corner) is see-through: some corner's alpha under 1.
+ *  Such a set is blended over what's drawn and writes no depth, so each face blends over those behind it whatever the
+ *  order: as the World Editor draws its camera model (blended at alpha 0.5, the lens showing through the box). */
+export function shapesSeeThrough(triangles: readonly number[]): boolean {
+  for (let i = 9; i < triangles.length; i += 10) if (triangles[i] < 1) return true;
+  return false;
 }
 
 /** The sun's shadow map (HD): texels each way, how far above the ground in view a caster can stand and still be in
@@ -1925,7 +1939,7 @@ export class TerrainRenderer {
       gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 40, at);
     }
     gl.bindVertexArray(null);
-    this.shapes.set(name, { vao, count: Math.floor(triangles.length / 10) });
+    this.shapes.set(name, { vao, count: Math.floor(triangles.length / 10), seeThrough: shapesSeeThrough(triangles) });
   }
 
   /** How many corners each set of shapes has (for tests and the app's state). */
@@ -2658,8 +2672,11 @@ export class TerrainRenderer {
       // The units' light as the lighting model gives it, without the HD picture's response to it (hdLight), which
       // placed models get: so the World Editor's camera models come out (we-drive, 2026-11-13, HD), blue under
       // 12b_RoC_Orc04Interlude's night and light cyan under cliff.w3m's strong sun; with the response one colour
-      // couldn't match both (25 levels off at best, against 12 without).
-      const light = this.unitLight ?? DEFAULT_LIGHT;
+      // couldn't match both (25 levels off at best, against 12 without). With Lighting off the editor's camera model
+      // keeps its own colour on every face, as the ground does (GROUND_DEFAULT): 91, 109, 232 on brown ground in HD
+      // (we-drive 2026-12-03, cameras seen from behind on flat ground and on a hill), where the models' even light
+      // (DEFAULT_LIGHT) gave 56, 98, 203.
+      const light = this.unitLight ?? GROUND_DEFAULT;
       gl.useProgram(this.shapeProg);
       const where = (name: string) => gl.getUniformLocation(this.shapeProg, name);
       gl.uniformMatrix4fv(where("uViewProj"), false, viewProj);
@@ -2670,8 +2687,10 @@ export class TerrainRenderer {
       gl.uniform3fv(where("uAmbient"), light.ambient);
       gl.disable(gl.CULL_FACE);
       for (const m of this.shapes.values()) {
+        if (m.seeThrough) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
         gl.bindVertexArray(m.vao);
         gl.drawArrays(gl.TRIANGLES, 0, m.count);
+        if (m.seeThrough) { gl.disable(gl.BLEND); gl.depthMask(true); }
       }
       gl.enable(gl.CULL_FACE);
       gl.useProgram(this.colorProg);
