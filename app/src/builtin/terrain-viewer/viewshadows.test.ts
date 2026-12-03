@@ -7,6 +7,7 @@ import { loadSkins, withObjectArt, type Placed, type Skin } from "./objects";
 import { terrainShadows, terrainShadowsInSteps } from "./shadows";
 import { rectHasWater } from "./renderer";
 import type { ShadowMemo } from "./shadowmap";
+import { BAKED_SHADOW } from "../../lib/model/tone";
 import { groundShadows, shadowLookFor, shadowImage, shadowImagePath, shadowStamps, stampShadow, unitShadows, ViewShadows, type Baked, type ShadowImage } from "./viewshadows";
 
 /** A 3 × 3 tile terrain (12 × 12 shadow cells) from (0, 0). */
@@ -32,6 +33,8 @@ test("HD leaves the baked shadow map out, as the World Editor's HD view does", (
   assert.ok(shadowLookFor(1).baked > 0);
   assert.equal(shadowLookFor(2).baked, 0);
   assert.equal(shadowLookFor(2).unit, shadowLookFor(1).unit);
+  // The shaders take a full cell's share as uShadowDark.x over BAKED_SHADOW.mean: both must be the same number.
+  assert.equal(BAKED_SHADOW.mean, shadowLookFor(1).baked);
 });
 
 test("a shadow image's anchor is its red texel, else its middle", () => {
