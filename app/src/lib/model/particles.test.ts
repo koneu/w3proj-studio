@@ -199,13 +199,65 @@ function linearOf(sprites: SpriteItem[]): number[] {
   return floats.filter(([n]) => n === "uLinear").map(([, v]) => v);
 }
 
-test("PopcornFX quads of an HD view blend in linear light: additive ones add it, blended ones mix its sRGB value", () => {
+test("PopcornFX quads of an HD view keep their colours linear: additive and blended ones alike", () => {
   const quad = Array(54).fill(0);
   const batches = (filter: number) => [{ texture: "a.dds", filter, quads: [...quad] }];
   assert.deepEqual(linearOf([{ batches: batches(1), textures: new Map(), linear: true }]), [1]);
-  assert.deepEqual(linearOf([{ batches: batches(0), textures: new Map(), linear: true }]), [2]);
+  // Blended: drawn for their light and again for what they let through.
+  assert.deepEqual(linearOf([{ batches: batches(0), textures: new Map(), linear: true }]), [1, 1]);
   // Control: classic views and the model viewer keep the colours as they are.
   assert.deepEqual(linearOf([{ batches: batches(1), textures: new Map() }]), [0]);
   // One of each in one draw: two groups, not merged.
   assert.deepEqual(linearOf([{ batches: batches(1), textures: new Map(), linear: true }, { batches: batches(1), textures: new Map() }]).sort(), [0, 1]);
+});
+
+/** What a ParticleRenderer draw of these sprite items does, in order: "copy" (the picture into a texture), "clear r,g,b",
+ *  "blend SRC DST", "mask r,g,b,a", "draw particles" or "draw <program>" (the composite: "curve" when its fragment
+ *  shader brings the picture back before HD's curve), "depth on|off". */
+function callsOf(sprites: SpriteItem[]): string[] {
+  const log: string[] = [];
+  const names: Record<number, string> = { 0: "ZERO", 1: "ONE", 0x302: "SRC_ALPHA", 0x303: "ONE_MINUS_SRC_ALPHA" };
+  const sources = new Map<object, string>(), programs = new Map<object, string>();
+  let program = "";
+  const base: Record<string, unknown> = {
+    getExtension: () => null, getError: () => 0, getAttribLocation: () => 0, NO_ERROR: 0, isContextLost: () => false,
+    getParameter: () => new Float32Array([0.25, 0.5, 0.75, 1]), getShaderParameter: () => true, getProgramParameter: () => true,
+    getUniformLocation: (_p: unknown, name: string) => name, drawingBufferWidth: 4, drawingBufferHeight: 4,
+    ZERO: 0, ONE: 1, SRC_ALPHA: 0x302, ONE_MINUS_SRC_ALPHA: 0x303, DEPTH_TEST: 0xb71, BLEND: 0xbe2,
+    createShader: () => ({}), createProgram: () => ({}),
+    shaderSource: (s: object, src: string) => { sources.set(s, src); },
+    attachShader: (p: object, s: object) => { programs.set(p, (programs.get(p) ?? "") + sources.get(s)); },
+    useProgram: (p: object) => { const src = programs.get(p) ?? ""; program = src.includes("hdUncurve(dec(scene))") ? "curve" : src.includes("uLinear") ? "particles" : "other"; },
+    copyTexSubImage2D: () => { log.push("copy"); },
+    clearColor: (r: number, g: number, b: number) => { log.push(`clear ${r},${g},${b}`); },
+    blendFunc: (s: number, d: number) => { log.push(`blend ${names[s]} ${names[d]}`); },
+    colorMask: (r: boolean, g: boolean, b: boolean, a: boolean) => { log.push(`mask ${[r, g, b, a].map(Number).join(",")}`); },
+    enable: (cap: number) => { if (cap === 0xb71) log.push("depth on"); },
+    disable: (cap: number) => { if (cap === 0xb71) log.push("depth off"); },
+    drawArrays: () => { log.push(`draw ${program}`); },
+  };
+  const gl = new Proxy(base, {
+    get: (t, k) => (k in t ? t[k as string] : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
+  }) as unknown as WebGL2RenderingContext;
+  new ParticleRenderer(gl).draw(mat4.identity(), [0, 0, 0], [], null, sprites);
+  return log;
+}
+
+test("HD's PopcornFX quads are blended with the picture before its curve (the torch's glow adds green and blue)", () => {
+  const quad = Array(54).fill(0);
+  const item = (filter: number, linear?: boolean): SpriteItem => ({ batches: [{ texture: "a.dds", filter, quads: [...quad] }], textures: new Map(), linear });
+  // Additive: the picture copied, the quads' light added over black, copied, then the copies put together through the
+  // curve (without the depth test), and the clear colour given back.
+  const add = callsOf([item(1, true)]);
+  assert.deepEqual(add.slice(add.indexOf("copy")), ["copy", "clear 0,0,0", "blend SRC_ALPHA ONE", "draw particles", "copy",
+    "depth off", "draw curve", "depth on", "clear 0.25,0.5,0.75", "blend SRC_ALPHA ONE_MINUS_SRC_ALPHA"]);
+  // Blended: mixed over black for its light, then multiplying white by its (1 - a) in red for what it lets through.
+  const blend = callsOf([item(0, true)]);
+  assert.deepEqual(blend.slice(blend.indexOf("copy")), ["copy", "clear 0,0,0", "blend SRC_ALPHA ONE_MINUS_SRC_ALPHA", "draw particles", "copy",
+    "clear 1,1,1", "mask 1,0,0,0", "blend ZERO ONE_MINUS_SRC_ALPHA", "draw particles", "mask 1,1,1,1", "copy",
+    "depth off", "draw curve", "depth on", "clear 0.25,0.5,0.75", "blend SRC_ALPHA ONE_MINUS_SRC_ALPHA"]);
+  // Control: classic quads add onto the finished picture, nothing copied.
+  const plain = callsOf([item(1)]);
+  assert.ok(!plain.includes("copy") && !plain.includes("draw curve"), plain.join("; "));
+  assert.ok(plain.includes("blend SRC_ALPHA ONE") && plain.includes("draw particles"));
 });

@@ -229,12 +229,16 @@ Stand-ins (the effect runs, this part of it doesn't do what the game does):
   it (Hero_Glow, Infernal, IcecrownObeliskTeamColor, OgreCastFX AttackSlam and Spell); Hero_Glow multiplies its
   sizes by it, so its glow grows with the scale as before, now with its 17-unit offset too (not compared).
 - Blending (HD views, `SpriteItem.linear`): a quad's texture is taken from sRGB to linear light and multiplied by its
-  colour; additive quads add that to the picture, blended ones mix in its sRGB value: the game blends in linear light
-  before its exposure and curve (tone.ts), and its curve adds about 1:1 over mid-bright ground. The classic view, the
-  model viewer and HD weather keep the colours as they are. The torch at scale 1 from 500 away (red above the ground,
-  over a 230 × 205 window, less the same window over bare ground): editor 223–234 thousand, Studio 1918–1979 before,
-  351–363 with both changes (1.5 times; the editor's glow is whiter, its curve compresses the bright flame where Studio
-  clips it per quad).
+  colour, and the quads are blended with the picture before its curve (particles.ts `drawLinear`): the picture is
+  brought back before the curve (`hdUncurve`), the quads' light over black in drawing order (additive ones adding,
+  blended ones mixing) is added times the exposure (HD_EXPOSURE), what the blended ones let through multiplies the
+  picture, and the sum goes through the curve. The classic view, the model viewer and HD weather keep the colours as
+  they are. The torch at scale 1 from 500 away (`we:-1024,-512,500`, a 160 × 240 box round the head, net of the same
+  map without torches, 16 frames, branch fix-torch-glow-flame, 2026-12-03): editor red 261, green 94, blue 218, grey 191
+  thousand; Studio adding linear light onto the finished sRGB picture 304, 17, 72, 131 (the glow and smoke only
+  reddened the ground), blended before the curve 327, 114, 155, 199 (without the exposure 526, 230, 222, 326). Over the
+  head (rows 190–230) the editor's grey is 138 and Studio's 131; Studio's red is high in the glow round it (its glow
+  covers the pole, the editor's doesn't).
 - Billboards (every mode, flipbooks, rotation in degrees) and ribbons (a strip through a layer's particles in spawn
   order) with additive or alpha blending, through the classic particles' renderer. Colours above 1 (the effects are
   authored for HDR) saturate. A picture the game doesn't store (`Popcorn/…`) is a soft dot.
