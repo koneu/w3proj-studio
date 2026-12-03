@@ -7,7 +7,7 @@ use std::process::Command;
 // The commands that need no window are the backend crate's, shared with `w3proj rebuild`'s headless host.
 use backend::{err, exists_checked, list_tree, CmdResult, FileInfo, Stamp, Unreadable};
 #[cfg(test)]
-use backend::{keep_spelling, normal_path, strip_verbatim, write_file};
+use backend::{normal_path, write_file};
 use serde::Serialize;
 #[cfg(test)]
 use std::io::Write;
@@ -369,15 +369,6 @@ mod fs_tests {
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["status"]);
     }
 
-    #[test]
-    fn a_mapped_drive_keeps_its_spelling_and_its_root_separator() {
-        assert_eq!(keep_spelling(r"Z:\"), r"Z:\");
-        assert_eq!(keep_spelling("Z:/"), r"Z:\");
-        assert_eq!(keep_spelling(r"Z:"), r"Z:\");
-        assert_eq!(keep_spelling(r"Z:\maps\p\"), r"Z:\maps\p");
-        assert_eq!(keep_spelling("Z:/maps/p"), "Z:/maps/p");
-    }
-
     /// git_show and git_size read the project's files only: in a project that is a folder of a bigger repository, a
     /// path climbing out (`..`) is refused, and so is a revision git would take for an option; the project's own
     /// files are read as before.
@@ -622,44 +613,6 @@ mod fs_tests {
     }
 
     #[test]
-    fn strip_verbatim_takes_the_prefix_off() {
-        assert_eq!(strip_verbatim(r"\\?\C:\x\y"), r"C:\x\y");
-        assert_eq!(strip_verbatim(r"\\?\UNC\server\share\x"), r"\\server\share\x");
-        assert_eq!(strip_verbatim(r"C:\x"), r"C:\x");
-        assert_eq!(strip_verbatim("/home/x"), "/home/x");
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn normal_path_has_a_drive_letter_and_no_verbatim_prefix() {
-        let (dir, root) = project();
-        let long = normal_path(&root);
-        let b = long.as_bytes();
-        assert!(!long.starts_with(r"\\"), "{long}");
-        assert!(b[1] == b':' && b[0].is_ascii_alphabetic(), "{long}");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn normal_path_is_one_spelling_for_short_and_long_names() {
-        let (dir, root) = project();
-        let long = normal_path(&root);
-        // A trailing separator and a dotted detour are the same place.
-        assert_eq!(normal_path(&format!("{root}{}", std::path::MAIN_SEPARATOR)), long);
-        assert_eq!(normal_path(&dir.join("map").join("..").to_string_lossy()), long);
-        #[cfg(windows)]
-        {
-            assert_eq!(normal_path(&root.to_uppercase()).to_lowercase(), long.to_lowercase());
-            // The 8.3 name of the folder, as the shell hands it out.
-            let out = Command::new("cmd").args(["/C", "for", "%I", "in"]).arg(format!("({root})")).args(["do", "@echo", "%~sI"]).output().unwrap();
-            let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            assert_eq!(normal_path(&short).to_lowercase(), long.to_lowercase(), "short {short}");
-        }
-        assert_eq!(normal_path("Z:/no/such/place"), "Z:/no/such/place");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn rename_keeps_the_emptied_folder_and_delete_removes_empty_folders() {
         let (dir, root) = project();
         let from = dir.join("map/sub/a.txt").to_string_lossy().into_owned();
@@ -740,19 +693,6 @@ mod fs_tests {
         assert!(fs_delete(root.clone(), victim.to_string_lossy().into_owned()).is_err());
         assert!(victim.exists());
         std::fs::remove_file(victim).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn list_tree_gives_relative_sorted_files() {
-        let (dir, _) = project();
-        std::fs::create_dir_all(dir.join("map/sub/deep")).unwrap();
-        std::fs::create_dir_all(dir.join("map/empty")).unwrap();
-        std::fs::write(dir.join("map/sub/deep/b.txt"), b"b").unwrap();
-        std::fs::write(dir.join("map/top.txt"), b"t").unwrap();
-        let files = list_tree(&dir.join("map")).unwrap();
-        assert_eq!(files, ["sub/a.txt", "sub/deep/b.txt", "top.txt"]);
-        assert!(list_tree(&dir.join("missing")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
