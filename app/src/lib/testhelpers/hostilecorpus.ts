@@ -236,6 +236,7 @@ function w3eTextCases(rnd: () => number): Case[] {
   edit("corners-plus", "corners +5 3", "corners 5 3", "corners +5 3");
   edit("corners-three", "corners 5 3 1", "corners 5 3", "corners 5 3 1");
   edit("corners-huge", "corners 99999 99999", "corners 5 3", "corners 99999 99999");
+  edit("corners-wide-zero", "a width past 32 bits, height 0", "corners 5 3", "corners 4294967301 0");
   edit("offset-big", "an offset past 64 bits", "offset -320", "offset 99999999999999999999");
   edit("offset-round", "an offset a float rounds", "offset -320", "offset 16777217");
   edit("offset-bits-plus", "offset bits:+ff", "offset -320", "offset bits:+ff");
@@ -247,6 +248,7 @@ function w3eTextCases(rnd: () => number): Case[] {
   edit("id-umlaut-4", "a tile id of 4 characters and 5 bytes", "Ldrt", "Ädrt");
   edit("id-hex", "a tile id in hex", "Ldrt", "hex:00ff10A0");
   edit("id-hex-bad", "a tile id in bad hex", "Ldrt", "hex:00ff10zz");
+  edit("id-hex-plus", "a tile id in hex with signs", "Ldrt", "hex:+f+f+f+f");
   edit("id-short", "a tile id of 3 characters", "Ldrt", "Ldr");
   edit("missing-key", "no cliffs line", /cliffs [^\n]*\n/, "");
   edit("missing-section", "no [layer]", /\n\[layer\][^\n]*\n/, "\n");
@@ -266,6 +268,7 @@ function w3eTextCases(rnd: () => number): Case[] {
   edit("all-two", "all with two values", /\[layer\][^\n]*/, "[layer] all 2 3");
   edit("trailer-odd", "an odd number of trailer digits", /$/, "\n[trailer]\nabc\n");
   edit("trailer-bad", "trailer digits that aren't hex", /$/, "\n[trailer]\nzz\n");
+  edit("trailer-plus", "trailer digits with a sign", /$/, "\n[trailer]\n+f\n");
   edit("trailer-spaced", "trailer digits with spaces", /$/, "\n[trailer]\nab cd\n");
   edit("v12-texture-bits", "version 12, the text of v12 with a texture-bits row too long", /\[texture-bits\]\n([^\n]*)/, "[texture-bits]\n$1 1", v12);
   out.push({ name: "empty-text", about: "an empty file", input: new Uint8Array() });

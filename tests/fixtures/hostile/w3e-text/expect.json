@@ -94,6 +94,10 @@
    "about": "corners 99999 99999",
    "ok": false
   },
+  "corners-wide-zero": {
+   "about": "a width past 32 bits, height 0",
+   "ok": false
+  },
   "offset-big": {
    "about": "an offset past 64 bits",
    "ok": true,
@@ -141,6 +145,10 @@
   },
   "id-hex-bad": {
    "about": "a tile id in bad hex",
+   "ok": false
+  },
+  "id-hex-plus": {
+   "about": "a tile id in hex with signs",
    "ok": false
   },
   "id-short": {
@@ -218,6 +226,10 @@
   },
   "trailer-bad": {
    "about": "trailer digits that aren't hex",
+   "ok": false
+  },
+  "trailer-plus": {
+   "about": "trailer digits with a sign",
    "ok": false
   },
   "trailer-spaced": {
