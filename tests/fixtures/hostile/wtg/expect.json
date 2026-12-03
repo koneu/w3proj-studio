@@ -76,8 +76,7 @@
   },
   "flag-2": {
    "about": "an action's enabled flag 2",
-   "ok": true,
-   "out": "fnv1a64:b7607caf39f1b773:1380"
+   "ok": false
   },
   "unknown-function": {
    "about": "a function TriggerData doesn't know",
@@ -85,8 +84,7 @@
   },
   "variable-flag-7": {
    "about": "a variable's is-array flag 7",
-   "ok": true,
-   "out": "fnv1a64:b7607caf39f1b773:1380"
+   "ok": false
   },
   "item-type-3": {
    "about": "item type 3",
@@ -168,8 +166,7 @@
   },
   "reforged-flip-8": {
    "about": "byte 111 set to 191",
-   "ok": true,
-   "out": "fnv1a64:b7607caf39f1b773:1380"
+   "ok": false
   },
   "reforged-flip-9": {
    "about": "byte 3 set to 202",

@@ -114,6 +114,13 @@ class Reader {
   }
   u32() { this.need(4); const v = this.dv.getUint32(this.o, true); this.o += 4; return v; }
   i32() { this.need(4); const v = this.dv.getInt32(this.o, true); this.o += 4; return v; }
+  /** A yes/no field: 0 or 1, anything else refused (as wtg.rs reads it). Taken as "yes", it would be written back as 1:
+   *  a save would change a file it didn't edit. */
+  flag() {
+    const v = this.u32();
+    if (v > 1) throw new Error(`flag ${v} at ${this.o - 4}`);
+    return v === 1;
+  }
   str() {
     const e = this.b.indexOf(0, this.o);
     if (e < 0) throw new Error(`unterminated string at ${this.o}`);
@@ -156,12 +163,12 @@ function argCount(data: TriggerData, kind: number, name: string): number {
 function readParam(r: Reader, data: TriggerData, v7: boolean): Param {
   r.enter();
   const p: Param = { type: r.i32(), value: r.str() };
-  if (r.u32()) {
-    const kind = r.u32(), name = r.str(), hasParams = r.u32() !== 0;
+  if (r.flag()) {
+    const kind = r.u32(), name = r.str(), hasParams = r.flag();
     const params = hasParams ? Array.from({ length: argCount(data, kind, name) }, () => readParam(r, data, v7)) : [];
     p.call = { kind, name, hasParams, params, ...(v7 ? { trailer: r.u32() } : {}) };
   }
-  if (r.u32()) p.index = readParam(r, data, v7);
+  if (r.flag()) p.index = readParam(r, data, v7);
   r.leave();
   return p;
 }
@@ -170,7 +177,7 @@ function readEca(r: Reader, data: TriggerData, v7: boolean, child: boolean): Eca
   r.enter();
   const kind = r.u32();
   const group = child ? r.u32() : undefined;
-  const name = r.str(), enabled = r.u32() !== 0;
+  const name = r.str(), enabled = r.flag();
   const params = Array.from({ length: argCount(data, kind, name) }, () => readParam(r, data, v7));
   const children = v7 ? Array.from({ length: r.u32() }, () => readEca(r, data, v7, true)) : [];
   r.leave();
@@ -189,7 +196,7 @@ export function parseWtg(buf: Uint8Array, data: TriggerData): TriggerFile {
     });
     const unknown = r.u32();
     const variables = Array.from({ length: r.u32() }, (): Variable => ({
-      name: r.str(), type: r.str(), unknown: r.u32(), isArray: r.u32() !== 0, arraySize: r.u32(), initialized: r.u32() !== 0,
+      name: r.str(), type: r.str(), unknown: r.u32(), isArray: r.flag(), arraySize: r.u32(), initialized: r.flag(),
       initialValue: r.str(), id: r.u32(), parent: r.i32(),
     }));
     const items = Array.from({ length: r.u32() }, (): Item => {
@@ -197,7 +204,7 @@ export function parseWtg(buf: Uint8Array, data: TriggerData): TriggerFile {
       if (type === 1 || type === 2 || type === 4) return { type, id: r.u32(), name: r.str(), isComment: r.u32(), expanded: r.u32(), parent: r.i32() };
       if (type === 8 || type === 16 || type === 32) {
         const name = r.str(), description = r.str(), isComment = r.u32(), id = r.u32();
-        const enabled = r.u32() !== 0, isCustom = r.u32() !== 0, initiallyOff = r.u32() !== 0, runOnInit = r.u32() !== 0, parent = r.i32();
+        const enabled = r.flag(), isCustom = r.flag(), initiallyOff = r.flag(), runOnInit = r.flag(), parent = r.i32();
         const ecas = Array.from({ length: r.u32() }, () => readEca(r, data, true, false));
         return { type, name, description, isComment, id, enabled, isCustom, initiallyOff, runOnInit, parent, ecas };
       }
@@ -216,12 +223,12 @@ export function parseWtg(buf: Uint8Array, data: TriggerData): TriggerFile {
   });
   const unknown = r.u32();
   const variables = Array.from({ length: r.u32() }, (_, i): Variable => {
-    const name = r.str(), type = r.str(), unknown = r.u32(), isArray = r.u32() !== 0;
-    return { name, type, unknown, isArray, arraySize: v7 ? r.u32() : 1, initialized: r.u32() !== 0, initialValue: r.str(), id: i, parent: -1 };
+    const name = r.str(), type = r.str(), unknown = r.u32(), isArray = r.flag();
+    return { name, type, unknown, isArray, arraySize: v7 ? r.u32() : 1, initialized: r.flag(), initialValue: r.str(), id: i, parent: -1 };
   });
   for (let n = r.u32(), i = 0; i < n; i++) {
     const name = r.str(), description = r.str(), isComment = v7 ? r.u32() : 0;
-    const enabled = r.u32() !== 0, isCustom = r.u32() !== 0, initiallyOff = r.u32() !== 0, runOnInit = r.u32() !== 0, parent = r.i32();
+    const enabled = r.flag(), isCustom = r.flag(), initiallyOff = r.flag(), runOnInit = r.flag(), parent = r.i32();
     const ecas = Array.from({ length: r.u32() }, () => readEca(r, data, v7, false));
     items.push({ type: 8, name, description, isComment, id: i, enabled, isCustom, initiallyOff, runOnInit, parent, ecas });
   }
