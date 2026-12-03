@@ -1,7 +1,7 @@
 import { toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
 import { watchContextLoss } from "../../lib/model/contextloss";
-import { deriveFromProject, editMapDoc, fullShadows, mapDocProblem, terrainInfoLock, writeDerived } from "./derive";
+import { deriveFromProject, editMapDoc, fullShadows, terrainInfoLock } from "./derive";
 import { Facts, INPUTS_FILE, isSplit, saveInputs } from "./derivedinputs";
 import { readFile, savedObjects } from "./projectfiles";
 import { checkpointIfOn } from "../../lib/checkpoint";
@@ -28,7 +28,7 @@ import { cliffList, defaultCliffToAdd, weDefaultCliffType, type CliffType } from
 import { inPlaceProvider, type InPlaceHost } from "./inplace";
 import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, unusedTiles } from "./tilecleanup";
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
-import { loadSkins, ObjectLoader, placement, savedScaleRange, unitsEntryKind, type LoadProblem, type Placed, type Skin } from "./objects";
+import { ObjectLoader, placement, savedScaleRange, unitsEntryKind, type LoadProblem, type Placed, type Skin } from "./objects";
 import { isRandomLine, pickFromPool, randomPool, type RandomPools } from "../../lib/terrain/randompool";
 import { loadGamePools, loadRandomPools } from "./randompools";
 import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
@@ -41,21 +41,19 @@ import { Occupancy, roomShape, type RoomShape } from "./occupancy";
 import { applyTilesetWater } from "./wateroffset";
 import { loadPathingData, specialsOf, type PathingData } from "./pathmap";
 import type { FollowFlags } from "../../lib/script/destructables";
-import { DEFAULT_START_GOLD, loadPlacedFile, onBuildingGrid, savePlacedFile, START_CELLS, unitGridCells, type PlacedFile } from "./placement";
+import { DEFAULT_START_GOLD, loadPlacedFile, onBuildingGrid, START_CELLS, unitGridCells, type PlacedFile } from "./placement";
 import { snapSize, type PathSize } from "./doodadgrid";
 import { savedFlags } from "./doodadrules";
 import { doodadPose, doodadTurn, fixAsOpened, settleDoodad, snapAsOpened, unitAnglesAsOpened, type DoodadRuleSource, type OpenRuleSource } from "./doodadedit";
 import { applyOpenRulesToProject, openRuleSourceOf } from "./openrules";
 import { readHaloSnaps } from "./halosnap";
-import { SaveMark, Stale, saveSnapshot, serial } from "./savemark";
-import { deriveAfterSave } from "./savederived";
+import { SaveMark, Stale, serial } from "./savemark";
 import { RebuildJobs } from "./rebuildjob";
-import { MELEE_MAP, placedText, splitOwners, type MeleeInfo } from "../../lib/terrain/owner";
-import { savedUnitsLayout } from "../../lib/terrain/tftflag";
-import { addStartLocations, doodadLightsOf, groundUnits, lightless, startsAddedText, startsNotOpenText, startsWanted } from "./placedsave";
+import { placedText, splitOwners } from "../../lib/terrain/owner";
+import { doodadLightsOf, groundUnits, lightless } from "./placedsave";
 import { editorUnitsVersion, UPGRADED_UNITS_VERSIONS } from "../../lib/terrain/unitsversion";
 import { editorDooVersion, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../../lib/terrain/dooversion";
-import { meleeAfterSave, meleeFiles, MINES, readMeleeFacts, savedMelee, startSurroundings, surroundingsFrom } from "../../lib/terrain/meleesave";
+import { MINES, surroundingsFrom } from "../../lib/terrain/meleesave";
 import { readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
 import { inArea, playableArea, type Area } from "../../lib/terrain/area";
 import { SELECT_TOGGLE_COMMAND, TAB_COMMANDS } from "./tabkeys";
@@ -73,11 +71,11 @@ import { shadowLookFor, ViewShadows, type Baked } from "./viewshadows";
 import { clearShadowMeshes, predictShadows, readSpecialShadows } from "./shadowmap";
 import { judgedHidden, StartJudge, startPreviewHidden, startsKey } from "./startpreview";
 import { TerrainRenderer, type ObjectInstance } from "./renderer";
-import { maxGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, markMapEdge, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
-import { readTerrainBytes, TERRAIN_PATHS, writeTerrainBytes } from "../../lib/terrain/w3etext";
+import { maxGroundTiles, paintSlot, replaceSlots, replaceTileNames, settleDrawnList, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
+import { readTerrainBytes, TERRAIN_PATHS } from "../../lib/terrain/w3etext";
 import { DERIVED_CLOSED_KEY, editableAt, loadOpenState, OPEN as OPEN_CORNER, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
 import { specialsAfterCliffs } from "../../lib/terrain/specialfit";
-import { applyAllyPriorities, startLocations, syncPlayers, type PlayerInfo, type StartPlayer } from "../../lib/terrain/startlocations";
+import { startLocations } from "../../lib/terrain/startlocations";
 import { pushMoveEdit, putBack } from "./moveedit";
 import { fieldsFor, skinOfEntry, type Drops, type PropContext } from "./unitprops";
 import { loadStartGold, type FactsData } from "./typefacts";
@@ -96,8 +94,9 @@ import { registerMcpTools, wholeMap } from "./mcptools";
 import { NEUTRAL, PARTIAL_PALETTE, projectTerrain, reportOnce, type OpenedEditor, type RebuildFrom } from "./editorshare";
 import { nestedTerrainProject, nestedTerrainText } from "./chapterterrain";
 import { joinPath } from "../../lib/paths";
-import { isShadowFile, objectFileEffects, outsideChangeRoute, terrainChangeOf, viewFileEffects } from "./reload";
+import { isShadowFile, objectFileEffects, viewFileEffects } from "./reload";
 import type { Edit, MapLists, Props, TerrainSession } from "./session";
+import { createSaveFlow } from "./saveflow";
 import { createEditorHandle } from "./editorhandle";
 import { createSelectionEdit } from "./selectionedit";
 import { createSelection } from "./selection";
@@ -105,7 +104,7 @@ import { clipboardTypesReady, createClipboard } from "./clipboard";
 import { createViewInput } from "./viewinput";
 import type { Pose } from "./moveedit";
 import { createViewControl } from "./viewcontrol";
-import { createResizeFlow, SETTLE_LIMIT } from "./resizeflow";
+import { createResizeFlow } from "./resizeflow";
 
 
 /** Map Properties' file (its editor's document). */
@@ -2910,33 +2909,29 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         raf = requestAnimationFrame(tick);
 
-        /** The live state the derived files read besides terrain and doodads, as a save took it. `units` null: no units file. */
-        type DerivedTaken = {
-          units: Placed[] | null;
-          specials: ReturnType<typeof specialsOf>;
-          staleSet: boolean;
-          ctx: { skins: Awaited<ReturnType<typeof loadSkins>>; bases: Map<string, string> } | null;
-          filterPathing: (wpm: Uint8Array) => void;
-        };
-        /** Files derived from the terrain and doodads: pathing, shadows, minimap. `baseTerrain` and
-         *  `baseDoodads` are the state the shadows were last updated for. What `taken` leaves out is read live (a
-         *  rebuild); a save passes what it took when it started, so an edit or reload made while it waits behind a
-         *  running rebuild doesn't reach the files it derives (it reaches the next save's). */
-        const updateDerived = async (doodads: Placed[], baseTerrain: Terrain, baseDoodads: Placed[], now: Terrain = terrain, staleAt: number = minimapStale.take(), unsaved = false, taken: Partial<DerivedTaken> = {}) => {
-          const units = taken.units !== undefined ? taken.units : unitsFile ? unitsFile.list : null;
-          const ctx = taken.ctx !== undefined ? taken.ctx : objects.ctx;
-          await writeDerived(w3, {
-            unsaved, partial,
-            now, doodads, specials: taken.specials ?? specialsOf(dooFile?.doc), baseTerrain, baseDoodads,
-            units,
-            skins: ctx?.skins ?? new Map(), baseOf: (id) => ctx?.bases.get(id),
-            read: (p) => readFile(w3, doc, p),
-            filterPathing: taken.filterPathing ?? filterPathing,
-            minimapStale: taken.staleSet ?? minimapStale.isSet(),
-            // Clean only for what the snapshot had: an edit made since keeps it set, and the next save redraws.
-            minimapWritten: () => minimapStale.clear(staleAt),
-          });
-        };
+        // Saving, the files derived from what is saved, and changes from outside taken in place (saveflow.ts).
+        const {
+          updateDerived, reloadFile, saveNow,
+        } = createSaveFlow(session, {
+          minimapStale, filterPathing, openedBy, get record() { return record; },
+          get occupancyPromise() { return occupancyPromise; }, set occupancyPromise(v) { occupancyPromise = v; },
+          get walkPromise() { return walkPromise; }, set walkPromise(v) { walkPromise = v; },
+          get maskPromise() { return maskPromise; }, set maskPromise(v) { maskPromise = v; },
+          get destructablePromise() { return destructablePromise; }, set destructablePromise(v) { destructablePromise = v; },
+          get standingPromise() { return standingPromise; }, set standingPromise(v) { standingPromise = v; }, history,
+          get at() { return at; }, set at(v) { at = v; }, mark, reloadLighting, syncTileList,
+          get savedW3e() { return savedW3e; }, set savedW3e(v) { savedW3e = v; }, viewShadows, notifyGroups, replanCliffs,
+          get minimapPanelSoon() { return minimapPanelSoon; }, selectionRefs,
+          get savedDoodads() { return savedDoodads; }, set savedDoodads(v) { savedDoodads = v; },
+          get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; },
+          get unitAnglesUnsaved() { return unitAnglesUnsaved; }, set unitAnglesUnsaved(v) { unitAnglesUnsaved = v; },
+          dooUpgradeDue, snapsDoodads, snapOnOpen, fixesDoodads, fixOnOpen, get scalesKnown() { return scalesKnown; },
+          get savedStarts() { return savedStarts; }, set savedStarts(v) { savedStarts = v; }, inOpenArea, unitsUpgradeDue,
+          get selected() { return selected; }, get group() { return group; }, clearSelection, rebuildObjects, reselect,
+          groupInsts, refreshLayersSoon, get superseded() { return superseded; }, onObjectFile, onLightFile, onShadowFile,
+          objectReload, SUPERSEDED, settleMoved, ownReady, groundUnitsForSave, lostViews, removeUnusedTiles, doodadLights,
+          cliffGroundOf, upgradeUnits, upgradeDoodads, editDoc, rebuilding, filterWith, rebuildSoon,
+        });
 
         const ready = () => Promise.all([objects.objectsPlaced.catch(() => {}), objectReload.settled()]).then(() => {});
         /** The view at rest: the objects placed and reloaded after saves, the models and textures asked for loaded, and a
@@ -3134,106 +3129,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (!disposed && t.includes(`"${DERIVED_CLOSED_KEY}"`)) rebuildSoon(() => ({ doodads: dooFile?.list ?? [] }));
           }, () => {});
         }
-        /** A change from outside, in place: nothing is torn down, so what's loaded stays. Only a
-         *  new ground tile or another map size needs a real reopen. */
-        const takeChange = async (path: string): Promise<boolean> => {
-          const reopenInstead = () => { if (openedBy.get(doc.path) === record) openedBy.delete(doc.path); return false; };
-          occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
-          minimapStale.set();
-          // The editor's undo steps were for the map as it was.
-          history.length = 0;
-          at = 0;
-          mark.reset();
-          if (path === doc.path.toLowerCase()) {
-            const bytes = await readTerrainBytes(doc.path, doc), fresh = parseW3e(bytes);
-            // Another size or place needs everything built anew: the editor opens again (camera and selection stay).
-            const change = terrainChangeOf(terrain, fresh);
-            if (change.reopen) return reopenInstead();
-            const { tilesChanged, tilesetChanged } = change;
-            fresh.corners.forEach((c, i) => Object.assign(terrain.corners[i], c));
-            Object.assign(terrain, {
-              version: fresh.version, trailer: fresh.trailer, groundTiles: fresh.groundTiles, cliffTiles: fresh.cliffTiles,
-              customTilesets: fresh.customTilesets, customTilesetsRaw: fresh.customTilesetsRaw, tileset: fresh.tileset,
-            });
-            if (tilesetChanged) { groundArt.loadTilesetArt(); reloadLighting(); }
-            if (tilesChanged || tilesetChanged) void syncTileList();
-            savedW3e = bytes;
-            // The edits the shadows were predicted for are gone with the undo steps.
-            void viewShadows.reloadBaked();
-            notifyGroups({ terrain: true, objects: false } as Edit);
-            void replanCliffs();
-            renderer.terrainChanged();
-            // The minimap panel drew the ground as it was (an AI tool's paint showed only after a reopen).
-            minimapPanelSoon();
-            redraw();
-            return true;
-          }
-          for (const [name, key] of [["war3map.doo", "doodads"], ["war3mapUnits.doo", "units"]] as const) {
-            if (path !== `map/${name}.json`.toLowerCase()) continue;
-            const f = await loadPlacedFile(w3, name, key);
-            if (!f) return reopenInstead();
-            // The selection is of the entries as they were: it goes to the same objects in the file's (a resize writes them too).
-            const kept = selectionRefs();
-            if (key === "doodads") {
-              dooFile = f;
-              savedDoodads = structuredClone(f.list);
-              void viewShadows.reloadBaked();
-              // The file as it is now, under the rules opening it would apply (an AI tool's undo writes back the stored
-              // places): not an edit, and the next save writes them, as after the open. Only the doodads' changes from
-              // the open are what a clean editor holds besides the files, so units read again leave them to be saved.
-              objectsTouched = unitAnglesUnsaved || dooUpgradeDue(f);
-              if (snapsDoodads()) await snapOnOpen(f, true);
-              if (!disposed && fixesDoodads()) await fixOnOpen(f, scalesKnown, true);
-              if (disposed) return true;
-            } else {
-              unitsFile = f;
-              savedStarts = startLocations(f.list);
-              // As after the open (unitAnglesAsOpened): the facings the World Editor would read the file with.
-              unitAnglesUnsaved = snapsDoodads() && unitAnglesAsOpened(partial ? f.list.filter(inOpenArea) : f.list) > 0;
-              if (unitsUpgradeDue(f)) unitAnglesUnsaved = true;
-              if (unitAnglesUnsaved) objectsTouched = true;
-            }
-            if (selected || group.length) clearSelection();
-            await rebuildObjects();
-            reselect(kept);
-            notifyGroups({ terrain: false, objects: true } as Edit);
-            redraw();
-            return true;
-          }
-          // A group that isn't open yet reads the file when it is.
-          for (const g of groupInsts.values()) await g.reloadFile?.(path);
-          // The Camera Objects layer draws what the Camera Editor now holds.
-          refreshLayersSoon();
-          return true;
-        };
-        let changes: Promise<boolean> = Promise.resolve(true);
-        const reloadFile = (path: string) => {
-          // Being resized: the resize changes the files and opens the editor again on them; its lists aren't swapped
-          // under it meanwhile.
-          if (superseded) return Promise.resolve(true);
-          const route = outsideChangeRoute(path, doc.path, projectObjects);
-          // Imported art changed on disk: the loaded models and textures go and the objects are drawn anew (no undo or selection change).
-          if (route === "viewData") {
-            // Map properties, lighting, strings, object data, baked shadows saved by something else: as after our own save.
-            onObjectFile(path); onLightFile(path); onShadowFile(path);
-            return objectReload.settled().then(() => true);
-          }
-          if (route === "imports") {
-            onLightFile(path);
-            objects.objectsSaved(true, false);
-            return objectReload.settled().then(() => true);
-          }
-          // One at a time, in order; tools wait for them through ready().
-          changes = changes.catch(() => true).then(() => takeChange(path));
-          // A file that is there but can't be read (a subterrain's doodads.json the backend refuses) is said; the caller
-          // (editors.ts) opens the editor again on the files as they are. Not for a project switched or a view closed meanwhile.
-          const root = w3.workspace.project()?.root;
-          objects.takeChange(changes, (e) => {
-            if (disposed || w3.workspace.project()?.root !== root) return;
-            void w3.window.showWarning(`${path} changed on disk but the terrain editor couldn't read it again: ${errorText(e)}`);
-          });
-          return changes;
-        };
 
         const stopArtMode = w3.settings.onDidChange((key) => {
           if (key === "terrain.foliage.density") void replanFoliage();
@@ -3274,172 +3169,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           watchesPath: (key: string) => projectObjects && terrainViewDependsOn(key),
           watches: ["map/war3map.doo.json", "map/war3mapUnits.doo.json", "map/war3map.w3r.json", "map/war3map.w3c.json"],
           // One save at a time, each taking its own snapshot: a later write can't be overtaken by an older one.
-          save: editable ? serial(async () => {
-            // Its map is the old one while a resize writes the new files (superseded): saved, it would put that back.
-            if (superseded) throw new Error(SUPERSEDED);
-            // The map-edge marks are written from the w3i, as the World Editor's save does (we-drive, 2026-11-13: a copy
-            // of AutumnLeaves_S2 with other marks came back marked by its complements). The view goes by the w3i anyway.
-            const edgeInfo = await readMapDoc<{ cameraComplements?: number[]; players?: StartPlayer[] }>(w3, "map/war3map.w3i.json").catch(() => null);
-            if (edgeInfo?.cameraComplements) {
-              markMapEdge(terrain, edgeInfo.cameraComplements);
-              // A partial load: the closed subterrains' corners (the default corner) aren't marked, they aren't saved.
-              renderer.restoreLocked();
-              renderer.refreshBorder();
-            }
-            // Every player of the w3i without a start location gets one, as the World Editor's save gives them (there at
-            // a random valid place; here the valid place nearest to the w3i's start: meleesave.ts newStartPlaces). A
-            // start deleted since the open or the last save removes its player instead (syncPlayers); a w3i without
-            // players gets none, as in the editor.
-            let startsAdded: number[] = [];
-            const wantStarts = (): StartPlayer[] => edgeInfo && unitsFile ? startsWanted(edgeInfo.players, unitsFile.list, savedStarts) : [];
-            if (edgeInfo && unitsFile && wantStarts().length) {
-              const uf = unitsFile;
-              const around = await startSurroundings(meleeFiles(w3), terrain, dooFile ? JSON.stringify(dooFile.doc) : null).catch(() => null);
-              // The units may have been read again meanwhile (an AI tool's write) or a start placed: what is there now
-              // counts, and a file read again waits for the next save.
-              const want = unitsFile === uf && !disposed ? wantStarts() : [];
-              if (want.length) {
-                // As the editor's save writes the starts it adds (all-starts.json; placedsave.ts addStartLocations). A
-                // partial load: a start that would land outside the open subterrains isn't added (the save would be
-                // refused); the save of the whole map adds it.
-                const { added, notOpen } = addStartLocations(uf, terrain, want, around, edgeInfo, inOpenArea);
-                if (notOpen.length) void w3.window.showWarning(startsNotOpenText(notOpen));
-                startsAdded = added;
-                if (added.length) {
-                  objectsTouched = true;
-                  void w3.window.showInfo(startsAddedText(added, !!around));
-                }
-              }
-            }
-            if (objectsTouched) await settleMoved();
-            // Saved with flag 0x4000 (Requires The Frozen Throne data), the units file gets the layout with item tables
-            // and hero attributes, as the World Editor's save writes it (tftflag.ts savedUnitsLayout): only written with
-            // the objects, and never back (a file of 11 keeps its tables). A w3i that can't be read leaves it as it is.
-            if (objectsTouched && unitsFile && Number(unitsFile.doc.subversion) === 9 && typeof (edgeInfo as { flags?: unknown } | null)?.flags === "number") {
-              const after = await savedMelee(meleeFiles(w3), edgeInfo as unknown as MeleeInfo, unitsFile.list).catch(() => null);
-              savedUnitsLayout(unitsFile.doc, after?.flags);
-            }
-            // The tilesets' own lists, which the w3e is written with under the flag 0 (savedTerrain).
-            await ownReady;
-            // Every unit at the height the World Editor's save gives it (setting Units on the Ground on Save). An item
-            // or a start location is drawn at its stored height: drawn again.
-            if (groundUnitsForSave()) { objectsTouched = true; void rebuildObjects(); }
-            // Remove Unused Tiles on save (off unless chosen): an undo step of its own, so the save writes it and Undo
-            // still takes it back. Not on a lost view, where nothing is edited.
-            if (w3.settings.get<boolean>("terrain.removeUnusedTilesOnSave", false) === true && !lostViews.has(doc.path)) {
-              const removed = removeUnusedTiles();
-              if (removed?.length) void w3.window.showInfo(`Saving removed the ground tiles nothing uses: ${removed.join(", ")} (setting Remove Unused Tiles on Save). Undo takes it back.`);
-            }
-            // The lights of the doodads' models, which the doodads file gets as the World Editor's save gives them
-            // (upgradeDoodads): looked up here, before the files are taken without an await. The live list is read again
-            // when the lookups end, so a doodad placed meanwhile is looked up too (doodadLightsOf).
-            const dooLights = objectsTouched && dooFile && !partial ? await doodadLights(dooFile) : undefined;
-            // Below, everything the save writes is taken in one go with no await, so the files agree with
-            // each other and with the undo position. An edit made while they are written is not in them,
-            // and stays unsaved.
-            const snap = await saveSnapshot(mark, {
-              at: () => at,
-              take: () => ({
-                // With the flag 0 the tileset's own list, and the cliffs' ground tiles the list lacks, as the World
-                // Editor's save writes it (the terrain kept).
-                w3e: writeW3e(savedTerrain(terrain, groundArt.ownTiles?.get(terrain.tileset), cliffGroundOf(terrain))),
-                // The placement files in the World Editor's version 13 (upgradeUnits, upgradeDoodads), here where they are taken.
-                placed: objectsTouched ? [dooFile, unitsFile].filter((f): f is PlacedFile => !!f).map((f) => {
-                  if (f === unitsFile) upgradeUnits(f);
-                  if (f === dooFile) upgradeDoodads(f, dooLights);
-                  return { f, text: placedText(f.doc) };
-                }) : [],
-                starts: objectsTouched && unitsFile ? startLocations(unitsFile.list) : null,
-                doodads: dooFile ? structuredClone(dooFile.list) : null,
-                units: unitsFile ? structuredClone(unitsFile.list) : undefined,
-                stale: minimapStale.take(),
-                // What else the derived files are made from, as it is now (updateDerived).
-                staleSet: minimapStale.isSet(),
-                specials: structuredClone(specialsOf(dooFile?.doc)),
-                ctx: objects.ctx,
-              }),
-              write: async (t) => {
-                // Placed or removed starts sync the players into war3map.w3i: an unreadable one refuses the whole save
-                // before any file is written (the edits stay unsaved), rather than skip the sync or save half.
-                if (t.starts) {
-                  const problem = await mapDocProblem(w3, "war3map.w3i");
-                  if (problem) throw new Error(`Not saved: the players can't be synced, ${problem}. Fix or restore the file; no file was changed.`);
-                }
-                await writeTerrainBytes(doc.path, t.w3e, doc);
-                for (const { f, text } of t.placed) {
-                  await savePlacedFile(w3, f, text);
-                  if (f === unitsFile) unitAnglesUnsaved = false;
-                }
-                // Placed, moved or deleted start locations add, move or remove the map's players.
-                if (t.starts) {
-                  const starts = t.starts;
-                  let changes: string[] = [];
-                  // What the Melee rules need besides the info: the gameplay constants, and the ground as saved here.
-                  const facts = await readMeleeFacts(meleeFiles(w3), parseW3e(t.w3e), true);
-                  let unmelee: string[] = [], remelee = false;
-                  await editDoc("war3map.w3i", (info) => {
-                    changes = syncPlayers(info as unknown as PlayerInfo, starts, savedStarts);
-                    // The players' ally priorities follow their starts, as the World Editor's save works them out.
-                    const priorities = applyAllyPriorities(info as unknown as PlayerInfo & { flags: number });
-                    // Placed units, new owners, pasted ones, moved starts: Melee goes off as the World Editor's save
-                    // takes it off, here in the save itself (not only when the map script is made afterwards).
-                    let melee = false;
-                    if (typeof info.flags === "number") {
-                      const after = meleeAfterSave(info as unknown as MeleeInfo, t.units ?? [], facts);
-                      if (after.flags !== info.flags) {
-                        // Flag 0x4000 (Requires The Frozen Throne data) can change alone: only a changed Melee bit is told.
-                        if ((after.flags ^ info.flags) & MELEE_MAP) { unmelee = after.reasons; remelee = !after.reasons.length; }
-                        info.flags = after.flags; melee = true;
-                      }
-                    }
-                    return changes.length > 0 || priorities || melee;
-                  });
-                  savedStarts = starts;
-                  if (changes.length) void w3.window.showInfo(`Map players: ${changes.join(", ")}.`);
-                  if (unmelee.length) void w3.window.showInfo(`This map is no longer a melee map (as the World Editor's save makes it): ${unmelee.join("; ")}.`);
-                  if (remelee) void w3.window.showInfo("This map is a melee map again: it meets the World Editor's melee rules, whose save makes it one.");
-                }
-              },
-              saved: () => doc.setDirty(mark.isDirty(at)),
-            });
-            if (startsAdded.length) void rebuildObjects();
-            // The tool groups' files first (the Pathing tool's overrides): in a split project they are map/terrain/*/pathing.txt,
-            // sources of the derived files, so the record the derived files' update makes below has to see them written.
-            // Each group's pathing filter is taken as its save takes its files (pathingFilterNow): an override painted
-            // while this save waits behind a rebuild is the next save's, as in its files.
-            const savedFilters: ((cells: Uint8Array, width: number, height: number) => void)[] = [];
-            for (const g of groupInsts.values()) {
-              const now = g.pathingFilterNow?.();
-              if (now) savedFilters.push(now);
-              else if (g.filterPathing) savedFilters.push((c, w, h) => g.filterPathing!(c, w, h));
-              await g.save?.().catch((e) => w3.window.showError(`Saving failed: ${(e as Error).message ?? e}`));
-            }
-            // The derived files follow what was written, not what an edit made meanwhile changed.
-            const doodads = snap.doodads ?? (await loadPlacedFile(w3, "war3map.doo", "doodads").catch(() => null))?.list ?? [];
-            // In the rebuilds' turn, which write the same files: a rebuild running now ends first (else its files, made
-            // from what was saved before, could land over these, or the shadow map be read by both and one update lost).
-            // One that doesn't end in time doesn't hold the save: the update stays queued and runs when that rebuild
-            // ends (deriveAfterSave). The state the shadows were made for is read in the update's turn, so a save queued
-            // behind this one starts from what this one made.
-            const root = w3.workspace.project()?.root;
-            const derived = await deriveAfterSave(rebuilding, SETTLE_LIMIT, {
-              place: () => w3.workspace.project()?.root !== root ? "elsewhere" : disposed ? "closed" : "open",
-              update: async () => {
-                await updateDerived(doodads, parseW3e(savedW3e), savedDoodads ?? doodads, parseW3e(snap.w3e), snap.stale, false, {
-                  units: snap.units ?? null, specials: snap.specials, staleSet: snap.staleSet, ctx: snap.ctx,
-                  filterPathing: (wpm) => filterWith(wpm, savedFilters),
-                });
-                savedW3e = snap.w3e;
-                savedDoodads = snap.doodads ?? structuredClone(doodads);
-              },
-              // Closed meanwhile: made from the saved files, which have this save, starting from what they were made for.
-              handOver: () => rebuildSoon(() => ({ terrain: parseW3e(savedW3e), doodads: savedDoodads ?? doodads })),
-            });
-            if (!derived.inTime) {
-              void w3.window.showWarning(`Saved. Pathing, shadows and the minimap are updated once the rebuild of them still running after ${Math.round(SETTLE_LIMIT / 1000)} s ends.`);
-              derived.done.catch((e) => w3.window.showError(`Saved, but pathing, shadows and the minimap weren't updated: ${errorText(e)}`));
-            }
-          }) : undefined,
+          save: editable ? serial(saveNow) : undefined,
           focus: () => keysToMap(),
           dispose: () => {
             stopGroups();
