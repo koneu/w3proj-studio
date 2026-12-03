@@ -1244,7 +1244,8 @@ fn check_test_map_args(args: &[String]) -> CmdResult<()> {
 /// JassHelper) in `cwd` and waits for it to exit; no console window, output captured (backend::tools::run).
 #[tauri::command]
 async fn tool_run(app: AppHandle, exe: String, args: Vec<String>, cwd: String, guard: Option<toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
-    // git (Source Control) by its name, found on PATH; else only the JassHelper the settings name.
+    // git (Source Control) by its name, found on PATH, only its subcommands (backend::tools::check_git_args); else only
+    // the JassHelper the settings name.
     if exe != "git" {
         configured_program(&app, &exe, Program::JassHelper)?;
     }
@@ -1253,15 +1254,11 @@ async fn tool_run(app: AppHandle, exe: String, args: Vec<String>, cwd: String, g
 
 // ---------------------------------------------------------------- git
 
-/// Runs git in `root` (no console window): stdout, or git's message on failure.
+/// Runs git in `root` (no console window; git from PATH with backend::tools::git_safety): stdout, or git's message on
+/// failure.
 fn git(root: &str, args: &[&str]) -> CmdResult<Vec<u8>> {
-    let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(root);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    let mut cmd = backend::tools::git_command(Path::new(root))?;
+    cmd.args(args);
     let out = cmd.output().map_err(|e| format!("git: {e} (is git installed and on PATH?)"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
