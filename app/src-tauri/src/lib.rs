@@ -305,7 +305,7 @@ async fn terrain_convert_on_open(path: String) -> CmdResult<Value> {
 #[tauri::command]
 async fn terrain_merge_hook(root: String, remove: bool) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
-        let program = mcp::mcp_bridge_path().unwrap_or_else(|| "w3proj".to_string());
+        let program = mcp::bridge_path().unwrap_or_else(|| "w3proj".to_string());
         serde_json::to_value(backend::mergehook::run(std::path::Path::new(&root), remove, &program)?).map_err(err)
     })
     .await
@@ -1141,8 +1141,13 @@ fn audio_muted() -> bool {
 
 /// Opens a map in the World Editor and watches it. Every time the editor
 /// saves, `w3://map-saved` is emitted so the UI can sync the project.
+/// In `blocking`: on Linux the start through Proton looks through /proc and compares graphics DLLs (proton.rs).
 #[tauri::command]
-fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: String, root: String) -> CmdResult<()> {
+async fn world_editor_open(app: AppHandle, exe: String, map: String, root: String) -> CmdResult<()> {
+    blocking(move || world_editor_start(app, exe, map, root)).await
+}
+
+fn world_editor_start(app: AppHandle, exe: String, map: String, root: String) -> CmdResult<()> {
     let hook = we_launch_hook(std::env::var_os("W3PROJ_WE_LAUNCH"), cfg!(debug_assertions));
     // The hook (test builds) starts its own program, not `exe`.
     if hook.is_none() {
@@ -1152,7 +1157,7 @@ fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: 
     let hooked = hook.clone();
     let mut child = launch_world_editor(&exe, &map, hook)?;
     let map_path = PathBuf::from(&map);
-    watches.0.lock().unwrap().push(map_path.clone());
+    app.state::<Watches>().0.lock().unwrap().push(map_path.clone());
     std::thread::spawn(move || {
         let mut last = modified(&map_path);
         loop {
@@ -1189,8 +1194,13 @@ fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: 
 /// login when this app wasn't started by Battle.net.
 /// `args`: the Test Map options as flags (map-project/testmap.ts builds them from the settings); without them
 /// the defaults above. Only the World Editor's Test Map flags are let through.
+/// In `blocking`, as `world_editor_open`.
 #[tauri::command]
-fn game_test_map(app: AppHandle, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
+async fn game_test_map(app: AppHandle, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
+    blocking(move || game_test_start(app, exe, map, args)).await
+}
+
+fn game_test_start(app: AppHandle, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
     let args = args.unwrap_or_else(|| ["-mapdiff", "1", "-testmapprofile", "WorldEdit", "-fixedseed", "1"].map(String::from).to_vec());
     check_test_map_args(&args)?;
     configured_program(&app, &exe, Program::Game)?;

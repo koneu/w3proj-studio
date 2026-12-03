@@ -331,9 +331,15 @@ pub fn mcp_progress(state: State<'_, Mcp>, key: u64, message: String) {
 pub const NO_BRIDGE: &str = "There's no w3proj (w3proj.exe on Windows) next to this program, or it's from before MCP. Build it with: cargo build --release -p w3proj-cli";
 
 /// The bridge next to this program, for the client setup; None if it isn't there or can't serve:
-/// an older build has no `mcp` command, and a client would only say the server failed.
+/// an older build has no `mcp` command, and a client would only say the server failed. In `blocking`: it starts the
+/// bridge to ask it.
 #[tauri::command]
-pub fn mcp_bridge_path() -> Option<String> {
+pub async fn mcp_bridge_path() -> CmdResult<Option<String>> {
+    crate::blocking(|| Ok(bridge_path())).await
+}
+
+/// `mcp_bridge_path`'s answer; blocks while the bridge answers.
+pub fn bridge_path() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let bridge = exe.parent()?.join(if cfg!(windows) { "w3proj.exe" } else { "w3proj" });
     let mut asks = std::process::Command::new(&bridge);
