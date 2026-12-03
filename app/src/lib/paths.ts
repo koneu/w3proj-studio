@@ -31,6 +31,13 @@ export function fileKey(path: string, root: string): string {
   return isWindowsPath(root) ? p.toLowerCase() : p;
 }
 
+/** The file name of a path a tab or a message names (a project path, a full path, `game:War3.w3mod:…`): after the
+ *  last `/` or `:`, and for a Windows path (`C:\…`, `\\server\…`) after the last `\` too. Elsewhere a `\` is part of
+ *  the name (Linux). */
+export function baseName(path: string): string {
+  return path.split(isWindowsPath(path) ? /[\\/:]/ : /[/:]/).pop() ?? path;
+}
+
 /** Whether the app runs on Windows (the webview says so in its user agent). */
 export const onWindows = () => typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent ?? "");
 

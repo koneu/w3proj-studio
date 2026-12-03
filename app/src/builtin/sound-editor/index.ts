@@ -724,7 +724,7 @@ class SoundEditor {
     const channels = (this.game?.channels ?? []).map(([k, n]): [string, string] => [String(k), n]);
     const parts: HTMLElement[] = [
       h("div.snd-head", {}, h("h3", {}, music ? "Music" : "Sound"),
-        h("button", { onclick: () => void this.play(s.file) }, "▶ Play"),
+        h("button", { onclick: () => void this.play(s.file, music) }, "▶ Play"),
         h("button", { onclick: () => this.stop() }, "■ Stop"),
         h("button", { title: "Where triggers, scripts and regions use this sound", onclick: () => void this.w3.commands.execute("w3.sounds.findUsages").catch(this.failed) }, "Find usages…"),
         h("button", { title: "Save this sound's file to a file of your own", onclick: () => void this.exportCurrent().catch(this.failed) }, "Export…"),

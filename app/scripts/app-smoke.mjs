@@ -3426,6 +3426,13 @@ async function unitProperties(page, found) {
     .then(() => "accepted", (e) => e.message);
   if (!/objects\[1\]: hfoo has no gold/.test(wrong)) fail(`place_objects with a footman's gold: ${wrong}`);
   if (hash(join(k.root, "map", "war3mapUnits.doo.json")) !== placedBefore) fail("a refused place_objects changed war3mapUnits.doo");
+  // Refused with room checked: the knight it had found room for leaves no footprint behind (the next call finds the
+  // spot free, review 1.11.1).
+  const roomRefused = await k.tool("place_objects", { objects: [{ id: "hkni", x: -768, y: -768, player: 1 }, { id: "hfoo", x: -1024, y: -768, player: 1, properties: { gold: 5 } }] })
+    .then(() => "accepted", (e) => e.message);
+  if (!/objects\[1\]: hfoo has no gold/.test(roomRefused)) fail(`place_objects with a footman's gold, room checked: ${roomRefused}`);
+  const after = JSON.parse(await k.tool("place_objects", { objects: [{ id: "hkni", x: -768, y: -768, player: 1 }], dryRun: true }));
+  if (after?.wouldPlace !== 1 || after.skipped?.length) fail(`after a refused place_objects its knight's spot isn't free: ${lit(after)}`);
   const units = k.read("war3mapUnits.doo.json"), info = k.read("war3map.w3i.json"), regions = k.read("war3map.w3r.json");
   if (!Array.isArray(info.itemTables)) return fail(`a new map's war3map.w3i has no item tables: ${Object.keys(info).join(", ")}`);
   units.subversion = 11;
@@ -16222,7 +16229,9 @@ async function paletteMouse(page, found) {
  *  ORM textures, and the two models' bone textures (measured alone 2026-11-29: 126, 153, 149). One more read since HD
  *  water reflects the cube near the horizon (feat-hd-water-sky, groundart.ts hdCubeFaces: Water_IBL.dds), measured in
  *  the batch 11 gate 2026-12-02: 127, 152, 143. */
-const GAME_READS_RECORDED = { reads: 127, asked: 152, textures: 143 };
+// Two more asked since about batch 28 (2026-12-03), both served from the read cache (reads and textures unchanged);
+// re-recorded in batch 32 after its gate showed 154 on dev too.
+const GAME_READS_RECORDED = { reads: 127, asked: 154, textures: 143 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {

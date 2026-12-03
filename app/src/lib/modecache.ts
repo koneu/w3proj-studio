@@ -40,6 +40,37 @@ export class ModeCache<T> {
   clear(): void { this.entries.clear(); }
 }
 
+/** What else is made from the game's files and kept for the session (a table read once): forgotten when the game
+ *  folder changes to another one (`forgetGameTables`), so a read made before it was set (empty, or failed) isn't kept.
+ *  Not on a mere w3.game.reload: the tables of one install stay (read again, they'd cost a hundred reads). */
+const onFolderChange = new Set<() => void>();
+
+/** Calls `forget` whenever the game folder changes (`forgetGameTables`). Returns the function that stops it. */
+export function forgetWithGameFiles(forget: () => void): () => void {
+  onFolderChange.add(forget);
+  return () => { onFolderChange.delete(forget); };
+}
+
+/** The game folder changed to another one (GameService): every table kept by forgetWithGameFiles is read again. */
+export function forgetGameTables(): void {
+  for (const fn of [...onFolderChange]) fn();
+}
+
+/** `make`, made once and kept until the game folder changes (`forgetGameTables`); one that fails isn't kept.
+ *  For a table a module reads from the game once (the arguments of the first call are the ones used). */
+export function keptUntilGameReload<A extends unknown[], T>(make: (...args: A) => Promise<T>): (...args: A) => Promise<T> {
+  let kept: Promise<T> | null = null;
+  forgetWithGameFiles(() => { kept = null; });
+  return (...args) => {
+    if (!kept) {
+      const made = make(...args);
+      kept = made;
+      made.catch(() => { if (kept === made) kept = null; });
+    }
+    return kept;
+  };
+}
+
 /** Bytes read from a file the map imports (not the game's): what a cache made from them must not keep, as the next
  *  project, or the same one after the import changed, reads other files under that path. */
 const importBytes = new WeakSet<Uint8Array>();

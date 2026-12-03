@@ -32,6 +32,7 @@ import { readMapDocStrict } from "../../lib/formats/mapdoc";
 import { addImport, describeImports, emptyImports, importTarget, removeImport, type ToolImportsDoc } from "./tools";
 import { cleanedList, cleanupIsEmpty, cleanupSummary, entriesWithoutFile, entryGameNames, importCleanup, type ImportCleanup } from "../../lib/importcleanup";
 import { newAudio } from "../../lib/audio/mute";
+import { PreviewPlayer } from "../../lib/audio/preview";
 
 /** The import list: the map's, or in a campaign project the campaign's. */
 const lists = (campaign: boolean) => {
@@ -257,7 +258,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const stopMode = w3.settings.onDidChange((key) => { if (key === "game.graphicsMode") view.modeChanged(); });
         if (!doc.readOnly) openView = view;
         // Replace File is the one change here with a way back (the others act on the files at once, as there).
-        return { viewState: () => ({ scroll: view.scrollTop() }), save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { const at = openLists.indexOf(listed); if (at >= 0) { openLists.splice(at, 1); importEdits.fire(); } view.disposed = true; view.stopScroll(); view.dropModelPreview(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
+        return { viewState: () => ({ scroll: view.scrollTop() }), save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { const at = openLists.indexOf(listed); if (at >= 0) { openLists.splice(at, 1); importEdits.fire(); } view.disposed = true; view.stopScroll(); view.dropModelPreview(); view.sound.stop(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
       },
     }),
   );
@@ -1074,12 +1075,15 @@ class ImportView {
   private openFile(path: string, file: string) {
     // Sounds play here; other files open in the viewer their type has.
     if (kindOf(path) === "Sound") {
+      // One at a time: another Play stops the one before, closing the editor stops it (one whose file is still
+      // being read then doesn't start at all).
       void this.run("Play", async () => {
-        const bytes = await this.w3.workspace.readBytes(file);
-        const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
-        const audio = newAudio(url);
-        audio.onended = () => URL.revokeObjectURL(url);
-        await audio.play();
+        const s = await this.sound.play(async () => {
+          const bytes = await this.w3.workspace.readBytes(file);
+          const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
+          return { audio: newAudio(url), url };
+        });
+        if (s) await s.audio.play().catch((e) => { if ((e as Error)?.name !== "AbortError") throw e; });
       });
       return;
     }
@@ -1274,6 +1278,8 @@ class ImportView {
     this.modelPreview?.view.dispose();
     this.modelPreview = null;
   }
+  /** The sound played last (a double-click on a sound file). */
+  readonly sound = new PreviewPlayer<{ audio: HTMLAudioElement; url: string }>();
   /** `side`: the version the file is, whose model reads the map's and the game's files of that graphics mode first
    *  whatever the graphics mode set (Classic: the one set). */
   private preview(path: string, file: FileInfo, side: Side = "classic"): HTMLElement | null {

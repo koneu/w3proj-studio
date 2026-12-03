@@ -42,6 +42,7 @@ import { readTerrainBytes, terrainPath } from "../../lib/terrain/w3etext";
 import { parseTriggerData, type TriggerData } from "../../lib/triggers/triggerdata";
 import { compiledTexts, parseWct, parseWtg, textTriggers, type CustomTextFile, type TriggerFile } from "../../lib/triggers/wtg";
 import { WCT_RAW, WTG_RAW } from "../../lib/triggers/project";
+import { rerunning } from "../../lib/together";
 
 /** Hash of the script this app wrote last: a script that still has it holds nothing but what the
  *  map's triggers made, so it's replaced without looking (see lib/script/guard). */
@@ -870,11 +871,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const path = doc.path.slice(DIFF.length);
         const file = path.slice(4);
         el.classList.add("diff-pane");
-        let view: MergeView | null = null;
-        const render = async () => {
+        let view: MergeView | null = null, disposed = false;
+        // One at a time (rerunning): an older read never lands over a newer one; one that ends after the tab closed
+        // makes no view.
+        const render = rerunning(async () => {
           const root = w3.workspace.project()?.root;
           if (!root) throw new Error("No project is open.");
           const [current, made] = await Promise.all([readScript(path), generate(true)]);
+          if (disposed) return;
           view?.destroy();
           view = null;
           const head = h("div.diff-head", {}, h("span", {}, file), h("small.muted", {}, "  the script now ↔ what the map's data makes"));
@@ -907,9 +911,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 onclick: () => void replaceScript(root, file).then(() => render()).catch((e) => w3.window.showError(String(e))),
               }, onlyEndings ? "Replace the script (line endings)" : "Replace the script")));
           el.replaceChildren(head, box);
-        };
+        });
         await render();
-        return { focus: () => view?.b.focus(), dispose: () => { view?.destroy(); view = null; } };
+        return { focus: () => view?.b.focus(), dispose: () => { disposed = true; view?.destroy(); view = null; } };
       },
     }),
     w3.mcp.registerTool("build_script", async () => {

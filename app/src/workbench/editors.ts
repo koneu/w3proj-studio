@@ -4,7 +4,7 @@ import { closeInOrder, tabsToClose, type CloseMode } from "./tabclose";
 import { graphicsModeReopens, keptView } from "./tabmemory";
 import type { Stamp } from "./workspace";
 import { backupName, backupText, readBackups, type Backup, type BackupStore } from "../lib/hotexit";
-import { joinPath } from "../lib/paths";
+import { baseName, joinPath } from "../lib/paths";
 import { PendingWork } from "../lib/settle";
 
 /** A change of several files that Undo takes back while it is the newest action (EditorService.offerUndo). */
@@ -299,6 +299,12 @@ export class EditorService {
     if (caret) try { back.setSelectionRange(...caret); } catch { /* no caret */ }
   }
 
+  /** Before the window closes: the focused text field commits what was typed into it (commitField), so that text counts
+   *  as an unsaved change rather than going with the window. */
+  commitFields() {
+    for (const t of this.tabs) this.commitField(t);
+  }
+
   /** Whether an editor of the file has unsaved changes. */
   unsavedPaths(): string[] {
     return [...new Set(this.tabs.filter((t) => this.unsaved(t)).map((t) => t.path))];
@@ -342,10 +348,12 @@ export class EditorService {
   canUndo() { return !!this.active?.instance?.undo || !!this.workspaceUndo(); }
 
   async open(path: string, providerId?: string) {
-    const opened = () => this.tabs.find((t) => t.path === path && (!providerId || t.providerId === providerId));
+    // A file is known by its key (on Windows another case or `\` is the same file): never a second tab of it.
+    const key = this.key(path), same = (t: Tab) => this.key(t.path) === key;
+    const opened = () => this.tabs.find((t) => same(t) && (!providerId || t.providerId === providerId));
     /** The file's tab in another editor is closed first: false when that's cancelled (unsaved changes). */
     const closeOther = async () => {
-      const other = this.tabs.find((t) => t.path === path);
+      const other = this.tabs.find(same);
       return !other || !providerId || this.close(other);
     };
     const existing = opened();
@@ -361,7 +369,7 @@ export class EditorService {
     for (;;) {
       const meanwhile = opened();
       if (meanwhile) return this.showAgain(meanwhile);
-      if (!this.tabs.some((t) => t.path === path)) break;
+      if (!this.tabs.some(same)) break;
       if (!(await closeOther())) return;
     }
     const tab = this.addTab(path, id);
@@ -375,8 +383,11 @@ export class EditorService {
     this.show(tab);
     if (!tab.failed || tab.loading) return;
     if (tab.provider) return this.reopen(tab);
+    // Still failed while the editor's extension can't start (asked again, it's tried again); one call at a time makes it.
+    const provider = await this.provider(tab.providerId, tab.path);
+    if (!tab.failed || tab.loading || tab.provider || !this.tabs.includes(tab)) return;
     tab.failed = false;
-    await this.resolveTab(tab, await this.provider(tab.providerId, tab.path));
+    await this.resolveTab(tab, provider);
   }
 
   /** The provider of an editor id, its extension activated first. */
@@ -407,7 +418,7 @@ export class EditorService {
     const named = this.io.tab?.(path);
     const title = named?.label ?? (path.startsWith("w3:")
       ? (about ? `${about.split("/").pop()} (${editorTitle})` : editorTitle)
-      : path.split(/[/:]/).pop()!);
+      : baseName(path));
     const tab: Tab = { path, providerId: id, el, dirty: false, writing: 0, edits: 0, backedUp: 0, tabEl: h("div.tab", { title: named?.tooltip ?? path }) };
     const closeBtn = h("span.tab-close", { onclick: (e: MouseEvent) => { e.stopPropagation(); this.close(tab); } }, "×");
     tab.tabEl.append(h("span.tab-label", {}, title), closeBtn);
@@ -477,7 +488,7 @@ export class EditorService {
     this.remembering = false;
     try {
       for (const { path, editor, view } of state.tabs) {
-        if (this.tabs.some((t) => t.path === path) || closed.has(path) || !this.contributions.some((c) => c.id === editor) && !this.providers.has(editor)) continue;
+        if (this.tabs.some((t) => this.key(t.path) === this.key(path)) || closed.has(path) || !this.contributions.some((c) => c.id === editor) && !this.providers.has(editor)) continue;
         const tab = this.addTab(path, editor);
         tab.pending = true;
         tab.view = keptView(view);
@@ -659,7 +670,7 @@ export class EditorService {
     const now = await this.stampOf(t.path);
     if (!this.tabs.includes(t) || t.instance !== instance) return false;
     if (now === undefined || sameStamp(now, t.stamp)) return true;
-    const name = t.path.split(/[/:]/).pop();
+    const name = baseName(t.path);
     const r = await this.confirm(`${name} changed on disk since this editor read it${now ? "" : " (it was deleted)"}. Saving writes over that change with what the editor has.`, "Overwrite", "Cancel");
     return r === "Overwrite";
   }
@@ -931,7 +942,7 @@ export class EditorService {
     if (!(await this.mayDropDrafts([...this.tabs]))) return false;
     const dirty = this.tabs.filter((t) => this.unsaved(t));
     if (dirty.length) {
-      const names = dirty.map((t) => t.path.split(/[/:]/).pop()).join(", ");
+      const names = dirty.map((t) => baseName(t.path)).join(", ");
       const r = await this.confirm(`Unsaved changes in ${dirty.length === 1 ? names : `${dirty.length} files (${names})`}. Save before closing?`,
         "Save All", "Don't Save", "Cancel");
       if (r === "Save All") {

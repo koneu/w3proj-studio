@@ -20,6 +20,8 @@ import { generateAiScript } from "../../lib/ai/script";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { StateStack } from "../../lib/undo";
 import { checkpointIfOn } from "../../lib/checkpoint";
+import { keptUntilGameReload } from "../../lib/modecache";
+import { OpenViews } from "./openviews";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { callText, paramText, type DisplayContext } from "../../lib/triggers/display";
@@ -39,10 +41,9 @@ const WAI_FILTER = [{ name: "AI files", extensions: ["wai"] }];
 const CODE_KINDS: Record<string, string> = { unitcode: "w3u", itemcode: "w3t", abilcode: "w3a", heroskillcode: "w3a", techcode: "w3q", upgradecode: "w3q" };
 const NO_COND: AiCondition = { name: "", call: null };
 
-/** The AI functions with the game's strings, loaded once. */
-let dataPromise: Promise<TriggerData> | null = null;
-function aiData(w3: W3Api): Promise<TriggerData> {
-  dataPromise ??= (async () => {
+/** The AI functions with the game's strings, loaded once (again once the game folder is set or changed). */
+const aiData = keptUntilGameReload((w3: W3Api): Promise<TriggerData> =>
+  (async () => {
     const strings = new Map<string, string>();
     for (const f of ["UI\\WorldEditStrings.txt", "UI\\WorldEditGameStrings.txt"]) {
       for (const sec of parseIni(await w3.game.readText(f).catch(() => "")).values()) for (const [k, v] of sec) strings.set(k.toUpperCase(), v);
@@ -50,24 +51,25 @@ function aiData(w3: W3Api): Promise<TriggerData> {
     const hints = await w3.game.readText("UI\\TriggerStrings.txt").catch(() => "");
     const parse = (text: string) => parseTriggerData(text, strings, hints);
     return aiTriggerData(parse(await w3.game.readText("UI\\TriggerData.txt")), await w3.game.readText("UI\\AIEditorData.txt"), parse);
-  })();
-  dataPromise.catch(() => { dataPromise = null; });
-  return dataPromise;
-}
+  })());
 
-/** Hero → its skills (Units\UnitAbilities.slk heroAbilList), loaded once. */
-let heroSkills: Promise<Map<string, string[]>> | null = null;
-function loadHeroSkills(w3: W3Api) {
-  heroSkills ??= w3.game.readText("Units\\UnitAbilities.slk")
+/** Hero → its skills (Units\UnitAbilities.slk heroAbilList), loaded once (again once the game folder is set or
+ *  changed: read before, it is empty). */
+const loadHeroSkills = keptUntilGameReload((w3: W3Api): Promise<Map<string, string[]>> =>
+  w3.game.readText("Units\\UnitAbilities.slk")
     .then((t) => new Map(parseSlk(t).filter((r) => r.heroAbilList).map((r) => [r.unitAbilID, r.heroAbilList.split(",").filter(Boolean)])))
-    .catch(() => new Map());
-  return heroSkills;
-}
+    .catch(() => new Map()));
 
 /** Absolute paths with forward slashes (the tab shows the file name). */
 const slashes = (p: string) => p.replace(/\\/g, "/");
 
 export function activate(w3: W3Api, ctx: ExtensionContext) {
+  /** The AI the commands act on: the active AI tab's, else the AI tab used last. */
+  const openView = () => {
+    const view = views.current(w3.editors.activePath());
+    if (!view) throw new Error("Open an AI file in the AI Editor first.");
+    return view;
+  };
   /** The project's AI files (.wai), as listed. */
   const aiFiles = () => w3.workspace.files().filter((f) => /\.wai$/i.test(f.path)).map((f) => f.path);
   /** The project path a tool's `file` names: an AI file of the project as listed (in any case), else the path as given. */
@@ -120,13 +122,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const bytes = await doc.readBytes();
         const ai = parseWai(bytes, aiArgCount(data));
         const view = new AiView(w3, el, ai, data, objects, gui, !doc.readOnly, (d) => doc.setDirty(d), doc.absolutePath ?? doc.path);
-        current = view;
+        views.opened(doc.path, view);
         return {
           undo: () => view.undo(),
           redo: () => view.redo(),
           save: async () => { const taken = view.take(); await doc.writeBytes(writeWai(view.ai)); view.saved(taken); },
           focus: () => el.focus(),
-          dispose: () => { if (current === view) current = null; },
+          dispose: () => views.closed(view),
         };
       },
     }),
@@ -164,31 +166,21 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       },
     }),
     w3.workspace.onDidChange(() => w3.views.refresh("w3.ai.files")),
+    w3.editors.onDidChangeActive((a) => views.shown(a?.path)),
     w3.commands.register("w3.ai.exportScript", async () => {
-      if (!current) throw new Error("Open an AI file in the AI Editor first.");
-      await current.exportScript();
+      await openView().exportScript();
     }),
     // `launch: false` makes the test map and starts nothing (tests, AI clients): where it is and what it can't do.
     w3.commands.register("w3.ai.testAi", async (options?: { launch?: boolean }) => {
-      if (!current) throw new Error("Open an AI file in the AI Editor first.");
-      const view = current;
+      const view = openView();
       const built = await w3.window.withProgress("Making the test map", () => view.buildTest());
       if (built.plan.notes.length) void w3.window.showInfo(`Test AI: ${built.plan.notes.join(" ")}`);
       if (options?.launch !== false) await w3.commands.execute("w3.project.launchMap", built.map);
       return { map: built.map, notes: built.plan.notes };
     }),
-    w3.commands.register("w3.ai.addToMap", async () => {
-      if (!current) throw new Error("Open an AI file in the AI Editor first.");
-      return current.addToMap();
-    }),
-    w3.commands.register("w3.ai.importCustomData", async () => {
-      if (!current) throw new Error("Open an AI file in the AI Editor first.");
-      return current.importCustomData();
-    }),
-    w3.commands.register("w3.ai.exportCustomData", async () => {
-      if (!current) throw new Error("Open an AI file in the AI Editor first.");
-      return current.exportCustomData();
-    }),
+    w3.commands.register("w3.ai.addToMap", async () => openView().addToMap()),
+    w3.commands.register("w3.ai.importCustomData", async () => openView().importCustomData()),
+    w3.commands.register("w3.ai.exportCustomData", async () => openView().exportCustomData()),
   );
 }
 
@@ -212,8 +204,8 @@ async function readImportList(w3: W3Api): Promise<{ doc: ImportList; raw: boolea
   return null;
 }
 
-/** The AI Editor last opened (for the export command). */
-let current: AiView | null = null;
+/** The open AI Editor tabs: the commands act on the active one's AI, else the one used last. */
+const views = new OpenViews<AiView>();
 
 type Selection = { list: "build" | "harvest" | "targets"; i: number } | null;
 

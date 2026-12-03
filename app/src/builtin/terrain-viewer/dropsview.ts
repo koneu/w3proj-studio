@@ -220,13 +220,24 @@ export function itemTablesDiffer(live: readonly TableLike[], saved: readonly Tab
 // ---- edits over several objects ----------------------------------------------------------------
 
 /** What happens to several objects' drops in one step: the same for all, or a set added to each one's own sets. */
-export type BulkDrops = { op: "same"; drops: Drops } | { op: "addSet"; set: DropItem[] };
+export type BulkDrops = { op: "same"; drops: Drops } | { op: "addSet"; set: DropItem[] }
+  /** Own sets edited as a whole: `sets` made from `seen`, the sets the editor showed. */
+  | { op: "editSets"; seen: readonly (readonly DropItem[])[]; sets: DropItem[][] };
 
 /** Each object's drops after a bulk edit, in their order; or why it can't be done (nothing is changed then). Adding a
  *  set keeps what each one drops already: own sets get it after theirs, one that drops nothing gets it as its only
- *  set; one that drops from a map item table is refused rather than losing the table. */
+ *  set; one that drops from a map item table is refused rather than losing the table. Sets edited as a whole are
+ *  refused when the objects' sets are no longer the ones shown (changed meanwhile, e.g. by the AI while the item
+ *  browser was open): written, the edit would undo that change. */
 export function bulkDrops(entries: readonly Placed[], edit: BulkDrops): { error: string } | { drops: Drops[] } {
   if (edit.op === "same") return { drops: entries.map(() => structuredClone(edit.drops)) };
+  if (edit.op === "editSets") {
+    const seen = JSON.stringify(edit.seen);
+    if (entries.some((e) => { const d = dropsOf(e); return d.mode !== "custom" || JSON.stringify(d.sets) !== seen; })) {
+      return { error: "the drops changed meanwhile (choose the objects again to see them)." };
+    }
+    return { drops: entries.map(() => ({ mode: "custom", sets: structuredClone(edit.sets) })) };
+  }
   const tabled = entries.filter((e) => dropsOf(e).mode === "table");
   if (tabled.length) {
     return { error: `${tabled.length === entries.length ? (entries.length === 1 ? "It drops" : "They drop") : `${tabled.length} of them drop`} from a map item table: a set can only be added to own item sets.` };

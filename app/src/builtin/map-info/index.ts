@@ -2,6 +2,7 @@ import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { h } from "../../workbench/dom";
 import { withColorTools } from "../../extensions/colortools";
 import type { TextContext } from "../../lib/text/colorcontext";
+import { keptUntilGameReload } from "../../lib/modecache";
 import { parseIni, parseSlk, westring } from "../../lib/formats/text";
 import { textCodec, UnencodableError } from "../../lib/formats/codepage";
 import { importStrings, readWts, StringTable, writeWts, wtsBytes, WtsCutError, wtsCutLines, wtsText } from "../../lib/formats/wts";
@@ -132,9 +133,9 @@ interface GameLists {
   /** UI\WorldEditData.txt [SkyModels]: the number war3mapExtra.txt's SkyModel stores, and the sky's name. */
   skies: [number, string][];
 }
-let gameLists: Promise<GameLists> | null = null;
-function loadGameLists(w3: W3Api): Promise<GameLists> {
-  gameLists ??= (async () => {
+/** Read once, and again once the game folder is set or changed (read before, the lists are empty). */
+const loadGameLists = keptUntilGameReload((w3: W3Api): Promise<GameLists> =>
+  (async () => {
     const we = new Map<string, string>();
     for (const f of ["UI\\WorldEditStrings.txt", "UI\\WorldEditGameStrings.txt"]) {
       for (const s of parseIni(await w3.game.readText(f).catch(() => "")).values()) for (const [k, v] of s) we.set(k.toUpperCase(), v);
@@ -154,10 +155,7 @@ function loadGameLists(w3: W3Api): Promise<GameLists> {
       .filter(([k]) => /^\d+$/.test(k))
       .map(([k, v]) => [Number(k), westring(we, v.split(",")[1] ?? k).replace(/^"|"$/g, "")] as [number, string]);
     return { tilesets, weather, loadingScreens, skies };
-  })();
-  gameLists.catch(() => { gameLists = null; });
-  return gameLists;
-}
+  })());
 
 /** war3mapExtra.txt as it is now: its text, null when the map has none, or the error when it's there but couldn't be
  *  read (then it's left alone: treating it as empty would write over it). */

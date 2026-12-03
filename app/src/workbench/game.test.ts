@@ -370,3 +370,27 @@ test("reload empties backendMisses, so a miss after it is counted again from not
   await assert.rejects(game.read("Nothing.tif"), /not found/);
   assert.deepEqual(game.backendMisses, ["Nothing.tif"], "the forgotten miss is asked and listed again");
 });
+
+test("game tables read before the game folder was set are read again once it is set", async () => {
+  const { loadWorldEditStrings } = await import("../lib/objects/metadata");
+  const { keptUntilGameReload } = await import("../lib/modecache");
+  const { game, set } = make();
+  const w3 = { game: { readText: (p: string, o?: { background?: boolean }) => game.readText(p, undefined, o?.background === true) } } as never;
+  stored.set("ui/worldeditstrings.txt", new TextEncoder().encode("[WorldEditStrings]\nWESTRING_A=Footman\n"));
+  // A module's table read once, as Map Properties' lists and the AI editor's hero skills: a failed read gives it empty.
+  const table = keptUntilGameReload((api: { game: { readText(p: string): Promise<string> } }) => api.game.readText("UI\\WorldEditStrings.txt").catch(() => ""));
+  unopened = true;
+  assert.equal((await loadWorldEditStrings(w3)).size, 0, "no game folder: nothing read");
+  assert.equal(await table(w3 as never), "");
+  unopened = false;
+  assert.equal((await loadWorldEditStrings(w3)).size, 0, "kept for the session until the folder changes");
+  set("game.installDir", "D:\\W3");
+  assert.equal((await loadWorldEditStrings(w3)).get("WESTRING_A"), "Footman", "read again once the folder is set");
+  assert.match(await table(w3 as never), /Footman/);
+  // The same folder set again (Open Settings writes it) or the game's files read again keep the tables: no new reads.
+  const kept = await loadWorldEditStrings(w3);
+  set("game.installDir", "D:\\W3");
+  game.reload();
+  assert.equal(await loadWorldEditStrings(w3), kept, "the same folder: the tables stay");
+  stored.delete("ui/worldeditstrings.txt");
+});

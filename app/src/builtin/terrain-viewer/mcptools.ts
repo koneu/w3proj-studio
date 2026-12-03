@@ -5,6 +5,7 @@
 import { infoLockText, mapDocProblem } from "./derive";
 import { mapObjectData, readFile } from "./projectfiles";
 import { checkpointOrStop } from "../../lib/checkpoint";
+import { forgetWithGameFiles } from "../../lib/modecache";
 import { loadIdLayout } from "../../lib/terrain/creationids";
 import { openAreaTest } from "../../lib/terrain/openarea";
 import type { EditorDocument, W3Api } from "../../extensions/api";
@@ -368,8 +369,16 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     return checkpointOrStop(w3, "An AI tool's change");
   };
 
+  // A read that failed isn't kept, and one made before the game folder was set is read again once it is.
   let cliffKindsRead: Promise<CliffKind[]> | null = null;
-  const cliffKinds = () => (cliffKindsRead ??= w3.game.readText("TerrainArt\\CliffTypes.slk").then((slk) => parseSlk(slk).filter((r) => r.cliffID).map((r) => ({ cliffID: r.cliffID, groundTile: r.groundTile, cliffModelDir: r.cliffModelDir ?? "", texFile: r.texFile ?? "" }))));
+  const stopForgetting = forgetWithGameFiles(() => { cliffKindsRead = null; });
+  const cliffKinds = () => {
+    if (cliffKindsRead) return cliffKindsRead;
+    const read = w3.game.readText("TerrainArt\\CliffTypes.slk").then((slk) => parseSlk(slk).filter((r) => r.cliffID).map((r) => ({ cliffID: r.cliffID, groundTile: r.groundTile, cliffModelDir: r.cliffModelDir ?? "", texFile: r.texFile ?? "" })));
+    cliffKindsRead = read;
+    read.catch(() => { if (cliffKindsRead === read) cliffKindsRead = null; });
+    return read;
+  };
   /** Each tileset's own ground list (what a slot is drawn with under the w3e flag "custom tilesets" 0, see groundSlot);
    *  empty when the game's tilesets can't be read (then the file's list counts, as the view draws it). */
   const ownGroundLists = async () => new Map((await (await liveEditor()).handle.tilesets().catch(() => [])).map((s) => [s.id, s.tiles] as const));
@@ -454,6 +463,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   };
 
   return [
+    { dispose: stopForgetting },
     w3.mcp.registerTool("terrain_screenshot", async (args) => {
       const hide = hiddenInPicture(args.hide);
       // A project can have two terrain files: the picture is of the one asked for, else the one in front, else an open one.
@@ -722,7 +732,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         waysWide,
       });
       const fill = async (f: PlacedFile | null) => {
-        const room = await handle.objects.occupancy();
+        // On a copy (see place_objects): a run that fails leaves the editor's map of what's taken as it was.
+        const room = (await handle.objects.occupancy()).scratch();
         await Promise.all((ids as string[]).map((id) => handle.objects.ready(id)));
         const types = (ids as string[]).map((id) => {
           const type = handle.objects.type(id);
@@ -1108,8 +1119,9 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         skipped.length = shifted.length = 0;
         builtOn.clear();
         warned.length = warnedCount = 0;
-        const shared = ignoreRoom === true ? null : await handle.objects.occupancy();
-        const room = place ? shared : shared?.scratch() ?? null;
+        // A real run marks a copy too: the editor's map is dropped once the edit lands, and one refused after some
+        // objects were marked (a property they can't have) must leave no footprints behind for the next call.
+        const room = ignoreRoom === true ? null : (await handle.objects.occupancy()).scratch();
         let placed = 0;
         for (const [i, o] of wanted.entries()) {
           call.progress(place ? "Placing objects" : "Looking for room", i, wanted.length);
@@ -1223,7 +1235,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const put: { id: string; x: number; y: number }[] = [];
       // With a null file nothing is placed: the same spots are found and counted (dryRun).
       const run = async (f: PlacedFile | null) => {
-        const room = f ? await handle.objects.occupancy() : (await handle.objects.occupancy()).scratch();
+        // On a copy (see place_objects): a run that fails leaves the editor's map of what's taken as it was.
+        const room = (await handle.objects.occupancy()).scratch();
         await Promise.all((ids as string[]).map((id) => handle.objects.ready(id)));
         const types = (ids as string[]).map((id) => {
           const type = handle.objects.type(id);

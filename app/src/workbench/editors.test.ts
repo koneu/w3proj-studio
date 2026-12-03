@@ -577,6 +577,70 @@ test("a tab closed while an earlier tab of the same reload reloads isn't opened 
   assert.deepEqual(editors.openPaths(), ["a.txt"]);
 });
 
+test("a remembered tab whose editor can't start is tried again each time it's opened, also after a second failure", async () => {
+  const { editors } = setup();
+  let failures = 2, resolves = 0;
+  editors.activate = async () => { if (failures > 0) { failures--; throw new Error("the extension failed to start"); } };
+  editors.registerProvider("test.ed", { async resolve() { resolves++; return {}; } });
+  editors.memory = { load: () => ({ tabs: [{ path: "a.txt", editor: "test.ed" }], active: "a.txt" }), store() {} };
+  await editors.restore();
+  await flushMicrotasks();
+  // The first try (the restore) failed; opening it again fails too; the third time the extension starts.
+  await assert.rejects(editors.open("a.txt"), /failed to start/);
+  assert.equal(resolves, 0);
+  await editors.open("a.txt");
+  assert.equal(resolves, 1, "opened once the extension starts");
+});
+
+test("a file asked for in another spelling of the same file (Windows: case, backslashes) shows its tab, never a second editor of it", async () => {
+  const editors = new EditorService({ ...makeIO(), key: (p) => p.replace(/\\/g, "/").toLowerCase() });
+  editors.projectOpened();
+  let resolves = 0;
+  editors.registerProvider("test.ed", { async resolve() { resolves++; return {}; } });
+  await editors.open("map/war3map.j", "test.ed");
+  await editors.open("Map\\War3map.J", "test.ed");
+  await editors.open("MAP/WAR3MAP.J");
+  assert.equal(resolves, 1);
+  assert.deepEqual(editors.openPaths(), ["map/war3map.j"]);
+  // Control: where the key keeps the case (Linux), they are two files.
+  const linux = new EditorService({ ...makeIO(), key: (p) => p });
+  linux.projectOpened();
+  linux.registerProvider("test.ed", { async resolve() { return {}; } });
+  await linux.open("map/a.j", "test.ed");
+  await linux.open("map/A.j", "test.ed");
+  assert.deepEqual(linux.openPaths(), ["map/a.j", "map/A.j"]);
+});
+
+test("before the window closes, the focused field's typed text is committed and counts as unsaved", async () => {
+  const { editors } = setup();
+  const doc = globalThis.document as unknown as { activeElement: unknown; body: unknown };
+  const Input = g.HTMLInputElement as new () => Record<string, unknown>;
+  let editorDoc: EditorDocument | null = null;
+  // A name field typed into: the editor takes its text on `change`, which leaving the field fires.
+  const input = Object.assign(new Input(), {
+    type: "text", readOnly: false, disabled: false, isConnected: true, selectionStart: null, selectionEnd: null, value: "Footman 2",
+    blur() { doc.activeElement = doc.body; editorDoc?.setDirty(true); },
+    focus() { doc.activeElement = input; },
+  });
+  editors.registerProvider("test.ed", {
+    async resolve(el, d) {
+      editorDoc = d;
+      (el as unknown as { contains: (x: unknown) => boolean }).contains = (x) => x === input;
+      return {};
+    },
+  });
+  await editors.open("map/war3map.w3u.json", "test.ed");
+  doc.activeElement = input;
+  try {
+    assert.deepEqual(editors.unsavedPaths(), [], "the typed text isn't taken yet");
+    editors.commitFields();
+    assert.deepEqual(editors.unsavedPaths(), ["map/war3map.w3u.json"]);
+    assert.equal(doc.activeElement, input, "the field has the focus back");
+  } finally {
+    doc.activeElement = null;
+  }
+});
+
 test("control: without an edit meanwhile, a reload the editor can't take in place opens the tab again", async () => {
   const gate = deferred();
   const { editors, resolves } = await watcherWithSlowReload(gate.promise);

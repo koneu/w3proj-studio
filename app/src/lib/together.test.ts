@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { firstFound, readTogether } from "./together";
+import { firstFound, readTogether, rerunning } from "./together";
 
 /** A reader that records how many calls were running at once. */
 function recorder(delays: Record<string, number> = {}) {
@@ -28,6 +28,38 @@ test("firstFound asks all kinds together and the first kind in order wins, not t
   assert.equal(state.peak, 3);
   assert.equal(got, "A");
   assert.equal(await firstFound(["a"], async () => undefined), undefined);
+});
+
+test("rerunning: a call while a run reads waits for a run begun after it (one for many calls), one at a time", async () => {
+  let project = "A", runs = 0, running = 0, peak = 0;
+  const shown: string[] = [];
+  const gates: (() => void)[] = [];
+  const refresh = rerunning(async () => {
+    runs++;
+    peak = Math.max(peak, ++running);
+    const read = project;
+    await new Promise<void>((r) => gates.push(r));
+    shown.push(read);
+    running--;
+  });
+  const first = refresh();
+  // Another project opens while the first run reads: its refresh, and two more, wait for one run that reads B.
+  project = "B";
+  const second = refresh(), third = refresh(), fourth = refresh();
+  assert.equal(second, third);
+  assert.equal(third, fourth);
+  gates.shift()!();
+  await first;
+  await new Promise((r) => setImmediate(r));
+  gates.shift()!();
+  await second;
+  assert.deepEqual(shown, ["A", "B"], "the last read is B's");
+  assert.equal(runs, 2);
+  assert.equal(peak, 1);
+  // Idle again: a call runs at once; a failed run doesn't stop the next.
+  const failing = rerunning(async () => { runs++; throw new Error("git failed"); });
+  await assert.rejects(failing(), /git failed/);
+  await assert.rejects(failing(), /git failed/);
 });
 
 test("control: the recorder sees one at a time when reads go one after another", async () => {
