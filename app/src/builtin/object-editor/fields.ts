@@ -7,6 +7,7 @@
 import type { W3Api } from "../../extensions/api";
 import type { ObjectsService } from "../../extensions/services";
 import { parseIni, westring } from "../../lib/formats/text";
+import { forgetWithGameFiles } from "../../lib/modecache";
 import { loadWorldEditStrings } from "../../lib/objects/metadata";
 import { h } from "../../workbench/dom";
 
@@ -31,6 +32,7 @@ export interface EditorType {
 const LISTS = new Set(["unitClass"]);
 
 let typesPromise: Promise<Map<string, EditorType>> | null = null;
+forgetWithGameFiles(() => { typesPromise = null; });
 /** The value types of UI\UnitEditorData.txt with their labels (WorldEditStrings). */
 export function loadEditorTypes(w3: W3Api): Promise<Map<string, EditorType>> {
   typesPromise ??= (async () => {

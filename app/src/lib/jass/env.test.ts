@@ -7,6 +7,7 @@ import { codeSpot, paramOf } from "./callsite";
 import { checkJass } from "./check";
 import { gameJassEnv, jassSymbols, mapJass, mapScriptJassEnv, projectJassEnv } from "./env";
 import { MINI_BLIZZARD_J, MINI_COMMON_J } from "./mini-game.fixture";
+import { forgetGameTables } from "../modecache";
 
 const files: Record<string, string> = { "Scripts\\common.j": MINI_COMMON_J, "Scripts\\Blizzard.j": MINI_BLIZZARD_J };
 const read = async (p: string) => {
@@ -26,6 +27,17 @@ test("the game's environment is read once; a failed read isn't kept, so the next
   assert.equal(after, 3, "one failed read, then both files");
   assert.equal(await gameJassEnv(counted), env, "cached");
   assert.equal(reads, after);
+});
+
+test("the game's environment is read again once the game folder changes (forgetGameTables), not before", async () => {
+  let reads = 0;
+  const counted = async (p: string) => { reads++; return read(p); };
+  const env = await gameJassEnv(counted);
+  const before = reads;
+  assert.equal(await gameJassEnv(counted), env, "control: kept while the folder stays");
+  forgetGameTables();
+  assert.notEqual(await gameJassEnv(counted), env, "read again from the new folder");
+  assert.equal(reads, before + 2);
 });
 
 test("a map without its own scripts is checked against the game's; its own Blizzard.j replaces the game's", async () => {

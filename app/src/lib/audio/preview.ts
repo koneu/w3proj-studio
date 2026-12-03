@@ -1,6 +1,8 @@
 // A sound previewed one at a time (the Sound Editor's Play, the Object Manager's Play Sound): playing another stops
 // the one before, and stop() ends it and frees its object URL.
 
+import { newAudio } from "./mute";
+
 /** A sound started: its element and the object URL it plays from. */
 export interface Started { audio: { pause(): void }; url: string }
 
@@ -31,3 +33,16 @@ export class PreviewPlayer<S extends Started = Started> {
 }
 
 const end = (s: Started) => { s.audio.pause(); URL.revokeObjectURL(s.url); };
+
+/** The MIME type a sound file of the game plays as, by its extension (mp3, ogg, wav; anything else is FLAC). */
+export function audioType(path: string): string {
+  const ext = (/\.(\w+)$/.exec(path)?.[1] ?? "").toLowerCase();
+  return ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac";
+}
+
+/** An audio element playing `bytes` from an object URL, and that URL (revoke it when done: PreviewPlayer's stop does).
+ *  `type`: the Blob's MIME type (audioType; none lets the engine sniff). `make`: the element (tests). */
+export function soundFromBytes(bytes: Uint8Array, type?: string, make?: (url: string) => HTMLAudioElement): { audio: HTMLAudioElement; url: string } {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], type === undefined ? undefined : { type }));
+  return { audio: newAudio(url, make), url };
+}

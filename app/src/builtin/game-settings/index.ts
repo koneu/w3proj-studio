@@ -16,6 +16,8 @@ import { h } from "../../workbench/dom";
 import { settingsFiles, settingsOf } from "./files";
 import { checkNumber, listValue, moveItem, parseNumList, type ListType } from "./numlist";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
+import { forgetWithGameFiles, keptUntilGameReload } from "../../lib/modecache";
+import { loadWorldEditStrings } from "../../lib/objects/metadata";
 
 type Mode = "misc" | "skin";
 
@@ -38,41 +40,34 @@ const SECTION_TITLES: Record<string, string> = {
 };
 /** Columns of the damage tables, in the order their values are stored. */
 interface Columns { defense: string[]; attack: string[] }
-let columns: Promise<Columns> | null = null;
 /** Each armor type's number in UI\\UnitEditorData.txt is its place in the table. Attack types have
  *  no such list: their place is the order of the DamageBonus rows, which the values confirm. */
-function loadColumns(w3: W3Api): Promise<Columns> {
-  columns ??= (async () => {
-    const we = new Map<string, string>();
-    for (const sec of parseIni(await w3.game.readText("UI\\WorldEditStrings.txt").catch(() => "")).values()) for (const [k, v] of sec) we.set(k.toUpperCase(), v);
-    const ini = parseIni(await w3.game.readText("UI\\UnitEditorData.txt"));
-    const sec = [...ini].find(([s]) => s.toLowerCase() === "defensetypeint")?.[1] ?? new Map<string, string>();
-    const defense: string[] = [];
-    for (const [k, v] of sec) {
-      if (!/^\d+$/.test(k)) continue;
-      const [place, label] = v.split(",");
-      defense[Number(place)] = westring(we, label);
-    }
-    const attack = ["NORMAL", "PIERCE", "SIEGE", "MAGIC", "CHAOS", "SPELLS", "HERO"].map((a) => westring(we, `WESTRING_UE_ATTACKTYPE_${a}`));
-    return { defense, attack };
-  })();
-  columns.catch(() => { columns = null; });
-  return columns;
-}
+const loadColumns = keptUntilGameReload(async (w3: W3Api): Promise<Columns> => {
+  const we = new Map<string, string>();
+  for (const sec of parseIni(await w3.game.readText("UI\\WorldEditStrings.txt").catch(() => "")).values()) for (const [k, v] of sec) we.set(k.toUpperCase(), v);
+  const ini = parseIni(await w3.game.readText("UI\\UnitEditorData.txt"));
+  const sec = [...ini].find(([s]) => s.toLowerCase() === "defensetypeint")?.[1] ?? new Map<string, string>();
+  const defense: string[] = [];
+  for (const [k, v] of sec) {
+    if (!/^\d+$/.test(k)) continue;
+    const [place, label] = v.split(",");
+    defense[Number(place)] = westring(we, label);
+  }
+  const attack = ["NORMAL", "PIERCE", "SIEGE", "MAGIC", "CHAOS", "SPELLS", "HERO"].map((a) => westring(we, `WESTRING_UE_ATTACKTYPE_${a}`));
+  return { defense, attack };
+});
 
 const sectionTitle = (s: string) => SECTION_TITLES[s] ?? (/^TWN(\d)$/.exec(s) ? `Town Hall Tier ${s.slice(3)}` : s);
 
-/** The fields of a mode with labels and defaults, loaded once. */
+/** The fields of a mode with labels and defaults, loaded once (again once the game folder changes). */
 const fieldCache = new Map<Mode, Promise<Field[]>>();
+forgetWithGameFiles(() => fieldCache.clear());
 function loadFields(w3: W3Api, mode: Mode): Promise<Field[]> {
   let p = fieldCache.get(mode);
   if (!p) {
     p = (async () => {
       const text = (f: string) => w3.game.readText(f).catch(() => "");
-      const strings = new Map<string, string>();
-      for (const f of ["UI\\WorldEditStrings.txt", "UI\\WorldEditGameStrings.txt"]) {
-        for (const sec of parseIni(await text(f)).values()) for (const [k, v] of sec) strings.set(k.toUpperCase(), v);
-      }
+      const strings = await loadWorldEditStrings(w3);
       const label = (name: string, key: string) => (name.startsWith("WESTRING_") ? lookupWestring(strings, name) ?? key : key).replace(/&/g, "");
       const lookup = (ini: Map<string, Map<string, string>>[], section: string, key: string) => {
         for (const m of ini) {
@@ -117,8 +112,9 @@ function loadFields(w3: W3Api, mode: Mode): Promise<Field[]> {
         return { section: r.section, key: r.field, label: label(r.displayName, r.field), type: r.type, def, races: raceValues };
       });
     })();
-    p.catch(() => fieldCache.delete(mode));
-    fieldCache.set(mode, p);
+    const made = p;
+    made.catch(() => { if (fieldCache.get(mode) === made) fieldCache.delete(mode); });
+    fieldCache.set(mode, made);
   }
   return p;
 }

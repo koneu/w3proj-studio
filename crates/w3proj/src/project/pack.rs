@@ -234,23 +234,8 @@ pub(super) fn missing_map_files(encoded: &BTreeMap<String, Vec<u8>>) -> Vec<Stri
 /// The entries of an import list (`war3map.imp`: u32 version, u32 count, {u8 flags, cstring path}[count]) as flags and
 /// path; stops at the first entry that runs past the end or isn't UTF-8 (what follows can't be told).
 pub(super) fn import_entries(bytes: &[u8]) -> Vec<(u8, String)> {
-    let mut out = Vec::new();
-    let Some(count) = bytes.get(4..8).map(|c| u32::from_le_bytes(c.try_into().unwrap())) else {
-        return out;
-    };
-    let mut p = 8;
-    for _ in 0..count {
-        let Some(&flags) = bytes.get(p) else { break };
-        let Some(n) = bytes.get(p + 1..).and_then(|rest| rest.iter().position(|&b| b == 0)) else {
-            break;
-        };
-        let Ok(path) = std::str::from_utf8(&bytes[p + 1..p + 1 + n]) else {
-            break;
-        };
-        out.push((flags, path.to_string()));
-        p += n + 2;
-    }
-    out
+    let entries = crate::names::imp_walk(bytes).map(|l| l.entries).unwrap_or_default();
+    entries.into_iter().map_while(|(flags, path)| std::str::from_utf8(path).ok().map(|p| (flags, p.to_string()))).collect()
 }
 
 /// The kinds of swap the World Editor's save was seen to drop: a sound listed under another sound extension, the
@@ -336,15 +321,8 @@ pub(super) fn is_locale_table(name: &str, table: &str) -> bool {
 /// their paths in lower case, `/` as `\`; None unless the entries end exactly where the bytes do (anything else isn't
 /// read whole, and a list that isn't must not be written to).
 pub(super) fn import_list_whole(bytes: &[u8]) -> Option<(u32, Vec<String>)> {
-    let count = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
-    let mut paths = Vec::new();
-    let mut p = 8;
-    for _ in 0..count {
-        let n = bytes.get(p + 1..)?.iter().position(|&b| b == 0)?;
-        paths.push(String::from_utf8_lossy(&bytes[p + 1..p + 1 + n]).replace('/', "\\").to_ascii_lowercase());
-        p += n + 2;
-    }
-    (p == bytes.len()).then_some((count, paths))
+    let list = crate::names::imp_walk(bytes).filter(|l| l.whole)?;
+    Some((list.count, list.entries.iter().map(|(_, p)| String::from_utf8_lossy(p).replace('/', "\\").to_ascii_lowercase()).collect()))
 }
 
 /// `pack --list-locale-tables` (w3proj.toml `[pack] list_locale_tables = true`): the import list of the archive

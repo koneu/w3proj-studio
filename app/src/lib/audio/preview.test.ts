@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PreviewPlayer } from "./preview";
+import { resolveObjectURL } from "node:buffer";
+import { audioType, PreviewPlayer, soundFromBytes } from "./preview";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -62,4 +63,25 @@ test("control: a Play left alone plays until Stop", async () => {
   player.stop();
   assert.equal(x.paused, true);
   assert.deepEqual(revoked, ["blob:x"]);
+});
+
+test("a sound file plays as the MIME type of its extension, any case; anything else as FLAC", () => {
+  assert.equal(audioType("Sound/Music/mp3Music/Comradeship.MP3"), "audio/mpeg");
+  assert.equal(audioType("a.ogg"), "audio/ogg");
+  assert.equal(audioType("Units/Human/Footman/FootmanYes1.wav"), "audio/wav");
+  assert.equal(audioType("a.flac"), "audio/flac");
+  assert.equal(audioType("noextension"), "audio/flac");
+  assert.notEqual(audioType("a.wav"), audioType("a.mp3"), "control: the types differ");
+});
+
+test("soundFromBytes plays the bytes from an object URL of the type given, or none", async () => {
+  const made: string[] = [];
+  const make = (url: string) => { made.push(url); return { muted: false } as unknown as HTMLAudioElement; };
+  const typed = soundFromBytes(new Uint8Array([1, 2, 3]), "audio/wav", make);
+  assert.deepEqual(made, [typed.url], "the element plays the URL returned");
+  const blob = resolveObjectURL(typed.url);
+  assert.equal(blob?.type, "audio/wav");
+  assert.deepEqual([...new Uint8Array(await blob!.arrayBuffer())], [1, 2, 3]);
+  const plain = soundFromBytes(new Uint8Array([4]), undefined, make);
+  assert.equal(resolveObjectURL(plain.url)?.type, "", "no type: the engine sniffs it");
 });

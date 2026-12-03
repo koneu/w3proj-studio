@@ -26,6 +26,7 @@
 
 import { decodeLossless, encodeLossless } from "../formats/lossless";
 import type { TriggerData } from "./triggerdata";
+import { ByteReader, ByteWriter } from "../binary";
 
 export interface Param {
   type: number;
@@ -97,23 +98,14 @@ export interface TriggerFile {
 }
 
 const MARKER = 0x80000004;
-const te = new TextEncoder();
-
 /** How deep actions and parameters may nest (crates/w3proj/src/wtg.rs MAX_DEPTH, counted the same way): reading
  *  recurses, and a crafted file would otherwise run the stack out, or be read here while the backend refuses it. */
 const MAX_DEPTH = 128;
 
-class Reader {
-  o = 0;
+/** The shared reader (lib/binary.ts) plus what the trigger file needs on top: yes/no fields read strictly, and the
+ *  nesting depth of actions and parameters. */
+class WtgReader extends ByteReader {
   depth = 0;
-  private dv: DataView;
-  constructor(private b: Uint8Array) { this.dv = new DataView(b.buffer, b.byteOffset, b.byteLength); }
-  /** Refuses a read past the end, as a cut-off file, before the DataView would. */
-  private need(n: number) {
-    if (this.o + n > this.b.length) throw new Error(`truncated: ${n} bytes wanted at ${this.o}, the file ends at ${this.b.length}`);
-  }
-  u32() { this.need(4); const v = this.dv.getUint32(this.o, true); this.o += 4; return v; }
-  i32() { this.need(4); const v = this.dv.getInt32(this.o, true); this.o += 4; return v; }
   /** A yes/no field: 0 or 1, anything else refused (as wtg.rs reads it). Taken as "yes", it would be written back as 1:
    *  a save would change a file it didn't edit. */
   flag() {
@@ -121,37 +113,9 @@ class Reader {
     if (v > 1) throw new Error(`flag ${v} at ${this.o - 4}`);
     return v === 1;
   }
-  str() {
-    const e = this.b.indexOf(0, this.o);
-    if (e < 0) throw new Error(`unterminated string at ${this.o}`);
-    // Old maps' text may not be UTF-8; it has to survive being saved again.
-    const s = decodeLossless(this.b.subarray(this.o, e));
-    this.o = e + 1;
-    return s;
-  }
-  bytes(n: number) { this.need(n); const s = this.b.subarray(this.o, this.o + n); this.o += n; return s; }
-  get done() { return this.o >= this.b.length; }
   /** One level deeper (an action or a parameter); `leave` when it's read. */
   enter() { if (++this.depth > MAX_DEPTH) throw new Error(`nested more than ${MAX_DEPTH} levels deep at ${this.o}`); }
   leave() { this.depth--; }
-}
-
-class Writer {
-  private parts: Uint8Array[] = [];
-  private len = 0;
-  private push(p: Uint8Array) { this.parts.push(p); this.len += p.length; }
-  // A number its field can't hold is refused, never wrapped (nothing is written: the caller gets the error).
-  u32(v: number) {
-    if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw new Error(`${v} doesn't fit an unsigned 32-bit field of the trigger file`);
-    const p = new Uint8Array(4); new DataView(p.buffer).setUint32(0, v, true); this.push(p); return this;
-  }
-  i32(v: number) {
-    if (!Number.isInteger(v) || v < -0x80000000 || v > 0x7fffffff) throw new Error(`${v} doesn't fit a signed 32-bit field of the trigger file`);
-    const p = new Uint8Array(4); new DataView(p.buffer).setInt32(0, v, true); this.push(p); return this;
-  }
-  str(s: string) { this.push(encodeLossless(s)); this.push(new Uint8Array(1)); return this; }
-  bytes(b: Uint8Array) { this.push(b); return this; }
-  done() { const out = new Uint8Array(this.len); let o = 0; for (const p of this.parts) { out.set(p, o); o += p.length; } return out; }
 }
 
 function argCount(data: TriggerData, kind: number, name: string): number {
@@ -160,7 +124,7 @@ function argCount(data: TriggerData, kind: number, name: string): number {
   return f.args.length;
 }
 
-function readParam(r: Reader, data: TriggerData, v7: boolean): Param {
+function readParam(r: WtgReader, data: TriggerData, v7: boolean): Param {
   r.enter();
   const p: Param = { type: r.i32(), value: r.str() };
   if (r.flag()) {
@@ -173,7 +137,7 @@ function readParam(r: Reader, data: TriggerData, v7: boolean): Param {
   return p;
 }
 
-function readEca(r: Reader, data: TriggerData, v7: boolean, child: boolean): Eca {
+function readEca(r: WtgReader, data: TriggerData, v7: boolean, child: boolean): Eca {
   r.enter();
   const kind = r.u32();
   const group = child ? r.u32() : undefined;
@@ -185,7 +149,7 @@ function readEca(r: Reader, data: TriggerData, v7: boolean, child: boolean): Eca
 }
 
 export function parseWtg(buf: Uint8Array, data: TriggerData): TriggerFile {
-  const r = new Reader(buf);
+  const r = new WtgReader(buf);
   if (decodeLossless(r.bytes(4)) !== "WTG!") throw new Error("not a trigger file (missing WTG! header)");
   const first = r.u32();
   if (first === MARKER) {
@@ -236,7 +200,7 @@ export function parseWtg(buf: Uint8Array, data: TriggerData): TriggerFile {
   return { reforged: false, version, counts: [], unknown, variables, items };
 }
 
-function writeParam(w: Writer, p: Param, v7: boolean) {
+function writeParam(w: ByteWriter, p: Param, v7: boolean) {
   w.i32(p.type).str(p.value).u32(p.call ? 1 : 0);
   if (p.call) {
     w.u32(p.call.kind).str(p.call.name).u32(p.call.hasParams ? 1 : 0);
@@ -247,7 +211,7 @@ function writeParam(w: Writer, p: Param, v7: boolean) {
   if (p.index) writeParam(w, p.index, v7);
 }
 
-function writeEca(w: Writer, e: Eca, v7: boolean, child: boolean) {
+function writeEca(w: ByteWriter, e: Eca, v7: boolean, child: boolean) {
   w.u32(e.kind);
   if (child) w.u32(e.group ?? 0);
   w.str(e.name).u32(e.enabled ? 1 : 0);
@@ -259,7 +223,7 @@ function writeEca(w: Writer, e: Eca, v7: boolean, child: boolean) {
 }
 
 export function writeWtg(f: TriggerFile): Uint8Array {
-  const w = new Writer().bytes(te.encode("WTG!"));
+  const w = new ByteWriter("the trigger file").raw("WTG!");
   const v7 = f.version === 7;
   const triggers = f.items.filter((i): i is TriggerItem => i.type === 8 || i.type === 16 || i.type === 32);
   if (f.reforged) {
@@ -313,14 +277,14 @@ export interface CustomTextFile {
 
 /** Length-prefixed text; the stored length counts the terminating zero, which must be there (zero bytes before it
  *  belong to the text). */
-function readText(r: Reader): string | null {
+function readText(r: ByteReader): string | null {
   const n = r.u32();
   if (!n) return null;
   const b = r.bytes(n);
   if (b[n - 1] !== 0) throw new Error(`a text without its terminating zero, ending at ${r.o}`);
   return decodeLossless(b.subarray(0, n - 1));
 }
-function writeText(w: Writer, s: string | null) {
+function writeText(w: ByteWriter, s: string | null) {
   if (s === null) { w.u32(0); return; }
   const b = encodeLossless(s);
   w.u32(b.length + 1).bytes(b).bytes(new Uint8Array(1));
@@ -329,7 +293,7 @@ function writeText(w: Writer, s: string | null) {
 /** `triggers`: how many GUI triggers the wtg has (Reforged files store no count; a classic file's count has to be the
  *  same). Refuses what crates/w3proj/src/wct.rs and the backend's trigger read refuse. */
 export function parseWct(buf: Uint8Array, triggers: number): CustomTextFile {
-  const r = new Reader(buf);
+  const r = new ByteReader(buf);
   const first = r.u32();
   if (first === MARKER) {
     const version = r.u32(), comment = r.str(), header = readText(r);
@@ -347,7 +311,7 @@ export function parseWct(buf: Uint8Array, triggers: number): CustomTextFile {
 }
 
 export function writeWct(f: CustomTextFile): Uint8Array {
-  const w = new Writer();
+  const w = new ByteWriter("the trigger file");
   if (f.reforged) w.u32(MARKER).u32(f.version).str(f.comment);
   else { w.u32(f.version); if (f.version >= 1) w.str(f.comment); }
   if (f.reforged || f.version >= 1) writeText(w, f.header);

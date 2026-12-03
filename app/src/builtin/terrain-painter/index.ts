@@ -1,6 +1,7 @@
 // Terrain Painter: the terrain brushes as a tool group of the terrain editor
 // (service "w3.terrain"): height, ground textures, cliffs, water, blight, ramps.
 
+import { keptUntilGameReload } from "../../lib/modecache";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { MAP_INFO_SERVICE, TERRAIN_SERVICE, type MapInfoService, type TerrainEditorHandle, type TerrainService, type TerrainToolGroupInstance } from "../../extensions/services";
 import { MAP_EXTRA_PATH, readMapExtra } from "../../lib/formats/mapextra";
@@ -99,8 +100,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 export const SETTINGS_EDITOR = "w3.terrainSettings";
 
 /** Every ground tile type the game knows: a readable name per id. */
-let catalog: Promise<Map<string, string>> | null = null;
-const tileNames = (w3: W3Api) => (catalog ??= w3.game.readText("TerrainArt\\Terrain.slk")
+const tileNames = keptUntilGameReload((w3: W3Api) => w3.game.readText("TerrainArt\\Terrain.slk")
   .then((t) => new Map(parseSlk(t).filter((r) => r.tileID).map((r) => [r.tileID, r.comment || r.file])))
   .catch(() => new Map<string, string>()));
 
