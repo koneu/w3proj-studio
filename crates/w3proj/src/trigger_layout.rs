@@ -60,6 +60,9 @@ const HEADERS: [&str; 2] = ["header.j", "header.lua"];
 const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 /// How long a file or folder name's stem may be.
 const MAX_STEM: usize = 80;
+/// How deep categories nest at most. Each level is a folder of map/triggers/, so far fewer fit in any system's path
+/// length; only a crafted file goes past it, and walking it would run out of stack.
+const MAX_DEPTH: usize = 100;
 /// Byte 0 of a text, in a file (`crate::lossless` writes byte b that isn't UTF-8 as U+10FF00 + b, and reads U+10FF00 as 0).
 const ZERO: &str = "\u{10FF00}";
 
@@ -398,6 +401,9 @@ pub fn from_binary(tf: &TriggerFile, w: &Wct) -> Result<Tree> {
                     }
                     nodes.push(Node { parent: folder, id: Some(c.id), kind: Kind::Folder { ty: c.ty, name: c.name.clone(), is_comment: c.is_comment, expanded: c.expanded }, file: None });
                     open.push((c.id as i32, idx));
+                    if open.len() > MAX_DEPTH {
+                        return Err(no(format!("\"{}\" is nested more than {MAX_DEPTH} categories deep", c.name)));
+                    }
                 }
                 Item::Trigger(t) => {
                     let text = take_text(t)?;
@@ -1451,6 +1457,9 @@ impl Reader<'_> {
     }
 
     fn folder(&mut self, dir: &str, folder: Option<usize>) -> Result<()> {
+        if !dir.is_empty() && dir.split('/').count() > MAX_DEPTH {
+            return Err(bad(format!("map/{PREFIX}{dir}: categories nested more than {MAX_DEPTH} deep")));
+        }
         let (files, subdirs) = self.dirs.get(dir).cloned().unwrap_or_default();
         let at = |name: &str| if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") };
         let root = dir.is_empty();
@@ -2059,6 +2068,34 @@ pub fn sample_map(classic: bool) -> (Vec<u8>, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Reforged war3map.wtg whose categories nest `depth` deep (each inside the one before).
+    fn nested_categories(depth: u32) -> TriggerFile {
+        let mut items = vec![Item::Category(Category { ty: 1, id: 0, name: "Map".into(), is_comment: 0, expanded: 1, parent: -1 })];
+        items.extend((1..=depth).map(|i| Item::Category(Category { ty: 4, id: i, name: "c".into(), is_comment: 0, expanded: 1, parent: i as i32 - 1 })));
+        TriggerFile { reforged: true, version: 7, counts: Vec::new(), unknown: 2, variables: Vec::new(), items }
+    }
+
+    /// Categories nested deeper than MAX_DEPTH (crafted files: the files would be a folder per level, past every
+    /// system's path length) are refused, from war3map.wtg and from map/triggers/, instead of walking down until the
+    /// stack runs out (which ends the app).
+    #[test]
+    fn nesting_past_the_limit_is_refused() {
+        let w = Wct { reforged: true, version: 1, comment: String::new(), header: Some(None), texts: Vec::new() };
+        let deep = from_binary(&nested_categories(200_000), &w).and_then(|t| to_files(&t, Lang::Jass, None).map(|_| ()));
+        assert!(matches!(&deep, Err(e) if e.to_string().contains("nested")), "{deep:?}");
+        // Control: at the limit the tree goes into folders and back.
+        let tree = from_binary(&nested_categories(MAX_DEPTH as u32), &w).unwrap();
+        let files = to_files(&tree, Lang::Jass, None).unwrap();
+        assert_eq!(from_files(&files).unwrap().0.nodes.len(), MAX_DEPTH);
+        // One level more on disk: refused when read.
+        let mut deeper = files.clone();
+        let longest = files.keys().max_by_key(|k| k.matches('/').count()).unwrap().clone();
+        let dir = &longest[..longest.rfind('/').unwrap()];
+        deeper.insert(format!("{dir}/c/c/{ORDER}"), Vec::new());
+        let e = from_files(&deeper).unwrap_err();
+        assert!(e.to_string().contains("nested"), "{e}");
+    }
 
     /// `super::assemble` without the game's TriggerData.
     fn assemble(files: &BTreeMap<String, Vec<u8>>, lang: Lang) -> Result<(Vec<u8>, Vec<u8>, Vec<String>)> {
