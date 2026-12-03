@@ -24770,6 +24770,7 @@ async function mapSizeUi(page, found) {
     const tabsBefore = await tabs();
     const nowText = () => page.evaluate(`document.querySelector(".mapsize-info")?.textContent ?? ""`);
     if (!/^Now 64 × 64 tiles/.test(await nowText())) fail(`the Map Size tab says "${await nowText()}" before (control)`);
+    await until("Apply on in the Map Size tab", () => page.evaluate(`document.querySelector(".mapsize-buttons button.primary")?.disabled === false`), 60000);
     await hands.click(".mapsize-buttons button.primary");
     const grew = await soon(async () => { await settled(page); const s = size(); return s.tiles[0] * s.tiles[1] > 64 * 64; }, 30000);
     if (!grew) return fail(`Apply left the map at ${lit(size())}`);
@@ -24882,6 +24883,8 @@ async function keptScriptStarts(page, found) {
     await page.evaluate(`(() => { const i = document.querySelectorAll(".mapsize-num")[0]; i.value = "-32"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
     await settled(page);
     const before = start();
+    // Apply is off until the typed change is taken: a click on it before does nothing.
+    await until("Apply on in the Map Size tab", () => page.evaluate(`document.querySelector(".mapsize-buttons button.primary")?.disabled === false`), 60000);
     await hands.click(".mapsize-buttons button.primary");
     if (!(await soon(async () => { await settled(page); return !near(start(), before); }, 30000))) return fail(`Map Size left the w3i's start at ${lit(start())} (control: the left 32 tiles with the start at ${lit(before)} cut off)`);
     await settle();
