@@ -181,7 +181,11 @@ cliffs with Shadows on and off, and faces turned from the sun dark. Studio lit c
 (103, 81, 31) and (80, 64, 24). Through the editor's own eye (branch recheck-we-eye, 2026-12-03, gpu, `--look
 1536,-2688,2200,304,70,R`, the mean of 300 to 400 columns a row): the faces on the same rows within 6 px (R 90 the editor's
 foot grass 6 to 10 px higher), Studio (80, 62, 22), (93, 74, 28), (15, 10, 2) against the editor's (75, 58, 21), (91,
-71, 25), (35, 27, 8): the same verdict, the face turned from the sun still darker in Studio. Ramps (`shadow-ramps`) show
+71, 25), (35, 27, 8): the same verdict, the face turned from the sun still darker in Studio. **Matched** (branch
+fix-hd-cliff-tree-light, 2026-12-03, the same pictures, the R 180 face's rows 592 to 624, columns 300 to 400): the
+models lit as the ground (cliffs, specials) keep a floor of 0.26 times the shadow intensity where they turn from the sun
+(tone.ts `HD_GROUND_MODEL_FLOOR`; the ground's 0.45 gave 45, 33, 10): Studio 35, 26, 7 against the editor's 35, 26, 9
+(before 17, 11, 2); the R 0 and 90 pictures are the same bytes as before in the faces' region. Ramps (`shadow-ramps`) show
 no new edge. Not matched: the editor's SD ground shadow is
 darker than Studio's (0.54, 0.56, 0.72 by channel against 0.65), for all ground (matched since: "SD baked shadows
 against the editor's picture" below).
@@ -215,6 +219,17 @@ no shift needed; the 6 to 45 px were the old `we:` fit). Editor over Studio, lin
 0.78 (blue 0.27) lit and 1.01 unlit; the ground 0.96. The 1.6 to 2.1 for the trees doesn't come out. The footman can't be
 compared in this run: the editor drew its metal black (0.28 lit, 0.84 unlit; software and gpu alike), as if without its
 environment map (an SD run the same day printed "Failed to load Environment Map for tileset L" in the view).
+**The trees' trunks** (branch fix-hd-cliff-tree-light, 2026-12-03, the same close-ups, gpu, and `make-light-hd.mjs
+--sun 1 --amb 0` / `--sun 0 --amb 1`): what was off was the trunks under the crowns, in the sun's real shadow. Under a
+sun alone they are black in the editor; Studio kept the sun's floor and 1.87 times the ambient there (the ground's
+SUN_SHADE), so the trunks were lighter in shadow than lit (150, 108, 66 against the editor's 79, 57, 30). Now in full
+shadow a model keeps its ambient alone (tone.ts `HD_MODEL_SHADE`), the ambient beside a sun adds as it reads
+(`HD_MODEL.besideSun`, as the ground's) and alone with the gain 1.03 (was 0.86); a light without a sun casts no shadow
+(renderer.ts `hasSun`: the editor's ground under ambient alone is even, Studio drew the trees' shadows lighter than the
+lit ground). Editor over Studio, linear grey, before / after: sun 1 and ambient 0.3 farm 0.92 / 1.02, rocks 1.02 /
+1.05, trees 0.78 / 0.97 (blue 0.27 / 0.85); sun 1 alone 0.99 / 1.06, 1.07 / 1.07, 0.83 / 0.98; ambient 1 alone 1.05 /
+1.04, 1.37 / 1.14, 1.04 / 1.08; the trunk 79, 57, 32 against the editor's 79, 57, 30. Left: the rocks' and trees' blue
+(0.63 to 0.85 of Studio's).
 
 **SD baked shadows per channel** (branch fix/lighting-cluster, 2026-11-29): the editor's classic ground keeps 0.54, 0.56,
 0.72 (red, green, blue) of its colour in a full war3map.shd cell (the 2026-11-27 measurement on `shadow-terrain.w3x`), where
