@@ -26,13 +26,17 @@ places what stands above the ground too high in Studio's picture. **The mirror**
 what stands in the water just above the surface (a footman's shield under its feet 40 deep, a tree's trunk 100 deep) but
 not the tree's crown, which a flat mirror would put in the lake in front of it (`--look 1408,256,1000,330` and
 `1408,256,800`, ZTtc in lakes 40 and 100 deep). Studio (renderer.ts `drawWaterMirror`, viewdepth.ts `mirrorViewProj`,
-`mirroredHeight`; hdwater.ts `HD_MIRROR_GAIN`, `HD_MIRROR_FADE`): the models of the water's depth picture drawn lit and
-mirrored in the surface where they stand (only what stood above it), put in place of the sky the water reflects at 0.13
-of their colour, fading out from 20 to 60 above the surface. Red over the water under the 40 deep footman, four 6-row
-bands against the same rows beside it, net of Studio's picture without a mirror: editor 6.0, 8.0, 7.0, 3.4; Studio 10.7,
-10.1, 7.5, 3.8 (a full mirror without the fade: 11.3, 13.2, 14.5, 8.8, and the crown in the lake). Mean absolute
-difference of the lake (0,100 1000x544) unchanged within 0.2 (40 deep from 330: 7.65 / 7.66, 100 deep 7.68 / 7.48, from
-800: 10.0 / 10.1, 10.7 / 10.5): the models' rows differ by the fit, which a mirror under them doesn't help.
+`mirroredHeight`; hdwater.ts `HD_MIRROR_GAIN`, `HD_MIRROR_FADE`): the models of the water's depth picture that stand on
+a water tile and reach over its surface, their opaque layers drawn lit and mirrored in the surface where they stand (only
+what stood above it), put in place of the sky the water reflects at 0.13 of their colour, fading out from 20 to 60 above
+the surface. Red over the water under the 40 deep footman, four 6-row bands against the same rows beside it, net of
+Studio's picture without a mirror: editor 6.0, 8.0, 7.0, 3.4; Studio 10.6, 10.9, 8.6, 3.3 (a full mirror without the
+fade: 11.3, 13.2, 14.5, 8.8, and the crown in the lake). Mean absolute difference of the lake (0,100 1000x544) before /
+after: 40 deep from 330 7.65 / 7.54, 100 deep 7.68 / 7.39, from 800 10.00 / 10.01 and 10.70 / 10.67 (the models' rows
+differ by the fit, which a mirror under them doesn't help). Frame cost (`app-drive --frame-cost`, Xvfb's software GL,
+water part per frame before / after): the 100 deep lake 0.53 / 0.49 ms (4 models mirrored), HillsbradCreek
+`we:-6848,-3520,1200` 1.17 / 1.90 ms (51 of 61), NorthernIsles `we:center,3000` 1.22 / 2.88 ms (71 of 116); whole frames
+26.7 / 20.8 and 33.4 / 39.0 ms (they scatter by more than that from run to run).
 
 Tinted HD water's reflection (branch fix/water-cluster, 2026-11-29; HD, slot 0, `--renderer gpu`, game view; `make-water-tilesets.mjs L --depths 32,64,96,128,160,200,800,800 --reflectivity 10 --tint R,G,B`, `--look 0,-1472,1200,304,70,90`, box rows 380 to 480, columns 200 to 1000, the linear mean of six frames 0.7 s apart in each program; one frame scatters by about 3 levels, the six frames' mean by 1). The editor's reflection is smaller under a tint, and by the tint's green: the red, which holds only the reflection there (Lordaeron's deep colour has no red), is 0.83 of the untinted one under 255, 64, 64, 0.95 under 64, 255, 64, and in single frames 0.86 under 255, 128, 128, 0.83 under grey 128, 0.87 under 64, 64, 255. Editor, 255, 64, 64: 0.01594, 0.03014, 0.02748 (33.0, 48.1, 45.7 in sRGB); Studio before 0.0181, 0.03274, 0.02917 (35.0, 50.0, 47.1), after 0.01511, 0.02877, 0.02495 (31.3, 46.6, 43.2); 64, 255, 64 unchanged and within 2%. hdwater.ts `hdTintReflect` (0.83 + 0.17 green squared of the tint; renderer.ts takes it into the reflection's scale): the tinted maps' error against the untinted one's goes from +3.2, +2.6, +2.3 to -0.2, -0.6, -1.5 levels. Left: Studio's untinted game-view band is itself 1 to 1.6 levels below the editor's (34.7, 62.9, 79.0 against 36.3, 63.7, 80.0), so the tinted ones are 1.5 to 2.4 low in absolute terms; the grey and blue tints were measured with one frame only.
 

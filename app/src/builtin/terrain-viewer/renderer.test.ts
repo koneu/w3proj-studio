@@ -59,6 +59,10 @@ test("HD water mirrors each model standing in it in the surface where it stands,
   assert.deepEqual(lake.batches.get("units"), [foot]);
   assert.deepEqual(groups.find((g) => g.level === 60)!.batches.get("units"), [other, lake2]);
   assert.ok(!groups.some((g) => [...g.batches.values()].flat().includes(dry)), "a model with no water near isn't mirrored");
+  // A turtle on a deep bed whose bounds stay under the surface: nothing to mirror; one reaching over it is.
+  const sunk = { ...at(1024, 600), sphere: [1024, 600, 40, 60] }, wading = { ...at(1024, 640), sphere: [1024, 640, 40, 100] };
+  const deep = mirrorGroups(new Map([["units", [sunk, wading]]]), level);
+  assert.deepEqual(deep[0].batches.get("units"), [wading]);
 });
 
 test("solid marks with a corner under full alpha are see-through (blended, writing no depth); opaque ones aren't", () => {

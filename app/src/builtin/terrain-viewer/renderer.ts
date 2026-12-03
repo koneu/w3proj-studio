@@ -452,13 +452,15 @@ export function wetLevels(tilesX: number, tilesY: number, surface: (x: number, y
 
 /**
  * The models HD water mirrors (drawWaterMirror), by the surface they're mirrored in: `levelAt(x, y)` the water's surface
- * at a model's origin (null: none near, not mirrored), levels within a quarter unit of each other one mirror.
+ * at a model's origin (null: no water there, not mirrored), levels within a quarter unit of each other one mirror. A
+ * model whose bounding sphere stays under the surface has nothing to mirror.
  */
-export function mirrorGroups<B, I extends { world: ArrayLike<number> }>(found: ReadonlyMap<B, readonly I[]>, levelAt: (x: number, y: number) => number | null): { level: number; batches: Map<B, I[]> }[] {
+export function mirrorGroups<B, I extends { world: ArrayLike<number>; sphere?: readonly number[] }>(found: ReadonlyMap<B, readonly I[]>, levelAt: (x: number, y: number) => number | null): { level: number; batches: Map<B, I[]> }[] {
   const byLevel = new Map<number, Map<B, I[]>>();
   for (const [b, list] of found) for (const inst of list) {
     const s = levelAt(inst.world[12], inst.world[13]);
     if (s === null || !Number.isFinite(s)) continue;
+    if (inst.sphere && inst.sphere[2] + inst.sphere[3] <= s) continue;
     const key = Math.round(s * 4) / 4;
     let batches = byLevel.get(key);
     if (!batches) byLevel.set(key, (batches = new Map()));
@@ -3067,13 +3069,7 @@ export class TerrainRenderer {
     this.waterDepthState.mirrored = 0;
     if (!found.size) return null;
     const t = this.terrain;
-    const groups = mirrorGroups(found, (x, y) => {
-      const s = waterSurfaceAt(t, x, y);
-      if (s !== null) return s;
-      const tx = Math.floor((x - t.offsetX) / 128), ty = Math.floor((y - t.offsetY) / 128);
-      const near = tx >= 0 && ty >= 0 && tx < t.width - 1 && ty < t.height - 1 ? this.wet[ty * (t.width - 1) + tx] : -Infinity;
-      return Number.isFinite(near) ? near : null;
-    });
+    const groups = mirrorGroups(found, (x, y) => waterSurfaceAt(t, x, y));
     if (!groups.length) return null;
     const gl = this.gl;
     this.waterMirror ??= new ViewDepth(gl, true);
@@ -3088,7 +3084,8 @@ export class TerrainRenderer {
       for (const [b, from] of batches) {
         const list = this.gatherInstances(b, null, this.wetInstanceBuffers, { from });
         const light = (lightSlotOf(b.group) === "unit" ? lit.unit : lit.terrain) ?? undefined;
-        b.gpu.drawInstances(mirrored, list, { pass: "all", light, tone: this.tone, sun: lit.sun, paint: b.paint, alphaMip: b.alphaMip, sway: this.swayOf(b) });
+        // The opaque layers only (cut-out leaves among them): the blended ones' glow is lost in the faint mirror.
+        b.gpu.drawInstances(mirrored, list, { pass: "opaque", light, tone: this.tone, sun: lit.sun, paint: b.paint, alphaMip: b.alphaMip, sway: this.swayOf(b) });
         models += from.length;
       }
     }
