@@ -36,3 +36,17 @@ test("a layer's animation with no key inside the sequence shows its first key, n
   // Control: other tracks (bones) keep the fallback.
   assert.deepEqual(sample(away([0.25]), clock, [], [1]), [1]);
 });
+
+test("a layer's animation with no key inside the sequence but keys before it holds the last key before it", () => {
+  // The classic Necropolis (War3.w3mod buildings/undead/Necropolis): its walls' layer fades in over "birth" (0 at 3333,
+  // 0 at 60833, 1 at 63333) and has no key in "Stand" (213333 to 216667); the World Editor shows the walls standing
+  // (we-drive, SD, 2026-12-02). Its first key would hide them.
+  const walls: Track = { interp: 1, globalSeq: -1, times: new Uint32Array([3333, 60833, 63333, 226667, 284167, 286667]), values: new Float32Array([0, 0, 1, 0, 0, 1]), size: 1 };
+  const stand: Clock = { frame: 213333, seqStart: 213333, seqEnd: 216667, time: 0 };
+  assert.deepEqual(sampleHeld(walls, stand, [], [1]), [1]);
+  assert.deepEqual(sampleHeld(walls, { ...stand, frame: 215000 }, [], [1]), [1]);
+  // Another sequence after the fade-in holds its last key too; keys stored out of order still find the last one before.
+  assert.deepEqual(sampleHeld(walls, { frame: 100000, seqStart: 100000, seqEnd: 200000, time: 0 }, [], [0.5]), [1]);
+  const shuffled: Track = { ...walls, times: new Uint32Array([63333, 3333, 226667]), values: new Float32Array([1, 0, 0]) };
+  assert.deepEqual(sampleHeld(shuffled, stand, [], [0.5]), [1]);
+});

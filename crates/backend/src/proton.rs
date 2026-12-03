@@ -575,10 +575,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("w3proj-proton-args-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("in.j"), "").unwrap();
-        let s = |p: PathBuf| p.to_string_lossy().into_owned();
-        let z = |p: PathBuf| wine_path(&s(p));
         #[cfg(unix)]
         {
+            // Only Unix paths are on this machine's own disk in Wine's Z: form, so the helpers live here (on Windows
+            // they'd be unused, which CI's clippy refuses).
+            let s = |p: PathBuf| p.to_string_lossy().into_owned();
+            let z = |p: PathBuf| wine_path(&s(p));
             assert_eq!(wine_arg(&s(dir.join("in.j"))), z(dir.join("in.j")));
             assert_eq!(wine_arg(&s(dir.join("out.j"))), z(dir.join("out.j")), "a file to write in a folder that is there");
             assert_eq!(wine_arg(&s(dir.clone())), z(dir.clone()));

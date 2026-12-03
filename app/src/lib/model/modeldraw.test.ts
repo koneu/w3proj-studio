@@ -45,6 +45,23 @@ test("an opaque layer (filter mode None) ignores its texture's alpha: HD diffuse
   assert.deepEqual(drawn(0, "uAlphaTest"), [0.01], "only the layer's own fade can drop it");
 });
 
+test("an opaque layer is drawn whatever its layer alpha says; a transparent one with alpha 0 isn't", () => {
+  // The classic Necropolis's team colour layer (filter mode None) has an alpha track of only zeros (keys at 3333, 226667,
+  // 510967): the World Editor shows its roofs' red in "Stand" (we-drive, SD, 2026-12-02).
+  const hidden = (filterMode: number) => {
+    const m = model(filterMode);
+    m.materials[0].layers[0] = { ...m.materials[0].layers[0], alpha: 0, alphaTrack: { interp: 0, globalSeq: -1, times: new Uint32Array([3333, 226667]), values: new Float32Array([0, 0]), size: 1 } };
+    const { gl, floats } = recordingGl();
+    const gpu = new ModelGpu(gl, m);
+    gpu.pose({ frame: 213333, seqStart: 213333, seqEnd: 216667, time: 0 });
+    floats.length = 0;
+    gpu.drawInstances(new Float32Array(16), { buffer: {} as WebGLBuffer, runs: [{ team: 0, first: 0, count: 1 }] }, {});
+    return floats.filter(([n]) => n === "uOpaque").map(([, v]) => v);
+  };
+  assert.deepEqual(hidden(0), [1]);
+  assert.deepEqual(hidden(1), [], "control: a transparent layer at alpha 0 draws nothing");
+});
+
 test("transparent and blended layers keep using the texture's alpha", () => {
   assert.deepEqual(drawn(1, "uOpaque"), [0]);
   assert.deepEqual(drawn(1, "uAlphaTest"), [0.75]);
