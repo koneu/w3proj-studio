@@ -1,0 +1,15 @@
+STRING È
+{
+First
+}
+
+STRING 2 // a comment
+{
+Two
+lines
+}
+
+STRING 3
+{
+CRLF
+}

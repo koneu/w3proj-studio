@@ -93,7 +93,10 @@ fn percent_decode(s: &str) -> String {
     while i < b.len() {
         // `get` below also stops at the end, so `<=` here would change nothing (cargo-mutants' one survivor).
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            // Two hex digits, nothing else: from_str_radix alone takes a sign too ("%+1" isn't an escape; the app's
+            // archivepath.ts toArchiveName keeps it as it is).
+            let hex = s.get(i + 1..i + 3).filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()));
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;

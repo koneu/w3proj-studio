@@ -114,7 +114,8 @@ export function w3eToText(buf: Uint8Array): string {
       continue;
     }
     out.push(`[${f.name}]`);
-    for (let y = height - 1; y >= 0; y--) {
+    // No corners (a width of 0): no rows, as w3e.rs writes it, not a blank line per row.
+    for (let y = height - 1; y >= 0 && width > 0; y--) {
       const row = values.slice(y * width, (y + 1) * width);
       if (!f.numbers) { out.push(row.map((v) => DIGITS[v]).join("")); continue; }
       const tokens: string[] = [];
@@ -133,7 +134,8 @@ export function w3eToText(buf: Uint8Array): string {
 }
 
 export function w3eFromText(text: string): Uint8Array {
-  const lines = text.split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.trim() !== "" && !l.startsWith("#"));
+  // Every CR before a line end goes (\r\r\n from a line-ending conversion done twice), as w3e.rs text_lines cuts them.
+  const lines = text.split("\n").map((l) => l.replace(/\r+$/, "")).filter((l) => l.trim() !== "" && !l.startsWith("#"));
   let li = 0;
   const head = new Map<string, string>();
   for (; li < lines.length && !lines[li].startsWith("["); li++) {
@@ -145,11 +147,13 @@ export function w3eFromText(text: string): Uint8Array {
   const version = vm ? Number(vm[1]) : fail('bad "W3E version" line');
   if (version !== 11 && version !== 12) fail(`unsupported version ${version}`);
   const tileset = key("tileset");
-  if (tileset.length !== 1) fail("tileset must be one character");
+  // One ASCII character, one byte in the file (w3e.rs takes the same): charCodeAt would cut a wider one.
+  if (tileset.length !== 1 || tileset.charCodeAt(0) > 0x7f) fail("tileset must be one character");
   const uint = (s: string, what: string) => /^\d+$/.test(s) && Number(s) <= 0xffffffff ? Number(s) : fail(`bad ${what}`);
   const customTilesets = uint(key("custom-tilesets"), "custom-tilesets");
   const ids = (k: string) => key(k).split(/\s+/).filter(Boolean).map((id) => {
-    if (id.length === 4) return id;
+    // Four ASCII characters, four bytes (as w3e.rs reads them); anything else only as hex.
+    if (id.length === 4 && ![...id].some((c) => c.charCodeAt(0) > 0x7f)) return id;
     const hex = /^hex:([0-9a-f]{8})$/i.exec(id);
     return hex ? String.fromCharCode(...hex[1].match(/../g)!.map((b) => parseInt(b, 16))) : fail(`tile id "${id}" isn't 4 characters or hex:XXXXXXXX`);
   });
@@ -165,8 +169,9 @@ export function w3eFromText(text: string): Uint8Array {
       if (!/^[0-9a-fA-F]{1,8}$/.test(s.slice(5))) fail(`bad offset ${s}`);
       dv.setUint32(0, parseInt(s.slice(5), 16));
     } else {
-      if (!/^[+-]?\d+$/.test(s)) fail(`bad offset ${s}`);
-      dv.setFloat32(0, Number(s));
+      // A whole number a double holds exactly (w3e.rs takes the same), so it is rounded to a float once; -0 is 0 there.
+      if (!/^[+-]?\d+$/.test(s) || !Number.isSafeInteger(Number(s))) fail(`bad offset ${s}`);
+      dv.setFloat32(0, Number(s) + 0);
     }
     return dv.getUint32(0);
   };
