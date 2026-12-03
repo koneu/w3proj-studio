@@ -1,7 +1,8 @@
 // Keeps the module boundaries: a built-in extension may import its own files,
 // src/lib (shared code), src/extensions (the API and service contracts) and
 // workbench/dom — never another extension's files (use w3.services instead),
-// and lib may not import extensions or the workbench.
+// lib may not import extensions or the workbench, the workbench itself (tests aside) knows no built-in extension,
+// and the extension API files import only lib, each other and workbench/dom.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,7 +28,11 @@ for (const file of walk(src).filter((f) => /\.ts$/.test(f))) {
       ? to === from || to === "lib" || to === "extensions" || rel === "workbench/dom"
       : from === "lib"
         ? to === "lib" || rel === "extensions/api"
-        : true;
+        : from === "workbench"
+          ? (to === "lib" || to === "extensions" || to === "workbench") || /\.test\.ts$/.test(file)
+          : from === "extensions"
+            ? to === "lib" || to === "extensions" || rel === "workbench/dom"
+            : true;
     if (!ok) problems.push(`${relative(src, file).split(sep).join("/")}: imports ${rel} (${from} → ${to})`);
   }
 }
