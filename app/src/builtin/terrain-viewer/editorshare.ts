@@ -19,6 +19,18 @@ export const projectTerrain = (w3: W3Api) => terrainPath(w3.workspace.files().ma
 /** `terrain` is left out when the edit didn't touch the ground. */
 export type RebuildFrom = { terrain?: Terrain; doodads: Placed[] };
 
+/** Failures already shown, by message: one cause that fails many small reads is said once. */
+const reported = new Set<string>();
+export const reportOnce = (w3: W3Api, what: string, e: unknown) => {
+  const text = `${what}: ${e instanceof Error ? e.message : String(e)}`;
+  if (reported.has(text)) return;
+  reported.add(text);
+  void w3.window.showError(text);
+};
+
+/** TEAM_COLORS index used for neutral players. */
+export const NEUTRAL = 20;
+
 export const PARTIAL_PALETTE = "Only some subterrains are open: the tileset and the ground tile and cliff lists are the whole map's, so they can only be added to here. Open all subterrains (Open Subterrains…) to reorder, remove or change the tileset.";
 
 export interface OpenedEditor {

@@ -22,6 +22,9 @@ export const SWITCH_DEFAULTS = {
 
 export type SwitchKey = keyof typeof SWITCH_DEFAULTS;
 
+/** Flips a switch where its value is kept: a project's own setting (.w3proj/settings.json) wins over the user's, so writing the user's would do nothing. */
+export const setSwitch = (w3: { settings: Pick<Settings, "set" | "inspect"> }, key: string, value: boolean) => w3.settings.set(key, value, w3.settings.inspect(key).project !== undefined ? "project" : "user");
+
 /** One of the Advanced switches: a boolean setting that is `standard` until it is set. */
 export const switchedOn = (w3: { settings: Pick<Settings, "get"> }, key: string, standard: boolean) =>
   (standard ? w3.settings.get<boolean>(key, true) !== false : w3.settings.get<boolean>(key, false) === true);

@@ -4,98 +4,22 @@
 
 import { crispPixels, widenPixels } from "./crispline";
 import type { DecodedImage } from "../../lib/image/index";
-import { FOG_FS, FOG_VS, setFog, type Fog } from "../../lib/model/fog";
+import { setFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { BORDER_ALPHA_GLSL, bounds, compile, HD_BORDER_KNEE_GLSL, INSTANCE_BYTES,mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
-import type { Model } from "../../lib/model/mdx";
+import { bounds, compile, INSTANCE_BYTES, mat4, flushBones, noSunTexture, poseCost, poseNodes, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, groundPow, HD_CURVE_GLSL, HD_EXPOSURE, hdLight, hdMarkerLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
-import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
+import { groundFloor, groundLight, groundPow, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, type Tone } from "../../lib/model/tone";
+import { setSunShadow, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { mirrorViewProj, ViewDepth } from "../../lib/model/viewdepth";
 import { fitCanvas } from "../../lib/model/canvassize";
-import { decode, encode, HD_MIRROR_FADE, HD_MIRROR_GAIN, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
-
-/** Ground light without the map's lighting: an even light, slopes as bright as flat ground. The World Editor's view
- *  with Lighting off shows its planes falling 0.125 to 1.5 a tile within 0.03 of flat ground in SD and within 0.05 in HD
- *  (we-drive, branch fix-slope-light, 2026-12-02), where the soft ambient and light from the south-west this was took
- *  0.34 off a plane falling 1.5 a tile east. */
-export const GROUND_DEFAULT: SceneLight = { dir: [0, 0, 1], diffuse: [0, 0, 0], ambient: [1, 1, 1] };
-/** How much of HD water's own colour and reflection a model's real shadow on it keeps (linear, by channel) at each of
- *  WATER_SHADE_DEPTHS (world units; the first's keep up to it, the last's from the last on, linearly between:
- *  waterShadowKeep). From 10 to 12 deep none is taken: there the shadow shows only on the bed seen through, with the
- *  ground's share, tone.ts GAME_SHADOW_FILL.
- *  Measured with scripts/water-shadows.mjs (we-drive, HD, gpu, lakes 8 to 300 deep with a tree scaled 2 in each and no
- *  units; linear means over each shadow's core): the first fit (2026-11-22, game view off, Shadows on against off, four
- *  frames each) took 0.9 / 0.585 / 0.78 from 70 deep on and none up to 12, linearly between. In the game view
- *  (`--game-view on`, 2026-11-29: Shadows is locked there, so the pictures with no shadow are the same map without the
- *  trees) the editor keeps more at 45 to 100 deep (green 0.644 at 70 against 0.580 from that rule, 0.618 at 80 against
- *  0.566; the same from 130 deep, 0.58) and more of its red from 100 deep (1.0 against 0.825): the keep per depth
- *  is what each of those needs, from the same two renderings' A + B × keep (see the test): Studio's green and blue now
- *  within 0.012 of the editor's on average (before 0.02). At 8 deep and shallower the editor's shadow takes a quarter of
- *  the water's blue reflection (2026-12-02, three rounds: blue kept 0.568, 0.496, 0.576 with 4, 4 and 8 frames, mean
- *  0.547; green 0.447 as the bed's): Studio took none (0.633); with all its own light taken it keeps 0.291 / 0.390,
- *  so the keep is 0.75 in blue and 0.97 in green (Studio 0.548 after against the 8-frame round's 0.576; 6 deep 0.516 against
- *  0.527). 10 deep matched without (0.674 against 0.677). 12 deep scatters most between the editor's rounds (0.695, 0.607,
- *  0.589 against Studio's 0.707): left as it was. */
-const WATER_SHADE_DEPTHS = [8, 10, 12, 20, 30, 45, 60, 70, 80, 100, 130] as const;
+import { HD_MIRROR_FADE, HD_WATER_DEFAULTS, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
 
 /** How long a frame of what moves by itself (placed objects' animation, particles) stays up at least: about 30 a second,
  *  two frames of a 60 Hz display (33.3 ms) less the frame's own lateness (drawn a little after the display's beat, a
  *  bound of 33 waited three beats every so often: 25 a second). */
 export const ANIM_FRAME_MS = 28;
-const WATER_SHADE_KEEP: readonly (readonly [number, number, number])[] = [
-  [1, 0.97, 0.75], [1, 1, 1], [1, 1, 1], [0.996, 0.86, 0.93], [0.974, 0.79, 0.91], [0.962, 0.808, 0.888], [0.926, 0.708, 0.84],
-  [0.93, 0.69, 0.826], [0.94, 0.66, 0.788], [1, 0.611, 0.772], [1, 0.598, 0.782],
-];
-
-/** What a model's real shadow keeps of HD water's own colour and reflection, by channel, at a depth (world units) with
- *  `lit` (0 in full shadow to 1 lit) of the sun: WATER_SHADE_KEEP by WATER_SHADE_DEPTHS, the first's up to the
- *  first and the last's from the last on, linearly between. The water shader (WATER_FS) does the same. */
-export function waterShadowKeep(depth: number, lit: number): [number, number, number] {
-  const D = WATER_SHADE_DEPTHS, K = WATER_SHADE_KEEP;
-  const l = Math.min(1, Math.max(0, lit));
-  let full: readonly [number, number, number] = K[K.length - 1];
-  if (!(depth > D[0])) full = K[0];
-  else for (let i = 1; i < D.length; i++) {
-    if (depth <= D[i]) {
-      const t = (depth - D[i - 1]) / (D[i] - D[i - 1]);
-      full = K[i - 1].map((v, c) => v + (K[i][c] - v) * t) as [number, number, number];
-      break;
-    }
-  }
-  return full.map((k) => 1 - (1 - k) * (1 - l)) as [number, number, number];
-}
-
-/** GLSL of waterShadowKeep's table: `vec3 waterShadeKeep(float depth)`, the keep in full shadow. */
-const WATER_SHADE_GLSL = `
-const float WS_D[${WATER_SHADE_DEPTHS.length}] = float[${WATER_SHADE_DEPTHS.length}](${WATER_SHADE_DEPTHS.map((v) => v.toFixed(1)).join(", ")});
-const vec3 WS_K[${WATER_SHADE_KEEP.length}] = vec3[${WATER_SHADE_KEEP.length}](${WATER_SHADE_KEEP.map((k) => `vec3(${k.map((v) => v.toFixed(3)).join(", ")})`).join(", ")});
-vec3 waterShadeKeep(float d) {
-  if (d <= WS_D[0]) return WS_K[0];
-  for (int i = 1; i < ${WATER_SHADE_DEPTHS.length}; i++) if (d <= WS_D[i]) return mix(WS_K[i - 1], WS_K[i], (d - WS_D[i - 1]) / (WS_D[i] - WS_D[i - 1]));
-  return WS_K[${WATER_SHADE_KEEP.length - 1}];
-}`;
-
-/** HD water's dark edge: dark up to the first of these distances (world units) inside the playable map, its colour
- *  back in full at the second, by the pixel. The World Editor's HD water goes dark that far inside, hard, on all four
- *  sides alike (we-drive, 2026-11-13, from above: half its colour 39 to 46 pixels inside, a tenth 24 to 29). Fitted in
- *  the oblique game view (2026-11-19, make-water-tilesets.mjs wt-L.w3x, `--look ±3200,-1472,1200,304,70,0|180`, the
- *  west and east edges across the view over 96 deep water): the editor's blue goes from a tenth to nine tenths of the
- *  way between 31.6 and 40.6 units inside, half at 35; with [10, 42] Studio's did between 13.8 and 38.4, half at 22.6
- *  (11 pixels nearer the edge); with these 31.7, 35.3, 40.6 in the sRGB picture. */
-export const HD_WATER_EDGE = [30, 44.5] as const;
-/** What HD water keeps of its own colour and reflection past HD_WATER_EDGE: the border's HD shade (area.ts
- *  hdBorderKeep, 0.0185), not black (docs/testing/branch-rounds.md, branch we-compare-15). */
-export const HD_WATER_EDGE_KEEP = hdBorderKeep(BORDER_ALPHA / 255);
-
-/** The share of its own colour and reflection HD water keeps `inside` world units inside the playable map (linear
- *  light, HD_WATER_EDGE_KEEP to 1); `edge` the two distances, HD_WATER_EDGE. The water shader (WATER_FS) does the same. */
-export function hdWaterEdgeLit(inside: number, edge: readonly [number, number] = HD_WATER_EDGE): number {
-  const t = Math.min(1, Math.max(0, (inside - edge[0]) / (edge[1] - edge[0])));
-  return 1 + (HD_WATER_EDGE_KEEP - 1) * (1 - t * t * (3 - 2 * t));
-}
 
 /** The playable map's rectangle (left, bottom, right, top in world units) round the tiles `edge` leaves (1 per tile
  *  past it, rows from the south); an empty one in the map's middle when there are none. */
@@ -116,287 +40,21 @@ import type { PopcornEffect } from "../../lib/model/popcorn/effect";
 import { terrainScene } from "../../lib/model/popcorn/scene";
 import { PopcornWeather } from "../../lib/model/popcorn/weather";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
-import type { Placed } from "./objects";
 import { PHASES, phasesNamed } from "./animvariety";
 import { campPaint, isCampUnit } from "./viewmodes";
 import { heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
-import { BORDER_ALPHA, BORDER_PATCH, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, borderStretch, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
+import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, borderStretch, type BorderSpread } from "../../lib/terrain/area";
 import { lensMatrix, lensPoint, levelAxes, rollMatrix, rollPoint, unlensPoint, unrollPoint, viewDepthRange, type ViewLens } from "../../lib/terrain/cameras";
 import { zoomPivotRow } from "./wheelzoom";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
 import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type MeshChanges, type MeshInputs } from "./groundmesh";
+import { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type Ring } from "./batches";
+export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
+import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_FS, GROUND_VS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
+import { hdWaterColor, hdWaterShallow, meanRedGreen, mirrorGroups, WATER_DEFAULT, waterLight, waterRamp, type WaterLook } from "./waterlook";
 
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
-// Ground tile textures are 4×4 cells of corner-transition shapes (a cell's
-// index is a bitmask of the tile corners the texture covers); "extended"
-// textures are twice as wide and add 16 full-tile variations. Negative cells
-// stand for a variation and are resolved once the texture's size is known.
-const GROUND_VS = `#version 300 es
-in vec3 aPos; in vec3 aNormal; in vec2 aLocal; in float aCell; in float aShade;
-uniform mat4 uViewProj; uniform float uExtended;
-out vec2 vUV; out vec3 vNormal; out float vShade; out highp vec3 vWorld;
-${FOG_VS}
-void main() {
-  vWorld = aPos;
-  int cell = int(aCell);
-  bool ext = uExtended > 0.5;
-  if (cell < 0) {
-    int v = -cell - 1;
-    cell = ext ? (v < 16 ? 16 + v : (v == 16 ? 15 : 0)) : (v == 0 ? 0 : 15);
-  }
-  int c = cell % 16;
-  vec2 cr = vec2(float(c % 4) + (cell >= 16 ? 4.0 : 0.0), float(c / 4));
-  // Stay clear of the neighbouring cells when filtering.
-  vec2 local = mix(vec2(0.02), vec2(0.98), aLocal);
-  vUV = (cr + local) / vec2(ext ? 8.0 : 4.0, 4.0);
-  vNormal = aNormal; vShade = aShade;
-  gl_Position = uViewProj * vec4(aPos, 1.0);
-  vFogDepth = gl_Position.w; vFogZ = aPos.z;
-}`;
-const GROUND_FS = `#version 300 es
-precision mediump float;
-in vec2 vUV; in vec3 vNormal; in float vShade; in highp vec3 vWorld;
-uniform sampler2D uTex;
-uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
-// The ground's shadow map (one texel per 32 × 32 cell over uShadowRect: x, y, width, height): red the baked
-// shadows, green the objects' shadow images, which lie half a cell to the north-east (uStampShift, in texels), blue those of them
-// that lie on water too (the water shader reads red and blue).
-// uShadowDark: how much of the picture a cell in full shadow of each takes away (0 without shadows).
-uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampShift; uniform vec2 uShadowDark;
-// SD: the border's shade (area.ts borderShade over uBorderRect, its reach and stretch: borderReach, borderStretch), drawn
-// here rather than over the ground so an object's shadow image past the edge can give way to the ambient light
-// (area.ts borderPatch); uBorderOn 0: none here (HD draws it over the picture, BORDER_HD_FS).
-uniform highp sampler2D uBorder; uniform highp vec4 uBorderRect; uniform highp vec2 uBorderReach; uniform highp vec4 uBorderStretch; uniform float uBorderOn;
-out vec4 outColor;
-${FOG_FS}
-${TONE_FS}
-${GROUND_LIGHT_FS}
-${BAKED_SHADOW_GLSL}
-${SUN_FS}
-${REACHED_ALPHA_GLSL}
-${BORDER_ALPHA_GLSL}
-void main() {
-  vec4 c = texture(uTex, vUV);
-  highp vec2 at = (vWorld.xy - uShadowRect.xy) / uShadowRect.zw;
-  float baked = texture(uShadow, at).r;
-  float stamped = texture(uShadow, at - uStampShift).g;
-  // The baked cells blend towards a dark blue (BAKED_SHADOW, classic only), the objects' images take the same off all.
-  float bakedShare = baked * uShadowDark.x / ${BAKED_SHADOW.mean.toFixed(3)};
-  // HD: the models' real shadows from the sun (SUN_FS), which change the shading rather than darken the picture.
-  float lit = sunLit(vWorld, vNormal);
-  // The light by the ground's own rule (GROUND_LIGHT_FS: in HD the slopes lit steeper, the cosine to a power, a floor).
-  vec3 light = groundLight(uAmbient, uDiffuse, groundNormal(vNormal), uLightDir, lit);
-  vec3 lighted = toned(c.rgb, light) * vShade;
-  vec3 col = toned(bakedShadow(c.rgb, bakedShare), light) * vShade * stampOver(bakedShare, stamped * uShadowDark.y);
-  if (uBorderOn > 0.5) {
-    float a = borderAlpha(uBorder, (vWorld.xy - uBorderRect.xy) / uBorderRect.zw, uBorderReach, uBorderStretch);
-    // Under an object's shadow image the lit ground goes BORDER_PATCH's way instead, by the image's share where the
-    // shade is full (area.ts borderPatch: the World Editor's lighter patch round a tree past the edge).
-    float w = (uShadowDark.y > 0.0 ? stamped : 0.0) * clamp(a / ${(BORDER_ALPHA / 255).toFixed(6)}, 0.0, 1.0);
-    vec3 patched = mix(lighted, vec3(${BORDER_PATCH.color.map((v) => v.toFixed(6)).join(", ")}), ${BORDER_PATCH.alpha.toFixed(6)});
-    col = mix(col * (1.0 - a), patched, w);
-  }
-  outColor = vec4(fogged(col), c.a);
-}`;
-
-const COLOR_VS = `#version 300 es
-in vec3 aPos; in vec4 aColor;
-uniform mat4 uViewProj; uniform float uPointSize;
-out vec4 vColor;
-void main() { vColor = aColor; gl_Position = uViewProj * vec4(aPos, 1.0); gl_PointSize = uPointSize / gl_Position.w; }`;
-const COLOR_FS = `#version 300 es
-precision mediump float; in vec4 vColor; out vec4 outColor;
-void main() { outColor = vColor; }`;
-/** The most light drawLinearShapes keeps on a see-through shape (its light pass stores light / this in 8 bits). */
-const SHAPE_LIGHT_SCALE = 8;
-
-/** Solid editor marks (setShapes): a colour per corner lit by the scene's light and fogged as a placed model is
- *  (objectLight, in the graphics mode's tone), with no texture. */
-const SHAPE_VS = `#version 300 es
-in vec3 aPos; in vec3 aNormal; in vec4 aColor;
-uniform mat4 uViewProj;
-out vec4 vColor; out vec3 vNormal;
-${FOG_VS}
-void main() { vColor = aColor; vNormal = aNormal; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
-const SHAPE_FS = `#version 300 es
-precision mediump float; in vec4 vColor; in vec3 vNormal; out vec4 outColor;
-uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
-${TONE_FS}
-${FOG_FS}
-// uShapePass (drawLinearShapes): 0 the colour; 1 the light on the face (over SHAPE_LIGHT_SCALE); 2 how much fog it has.
-uniform float uShapePass;
-void main() {
-  vec3 light = objectLight(uAmbient, uDiffuse, vNormal, uLightDir, 1.0);
-  if (uShapePass > 1.5) {
-    float f0 = fogged(vec3(0.0)).r;
-    outColor = vec4(vec3(clamp(1.0 - (fogged(vec3(1.0)).r - f0), 0.0, 1.0)), vColor.a);
-  } else if (uShapePass > 0.5) {
-    outColor = vec4(clamp(max(light, vec3(0.0)) / ${SHAPE_LIGHT_SCALE.toFixed(1)}, 0.0, 1.0), vColor.a);
-  } else {
-    outColor = vec4(fogged(toned(vColor.rgb, light)), vColor.a);
-  }
-}`;
-
-// HD's see-through shapes of one colour over the picture, blended before the picture's curve (drawLinearShapes): the
-// picture before them (uScene, sRGB) brought back before its curve (hdUncurve), what of it the shapes let through
-// (uKeep's red: their (1 - a) multiplied) and how much fog they have (its green: each face's over black), and the
-// light on them blended in drawing order (uLight, over SHAPE_LIGHT_SCALE): their colour (uBase, sRGB) under that light
-// after the exposure, fogged towards uFogColor, over the picture's own values, then through the curve.
-const LINEAR_SHAPES_VS = `#version 300 es
-void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
-const LINEAR_SHAPES_FS = `#version 300 es
-precision highp float; uniform sampler2D uScene; uniform sampler2D uKeep; uniform sampler2D uLight; uniform vec3 uBase; uniform vec3 uFogColor;
-out vec4 outColor;
-${HD_CURVE_GLSL}
-vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 enc(vec3 l) { l = clamp(l, 0.0, 1.0); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
-void main() {
-  ivec2 p = ivec2(gl_FragCoord.xy);
-  vec3 scene = texelFetch(uScene, p, 0).rgb;
-  vec2 k = texelFetch(uKeep, p, 0).rg;
-  float keep = k.r, cover = 1.0 - keep;
-  if (cover < 0.002) { outColor = vec4(scene, 1.0); return; }
-  vec3 light = texelFetch(uLight, p, 0).rgb * ${SHAPE_LIGHT_SCALE.toFixed(1)};
-  vec3 x = hdSaturated(dec(uBase) * light * ${HD_EXPOSURE.toFixed(3)});
-  x = mix(x, cover * hdUncurve(dec(uFogColor)), clamp(k.g / cover, 0.0, 1.0));
-  outColor = vec4(enc(hdCurve(x + keep * hdUncurve(dec(scene)))), 1.0);
-}`;
-
-// Water: the tileset's animated texture (one copy per tile) under a colour that goes from
-// "shallow min" to "shallow max" as the water deepens to 64/128 of a cliff layer (from 10/128),
-// then from "deep min" to "deep max" until 72/128 (TerrainArt\Water.slk).
-const WATER_VS = `#version 300 es
-in vec3 aPos; in vec2 aUv; in float aDepth; in float aDark;
-uniform mat4 uViewProj;
-uniform vec4 uShallowMin; uniform vec4 uShallowMax; uniform vec4 uDeepMin; uniform vec4 uDeepMax;
-out vec2 vUv; out float vDepth; out highp vec3 vWorld; out float vDark; out vec4 vRamp;
-${FOG_VS}
-void main() {
-  vUv = aUv; vDepth = aDepth; vDark = aDark; vWorld = aPos;
-  // The ramp's colour at the corner, blended across the tile by the pixel (the World Editor's classic water: a shore tile
-  // goes from the lake's colour to the dry corners' alpha over its whole width, cut at its edge, where a ramp by the
-  // pixel's own depth stays clear over the first half).
-  const float minDepth = 10.0 / 128.0, deepLevel = 64.0 / 128.0, maxDepth = 72.0 / 128.0;
-  vRamp = aDepth <= deepLevel
-    ? mix(uShallowMin, uShallowMax, clamp((aDepth - minDepth) / (deepLevel - minDepth), 0.0, 1.0))
-    : mix(uDeepMin, uDeepMax, clamp((aDepth - deepLevel) / (maxDepth - deepLevel), 0.0, 1.0));
-  gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z;
-}`;
-const WATER_FS = `#version 300 es
-precision mediump float;
-in vec2 vUv; in float vDepth; in highp vec3 vWorld; in float vDark; in vec4 vRamp;
-// Past the playable map the water is dark: classic black, vDark per corner (darkWaterCorners), fading over a tile; HD by
-// the pixel, hard, inside the playable rectangle uPlayRect (left, bottom, right, top: hdWaterEdge), down to the border's
-// HD share (HD_WATER_EDGE_KEEP). uEdgeDark 0 when the border isn't shown.
-uniform float uEdgeDark; uniform highp vec4 uPlayRect;
-uniform sampler2D uTex;
-// Classic: how bright the light makes the water (waterLight; the map's water tint is in the ramp: waterRamp).
-uniform float uLight;
-// The ground's shadow map (see GROUND_FS): on the water the baked shadows (doodads) and the images of objects whose
-// shadow lies on water (blue).
-uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampShift; uniform vec2 uShadowDark;
-// HD (uTone 2): hdwater.ts in linear light over the picture so far (uBed, the scene copied before the water), the
-// tileset's deep colour uHdWater (uHdShallow in the shallows), the reflection's scale and dimming uReflect
-// (hdReflectScale), and the waves: the game's water normal map uWave, its two layers' sizes (world units per repeat)
-// and where they have drifted to (uWaveSize, uWaveShift), its mean red and green uWaveMean and the light a wave adds
-// (uWaveLight: hdWaveLight; 0 without the map).
-// uDepthExtra: how much deeper the tileset's water hides the bed than it is (hdwater.ts HD_DEPTH_EXTRA, hdTableDepth).
-uniform vec3 uHdWater; uniform vec3 uHdShallow; uniform sampler2D uBed; uniform vec2 uReflect; uniform vec4 uSkyFlat; uniform float uDepthExtra;
-uniform sampler2D uWave; uniform highp vec2 uWaveSize; uniform highp vec4 uWaveShift; uniform vec2 uWaveMean; uniform vec3 uWaveLight;
-// The game's sky cube the water mirrors (setWaterCube), uCubeOn 1 where it was read.
-uniform samplerCube uSkyCube; uniform float uCubeOn;
-// HD: the depth picture of the models under the water (uSceneOn 1; drawWaterDepth), at the view's size (uViewSize), from
-// the eye uEye looking along uForward with the projection's near and far planes (uNearFar).
-uniform highp sampler2D uScene; uniform float uSceneOn; uniform highp vec2 uViewSize;
-uniform highp vec3 uEye; uniform highp vec3 uForward; uniform highp vec2 uNearFar;
-// HD: the mirror of the models standing in the water (uMirrorOn 1; drawWaterMirror), its depth (1 where none is) and
-// the depth's scale (mirrorViewProj's k).
-uniform sampler2D uMirror; uniform highp sampler2D uMirrorDepth; uniform float uMirrorOn; uniform highp float uMirrorK;
-out vec4 outColor;
-${FOG_FS}
-${TONE_FS}
-${SUN_FS}
-${HD_WATER_GLSL}
-${WATER_SHADE_GLSL}
-// The water a pixel shows (world units): the bed's depth, or less where a model under the surface is nearer than the bed,
-// by how far below the surface its point seen lies (viewdepth.ts waterSeenDepth, eyeDistance).
-float seenDepth(float bed) {
-  if (uSceneOn < 0.5) return bed;
-  highp float d = texture(uScene, gl_FragCoord.xy / uViewSize).r;
-  // Nothing drawn there, or a model in front of the water (above it): the bed.
-  if (d >= 1.0 || d <= gl_FragCoord.z) return bed;
-  highp float n = uNearFar.x, f = uNearFar.y;
-  highp float behind = 2.0 * n * f / (f + n - (2.0 * d - 1.0) * (f - n));
-  highp float here = dot(vWorld - uEye, uForward);
-  highp float seenZ = uEye.z + (vWorld.z - uEye.z) * behind / max(here, 1.0);
-  return min(bed, max(vWorld.z - seenZ, 0.0));
-}
-float waterShadow() {
-  highp vec2 at = (vWorld.xy - uShadowRect.xy) / uShadowRect.zw;
-  return max(texture(uShadow, at).r * uShadowDark.x, texture(uShadow, at - uStampShift).b * uShadowDark.y);
-}
-void main() {
-  vec4 c = vRamp;
-  vec4 t = texture(uTex, vUv);
-  if (uTone > 1.5) {
-    // The bed, the deep colour and the sky's reflection by the depth and the water's thickness along the camera's axis
-    // (hdWaterAt, hdWaterPath), the depth being that of the water in front of what's behind (seenDepth); the sky along the
-    // view reflected on the flat surface (the cube, or hdSky).
-    float depth = seenDepth(vDepth * 128.0) * t.a;
-    // In high precision: the squares of world distances overflow medium precision (16-bit floats on some drivers).
-    highp vec3 view = normalize(vWorld - uEye);
-    vec3 w = hdWaterAt(depth, hdWaterPath(hdTableDepth(depth, uDepthExtra), view, normalize(uForward)));
-    vec3 bed = srgbDec(texelFetch(uBed, ivec2(gl_FragCoord.xy), 0).rgb);
-    // The waves: the game's water normal map, two layers drifting against each other (hdwater.ts HD_WAVES), away
-    // from its mean adds to the reflection or takes from it (hdWaveLean, HD_WAVE_LIGHT): the mean stays.
-    highp vec2 p = vec2(vWorld.x, -vWorld.y);
-    vec2 lean = (texture(uWave, p / uWaveSize.x + uWaveShift.xy).rg + texture(uWave, p / uWaveSize.y + uWaveShift.zw).rg - 2.0 * uWaveMean) * 2.0;
-    // A tileset with a sky of its own reflects it alike in every direction, with weaker waves (hdwater.ts HD_SKY_FLAT:
-    // uSkyFlat.w the waves' share, 0 for the others).
-    bool flatSky = uSkyFlat.w > 0.0;
-    // The others reflect the game's sky cube along the mirrored view near the horizon and the fitted sky higher up
-    // (uCubeOn 1; hdwater.ts HD_CUBE_GAIN, hdCubeDir, HD_CUBE_TO_SKY), else the fitted sky alone (hdSky), and grazing
-    // views add the cube's green, whatever the reflectivity (hdGraze; none without the cube: hdReflected).
-    vec3 rr = vec3(view.xy, -view.z);
-    vec3 cubeAt = srgbDec(texture(uSkyCube, vec3(rr.x, rr.z, -rr.y)).rgb);
-    vec3 skyAt = uCubeOn > 0.5 ? mix(cubeAt * HD_CUBE_GAIN, hdSky(rr), hdCubeToSky(rr.z)) : hdSky(rr);
-    float green = flatSky || uCubeOn < 0.5 ? 0.0 : hdGraze(view) * cubeAt.g;
-    vec3 above = flatSky ? uSkyFlat.rgb : skyAt;
-    // A model standing in the water is mirrored in place of the sky behind it (HD_MIRROR_GAIN of its colour), what stood
-    // near the surface only: fading out by the height it stood at (HD_MIRROR_FADE; viewdepth.ts mirroredHeight).
-    if (uMirrorOn > 0.5) {
-      highp vec2 at = gl_FragCoord.xy / uViewSize;
-      highp float md = texture(uMirrorDepth, at).r;
-      if (md < 1.0) {
-        highp float along = length(vWorld - uEye), down = -view.z, cosine = dot(view, normalize(uForward));
-        highp float den = down - 2.0 * md * cosine / uMirrorK;
-        highp float stood = den > 0.0 ? (down * along / den - along) * down : 1e9;
-        float keep = 1.0 - smoothstep(${HD_MIRROR_FADE[0].toFixed(1)}, ${HD_MIRROR_FADE[1].toFixed(1)}, stood);
-        above = mix(above, srgbDec(texture(uMirror, at).rgb) * ${HD_MIRROR_GAIN.toFixed(4)}, keep);
-      }
-    }
-    vec3 sky = (above + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x + vec3(0.0, green, 0.0);
-    float dimmed = 1.0 - w.z * uReflect.y;
-    // The tileset's deep colour, towards its shallow colour in shallow water (the same where it has none).
-    vec3 own = w.y * mix(srgbDec(uHdWater), srgbDec(uHdShallow), hdShallowAt(depth));
-    // The models' real shadows fall on the water too, keeping WATER_SHADE_KEEP of its own colour and reflection by
-    // depth, all of it from 10 to 12 deep (waterShadowKeep); past the playable map those are black (the bed
-    // seen through stays the border's dark ground).
-    vec3 shade = mix(waterShadeKeep(depth), vec3(1.0), sunLit(vWorld, vec3(0.0, 0.0, 1.0)));
-    highp vec2 inside = min(vWorld.xy - uPlayRect.xy, uPlayRect.zw - vWorld.xy);
-    float lit = mix(1.0, ${HD_WATER_EDGE_KEEP.toFixed(5)}, (1.0 - smoothstep(${HD_WATER_EDGE[0].toFixed(1)}, ${HD_WATER_EDGE[1].toFixed(1)}, min(inside.x, inside.y))) * uEdgeDark);
-    vec3 through = w.x * bed * dimmed;
-    vec3 water = (own * dimmed + w.z * sky) * shade * lit * (1.0 - waterShadow());
-    // The bed came fogged already: the fog goes over the water's part only.
-    vec3 c = srgbEnc(through + water);
-    outColor = vec4(mix(c, fogged(c), 1.0 - w.x), 1.0);
-    return;
-  }
-  // Classic: the ramp's colour times the light's level (waterLight), no brighter than white, under the texture.
-  vec4 w = t * vec4(min(c.rgb * uLight, vec3(1.0)), c.a);
-  outColor = vec4(fogged(w.rgb * (1.0 - vDark * uEdgeDark) * (1.0 - waterShadow())), w.a);
-}`;
 
 /** Texture unit of HD water's depth picture of the models (drawWaterDepth): past the water's others and every unit the
  *  model shader samples (MODEL_TEXTURE_UNITS). It stays bound there after the water is drawn, and the next frame's
@@ -428,487 +86,11 @@ const WET_MARGIN = 16;
 
 export { wetLevels } from "./groundmesh";
 
-/**
- * The models HD water mirrors (drawWaterMirror), by the surface they're mirrored in: `levelAt(x, y)` the water's surface
- * at a model's origin (null: no water there, not mirrored), levels within a quarter unit of each other one mirror. A
- * model whose bounding sphere stays under the surface has nothing to mirror.
- */
-export function mirrorGroups<B, I extends { world: ArrayLike<number>; sphere?: readonly number[] }>(found: ReadonlyMap<B, readonly I[]>, levelAt: (x: number, y: number) => number | null): { level: number; batches: Map<B, I[]> }[] {
-  const byLevel = new Map<number, Map<B, I[]>>();
-  for (const [b, list] of found) for (const inst of list) {
-    const s = levelAt(inst.world[12], inst.world[13]);
-    if (s === null || !Number.isFinite(s)) continue;
-    if (inst.sphere && inst.sphere[2] + inst.sphere[3] <= s) continue;
-    const key = Math.round(s * 4) / 4;
-    let batches = byLevel.get(key);
-    if (!batches) byLevel.set(key, (batches = new Map()));
-    let own = batches.get(b);
-    if (!own) batches.set(b, (own = []));
-    own.push(inst);
-  }
-  return [...byLevel].map(([level, batches]) => ({ level, batches }));
-}
-
 export { waterTile } from "./groundmesh";
 
-/** A tileset's water: animation frames (by index; null until loaded), frames per second, the colour ramp (r, g, b, a
- *  in 0–1) and whether the map's lighting lights it (Water.slk's `lighting`: not Dungeon's, Underground's, Felwood's). */
-export interface WaterLook {
-  frames: (WebGLTexture | null)[];
-  rate: number;
-  shallowMin: number[]; shallowMax: number[]; deepMin: number[]; deepMax: number[];
-  lit: boolean;
-}
 
-/**
- * How bright a lighting model's light makes classic water: its ambient intensity plus its intensity by how steeply it
- * shines down, without the light's colours, and of the unit light, not the terrain's. The ramp's colour times this, no
- * brighter than white, goes under the texture (WATER_FS). As the World Editor draws it (we-drive, SD, 06:00, branch
- * water-waves-we, 2026-11-14; deep Lordaeron water, 39, 46, 136 with View > Lighting off, under each tileset's lights
- * through the w3i's light environment): Lordaeron's 43, 50, 149 (1.09 of unlit; 0.3 + 1.3 × 0.616 = 1.10), Ashenvale's
- * 51, 59, 175 (1.30; 0.5 + 0.80), Felwood's 48, 55, 163 (1.20; 0.4 + 0.80), Dalaran's 60, 69, 181 (1.51; 0.7 + 0.80, the
- * blue stopping at white: 192 × 1.5 > 255), Dungeon's and Underground's 17, 20, 55 (0.41; 0.4, their unit light shines
- * upwards). The same grey in every channel although the lights' ambient colours differ, and the terrain lights
- * (Dungeon's 1.41) don't fit. Night is not measured. A light without levels (not a lighting model's): its brightest
- * channels. No light (View > Lighting off): 1.
- */
-export function waterLight(light: SceneLight | null): number {
-  if (!light) return 1;
-  const up = Math.max(0, light.dir[2] / (Math.hypot(light.dir[0], light.dir[1], light.dir[2]) || 1));
-  const [ambient, diffuse] = light.levels ?? [Math.max(...light.ambient), Math.max(...light.diffuse)];
-  return Math.max(0, ambient) + Math.max(0, diffuse) * up;
-}
-
-type WaterRamp = Pick<WaterLook, "shallowMin" | "shallowMax" | "deepMin" | "deepMax">;
-
-/** The colour ramp the water is drawn with (the shader multiplies the texture by it). The map's water tint
- *  (war3map.w3i, stored blue, green, red, alpha; null when its tinting is off) multiplies the ramp, as the World
- *  Editor draws it in SD: 03b_Water_Tint's red tint (255, 100, 100) over Lordaeron's blue ramp and texture is a dark
- *  purple there (we-drive, SD, 2026-11-13: deep water 39, 19, 53 unlit; ramp times tint times the texture's mean
- *  gives 39, 17, 54). The game draws it plainly red instead; the user chose the editor's look. Its alpha scales the
- *  ramp's, so the shallows still fade out at the shore. */
-export function waterRamp(look: WaterRamp, tint: number[] | null): WaterRamp {
-  if (!tint) return { shallowMin: look.shallowMin, shallowMax: look.shallowMax, deepMin: look.deepMin, deepMax: look.deepMax };
-  const [b, g, r, a = 255] = tint;
-  const apply = (c: number[]) => [c[0] * (r / 255), c[1] * (g / 255), c[2] * (b / 255), c[3] * (a / 255)];
-  return { shallowMin: apply(look.shallowMin), shallowMax: apply(look.shallowMax), deepMin: apply(look.deepMin), deepMax: apply(look.deepMax) };
-}
-
-/**
- * The tileset's deep HD water colour (sRGB 0–255) without the sky's reflection (hdwater.ts adds that): the 200 and 800
- * deep bands of flat maps with the w3i's reflectivity 0, View Entire Map (we-drive, HD, branch water-render-we,
- * 2026-11-14; all eighteen tilesets of the editor's list; Felwood, Dungeon, Underground and Outland are black). The
- * same depth tables fit all (hdwater.ts: mostly within 3 levels; Underground's 109 deep 11 off in blue; Sunken Ruins'
- * shallows have a colour of their own, HD_SHALLOW). Reforged's water doesn't take its colour from Water.slk's HD
- * ramp (Lordaeron's is green, 0, 200, 80; Northrend's near white; Barrens' pink). The colours measured before (map 03's lake 22, 57, 73; Cityscape's city pool
- * 50, 61, 121; Murgul Oasis) had the reflection in them.
- */
-export const HD_DEEP: Record<string, readonly [number, number, number]> = {
-  L: [0, 48, 69], F: [0, 48, 69], W: [0, 48, 69], Q: [0, 48, 69], V: [0, 49, 69], A: [0, 39, 71], B: [6, 31, 27],
-  N: [0, 39, 21], I: [0, 38, 21], Y: [36, 48, 126], X: [6, 34, 51], Z: [0, 91, 171], K: [5, 11, 4], J: [20, 22, 7],
-  C: [0, 0, 0], D: [0, 0, 0], G: [0, 0, 0], O: [0, 0, 0],
-};
-
-/**
- * What a map's water tint leaves of HD water's own colour, per tileset (linear light, red, green, blue): per channel no
- * more than this times the tint's channel (0–1) squared, the water's own colour being the lesser of the two (a white
- * tint is the water untinted). Measured (we-drive, HD, game view, branch we-remeasure-hd, 2026-11-20: maps from
- * make-water-tilesets.mjs --tint with the w3i's reflectivity 0, the 200 deep band through
- * `--look 0,-1472,1200,304,70,90`). Lordaeron (untinted 0, 47.7, 69): grey tints 255, 224, 192, 160, 128, 96, 64 gave
- * blue 69, 59, 50, 41, 31, 22, 12 and green 47.7, 48.7, 47.3, 47.2, 48.1, 41, 25; one channel at 64 and the others at
- * 255 the same in that channel (255, 64, 64: 0, 25, 12; 64, 255, 64: 0, 48, 12; 64, 64, 255: 0, 25, 69; 255, 128, 64:
- * 0, 48.7, 12), so each channel by its own tint. Sunken Ruins (0, 91, 175): 128 gave 0, 43, 106, 64 0, 18, 52.
- * Northrend (0, 36 to 39, 21): 128 gave 0, 39, 21, 64 0, 22, 14. Within 2.1 levels everywhere. So the bound isn't the
- * deep colour scaled alike on every tileset (Lordaeron's green keeps its full colour down to the tint 128, Sunken Ruins'
- * falls with the square from 255 on). Red can't be seen on these three (their deep red is 0): taken as green's.
- * Lordaeron's Fall, Winter, Village and Village Fall (the same deep colour) as Lordaeron, Icecrown as Northrend; any
- * other tileset falls with the square in every channel (its deep colour as the bound), not measured. The bed seen
- * through isn't tinted (red at 96 deep 9 to 12 under every grey tint on Lordaeron).
- */
-const TINT_L = [0.156, 0.156, 0.06] as const, TINT_N = [0.127, 0.127, 0.07] as const;
-export const HD_TINT_CAP: Record<string, readonly [number, number, number]> = {
-  L: TINT_L, F: TINT_L, W: TINT_L, Q: TINT_L, V: TINT_L, Z: [0.105, 0.105, 0.56], N: TINT_N, I: TINT_N,
-};
-
-/** HD water's own colour `own` (sRGB 0–255) on a tileset whose deep colour is `deep` under a map's water tint
- *  (war3map.w3i, stored blue, green, red, alpha; null when its tinting is off): HD_TINT_CAP, sRGB 0–1. A colour other
- *  than the deep one (Sunken Ruins' shallow colour, not measured tinted) is bound in the same proportion to itself. */
-function tintedHd(tileset: string, own: readonly number[], deep: readonly number[], tint: readonly number[] | null): [number, number, number] {
-  if (!tint) return [own[0] / 255, own[1] / 255, own[2] / 255];
-  const cap = HD_TINT_CAP[tileset.toUpperCase()];
-  const t = [tint[2], tint[1], tint[0]].map((v) => Math.min(1, Math.max(0, (Number.isFinite(v) ? v : 255) / 255)));
-  return [0, 1, 2].map((i) => {
-    const o = decode(own[i]), d = decode(deep[i]);
-    const bound = cap && d > 0 ? (cap[i] / d) * o : o;
-    const tinted = bound * t[i] * t[i];
-    return tinted >= o ? own[i] / 255 : encode(tinted) / 255;
-  }) as [number, number, number];
-}
-
-/**
- * The water's deep colour in HD (sRGB, 0–1): the tileset's (HD_DEEP; Northrend's for one not measured), under the map's
- * water tint (`tint`: war3map.w3i's, stored blue, green, red, alpha; null when its tinting is off) no more than
- * HD_TINT_CAP allows.
- */
-export function hdWaterColor(tileset: string, tint: readonly number[] | null): [number, number, number] {
-  const deep = HD_DEEP[tileset.toUpperCase()] ?? HD_DEEP.N;
-  return tintedHd(tileset, deep, deep, tint);
-}
-
-/**
- * The tilesets whose shallow HD water has another colour than the deep (sRGB 0–255): Sunken Ruins' is turquoise over
- * its blue. From the editor's game view (branch hd-deep-water, 2026-11-20: bands 8 to 200 deep with the w3i's
- * reflectivity 0, the bed's share taken away by hdwater.ts's path tables): the colour the water itself needs is
- * 0, 122 to 124, 164 to 170 in every band from 8 to 56 deep, 0, 115, 171 at 64, the deep colour from 72; how much of it
- * a depth has is hdwater.ts HD_SHALLOW_SHARE. (View Entire Map, branch water-render-we, gave 0, 142, 181 with the bed's
- * share by the depth alone.) The others' shallow bands fit their deep colour within 3 levels (Cityscape's blue 5 at 64
- * deep).
- */
-export const HD_SHALLOW: Record<string, readonly [number, number, number]> = { Z: [0, 123, 167] };
-
-/** The water's shallow colour in HD (sRGB, 0–1): the tileset's where it has one (HD_SHALLOW), else its deep colour
- *  (hdWaterColor: one colour at every depth); under the map's water tint as the deep colour (not measured on Sunken
- *  Ruins). */
-export function hdWaterShallow(tileset: string, tint: readonly number[] | null): [number, number, number] {
-  const own = HD_SHALLOW[tileset.toUpperCase()];
-  return own ? tintedHd(tileset, own, HD_DEEP[tileset.toUpperCase()] ?? HD_DEEP.N, tint) : hdWaterColor(tileset, tint);
-}
-
-/** An image's mean red and green (0–1), from a small mip level; null if it can't be decoded. For the water's normal
- *  map: the lean its waves go around (the game's is a little off the middle, 0.496 and 0.481). */
-export function meanRedGreen(img: DecodedImage): [number, number] | null {
-  try {
-    let level = 0;
-    while (level + 1 < img.mipCount && img.height >> (level + 1) >= 16) level++;
-    const { rgba } = img.mip(level);
-    let red = 0, green = 0;
-    for (let p = 0; p < rgba.length; p += 4) { red += rgba[p]; green += rgba[p + 1]; }
-    const n = (rgba.length / 4) * 255;
-    return rgba.length ? [red / n, green / n] : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Until the game's water is known: an untextured blue-grey ramp. */
-const WATER_DEFAULT: WaterLook = {
-  frames: [], rate: 1, lit: true,
-  shallowMin: [0.12, 0.32, 0.5, 0.25], shallowMax: [0.12, 0.32, 0.5, 0.6], deepMin: [0.12, 0.32, 0.5, 0.6], deepMax: [0.1, 0.27, 0.45, 0.85],
-};
-
-// Building ground marks (splats): a texture draped over the ground, tinted, lit like the ground.
-const SPLAT_VS = `#version 300 es
-in vec3 aPos; in vec2 aUv;
-uniform mat4 uViewProj;
-out vec2 vUv; out highp vec3 vWorld;
-${FOG_VS}
-void main() { vUv = aUv; vWorld = aPos; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
-const SPLAT_FS = `#version 300 es
-precision mediump float;
-in vec2 vUv; in highp vec3 vWorld;
-// uLight lit, uShadeLight in the sun's full shadow (HD's real shadows, SUN_FS).
-uniform sampler2D uTex; uniform vec4 uColor; uniform vec3 uLight; uniform vec3 uShadeLight;
-out vec4 outColor;
-${FOG_FS}
-${TONE_FS}
-${SUN_FS}
-void main() {
-  vec4 c = texture(uTex, vUv) * uColor;
-  vec3 light = mix(uShadeLight, uLight, sunLit(vWorld, vec3(0.0, 0.0, 1.0)));
-  outColor = vec4(fogged(toned(c.rgb, light)), c.a);
-}`;
-
-// Ground overlay: a texture spread over the map (one texel per 32×32 pathing
-// cell), e.g. the pathing editor's view.
-const OVERLAY_VS = `#version 300 es
-in vec3 aPos;
-uniform mat4 uViewProj; uniform vec4 uRect;
-out vec2 vUV;
-${FOG_VS}
-void main() { vUV = (aPos.xy - uRect.xy) / uRect.zw; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
-// uReach: the border's dark grown (REACHED_ALPHA_GLSL, area.ts borderReach); 0 for the other layers.
-const OVERLAY_FS = `#version 300 es
-precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform vec2 uReach; out vec4 outColor;
-${FOG_FS}
-${REACHED_ALPHA_GLSL}
-void main() { outColor = texture(uTex, vUV); outColor.a = reachedAlpha(uTex, vUV, uReach); if (outColor.a < 0.01) discard; outColor.rgb = fogged(outColor.rgb); }`;
-
-// The View layers of regions and Pathing - Ground: the World Editor blends them over the picture (water included) in
-// linear light, not in sRGB: a colour of alpha a over a pixel d comes out as enc((1 - a) dec(d) + a dec(c)) (we-drive,
-// 2026-11-14, regions of eight colours over land and water: 193 against 194 for pure colour at alpha 0.53 over black,
-// 208 against 209 over the grass's 125). The pixels under it are the picture so far, copied (TerrainRenderer.sceneCopy).
-const LINEAR_OVERLAY_FS = `#version 300 es
-precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform sampler2D uDst; out vec4 outColor;
-vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 enc(vec3 l) { l = max(l, vec3(0.0)); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
-void main() {
-  vec4 c = texture(uTex, vUV);
-  if (c.a < 0.01) discard;
-  vec3 d = texelFetch(uDst, ivec2(gl_FragCoord.xy), 0).rgb;
-  outColor = vec4(enc(mix(dec(d), dec(c.rgb), c.a)), 1.0);
-}`;
-
-// The border's shade in HD (area.ts hdBorderKeep): the World Editor's HD picture multiplies the linear light under it
-// by the shade's 1 - a taken as sRGB, dec(1 - a), not the sRGB value by 1 - a as SD and OVERLAY_FS do. The pixels under
-// it are the picture so far, copied (TerrainRenderer.copyScene); the fog goes over the dark part as OVERLAY_FS's.
-// uKnee: the full shade's alpha for the fade's knee (area.ts hdBorderKnee), 0 for none.
-const BORDER_HD_FS = `#version 300 es
-precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform sampler2D uDst; uniform vec2 uReach; uniform float uKnee; out vec4 outColor;
-${FOG_FS}
-${REACHED_ALPHA_GLSL}
-${HD_BORDER_KNEE_GLSL}
-vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 enc(vec3 l) { l = max(l, vec3(0.0)); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
-void main() {
-  float a = hdBorderKnee(reachedAlpha(uTex, vUV, uReach), uKnee);
-  if (a < 0.01) discard;
-  float keep = dec(vec3(1.0 - a)).r;
-  vec3 d = texelFetch(uDst, ivec2(gl_FragCoord.xy), 0).rgb;
-  outColor = vec4(enc(mix(dec(fogged(vec3(0.0))), dec(d), keep)), 1.0);
-}`;
-
-// Grid lines over the ground, drawn per pixel so any map size costs the same: up to three sets of lines (finest first,
-// every uSteps[i] world units from the map's corner, in uColors[i]), each fading out once its cells are too small to tell
-// apart, the coarser lying over the finer.
-const GRID_VS = `#version 300 es
-in vec3 aPos;
-uniform mat4 uViewProj;
-out highp vec2 vW;
-${FOG_VS}
-void main() { vW = aPos.xy; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
-const GRID_FS = `#version 300 es
-precision highp float; in vec2 vW; uniform vec2 uOrigin; uniform float uSteps[3]; uniform int uLevels; uniform vec4 uColors[3]; out vec4 outColor;
-${FOG_FS}
-// p: the point from the grid's origin; fw: fwidth(p), taken once in main. A derivative inside the loop below (it ends
-// on a uniform) is undefined on Direct3D, where Windows' WebGL runs (ANGLE): the lines came out faded to nothing there.
-// fwidth(p / step) is fwidth(p) / step, the step being the same for the whole draw.
-float lineAt(vec2 p, vec2 fw, float step) {
-  vec2 g = p / step, w = max(fw / step, vec2(1e-6));
-  vec2 d = abs(fract(g - 0.5) - 0.5) / w;
-  // About a pixel wide and solid, as the World Editor's lines (solid within 0.4 of a pixel, gone at 0.9).
-  return clamp(2.0 * (0.9 - min(d.x, d.y)), 0.0, 1.0) * (1.0 - smoothstep(0.2, 0.45, max(w.x, w.y)));
-}
-void main() {
-  vec3 rgb = vec3(0.0); float a = 0.0;
-  vec2 p = vW - uOrigin, fw = fwidth(p);
-  for (int i = 0; i < 3; i++) {
-    if (i >= uLevels) break;
-    float ai = uColors[i].a * lineAt(p, fw, uSteps[i]);
-    rgb = uColors[i].rgb * ai + rgb * (1.0 - ai);
-    a = ai + a * (1.0 - ai);
-  }
-  if (a < 0.02) discard;
-  outColor = vec4(fogged(rgb / a), a);
-}`;
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
-
-/** A ground-following circle (selection, brush outline). */
-export interface Ring {
-  x: number;
-  y: number;
-  /** Height of the ring when it doesn't follow the ground: round a doodad that has a height of its own. */
-  z?: number;
-  r: number;
-  rgb: Vec3;
-  /** A square outline (half side `r`) instead of a circle. */
-  square?: boolean;
-  /** A closed line through these points (x, y; on the ground or at `z`) instead of a circle: `x`, `y`, `r` unused. */
-  outline?: readonly (readonly [number, number])[];
-  /** An `outline` drawn as the editor draws its camera bounds: one pixel wide, each pixel fully covered (the canvas
-   *  smooths a GL line over two pixels at half strength). */
-  crisp?: boolean;
-  /** With `crisp`: two pixels wide (each pixel also fills its right and lower neighbour), as the editor's selected camera circle. */
-  wide?: boolean;
-  /** A disc (half transparent, in the ring's colour) instead of a line; needs `r`. */
-  filled?: boolean;
-}
-
-export interface Marker {
-  x: number;
-  y: number;
-  z: number;
-  rgb: Vec3;
-}
-
-/** What a placed object is, for picking. */
-export interface PickInfo {
-  /** Object data kind: w3d, w3b, w3u or w3t. */
-  kind: string;
-  id: string;
-  /** Base object of a custom id. */
-  base?: string;
-  /** Position in the placement file's list. */
-  index: number;
-  placed: Placed;
-  model: string;
-  /** Model scale on top of the placement's own (units' skin scale). */
-  extraScale: number;
-  /** The scales it's drawn within (objects.ts scaleRange: a doodad type's minScale to maxScale); none: as stored. */
-  scaleRange?: readonly [number, number];
-}
-
-export interface ObjectInstance {
-  world: Mat4;
-  team: number;
-  /** Which of its model's start moments it stands in (animvariety instancePhase, 0 to PHASES - 1; none: the first),
-   *  so copies of one model move out of step in one draw. */
-  phase?: number;
-  pick?: PickInfo;
-  /** World-space bounding sphere [x, y, z, r]. */
-  sphere?: [number, number, number, number];
-  /** The model's own bounding sphere [x, y, z, r], in model space: `sphere` is it placed by `world`. */
-  bounds?: readonly [number, number, number, number];
-  /** Drawn with another instance (a doodad's click helper): `world` is the owner's world times `local`, made again
-   *  each frame, so it moves and turns with the owner. Such an instance has no `pick` of its own. */
-  follows?: { owner: ObjectInstance; local: Mat4 };
-}
-
-/** One model placed any number of times; `group` is a toggle name (e.g. "doodads"). */
-/** Most placed models whose PopcornFX effects run in one frame. */
-const MOST_POPCORN = 48;
-
-/** Particle emitters drawn for a batch's instances: the model's own, or (`classic`) those of the
- *  game's classic model for a Reforged one whose effects are PopcornFX. */
-export interface EffectSource {
-  model: Model;
-  textures: (WebGLTexture | null)[];
-  nodeWorld: Mat4[];
-  clock: Clock;
-  classic: boolean;
-  /** The model's PopcornFX emitters (CORN): the effect of each (null: none) and their pictures by name as they load
-   *  (a loader keeps them while a shown effect has them, as it keeps `textures`). */
-  popcorn?: { effects: (PopcornEffect | null)[]; textures: Map<string, WebGLTexture | null> };
-}
-
-/** The order object groups are drawn in; others come after, in the order they came. */
-export const GROUP_ORDER = ["cliffs", "specials", "shoreline", "doodads", "units"];
-
-/** Whether a group's particles are drawn after the water, over it: the shoreline's waves. The World Editor's foam on a
- *  shore tile whose surface tilts down to its dry corners lies over that water (SD, `make-water-lake.mjs --depth 100`,
- *  16 frames with and without the map's shore waves, branch fix-foam-dots 2026-12-03); drawn before it, as every other
- *  model's particles are (a footman's under the surface stays under it), the water covered most of it. */
-export function particlesAfterWater(group: string): boolean {
-  return group === "shoreline";
-}
-
-/** The particles of a placed model (doodad, unit, shore wave, …) as the World Editor runs them at a particle detail
- *  (terrain.particles.detail): at its default, medium, half each emitter's steady emission rate. At the model's own
- *  rate Studio's shore foam had twice the light of the editor's (SD, `make-water-lake.mjs --depth 100`). Weather
- *  keeps its own rates. */
-export function placedParticles(model: Model, detail: unknown, random: () => number = Math.random): ParticleInstance {
-  return new ParticleInstance(model, random, undefined, particleDensity(detail));
-}
-
-/** The batches with one group's replaced, at the group's place in GROUP_ORDER. */
-export function withGroup<B extends { group: string }>(batches: readonly B[], group: string, replacement: readonly B[]): B[] {
-  const rank = (g: string) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? GROUP_ORDER.length : i; };
-  const others = batches.filter((b) => b.group !== group);
-  const at = others.findIndex((b) => rank(b.group) > rank(group));
-  return at < 0 ? [...others, ...replacement] : [...others.slice(0, at), ...replacement, ...others.slice(at)];
-}
-
-export interface ObjectBatch {
-  group: string;
-  gpu: ModelGpu;
-  instances: ObjectInstance[];
-  effects?: EffectSource;
-  /** Bend the model onto the ground height map (cliffs). */
-  followGround?: boolean;
-  /** Drawn see-through with this colour and alpha, among the blended layers (start buildings). */
-  tint?: [number, number, number, number];
-  /** Every layer's colour is multiplied by this (r, g, b in 0-1; a unit's Tinting Color), nothing else changes. */
-  paint?: [number, number, number];
-  /** Only the editor shows it (start locations, start buildings): left out in game view (`showEditorOnly`). */
-  editorOnly?: boolean;
-  /** Copies that never move (the ground's foliage, `instances` empty): their world matrices one after the other
-   *  (INSTANCE_BYTES each, uploaded once), in chunks culled whole by a sphere [x, y, z, r] instead of one by one. */
-  fixed?: FixedInstances;
-  /** DrawOptions.alphaMip of its cut-out layers (the foliage's grass). */
-  alphaMip?: number;
-  /** Foliage.txt's WindStrength: the clumps sway by it (sway.ts); 0 or none: still. */
-  wind?: number;
-}
-
-/** ObjectBatch.fixed. */
-export interface FixedInstances {
-  data: Float32Array;
-  chunks: { first: number; count: number; sphere: [number, number, number, number] }[];
-}
-
-/** The runs of fixed instances to draw: the chunks in view (`inView`), neighbours in the buffer joined into one run. */
-export function fixedRuns(chunks: FixedInstances["chunks"], inView: (sphere: [number, number, number, number]) => boolean): InstanceRuns["runs"] {
-  const runs: InstanceRuns["runs"] = [];
-  for (const c of chunks) {
-    if (!c.count || !inView(c.sphere)) continue;
-    const last = runs[runs.length - 1];
-    if (last && last.first + last.count === c.first) last.count += c.count;
-    else runs.push({ team: NO_TEAM, first: c.first, count: c.count });
-  }
-  return runs;
-}
-
-/** Whether a batch's models standing in HD water go into its depth picture (drawWaterDepth), so the water over them
- *  is as shallow as it is to them. Not see-through previews, cliffs or the shoreline's waves; nor the editor's own
- *  marks (start locations and their start buildings, `editorOnly`): the World Editor shows the start location's ring
- *  under HD water, coloured by it as the ground there, where in the depth picture the water over the flat ring
- *  thinned to nothing and the ring lay on top. */
-export function inWaterDepth(b: Pick<ObjectBatch, "group" | "tint" | "followGround" | "editorOnly">): boolean {
-  return !b.tint && !b.followGround && b.group !== "shoreline" && !b.editorOnly;
-}
-
-/** Whether water is drawn anywhere over the rectangle (x0, y0 its south-west corner), sampled every 32 units. */
-export function rectHasWater(t: Terrain, x0: number, y0: number, w: number, h: number): boolean {
-  const nx = Math.max(1, Math.ceil(w / 32)), ny = Math.max(1, Math.ceil(h / 32));
-  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) if (waterSurfaceAt(t, x0 + (w * i) / nx, y0 + (h * j) / ny) !== null) return true;
-  return false;
-}
-
-/** Whether a batch's objects cast HD's real shadows: not see-through previews, the shoreline's waves or the cliffs.
- *  The World Editor's HD view casts nothing from cliffs, nor from the ground itself: cliff.w3m's picture is the same
- *  with View > Shadows on and off (we-drive, 2026-11-09). */
-export function castsSunShadow(b: Pick<ObjectBatch, "group" | "instances" | "tint" | "followGround">): boolean {
-  return b.instances.length > 0 && !b.tint && !b.followGround && b.group !== "cliffs" && b.group !== "shoreline";
-}
-
-/** Whether a light has a sun to cast HD's real shadows: a lighting model with ambient light alone has none (the World
- *  Editor's HD view shows no shadow under one: make-light-hd.mjs --sun 0 --amb 1, we-drive 2026-12-03, where Studio drew
- *  the trees' shadows lighter than the lit ground, its shade's ambient). */
-export function hasSun(light: Pick<SceneLight, "diffuse"> | null): boolean {
-  return !!light && Math.max(...light.diffuse) > 0;
-}
-
-/** How high over a cliff level a cliff model's foot is lit as the ground (DrawOptions.cliffFoot). Both art sets'
- *  straight cliffs rise to 17 and then 31 units before the face: in the classic ones that is all grass, in Reforged's
- *  the rock already starts above 17 (compared with the World Editor, docs/testing/lighting-and-shadows.md). */
-export const CLIFF_FOOT = { classic: 40, hd: 17 };
-
-/** How a batch's models take the border's shade past the playable map (EdgeShade's mode). The World Editor (we-drive,
- *  game view on and off, branch border-shade-models, 2026-11-13; docs/testing/terrain-and-water.md "Border shade"): the cliffs and the special
- *  doodads, which are the ground's, as the ground and per pixel ("pixel": a cliff fades across the edge as the ground,
- *  three tiles past it a hollow keeps 0.146 of its colour, the SD ground 0.149); units, items and start locations black,
- *  whole, when the tile under them lies past the edge ("tile": a footman at the edge's corner line is lit, one 64
- *  further out black, in both modes); doodads and trees so in SD, and in HD the whole model as the ground at its origin
- *  ("object": a tree on the corner line is shaded whole, a hay cart 32 inside lit; three tiles out a tree keeps 0.107,
- *  a hay cart 0.071, the HD ground 0.088). The shore's waves lie on the border's black water: black. */
-export function edgeMode(b: Pick<ObjectBatch, "group" | "followGround">, tone: Tone): EdgeShade["mode"] {
-  // The ground's foliage (HD only) fades per pixel as the ground under it: the editor's clumps in the fade keep the
-  // ground's light there (checker map, `--look -3600,0,1200,270`, columns 870 to 900: green 69 on ground of 71), where
-  // "object"'s unspread shade at their origins left Studio's twice as bright as the ground (119 on 59; branch
-  // fix-rain-grass, 2026-12-02).
-  if (b.group === "cliffs" || b.group === "foliage" || b.followGround) return "pixel";
-  return b.group === "doodads" && tone === 2 ? "object" : "tile";
-}
-
-/** Which of the map's two lights a batch's models take (the unit light: the World Editor's for units; lighting.ts
- *  ownLightFile says which of war3map.w3l's slots that is): units, doodads and trees the unit light, the ground's own
- *  models (cliffs, special doodads, the shore's waves) the terrain light. On light-slots-*.w3x (make-light-slots.mjs:
- *  a green first slot, a magenta second, each switched off in turn; we-drive, branch we-compare-13, 2026-11-19, game
- *  view) the editor's rocks and trees went with the first slot, as the footmen, in SD (rock 45, 40, 19 with both, 47,
- *  47, 20 with the first alone, 85, 45, 33 with the second alone) and in HD, and the ground with the second. */
-export function lightSlotOf(group: string): "unit" | "terrain" {
-  return group === "units" || group === "doodads" ? "unit" : "terrain";
-}
 
 /** A copy of the picture so far in a texture (TerrainRenderer.copyPicture). */
 interface PictureCopy { tex: WebGLTexture; width: number; height: number }
@@ -926,37 +108,12 @@ interface Mesh {
   tint?: Vec3 | null;
 }
 
-/** Whether a set of solid marks (setShapes' triangles, 10 floats a corner) is see-through: some corner's alpha under 1.
- *  Such a set is blended over what's drawn and writes no depth, so each face blends over those behind it whatever the
- *  order: as the World Editor draws its camera model (blended at alpha 0.5, the lens showing through the box). */
-export function shapesSeeThrough(triangles: readonly number[]): boolean {
-  for (let i = 9; i < triangles.length; i += 10) if (triangles[i] < 1) return true;
-  return false;
-}
-
-/** The light solid marks (setShapes: the camera model) are lit by: in HD the camera model's (tone.ts hdMarkerLight) of
- *  the units' light, in SD that light as it is, without the map's lighting the ground's even light (GROUND_DEFAULT:
- *  with Lighting off the editor's camera model keeps its colour on every face). */
-export function shapeLight(tone: Tone, unitLight: SceneLight | null): SceneLight {
-  if (!unitLight) return GROUND_DEFAULT;
-  return tone === 2 ? hdMarkerLight(unitLight) : unitLight;
-}
-
-/** The one colour (r, g, b in 0..1) of a set of solid marks (setShapes' triangles), or null when their corners' colours
- *  differ or there are none: HD blends a see-through set of one colour before the picture's curve (drawLinearShapes). */
-export function shapesTint(triangles: readonly number[]): Vec3 | null {
-  if (triangles.length < 10) return null;
-  const tint: Vec3 = [triangles[6], triangles[7], triangles[8]];
-  if (!tint.every((v) => Number.isFinite(v))) return null;
-  for (let i = 10; i + 9 < triangles.length; i += 10) {
-    if (triangles[i + 6] !== tint[0] || triangles[i + 7] !== tint[1] || triangles[i + 8] !== tint[2]) return null;
-  }
-  return tint;
-}
 
 /** The sun's shadow map (HD): texels each way, how far above the ground in view a caster can stand and still be in
  *  it (flying units, tall trees and buildings), and how far from the eye (in camera distances) shadows are drawn. */
 const SUN_MAP_SIZE = 2048, SUN_CASTER_HEIGHT = 800, SUN_REACH = 4;
+/** Most placed models whose PopcornFX effects run in one frame. */
+const MOST_POPCORN = 48;
 
 export { BLIGHT_TEXTURE } from "./groundmesh";
 
@@ -1679,8 +836,12 @@ export class TerrainRenderer {
   }
 
   setSplatTexture(path: string, img: DecodedImage) {
-    this.replay(`splatTexture ${path.toLowerCase()}`, () => this.setSplatTexture(path, img));
-    this.splatTextures.set(path.toLowerCase(), createTexture(this.gl, img, { repeat: [false, false] }));
+    const key = path.toLowerCase();
+    this.replay(`splatTexture ${key}`, () => this.setSplatTexture(path, img));
+    // An image read again (an import changed) replaces the texture: the one before is freed, not left on the GPU.
+    const old = this.splatTextures.get(key);
+    if (old) this.gl.deleteTexture(old);
+    this.splatTextures.set(key, createTexture(this.gl, img, { repeat: [false, false] }));
   }
 
   /** The tileset's water (frames are filled in by setWaterFrame as they load). */
@@ -1747,9 +908,6 @@ export class TerrainRenderer {
     return this.colorMesh(out);
   }
 
-  /** Shows an RGBA texture over the ground (`width` × `height` texels, rows from
-   *  the south, covering the whole map); null removes it. Re-calling with the
-   *  same size only re-uploads the pixels. */
   /** Everything shown, whatever the user switched off, apart from what the tool asks to `hide`,
    *  until the function it returns runs: a tool sees the map, not this person's way of looking at it. */
   showEverything(hide: { groups: string[]; water: boolean } = { groups: [], water: false }) {
@@ -1782,6 +940,9 @@ export class TerrainRenderer {
     };
   }
 
+  /** Shows an RGBA texture over the ground (`width` × `height` texels, rows from
+   *  the south, covering the whole map); null removes it. Re-calling with the
+   *  same size only re-uploads the pixels. */
   setGroundOverlay(rgba: Uint8Array | null, width = 0, height = 0) {
     this.replay("overlay", rgba && (() => this.setGroundOverlay(rgba, width, height)));
     const gl = this.gl;
@@ -2254,13 +1415,13 @@ export class TerrainRenderer {
   /** A moment (ms into the animation) the placed objects are posed at instead of the running one, for pictures that
    *  must match (TerrainEditorHandle.holdAnimation); null: it runs. */
   heldAnimTime: number | null = null;
-  /** Milliseconds into the placed objects' animation now. */
   /** The share of the foliage's WindStrength that sways it (TerrainEditorHandle.foliageWind). */
   windScale = 1;
   /** The wind that sways a batch's clumps now (DrawOptions.sway); none for a batch without WindStrength. */
   private swayOf(b: ObjectBatch): { time: number; strength: number } | undefined {
     return b.wind && this.windScale > 0 ? { time: this.animate ? this.animTime() / 1000 : 0, strength: b.wind * this.windScale } : undefined;
   }
+  /** Milliseconds into the placed objects' animation now. */
   private animTime(): number { return this.heldAnimTime ?? performance.now() - this.animStart; }
   /** When the last frame with animated objects was drawn (they redraw about 30 times a second). */
   private lastAnimFrame = 0;
@@ -2325,7 +1486,6 @@ export class TerrainRenderer {
   /** When the last frame was drawn (performance.now). */
   private lastFrameAt = -Infinity;
 
-  /** Weather to draw from now on. */
   /** Weather to draw from now on. `popcorn`: the effects of the weather's HD model, run instead of the row's particles
    *  (none, or empty: the row's particles). The textures of the weather it replaces are deleted. */
   setWeather(list: { effect: WeatherEffect; box: WeatherBox | null; popcorn?: readonly PopcornEffect[] | null }[]) {
@@ -2360,9 +1520,9 @@ export class TerrainRenderer {
     w.pictures.set(name, createTexture(this.gl, img, { repeat: [false, false] }));
   }
 
-  /** Steps and draws the particles of placed objects near the view. */
-  /** `afterWater`: the second pass, after the water: only the groups `particlesAfterWater` names, stepped by the first
-   *  pass's time step; the first pass draws the others and the weather. */
+  /** Steps and draws the particles of placed objects near the view. `afterWater`: the second pass, after the water:
+   *  only the groups `particlesAfterWater` names, stepped by the first pass's time step; the first pass draws the
+   *  others and the weather. */
   private drawParticles(viewProj: Mat4, eye: Vec3, fog: Fog | null, afterWater = false) {
     let dt = this.particleDt;
     if (!afterWater) {
@@ -2634,20 +1794,17 @@ export class TerrainRenderer {
     // The border's dark first: the View layers and the tools' marks go over it, as the World Editor's naval view
     // lies over the map's edge. They lie under the water, which is drawn later (but not Regions and Pathing - Ground
     // alone: `linear`, drawn after the water, as the editor's lie over it at any depth).
-    for (const layer of onGround ? [textured && this.showBorder ? this.border : null, this.viewLayer?.linear ? null : this.viewLayer, this.overlay] : []) {
+    // SD's border goes with the ground (borderInGround), HD's over the picture so far (drawHdBorder).
+    if (onGround && textured && this.showBorder && this.border && this.overlayProg && this.tone === 2) this.drawHdBorder(viewProj, fog);
+    for (const layer of onGround ? [this.viewLayer?.linear ? null : this.viewLayer, this.overlay] : []) {
       if (!layer || !this.overlayProg) continue;
-      if (layer === this.border && this.tone === 2) { this.drawHdBorder(viewProj, fog); continue; }
-      if (layer === this.border && borderInGround) continue;
       const t = this.terrain;
       gl.useProgram(this.overlayProg);
-      // The border is part of the map, and fades with it. What a tool shows has to stay readable.
-      setFog(gl, (name) => gl.getUniformLocation(this.overlayProg as WebGLProgram, name), layer === this.border ? fog : null);
+      // What a tool shows has to stay readable: no fog.
+      setFog(gl, (name) => gl.getUniformLocation(this.overlayProg as WebGLProgram, name), null);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.overlayProg, "uViewProj"), false, viewProj);
-      // The border's texels sit on the pathing cells' corners or middles (borderRect), the layers' on the cells.
-      const rect = layer === this.border ? this.borderRect() : [t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128];
-      gl.uniform4f(gl.getUniformLocation(this.overlayProg, "uRect"), rect[0], rect[1], rect[2], rect[3]);
-      const reach = layer === this.border ? borderReach(t, this.borderSpread) : [0, 0];
-      gl.uniform2f(gl.getUniformLocation(this.overlayProg, "uReach"), reach[0], reach[1]);
+      // The layers' texels sit on the pathing cells.
+      gl.uniform4f(gl.getUniformLocation(this.overlayProg, "uRect"), t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, layer.tex);
       gl.uniform1i(gl.getUniformLocation(this.overlayProg, "uTex"), 0);

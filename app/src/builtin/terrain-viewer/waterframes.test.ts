@@ -65,6 +65,19 @@ test("HD water's sky cube: one texture, the one before deleted on a reload, none
   assert.equal(replays.has("waterCube"), true);
 });
 
+test("ground marks: an image set again (an import reload) deletes the texture it replaces; another path keeps its own", () => {
+  const { c, r } = waterOnly();
+  Object.assign(r, { splatTextures: new Map() });
+  for (let n = 0; n < 4; n++) r.setSplatTexture("ReplaceableTextures\\Splats\\HumanUberSplat.blp", img());
+  assert.equal(c.live.texture.size, 1, "the textures before are gone");
+  // The same path in other letters is the same mark.
+  r.setSplatTexture("replaceabletextures\\splats\\humanubersplat.blp", img());
+  assert.equal(c.live.texture.size, 1);
+  r.setSplatTexture("ReplaceableTextures\\Splats\\OrcUberSplat.blp", img());
+  assert.equal(c.live.texture.size, 2, "control: another mark is a texture of its own");
+  assert.deepEqual(c.bad, [], "nothing deleted twice");
+});
+
 test("HD water's sky cube file: the second cube's six faces, at most 256 a side; null for another image or broken bytes", () => {
   assert.equal(hdCubeFaces(tinyTga()), null, "not a cube");
   assert.equal(hdCubeFaces(new Uint8Array([0x44, 0x44, 0x53, 0x20, 1, 2, 3])), null, "a broken DDS");

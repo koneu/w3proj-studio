@@ -11,7 +11,7 @@ import { gameFiles } from "../../lib/testhelpers/gamefiles";
 import { skipOrFail } from "../../lib/testhelpers/testutil";
 import { decode, encode, HD_CUBE_GAIN, hdSky, hdWaterPixel, type SkyCube } from "./hdwater";
 import { hdCubeFaces } from "./groundart";
-import { hdWaterColor } from "./renderer";
+import { hdWaterColor } from "./waterlook";
 
 /** One face of a cube: `size` × `size` RGBA texels, rows from the top. */
 interface Face { size: number; rgba: Uint8ClampedArray }

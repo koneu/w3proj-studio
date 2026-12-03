@@ -5,7 +5,7 @@ import {
   HD_WAVE_RED, HD_WAVES, HD_DEPTH_EXTRA, HD_DEPTH_EXTRA_FULL, hdDepthExtra, hdTableDepth, hdReflectScale, hdTintReflect, hdShallowAt, hdSky, hdSkyFlat, HD_SKY_FLAT, type FlatSky, hdWaterAt, hdWaterPath, hdWaterPixel, hdWaterSettings, hdWaveLean, hdWaveLight,
   hdWaveShift, HD_CUBE_GAIN, HD_CUBE_TO_SKY, HD_GRAZE, hdCubeDir, hdCubeToSky, hdGraze, hdReflected, type SkyCube,
 } from "./hdwater";
-import { HD_DEEP, HD_SHALLOW, HD_TINT_CAP, hdWaterColor, hdWaterShallow } from "./renderer";
+import { HD_DEEP, HD_SHALLOW, HD_TINT_CAP, hdWaterColor, hdWaterShallow } from "./waterlook";
 
 // The World Editor's HD pictures these come from (we-drive, branch water-render-we, 2026-11-14; docs/testing/terrain-and-water.md "HD water"):
 // flat 128 × 96 maps of eight depths in bands across the map, View Entire Map, mean colours of the bands in a west, a
