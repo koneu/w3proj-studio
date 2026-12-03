@@ -195,7 +195,6 @@ const KNOWN: &[&str] = &[
     "triggerdata/unclosed-section",
     "triggerdata/feff-arg",
     "triggerdata/nel-arg",
-    "archivepath/project-2",
 ];
 
 #[test]
