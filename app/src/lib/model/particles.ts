@@ -47,6 +47,18 @@ interface RibbonState {
 /** Most particles one emitter of one instance keeps (a runaway emission rate stays bounded). */
 const MAX_PER_EMITTER = 1000;
 
+/** The share of a model emitter's steady emission rate the World Editor emits at each particle detail (Preferences >
+ *  Video > Particles; WorldEditPreferences.txt [Video] Particles=0, 1, 2): we-drive at 0, 1 and 2 kept a quarter, half
+ *  and all of the particles a still probe of Shoreline0's emitter shows, spaced twice as far apart on their track at 1
+ *  as at 2 (the rate, not the lifespan; branch fix-foam-light, docs/testing/terrain-and-water.md). */
+export const PARTICLE_DETAIL = { low: 0.25, medium: 0.5, high: 1 } as const;
+
+/** The share of the emission rate for a terrain.particles.detail value: medium (the editor's fresh preferences hold
+ *  Particles=1) for anything else. */
+export function particleDensity(detail: unknown): number {
+  return typeof detail === "string" && Object.hasOwn(PARTICLE_DETAIL, detail) ? PARTICLE_DETAIL[detail as keyof typeof PARTICLE_DETAIL] : PARTICLE_DETAIL.medium;
+}
+
 const transformPoint = (m: Mat4, x: number, y: number, z: number): Vec3 => [
   m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14],
 ];
@@ -73,7 +85,9 @@ export class ParticleInstance {
   readonly emitters: EmitterState[];
   readonly ribbons: RibbonState[];
 
-  constructor(readonly model: Model, private random: () => number = Math.random, private limit = MAX_PER_EMITTER) {
+  /** `density`: the share of each emitter's steady emission rate that comes out (particleDensity for placed models as
+   *  the World Editor shows them; 1 the model's own rate). It can change between steps. */
+  constructor(readonly model: Model, private random: () => number = Math.random, private limit = MAX_PER_EMITTER, public density = 1) {
     this.emitters = model.particleEmitters2.map((e) => ({ e, particles: [], carry: 0, lastFrame: -1 }));
     this.ribbons = model.ribbons.map((r) => ({ r, segments: [], head: null, carry: 0, color: [1, 1, 1, 1], cell: 0 }));
   }
@@ -103,7 +117,9 @@ export class ParticleInstance {
 
       // Spawn.
       const visible = sample(e.visibilityTrack, clock, gs, [1])[0] > 0;
-      const rate = sample(e.emissionRateTrack, clock, gs, [e.emissionRate])[0];
+      const keyed = sample(e.emissionRateTrack, clock, gs, [e.emissionRate])[0];
+      // A squirt's burst is its key's own count (not measured at a lower particle detail).
+      const rate = e.squirt ? keyed : keyed * this.density;
       let spawn = 0;
       if (e.squirt) {
         // A burst of `rate` particles when the animation passes an emission rate key.

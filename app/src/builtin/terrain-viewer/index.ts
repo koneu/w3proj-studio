@@ -1010,6 +1010,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let viewSyncsAfterTab = () => {};
         renderer.showBorder = showBoundary();
         renderer.showFog = w3.settings.get<boolean>("terrain.fog", false) === true;
+        renderer.particleDetail = w3.settings.get("terrain.particles.detail");
         light.loadSkies();
         // The map's preferences: read now and again when war3mapExtra.txt is saved (Map Properties, the AI tools).
         void loadMapExtra();
@@ -1036,6 +1037,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (key === "terrain.gameView" || key === "terrain.fog" || key === "terrain.weather") viewChanged();
           if (key === "terrain.weatherSound" || key === "terrain.weather" || key === "terrain.gameView") syncWeatherSound();
           if (key === "terrain.animate") { renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false); redraw(); }
+          if (key === "terrain.particles.detail") renderer.particleDetail = w3.settings.get("terrain.particles.detail");
         });
         renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false);
         // Saved lighting, map properties (light environment) or lighting models change the light.
