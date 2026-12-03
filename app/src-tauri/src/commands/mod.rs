@@ -6,3 +6,4 @@ pub(crate) mod game;
 pub(crate) mod git;
 pub(crate) mod launch;
 pub(crate) mod objects;
+pub(crate) mod triggers;
