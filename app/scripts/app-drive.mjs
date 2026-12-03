@@ -60,7 +60,8 @@
 //                       an expression's, else the last statement's, or what statements `return` (with or without
 //                       a top-level `await`)
 //   --click SEL[@TEXT]  a mouse click (moved, pressed, released) on the centre of the first element matching a CSS
-//                       selector, with that text if given ("button@Color…"); fails if something else covers it
+//                       selector, with that text if given ("button@Color…"); fails if something else covers it;
+//                       "Ctrl+" (or Shift+, Alt+) in front holds that key: "Ctrl+span@helper"
 //   --key CHORD        press a chord into the page, to whatever has the focus: "Ctrl+Shift+Z", "Shift+F2", "Delete",
 //                       "Numpad7", "Ctrl+Plus" (cdp.mjs parseChord); over WebDriver on Linux, so WebKitGTK's own key
 //                       events come out (where it says key "Unidentified", see lib/keys.ts)
@@ -357,8 +358,12 @@ async function main() {
         } else if (step === "--eval") {
           out({ step, value: await page.evaluate(evalSource(arg)) });
         } else if (step === "--click") {
-          const at = arg.indexOf("@");
-          await new Hands(page).click(at < 0 ? arg : arg.slice(0, at), at < 0 ? null : arg.slice(at + 1));
+          // A leading "Ctrl+", "Shift+" or "Alt+" holds that key during the click (DevTools' modifier bits).
+          const held = /^((?:ctrl|shift|alt)\+)+/i.exec(arg)?.[0] ?? "";
+          const modifiers = [...held.toLowerCase().matchAll(/(ctrl|shift|alt)\+/g)].reduce((m, [, k]) => m | { ctrl: 2, shift: 8, alt: 1 }[k], 0);
+          const target = arg.slice(held.length);
+          const at = target.indexOf("@");
+          await new Hands(page).click(at < 0 ? target : target.slice(0, at), at < 0 ? null : target.slice(at + 1), modifiers);
           await sleep(200);
           out({ step, click: arg });
         } else if (step === "--key") {
