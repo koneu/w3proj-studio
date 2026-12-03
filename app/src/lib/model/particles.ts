@@ -233,12 +233,12 @@ void main() {
 
 // HD's PopcornFX quads put together with the picture before its curve (ParticleRenderer.drawLinear): the picture
 // before them (uScene, sRGB) brought back before its curve (hdUncurve), times what the blended quads let through
-// (uKeep's red: their (1 - a) multiplied), plus the quads' own light over black in drawing order (uAdd, linear), then
-// through the curve. Pixels no quad touched keep the picture as it was.
+// (uKeep's red: their (1 - a) multiplied; all of it without blended quads, uKeepOn 0), plus the quads' own light over
+// black in drawing order (uAdd, linear), then through the curve. Pixels no quad touched keep the picture as it was.
 const LINEAR_VS = `#version 300 es
 void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
 const LINEAR_FS = `#version 300 es
-precision highp float; uniform sampler2D uScene; uniform sampler2D uAdd; uniform sampler2D uKeep;
+precision highp float; uniform sampler2D uScene; uniform sampler2D uAdd; uniform sampler2D uKeep; uniform float uKeepOn;
 out vec4 outColor;
 ${HD_CURVE_GLSL}
 ${SRGB_GLSL}
@@ -246,7 +246,7 @@ void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec3 scene = texelFetch(uScene, p, 0).rgb;
   vec3 add = texelFetch(uAdd, p, 0).rgb;
-  float keep = texelFetch(uKeep, p, 0).r;
+  float keep = uKeepOn > 0.5 ? texelFetch(uKeep, p, 0).r : 1.0;
   if (keep > 0.998 && max(add.r, max(add.g, add.b)) < 0.5 / 255.0) { outColor = vec4(scene, 1.0); return; }
   outColor = vec4(linearToSrgb(hdCurve(add * ${HD_EXPOSURE.toFixed(3)} + keep * hdUncurve(srgbToLinear(scene)))), 1.0);
 }`;
@@ -477,6 +477,7 @@ export class ParticleRenderer {
       gl.activeTexture(gl.TEXTURE3);
       this.keepCopy = this.copyPicture(this.keepCopy);
     } else {
+      // A texture for the sampler all the same (a 1-by-1 one: uKeepOn 0 keeps it from being read).
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, this.white);
     }
@@ -485,6 +486,7 @@ export class ParticleRenderer {
     gl.uniform1i(gl.getUniformLocation(prog, "uScene"), 1);
     gl.uniform1i(gl.getUniformLocation(prog, "uAdd"), 2);
     gl.uniform1i(gl.getUniformLocation(prog, "uKeep"), 3);
+    gl.uniform1f(gl.getUniformLocation(prog, "uKeepOn"), blended.length ? 1 : 0);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray((this.emptyVao ??= gl.createVertexArray()));

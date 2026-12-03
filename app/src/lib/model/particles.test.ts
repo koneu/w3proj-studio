@@ -235,6 +235,7 @@ function callsOf(sprites: SpriteItem[]): string[] {
     enable: (cap: number) => { if (cap === 0xb71) log.push("depth on"); },
     disable: (cap: number) => { if (cap === 0xb71) log.push("depth off"); },
     drawArrays: () => { log.push(`draw ${program}`); },
+    uniform1f: (loc: string, v: number) => { if (loc === "uKeepOn") log.push(`keep ${v}`); },
   };
   const gl = new Proxy(base, {
     get: (t, k) => (k in t ? t[k as string] : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
@@ -247,15 +248,16 @@ test("HD's PopcornFX quads are blended with the picture before its curve (the to
   const quad = Array(54).fill(0);
   const item = (filter: number, linear?: boolean): SpriteItem => ({ batches: [{ texture: "a.dds", filter, quads: [...quad] }], textures: new Map(), linear });
   // Additive: the picture copied, the quads' light added over black, copied, then the copies put together through the
-  // curve (without the depth test), and the clear colour given back.
+  // curve (without the depth test), all of the picture kept (no blended quads: a Necropolis' effect alone turned the
+  // whole view black when the composite read a 1-by-1 texture there), and the clear colour given back.
   const add = callsOf([item(1, true)]);
   assert.deepEqual(add.slice(add.indexOf("copy")), ["copy", "clear 0,0,0", "blend SRC_ALPHA ONE", "draw particles", "copy",
-    "depth off", "draw curve", "depth on", "clear 0.25,0.5,0.75", "blend SRC_ALPHA ONE_MINUS_SRC_ALPHA"]);
+    "keep 0", "depth off", "draw curve", "depth on", "clear 0.25,0.5,0.75", "blend SRC_ALPHA ONE_MINUS_SRC_ALPHA"]);
   // Blended: mixed over black for its light, then multiplying white by its (1 - a) in red for what it lets through.
   const blend = callsOf([item(0, true)]);
   assert.deepEqual(blend.slice(blend.indexOf("copy")), ["copy", "clear 0,0,0", "blend SRC_ALPHA ONE_MINUS_SRC_ALPHA", "draw particles", "copy",
     "clear 1,1,1", "mask 1,0,0,0", "blend ZERO ONE_MINUS_SRC_ALPHA", "draw particles", "mask 1,1,1,1", "copy",
-    "depth off", "draw curve", "depth on", "clear 0.25,0.5,0.75", "blend SRC_ALPHA ONE_MINUS_SRC_ALPHA"]);
+    "keep 1", "depth off", "draw curve", "depth on", "clear 0.25,0.5,0.75", "blend SRC_ALPHA ONE_MINUS_SRC_ALPHA"]);
   // Control: classic quads add onto the finished picture, nothing copied.
   const plain = callsOf([item(1)]);
   assert.ok(!plain.includes("copy") && !plain.includes("draw curve"), plain.join("; "));
