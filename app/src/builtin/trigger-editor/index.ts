@@ -866,6 +866,8 @@ class TriggerView {
   private codec: TextCodec;
   private vars: VariableHost;
   private unsubscribe: () => void;
+  /** The New menu's listener to the trigger kinds (toolbar): let go on dispose, or the closed view stays alive. */
+  private unsubscribeMenu: () => void = () => {};
   /** Where the last click was: keys go to the trigger's contents or to the tree. */
   private area: "tree" | "detail" = "tree";
   private keydown = (e: KeyboardEvent) => {
@@ -962,7 +964,10 @@ class TriggerView {
       this.flushing = false;
     }
   }
-  dispose() { this.disposed = true; this.body?.dispose?.(); this.unsubscribe(); this.el.removeEventListener("keydown", this.keydown); }
+  dispose() {
+    this.disposed = true; this.body?.dispose?.(); this.unsubscribe(); this.unsubscribeMenu(); clearTimeout(this.searchTimer);
+    this.el.removeEventListener("keydown", this.keydown);
+  }
 
   /** The World Editor's Convert to Custom Text: the selected GUI trigger becomes the script the map script
    *  has for it (InitTrig_<name> and all), after a question, as one undo step. False if not done. */
@@ -1613,7 +1618,7 @@ class TriggerView {
       ...this.kinds.all().filter((k) => k.init && (k.available?.(this.handle) ?? true)).map((k) => h("option", { value: k.id }, k.title)), h("option", { value: "comment" }, "Comment"),
       h("option", { value: "variable" }, "Variable"));
     fill();
-    this.kinds.onChange(fill);
+    this.unsubscribeMenu = this.kinds.onChange(fill);
     return h("div.trig-toolbar", {}, newMenu,
       h("button", { title: "Move up", onclick: () => this.move(-1) }, "↑"),
       h("button", { title: "Move down", onclick: () => this.move(1) }, "↓"),
