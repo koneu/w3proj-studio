@@ -10342,7 +10342,8 @@ async function checkpointsView(page, found) {
  *  question names the dependents and open editors, and Cancel there changes nothing. */
 /** The file commands reach only what the backend let in (src-tauri/src/scope.rs, review 2.1): the open project, the
  *  settings folder, picks. A path outside, sent by the page, is refused for reading, writing, copying, listing,
- *  deleting and decoding, and a root sent along can't widen it; the project's own files still work (control). */
+ *  deleting and decoding, and a root sent along can't widen it; the project's own files still work (control). And
+ *  tool_run and game_test_map start no program the settings don't name. */
 async function fileScope(page, found) {
   const fail = (what) => found.push(`file scope: ${what}`);
   const project = join(work, "scope", "project");
@@ -10383,6 +10384,13 @@ async function fileScope(page, found) {
       symlinkSync(outside, join(project, "out"));
       refused("a link out of the project", await call("fs_read_text", { path: join(root, "out", "secret.txt") }));
     }
+    // Programs (review 2.1, part 4): only those the user's settings name start. The stand-in is no program at all (not
+    // executable, no .exe that Proton would take), so even a start let through would run nothing.
+    const notATool = join(work, "scope", "not-a-tool");
+    writeFileSync(notATool, "not a program");
+    const program = (cmd, args, what) => call(cmd, args).then((said) => { if (!/Studio starts no other program/.test(said)) fail(`${cmd} with a program the settings don't name: ${said.slice(0, 160)} (${what})`); });
+    await program("tool_run", { exe: notATool, args: [], cwd: join(work, "scope") }, "JassHelper");
+    await program("game_test_map", { exe: notATool, map: join(root, "map.w3x") }, "game");
     if (readDiskFile(secret, "utf8") !== "secret" || existsSync(join(outside, "new.txt")) || existsSync(join(outside, "copied")) || existsSync(join(outside, "made"))
       || existsSync(join(outside, "moved.txt")) || existsSync(join(outside, "w3proj.toml")) || existsSync(join(project, "stolen.txt"))) fail("a refused command changed a file");
   } catch (e) {

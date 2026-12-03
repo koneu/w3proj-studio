@@ -1123,6 +1123,10 @@ fn audio_muted() -> bool {
 #[tauri::command]
 fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: String, root: String) -> CmdResult<()> {
     let hook = we_launch_hook(std::env::var_os("W3PROJ_WE_LAUNCH"), cfg!(debug_assertions));
+    // The hook (test builds) starts its own program, not `exe`.
+    if hook.is_none() {
+        configured_program(&app, &exe, Program::WorldEditor)?;
+    }
     #[cfg(unix)]
     let hooked = hook.clone();
     let mut child = launch_world_editor(&exe, &map, hook)?;
@@ -1165,9 +1169,10 @@ fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: 
 /// `args`: the Test Map options as flags (map-project/testmap.ts builds them from the settings); without them
 /// the defaults above. Only the World Editor's Test Map flags are let through.
 #[tauri::command]
-fn game_test_map(exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
+fn game_test_map(app: AppHandle, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
     let args = args.unwrap_or_else(|| ["-mapdiff", "1", "-testmapprofile", "WorldEdit", "-fixedseed", "1"].map(String::from).to_vec());
     check_test_map_args(&args)?;
+    configured_program(&app, &exe, Program::Game)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // The game isn't waited on, but the Wine server it leaves in the prefix is ended after it (proton.rs).
     let child = launch(&exe, &map, &args)?;
@@ -1176,6 +1181,38 @@ fn game_test_map(exe: String, map: String, args: Option<Vec<String>>) -> CmdResu
     #[cfg(not(unix))]
     drop(child);
     Ok(())
+}
+
+/// The programs the backend starts from a path, each as the user's settings name it (settings.rs).
+#[derive(Clone, Copy)]
+enum Program {
+    WorldEditor,
+    Game,
+    JassHelper,
+}
+
+/// Ok when `exe` is the program of this kind the user's own settings (settings.json, not a project's, not the page's
+/// call) name: worldEditor.path, game.path or vjass.jassHelper, or its default in game.installDir. A program that isn't
+/// there fails as `launch` says it, so the message points at the settings.
+fn configured_program(app: &AppHandle, exe: &str, which: Program) -> CmdResult<()> {
+    if !Path::new(exe).exists() {
+        return Err(format!("not found: {exe} (check settings)"));
+    }
+    allowed_program(&settings::read(&config_dir(app)?), exe, which)
+}
+
+fn allowed_program(values: &serde_json::Map<String, Value>, exe: &str, which: Program) -> CmdResult<()> {
+    let programs = settings::programs(values);
+    let (allowed, what, key) = match which {
+        Program::WorldEditor => (&programs.world_editor, "World Editor", "worldEditor.path"),
+        Program::Game => (&programs.game, "game", "game.path"),
+        Program::JassHelper => (&programs.jass_helper, "JassHelper", "vjass.jassHelper"),
+    };
+    if settings::same_program(Path::new(exe), allowed) {
+        Ok(())
+    } else {
+        Err(format!("{exe} isn't the {what} your settings name ({key}, else in game.installDir): Studio starts no other program"))
+    }
 }
 
 /// Whether `args` are Test Map flags the World Editor passes, each with a value it allows (a profile is any name
@@ -1206,7 +1243,11 @@ fn check_test_map_args(args: &[String]) -> CmdResult<()> {
 /// Runs an external program (e.g. a script compiler a language extension uses, like the game's
 /// JassHelper) in `cwd` and waits for it to exit; no console window, output captured (backend::tools::run).
 #[tauri::command]
-async fn tool_run(exe: String, args: Vec<String>, cwd: String, guard: Option<toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
+async fn tool_run(app: AppHandle, exe: String, args: Vec<String>, cwd: String, guard: Option<toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
+    // git (Source Control) by its name, found on PATH; else only the JassHelper the settings name.
+    if exe != "git" {
+        configured_program(&app, &exe, Program::JassHelper)?;
+    }
     tauri::async_runtime::spawn_blocking(move || backend::tools::run(&exe, args, &cwd, guard.as_ref())).await.map_err(err)?
 }
 
@@ -2189,6 +2230,37 @@ mod we_launch_hook_tests {
         let mut child = child.expect("the hook never started: Text file busy for 2 s");
         assert_eq!(child.wait().unwrap().code(), Some(7));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod program_check_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_programs_the_settings_name_are_started() {
+        let dir = std::env::temp_dir().join(format!("w3proj-program-check-{}", std::process::id()));
+        let x86 = dir.join("game/_retail_/x86_64");
+        std::fs::create_dir_all(x86.join("JassHelper")).unwrap();
+        for f in ["World Editor.exe", "Warcraft III.exe", "JassHelper/jasshelper.exe"] {
+            std::fs::write(x86.join(f), "").unwrap();
+        }
+        let other = dir.join("other.exe");
+        std::fs::write(&other, "").unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let values: serde_json::Map<String, Value> = serde_json::from_value(serde_json::json!({ "game.installDir": s(dir.join("game")) })).unwrap();
+        assert!(allowed_program(&values, &s(x86.join("World Editor.exe")), Program::WorldEditor).is_ok());
+        assert!(allowed_program(&values, &s(x86.join("Warcraft III.exe")), Program::Game).is_ok());
+        assert!(allowed_program(&values, &s(x86.join("JassHelper/jasshelper.exe")), Program::JassHelper).is_ok());
+        let err = allowed_program(&values, &s(other.clone()), Program::Game).unwrap_err();
+        assert!(err.contains("game.path"), "{err}");
+        assert!(allowed_program(&values, &s(x86.join("Warcraft III.exe")), Program::WorldEditor).is_err(), "the game isn't the World Editor");
+        assert!(allowed_program(&values, &s(other.clone()), Program::JassHelper).is_err());
+        // Set in the settings, that program and no longer the default.
+        let own: serde_json::Map<String, Value> = serde_json::from_value(serde_json::json!({ "game.installDir": s(dir.join("game")), "game.path": s(other.clone()) })).unwrap();
+        assert!(allowed_program(&own, &s(other), Program::Game).is_ok());
+        assert!(allowed_program(&own, &s(x86.join("Warcraft III.exe")), Program::Game).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
