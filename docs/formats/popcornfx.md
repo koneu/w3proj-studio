@@ -236,8 +236,8 @@ Stand-ins (the effect runs, this part of it doesn't do what the game does):
   they are. The torch at scale 1 from 500 away (`we:-1024,-512,500`, a 160 × 240 box round the head, net of the same
   map without torches, 16 frames, branch fix-torch-glow-flame, 2026-12-03): editor red 261, green 94, blue 218, grey 191
   thousand; Studio adding linear light onto the finished sRGB picture 304, 17, 72, 131 (the glow and smoke only
-  reddened the ground), blended before the curve 327, 114, 155, 199 (without the exposure 526, 230, 222, 326). Over the
-  head (rows 190–230) the editor's grey is 138 and Studio's 131; Studio's red is high in the glow round it (its glow
+  reddened the ground), blended before the curve 337, 117, 157, 204 (without the exposure 526, 230, 222, 326). Over the
+  head (rows 190–230) the editor's grey is 138 and Studio's 132; Studio's red is high in the glow round it (its glow
   covers the pole, the editor's doesn't).
 - Billboards (every mode, flipbooks, rotation in degrees) and ribbons (a strip through a layer's particles in spawn
   order) with additive or alpha blending, through the classic particles' renderer. Colours above 1 (the effects are
