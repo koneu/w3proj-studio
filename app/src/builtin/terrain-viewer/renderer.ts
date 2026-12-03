@@ -338,8 +338,12 @@ void main() {
   outColor = vec4(fogged(w.rgb * (1.0 - vDark * uEdgeDark) * (1.0 - waterShadow())), w.a);
 }`;
 
-/** Texture unit of HD water's depth picture of the models (drawWaterDepth): beside SUN_UNIT (5). */
-const WATER_DEPTH_UNIT = 6;
+/** Texture unit of HD water's depth picture of the models (drawWaterDepth): past the water's others and every unit the
+ *  model shader samples (MODEL_TEXTURE_UNITS). It stays bound there after the water is drawn, and the next frame's
+ *  models are drawn into it: on the ground shadows' unit (6), as it was, WebGL refused every one of those draws (a
+ *  feedback loop), the picture stayed empty and the water hid all of a model under it as it hides the bed (a footman
+ *  on a 100 deep bed showed only its plume). */
+export const WATER_DEPTH_UNIT = 10;
 /** Texture unit of the picture HD water lies over (copyScene). */
 const WATER_BED_UNIT = 7;
 /** Texture unit of the normal map of HD water's waves (setWaterWave). */

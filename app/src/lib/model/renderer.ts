@@ -13,7 +13,7 @@ import { PopcornInstance } from "./popcorn/instance";
 import type { PopcornEffect } from "./popcorn/effect";
 import type { SceneLight } from "./dnclight";
 import { BAKED_SHADOW_TINT_GLSL as BAKED_SHADOW_TINT, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
-import { depthTexture, setSunShadow, SUN_FS, type SunShadow } from "./sunshadow";
+import { depthTexture, setSunShadow, SUN_FS, SUN_UNIT, type SunShadow } from "./sunshadow";
 
 /** Shading without a scene light (model viewer): soft ambient plus a light from the front left. */
 export const DEFAULT_LIGHT: SceneLight = { dir: [0.4, -0.3, 0.85], diffuse: [0.7, 0.7, 0.7], ambient: [0.45, 0.45, 0.45] };
@@ -750,10 +750,14 @@ export interface InstanceRuns {
 
 const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee"] as const;
 
-/** Texture unit of the border shade (EdgeShade): past the HD water's depth picture (6) and the sun's map (5). */
+/** Texture unit of the border shade (EdgeShade): past the sun's map (5) and the ground's shadows (6). */
 const EDGE_UNIT = 7;
 /** The texture unit of a ground model's shadows (GroundShadow). */
 const GROUND_SHADOW_UNIT = 6;
+/** Every texture unit the model shader samples (bones, diffuse, ORM, height, emissive, the sun's map, the ground's
+ *  shadows, the border shade). A texture a model draw renders into (a depth picture) must not stay bound on one of
+ *  these: WebGL refuses every draw of that program into it (a feedback loop), whether the sampler is read or not. */
+export const MODEL_TEXTURE_UNITS: readonly number[] = [0, 1, 2, 3, 4, SUN_UNIT, GROUND_SHADOW_UNIT, EDGE_UNIT];
 
 /** What a layer of a filter mode turns into under the border shade, at full shade: black for what covers or adds,
  *  and for a layer that multiplies what's behind it the colour that changes nothing there (fogColorForBlend), since
