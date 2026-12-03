@@ -119,11 +119,12 @@ import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEff
 import type { Placed } from "./objects";
 import { PHASES, phasesNamed } from "./animvariety";
 import { campPaint, isCampUnit } from "./viewmodes";
-import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Corner, type Terrain } from "../../lib/terrain/w3e";
-import { BORDER_ALPHA, BORDER_PATCH, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, borderStretch, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
+import { heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
+import { BORDER_ALPHA, BORDER_PATCH, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, borderStretch, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
 import { lensMatrix, lensPoint, levelAxes, rollMatrix, rollPoint, unlensPoint, unrollPoint, viewDepthRange, type ViewLens } from "../../lib/terrain/cameras";
 import { zoomPivotRow } from "./wheelzoom";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
+import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type MeshChanges, type MeshInputs } from "./groundmesh";
 
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
@@ -422,33 +423,10 @@ const WATER_CUBE_UNIT = 9;
  */
 const SKY_DROP = 0.2;
 
-/** Tiles around a water tile whose models count as possibly under its surface (wetLevels), and how far above the
- *  surface a model's origin may be and still count (underWater). */
-const WET_REACH = 1, WET_MARGIN = 16;
+/** How far above the water's surface a model's origin may be and still count as possibly under it (underWater). */
+const WET_MARGIN = 16;
 
-/**
- * Per tile (row by row, `tilesX` × `tilesY`), the highest water surface within `reach` tiles of it, -Infinity where
- * there's none: a model standing on such a tile no higher than about that level may show through HD water (the water
- * pass's depth picture of the models takes only those: underWater). `surface(x, y)`: a tile's highest surface, null
- * without water.
- */
-export function wetLevels(tilesX: number, tilesY: number, surface: (x: number, y: number) => number | null, reach = WET_REACH): Float32Array {
-  const own = new Float32Array(tilesX * tilesY).fill(-Infinity);
-  for (let y = 0; y < tilesY; y++) for (let x = 0; x < tilesX; x++) own[y * tilesX + x] = surface(x, y) ?? -Infinity;
-  // Spread along the rows, then along the columns: the highest within the square around each tile.
-  const rows = new Float32Array(own.length).fill(-Infinity), out = new Float32Array(own.length).fill(-Infinity);
-  for (let y = 0; y < tilesY; y++) for (let x = 0; x < tilesX; x++) {
-    let m = -Infinity;
-    for (let k = Math.max(0, x - reach); k <= Math.min(tilesX - 1, x + reach); k++) m = Math.max(m, own[y * tilesX + k]);
-    rows[y * tilesX + x] = m;
-  }
-  for (let y = 0; y < tilesY; y++) for (let x = 0; x < tilesX; x++) {
-    let m = -Infinity;
-    for (let k = Math.max(0, y - reach); k <= Math.min(tilesY - 1, y + reach); k++) m = Math.max(m, rows[k * tilesX + x]);
-    out[y * tilesX + x] = m;
-  }
-  return out;
-}
+export { wetLevels } from "./groundmesh";
 
 /**
  * The models HD water mirrors (drawWaterMirror), by the surface they're mirrored in: `levelAt(x, y)` the water's surface
@@ -471,34 +449,7 @@ export function mirrorGroups<B, I extends { world: ArrayLike<number>; sphere?: r
   return [...byLevel].map(([level, batches]) => ({ level, batches }));
 }
 
-/** What of a corner the water reads. */
-type WaterCorner = Pick<Corner, "height" | "water" | "hasWater" | "layer">;
-
-/**
- * A tile's water, its four corners given in any fixed order: the surface height and the depth (world units; how clear
- * the water is) at each, or null where no water is drawn (no corner has water, or the ground is above the surface at
- * all four).
- *
- * Corners without water (the shore) keep their own stored level, so the surface tilts from the lake's level down to it
- * and the ground cuts it off where the two cross: a dry corner stored far below (the default, -89.6 on Lordaeron; -346
- * under map 03's bank) gives a hard edge part-way across the tile (53% of the way for 100 deep over -89.6), one stored
- * at the lake's level a smooth fade. As the World Editor draws it (we-drive, SD, a round
- * lake 100 deep with its shore corners at 0: the stepped outline, the chamfers at the north-east corners, a dry
- * band cut off at the ground; against Studio's flat surface the mean difference of the lake 13.0, with the tilt 9.3).
- * Their depth is their own level's, as the World Editor fades it. On a cliff tile the dry corners are on the cliff top,
- * but the wall goes down into the water: they keep the wet corners' level and depth (no fade to clear at the wall).
- */
-export function waterTile(cs: readonly WaterCorner[]): { z: number[]; depth: number[] } | null {
-  if (!cs.some((c) => c.hasWater) || cs.every((c) => c.water <= c.height)) return null;
-  const wet = cs.filter((c) => c.hasWater);
-  const level = Math.max(...wet.map((c) => c.water));
-  const cliff = !cs.every((c) => c.layer === cs[0].layer);
-  const wetDepth = Math.max(...wet.map((c) => c.water - c.height));
-  return {
-    z: cs.map((c) => (c.hasWater || !cliff ? c.water : level)),
-    depth: cs.map((c) => (!c.hasWater && cliff ? wetDepth : c.water - c.height)),
-  };
-}
+export { waterTile } from "./groundmesh";
 
 /** A tileset's water: animation frames (by index; null until loaded), frames per second, the colour ramp (r, g, b, a
  *  in 0–1) and whether the map's lighting lights it (Water.slk's `lighting`: not Dungeon's, Underground's, Felwood's). */
@@ -1007,8 +958,7 @@ export function shapesTint(triangles: readonly number[]): Vec3 | null {
  *  it (flying units, tall trees and buildings), and how far from the eye (in camera distances) shadows are drawn. */
 const SUN_MAP_SIZE = 2048, SUN_CASTER_HEIGHT = 800, SUN_REACH = 4;
 
-/** Texture slot of the tileset's blight (beyond any ground tile index). */
-export const BLIGHT_TEXTURE = 100;
+export { BLIGHT_TEXTURE } from "./groundmesh";
 
 /** A weather's emitter doesn't animate: it has one still node. */
 const WEATHER_CLOCK = { frame: 0, seqStart: 0, seqEnd: 0, time: 0 };
@@ -1030,12 +980,20 @@ export class TerrainRenderer {
   private groundProg!: WebGLProgram;
   private colorProg!: WebGLProgram;
   private shapeProg!: WebGLProgram;
-  private ground!: WebGLVertexArrayObject;
-  /** Index range per ground texture, in draw order. */
-  private ranges: { texture: number; offset: number; count: number }[] = [];
+  /** The ground's and the water's vertex data by chunk of tiles (groundmesh.ts): an edit makes again only the chunks
+   *  it touched (terrainChanged, setCliffTiles). */
+  private readonly meshes: TerrainMeshes;
+  /** Per chunk, its ground's and its water's vertex array (null until it has any). */
+  private groundVaos: (WebGLVertexArrayObject | null)[] = [];
+  private waterVaos: (Mesh | null)[] = [];
+  /** The quads' triangles (0 1 2, 0 2 3 per four vertices), as many as a chunk can hold, shared by every ground chunk. */
+  private quadIndex!: WebGLBuffer;
+  /** The ground's draws in order: by texture (rising), then by chunk; index offsets in bytes. */
+  private ranges: { texture: number; vao: WebGLVertexArrayObject; offset: number; count: number }[] = [];
   private textures: ({ tex: WebGLTexture; extended: boolean } | null)[];
   private placeholder!: WebGLTexture;
-  private water!: Mesh;
+  /** The water's triangles, all chunks together, and the chunks to draw. */
+  private water: { count: number; chunks: Mesh[] } = { count: 0, chunks: [] };
   private waterProg!: WebGLProgram;
   /** The tileset's water (see setWaterLook); the default ramp until then. */
   private waterLook: WaterLook = WATER_DEFAULT;
@@ -1314,6 +1272,7 @@ export class TerrainRenderer {
     this.gl = gl;
     this.textures = terrain.groundTiles.map(() => null);
     this.partial = partial && { hidden: partial.hiddenTiles, halo: partial.haloTiles, locked: partial.locked.map((index) => ({ index, corner: { ...terrain.corners[index] } })) };
+    this.meshes = new TerrainMeshes(terrain);
     this.makeGpu();
 
     const t = terrain, w = (t.width - 1) * 128, h = (t.height - 1) * 128;
@@ -1343,8 +1302,11 @@ export class TerrainRenderer {
     this.placeholder = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.placeholder);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([110, 110, 100, 255]));
-    this.ground = this.buildGround(this.cliffTiles, this.groundOverrides);
-    this.water = this.buildWater();
+    // A new context has none of the old vertex arrays: every chunk is made and uploaded again.
+    this.quadIndex = this.makeQuadIndex();
+    this.groundVaos = [];
+    this.waterVaos = [];
+    this.uploadMeshes(this.meshes.build(this.meshInputs()));
     this.heightMap = this.buildHeightMap();
     this.refreshBorder();
   }
@@ -1416,19 +1378,12 @@ export class TerrainRenderer {
     return this.terrain.corners[y * this.terrain.width + x];
   }
 
-  /** Normal at a corner from its neighbours' heights. */
-  private normal(x: number, y: number): Vec3 {
-    return cornerNormal(this.terrain, x, y);
-  }
-
-  /** Rebuilds the ground without the tiles that cliff models cover, with
-   *  ground textures replaced at some corners (corner index → texture). */
+  /** Draws the ground without the tiles that cliff models cover, with ground textures replaced at some corners (corner
+   *  index → texture): the chunks whose tiles that changes are made again. */
   setCliffTiles(tiles: Set<number>, overrides = new Map<number, number>()) {
     this.cliffTiles = tiles;
     this.groundOverrides = overrides;
-    this.freeVao(this.ground);
-    this.ranges = [];
-    this.ground = this.buildGround(tiles, overrides);
+    this.terrainChanged();
   }
 
   /** A partial load (lib/terrain/openset.ts): tiles not drawn (a corner of them in a closed subterrain), tiles drawn
@@ -1460,95 +1415,122 @@ export class TerrainRenderer {
     return changed;
   }
 
-  /** Rebuilds everything derived from the corners after an edit. */
+  /** Makes again what is derived from the corners after an edit: of the ground and the water the chunks the changed
+   *  corners (and the cliffs' tiles, the blight shown, a partial load) touch (groundmesh.ts), of the overlays' positions
+   *  and the height map the rows and the box of the changed corners. */
   terrainChanged() {
     const gl = this.gl;
     this.restoreLocked();
-    this.setCliffTiles(this.cliffTiles, this.groundOverrides);
-    this.heightRange = null;
-    this.freeVao(this.water.vao);
-    this.water = this.buildWater();
-    if (this.terrainWire) { this.freeVao(this.terrainWire.vao); this.terrainWire = null; }
-    // Same size, new heights: the overlays' meshes only get new positions.
-    for (const layer of [this.overlay, this.border, this.viewLayer, this.held?.viewLayer, this.gridMesh]) if (layer) this.reshapeOverlay(layer.pos);
-    // The marks of the tiles past the playable map are part of the corners too.
-    this.refreshBorder();
-    gl.bindTexture(gl.TEXTURE_2D, this.heightMap.texture);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.terrain.width, this.terrain.height, gl.RED, gl.FLOAT, this.groundHeights());
-  }
-
-  private groundHeights(): Float32Array {
-    return new Float32Array(this.terrain.corners.map((c) => c.height - (c.layer - 2) * 128));
-  }
-
-  private buildGround(skip = new Set<number>(), overrides = new Map<number, number>()): WebGLVertexArrayObject {
-    const t = this.terrain, gl = this.gl;
-    // Quads per texture so each texture is one draw call.
-    const perTexture: number[][] = t.groundTiles.map(() => []);
-    const normals: Vec3[] = [];
-    for (let y = 0; y < t.height; y++) for (let x = 0; x < t.width; x++) normals.push(this.normal(x, y));
-
-    for (let y = 0; y < t.height - 1; y++) {
-      for (let x = 0; x < t.width - 1; x++) {
-        if (skip.has(y * (t.width - 1) + x) || this.partial?.hidden[y * (t.width - 1) + x]) continue;
-        const bl = this.corner(x, y), br = this.corner(x + 1, y), tl = this.corner(x, y + 1), tr = this.corner(x + 1, y + 1);
-        // Blight covers everything, so it gets its own slot drawn last.
-        const tex = (cx: number, cy: number) => (this.corner(cx, cy).blight && this.showBlight ? BLIGHT_TEXTURE : overrides.get(cy * t.width + cx) ?? this.corner(cx, cy).texture);
-        const [tBl, tBr, tTl, tTr] = [tex(x, y), tex(x + 1, y), tex(x, y + 1), tex(x + 1, y + 1)];
-        const used = [...new Set([tBl, tBr, tTl, tTr])].sort((a, b) => a - b);
-        // Tiles at the camera boundary are shown darkened, like the editor does.
-        // The halo of a partial load (read-only) is dimmed too.
-        const shade = (bl.boundary || br.boundary || tl.boundary || tr.boundary ? 0.35 : 1) * (this.partial?.halo[y * (t.width - 1) + x] ? 0.4 : 1);
-        used.forEach((id, i) => {
-          const cell = i === 0
-            ? -1 - bl.variation
-            : (tTl === id ? 8 : 0) | (tTr === id ? 4 : 0) | (tBl === id ? 2 : 0) | (tBr === id ? 1 : 0);
-          const quad = perTexture[id] ?? (perTexture[id] = []);
-          const push = (cx: number, cy: number, u: number, v: number) => {
-            const c = this.corner(cx, cy), n = normals[cy * t.width + cx];
-            quad.push(t.offsetX + cx * 128, t.offsetY + cy * 128, c.height + rampLift(t, cx, cy), n[0], n[1], n[2], u, v, cell, shade);
-          };
-          // Image rows run top-down: the tile's north edge is v = 0.
-          push(x, y, 0, 1); push(x + 1, y, 1, 1); push(x + 1, y + 1, 1, 0); push(x, y + 1, 0, 0);
-        });
-      }
+    const changes = this.meshes.update(this.meshInputs());
+    this.uploadMeshes(changes);
+    const box = changes.corners;
+    if (box) {
+      this.heightRange = null;
+      if (this.terrainWire) { this.freeVao(this.terrainWire.vao); this.terrainWire = null; }
+      // Same size, new heights: the overlays' meshes only get new positions, in the rows that changed.
+      const [x0, y0, x1, y1] = box, W = this.terrain.width;
+      const pos = this.overlayPositions(), first = y0 * W * 3, rows = pos.subarray(first, (y1 + 1) * W * 3);
+      this.placeOverlayCorners(pos, x0, y0, x1, y1);
+      for (const layer of [this.overlay, this.border, this.viewLayer, this.held?.viewLayer, this.gridMesh]) if (layer) this.reshapeOverlay(layer.pos, first * 4, rows);
+      gl.bindTexture(gl.TEXTURE_2D, this.heightMap.texture);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1, gl.RED, gl.FLOAT, this.groundHeights(x0, y0, x1, y1));
     }
+    // Without the w3i's complements the marks of the tiles past the playable map are part of the corners.
+    if (!this.complements || !this.border) this.refreshBorder();
+  }
 
-    const floats = perTexture.reduce((n, q) => n + q.length, 0);
-    const data = new Float32Array(floats);
-    const quads = floats / 40;
-    const index = new Uint32Array(quads * 6);
-    let fo = 0, qo = 0;
-    perTexture.forEach((q, texture) => {
-      if (!q.length) return;
-      data.set(q, fo);
-      const n = q.length / 40;
-      this.ranges.push({ texture, offset: qo * 6, count: n * 6 });
-      for (let i = 0; i < n; i++) {
-        const b = (qo + i) * 4;
-        index.set([b, b + 1, b + 2, b, b + 2, b + 3], (qo + i) * 6);
-      }
-      fo += q.length;
-      qo += n;
-    });
-
-    const vao = gl.createVertexArray()!;
-    gl.bindVertexArray(vao);
-    const vb = this.buf(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    const attr = (name: string, size: number, offset: number) => {
-      const loc = gl.getAttribLocation(this.groundProg, name);
-      if (loc < 0) return;
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 40, offset * 4);
+  /** What the ground's and the water's chunks are made from besides the corners. */
+  private meshInputs(): MeshInputs {
+    return {
+      skip: this.cliffTiles, overrides: this.groundOverrides, hidden: this.partial?.hidden ?? null, halo: this.partial?.halo ?? null,
+      showBlight: this.showBlight, edge: () => this.edgeTiles(),
     };
-    attr("aPos", 3, 0); attr("aNormal", 3, 3); attr("aLocal", 2, 6); attr("aCell", 1, 8); attr("aShade", 1, 9);
-    const ib = this.buf(vao);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
+  }
+
+  /** Uploads the chunks a build or an update made again, and lists the ground's draws anew. */
+  private uploadMeshes(changes: Pick<MeshChanges, "ground" | "water">) {
+    const gl = this.gl;
+    for (const k of changes.ground) {
+      const { data } = this.meshes.ground[k];
+      let vao = this.groundVaos[k] ?? null;
+      if (!vao && !data.length) continue;
+      if (!vao) {
+        vao = this.groundVaos[k] = gl.createVertexArray()!;
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.buf(vao));
+        const attr = (name: string, size: number, offset: number) => {
+          const loc = gl.getAttribLocation(this.groundProg, name);
+          if (loc < 0) return;
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, size, gl.FLOAT, false, GROUND_FLOATS * 4, offset * 4);
+        };
+        attr("aPos", 3, 0); attr("aNormal", 3, 3); attr("aLocal", 2, 6); attr("aCell", 1, 8); attr("aShade", 1, 9);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndex);
+        gl.bindVertexArray(null);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vaoBuffers.get(vao)![0]);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    }
+    for (const k of changes.water) {
+      const data = this.meshes.water[k];
+      let mesh = this.waterVaos[k] ?? null;
+      if (!mesh && !data.length) continue;
+      if (!mesh) {
+        const vao = gl.createVertexArray()!;
+        mesh = this.waterVaos[k] = { vao, count: 0 };
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.buf(vao));
+        const attr = (name: string, size: number, offset: number) => {
+          const loc = gl.getAttribLocation(this.waterProg, name);
+          if (loc < 0) return;
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, size, gl.FLOAT, false, WATER_FLOATS * 4, offset * 4);
+        };
+        attr("aPos", 3, 0); attr("aUv", 2, 3); attr("aDepth", 1, 5); attr("aDark", 1, 6);
+        gl.bindVertexArray(null);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vaoBuffers.get(mesh.vao)![0]);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      mesh.count = data.length / WATER_FLOATS;
+    }
+    if (changes.ground.length) {
+      const draws: TerrainRenderer["ranges"] = [];
+      this.meshes.ground.forEach((chunk, k) => {
+        const vao = this.groundVaos[k];
+        if (vao) for (const r of chunk.ranges) draws.push({ texture: r.texture, vao, offset: r.first * 6 * 2, count: r.quads * 6 });
+      });
+      // Stable: within a texture the chunks stay in their order.
+      this.ranges = draws.sort((a, b) => a.texture - b.texture);
+    }
+    if (changes.water.length) {
+      const chunks = this.waterVaos.filter((m): m is Mesh => !!m && m.count > 0);
+      this.water = { count: chunks.reduce((n, m) => n + m.count, 0), chunks };
+    }
+  }
+
+  /** The quads' index buffer: 0 1 2, 0 2 3 for every four vertices, as many as a chunk's tiles can have (four texture
+   *  layers each). */
+  private makeQuadIndex(): WebGLBuffer {
+    const gl = this.gl, quads = this.meshes.chunk * this.meshes.chunk * 4, index = new Uint16Array(quads * 6);
+    for (let i = 0; i < quads; i++) {
+      const b = i * 4;
+      index.set([b, b + 1, b + 2, b, b + 2, b + 3], i * 6);
+    }
+    const buf = gl.createBuffer()!;
     gl.bindVertexArray(null);
-    return vao;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
+    return buf;
+  }
+
+  /** Heights for the height map (cliff layers left out), of the corners x0..x1, y0..y1 (all by default). */
+  private groundHeights(x0 = 0, y0 = 0, x1 = this.terrain.width - 1, y1 = this.terrain.height - 1): Float32Array {
+    const t = this.terrain, w = x1 - x0 + 1, out = new Float32Array(w * (y1 - y0 + 1));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const c = t.corners[y * t.width + x];
+      out[(y - y0) * w + x - x0] = c.height - (c.layer - 2) * 128;
+    }
+    return out;
   }
 
   private buildHeightMap(): HeightMap {
@@ -1577,57 +1559,13 @@ export class TerrainRenderer {
     return { vao, count: data.length / 7 };
   }
 
-  /** Water tiles: position, texture coordinate (one copy per tile), depth in cliff layers. */
-  private buildWater(): Mesh {
-    const t = this.terrain, gl = this.gl, out: number[] = [];
-    const surfaces = new Float32Array((t.width - 1) * (t.height - 1)).fill(NaN);
-    const dark = darkWaterCorners(t, this.edgeTiles());
-    for (let y = 0; y < t.height - 1; y++) {
-      for (let x = 0; x < t.width - 1; x++) {
-        if (this.partial?.hidden[y * (t.width - 1) + x]) continue;
-        const cs = [this.corner(x, y), this.corner(x + 1, y), this.corner(x + 1, y + 1), this.corner(x, y + 1)];
-        const tile = waterTile(cs);
-        if (!tile) continue;
-        surfaces[y * (t.width - 1) + x] = Math.max(...tile.z);
-        const v = cs.map((_, i) => {
-          const dx = i === 1 || i === 2 ? 1 : 0, dy = i >= 2 ? 1 : 0;
-          return [t.offsetX + (x + dx) * 128, t.offsetY + (y + dy) * 128, tile.z[i], dx, 1 - dy, tile.depth[i] / 128, dark[(y + dy) * t.width + x + dx]];
-        });
-        // Split from the south-east to the north-west corner, as the World Editor's water is (a lone dry corner at the
-        // north-east cuts a chamfer there, one at the north-west only fades its own half).
-        out.push(...v[0], ...v[1], ...v[3], ...v[1], ...v[2], ...v[3]);
-      }
-    }
-    const vao = gl.createVertexArray()!;
-    gl.bindVertexArray(vao);
-    const vb = this.buf(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.STATIC_DRAW);
-    const attr = (name: string, size: number, offset: number) => {
-      const loc = gl.getAttribLocation(this.waterProg, name);
-      if (loc < 0) return;
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 28, offset * 4);
-    };
-    attr("aPos", 3, 0); attr("aUv", 2, 3); attr("aDepth", 1, 5); attr("aDark", 1, 6);
-    gl.bindVertexArray(null);
-    this.wet = wetLevels(t.width - 1, t.height - 1, (x, y) => {
-      const s = surfaces[y * (t.width - 1) + x];
-      return Number.isNaN(s) ? null : s;
-    });
-    return { vao, count: out.length / 7 };
-  }
-
-  /** Per tile, the highest water surface near it (wetLevels), made with the water. */
-  private wet: Float32Array = new Float32Array(0);
-
   /** Whether a placed model stands in the water near it, so that parts of it may show through: its origin (where it's
    *  drawn: a swimming unit's or a ship's on the surface, a unit wading through a ford on the bed) at most a little
    *  above the surface. Trees and buildings on the shore stand above it; flying units fly above it. */
   private underWater(world: Mat4): boolean {
     const t = this.terrain, tx = Math.floor((world[12] - t.offsetX) / 128), ty = Math.floor((world[13] - t.offsetY) / 128);
     if (tx < 0 || ty < 0 || tx >= t.width - 1 || ty >= t.height - 1) return false;
-    return world[14] < this.wet[ty * (t.width - 1) + tx] + WET_MARGIN;
+    return world[14] < this.meshes.wet[ty * (t.width - 1) + tx] + WET_MARGIN;
   }
 
   /** Building ground marks: squares (half-size `scale`) draped over the ground in 32-unit
@@ -1898,8 +1836,7 @@ export class TerrainRenderer {
     if (JSON.stringify(next) === JSON.stringify(this.complements)) return false;
     this.complements = next;
     this.refreshBorder();
-    this.freeVao(this.water.vao);
-    this.water = this.buildWater();
+    this.uploadMeshes({ ground: [], water: this.meshes.rebuildWater(this.meshInputs()) });
     return true;
   }
 
@@ -1991,22 +1928,31 @@ export class TerrainRenderer {
     this.gl.deleteVertexArray(vao);
   }
 
-  /** Corner positions for the overlay meshes, a little above the ground. */
+  /** Corner positions for the overlay meshes, a little above the ground: made once, then kept up to date by
+   *  terrainChanged (placeOverlayCorners). */
   private overlayPositions(): Float32Array {
     const t = this.terrain;
-    const pos = new Float32Array(t.width * t.height * 3);
-    for (let y = 0; y < t.height; y++) for (let x = 0; x < t.width; x++) {
+    if (this.overlayPos) return this.overlayPos;
+    const pos = this.overlayPos = new Float32Array(t.width * t.height * 3);
+    this.placeOverlayCorners(pos, 0, 0, t.width - 1, t.height - 1);
+    return pos;
+  }
+  private overlayPos: Float32Array | null = null;
+
+  /** Puts the overlay positions of the corners x0..x1, y0..y1 where the ground is now. */
+  private placeOverlayCorners(pos: Float32Array, x0: number, y0: number, x1: number, y1: number) {
+    const t = this.terrain;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const o = (y * t.width + x) * 3;
       pos[o] = t.offsetX + x * 128; pos[o + 1] = t.offsetY + y * 128; pos[o + 2] = this.corner(x, y).height + rampLift(t, x, y) + 2;
     }
-    return pos;
   }
 
-  /** The ground changed height: the same mesh, new positions. */
-  private reshapeOverlay(pos: WebGLBuffer) {
+  /** The ground changed height: the same mesh, new positions (`data` from byte `offset` on). */
+  private reshapeOverlay(pos: WebGLBuffer, offset: number, data: Float32Array) {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, pos);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.overlayPositions());
+    gl.bufferSubData(gl.ARRAY_BUFFER, offset, data);
   }
 
   /** Ground-hugging tile quads for the overlay (positions only). */
@@ -2669,12 +2615,18 @@ export class TerrainRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.bindVertexArray(this.ground);
+    // By texture, then by chunk (uploadMeshes): a texture is bound once.
+    const extended = gl.getUniformLocation(this.groundProg, "uExtended");
+    let bound = -1;
     for (const r of textured ? this.ranges : []) {
-      const t = this.textures[r.texture];
-      gl.bindTexture(gl.TEXTURE_2D, t?.tex ?? this.placeholder);
-      gl.uniform1f(gl.getUniformLocation(this.groundProg, "uExtended"), t?.extended ? 1 : 0);
-      gl.drawElements(gl.TRIANGLES, r.count, gl.UNSIGNED_INT, r.offset * 4);
+      if (r.texture !== bound) {
+        bound = r.texture;
+        const t = this.textures[r.texture];
+        gl.bindTexture(gl.TEXTURE_2D, t?.tex ?? this.placeholder);
+        gl.uniform1f(extended, t?.extended ? 1 : 0);
+      }
+      gl.bindVertexArray(r.vao);
+      gl.drawElements(gl.TRIANGLES, r.count, gl.UNSIGNED_SHORT, r.offset);
     }
 
     // What lies on the ground goes with it when the terrain is hidden.
@@ -2899,8 +2851,10 @@ export class TerrainRenderer {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
       gl.disable(gl.CULL_FACE);
-      gl.bindVertexArray(this.water.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, this.water.count);
+      for (const m of this.water.chunks) {
+        gl.bindVertexArray(m.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, m.count);
+      }
       gl.depthMask(true);
       gl.enable(gl.BLEND);
       // The rings below use the colour program (its view matrix is still set).
