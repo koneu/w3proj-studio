@@ -9,21 +9,105 @@ use std::time::SystemTime;
 use crate::proton;
 use crate::{toolrun, CmdResult};
 
-/// Resolves a relative `exe` against `cwd` when it exists there, or against the process's cwd when it carries path
-/// separators; bare program names (`"git"`) stay as given so `Command` searches `PATH`.
-fn resolve_exe(exe: &str, cwd: &Path) -> PathBuf {
+/// A relative `exe` with path separators against the process's cwd (as the caller checked it); never against the
+/// folder the tool runs in, which is a project's and may hold a program of the same name. Bare names stay as given.
+fn resolve_exe(exe: &str) -> PathBuf {
     let p = Path::new(exe);
     if p.is_absolute() {
         return p.to_path_buf();
-    }
-    let in_cwd = cwd.join(p);
-    if in_cwd.exists() {
-        return std::path::absolute(&in_cwd).unwrap_or(in_cwd);
     }
     if exe.contains('/') || exe.contains('\\') {
         return std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     }
     p.to_path_buf()
+}
+
+// ---------------------------------------------------------------- git
+
+/// git's subcommands Studio runs through `tool_run` (Source Control: app/src/builtin/source-control). Nothing else is
+/// started as git.
+pub const GIT_SUBCOMMANDS: &[&str] = &[
+    "add", "branch", "checkout", "commit", "diff", "for-each-ref", "init", "log", "ls-files", "merge", "pull", "push", "remote", "reset",
+    "restore", "rev-list", "rev-parse", "revert", "rm", "show", "switch",
+];
+
+/// Options that make git start another program or write a file Studio didn't name, refused anywhere before `--` or
+/// `--end-of-options` (a commit message is a value: `-m` takes the next argument whatever it says, so it's skipped).
+const GIT_REFUSED: &[&str] = &[
+    "--upload-pack", "--receive-pack", "--exec", "--output", "--ext-diff", "--textconv", "--template", "--config", "--config-env",
+    "--exec-path", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--recurse-submodules",
+];
+
+/// What git always runs with: nothing a repository's own config names is started on a status or a commit (a
+/// downloaded `.git/config` can name a program as core.fsmonitor, which `git status` runs; hooks run on commit and
+/// merge), and no `ext::` remote runs a command. A folder that can't be one stands for "no hooks". `hooks_off: false`
+/// for a lookup that runs no hook but must see the repository's own hooks folder (the merge hook's install).
+pub fn git_safety(hooks_off: bool) -> Vec<String> {
+    let no_hooks = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut settings = vec!["core.fsmonitor=false".to_string(), "protocol.ext.allow=never".to_string()];
+    if hooks_off {
+        settings.push(format!("core.hooksPath={no_hooks}"));
+    }
+    settings.into_iter().flat_map(|c| ["-c".to_string(), c]).collect()
+}
+
+/// Ok for git arguments Studio's Source Control sends: a subcommand of [`GIT_SUBCOMMANDS`] first (no option before it:
+/// `-c`, `-C`, `--exec-path`, `--config-env` … would change what git runs), none of [`GIT_REFUSED`] after it.
+pub fn check_git_args(args: &[String]) -> CmdResult<()> {
+    let Some(sub) = args.first() else { return Err("git: no subcommand".into()) };
+    if !GIT_SUBCOMMANDS.contains(&sub.as_str()) {
+        return Err(format!("git {sub}: Studio runs no such git command"));
+    }
+    let mut rest = args[1..].iter();
+    while let Some(a) = rest.next() {
+        if a == "--" || a == "--end-of-options" {
+            break;
+        }
+        // `-m <message>`: the message is git's to take, not an option.
+        if a == "-m" {
+            rest.next();
+            continue;
+        }
+        // git takes a long option by any unambiguous start of its name (`--out=` for `--output=`).
+        let name = a.split('=').next().unwrap_or_default();
+        if name.len() > 2 && name.starts_with("--") && GIT_REFUSED.iter().any(|r| r.starts_with(name)) {
+            return Err(format!("git {sub} {a}: Studio doesn't pass this option to git"));
+        }
+    }
+    Ok(())
+}
+
+/// The first `name` in the folders of `path` (the PATH variable's value) that are full paths: a relative entry (`.`,
+/// empty) would find a program in the project the command runs in.
+fn on_path(name: &str, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    std::env::split_paths(&path?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// git as found on PATH (git.exe on Windows), never in the folder it runs in.
+pub fn git_exe() -> CmdResult<PathBuf> {
+    on_path(if cfg!(windows) { "git.exe" } else { "git" }, std::env::var_os("PATH")).ok_or_else(|| "git: not found on PATH (is git installed?)".to_string())
+}
+
+/// git (from PATH) to run in `cwd` with [`git_safety`] first, no console window, and no prompt for a password.
+pub fn git_command(cwd: &Path) -> CmdResult<Command> {
+    git_command_with(cwd, true)
+}
+
+/// As [`git_command`], with the repository's own hooks folder in effect (`git_safety(false)`): for `rev-parse` lookups
+/// only, which run no hook (Studio's merge hook finds where to install itself).
+pub fn git_lookup_command(cwd: &Path) -> CmdResult<Command> {
+    git_command_with(cwd, false)
+}
+
+fn git_command_with(cwd: &Path, hooks_off: bool) -> CmdResult<Command> {
+    let mut cmd = Command::new(git_exe()?);
+    cmd.args(git_safety(hooks_off)).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    Ok(cmd)
 }
 
 /// Looks up the Proton prefix for `exe` once and returns its canonicalized `compat_data` lock key (so symlinks like
@@ -63,14 +147,21 @@ pub fn program(exe: &str, args: Vec<String>) -> CmdResult<Command> {
 /// too long without progress, or doesn't exit after writing its result (toolrun.rs). Blocks: call it off the main thread.
 pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
     let cwd_path = Path::new(cwd);
-    let resolved = resolve_exe(exe, cwd_path);
+    // git by its name: from PATH only, with Source Control's subcommands and git_safety's settings.
+    if exe == "git" {
+        check_git_args(&args)?;
+        let mut cmd = git_command(cwd_path)?;
+        cmd.args(args);
+        return toolrun::run(cmd, exe, cwd_path, None, guard);
+    }
+    let resolved = resolve_exe(exe);
     // A Windows program through Proton runs once at a time per Steam prefix on this machine (toolrun::one_at_a_time):
     // two programs in the same prefix share a wineserver and can collide (e.g. World Editor and JassHelper). Acquire the
     // lock before `end_stale_desktops` and building the command, and look up `proton_for` once.
     #[cfg(unix)]
     let (proton, _one, mut cmd) = if proton::is_windows_program(&resolved) {
         let (p, key) = proton_lock_for(&resolved)?;
-        let lock = toolrun::one_at_a_time(&key, &std::env::temp_dir().join("w3proj-studio"));
+        let lock = w3proj::studio_temp().ok().and_then(|folder| toolrun::one_at_a_time(&key, &folder));
         // Any tool's arguments: only paths here become Wine's, a Windows flag like `/c` stays (proton::wine_arg).
         let cmd = proton_command(&p, &resolved, &args, proton::wine_arg);
         (Some(p), lock, cmd)
@@ -82,17 +173,13 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
     #[cfg(not(unix))]
     let mut cmd = program(&resolved.to_string_lossy(), args)?;
     cmd.current_dir(cwd_path);
-    // No console to answer on: a remote that wants a password fails instead of hanging.
-    if exe == "git" {
-        cmd.env("GIT_TERMINAL_PROMPT", "0");
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    // A program given by its path (not one found on PATH, like git) has a folder its own programs come from.
+    // A program given by its path (not one found on PATH) has a folder its own programs come from.
     let own = resolved.is_absolute().then_some(resolved.as_path());
     let result = toolrun::run(cmd, exe, cwd_path, own, guard);
     // Whether it ended by itself, by its guard, or with an error: a Wine server with nothing but its own services
@@ -107,9 +194,121 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
 /// A new empty folder in the system's temp folder, for one tool run's input and output files.
 pub fn temp_dir() -> CmdResult<String> {
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join("w3proj-studio").join(format!("tool-{stamp}"));
+    let dir = w3proj::studio_temp().map_err(|e| e.to_string())?.join(format!("tool-{stamp}"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod git_tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn git_runs_only_source_controls_subcommands_without_options_that_start_programs() {
+        assert!(check_git_args(&args(&["status"])).is_err(), "not a command Studio sends");
+        assert!(check_git_args(&args(&["log", "--format=%H", "--", "."])).is_ok());
+        assert!(check_git_args(&args(&["commit", "-m", "--output=just a message"])).is_ok(), "a message is a value");
+        assert!(check_git_args(&args(&["merge", "--no-edit", "--end-of-options", "--upload-pack=x"])).is_ok(), "a ref after the options");
+        for bad in [
+            &["-c", "core.sshCommand=touch /tmp/x", "clone", "a"][..],
+            &["-c", "protocol.ext.allow=always", "push"],
+            &["--exec-path=/tmp", "log"],
+            &["--config-env=core.pager=X", "log"],
+            &["-C", "/", "log"],
+            &["clone", "ext::sh -c touch% /tmp/x"],
+            &["pull", "--upload-pack=touch /tmp/x"],
+            &["push", "--receive-pack", "touch /tmp/x"],
+            &["log", "--output=/home/u/.bashrc"],
+            &["log", "--out=/home/u/.bashrc"],
+            &["diff", "--ext-diff"],
+            &["init", "--template=/tmp/hooks"],
+            &[],
+        ] {
+            assert!(check_git_args(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn git_is_found_only_in_full_path_folders() {
+        let dir = std::env::temp_dir().join(format!("w3proj-git-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tool"), "").unwrap();
+        let list = |ds: &[PathBuf]| Some(std::env::join_paths(ds).unwrap());
+        assert_eq!(on_path("tool", list(std::slice::from_ref(&dir))), Some(dir.join("tool")));
+        assert_eq!(on_path("tool", list(&[PathBuf::from("."), PathBuf::from("")])), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod git_run_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn has_git() -> bool {
+        git_exe().is_ok()
+    }
+
+    fn script(path: &Path, marker: &Path) {
+        std::fs::write(path, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn git(dir: &Path, a: &[&str]) {
+        let o = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(a).current_dir(dir).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("w3proj-git-run-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_git_program_in_the_project_isnt_run() {
+        if !has_git() {
+            return;
+        }
+        let dir = folder("planted");
+        let marker = dir.join("ran");
+        script(&dir.join("git"), &marker);
+        let _ = run("git", vec!["rev-parse".into(), "--show-prefix".into()], &dir.to_string_lossy(), None).unwrap();
+        assert!(!marker.exists(), "the project's own `git` was run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_repositorys_fsmonitor_and_hooks_arent_run() {
+        if !has_git() {
+            return;
+        }
+        let dir = folder("config");
+        let (monitor, hook) = (dir.join("monitor-ran"), dir.join("hook-ran"));
+        git(&dir, &["init", "-q"]);
+        script(&dir.join("monitor.sh"), &monitor);
+        script(&dir.join(".git/hooks/pre-commit"), &hook);
+        git(&dir, &["config", "core.fsmonitor", &dir.join("monitor.sh").to_string_lossy()]);
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let add = run("git", vec!["add".into(), "-A".into(), "--".into(), ".".into()], &cwd, None).unwrap();
+        assert_eq!(add.code, 0, "{}", add.stderr);
+        let mut commit = git_command(&dir).unwrap();
+        let o = commit.args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "a"]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let _ = run("git", vec!["diff".into(), "--name-only".into()], &cwd, None).unwrap();
+        assert!(!monitor.exists(), "core.fsmonitor ran");
+        assert!(!hook.exists(), "a hook ran");
+        // A lookup (the merge hook's install) sees the repository's own hooks folder.
+        let o = git_lookup_command(&dir).unwrap().args(["rev-parse", "--git-path", "hooks/post-merge"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stdout).trim().ends_with(".git/hooks/post-merge"), "{}", String::from_utf8_lossy(&o.stdout));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -120,6 +319,15 @@ mod tests {
     use std::time::Duration;
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn a_tools_temp_folder_is_in_one_only_this_user_can_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = PathBuf::from(temp_dir().unwrap());
+        let parent = dir.parent().unwrap();
+        assert_eq!(std::fs::metadata(parent).unwrap().permissions().mode() & 0o077, 0, "{}", parent.display());
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     fn steam_prefix(id: &str) -> (PathBuf, PathBuf) {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -184,14 +392,9 @@ mod tests {
         assert_eq!(toolrun::lock_path(&k_sym, &locks), toolrun::lock_path(&k_we, &locks));
         let _ = std::fs::remove_file(&sym_root);
 
-        // Relative exe inside cwd or with path separators resolves to an absolute path, while bare names stay relative.
-        std::fs::create_dir_all(jh.parent().unwrap()).unwrap();
-        std::fs::write(&jh, "").unwrap();
-        let rel_jh = resolve_exe("drive_c/Program Files (x86)/Warcraft III/JassHelper/jasshelper.exe", &pfx1);
-        assert!(rel_jh.is_absolute());
-        assert_eq!(proton_lock_for(&rel_jh).unwrap().1, k_we);
-        assert!(resolve_exe("sub/missing.exe", &pfx1).is_absolute());
-        assert_eq!(resolve_exe("git", &pfx1), Path::new("git"));
+        // A relative exe with path separators resolves to an absolute path, while bare names stay relative.
+        assert!(resolve_exe("sub/missing.exe").is_absolute());
+        assert_eq!(resolve_exe("git"), Path::new("git"));
 
         // Outside any Steam prefix: proton_lock_for returns Err.
         assert!(proton_lock_for(Path::new("/outside/prefix/a.exe")).is_err());

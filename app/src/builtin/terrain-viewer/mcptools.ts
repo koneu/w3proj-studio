@@ -29,7 +29,7 @@ import { placedText, splitOwners } from "../../lib/terrain/owner";
 import { savedUnitsLayout } from "../../lib/terrain/tftflag";
 import { doodadLightsOf, settlePlacedEdit, startsAddedText, startsNotOpenText, storedFlags, type ModelOf, type SaveRulesIo } from "./placedsave";
 import { meleeFiles, savedMelee, startSurroundings } from "../../lib/terrain/meleesave";
-import { jsonPathOf, mapStrings, readMapDoc, readMapDocStrict, requireProject, terrainFacts } from "../../lib/formats/mapdoc";
+import { jsonPathOf, mapStrings, projectOpening, readMapDoc, readMapDocStrict, requireProject, terrainFacts } from "../../lib/formats/mapdoc";
 import { beyondPlayable, inArea, isBackdrop, isKeptClear, playableArea, readArea, type Area, type KeepClear } from "../../lib/terrain/area";
 import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, nearestObject, type Grid } from "./pathcheck";
 import { CAMP_SIGHT, campsOf } from "./meleecheck";
@@ -46,7 +46,7 @@ import { OUTSIDE_PLAYABLE } from "./selectionkeys";
 import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
 import { removeFilterOf, removeIds, reservedWarning, reservedWarnings, selectRemovals, splitWater, thinSpots, thinningOf, twinKeep } from "./aiedits";
-import { checkWaterArgs, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape } from "./aitools";
+import { checkWaterArgs, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape, pointsOf } from "./aitools";
 import type { McpToolHandler } from "../../extensions/api";
 import { isTerrainText, w3eFromText, w3eToText } from "../../lib/terrain/w3etext";
 import { NO_WALK, NO_BUILD } from "../../lib/terrain/pathing";
@@ -153,7 +153,9 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
    *  one again when Studio can tell the editor's save would make it one. The map
    *  script's run after the save would do it too, but a moment later and lost when the project closes first. */
   const editPlaced = async (title: string, key: "doodads" | "units", change: (f: PlacedFile) => void | Promise<void>) => {
-    const { root } = requireProject(w3);
+    const project = requireProject(w3), { root } = project;
+    // What's worked out from here on is this project's: the edit writes nothing once another is open.
+    const startedIn = projectOpening(project);
     // Every object tool comes through here (remove_objects without liveEditor too).
     refuseLostView(projectTerrain(w3));
     // A project whose map info can't be read is read-only, as its terrain editor (infoLockText).
@@ -219,13 +221,15 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       // Doodads that can't be read: no rebuild, as it couldn't tell the shadows' change.
       const doodads = await loadPlacedFile(w3, "war3map.doo", "doodads").then((f) => f?.list ?? [], () => null);
       if (doodads) rebuildSoon(() => ({ doodads }));
-    });
+    }, startedIn);
   };
 
   /** One edit of the ground, as the terrain editor would make it: objects follow, derived files
    *  are rebuilt. `change` works on the terrain as it's saved, and gives the corners it changed. */
   const editGround = async (title: string, change: (t: Terrain) => number[], cliffs = false) => {
-    const { root } = requireProject(w3);
+    const project = requireProject(w3), { root } = project;
+    // The live editor and the ground lists below are this project's: the edit writes nothing once another is open.
+    const startedIn = projectOpening(project);
     const path = projectTerrain(w3);
     if (!path) throw new Error("This project has no war3map.w3e.");
     if (!isTerrainText(path)) throw new Error("This project keeps its terrain raw, so it can't be edited here.");
@@ -286,7 +290,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     }, async (undoing) => {
       const from = undoing ? states.after : states.before;
       if (from) rebuildSoon(() => from);
-    });
+    }, startedIn);
     // Pathing, shadows and the minimap follow a moment after the last edit.
     return { changed, corners, objectsMoved: moved, ...(specialsRemoved ? { specialsRemoved } : {}) };
   };
@@ -624,7 +628,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       return pathReport(walkSource(handle), start, goal, size, movement ?? "walk");
     }),
     w3.mcp.registerTool("check_route", async ({ points, unitSize, corridorWidth }) => {
-      if (!Array.isArray(points) || points.length < 2 || !points.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "number"))) throw new Error("points must be at least two [x, y].");
+      pointsOf(points);
       await refusePartial("check_route");
       const { handle } = await liveEditor("read");
       const size = typeof unitSize === "number" && unitSize >= 0 ? unitSize : DEFAULT_UNIT_SIZE, wide = typeof corridorWidth === "number" && corridorWidth > 0 ? corridorWidth : 400;
@@ -839,7 +843,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     w3.mcp.registerTool("paint_path", async (args) => {
       const { tile, points, width, edge, flatten } = args;
       if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Ldrt. terrain_info lists them.");
-      if (!Array.isArray(points) || points.length < 2 || !points.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "number"))) throw new Error("points must be at least two [x, y].");
+      pointsOf(points);
       const known = (await (await liveEditor()).handle.tilesets()).flatMap((s) => s.tiles);
       if (!known.includes(tile)) throw new Error(`"${tile}" isn't one of the game's ground tiles. terrain_info lists them.`);
       const across = givenNumber("width", width, { min: 0, max: Infinity, above: true, fallback: 256 });
@@ -1234,7 +1238,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         // doesn't fit at a spot is left out there.
         const smallest = Math.min(...sizes.map((fp) => (fp ? Math.max(fp.width, fp.height) * 32 : 128)));
         const spacing = Math.max(64, smallest) / Math.sqrt(density);
-        for (const asked of scatterSpots(area, spacing, free || args.shape === "box" ? "box" : "ellipse", random)) {
+        for (const asked of scatterSpots(area, spacing, free || args.shape === "box" ? "box" : "ellipse", random, wholeMap(handle))) {
           if (free && !inFreeShape(free, asked.x, asked.y)) continue;
           if ([...counts.values()].reduce((a, b) => a + b, 0) >= limit) { capped = true; break; }
           if (isKeptClear(asked.x, asked.y, keep)) { keptClear++; continue; }

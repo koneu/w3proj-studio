@@ -146,6 +146,8 @@ test("requests from the bridge always get an answer", async () => {
   assert.equal((await ask({ id: 3, method: "w3/revision" })).result.revision, t.revision());
   assert.equal((await ask({ id: 4, method: "nope" })).error.code, -32601);
   assert.equal((await ask("{broken")).error.code, -32700);
+  // JSON that isn't a request object is an invalid request, answered, not a throw.
+  for (const odd of ["null", "123", "\"text\"", "[]"]) assert.equal((await ask(odd)).error.code, -32600, odd);
 });
 
 test("paths stay in the project", () => {

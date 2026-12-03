@@ -267,9 +267,7 @@ impl Output {
     fn new() -> std::io::Result<Output> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir()
-            .join("w3proj-studio")
-            .join(format!("run-{}-{}-{stamp}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let dir = w3proj::studio_temp()?.join(format!("run-{}-{}-{stamp}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir)?;
         Ok(Output { stdout: dir.join("stdout.txt"), stderr: dir.join("stderr.txt"), dir })
     }
@@ -294,6 +292,14 @@ impl Drop for Output {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_runs_output_is_in_a_folder_only_this_user_can_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let out = Output::new().unwrap();
+        let parent = out.dir.parent().unwrap();
+        assert_eq!(std::fs::metadata(parent).unwrap().permissions().mode() & 0o077, 0, "{}", parent.display());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("w3proj-toolrun-{}-{name}", std::process::id()));

@@ -31,11 +31,11 @@
 
 import { spawn, spawnSync as spawnSyncRaw } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, Socket } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { inflateSync } from "node:zlib";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, Hands, problems, sleep, traceSlow, until } from "./cdp.mjs";
 
@@ -4152,8 +4152,9 @@ async function objectListSuffix(page, found) {
 }
 
 /** codec_write, codec_canonicalize, objects_canonicalize and project_create run off the main thread, one at a time in the
- *  order they come (lib.rs `IN_ORDER`): while a big canonical text is made, a main-thread command (fs_stat) answers at
- *  once (on the main thread it waited for the text: 1902 of 1979 ms), and of two raw writes of one file (straight to
+ *  order they come (lib.rs `IN_ORDER`): while a big canonical text is made, a main-thread command (audio_muted; fs_stat
+ *  was one until it moved to `IN_ORDER` too) answers at once (on the main thread it waited for the text: 1902 of
+ *  1979 ms), and of two raw writes of one file (straight to
  *  Tauri, past the page's write queue), a slow one and a quick one, the one asked for last is what the disk keeps.
  *  Not checked: which of two answers the page gets first. A big answer takes long to reach it, so a small one asked for
  *  later can come first, on the main thread too (measured on dev: 1902 against 1979 ms). Controls: the big text takes
@@ -4173,7 +4174,7 @@ async function inOrderOffMain(page, found) {
     const bigText = doodads(${IN_ORDER_DOODADS});
     const t0 = now();
     const big = invoke("codec_canonicalize", { root, path, text: bigText }).then(() => now());
-    const stat = invoke("fs_stat", { path: root }).then(() => now());
+    const stat = invoke("audio_muted").then(() => now());
     const [bigAt, statAt] = await Promise.all([big, stat]);
     const first = invoke("codec_write", { root, path: "map/war3map.doo", text: bigText });
     const last = invoke("codec_write", { root, path: "map/war3map.doo", text: doodads(2) });
@@ -4181,11 +4182,65 @@ async function inOrderOffMain(page, found) {
     return { big: bigAt - t0, stat: statAt - t0, firstSize: a.size, lastSize: b.size };
   })()`);
   if (r.big < 300) return fail(`the big canonical text took ${Math.round(r.big)} ms: too quick to tell (control)`);
-  if (r.stat >= r.big / 2) fail(`fs_stat answered at ${Math.round(r.stat)} ms, the big canonical text at ${Math.round(r.big)} ms: the main thread was held`);
+  if (r.stat >= r.big / 2) fail(`audio_muted answered at ${Math.round(r.stat)} ms, the big canonical text at ${Math.round(r.big)} ms: the main thread was held`);
   if (r.firstSize === r.lastSize) fail(`both writes are ${r.firstSize} bytes: their order can't be told (control)`);
   const disk = statSync(join(root, "map", "war3map.doo")).size;
   if (disk !== r.lastSize) fail(`the disk has ${disk} bytes, the write asked for last ${r.lastSize}, the first ${r.firstSize}`);
-  console.log(`in order off main: big canonical text ${Math.round(r.big)} ms, fs_stat ${Math.round(r.stat)} ms`);
+  console.log(`in order off main: big canonical text ${Math.round(r.big)} ms, audio_muted ${Math.round(r.stat)} ms`);
+  rmSync(root, { recursive: true, force: true });
+}
+
+/** The file commands run off the main thread too (lib.rs `IN_ORDER`): while fs_stat_hashed hashes a big file, or
+ *  project_files walks a big tree, a command that stays on the main thread (audio_muted) answers at once; on the main
+ *  thread it waited for them. And they keep the order they come in, as on the main thread: a raw write that isn't waited
+ *  for, then fs_stat_hashed and fs_read_text of the same file, see the written bytes; of a big write and a small one of
+ *  one file, the disk keeps the one asked for last. Controls: the hash takes long enough to tell, the writes differ. */
+const OFF_MAIN_HASHED_MB = 128;
+async function fileCommandsOffMain(page, found) {
+  const fail = (what) => found.push(`file commands off main: ${what}`);
+  const root = join(work, "file-commands-off-main");
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(join(root, "map"), { recursive: true });
+  const big = join(root, "big.bin");
+  // Sparse: nothing on the disk, all of it read and hashed.
+  writeFileSync(big, "");
+  truncateSync(big, OFF_MAIN_HASHED_MB * 1024 * 1024);
+  for (let d = 0; d < 200; d++) {
+    const dir = join(root, "map", `d${d}`);
+    mkdirSync(dir);
+    for (let f = 0; f < 50; f++) writeFileSync(join(dir, `f${f}.txt`), "x");
+  }
+  const r = await page.evaluate(`(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke, now = () => performance.now();
+    const probe = async (cmd, args) => {
+      const t0 = now();
+      const heavy = invoke(cmd, args).then(() => now() - t0);
+      const quick = invoke("audio_muted").then(() => now() - t0);
+      const [h, q] = await Promise.all([heavy, quick]);
+      return { heavy: h, quick: q };
+    };
+    const hashed = await probe("fs_stat_hashed", { path: ${lit(big)} });
+    const files = await probe("project_files", { root: ${lit(root)} });
+    // In order: the write isn't waited for before the reads are asked for.
+    const file = ${lit(join(root, "map", "order.txt"))};
+    const wrote = invoke("fs_write_text", { path: file, text: "written first" });
+    const [stamp, text] = await Promise.all([invoke("fs_stat_hashed", { path: file }), invoke("fs_read_text", { path: file }), wrote]);
+    const longText = "y".repeat(20000000);
+    const first = invoke("fs_write_text", { path: file, text: longText });
+    const last = invoke("fs_write_text", { path: file, text: "small" });
+    const [a, b] = await Promise.all([first, last]);
+    return { hashed, files, statSize: stamp?.size ?? null, text, firstSize: a.size, lastSize: b.size };
+  })()`);
+  const ms = (x) => Math.round(x);
+  if (r.hashed.heavy < 300) fail(`hashing ${OFF_MAIN_HASHED_MB} MB took ${ms(r.hashed.heavy)} ms: too quick to tell (control)`);
+  else if (r.hashed.quick >= r.hashed.heavy / 2) fail(`audio_muted answered at ${ms(r.hashed.quick)} ms, fs_stat_hashed at ${ms(r.hashed.heavy)} ms: the main thread was held`);
+  // The walk is quick on a fast disk: held to the rule only when it takes long enough to tell.
+  if (r.files.heavy >= 300 && r.files.quick >= r.files.heavy / 2) fail(`audio_muted answered at ${ms(r.files.quick)} ms, project_files at ${ms(r.files.heavy)} ms: the main thread was held`);
+  if (r.text !== "written first" || r.statSize !== "written first".length) fail(`after a write not waited for, fs_read_text read ${lit(r.text)} and fs_stat_hashed saw ${r.statSize} bytes`);
+  if (r.firstSize === r.lastSize) fail(`both writes are ${r.firstSize} bytes: their order can't be told (control)`);
+  const disk = statSync(join(root, "map", "order.txt")).size;
+  if (disk !== r.lastSize) fail(`the disk has ${disk} bytes, the write asked for last ${r.lastSize}, the first ${r.firstSize}`);
+  console.log(`file commands off main: fs_stat_hashed ${ms(r.hashed.heavy)} ms (audio_muted ${ms(r.hashed.quick)} ms), project_files ${ms(r.files.heavy)} ms (audio_muted ${ms(r.files.quick)} ms)`);
   rmSync(root, { recursive: true, force: true });
 }
 
@@ -8241,6 +8296,87 @@ async function mcpLimits(page, found) {
   }
 }
 
+/** An AI edit under way when the user opens another project writes nothing into it (mcp-server/edits.ts EditIO.opening):
+ *  edit_text_file's read of its file is held, the other project opened, the read let go. The edit is refused, both
+ *  projects' files are as they were, and the new project's edit list is empty. The control: the same held edit with no
+ *  switch lands. */
+async function mcpEditSwitch(page, found) {
+  const fail = (what) => found.push(`mcp edit switch: ${what}`);
+  const tool = mcpTool(page);
+  const folder = join(work, "mcp-switch");
+  rmSync(folder, { recursive: true, force: true }); // a killed run left it, and new_map refuses an existing folder
+  mkdirSync(folder, { recursive: true });
+  try {
+    await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+    const roots = [];
+    for (const name of ["SwitchOne", "SwitchTwo"]) {
+      await tool("new_map", { name, width: 32, height: 32, folder });
+      await until(`${name} open`, () => page.evaluate(`(() => { const root = w3.workspace.project()?.root; return !!root && !${lit(roots)}.includes(root) && w3.editors.activePath() === "map/war3map.w3e.txt"; })()`), 20000);
+      await settled(page);
+      roots.push(await page.evaluate(`w3.workspace.project()?.root`));
+    }
+    const note = (i) => join(roots[i], "map", "notes.txt");
+    const notes = () => [0, 1].map((i) => readFileSync(note(i), "utf8"));
+    for (const i of [0, 1]) writeFileSync(note(i), `project ${i + 1}: alpha, one\n`);
+    const open = (root) => page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(root)}); })()`);
+    await open(roots[0]);
+    await settled(page);
+    // The edit's read of notes.txt waits until the check lets it go.
+    await page.evaluate(`(() => {
+      const space = w3Workbench.workspace, read = (space.__readText ??= space.readText);
+      const g = window.__readGate = { held: 0, hold: null, release: null };
+      space.readText = async function (p) {
+        if (String(p).split(String.fromCharCode(92)).join("/") === "map/notes.txt" && g.hold) { g.held++; await g.hold; }
+        return read.call(this, p);
+      };
+    })()`);
+    const hold = () => page.evaluate(`(() => { const g = window.__readGate; g.held = 0; g.hold = new Promise((r) => { g.release = r; }); })()`);
+    const release = () => page.evaluate(`(() => { const g = window.__readGate; g.release?.(); g.hold = null; })()`);
+    const held = () => until("the edit's read held", () => page.evaluate(`window.__readGate.held > 0`), 10000);
+    /** edit_text_file started, not waited for: `answer` gives its reply text, and whether it was refused. */
+    const start = async (find, replace) => {
+      const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "edit_text_file", arguments: { path: "map/notes.txt", find, replace } } });
+      await page.evaluate(`void (window.__switchEdit = w3.mcp.handle(${lit(message)}))`);
+      return async () => {
+        const reply = JSON.parse(await page.evaluate(`window.__switchEdit`));
+        return { text: reply.result?.content?.[0]?.text ?? reply.error?.message ?? "", refused: !!(reply.error || reply.result?.isError) };
+      };
+    };
+
+    // Control: held and let go with no switch, the edit lands.
+    await hold();
+    const control = await start("alpha", "beta");
+    await held();
+    await release();
+    const landed = await control();
+    await settled(page);
+    if (landed.refused || notes()[0] !== "project 1: beta, one\n") fail(`the held edit with no switch (control): ${landed.text}, notes.txt says ${lit(notes()[0])}`);
+
+    // Held, the other project opened, let go: refused, nothing written into either.
+    await hold();
+    const switched = await start("one", "three");
+    await held();
+    await open(roots[1]);
+    await release();
+    const answer = await switched();
+    await settled(page);
+    if (!answer.refused || !/another project was opened while it was under way, so nothing was written into the project open now/.test(answer.text)) fail(`the edit across the switch wasn't refused: ${answer.text}`);
+    const [one, two] = notes();
+    if (two !== "project 2: alpha, one\n") fail(`the edit started in the first project wrote into the second: ${lit(two)}`);
+    if (one !== "project 1: beta, one\n") fail(`the refused edit changed its own project: ${lit(one)}`);
+    const listed = JSON.parse(await tool("list_edits"));
+    if (listed.length) fail(`the new project's edit list has ${lit(listed)}`);
+    const undo = await tool("undo_last_edit");
+    if (undo !== "There's no AI edit to undo.") fail(`undo_last_edit in the new project: ${undo}`);
+    if (notes()[1] !== "project 2: alpha, one\n") fail("undo_last_edit in the new project changed its notes.txt");
+  } catch (e) {
+    fail(e.message);
+  } finally {
+    await page.evaluate(`(() => { const space = w3Workbench.workspace; window.__readGate?.release?.(); if (space.__readText) { space.readText = space.__readText; delete space.__readText; } delete window.__readGate; })()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** A question a check left on screen (a toast asking something, which stays until answered) would cover the next
  *  checks' clicks. Each check of the full run is followed by this: it closes such questions, as dismissing them by ×
  *  would, and fails the run naming the check, so the one that left it answers it itself. */
@@ -10378,6 +10514,36 @@ async function fileScope(page, found) {
     refused("codec_decode of a full path outside", await call("codec_decode", { root, path: join(outside, "map", "war3map.wpm") }));
     refused("codec_write with the outside folder as root", await call("codec_write", { root: outside, path: "map/war3map.wpm", text: "{}" }));
     refused("project_create over a folder with files", await call("project_create", { dir: outside, name: "x", flags: 0, maxPlayers: 1 }));
+    // Nor in a new folder nothing let in (a project "made" in ~/.ssh would let the page write there).
+    refused("project_create in a new folder outside", await call("project_create", { dir: join(outside, "fresh"), name: "x", flags: 0, maxPlayers: 1 }));
+    refused("project_unpack into a new folder outside", await call("project_unpack", { map: join(root, "map.w3x"), dir: join(outside, "fresh2"), allowIncomplete: true }));
+    // The other commands that take a path (scoped.rs's list): a root, an output or a map outside is refused too.
+    refused("project_files of a folder outside", await call("project_files", { root: outside }));
+    refused("project_pack to an output outside", await call("project_pack", { root, output: join(outside, "packed.w3x") }));
+    refused("triggers_read of a folder outside", await call("triggers_read", { root: outside }));
+    refused("terrain_check of a folder outside", await call("terrain_check", { root: outside }));
+    refused("format_customize into a folder outside", await call("format_customize", { root: outside, name: "w3i" }));
+    refused("fs_stat_hashed of a file outside", await call("fs_stat_hashed", { path: secret }));
+    refused("git_show of a folder outside", await call("git_show", { root: outside, path: "secret.txt" }));
+    refused("reveal_in_explorer of a file outside", await call("reveal_in_explorer", { path: secret }));
+    refused("terrain_convert_on_open of a folder outside that is no project", await call("terrain_convert_on_open", { path: outside }));
+    refused("tool_run in a folder outside", await call("tool_run", { exe: "git", args: ["log"], cwd: outside }));
+    // The user's settings.json and the trust answers (in the settings folder, which is in the scope) are read but never
+    // written as files: settings go through settings_write (control: a change of a plain setting lands).
+    const paths = await page.evaluate(`w3.backend.invoke("app_paths")`);
+    const trustFile = join(paths.config_dir, "trusted-folders.json");
+    const settingsBefore = readDiskFile(paths.settings, "utf8"), trustBefore = existsSync(trustFile) ? readDiskFile(trustFile, "utf8") : null;
+    const notAFile = (what, said) => { if (!/only through Studio's settings/.test(said)) fail(`${what}: not refused (${said.slice(0, 160)})`); };
+    notAFile("fs_write_text of settings.json", await call("fs_write_text", { path: paths.settings, text: "{}" }));
+    notAFile("fs_write_text of trusted-folders.json", await call("fs_write_text", { path: trustFile, text: "{}" }));
+    notAFile("fs_copy onto settings.json", await call("fs_copy", { from: join(root, "map", own), to: paths.settings }));
+    notAFile("fs_delete of settings.json", await call("fs_delete", { root: paths.config_dir, path: paths.settings }));
+    if (readDiskFile(paths.settings, "utf8") !== settingsBefore || (existsSync(trustFile) ? readDiskFile(trustFile, "utf8") : null) !== trustBefore) fail("a refused command changed settings.json or trusted-folders.json");
+    await page.evaluate(`w3.settings.set("smoke.fileScope", "through settings_write")`);
+    if (JSON.parse(readDiskFile(paths.settings, "utf8"))["smoke.fileScope"] !== "through settings_write") fail(`a plain setting didn't land in settings.json: ${readDiskFile(paths.settings, "utf8").slice(0, 200)}`);
+    await page.evaluate(`w3.settings.set("smoke.fileScope", undefined)`);
+    const install = await call("game_info", { install: outside });
+    if (!/isn't the game folder your settings name/.test(install)) fail(`game_info of a folder outside: not refused (${install.slice(0, 160)})`);
     // A link inside the project that leads out is outside too.
     if (process.platform !== "win32") {
       symlinkSync(outside, join(project, "out"));
@@ -10391,7 +10557,8 @@ async function fileScope(page, found) {
     await program("tool_run", { exe: notATool, args: [], cwd: join(work, "scope") }, "JassHelper");
     await program("game_test_map", { exe: notATool, map: join(root, "map.w3x") }, "game");
     if (readDiskFile(secret, "utf8") !== "secret" || existsSync(join(outside, "new.txt")) || existsSync(join(outside, "copied")) || existsSync(join(outside, "made"))
-      || existsSync(join(outside, "moved.txt")) || existsSync(join(outside, "w3proj.toml")) || existsSync(join(project, "stolen.txt"))) fail("a refused command changed a file");
+      || existsSync(join(outside, "moved.txt")) || existsSync(join(outside, "w3proj.toml")) || existsSync(join(project, "stolen.txt"))
+      || existsSync(join(outside, "fresh")) || existsSync(join(outside, "fresh2")) || existsSync(join(outside, "packed.w3x")) || existsSync(join(outside, ".w3proj"))) fail("a refused command changed a file");
   } catch (e) {
     fail(e.message ?? String(e));
   } finally {
@@ -23689,7 +23856,12 @@ async function run() {
   // AI client setup (mcp_client_setup) writes into other programs' settings: the debug app is pointed at a stand-in home.
   // W3PROJ_SCOPE_EXTRA (test builds only): the checks hand the app files of the run's folder without a dialog, which
   // the file commands take only from folders the backend let in (src-tauri/src/scope.rs).
-  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, W3PROJ_SCOPE_EXTRA: work, ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
+  // W3PROJ_CONFIRM (test builds only): the backend's own questions (scoped.rs: a new program in the settings, trusting a
+  // folder) are answered yes, as no one is there to click them.
+  // The map corpus (W3PROJ_CORPUS, else smoketest_maps of the main checkout) too: realMapSave, importListCleanup and
+  // others open its maps by their full path. The checks only read it.
+  const corpus = process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps");
+  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, W3PROJ_SCOPE_EXTRA: [work, corpus].join(delimiter), W3PROJ_CONFIRM: "yes", ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
   // AI clients on this machine would connect to a server of this build. Automatic checkpoints come by the clock
   // (the first one at the first 20-second poll that finds a project without one): which project got one, and
   // whether a command's own checkpoint was skipped because one was being made, would depend on how fast the
@@ -23842,6 +24014,7 @@ async function run() {
         explorerRealFiles,
         extensionsLive,
         fastGameTransfer,
+        fileCommandsOffMain,
         fileScope,
         flatProjectOpens,
         floatingDoodads,
@@ -23883,6 +24056,7 @@ async function run() {
         mapPropertiesPriorities,
         mapShapeTools,
         mapSizeUi,
+        mcpEditSwitch,
         mcpGuides,
         mcpLimits,
         mcpReplaceSnap,
@@ -24172,6 +24346,7 @@ const CHECKS = [
   [heightsLimits, "height tools (heightsLimits)"],
   [pasteWaitsForSizes, "height tools (pasteWaitsForSizes)"],
   [mcpLimits, "mcp limits"],
+  [mcpEditSwitch, "mcp edit switch"],
   [flyingHeights, "flying heights"],
   [gridDefault, "grid default"],
   [specialDoodads, "special doodads"],
@@ -24358,6 +24533,7 @@ const CHECKS = [
   [textEditorTabs, "text editor Tab keys"],
   [playerSyncRefused, "player sync refused"],
   [inOrderOffMain, "in order off main"],
+  [fileCommandsOffMain, "file commands off main"],
 ];
 
 /** Which checks found problems, for W3_SMOKE_RESULT: the gate's --failed runs those again instead of the whole part.

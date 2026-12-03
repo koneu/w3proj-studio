@@ -40,7 +40,14 @@ export interface EditIO {
   /** Why the map's files can't be edited now (a map resize rewriting them, which reopens the terrain editor on its own
    *  files: an edit landing among its writes is lost or puts the old size back); null when they can. */
   busy?(): string | null;
+  /** Which project opening read and write go to now (lib/formats/mapdoc.ts projectOpening). An edit or undo is bound
+   *  to the one it started in: once another is open (a switch, or the same folder opened again) it reads and writes
+   *  nothing more, since read and write go to whatever project is open. Absent: not bound. */
+  opening?(): string | null;
 }
+
+/** An edit or undo refused because another project was opened while it was under way (EditIO.opening). */
+export class ProjectSwitchedError extends Error {}
 
 /** A file an edit may touch, normalized; throws for any other. A campaign's chapter map (`maps/<chapter>/`, a project of
  *  its own) has its map files in its own map/ folder: those count as map/ too (the pack's string rules change them);
@@ -96,19 +103,71 @@ export class EditLog {
     return this.records;
   }
 
-  /** Another project: its edits and its checkpoint are its own. */
-  reset() {
-    this.records = [];
-    this.past = [];
-    this.group = null;
-    this.checkpointed = false;
-    this.onChange();
+  /** Another project: its edits and its checkpoint are its own. In turn, so an edit still under way for the old
+   *  project lands in the old log, not in the new project's. */
+  reset(): Promise<void> {
+    return this.inTurn(async () => {
+      this.records = [];
+      this.past = [];
+      this.group = null;
+      this.checkpointed = false;
+      this.onChange();
+    });
   }
 
   private inTurn<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task, task);
     this.queue = run.catch(() => {});
     return run;
+  }
+
+  /** The project opening the edit or undo in its turn belongs to, and what it wrote there; undefined: not bound. */
+  private bound: { at: string | null; what: string; written: string[] } | undefined;
+
+  /** The opening now (EditIO.opening); undefined when the log isn't bound to one. */
+  private openingNow(): string | null | undefined {
+    return this.io.opening?.();
+  }
+
+  /** In turn, bound to project opening `at` (undefined: unbound): its reads and writes are refused once another is open. */
+  private inProject<T>(at: string | null | undefined, what: string, task: () => Promise<T>): Promise<T> {
+    return this.inTurn(async () => {
+      this.bound = at === undefined ? undefined : { at, what, written: [] };
+      try {
+        this.stillOpen();
+        return await task();
+      } finally {
+        this.bound = undefined;
+      }
+    });
+  }
+
+  /** Whether another project was opened since the edit or undo in its turn started. */
+  private switched(): boolean {
+    return this.bound !== undefined && this.openingNow() !== this.bound.at;
+  }
+
+  /** Refuses once another project is open: what's read or written would be the new project's. */
+  private stillOpen() {
+    const b = this.bound;
+    if (!b || !this.switched()) return;
+    const old = b.written.length
+      ? ` ${b.written.join(", ")} ${b.written.length === 1 ? "was" : "were"} written in the project it started in before that; the rest wasn't.`
+      : "";
+    throw new ProjectSwitchedError(`${b.what}: another project was opened while it was under way, so nothing was written into the project open now.${old}`);
+  }
+
+  /** io.read for the bound edit or undo. */
+  private read(path: string): Promise<string | null> {
+    this.stillOpen();
+    return this.io.read(path);
+  }
+
+  /** io.write for the bound edit or undo. */
+  private async write(path: string, text: string | null): Promise<void> {
+    this.stillOpen();
+    await this.io.write(path, text);
+    this.bound?.written.push(path);
   }
 
   private async refuseUnsaved() {
@@ -129,14 +188,19 @@ export class EditLog {
 
   /** Puts files back; a failure here is reported along with what caused it. */
   private async restore(files: { path: string; before: string | null }[]) {
-    for (const f of [...files].reverse()) await this.io.write(f.path, f.before);
+    for (const f of [...files].reverse()) await this.write(f.path, f.before);
   }
 
   /** The derived files' texts (null: missing); one that can't be read is left out, so it's never written back. */
   private async readDerived(paths: string[]): Promise<Map<string, string | null>> {
     const out = new Map<string, string | null>();
     for (const p of paths) {
-      try { out.set(p, await this.io.read(p)); } catch (e) { this.io.log(`${p} can't be read, so undo won't put it back: ${String(e)}`); }
+      try {
+        out.set(p, await this.read(p));
+      } catch (e) {
+        if (e instanceof ProjectSwitchedError) throw e;
+        this.io.log(`${p} can't be read, so undo won't put it back: ${String(e)}`);
+      }
     }
     return out;
   }
@@ -148,6 +212,8 @@ export class EditLog {
 
   /** A failure here doesn't take the edit back: files derived from it are only out of date. */
   private async followUp(title: string, follow: EditFollow | undefined, undoing: boolean) {
+    // Its work (rebuilding pathing and shadows, …) would be done on the project open now.
+    if (follow && this.switched()) { this.io.log(`after "${title}": another project is open, so what follows the files wasn't done`); return; }
     await follow?.(undoing).catch((e) => this.io.log(`after "${title}": ${String(e)}`));
   }
 
@@ -167,9 +233,10 @@ export class EditLog {
     });
   }
 
-  /** `change` reads what it needs and gives the new texts. False if nothing changed. */
-  edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow): Promise<boolean> {
-    return this.editRecord(title, change, follow).then((id) => id !== null);
+  /** `change` reads what it needs and gives the new texts. False if nothing changed. `startedIn`: the project opening
+   *  the edit belongs to (EditIO.opening, taken when the tool started); by default the one open now. */
+  edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow, startedIn?: string | null): Promise<boolean> {
+    return this.editRecord(title, change, follow, startedIn).then((id) => id !== null);
   }
 
   /** The id of the newest edit that can be undone (undo takes it back first), or null for none. */
@@ -178,14 +245,18 @@ export class EditLog {
   }
 
   /** Like `edit`; resolves with the edit's id (the group's, in a group), null if nothing changed. */
-  editRecord(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow): Promise<number | null> {
-    return this.inTurn(async () => {
+  editRecord(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<EditFile[]>, follow?: EditFollow, startedIn?: string | null): Promise<number | null> {
+    // Bound when it's asked for, not when its turn comes: a switch while it waits refuses it too.
+    const at = startedIn === undefined ? this.openingNow() : this.io.opening ? startedIn : undefined;
+    return this.inProject(at, `Not changed ("${title}")`, async () => {
       this.refuseBusy("Not changed");
       await this.refuseUnsaved();
-      const wanted = (await change((path) => this.io.read(loggedPath(path)))).map((f) => ({ path: loggedPath(f.path), text: f.text }));
+      // Unsaved editors of another project opened meanwhile aren't this edit's.
+      this.stillOpen();
+      const wanted = (await change((path) => this.read(loggedPath(path)))).map((f) => ({ path: loggedPath(f.path), text: f.text }));
       const files: EditRecord["files"] = [];
       for (const f of wanted) {
-        const before = await this.io.read(f.path);
+        const before = await this.read(f.path);
         if (before !== f.text) files.push({ path: f.path, before, after: f.text });
       }
       if (!files.length) return null;
@@ -194,6 +265,8 @@ export class EditLog {
       if (derivedPaths.length) await this.settle();
       const derivedBefore = await this.readDerived(derivedPaths);
       if (!this.checkpointed) {
+        // Of the project this edit belongs to, not of one opened meanwhile.
+        this.stillOpen();
         // A checkpoint is the second safety net, after undo: not reason enough to refuse.
         await this.io.checkpoint().catch((e) => this.io.log(`no checkpoint before the first AI edit: ${String(e)}`));
         this.checkpointed = true;
@@ -202,9 +275,10 @@ export class EditLog {
       this.refuseBusy("Not changed");
       const done: EditRecord["files"] = [];
       try {
-        for (const f of files) { done.push(f); await this.io.write(f.path, f.after); }
+        for (const f of files) { done.push(f); await this.write(f.path, f.after); }
       } catch (e) {
-        await this.restore(done).catch((e2) => this.io.log(`couldn't put files back: ${String(e2)}`));
+        // Another project open: putting files back would write into it (the error names what the old one got).
+        if (!(e instanceof ProjectSwitchedError)) await this.restore(done).catch((e2) => this.io.log(`couldn't put files back: ${String(e2)}`));
         throw e;
       }
       const g = this.group;
@@ -227,10 +301,14 @@ export class EditLog {
       this.io.log(`AI edit: ${title} (${files.map((f) => f.path).join(", ")})`);
       await this.followUp(title, follow, false);
       // The map script follows the save a moment later: what it is then is this edit's "after" (in a group, the first
-      // edit's "before" stays).
-      if (derivedPaths.length) {
+      // edit's "before" stays). Not once another project is open: the files read would be its own.
+      if (derivedPaths.length && !this.switched()) {
         await this.settle();
-        const after = await this.readDerived([...derivedBefore.keys()]);
+        // The edit is written all the same: its log goes with the old project.
+        const after = await this.readDerived([...derivedBefore.keys()]).catch((e) => {
+          if (e instanceof ProjectSwitchedError) return new Map<string, string | null>();
+          throw e;
+        });
         for (const [path, before] of derivedBefore) {
           if (!after.has(path)) continue;
           const now = after.get(path)!;
@@ -247,7 +325,7 @@ export class EditLog {
   /** Takes back the newest edit, unless its files changed since. Its title, or null if there's none. `only`: only
    *  that edit (EditLog.editRecord's id); null, and nothing undone, when another one is the newest now. */
   undo(only?: number): Promise<string | null> {
-    return this.inTurn(async () => {
+    return this.inProject(this.openingNow(), "Not undone", async () => {
       const last = this.records.at(-1);
       if (!last || (only !== undefined && last.id !== only)) return null;
       this.refuseBusy("Not undone");
@@ -255,7 +333,7 @@ export class EditLog {
       // Undoing closes a group: edits after this one wouldn't belong to anything.
       this.group = null;
       for (const f of last.files) {
-        if ((await this.io.read(f.path)) !== f.after) throw new Error(`Not undone: ${f.path} changed after "${last.title}".`);
+        if ((await this.read(f.path)) !== f.after) throw new Error(`Not undone: ${f.path} changed after "${last.title}".`);
       }
       // A derived file is put back only as the edit left it: one changed since (the script edited by hand, or made
       // again from a later save) is left to the work that follows the restored files.
@@ -273,12 +351,18 @@ export class EditLog {
       if (shown) shown.undone = true;
       this.io.log(`AI edit undone: ${last.title}`);
       for (const follow of [...last.follows].reverse()) await this.followUp(last.title, follow, true);
-      if (last.derived.length) {
+      if (last.derived.length && !this.switched()) {
         // The restored files' own regeneration first, then the script as it was before the edit over it (a script
         // written by hand, which no regeneration makes again), with its stamp.
         await this.settle();
-        for (const d of putBack) {
-          if ((await this.io.read(d.path).catch(() => undefined)) !== d.before) await this.io.write(d.path, d.before);
+        try {
+          for (const d of putBack) {
+            if ((await this.read(d.path).catch(() => undefined)) !== d.before) await this.write(d.path, d.before);
+          }
+        } catch (e) {
+          // The edit's own files are back; the old project's script follows them when it's opened again.
+          if (!(e instanceof ProjectSwitchedError)) throw e;
+          this.io.log(`after undoing "${last.title}": another project is open, so the map script wasn't put back`);
         }
       }
       this.onChange();

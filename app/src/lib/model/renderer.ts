@@ -14,6 +14,7 @@ import type { PopcornEffect } from "./popcorn/effect";
 import type { SceneLight } from "./dnclight";
 import { BAKED_SHADOW, BAKED_SHADOW_GLSL, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
 import { depthTexture, setSunShadow, SUN_FS, SUN_UNIT, type SunShadow } from "./sunshadow";
+import { fitCanvas } from "./canvassize";
 
 /** Shading without a scene light (model viewer): soft ambient plus a light from the front left. */
 export const DEFAULT_LIGHT: SceneLight = { dir: [0.4, -0.3, 0.85], diffuse: [0.7, 0.7, 0.7], ambient: [0.45, 0.45, 0.45] };
@@ -1748,8 +1749,7 @@ export class ModelRenderer {
   render(clock: Clock) {
     if (this.freed) return;
     const gl = this.gl;
-    const w = this.canvas.clientWidth * devicePixelRatio, h = this.canvas.clientHeight * devicePixelRatio;
-    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+    const [w, h] = fitCanvas(this.canvas, devicePixelRatio);
     gl.viewport(0, 0, w, h);
     // Multi-layer materials draw several layers at the same depth.
     gl.depthFunc(gl.LEQUAL);

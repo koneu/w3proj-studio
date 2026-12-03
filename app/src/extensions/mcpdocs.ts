@@ -4,12 +4,15 @@
 
 import type { W3Api } from "./api";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "./services";
-import { jsonPathOf, projectWithFiles } from "../lib/formats/mapdoc";
+import { jsonPathOf, projectOpening, projectWithFiles } from "../lib/formats/mapdoc";
 
 /** One edit of the map file `name` ("war3map.w3c") as its JSON. `empty`: the document of a map that has no such file
  *  yet (the edit then creates it); without it a missing file is refused. `change` works on the parsed document and
- *  throws to refuse; the file is written canonical, as the editors' saves write it. Whether anything changed. */
-export async function editMapDoc<T>(w3: W3Api, name: string, title: string, change: (doc: T) => void | Promise<void>, empty?: () => T): Promise<boolean> {
+ *  throws to refuse; the file is written canonical, as the editors' saves write it. Whether anything changed.
+ *  `startedIn`: the project opening the tool started in (projectOpening), by default the one open now; once another
+ *  is open nothing is written (McpEditsService.edit). */
+export async function editMapDoc<T>(w3: W3Api, name: string, title: string, change: (doc: T) => void | Promise<void>, empty?: () => T,
+  startedIn: string | null = projectOpening(w3.workspace.project())): Promise<boolean> {
   // From the whole file list: a file not listed yet (right after an open) isn't a missing one.
   const { root } = await projectWithFiles(w3);
   const path = jsonPathOf(w3, name);
@@ -21,7 +24,7 @@ export async function editMapDoc<T>(w3: W3Api, name: string, title: string, chan
     try { doc = text === null ? empty!() : JSON.parse(text) as T; } catch (e) { throw new Error(`${path} can't be read (${(e as Error).message}); nothing was changed.`); }
     await change(doc);
     return [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(doc) }) }];
-  });
+  }, undefined, startedIn);
 }
 
 /** A number a tool was given for `label`, or a refusal naming it. */

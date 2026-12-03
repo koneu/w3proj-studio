@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { editablePath, EditLog, loggedPath, type EditIO } from "./edits";
+import { projectOpening } from "../../lib/formats/mapdoc";
 import type { W3Api } from "../../extensions/api";
 import { checkpointIfOn, forgetCheckpointsOffWarning } from "../../lib/checkpoint";
 import { commandNotFound } from "../../lib/commanderror";
@@ -118,6 +119,22 @@ test("a checkpoint comes before the first edit only; if it fails the edit still 
   await log.edit("Other project", put("map/a", "4"));
   assert.equal(state.checkpoints, 2);
   assert.equal(log.list().length, 1);
+});
+
+test("another project while an edit is under way: the edit stays out of the new project's log and checkpoint", async () => {
+  const { log, state } = setup({ "map/a": "1" });
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const first = log.edit("Project A", async () => { await held; return [{ path: "map/a", text: "2" }]; });
+  await new Promise((r) => setTimeout(r, 0));
+  const reset = log.reset();
+  release();
+  await first;
+  await reset;
+  assert.deepEqual(log.list(), [], "project A's edit isn't undoable in project B");
+  assert.deepEqual(log.history(), []);
+  await log.edit("Project B", put("map/a", "3"));
+  assert.equal(state.checkpoints, 2, "project B's first edit gets its own checkpoint");
 });
 
 test("an edit changing nothing leaves no trace", async () => {
@@ -251,7 +268,7 @@ test("what was done stays listed after an undo, marked", async () => {
   await log.undo();
   assert.deepEqual(log.history(), [{ title: "Forest", undone: true }, { title: "One", undone: false }].map((e) => ({ id: e.title === "One" ? 1 : 2, ...e })));
   assert.equal(log.list().length, 1);
-  log.reset();
+  await log.reset();
   assert.equal(log.history().length, 0);
 });
 
@@ -391,4 +408,104 @@ test("the tools' own files outside map/ join the edit list; a client's text neve
   assert.equal(files.get(file), '[{"name":"gate"}]');
   assert.equal(await log.undo(), 'Reserve "gate"');
   assert.equal(files.has(file), false, "the list wasn't there before");
+});
+
+/** Two projects, and a workspace whose reads and writes go to whichever is open (as the app's EditIO does). `switchOn`:
+ *  the user opens the other project at that moment of the edit. */
+function twoProjects() {
+  const projects = { one: { root: "/maps/one", open: 1 }, two: { root: "/maps/two", open: 2 } };
+  const disk = { one: new Map([["map/a", "1a"], ["map/b", "1b"]]), two: new Map([["map/a", "2a"], ["map/b", "2b"]]) };
+  const state = { at: "one" as "one" | "two", switchOn: "" as string, checkpoints: [] as string[], logged: [] as string[], follows: 0 };
+  const openOther = () => { state.at = state.at === "one" ? "two" : "one"; };
+  const io: EditIO = {
+    read: async (p) => {
+      const text = disk[state.at].get(p) ?? null;
+      if (state.switchOn === `read ${p}`) openOther();
+      return text;
+    },
+    write: async (p, t) => {
+      const files = disk[state.at];
+      if (t === null) files.delete(p); else files.set(p, t);
+      if (state.switchOn === `write ${p}`) openOther();
+    },
+    unsaved: () => [],
+    checkpoint: async () => { state.checkpoints.push(state.at); if (state.switchOn === "checkpoint") openOther(); },
+    log: (l) => state.logged.push(l),
+    opening: () => projectOpening(projects[state.at]),
+  };
+  return { log: new EditLog(io), disk, state, projects, openOther };
+}
+const both = (a: string, b: string) => async () => [{ path: "map/a", text: a }, { path: "map/b", text: b }];
+/** The refusal of an edit or undo whose project was switched (edits.ts ProjectSwitchedError). */
+const SWITCHED = /another project was opened while it was under way, so nothing was written into the project open now/;
+
+test("an edit whose project is switched halfway writes nothing more, and nothing into the new project", async () => {
+  const { log, disk, state } = twoProjects();
+  state.switchOn = "write map/a";
+  await assert.rejects(log.edit("Change both", both("new a", "new b")), (e: unknown) => {
+    assert.match(String(e), SWITCHED);
+    assert.match(String(e), /map\/a was written in the project it started in before that/);
+    return true;
+  });
+  assert.deepEqual([...disk.two], [["map/a", "2a"], ["map/b", "2b"]], "the new project is unchanged: no write, no putting back");
+  assert.deepEqual([...disk.one], [["map/a", "new a"], ["map/b", "1b"]]);
+  assert.equal(log.list().length, 0, "no record");
+});
+
+test("a switch while the change is worked out, or during the checkpoint, writes nothing anywhere", async () => {
+  for (const at of ["read map/a", "checkpoint"]) {
+    const { log, disk, state } = twoProjects();
+    state.switchOn = at;
+    await assert.rejects(log.edit("Change both", both("new a", "new b")), SWITCHED, at);
+    assert.deepEqual([...disk.one], [["map/a", "1a"], ["map/b", "1b"]], at);
+    assert.deepEqual([...disk.two], [["map/a", "2a"], ["map/b", "2b"]], at);
+    assert.deepEqual(state.checkpoints, at === "checkpoint" ? ["one"] : [], `${at}: no checkpoint of the new project`);
+  }
+});
+
+test("an edit asked for before a switch and run after it (it waited its turn) is refused; one asked for after runs", async () => {
+  const { log, disk, state, openOther } = twoProjects();
+  let release = () => {};
+  const first = log.edit("Slow", async (read) => { await new Promise<void>((r) => { release = r; }); return [{ path: "map/a", text: `${await read("map/a")}!` }]; });
+  const queued = log.edit("Queued", both("q a", "q b"));
+  await new Promise((r) => setTimeout(r, 0));
+  openOther();
+  const after = log.edit("After", both("after a", "after b"));
+  release();
+  await assert.rejects(first, SWITCHED, "the slow one read in the old project and is refused");
+  await assert.rejects(queued, SWITCHED);
+  assert.equal(await after, true);
+  assert.deepEqual([...disk.one], [["map/a", "1a"], ["map/b", "1b"]]);
+  assert.deepEqual([...disk.two], [["map/a", "after a"], ["map/b", "after b"]]);
+  assert.deepEqual(state.checkpoints, ["two"]);
+});
+
+test("an edit bound to the opening a tool started in is refused once another is open, the same folder opened again too", async () => {
+  const { log, disk, projects } = twoProjects();
+  const started = projectOpening(projects.one);
+  projects.one = { root: "/maps/one", open: 3 };
+  await assert.rejects(log.edit("Stale", both("x", "y"), undefined, started), SWITCHED);
+  assert.deepEqual([...disk.one], [["map/a", "1a"], ["map/b", "1b"]]);
+  assert.notEqual(projectOpening({ root: "/maps/one", open: 1 }), projectOpening({ root: "/maps/one", open: 3 }));
+  assert.equal(projectOpening(null), null);
+});
+
+test("what follows an edit isn't done in a project opened meanwhile, and the edit stays written", async () => {
+  const { log, disk, state } = twoProjects();
+  state.switchOn = "write map/b";
+  assert.equal(await log.edit("Change both", both("new a", "new b"), async () => { state.follows++; }), true);
+  assert.equal(state.follows, 0);
+  assert.ok(state.logged.some((l) => l.includes("another project is open")), state.logged.join(" | "));
+  assert.deepEqual([...disk.one], [["map/a", "new a"], ["map/b", "new b"]]);
+  assert.deepEqual([...disk.two], [["map/a", "2a"], ["map/b", "2b"]]);
+});
+
+test("an undo whose project is switched halfway puts nothing back into the new project", async () => {
+  const { log, disk, state } = twoProjects();
+  await log.edit("Change both", both("new a", "new b"));
+  // Undo puts files back last first: b, then a.
+  state.switchOn = "write map/b";
+  await assert.rejects(log.undo(), (e: unknown) => SWITCHED.test(String(e)) && /^Error: Not undone: another project/.test(String(e)));
+  assert.deepEqual([...disk.two], [["map/a", "2a"], ["map/b", "2b"]]);
+  assert.deepEqual([...disk.one], [["map/a", "new a"], ["map/b", "1b"]]);
 });

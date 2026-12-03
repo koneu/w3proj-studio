@@ -103,8 +103,7 @@ fn start(app: AppHandle, root: &str) -> Result<RecommendedWatcher, String> {
 }
 
 /// Watches the project folder (replacing the watcher of an earlier one). Fails where the system can't: the app
-/// keeps to checking when the window gets the focus.
-#[tauri::command]
+/// keeps to checking when the window gets the focus. The page calls it through `scoped::project_watch`.
 pub fn project_watch(app: AppHandle, watch: State<ProjectWatch>, root: String) -> Result<(), String> {
     let mut slot = watch.0.lock().unwrap();
     if slot.as_ref().is_some_and(|(r, _)| *r == root) {

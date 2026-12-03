@@ -10,6 +10,7 @@ const disk = new Map<string, string>();
 const locked = new Set<string>();
 const unknown = new Set<string>();
 const writes: string[] = [];
+const commands: string[] = [];
 const g = globalThis as unknown as Record<string, unknown>;
 g.window = globalThis;
 g.__TAURI_INTERNALS__ = {
@@ -24,8 +25,15 @@ g.__TAURI_INTERNALS__ = {
         if (unknown.has(path)) throw `${path} can't be checked: Permission denied (os error 13)`;
         return disk.has(path) || locked.has(path);
       case "fs_write_text":
+        // The backend refuses the user's settings.json as a file (scope.rs check_write).
+        if (path === USER) throw `${path} is written only through Studio's settings and Workspace Trust, not as a file`;
         writes.push(path);
         disk.set(path, String(args.text));
+        return { size: String(args.text).length, modified: 1 };
+      case "settings_write":
+        commands.push(command);
+        writes.push(USER);
+        disk.set(USER, String(args.text));
         return { size: String(args.text).length, modified: 1 };
       default: throw `unexpected ${command}`;
     }
@@ -34,16 +42,33 @@ g.__TAURI_INTERNALS__ = {
 };
 
 const { SettingsService, readSettingsFile } = await import("./workspace");
+const { writeText } = await import("./backend");
 const USER = "/home/u/.config/w3proj/settings.json";
 const ROOT = "/home/u/maps/Turtle", PROJECT = `${ROOT}/.w3proj/settings.json`;
 
 const fresh = () => {
-  disk.clear(); locked.clear(); unknown.clear(); writes.length = 0;
+  disk.clear(); locked.clear(); unknown.clear(); writes.length = 0; commands.length = 0;
   const s = new SettingsService();
   const warned: string[] = [];
   s.warn = (m) => warned.push(m);
   return { s, warned };
 };
+
+test("the user's settings.json is written through settings_write (the change and its own editor), never as a file", async () => {
+  const { s } = fresh();
+  disk.set(USER, "{}\n");
+  await s.load(USER);
+  await s.set("terrain.fog", false);
+  assert.deepEqual(commands, ["settings_write"]);
+  assert.deepEqual(JSON.parse(disk.get(USER)!), { "terrain.fog": false });
+  // The file's own editor saves through the workspace's writeText: the same command.
+  await writeText(USER, `{ "terrain.fog": true }\n`);
+  assert.deepEqual(commands, ["settings_write", "settings_write"]);
+  // Any other file is a file.
+  await writeText(PROJECT, "{}\n");
+  assert.equal(disk.get(PROJECT), "{}\n");
+  assert.deepEqual(commands, ["settings_write", "settings_write"]);
+});
 
 test("a settings file that isn't JSON is kept: a change lasts for the session, nothing is written, the user is told", async () => {
   const { s, warned } = fresh();
@@ -170,4 +195,18 @@ test("hand-edited values that don't fit their declaration are listed per layer; 
   assert.match(warned[0], /settings\.json: x\.n must be at most 5/);
   await s.set("x.n", 3);
   assert.deepEqual(s.issues("user"), []);
+});
+
+test("names every object has are no settings, and __proto__ is no key: neither reaches past the layers", async () => {
+  const { s } = fresh();
+  await s.load(USER);
+  for (const key of ["toString", "constructor", "hasOwnProperty", "__proto__"]) assert.equal(s.get(key, "fallback"), "fallback", key);
+  assert.equal(s.inspect("toString").user, undefined);
+  await assert.rejects(s.set("__proto__", { "terrain.fog": false }), /isn't a setting/);
+  assert.equal(s.get("terrain.fog", "unset"), "unset", "nothing leaked in through the prototype");
+  // A file that has the key keeps it as a plain value, not as the layer's prototype.
+  disk.set(USER, `{"__proto__": {"terrain.fog": false}, "a.b": 1}`);
+  await s.load(USER);
+  assert.equal(s.get("terrain.fog", "unset"), "unset");
+  assert.equal(s.get("a.b"), 1);
 });

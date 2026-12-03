@@ -13,7 +13,6 @@
 //! isn't an sh-like script (another `#!`, or none) is never touched: the command says so and prints the line to add.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Serialize;
 
@@ -98,7 +97,9 @@ pub struct Outcome {
 /// can't be started.
 fn locate(project: &Path) -> Result<Option<(String, PathBuf)>, String> {
     let git = |args: &[&str]| -> Result<Option<String>, String> {
-        let out = match Command::new("git").args(args).current_dir(project).output() {
+        // git from PATH, never the project's own; the repository's own hooks folder (tools::git_lookup_command).
+        let Ok(mut cmd) = crate::tools::git_lookup_command(project) else { return Ok(None) };
+        let out = match cmd.args(args).output() {
             Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("running git: {e}")),
@@ -307,6 +308,7 @@ mod tests {
     #[test]
     fn the_hook_runs_nothing_from_its_paths_and_counts_subterrains_of_any_folder_name() {
         use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
         let dir = std::env::temp_dir().join(format!("w3proj-mergehook-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let repo = dir.join("repo");

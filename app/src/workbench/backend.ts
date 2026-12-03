@@ -31,7 +31,16 @@ export async function readText(path: string): Promise<string> {
   }
 }
 
+/** The user's settings.json (SettingsService.load): the backend writes it only through settings_write, which asks the
+ *  user before a program to start or a game folder they didn't pick takes effect; fs_write_text refuses it. */
+let settingsFile: string | null = null;
+
+export function setSettingsFile(path: string | null) {
+  settingsFile = path;
+}
+
 export function writeText(path: string, text: string): Promise<{ size: number; modified: number }> {
+  if (settingsFile !== null && path === settingsFile) return invoke("settings_write", { text });
   return invoke("fs_write_text", { path, text });
 }
 
