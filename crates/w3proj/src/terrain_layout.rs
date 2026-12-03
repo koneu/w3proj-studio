@@ -134,10 +134,7 @@ impl std::str::FromStr for Rect {
 /// separator or other character Windows refuses, no trailing dot or space, no device name, not the
 /// layout file's name.
 pub fn check_folder(name: &str) -> std::result::Result<(), String> {
-    const RESERVED: &[&str] = &["con", "prn", "aux", "nul"];
-    let stem = name.split('.').next().unwrap_or("").to_ascii_lowercase();
-    let device = RESERVED.contains(&stem.as_str())
-        || ((stem.starts_with("com") || stem.starts_with("lpt")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+    let device = crate::paths::is_device_name_or_zero(name.split('.').next().unwrap_or(""));
     if name.is_empty() {
         Err("a folder name can't be empty".into())
     } else if name == "." || name == ".." {
