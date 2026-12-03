@@ -239,7 +239,7 @@ Measured on 2026-11-06. TypeScript counts every source file, so a file no test i
 | `lib/script` (writes `war3map.j`) | 87% (2% before its tests) |
 | `lib/jass` | 79% |
 | `lib/ai`, `lib/objects` | 95%, 89% (0% before their tests) |
-| `workbench`, most of `builtin/` | 0–10% |
+| `workbench`, `builtin/` (measured again 2026-12-03, now with floors) | 44%, 38% |
 
 Unit coverage counts only unit tests: the UI smoke and the corpus run far more code than this
 shows. The low numbers in the last rows are the useful part of this table.
