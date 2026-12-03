@@ -20,12 +20,10 @@ mod strays;
 mod watcher;
 
 use serde::Serialize;
-use serde_json::Value;
-use tauri::{AppHandle, Manager};
-use w3proj::{Registry, UnpackOptions};
+use tauri::Manager;
 
 // The commands that need no window are the backend crate's, shared with `w3proj rebuild`'s headless host.
-use backend::{err, exists_checked, list_tree, normal_path, CmdResult, FileInfo, ProjectInfo, Stamp, Unreadable};
+use backend::{err, exists_checked, list_tree, CmdResult, FileInfo, Stamp, Unreadable};
 // The commands by domain (commands/), under the names scoped.rs and the handler list call them by.
 use commands::codecs::*;
 use commands::config::*;
@@ -33,10 +31,11 @@ use commands::game::*;
 use commands::git::*;
 use commands::launch::*;
 use commands::objects::*;
+use commands::project::*;
 use commands::terrain::*;
 use commands::triggers::*;
 #[cfg(test)]
-use backend::{keep_spelling, strip_verbatim, write_file};
+use backend::{keep_spelling, normal_path, strip_verbatim, write_file};
 #[cfg(test)]
 use std::io::Write;
 
@@ -45,33 +44,6 @@ use std::io::Write;
 /// other `async` commands. For work whose order doesn't matter; file commands that must keep theirs are `IN_ORDER`.
 pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
-}
-
-// ---------------------------------------------------------------- project
-
-/// The path in one spelling (see `normal_path`): the key open tabs are remembered under. Off the
-/// UI thread: an offline share can take a long time to answer.
-#[tauri::command]
-async fn path_normalize(path: String) -> String {
-    let fallback = path.clone();
-    tauri::async_runtime::spawn_blocking(move || normal_path(&path)).await.unwrap_or(fallback)
-}
-
-/// Off the UI thread: resolving the path (see `path_normalize`) and reading the manifest wait on
-/// the disk, which on a network or mapped drive can take long.
-async fn project_open(path: String) -> CmdResult<ProjectInfo> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let info = backend::open_project(&path)?;
-        // A project from before the local files (derived files, their record, the script stamp, the open subterrains) were
-        // in build/: moved there. What can't move stays where it was; the next open tries again.
-        let _ = w3proj::derived::move_local(Path::new(&info.root));
-        // A project split before derived files and pathing overrides moved out of git: moved now. One that can't move
-        // (two copies that differ, overrides that don't fit) stays, and reading those files says why.
-        let _ = w3proj::terrain_layout::migrate_split(Path::new(&info.root));
-        Ok(info)
-    })
-    .await
-    .map_err(err)?
 }
 
 /// Size and last write of one file, as `project_files` reports them: what a write left, to tell it
@@ -107,161 +79,6 @@ struct PartialFiles {
 /// where one chapter's unreadable folder must not hide the campaign's own files from every chapter.
 fn project_files_partial(root: String) -> CmdResult<PartialFiles> {
     backend::walk_project(Path::new(&root), true).map(|(files, unreadable)| PartialFiles { files, unreadable })
-}
-
-/// Imports a map into `dir` (new project) or re-syncs an existing one. `refuse_deletes`: write nothing when
-/// files under map/ or maps/ would be deleted, and fail with `WOULD_DELETE: <JSON list>` (so the app asks first).
-/// `replaces`: with `refuse_deletes`, the project `dir` will take the place of (see `UnpackOptions::replaces`).
-/// `overwrite_mdl_headers`: write incoming `.mdl` files verbatim even when only their export header lines changed.
-#[allow(clippy::too_many_arguments)]
-async fn project_unpack(
-    app: AppHandle,
-    map: String,
-    dir: String,
-    allow_incomplete: bool,
-    install: Option<String>,
-    refuse_deletes: Option<bool>,
-    replaces: Option<String>,
-    overwrite_mdl_headers: Option<bool>,
-) -> CmdResult<Value> {
-    let user_formats = user_format_dirs(&app)?;
-    // The game's file names, for files a map has replaced (asked only when names are missing).
-    let install = install.filter(|i| !i.is_empty());
-    let more_names = install.clone().map(|install| {
-        let app = app.clone();
-        Arc::new(move || match game_data(&app.state::<Game>(), &install) {
-            Ok(g) => w3proj::names::from_game_paths(g.all_paths()),
-            Err(_) => Vec::new(),
-        }) as w3proj::project::NameSource
-    });
-    // GUI triggers (war3map.wtg) become JSON when the game's TriggerData.txt can be read.
-    // W3PROJ_TRIGGERDATA (debug builds only, for the app smoke test): a TriggerData.txt to use
-    // instead of the game's. An unreadable file is an error, never a silent fallback.
-    #[cfg(debug_assertions)]
-    let trigger_data: Option<w3proj::codec::TriggerDataSource> = match std::env::var_os("W3PROJ_TRIGGERDATA").map(PathBuf::from) {
-        Some(file) => {
-            let bytes = std::fs::read(&file).map_err(|e| format!("W3PROJ_TRIGGERDATA {}: {e}", file.display()))?;
-            let data = Arc::new(w3proj::triggerdata::TriggerData::parse(&String::from_utf8_lossy(&bytes)));
-            Some(Arc::new(move || Some(data.clone())))
-        }
-        None => None,
-    };
-    #[cfg(not(debug_assertions))]
-    let trigger_data: Option<w3proj::codec::TriggerDataSource> = None;
-    let trigger_data = trigger_data.or_else(|| install.map(|install| {
-        let app = app.clone();
-        Arc::new(move || {
-            let g = game_data(&app.state::<Game>(), &install).ok()?;
-            let (_, bytes) = g.read(r"UI\TriggerData.txt", casc::Mode::Hd, None).ok()?;
-            Some(Arc::new(w3proj::triggerdata::TriggerData::parse(&String::from_utf8_lossy(&bytes))))
-        }) as w3proj::codec::TriggerDataSource
-    }));
-    tauri::async_runtime::spawn_blocking(move || {
-        let opts = UnpackOptions {
-            allow_incomplete,
-            more_names,
-            refuse_deletes: refuse_deletes.unwrap_or(false),
-            replaces: replaces.map(PathBuf::from),
-            overwrite_mdl_headers: overwrite_mdl_headers.unwrap_or(false),
-        };
-        let mut codecs = Registry::for_project(Path::new(&dir), &user_formats).map_err(err)?;
-        if let Some(source) = trigger_data {
-            codecs.set_trigger_data(source);
-        }
-        match w3proj::unpack(Path::new(&map), Path::new(&dir), &codecs, &opts) {
-            Ok(report) => serde_json::to_value(&report).map_err(err),
-            Err(w3proj::Error::Incomplete(r)) => Err(format!(
-                "INCOMPLETE: {} unnamed and {} unreadable files (protected map?)",
-                r.unnamed.len(),
-                r.errors.len()
-            )),
-            Err(w3proj::Error::WouldDelete(gone)) => Err(format!("WOULD_DELETE: {}", serde_json::to_string(&gone).map_err(err)?)),
-            Err(e) => Err(err(e)),
-        }
-    })
-    .await
-    .map_err(err)?
-}
-
-/// Creates an empty project for a new map, or a new campaign with `campaign` (see `w3proj::create`). Runs on the
-/// `IN_ORDER` thread, not the main one (`run`).
-fn project_create(dir: String, name: String, flags: u32, max_players: u32, campaign: Option<bool>, header: Option<bool>) -> CmdResult<()> {
-    // Campaigns have no map header; maps saved by World Editor 3.0.1 don't either (`header: false`).
-    let with_header = !campaign.unwrap_or(false) && header.unwrap_or(true);
-    let header = with_header.then_some(w3proj::header::MapHeader { name, flags, max_players, unknown: 0 });
-    w3proj::project::create_as(Path::new(&dir), header, campaign.unwrap_or(false)).map_err(err)
-}
-
-/// Packs the project (`w3proj::pack`). `attributes`: the map (and its chapter maps) gets an (attributes) as
-/// `w3proj pack --attributes` writes it (setting pack.attributes); left out, the output is as without it.
-/// `list_locale_tables`: the packed import lists name the languages' string tables they don't, as
-/// `w3proj pack --list-locale-tables` (setting pack.listLocaleTables; w3proj.toml's `[pack] list_locale_tables` too).
-async fn project_pack(app: AppHandle, root: String, output: Option<String>, attributes: Option<bool>, list_locale_tables: Option<bool>) -> CmdResult<Value> {
-    let user_formats = user_format_dirs(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let codecs = Registry::for_project(Path::new(&root), &user_formats).map_err(err)?;
-        let r = pack_project(Path::new(&root), output.as_deref().map(Path::new), &codecs, attributes, list_locale_tables).map_err(err)?;
-        serde_json::to_value(&r).map_err(err)
-    })
-    .await
-    .map_err(err)?
-}
-
-/// `project_pack`'s packing: the project's files as they are (the app pruned its strings first), through the CLI's own
-/// `w3proj::pack_with`, so `attributes` gives the (attributes) of `w3proj pack --attributes` (and `list_locale_tables`
-/// the import lists of `--list-locale-tables`).
-fn pack_project(root: &Path, output: Option<&Path>, codecs: &Registry, attributes: Option<bool>, list_locale_tables: Option<bool>) -> w3proj::Result<w3proj::PackReport> {
-    let options = w3proj::PackOptions { attributes: attributes.unwrap_or(false), list_locale_tables: list_locale_tables.unwrap_or(false), ..Default::default() };
-    w3proj::pack_with(root, output, codecs, options)
-}
-
-/// The project's terrain and doodad files as they are now (`w3proj::derived`), taken before pathing, shadows and the
-/// minimap are made from them. With subterrains closed, those of the open ones and how many are closed
-/// (`sources_open`): the record then says the files follow part of the map only.
-async fn derived_sources(root: String) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let s = w3proj::derived::sources_open(Path::new(&root)).map_err(err)?;
-        serde_json::to_value(&s).map_err(err)
-    })
-    .await
-    .map_err(err)?
-}
-
-/// Records that pathing, shadows and the minimap were made from `sources` (`derived_sources`): a pack outside the app
-/// (`w3proj pack`) refuses them once the terrain or doodads change again.
-async fn derived_record(root: String, sources: std::collections::BTreeMap<String, String>) -> CmdResult<()> {
-    tauri::async_runtime::spawn_blocking(move || w3proj::derived::record(Path::new(&root), &sources).map_err(err))
-        .await
-        .map_err(err)?
-}
-
-/// The project's map script mode and, for a generated script, whether it follows its sources (`backend::script::state`).
-async fn script_state(root: String) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::script::state(&root)?).map_err(err))
-        .await
-        .map_err(err)?
-}
-
-/// The files the map script is made from as they are now, taken before the generator runs (`backend::script::sources`).
-async fn script_sources(root: String) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::script::sources(&root)?).map_err(err))
-        .await
-        .map_err(err)?
-}
-
-/// Records that the generated map script was made from `sources` (`script_sources`): `w3proj pack` takes it while they
-/// stay so (`backend::script::record`).
-async fn script_record(root: String, sources: std::collections::BTreeMap<String, String>) -> CmdResult<()> {
-    tauri::async_runtime::spawn_blocking(move || backend::script::record(&root, &sources))
-        .await
-        .map_err(err)?
-}
-
-/// Switches the map script between a tracked file and a generated one in `build/derived/` (`backend::script::set_mode`).
-async fn script_set_mode(root: String, mode: String) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::script::set_mode(&root, &mode)?).map_err(err))
-        .await
-        .map_err(err)?
 }
 // ---------------------------------------------------------------- files
 
@@ -444,16 +261,6 @@ fn fs_exists(path: String) -> CmdResult<bool> {
     backend::exists(Path::new(&path))
 }
 
-/// Stray files of the project at `root` (see `strays`): found, never changed.
-async fn project_strays(root: String) -> CmdResult<Vec<strays::Stray>> {
-    tauri::async_runtime::spawn_blocking(move || strays::scan(Path::new(&root))).await.map_err(err)
-}
-
-/// Moves one stray file of the project where it belongs, or deletes it when it is a copy of the file there.
-async fn project_fix_stray(root: String, path: String) -> CmdResult<strays::Fixed> {
-    tauri::async_runtime::spawn_blocking(move || strays::fix(Path::new(&root), Path::new(&path))).await.map_err(err)?
-}
-
 fn reveal_in_explorer(path: String) -> CmdResult<()> {
     reveal_command(&path)?.spawn().map(|_| ()).map_err(err)
 }
@@ -554,7 +361,7 @@ pub fn run() {
     let handler: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Arc::new(tauri::generate_handler![
             scoped::project_open,
             commands::config::audio_muted,
-            path_normalize,
+            commands::project::path_normalize,
             fs_stat,
             scoped::fs_stat_hashed,
             scoped::project_files,
@@ -1203,55 +1010,6 @@ mod fs_tests {
         assert_eq!(files, ["sub/a.txt", "sub/deep/b.txt", "top.txt"]);
         assert!(list_tree(&dir.join("missing")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
-#[cfg(test)]
-mod pack_tests {
-    use super::*;
-
-    fn fixture() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/mini-map")
-    }
-    /// The built-in codecs with the fixture's made-up TriggerData, as the CLI's tests pack the mini map.
-    fn registry() -> Registry {
-        let text = std::fs::read_to_string(fixture().join("../TriggerData.txt")).unwrap();
-        let data = std::sync::Arc::new(w3proj::triggerdata::TriggerData::parse(&text));
-        let mut codecs = Registry::default();
-        codecs.set_trigger_data(std::sync::Arc::new(move || Some(data.clone())));
-        codecs
-    }
-    /// The mini map packed by `pack` into a file of its own; its bytes.
-    fn packed(name: &str, pack: impl FnOnce(&Path) -> w3proj::Result<w3proj::PackReport>) -> Vec<u8> {
-        let dir = std::env::temp_dir().join(format!("w3proj-pack-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let out = dir.join(name);
-        pack(&out).unwrap();
-        let bytes = std::fs::read(&out).unwrap();
-        let _ = std::fs::remove_file(&out);
-        bytes
-    }
-
-    #[test]
-    fn without_the_setting_the_app_packs_as_before_and_with_it_writes_the_clis_attributes() {
-        let (root, codecs) = (fixture(), registry());
-        let before = packed("before.w3x", |o| w3proj::pack(&root, Some(o), &codecs));
-        let unset = packed("unset.w3x", |o| pack_project(&root, Some(o), &codecs, None, None));
-        let off = packed("off.w3x", |o| pack_project(&root, Some(o), &codecs, Some(false), Some(false)));
-        assert!(unset == before, "with no attributes asked for, the app's pack isn't byte for byte what it was");
-        assert!(off == before, "with attributes off, the app's pack isn't byte for byte what it was");
-        let none = mpq::Archive::from_bytes(before.clone()).unwrap();
-        assert!(none.read(mpq::attributes::NAME).is_err(), "a default pack has an (attributes)");
-
-        // `w3proj pack --attributes --keep-unused-strings` (main.rs: PackOptions { prune: false, attributes, list_locale_tables }).
-        let cli_options = w3proj::PackOptions { prune: false, attributes: true, list_locale_tables: false };
-        let cli = packed("cli.w3x", |o| w3proj::pack_with(&root, Some(o), &codecs, cli_options));
-        let on = packed("on.w3x", |o| pack_project(&root, Some(o), &codecs, Some(true), None));
-        assert!(on != before, "control: the pack with (attributes) is another archive");
-        assert!(on == cli, "the app's pack with (attributes) isn't the CLI's");
-        let archive = mpq::Archive::from_bytes(on).unwrap();
-        let raw = archive.read(mpq::attributes::NAME).expect("the app's pack with the setting has an (attributes)");
-        let blocks = archive.header().block_table_entries as usize;
-        assert!(mpq::attributes::Attributes::parse(&raw, blocks).is_ok(), "its (attributes) reads");
     }
 }
 #[cfg(test)]
