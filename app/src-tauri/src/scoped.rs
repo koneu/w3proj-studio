@@ -766,6 +766,7 @@ mod tests {
     fn source(module: &str) -> &'static str {
         match module {
             "" => include_str!("lib.rs"),
+            "commands::game" => include_str!("commands/game.rs"),
             "mcp" => include_str!("mcp.rs"),
             "mcpclients" => include_str!("mcpclients.rs"),
             "watcher" => include_str!("watcher.rs"),
