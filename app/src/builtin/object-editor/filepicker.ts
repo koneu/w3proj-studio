@@ -13,6 +13,7 @@ import { h } from "../../workbench/dom";
 import { findListed, folderTree, foldersOf, inFolder, labelFiles, mapSoundTables, pickVariation, storedSound, type Folder } from "./browse";
 import { readImported } from "../../lib/imports";
 import { newAudio } from "../../lib/audio/mute";
+import { PreviewPlayer } from "../../lib/audio/preview";
 
 const MAX_ROWS = 300;
 export type FileKind = "model" | "image";
@@ -103,17 +104,17 @@ export async function mapSoundRows(w3: W3Api): Promise<Record<string, string>[]>
   return rows;
 }
 
-/** Plays sound labels one at a time; `stop` silences it. */
-export function soundPlayer(w3: W3Api, random: () => number = Math.random) {
-  let audio: HTMLAudioElement | null = null, url: string | null = null;
-  const stop = () => {
-    audio?.pause();
-    audio = null;
-    if (url) URL.revokeObjectURL(url);
-    url = null;
-  };
+/** Plays sound labels one at a time; `stop` silences it. A label whose file arrives after Stop or another Play doesn't
+ *  play (PreviewPlayer). `make`: the audio element (tests). */
+export function soundPlayer(w3: W3Api, random: () => number = Math.random, make?: (url: string) => HTMLAudioElement) {
+  const player = new PreviewPlayer<{ audio: HTMLAudioElement; url: string }>();
+  const stop = () => player.stop();
   const play = async (label: string) => {
-    stop();
+    const s = await player.play(() => soundFile(label));
+    // Stopped before it began (Stop, another Play): no error for that.
+    if (s) await s.audio.play().catch((e) => { if ((e as Error)?.name !== "AbortError") throw e; });
+  };
+  const soundFile = async (label: string) => {
     // The map's rows first: its table of a label wins over the game's.
     const files = labelFiles([...await mapSoundRows(w3), ...await gameSoundRows(w3)]).get(label);
     if (!files) throw new Error(`${label} has no sound file.`);
@@ -133,9 +134,8 @@ export function soundPlayer(w3: W3Api, random: () => number = Math.random) {
     }
     const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
     const type = ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac";
-    url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
-    audio = newAudio(url);
-    await audio.play();
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
+    return { audio: newAudio(url, make), url };
   };
   return { play, stop };
 }
