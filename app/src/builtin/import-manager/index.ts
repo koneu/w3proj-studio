@@ -4,7 +4,7 @@
 // archive path. Changes apply at once: the files on disk move, and the list is
 // written right after (so the two never disagree).
 
-import { RowCache } from "./rowcache";
+import { RowCache } from "../../lib/rowcache";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { IMPORTS_SERVICE, type ImportsService } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";

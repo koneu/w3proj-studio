@@ -21807,10 +21807,19 @@ async function triggerMultiSelect(page, found) {
     await expectRows("a click and a Shift-click", ["TrA", "TrB", "TrC"]);
     await row("TrB", { ctrl: true });
     await expectRows("a Ctrl-click on a selected row", ["TrA", "TrC"]);
+    // An edit and its undo build again only the rows they change (the others are the same elements).
+    const markRows = () => page.evaluate(`document.querySelectorAll(".trig-row").forEach((r) => { r.dataset.smokeKept = "1"; })`);
+    const newRows = () => page.evaluate(`[...document.querySelectorAll(".trig-row")].filter((r) => !r.dataset.smokeKept).map((r) => r.textContent.trim())`);
+    await markRows();
     await k.run("w3.triggers.toggleTriggerEnabled");
     if ((await offRows()) !== 2) fail(`Toggle Trigger Enabled on two triggers turned off ${await offRows()}`);
+    const rebuilt = await newRows();
+    if (!same([...rebuilt].sort(), ["TrA", "TrC"])) fail(`Toggle Trigger Enabled on TrA and TrC built these tree rows again: ${lit(rebuilt)}`);
+    await markRows();
     await rowKey("z", { ctrl: true });
     if ((await offRows()) !== 0) fail("one undo of Toggle Trigger Enabled didn't turn both back on");
+    const undoRebuilt = await newRows();
+    if (!same([...undoRebuilt].sort(), ["TrA", "TrC"])) fail(`the undo of Toggle Trigger Enabled built these tree rows again: ${lit(undoRebuilt)}`);
     await row("TrA"); await row("TrC", { ctrl: true });
     await rowKey("c", { ctrl: true });
     await row("Multi");
