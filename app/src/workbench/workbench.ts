@@ -17,6 +17,7 @@ export interface ExtensionToggle {
 }
 import { McpTools } from "../extensions/mcp";
 import { ProjectTrust, type TrustState } from "./trust";
+import { pickAgainMessage, readReachable, samePath } from "../lib/reach";
 import { backendInvoke } from "./trackedinvoke";
 import { invoke, listen, NotUtf8Error, readBytes, readText, writeBytes, writeText } from "./backend";
 import { CommandService } from "./commands";
@@ -113,8 +114,9 @@ export class Workbench {
       tab: (p) => virtualTab(p, this.workspace.files()),
       resolve: (p) => (p.startsWith("w3:") || isGame(p) ? null : this.workspace.resolve(p)),
       readOnly: isGame,
+      // A tab of a file outside the project remembered from an earlier session: asked for again (lib/reach.ts).
       readText: async (p) => {
-        if (!isGame(p)) return this.workspace.readText(p);
+        if (!isGame(p)) return isFullPath(p) ? this.reachable(p, (q) => this.workspace.readText(q)) : this.workspace.readText(p);
         try {
           return new TextDecoder("utf-8", { fatal: true }).decode(await this.game.read(gamePath(p)));
         } catch (e) {
@@ -122,7 +124,7 @@ export class Workbench {
           throw e;
         }
       },
-      readBytes: (p) => (isGame(p) ? this.game.read(gamePath(p)) : this.workspace.readBytes(p)),
+      readBytes: (p) => (isGame(p) ? this.game.read(gamePath(p)) : isFullPath(p) ? this.reachable(p, (q) => this.workspace.readBytes(q)) : this.workspace.readBytes(p)),
       stat: async (p) => (p.startsWith("w3:") || isGame(p) ? undefined : this.workspace.statHashed(p)),
       writeBytes: async (p, b) => {
         if (isGame(p)) throw new Error("game files are read-only");
@@ -360,6 +362,34 @@ export class Workbench {
     void projectChanged();
   }
 
+  /** Questions to pick a remembered file again, one per path at a time. */
+  private pickingAgain = new Map<string, Promise<string | null>>();
+
+  /** `pickAgain` of the API: says why and opens the pick dialog at the remembered file. */
+  pickAgain(path: string, title?: string): Promise<string | null> {
+    const asked = this.pickingAgain.get(path);
+    if (asked) return asked;
+    const ask = (async () => {
+      const answer = await this.notifications.show("warning", pickAgainMessage(path), ["Pick Again", "Cancel"]);
+      if (answer !== "Pick Again") return null;
+      await showCursor();
+      const ext = /\.([^.\\/]+)$/.exec(path)?.[1];
+      return invoke<string | null>("dialog_open", { title: title ?? `Pick ${path.split(/[\\/]/).pop()} again`, defaultPath: path, multiple: false, directory: false,
+        filters: ext ? [{ name: `.${ext} file`, extensions: [ext] }] : undefined });
+    })().finally(() => this.pickingAgain.delete(path));
+    this.pickingAgain.set(path, ask);
+    return ask;
+  }
+
+  /** An editor's read of a full path: one out of reach is asked for again, and must be picked as the same file (the
+   *  tab stays on its path). */
+  private async reachable<T>(path: string, read: (path: string) => Promise<T>): Promise<T> {
+    return (await readReachable(path, read, async (p) => {
+      const again = await this.pickAgain(p);
+      return again && samePath(again, p) ? again : null;
+    })).value;
+  }
+
   /** A trusted project's own extensions (.w3proj/extensions): the backend lists them only for a trusted root. */
   private async loadProjectExtensions(root: string) {
     try {
@@ -566,6 +596,7 @@ export class Workbench {
         pickFiles: async (opts) => (await showCursor(), (await invoke<string[] | null>("dialog_open", { title: opts?.title, filters: opts?.filters, multiple: true, directory: false })) ?? []),
         pickFolder: async (opts) => (await showCursor(), await invoke<string | null>("dialog_open", { title: opts?.title, directory: true, multiple: false })),
         pickSaveFile: async (opts) => (await showCursor(), await invoke<string | null>("dialog_save", { title: opts?.title, defaultPath: opts?.defaultPath, filters: opts?.filters })),
+        pickAgain: (path, opts) => wb.pickAgain(path, opts?.title),
         withProgress: (title, task) => wb.progress.run(title, task),
         showContextMenu: (at, items) => showContextMenu(at, items),
       },

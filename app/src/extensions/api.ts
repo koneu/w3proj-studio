@@ -398,6 +398,9 @@ export interface W3Api {
     pickFiles(opts?: { title?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string[]>;
     pickFolder(opts?: { title?: string }): Promise<string | null>;
     pickSaveFile(opts?: { title?: string; defaultPath?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>;
+    /** A file outside the open project remembered from an earlier session, which Studio may read only once it is picked
+     *  in this session: says so and opens the pick dialog at it. The path picked (it is then within reach), or null. */
+    pickAgain(path: string, opts?: { title?: string }): Promise<string | null>;
     withProgress<T>(title: string, task: () => Promise<T>): Promise<T>;
     /** A context menu at a screen point (usually a contextmenu event's clientX/Y). */
     showContextMenu(at: { x: number; y: number }, items: MenuItem[]): void;

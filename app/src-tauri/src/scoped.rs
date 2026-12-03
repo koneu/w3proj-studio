@@ -203,6 +203,25 @@ fn with_filters<R: tauri::Runtime>(mut d: tauri_plugin_dialog::FileDialogBuilder
     d
 }
 
+/// `default_path` as the dialog plugin takes it: a folder opens there, a file's folder opens with its name filled in.
+fn with_default_path<R: tauri::Runtime>(mut d: tauri_plugin_dialog::FileDialogBuilder<R>, default_path: Option<String>) -> tauri_plugin_dialog::FileDialogBuilder<R> {
+    if let Some(default) = default_path.filter(|p| !p.is_empty()) {
+        // As the dialog plugin's own: on Windows its separators made native first.
+        let default: PathBuf = Path::new(&default).components().collect();
+        if default.is_dir() {
+            d = d.set_directory(&default);
+        } else {
+            if let Some(parent) = default.parent().filter(|p| p.components().count() > 0) {
+                d = d.set_directory(parent);
+            }
+            if let Some(name) = default.file_name() {
+                d = d.set_file_name(name.to_string_lossy());
+            }
+        }
+    }
+    d
+}
+
 fn picked(p: tauri_plugin_dialog::FilePath) -> Option<PathBuf> {
     p.into_path().ok()
 }
@@ -214,10 +233,13 @@ fn text(p: &Path) -> String {
 /// A native dialog to pick a file, files or a folder (the page's pickFile, pickFiles, pickFolder): what the user
 /// picked comes into the scope (a folder with everything below it). Null when cancelled; a list for `multiple`.
 #[tauri::command]
-pub async fn dialog_open(window: tauri::Window, scope: State<'_, Scope>, title: Option<String>, filters: Option<Vec<Filter>>, multiple: Option<bool>, directory: Option<bool>) -> CmdResult<Value> {
+#[allow(clippy::too_many_arguments)]
+pub async fn dialog_open(window: tauri::Window, scope: State<'_, Scope>, title: Option<String>, filters: Option<Vec<Filter>>, multiple: Option<bool>, directory: Option<bool>, default_path: Option<String>) -> CmdResult<Value> {
     let d = with_filters(window.dialog().file(), title, filters);
     #[cfg(any(windows, target_os = "macos"))]
     let d = d.set_parent(&window);
+    // A remembered file asked for again (the page's pickAgain): the dialog opens at it.
+    let d = with_default_path(d, default_path);
     if directory == Some(true) {
         return Ok(match d.blocking_pick_folder().and_then(picked) {
             Some(p) => {
@@ -244,28 +266,13 @@ pub async fn dialog_open(window: tauri::Window, scope: State<'_, Scope>, title: 
     })
 }
 
-/// A native dialog to choose where to save (the page's pickSaveFile): the file chosen comes into the scope. `default_path`
-/// as the dialog plugin takes it: a folder opens there, a file's folder opens with its name filled in.
+/// A native dialog to choose where to save (the page's pickSaveFile): the file chosen comes into the scope.
 #[tauri::command]
 pub async fn dialog_save(window: tauri::Window, scope: State<'_, Scope>, title: Option<String>, default_path: Option<String>, filters: Option<Vec<Filter>>) -> CmdResult<Option<String>> {
     let d = with_filters(window.dialog().file(), title, filters);
     #[cfg(any(windows, target_os = "macos"))]
     let d = d.set_parent(&window);
-    let mut d = d;
-    if let Some(default) = default_path.filter(|p| !p.is_empty()) {
-        // As the dialog plugin's own save: on Windows its separators made native first.
-        let default: PathBuf = Path::new(&default).components().collect();
-        if default.is_dir() {
-            d = d.set_directory(&default);
-        } else {
-            if let Some(parent) = default.parent().filter(|p| p.components().count() > 0) {
-                d = d.set_directory(parent);
-            }
-            if let Some(name) = default.file_name() {
-                d = d.set_file_name(name.to_string_lossy());
-            }
-        }
-    }
+    let d = with_default_path(d, default_path);
     Ok(d.blocking_save_file().and_then(picked).map(|p| {
         scope.allow_file(&p);
         text(&p)
