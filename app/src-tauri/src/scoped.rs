@@ -17,7 +17,7 @@ use crate::scope::Scope;
 pub async fn project_open(scope: State<'_, Scope>, path: String) -> CmdResult<ProjectInfo> {
     let info = super::project_open(path).await?;
     // A folder with a project manifest the user opened (recent projects, a pick, an AI client's open_project).
-    scope.allow_folder(Path::new(&info.root));
+    scope.opened_project(Path::new(&info.root));
     Ok(info)
 }
 

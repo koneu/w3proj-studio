@@ -19,6 +19,12 @@ struct Grants {
     folders: Vec<PathBuf>,
     /// Resolved files: only these.
     files: Vec<PathBuf>,
+    /// Resolved folders a new project may be made in (a new or empty folder anywhere below), without letting in what
+    /// is there: a new map's folder an AI client named.
+    places: Vec<PathBuf>,
+    /// Resolved folders of opened projects' parents: a new or empty folder right in one may become a project (an AI
+    /// client's new map without a folder goes next to the open project), unless its name starts with a dot.
+    beside: Vec<PathBuf>,
 }
 
 /// `path` as a write to it would land: the deepest part of it that is there resolved through links (and, on Windows,
@@ -64,12 +70,35 @@ impl Scope {
         }
     }
 
-    /// Lets in what an AI client named over MCP: a folder that is there as a folder, anything else as one file.
+    /// Lets in what an AI client named over MCP: a folder that is there as a folder, anything else as one file (and,
+    /// for a new map's folder that isn't there yet, a place a project may be made in).
     pub fn allow_named(&self, path: &Path) {
         if path.is_dir() {
             self.allow_folder(path)
         } else {
-            self.allow_file(path)
+            self.allow_file(path);
+            self.allow_place(path);
+        }
+    }
+
+    /// A folder a new project may be made in, below it; what is there isn't let in.
+    pub fn allow_place(&self, folder: &Path) {
+        if let Ok(real) = resolved(folder) {
+            let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.places.contains(&real) {
+                g.places.push(real);
+            }
+        }
+    }
+
+    /// A project opened at `root`: a new project may also be made right next to it (`may_make_project`).
+    pub fn opened_project(&self, root: &Path) {
+        self.allow_folder(root);
+        if let Some(parent) = resolved(root).ok().and_then(|r| r.parent().map(Path::to_path_buf)) {
+            let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.beside.contains(&parent) {
+                g.beside.push(parent);
+            }
         }
     }
 
@@ -88,20 +117,32 @@ impl Scope {
         }
     }
 
-    /// Whether a new project may be made in `dir` (project_create, project_unpack): a folder let in already, or one
-    /// that isn't there or is empty. Never over another folder of the computer that has files in it.
+    /// Whether a new project may be made in `dir` (project_create, project_unpack): a folder let in already (inside a
+    /// project, a folder picked in a dialog this run, the app's temp folder), or one that isn't there or is empty and
+    /// lies below a place an AI client named for it or right next to an opened project (not a dot-folder there). Never
+    /// a new folder elsewhere on the computer (`~/.ssh`, an autostart folder) the page names by itself.
     pub fn may_make_project(&self, dir: &str) -> CmdResult<()> {
         let p = Path::new(dir);
         if self.allows(p) {
             return Ok(());
         }
+        let refused = || format!("{dir} is outside the open project and the folders picked in Studio: no project is made there");
         let fresh = match std::fs::read_dir(p) {
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound && resolved(p).is_ok(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
             Ok(mut entries) => entries.next().is_none(),
         };
-        match fresh {
-            true => Ok(()),
-            false => Err(format!("{dir} is outside the open project and the folders picked in Studio: no project is made there")),
+        let Ok(real) = resolved(p) else { return Err(refused()) };
+        if !fresh {
+            return Err(refused());
+        }
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let below_place = g.places.iter().any(|f| real.starts_with(f) && real != *f);
+        let dotted = real.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        let next_to_project = !dotted && real.parent().is_some_and(|parent| g.beside.iter().any(|b| b == parent));
+        if below_place || next_to_project {
+            Ok(())
+        } else {
+            Err(refused())
         }
     }
 }
@@ -195,12 +236,33 @@ mod tests {
     fn a_project_is_made_only_in_a_folder_let_in_or_a_new_or_empty_one() {
         let dir = folder("make");
         let scope = Scope::default();
-        assert!(scope.may_make_project(&s(dir.join("other"))).is_err(), "a folder with files");
-        assert!(scope.may_make_project(&s(dir.join("new/deeper"))).is_ok());
         std::fs::create_dir_all(dir.join("empty")).unwrap();
-        assert!(scope.may_make_project(&s(dir.join("empty"))).is_ok());
+        assert!(scope.may_make_project(&s(dir.join("other"))).is_err(), "a folder with files");
+        // Nothing picked: no new folder anywhere (~/.ssh, ~/.config/autostart), not an empty one either.
+        assert!(scope.may_make_project(&s(dir.join("new/deeper"))).is_err(), "a new folder nothing let in");
+        assert!(scope.may_make_project(&s(dir.join("empty"))).is_err(), "an empty folder nothing let in");
+        // A folder picked in a dialog: anything below it.
         scope.allow_folder(&dir.join("other"));
         assert!(scope.may_make_project(&s(dir.join("other"))).is_ok());
+        assert!(scope.may_make_project(&s(dir.join("other/new/deeper"))).is_ok());
+        // A place an AI client named: a new or empty folder below it, not one with files.
+        scope.allow_place(&dir.join("named"));
+        assert!(scope.may_make_project(&s(dir.join("named/map"))).is_ok());
+        std::fs::create_dir_all(dir.join("named/full")).unwrap();
+        std::fs::write(dir.join("named/full/x"), b"x").unwrap();
+        assert!(scope.may_make_project(&s(dir.join("named/full"))).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_project_may_go_right_next_to_an_opened_one_but_not_into_a_dot_folder() {
+        let dir = folder("beside");
+        let scope = Scope::default();
+        scope.opened_project(&dir.join("project"));
+        assert!(scope.may_make_project(&s(dir.join("Second Map"))).is_ok());
+        assert!(scope.may_make_project(&s(dir.join(".ssh"))).is_err());
+        assert!(scope.may_make_project(&s(dir.join("new/deeper"))).is_err(), "not deeper");
+        assert!(scope.may_make_project(&s(dir.join("other"))).is_err(), "not over a folder with files");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

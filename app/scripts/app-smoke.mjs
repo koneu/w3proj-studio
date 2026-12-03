@@ -10378,6 +10378,9 @@ async function fileScope(page, found) {
     refused("codec_decode of a full path outside", await call("codec_decode", { root, path: join(outside, "map", "war3map.wpm") }));
     refused("codec_write with the outside folder as root", await call("codec_write", { root: outside, path: "map/war3map.wpm", text: "{}" }));
     refused("project_create over a folder with files", await call("project_create", { dir: outside, name: "x", flags: 0, maxPlayers: 1 }));
+    // Nor in a new folder nothing let in (a project "made" in ~/.ssh would let the page write there).
+    refused("project_create in a new folder outside", await call("project_create", { dir: join(outside, "fresh"), name: "x", flags: 0, maxPlayers: 1 }));
+    refused("project_unpack into a new folder outside", await call("project_unpack", { map: join(root, "map.w3x"), dir: join(outside, "fresh2"), allowIncomplete: true }));
     // A link inside the project that leads out is outside too.
     if (process.platform !== "win32") {
       symlinkSync(outside, join(project, "out"));
@@ -10391,7 +10394,8 @@ async function fileScope(page, found) {
     await program("tool_run", { exe: notATool, args: [], cwd: join(work, "scope") }, "JassHelper");
     await program("game_test_map", { exe: notATool, map: join(root, "map.w3x") }, "game");
     if (readDiskFile(secret, "utf8") !== "secret" || existsSync(join(outside, "new.txt")) || existsSync(join(outside, "copied")) || existsSync(join(outside, "made"))
-      || existsSync(join(outside, "moved.txt")) || existsSync(join(outside, "w3proj.toml")) || existsSync(join(project, "stolen.txt"))) fail("a refused command changed a file");
+      || existsSync(join(outside, "moved.txt")) || existsSync(join(outside, "w3proj.toml")) || existsSync(join(project, "stolen.txt"))
+      || existsSync(join(outside, "fresh")) || existsSync(join(outside, "fresh2"))) fail("a refused command changed a file");
   } catch (e) {
     fail(e.message ?? String(e));
   } finally {
