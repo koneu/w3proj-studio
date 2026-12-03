@@ -145,6 +145,13 @@ export class ViewObjects {
     this.objectReload = new DebouncedReload(() => this.reloadNow(), (e) => host.reloadFailed(e));
   }
 
+  /** An outside change being taken in (index.ts reloadFile): objectsPlaced waits for it too. One that fails goes to
+   *  `failed` and leaves objectsPlaced settling: a rejected objectsPlaced was a promise nothing caught (an uncaught
+   *  error in the page), and every later change chained onto it failed with it. */
+  takeChange(change: Promise<unknown>, failed: (e: unknown) => void) {
+    this.objectsPlaced = Promise.all([this.objectsPlaced, change.then(() => {}, failed)]).then(() => {});
+  }
+
   /** Starts the first load (a project's terrain only). */
   startFirstLoad() {
     const { host } = this, { w3 } = host;
