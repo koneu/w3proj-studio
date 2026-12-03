@@ -46,7 +46,8 @@
   },
   "cr-cr-lf": {
    "about": "two CRs before each line end",
-   "ok": false
+   "ok": true,
+   "out": "fnv1a64:8bcf3a91c899b02f:316"
   },
   "comments": {
    "about": "comments and blank lines",

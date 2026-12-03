@@ -134,7 +134,8 @@ export function w3eToText(buf: Uint8Array): string {
 }
 
 export function w3eFromText(text: string): Uint8Array {
-  const lines = text.split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.trim() !== "" && !l.startsWith("#"));
+  // Every CR before a line end goes (\r\r\n from a line-ending conversion done twice), as w3e.rs text_lines cuts them.
+  const lines = text.split("\n").map((l) => l.replace(/\r+$/, "")).filter((l) => l.trim() !== "" && !l.startsWith("#"));
   let li = 0;
   const head = new Map<string, string>();
   for (; li < lines.length && !lines[li].startsWith("["); li++) {
