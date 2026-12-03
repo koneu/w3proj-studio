@@ -80,7 +80,6 @@ const PAIRS: Record<string, Format[] | string> = {
   "app/src/lib/triggers/wtg.ts crates/backend/src/triggers.rs": "the backend's read of map/triggers/ for the app, checked against parseWtg on real maps (app/scripts/twin-check.mjs)",
   "app/src/lib/testhelpers/triggers.ts crates/backend/src/triggers.rs": "a test fake of the backend's trigger read",
   "app/src/lib/triggers/project.ts crates/backend/src/triggers.rs": "calls the backend's trigger read; parses nothing itself",
-  "app/src/lib/triggers/project.ts crates/w3proj/src/trigger_layout.rs": "calls the backend's trigger read; parses nothing itself",
   "app/src/lib/terrain/resize.ts crates/w3proj/src/terrain_pathing.rs": "pathing.json: the split refuses on purpose what the editor keeps (fields of its own, another size), so the two don't accept the same files",
   "app/src/lib/terrain/startlocations.ts crates/w3proj/src/allies.rs": "start locations and alliances computed, no bytes read",
   "app/src/lib/terrain/creationids.ts crates/w3proj/src/terrain_ids.rs": "creation numbers handed out, no bytes read",
@@ -89,7 +88,7 @@ const PAIRS: Record<string, Format[] | string> = {
   "app/src/headless/check.ts crates/cli/src/check.rs": "the CLI's check runs the TypeScript itself",
   "app/src/headless/gamedata.ts crates/cli/src/gamedata.rs": "the CLI's game data runs the TypeScript itself",
   "app/src/headless/rustbackend.ts crates/cli/src/rebuild.rs": "the headless backend calls the CLI",
-  "app/src/builtin/map-project/prunestrings.ts crates/w3proj/src/project.rs": "pruning at pack, held together by wts_prune.rs and prunestrings.test.ts",
+  "app/src/builtin/map-project/prunestrings.ts crates/w3proj/src/project/pack.rs": "pruning at pack, held together by wts_prune.rs and prunestrings.test.ts",
   "app/src/builtin/problems/triggertree.ts crates/w3proj/src/trigger_check.rs": "checks over a trigger tree already read, no bytes read",
 };
 
