@@ -99,7 +99,8 @@ async function playSoundFile(w3: W3Api, path: string, game: GameSounds | null, m
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
   const audio = newAudio(url);
   audio.volume = previewVolume[music ? "music" : "sound"];
-  void audio.play().catch((e) => w3.window.showWarning(`Can't play ${path}: ${errorText(e)}`));
+  // Stopped before it began (Stop, another Play, the editor closed): no warning for that.
+  void audio.play().catch((e) => { if ((e as Error)?.name !== "AbortError") void w3.window.showWarning(`Can't play ${path}: ${errorText(e)}`); });
   return { audio, url };
 }
 
