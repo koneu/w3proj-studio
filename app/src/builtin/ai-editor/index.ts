@@ -22,7 +22,7 @@ import { StateStack } from "../../lib/undo";
 import { checkpointIfOn } from "../../lib/checkpoint";
 import { keptUntilGameReload } from "../../lib/modecache";
 import { OpenViews } from "./openviews";
-import { projectWithFiles } from "../../lib/formats/mapdoc";
+import { projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { callText, paramText, type DisplayContext } from "../../lib/triggers/display";
 import { CONDITION, parseTriggerData, type TriggerData } from "../../lib/triggers/triggerdata";
@@ -194,7 +194,7 @@ interface ImportList { format?: string; version: number; files: { flags: number;
  *  there and can't be read throws: it is never taken for an empty list. */
 async function readImportList(w3: W3Api): Promise<{ doc: ImportList; raw: boolean } | null> {
   const has = (p: string) => w3.workspace.files().some((f) => f.path.toLowerCase() === p);
-  const root = w3.workspace.project()!.root;
+  const root = requireProject(w3).root;
   try {
     if (has("map/war3map.imp.json")) return { doc: JSON.parse(await w3.workspace.readText("map/war3map.imp.json")), raw: false };
     if (has("map/war3map.imp")) return { doc: JSON.parse(await w3.backend.invoke<string>("codec_decode", { root, path: "map/war3map.imp" })), raw: true };

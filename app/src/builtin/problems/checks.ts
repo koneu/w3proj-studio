@@ -3,7 +3,7 @@
 // textures of imported models, placed objects of unknown types, placed objects
 // without a Classic model, and import list entries without their file.
 
-import { readMapDoc, readMapDocStrict } from "../../lib/formats/mapdoc";
+import { readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
 import type { W3Api } from "../../extensions/api";
 import type { Problem, ProblemCheck, ProblemFix } from "../../extensions/services";
 import { toProjectPath } from "../../lib/formats/archivepath";
@@ -1095,7 +1095,7 @@ const MODEL_FIELDS: Record<string, { model: string; variations?: string }> = ART
 
 /** Works out the import list with `names` added and returns the function that writes it. */
 async function prepareImports(w3: W3Api, names: string[]): Promise<() => Promise<void>> {
-  const root = w3.workspace.project()!.root;
+  const root = requireProject(w3).root;
   const listed = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
   const json = await readListed(w3, listed, "map/war3map.imp.json");
   let raw: string | null = null;
