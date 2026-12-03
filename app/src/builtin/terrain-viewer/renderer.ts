@@ -2080,8 +2080,8 @@ export class TerrainRenderer {
     return [((nx + 1) / 2) * w, ((1 - ny) / 2) * h];
   }
 
-  /** The Regions layer's outlines (viewcmds.ts regionOutline: black strips on the ground along each box's edges, drawn
-   *  after the layer's fill, over the border too); null or none removes them. */
+  /** The Regions layer's outlines (viewcmds.ts regionOutline: the dim band in the region's colour and the black line on
+   *  the ground along each box's edges, drawn after the layer's fill, over the border too); null or none removes them. */
   setRegionOutlines(boxes: readonly RegionBox[] | null) {
     this.replay("regionOutlines", boxes?.length ? () => this.setRegionOutlines(boxes) : null);
     if (this.regionOutlines) this.freeVao(this.regionOutlines.vao);
@@ -2090,7 +2090,11 @@ export class TerrainRenderer {
     const data: number[] = [];
     for (const b of boxes) {
       const tri = regionOutline(b);
-      for (let i = 0; i < tri.length; i += 3) data.push(tri[i], tri[i + 1], this.groundHeight(tri[i], tri[i + 1]) + 3, 0, 0, 0, tri[i + 2]);
+      const c = b.color ?? { red: 255, green: 255, blue: 255 };
+      for (let i = 0; i < tri.length; i += 4) {
+        const s = tri[i + 2] / 255;
+        data.push(tri[i], tri[i + 1], this.groundHeight(tri[i], tri[i + 1]) + 3, c.red * s, c.green * s, c.blue * s, tri[i + 3]);
+      }
     }
     if (data.length) this.regionOutlines = this.colorMesh(data);
   }

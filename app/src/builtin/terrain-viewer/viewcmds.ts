@@ -312,8 +312,23 @@ export const REGION_OUTLINE: readonly { d: number; a: number }[] = [
   { d: 2.25, a: 0.91 }, { d: 3, a: 0.83 }, { d: 3.8, a: 0.72 }, { d: 4.5, a: 0.46 }, { d: 5.3, a: 0.2 }, { d: 6, a: 0 },
 ].map((o) => ({ d: o.d - REGION_OUTLINE_INSET, a: o.a }));
 
-/** The triangles (x, y, alpha per corner, flat) of a region's outline, each side cut every `step` units so that a
- *  caller can lay them on the ground. Empty for a box with a non-finite or inverted edge. */
+/** The band between a region's edge and its black line (we-drive, branch fix-shadow-region 2026-12-03, SD,
+ *  region-outline.w3m, looks 1024,0,900 at 304 and 270 and -3584,0,900; about 1.3 px a unit): the region's own colour
+ *  times `s`, opaque, without the ground's texture (red 65, 0, 0 for pure red, 65, 67, 0 for yellow: 0.255), lighter at
+ *  the edge (0.58 a unit in, 0.45 at the edge, falling to 0.255 five units in), and a dark rim on the ground outside it
+ *  (black at alpha 0.6 at the edge, 0 3.5 units out); the same in HD (its rim lighter: 0.71 to 0.9 of the ground kept
+ *  where SD keeps 0.5 to 0.83). All of it lies half a unit further in than the edge read from the pictures, which puts
+ *  Studio's pixels on the editor's against the black line. It scales with the view (9 px at 1800, 18 at 900). It runs
+ *  under the black line (REGION_OUTLINE, drawn over it). Loops of the box grown by `d` (negative: shrunk), from the inside
+ *  out; two loops at one `d` make a sharp step. */
+export const REGION_BAND: readonly { d: number; s: number; a: number }[] = [
+  { d: -REGION_OUTLINE_INSET, s: 0.255, a: 1 }, { d: -5, s: 0.255, a: 1 }, { d: -1.2, s: 0.58, a: 1 }, { d: 0, s: 0.45, a: 1 },
+  { d: 0, s: 0, a: 0.6 }, { d: 1.15, s: 0, a: 0.5 }, { d: 1.9, s: 0, a: 0.37 }, { d: 2.7, s: 0, a: 0.17 }, { d: 3.5, s: 0, a: 0 },
+].map((o) => (o.d === -REGION_OUTLINE_INSET ? o : { ...o, d: o.d - 0.5 }));
+
+/** The triangles (x, y, shade, alpha per corner, flat) of a region's outline: REGION_BAND's strips, then
+ *  REGION_OUTLINE's black line over them; the shade multiplies the region's colour (0: black). Each side is cut every
+ *  `step` units so that a caller can lay them on the ground. Empty for a box with a non-finite or inverted edge. */
 export function regionOutline(r: RegionBox, step = 32): number[] {
   if (![r.left, r.right, r.bottom, r.top].every(Number.isFinite) || !(r.right > r.left) || !(r.top > r.bottom)) return [];
   const mx = (r.left + r.right) / 2, my = (r.bottom + r.top) / 2;
@@ -329,16 +344,21 @@ export function regionOutline(r: RegionBox, step = 32): number[] {
     }
     return out;
   };
-  const loops = REGION_OUTLINE.map((o) => loop(o.d));
   const out: number[] = [];
-  for (let k = 0; k + 1 < loops.length; k++) {
-    const a = loops[k], b = loops[k + 1], n = a.length, ak = REGION_OUTLINE[k].a, bk = REGION_OUTLINE[k + 1].a;
-    for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
-      out.push(a[i][0], a[i][1], ak, b[i][0], b[i][1], bk, b[j][0], b[j][1], bk,
-        a[i][0], a[i][1], ak, b[j][0], b[j][1], bk, a[j][0], a[j][1], ak);
+  const strips = (profile: readonly { d: number; s: number; a: number }[]) => {
+    const loops = profile.map((o) => loop(o.d));
+    for (let k = 0; k + 1 < loops.length; k++) {
+      if (profile[k].d === profile[k + 1].d) continue; // a sharp step: no strip between
+      const a = loops[k], b = loops[k + 1], n = a.length, { s: as, a: ak } = profile[k], { s: bs, a: bk } = profile[k + 1];
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        out.push(a[i][0], a[i][1], as, ak, b[i][0], b[i][1], bs, bk, b[j][0], b[j][1], bs, bk,
+          a[i][0], a[i][1], as, ak, b[j][0], b[j][1], bs, bk, a[j][0], a[j][1], as, ak);
+      }
     }
-  }
+  };
+  strips(REGION_BAND);
+  strips(REGION_OUTLINE.map((o) => ({ ...o, s: 0 })));
   return out;
 }
 
