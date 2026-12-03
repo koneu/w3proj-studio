@@ -1,7 +1,7 @@
 import type { GameInfo, Settings } from "../extensions/api";
 import { invoke as backendInvoke } from "./backend";
 import { gameDataError } from "./gameerror";
-import { ModeCache } from "../lib/modecache";
+import { forgetGameTables, ModeCache } from "../lib/modecache";
 
 /** Documents with this prefix are files from the game's storage. */
 export const GAME_SCHEME = "game:";
@@ -96,8 +96,16 @@ export class GameService {
 
   /** `cacheBytes`: a fixed size instead of the setting's (tests). */
   constructor(private settings: Settings, private cacheBytes?: number) {
+    // The folder as last seen: a set that keeps it (Open Settings writes it to make the file) changes nothing.
+    let folder = settings.get<string>("game.installDir");
     settings.onDidChange((k) => {
-      if (k === "game.installDir") this.reload();
+      if (k === "game.installDir") {
+        const now = settings.get<string>("game.installDir");
+        this.reload();
+        // Another install (or the first one set): the tables modules kept from the last (empty when there was none).
+        if (now !== folder) forgetGameTables();
+        folder = now;
+      }
       if (k === GAME_CACHE_SETTING) this.trim();
       if (k === FAST_TRANSFER_SETTING) {
         this.fast = null;

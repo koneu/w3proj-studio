@@ -387,5 +387,10 @@ test("game tables read before the game folder was set are read again once it is 
   set("game.installDir", "D:\\W3");
   assert.equal((await loadWorldEditStrings(w3)).get("WESTRING_A"), "Footman", "read again once the folder is set");
   assert.match(await table(w3 as never), /Footman/);
+  // The same folder set again (Open Settings writes it) or the game's files read again keep the tables: no new reads.
+  const kept = await loadWorldEditStrings(w3);
+  set("game.installDir", "D:\\W3");
+  game.reload();
+  assert.equal(await loadWorldEditStrings(w3), kept, "the same folder: the tables stay");
   stored.delete("ui/worldeditstrings.txt");
 });

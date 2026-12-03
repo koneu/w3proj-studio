@@ -16,7 +16,6 @@ export class ModeCache<T> {
       const c = ref.deref();
       if (c) c.clear(); else ModeCache.all.delete(ref);
     }
-    for (const fn of [...onClearAll]) fn();
   }
 
   /** The value for `key` in the mode now, made by `make` the first time. `keep`: asked when `make` is done, false when
@@ -41,18 +40,23 @@ export class ModeCache<T> {
   clear(): void { this.entries.clear(); }
 }
 
-/** What else is made from the game's files and kept (a table read once): forgotten with the caches, so a read made
- *  before the game folder was set (empty, or failed) isn't kept for the session. */
-const onClearAll = new Set<() => void>();
+/** What else is made from the game's files and kept for the session (a table read once): forgotten when the game
+ *  folder changes to another one (`forgetGameTables`), so a read made before it was set (empty, or failed) isn't kept.
+ *  Not on a mere w3.game.reload: the tables of one install stay (read again, they'd cost a hundred reads). */
+const onFolderChange = new Set<() => void>();
 
-/** Calls `forget` whenever the caches are emptied (`ModeCache.clearAll`: w3.game.reload, the game folder set or
- *  changed). Returns the function that stops it. */
+/** Calls `forget` whenever the game folder changes (`forgetGameTables`). Returns the function that stops it. */
 export function forgetWithGameFiles(forget: () => void): () => void {
-  onClearAll.add(forget);
-  return () => { onClearAll.delete(forget); };
+  onFolderChange.add(forget);
+  return () => { onFolderChange.delete(forget); };
 }
 
-/** `make`, made once and kept until the game's files are read again (`ModeCache.clearAll`); one that fails isn't kept.
+/** The game folder changed to another one (GameService): every table kept by forgetWithGameFiles is read again. */
+export function forgetGameTables(): void {
+  for (const fn of [...onFolderChange]) fn();
+}
+
+/** `make`, made once and kept until the game folder changes (`forgetGameTables`); one that fails isn't kept.
  *  For a table a module reads from the game once (the arguments of the first call are the ones used). */
 export function keptUntilGameReload<A extends unknown[], T>(make: (...args: A) => Promise<T>): (...args: A) => Promise<T> {
   let kept: Promise<T> | null = null;
