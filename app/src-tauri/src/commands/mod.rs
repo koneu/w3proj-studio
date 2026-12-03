@@ -2,6 +2,7 @@
 
 pub(crate) mod codecs;
 pub(crate) mod config;
+pub(crate) mod fs;
 pub(crate) mod game;
 pub(crate) mod git;
 pub(crate) mod launch;
