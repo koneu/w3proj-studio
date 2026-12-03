@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFixture } from "../testhelpers/testutil";
-import { CAMERA_FIELDS, CAMERA_RANGES, type CameraField, cameraFieldName, cameraMarkers, DEPTH_OF_FIELD, typedCameraValue, EDITOR_VIEW_CLIP, FAR_CLIP, MARKER_RGB, MARKER_STRIDE, markerHandles, nameDepthOfField, segmentDistance, stepFarClip, targetInCameraBounds, VIEW_OUTSIDE_BOUNDS, ViewClipping, viewDepthRange, levelAxes, rollMatrix, rollPoint, unrollPoint, viewInCameraBounds, FREE_LOOK_DISTANCE, FREE_MARKER_DISTANCE, freeCameraAt, lookCamera, markerCamera, sightPoint, type MarkerMesh } from "./cameras";
+import { CAMERA_FIELDS, CAMERA_RANGES, type CameraField, cameraFieldName, cameraMarkers, DEPTH_OF_FIELD, typedCameraValue, EDITOR_VIEW_CLIP, FAR_CLIP, MARKER_RGB, MARKER_STRIDE, markerHandles, nameDepthOfField, segmentDistance, stepFarClip, targetInCameraBounds, VIEW_OUTSIDE_BOUNDS, ViewClipping, viewDepthRange, lensMatrix, lensPoint, levelAxes, rollMatrix, rollPoint, unlensPoint, unrollPoint, validLens, viewInCameraBounds, FREE_LOOK_DISTANCE, FREE_MARKER_DISTANCE, freeCameraAt, lookCamera, markerCamera, sightPoint, type MarkerMesh } from "./cameras";
 
 /** The corners of cameraMarkers' triangles as [x, y, z], their normals and their colours. */
 const part = (data: number[], from: number, to: number) => Array.from({ length: data.length / MARKER_STRIDE }, (_, i) => data.slice(i * MARKER_STRIDE + from, i * MARKER_STRIDE + to));
@@ -470,6 +470,23 @@ test("rollMatrix does rollPoint on clip coordinates (x and y over w)", () => {
   assert.ok(Math.abs(out[0] / out[3] - rx) < 1e-5 && Math.abs(out[1] / out[3] - ry) < 1e-5);
   assert.ok(Math.abs(out[2] - clip[2]) < 1e-6 && Math.abs(out[3] - w) < 1e-6, "depth and w stay");
   assert.deepEqual([...rollMatrix(0, aspect, pivotY)], [...rollMatrix(Number.NaN, aspect, pivotY)]);
+});
+
+test("lensMatrix does lensPoint on clip coordinates; unlensPoint undoes it; no lens leaves the point", () => {
+  const lens = { sx: 1.0446, sy: 1, cx: 0, cy: 0.2296 }, w = 4;
+  const m = lensMatrix(lens);
+  const x = -0.6, y = 0.45, z = 0.3;
+  const out = [0, 1, 2, 3].map((r) => m[r] * x * w + m[4 + r] * y * w + m[8 + r] * z * w + m[12 + r] * w);
+  const [lx, ly] = lensPoint(x, y, lens);
+  assert.ok(Math.abs(out[0] / out[3] - lx) < 1e-6 && Math.abs(out[1] / out[3] - ly) < 1e-6);
+  assert.ok(Math.abs(lx - (x * 1.0446)) < 1e-9 && Math.abs(ly - (y + 0.2296)) < 1e-9, "scaled, then moved");
+  assert.ok(Math.abs(out[2] - z * w) < 1e-6 && Math.abs(out[3] - w) < 1e-6, "depth and w stay");
+  const [ux, uy] = unlensPoint(lx, ly, lens);
+  assert.ok(Math.abs(ux - x) < 1e-9 && Math.abs(uy - y) < 1e-9);
+  assert.deepEqual(lensPoint(x, y, null), [x, y]);
+  assert.deepEqual(unlensPoint(x, y, null), [x, y]);
+  assert.ok(validLens(lens));
+  for (const bad of [null, undefined, { ...lens, sx: 0 }, { ...lens, cy: Number.NaN }, { ...lens, sy: Infinity }]) assert.equal(validLens(bad), false);
 });
 
 test("ViewClipping.moveFar: a drag of Adjust Clipping adds to the far clipping, kept within 101 and 100000", () => {

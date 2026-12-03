@@ -100,6 +100,24 @@ test("the ground in view: the picture's corners on the ground, inside the map an
   assert.ok(f && f.texel > 1 && f.texel < 6, `texel ${f?.texel}`);
 });
 
+test("viewRays with a lens: the rays through the corners and middle of the picture the lens makes", () => {
+  const eye: Vec3 = [0, -800, 1200], target: Vec3 = [0, 0, 0], fov = Math.PI / 4, aspect = 1.4;
+  assert.deepEqual(viewRays(eye, target, fov, aspect, { sx: 1, sy: 1, cx: 0, cy: 0 }), viewRays(eye, target, fov, aspect), "the identity changes nothing");
+  // A lens moving the picture up by 0.5 and widening it 1.25 times: its bottom corners are the plain view's (+-0.8, -1.5),
+  // its middle the plain view's (0, -0.5).
+  const lensed = viewRays(eye, target, fov, aspect, { sx: 1.25, sy: 1, cx: 0, cy: 0.5 });
+  const plain = (nx: number, ny: number) => {
+    const t = Math.tan(fov / 2), f = [0, 800 / Math.hypot(800, 1200), -1200 / Math.hypot(800, 1200)];
+    const u = [0, -f[2], f[1]]; // up: right (1, 0, 0) x forward
+    const d = [nx * t * aspect, f[1] + u[1] * ny * t, f[2] + u[2] * ny * t];
+    const n = Math.hypot(...d);
+    return d.map((v) => v / n);
+  };
+  for (const [ray, want] of [[lensed[0], plain(-0.8, -1.5)], [lensed[1], plain(0.8, -1.5)], [lensed[4], plain(0, -0.5)]]) {
+    assert.ok(ray.every((v, i) => Math.abs(v - want[i]) < 1e-9), `${ray} against ${want}`);
+  }
+});
+
 test("a view of nothing but the ground off the map casts no shadows (app-smoke's look at 40000, 40000)", () => {
   const at = (x: number, y: number) => {
     const target: Vec3 = [x, y, 0], eye: Vec3 = [x, y - 1500, 2300];

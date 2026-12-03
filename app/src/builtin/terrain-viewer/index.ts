@@ -23,7 +23,7 @@ import { flyStep, lookAround, panReach } from "./freelook";
 import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID_STEP, groundPathingColors, layerCameras, layerRegions, MAX_PITCH, navalColors, regionColors, nextGrid, toggleGrid, viewOfBox, viewOfMap, type Box, type GridSize, type RegionBox } from "./viewcmds";
 import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraMoveOf, campTintShown, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
-import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
+import { cameraMarkers, type CameraObject, validLens, ViewClipping } from "../../lib/terrain/cameras";
 import { cameraGroundAt, markerGroundAt } from "../../lib/terrain/cameraground";
 import { cameraMarkerMesh } from "../../lib/terrain/cameramodel";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
@@ -4133,6 +4133,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (v.target) renderer.target = [...v.target];
             renderer.roll = v.roll ?? 0;
             renderer.nearZ = v.nearZ ?? null;
+            renderer.lens = validLens(v.lens) ? { sx: v.lens.sx, sy: v.lens.sy, cx: v.lens.cx, cy: v.lens.cy } : null;
             Object.assign(renderer, Object.fromEntries((["yaw", "pitch", "distance", "fov"] as const).filter((k) => v[k] !== undefined).map((k) => [k, v[k]])));
             redraw();
           },

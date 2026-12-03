@@ -204,6 +204,9 @@ export interface TerrainView {
    *  the next setView without them, and the roll with the user turning the view. */
   roll?: number;
   nearZ?: number;
+  /** setView only: a lens after the projection (lib/terrain/cameras.ts ViewLens; app-drive's World Editor eye), gone
+   *  with the next setView without one. */
+  lens?: import("../lib/terrain/cameras").ViewLens;
 }
 
 /** A split terrain's default corner as the Terrain Settings tab shows it. */

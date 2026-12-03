@@ -66,6 +66,38 @@ export function rollMatrix(roll: number, aspect: number, pivotY: number): Float3
   return m;
 }
 
+/**
+ * A lens after the projection (and the roll): the picture's x and y (the view's height 2, up positive, as rollPoint has
+ * them) scaled by `sx` and `sy` and moved by `cx` and `cy`. app-drive's `--camera we:` sets one so Studio's view is the
+ * World Editor's own eye: its 4:3 projection on the 1184:844 view (pixels 1.052 wide) and the camera target above the
+ * middle (scripts/we-camera.mjs editorEye). Not for the editor's own use: none is the identity.
+ */
+export interface ViewLens { sx: number; sy: number; cx: number; cy: number }
+
+/** Where the lens puts a point of the picture before it. */
+export function lensPoint(x: number, y: number, l: ViewLens | null): [number, number] {
+  return l ? [x * l.sx + l.cx, y * l.sy + l.cy] : [x, y];
+}
+
+/** The point of the picture before the lens that the lens put at (x, y): lensPoint's inverse. */
+export function unlensPoint(x: number, y: number, l: ViewLens | null): [number, number] {
+  return l ? [(x - l.cx) / l.sx, (y - l.cy) / l.sy] : [x, y];
+}
+
+/** The matrix (column-major, for clip coordinates: the moves times w) that does lensPoint after the projection. */
+export function lensMatrix(l: ViewLens): Float32Array {
+  const m = new Float32Array(16);
+  m[0] = l.sx; m[12] = l.cx;
+  m[5] = l.sy; m[13] = l.cy;
+  m[10] = 1; m[15] = 1;
+  return m;
+}
+
+/** Whether a lens has finite numbers and scales that aren't 0 (setView ignores another). */
+export function validLens(l: ViewLens | null | undefined): l is ViewLens {
+  return !!l && [l.sx, l.sy, l.cx, l.cy].every(Number.isFinite) && l.sx !== 0 && l.sy !== 0;
+}
+
 /** The direction a camera looks (unit length), from its rotation and angle of attack in degrees. */
 export function cameraForward(c: { rotation: number; angleOfAttack: number }): [number, number, number] {
   const r = c.rotation * RAD, a = c.angleOfAttack * RAD;
