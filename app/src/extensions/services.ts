@@ -222,7 +222,9 @@ export interface DefaultCornerState {
   refused: string | null;
 }
 
-export interface TerrainEditorHandle {
+/** The open terrain editor's document as other extensions edit it: the terrain and its palettes (tilesets, ground
+ *  tiles, cliff types, the default corner), the placed objects, the editor's undo steps, pathing and Map Size. */
+export interface TerrainDocumentHandle {
   /** The terrain being edited (live; see lib/terrain/w3e). */
   readonly terrain: import("../lib/terrain/w3e").Terrain;
   readonly editable: boolean;
@@ -236,86 +238,17 @@ export interface TerrainEditorHandle {
   /** The editor's own Undo and Redo (the Terrain Settings tab's, whose changes are this editor's edits). */
   undo(): void;
   redo(): void;
-  /** The editor element (for overlays such as pickers). */
-  readonly host: HTMLElement;
-  redraw(): void;
   /** Adds an undo step (and marks the document modified). */
   pushEdit(e: { undo(): void; redo(): void; terrain: boolean; objects: boolean }): void;
-  /** Brush outline on the ground; null hides it. */
-  setBrush(ring: { x: number; y: number; r: number; rgb: [number, number, number]; square?: boolean } | null): void;
-  /** RGBA texture over the whole map (rows from the south); null removes it. */
-  setGroundOverlay(rgba: Uint8Array | null, width?: number, height?: number): void;
-  /** Solid marks in the view (the Cameras tab's camera models): triangles, 10 floats per corner (x, y, z, the face's
-   *  normal, r, g, b, a: the colour before light), lit as placed models are; null removes them. */
-  setShapes(triangles: readonly number[] | null): void;
-  /** Rings in the view, drawn over everything (the selected cameras' circles): `z` keeps a ring at that height, else
-   *  it follows the ground; `outline` with `crisp` (and `wide`: two pixels) a pixel-exact line instead of a circle; null removes them. */
-  setRings(rings: { x: number; y: number; r: number; z?: number; rgb: [number, number, number]; outline?: readonly (readonly [number, number])[]; crisp?: boolean; wide?: boolean }[] | null): void;
-  /** Where a world point is on the screen (CSS pixels, as a mouse event's clientX and clientY), or null behind the
-   *  camera. */
-  project(p: [number, number, number]): [number, number] | null;
-  /** Names drawn over the map at world points (regions, cameras); null removes them. */
-  setLabels(labels: { x: number; y: number; text: string; rgb?: [number, number, number] }[] | null): void;
   /** The pathing map as generated from terrain and doodads; `filtered` applies the groups' filterPathing. */
   pathing(opts?: { filtered?: boolean }): Promise<{ cells: Uint8Array; width: number; height: number }>;
-  focus(): void;
-  /** Cycle Random Groups - Next (1) or Previous (-1) (the same as the commands): says what is shown now. */
-  cycleRandomGroups(step: 1 | -1): Promise<string>;
-  /** Moves the camera to look at a world point. */
-  lookAt(x: number, y: number): void;
-  /** The view camera: it looks at `target` from `distance` away, `yaw` (radians)
-   *  points from the target to the eye, `pitch` lifts the eye, `fov` is vertical. */
-  view(): TerrainView;
-  /** The view's width / height as drawn now (4:3 while it has no size). */
-  aspect(): number;
-  /** Changes the given parts of the view camera. */
-  setView(v: Partial<TerrainView>): void;
-  /** Free view (the Cameras tab's): turning the view turns it round its eye, also upward, and zooming moves the eye
-   *  along where it looks, never under the ground. Off again, the view is as it was when it was turned on. */
-  setFreeView(on: boolean): void;
-  /** The view's far and near clipping (lib/terrain/cameras.ts ViewClipping): the World Editor's own when the map
-   *  opens, a looked-through camera's after lookThroughClip, the far one stepped by Ctrl and the wheel. The view
-   *  draws with the far one; a camera made or set from the view takes both. */
-  viewClip(): import("../lib/terrain/cameras").ViewClip;
-  /** Looking through a camera (the Cameras tab's View): its clipping becomes the view's; a value that is no number
-   *  keeps the view's. */
-  lookThroughClip(c: Partial<import("../lib/terrain/cameras").ViewClip>): void;
-  /** CPU time of the frames drawn since the last call (ms, by performance.now): the whole frame, posing
-   *  the placed models in it (of that: uploading their bones, making their layers' draw lists, and how many bone
-   *  uploads), drawing them, the particles, and HD water's depth picture of the models in it. For measuring
-   *  (app-drive's --frame-cost). */
-  frameCost(): { frames: number; frameMs: number; poseMs: number; particleMs: number; waterMs: number; uploadMs: number; listMs: number; uploads: number; drawMs: number };
-  /** Poses the placed objects at this moment of their animation (ms from its start) instead of the running one, so
-   *  pictures taken at different times match; null lets it run again. For measuring and comparing pictures. */
-  holdAnimation(ms: number | null): void;
-  /** Scales the foliage's wind (1: Foliage.txt's WindStrength, 0: the blades stand still), for pictures. */
-  foliageWind(scale: number): void;
-  /** The last frame's real shadows (HD): whether they were cast, how big a texel of the sun's shadow map was on the
-   *  ground (world units), and how many objects cast into it. For tests and measuring. */
-  sunShadows(): { drawn: boolean; texel: number; casters: number };
-  /** The last frame's depth picture of the models under HD water (they show through it): whether it was drawn, and
-   *  how many models were in it. For tests and measuring. */
-  waterDepth(): { drawn: boolean; models: number };
-  /** What the view holds to draw: the ground's quads (per tile and texture layer), the water's triangles, per object
-   *  group (cliffs, doodads, units, …) the models and their instances. For measuring (scripts/measure-subterrains.mjs). */
-  renderStats(): { groundQuads: number; waterTriangles: number; groups: Record<string, { batches: number; instances: number }> };
-  /** Where the placed units' models are drawn now (a flyer at its flying height, a ship on the water), by their
-   *  placement's id and position, with the team colour they're drawn in and their model ("" for a checkered cube).
-   *  For tests and measuring. */
-  /** The special doodads (cliff and cave models placed by tile) drawn now: type id, position and model. They can't be
-   *  selected. For tests and measuring. */
-  /** The see-through start buildings drawn now (one per start location), where they stand. For tests. */
-  drawnStartBuildings(): { x: number; y: number }[];
-  drawnSpecials(): { id: string; x: number; y: number; z: number; model: string }[];
-  /** The placed objects drawn now; `world`: the model's matrix (column-major 4×4: turned, tilted, scaled, placed). */
-  drawnUnits(group?: "units" | "doodads"): { id: string; x: number; y: number; z: number; team: number; model: string; world: number[] }[];
   /** Redraws the ground after corners of `terrain` were changed in place (during a stroke). */
   terrainChanged(cliffs?: boolean): void;
   /** Commits a finished terrain stroke as one undo step: `undo`/`redo` restore
    *  the corners; objects standing on the changed `corners` (indices) follow the
    *  ground; `cliffs` re-plans cliff and ramp models; `specials` (a cliff brush stroke) takes the special doodads
-   *  that no longer fit their cliff out of war3map.doo in the same step, as the World Editor does. */
-  /** Puts a finished stroke on the undo stack. False when it was refused (Enforce Water Height Limits): the ground is as it was. */
+   *  that no longer fit their cliff out of war3map.doo in the same step, as the World Editor does. False when it was
+   *  refused (Enforce Water Height Limits): the ground is as it was. */
   commitTerrain(stroke: { corners: number[]; undo(): void; redo(): void; cliffs?: boolean; specials?: boolean }): boolean;
   /** The ground tile of each cliff type number a corner can have, by the w3e's cliff list ("" for a cliff type the game
    *  doesn't define; empty until the game's cliff types are read). */
@@ -395,6 +328,86 @@ export interface TerrainEditorHandle {
    *  remove; changes nothing. */
   resizeRemovals(change: [number, number, number, number], complements: [number, number, number, number]): Promise<number>;
 }
+
+/** The open terrain editor's view as other extensions draw in it: its element, overlays, solid marks, rings and labels
+ *  over the map, and the camera. */
+export interface TerrainViewportHandle {
+  /** The editor element (for overlays such as pickers). */
+  readonly host: HTMLElement;
+  redraw(): void;
+  /** Brush outline on the ground; null hides it. */
+  setBrush(ring: { x: number; y: number; r: number; rgb: [number, number, number]; square?: boolean } | null): void;
+  /** RGBA texture over the whole map (rows from the south); null removes it. */
+  setGroundOverlay(rgba: Uint8Array | null, width?: number, height?: number): void;
+  /** Solid marks in the view (the Cameras tab's camera models): triangles, 10 floats per corner (x, y, z, the face's
+   *  normal, r, g, b, a: the colour before light), lit as placed models are; null removes them. */
+  setShapes(triangles: readonly number[] | null): void;
+  /** Rings in the view, drawn over everything (the selected cameras' circles): `z` keeps a ring at that height, else
+   *  it follows the ground; `outline` with `crisp` (and `wide`: two pixels) a pixel-exact line instead of a circle; null removes them. */
+  setRings(rings: { x: number; y: number; r: number; z?: number; rgb: [number, number, number]; outline?: readonly (readonly [number, number])[]; crisp?: boolean; wide?: boolean }[] | null): void;
+  /** Where a world point is on the screen (CSS pixels, as a mouse event's clientX and clientY), or null behind the
+   *  camera. */
+  project(p: [number, number, number]): [number, number] | null;
+  /** Names drawn over the map at world points (regions, cameras); null removes them. */
+  setLabels(labels: { x: number; y: number; text: string; rgb?: [number, number, number] }[] | null): void;
+  focus(): void;
+  /** Cycle Random Groups - Next (1) or Previous (-1) (the same as the commands): says what is shown now. */
+  cycleRandomGroups(step: 1 | -1): Promise<string>;
+  /** Moves the camera to look at a world point. */
+  lookAt(x: number, y: number): void;
+  /** The view camera: it looks at `target` from `distance` away, `yaw` (radians)
+   *  points from the target to the eye, `pitch` lifts the eye, `fov` is vertical. */
+  view(): TerrainView;
+  /** The view's width / height as drawn now (4:3 while it has no size). */
+  aspect(): number;
+  /** Changes the given parts of the view camera. */
+  setView(v: Partial<TerrainView>): void;
+  /** Free view (the Cameras tab's): turning the view turns it round its eye, also upward, and zooming moves the eye
+   *  along where it looks, never under the ground. Off again, the view is as it was when it was turned on. */
+  setFreeView(on: boolean): void;
+  /** The view's far and near clipping (lib/terrain/cameras.ts ViewClipping): the World Editor's own when the map
+   *  opens, a looked-through camera's after lookThroughClip, the far one stepped by Ctrl and the wheel. The view
+   *  draws with the far one; a camera made or set from the view takes both. */
+  viewClip(): import("../lib/terrain/cameras").ViewClip;
+  /** Looking through a camera (the Cameras tab's View): its clipping becomes the view's; a value that is no number
+   *  keeps the view's. */
+  lookThroughClip(c: Partial<import("../lib/terrain/cameras").ViewClip>): void;
+}
+
+/** What tests and measurements read of the open terrain editor's view (app-smoke, app-drive, the measuring scripts). */
+export interface TerrainDebugTelemetry {
+  /** CPU time of the frames drawn since the last call (ms, by performance.now): the whole frame, posing
+   *  the placed models in it (of that: uploading their bones, making their layers' draw lists, and how many bone
+   *  uploads), drawing them, the particles, and HD water's depth picture of the models in it. For measuring
+   *  (app-drive's --frame-cost). */
+  frameCost(): { frames: number; frameMs: number; poseMs: number; particleMs: number; waterMs: number; uploadMs: number; listMs: number; uploads: number; drawMs: number };
+  /** Poses the placed objects at this moment of their animation (ms from its start) instead of the running one, so
+   *  pictures taken at different times match; null lets it run again. For measuring and comparing pictures. */
+  holdAnimation(ms: number | null): void;
+  /** Scales the foliage's wind (1: Foliage.txt's WindStrength, 0: the blades stand still), for pictures. */
+  foliageWind(scale: number): void;
+  /** The last frame's real shadows (HD): whether they were cast, how big a texel of the sun's shadow map was on the
+   *  ground (world units), and how many objects cast into it. For tests and measuring. */
+  sunShadows(): { drawn: boolean; texel: number; casters: number };
+  /** The last frame's depth picture of the models under HD water (they show through it): whether it was drawn, and
+   *  how many models were in it. For tests and measuring. */
+  waterDepth(): { drawn: boolean; models: number };
+  /** What the view holds to draw: the ground's quads (per tile and texture layer), the water's triangles, per object
+   *  group (cliffs, doodads, units, …) the models and their instances. For measuring (scripts/measure-subterrains.mjs). */
+  renderStats(): { groundQuads: number; waterTriangles: number; groups: Record<string, { batches: number; instances: number }> };
+  /** The see-through start buildings drawn now (one per start location), where they stand. For tests. */
+  drawnStartBuildings(): { x: number; y: number }[];
+  /** The special doodads (cliff and cave models placed by tile) drawn now: type id, position and model. They can't be
+   *  selected. For tests and measuring. */
+  drawnSpecials(): { id: string; x: number; y: number; z: number; model: string }[];
+  /** Where the placed units' models are drawn now (a flyer at its flying height, a ship on the water), by their
+   *  placement's id and position, with the team colour they're drawn in and their model ("" for a checkered cube);
+   *  `world`: the model's matrix (column-major 4×4: turned, tilted, scaled, placed). For tests and measuring. */
+  drawnUnits(group?: "units" | "doodads"): { id: string; x: number; y: number; z: number; team: number; model: string; world: number[] }[];
+}
+
+/** The open terrain editor as other extensions and the AI tools get it: its document, its view, and the measurements. */
+export interface TerrainEditorHandle extends TerrainDocumentHandle, TerrainViewportHandle, TerrainDebugTelemetry {}
 
 /** A placed unit, item, doodad or destructable (the placement files' JSON entry). */
 export interface PlacedEntry {
