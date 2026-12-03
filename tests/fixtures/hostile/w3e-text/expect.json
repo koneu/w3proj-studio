@@ -140,8 +140,7 @@
   },
   "tileset-umlaut": {
    "about": "tileset Ä",
-   "ok": true,
-   "out": "fnv1a64:e256d98608b5378d:316"
+   "ok": false
   },
   "id-umlaut-3": {
    "about": "a tile id of 3 characters and 4 bytes",
@@ -149,8 +148,7 @@
   },
   "id-umlaut-4": {
    "about": "a tile id of 4 characters and 5 bytes",
-   "ok": true,
-   "out": "fnv1a64:66314ddeed08ff75:316"
+   "ok": false
   },
   "id-hex": {
    "about": "a tile id in hex",

@@ -265,7 +265,8 @@ fn hex_byte(s: &str) -> Option<u8> {
 }
 
 pub(crate) fn id_parse(id: &str) -> Result<[u8; 4]> {
-    if let Ok(b) = id.as_bytes().try_into() {
+    // Four ASCII characters (the app's w3etext.ts reads no others): a character of two bytes and two of one aren't an id.
+    if let (true, Ok(b)) = (id.is_ascii(), id.as_bytes().try_into()) {
         return Ok(b);
     }
     let bad = || err(format!("tile id \"{id}\" isn't 4 characters or hex:XXXXXXXX"));

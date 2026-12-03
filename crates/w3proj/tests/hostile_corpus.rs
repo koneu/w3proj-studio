@@ -175,22 +175,11 @@ fn disagreements(format: &str, read: Reader, data: &TriggerData) -> Vec<String> 
     out
 }
 
-/// Cases the two sides still read differently when the corpus came in, each fixed by a commit of its own that takes
-/// it off this list (and gone with the last of them).
-const KNOWN: &[&str] = &[
-    "w3e-text/tileset-umlaut",
-    "w3e-text/id-umlaut-3",
-    "w3e-text/id-umlaut-4",
-];
-
 #[test]
 fn rust_parsers_read_every_file_of_the_shared_corpus_as_the_typescript_does() {
     let data = trigger_data();
     let problems: Vec<String> = READERS.iter().flat_map(|(f, read)| disagreements(f, *read, &data)).collect();
-    let unknown: Vec<&String> = problems.iter().filter(|p| !KNOWN.iter().any(|k| p.starts_with(&format!("{k} ")))).collect();
-    let fixed: Vec<&&str> = KNOWN.iter().filter(|k| !problems.iter().any(|p| p.starts_with(&format!("{k} ")))).collect();
-    assert!(unknown.is_empty(), "{} files read differently:\n{}", unknown.len(), unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"));
-    assert!(fixed.is_empty(), "read alike now, take them off KNOWN: {fixed:?}");
+    assert!(problems.is_empty(), "{} files read differently:\n{}", problems.len(), problems.join("\n"));
 }
 
 #[test]
