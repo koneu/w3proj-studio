@@ -577,6 +577,21 @@ test("a tab closed while an earlier tab of the same reload reloads isn't opened 
   assert.deepEqual(editors.openPaths(), ["a.txt"]);
 });
 
+test("a remembered tab whose editor can't start is tried again each time it's opened, also after a second failure", async () => {
+  const { editors } = setup();
+  let failures = 2, resolves = 0;
+  editors.activate = async () => { if (failures > 0) { failures--; throw new Error("the extension failed to start"); } };
+  editors.registerProvider("test.ed", { async resolve() { resolves++; return {}; } });
+  editors.memory = { load: () => ({ tabs: [{ path: "a.txt", editor: "test.ed" }], active: "a.txt" }), store() {} };
+  await editors.restore();
+  await flushMicrotasks();
+  // The first try (the restore) failed; opening it again fails too; the third time the extension starts.
+  await assert.rejects(editors.open("a.txt"), /failed to start/);
+  assert.equal(resolves, 0);
+  await editors.open("a.txt");
+  assert.equal(resolves, 1, "opened once the extension starts");
+});
+
 test("control: without an edit meanwhile, a reload the editor can't take in place opens the tab again", async () => {
   const gate = deferred();
   const { editors, resolves } = await watcherWithSlowReload(gate.promise);

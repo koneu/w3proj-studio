@@ -375,8 +375,11 @@ export class EditorService {
     this.show(tab);
     if (!tab.failed || tab.loading) return;
     if (tab.provider) return this.reopen(tab);
+    // Still failed while the editor's extension can't start (asked again, it's tried again); one call at a time makes it.
+    const provider = await this.provider(tab.providerId, tab.path);
+    if (!tab.failed || tab.loading || tab.provider || !this.tabs.includes(tab)) return;
     tab.failed = false;
-    await this.resolveTab(tab, await this.provider(tab.providerId, tab.path));
+    await this.resolveTab(tab, provider);
   }
 
   /** The provider of an editor id, its extension activated first. */
