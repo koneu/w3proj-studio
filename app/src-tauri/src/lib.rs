@@ -37,6 +37,13 @@ use std::io::Write;
 #[derive(Default)]
 struct Watches(Mutex<Vec<PathBuf>>);
 
+/// Runs blocking work (the disk, the game's storage, a child process) on Tauri's blocking pool: not on the main
+/// thread, where a command that isn't `async` runs and holds the window, nor on an async worker, where it holds the
+/// other `async` commands. For work whose order doesn't matter; file commands that must keep theirs are `IN_ORDER`.
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
+}
+
 // ---------------------------------------------------------------- project
 
 /// The path in one spelling (see `normal_path`): the key open tabs are remembered under. Off the
@@ -1407,7 +1414,36 @@ fn watched_maps(watches: State<Watches>) -> Vec<String> {
 /// of one file land in the order they were asked for (the page's write queue waits for each anyway,
 /// `WorkspaceService.queued`). Which answer reaches the page first was never certain: a big one takes longer to get there
 /// (app-smoke `inOrderOffMain`). Each stays a plain function, so its answer and its errors are as before.
-const IN_ORDER: [&str; 4] = ["codec_write", "codec_canonicalize", "objects_canonicalize", "project_create"];
+/// The file commands that read, write, hash or walk the disk are here too (app-smoke `fileCommandsOffMain`): on the
+/// main thread a big file's hash or a big project's walk held the window, and here they keep the order they had there,
+/// with each other and with the codec's writes (a read asked for after a write reads what it wrote).
+const IN_ORDER: &[&str] = &[
+    "codec_write",
+    "codec_canonicalize",
+    "objects_canonicalize",
+    "project_create",
+    "fs_read_text",
+    "fs_write_text",
+    "fs_write_bytes",
+    "fs_read_bytes",
+    "fs_stat",
+    "fs_stat_hashed",
+    "fs_exists",
+    "fs_mkdir",
+    "fs_rmdir",
+    "fs_list_held",
+    "fs_remove_held",
+    "fs_delete",
+    "fs_rename",
+    "project_files",
+    "project_files_partial",
+    "project_folders",
+    "objects_export",
+    "objects_import",
+    "w3o_export",
+    "w3o_import",
+    "format_customize",
+];
 
 /// Whether `command` runs on the `IN_ORDER` thread.
 fn in_order(command: &str) -> bool {
@@ -1565,6 +1601,29 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod off_main_tests {
+    use super::*;
+
+    #[test]
+    fn blocking_work_runs_on_another_thread_and_passes_its_answer_and_errors_on() {
+        let caller = std::thread::current().id();
+        let ran = tauri::async_runtime::block_on(blocking(move || Ok(std::thread::current().id()))).unwrap();
+        assert_ne!(ran, caller);
+        let failed: CmdResult<()> = tauri::async_runtime::block_on(blocking(|| Err("refused".to_string())));
+        assert_eq!(failed, Err("refused".to_string()));
+    }
+
+    #[test]
+    fn the_file_commands_run_in_order_off_the_main_thread_and_quick_ones_stay() {
+        for command in ["fs_write_text", "fs_write_bytes", "fs_read_text", "fs_read_bytes", "fs_stat_hashed", "project_files", "fs_delete", "fs_rename", "codec_write"] {
+            assert!(in_order(command), "{command}");
+        }
+        // The app-smoke checks' probe of the main thread (inOrderOffMain, fileCommandsOffMain) stays there.
+        assert!(!in_order("audio_muted"));
+    }
 }
 
 #[cfg(test)]
