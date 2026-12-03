@@ -64,6 +64,29 @@ test("the sides of a ramp and a cliff beside it stay upright across the ramp", (
   assert.ok(Math.abs(cornerNormal(t, 3, 1)[1]) < 1e-6, "ramp corner next to the cliff");
 });
 
+test("a ramp corner's slope reaches two corners out where the other side is a ramp corner, over 256 (we-drive, fix-hd-slopes-hyjal)", () => {
+  // A ramp climbing east over x 2..4 (layer 2 to 3), rows y 1..5, on ground rising north by 32 a tile; north of the
+  // ramp's high end (4,6) the ground is a layer down.
+  const rows = ["2222233", "22rrR33", "22rrR33", "22rrR33", "22rrR33", "22rrR33", "2222333"];
+  const t = land(rows);
+  for (const c of t.corners) {
+    const y = t.corners.indexOf(c) / t.width | 0;
+    c.height += 32 * y;
+    c.rawHeight += 128 * y;
+  }
+  const n = (x: number, y: number) => { const v = cornerNormal(t, x, y); return [-v[0] / v[2], -v[1] / v[2]]; };
+  // Across the ramp in its middle: drawn heights at y-2 and y+2 over 256 (the plain difference over two tiles: 0.25).
+  assert.ok(Math.abs(n(3, 3)[1] - 0.5) < 1e-9, `middle corner, across: ${n(3, 3)[1]}`);
+  assert.ok(Math.abs(n(2, 3)[1] - 0.5) < 1e-9, `low end, across: ${n(2, 3)[1]}`);
+  // Along the climb the middle corner spans x-2..x+2: 224 - 96 over 256.
+  assert.ok(Math.abs(n(3, 3)[0] - 0.5) < 1e-9, `middle corner, along: ${n(3, 3)[0]}`);
+  // The ramp's first row: one corner out to the south (no ramp corner beyond), two to the north, the middle corner's
+  // lift counted: 128 - 0 over 256 (was 0.25).
+  assert.ok(Math.abs(n(3, 1)[1] - 0.5) < 1e-9, `first row, across: ${n(3, 1)[1]}`);
+  // A cliff between the first and the second corner out keeps the reach at one: (4,4) from (4,2) to (4,5), 96 over 256.
+  assert.ok(Math.abs(n(4, 4)[1] - 0.375) < 1e-9, `beside the cliff: ${n(4, 4)[1]}`);
+});
+
 test("an edge corner tilts as much as the slope it is on", () => {
   const t = land(["22222", "22222", "22222"], 32);
   const want = deg(32 / 128);
