@@ -4963,6 +4963,33 @@ async function triggerValueLimits(page, found) {
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); }
 }
 
+/** A closed Trigger Editor lets go of the trigger kinds' change listeners: each one opened added one for its New menu
+ *  and kept it (and with it the closed view, its tree and undo history) for the rest of the session. Control: an open
+ *  editor listens. */
+async function triggerViewsFreed(page, found) {
+  const fail = (what) => found.push(`trigger views freed: ${what}`);
+  await heightKit(page, "TriggerViewsFreed");
+  const listening = `w3.services.get("w3.triggers").then((s) => s.listeners.size)`;
+  const toolbar = `!!document.querySelector(".editor-pane:not([hidden]) .trig-toolbar")`;
+  try {
+    await page.evaluate(`w3.editors.closeAll()`);
+    const before = await page.evaluate(listening);
+    for (let round = 0; round < 3; round++) {
+      await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+      await until("the Trigger Editor's toolbar", () => page.evaluate(toolbar), 60000);
+      const open = await page.evaluate(listening);
+      if (round === 0 && !(open > before)) return fail(`control: an open Trigger Editor adds no listener (${before}, open ${open})`);
+      await page.evaluate(`w3.editors.closeAll()`);
+      await until("the Trigger Editor closed", async () => !(await page.evaluate(toolbar)), 20000);
+    }
+    const after = await page.evaluate(listening);
+    if (after !== before) fail(`three Trigger Editors opened and closed left ${after - before} listeners behind (${before} before, ${after} after)`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The parameter dialog's Value tab warns about an object code that nothing in the game or the map has, and keeps it all
  *  the same on a second OK (a quick OK shows the warning first); a game unit and the map's own unit pass at once. */
 async function triggerCodeWarning(page, found) {
@@ -5211,7 +5238,9 @@ async function explorerDrag(page, found) {
     })()`);
     await osDrop("docs", ["Outside.txt", "a.txt"]);
     await until("os files in docs", async () => (await paths()).includes("docs/Outside.txt"), 10000).catch(async () => fail(`a file dropped from outside wasn't written (errors ${lit(await page.evaluate(`window.__errs`))}, types ${lit(await page.evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(["x"], "x.txt")); return [[...dt.types], dt.items.length, dt.files.length, typeof dt.items[0]?.webkitGetAsEntry]; })()`))})`));
-    if (!(await paths()).includes("docs/a copy 2.txt")) fail(`a dropped file with a taken name: ${lit((await paths()).filter((p) => p.startsWith("docs")))}`);
+    // The drop's files are written one after another (file commands take turns off the main thread), so the second
+    // one is waited for too, not checked the moment the first is there.
+    await until("the second os file", async () => (await paths()).includes("docs/a copy 2.txt"), 10000).catch(async () => fail(`a dropped file with a taken name: ${lit((await paths()).filter((p) => p.startsWith("docs")))}`));
     if ((await imports()).some((p) => /Outside/i.test(p))) fail("a file dropped outside map/ got an import entry");
     if ((await page.evaluate(`w3.workspace.readText("docs/Outside.txt")`)) !== "from outside Outside.txt") fail("the dropped file's content is wrong");
     await osDrop("map", ["Dropped.blp"]);
@@ -6074,11 +6103,13 @@ async function flyingHeights(page, found) {
         .catch(async () => fail(`looking at a naga, a gryphon over a lake and a start location in it, the water's depth picture is ${lit(await depth())}, not one model`));
       await new Promise((r) => setTimeout(r, 500));
       if ((await depth())?.models !== 1) fail(`the water's depth picture came to ${lit(await depth())}: the start location went in (its ring would lie on the water)`);
+      // The naga is mirrored in the water too (drawWaterMirror), as the World Editor mirrors a footman standing in a lake.
+      if ((await depth())?.mirrored !== 1) fail(`the water's mirror holds ${lit(await depth())?.mirrored} models, not the naga alone`);
       const water = `[...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === "Water")?.querySelector("input")`;
       if (await page.evaluate(`${water}?.checked`) !== true) fail("the Water box isn't there, or not on");
       else {
         await page.evaluate(`${water}.click()`);
-        await until("no depth picture with the water hidden", async () => (await depth())?.drawn === false, 20000)
+        await until("no depth picture or mirror with the water hidden", async () => (await depth())?.drawn === false && (await depth())?.mirrored === 0, 20000)
           .catch(async () => fail(`with the water hidden, the water's depth picture is ${lit(await depth())}`));
         await page.evaluate(`${water}.click()`);
       }
@@ -24158,6 +24189,7 @@ async function run() {
         triggersAndAi,
         triggerTree,
         triggerValueLimits,
+        triggerViewsFreed,
         truncatedChapter,
         turtleCliffSave,
         typedFieldSave,
@@ -24389,6 +24421,7 @@ const CHECKS = [
   [minimapPanelToggles, "minimap panel toggles"],
   [triggerCodeWarning, "trigger code warning"],
   [triggerValueLimits, "trigger value limits"],
+  [triggerViewsFreed, "trigger views freed"],
   [mapInfoUndoKept, "Map Properties undo"],
   [itemDrops, "item drops"],
   [campTint, "camp tint"],

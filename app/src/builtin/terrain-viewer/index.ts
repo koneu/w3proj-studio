@@ -98,7 +98,7 @@ import { readTerrainBytes, TERRAIN_PATHS, writeTerrainBytes } from "../../lib/te
 import { cornersOpen, DERIVED_CLOSED_KEY, editableAt, loadOpenState, notOpenText, OPEN as OPEN_CORNER, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
 import { specialsAfterCliffs } from "../../lib/terrain/specialfit";
 import { applyAllyPriorities, startLocations, syncPlayers, type PlayerInfo, type StartPlayer } from "../../lib/terrain/startlocations";
-import { pushMoveEdit, refuseShift } from "./moveedit";
+import { pushMoveEdit, putBack, refuseShift } from "./moveedit";
 import { CAMP_RANGE, changeEach, commonFields, fieldsFor, propSnapshot, restoreProps, skinOfEntry, type Drops, type PropChange, type PropContext, type TypeFacts } from "./unitprops";
 import { loadFactsData, loadStartGold, typeFacts, type FactsData } from "./typefacts";
 import { propsPanel } from "./propspanel";
@@ -3068,7 +3068,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           facing = null;
           modeHint.textContent = "";
           if (apply) moveEdits(f.entries, f.before);
-          else { f.entries.forEach((p, i) => setPlacement(p, [...f.before[i].position], f.before[i].angle)); refreshGroupRings(); }
+          // Given up: as before, the fixed-height flag too (a turn that put a doodad on another grid point cleared it).
+          else putBack(f.entries, f.before, { setPlacement, refreshRings: refreshGroupRings });
         };
         const modeHint = h("span.terrain-place-hint");
 

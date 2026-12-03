@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clampShift, pushMoveEdit, type Bounds, type Pose } from "./moveedit";
+import { clampShift, pushMoveEdit, putBack, type Bounds, type Pose } from "./moveedit";
+
+test("putting entries back (Esc on Face point) gives back the flags too, then redraws the rings", () => {
+  const log: string[] = [];
+  const deps = {
+    setPlacement: (e: string, p: number[], a: number, flags?: number) => log.push(`${e}@${p.join(",")}/${a}/${flags}`),
+    refreshRings: () => log.push("rings"),
+  };
+  // The fixed-height doodad (flags 6) whose turn moved it to another grid point and cleared the flag (2).
+  putBack(["d", "u"], [{ position: [64, 0, 200], angle: 1, flags: 6 }, { position: [0, 0, 0], angle: 0 }], deps);
+  assert.deepEqual(log, ["d@64,0,200/1/6", "u@0,0,0/0/undefined", "rings"]);
+});
 
 const pose = (x: number, y: number): Pose => ({ position: [x, y, 0], angle: 0 });
 

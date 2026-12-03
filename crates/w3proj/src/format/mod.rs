@@ -376,8 +376,19 @@ pub struct FormatCodec {
 
 impl FormatCodec {
     pub fn new(def: Arc<Definition>) -> Self {
-        // Codec ids are &'static; definitions live for the program's lifetime anyway.
-        let id: &'static str = Box::leak(format!("format:{}", def.name).into_boxed_str());
+        // Codec ids are &'static: each name's is made once and kept (a registry is built per save or read, and leaking
+        // a new one each time would grow for as long as the program runs).
+        static IDS: std::sync::Mutex<std::collections::BTreeSet<&'static str>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let wanted = format!("format:{}", def.name);
+        let mut ids = IDS.lock().unwrap_or_else(|e| e.into_inner());
+        let id = match ids.get(wanted.as_str()) {
+            Some(&id) => id,
+            None => {
+                let id: &'static str = Box::leak(wanted.into_boxed_str());
+                ids.insert(id);
+                id
+            }
+        };
         FormatCodec { def, id }
     }
 }
@@ -418,6 +429,19 @@ pub fn project_dir(project: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A codec id is made once per definition name: a registry is built for every trigger save and object read, and
+    /// each one leaked its ids anew before, a little more memory every time for as long as the app runs.
+    #[test]
+    fn codec_ids_are_made_once_per_name() {
+        let a: Vec<FormatCodec> = load_definitions(&[]).unwrap().into_iter().map(FormatCodec::new).collect();
+        let b: Vec<FormatCodec> = load_definitions(&[]).unwrap().into_iter().map(FormatCodec::new).collect();
+        assert!(!a.is_empty());
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.id(), y.id());
+            assert!(std::ptr::eq(x.id(), y.id()), "{} made twice", x.id());
+        }
+    }
 
     #[test]
     fn globbing() {

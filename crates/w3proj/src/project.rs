@@ -356,6 +356,11 @@ pub fn extract(archive: &Archive, codecs: &Registry) -> Extracted {
 
 /// `extra`: more candidate names (e.g. the game's own file paths, which maps override).
 pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> Extracted {
+    extract_archive(archive, codecs, extra, false)
+}
+
+/// `chapter`: the archive is a campaign's chapter map, whose own map files stay files (`finish`).
+fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[String], chapter: bool) -> Extracted {
     let mut report = UnpackReport::default();
 
     // Collect candidate names, then keep those that exist.
@@ -471,7 +476,7 @@ pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> E
             n.is_power_of_two() && *n <= 1 << 20 && *n > own
         }),
     };
-    finish(files, unnamed, report, prefix, settings, codecs, extra)
+    finish(files, unnamed, report, prefix, settings, codecs, extra, chapter)
 }
 
 /// The project paths of the map files `names` as they are (raw), in lower case: a codec's output must not take one
@@ -619,7 +624,9 @@ fn split_objects(files: &mut BTreeMap<String, Vec<u8>>, report: &mut UnpackRepor
 }
 
 /// What follows reading a map's files: the trigger folders, chapter maps as projects, raw marks,
-/// the header and the manifest. `prefix`: the bytes before the archive.
+/// the header and the manifest. `prefix`: the bytes before the archive. `chapter`: these are a chapter map's files,
+/// whose own map files stay files (only a crafted chapter has any; each nesting would be a level of recursion more).
+#[allow(clippy::too_many_arguments)]
 fn finish(
     mut files: BTreeMap<String, Vec<u8>>,
     unnamed: BTreeMap<String, Vec<u8>>,
@@ -628,6 +635,7 @@ fn finish(
     archive: ArchiveSettings,
     codecs: &Registry,
     extra: &[String],
+    chapter: bool,
 ) -> Extracted {
     // Empty v8 placement files fit both skinIds=false and skinIds=true; resolve from war3map.w3i.
     let mut w3i = None;
@@ -651,11 +659,11 @@ fn finish(
 
     // Chapter maps of a campaign become projects of their own (if they unpack completely).
     let mut nested = BTreeMap::new();
-    if files.contains_key("war3campaign.w3f") || files.keys().any(|k| k.starts_with("war3campaign.w3f.")) {
+    if !chapter && (files.contains_key("war3campaign.w3f") || files.keys().any(|k| k.starts_with("war3campaign.w3f."))) {
         for entry in report.files.iter_mut().filter(|e| e.codec.is_none() && is_map_name(&e.archive_name)) {
             let Some(bytes) = files.get(&entry.project_path) else { continue };
             let Ok(inner) = Archive::from_bytes(bytes.clone()) else { continue };
-            let ex = extract_with(&inner, codecs, extra);
+            let ex = extract_archive(&inner, codecs, extra, true);
             if !ex.report.is_complete() {
                 entry.note = Some("chapter map kept packed: not all of its files could be named".into());
                 continue;
@@ -747,7 +755,7 @@ pub fn extract_dir(dir: &Path, codecs: &Registry) -> Result<Extracted> {
             Err(e) => report.errors.push((name, e.to_string())),
         }
     }
-    Ok(finish(files, BTreeMap::new(), report, &[], ArchiveSettings::default(), codecs, &[]))
+    Ok(finish(files, BTreeMap::new(), report, &[], ArchiveSettings::default(), codecs, &[], false))
 }
 
 fn is_map_name(name: &str) -> bool {

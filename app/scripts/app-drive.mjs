@@ -251,11 +251,11 @@ async function main() {
     for (const [step, arg] of steps) {
       try {
         if (step === "--map") {
-          const dir = join(opts.work, basename(arg).replace(/\.(w3x|w3m)$/i, ""));
-          // The app reads only folders let in (src-tauri/src/scope.rs): the run's folder is, a map elsewhere isn't. A copy.
-          const map = join(opts.work, "maps", basename(arg));
+          // A copy in the run's folder (W3PROJ_SCOPE_EXTRA): the app reads no file outside its scope (scope.rs).
+          const src = resolve(arg), dir = join(opts.work, basename(src).replace(/\.(w3x|w3m)$/i, ""));
+          const map = join(opts.work, "maps", basename(src));
           mkdirSync(dirname(map), { recursive: true });
-          cpSync(resolve(arg), map);
+          cpSync(src, map);
           await page.evaluate(`w3.backend.invoke("project_unpack", { map: ${lit(map)}, dir: ${lit(dir)}, allowIncomplete: false, install: ${lit(game)} })`);
           await open(dir);
           out({ step, project: dir });
