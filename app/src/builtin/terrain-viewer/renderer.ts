@@ -776,8 +776,8 @@ export interface EffectSource {
   nodeWorld: Mat4[];
   clock: Clock;
   classic: boolean;
-  /** The model's PopcornFX emitters (CORN): the effect of each (null: none) and their pictures by name as they load.
-   *  The pictures are in `textures` too, which is what keeps a loader from deleting them. */
+  /** The model's PopcornFX emitters (CORN): the effect of each (null: none) and their pictures by name as they load
+   *  (a loader keeps them while a shown effect has them, as it keeps `textures`). */
   popcorn?: { effects: (PopcornEffect | null)[]; textures: Map<string, WebGLTexture | null> };
 }
 

@@ -80,6 +80,45 @@ export function treeStructure(file: TriggerFile): TreeStructure {
   return { parentOf, children };
 }
 
+/** One item's row in the tree: its label, its class (the icon), how deep it sits, `toggle`: a category's id (it opens
+ *  and closes), `off`: a disabled trigger, `conflict`: changed outside the app too. */
+export interface TreeRow { item: Item; label: string; cls: string; depth: number; toggle?: number; off?: boolean; conflict?: boolean; title?: string }
+
+/** The rows of the items the tree shows, in order: `mode` (triggers, variables or both; categories always), closed
+ *  categories' contents left out, unless `shown` (a search's matches and the categories around them) says which. */
+export function treeRows(children: Map<Item | null, Item[]>, view: { mode: "triggers" | "variables" | "all"; collapsed: ReadonlySet<number>;
+  shown: ReadonlySet<Item> | null; conflict: (it: Item) => boolean; conflictTitle: string }): TreeRow[] {
+  const rows: TreeRow[] = [];
+  const { mode, collapsed, shown } = view;
+  const walk = (parent: Item | null, depth: number) => {
+    for (const it of children.get(parent) ?? []) {
+      if (shown && !shown.has(it)) continue;
+      const conflict = view.conflict(it);
+      const marks = conflict ? { title: view.conflictTitle, conflict } : {};
+      if (it.type === 2 || it.type === 4) {
+        const comment = it.type === 4 && it.isComment;
+        rows.push({ item: it, label: it.name, cls: it.type === 4 ? (comment ? "trig-cat.trig-cat-comment" : "trig-cat") : "trig-lib", depth,
+          toggle: it.id, title: conflict ? view.conflictTitle : comment ? "Category is Comment" : undefined, conflict });
+        if (shown || !collapsed.has(it.id)) walk(it, depth + 1);
+      } else if (it.type === 64) { if (mode !== "triggers") rows.push({ item: it, label: it.name, cls: "trig-var", depth, ...marks }); }
+      else if ("ecas" in it && mode !== "variables") {
+        rows.push({ item: it, label: it.name, cls: it.type === 16 ? "trig-comment" : it.type === 32 ? "trig-script" : it.isCustom ? "trig-custom" : "trig-gui", depth,
+          off: !it.enabled, ...marks });
+      }
+    }
+  };
+  walk(null, 1);
+  return rows;
+}
+
+/** What a tree row shows, as one string: a row whose signature is the same needn't be built again (lib/rowcache).
+ *  `id`: the item's type and id (what its clicks select), `active`: it is selected, `closed`: its category is closed,
+ *  `editable`: it can be dragged. */
+export function rowSignature(row: { label: string; cls: string; depth: number; toggle?: number; off?: boolean; conflict?: boolean; title?: string },
+  state: { id?: string; active: boolean; closed: boolean; editable: boolean }): string {
+  return JSON.stringify([row.label, row.cls, row.depth, row.toggle ?? null, !!row.off, !!row.conflict, row.title ?? "", state.id ?? "", state.active, state.closed, state.editable]);
+}
+
 /** An item and everything inside it, in file order (by the tree's structure: treeStructure). */
 export function subtree(file: TriggerFile, it: Item, structure = treeStructure(file)): Item[] {
   if (!isCategory(it)) return [it];
