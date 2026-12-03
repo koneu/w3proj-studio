@@ -945,6 +945,9 @@ fn workspace_trust_set(app: AppHandle, root: String, trusted: bool) -> CmdResult
 }
 
 // ---------------------------------------------------------------- game data (CASC)
+//
+// The game commands are `async` and do their work in `blocking`: opening the storage and decompressing a file take
+// long, and on an async worker they held the other async commands.
 
 /// The opened game storage, keyed by install folder (backend::GameCache). Shared with the fast transfer's server.
 #[derive(Default)]
@@ -1012,8 +1015,11 @@ use backend::{mode, tileset_letter, GameInfo};
 /// Linux), newest build first. Reads only each one's .build.info.
 #[tauri::command]
 async fn game_find() -> CmdResult<Vec<gamefind::FoundGame>> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    Ok(gamefind::find(home.as_deref()))
+    blocking(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        Ok(gamefind::find(home.as_deref()))
+    })
+    .await
 }
 
 /// The game's `Maps` folder for the player's own maps (gamefind::user_folder), which its Custom Game lists. The
@@ -1026,36 +1032,44 @@ fn game_maps_folder(app: AppHandle, install: String) -> CmdResult<String> {
 
 #[tauri::command]
 async fn game_info(state: State<'_, Game>, install: String) -> CmdResult<GameInfo> {
-    Ok(backend::game_info(&*game_data(&state, &install)?))
+    let cache = state.0.clone();
+    blocking(move || Ok(backend::game_info(&*cache.get(&install)?))).await
 }
 
 /// Newline-separated full paths of every stored file (one string keeps the
 /// IPC payload small for ~90k entries).
 #[tauri::command]
 async fn game_list(state: State<'_, Game>, install: String) -> CmdResult<String> {
-    Ok(backend::game_list(&*game_data(&state, &install)?))
+    let cache = state.0.clone();
+    blocking(move || Ok(backend::game_list(&*cache.get(&install)?))).await
 }
 
 /// Resolves a plain path (`Units\UnitData.slk`) to the stored full path.
 #[tauri::command]
 async fn game_resolve(state: State<'_, Game>, install: String, path: String, mode_name: String, tileset: Option<String>) -> CmdResult<Option<String>> {
-    backend::game_resolve(&*game_data(&state, &install)?, &path, &mode_name, &tileset)
+    let cache = state.0.clone();
+    blocking(move || backend::game_resolve(&*cache.get(&install)?, &path, &mode_name, &tileset)).await
 }
 
 /// `game_resolve` for many paths in one call (the Problems checks look up thousands): the stored
 /// full path of each, or null, in the order given.
 #[tauri::command]
 async fn game_resolve_many(state: State<'_, Game>, install: String, paths: Vec<String>, mode_name: String, tileset: Option<String>) -> CmdResult<Vec<Option<String>>> {
-    let g = game_data(&state, &install)?;
-    let mode = mode(&mode_name)?;
-    let tileset = tileset_letter(&tileset);
-    Ok(paths.iter().map(|p| g.resolve(p, mode, tileset).map(str::to_string)).collect())
+    let cache = state.0.clone();
+    blocking(move || {
+        let g = cache.get(&install)?;
+        let mode = mode(&mode_name)?;
+        let tileset = tileset_letter(&tileset);
+        Ok(paths.iter().map(|p| g.resolve(p, mode, tileset).map(str::to_string)).collect())
+    })
+    .await
 }
 
 /// Reads a full path (`War3.w3mod:…`) as-is, or resolves a plain path.
 #[tauri::command]
 async fn game_read(state: State<'_, Game>, install: String, path: String, mode_name: String, tileset: Option<String>) -> CmdResult<tauri::ipc::Response> {
-    let bytes = backend::game_read(&*game_data(&state, &install)?, &path, &mode_name, &tileset)?;
+    let cache = state.0.clone();
+    let bytes = blocking(move || backend::game_read(&*cache.get(&install)?, &path, &mode_name, &tileset)).await?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 

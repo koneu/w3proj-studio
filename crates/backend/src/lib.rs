@@ -535,25 +535,34 @@ pub fn codec_write(root: &str, path: &str, text: &str, formats: &[PathBuf]) -> C
 
 /// The opened game storage, keyed by install folder. Opening takes a moment
 /// (index + encoding + root), so it happens once, on first use.
+/// The storage is held under a lock that is only ever held for a look, never while one opens: the fast transfer's
+/// lookups (`current`) and reads of the storage already open don't wait for an open. Opens take turns (`opening`), so
+/// two first reads open it once.
 #[derive(Default)]
-pub struct GameCache(Mutex<Option<(PathBuf, Arc<casc::GameData>)>>);
+pub struct GameCache {
+    open: Mutex<Option<(PathBuf, Arc<casc::GameData>)>>,
+    opening: Mutex<()>,
+}
 
 impl GameCache {
+    /// Blocks while the storage opens: call it off the main thread and off the async workers.
     pub fn get(&self, install: &str) -> CmdResult<Arc<casc::GameData>> {
-        let mut guard = self.0.lock().unwrap();
-        if let Some((dir, g)) = guard.as_ref() {
-            if dir == Path::new(install) {
-                return Ok(g.clone());
-            }
+        if let Some(g) = self.current(install) {
+            return Ok(g);
+        }
+        let _turn = self.opening.lock().unwrap_or_else(|e| e.into_inner());
+        // Opened by the open this one waited for.
+        if let Some(g) = self.current(install) {
+            return Ok(g);
         }
         let g = Arc::new(casc::GameData::open(Path::new(install)).map_err(|e| format!("game data: {e}"))?);
-        *guard = Some((PathBuf::from(install), g.clone()));
+        *self.open.lock().unwrap_or_else(|e| e.into_inner()) = Some((PathBuf::from(install), g.clone()));
         Ok(g)
     }
 
     /// The storage of `install` if it is the one open now; never opens one (the fast transfer's lookups).
     pub fn current(&self, install: &str) -> Option<Arc<casc::GameData>> {
-        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.open.lock().unwrap_or_else(|e| e.into_inner());
         guard.as_ref().filter(|(dir, _)| dir == Path::new(install)).map(|(_, g)| g.clone())
     }
 }
