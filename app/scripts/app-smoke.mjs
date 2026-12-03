@@ -8241,6 +8241,87 @@ async function mcpLimits(page, found) {
   }
 }
 
+/** An AI edit under way when the user opens another project writes nothing into it (mcp-server/edits.ts EditIO.opening):
+ *  edit_text_file's read of its file is held, the other project opened, the read let go. The edit is refused, both
+ *  projects' files are as they were, and the new project's edit list is empty. The control: the same held edit with no
+ *  switch lands. */
+async function mcpEditSwitch(page, found) {
+  const fail = (what) => found.push(`mcp edit switch: ${what}`);
+  const tool = mcpTool(page);
+  const folder = join(work, "mcp-switch");
+  rmSync(folder, { recursive: true, force: true }); // a killed run left it, and new_map refuses an existing folder
+  mkdirSync(folder, { recursive: true });
+  try {
+    await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+    const roots = [];
+    for (const name of ["SwitchOne", "SwitchTwo"]) {
+      await tool("new_map", { name, width: 32, height: 32, folder });
+      await until(`${name} open`, () => page.evaluate(`(() => { const root = w3.workspace.project()?.root; return !!root && !${lit(roots)}.includes(root) && w3.editors.activePath() === "map/war3map.w3e.txt"; })()`), 20000);
+      await settled(page);
+      roots.push(await page.evaluate(`w3.workspace.project()?.root`));
+    }
+    const note = (i) => join(roots[i], "map", "notes.txt");
+    const notes = () => [0, 1].map((i) => readFileSync(note(i), "utf8"));
+    for (const i of [0, 1]) writeFileSync(note(i), `project ${i + 1}: alpha, one\n`);
+    const open = (root) => page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(root)}); })()`);
+    await open(roots[0]);
+    await settled(page);
+    // The edit's read of notes.txt waits until the check lets it go.
+    await page.evaluate(`(() => {
+      const space = w3Workbench.workspace, read = (space.__readText ??= space.readText);
+      const g = window.__readGate = { held: 0, hold: null, release: null };
+      space.readText = async function (p) {
+        if (String(p).split(String.fromCharCode(92)).join("/") === "map/notes.txt" && g.hold) { g.held++; await g.hold; }
+        return read.call(this, p);
+      };
+    })()`);
+    const hold = () => page.evaluate(`(() => { const g = window.__readGate; g.held = 0; g.hold = new Promise((r) => { g.release = r; }); })()`);
+    const release = () => page.evaluate(`(() => { const g = window.__readGate; g.release?.(); g.hold = null; })()`);
+    const held = () => until("the edit's read held", () => page.evaluate(`window.__readGate.held > 0`), 10000);
+    /** edit_text_file started, not waited for: `answer` gives its reply text, and whether it was refused. */
+    const start = async (find, replace) => {
+      const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "edit_text_file", arguments: { path: "map/notes.txt", find, replace } } });
+      await page.evaluate(`void (window.__switchEdit = w3.mcp.handle(${lit(message)}))`);
+      return async () => {
+        const reply = JSON.parse(await page.evaluate(`window.__switchEdit`));
+        return { text: reply.result?.content?.[0]?.text ?? reply.error?.message ?? "", refused: !!(reply.error || reply.result?.isError) };
+      };
+    };
+
+    // Control: held and let go with no switch, the edit lands.
+    await hold();
+    const control = await start("alpha", "beta");
+    await held();
+    await release();
+    const landed = await control();
+    await settled(page);
+    if (landed.refused || notes()[0] !== "project 1: beta, one\n") fail(`the held edit with no switch (control): ${landed.text}, notes.txt says ${lit(notes()[0])}`);
+
+    // Held, the other project opened, let go: refused, nothing written into either.
+    await hold();
+    const switched = await start("one", "three");
+    await held();
+    await open(roots[1]);
+    await release();
+    const answer = await switched();
+    await settled(page);
+    if (!answer.refused || !/another project was opened while it was under way, so nothing was written into the project open now/.test(answer.text)) fail(`the edit across the switch wasn't refused: ${answer.text}`);
+    const [one, two] = notes();
+    if (two !== "project 2: alpha, one\n") fail(`the edit started in the first project wrote into the second: ${lit(two)}`);
+    if (one !== "project 1: beta, one\n") fail(`the refused edit changed its own project: ${lit(one)}`);
+    const listed = JSON.parse(await tool("list_edits"));
+    if (listed.length) fail(`the new project's edit list has ${lit(listed)}`);
+    const undo = await tool("undo_last_edit");
+    if (undo !== "There's no AI edit to undo.") fail(`undo_last_edit in the new project: ${undo}`);
+    if (notes()[1] !== "project 2: alpha, one\n") fail("undo_last_edit in the new project changed its notes.txt");
+  } catch (e) {
+    fail(e.message);
+  } finally {
+    await page.evaluate(`(() => { const space = w3Workbench.workspace; window.__readGate?.release?.(); if (space.__readText) { space.readText = space.__readText; delete space.__readText; } delete window.__readGate; })()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** A question a check left on screen (a toast asking something, which stays until answered) would cover the next
  *  checks' clicks. Each check of the full run is followed by this: it closes such questions, as dismissing them by ×
  *  would, and fails the run naming the check, so the one that left it answers it itself. */
@@ -23883,6 +23964,7 @@ async function run() {
         mapPropertiesPriorities,
         mapShapeTools,
         mapSizeUi,
+        mcpEditSwitch,
         mcpGuides,
         mcpLimits,
         mcpReplaceSnap,
@@ -24172,6 +24254,7 @@ const CHECKS = [
   [heightsLimits, "height tools (heightsLimits)"],
   [pasteWaitsForSizes, "height tools (pasteWaitsForSizes)"],
   [mcpLimits, "mcp limits"],
+  [mcpEditSwitch, "mcp edit switch"],
   [flyingHeights, "flying heights"],
   [gridDefault, "grid default"],
   [specialDoodads, "special doodads"],
