@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Model, ParticleEmitter2, Track } from "./mdx";
-import { ParticleInstance, ParticleRenderer, spriteCell, tailQuad, type SpriteItem } from "./particles";
+import { particleDensity, ParticleInstance, ParticleRenderer, spriteCell, tailQuad, type SpriteItem } from "./particles";
 import { mat4, poseNodes, type Clock } from "./renderer";
 
 /** A model with one emitter at (0, 0, 100) shooting straight up. */
@@ -81,6 +81,27 @@ test("visibility off stops emission; squirt emits a burst only when passing a ke
   const nodes = poseNodes(squirt, clock);
   for (const frame of [0, 400, 600, 800]) p.step(0.1, { ...clock, frame }, nodes, mat4.identity());
   assert.equal(p.count, 7);
+});
+
+test("a density below 1 lets that share of the steady emission out; a squirt's burst keeps its count", () => {
+  const steady = model({ lifespan: 10 });
+  const half = new ParticleInstance(steady, () => 0.5, undefined, 0.5);
+  const nodes = poseNodes(steady, clock);
+  for (let i = 0; i < 10; i++) half.step(0.1, clock, nodes, mat4.identity());
+  assert.equal(half.count, 5);
+  // Spaced by the halved rate: the first out flew twice as long as with the full rate when the next came.
+  const [a, b] = half.emitters[0].particles;
+  assert.equal(Math.round(a.z - b.z), 20);
+  const squirt = model({ squirt: true, lifespan: 10, emissionRateTrack: track([500], [7]) });
+  const p = new ParticleInstance(squirt, () => 0.5, undefined, 0.5);
+  const sn = poseNodes(squirt, clock);
+  for (const frame of [0, 400, 600]) p.step(0.1, { ...clock, frame }, sn, mat4.identity());
+  assert.equal(p.count, 7);
+});
+
+test("particle detail: low, medium and high emit a quarter, half and all; anything else is medium", () => {
+  assert.deepEqual(["low", "medium", "high"].map(particleDensity), [0.25, 0.5, 1]);
+  for (const odd of [undefined, null, "", "ultra", 2, "toString"]) assert.equal(particleDensity(odd), 0.5, String(odd));
 });
 
 test("sprite cells walk through the interval, repeating `repeat` times", () => {

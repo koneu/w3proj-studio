@@ -852,6 +852,12 @@ export function activate(w3, ctx) {
 }
 ```
 
+**Workspace Trust.** A project's own extensions run with all of Studio's rights, so they load
+only in a folder you trust, as in VS Code. Opening a project that has some asks once; until you
+say yes they don't run and its MCP tools stay off. The answer is kept per folder in
+`trusted-folders.json` in the settings folder, never in the project; "Workspaces: Manage
+Workspace Trust" changes it. An extension's `main` must be a file inside its own folder.
+
 **The built-ins' code.** Extensions have no build step, so they can't import `src/lib`. They get
 the same parsers, writers and checks from `await w3.lib()` (`app/src/extensions/lib.ts`):
 `const { terrain, version } = await w3.lib();` Check `version`: it goes up when something there

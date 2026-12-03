@@ -104,7 +104,7 @@ export function headless(manifests: ExtensionManifest[], fixed: Record<string, u
       askDelete: async () => false,
       quickPick: async () => undefined,
       inputBox: async () => undefined,
-      pickFile: async () => null, pickFiles: async () => [], pickFolder: async () => null, pickSaveFile: async () => null,
+      pickFile: async () => null, pickFiles: async () => [], pickFolder: async () => null, pickSaveFile: async () => null, pickAgain: async () => null,
       withProgress: <T,>(_title: string, task: () => Promise<T>) => task(),
       showContextMenu() {},
     },

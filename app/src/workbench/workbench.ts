@@ -1,4 +1,3 @@
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openTarget, realFiles, virtualTab } from "../lib/projectview";
 import { adoptOldTabKeys, tabsKey } from "./tabmemory";
 import { layoutKey, readLayout, writeLayout } from "./viewmemory";
@@ -17,6 +16,8 @@ export interface ExtensionToggle {
   errors: string[];
 }
 import { McpTools } from "../extensions/mcp";
+import { ProjectTrust, type TrustState } from "./trust";
+import { pickAgainMessage, readReachable, samePath } from "../lib/reach";
 import { backendInvoke } from "./trackedinvoke";
 import { invoke, listen, NotUtf8Error, readBytes, readText, writeBytes, writeText } from "./backend";
 import { CommandService } from "./commands";
@@ -42,6 +43,8 @@ import { settleRounds } from "../lib/settle";
 const showCursor = () => invoke("ui_show_cursor").catch(() => {});
 
 const TEXT_EXT = /\.(j|lua|ai|txt|wts|json|toml|fdf|toc|slk|md|csv|ini|xml|html|css|js|ts|gitignore|gitattributes)$/i;
+
+const TRUST_YES = "Yes, I trust the authors", TRUST_NO = "No, open without them";
 
 /** What the user's "don't care about undo steps" tells AI clients. */
 const UNDO_NOTE = "The user doesn't need undo steps for this work: don't plan around them, skip begin_edit unless it helps you, split the work however is quickest, and don't mention undo.";
@@ -69,7 +72,8 @@ export class Workbench {
     },
     note: (name) => (name === "begin_edit" && this.settings.get<boolean>("mcp.ignoreUndoSteps", false) === true ? UNDO_NOTE : undefined),
     allowed: ({ source, readOnly, needs }) => (readOnly || this.settings.get<boolean>("mcp.writeTools", false) === true)
-      && (source !== "project" || this.settings.get<boolean>("mcp.projectTools", false) === true)
+      // A project's own tools only while that project is trusted (trust.ts), and the user let them in.
+      && (source !== "project" || (this.settings.get<boolean>("mcp.projectTools", false) === true && this.trust.isTrusted()))
       && (!needs || this.settings.get<boolean>(needs, false) === true),
     activity: () => this.progress.current()?.replace(/[….]+$/, ""),
     whyUnavailable: (id) => {
@@ -88,6 +92,20 @@ export class Workbench {
   readonly host: ExtensionHost;
   readonly api: W3Api;
   private log = this.output.channel("Extension Host");
+  /** Workspace Trust: a project's own extensions run only in a folder the user trusts. */
+  readonly trust = new ProjectTrust({
+    get: (root) => invoke<TrustState>("workspace_trust", { root }),
+    set: (root, trusted) => invoke("workspace_trust_set", { root, trusted }),
+    ask: async (root, signal) => {
+      const answer = await this.notifications.show("warning",
+        `Do you trust the authors of the extensions in this folder? ${joinPath(root, ".w3proj", "extensions")} has extensions of its own, which run with all of Studio's rights: they can read and change any file and start programs. Trust it only if you know where it comes from; otherwise it opens without them.`,
+        [TRUST_YES, TRUST_NO], undefined, undefined, signal);
+      return answer === TRUST_YES ? true : answer === TRUST_NO ? false : undefined;
+    },
+    load: (root) => this.loadProjectExtensions(root),
+    current: () => this.workspace.project()?.root ?? null,
+    log: (line) => this.log.append(line),
+  });
 
   constructor(root: HTMLElement) {
     const isGame = (p: string) => p.startsWith(GAME_SCHEME);
@@ -96,8 +114,9 @@ export class Workbench {
       tab: (p) => virtualTab(p, this.workspace.files()),
       resolve: (p) => (p.startsWith("w3:") || isGame(p) ? null : this.workspace.resolve(p)),
       readOnly: isGame,
+      // A tab of a file outside the project remembered from an earlier session: asked for again (lib/reach.ts).
       readText: async (p) => {
-        if (!isGame(p)) return this.workspace.readText(p);
+        if (!isGame(p)) return isFullPath(p) ? this.reachable(p, (q) => this.workspace.readText(q)) : this.workspace.readText(p);
         try {
           return new TextDecoder("utf-8", { fatal: true }).decode(await this.game.read(gamePath(p)));
         } catch (e) {
@@ -105,7 +124,7 @@ export class Workbench {
           throw e;
         }
       },
-      readBytes: (p) => (isGame(p) ? this.game.read(gamePath(p)) : this.workspace.readBytes(p)),
+      readBytes: (p) => (isGame(p) ? this.game.read(gamePath(p)) : isFullPath(p) ? this.reachable(p, (q) => this.workspace.readBytes(q)) : this.workspace.readBytes(p)),
       stat: async (p) => (p.startsWith("w3:") || isGame(p) ? undefined : this.workspace.statHashed(p)),
       writeBytes: async (p, b) => {
         if (isGame(p)) throw new Error("game files are read-only");
@@ -327,13 +346,8 @@ export class Workbench {
       // Tabs saved under another spelling of this folder (8.3 short name) move to the key it has now,
       // before anything (the extension scan) can open or close a tab. Storing is off until restore().
       await adoptOldTabKeys(localStorage, root, (p) => timeLimit(invoke<string>("path_normalize", { path: p }), 2000)).catch(() => 0);
-      try {
-        this.host.addExternal(await invoke("extensions_scan", { projectRoot: root }));
-        await this.host.fire("onStartup");
-        await this.host.fire("*");
-      } catch (e) {
-        this.log.append(`could not scan project extensions: ${e}`);
-      }
+      // Only a trusted folder's own extensions load (trust.ts); an unknown one with extensions asks, not waited for.
+      await this.trust.opened(root);
       if (this.workspace.project()?.root === root) {
         let saved: string | null = null;
         try { saved = localStorage.getItem(layoutKey(root)); } catch { /* nothing remembered */ }
@@ -346,6 +360,45 @@ export class Workbench {
     };
     this.workspace.onDidChange.on(projectChanged);
     void projectChanged();
+  }
+
+  /** Questions to pick a remembered file again, one per path at a time. */
+  private pickingAgain = new Map<string, Promise<string | null>>();
+
+  /** `pickAgain` of the API: says why and opens the pick dialog at the remembered file. */
+  pickAgain(path: string, title?: string): Promise<string | null> {
+    const asked = this.pickingAgain.get(path);
+    if (asked) return asked;
+    const ask = (async () => {
+      const answer = await this.notifications.show("warning", pickAgainMessage(path), ["Pick Again", "Cancel"]);
+      if (answer !== "Pick Again") return null;
+      await showCursor();
+      const ext = /\.([^.\\/]+)$/.exec(path)?.[1];
+      return invoke<string | null>("dialog_open", { title: title ?? `Pick ${path.split(/[\\/]/).pop()} again`, defaultPath: path, multiple: false, directory: false,
+        filters: ext ? [{ name: `.${ext} file`, extensions: [ext] }] : undefined });
+    })().finally(() => this.pickingAgain.delete(path));
+    this.pickingAgain.set(path, ask);
+    return ask;
+  }
+
+  /** An editor's read of a full path: one out of reach is asked for again, and must be picked as the same file (the
+   *  tab stays on its path). */
+  private async reachable<T>(path: string, read: (path: string) => Promise<T>): Promise<T> {
+    return (await readReachable(path, read, async (p) => {
+      const again = await this.pickAgain(p);
+      return again && samePath(again, p) ? again : null;
+    })).value;
+  }
+
+  /** A trusted project's own extensions (.w3proj/extensions): the backend lists them only for a trusted root. */
+  private async loadProjectExtensions(root: string) {
+    try {
+      this.host.addExternal(await invoke("extensions_scan", { projectRoot: root }));
+      await this.host.fire("onStartup");
+      await this.host.fire("*");
+    } catch (e) {
+      this.log.append(`could not scan project extensions: ${e}`);
+    }
   }
 
   /** Unsaved changes Studio didn't get to settle last time (lib/hotexit.ts): asks to restore or discard them.
@@ -538,10 +591,12 @@ export class Workbench {
         notify: (severity, m, a, opts) => wb.notifications.show(severity, m, a, undefined, undefined, opts?.signal),
         quickPick: (items, opts) => wb.quickInput.pick(items, opts),
         inputBox: (opts) => wb.quickInput.ask(opts),
-        pickFile: async (opts) => (await showCursor(), (await openDialog({ title: opts?.title, filters: opts?.filters, multiple: false, directory: false })) as string | null),
-        pickFiles: async (opts) => (await showCursor(), ((await openDialog({ title: opts?.title, filters: opts?.filters, multiple: true, directory: false })) ?? []) as string[]),
-        pickFolder: async (opts) => (await showCursor(), (await openDialog({ title: opts?.title, directory: true, multiple: false })) as string | null),
-        pickSaveFile: async (opts) => (await showCursor(), (await saveDialog({ title: opts?.title, defaultPath: opts?.defaultPath, filters: opts?.filters })) ?? null),
+        // The backend shows the dialogs: what the user picks is what the file commands may then reach (scope.rs).
+        pickFile: async (opts) => (await showCursor(), await invoke<string | null>("dialog_open", { title: opts?.title, filters: opts?.filters, multiple: false, directory: false })),
+        pickFiles: async (opts) => (await showCursor(), (await invoke<string[] | null>("dialog_open", { title: opts?.title, filters: opts?.filters, multiple: true, directory: false })) ?? []),
+        pickFolder: async (opts) => (await showCursor(), await invoke<string | null>("dialog_open", { title: opts?.title, directory: true, multiple: false })),
+        pickSaveFile: async (opts) => (await showCursor(), await invoke<string | null>("dialog_save", { title: opts?.title, defaultPath: opts?.defaultPath, filters: opts?.filters })),
+        pickAgain: (path, opts) => wb.pickAgain(path, opts?.title),
         withProgress: (title, task) => wb.progress.run(title, task),
         showContextMenu: (at, items) => showContextMenu(at, items),
       },
@@ -742,6 +797,25 @@ export class Workbench {
       await this.editors.open(p, "w3.textEditor");
     }, { category: "Preferences" });
     c("workbench.reload", "Reload Window", () => location.reload(), { category: "Developer", keybinding: "ctrl+r" });
+    c("workbench.trust.manage", "Manage Workspace Trust", async (answer?: unknown) => {
+      const root = this.workspace.project()?.root;
+      if (!root) throw new Error("Open or import a project first.");
+      const now = this.trust.isTrusted(root);
+      let trusted: boolean;
+      if (typeof answer === "boolean") trusted = answer;
+      else {
+        const pick = await this.quickInput.pick([
+          { label: "Trust this project's extensions", description: now ? "current" : undefined, value: "yes" },
+          { label: "Don't trust this project's extensions", description: now ? undefined : "current", value: "no" },
+        ], { placeholder: `${root}: ${this.trust.hasExtensions() ? "has extensions of its own" : "has no extensions of its own"}` });
+        if (!pick) return;
+        trusted = pick.value === "yes";
+      }
+      if (this.workspace.project()?.root !== root) return;
+      const { reload } = await this.trust.change(root, trusted);
+      // Offered, not waited for: the command is done once the answer is stored.
+      if (reload) void this.notifications.show("info", "The project's extensions stop running with a reload.", ["Reload Window"]).then((a) => { if (a === "Reload Window") location.reload(); });
+    }, { category: "Workspaces", when: "project" });
     this.keybindings.contribute("core", UNDO_BINDINGS);
     c("workbench.showLog", "Show Extension Host Log", () => this.log.show(), { category: "Developer", menu: "Help:2:1" });
   }

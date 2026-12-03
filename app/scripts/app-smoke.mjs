@@ -31,9 +31,9 @@
 
 import { spawn, spawnSync as spawnSyncRaw } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, Socket } from "node:net";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { inflateSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,7 +49,7 @@ function spawnSync(file, args, options) {
   }
 }
 import { launch } from "./webdriver.mjs";
-import { ensureCli, smokeId, startApp } from "./appctl.mjs";
+import { ensureCli, smokeId, startApp, testBuildApp } from "./appctl.mjs";
 import { checkFresh, sourceFingerprint, staleAllowed, writeStamp } from "../../tests/binfresh.mjs";
 import { chosenGamePath, gamePath, mainCheckout } from "../../tests/gamepath.mjs";
 import { holdFolder, releaseFolder, withGateQueue } from "../../tests/gate-lib.mjs";
@@ -152,10 +152,9 @@ const PAGE_CALL_TIMEOUT = Number(process.env.W3_SMOKE_CALL_TIMEOUT) || 60000;
 
 function build() {
   const conf = JSON.parse(readFileSync(join(app, "src-tauri", "tauri.conf.json"), "utf8"));
-  // Linux runs it inside xvfb-run, a display nobody sees, where the window has to be shown to be drawn.
-  const windows = conf.app.windows.map((w) => ({ ...w, visible: LINUX }));
   const patch = join(work, "tauri.smoke.json");
-  writeFileSync(patch, JSON.stringify({ identifier: IDENTIFIER, app: { windows }, build: { beforeBuildCommand: "npm run build" } }));
+  // Shown windows on Linux, and eval for the checks' expressions (appctl.mjs testBuildApp).
+  writeFileSync(patch, JSON.stringify({ identifier: IDENTIFIER, app: testBuildApp(conf), build: { beforeBuildCommand: "npm run build" } }));
   const r = spawnSync(`npx tauri build --debug --no-bundle --config "${patch}"`, { cwd: app, shell: true, stdio: "inherit" });
   if (r.status !== 0) throw new Error("the build failed");
   // Which sources it was built from: a run with --no-build after it accepts the app also when cargo had nothing to
@@ -10340,6 +10339,143 @@ async function checkpointsView(page, found) {
 /** Enable and Disable in the Extensions view (w3.extensions.installed) apply at once, without a reload, as in VS Code:
  *  Checkpoints' container, view, commands, MCP tools and settings go and come back (its settings' values stay); the
  *  question names the dependents and open editors, and Cancel there changes nothing. */
+/** The file commands reach only what the backend let in (src-tauri/src/scope.rs, review 2.1): the open project, the
+ *  settings folder, picks. A path outside, sent by the page, is refused for reading, writing, copying, listing,
+ *  deleting and decoding, and a root sent along can't widen it; the project's own files still work (control). And
+ *  tool_run and game_test_map start no program the settings don't name. */
+async function fileScope(page, found) {
+  const fail = (what) => found.push(`file scope: ${what}`);
+  const project = join(work, "scope", "project");
+  // Outside the run's folder (W3PROJ_SCOPE_EXTRA) and the app's temp folder: nothing lets it in.
+  const outside = join(tmpdir(), `w3proj-smoke-scope-${process.pid}`);
+  const secret = join(outside, "secret.txt");
+  try {
+    rmSync(join(work, "scope"), { recursive: true, force: true });
+    cpSync(FIXTURE, project, { recursive: true });
+    mkdirSync(join(outside, "map"), { recursive: true });
+    writeFileSync(secret, "secret");
+    copyFileSync(join(FIXTURE, "map", "war3map.wpm"), join(outside, "map", "war3map.wpm"));
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(project)}); await w3Workbench.settled(); })()`);
+    const root = await page.evaluate(`w3.workspace.project()?.root`);
+    const call = (cmd, args) => page.evaluate(`w3.backend.invoke(${lit(cmd)}, ${lit(args)}).then(() => "done", (e) => String(e?.message ?? e))`);
+    const refused = (what, said) => { if (!/outside the open project/.test(said)) fail(`${what}: not refused (${said.slice(0, 160)})`); };
+    // Control: the project's own files.
+    const own = readdirSync(join(project, "map")).find((n) => statSync(join(project, "map", n)).isFile());
+    const ok = await call("fs_read_bytes", { path: join(root, "map", own) });
+    if (ok !== "done") fail(`reading the project's own map/${own}: ${ok}`);
+    if ((await call("fs_write_text", { path: join(root, "scope-note.txt"), text: "x" })) !== "done") fail("writing a file into the open project was refused");
+
+    refused("fs_read_text", await call("fs_read_text", { path: secret }));
+    refused("fs_read_bytes", await call("fs_read_bytes", { path: secret }));
+    refused("fs_write_text", await call("fs_write_text", { path: join(outside, "new.txt"), text: "x" }));
+    refused("fs_copy out", await call("fs_copy", { from: join(root, "map", own), to: join(outside, "copied") }));
+    refused("fs_copy in", await call("fs_copy", { from: secret, to: join(root, "stolen.txt") }));
+    refused("fs_list_tree", await call("fs_list_tree", { path: outside }));
+    refused("fs_delete with the outside folder as root", await call("fs_delete", { root: outside, path: secret }));
+    refused("fs_rename with the outside folder as root", await call("fs_rename", { root: outside, from: secret, to: join(outside, "moved.txt") }));
+    refused("fs_mkdir with the outside folder as root", await call("fs_mkdir", { root: outside, path: join(outside, "made") }));
+    refused("codec_decode with the outside folder as root", await call("codec_decode", { root: outside, path: "map/war3map.wpm" }));
+    refused("codec_decode of a full path outside", await call("codec_decode", { root, path: join(outside, "map", "war3map.wpm") }));
+    refused("codec_write with the outside folder as root", await call("codec_write", { root: outside, path: "map/war3map.wpm", text: "{}" }));
+    refused("project_create over a folder with files", await call("project_create", { dir: outside, name: "x", flags: 0, maxPlayers: 1 }));
+    // A link inside the project that leads out is outside too.
+    if (process.platform !== "win32") {
+      symlinkSync(outside, join(project, "out"));
+      refused("a link out of the project", await call("fs_read_text", { path: join(root, "out", "secret.txt") }));
+    }
+    // Programs (review 2.1, part 4): only those the user's settings name start. The stand-in is no program at all (not
+    // executable, no .exe that Proton would take), so even a start let through would run nothing.
+    const notATool = join(work, "scope", "not-a-tool");
+    writeFileSync(notATool, "not a program");
+    const program = (cmd, args, what) => call(cmd, args).then((said) => { if (!/Studio starts no other program/.test(said)) fail(`${cmd} with a program the settings don't name: ${said.slice(0, 160)} (${what})`); });
+    await program("tool_run", { exe: notATool, args: [], cwd: join(work, "scope") }, "JassHelper");
+    await program("game_test_map", { exe: notATool, map: join(root, "map.w3x") }, "game");
+    if (readDiskFile(secret, "utf8") !== "secret" || existsSync(join(outside, "new.txt")) || existsSync(join(outside, "copied")) || existsSync(join(outside, "made"))
+      || existsSync(join(outside, "moved.txt")) || existsSync(join(outside, "w3proj.toml")) || existsSync(join(project, "stolen.txt"))) fail("a refused command changed a file");
+  } catch (e) {
+    fail(e.message ?? String(e));
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+  }
+}
+
+/** Workspace Trust (workbench/trust.ts, review 2.1): a project's own extension doesn't run until the user trusts the
+ *  folder; the question comes once, the answer is kept outside the project (trusted-folders.json in the settings folder),
+ *  and a project without extensions never asks. Trusted, the extension runs without a reload; trust can be withdrawn. */
+async function workspaceTrust(page, found) {
+  const fail = (what) => found.push(`workspace trust: ${what}`);
+  const dir = join(work, "trust");
+  const withExt = join(dir, "with-extension"), plain = join(dir, "plain");
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    cpSync(FIXTURE, withExt, { recursive: true });
+    cpSync(FIXTURE, plain, { recursive: true });
+    const ext = join(withExt, ".w3proj", "extensions", "smoke-trust");
+    mkdirSync(ext, { recursive: true });
+    writeFileSync(join(ext, "extension.json"), JSON.stringify({ id: "smoke.trust", name: "Smoke Trust", version: "1.0.0", main: "main.js", activationEvents: ["*"],
+      contributes: { commands: [{ id: "smoke.trust.hello", title: "Smoke Trust Hello" }] } }));
+    writeFileSync(join(ext, "main.js"), "export function activate(ctx) { window.__trustRan = (window.__trustRan ?? 0) + 1; }\n");
+    const config = (await page.evaluate(`w3.backend.invoke("app_paths")`)).config_dir;
+    const trustFile = join(config, "trusted-folders.json");
+    // Never asked yet: a run before this one may have answered for the same folder.
+    rmSync(trustFile, { force: true });
+    await page.evaluate(`(() => { delete window.__trustRan; document.querySelectorAll(".toast").forEach((t) => t.remove()); })()`);
+    const question = () => page.evaluate(`[...document.querySelectorAll(".toast[data-asks]")].find((t) => /trust the authors/.test(t.textContent))?.textContent ?? null`);
+    const state = () => page.evaluate(`({ ran: window.__trustRan ?? 0, listed: w3Workbench.host.extensions.some((e) => e.manifest.id === "smoke.trust"),
+      command: w3Workbench.commands.all().some((c) => c.id === "smoke.trust.hello") })`);
+    const open = (root) => page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(root)}); await w3Workbench.settled(); })()`);
+    const stored = (root) => {
+      if (!existsSync(trustFile)) return undefined;
+      const folders = JSON.parse(readDiskFile(trustFile, "utf8")).folders ?? {};
+      return Object.entries(folders).find(([k]) => k === root)?.[1];
+    };
+
+    // A project without extensions never asks (control for the question below).
+    await open(plain);
+    if (await question()) fail("a project without extensions asked to be trusted");
+
+    await open(withExt);
+    const root = await page.evaluate(`w3.workspace.project()?.root`);
+    const asked = await until("the trust question", question, 15000).catch(() => null);
+    if (!asked) { fail("opening a project with an extension of its own asked nothing"); return; }
+    if (!asked.includes(join(root, ".w3proj", "extensions"))) fail(`the question doesn't name the folder: ${asked}`);
+    const before = await state();
+    if (before.ran || before.listed || before.command) fail(`the untrusted project's extension is there before an answer: ${lit(before)}`);
+    if (stored(root) !== undefined) fail("an answer was stored before the user gave one");
+
+    // Trusted: it runs now, without a reload, and the answer is kept for this folder.
+    await page.evaluate(`window.__trustNoReload = 1`);
+    await page.evaluate(`[...document.querySelectorAll(".toast[data-asks] button")].find((b) => b.textContent === "Yes, I trust the authors")?.click()`);
+    await until("the extension running", async () => (await state()).ran === 1, 15000).catch(() => {});
+    const after = await state();
+    if (after.ran !== 1 || !after.listed || !after.command) fail(`trusting didn't run the extension once: ${lit(after)}`);
+    if (await page.evaluate(`window.__trustNoReload !== 1`)) fail("trusting reloaded the window");
+    if (stored(root) !== true) fail(`trusted-folders.json doesn't keep the answer for ${root}: ${lit(stored(root))}`);
+    if (existsSync(join(withExt, ".w3proj", "trusted-folders.json")) || readdirSync(join(withExt, ".w3proj")).length !== 1) fail("the answer was written into the project");
+
+    // Opened again: no question.
+    await open(plain);
+    await open(withExt);
+    await sleep(500);
+    if (await question()) fail("a trusted project asked again");
+
+    // Withdrawn through the command: stored, and a reload is offered (the running extension stops with it).
+    await page.evaluate(`w3.commands.execute("workbench.trust.manage", false)`);
+    const offer = await until("the reload offer", () => page.evaluate(`[...document.querySelectorAll(".toast")].find((t) => /stop running with a reload/.test(t.textContent))?.textContent ?? null`), 10000).catch(() => null);
+    if (!offer) fail("withdrawing trust from a project whose extension runs didn't offer a reload");
+    if (stored(root) !== false) fail(`withdrawn trust isn't stored: ${lit(stored(root))}`);
+    // The backend no longer lists the project's extension.
+    const listed = await page.evaluate(`w3.backend.invoke("extensions_scan", { projectRoot: ${lit(root)} }).then((l) => l.some((e) => e.source === "project"))`);
+    if (listed) fail("extensions_scan still lists the untrusted project's extension");
+  } catch (e) {
+    fail(e.message ?? String(e));
+  } finally {
+    await page.evaluate(`(() => { document.querySelectorAll(".toast").forEach((t) => t.remove()); delete window.__trustNoReload; })()`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll().then(() => w3.workspace.close?.())`).catch(() => {});
+  }
+}
+
 async function extensionsLive(page, found) {
   const fail = (what) => found.push(`extensions live: ${what}`);
   const ID = "w3.checkpoints";
@@ -23551,7 +23687,9 @@ async function run() {
   // On Linux the webview keeps its storage (localStorage: the open tabs per project) by the build's identifier too: a
   // part has a folder of its own, else the other part's apps clear and rewrite it under this one's feet.
   // AI client setup (mcp_client_setup) writes into other programs' settings: the debug app is pointed at a stand-in home.
-  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
+  // W3PROJ_SCOPE_EXTRA (test builds only): the checks hand the app files of the run's folder without a dialog, which
+  // the file commands take only from folders the backend let in (src-tauri/src/scope.rs).
+  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, W3PROJ_SCOPE_EXTRA: work, ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
   // AI clients on this machine would connect to a server of this build. Automatic checkpoints come by the clock
   // (the first one at the first 20-second poll that finds a project without one): which project got one, and
   // whether a command's own checkpoint was skipped because one was being made, would depend on how fast the
@@ -23704,6 +23842,7 @@ async function run() {
         explorerRealFiles,
         extensionsLive,
         fastGameTransfer,
+        fileScope,
         flatProjectOpens,
         floatingDoodads,
         flyingHeights,
@@ -23859,6 +23998,7 @@ async function run() {
         wholeMapGround,
         windowResizeEdges,
         workbenchState,
+        workspaceTrust,
         worldEditorReal,
         worldEditorSync,
       };
@@ -24101,6 +24241,8 @@ const CHECKS = [
   [dataSafety, "data safety"],
   [checkpointsView, "checkpoints view"],
   [extensionsLive, "extensions live"],
+  [workspaceTrust, "workspace trust"],
+  [fileScope, "file scope"],
   [unreadableChapter, "unreadable chapter"],
   [truncatedChapter, "truncated chapter"],
   [chapterTerrainInCampaign, "chapter terrain in campaign"],

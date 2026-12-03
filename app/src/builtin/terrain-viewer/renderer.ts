@@ -109,7 +109,7 @@ export function playRect(t: Pick<Terrain, "width" | "height" | "offsetX" | "offs
   return [t.offsetX + x0 * 128, t.offsetY + y0 * 128, t.offsetX + x1 * 128, t.offsetY + y1 * 128];
 }
 
-import { ParticleInstance, ParticleRenderer, type SpriteItem } from "../../lib/model/particles";
+import { particleDensity, ParticleInstance, ParticleRenderer, type SpriteItem } from "../../lib/model/particles";
 import { PopcornInstance } from "../../lib/model/popcorn/instance";
 import type { PopcornEffect } from "../../lib/model/popcorn/effect";
 import { terrainScene } from "../../lib/model/popcorn/scene";
@@ -755,6 +755,14 @@ export function particlesAfterWater(group: string): boolean {
   return group === "shoreline";
 }
 
+/** The particles of a placed model (doodad, unit, shore wave, …) as the World Editor runs them at a particle detail
+ *  (terrain.particles.detail): at its default, medium, half each emitter's steady emission rate. At the model's own
+ *  rate Studio's shore foam had twice the light of the editor's (SD, `make-water-lake.mjs --depth 100`). Weather
+ *  keeps its own rates. */
+export function placedParticles(model: Model, detail: unknown, random: () => number = Math.random): ParticleInstance {
+  return new ParticleInstance(model, random, undefined, particleDensity(detail));
+}
+
 /** The batches with one group's replaced, at the group's place in GROUP_ORDER. */
 export function withGroup<B extends { group: string }>(batches: readonly B[], group: string, replacement: readonly B[]): B[] {
   const rank = (g: string) => { const i = GROUP_ORDER.indexOf(g); return i < 0 ? GROUP_ORDER.length : i; };
@@ -990,6 +998,8 @@ export class TerrainRenderer {
   }
   /** Particle effects (fires, glows, …) of placed objects. */
   showEffects = true;
+  /** How many particles placed objects emit: terrain.particles.detail ("low", "medium", "high"; placedParticles). */
+  particleDetail: unknown = "medium";
   /** Info Display's tint: the units placed with the target acquisition "camp" (-2) are drawn in CAMP_TINT (viewmodes.ts). */
   campTint = false;
   private particleRenderer: ParticleRenderer | null = null;
@@ -2295,7 +2305,8 @@ export class TerrainRenderer {
           if (!fx.model.particleEmitters2.length && !fx.model.ribbons.length) continue;
         }
         let p = this.particleStates.get(inst);
-        if (!p) this.particleStates.set(inst, (p = new ParticleInstance(fx.model)));
+        if (!p) this.particleStates.set(inst, (p = placedParticles(fx.model, this.particleDetail)));
+        else p.density = particleDensity(this.particleDetail);
         // A model's own emitters follow its current pose; a classic stand-in has its own.
         p.step(dt, fx.classic ? fx.clock : b.gpu.poseClock, fx.classic ? fx.nodeWorld : b.gpu.nodeWorld, inst.world);
         items.push({ particles: p, textures: fx.textures, world: inst.world });

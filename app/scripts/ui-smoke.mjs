@@ -30,6 +30,7 @@ function fakeTauri() {
   const known = {
     app_paths: () => ({ settings: "C:\\smoke\\settings.json", user_extensions: "C:\\smoke\\extensions" }),
     extensions_scan: () => [],
+    workspace_trust: () => ({ trusted: null, extensions: false }),
     fs_exists: () => false,
     fs_read_text: () => Promise.reject("not found"),
     watched_maps: () => [],

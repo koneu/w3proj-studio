@@ -1,6 +1,7 @@
 // Test AI: makes a copy of the Test Configuration's melee map with its players and AIs (lib/ai/testmap.ts), in a new
 // temp folder; the map and the AI files stay as they are. Starting it is Test Map's (map-project).
 
+import { readReachable } from "../../lib/reach";
 import type { W3Api } from "../../extensions/api";
 import { generateAiScript } from "../../lib/ai/script";
 import { testInfo, testPlan, testScript, type MapInfo, type TestPlan, type TestSlot } from "../../lib/ai/testmap";
@@ -19,7 +20,7 @@ const installDir = (w3: W3Api) => w3.settings.get<string>("game.installDir") ?? 
 
 /** The bytes of a file a Test Configuration names: a file on disk (as picked), one of the open project, one of the
  *  user's Warcraft III folder (as the World Editor writes "Maps\…"), or the game's own. Null when there is none. */
-async function named(w3: W3Api, path: string): Promise<Uint8Array | null> {
+export async function named(w3: W3Api, path: string): Promise<Uint8Array | null> {
   if (!path.trim()) return null;
   const disk: string[] = [];
   if (absolute(path)) disk.push(path);
@@ -31,7 +32,10 @@ async function named(w3: W3Api, path: string): Promise<Uint8Array | null> {
     if (maps) disk.push(joinPath(maps.replace(/[\\/]Maps$/i, ""), slashed));
   }
   for (const file of disk) {
-    if (await w3.backend.invoke<boolean>("fs_exists", { path: file }).catch(() => false)) return w3.backend.readBytes(file);
+    // A full path from a .wai picked in an earlier session is out of Studio's reach until picked again (lib/reach.ts).
+    if (await w3.backend.invoke<boolean>("fs_exists", { path: file }).catch(() => false)) {
+      return (await readReachable(file, (p) => w3.backend.readBytes(p), (p) => w3.window.pickAgain(p, { title: `Test AI: pick ${p.split(/[\\/]/).pop()} again` }))).value;
+    }
   }
   if (absolute(path)) return null;
   // Shared: the bytes are only decoded, parsed and written out (never patched in place; the patched copies are new strings/arrays).

@@ -9,9 +9,13 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+mod extensions;
 mod gamefind;
 mod mcp;
 mod mcpclients;
+mod scope;
+mod scoped;
+mod settings;
 mod strays;
 mod watcher;
 
@@ -45,7 +49,6 @@ async fn path_normalize(path: String) -> String {
 
 /// Off the UI thread: resolving the path (see `path_normalize`) and reading the manifest wait on
 /// the disk, which on a network or mapped drive can take long.
-#[tauri::command]
 async fn project_open(path: String) -> CmdResult<ProjectInfo> {
     tauri::async_runtime::spawn_blocking(move || {
         let info = backend::open_project(&path)?;
@@ -103,7 +106,6 @@ fn project_files_partial(root: String) -> CmdResult<PartialFiles> {
 /// files under map/ or maps/ would be deleted, and fail with `WOULD_DELETE: <JSON list>` (so the app asks first).
 /// `replaces`: with `refuse_deletes`, the project `dir` will take the place of (see `UnpackOptions::replaces`).
 /// `overwrite_mdl_headers`: write incoming `.mdl` files verbatim even when only their export header lines changed.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn project_unpack(
     app: AppHandle,
@@ -176,7 +178,6 @@ async fn project_unpack(
 
 /// Creates an empty project for a new map, or a new campaign with `campaign` (see `w3proj::create`). Runs on the
 /// `IN_ORDER` thread, not the main one (`run`).
-#[tauri::command]
 fn project_create(dir: String, name: String, flags: u32, max_players: u32, campaign: Option<bool>, header: Option<bool>) -> CmdResult<()> {
     // Campaigns have no map header; maps saved by World Editor 3.0.1 don't either (`header: false`).
     let with_header = !campaign.unwrap_or(false) && header.unwrap_or(true);
@@ -421,7 +422,6 @@ fn objects_canonicalize(name: String, text: String) -> CmdResult<String> {
 
 /// Writes object data (`text`, in project JSON) as the game's binary file, which the
 /// World Editor imports. `name` says which kind, like `war3map.w3u`.
-#[tauri::command]
 fn objects_export(name: String, text: String, path: String) -> CmdResult<()> {
     let opt = w3proj::objdata::kind(&name).ok_or("not an object data file")?;
     let bin = w3proj::objdata::from_json(text.as_bytes(), opt).map_err(err)?;
@@ -429,7 +429,6 @@ fn objects_export(name: String, text: String, path: String) -> CmdResult<()> {
 }
 
 /// Reads a binary object data file, like one the World Editor exported, as project JSON.
-#[tauri::command]
 fn objects_import(name: String, path: String) -> CmdResult<String> {
     let opt = w3proj::objdata::kind(&name).ok_or("not an object data file")?;
     let bin = std::fs::read(&path).map_err(err)?;
@@ -439,13 +438,12 @@ fn objects_import(name: String, path: String) -> CmdResult<String> {
 
 /// One kind's object data (project JSON) in a `.w3o`.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct W3oPart {
+pub(crate) struct W3oPart {
     kind: String,
     text: String,
 }
 
 /// Writes all given kinds of object data into one `.w3o` file.
-#[tauri::command]
 fn w3o_export(parts: Vec<W3oPart>, path: String) -> CmdResult<()> {
     let parts: Vec<(String, String)> = parts.into_iter().map(|p| (p.kind, p.text)).collect();
     let bin = w3proj::w3o::pack_json(&parts).map_err(err)?;
@@ -453,7 +451,6 @@ fn w3o_export(parts: Vec<W3oPart>, path: String) -> CmdResult<()> {
 }
 
 /// Reads a `.w3o` as the project JSON of each kind it holds.
-#[tauri::command]
 fn w3o_import(path: String) -> CmdResult<Vec<W3oPart>> {
     let bin = std::fs::read(&path).map_err(err)?;
     let parts = w3proj::w3o::unpack_json(&bin).map_err(err)?;
@@ -462,7 +459,6 @@ fn w3o_import(path: String) -> CmdResult<Vec<W3oPart>> {
 
 /// Validates a codec-backed project file (e.g. `map/war3map.w3i.json`) by
 /// encoding it to the archive format, and returns it in canonical form. Runs on the `IN_ORDER` thread (`run`).
-#[tauri::command]
 fn codec_canonicalize(app: AppHandle, root: String, path: String, text: String) -> CmdResult<String> {
     backend::codec_canonicalize(&root, &path, &text, &user_format_dirs(&app)?)
 }
@@ -470,14 +466,12 @@ fn codec_canonicalize(app: AppHandle, root: String, path: String, text: String) 
 /// Decodes a raw project file (e.g. `map/war3map.doo`) to JSON with the
 /// format definitions in effect, for viewers that read either form. Off the UI thread: a big file
 /// takes a while to read and decode.
-#[tauri::command]
 async fn codec_decode(app: AppHandle, root: String, path: String) -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(move || backend::codec_decode(&root, &path, &user_format_dirs(&app)?)).await.map_err(err)?
 }
 
 /// Encodes JSON (as produced by `codec_decode`) back to the archive format
 /// and writes it to a raw project file (e.g. `map/war3map.doo`). Runs on the `IN_ORDER` thread (`run`).
-#[tauri::command]
 fn codec_write(app: AppHandle, root: String, path: String, text: String) -> CmdResult<Stamp> {
     backend::codec_write(&root, &path, &text, &user_format_dirs(&app)?)
 }
@@ -581,27 +575,26 @@ fn format_customize(root: String, name: String) -> CmdResult<String> {
 
 // ---------------------------------------------------------------- files
 
-#[tauri::command]
 fn fs_read_text(path: String) -> CmdResult<String> {
     backend::read_text(Path::new(&path))
 }
 
 /// A split terrain's flat file (`backend::flatview`) is written into its subterrains.
-#[tauri::command]
 fn fs_write_text(path: String, text: String) -> CmdResult<Stamp> {
     backend::write_bytes(Path::new(&path), text.as_bytes())
 }
 
 /// Writes the raw request body to the file named by the (URI-encoded) `path`
 /// header; binary files skip JSON encoding this way.
-#[tauri::command]
-fn fs_write_bytes(request: tauri::ipc::Request<'_>) -> CmdResult<Stamp> {
+/// `check`: whether the page may write the path (scoped.rs).
+fn fs_write_bytes(request: tauri::ipc::Request<'_>, check: impl FnOnce(&str) -> CmdResult<()>) -> CmdResult<Stamp> {
     let path = request
         .headers()
         .get("path")
         .and_then(|v| v.to_str().ok())
         .ok_or("missing path header")?;
     let path = percent_decode(path)?;
+    check(&path)?;
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected a raw byte body".into());
     };
@@ -626,7 +619,6 @@ fn percent_decode(s: &str) -> CmdResult<String> {
     String::from_utf8(out).map_err(err)
 }
 
-#[tauri::command]
 fn fs_read_bytes(path: String) -> CmdResult<tauri::ipc::Response> {
     Ok(tauri::ipc::Response::new(backend::read_bytes(Path::new(&path))?))
 }
@@ -672,7 +664,6 @@ fn project_folders(root: String) -> CmdResult<Vec<String>> {
 }
 
 /// Creates a folder of the project (with the folders above it).
-#[tauri::command]
 fn fs_mkdir(root: String, path: String) -> CmdResult<()> {
     let target = Path::new(&path);
     // Through any link on the way: a linked folder that leads out of the project gets no folders made in it.
@@ -681,7 +672,6 @@ fn fs_mkdir(root: String, path: String) -> CmdResult<()> {
 }
 
 /// Removes an empty folder of the project (a folder with anything in it stays: it fails).
-#[tauri::command]
 fn fs_rmdir(root: String, path: String) -> CmdResult<()> {
     let p = inside(&root, &path)?;
     std::fs::remove_dir(&p).map_err(|e| format!("{}: {e}", p.display()))
@@ -689,7 +679,6 @@ fn fs_rmdir(root: String, path: String) -> CmdResult<()> {
 
 /// The folders directly below build/campaign-maps (also empty ones, which a map moved out leaves behind); none when
 /// there is no such folder.
-#[tauri::command]
 fn fs_list_held(root: String) -> CmdResult<Vec<String>> {
     let held = Path::new(&root).join("build").join("campaign-maps");
     let Ok(entries) = std::fs::read_dir(&held) else { return Ok(Vec::new()) };
@@ -701,7 +690,6 @@ fn fs_list_held(root: String) -> CmdResult<Vec<String>> {
 /// Deletes a folder below build/campaign-maps with everything in it (removed and replaced chapter maps wait there; a
 /// chapter's project has files `fs_delete` refuses). Nothing else goes: the folder itself stays, and so does anything
 /// outside it.
-#[tauri::command]
 fn fs_remove_held(root: String, path: String) -> CmdResult<()> {
     let p = inside(&root, &path)?;
     let held = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?.join("build").join("campaign-maps");
@@ -715,7 +703,6 @@ fn fs_remove_held(root: String, path: String) -> CmdResult<()> {
 }
 
 /// Deletes a file of the project; empty folders it leaves behind go too (up to the root).
-#[tauri::command]
 fn fs_delete(root: String, path: String) -> CmdResult<()> {
     // A split project's flat files can't be deleted; its derived files go from the store, the Pathing tool's file from
     // the subterrains (backend::flatview).
@@ -745,7 +732,6 @@ fn remove_empty_parents(root: &str, file: &Path) -> CmdResult<()> {
 
 /// Renames (moves) a file or folder within the project, creating folders as needed. A folder
 /// it leaves empty stays, as in VS Code (a delete removes them, `fs_delete`).
-#[tauri::command]
 fn fs_rename(root: String, from: String, to: String) -> CmdResult<()> {
     backend::flatview::refuse_moving(Path::new(&from))?;
     let src = inside(&root, &from)?;
@@ -764,7 +750,6 @@ fn fs_rename(root: String, from: String, to: String) -> CmdResult<()> {
 
 /// Copies a file (creating folders as needed), without passing its bytes through the webview:
 /// imports and exports of large files (maps, campaigns, movies).
-#[tauri::command]
 async fn fs_copy(from: String, to: String) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         // A file of a split project that stands for others (backend::flatview: the Pathing tool's backup of its file)
@@ -788,7 +773,6 @@ async fn fs_copy(from: String, to: String) -> CmdResult<()> {
 
 /// Every file below a folder (any folder, for importing), as sorted paths relative to it with
 /// `/` separators. Links aren't followed, so a link back up can't make this endless.
-#[tauri::command]
 async fn fs_list_tree(path: String) -> CmdResult<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || list_tree(Path::new(&path)))
         .await
@@ -916,50 +900,41 @@ fn guide_remove(app: AppHandle, topic: String) -> CmdResult<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
-struct ExternalExtension {
-    dir: String,
-    source: &'static str,
-    manifest: Value,
-    main_source: Option<String>,
-}
-
-fn scan_extensions(dir: &Path, source: &'static str, out: &mut Vec<ExternalExtension>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    dirs.sort();
-    for d in dirs {
-        let Ok(text) = std::fs::read_to_string(d.join("extension.json")) else {
-            continue;
-        };
-        let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let main = manifest
-            .get("main")
-            .and_then(Value::as_str)
-            .and_then(|m| std::fs::read_to_string(d.join(m)).ok());
-        out.push(ExternalExtension {
-            dir: d.to_string_lossy().into_owned(),
-            source,
-            manifest,
-            main_source: main,
-        });
-    }
-}
-
 /// User extensions (config dir) plus project-local ones
-/// (`<project>/.w3proj/extensions`).
+/// (`<project>/.w3proj/extensions`) of a trusted project.
 #[tauri::command]
-fn extensions_scan(app: AppHandle, project_root: Option<String>) -> CmdResult<Vec<ExternalExtension>> {
+fn extensions_scan(app: AppHandle, project_root: Option<String>) -> CmdResult<Vec<extensions::ExternalExtension>> {
     let mut out = Vec::new();
-    scan_extensions(&config_dir(&app)?.join("extensions"), "user", &mut out);
+    extensions::scan(&config_dir(&app)?.join("extensions"), "user", &mut out);
+    // A project's own extensions only when the user trusts that folder (Workspace Trust): its code runs with the app's
+    // rights. Untrusted, never asked, or a trust file that can't be read: they aren't listed.
     if let Some(root) = project_root {
-        scan_extensions(&Path::new(&root).join(".w3proj").join("extensions"), "project", &mut out);
+        if extensions::trusted(&config_dir(&app)?, &root) == Ok(Some(true)) {
+            extensions::scan(&extensions::project_dir(Path::new(&root)), "project", &mut out);
+        }
     }
     Ok(out)
+}
+
+#[derive(Serialize)]
+struct TrustState {
+    /// The user's answer for this folder; null when never asked.
+    trusted: Option<bool>,
+    /// Whether the project has extensions of its own (a project without any is never asked).
+    extensions: bool,
+}
+
+/// Workspace Trust of a project root: the stored answer and whether there is anything to trust. A trust file that can't
+/// be read is an error (the page takes it for "not trusted" and asks nothing).
+#[tauri::command]
+fn workspace_trust(app: AppHandle, root: String) -> CmdResult<TrustState> {
+    Ok(TrustState { trusted: extensions::trusted(&config_dir(&app)?, &root)?, extensions: extensions::project_has_extensions(Path::new(&root)) })
+}
+
+/// Stores the user's Workspace Trust answer for a project root (in the settings folder, not the project).
+#[tauri::command]
+fn workspace_trust_set(app: AppHandle, root: String, trusted: bool) -> CmdResult<()> {
+    extensions::set_trusted(&config_dir(&app)?, &root, trusted)
 }
 
 // ---------------------------------------------------------------- game data (CASC)
@@ -1036,7 +1011,6 @@ async fn game_find() -> CmdResult<Vec<gamefind::FoundGame>> {
 
 /// The game's `Maps` folder for the player's own maps (gamefind::user_folder), which its Custom Game lists. The
 /// folder itself may not exist yet; packing into it makes it.
-#[tauri::command]
 fn game_maps_folder(app: AppHandle, install: String) -> CmdResult<String> {
     let documents = app.path().document_dir().ok();
     let dir = gamefind::user_folder(Path::new(&install), documents.as_deref())?;
@@ -1149,6 +1123,10 @@ fn audio_muted() -> bool {
 #[tauri::command]
 fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: String, root: String) -> CmdResult<()> {
     let hook = we_launch_hook(std::env::var_os("W3PROJ_WE_LAUNCH"), cfg!(debug_assertions));
+    // The hook (test builds) starts its own program, not `exe`.
+    if hook.is_none() {
+        configured_program(&app, &exe, Program::WorldEditor)?;
+    }
     #[cfg(unix)]
     let hooked = hook.clone();
     let mut child = launch_world_editor(&exe, &map, hook)?;
@@ -1191,9 +1169,10 @@ fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: 
 /// `args`: the Test Map options as flags (map-project/testmap.ts builds them from the settings); without them
 /// the defaults above. Only the World Editor's Test Map flags are let through.
 #[tauri::command]
-fn game_test_map(exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
+fn game_test_map(app: AppHandle, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
     let args = args.unwrap_or_else(|| ["-mapdiff", "1", "-testmapprofile", "WorldEdit", "-fixedseed", "1"].map(String::from).to_vec());
     check_test_map_args(&args)?;
+    configured_program(&app, &exe, Program::Game)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // The game isn't waited on, but the Wine server it leaves in the prefix is ended after it (proton.rs).
     let child = launch(&exe, &map, &args)?;
@@ -1202,6 +1181,38 @@ fn game_test_map(exe: String, map: String, args: Option<Vec<String>>) -> CmdResu
     #[cfg(not(unix))]
     drop(child);
     Ok(())
+}
+
+/// The programs the backend starts from a path, each as the user's settings name it (settings.rs).
+#[derive(Clone, Copy)]
+enum Program {
+    WorldEditor,
+    Game,
+    JassHelper,
+}
+
+/// Ok when `exe` is the program of this kind the user's own settings (settings.json, not a project's, not the page's
+/// call) name: worldEditor.path, game.path or vjass.jassHelper, or its default in game.installDir. A program that isn't
+/// there fails as `launch` says it, so the message points at the settings.
+fn configured_program(app: &AppHandle, exe: &str, which: Program) -> CmdResult<()> {
+    if !Path::new(exe).exists() {
+        return Err(format!("not found: {exe} (check settings)"));
+    }
+    allowed_program(&settings::read(&config_dir(app)?), exe, which)
+}
+
+fn allowed_program(values: &serde_json::Map<String, Value>, exe: &str, which: Program) -> CmdResult<()> {
+    let programs = settings::programs(values);
+    let (allowed, what, key) = match which {
+        Program::WorldEditor => (&programs.world_editor, "World Editor", "worldEditor.path"),
+        Program::Game => (&programs.game, "game", "game.path"),
+        Program::JassHelper => (&programs.jass_helper, "JassHelper", "vjass.jassHelper"),
+    };
+    if settings::same_program(Path::new(exe), allowed) {
+        Ok(())
+    } else {
+        Err(format!("{exe} isn't the {what} your settings name ({key}, else in game.installDir): Studio starts no other program"))
+    }
 }
 
 /// Whether `args` are Test Map flags the World Editor passes, each with a value it allows (a profile is any name
@@ -1232,7 +1243,11 @@ fn check_test_map_args(args: &[String]) -> CmdResult<()> {
 /// Runs an external program (e.g. a script compiler a language extension uses, like the game's
 /// JassHelper) in `cwd` and waits for it to exit; no console window, output captured (backend::tools::run).
 #[tauri::command]
-async fn tool_run(exe: String, args: Vec<String>, cwd: String, guard: Option<toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
+async fn tool_run(app: AppHandle, exe: String, args: Vec<String>, cwd: String, guard: Option<toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
+    // git (Source Control) by its name, found on PATH; else only the JassHelper the settings name.
+    if exe != "git" {
+        configured_program(&app, &exe, Program::JassHelper)?;
+    }
     tauri::async_runtime::spawn_blocking(move || backend::tools::run(&exe, args, &cwd, guard.as_ref())).await.map_err(err)?
 }
 
@@ -1404,7 +1419,7 @@ pub fn run() {
     let in_order_thread = backend::serial::Serial::new("w3proj-in-order").expect("cannot start the commands' thread");
     let on_exit = in_order_thread.clone();
     let handler: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Arc::new(tauri::generate_handler![
-            project_open,
+            scoped::project_open,
             audio_muted,
             path_normalize,
             fs_stat,
@@ -1412,8 +1427,8 @@ pub fn run() {
             project_files,
             project_files_partial,
             project_folders,
-            project_unpack,
-            project_create,
+            scoped::project_unpack,
+            scoped::project_create,
             ui_show_cursor,
             project_pack,
             derived_sources,
@@ -1445,34 +1460,38 @@ pub fn run() {
             terrain_reach_doodads,
             terrain_set_open,
             objects_canonicalize,
-            objects_export,
-            objects_import,
-            w3o_export,
-            w3o_import,
-            codec_canonicalize,
-            codec_decode,
-            codec_write,
+            scoped::objects_export,
+            scoped::objects_import,
+            scoped::w3o_export,
+            scoped::w3o_import,
+            scoped::codec_canonicalize,
+            scoped::codec_decode,
+            scoped::codec_write,
             formats_list,
             format_customize,
             guide_remove,
-            fs_read_text,
-            fs_write_text,
-            fs_write_bytes,
-            fs_delete,
-            fs_mkdir,
-            fs_rmdir,
-            fs_remove_held,
-            fs_list_held,
-            fs_rename,
-            fs_copy,
-            fs_list_tree,
-            fs_read_bytes,
+            scoped::fs_read_text,
+            scoped::fs_write_text,
+            scoped::fs_write_bytes,
+            scoped::fs_delete,
+            scoped::fs_mkdir,
+            scoped::fs_rmdir,
+            scoped::fs_remove_held,
+            scoped::fs_list_held,
+            scoped::fs_rename,
+            scoped::fs_copy,
+            scoped::fs_list_tree,
+            scoped::fs_read_bytes,
             fs_exists,
             project_strays,
             project_fix_stray,
             reveal_in_explorer,
             app_paths,
             extensions_scan,
+            scoped::dialog_open,
+            scoped::dialog_save,
+            workspace_trust,
+            workspace_trust_set,
             world_editor_open,
             game_test_map,
             tool_run,
@@ -1484,7 +1503,7 @@ pub fn run() {
             watcher::project_watch,
             watcher::project_unwatch,
             game_find,
-            game_maps_folder,
+            scoped::game_maps_folder,
             game_info,
             game_list,
             game_resolve,
@@ -1506,6 +1525,20 @@ pub fn run() {
         .manage(Game::default())
         .manage(FastGame::default())
         .manage(mcp::Mcp::default())
+        .manage(scope::Scope::default())
+        // What the page reaches on disk from the start (scope.rs): the settings folder and the app's temp folder (a tool
+        // run's files); in a test build also the folders W3PROJ_SCOPE_EXTRA names.
+        .setup(|app| {
+            let scope = app.state::<scope::Scope>();
+            scope.allow_folder(&config_dir(app.handle())?);
+            let temp = std::env::temp_dir().join("w3proj-studio");
+            std::fs::create_dir_all(&temp)?;
+            scope.allow_folder(&temp);
+            for extra in scope::extra_folders(std::env::var_os("W3PROJ_SCOPE_EXTRA"), cfg!(debug_assertions)) {
+                scope.allow_folder(&extra);
+            }
+            Ok(())
+        })
         // Called on the main thread as each command comes, so the `IN_ORDER` thread gets them in that order.
         .invoke_handler(move |invoke| {
             if !in_order(invoke.message.command()) {
@@ -2197,6 +2230,37 @@ mod we_launch_hook_tests {
         let mut child = child.expect("the hook never started: Text file busy for 2 s");
         assert_eq!(child.wait().unwrap().code(), Some(7));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod program_check_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_programs_the_settings_name_are_started() {
+        let dir = std::env::temp_dir().join(format!("w3proj-program-check-{}", std::process::id()));
+        let x86 = dir.join("game/_retail_/x86_64");
+        std::fs::create_dir_all(x86.join("JassHelper")).unwrap();
+        for f in ["World Editor.exe", "Warcraft III.exe", "JassHelper/jasshelper.exe"] {
+            std::fs::write(x86.join(f), "").unwrap();
+        }
+        let other = dir.join("other.exe");
+        std::fs::write(&other, "").unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let values: serde_json::Map<String, Value> = serde_json::from_value(serde_json::json!({ "game.installDir": s(dir.join("game")) })).unwrap();
+        assert!(allowed_program(&values, &s(x86.join("World Editor.exe")), Program::WorldEditor).is_ok());
+        assert!(allowed_program(&values, &s(x86.join("Warcraft III.exe")), Program::Game).is_ok());
+        assert!(allowed_program(&values, &s(x86.join("JassHelper/jasshelper.exe")), Program::JassHelper).is_ok());
+        let err = allowed_program(&values, &s(other.clone()), Program::Game).unwrap_err();
+        assert!(err.contains("game.path"), "{err}");
+        assert!(allowed_program(&values, &s(x86.join("Warcraft III.exe")), Program::WorldEditor).is_err(), "the game isn't the World Editor");
+        assert!(allowed_program(&values, &s(other.clone()), Program::JassHelper).is_err());
+        // Set in the settings, that program and no longer the default.
+        let own: serde_json::Map<String, Value> = serde_json::from_value(serde_json::json!({ "game.installDir": s(dir.join("game")), "game.path": s(other.clone()) })).unwrap();
+        assert!(allowed_program(&own, &s(other), Program::Game).is_ok());
+        assert!(allowed_program(&own, &s(x86.join("Warcraft III.exe")), Program::Game).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
