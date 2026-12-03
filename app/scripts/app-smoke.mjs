@@ -5238,7 +5238,9 @@ async function explorerDrag(page, found) {
     })()`);
     await osDrop("docs", ["Outside.txt", "a.txt"]);
     await until("os files in docs", async () => (await paths()).includes("docs/Outside.txt"), 10000).catch(async () => fail(`a file dropped from outside wasn't written (errors ${lit(await page.evaluate(`window.__errs`))}, types ${lit(await page.evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(["x"], "x.txt")); return [[...dt.types], dt.items.length, dt.files.length, typeof dt.items[0]?.webkitGetAsEntry]; })()`))})`));
-    if (!(await paths()).includes("docs/a copy 2.txt")) fail(`a dropped file with a taken name: ${lit((await paths()).filter((p) => p.startsWith("docs")))}`);
+    // The drop's files are written one after another (file commands take turns off the main thread), so the second
+    // one is waited for too, not checked the moment the first is there.
+    await until("the second os file", async () => (await paths()).includes("docs/a copy 2.txt"), 10000).catch(async () => fail(`a dropped file with a taken name: ${lit((await paths()).filter((p) => p.startsWith("docs")))}`));
     if ((await imports()).some((p) => /Outside/i.test(p))) fail("a file dropped outside map/ got an import entry");
     if ((await page.evaluate(`w3.workspace.readText("docs/Outside.txt")`)) !== "from outside Outside.txt") fail("the dropped file's content is wrong");
     await osDrop("map", ["Dropped.blp"]);
