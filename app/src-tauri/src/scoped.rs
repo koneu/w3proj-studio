@@ -767,6 +767,7 @@ mod tests {
         match module {
             "" => include_str!("lib.rs"),
             "commands::game" => include_str!("commands/game.rs"),
+            "commands::launch" => include_str!("commands/launch.rs"),
             "mcp" => include_str!("mcp.rs"),
             "mcpclients" => include_str!("mcpclients.rs"),
             "watcher" => include_str!("watcher.rs"),

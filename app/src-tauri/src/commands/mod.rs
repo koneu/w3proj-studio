@@ -2,3 +2,4 @@
 
 pub(crate) mod game;
 pub(crate) mod git;
+pub(crate) mod launch;
