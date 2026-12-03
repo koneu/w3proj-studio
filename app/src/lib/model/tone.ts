@@ -322,26 +322,66 @@ export function shadeWrap(tone: Tone | undefined, light?: SceneLight | null): nu
  * (1.5 a tile), 45° 0.072 / 0.184 / 0.117 (0.5 away from the sun), 70° 0.578 / 0.719 / 0.566 (0.125 towards it), flat at
  * 70° 0.47 / 0.56 / 0.46; Lordaeron's worst 0.078 off before, 0.063 after. Left about 0.06 on the steepest planes, where
  * straight down wants them darker and Lordaeron's wants them lighter.
+ *
+ * That was the shadow intensity (branch fix-hd-slopes-hyjal, 2026-12-03, the same planes and looks with the map's own
+ * sun 25° from straight up and shadow intensity 0, 0.265 and 1, straight down with 1 and 45° with 1): it lifts the HD
+ * ground by the surface, not by the sun's height alone. Straight down with shadow intensity 1 the plane falling 1.0 a
+ * tile is 0.92 where 0 leaves 0.48 (the old lift, (1 - z) × the intensity, is none there); the sun 25° up with 0.265
+ * gives Lordaeron's planes (the plane falling 1.0 east 0.338 against Lordaeron's 0.342, west 0.864 against 0.838), with
+ * 0 the far planes are black. Per unit of the intensity the lift is about 1 - c (c: the cosine of the tilted normal to
+ * the sun) while c is above 0.4, at most about 0.6 where c is near 0, and falls off as the plane turns away (the 45°
+ * sun's far planes 0.23 to 0.32); steep planes get a little more. Fitted over all nine lights at once (the 45°, 70°,
+ * straight-down suns, Lordaeron's light, the 25° sun with 0 / 0.265 / 1, straight down and 45° with 1, and cliff.w3m's
+ * sand):
+ * - `tilt`, `pow` as above, refitted;
+ * - `lift`: on the ground the sun reaches, intensity × (`gain` (1 - c) max(0, c + `wrap`) + `steep` (1 - n.z)), n the
+ *   tilted normal (flat ground under cliff.w3m's sun 52° up: 0.44 per unit, where (1 - z) gave 0.38; in the sun's
+ *   real shadows the lift stays (1 - z) × the intensity, SUN_SHADE);
+ * - `keep`: the sun's share left on steep ground (by the tangent of the tilted normal): 0.98 from a plane falling 0.375
+ *   a tile, 0.94 from 1.0 (the planes facing the 45° and 70° suns are 0.9 to 0.95, not 1);
+ * - `floor`: the least share of the intensity the ground the sun reaches keeps (the 45° sun's far planes).
+ * Worst plane (sRGB lit over unlit, this model of the picture against the editor's) before / after: straight down 0.048
+ * / 0.019, 45° 0.043 / 0.019, 70° 0.058 / 0.027, Lordaeron 0.062 / 0.031, the 25° sun 0.047 / 0.021 (0), – / 0.018
+ * (0.265), – / 0.025 (1), straight down with 1 – / 0.023, 45° with 1 0.26 / 0.034; cliff.w3m's sand green 199 / 191
+ * (the editor's 195).
  */
 export const HD_GROUND = {
-  tilt: [[0, 0], [0.125, 0.12], [0.25, 0.29], [0.375, 0.54], [0.5, 0.88], [0.75, 1.82], [1, 2.36], [1.5, 2.8]] as readonly (readonly [number, number])[],
-  pow: 1.35,
-  floor: 0.58,
+  tilt: [[0, 0], [0.125, 0.12], [0.25, 0.28], [0.375, 0.53], [0.5, 0.9], [0.75, 1.82], [1, 2.24], [1.5, 2.83]] as readonly (readonly [number, number])[],
+  pow: 1.44,
+  lift: { gain: 1.05, wrap: 0.46, steep: 0.12 },
+  keep: [[0, 1], [0.28, 1], [0.53, 0.985], [0.9, 0.98], [1.82, 0.98], [2.24, 0.94], [2.83, 0.95]] as readonly (readonly [number, number])[],
+  floor: 0.23,
 };
+
+/** Linearly between `pairs` (x rising); past the last pair its rise goes on when `extend`, else its value holds (and
+ *  before the first the first value). */
+function piecewise(pairs: readonly (readonly [number, number])[], t: number, extend: boolean): number {
+  if (!extend && t >= pairs[pairs.length - 1][0]) return pairs[pairs.length - 1][1];
+  if (t <= pairs[0][0]) return pairs[0][1];
+  for (let i = 1; i < pairs.length; i++) if (t <= pairs[i][0] || i === pairs.length - 1) return pairs[i - 1][1] + ((pairs[i][1] - pairs[i - 1][1]) * (t - pairs[i - 1][0])) / (pairs[i][0] - pairs[i - 1][0]);
+  return t;
+}
+/** `piecewise` as a GLSL function `float name(float t)`. */
+function piecewiseGlsl(name: string, pairs: readonly (readonly [number, number])[], extend: boolean): string {
+  const segs = pairs.slice(1).map(([x, y], i, a) => {
+    const [x0, y0] = pairs[i];
+    const seg = `return ${y0.toFixed(4)} + ${((y - y0) / (x - x0)).toFixed(6)} * (t - ${x0.toFixed(4)});`;
+    return i === a.length - 1 && extend ? `  ${seg}` : `  if (t <= ${x.toFixed(4)}) ${seg}`;
+  });
+  if (!extend) segs.push(`  return ${pairs[pairs.length - 1][1].toFixed(4)};`);
+  return `float ${name}(float t) {\n  if (t <= ${pairs[0][0].toFixed(4)}) return ${pairs[0][1].toFixed(4)};\n${segs.join("\n")}\n}`;
+}
 
 /** The tangent of the tilt HD lights the ground at for a tilt of tangent `t` (HD_GROUND.tilt). GLSL: `hdTilt`. */
 export function hdTilt(t: number): number {
-  const p = HD_GROUND.tilt;
-  for (let i = 1; i < p.length; i++) if (t <= p[i][0] || i === p.length - 1) return p[i - 1][1] + ((p[i][1] - p[i - 1][1]) * (t - p[i - 1][0])) / (p[i][0] - p[i - 1][0]);
-  return t;
+  return piecewise(HD_GROUND.tilt, t, true);
 }
-const HD_TILT_GLSL = `float hdTilt(float t) {
-${HD_GROUND.tilt.slice(1).map(([x, y], i, a) => {
-  const [x0, y0] = HD_GROUND.tilt[i];
-  const seg = `return ${y0.toFixed(4)} + ${((y - y0) / (x - x0)).toFixed(6)} * (t - ${x0.toFixed(4)});`;
-  return i === a.length - 1 ? `  ${seg}` : `  if (t <= ${x.toFixed(4)}) ${seg}`;
-}).join("\n")}
-}`;
+/** The share of the sun HD leaves on ground lit at a tilt of tangent `t` (HD_GROUND.keep). GLSL: `hdKeep`. */
+export function hdKeep(t: number): number {
+  return piecewise(HD_GROUND.keep, t, false);
+}
+const HD_TILT_GLSL = `${piecewiseGlsl("hdTilt", HD_GROUND.tilt, true)}
+${piecewiseGlsl("hdKeep", HD_GROUND.keep, false)}`;
 
 /** The normal the ground is lit with in tone `tone`: in HD, `n` tilted as HD_GROUND.tilt says (the ground shader's
  *  `groundNormal` does the same). */
@@ -383,21 +423,30 @@ export function groundModelFloor(tone: Tone | undefined, light?: SceneLight | nu
 
 /** The light on the ground at a point of (already groundNormal'd) normal `n` that gets `lit` of the sun: sunLight with
  *  the cosine to the power `pow` (groundPow), and where the cosine and the shadow intensity's lift together stay below
- *  `floor` (groundFloor), the diffuse light up to it where the sun reaches. The ground shader's `groundLight` does the
- *  same per channel. */
-export function groundLight(ambient: number, diffuse: number, n: readonly number[], l: readonly number[], wrap: number, fill: number, lit: number, floor: number, pow = 1): number {
+ *  `floor` (groundFloor), the diffuse light up to it where the sun reaches. `hd` (the HD ground): where the sun
+ *  reaches, the shadow intensity lifts by the surface (HD_GROUND.lift) and steep ground keeps HD_GROUND.keep of the
+ *  sun; in the sun's shadow the lift stays (1 - z) × the intensity. The ground shader's `groundLight` does the same per
+ *  channel (`hd` by uGroundHd). */
+export function groundLight(ambient: number, diffuse: number, n: readonly number[], l: readonly number[], wrap: number, fill: number, lit: number, floor: number, pow = 1, hd = false): number {
   const ln = Math.hypot(l[0], l[1], l[2]) || 1, nn = Math.hypot(n[0], n[1], n[2]) || 1;
-  const d = Math.max(0, (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) / (ln * nn)) ** pow;
-  const lift = (1 - Math.max(0, l[2] / ln)) * wrap;
-  const full = ambient + diffuse * (d + lift);
-  const shade = ambient * sunAmbient(0) + diffuse * lift * SUN_SHADE.lift + fill * GROUND_FILL * full;
+  const c = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) / (ln * nn);
+  const d = Math.max(0, c) ** pow;
+  const flatLift = (1 - Math.max(0, l[2] / ln)) * wrap;
+  let lift = flatLift, keep = 1;
+  if (hd) {
+    const z = n[2] / nn, k = HD_GROUND.lift;
+    lift = wrap * (k.gain * (1 - c) * Math.max(0, c + k.wrap) + k.steep * (1 - z));
+    keep = hdKeep(z > 0 ? Math.sqrt(Math.max(0, 1 - z * z)) / z : Infinity);
+  }
+  const full = ambient + diffuse * keep * (d + lift);
+  const shade = ambient * sunAmbient(0) + diffuse * flatLift * SUN_SHADE.lift + fill * GROUND_FILL * full;
   const v = Math.min(1, Math.max(0, lit));
-  return shade + (full - shade) * v + diffuse * Math.max(0, floor - d - lift) * v;
+  return shade + (full - shade) * v + diffuse * keep * Math.max(0, floor - d - lift) * v;
 }
 
 /** For the ground's fragment shader (after TONE_FS): `groundNormal(n)` and `groundLight(ambient, diffuse, n, l, lit)`
- *  as above, by the uniforms uGroundHd (1: HD_GROUND.tilt, else the normal as it is), uGroundPow (groundPow) and
- *  uGroundFloor (groundFloor). */
+ *  as above, by the uniforms uGroundHd (1: HD_GROUND's tilt, lift and keep, else the normal and lift as they are),
+ *  uGroundPow (groundPow) and uGroundFloor (groundFloor). */
 export const GROUND_LIGHT_FS = `uniform float uGroundHd; uniform float uGroundPow; uniform float uGroundFloor;
 ${HD_TILT_GLSL}
 vec3 groundNormal(vec3 n) {
@@ -406,13 +455,19 @@ vec3 groundNormal(vec3 n) {
   return normalize(vec3(n.xy * (hdTilt(h / n.z) * n.z / h), n.z));
 }
 vec3 groundLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
-  vec3 L = normalize(l);
-  float d = pow(max(dot(normalize(n), L), 0.0), uGroundPow);
-  float lift = (1.0 - max(L.z, 0.0)) * uShadeWrap;
-  vec3 full = ambient + diffuse * (d + lift);
-  vec3 shade = ambient * sunAmbient(0.0) + diffuse * lift * ${glsl(SUN_SHADE.lift)} + uSunFill * ${glsl(GROUND_FILL)} * full;
+  vec3 L = normalize(l), N = normalize(n);
+  float c = dot(N, L);
+  float d = pow(max(c, 0.0), uGroundPow);
+  float flatLift = (1.0 - max(L.z, 0.0)) * uShadeWrap;
+  float lift = flatLift, keep = 1.0;
+  if (uGroundHd > 0.5) {
+    lift = uShadeWrap * (${glsl(HD_GROUND.lift.gain)} * (1.0 - c) * max(c + ${glsl(HD_GROUND.lift.wrap)}, 0.0) + ${glsl(HD_GROUND.lift.steep)} * (1.0 - N.z));
+    keep = N.z > 0.0 ? hdKeep(sqrt(max(1.0 - N.z * N.z, 0.0)) / N.z) : ${glsl(HD_GROUND.keep[HD_GROUND.keep.length - 1][1])};
+  }
+  vec3 full = ambient + diffuse * keep * (d + lift);
+  vec3 shade = ambient * sunAmbient(0.0) + diffuse * flatLift * ${glsl(SUN_SHADE.lift)} + uSunFill * ${glsl(GROUND_FILL)} * full;
   float v = clamp(lit, 0.0, 1.0);
-  return mix(shade, full, v) + diffuse * max(uGroundFloor - d - lift, 0.0) * v;
+  return mix(shade, full, v) + diffuse * keep * max(uGroundFloor - d - lift, 0.0) * v;
 }`;
 
 /** Sets the ground shader's GROUND_LIGHT_FS uniforms for tone `tone` and `light`. */
