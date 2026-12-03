@@ -1,4 +1,3 @@
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openTarget, realFiles, virtualTab } from "../lib/projectview";
 import { adoptOldTabKeys, tabsKey } from "./tabmemory";
 import { layoutKey, readLayout, writeLayout } from "./viewmemory";
@@ -562,10 +561,11 @@ export class Workbench {
         notify: (severity, m, a, opts) => wb.notifications.show(severity, m, a, undefined, undefined, opts?.signal),
         quickPick: (items, opts) => wb.quickInput.pick(items, opts),
         inputBox: (opts) => wb.quickInput.ask(opts),
-        pickFile: async (opts) => (await showCursor(), (await openDialog({ title: opts?.title, filters: opts?.filters, multiple: false, directory: false })) as string | null),
-        pickFiles: async (opts) => (await showCursor(), ((await openDialog({ title: opts?.title, filters: opts?.filters, multiple: true, directory: false })) ?? []) as string[]),
-        pickFolder: async (opts) => (await showCursor(), (await openDialog({ title: opts?.title, directory: true, multiple: false })) as string | null),
-        pickSaveFile: async (opts) => (await showCursor(), (await saveDialog({ title: opts?.title, defaultPath: opts?.defaultPath, filters: opts?.filters })) ?? null),
+        // The backend shows the dialogs: what the user picks is what the file commands may then reach (scope.rs).
+        pickFile: async (opts) => (await showCursor(), await invoke<string | null>("dialog_open", { title: opts?.title, filters: opts?.filters, multiple: false, directory: false })),
+        pickFiles: async (opts) => (await showCursor(), (await invoke<string[] | null>("dialog_open", { title: opts?.title, filters: opts?.filters, multiple: true, directory: false })) ?? []),
+        pickFolder: async (opts) => (await showCursor(), await invoke<string | null>("dialog_open", { title: opts?.title, directory: true, multiple: false })),
+        pickSaveFile: async (opts) => (await showCursor(), await invoke<string | null>("dialog_save", { title: opts?.title, defaultPath: opts?.defaultPath, filters: opts?.filters })),
         withProgress: (title, task) => wb.progress.run(title, task),
         showContextMenu: (at, items) => showContextMenu(at, items),
       },

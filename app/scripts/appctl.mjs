@@ -101,7 +101,8 @@ export async function startApp({ id, work, game, fixtureTriggers = false, settin
   }));
   const appEnv = {
     W3PROJ_MUTE: "1", // a test run plays no sound (lib/audio/mute.ts); the caller's environment or `env` can set it otherwise
-    ...triggerDataEnv(game, fixtureTriggers), W3PROJ_CONFIG_DIR: dir,
+    // Test builds only: the run's folder is reached by the file commands without a dialog (src-tauri/src/scope.rs).
+    ...triggerDataEnv(game, fixtureTriggers), W3PROJ_CONFIG_DIR: dir, W3PROJ_SCOPE_EXTRA: work,
     ...(LINUX ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}), ...env,
   };
   let page, stop, exited, appPid = null;

@@ -64,6 +64,16 @@ async fn relay<W: tokio::io::AsyncWrite + Unpin>(wait: &mut mpsc::UnboundedRecei
 async fn ask<W: tokio::io::AsyncWrite + Unpin>(app: &AppHandle, mcp: &Mcp, line: &str, out: &mut W) -> String {
     let request: Value = serde_json::from_str(line).unwrap_or(Value::Null);
     let limit = if request["method"] == "tools/call" { CALL_LIMIT } else { QUICK_LIMIT };
+    // The files an AI client names in a tool call (an import's source, an export's target, a new map's folder) come
+    // into what the page may reach on disk (scope.rs): the client is a program of this user on this computer.
+    if request["method"] == "tools/call" {
+        let mut named = Vec::new();
+        crate::scope::named_paths(&request["params"]["arguments"], &mut named);
+        let scope = tauri::Manager::state::<crate::scope::Scope>(app);
+        for p in named {
+            scope.allow_named(&p);
+        }
+    }
     let streams = request["w3progress"] == true;
     let key = mcp.0.next.fetch_add(1, Ordering::Relaxed);
     let (said, mut wait) = mpsc::unbounded_channel();

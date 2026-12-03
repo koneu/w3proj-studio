@@ -13,6 +13,9 @@ mod extensions;
 mod gamefind;
 mod mcp;
 mod mcpclients;
+mod scope;
+mod scoped;
+mod settings;
 mod strays;
 mod watcher;
 
@@ -46,7 +49,6 @@ async fn path_normalize(path: String) -> String {
 
 /// Off the UI thread: resolving the path (see `path_normalize`) and reading the manifest wait on
 /// the disk, which on a network or mapped drive can take long.
-#[tauri::command]
 async fn project_open(path: String) -> CmdResult<ProjectInfo> {
     tauri::async_runtime::spawn_blocking(move || {
         let info = backend::open_project(&path)?;
@@ -104,7 +106,6 @@ fn project_files_partial(root: String) -> CmdResult<PartialFiles> {
 /// files under map/ or maps/ would be deleted, and fail with `WOULD_DELETE: <JSON list>` (so the app asks first).
 /// `replaces`: with `refuse_deletes`, the project `dir` will take the place of (see `UnpackOptions::replaces`).
 /// `overwrite_mdl_headers`: write incoming `.mdl` files verbatim even when only their export header lines changed.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn project_unpack(
     app: AppHandle,
@@ -177,7 +178,6 @@ async fn project_unpack(
 
 /// Creates an empty project for a new map, or a new campaign with `campaign` (see `w3proj::create`). Runs on the
 /// `IN_ORDER` thread, not the main one (`run`).
-#[tauri::command]
 fn project_create(dir: String, name: String, flags: u32, max_players: u32, campaign: Option<bool>, header: Option<bool>) -> CmdResult<()> {
     // Campaigns have no map header; maps saved by World Editor 3.0.1 don't either (`header: false`).
     let with_header = !campaign.unwrap_or(false) && header.unwrap_or(true);
@@ -422,7 +422,6 @@ fn objects_canonicalize(name: String, text: String) -> CmdResult<String> {
 
 /// Writes object data (`text`, in project JSON) as the game's binary file, which the
 /// World Editor imports. `name` says which kind, like `war3map.w3u`.
-#[tauri::command]
 fn objects_export(name: String, text: String, path: String) -> CmdResult<()> {
     let opt = w3proj::objdata::kind(&name).ok_or("not an object data file")?;
     let bin = w3proj::objdata::from_json(text.as_bytes(), opt).map_err(err)?;
@@ -430,7 +429,6 @@ fn objects_export(name: String, text: String, path: String) -> CmdResult<()> {
 }
 
 /// Reads a binary object data file, like one the World Editor exported, as project JSON.
-#[tauri::command]
 fn objects_import(name: String, path: String) -> CmdResult<String> {
     let opt = w3proj::objdata::kind(&name).ok_or("not an object data file")?;
     let bin = std::fs::read(&path).map_err(err)?;
@@ -440,13 +438,12 @@ fn objects_import(name: String, path: String) -> CmdResult<String> {
 
 /// One kind's object data (project JSON) in a `.w3o`.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct W3oPart {
+pub(crate) struct W3oPart {
     kind: String,
     text: String,
 }
 
 /// Writes all given kinds of object data into one `.w3o` file.
-#[tauri::command]
 fn w3o_export(parts: Vec<W3oPart>, path: String) -> CmdResult<()> {
     let parts: Vec<(String, String)> = parts.into_iter().map(|p| (p.kind, p.text)).collect();
     let bin = w3proj::w3o::pack_json(&parts).map_err(err)?;
@@ -454,7 +451,6 @@ fn w3o_export(parts: Vec<W3oPart>, path: String) -> CmdResult<()> {
 }
 
 /// Reads a `.w3o` as the project JSON of each kind it holds.
-#[tauri::command]
 fn w3o_import(path: String) -> CmdResult<Vec<W3oPart>> {
     let bin = std::fs::read(&path).map_err(err)?;
     let parts = w3proj::w3o::unpack_json(&bin).map_err(err)?;
@@ -463,7 +459,6 @@ fn w3o_import(path: String) -> CmdResult<Vec<W3oPart>> {
 
 /// Validates a codec-backed project file (e.g. `map/war3map.w3i.json`) by
 /// encoding it to the archive format, and returns it in canonical form. Runs on the `IN_ORDER` thread (`run`).
-#[tauri::command]
 fn codec_canonicalize(app: AppHandle, root: String, path: String, text: String) -> CmdResult<String> {
     backend::codec_canonicalize(&root, &path, &text, &user_format_dirs(&app)?)
 }
@@ -471,14 +466,12 @@ fn codec_canonicalize(app: AppHandle, root: String, path: String, text: String) 
 /// Decodes a raw project file (e.g. `map/war3map.doo`) to JSON with the
 /// format definitions in effect, for viewers that read either form. Off the UI thread: a big file
 /// takes a while to read and decode.
-#[tauri::command]
 async fn codec_decode(app: AppHandle, root: String, path: String) -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(move || backend::codec_decode(&root, &path, &user_format_dirs(&app)?)).await.map_err(err)?
 }
 
 /// Encodes JSON (as produced by `codec_decode`) back to the archive format
 /// and writes it to a raw project file (e.g. `map/war3map.doo`). Runs on the `IN_ORDER` thread (`run`).
-#[tauri::command]
 fn codec_write(app: AppHandle, root: String, path: String, text: String) -> CmdResult<Stamp> {
     backend::codec_write(&root, &path, &text, &user_format_dirs(&app)?)
 }
@@ -582,27 +575,26 @@ fn format_customize(root: String, name: String) -> CmdResult<String> {
 
 // ---------------------------------------------------------------- files
 
-#[tauri::command]
 fn fs_read_text(path: String) -> CmdResult<String> {
     backend::read_text(Path::new(&path))
 }
 
 /// A split terrain's flat file (`backend::flatview`) is written into its subterrains.
-#[tauri::command]
 fn fs_write_text(path: String, text: String) -> CmdResult<Stamp> {
     backend::write_bytes(Path::new(&path), text.as_bytes())
 }
 
 /// Writes the raw request body to the file named by the (URI-encoded) `path`
 /// header; binary files skip JSON encoding this way.
-#[tauri::command]
-fn fs_write_bytes(request: tauri::ipc::Request<'_>) -> CmdResult<Stamp> {
+/// `check`: whether the page may write the path (scoped.rs).
+fn fs_write_bytes(request: tauri::ipc::Request<'_>, check: impl FnOnce(&str) -> CmdResult<()>) -> CmdResult<Stamp> {
     let path = request
         .headers()
         .get("path")
         .and_then(|v| v.to_str().ok())
         .ok_or("missing path header")?;
     let path = percent_decode(path)?;
+    check(&path)?;
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected a raw byte body".into());
     };
@@ -627,7 +619,6 @@ fn percent_decode(s: &str) -> CmdResult<String> {
     String::from_utf8(out).map_err(err)
 }
 
-#[tauri::command]
 fn fs_read_bytes(path: String) -> CmdResult<tauri::ipc::Response> {
     Ok(tauri::ipc::Response::new(backend::read_bytes(Path::new(&path))?))
 }
@@ -673,7 +664,6 @@ fn project_folders(root: String) -> CmdResult<Vec<String>> {
 }
 
 /// Creates a folder of the project (with the folders above it).
-#[tauri::command]
 fn fs_mkdir(root: String, path: String) -> CmdResult<()> {
     let target = Path::new(&path);
     // Through any link on the way: a linked folder that leads out of the project gets no folders made in it.
@@ -682,7 +672,6 @@ fn fs_mkdir(root: String, path: String) -> CmdResult<()> {
 }
 
 /// Removes an empty folder of the project (a folder with anything in it stays: it fails).
-#[tauri::command]
 fn fs_rmdir(root: String, path: String) -> CmdResult<()> {
     let p = inside(&root, &path)?;
     std::fs::remove_dir(&p).map_err(|e| format!("{}: {e}", p.display()))
@@ -690,7 +679,6 @@ fn fs_rmdir(root: String, path: String) -> CmdResult<()> {
 
 /// The folders directly below build/campaign-maps (also empty ones, which a map moved out leaves behind); none when
 /// there is no such folder.
-#[tauri::command]
 fn fs_list_held(root: String) -> CmdResult<Vec<String>> {
     let held = Path::new(&root).join("build").join("campaign-maps");
     let Ok(entries) = std::fs::read_dir(&held) else { return Ok(Vec::new()) };
@@ -702,7 +690,6 @@ fn fs_list_held(root: String) -> CmdResult<Vec<String>> {
 /// Deletes a folder below build/campaign-maps with everything in it (removed and replaced chapter maps wait there; a
 /// chapter's project has files `fs_delete` refuses). Nothing else goes: the folder itself stays, and so does anything
 /// outside it.
-#[tauri::command]
 fn fs_remove_held(root: String, path: String) -> CmdResult<()> {
     let p = inside(&root, &path)?;
     let held = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?.join("build").join("campaign-maps");
@@ -716,7 +703,6 @@ fn fs_remove_held(root: String, path: String) -> CmdResult<()> {
 }
 
 /// Deletes a file of the project; empty folders it leaves behind go too (up to the root).
-#[tauri::command]
 fn fs_delete(root: String, path: String) -> CmdResult<()> {
     // A split project's flat files can't be deleted; its derived files go from the store, the Pathing tool's file from
     // the subterrains (backend::flatview).
@@ -746,7 +732,6 @@ fn remove_empty_parents(root: &str, file: &Path) -> CmdResult<()> {
 
 /// Renames (moves) a file or folder within the project, creating folders as needed. A folder
 /// it leaves empty stays, as in VS Code (a delete removes them, `fs_delete`).
-#[tauri::command]
 fn fs_rename(root: String, from: String, to: String) -> CmdResult<()> {
     backend::flatview::refuse_moving(Path::new(&from))?;
     let src = inside(&root, &from)?;
@@ -765,7 +750,6 @@ fn fs_rename(root: String, from: String, to: String) -> CmdResult<()> {
 
 /// Copies a file (creating folders as needed), without passing its bytes through the webview:
 /// imports and exports of large files (maps, campaigns, movies).
-#[tauri::command]
 async fn fs_copy(from: String, to: String) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         // A file of a split project that stands for others (backend::flatview: the Pathing tool's backup of its file)
@@ -789,7 +773,6 @@ async fn fs_copy(from: String, to: String) -> CmdResult<()> {
 
 /// Every file below a folder (any folder, for importing), as sorted paths relative to it with
 /// `/` separators. Links aren't followed, so a link back up can't make this endless.
-#[tauri::command]
 async fn fs_list_tree(path: String) -> CmdResult<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || list_tree(Path::new(&path)))
         .await
@@ -1028,7 +1011,6 @@ async fn game_find() -> CmdResult<Vec<gamefind::FoundGame>> {
 
 /// The game's `Maps` folder for the player's own maps (gamefind::user_folder), which its Custom Game lists. The
 /// folder itself may not exist yet; packing into it makes it.
-#[tauri::command]
 fn game_maps_folder(app: AppHandle, install: String) -> CmdResult<String> {
     let documents = app.path().document_dir().ok();
     let dir = gamefind::user_folder(Path::new(&install), documents.as_deref())?;
@@ -1396,7 +1378,7 @@ pub fn run() {
     let in_order_thread = backend::serial::Serial::new("w3proj-in-order").expect("cannot start the commands' thread");
     let on_exit = in_order_thread.clone();
     let handler: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Arc::new(tauri::generate_handler![
-            project_open,
+            scoped::project_open,
             audio_muted,
             path_normalize,
             fs_stat,
@@ -1404,8 +1386,8 @@ pub fn run() {
             project_files,
             project_files_partial,
             project_folders,
-            project_unpack,
-            project_create,
+            scoped::project_unpack,
+            scoped::project_create,
             ui_show_cursor,
             project_pack,
             derived_sources,
@@ -1437,34 +1419,36 @@ pub fn run() {
             terrain_reach_doodads,
             terrain_set_open,
             objects_canonicalize,
-            objects_export,
-            objects_import,
-            w3o_export,
-            w3o_import,
-            codec_canonicalize,
-            codec_decode,
-            codec_write,
+            scoped::objects_export,
+            scoped::objects_import,
+            scoped::w3o_export,
+            scoped::w3o_import,
+            scoped::codec_canonicalize,
+            scoped::codec_decode,
+            scoped::codec_write,
             formats_list,
             format_customize,
             guide_remove,
-            fs_read_text,
-            fs_write_text,
-            fs_write_bytes,
-            fs_delete,
-            fs_mkdir,
-            fs_rmdir,
-            fs_remove_held,
-            fs_list_held,
-            fs_rename,
-            fs_copy,
-            fs_list_tree,
-            fs_read_bytes,
+            scoped::fs_read_text,
+            scoped::fs_write_text,
+            scoped::fs_write_bytes,
+            scoped::fs_delete,
+            scoped::fs_mkdir,
+            scoped::fs_rmdir,
+            scoped::fs_remove_held,
+            scoped::fs_list_held,
+            scoped::fs_rename,
+            scoped::fs_copy,
+            scoped::fs_list_tree,
+            scoped::fs_read_bytes,
             fs_exists,
             project_strays,
             project_fix_stray,
             reveal_in_explorer,
             app_paths,
             extensions_scan,
+            scoped::dialog_open,
+            scoped::dialog_save,
             workspace_trust,
             workspace_trust_set,
             world_editor_open,
@@ -1478,7 +1462,7 @@ pub fn run() {
             watcher::project_watch,
             watcher::project_unwatch,
             game_find,
-            game_maps_folder,
+            scoped::game_maps_folder,
             game_info,
             game_list,
             game_resolve,
@@ -1500,6 +1484,20 @@ pub fn run() {
         .manage(Game::default())
         .manage(FastGame::default())
         .manage(mcp::Mcp::default())
+        .manage(scope::Scope::default())
+        // What the page reaches on disk from the start (scope.rs): the settings folder and the app's temp folder (a tool
+        // run's files); in a test build also the folders W3PROJ_SCOPE_EXTRA names.
+        .setup(|app| {
+            let scope = app.state::<scope::Scope>();
+            scope.allow_folder(&config_dir(app.handle())?);
+            let temp = std::env::temp_dir().join("w3proj-studio");
+            std::fs::create_dir_all(&temp)?;
+            scope.allow_folder(&temp);
+            for extra in scope::extra_folders(std::env::var_os("W3PROJ_SCOPE_EXTRA"), cfg!(debug_assertions)) {
+                scope.allow_folder(&extra);
+            }
+            Ok(())
+        })
         // Called on the main thread as each command comes, so the `IN_ORDER` thread gets them in that order.
         .invoke_handler(move |invoke| {
             if !in_order(invoke.message.command()) {

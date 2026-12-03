@@ -31,9 +31,9 @@
 
 import { spawn, spawnSync as spawnSyncRaw } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, Socket } from "node:net";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { inflateSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10340,6 +10340,59 @@ async function checkpointsView(page, found) {
 /** Enable and Disable in the Extensions view (w3.extensions.installed) apply at once, without a reload, as in VS Code:
  *  Checkpoints' container, view, commands, MCP tools and settings go and come back (its settings' values stay); the
  *  question names the dependents and open editors, and Cancel there changes nothing. */
+/** The file commands reach only what the backend let in (src-tauri/src/scope.rs, review 2.1): the open project, the
+ *  settings folder, picks. A path outside, sent by the page, is refused for reading, writing, copying, listing,
+ *  deleting and decoding, and a root sent along can't widen it; the project's own files still work (control). */
+async function fileScope(page, found) {
+  const fail = (what) => found.push(`file scope: ${what}`);
+  const project = join(work, "scope", "project");
+  // Outside the run's folder (W3PROJ_SCOPE_EXTRA) and the app's temp folder: nothing lets it in.
+  const outside = join(tmpdir(), `w3proj-smoke-scope-${process.pid}`);
+  const secret = join(outside, "secret.txt");
+  try {
+    rmSync(join(work, "scope"), { recursive: true, force: true });
+    cpSync(FIXTURE, project, { recursive: true });
+    mkdirSync(join(outside, "map"), { recursive: true });
+    writeFileSync(secret, "secret");
+    copyFileSync(join(FIXTURE, "map", "war3map.wpm"), join(outside, "map", "war3map.wpm"));
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(project)}); await w3Workbench.settled(); })()`);
+    const root = await page.evaluate(`w3.workspace.project()?.root`);
+    const call = (cmd, args) => page.evaluate(`w3.backend.invoke(${lit(cmd)}, ${lit(args)}).then(() => "done", (e) => String(e?.message ?? e))`);
+    const refused = (what, said) => { if (!/outside the open project/.test(said)) fail(`${what}: not refused (${said.slice(0, 160)})`); };
+    // Control: the project's own files.
+    const own = readdirSync(join(project, "map")).find((n) => statSync(join(project, "map", n)).isFile());
+    const ok = await call("fs_read_bytes", { path: join(root, "map", own) });
+    if (ok !== "done") fail(`reading the project's own map/${own}: ${ok}`);
+    if ((await call("fs_write_text", { path: join(root, "scope-note.txt"), text: "x" })) !== "done") fail("writing a file into the open project was refused");
+
+    refused("fs_read_text", await call("fs_read_text", { path: secret }));
+    refused("fs_read_bytes", await call("fs_read_bytes", { path: secret }));
+    refused("fs_write_text", await call("fs_write_text", { path: join(outside, "new.txt"), text: "x" }));
+    refused("fs_copy out", await call("fs_copy", { from: join(root, "map", own), to: join(outside, "copied") }));
+    refused("fs_copy in", await call("fs_copy", { from: secret, to: join(root, "stolen.txt") }));
+    refused("fs_list_tree", await call("fs_list_tree", { path: outside }));
+    refused("fs_delete with the outside folder as root", await call("fs_delete", { root: outside, path: secret }));
+    refused("fs_rename with the outside folder as root", await call("fs_rename", { root: outside, from: secret, to: join(outside, "moved.txt") }));
+    refused("fs_mkdir with the outside folder as root", await call("fs_mkdir", { root: outside, path: join(outside, "made") }));
+    refused("codec_decode with the outside folder as root", await call("codec_decode", { root: outside, path: "map/war3map.wpm" }));
+    refused("codec_decode of a full path outside", await call("codec_decode", { root, path: join(outside, "map", "war3map.wpm") }));
+    refused("codec_write with the outside folder as root", await call("codec_write", { root: outside, path: "map/war3map.wpm", text: "{}" }));
+    refused("project_create over a folder with files", await call("project_create", { dir: outside, name: "x", flags: 0, maxPlayers: 1 }));
+    // A link inside the project that leads out is outside too.
+    if (process.platform !== "win32") {
+      symlinkSync(outside, join(project, "out"));
+      refused("a link out of the project", await call("fs_read_text", { path: join(root, "out", "secret.txt") }));
+    }
+    if (readDiskFile(secret, "utf8") !== "secret" || existsSync(join(outside, "new.txt")) || existsSync(join(outside, "copied")) || existsSync(join(outside, "made"))
+      || existsSync(join(outside, "moved.txt")) || existsSync(join(outside, "w3proj.toml")) || existsSync(join(project, "stolen.txt"))) fail("a refused command changed a file");
+  } catch (e) {
+    fail(e.message ?? String(e));
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+  }
+}
+
 /** Workspace Trust (workbench/trust.ts, review 2.1): a project's own extension doesn't run until the user trusts the
  *  folder; the question comes once, the answer is kept outside the project (trusted-folders.json in the settings folder),
  *  and a project without extensions never asks. Trusted, the extension runs without a reload; trust can be withdrawn. */
@@ -23627,7 +23680,9 @@ async function run() {
   // On Linux the webview keeps its storage (localStorage: the open tabs per project) by the build's identifier too: a
   // part has a folder of its own, else the other part's apps clear and rewrite it under this one's feet.
   // AI client setup (mcp_client_setup) writes into other programs' settings: the debug app is pointed at a stand-in home.
-  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
+  // W3PROJ_SCOPE_EXTRA (test builds only): the checks hand the app files of the run's folder without a dialog, which
+  // the file commands take only from folders the backend let in (src-tauri/src/scope.rs).
+  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, W3PROJ_SCOPE_EXTRA: work, ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
   // AI clients on this machine would connect to a server of this build. Automatic checkpoints come by the clock
   // (the first one at the first 20-second poll that finds a project without one): which project got one, and
   // whether a command's own checkpoint was skipped because one was being made, would depend on how fast the
@@ -23780,6 +23835,7 @@ async function run() {
         explorerRealFiles,
         extensionsLive,
         fastGameTransfer,
+        fileScope,
         flatProjectOpens,
         floatingDoodads,
         flyingHeights,
@@ -24179,6 +24235,7 @@ const CHECKS = [
   [checkpointsView, "checkpoints view"],
   [extensionsLive, "extensions live"],
   [workspaceTrust, "workspace trust"],
+  [fileScope, "file scope"],
   [unreadableChapter, "unreadable chapter"],
   [truncatedChapter, "truncated chapter"],
   [chapterTerrainInCampaign, "chapter terrain in campaign"],
