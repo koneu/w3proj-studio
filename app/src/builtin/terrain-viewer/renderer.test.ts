@@ -91,7 +91,9 @@ test("solid marks' light: HD's camera model light of the units' light, SD's as i
   // (we-drive 2026-12-03: 87, 118, 255 against 80, 110, 246 seen from behind), cliff.w3m's light makes it light cyan.
   const lordaeron: SceneLight = { dir: [-0.5083, -0.509, 0.6946], diffuse: [0.772, 0.772, 0.902], ambient: [0, 0, 0], shadow: 0.35, fill: 0.5 };
   const hd = R.shapeLight(2, lordaeron);
-  assert.ok(hd.floor && Math.abs(hd.floor[1] - 0.597) < 0.01, `HD: an HD model's floor (0.50) and the lift (0.10) on every face (${hd.floor})`);
+  // An HD model's floor (0.50) and the lift (0.10, with the ambient since branch fix-map-lights) on every face.
+  assert.ok(hd.floor && Math.abs(hd.floor[1] + hd.ambient[1] - 0.597) < 0.01, `HD: floor ${hd.floor}, ambient ${hd.ambient}`);
+  assert.ok(Math.abs(hd.ambient[1] - 0.096) < 0.01, `HD: the lift ${hd.ambient}`);
   assert.equal(hd.fill, undefined, "no fill: the level's share doesn't reach it");
   assert.deepEqual(R.shapeLight(1, lordaeron), lordaeron, "SD: the units' light as it is");
   assert.deepEqual(R.shapeLight(2, null), GROUND_DEFAULT, "Lighting off: its own colour on every face");

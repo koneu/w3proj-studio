@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAKED_SHADOW, bakedShadow, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, groundFloor, groundLight, groundModelFloor, groundNormal, HD_GROUND, HD_MODEL, HD_EXPOSURE, HD_SATURATION, HD_CURVE_GLSL, hdLight, hdMarkerLight, hdModelLight, hdPixel, hdTone, hdUntone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
+import { BAKED_SHADOW, bakedShadow, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, GROUND_LIGHT_FS, groundFloor, groundLight, groundModelFloor, groundNormal, groundPow, HD_GROUND, HD_MODEL, HD_MODEL_LIFT, hdTilt, HD_EXPOSURE, HD_SATURATION, HD_CURVE_GLSL, hdLight, hdMarkerLight, hdModelLight, hdPixel, hdTone, hdUntone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
 import type { SceneLight } from "./dnclight";
 import { cornerNormal, type Corner, type Terrain } from "../terrain/w3e";
 
@@ -211,7 +211,7 @@ test("HD models: ambient light alone, and none at all without light (we-drive, f
   assert.equal(modelFactor(sun(0, UP, 1), [1, 0, 0]), modelFactor(sun(0, UP, 1), UP));
 });
 
-test("HD models: the ground's light response, the shadow intensity's lift and the fill don't reach them", () => {
+test("HD models: the ground's light response and the fill don't reach them; the shadow intensity's lift does, as ambient", () => {
   const l: SceneLight = { ...sun(1, SOUTH_WEST, 0, 5.85), fill: GAME_LIGHT_FILL };
   const m = hdModelLight(l);
   assert.equal(m.shadow, undefined, "no shadow intensity: shadeWrap is 0");
@@ -219,9 +219,28 @@ test("HD models: the ground's light response, the shadow intensity's lift and th
   assert.equal(shadeWrap(2, m), 0);
   near(m.diffuse[0], HD_MODEL.slope.gain, 1e-9, "sun 1: the slope's gain");
   near(m.floor![0], HD_MODEL.floor.gain, 1e-9, "sun 1: the floor's gain");
+  // The lift (1 - z) × the intensity of the ground's sun, with the ambient: on every face, in the sun's shadow too.
+  near(m.ambient[0], HD_MODEL_LIFT * (1 - 0.616 / Math.hypot(...SOUTH_WEST)) * 5.85, 1e-6, "the lift");
+  near(modelFactor(l, [1, 0, 0], 0), m.ambient[1], 1e-9, "in full shadow it keeps the lift");
+  assert.deepEqual(hdModelLight(sun(1, UP, 0, 5.85)).ambient, [0, 0, 0], "the sun straight down lifts nothing");
   // hdLight (the ground) is another response and is unchanged.
   near(hdLight(l).diffuse[0], 1, 1e-9, "the ground's diffuse power of 1 is 1");
   assert.equal(hdLight(l).floor, undefined);
+});
+
+test("HD models under a map's own light with a large shadow intensity (make-light-hd.mjs, we-drive, fix-map-lights)", () => {
+  // cliff.w3m's light (sun 1.94 52° from straight down, ambient 0.17, shadow intensity 5.85) over the farm, the rocks
+  // and the trees: the editor's models over Studio's (linear grey) were 1.36 / 2.46 / 1.86 without the lift, 1.02 /
+  // 1.04 / 0.93 with it; the same light with shadow intensity 0: 1.00 / 1.01 / 1.06 (unchanged). A roof facing up,
+  // linear light, against the light without the lift (what Studio drew):
+  const cliff = sun(1.942, [0, -0.788, 0.616], 0.17, 5.85);
+  const flat = (l: SceneLight) => modelFactor(l, UP);
+  const before = flat(cliff) - hdModelLight(cliff).ambient[1] + 0.17;
+  near(flat(cliff) / before, 2.9, 0.15, "the lift about triples a roof's light");
+  near(flat({ ...cliff, shadow: 0 }), before, 1e-9, "shadow intensity 0: no lift");
+  // Barrens' game light (shadow intensity 0.35, ambient none): Studio's models were 0.96 / 0.96 / 0.95 of the editor's.
+  const barrens: SceneLight = { dir: [-0.508, -0.509, 0.695], diffuse: [0.772, 0.772, 0.902], ambient: [0, 0, 0], shadow: 0.35 };
+  near(flat(barrens) / flat({ ...barrens, shadow: 0 }), 1.1, 0.03, "the game's light: about 10 % more");
 });
 
 test("HD camera model: an HD model's light plus the ground's lift by the shadow intensity (we-drive, fix-cam-lit-water)", () => {
@@ -237,14 +256,13 @@ test("HD camera model: an HD model's light plus the ground's lift by the shadow 
   const cliff: SceneLight = { dir: [-0.6755, -0.4059, 0.6157], diffuse: [1.942, 1.942, 1.942], ambient: [0.168, 0.168, 0.196], shadow: 5.85 };
   near(onBox(lordaeron), 1.14, 0.03, "Lordaeron at 06:00");
   near(onBox(cliff), 4.66, 0.1, "cliff.w3m's light");
-  near(modelFactor(lordaeron, box), 1.05, 0.03, "control: an HD model's light alone is darker");
-  assert.ok(modelFactor(cliff, box) < 2, "control: and far darker under cliff.w3m's");
-  // Without a shadow intensity it is an HD model's light; the lift is the same on every face.
-  assert.deepEqual(hdMarkerLight(sun(1, SOUTH_WEST)), hdModelLight(sun(1, SOUTH_WEST)));
+  // Since branch fix-map-lights every HD model gets the lift (HD_MODEL_LIFT): the camera model is one of them.
+  near(modelFactor(lordaeron, box), 1.14, 0.03, "an HD model's light, Lordaeron");
+  near(modelFactor(cliff, box), 4.66, 0.1, "an HD model's light, cliff.w3m");
+  for (const l of [sun(1, SOUTH_WEST), sun(1, SOUTH_WEST, 0, 2), lordaeron, cliff]) assert.deepEqual(hdMarkerLight(l), hdModelLight(l));
   const lifted = hdMarkerLight(sun(1, SOUTH_WEST, 0, 2));
-  near(lifted.floor![0] - hdModelLight(sun(1, SOUTH_WEST)).floor![0], (1 - 0.616 / Math.hypot(...SOUTH_WEST)) * 2, 1e-6, "(1 - z) × the shadow intensity of the ground's sun");
+  near(lifted.ambient[0] - hdModelLight(sun(1, SOUTH_WEST)).ambient[0], (1 - 0.616 / Math.hypot(...SOUTH_WEST)) * 2, 1e-6, "(1 - z) × the shadow intensity of the ground's sun");
   assert.equal(shadeWrap(2, lifted), 0, "no lift by the normal: shadeWrap stays 0");
-  assert.deepEqual(hdMarkerLight(sun(1, UP, 0, 5.85)), hdModelLight(sun(1, UP, 0, 5.85)), "the sun straight down lifts nothing");
 });
 
 test("hdUntone: the value the curve takes to a picture's level, the least for white", () => {
@@ -346,7 +364,7 @@ function planeNormal(s: number): [number, number, number] {
 /** The ground's light (green) on the plane falling `s` a tile under `l` in `tone`, as the ground shader takes it. */
 function planeLight(l: SceneLight, s: number, tone: 1 | 2): number {
   const h = tone === 2 ? hdLight(l) : l;
-  return groundLight(h.ambient[1], h.diffuse[1], groundNormal(tone, planeNormal(s)), h.dir, shadeWrap(tone, h), 0, 1, groundFloor(tone, h));
+  return groundLight(h.ambient[1], h.diffuse[1], groundNormal(tone, planeNormal(s)), h.dir, shadeWrap(tone, h), 0, 1, groundFloor(tone, h), groundPow(tone));
 }
 /** A sun of intensity 1 `tilt` degrees from straight down towards the west (lightmodel.mjs), no ambient, no shadow intensity. */
 const westSun = (tilt: number): SceneLight => sun(1, [-Math.sin((tilt * Math.PI) / 180), 0, Math.cos((tilt * Math.PI) / 180)]);
@@ -354,11 +372,12 @@ const westSun = (tilt: number): SceneLight => sun(1, [-Math.sin((tilt * Math.PI)
 test("HD ground: slopes under Lordaeron's game light as dark as the editor's, away from the sun and towards it", () => {
   // DNCLordaeronTerrain (HD) at 06:00 as lightAt reads it.
   const lordaeron: SceneLight = { dir: [-0.392, -0.169, 0.904], diffuse: [1.026, 1.026, 1.199], ambient: [-0.03, -0.03, -0.03], shadow: 0.265 };
-  // Over flat ground's (0.865 in the editor's picture: the game view's fog and the curve's top take some off both).
-  const editor: [number, number][] = [[0.25, 0.719], [0.5, 0.423], [0.75, 0.189], [1, 0.135], [1.5, 0.112], [-0.25, 0.945], [-0.5, 0.947], [-1, 0.686], [-1.5, 0.623]];
-  const flat = planeLight(lordaeron, 0, 2);
-  // Linear light, 0.11 (in the picture's sRGB about half that); the plain cosine was 0.2 to 0.3 off from 0.5 to 1.0.
-  for (const [s, want] of editor) near(planeLight(lordaeron, s, 2) / flat, want / 0.865, 0.11, `plane falling ${s} a tile east`);
+  // Measured again through the editor's own eye (branch fix-map-lights, 2026-12-03; make-ramp-normals.mjs without --sun,
+  // the same looks and pixels as the map's own suns below): lit over unlit, sRGB. The plain cosine was 0.2 to 0.3 off
+  // from 0.5 to 1.0 (linear); Studio's lit view came out within 0.06 of these with this model.
+  const editor: [number, number][] = [[0, 0.94], [0.125, 0.909], [0.25, 0.859], [0.375, 0.77], [0.5, 0.615], [0.75, 0.42], [1, 0.342], [1.5, 0.316],
+    [-0.125, 0.966], [-0.25, 0.984], [-0.375, 0.994], [-0.5, 0.953], [-0.75, 0.905], [-1, 0.838], [-1.5, 0.835]];
+  for (const [s, want] of editor) near(dirtRatio(planeLight(lordaeron, s, 2)), want, 0.07, `plane falling ${s} a tile east`);
 });
 
 test("HD ground: lit as if about twice as steep (the editor's planes under a sun 45° from the west)", () => {
@@ -376,9 +395,52 @@ test("HD ground: lit as if about twice as steep (the editor's planes under a sun
 test("HD ground: the shadow intensity keeps a floor on the ground turned from the sun; without it none", () => {
   const away = (shadow: number) => planeLight({ ...westSun(45), shadow }, 1, 2);
   near(away(0), 0, 1e-9, "no shadow intensity: black");
-  near(away(0.265), HD_GROUND.floor * 0.265 + 0.265 * (1 - Math.SQRT1_2), 1e-9, "the floor and shadeWrap's lift");
+  near(away(0.265), HD_GROUND.floor * 0.265, 1e-9, "the floor, which holds shadeWrap's lift");
   // Lit ground keeps its light: flat under the 45° sun gets the cosine and the lift, no floor.
-  near(planeLight({ ...westSun(45), shadow: 0.265 }, 0, 2), Math.SQRT1_2 + 0.265 * (1 - Math.SQRT1_2), 1e-9, "flat");
+  near(planeLight({ ...westSun(45), shadow: 0.265 }, 0, 2), Math.SQRT1_2 ** HD_GROUND.pow + 0.265 * (1 - Math.SQRT1_2), 1e-9, "flat");
+});
+
+/** The sRGB ratio lit over unlit of the HD picture of the planes' dirt (Ldrt, its mean unlit colour) under `light`. */
+function dirtRatio(light: number): number {
+  const base = [148 / 255, 105 / 255, 36 / 255];
+  const sum = (l: number) => hdPixel(base, [l, l, l]).reduce((a, b) => a + b, 0);
+  return sum(light) / sum(1);
+}
+
+test("HD ground under a map's own sun: make-ramp-normals.mjs's planes as the editor's (we-drive, fix-map-lights)", () => {
+  // Branch fix-map-lights, 2026-12-03, `--sun 1 --tilt 0/45/70` (towards the west; no ambient, no shadow intensity),
+  // straight-down looks 0,Y,3000,270,70,90 through the editor's own eye: lit over unlit, sRGB, 21 x 21 pixels at 25
+  // corners a plane (falling `s` a tile east; negative west, towards the sun). Studio's lit view drew these planes about
+  // 0.02 darker than this model of its picture says (the dirt's mean colour, not each pixel).
+  const editor: [number, number, number][] = [
+    [0, 0, 0.99], [0, 0.125, 0.987], [0, 0.25, 0.965], [0, 0.375, 0.909], [0, 0.5, 0.784], [0, 0.75, 0.597], [0, 1, 0.482], [0, 1.5, 0.42],
+    [45, 0, 0.777], [45, 0.125, 0.707], [45, 0.25, 0.595], [45, 0.375, 0.387], [45, 0.5, 0.072], [45, -0.125, 0.835], [45, -0.25, 0.9],
+    [45, -0.375, 0.958], [45, -0.5, 0.97], [45, -0.75, 0.963], [45, -1, 0.91], [45, -1.5, 0.901],
+    [70, 0, 0.468], [70, 0.125, 0.343], [70, 0.25, 0.129], [70, -0.125, 0.578], [70, -0.25, 0.692], [70, -0.375, 0.812], [70, -0.5, 0.894],
+    [70, -0.75, 0.964], [70, -1, 0.941], [70, -1.5, 0.951],
+  ];
+  // Before: straight down 0.575 on the plane falling 1.5 (the editor's 0.42), flat at 70° 0.578 (0.468), the 70° sun's
+  // plane falling 0.125 towards it 0.734 (0.578). Left about 0.06 on the steepest planes straight down.
+  for (const [tilt, s, want] of editor) near(dirtRatio(planeLight(westSun(tilt), s, 2)), want, 0.07, `sun ${tilt}°, plane falling ${s}`);
+  // The tilt table: gentle slopes as they are, steep ones much steeper; the GLSL has the same table.
+  near(hdTilt(0.125), 0.12, 1e-9, "0.125");
+  near(hdTilt(1), 2.36, 1e-9, "1.0");
+  near(hdTilt(0.625), (0.88 + 1.82) / 2, 1e-9, "between pairs");
+  near(hdTilt(2), 2.8 + (2.8 - 2.36), 1e-9, "past the last pair, its rise");
+  assert.match(GROUND_LIGHT_FS, /if \(t <= 0\.7500\) return 0\.8800 \+ 3\.760000 \* \(t - 0\.5000\);/);
+  assert.match(GROUND_LIGHT_FS, /uGroundPow/);
+  assert.equal(groundPow(1), 1, "classic: the plain cosine");
+});
+
+test("HD ground under cliff.w3m's own light: the floor holds the shadow intensity's lift (we-drive, fix-map-lights)", () => {
+  // cliff.w3m (sun 1.94 52° from straight up, ambient 0.17, shadow intensity 5.85), its opening view, the sand east of
+  // the grass: 140, 98, 27 unlit and 250, 195, 67 lit in the editor; Studio added the floor on top of the lift: 248,
+  // 237, 95. The green's level (the red is white in both).
+  const cliff: SceneLight = { dir: [-0.6755, -0.4059, 0.6157], diffuse: [1.942, 1.942, 1.942], ambient: [0.168, 0.168, 0.196], shadow: 5.85 };
+  const h = hdLight(cliff);
+  const light = [0, 1, 2].map((k) => groundLight(h.ambient[k], h.diffuse[k], [0, 0, 1], h.dir, shadeWrap(2, h), 0, 1, groundFloor(2, h), groundPow(2)));
+  const base = baseFor([140, 98, 27], [1, 1, 1]);
+  near(hdPixel(base, light)[1] * 255, 195, 10, "the sand's green");
 });
 
 test("classic ground: the plain cosine to the corner normals (the editor's SD planes within 0.01)", () => {
