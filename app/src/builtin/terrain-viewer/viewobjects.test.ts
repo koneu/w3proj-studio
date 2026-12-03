@@ -88,6 +88,37 @@ test("a reload whose imports can't be taken in keeps them due: the next reload t
   assert.equal(log.includes("importsChanged"), false);
 });
 
+test("an outside change that can't be read goes to its handler: objectsPlaced settles, nothing is left uncaught, a later change is waited for", async () => {
+  const { objects } = fixture();
+  const uncaught: unknown[] = [];
+  const onUncaught = (e: unknown) => { uncaught.push(e); };
+  process.on("unhandledRejection", onUncaught);
+  try {
+    // As the backend refuses an assembled doodads file whose subterrain file can't be read (a string, not an Error).
+    const bad = "map/terrain/sw/doodads.json: doodads[0]: an entry's creation number (trailer[0]) isn't a whole number from 0 to 4294967295";
+    const failed: unknown[] = [];
+    objects.takeChange(Promise.reject(bad), (e) => failed.push(e));
+    await objects.objectsPlaced;
+    await turn();
+    assert.deepEqual(failed, [bad]);
+    assert.deepEqual(uncaught, [], "the failed change was left as an unhandled rejection");
+    // The next change still counts: objectsPlaced waits for it (it doesn't stay failed, nor settle at once).
+    let finish = () => {};
+    const laterFailed: unknown[] = [];
+    objects.takeChange(new Promise<boolean>((done) => { finish = () => done(true); }), (e) => laterFailed.push(e));
+    let settled = false;
+    void objects.objectsPlaced.then(() => { settled = true; });
+    await turn();
+    assert.equal(settled, false, "objectsPlaced didn't wait for the later change");
+    finish();
+    await objects.objectsPlaced;
+    assert.equal(settled, true);
+    assert.deepEqual(laterFailed, []);
+  } finally {
+    process.off("unhandledRejection", onUncaught);
+  }
+});
+
 test("findInstances answers as findInstance for each entry: the first instance, batches before strays, null without one", () => {
   const { objects } = fixture();
   const placed = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}` }));

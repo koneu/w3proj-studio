@@ -5742,7 +5742,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
           // One at a time, in order; tools wait for them through ready().
           changes = changes.catch(() => true).then(() => takeChange(path));
-          objects.objectsPlaced = Promise.all([objects.objectsPlaced, changes]).then(() => {});
+          // A file that is there but can't be read (a subterrain's doodads.json the backend refuses) is said; the caller
+          // (editors.ts) opens the editor again on the files as they are. Not for a project switched or a view closed meanwhile.
+          const root = w3.workspace.project()?.root;
+          objects.takeChange(changes, (e) => {
+            if (disposed || w3.workspace.project()?.root !== root) return;
+            void w3.window.showWarning(`${path} changed on disk but the terrain editor couldn't read it again: ${errorText(e)}`);
+          });
           return changes;
         };
 
