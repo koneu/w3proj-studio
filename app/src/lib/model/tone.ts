@@ -303,21 +303,62 @@ export function shadeWrap(tone: Tone | undefined, light?: SceneLight | null): nu
  *   editor's); with shadow intensity 0 none (the 45° and 70° suns' far planes went black). Ground the sun lights more
  *   than the floor keeps as it was (the shadow intensity's lift on lit ground stays shadeWrap's, fitted on flat ground
  *   and walls).
- * Left: with the sun straight down the editor's gentle planes are lighter and its steep ones darker than this; under
- * the tilted suns flat ground is 0.05 to 0.1 darker (linear): not one function of the cosine.
+ *
+ * Measured again (we-drive through the editor's own eye, branch fix-map-lights, 2026-12-03, gpu, the same planes and
+ * looks; Studio in its lit view, whose ground has no fog; the light to each plane's sRGB ratio through hdPixel): the
+ * doubled slope held for the 45° sun but not straight down (Studio's planes falling 0.75 to 1.5 were 0.15 to 0.2 too
+ * light there), and flat ground under the 45° and 70° suns was 0.04 / 0.1 too light. Fitted over the 45°, 70° and
+ * straight-down suns and Lordaeron's light at once:
+ * - `tilt`: the tangent of the tilt the ground is lit at for its own (pairs, linearly between, the last pair's rise on
+ *   past it): a gentle slope as it is (0.125 a tile lit as 0.12), steeper ones ever more (0.5 as 0.88, 0.75 as 1.82,
+ *   1.0 as 2.36, 1.5 as 2.8);
+ * - `pow`: the cosine to the sun counts to this power: flat ground under the 45° and 70° suns keeps 0.61 / 0.23 of its
+ *   light straight down (cos^1.35: 0.63 / 0.23);
+ * - `floor`: the least share of the shadow intensity a surface the sun reaches gets (cosine and lift together, where
+ *   the old floor came on top of the lift: the same light on Lordaeron's planes turned from its sun, 0.144); under
+ *   cliff.w3m's light (shadow intensity 5.85, sun 52° from straight up) flat ground got the floor on top of its lift,
+ *   6.6 where the editor's sand needs about 4.4 (green 237 against the editor's 195): now 4.65.
+ * Editor / Studio before / after (sRGB lit over unlit, the worst plane before): straight down 0.414 / 0.589 / 0.473
+ * (1.5 a tile), 45° 0.072 / 0.184 / 0.117 (0.5 away from the sun), 70° 0.578 / 0.719 / 0.566 (0.125 towards it), flat at
+ * 70° 0.47 / 0.56 / 0.46; Lordaeron's worst 0.078 off before, 0.063 after. Left about 0.06 on the steepest planes, where
+ * straight down wants them darker and Lordaeron's wants them lighter.
  */
-export const HD_GROUND = { slope: 1.85, floor: 0.45 };
+export const HD_GROUND = {
+  tilt: [[0, 0], [0.125, 0.12], [0.25, 0.29], [0.375, 0.54], [0.5, 0.88], [0.75, 1.82], [1, 2.36], [1.5, 2.8]] as readonly (readonly [number, number])[],
+  pow: 1.35,
+  floor: 0.58,
+};
 
-/** The normal the ground is lit with in tone `tone`: in HD, `n`'s tilt made HD_GROUND.slope times steeper (the
- *  ground shader's `groundNormal` does the same). */
+/** The tangent of the tilt HD lights the ground at for a tilt of tangent `t` (HD_GROUND.tilt). GLSL: `hdTilt`. */
+export function hdTilt(t: number): number {
+  const p = HD_GROUND.tilt;
+  for (let i = 1; i < p.length; i++) if (t <= p[i][0] || i === p.length - 1) return p[i - 1][1] + ((p[i][1] - p[i - 1][1]) * (t - p[i - 1][0])) / (p[i][0] - p[i - 1][0]);
+  return t;
+}
+const HD_TILT_GLSL = `float hdTilt(float t) {
+${HD_GROUND.tilt.slice(1).map(([x, y], i, a) => {
+  const [x0, y0] = HD_GROUND.tilt[i];
+  const seg = `return ${y0.toFixed(4)} + ${((y - y0) / (x - x0)).toFixed(6)} * (t - ${x0.toFixed(4)});`;
+  return i === a.length - 1 ? `  ${seg}` : `  if (t <= ${x.toFixed(4)}) ${seg}`;
+}).join("\n")}
+}`;
+
+/** The normal the ground is lit with in tone `tone`: in HD, `n` tilted as HD_GROUND.tilt says (the ground shader's
+ *  `groundNormal` does the same). */
 export function groundNormal(tone: Tone | undefined, n: readonly number[]): [number, number, number] {
-  const k = tone === 2 ? HD_GROUND.slope : 1;
+  const h = Math.hypot(n[0], n[1]);
+  const k = tone === 2 && h > 0 && n[2] > 0 ? (hdTilt(h / n[2]) * n[2]) / h : 1;
   const x = n[0] * k, y = n[1] * k, z = n[2], l = Math.hypot(x, y, z) || 1;
   return [x / l, y / l, z / l];
 }
 
-/** The floor of the sun's light the ground turned from it keeps (HD_GROUND.floor), as a share of the light's diffuse
- *  colour: in HD the light's shadow intensity times HD_GROUND.floor, else none. */
+/** The power the cosine to the sun counts to on the ground in tone `tone` (HD_GROUND.pow in HD, else 1). */
+export function groundPow(tone: Tone | undefined): number {
+  return tone === 2 ? HD_GROUND.pow : 1;
+}
+
+/** The least light (a share of the light's diffuse colour, the cosine and the shadow intensity's lift together) the
+ *  ground the sun reaches keeps (HD_GROUND.floor): in HD the light's shadow intensity times HD_GROUND.floor, else none. */
 export function groundFloor(tone: Tone | undefined, light?: SceneLight | null): number {
   return tone === 2 ? HD_GROUND.floor * Math.max(0, light?.shadow ?? 0) : 0;
 }
@@ -330,36 +371,54 @@ export function groundFloor(tone: Tone | undefined, light?: SceneLight | null): 
  * 1536,-2688,2200,304,70,180`): the two-level cliff's east face, turned from the sun, is 35, 27, 8 in the editor where
  * the shadow intensity's lift alone (shadeWrap) gave 15, 10, 2 and the ground's 0.45 gave 45, 33, 10 (linear light
  * 4.5 times the lift's, where the editor's is 3.5 times: 0.26); the faces the sun lights (R 0 and 90, cosine 0.39 and
- * 0.17) keep their light.
+ * 0.17) keep their light. Since branch fix-map-lights the floor holds the shadow intensity's lift too (groundLight), so
+ * the same face's light is 0.26 + 0.096 (Lordaeron's terrain sun's lift a unit of the intensity): 0.355.
  */
-export const HD_GROUND_MODEL_FLOOR = 0.26;
+export const HD_GROUND_MODEL_FLOOR = 0.355;
 
 /** groundFloor for the models lit as the ground (HD_GROUND_MODEL_FLOOR). */
 export function groundModelFloor(tone: Tone | undefined, light?: SceneLight | null): number {
   return tone === 2 ? HD_GROUND_MODEL_FLOOR * Math.max(0, light?.shadow ?? 0) : 0;
 }
 
-/** The light on the ground at a point of (already groundNormal'd) normal `n` that gets `lit` of the sun: sunLight, and
- *  where the cosine to the sun is below `floor` (groundFloor), the diffuse light up to it where the sun reaches. The
- *  ground shader's `groundLight` does the same per channel. */
-export function groundLight(ambient: number, diffuse: number, n: readonly number[], l: readonly number[], wrap: number, fill: number, lit: number, floor: number): number {
+/** The light on the ground at a point of (already groundNormal'd) normal `n` that gets `lit` of the sun: sunLight with
+ *  the cosine to the power `pow` (groundPow), and where the cosine and the shadow intensity's lift together stay below
+ *  `floor` (groundFloor), the diffuse light up to it where the sun reaches. The ground shader's `groundLight` does the
+ *  same per channel. */
+export function groundLight(ambient: number, diffuse: number, n: readonly number[], l: readonly number[], wrap: number, fill: number, lit: number, floor: number, pow = 1): number {
   const ln = Math.hypot(l[0], l[1], l[2]) || 1, nn = Math.hypot(n[0], n[1], n[2]) || 1;
-  const d = Math.max(0, (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) / (ln * nn));
-  return sunLight(ambient, diffuse, n, l, wrap, fill, lit) + diffuse * Math.max(0, floor - d) * Math.min(1, Math.max(0, lit));
+  const d = Math.max(0, (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) / (ln * nn)) ** pow;
+  const lift = (1 - Math.max(0, l[2] / ln)) * wrap;
+  const full = ambient + diffuse * (d + lift);
+  const shade = ambient * sunAmbient(0) + diffuse * lift * SUN_SHADE.lift + fill * GROUND_FILL * full;
+  const v = Math.min(1, Math.max(0, lit));
+  return shade + (full - shade) * v + diffuse * Math.max(0, floor - d - lift) * v;
 }
 
 /** For the ground's fragment shader (after TONE_FS): `groundNormal(n)` and `groundLight(ambient, diffuse, n, l, lit)`
- *  as above, by the uniforms uGroundSlope (HD_GROUND.slope in HD, else 1) and uGroundFloor (groundFloor). */
-export const GROUND_LIGHT_FS = `uniform float uGroundSlope; uniform float uGroundFloor;
-vec3 groundNormal(vec3 n) { return normalize(vec3(n.xy * uGroundSlope, n.z)); }
+ *  as above, by the uniforms uGroundHd (1: HD_GROUND.tilt, else the normal as it is), uGroundPow (groundPow) and
+ *  uGroundFloor (groundFloor). */
+export const GROUND_LIGHT_FS = `uniform float uGroundHd; uniform float uGroundPow; uniform float uGroundFloor;
+${HD_TILT_GLSL}
+vec3 groundNormal(vec3 n) {
+  float h = length(n.xy);
+  if (uGroundHd < 0.5 || h <= 0.0 || n.z <= 0.0) return normalize(n);
+  return normalize(vec3(n.xy * (hdTilt(h / n.z) * n.z / h), n.z));
+}
 vec3 groundLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
-  float d = max(dot(normalize(n), normalize(l)), 0.0);
-  return sunLight(ambient, diffuse, n, l, lit) + diffuse * max(uGroundFloor - d, 0.0) * clamp(lit, 0.0, 1.0);
+  vec3 L = normalize(l);
+  float d = pow(max(dot(normalize(n), L), 0.0), uGroundPow);
+  float lift = (1.0 - max(L.z, 0.0)) * uShadeWrap;
+  vec3 full = ambient + diffuse * (d + lift);
+  vec3 shade = ambient * sunAmbient(0.0) + diffuse * lift * ${glsl(SUN_SHADE.lift)} + uSunFill * ${glsl(GROUND_FILL)} * full;
+  float v = clamp(lit, 0.0, 1.0);
+  return mix(shade, full, v) + diffuse * max(uGroundFloor - d - lift, 0.0) * v;
 }`;
 
 /** Sets the ground shader's GROUND_LIGHT_FS uniforms for tone `tone` and `light`. */
 export function setGroundLight(gl: WebGL2RenderingContext, where: (name: string) => WebGLUniformLocation | null, tone: Tone | undefined, light?: SceneLight | null) {
-  gl.uniform1f(where("uGroundSlope"), tone === 2 ? HD_GROUND.slope : 1);
+  gl.uniform1f(where("uGroundHd"), tone === 2 ? 1 : 0);
+  gl.uniform1f(where("uGroundPow"), groundPow(tone));
   gl.uniform1f(where("uGroundFloor"), groundFloor(tone, light));
 }
 
@@ -403,7 +462,8 @@ export function hdLight(l: SceneLight): SceneLight {
  * ground's response (hdLight) with no floor, the editor's models were 1.7 to 2.5 times Studio's under a sun alone and
  * 0.3 to 0.97 under ambient alone. The ground's response stays hdLight's (the editor's ground and its models take
  * different light), and the shadow intensity's lift (shadeWrap) doesn't reach the models: with it, the game's own light
- * (Barrens, shadow intensity 0.27) made the models 18 % too bright, without 7 %.
+ * (Barrens, shadow intensity 0.27) made the models 18 % too bright, without 7 % (with the old `we:` camera; through the
+ * editor's own eye the lift does reach them: HD_MODEL_LIFT).
  *
  * Measured again through the editor's own eye (branch fix-hd-cliff-tree-light, 2026-12-03, gpu, close-ups at 450 on
  * the farm, the rocks and the trees, which now sit on the editor's pixels; the models' pixels from Studio's unlit
@@ -431,9 +491,31 @@ export function hdModelLight(l: SceneLight): SceneLight {
   const pow = (v: number, p: number) => Math.max(0, v) ** p;
   const k = (g: { gain: number; pow: number }, v: readonly number[]): [number, number, number] => [g.gain * pow(v[0], g.pow), g.gain * pow(v[1], g.pow), g.gain * pow(v[2], g.pow)];
   const sun = Math.max(...l.diffuse) > 0;
-  const ambient = sun ? k({ gain: HD_MODEL.besideSun, pow: 1 }, l.ambient) : k(HD_MODEL.ambient, l.ambient);
+  const own = sun ? k({ gain: HD_MODEL.besideSun, pow: 1 }, l.ambient) : k(HD_MODEL.ambient, l.ambient);
+  // The ground's lift by the shadow intensity (HD_MODEL_LIFT), on every face, lit or in the sun's shadow: with the ambient.
+  const lift = shadowLift(l), sunColour = hdLight(l).diffuse;
+  const ambient = own.map((a, i) => a + HD_MODEL_LIFT * sunColour[i] * lift) as [number, number, number];
   return { dir: l.dir, diffuse: k(HD_MODEL.slope, l.diffuse), ambient, floor: k(HD_MODEL.floor, l.diffuse) };
 }
+
+/** shadeWrap's lift of a light: (1 - z) × its shadow intensity, z the cosine of its sun to straight up. */
+function shadowLift(l: SceneLight): number {
+  const len = Math.hypot(l.dir[0], l.dir[1], l.dir[2]) || 1;
+  return (1 - Math.max(0, l.dir[2] / len)) * Math.max(0, l.shadow ?? 0);
+}
+
+/**
+ * The share of the ground's lift by the shadow intensity (shadeWrap: (1 - z) × the intensity, of the ground's sun
+ * hdLight) an HD model gets on every face, lit or in the sun's real shadow, beside its own light (hdModelLight).
+ * Measured (we-drive through the editor's own eye, branch fix-map-lights, 2026-12-03, gpu, game view,
+ * `make-light-hd.mjs` close-ups at 450 on the farm, the rocks and the trees; editor over Studio, linear grey): under
+ * cliff.w3m's light (sun 1.94 52° from straight down, ambient 0.17, shadow intensity 5.85) without it 1.36 / 2.46 /
+ * 1.86, the same light with shadow intensity 0 1.00 / 1.01 / 1.06, Barrens' own game light (shadow intensity 0.35)
+ * 1.09 / 1.04 / 1.05: the lift reaches the models, as it does the editor's camera model (hdMarkerLight, branch
+ * fix-cam-lit-water). The 18 % too bright that fix/lighting-cluster saw with it on the game's light came with the old
+ * `we:` camera, which put Studio's models 6 to 45 px off the editor's.
+ */
+export const HD_MODEL_LIFT = 1;
 
 /**
  * The light the World Editor's camera model (Objects\CameraHelper, the Camera Objects layer) gets in HD: an HD model's
@@ -447,13 +529,10 @@ export function hdModelLight(l: SceneLight): SceneLight {
  * the editor's 87, 118, 255 on plateau.w3x (Lordaeron), 78, 115, 255 against 83, 115, 255 on 12b_RoC_Orc04Interlude
  * (Ashenvale) and 158, 225, 255 against 168, 231, 255 on cliff.w3m (was 47, 81, 181 against 90, 110, 241 on the first).
  * Left: cliff.w3m's cameras seen from the side, red 110 to 114 against 122 to 147.
+ * Since branch fix-map-lights every HD model gets that lift (HD_MODEL_LIFT), so this is hdModelLight.
  */
 export function hdMarkerLight(l: SceneLight): SceneLight {
-  const m = hdModelLight(l), sun = hdLight(l);
-  const len = Math.hypot(l.dir[0], l.dir[1], l.dir[2]) || 1;
-  const lift = (1 - Math.max(0, l.dir[2] / len)) * Math.max(0, l.shadow ?? 0);
-  const floor = m.floor ?? [0, 0, 0];
-  return { ...m, floor: [floor[0] + sun.diffuse[0] * lift, floor[1] + sun.diffuse[1] * lift, floor[2] + sun.diffuse[2] * lift] };
+  return hdModelLight(l);
 }
 
 /**

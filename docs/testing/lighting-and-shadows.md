@@ -283,3 +283,24 @@ and its steep ones darker (1.0: 0.469 against 0.655) than any steepness gives; u
 ground is darker (0.78 / 0.47 against 0.82 / 0.57). Mount Hyjal's ramps (`--look -6144,∓2100,1500,304`, corners x 31..33),
 HD middle column editor 0.36-0.46 / Studio before 0.76-0.79 / after 0.48-0.56, sides 0.48-0.80 / 0.92-0.93 / 0.69-0.80;
 SD middle 0.20-0.36 / 0.23-0.41 / 0.20-0.36, north ramp 0.24-0.26 / 0.34 / 0.29-0.30.
+
+**Maps' own lights** (branch fix-map-lights, 2026-12-03, HD, through the editor's own eye, we-drive gpu, game view;
+Studio's planes in its lit view, whose ground has no fog, the rest in game view). The corpus has one own light,
+cliff.w3m's (light_map.w3m has the same file; sun 1.94 52° from straight up, ambient 0.17, shadow intensity 5.85); the
+game's HD lights have no ambient (-0.05 to 0), so fix-hd-cliff-tree-light's ambient beside a sun changes nothing there.
+(1) **Models**: `make-light-hd.mjs --sun 1.942 --amb 0.17 --tilt 52 --shadow 5.85` (cliff.w3m's light) and `--shadow 0`,
+and the same map with its light switched off (Barrens' game light, shadow intensity 0.35); close-ups at 450, editor over
+Studio, linear grey, farm / rocks / trees: before fix-hd-cliff-tree-light 1.33 / 2.34 / 1.79, after it 1.36 / 2.46 /
+1.86 (the ambient alone in shadow), with the lift 1.02 / 1.04 / 0.93; shadow 0: 0.96 / 0.97 / 1.02, 1.00 / 1.01 / 1.06,
+unchanged; Barrens 1.09 / 1.04 / 1.05, now 1.06 / 0.96 / 1.01. The editor's rocks and trunks under cliff.w3m's light are
+light orange and white: the shadow intensity's lift reaches the models as it does the camera model (tone.ts
+`HD_MODEL_LIFT`, with the ambient, so in the sun's shadow too). (2) **Ground**: the flat ground under cliff.w3m's light got
+the floor (HD_GROUND.floor × 5.85) on top of the lift: its sand 248, 237, 95 against the editor's 250, 195, 67, now 249,
+200, 81 (the floor holds the lift); the models' ground 207, 137, 90 against 171, 111, 70, now 178, 116, 75. cliff.w3m's
+cliff faces (looks `0,600,1000`, `0,1500,1000,304,70,270`, `1000,800,1000,304,70,180`) are the same before and after
+fix-hd-cliff-tree-light and within 11 levels (the lifted model light reaches them: 2 to 4 levels lighter). (3) **Planes**
+(`make-ramp-normals.mjs --sun 1 --tilt 0/45/70` and without `--sun`, Lordaeron at 06:00; the four straight-down looks;
+lit over unlit, sRGB, 21 x 21 pixels at 25 corners a plane): the worst plane before / after, straight down 0.21 / 0.059
+(the planes falling 1.0 and 1.5: 0.474 / 0.685 / 0.529, 0.414 / 0.589 / 0.473), 45° 0.112 / 0.045, 70° 0.141 / 0.035,
+Lordaeron 0.078 / 0.063 (tone.ts `HD_GROUND`: a tilt table, the cosine to the power 1.35, the floor over the lift). Left:
+straight down wants the steepest planes darker, Lordaeron's (sun 25° from straight up) lighter; no tilt table does both.

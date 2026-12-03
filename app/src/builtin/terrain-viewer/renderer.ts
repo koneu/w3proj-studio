@@ -11,7 +11,7 @@ import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustu
 import { BORDER_ALPHA_GLSL, bounds, compile, HD_BORDER_KNEE_GLSL, INSTANCE_BYTES,mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, HD_CURVE_GLSL, HD_EXPOSURE, hdLight, hdMarkerLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
+import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, groundPow, HD_CURVE_GLSL, HD_EXPOSURE, hdLight, hdMarkerLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { mirrorViewProj, ViewDepth } from "../../lib/model/viewdepth";
 import { fitCanvas } from "../../lib/model/canvassize";
@@ -185,7 +185,7 @@ void main() {
   float bakedShare = baked * uShadowDark.x / ${BAKED_SHADOW.mean.toFixed(3)};
   // HD: the models' real shadows from the sun (SUN_FS), which change the shading rather than darken the picture.
   float lit = sunLit(vWorld, vNormal);
-  // The light by the ground's own rule (GROUND_LIGHT_FS: in HD the slopes lit twice as steep, a floor turned from the sun).
+  // The light by the ground's own rule (GROUND_LIGHT_FS: in HD the slopes lit steeper, the cosine to a power, a floor).
   vec3 light = groundLight(uAmbient, uDiffuse, groundNormal(vNormal), uLightDir, lit);
   vec3 lighted = toned(c.rgb, light) * vShade;
   vec3 col = toned(bakedShadow(c.rgb, bakedShare), light) * vShade * stampOver(bakedShare, stamped * uShadowDark.y);
@@ -1080,7 +1080,7 @@ export class TerrainRenderer {
   private flatLight(sun: SceneLight | null, lit = 1): number[] {
     if (!sun) return [1, 1, 1];
     const wrap = shadeWrap(this.tone, sun), floor = groundFloor(this.tone, sun);
-    return [0, 1, 2].map((k) => groundLight(sun.ambient[k], sun.diffuse[k], [0, 0, 1], sun.dir, wrap, sun.fill ?? 0, lit, floor));
+    return [0, 1, 2].map((k) => groundLight(sun.ambient[k], sun.diffuse[k], [0, 0, 1], sun.dir, wrap, sun.fill ?? 0, lit, floor, groundPow(this.tone)));
   }
   /** Particle effects (fires, glows, …) of placed objects. */
   showEffects = true;
