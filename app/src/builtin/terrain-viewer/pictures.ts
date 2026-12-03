@@ -1,0 +1,221 @@
+// The pictures the terrain editor makes of its map: the minimap panel in the view's corner (made again after edits,
+// its outline after the camera moved, a click moves the view), what Export Minimap draws (exportSource, unsaved edits
+// included), and the AI tools' screenshot of the view or of an area. Taken out of the terrain editor (index.ts): the
+// view's state and the placed objects come through the session and the host.
+
+import { MinimapPanel, viewOutline } from "./minimappanel";
+import { minimapFrame, MINIMAP_SIZE } from "./minimap";
+import { cameraGroundAt } from "../../lib/terrain/cameraground";
+import { gameMinimapSource, exportPicture, panelExport, type ExportSource } from "./minimapexport";
+import { partialPicture, minimapBase, iconKinds, minimapIconImage, minimapSettings } from "./minimapgen";
+import { readFile } from "./projectfiles";
+import { editableAt } from "../../lib/terrain/openset";
+import { type Placed } from "./objects";
+import { NEUTRAL_HOSTILE, creepLevel } from "./dropsview";
+import { campMarks, campStyle } from "./campicons";
+import { type Area } from "../../lib/terrain/area";
+import { type ViewAngle, hiddenInPicture, viewOfArea } from "./aitools";
+import { layOutOffscreen } from "./picturetarget";
+import { heightAt } from "../../lib/terrain/w3e";
+import { h } from "../../workbench/dom";
+import type { TerrainEditorHandle } from "../../extensions/services";
+import type { TypeFacts } from "./unitprops";
+import type { RegionBox } from "./viewcmds";
+import type { TerrainSession } from "./session";
+
+/** How long a picture waits for models and textures at most: a backend call that never answers
+ *  mustn't hang the screenshot tool. What isn't in by then is left out. */
+const PICTURE_WAIT_MS = 120_000;
+
+/** What createPictures needs of the terrain editor besides the session: read when used (index.ts makes it of getters). */
+export interface PicturesHost {
+  readonly artSettled: () => Promise<void>;
+  readonly labels: { x: number; y: number; el: HTMLElement; }[];
+  readonly closedLabels: { x: number; y: number; el: HTMLSpanElement; }[];
+  readonly subterrainLabels: { x: number; y: number; el: HTMLElement; }[];
+  minimapPanelSoon: (_ms?: number) => void;
+  minimapOutline: () => void;
+  minimapSetting: () => void;
+  readonly factsOf: (entries: Placed[]) => Promise<{ entry: Placed; facts: TypeFacts; }[]>;
+  readonly handle: TerrainEditorHandle;
+  readonly viewSyncs: (() => void)[];
+  readonly regionsNow: () => Promise<readonly RegionBox[]>;
+  readonly ready: () => Promise<void>;
+}
+
+export function createPictures(sess: TerrainSession, d: PicturesHost) {
+  const { terrain, renderer, redraw, w3, canvas, doc, partial } = sess;
+  const { viewSyncs, handle, regionsNow, factsOf, artSettled, closedLabels } = d;
+  /** The camera margins the picture leaves out (war3map.w3i), as the picture was last made with. */
+  let minimapMargins: [number, number, number, number] = [0, 0, 0, 0];
+  const minimapPanel = new MinimapPanel(176, (px, py) => {
+    const [wx, wy] = minimapFrame(terrain, minimapMargins, MINIMAP_SIZE).toWorld(px, py);
+    const x = Math.max(terrain.offsetX, Math.min(terrain.offsetX + (terrain.width - 1) * 128, wx));
+    const y = Math.max(terrain.offsetY, Math.min(terrain.offsetY + (terrain.height - 1) * 128, wy));
+    renderer.target = [x, y, cameraGroundAt(terrain, x, y)];
+    redraw();
+  });
+  /** The panel's three toggles (settings terrain.minimap.*): neutral buildings and creep camp icons default on. */
+  const minimapShows = () => ({
+    neutralBuildings: w3.settings.get<boolean>("terrain.minimap.showNeutralBuildings", true) !== false,
+    creepCamps: w3.settings.get<boolean>("terrain.minimap.showCreepCamps", false) === true,
+    game: w3.settings.get<boolean>("terrain.minimap.gameMinimap", false) === true,
+  });
+  let minimapSeq = 0, minimapTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The panel's picture, made again from the editor's state (unsaved edits included) as Export Minimap draws it. */
+  const refreshMinimapPanel = async () => {
+    if (!minimapPanel.shown) return;
+    const seq = ++minimapSeq;
+    const shows = minimapShows();
+    let src = await exportSource();
+    // View Game Minimap: the stored picture and icons, as the game draws them (the editor's when there is none).
+    if (shows.game) src = gameMinimapSource(src, await partialPicture(w3, terrain, src.base.margins, () => false));
+    const rgba = await exportPicture(src, { ...panelExport(shows), size: MINIMAP_SIZE });
+    // A later refresh, or the panel turned off, wins.
+    if (seq !== minimapSeq || !minimapPanel.shown) return;
+    minimapMargins = src.base.margins;
+    minimapPanel.setPicture(rgba, MINIMAP_SIZE);
+    showMinimapOutline();
+  };
+  /** The panel's refresh that is due (a timer waiting) or running; settleView waits for it, so the view isn't at rest with a black panel. */
+  let minimapDue = false, minimapRunning: Promise<void> = Promise.resolve();
+  const runMinimapRefresh = () => {
+    minimapDue = false;
+    clearTimeout(minimapTimer);
+    const run = refreshMinimapPanel().catch((e) => void w3.window.showError(`The minimap panel couldn't be drawn: ${(e as Error).message ?? e}`));
+    minimapRunning = run;
+    return run;
+  };
+  const refreshMinimapPanelSoon = (ms = 1200) => {
+    if (!minimapPanel.shown) return;
+    clearTimeout(minimapTimer);
+    minimapDue = true;
+    minimapTimer = setTimeout(() => void runMinimapRefresh(), ms);
+  };
+  const settleMinimapPanel = async () => {
+    if (minimapDue && minimapPanel.shown && !sess.disposed) await runMinimapRefresh();
+    await minimapRunning;
+  };
+  d.minimapPanelSoon = refreshMinimapPanelSoon;
+  /** The view's outline on the panel, after the camera moved (each frame drawn). */
+  const showMinimapOutline = () => {
+    if (!minimapPanel.shown || !canvas.clientWidth) return;
+    const frame = minimapFrame(terrain, minimapMargins, MINIMAP_SIZE);
+    const ground = viewOutline((x, y) => renderer.ray(x, y), canvas.clientWidth, canvas.clientHeight, renderer.target[2], renderer.distance * 20);
+    minimapPanel.setOutline(ground.map(([x, y]) => frame.toPixel(x, y)));
+  };
+  d.minimapOutline = showMinimapOutline;
+  const minimapShown = () => w3.settings.get<boolean>("terrain.minimap.panel", true) === true;
+  const applyMinimapSetting = () => {
+    const on = minimapShown();
+    if (on === minimapPanel.shown) return;
+    minimapPanel.shown = on;
+    viewSyncs.forEach((f) => f());
+    if (on) refreshMinimapPanelSoon(0);
+  };
+  d.minimapSetting = applyMinimapSetting;
+  applyMinimapSetting();
+  /** What Export Minimap and the minimap panel draw, as the editor has it now (unsaved edits included). */
+  const exportSource = async (): Promise<ExportSource> => {
+    await d.ready();
+    const rf = (p: string) => readFile(w3, doc, p);
+    // Copies: the picture is of the moment it was asked for, whatever is edited while it is drawn.
+    const doodads = [...(sess.dooFile?.list ?? [])], units = [...(sess.unitsFile?.list ?? [])];
+    const base = await minimapBase(w3, terrain, doodads, rf);
+    // A partial load: outside the open subterrains the stored minimap and its icons (the editor has the
+    // closed ones default-filled); the open part from the editor's state, so its edits show.
+    const mask = partial;
+    const open = (x: number, y: number) => editableAt(mask, terrain.offsetX, terrain.offsetY, x, y);
+    return {
+      base,
+      ...(mask ? { partial: await partialPicture(w3, terrain, base.margins, open) } : {}),
+      terrain, units,
+      pathing: () => handle.pathing({ filtered: true }),
+      // The Region Editor's, unsaved edits included, as the Regions layer draws them.
+      regions: async () => [...await regionsNow()],
+      iconKind: () => iconKinds(w3),
+      // The creeps (Neutral Hostile units) as they stand now: a hero by its own level, the rest by their type's.
+      camps: async () => {
+        const creeps = units.filter((u) => (u as Placed & { player?: number }).player === NEUTRAL_HOSTILE);
+        const [items, misc] = await Promise.all([factsOf(creeps), w3.game.readText("UI\\MiscData.txt").catch(() => "")]);
+        return campMarks(items.filter((it) => it.facts.kind === "w3u").map(({ entry, facts }) => ({ x: entry.position[0], y: entry.position[1], level: creepLevel(entry, facts) })), campStyle(misc));
+      },
+      iconImage: (type) => minimapIconImage(w3, type, rf),
+      params: minimapSettings(w3),
+    };
+  };
+  const takeScreenshot = async (size: number, area: Area | null, angle: ViewAngle, colors: { rgba: Uint8Array; width: number; height: number } | null, hide: ReturnType<typeof hiddenInPicture>) => {
+    let timer = 0;
+    const inTime = await Promise.race([
+      (async () => { await d.ready(); await sess.loader.settled(); await artSettled(); return true; })(),
+      new Promise<false>((done) => { timer = window.setTimeout(() => done(false), PICTURE_WAIT_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (!inTime) void w3.window.showWarning(`Some models or textures were still loading after ${PICTURE_WAIT_MS / 1000} seconds: the terrain picture leaves them out.`);
+    // A tab behind another one is laid out off screen for the picture, at the editor area's size: the user's tab
+    // stays in front.
+    const unhide = layOutOffscreen(canvas);
+    try {
+      if (!canvas.clientWidth) throw new Error("The terrain editor isn't visible.");
+      return pictureNow(area, angle, colors, hide, size);
+    } finally {
+      unhide();
+    }
+  };
+  const pictureNow = (area: Area | null, angle: ViewAngle, colors: { rgba: Uint8Array; width: number; height: number } | null, hide: ReturnType<typeof hiddenInPicture>, size: number) => {
+    if (sess.glDead) throw new Error("The terrain editor's 3D view stopped (the graphics device was reset): save, then open the editor again.");
+    const before = handle.view();
+    if (area) {
+      const middle = heightAt(terrain, (area.left + area.right) / 2, (area.bottom + area.top) / 2);
+      handle.setView(viewOfArea(area, middle, canvas.clientWidth / canvas.clientHeight, renderer.fov, angle));
+    }
+    const restore = renderer.showEverything(hide);
+    if (colors) handle.setGroundOverlay(colors.rgba, colors.width, colors.height);
+    try {
+      // WebGL keeps a picture only until control returns to the browser: drawn and copied in one go.
+      renderer.render();
+      const scale = Math.min(1, size / Math.max(canvas.width, canvas.height));
+      const copy = h("canvas", { width: Math.round(canvas.width * scale), height: Math.round(canvas.height * scale) });
+      const g = copy.getContext("2d")!;
+      g.drawImage(canvas, 0, 0, copy.width, copy.height);
+      if (area) {
+        const per = copy.width / canvas.clientWidth;
+        const at = (x: number, y: number) => renderer.project([x, y, heightAt(terrain, x, y)])?.map((n) => n * per) ?? null;
+        const corners = [[area.left, area.top], [area.right, area.top], [area.right, area.bottom], [area.left, area.bottom]];
+        const points = corners.map(([x, y]) => at(x, y));
+        g.strokeStyle = "#ffe14d";
+        g.lineWidth = 2;
+        g.beginPath();
+        points.forEach((p) => { if (p) g.lineTo(p[0], p[1]); });
+        g.closePath();
+        g.stroke();
+        g.font = "bold 13px sans-serif";
+        g.fillStyle = "#ffe14d";
+        g.shadowColor = "#000";
+        g.shadowBlur = 3;
+        points.forEach((p, i) => { if (p) g.fillText(`${corners[i][0]}, ${corners[i][1]}`, p[0] + 4, p[1] + (i < 2 ? -6 : 16)); });
+      }
+      // The names over the map (regions, cameras, subterrains): HTML over the canvas, so drawn onto the copy here.
+      const per = copy.width / canvas.clientWidth;
+      g.font = `${Math.max(10, Math.round(12 * per))}px sans-serif`;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.shadowColor = "#000";
+      g.shadowBlur = 3;
+      for (const { el, x, y } of [...d.labels, ...closedLabels, ...d.subterrainLabels]) {
+        const at = renderer.project([x, y, renderer.groundHeight(x, y)]);
+        if (!at || !el.textContent) continue;
+        g.fillStyle = el.style.color || getComputedStyle(el).color || "#fff";
+        g.fillText(el.textContent, at[0] * per, at[1] * per);
+      }
+      return copy.toDataURL("image/png").split(",")[1];
+    } finally {
+      restore();
+      handle.setView(before);
+      redraw();
+    }
+  };
+  /** The editor closed: the panel's picture still due, or being made, isn't drawn any more. */
+  const disposeMinimap = () => { clearTimeout(minimapTimer); minimapSeq++; };
+  return { minimapPanel, minimapShown, settleMinimapPanel, takeScreenshot, exportSource, disposeMinimap };
+}
