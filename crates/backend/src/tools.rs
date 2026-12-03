@@ -99,14 +99,22 @@ pub fn git_lookup_command(cwd: &Path) -> CmdResult<Command> {
     git_command_with(cwd, false)
 }
 
-fn git_command_with(cwd: &Path, hooks_off: bool) -> CmdResult<Command> {
-    let mut cmd = Command::new(git_exe()?);
-    cmd.args(git_safety(hooks_off)).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0");
+/// Starts `cmd` without a console window of its own on Windows (CREATE_NO_WINDOW): a console program the app runs
+/// (git, a tool, the CLI bridge) mustn't flash one up. Nothing elsewhere. Returns `cmd`.
+pub fn no_window(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    cmd
+}
+
+fn git_command_with(cwd: &Path, hooks_off: bool) -> CmdResult<Command> {
+    let mut cmd = Command::new(git_exe()?);
+    cmd.args(git_safety(hooks_off)).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0");
+    no_window(&mut cmd);
     Ok(cmd)
 }
 
@@ -173,12 +181,7 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
     #[cfg(not(unix))]
     let mut cmd = program(&resolved.to_string_lossy(), args)?;
     cmd.current_dir(cwd_path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    no_window(&mut cmd);
     // A program given by its path (not one found on PATH) has a folder its own programs come from.
     let own = resolved.is_absolute().then_some(resolved.as_path());
     let result = toolrun::run(cmd, exe, cwd_path, own, guard);

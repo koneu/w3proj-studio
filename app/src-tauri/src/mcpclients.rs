@@ -419,12 +419,7 @@ pub fn mcp_clients() -> Vec<ClientInfo> {
 fn claude(args: &[&str]) -> std::io::Result<std::process::Output> {
     let mut command = std::process::Command::new("claude");
     command.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    backend::tools::no_window(&mut command);
     command.output()
 }
 
