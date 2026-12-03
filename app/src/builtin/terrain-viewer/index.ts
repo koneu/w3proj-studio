@@ -1,3 +1,4 @@
+import { createViewInput } from "./viewinput";
 import { toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
 import { watchContextLoss } from "../../lib/model/contextloss";
@@ -13,14 +14,10 @@ import { fromBase64, parseTerrainBackup, toBase64, type TerrainBackup } from "..
 import { OBJECTS_SERVICE, TERRAIN_SERVICE, type ObjectsService, type TerrainEditorHandle, type TerrainToolGroupInstance, type DefaultCornerState } from "../../extensions/services";
 import { TerrainToolRegistry, type HeightCommands, type ViewCommands, type WholeMapGround } from "./toolhost";
 import { setSwitch, SWITCH_DEFAULTS, switchedOn } from "./switches";
-import { heldPan, wheelPivot, zoomBy as zoomByFactor, zoomPivotRow } from "./wheelzoom";
 import { placedValueProblem } from "./values";
 import { doodadGround, dropToGround, movedHeight, parseHeight, pastedFlags, pastedHeight, placedDrawZ, resetFixedHeight, samplesGround, savedUnitZ, goesOnWater, heightByMoveType, uniformDefaultHeight, uniformHeight, unitDrawHeight, unitSwims } from "./objheights";
 import { insetBy, strictlyInside, pasteSkipText, scaledNudge, waterLimitHits, waterLimitText, type Bounds, type PasteSkips } from "./limits";
 import { errorView, h } from "../../workbench/dom";
-import { lookAround, panReach } from "./freelook";
-import { MAX_PITCH } from "./viewcmds";
-import { cameraMoveOf, EDGE_SCROLL, edgeScroll, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
 import { validLens, ViewClipping } from "../../lib/terrain/cameras";
 import { cameraGroundAt } from "../../lib/terrain/cameraground";
@@ -66,15 +63,15 @@ import { editorDooVersion, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../.
 import { meleeAfterSave, meleeFiles, MINES, readMeleeFacts, savedMelee, startSurroundings, surroundingsFrom } from "../../lib/terrain/meleesave";
 import { mapStrings, readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
 import { inArea, isBackdrop, playableArea, type Area } from "../../lib/terrain/area";
-import { hasTabKey, lateCancel, SELECT_TOGGLE_COMMAND, TAB_COMMANDS, tabKeyClearsSelection, tabTarget } from "./tabkeys";
-import { AREA_COMMAND, borderFlags, CANCEL_COMMAND, CLIPBOARD_COMMANDS, DELETE_COMMAND, FACE_COMMAND, FIXED_HEIGHT, HELD_COMMANDS, joinSteps, KEY_COMMANDS, MOUSE_CONTROLS, mouseControlOf, OBJECT_EDITOR_COMMAND, RECALL_COMMAND, runsAsCommand, scaled, selectionEditOf, turnOf, type SelectionKey } from "./selectionkeys";
+import { SELECT_TOGGLE_COMMAND, TAB_COMMANDS } from "./tabkeys";
+import { AREA_COMMAND, borderFlags, CANCEL_COMMAND, CLIPBOARD_COMMANDS, DELETE_COMMAND, FACE_COMMAND, FIXED_HEIGHT, HELD_COMMANDS, joinSteps, KEY_COMMANDS, MOUSE_CONTROLS, scaled, turnOf, type SelectionKey } from "./selectionkeys";
 import { listCommandOf } from "../../lib/terrain/objectlist";
 import { paletteCommandOf } from "../../lib/terrain/palettecmds";
 import { resetVariations } from "../../lib/terrain/variation";
 import { adjustCliffLevels, cliffShiftRange, randomizeHeightField, resetHeightField, TOP_LEVEL } from "../../lib/terrain/wholemap";
 import { askResetHeight, randomSettings, type ResetHeightRequest } from "./resetheight";
 import { CornerUndo, MAX_CLIFF_TYPES, cliffSlot } from "../../lib/terrain/cliffs";
-import { areaBetween, changeArea, centreOf, fragmentOf, groundOf, tileOf, groundOrigin, cliffNumbers, restoreTiles, stampGround, tileSnapshot, turnAngle, turnFragment, turnOffset, type CornerArea, type Fragment, type FragmentObject, type Turn } from "../../lib/terrain/fragment";
+import { changeArea, centreOf, fragmentOf, groundOf, groundOrigin, cliffNumbers, restoreTiles, stampGround, tileSnapshot, turnAngle, turnFragment, turnOffset, type CornerArea, type Fragment, type FragmentObject, type Turn } from "../../lib/terrain/fragment";
 import { entryLook, restoreEntry, replaceableBy, replaceableKinds, hiddenInPicture, replacePlaced, viewOfArea, type ViewAngle, boundaryRefuses } from "./aitools";
 import { importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, roomCells, roomForReplaced, swapsOf, variationAfter, type ReplaceRequest, type ReplaceTypes } from "./replace";
@@ -87,12 +84,11 @@ import { TerrainRenderer, type ObjectInstance } from "./renderer";
 import { maxGroundTiles, drawnGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, groundHeight, markMapEdge, heightAt, parseW3e, setGroundHeight, waterSurfaceAt, w3eVersionProblem, writeW3e, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { cornerFields, cornerFieldsProblem, cornerFromFields, edgeMarkProblem, parseLayoutFacts, sameFields, uncoveredCorners, type LayoutFacts } from "../../lib/terrain/defaultcorner";
 import { keyOf as eventKey } from "../../lib/keys";
-import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { readTerrainBytes, TERRAIN_PATHS, writeTerrainBytes } from "../../lib/terrain/w3etext";
 import { cornersOpen, DERIVED_CLOSED_KEY, editableAt, loadOpenState, notOpenText, OPEN as OPEN_CORNER, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
 import { specialsAfterCliffs } from "../../lib/terrain/specialfit";
 import { applyAllyPriorities, startLocations, syncPlayers, type PlayerInfo, type StartPlayer } from "../../lib/terrain/startlocations";
-import { pushMoveEdit, putBack, refuseShift } from "./moveedit";
+import { pushMoveEdit, putBack } from "./moveedit";
 import { changeEach, commonFields, fieldsFor, propSnapshot, restoreProps, skinOfEntry, type Drops, type PropChange, type PropContext, type TypeFacts } from "./unitprops";
 import { loadFactsData, loadStartGold, typeFacts, type FactsData } from "./typefacts";
 import { propsPanel } from "./propspanel";
@@ -113,7 +109,8 @@ import { PARTIAL_PALETTE, projectTerrain, type OpenedEditor, type RebuildFrom } 
 import { nestedTerrainProject, nestedTerrainText } from "./chapterterrain";
 import { joinPath } from "../../lib/paths";
 import { isShadowFile, objectFileEffects, outsideChangeRoute, terrainChangeOf, viewFileEffects } from "./reload";
-import type { TerrainSession } from "./session";
+import type { Edit, MapLists, MassField, Props, TerrainSession } from "./session";
+import type { Pose } from "./moveedit";
 import { createViewControl } from "./viewcontrol";
 import { createResizeFlow, SETTLE_LIMIT } from "./resizeflow";
 
@@ -141,8 +138,6 @@ const PICTURE_WAIT_MS = 120_000;
 const FOLLOW_READY_MS = 5_000;
 /** How long the shadow map waits for edits to pause before predicting the cells they change (ms). */
 const SHADOW_EDIT_DELAY = 700;
-/** Which key on the keyboard an event is of, whatever Shift made of it (A and a), so that a held key's release is found. */
-const keyCodeOf = (e: KeyboardEvent) => e.code || eventKey(e).toLowerCase();
 
 
 const KIND_LABELS: Record<string, string> = { w3u: "Unit", w3t: "Item", w3b: "Destructable", w3d: "Doodad" };
@@ -1065,8 +1060,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const moveBounds = (e: Placed): Bounds => dooFile?.list.includes(e) ? strictlyInside(wholeMap(handle))
           : e.id === "sloc" ? insetBy(wholeMap(handle), START_CELLS.map((c) => c * 16) as [number, number])
             : insetBy(light.playableEdge ?? wholeMap(handle), unitHalves.get(e.id) ?? [0, 0]);
-        /** One undoable change: a terrain stroke or an object edit. */
-        interface Edit { undo(): void; redo(): void; terrain: boolean; objects: boolean }
         /** Undo history; `at` edits are applied, `mark` knows which position the files match. */
         const history: Edit[] = [];
         let at = 0;
@@ -2125,7 +2118,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           groupRingsStale = false;
           renderer.setSelection(findInstances(group).filter((i): i is ObjectInstance => !!i?.pick).map(ringOf));
         };
-        type Pose = { position: [number, number, number]; angle: number; flags?: number };
         const poseOf = (p: Placed): Pose => ({ position: [...p.position] as [number, number, number], angle: p.angle, flags: flagsOf(p) });
         /** One undo step for moving/turning several entries. */
         const moveEdits = (entries: Placed[], before: Pose[]) =>
@@ -2166,8 +2158,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           objectsTouched = true;
           void rebuildObjects();
         };
-        /** Fields the selection panel edits. */
-        type Props = Pick<Placed, "player" | "variation" | "scale" | "position" | "angle"> & { flags?: number };
         const flagsOf = (e: Placed) => (e as Placed & { flags?: number }).flags;
         const snapshot = (e: Placed): Props => structuredClone({
           ...(e.player !== undefined ? { player: e.player } : {}), ...(flagsOf(e) !== undefined ? { flags: flagsOf(e) } : {}),
@@ -2205,11 +2195,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // ---- properties: hit points, hero, inventory, drops, … (unitprops.ts) ---------------------
         /** The types' facts, read once and again after the object data or gameplay constants are saved. */
         let factsData: Promise<FactsData> | null = null;
-        /** The map's item tables and regions, for the drops and the waygate destination; read again after they're saved.
-         *  `tablesLive`: the tables are those of the open Map Properties editor, unsaved changes included. */
-        type MapLists = { tables: ItemTableInfo[] | null; regions: { index: number; name: string }[]; tablesLive?: boolean;
-          /** Map Properties' random groups as saved (names resolved); null when war3map.w3i can't be read. */
-          groups: RandomGroup[] | null };
         /** The lists as saved, read once and again after a save. */
         let mapLists: Promise<MapLists> | null = null;
         /** The lists as last read, for a change that can't wait for them (the Item Drops tab reads them before it shows). */
@@ -2379,7 +2364,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           facing: (((p.angle * DEG) % 360) + 360) % 360, scale: p.scale[0], variation: p.variation,
           owner: p.player !== undefined ? p.player + 1 : 0,
         });
-        type MassField = "x" | "y" | "z" | "facing" | "scale" | "variation" | "owner";
         /** Applies new values to entries as one undo step (x/y moves keep objects on the ground). */
         const applyMass = (entries: Placed[], change: (p: Placed, i: number) => Partial<Props> | null) => {
           const before = entries.map(snapshot);
@@ -3038,12 +3022,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           return false;
         };
 
-        /** Alt: the selection goes to the pointer, keeping its shape, and follows it while held. */
-        const startMoveTo = (g: Vec3) => {
-          const entries = selectedEntries();
-          objDrag = { entries, before: entries.map(poseOf), anchor: [...entries[0].position] as Vec3, moved: true };
-          dragObjects(g);
-        };
         /** "Face point": the selection turns toward the pointer until a click (apply) or Esc. */
         let facing: { entries: Placed[]; before: Pose[] } | null = null;
         /** Facing with Ctrl and the button held: it ends when the button is let go. */
@@ -4321,378 +4299,23 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         applyView();
 
         // ---- camera ------------------------------------------------------------------
-        const initial = { yaw: renderer.yaw, pitch: renderer.pitch, distance: renderer.distance, fov: renderer.fov };
-        const resetCamera = () => { Object.assign(renderer, initial, { target: [...renderer.center] }); redraw(); };
-        /** Moves the target over the ground by screen pixels, in the camera's facing. The view stops at the map's
-         *  edges as the World Editor's does (wheelzoom.ts heldPan), whatever Enforce Camera Bounds says: keys, the
-         *  mouse and the screen's edge all pan through here. */
-        const panBy = (dx: number, dy: number, sx: number, sy: number) => {
-          const cy = Math.cos(renderer.yaw), sn = Math.sin(renderer.yaw);
-          // The ground follows the pointer: right = (-sin, cos), forward = (-cos, -sin).
-          renderer.target[0] += (sn * dx * sx - cy * dy * sy);
-          renderer.target[1] += (-cy * dx * sx - sn * dy * sy);
-          // Free view looks anywhere, also at the sky: nothing to hold to the map.
-          if (!freeView) {
-            const pivot = wheelPivot(renderer.ray(canvas.clientWidth / 2, zoomPivotRow(canvas.clientHeight)), renderer.target, renderer.distance * 20);
-            renderer.target = heldPan(renderer.target, pivot, wholeMap(handle));
-          }
-          redraw();
-        };
-        const pan = (dx: number, dy: number) => {
-          const s = (freeView ? panReach(renderer, groundUnder) : renderer.distance) / Math.max(1, canvas.clientHeight) * 0.9;
-          panBy(dx, dy, s, s);
-        };
-        /** A zoom by `factor` of the distance (above 1 out), about the same point as the wheel's (zoomStep), within its limits. */
-        const zoomBy = (factor: number) => {
-          if (freeView || !(factor > 0)) return;
-          const next = zoomByFactor({ width: canvas.clientWidth, height: canvas.clientHeight, target: renderer.target, distance: renderer.distance, ray: (x, y) => renderer.ray(x, y) }, factor, 200, maxDistance());
-          renderer.target = next.target;
-          renderer.distance = next.distance;
-          redraw();
-        };
-        /** The camera being dragged with a mouse button (MOUSE_CONTROLS' translate, rotate, zoom or clip). */
-        type CameraDrag = "translate" | "rotate" | "zoom" | "clip";
-        const CAMERA_DRAGS: readonly string[] = ["translate", "rotate", "zoom", "clip"];
-        let drag: { x: number; y: number; mode: CameraDrag } | null = null;
-        /** Selected objects being dragged: offsets follow the pointer from `anchor`. */
-        let objDrag: { entries: Placed[]; before: Pose[]; anchor: Vec3; moved: boolean; shift?: [number, number] } | null = null;
-        const dragObjects = (p: Vec3) => {
-          if (!objDrag) return;
-          // The group keeps its shape and stops together at the map's edge (units and items with what they take up
-          // inside the playable part); not at the camera bounds, as in the World Editor. A motion that would pass the
-          // limit is refused: the group stays where the last one that fitted put it (we-compare edge-last-step).
-          const [dx, dy] = refuseShift(objDrag.before.map((b) => [b.position[0], b.position[1]] as const),
-            objDrag.entries.map(moveBounds), p[0] - objDrag.anchor[0], p[1] - objDrag.anchor[1], objDrag.shift ?? [0, 0],
-            (i, x, y) => { const at = ruledPose(objDrag!.entries[i].id, x, y, objDrag!.before[i].angle); return [at.x, at.y]; });
-          objDrag.shift = [dx, dy];
-          objDrag.entries.forEach((entry, i) => {
-            const [x, y] = objDrag!.before[i].position;
-            // A doodad jumps from grid point to grid point while it's dragged, as in the World Editor.
-            const at = ruledPose(entry.id, x + dx, y + dy, objDrag!.before[i].angle);
-            const to = landed(objDrag!.before[i], at.x, at.y, entry.id);
-            setPlacement(entry, to.position, at.angle, to.flags);
-          });
-          refreshGroupRings();
-        };
-        /** A selection box being dragged (canvas CSS pixels). */
-        let box: { x0: number; y0: number; x1: number; y1: number; add: boolean; shown: boolean } | null = null;
-        const boxEl = h("div.terrain-select-box", { hidden: true });
-        el.append(boxEl);
-        const showBox = () => {
-          if (!box) { boxEl.hidden = true; return; }
-          const rect = canvas.getBoundingClientRect();
-          Object.assign(boxEl.style, {
-            left: `${rect.left + Math.min(box.x0, box.x1)}px`, top: `${rect.top + Math.min(box.y0, box.y1)}px`,
-            width: `${Math.abs(box.x1 - box.x0)}px`, height: `${Math.abs(box.y1 - box.y0)}px`,
-          });
-          boxEl.hidden = !box.shown;
-        };
-        canvas.tabIndex = 0;
-        canvas.addEventListener("contextmenu", (e) => e.preventDefault());
-        /** Where the left button went down; a release close by is a click (select). */
-        let press: { x: number; y: number } | null = null;
-        canvas.addEventListener("mousedown", (e) => {
-          keysToMap();
-          if (toolGroups.picking && e.button === 0) {
-            e.preventDefault();
-            const g = groundAt(e);
-            const target = pickTarget(g);
-            showPickTarget(null);
-            if (g) toolGroups.picking.finish({ x: g[0], y: g[1], ...(target ? { object: target } : {}) });
-            return;
-          }
-          if (pasting && e.button === 0) {
-            e.preventDefault();
-            const g = groundAt(e);
-            if (g) void placePaste(g);
-            return;
-          }
-          const gi = activeInst();
-          if (gi && e.button === 0 && gi.pointerDown?.({ ground: groundAt(e), event: e, down: false })) {
-            e.preventDefault();
-            groupDrag = true;
-            return;
-          }
-          if (facing) {
-            e.preventDefault();
-            endFacing(e.button === 0);
-            return;
-          }
-          const ctrl = e.ctrlKey || e.metaKey;
-          if (e.button === 0 && !activeGroup && !e.altKey && !ctrl && !e.shiftKey && (areaKey || areaMode)) {
-            const g = groundAt(e);
-            if (g) {
-              e.preventDefault();
-              areaPress = { from: tileOf(terrain, g[0], g[1]), x: e.clientX, y: e.clientY, moved: false };
-              return;
-            }
-          }
-          if (e.button === 0) setArea(null);
-          // What the button is bound to (the World Editor's mouse controls: the middle button pans, the right one turns,
-          // Alt and the left button move the selection to the pointer, Ctrl and the left button turn it toward it).
-          const ids = w3.keybindings.mouseCommandsFor(e);
-          const control = mouseControlOf(ids, (c) => CAMERA_DRAGS.includes(c) || (editable && !activeGroup && selectedEntries().length > 0));
-          if (control === "moveToPointer" || control === "rotateToPointer") {
-            const g = groundAt(e);
-            if (g) {
-              e.preventDefault();
-              if (control === "moveToPointer") startMoveTo(g);
-              else {
-                startFacing();
-                // Nothing to turn when every selected object is a building (startFacing leaves them).
-                if (facing) { faceHeld = true; faceToward(g); }
-              }
-              refreshGroupRings();
-              return;
-            }
-          }
-          if (e.button === 1) e.preventDefault();
-          if (control === "translate" || control === "rotate" || control === "zoom" || control === "clip") {
-            drag = { x: e.clientX, y: e.clientY, mode: control };
-            press = null;
-            return;
-          }
-          // Any other command bound to the button (the user's) runs once per press.
-          const others = ids.filter((id) => !HELD_COMMANDS.has(id));
-          if (others.length && lateKeys(others, false)) { e.preventDefault(); return; }
-          if (e.button === 0) {
-            const rect = canvas.getBoundingClientRect();
-            const inst = editable && !e.ctrlKey && !e.shiftKey ? renderer.pickObject(renderer.ray(e.clientX - rect.left, e.clientY - rect.top), pickRadius, objects.strays) : null;
-            // Dragging a selected object moves the whole selection.
-            const entries = selectedEntries();
-            const anchor = inst?.pick && entries.includes(inst.pick.placed) ? groundAt(e) : null;
-            if (anchor) {
-              objDrag = { entries, before: entries.map(poseOf), anchor, moved: false };
-              return;
-            }
-            // Otherwise a click selects, a drag draws a selection box (pan: middle button or arrow keys).
-            const x = e.clientX - rect.left, y = e.clientY - rect.top;
-            box = { x0: x, y0: y, x1: x, y1: y, add: e.shiftKey, shown: false };
-            press = { x: e.clientX, y: e.clientY };
-            return;
-          }
-          press = null;
+        const {
+          lateKeys, resetCamera, disposeInput,
+        } = createViewInput(session, {
+          selectedEntries, poseOf, get freeView() { return freeView; }, handle, groundUnder, maxDistance, moveBounds, ruledPose,
+          landed, setPlacement, refreshGroupRings, keysToMap, toolGroups, groundAt, pickTarget, showPickTarget,
+          get pasting() { return pasting; }, placePaste, activeInst,
+          get groupDrag() { return groupDrag; }, set groupDrag(v) { groupDrag = v; }, get facing() { return facing; },
+          endFacing, get activeGroup() { return activeGroup; },
+          get areaKey() { return areaKey; }, set areaKey(v) { areaKey = v; }, get areaMode() { return areaMode; },
+          get areaPress() { return areaPress; }, set areaPress(v) { areaPress = v; }, setArea, startFacing,
+          get faceHeld() { return faceHeld; }, set faceHeld(v) { faceHeld = v; }, faceToward, pickRadius, showPaste,
+          get withObjects() { return withObjects; }, pickAt, redo, undo, showTab, clearSelection,
+          get lastTab() { return lastTab; }, groupInsts, selectEntries, get lastSelected() { return lastSelected; },
+          findInstance, openObject, deleteSelected, byKey, keyEdit, zoomView, viewClipping, clipChanged,
+          get areaKeyCode() { return areaKeyCode; }, set areaKeyCode(v) { areaKeyCode = v; }, earlyKeys, tabKeys,
+          get terrainArea() { return terrainArea; }, showAreaPanel, moveEdits, objectsInBox,
         });
-        canvas.addEventListener("mousemove", (e) => {
-          if (toolGroups.picking?.objects) { showPickTarget(pickTarget(groundAt(e))); return; }
-          if (pasting) { const g = groundAt(e); if (g) showPaste(g); }
-          if (areaPress) {
-            if (Math.hypot(e.clientX - areaPress.x, e.clientY - areaPress.y) >= 4) areaPress.moved = true;
-            const g = areaPress.moved ? groundAt(e) : null;
-            if (g) setArea({ ...areaBetween(areaPress.from, tileOf(terrain, g[0], g[1])), objects: withObjects });
-            return;
-          }
-          activeInst()?.pointerMove?.({ ground: groundAt(e), event: e, down: groupDrag });
-          if (groupDrag) return;
-          if (facing) { const g = groundAt(e); if (g) faceToward(g); return; }
-          if (objDrag) {
-            const p = groundAt(e);
-            if (p) {
-              objDrag.moved = true;
-              dragObjects(p);
-            }
-            return;
-          }
-          if (drag) return;
-        });
-        canvas.addEventListener("mouseleave", () => { if (!groupDrag) activeInst()?.pointerLeave?.(); });
-        canvas.addEventListener("mouseup", (e) => {
-          if (e.button === 0 && press && !box?.shown) pickAt(e);
-          press = null;
-        });
-        // Undo/redo anywhere in the editor (toolbars, panels), except while typing: Undo and Redo's keys (Ctrl+Z, Ctrl+Y,
-        // Ctrl+Shift+Z by default), which the workbench leaves to the editor (undoKeys).
-        addKeyContext(el, UNDO_CONTEXT);
-        // Removed on dispose: the tab's element outlives this editor when a resize makes it again in place (inplace.ts).
-        const undoKeys = (e: KeyboardEvent) => {
-          if (glDead) return;
-          const t = e.target as HTMLElement;
-          if (t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && !["checkbox", "range", "button"].includes((t as HTMLInputElement).type))) return;
-          const step = undoStepOf(w3.keybindings.commandsFor(e));
-          if (step) { e.preventDefault(); if (step === "redo") redo(); else undo(); }
-        };
-        el.addEventListener("keydown", undoKeys);
-        /** The key commands after a tab's own keys (`ids` as earlyKeys'): Escape's last steps, the tab keys (T, D, U, R, M,
-         *  O, Space), Select the Last Selection, Ctrl+F1, the View keys and any other
-         *  command bound here, facing the pointer, deleting, the selection's keys, and last the camera's (as the World
-         *  Editor's: arrows scroll, Shift faster, Ctrl+Up and Down zoom, Ctrl+Left and Right turn; with a selection the
-         *  number pad's 8 2 4 6 nudge it instead). True when one did something. */
-        const lateKeys = (ids: readonly string[], repeat: boolean) => {
-          // Escape with nothing else to end: facing the pointer, else the selection, else from a tab to the Select tab.
-          if (ids.includes(CANCEL_COMMAND)) {
-            const step = lateCancel({ facing: !!facing, selected: selectedEntries().length, tab: activeGroup });
-            if (step === "facing") endFacing(false);
-            else if (step === "selectTab") showTab(null);
-            else clearSelection();
-            return true;
-          }
-          // The World Editor's palette keys (T, D, U, R, M; O and Space as tabkeys.ts says): a tab to the front.
-          if (hasTabKey(ids)) {
-            const tab = tabTarget(ids, activeGroup, lastTab, (id) => groupInsts.has(id));
-            if (!repeat && tab !== undefined) {
-              if (facing) endFacing(false);
-              // The World Editor's T, D, U, R and M clear the selection when they switch palette (tabkeys.ts).
-              if (tabKeyClearsSelection(ids, activeGroup, tab)) clearSelection();
-              showTab(tab);
-            }
-            return true;
-          }
-          if (ids.includes(RECALL_COMMAND) && !activeGroup) {
-            if (repeat || facing) return true;
-            if (selectedEntries().length) clearSelection(); else selectEntries(lastSelected);
-            return true;
-          }
-          if (ids.includes(OBJECT_EDITOR_COMMAND)) {
-            const pick = selectedEntries().map(findInstance)[0]?.pick;
-            if (pick) openObject(pick.kind, pick.id);
-            return true;
-          }
-          // The World Editor's View keys (V game view, Ctrl+T terrain, Ctrl+D doodads, …), and whatever else the user
-          // bound under terrainFocus: run as commands, once per press. H and V mirror what's selected or being pasted
-          // first (earlyKeys).
-          const command = ids.find(runsAsCommand);
-          if (command) {
-            if (!repeat) void w3.commands.execute(command).catch((err) => w3.window.showError(String((err as Error)?.message ?? err)));
-            return true;
-          }
-          if (ids.includes(FACE_COMMAND) && !activeGroup) { startFacing(); return true; }
-          if (ids.includes(DELETE_COMMAND) && editable && selectedEntries().length) { deleteSelected(); return true; }
-          // Turning by key works with a tab open too ([ and ] did before they were bindings); the rest wants none.
-          const edit = editable && selectedEntries().length ? selectionEditOf(ids) : null;
-          if (edit && (!activeGroup || "rotate" in edit)) { byKey(repeat, () => keyEdit(edit)); return true; }
-          const move = cameraMoveOf(ids);
-          if (!move) return false;
-          if ("pan" in move) pan(-move.pan[0] * canvas.clientHeight, move.pan[1] * canvas.clientHeight);
-          else if ("zoom" in move) zoomView(move.zoom > 1);
-          else if ("clip" in move) { viewClipping.stepFar(move.clip.farther); clipChanged(); }
-          else if (freeView) { Object.assign(renderer, lookAround(renderer, move.turn, 0)); redraw(); }
-          else { renderer.yaw += move.turn; renderer.roll = 0; renderer.nearZ = null; redraw(); }
-          return true;
-        };
-        // The keys, as the World Editor's by default.
-        canvas.addEventListener("keydown", (e) => {
-          // No edits by key on a view that isn't drawn (the message over it takes the mouse). Ctrl+S still saves: it's a command.
-          if (glDead) return;
-          // What the key is bound to here (the World Editor's keys by default; the user's keybindings.json), the binding
-          // that wins first. The view keeps its own order: picking, the paste and the selection first, then the open
-          // tab's, then the rest.
-          const ids = w3.keybindings.commandsFor(e);
-          // The area key counts while held (up again: areaKeyUp), whatever else it does.
-          if (ids.includes(AREA_COMMAND)) { areaKey = true; areaKeyCode = keyCodeOf(e); }
-          if (earlyKeys(ids, e.repeat)) { e.preventDefault(); return; }
-          if (tabKeys(ids)) { e.preventDefault(); return; }
-          if (activeInst()?.keyDown?.(e)) { e.preventDefault(); return; }
-          if (lateKeys(ids, e.repeat)) e.preventDefault();
-        });
-        const onMove = (e: MouseEvent) => {
-          if (box) {
-            const rect = canvas.getBoundingClientRect();
-            box.x1 = e.clientX - rect.left;
-            box.y1 = e.clientY - rect.top;
-            if (Math.hypot(box.x1 - box.x0, box.y1 - box.y0) >= 4) box.shown = true;
-            showBox();
-            return;
-          }
-          if (!drag) return;
-          const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-          drag.x = e.clientX; drag.y = e.clientY;
-          if (drag.mode === "translate") {
-            if (freeView) pan(dx, dy);
-            else { const s = dragPanScale(renderer.distance); panBy(dx, dy, s.across, s.along); }
-          } else if (drag.mode === "zoom") {
-            zoomBy(dragZoomFactor(dy));
-          } else if (drag.mode === "clip") {
-            viewClipping.moveFar(dragClipDelta(dy, renderer.distance));
-            clipChanged();
-          } else if (freeView) {
-            Object.assign(renderer, lookAround(renderer, -dx * 0.005, dy * 0.005));
-          } else {
-            const t = dragTurn(dx, dy);
-            renderer.yaw -= t.yaw;
-            renderer.roll = 0;
-            renderer.nearZ = null;
-            renderer.pitch = Math.max(0.15, Math.min(MAX_PITCH, renderer.pitch + t.pitch));
-          }
-          redraw();
-        };
-        const onUp = (e: MouseEvent) => {
-          if (faceHeld) { faceHeld = false; endFacing(true); return; }
-          if (areaPress) {
-            const { moved } = areaPress;
-            areaPress = null;
-            if (!moved) setArea(null);
-            else if (terrainArea) { clearSelection(); void showAreaPanel(); }
-            return;
-          }
-          if (groupDrag) {
-            groupDrag = false;
-            activeInst()?.pointerUp?.({ ground: groundAt(e), event: e, down: false });
-            return;
-          }
-          drag = null;
-          if (objDrag?.moved) moveEdits(objDrag.entries, objDrag.before);
-          objDrag = null;
-          if (box?.shown) {
-            const found = objectsInBox(box.x0, box.y0, box.x1, box.y1);
-            const base = box.add ? selectedEntries() : [];
-            selectEntries([...base, ...found.filter((p) => !base.includes(p))]);
-          }
-          box = null;
-          showBox();
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-        // Wherever the key comes up, and if it never does here: Alt+Tab takes it along.
-        const areaKeyUp = (e: KeyboardEvent) => { if (areaKey && keyCodeOf(e) === areaKeyCode) areaKey = false; };
-        const areaKeyLost = () => { areaKey = false; };
-        window.addEventListener("keyup", areaKeyUp);
-        window.addEventListener("blur", areaKeyLost);
-        canvas.addEventListener("wheel", (e) => {
-          e.preventDefault();
-          // The wheel's bindings: Camera - Zoom In and Out by default (a wheel step zooms by its own amount), or what else
-          // the user bound to it.
-          const ids = w3.keybindings.mouseCommandsFor(e);
-          const move = cameraMoveOf(ids);
-          if (move && "zoom" in move) {
-            // About the World Editor's camera target, wherever the pointer is (zoomView).
-            zoomView(move.zoom > 1);
-            return;
-          }
-          // Ctrl and the wheel: the World Editor's Adjust Clipping, the far clipping a step nearer or farther.
-          if (move && "clip" in move) {
-            viewClipping.stepFar(move.clip.farther);
-            clipChanged();
-            return;
-          }
-          const others = ids.filter((id) => !HELD_COMMANDS.has(id));
-          if (others.length) lateKeys(others, false);
-        }, { passive: false });
-        // Screen-edge scrolling, as the World Editor's (viewmodes.ts edgeScroll): the pointer resting at a side of the
-        // view scrolls it, while the view has the keyboard, the window has the focus and no button is held (a drag pans
-        // or draws a box itself). Only a pointer that moved over the canvas counts: one that left it, or never came,
-        // scrolls nothing.
-        /** The pointer over the canvas (CSS pixels), or null when it's off it or a button is down. */
-        let edgeAt: { x: number; y: number } | null = null;
-        let edgeRaf = 0, edgeLast = 0;
-        const edgeStep = (now: number) => {
-          edgeRaf = 0;
-          const free = edgeAt && !drag && !box && !objDrag && !areaPress && !groupDrag && !glDead && !disposed
-            && document.activeElement === canvas && document.hasFocus();
-          const dir = free ? edgeScroll(edgeAt!.x, edgeAt!.y, canvas.clientWidth, canvas.clientHeight) : null;
-          if (!dir) { edgeLast = 0; return; }
-          // A long gap between frames (the window was hidden) doesn't jump.
-          const dt = edgeLast ? Math.min(0.1, (now - edgeLast) / 1000) : 0;
-          edgeLast = now;
-          if (dt) { const s = EDGE_SCROLL.speed * dt * canvas.clientHeight; pan(-dir[0] * s, dir[1] * s); redraw(); }
-          edgeRaf = requestAnimationFrame(edgeStep);
-        };
-        canvas.addEventListener("mousemove", (e) => {
-          if (e.buttons) { edgeAt = null; return; }
-          const rect = canvas.getBoundingClientRect();
-          edgeAt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-          if (!edgeRaf) edgeRaf = requestAnimationFrame(edgeStep);
-        });
-        canvas.addEventListener("mouseleave", () => { edgeAt = null; });
 
         /** Names over the map: HTML over the canvas, placed again whenever the view is drawn. */
         const placeLabels = () => {
@@ -5281,8 +4904,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             terrainModels.dispose();
             for (const g of groupInsts.values()) g.dispose?.();
             cancelAnimationFrame(raf);
-            cancelAnimationFrame(edgeRaf);
-            edgeAt = null;
             if (openedBy.get(doc.path) === record) openedBy.delete(doc.path);
             disposed = true;
             stopAutoCycle();
@@ -5303,11 +4924,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             stopExtraSaves.dispose();
             stopShadows();
             stopCampSetting.dispose();
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
-            window.removeEventListener("keyup", areaKeyUp);
-            window.removeEventListener("blur", areaKeyLost);
-            el.removeEventListener("keydown", undoKeys);
+            disposeInput();
             stopKeyTitles.dispose();
             glWatch.dispose();
             if (glDead) lostViews.delete(doc.path);

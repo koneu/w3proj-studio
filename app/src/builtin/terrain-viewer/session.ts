@@ -9,12 +9,29 @@ import type { PendingWork } from "../../lib/settle";
 import type { OpenState, PartialMask } from "../../lib/terrain/openset";
 import type { Terrain } from "../../lib/terrain/w3e";
 import type { GroundArt } from "./groundart";
-import type { ObjectLoader } from "./objects";
+import type { RandomGroup } from "../../lib/terrain/randomplace";
+import type { ItemTableInfo } from "./dropsedit";
+import type { ObjectLoader, Placed } from "./objects";
 import type { PlacedFile } from "./placement";
 import type { TerrainRenderer } from "./renderer";
 import type { TerrainModels } from "./terrainmodels";
 import type { ViewLight } from "./viewlight";
 import type { ViewObjects } from "./viewobjects";
+
+/** One undoable change: a terrain stroke or an object edit. */
+export interface Edit { undo(): void; redo(): void; terrain: boolean; objects: boolean }
+
+/** Fields the selection panel edits. */
+export type Props = Pick<Placed, "player" | "variation" | "scale" | "position" | "angle"> & { flags?: number };
+
+/** The map's item tables and regions, for the drops and the waygate destination; read again after they're saved.
+ *  `tablesLive`: the tables are those of the open Map Properties editor, unsaved changes included. */
+export type MapLists = { tables: ItemTableInfo[] | null; regions: { index: number; name: string }[]; tablesLive?: boolean;
+  /** Map Properties' random groups as saved (names resolved); null when war3map.w3i can't be read. */
+  groups: RandomGroup[] | null };
+
+/** What Mass Edit sets. */
+export type MassField = "x" | "y" | "z" | "facing" | "scale" | "variation" | "owner";
 
 export interface TerrainSession {
   readonly w3: W3Api;
