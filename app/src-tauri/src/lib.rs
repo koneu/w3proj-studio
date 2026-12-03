@@ -891,8 +891,8 @@ fn workspace_trust(app: AppHandle, root: String) -> CmdResult<TrustState> {
     Ok(TrustState { trusted: extensions::trusted(&config_dir(&app)?, &root)?, extensions: extensions::project_has_extensions(Path::new(&root)) })
 }
 
-/// Stores the user's Workspace Trust answer for a project root (in the settings folder, not the project).
-#[tauri::command]
+/// Stores the user's Workspace Trust answer for a project root (in the settings folder, not the project); the page calls
+/// it through `scoped::workspace_trust_set`, which asks the user before trusting.
 fn workspace_trust_set(app: AppHandle, root: String, trusted: bool) -> CmdResult<()> {
     extensions::set_trusted(&config_dir(&app)?, &root, trusted)
 }
@@ -1436,7 +1436,8 @@ pub fn run() {
             scoped::dialog_open,
             scoped::dialog_save,
             scoped::workspace_trust,
-            workspace_trust_set,
+            scoped::workspace_trust_set,
+            scoped::settings_write,
             scoped::world_editor_open,
             scoped::game_test_map,
             scoped::tool_run,
@@ -1475,7 +1476,11 @@ pub fn run() {
         // run's files); in a test build also the folders W3PROJ_SCOPE_EXTRA names.
         .setup(|app| {
             let scope = app.state::<scope::Scope>();
-            scope.allow_folder(&config_dir(app.handle())?);
+            let config = config_dir(app.handle())?;
+            scope.allow_folder(&config);
+            // Read by the page, written only through settings_write and workspace_trust_set (scoped.rs).
+            scope.protect(&config.join("settings.json"));
+            scope.protect(&extensions::trust_file(&config));
             let temp = std::env::temp_dir().join("w3proj-studio");
             std::fs::create_dir_all(&temp)?;
             scope.allow_folder(&temp);

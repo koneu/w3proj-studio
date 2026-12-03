@@ -10392,6 +10392,20 @@ async function fileScope(page, found) {
     refused("reveal_in_explorer of a file outside", await call("reveal_in_explorer", { path: secret }));
     refused("terrain_convert_on_open of a folder outside that is no project", await call("terrain_convert_on_open", { path: outside }));
     refused("tool_run in a folder outside", await call("tool_run", { exe: "git", args: ["log"], cwd: outside }));
+    // The user's settings.json and the trust answers (in the settings folder, which is in the scope) are read but never
+    // written as files: settings go through settings_write (control: a change of a plain setting lands).
+    const paths = await page.evaluate(`w3.backend.invoke("app_paths")`);
+    const trustFile = join(paths.config_dir, "trusted-folders.json");
+    const settingsBefore = readDiskFile(paths.settings, "utf8"), trustBefore = existsSync(trustFile) ? readDiskFile(trustFile, "utf8") : null;
+    const notAFile = (what, said) => { if (!/only through Studio's settings/.test(said)) fail(`${what}: not refused (${said.slice(0, 160)})`); };
+    notAFile("fs_write_text of settings.json", await call("fs_write_text", { path: paths.settings, text: "{}" }));
+    notAFile("fs_write_text of trusted-folders.json", await call("fs_write_text", { path: trustFile, text: "{}" }));
+    notAFile("fs_copy onto settings.json", await call("fs_copy", { from: join(root, "map", own), to: paths.settings }));
+    notAFile("fs_delete of settings.json", await call("fs_delete", { root: paths.config_dir, path: paths.settings }));
+    if (readDiskFile(paths.settings, "utf8") !== settingsBefore || (existsSync(trustFile) ? readDiskFile(trustFile, "utf8") : null) !== trustBefore) fail("a refused command changed settings.json or trusted-folders.json");
+    await page.evaluate(`w3.settings.set("smoke.fileScope", "through settings_write")`);
+    if (JSON.parse(readDiskFile(paths.settings, "utf8"))["smoke.fileScope"] !== "through settings_write") fail(`a plain setting didn't land in settings.json: ${readDiskFile(paths.settings, "utf8").slice(0, 200)}`);
+    await page.evaluate(`w3.settings.set("smoke.fileScope", undefined)`);
     const install = await call("game_info", { install: outside });
     if (!/isn't the game folder your settings name/.test(install)) fail(`game_info of a folder outside: not refused (${install.slice(0, 160)})`);
     // A link inside the project that leads out is outside too.
@@ -23706,7 +23720,9 @@ async function run() {
   // AI client setup (mcp_client_setup) writes into other programs' settings: the debug app is pointed at a stand-in home.
   // W3PROJ_SCOPE_EXTRA (test builds only): the checks hand the app files of the run's folder without a dialog, which
   // the file commands take only from folders the backend let in (src-tauri/src/scope.rs).
-  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, W3PROJ_SCOPE_EXTRA: work, ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
+  // W3PROJ_CONFIRM (test builds only): the backend's own questions (scoped.rs: a new program in the settings, trusting a
+  // folder) are answered yes, as no one is there to click them.
+  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, W3PROJ_SCOPE_EXTRA: work, W3PROJ_CONFIRM: "yes", ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
   // AI clients on this machine would connect to a server of this build. Automatic checkpoints come by the clock
   // (the first one at the first 20-second poll that finds a project without one): which project got one, and
   // whether a command's own checkpoint was skipped because one was being made, would depend on how fast the

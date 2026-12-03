@@ -8,7 +8,13 @@
 //!   `may_make_project`), derived_*, script_*, terrain_* (terrain_convert_on_open: a project folder, let in as
 //!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
 //!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
-//!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust.
+//!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust, workspace_trust_set. The commands that
+//!   write, delete or replace a file (fs_write_*, fs_copy's target, fs_delete, fs_rename, codec_write, objects_export,
+//!   w3o_export) never touch the user's settings.json or the trust answers (`Scope::check_write`): settings.json is
+//!   written by `settings_write`, which asks before a program or game folder the user didn't pick takes effect, and a
+//!   folder is trusted only after the user said yes in the backend's own question (`workspace_trust_set`).
+//!   Limit: the rest of the settings folder stays in the scope (user extensions, formats, guides): a page that runs
+//!   bad code can still put an extension there, which loads at the next start.
 //! - an install of the game (game_info, game_list, game_resolve, game_resolve_many, game_read, project_unpack's
 //!   install): only the one the user's settings name, one `game_find` found, or a folder picked (`check_install`).
 //! - open on purpose: `fs_exists` and `fs_stat` tell whether a file is there and when it changed, never what is in it
@@ -80,6 +86,71 @@ fn check_install(app: &AppHandle, scope: &Scope, install: &str) -> CmdResult<()>
         return Ok(());
     }
     Err(format!("{install} isn't the game folder your settings name (game.installDir), one Studio found or one picked: its files aren't read"))
+}
+
+// The user's settings and Workspace Trust: written only through these, never as files (scope::check_write), and a
+// change the page alone asks for (a program to start, a folder whose extensions run) only after the user said yes in a
+// question of the backend's own, which the page can't answer.
+
+/// `W3PROJ_CONFIRM` (test builds only, `honoured`): "yes" or "no" answers the backend's questions without showing them
+/// (app-smoke runs with no one to click). A release build always asks.
+pub fn test_answer(value: Option<std::ffi::OsString>, honoured: bool) -> Option<bool> {
+    match value?.to_str()? {
+        "yes" if honoured => Some(true),
+        "no" if honoured => Some(false),
+        _ => None,
+    }
+}
+
+/// A question of the backend's own (a native dialog over the window): true for `yes`. Blocks: never on the main thread
+/// (the commands that ask are async).
+fn confirm(app: &AppHandle, title: &str, text: String, yes: &str) -> bool {
+    if let Some(answer) = test_answer(std::env::var_os("W3PROJ_CONFIRM"), cfg!(debug_assertions)) {
+        return answer;
+    }
+    app.dialog()
+        .message(text)
+        .title(title)
+        .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+        .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(yes.to_string(), "Cancel".to_string()))
+        .blocking_show()
+}
+
+/// Writes the user's settings.json (the page's settings and the file's own editor; workbench/backend.ts). A change of
+/// a program Studio starts or of the game folder that the user didn't pick in a dialog is asked about first.
+#[tauri::command]
+pub async fn settings_write(app: AppHandle, scope: State<'_, Scope>, text: String) -> CmdResult<Stamp> {
+    let config = super::config_dir(&app)?;
+    // Text that isn't a JSON object sets nothing: the defaults hold, which name no program the page chose.
+    if let Some(new) = crate::settings::parse(&text) {
+        let changes = crate::settings::unchosen_changes(&crate::settings::read(&config), &new, |p| scope.was_chosen(p));
+        if !changes.is_empty() {
+            let text = format!("Studio is asked to start other programs or read another game folder from now on:\n\n{}\n\nAllow it only if you made this change.", changes.join("\n"));
+            let app2 = app.clone();
+            let yes = tauri::async_runtime::spawn_blocking(move || confirm(&app2, "Change programs", text, "Allow")).await.map_err(backend::err)?;
+            if !yes {
+                return Err("The settings weren't changed: the new programs weren't allowed.".into());
+            }
+        }
+    }
+    super::fs_write_text(config.join("settings.json").to_string_lossy().into_owned(), text)
+}
+
+/// Stores the user's Workspace Trust answer for a project root. Trusting asks first, in the backend's own question:
+/// the page can't trust a folder by itself (its extensions would then run with Studio's rights). Not trusting needs no
+/// question.
+#[tauri::command]
+pub async fn workspace_trust_set(app: AppHandle, scope: State<'_, Scope>, root: String, trusted: bool) -> CmdResult<()> {
+    scope.check(&root)?;
+    if trusted {
+        let text = format!("Trust the extensions of {root}? They run with all of Studio's rights: they can read and change any file and start programs.");
+        let app2 = app.clone();
+        let yes = tauri::async_runtime::spawn_blocking(move || confirm(&app2, "Workspace Trust", text, "Trust")).await.map_err(backend::err)?;
+        if !yes {
+            return Err("The folder wasn't trusted.".into());
+        }
+    }
+    super::workspace_trust_set(app, root, trusted)
 }
 
 // The commands on a project's root (and paths inside it): the root must be in the scope; each keeps its own check that
@@ -424,6 +495,7 @@ pub async fn game_find(scope: State<'_, Scope>) -> CmdResult<Vec<crate::gamefind
     let found = super::game_find().await?;
     for g in &found {
         scope.approve_install(&g.path);
+        scope.chose(Path::new(&g.path));
     }
     Ok(found)
 }
@@ -436,13 +508,13 @@ pub fn fs_read_text(scope: State<'_, Scope>, path: String) -> CmdResult<String> 
 
 #[tauri::command]
 pub fn fs_write_text(scope: State<'_, Scope>, path: String, text: String) -> CmdResult<Stamp> {
-    scope.check(&path)?;
+    scope.check_write(&path)?;
     super::fs_write_text(path, text)
 }
 
 #[tauri::command]
 pub fn fs_write_bytes(scope: State<'_, Scope>, request: tauri::ipc::Request<'_>) -> CmdResult<Stamp> {
-    super::fs_write_bytes(request, |path| scope.check(path))
+    super::fs_write_bytes(request, |path| scope.check_write(path))
 }
 
 #[tauri::command]
@@ -481,19 +553,27 @@ pub fn fs_remove_held(scope: State<'_, Scope>, root: String, path: String) -> Cm
 #[tauri::command]
 pub fn fs_delete(scope: State<'_, Scope>, root: String, path: String) -> CmdResult<()> {
     scope.check(&root)?;
+    scope.check_write(&in_root(&root, &path))?;
     super::fs_delete(root, path)
+}
+
+/// `path` inside `root` as the command takes it: a relative one joined on, a full one as it is.
+fn in_root(root: &str, path: &str) -> String {
+    Path::new(root).join(path).to_string_lossy().into_owned()
 }
 
 #[tauri::command]
 pub fn fs_rename(scope: State<'_, Scope>, root: String, from: String, to: String) -> CmdResult<()> {
     scope.check(&root)?;
+    scope.check_write(&in_root(&root, &from))?;
+    scope.check_write(&in_root(&root, &to))?;
     super::fs_rename(root, from, to)
 }
 
 #[tauri::command]
 pub async fn fs_copy(scope: State<'_, Scope>, from: String, to: String) -> CmdResult<()> {
     scope.check(&from)?;
-    scope.check(&to)?;
+    scope.check_write(&to)?;
     super::fs_copy(from, to).await
 }
 
@@ -507,7 +587,7 @@ pub async fn fs_list_tree(scope: State<'_, Scope>, path: String) -> CmdResult<Ve
 
 #[tauri::command]
 pub fn objects_export(scope: State<'_, Scope>, name: String, text: String, path: String) -> CmdResult<()> {
-    scope.check(&path)?;
+    scope.check_write(&path)?;
     super::objects_export(name, text, path)
 }
 
@@ -519,7 +599,7 @@ pub fn objects_import(scope: State<'_, Scope>, name: String, path: String) -> Cm
 
 #[tauri::command]
 pub fn w3o_export(scope: State<'_, Scope>, parts: Vec<super::W3oPart>, path: String) -> CmdResult<()> {
-    scope.check(&path)?;
+    scope.check_write(&path)?;
     super::w3o_export(parts, path)
 }
 
@@ -551,6 +631,7 @@ pub async fn codec_decode(app: AppHandle, scope: State<'_, Scope>, root: String,
 #[tauri::command]
 pub fn codec_write(app: AppHandle, scope: State<'_, Scope>, root: String, path: String, text: String) -> CmdResult<Stamp> {
     check_project_file(&scope, &root, &path)?;
+    scope.check_write(&in_root(&root, &path))?;
     super::codec_write(app, root, path, text)
 }
 
@@ -626,6 +707,7 @@ pub async fn dialog_open(window: tauri::Window, scope: State<'_, Scope>, title: 
         return Ok(match d.blocking_pick_folder().and_then(picked) {
             Some(p) => {
                 scope.allow_folder(&p);
+                scope.chose(&p);
                 Value::String(text(&p))
             }
             None => Value::Null,
@@ -636,12 +718,14 @@ pub async fn dialog_open(window: tauri::Window, scope: State<'_, Scope>, title: 
         let files: Vec<PathBuf> = files.into_iter().filter_map(picked).collect();
         for f in &files {
             scope.allow_file(f);
+            scope.chose(f);
         }
         return Ok(Value::Array(files.iter().map(|f| Value::String(text(f))).collect()));
     }
     Ok(match d.blocking_pick_file().and_then(picked) {
         Some(p) => {
             scope.allow_file(&p);
+            scope.chose(&p);
             Value::String(text(&p))
         }
         None => Value::Null,
@@ -657,6 +741,7 @@ pub async fn dialog_save(window: tauri::Window, scope: State<'_, Scope>, title: 
     let d = with_default_path(d, default_path);
     Ok(d.blocking_save_file().and_then(picked).map(|p| {
         scope.allow_file(&p);
+        scope.chose(&p);
         text(&p)
     }))
 }
@@ -664,7 +749,7 @@ pub async fn dialog_save(window: tauri::Window, scope: State<'_, Scope>, title: 
 #[cfg(test)]
 mod tests {
     /// The commands the page calls that take a path but aren't held here, each on purpose (see the module's list).
-    const OPEN: &[&str] = &["fs_exists", "fs_stat", "path_normalize", "workspace_trust_set"];
+    const OPEN: &[&str] = &["fs_exists", "fs_stat", "path_normalize"];
     /// What an argument that names a place on disk is called.
     const PATHS: &[&str] = &["root", "path", "paths_on_disk", "dir", "map", "output", "install", "cwd", "from", "to", "project_root", "replaces", "folder", "file"];
 
@@ -716,6 +801,16 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_backends_questions_are_answered_ahead_only_in_test_builds() {
+        use super::test_answer;
+        assert_eq!(test_answer(Some("yes".into()), true), Some(true));
+        assert_eq!(test_answer(Some("no".into()), true), Some(false));
+        assert_eq!(test_answer(Some("yes".into()), false), None, "a release build asks");
+        assert_eq!(test_answer(Some("maybe".into()), true), None);
+        assert_eq!(test_answer(None, true), None);
     }
 
     #[test]

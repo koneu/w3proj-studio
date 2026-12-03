@@ -26,6 +26,12 @@ struct Grants {
     installs: Vec<String>,
     /// What MCP tool calls under way let in, by call (resolved): gone when the call is answered.
     calls: Vec<(u64, Named, PathBuf)>,
+    /// Resolved files the page reads but never writes, deletes or replaces through the file commands: the user's
+    /// settings.json (written through `settings_write`) and the Workspace Trust answers (`workspace_trust_set`).
+    protected: Vec<PathBuf>,
+    /// Resolved paths the user picked in a dialog this run, and installs `game_find` found: a program or game folder
+    /// set to one of them needs no question (`settings_write`).
+    chosen: Vec<PathBuf>,
 }
 
 /// What an MCP tool's path argument names.
@@ -147,6 +153,38 @@ impl Scope {
         g.folders.iter().any(|f| real.starts_with(f)) || g.files.contains(&real) || g.calls.iter().any(|(_, k, p)| *k == Named::File && *p == real)
     }
 
+    /// A file the file commands never write (`protected`).
+    pub fn protect(&self, file: &Path) {
+        if let Ok(real) = resolved(file) {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).protected.push(real);
+        }
+    }
+
+    /// Ok when the page may write, delete or replace `path` through the file commands: in the scope and not protected.
+    pub fn check_write(&self, path: &str) -> CmdResult<()> {
+        self.check(path)?;
+        let real = resolved(Path::new(path))?;
+        if self.0.lock().unwrap_or_else(|e| e.into_inner()).protected.contains(&real) {
+            return Err(format!("{path} is written only through Studio's settings and Workspace Trust, not as a file"));
+        }
+        Ok(())
+    }
+
+    /// A path the user picked in a dialog, or an install game_find found.
+    pub fn chose(&self, path: &Path) {
+        if let Ok(real) = resolved(path) {
+            let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.chosen.contains(&real) {
+                g.chosen.push(real);
+            }
+        }
+    }
+
+    /// Whether the user picked `path` in a dialog this run (or game_find found it).
+    pub fn was_chosen(&self, path: &Path) -> bool {
+        resolved(path).is_ok_and(|real| self.0.lock().unwrap_or_else(|e| e.into_inner()).chosen.contains(&real))
+    }
+
     /// Ok when the page may read or write `path`; else an error that says why.
     pub fn check(&self, path: &str) -> CmdResult<()> {
         if self.allows(Path::new(path)) {
@@ -227,6 +265,20 @@ mod tests {
         assert!(scope.check(&s(dir.join("project/../other/secret.txt"))).is_err(), "a climb out");
         assert!(scope.check("map/a.txt").is_err(), "a relative path");
         assert!(scope.check(&s(dir.join("projectX/a.txt"))).is_err(), "a sibling whose name starts alike");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_protected_file_is_read_but_never_written() {
+        let dir = folder("protected");
+        let scope = Scope::default();
+        scope.allow_folder(&dir.join("project"));
+        scope.protect(&dir.join("project/map/a.txt"));
+        assert!(scope.check(&s(dir.join("project/map/a.txt"))).is_ok(), "read");
+        let err = scope.check_write(&s(dir.join("project/map/a.txt"))).unwrap_err();
+        assert!(err.contains("only through Studio's settings"), "{err}");
+        assert!(scope.check_write(&s(dir.join("project/map/b.txt"))).is_ok(), "the other files");
+        assert!(scope.check_write(&s(dir.join("other/secret.txt"))).is_err(), "outside");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

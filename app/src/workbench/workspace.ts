@@ -1,5 +1,5 @@
 import type { ConfigurationProperty, FileInfo, ProjectInfo, SettingInfo, Settings, SettingsTarget, Disposable } from "../extensions/api";
-import { invoke, isAbsolutePath, joinPath, readBytes, readText, writeBytes, writeText } from "./backend";
+import { invoke, isAbsolutePath, joinPath, readBytes, readText, setSettingsFile, writeBytes, writeText } from "./backend";
 import { fileKey, isWindowsPath, onWindows } from "../lib/paths";
 import { Emitter } from "./dom";
 import { PendingWork } from "../lib/settle";
@@ -630,6 +630,7 @@ export class SettingsService implements Settings {
 
   async load(path: string) {
     this.path = path;
+    setSettingsFile(path);
     const gen = ++this.loads.user;
     const file = await readSettingsFile(path);
     if (gen !== this.loads.user) return;

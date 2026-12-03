@@ -93,6 +93,7 @@ const handlers: Record<string, Handler> = {
   fs_read_text: ({ path }) => { const e = files.get(norm(path)); if (!e) throw `${path}: no such file`; return e.text; },
   fs_read_bytes: ({ path }) => { const e = files.get(norm(path)); if (!e) throw `${path}: no such file`; return enc.encode(e.text).buffer; },
   fs_write_text: ({ path, text }) => { put(norm(path), String(text)); return stamp(files.get(norm(path))!); },
+  settings_write: ({ text }) => { put(norm(SETTINGS), String(text)); return stamp(files.get(norm(SETTINGS))!); },
   // A binary write (the body is the raw bytes, the path a header): the demo keeps text only.
   fs_write_bytes: (args, options) => {
     const path = norm(decodeURIComponent(options?.headers?.path ?? ""));
