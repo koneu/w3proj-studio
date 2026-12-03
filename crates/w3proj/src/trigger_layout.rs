@@ -617,12 +617,13 @@ pub fn to_binary(tree: &Tree) -> Result<(TriggerFile, Wct, Vec<String>)> {
     };
     let mut fresh = |k: usize, used: &mut Vec<HashSet<u32>>| -> u32 {
         let mut n = counts[k].count;
+        // A count from the root file can be at the top of its range: the numbers wrap as the field does.
         while used[k].contains(&(((k as u32) << 24) | (n & 0xFF_FFFF))) {
-            n += 1;
+            n = n.wrapping_add(1);
         }
         let id = ((k as u32) << 24) | (n & 0xFF_FFFF);
         used[k].insert(id);
-        counts[k].count = counts[k].count.max(n + 1);
+        counts[k].count = counts[k].count.max(n.wrapping_add(1));
         id
     };
     let mut var_ids: Vec<Option<u32>> = tree.vars.iter().map(|v| v.id).collect();
@@ -2236,6 +2237,22 @@ mod tests {
             files.insert("triggers/S.j".into(), body.as_bytes().to_vec());
             let e = from_files(&files).unwrap_err().to_string();
             assert!(e.contains(why), "{e}");
+        }
+    }
+
+    /// A count in the root file at the top of the u32 range: a node without an id still gets one, and the count stays
+    /// (it wraps as the field does instead of panicking in a debug build). The control: an ordinary count grows past
+    /// the new id.
+    #[test]
+    fn a_count_at_the_top_of_its_range_does_not_overflow() {
+        let tf = TriggerFile { reforged: true, version: 7, counts: counts(&[1]), unknown: 2, variables: Vec::new(), items: vec![cat(1, "M.w3x", 0, -1)] };
+        let w = Wct { reforged: true, version: 1, comment: String::new(), header: Some(None), texts: Vec::new() };
+        for (count, after) in [(5, 6), (u32::MAX, u32::MAX)] {
+            let mut tree = from_binary(&tf, &w).unwrap();
+            tree.counts = Some(counts(&[count]));
+            tree.root.as_mut().expect("a Reforged tree has a root").id = None;
+            let (out, _, _) = to_binary(&tree).unwrap();
+            assert_eq!(out.counts[0].count, after);
         }
     }
 

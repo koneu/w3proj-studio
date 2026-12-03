@@ -436,7 +436,7 @@ textarea.form-input { resize: vertical; font: inherit; user-select: text; }
 .form-table .form-num.techtree-num, .techtree-num { width: 64px; }
 .techtree-players { display: inline-flex; flex-wrap: wrap; gap: 2px 6px; }
 .techtree-player { display: inline-flex; align-items: center; gap: 1px; font-size: 11px; color: var(--fg-muted); }
-.techtree-table { border: 1px solid var(--border); padding: 6px 8px; margin: 8px 0; }
+.techtree-table { border: 1px solid var(--border); padding: 6px 8px; margin: 8px 0; overflow-x: auto; }
 .techtree-table-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .techtree-table-head .form-input { max-width: 260px; }
 .techtree-set { margin: 6px 0 6px 12px; }

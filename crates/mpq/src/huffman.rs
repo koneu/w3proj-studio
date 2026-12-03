@@ -210,7 +210,7 @@ pub(crate) fn decompress(data: &[u8], max: usize) -> Option<Vec<u8>> {
     let adaptive = kind == 0;
     let mut tree = Tree::new();
     tree.build(table);
-    let mut out = Vec::with_capacity(max);
+    let mut out = Vec::with_capacity(max.min(crate::read::INITIAL_CAPACITY));
     while out.len() < max {
         // From the root (the heaviest item) down to a leaf: 1 = heavier child.
         let mut item = tree.first();

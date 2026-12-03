@@ -40,7 +40,7 @@ fn decode_sample(predicted: i32, encoded: u8, step: i32, shift: u8) -> i32 {
 
 /// Decodes `data` for `channels` (1 or 2) into at most `max` bytes of little-endian 16-bit PCM.
 pub(crate) fn decompress(data: &[u8], max: usize, channels: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(max);
+    let mut out = Vec::with_capacity(max.min(crate::read::INITIAL_CAPACITY));
     let mut input = data.iter().copied();
     input.next()?;
     let shift = input.next()?.min(31);

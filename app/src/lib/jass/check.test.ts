@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { checkJass, declarations, emptyEnv, envFrom, envWithout, sigText } from "./check";
 import { codeSpot, paramOf } from "./callsite";
 import { jassSymbols, triggerOfFunctions } from "./env";
@@ -124,6 +126,30 @@ const alsoCorrect: [string, string][] = [
 for (const [name, src] of alsoCorrect) {
   test(`accepts: ${name}`, () => assert.deepEqual(messages(src), []));
 }
+
+// Types that extend each other: every check of a value's type walks up the parents, so a loop there hung the app.
+// The cases run in a child process (this file, with W3_JASS_TYPE_LOOPS set) the test can stop.
+const typeLoops = {
+  self: () => messages("type a extends a\nglobals\n    a x = null\nendglobals\n"),
+  pair: () => messages("type a extends handle\ntype b extends a\ntype a extends b\nglobals\n    b x = null\n    a y = x\nendglobals\n"),
+  // Each script alone is fine; together they make a loop, which only the environment holds.
+  scripts: () => messages("globals\n    a x = null\n    integer i = x\nendglobals\n", envFrom(["type b extends a\n", "type a extends b\n"], env)),
+};
+if (process.env.W3_JASS_TYPE_LOOPS) {
+  process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(typeLoops).map(([k, f]) => [k, f()]))));
+  process.exit(0);
+}
+
+test("types that extend each other are refused, and checking a value of such a type ends", () => {
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, W3_JASS_TYPE_LOOPS: "1" }, timeout: 30000, encoding: "utf8" });
+  assert.equal(child.signal, null, "the check did not end in 30 s");
+  assert.equal(child.status, 0, child.stderr);
+  const got = JSON.parse(child.stdout) as Record<keyof typeof typeLoops, string[]>;
+  // The type stays undeclared, so its global is judged as of an unknown type.
+  assert.deepEqual(got.self, ["Type a can't extend a: a already extends a", "Unknown type a", "x is a, the value is null"]);
+  assert.deepEqual(got.pair, ["Type a can't extend b: b already extends a"]);
+  assert.ok(got.scripts.length > 0, "a value of a looping type still gets checked");
+});
 
 test("one mistake doesn't hide the next: a broken line is skipped, the rest is still checked", () => {
   const src = fn("    call KillUnit(\n    call KilUnit(null)") + fn("    set udg_Nope = 1", "function U takes nothing returns nothing");

@@ -30,6 +30,27 @@ test("the container: records by class with their fields, strings, and references
   assert.equal(pkb.records[(graph.f[2] as number[])[0] - 1]!.cls, "CLayerGraphCompileCache_LayerSlot");
 });
 
+test("an emitter scaled by half (the HD torch's node) halves the whole effect: its offsets and its quads' sizes", () => {
+  const quadsOf = (scale: number) => {
+    const sim = new PopcornSim(parseEffect(miniEffect()), mulberry32(1));
+    sim.start();
+    const m = at(300, 200, 100);
+    m[0] = m[5] = m[10] = scale;
+    play(sim, 1, m);
+    return sim.quads(EYE)[0].quads;
+  };
+  const full = quadsOf(1), half = quadsOf(0.5);
+  assert.ok(full.length > 0 && half.length === full.length, `${full.length} and ${half.length} floats`);
+  for (let i = 0; i < full.length; i += 54) {
+    const centre = (q: number[]) => [0, 1, 2].map((c) => (q[i + c] + q[i + 18 + c]) / 2);
+    const size = (q: number[]) => Math.hypot(q[i + 9] - q[i], q[i + 10] - q[i + 1], q[i + 11] - q[i + 2]);
+    const emitter = [300, 200, 100], f = centre(full), h = centre(half);
+    for (let c = 0; c < 3; c++) assert.ok(Math.abs(h[c] - emitter[c] - (f[c] - emitter[c]) / 2) < 1e-3, `offset ${f[c] - emitter[c]} whole, ${h[c] - emitter[c]} at half`);
+    assert.ok(Math.abs(f[2] - emitter[2]) > 1, "the made-up effect's offset shows");
+    assert.ok(Math.abs(size(half) - size(full) / 2) < 1e-3, `size ${size(full)} whole, ${size(half)} at half`);
+  }
+});
+
 test("the container: a class it doesn't know is skipped, a field it doesn't know ends that record only", () => {
   const w = new PkbWriter();
   w.rec("CSomethingNew", [[0, "u", 1], [1, "a", [1, 2, 3]]]);
@@ -229,6 +250,27 @@ function emitterModel(over: Partial<PopcornEmitter> = {}): Model {
     popcorn: [emitter],
   } as unknown as Model;
 }
+
+test("an effect whose script reads Game.Scale on an object placed at scale 2 is scaled once, not twice", () => {
+  /** The largest quad's size after a second, of an instance placed at `scale`. */
+  const largest = (sizeByScale: boolean, scale: number) => {
+    const inst = new PopcornInstance(emitterModel(), [parseEffect(miniEffect({ sizeByScale }))], mulberry32(2));
+    const world = at(1000, 0, 0);
+    world[0] = world[5] = world[10] = scale;
+    for (let i = 0; i < 30; i++) inst.step(1 / 30, { frame: i * 33, seqStart: 0, seqEnd: 1000, time: i * 33 }, [IDENTITY], world, EYE);
+    const q = inst.quads(EYE)[0].quads;
+    let most = 0;
+    for (let i = 0; i < q.length; i += 54) most = Math.max(most, Math.hypot(q[i + 9] - q[i], q[i + 10] - q[i + 1], q[i + 11] - q[i + 2]));
+    return most;
+  };
+  const plain = largest(false, 1);
+  assert.ok(plain > 0);
+  // Control: the whole effect follows the placed scale.
+  assert.ok(Math.abs(largest(false, 2) / plain - 2) < 0.02, `plain effect ${largest(false, 2) / plain}x`);
+  // A script that multiplies by Game.Scale sees 1: the effect is already as large as its emitter.
+  assert.ok(Math.abs(largest(true, 1) / plain - 1) < 0.02, `reader at 1: ${largest(true, 1) / plain}x`);
+  assert.ok(Math.abs(largest(true, 2) / plain - 2) < 0.02, `reader at 2: ${largest(true, 2) / plain}x (4 is scaled twice)`);
+});
 
 test("a model's emitter: runs in the animations its guide allows, at its node's pivot, and stops in the others", () => {
   const inst = new PopcornInstance(emitterModel(), [parseEffect(miniEffect())], mulberry32(2));

@@ -3,7 +3,8 @@
 // stand-in (turbulence, shape collisions, spatial layers, meshes). `scene.intersect` asks the scene (scene.ts).
 //
 // The effect lives in PopcornFX's units: 1 is 100 of the game's (an aura's ring has a size of 0.55, gravity is
-// (0, 0, -10)). Positions go into the simulation divided by UNIT and come out multiplied by it.
+// (0, 0, -10)). Positions go into the simulation divided by UNIT and come out multiplied by it (times the emitter's
+// scale: PopcornSim.step).
 
 import type { Mat4, Vec3 } from "../renderer";
 import type { Curve, Layer, PopcornEffect, Renderer, Sampler, Script, Shape } from "./effect";
@@ -205,6 +206,8 @@ export class PopcornSim implements Host {
   private at: number[] = [0, 0, 0];
   private turn: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
   private scale = 1;
+  /** Game units in one of the effect's: UNIT times the emitter's scale (see step). */
+  private unit = UNIT;
   private eye: number[] = [0, 0, 0];
   // What the script being run works on.
   private state!: LayerState;
@@ -252,17 +255,22 @@ export class PopcornSim implements Host {
   /** Drops every particle. */
   clear() { for (const l of this.layers) { l.parts.length = 0; l.queue.length = 0; } }
 
-  /** Advances `dt` seconds. `emitter`: the emitter's matrix to the world (game units); `eye`: the camera. */
+  /** Advances `dt` seconds. `emitter`: the emitter's matrix to the world (game units); `eye`: the camera.
+   *  The whole effect is as large as the emitter's scale (x axis) says: its places, sizes, speeds and gravity. The
+   *  World Editor's HD torch (LOth: its PopcornFX emitter on a node scaled 0.5, scripts that never read the scale)
+   *  shows a flame half as large as the effect's own numbers, and one placed at 1.2 a flame 1.5 times one at 0.8
+   *  (we-drive, 2026-12-02). A script's own use of the scale (xform) is in that already. */
   step(dt: number, emitter: Mat4, eye?: Vec3) {
     if (!(dt >= 0) || !Number.isFinite(dt)) return;
     this.dt = dt;
     this.time += dt;
     this.age += dt;
     const sx = Math.hypot(emitter[0], emitter[1], emitter[2]) || 1, sy = Math.hypot(emitter[4], emitter[5], emitter[6]) || 1, sz = Math.hypot(emitter[8], emitter[9], emitter[10]) || 1;
-    this.at = [emitter[12] / UNIT, emitter[13] / UNIT, emitter[14] / UNIT];
+    const unit = (this.unit = Number.isFinite(sx) && sx > 1e-6 ? UNIT * sx : UNIT);
+    this.at = [emitter[12] / unit, emitter[13] / unit, emitter[14] / unit];
     this.turn = [emitter[0] / sx, emitter[1] / sx, emitter[2] / sx, emitter[4] / sy, emitter[5] / sy, emitter[6] / sy, emitter[8] / sz, emitter[9] / sz, emitter[10] / sz];
-    this.scale = sx;
-    if (eye) this.eye = [eye[0] / UNIT, eye[1] / UNIT, eye[2] / UNIT];
+    this.scale = 1;
+    if (eye) this.eye = [eye[0] / unit, eye[1] / unit, eye[2] / unit];
     this.work = 0;
     for (const state of this.layers) {
       if (!state.evolve && !state.init && !state.queue.length && !state.parts.length) continue;
@@ -583,8 +591,9 @@ export class PopcornSim implements Host {
         const scene = this.scene;
         if (!scene) { this.put(NO_HIT as number[]); break; }
         const R = this.cR, o = this.cArgs[0], v = this.cArgs[1], hit = this.hit;
-        intersectInto(scene, (o >= 0 ? R[o] : 0) * UNIT, (o >= 0 ? R[o + 1] : 0) * UNIT, (o >= 0 ? R[o + 2] : 0) * UNIT, v >= 0 ? R[v] : 0, v >= 0 ? R[v + 1] : 0, v >= 0 ? R[v + 2] : 0, this.arg(2) * UNIT, hit);
-        hit[3] /= UNIT;
+        const u = this.unit;
+        intersectInto(scene, (o >= 0 ? R[o] : 0) * u, (o >= 0 ? R[o + 1] : 0) * u, (o >= 0 ? R[o + 2] : 0) * u, v >= 0 ? R[v] : 0, v >= 0 ? R[v + 1] : 0, v >= 0 ? R[v + 2] : 0, this.arg(2) * u, hit);
+        hit[3] /= u;
         this.put(hit);
         break;
       }
@@ -608,8 +617,8 @@ export class PopcornSim implements Host {
         const key = `${r.texture}|${filter}`;
         let b = batches.get(key);
         if (!b) batches.set(key, (b = { texture: r.texture, filter, quads: [] }));
-        if (r.kind === "ribbon") ribbon(b.quads, state.parts, r, eye);
-        else for (const p of state.parts) billboard(b.quads, p.f, r, eye);
+        if (r.kind === "ribbon") ribbon(b.quads, state.parts, r, eye, this.unit);
+        else for (const p of state.parts) billboard(b.quads, p.f, r, eye, this.unit);
       }
     }
     return [...batches.values()].filter((b) => b.quads.length);
@@ -643,15 +652,16 @@ function setUnit(which: number, x: number, y: number, z: number) {
   if (which === 0) { rx = x * k; ry = y * k; rz = z * k; } else { ux = x * k; uy = y * k; uz = z * k; }
 }
 
-function billboard(out: number[], f: Float64Array, r: Renderer, eye: Vec3) {
+/** `gameUnits`: game units in one of the effect's (PopcornSim.unit). */
+function billboard(out: number[], f: Float64Array, r: Renderer, eye: Vec3, gameUnits: number) {
   if (!shown(f, r)) return;
   if (!colour(f, r)) return;
   const c = COLOUR, c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3];
   const po = r.position * 4;
-  const px = f[po] * UNIT, py = f[po + 1] * UNIT, pz = f[po + 2] * UNIT;
+  const px = f[po] * gameUnits, py = f[po + 1] * gameUnits, pz = f[po + 2] * gameUnits;
   let w = r.size >= 0 ? f[r.size * 4] : 1, h = w;
   if (r.size2 >= 0) { w = f[r.size2 * 4]; h = f[r.size2 * 4 + 1]; }
-  w *= UNIT; h *= UNIT;
+  w *= gameUnits; h *= gameUnits;
   if (!Number.isFinite(px + py + pz) || !Number.isFinite(w) || !Number.isFinite(h) || (w === 0 && h === 0)) return;
   // The unit vector to the eye.
   let ex = eye[0] - px, ey = eye[1] - py, ez = eye[2] - pz;
@@ -669,7 +679,7 @@ function billboard(out: number[], f: Float64Array, r: Renderer, eye: Vec3) {
     ux = ry * nz - rz * ny; uy = rz * nx - rx * nz; uz = rx * ny - ry * nx;
   } else if (r.mode >= 2 && r.mode <= 4) {
     // Along its axis, turned toward the camera; its length is the axis's (plus the size at both ends for 3 and 4).
-    const len = Math.hypot(ax, ay, az) * UNIT;
+    const len = Math.hypot(ax, ay, az) * gameUnits;
     setUnit(1, ax, ay, az);
     setUnit(0, uy * ez - uz * ey, uz * ex - ux * ez, ux * ey - uy * ex);
     h = len / 2 + (r.mode === 2 ? 0 : h);
@@ -703,12 +713,12 @@ function billboard(out: number[], f: Float64Array, r: Renderer, eye: Vec3) {
 }
 
 /** A ribbon through a layer's particles in the order they were made, as wide as their size, facing the camera. */
-function ribbon(out: number[], parts: Particle[], r: Renderer, eye: Vec3) {
+function ribbon(out: number[], parts: Particle[], r: Renderer, eye: Vec3, gameUnits: number) {
   const points: { p: number[]; w: number; c: number[] }[] = [];
   for (const part of [...parts].sort((a, b) => a.serial - b.serial)) {
     const f = part.f, c = shown(f, r) && colour(f, r) ? [...COLOUR] : null;
-    const po = r.position * 4, p = [f[po] * UNIT, f[po + 1] * UNIT, f[po + 2] * UNIT];
-    const w = (r.size >= 0 ? f[r.size * 4] : 1) * UNIT;
+    const po = r.position * 4, p = [f[po] * gameUnits, f[po + 1] * gameUnits, f[po + 2] * gameUnits];
+    const w = (r.size >= 0 ? f[r.size * 4] : 1) * gameUnits;
     if (c && p.every(Number.isFinite) && Number.isFinite(w)) points.push({ p, w, c });
   }
   const n = points.length;

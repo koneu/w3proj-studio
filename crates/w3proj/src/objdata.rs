@@ -69,7 +69,8 @@ impl<'de> Deserialize<'de> for Id {
         if b.len() == 4 {
             return Ok(Id(b.try_into().unwrap()));
         }
-        if b.len() == 10 && s.starts_with("0x") {
+        // ASCII only: the slices below cut by bytes, and a byte inside a character can't be cut at.
+        if b.len() == 10 && s.starts_with("0x") && s.is_ascii() {
             let mut out = [0u8; 4];
             for (i, o) in out.iter_mut().enumerate() {
                 *o = u8::from_str_radix(&s[2 + i * 2..4 + i * 2], 16)
@@ -410,6 +411,18 @@ pub fn from_json(json: &[u8], opt_ints: bool) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An id written as hex is cut two characters at a time by byte position: ten bytes that aren't ASCII (an `é` is
+    /// two) are refused, not cut inside a character. The control: the ASCII form and four plain characters read.
+    #[test]
+    fn hex_ids_that_are_not_ascii_are_refused() {
+        let id = |json: &str| serde_json::from_str::<Id>(json);
+        assert_eq!(id("\"0x68303030\"").unwrap(), Id(*b"h000"));
+        assert_eq!(id("\"h000\"").unwrap(), Id(*b"h000"));
+        let not_ascii = serde_json::to_string("0x1\u{e9}23456").unwrap();
+        assert_eq!(not_ascii.len(), 12);
+        assert!(id(&not_ascii).is_err());
+    }
 
     fn sample(version: u32, opt: bool) -> Vec<u8> {
         let mut b = Vec::new();

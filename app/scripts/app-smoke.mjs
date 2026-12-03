@@ -3923,10 +3923,14 @@ async function techtreeRandomLevels(page, found) {
     try {
       await page.evaluate(`new Promise((r) => { const t = setTimeout(r, 1000); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(); })); })`);
       const m = await page.evaluate(`(() => { const row = document.querySelector(${lit(`${cell(0)} .techtree-object`)}), l = row.querySelector(".techtree-name");
-        let p = row.parentElement; while (p && !/(auto|scroll|hidden)/.test(getComputedStyle(p).overflowX)) p = p.parentElement;
+        // The group's own box scrolls sideways when its cells are wider than the pane (boxOverflow); the label is judged against the pane.
+        const box = row.closest(".techtree-table");
+        let p = box.parentElement; while (p && !/(auto|scroll|hidden)/.test(getComputedStyle(p).overflowX)) p = p.parentElement;
         const lr = l.getBoundingClientRect(), pr = (p ?? document.documentElement).getBoundingClientRect();
-        return { right: lr.right, paneRight: pr.right, cut: l.scrollWidth > l.clientWidth, title: l.title, text: l.textContent, w: lr.width }; })()`);
-      if (m.w < 1 || (m.right > m.paneRight + 0.5 && !(m.cut && m.title === m.text))) fail(`at 900 px the random row's name label ends at ${m.right}, past its pane's ${m.paneRight}, and is not cut with a tooltip: ${lit(m)}`);
+        return { right: lr.right, paneRight: pr.right, cut: l.scrollWidth > l.clientWidth, title: l.title, text: l.textContent, w: lr.width,
+          boxOverflow: box.scrollWidth > box.clientWidth + 1 ? getComputedStyle(box).overflowX : "fits" }; })()`);
+      if (m.boxOverflow !== "fits" && !/^(auto|scroll)$/.test(m.boxOverflow)) fail(`at 900 px the random group's cells run past its box, which doesn't scroll (overflow-x ${m.boxOverflow}): the Random… row is cut off`);
+      if (m.w < 1 || (m.boxOverflow === "fits" && m.right > m.paneRight + 0.5 && !(m.cut && m.title === m.text))) fail(`at 900 px the random row's name label ends at ${m.right}, past its pane's ${m.paneRight}, and is not cut with a tooltip: ${lit(m)}`);
     } finally { await page.evaluate(`document.getElementById("app").style.width = ""`); }
     if (!(await dirty())) fail("choosing a random object didn't mark Map Properties changed");
 
@@ -10750,7 +10754,8 @@ async function unreadableChapter(page, found) {
  *  1. Its terrain editor opens read-only and says why up front: a line where the tool tabs would be, naming war3map.w3i.
  *  2. The tools that edit refuse with that message (objects, tileset, ground), and nothing is written; a save neither.
  *  3. A tool that only reads works (terrain_info).
- *  4. Control: the same chapter inside a campaign project opens editable (its tool tabs, no such line).
+ *  4. The same chapter inside a campaign project is no way round it: its terrain opens in its own project
+ *     (chapterterrain.ts; inside the campaign it would read and write the campaign's files).
  *  Skipped without the .w3n (W3PROJ_CORPUS, else smoketest_maps of the main checkout). */
 async function truncatedChapter(page, found) {
   const fail = (what) => found.push(`truncated chapter: ${what}`);
@@ -10799,7 +10804,7 @@ async function truncatedChapter(page, found) {
     const after = snapshot(map);
     const moved = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
     if (moved.length) fail(`the read-only chapter's files changed: ${moved.join(", ")}`);
-    // ---- 4. Control: inside its campaign the chapter edits as before ----
+    // ---- 4. Inside its campaign the chapter's terrain isn't a way round the lock: it opens in its own project ----
     await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.close(); })()`);
     const camp = join(dir, "camp");
     cpSync(project, join(camp, "maps", "Chapter 3.w3x"), { recursive: true });
@@ -10810,12 +10815,79 @@ async function truncatedChapter(page, found) {
     await until("the campaign", () => page.evaluate(`w3.workspace.project()?.root === ${lit(camp)}`), 20000);
     await page.evaluate(`w3.workspace.filesReady().then(() => null, () => null)`);
     await page.evaluate(`w3.editors.open(${lit(`maps/Chapter 3.w3x/${TXT}`)}, "w3.terrainViewer")`);
-    await drawn("the chapter's terrain editor in its campaign");
-    await until("its tool tabs", () => page.evaluate(`!!${pane(".terrain-tab")}`), 30000).catch(() => fail("the chapter inside its campaign has no tool tabs"));
-    const campNote = await page.evaluate(`${pane(".terrain-locked")}?.textContent ?? null`);
-    if (campNote) fail(`the chapter inside its campaign is read-only: ${campNote}`);
+    const campNote = await until("the chapter's view in its campaign", () => page.evaluate(`${pane(".terrain-nested")}?.textContent ?? null`), 30000).catch(() => null);
+    if (!campNote || !/Chapter 3\.w3x/.test(campNote)) fail("the chapter's terrain inside its campaign doesn't say it opens in its own project (chapterterrain.ts)");
+    if (await page.evaluate(`!!${pane(".terrain-tab")}`)) fail("the chapter's terrain inside its campaign has the tool tabs of an editor");
   } finally {
     await page.evaluate(`(() => { const k = window.__tcKept; if (k) w3.window.confirm = k.confirm; delete window.__tcKept; })()`).catch(() => {});
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.close(); })()`).catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** A chapter's terrain opened from its campaign project (a campaign made here: the mini map as maps/Chapter 1.w3x):
+ *  1. It doesn't open as a terrain editor of the campaign, which reads the campaign's map/ (no doodads, no units) and
+ *     whose save wrote the campaign's war3map.wpm, .shd and war3mapMap.blp: the view says why and offers the chapter's
+ *     project; nothing of the campaign changes, a save neither.
+ *  2. Its button opens the chapter's project with its terrain: the doodads and units of the chapter's files are there.
+ *  3. An edit saved there lands in the chapter's terrain files; the campaign's map/ stays as it was. */
+async function chapterTerrainInCampaign(page, found) {
+  const fail = (what) => found.push(`chapter terrain in campaign: ${what}`);
+  const dir = join(work, "chapter-terrain-campaign");
+  rmSync(dir, { recursive: true, force: true });
+  const camp = join(dir, "camp"), chapter = join(camp, "maps", "Chapter 1.w3x");
+  cpSync(FIXTURE, chapter, { recursive: true });
+  writeFileSync(join(camp, "w3proj.toml"), readFileSync(join(FIXTURE, "w3proj.toml"), "utf8"));
+  mkdirSync(join(camp, "map"), { recursive: true });
+  writeFileSync(join(camp, "map", "war3campaign.w3f.json"), "{}");
+  // Control: the chapter has objects to show.
+  const want = {
+    doodads: JSON.parse(readFileSync(join(FIXTURE, "map", "war3map.doo.json"), "utf8")).doodads.length,
+    units: JSON.parse(readFileSync(join(FIXTURE, "map", "war3mapUnits.doo.json"), "utf8")).units.length,
+  };
+  if (!want.doodads || !want.units) return fail(`the mini map has no doodads or units to show: ${lit(want)}`);
+  const pane = (sel) => `document.querySelector(".editor-pane:not([hidden]) ${sel}")`;
+  await page.evaluate(`(() => { window.__ctKept = { confirm: w3.window.confirm }; w3.window.confirm = async () => true; })()`);
+  try {
+    // ---- 1. Inside the campaign: said why, nothing written ----
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(camp)}); })()`);
+    await until("the campaign", () => page.evaluate(`w3.workspace.project()?.root === ${lit(camp)}`), 20000);
+    await page.evaluate(`w3.workspace.filesReady().then(() => null, () => null)`);
+    await settled(page);
+    const campBefore = snapshot(join(camp, "map"));
+    await page.evaluate(`w3.editors.open("maps/Chapter 1.w3x/map/war3map.w3e.txt", "w3.terrainViewer")`);
+    const said = await until("the chapter's view in the campaign", () => page.evaluate(`${pane(".terrain-nested")}?.textContent ?? (${pane(".model-stage canvas")} ? "(a terrain editor)" : null)`), 60000)
+      .catch(() => null);
+    if (!said || !/Chapter 1\.w3x/.test(said) || !/project of its own/.test(said)) fail(`the chapter's terrain in its campaign doesn't say it opens in its own project: ${lit(said)}`);
+    if (await page.evaluate(`!!${pane(".model-stage canvas")}`)) fail("the chapter's terrain opened as a terrain editor of the campaign");
+    await page.evaluate(`w3.editors.saveAll()`);
+    await settled(page);
+    const campMid = snapshot(join(camp, "map"));
+    const movedMid = [...new Set([...campBefore.keys(), ...campMid.keys()])].filter((k) => campBefore.get(k) !== campMid.get(k));
+    if (movedMid.length) fail(`the campaign's map/ changed: ${movedMid.join(", ")}`);
+    // ---- 2. Its button: the chapter's project, with its doodads and units ----
+    await page.evaluate(`${pane(".terrain-nested-open")}?.click()`);
+    await until("the chapter's project", () => page.evaluate(`w3.workspace.project()?.root === ${lit(chapter)}`), 30000)
+      .catch(() => fail("the button didn't open the chapter's project"));
+    await until("the chapter's terrain editor", () => page.evaluate(`!!${pane(".model-stage canvas")}`), 60000)
+      .catch(() => fail("the chapter's project opened without its terrain"));
+    await settled(page);
+    const got = await page.evaluate(`(async () => { const o = (await w3.services.get("w3.terrain")).placedObjects(); return o && { doodads: o.doodads?.length ?? 0, units: o.units?.length ?? 0 }; })()`);
+    if (!got || got.doodads !== want.doodads || got.units !== want.units) fail(`the chapter's terrain shows ${lit(got)}, its files hold ${lit(want)}`);
+    // ---- 3. An edit saved there: the chapter's files, not the campaign's ----
+    const chapterBefore = snapshot(join(chapter, "map"));
+    const tool = mcpTool(page);
+    await tool("sculpt_terrain", { mode: "raise", amount: 96, left: -512, bottom: -512, right: 512, top: 512 }).catch((e) => fail(`the edit: ${e.message ?? e}`));
+    await page.evaluate(`w3.editors.saveAll()`);
+    await settled(page);
+    const chapterAfter = snapshot(join(chapter, "map"));
+    const terrainMoved = [...new Set([...chapterBefore.keys(), ...chapterAfter.keys()])].filter((k) => /^terrain\/.*terrain\.txt$|^war3map\.w3e/i.test(k) && chapterBefore.get(k) !== chapterAfter.get(k));
+    if (!terrainMoved.length) fail("the saved edit isn't in the chapter's terrain files");
+    const campAfter = snapshot(join(camp, "map"));
+    const moved = [...new Set([...campBefore.keys(), ...campAfter.keys()])].filter((k) => campBefore.get(k) !== campAfter.get(k));
+    if (moved.length) fail(`saving the chapter changed the campaign's map/: ${moved.join(", ")}`);
+  } finally {
+    await page.evaluate(`(() => { const k = window.__ctKept; if (k) w3.window.confirm = k.confirm; delete window.__ctKept; })()`).catch(() => {});
     await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.close(); })()`).catch(() => {});
     rmSync(dir, { recursive: true, force: true });
   }
@@ -20770,6 +20842,18 @@ async function aiDocTools(page, found) {
     // Imports: a file from disk lands in the import folder and the list; removed with its file.
     const src = join(work, "ai-tools-import.txt");
     writeFileSync(src, "imported by a tool\n");
+    // Any file of this computer can be named: the user is asked first, the question naming it; a no copies nothing.
+    await page.evaluate(`(() => { window.__importAsked = []; window.__importAnswer = false; window.__importConfirm = w3.window.confirm; w3.window.confirm = async (m) => { window.__importAsked.push(m); return window.__importAnswer; }; })()`);
+    try {
+      const said = await refused("import_file", { source: src });
+      const asked = await page.evaluate(`window.__importAsked`);
+      if (!said || !/said no/.test(said) || asked.length !== 1 || !asked[0].includes(src)) fail(`import_file without the user's yes: ${lit(said)}, asked ${lit(asked)}`);
+      if (existsSync(join(k.root, "map", "war3mapImported", "ai-tools-import.txt"))) fail("import_file copied the file the user said no to");
+      await page.evaluate(`window.__importAnswer = true`);
+    } catch (e) {
+      await page.evaluate(`(() => { w3.window.confirm = window.__importConfirm; })()`).catch(() => {});
+      throw e;
+    }
     const imported = json(await k.tool("import_file", { source: src }));
     await settled(page);
     const list = () => k.read("war3map.imp.json").files.map((f) => f.path);
@@ -20782,6 +20866,7 @@ async function aiDocTools(page, found) {
     await k.tool("remove_import", { path: imported.imported, deleteFile: true });
     await settled(page);
     if (list().length || existsSync(join(k.root, "map", "war3mapImported", "ai-tools-import.txt"))) fail("remove_import with deleteFile left the entry or the file");
+    await page.evaluate(`(() => { w3.window.confirm = window.__importConfirm; })()`);
 
     // An AI file: made, shown by the AI Editor opened on it, changed under it, undone.
     const made = json(await k.tool("set_ai", { file: "map/Smoke.wai", create: true, name: "Smoke Rush", initialDelay: 90 }));
@@ -23588,6 +23673,7 @@ async function run() {
         campaignStrings,
         campTint,
         chapterObjects,
+        chapterTerrainInCampaign,
         checkpointsView,
         classicRefusal,
         cliCheck,
@@ -24017,6 +24103,7 @@ const CHECKS = [
   [extensionsLive, "extensions live"],
   [unreadableChapter, "unreadable chapter"],
   [truncatedChapter, "truncated chapter"],
+  [chapterTerrainInCampaign, "chapter terrain in campaign"],
   [pathingImport, "pathing import"],
   [pathingSquare, "pathing square"],
   [configSafety, "config safety"],

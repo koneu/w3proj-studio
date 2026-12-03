@@ -5,7 +5,7 @@
 // backend (git_status, git_show, git_size; tool_run for init/add/commit).
 
 import { goToNextChunk, goToPreviousChunk, MergeView, getChunks } from "@codemirror/merge";
-import { addPage, isMergeLine, revertArgs, takeVersionArgs, BRANCH_FORMAT, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, noFilter, notFullyMerged, PAGE, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Branch, type Side, type Change, type Commit, type CommitFile } from "./git";
+import { addPage, addRemoteArgs, isMergeLine, mergeArgs, pushArgs, revertArgs, switchArgs,takeVersionArgs, BRANCH_FORMAT, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, noFilter, notFullyMerged, PAGE, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Branch, type Side, type Change, type Commit, type CommitFile } from "./git";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { OBJECTS_SERVICE, type ObjectsService } from "../../extensions/services";
 import { isFullPath } from "../../lib/paths";
@@ -235,7 +235,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!pick) return;
     if (pick.value) {
       if (branches.find((b) => b.name === pick.value)?.current) return;
-      await withClosedEditors(async () => { await git("switch", pick.value!); });
+      await withClosedEditors(async () => { await git(...switchArgs(pick.value!)); });
       return;
     }
     const name = (await w3.window.inputBox({ prompt: "New branch (from the current commit)" }))?.trim();
@@ -278,7 +278,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const mergeRef = (ref: string) => withClosedEditors(async () => {
     const before = await headNow();
     try {
-      await git("merge", "--no-edit", ref);
+      await git(...mergeArgs(ref));
       void w3.window.showInfo(`Merged ${ref}.`);
       // The files are as merged now: the check reads them from disk.
       await checkTriggersAfter(before);
@@ -293,7 +293,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const addRemote = async () => {
     const url = (await w3.window.inputBox({ prompt: "Remote address (URL or path)", placeholder: "https://github.com/you/your-map.git" }))?.trim();
     if (!url) return;
-    await git("remote", "add", "origin", url);
+    await git(...addRemoteArgs(url));
     await refresh();
     void w3.window.showInfo(`Remote origin: ${url}`);
   };
@@ -303,7 +303,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!current) throw new Error("There's nothing to push yet: make a first commit.");
     if (!remotes.length) throw new Error("This repository has no remote: use Add Remote.");
     const remote = remotes.includes("origin") ? "origin" : remotes[0];
-    await w3.window.withProgress(`Pushing ${current.name}`, () => (current.upstream ? git("push") : git("push", "-u", remote, current.name))).catch((e) => {
+    await w3.window.withProgress(`Pushing ${current.name}`, () => (current.upstream ? git("push") : git(...pushArgs(remote, current.name)))).catch((e) => {
       throw /rejected|fetch first|non-fast-forward/.test(String(e)) ? new Error(`${remote} has commits this branch doesn't have: Pull first, then Push.`) : e;
     });
     await refresh();

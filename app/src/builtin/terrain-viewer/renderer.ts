@@ -2319,7 +2319,7 @@ export class TerrainRenderer {
       }
       pop.step(dt, b.gpu.poseClock, b.gpu.nodeWorld, inst.world, eye);
       const batches = pop.quads(eye);
-      if (batches.length) sprites.push({ batches, textures: source.textures });
+      if (batches.length) sprites.push({ batches, textures: source.textures, linear: this.tone === 2 });
       this.popcornDrawn.instances++;
       for (const q of batches) this.popcornDrawn.quads += q.quads.length / 54;
     }

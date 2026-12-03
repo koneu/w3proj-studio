@@ -305,7 +305,13 @@ impl Definition {
         let fields = raw
             .fields
             .into_iter()
-            .map(|f| compile_node(f, &raw.name))
+            .map(|f| {
+                // The decoded file is an object of these names, as a struct's.
+                if f.name.is_none() {
+                    return Err(Error::Format(format!("format {:?}: top-level fields need a name", raw.name)));
+                }
+                compile_node(f, &raw.name)
+            })
             .collect::<Result<Vec<_>>>()?;
         Ok(Definition {
             name: raw.name,
@@ -431,6 +437,35 @@ mod tests {
     fn builtins_parse() {
         let defs = load_definitions(&[]).unwrap();
         assert!(defs.iter().any(|d| d.name == "w3i" && d.matches("war3map.w3i")));
+    }
+
+    /// A top-level field without a name has nowhere to go in the decoded object: such a definition (an override in a
+    /// project, say) is refused when it's read, not left to panic at the first decode or encode. The control: the same
+    /// definition with the name decodes.
+    #[test]
+    fn unnamed_top_level_fields_are_refused() {
+        let def = |field: &str| Definition::parse(&format!(r#"{{ "name": "t", "files": ["t.bin"], "jsonFormat": "t/1", "fields": [ {field} ] }}"#), Source::Builtin);
+        let named = def(r#"{ "name": "n", "type": "u32" }"#).unwrap();
+        assert_eq!(decode(&named, &7u32.to_le_bytes()).unwrap().value["n"], 7);
+        let Err(e) = def(r#"{ "type": "u32" }"#) else { panic!("an unnamed top-level field was taken") };
+        assert!(e.to_string().contains("top-level fields need a name"), "{e}");
+    }
+
+    /// Hex bytes are cut two characters at a time by byte position: text of the right length in bytes but not ASCII
+    /// (an `é` is two bytes) is refused, not cut inside a character. The control: the ASCII text encodes.
+    #[test]
+    fn hex_bytes_that_are_not_ascii_are_refused() {
+        let def = Definition::parse(
+            r#"{ "name": "t", "files": ["t.bin"], "jsonFormat": "t/1", "fields": [ { "name": "b", "type": "bytes", "size": 4 } ] }"#,
+            Source::Builtin,
+        )
+        .unwrap();
+        assert_eq!(encode(&def, &serde_json::json!({ "format": "t/1", "b": "0a0b0c0d" })).unwrap(), [10, 11, 12, 13]);
+        for text in ["0\u{e9}b0c0d", "0a0b0c\u{e9}"] {
+            assert_eq!(text.len(), 8);
+            let v = serde_json::json!({ "format": "t/1", "b": text });
+            assert!(encode(&def, &v).is_err(), "{text}");
+        }
     }
 
     /// Items that read no bytes (empty structs) can't be held to the bytes left, but a count from the file is still

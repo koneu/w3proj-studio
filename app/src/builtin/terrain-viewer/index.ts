@@ -117,6 +117,8 @@ import { ViewLight } from "./viewlight";
 import { ViewWeather } from "./viewweather";
 import { registerMcpTools, wholeMap } from "./mcptools";
 import { PARTIAL_PALETTE, projectTerrain, type OpenedEditor, type RebuildFrom } from "./editorshare";
+import { nestedTerrainProject, nestedTerrainText } from "./chapterterrain";
+import { joinPath } from "../../lib/paths";
 import { isShadowFile, objectFileEffects, outsideChangeRoute, terrainChangeOf, viewFileEffects } from "./reload";
 
 /** Failures already shown, by message: one cause that fails many small reads is said once. */
@@ -778,6 +780,32 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // A map resize makes the editor again inside its tab (inplace.ts): the tab and its instance stay.
     w3.editors.registerProvider("w3.terrainViewer", inPlaceProvider(inPlace, {
       async resolve(el, doc) {
+        // Another project's terrain (a chapter's inside its campaign project) opens in that project (chapterterrain.ts).
+        const nested = nestedTerrainProject(doc.path);
+        const root0 = w3.workspace.project()?.root;
+        if (nested && root0) {
+          let isProject: boolean;
+          try {
+            isProject = await w3.workspace.exists(`${nested}/w3proj.toml`);
+          } catch (e) {
+            el.append(errorView(`Can't tell whether ${nested} is a project of its own: ${errorText(e)}`));
+            return {};
+          }
+          // Another project opened meanwhile: this tab closes with the old one.
+          if (w3.workspace.project()?.root !== root0) return {};
+          if (isProject) {
+            const dir = joinPath(root0, nested);
+            const name = nested.slice(nested.lastIndexOf("/") + 1);
+            const open = async () => {
+              // Opening the project asks about unsaved changes; its terrain only once it is the open one.
+              await w3.commands.execute("w3.project.open", dir);
+              if (w3.workspace.project()?.root === dir) await w3.commands.execute("w3.terrain.open");
+            };
+            el.append(h("div.view-empty.terrain-nested", {}, nestedTerrainText(nested), " ",
+              h("button.terrain-nested-open", { onclick: () => { open().catch((e) => w3.window.showError(errorText(e))); } }, `Open ${name}`)));
+            return {};
+          }
+        }
         let terrain: Terrain;
         /** The terrain as last saved: the baseline for updating shadows. */
         let savedW3e: Uint8Array;
@@ -791,7 +819,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** Why the project's own terrain opens read-only: its map info (war3map.w3i) is there but can't be read, as the
          *  cut-off version-25 files of three Chosen Ones chapters opened as projects of their own. Saving objects, start
          *  locations or the tileset writes that file, so nothing is edited, rather than an edit refused at its save. A
-         *  chapter inside its campaign project isn't the project's own terrain and edits as before. Null: editable. */
+         *  chapter's terrain inside its campaign project opens in its own project (above). Null: editable. */
         const lockedText = doc.readOnly ? null : await terrainInfoLock(w3, doc.path, projectTerrain(w3));
         /** A partial load of a split project (Open Subterrains…, lib/terrain/openset.ts): the backend gave the closed
          *  subterrains' corners as the default corner and left their objects out; they aren't drawn, the halo around the

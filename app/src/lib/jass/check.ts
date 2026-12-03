@@ -163,12 +163,17 @@ class Checker {
     if (from === "?" || to === "?" || from === to) return true;
     if (from === "integer" && to === "real") return true;
     if (from === "null") return to === "string" || to === "code" || this.isHandle(to);
-    for (let t: string | undefined = from; t; t = this.typeParent(t)) if (t === to) return true;
-    return false;
+    return this.ancestors(from).includes(to);
   }
   private isHandle(t: string): boolean {
-    for (let x: string | undefined = t; x; x = this.typeParent(x)) if (x === "handle") return true;
-    return false;
+    return this.ancestors(t).includes("handle");
+  }
+  /** `t` and the types it extends, nearest first. Stops where the chain comes back to a type it passed: a script
+   *  can't declare such a loop (topLevel refuses it), but an environment made of several scripts still can. */
+  private ancestors(t: string): string[] {
+    const out: string[] = [];
+    for (let x: string | undefined = t; x !== undefined && x !== "" && !out.includes(x); x = this.typeParent(x)) out.push(x);
+    return out;
   }
 
   run() {
@@ -196,6 +201,12 @@ class Checker {
       const name = this.ident("a type name");
       this.expect("extends");
       const parent = this.ident("the parent type");
+      if (this.ancestors(parent.text).includes(name.text)) {
+        // Left undeclared: every check of a value's type walks up the parents, and a loop never ends.
+        this.err(parent.from, parent.to, `Type ${name.text} can't extend ${parent.text}: ${parent.text} already extends ${name.text}`);
+        this.endLine();
+        return;
+      }
       if (!this.isType(parent.text)) this.err(parent.from, parent.to, `Unknown type ${parent.text}`);
       this.declared.types.set(name.text, parent.text);
       this.decls.push({ name: name.text, kind: "type", detail: `type ${name.text} extends ${parent.text}`, from: name.from, to: name.to });

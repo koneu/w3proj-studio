@@ -39,7 +39,7 @@ pub fn hook_block(prefix: &str, w3proj: &str) -> String {
     let slash = |s: &str| s.replace('\\', "/");
     let prefix = slash(prefix);
     let prefix = if prefix.is_empty() || prefix.ends_with('/') { prefix } else { format!("{prefix}/") };
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let quote = sh_quote;
     format!(
         "{BEGIN}\n\
          {MARK}\n\
@@ -49,31 +49,38 @@ pub fn hook_block(prefix: &str, w3proj: &str) -> String {
          # (or delete this block) to stop it; the rest of this file isn't part of it.\n\
          (\n\
          project={project}\n\
-         w3proj=\"${{W3PROJ_BIN:-{program}}}\"\n\
+         default_w3proj={program}\n\
+         w3proj=\"${{W3PROJ_BIN:-$default_w3proj}}\"\n\
          top=$(git rev-parse --show-toplevel) || exit 0\n\
          # What both sides changed since they parted: the merged branch (HEAD's second parent; a fast-forward: HEAD).\n\
          theirs=$(git rev-parse -q --verify HEAD^2 2>/dev/null || git rev-parse HEAD)\n\
          base=$(git merge-base ORIG_HEAD \"$theirs\" 2>/dev/null) || exit 0\n\
          # The trigger tree: disjoint files merge without a conflict into ids or variables held twice.\n\
-         triggers=$(git diff --name-only \"$base\" HEAD -- \"$top/${{project}}map/triggers\" 2>/dev/null) || triggers=\n\
+         triggers=$(git --literal-pathspecs diff --name-only \"$base\" HEAD -- \"$top/${{project}}map/triggers\" 2>/dev/null) || triggers=\n\
          if [ -n \"$triggers\" ]; then\n\
          echo \"w3proj: the merged branches changed the trigger tree of ${{project:-.}}; checking it\"\n\
          \"$w3proj\" triggers \"$top/${{project}}.\" --check || echo \"w3proj: the merge left trigger tree issues (above): W3Proj Studio's Problems view lists them with their fixes (or: w3proj triggers --check --fix all)\"\n\
          fi\n\
-         changed=$(git diff --name-only \"$base\" HEAD -- \"$top/${{project}}map/terrain\" 2>/dev/null) || exit 0\n\
+         changed=$(git --literal-pathspecs diff --name-only \"$base\" HEAD -- \"$top/${{project}}map/terrain\" 2>/dev/null) || exit 0\n\
          [ -n \"$changed\" ] || exit 0\n\
          # Which subterrain folders the two sides changed; terrain.json counts as all of them.\n\
-         count=$(printf '%s\\n' \"$changed\" | sed -n \"s#^${{project}}map/terrain/\\([^/]*\\)/.*#\\1#p\" | sort -u | wc -l)\n\
+         # The project's folder is taken as it is written, not as a pattern (a folder name may hold # [ . or *).\n\
+         count=$(printf '%s\\n' \"$changed\" | while IFS= read -r f; do rest=${{f#\"$project\"map/terrain/}}; [ \"$rest\" != \"$f\" ] || continue; case $rest in */*) printf '%s\\n' \"${{rest%%/*}}\";; esac; done | sort -u | wc -l)\n\
          count=$((count))\n\
-         if [ \"$count\" -lt 2 ] && ! printf '%s\\n' \"$changed\" | grep -q \"^${{project}}map/terrain/terrain.json$\"; then exit 0; fi\n\
+         if [ \"$count\" -lt 2 ] && ! printf '%s\\n' \"$changed\" | grep -qxF \"${{project}}map/terrain/terrain.json\"; then exit 0; fi\n\
          echo \"w3proj: the merged branches changed $count subterrain(s) of ${{project:-.}}; checking the seams\"\n\
          \"$w3proj\" terrain seams \"$top/${{project}}.\" || echo \"w3proj: the merge left terrain seam issues (above): fix them before packing (w3proj pack refuses errors)\"\n\
          exit 0\n\
          ) || :\n\
          {END}\n",
         project = quote(&prefix),
-        program = slash(w3proj),
+        program = quote(&slash(w3proj)),
     )
+}
+
+/// `s` as one word of sh, nothing in it expanded: in single quotes, a `'` in it closed, escaped and opened again.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// What `run` did. `action`: "installed", "updated", "removed", "none" (remove: there was no hook), "foreign" (a
@@ -235,8 +242,9 @@ pub fn run(project: &Path, remove: bool, program: &str) -> Result<Outcome, Strin
             return Ok(out(
                 "foreign",
                 format!(
-                    "{shown} is there and {why}: it is left as it is. To check the seams after merges, add this line to it:\n  \"{}\" terrain seams \"$(git rev-parse --show-toplevel)/{prefix}.\"",
-                    program.replace('\\', "/")
+                    "{shown} is there and {why}: it is left as it is. To check the seams after merges, add this line to it:\n  {} terrain seams \"$(git rev-parse --show-toplevel)\"/{}",
+                    sh_quote(&program.replace('\\', "/")),
+                    sh_quote(&format!("{}.", prefix.replace('\\', "/")))
                 ),
             ))
         }
@@ -260,10 +268,10 @@ mod tests {
     fn the_hook_text_takes_windows_and_linux_paths() {
         let win = hook_text("maps\\My Map\\", "C:\\Program Files\\W3Proj\\w3proj.exe");
         assert!(win.contains("project='maps/My Map/'"), "{win}");
-        assert!(win.contains("${W3PROJ_BIN:-C:/Program Files/W3Proj/w3proj.exe}"), "{win}");
+        assert!(win.contains("default_w3proj='C:/Program Files/W3Proj/w3proj.exe'\nw3proj=\"${W3PROJ_BIN:-$default_w3proj}\""), "{win}");
         assert!(!win.contains("C:\\") && !win.contains("maps\\"), "{win}");
         let linux = hook_text("maps/one", "/home/me/.cargo/bin/w3proj");
-        assert!(linux.contains("project='maps/one/'") && linux.contains("${W3PROJ_BIN:-/home/me/.cargo/bin/w3proj}"), "{linux}");
+        assert!(linux.contains("project='maps/one/'") && linux.contains("default_w3proj='/home/me/.cargo/bin/w3proj'"), "{linux}");
         assert!(hook_text("", "w3proj").contains("project=''"));
         assert!(hook_text("it's/", "w3proj").contains("project='it'\\''s/'"));
         assert!(linux.starts_with("#!/bin/sh\n") && linux.lines().any(|l| l == MARK));
@@ -290,5 +298,75 @@ mod tests {
         let text = format!("#!/bin/sh\n{block}git lfs post-merge \"$@\"\n");
         assert_eq!(classify(&text), Found::Block(10, 10 + block.len()));
         assert!(matches!(classify(&format!("#!/bin/sh\n{BEGIN}\necho cut\n")), Found::Other(w) if w.contains("not its end")));
+    }
+
+    /// The hook, run by git after a real merge, takes the program's path and the project's folder as written: a `$(…)`
+    /// in the program's path runs nothing, and a folder named with `#`, `[`, `.` and `*` still has its two changed
+    /// subterrains counted (a pattern made of the name would break or match other folders).
+    #[cfg(unix)]
+    #[test]
+    fn the_hook_runs_nothing_from_its_paths_and_counts_subterrains_of_any_folder_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("w3proj-mergehook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        let prefix = "m#[x].y*/";
+        let terrain = repo.join(prefix).join("map").join("terrain");
+        for sub in ["a", "b"] {
+            std::fs::create_dir_all(terrain.join(sub)).unwrap();
+            std::fs::write(terrain.join(sub).join("t.txt"), "0\n").unwrap();
+        }
+        // A look-alike folder, which the folder's name taken as a glob (git's pathspecs) or a pattern matches.
+        let alike = repo.join("m#x.yQ").join("map");
+        std::fs::create_dir_all(alike.join("terrain").join("c")).unwrap();
+        std::fs::create_dir_all(alike.join("triggers")).unwrap();
+        std::fs::write(alike.join("terrain").join("c").join("t.txt"), "0\n").unwrap();
+        std::fs::write(alike.join("triggers").join("t.j"), "0\n").unwrap();
+        let bin = dir.join("bin$(touch pwned)`touch pwned2`");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = dir.join("ran.log");
+        let program = bin.join("w3proj");
+        std::fs::write(&program, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = |args: &[&str]| {
+            let o = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&repo)
+                .env_remove("W3PROJ_BIN")
+                .output()
+                .expect("git runs");
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let hook = repo.join(".git").join("hooks").join("post-merge");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, hook_text(prefix, &program.to_string_lossy())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&["checkout", "-q", "-b", "other"]);
+        std::fs::write(terrain.join("b").join("t.txt"), "1\n").unwrap();
+        git(&["commit", "-q", "-am", "b"]);
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(terrain.join("a").join("t.txt"), "1\n").unwrap();
+        git(&["commit", "-q", "-am", "a"]);
+        let said = git(&["merge", "--no-edit", "-q", "other"]);
+        assert!(!repo.join("pwned").exists() && !repo.join("pwned2").exists(), "the program's path ran a command: {said}");
+        assert!(said.contains("changed 2 subterrain(s) of m#[x].y*/"), "{said}");
+        let ran = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(ran.trim(), format!("terrain seams {}.", repo.join(prefix).display()), "{said}");
+        // The look-alike folder's change alone, merged: one subterrain of this project's, none: silent.
+        git(&["checkout", "-q", "-b", "alike"]);
+        std::fs::write(alike.join("terrain").join("c").join("t.txt"), "1\n").unwrap();
+        std::fs::write(alike.join("triggers").join("t.j"), "1\n").unwrap();
+        git(&["commit", "-q", "-am", "c"]);
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(terrain.join("a").join("t.txt"), "2\n").unwrap();
+        git(&["commit", "-q", "-am", "a2"]);
+        let said = git(&["merge", "--no-edit", "-q", "alike"]);
+        assert!(!said.contains("w3proj:"), "{said}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

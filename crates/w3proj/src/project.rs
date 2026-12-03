@@ -790,6 +790,37 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(crate::atomic::write(path, bytes)?)
 }
 
+/// Refuses a project holding a symbolic link (a junction on Windows) that leads outside the project or nowhere: a pack
+/// would read what it points at into the map, and an unpack or sync would write through it (`crate::atomic` writes
+/// through links, and a link to nothing yet makes its target). A project cloned from elsewhere can hold such links.
+/// Links that stay inside the project are left alone; `.git` isn't looked into. A project that isn't there yet holds
+/// nothing.
+pub(crate) fn refuse_outside_links(project: &Path) -> Result<()> {
+    let root = match fs::canonicalize(project) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::Project(format!("{} can't be checked: {e}", project.display()))),
+    };
+    let mut stack = vec![project.to_path_buf()];
+    let unchecked = |at: &Path, e: std::io::Error| Error::Project(format!("{} can't be checked for links out of the project: {e}", at.display()));
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| unchecked(&dir, e))? {
+            let entry = entry.map_err(|e| unchecked(&dir, e))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| unchecked(&path, e))?;
+            if kind.is_symlink() {
+                if !fs::canonicalize(&path).is_ok_and(|real| real.starts_with(&root)) {
+                    let shown = path.strip_prefix(project).unwrap_or(&path).display().to_string();
+                    return Err(Error::Project(format!("{shown} is a symbolic link that leads outside the project (or nowhere): nothing was read or written through it; replace it with the file itself")));
+                }
+            } else if kind.is_dir() && !(dir == project && entry.file_name() == ".git") {
+                stack.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn walk(root: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
     if !there(root)? {
@@ -1148,6 +1179,10 @@ fn keep_mdl_header_only(map_dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) -
 
 /// `top`: the project itself (gets git files), not a chapter map inside a campaign.
 fn write_project(project: &Path, mut ex: Extracted, top: bool, overwrite_mdl_headers: bool) -> Result<UnpackReport> {
+    // Nothing is written through a link that leads out of the project (its chapter maps are inside it).
+    if top {
+        refuse_outside_links(project)?;
+    }
     // A project from before the local files were in build/ is moved over (its chapter maps too).
     if top && there(&project.join(MANIFEST))? {
         crate::derived::move_local(project)?;
@@ -1576,18 +1611,27 @@ pub fn is_campaign_project(project: &Path) -> Result<bool> {
     Ok(there(&map.join("war3campaign.w3f"))? || there(&map.join("war3campaign.w3f.json"))?)
 }
 
+/// Where `pack` writes without an output given: w3proj.toml's `[pack] output`, else [`build_output`]. An output that
+/// isn't a path inside the project (absolute, a drive, or climbing out with `..`) is refused: a project cloned from
+/// elsewhere would otherwise have `w3proj pack` write over any file. One outside comes from `pack -o` (or Pack As).
 pub fn default_output(project: &Path, manifest: &Manifest) -> Result<PathBuf> {
-    Ok(match &manifest.pack.output {
-        Some(o) => project.join(o),
-        None => {
-            let name = project
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "map".into());
-            let ext = if is_campaign_project(project)? { "w3n" } else { "w3x" };
-            project.join("build").join(format!("{name}.{ext}"))
+    match &manifest.pack.output {
+        Some(o) if o.is_empty() || Path::new(o).components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) => {
+            Err(Error::Project(format!("w3proj.toml's [pack] output \"{o}\" isn't a path inside the project: give one like \"build/map.w3x\", or pack to a place outside with -o")))
         }
-    })
+        Some(o) => Ok(project.join(o)),
+        None => build_output(project),
+    }
+}
+
+/// `build/<project folder's name>.w3x` (`.w3n` for a campaign): where `pack` writes when w3proj.toml names no output.
+pub fn build_output(project: &Path) -> Result<PathBuf> {
+    let name = project
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "map".into());
+    let ext = if is_campaign_project(project)? { "w3n" } else { "w3x" };
+    Ok(project.join("build").join(format!("{name}.{ext}")))
 }
 
 /// Packs a project into a `.w3x`. Writes atomically via a temp file.
@@ -2084,6 +2128,7 @@ pub fn pack_with(project: &Path, output: Option<&Path>, codecs: &Registry, optio
 
 fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, options: PackOptions) -> Result<PackReport> {
     let PackOptions { prune, attributes, list_locale_tables } = options;
+    refuse_outside_links(project)?;
     let manifest = Manifest::load(project)?;
     let mut outcome = wts::PruneOutcome::default();
     // A chapter map packed on its own comes out as the campaign packs it (and the app exports it): pruned with its own

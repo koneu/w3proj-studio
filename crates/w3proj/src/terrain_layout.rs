@@ -642,8 +642,8 @@ fn split_terrain(t: &Terrain, rects: &[Rect], flats: &Flats) -> Result<BTreeMap<
     }
     let mut covered = vec![false; t.width * t.height];
     for s in &subterrains {
-        for y in s.y..(s.y + s.h).min(t.height) {
-            for x in s.x..(s.x + s.w).min(t.width) {
+        for y in s.y..s.y.saturating_add(s.h).min(t.height) {
+            for x in s.x..s.x.saturating_add(s.w).min(t.width) {
                 covered[y * t.width + x] = true;
             }
         }
@@ -2174,6 +2174,18 @@ mod tests {
         assert!(json.contains("\"ground\": [\"Ldrt\", \"Lgrs\", \"Lrok\", \"hex:00010203\"],\n"), "{json}");
         assert!(json.contains("\"offset\": [-576, \"bits:3e800000\"],\n"), "{json}");
         assert!(json.contains("\"trailer\": \"dead\",\n"), "{json}");
+    }
+
+    /// A rectangle typed with numbers as large as a usize goes: its far edge is past the canvas, not past the number
+    /// range (which panicked in a debug build). The split gives an answer either way; the control is the same split
+    /// with an ordinary rectangle.
+    #[test]
+    fn a_rectangle_at_the_top_of_the_number_range_does_not_overflow() {
+        let max = usize::MAX;
+        for r in [format!("far:0,0,{max},{max}"), format!("far:{max},{max},{max},{max}"), "far:0,0,9,7".into()] {
+            let mut files = flat_files(&terrain(12, false));
+            let _ = split(&mut files, &[rect(&r)]);
+        }
     }
 
     /// Uncovered corners come from defaultCorner, every field of it; a split leaves out only corners
