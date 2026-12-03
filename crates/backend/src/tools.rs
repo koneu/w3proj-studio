@@ -40,13 +40,15 @@ const GIT_REFUSED: &[&str] = &[
 
 /// What git always runs with: nothing a repository's own config names is started on a status or a commit (a
 /// downloaded `.git/config` can name a program as core.fsmonitor, which `git status` runs; hooks run on commit and
-/// merge), and no `ext::` remote runs a command. A folder that can't be one stands for "no hooks".
-pub fn git_safety() -> Vec<String> {
+/// merge), and no `ext::` remote runs a command. A folder that can't be one stands for "no hooks". `hooks_off: false`
+/// for a lookup that runs no hook but must see the repository's own hooks folder (the merge hook's install).
+pub fn git_safety(hooks_off: bool) -> Vec<String> {
     let no_hooks = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    ["core.fsmonitor=false".to_string(), format!("core.hooksPath={no_hooks}"), "protocol.ext.allow=never".to_string()]
-        .into_iter()
-        .flat_map(|c| ["-c".to_string(), c])
-        .collect()
+    let mut settings = vec!["core.fsmonitor=false".to_string(), "protocol.ext.allow=never".to_string()];
+    if hooks_off {
+        settings.push(format!("core.hooksPath={no_hooks}"));
+    }
+    settings.into_iter().flat_map(|c| ["-c".to_string(), c]).collect()
 }
 
 /// Ok for git arguments Studio's Source Control sends: a subcommand of [`GIT_SUBCOMMANDS`] first (no option before it:
@@ -88,8 +90,18 @@ pub fn git_exe() -> CmdResult<PathBuf> {
 
 /// git (from PATH) to run in `cwd` with [`git_safety`] first, no console window, and no prompt for a password.
 pub fn git_command(cwd: &Path) -> CmdResult<Command> {
+    git_command_with(cwd, true)
+}
+
+/// As [`git_command`], with the repository's own hooks folder in effect (`git_safety(false)`): for `rev-parse` lookups
+/// only, which run no hook (Studio's merge hook finds where to install itself).
+pub fn git_lookup_command(cwd: &Path) -> CmdResult<Command> {
+    git_command_with(cwd, false)
+}
+
+fn git_command_with(cwd: &Path, hooks_off: bool) -> CmdResult<Command> {
     let mut cmd = Command::new(git_exe()?);
-    cmd.args(git_safety()).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0");
+    cmd.args(git_safety(hooks_off)).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -292,6 +304,9 @@ mod git_run_tests {
         let _ = run("git", vec!["diff".into(), "--name-only".into()], &cwd, None).unwrap();
         assert!(!monitor.exists(), "core.fsmonitor ran");
         assert!(!hook.exists(), "a hook ran");
+        // A lookup (the merge hook's install) sees the repository's own hooks folder.
+        let o = git_lookup_command(&dir).unwrap().args(["rev-parse", "--git-path", "hooks/post-merge"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stdout).trim().ends_with(".git/hooks/post-merge"), "{}", String::from_utf8_lossy(&o.stdout));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

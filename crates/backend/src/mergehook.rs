@@ -97,8 +97,8 @@ pub struct Outcome {
 /// can't be started.
 fn locate(project: &Path) -> Result<Option<(String, PathBuf)>, String> {
     let git = |args: &[&str]| -> Result<Option<String>, String> {
-        // git from PATH, never the project's own (tools::git_command).
-        let Ok(mut cmd) = crate::tools::git_command(project) else { return Ok(None) };
+        // git from PATH, never the project's own; the repository's own hooks folder (tools::git_lookup_command).
+        let Ok(mut cmd) = crate::tools::git_lookup_command(project) else { return Ok(None) };
         let out = match cmd.args(args).output() {
             Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
