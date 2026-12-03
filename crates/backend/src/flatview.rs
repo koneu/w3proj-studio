@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use w3proj::terrain_layout::{self as layout, FLAT_NAMES};
 
-use crate::{err, exists_checked, modified_ms, CmdResult, FileInfo, Stamp};
+use crate::{err, exists_checked, modified_ms, not_found, CmdResult, FileInfo, Stamp};
+use w3proj::paths::join_rel;
 
 /// One flat file of a split project: its `map/` folder, its name there, the layout's files it is made from.
 pub struct Flat {
@@ -198,11 +199,6 @@ pub fn pathing_of(path: &Path) -> CmdResult<Option<PathBuf>> {
     }
     let Some(project) = parent.parent() else { return Ok(None) };
     Ok(split_map_dir(&project.join(w3proj::project::MAP_DIR))?.then(|| project.to_path_buf()))
-}
-
-/// The error a read of a file that isn't there gives (the app tells "not found" by it).
-fn not_found(path: &Path) -> String {
-    format!("{}: {}", path.display(), std::io::Error::from_raw_os_error(2))
 }
 
 /// The subterrains' `pathing.txt` of a split project that are there, as paths.
@@ -436,12 +432,6 @@ impl Also {
     pub fn removed(path: &Path) -> Also {
         Also::of(path, &Stamp::new(0, 0))
     }
-}
-
-/// `rel` (a `/`-separated path under `map/`, as the layout names its files) joined to `base` one component at a time, so
-/// the result has the platform's separator throughout (a `/` left in after `terrain` would otherwise be mixed with `\` on Windows).
-fn join_rel(base: &std::path::Path, rel: &str) -> std::path::PathBuf {
-    rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c))
 }
 
 /// Writes a flat file of a split project into its subterrains (`w3proj::terrain_layout::write_flat`): only the files

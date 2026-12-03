@@ -27,6 +27,12 @@ pub mod triggers;
 
 pub type CmdResult<T> = Result<T, String>;
 
+/// The error a read of a file that isn't there gives (the app tells "not found" by it): the path and the OS's
+/// "No such file or directory".
+pub(crate) fn not_found(path: &Path) -> String {
+    format!("{}: {}", path.display(), std::io::Error::from_raw_os_error(2))
+}
+
 pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
