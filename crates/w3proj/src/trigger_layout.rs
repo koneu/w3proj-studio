@@ -888,8 +888,8 @@ const RESERVED: [&str; 22] = [
 
 /// A display name as a file or folder name's stem, the same on every system: characters Windows or Linux refuse,
 /// spaces, a leading `$` (order.txt's variable mark) or `.` (a hidden file) and trailing dots become `_`; a name with
-/// no letter or digit gets `fixed` (comment, folder, trigger, script); a Windows device name gets `_` after it; at
-/// most 80 characters.
+/// no letter or digit gets `fixed` (comment, folder, trigger, script); a Windows device name (with any extension:
+/// `CON.foo` is refused too) gets `_` after it, before the first dot; at most 80 characters.
 pub fn slug(name: &str, fixed: &str) -> String {
     if !name.chars().any(char::is_alphanumeric) {
         return fixed.to_string();
@@ -916,7 +916,7 @@ pub fn slug(name: &str, fixed: &str) -> String {
     cut(&mut s);
     let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
     if RESERVED.contains(&base.as_str()) {
-        s.push('_');
+        s.insert(base.len(), '_');
         cut(&mut s);
     }
     s
@@ -2310,7 +2310,11 @@ mod tests {
         assert_eq!(slug("-----------", "comment"), "comment");
         assert_eq!(slug("", "folder"), "folder");
         assert_eq!(slug("con", "trigger"), "con_");
-        assert_eq!(slug("COM1.x", "trigger"), "COM1.x_");
+        // Windows refuses a device name with any extension (COM1.x_.gui.json too): the mark goes before the first dot,
+        // and stays when the name is cut to 80 characters.
+        assert_eq!(slug("COM1.x", "trigger"), "COM1_.x");
+        assert_eq!(slug("CON.foo", "trigger"), "CON_.foo");
+        assert_eq!(slug(&format!("aux.{}", "z".repeat(90)), "trigger"), format!("aux_.{}", "z".repeat(75)));
         assert_eq!(slug("Größe 한국", "trigger"), "Größe_한국");
         assert_eq!(slug(&"x".repeat(100), "trigger").chars().count(), 80);
         assert_eq!(slug(&format!("{}...", "y".repeat(78)), "trigger"), format!("{}__", "y".repeat(78)));
