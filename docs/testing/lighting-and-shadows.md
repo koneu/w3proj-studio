@@ -175,7 +175,8 @@ cliffs with Shadows on and off, and faces turned from the sun dark. Studio lit c
 (`objectLight`, its fill); as the ground (`sunLight`) the two-level faces are (83, 66, 24), (92, 72, 27) and
 (20, 15, 3) at R 90, 0 and 180 against the editor's (76, 58, 21), (91, 71, 24) and (34, 25, 8); before, (98, 77, 30),
 (103, 81, 31) and (80, 64, 24). Ramps (`shadow-ramps`) show no new edge. Not matched: the editor's SD ground shadow is
-darker than Studio's (0.54, 0.56, 0.72 by channel against 0.65), for all ground.
+darker than Studio's (0.54, 0.56, 0.72 by channel against 0.65), for all ground (matched since: "SD baked shadows
+against the editor's picture" below).
 
 **HD models' light response** (branch fix/lighting-cluster, 2026-11-29, HD, slot 1, `--renderer gpu`; maps from
 `tests/fixtures/we-specs/make-light-hd.mjs` (flat Barrens ground, footmen, a farm, a barracks, rocks, trees, a hay cart,
@@ -203,8 +204,18 @@ without 7 %). The ORM's normal map isn't used by Studio's model shader: the per-
 **SD baked shadows per channel** (branch fix/lighting-cluster, 2026-11-29): the editor's classic ground keeps 0.54, 0.56,
 0.72 (red, green, blue) of its colour in a full war3map.shd cell (the 2026-11-27 measurement on `shadow-terrain.w3x`), where
 Studio took 0.35 off all three: ground and what follows it (cliffs, ground-bound models) now take 0.46, 0.44, 0.28
-(tone.ts `BAKED_SHADOW_TINT`; the objects' shadow images and units' shadows keep their scalar). Not re-measured against the
-editor's picture here (the `--set terrain.shadows.visible=false` pair came out identical in app-drive in this session).
+(the objects' shadow images and units' shadows keep their scalar). Not re-measured against the editor's picture here.
+
+**SD baked shadows against the editor's picture** (branch fix-shadow-region, 2026-12-03; `shadow-terrain.w3x` with
+Studio's war3map.shd packed in (the editor's own cells: the `shadow-terrain` spec), we-drive `--mode sd`, game view off,
+`--view Shadows=on|off`, looks `2300,-2700,1200,270,70,90` and `2300,-2400,2200,304,70,90`; app-drive `--compare-ready lit`
+with `w3.terrain.toggleShadows` between two shots (toggling at run time works; a `--set` per run isn't needed)). The
+editor's shadow is no factor per channel: per pixel, on = off x keep + add (keep 0.505, 0.525, 0.52; add 5.2, 3.2, 10.6
+of 255 on flat ground), so the dark cliff grass keeps 0.71, 0.56, 1.20 (its blue lighter in the shadow) where the dirt
+keeps 0.54, 0.56, 0.72; on a cliff face turned from the sun the add is about a third (blue 0.48 x off + 3.2): it goes on
+the texture before the light (tone.ts `BAKED_SHADOW`, `bakedShadow`, `stampOver`). Kept (sRGB means on over off, editor /
+Studio before / after): dirt 0.540 0.557 0.720 / 0.545 0.567 0.720 / 0.546 0.564 0.716, grass 0.710 0.557 1.201 / 0.553
+0.564 0.719 / 0.692 0.559 1.114 (the blue's base is 17.7 in Studio against 16.0: absolute 19.7 against 19.3).
 **Ground lighting, looked at and not changed** (hill maps `make-light-hd.mjs --empty --hill 700,500`, a gaussian hill of
 a slope up to 40°, straight-down and 304 looks, sun 1 from 52° / ambient 1, shadow intensity 0, 1, 3): ambient alone, the
 editor's ground and Studio's agree within 3 % along the hill; sun from 52° the editor keeps a floor on the far slope (green

@@ -236,31 +236,76 @@ test("regionColors: each region filled in its colour, no texel rim, small ones o
 test("regionOutline: a thin black strip 15.5 units inside the box's edge, in and out of the playable map alike (we-drive, region-outline.w3m)", () => {
   const box = { left: -3968, bottom: -640, right: -3200, top: 640 };
   const tri = regionOutline(box, 32);
-  assert.ok(tri.length > 0 && tri.length % 9 === 0, "whole triangles of (x, y, alpha)");
+  assert.ok(tri.length > 0 && tri.length % 12 === 0, "whole triangles of (x, y, shade, alpha)");
   const xs: number[] = [], ys: number[] = [];
-  for (let i = 0; i < tri.length; i += 3) { xs.push(tri[i]); ys.push(tri[i + 1]); assert.ok(tri[i + 2] >= 0 && tri[i + 2] <= 1); }
-  const grow = REGION_OUTLINE[REGION_OUTLINE.length - 1].d, shrink = REGION_OUTLINE[0].d;
-  // The strip reaches as far past the edge as the fall-off says, and as far in as the inner loop, nowhere else: a
-  // 32 unit wide rim (the old outline) is gone, and the edge at x -3968 (past the playable edge) has its strip.
+  for (let i = 0; i < tri.length; i += 4) {
+    xs.push(tri[i]); ys.push(tri[i + 1]);
+    assert.ok(tri[i + 2] >= 0 && tri[i + 2] <= 1 && tri[i + 3] >= 0 && tri[i + 3] <= 1);
+  }
+  const grow = box.left - Math.min(...xs), shrink = REGION_OUTLINE[0].d;
+  // The outline reaches as far past the edge as the band's dark rim, and as far in as the line's inner loop, nowhere
+  // else: a 32 unit wide rim (the old outline) is gone, and the edge at x -3968 (past the playable edge) has its strip.
+  assert.ok(grow > 0 && grow <= 4, "the rim outside the edge is a few units");
   assert.equal(Math.min(...xs), box.left - grow); assert.equal(Math.max(...xs), box.right + grow);
   assert.equal(Math.min(...ys), box.bottom - grow); assert.equal(Math.max(...ys), box.top + grow);
   assert.ok(xs.some((x) => x === box.left - shrink), "the inner loop");
   const black = REGION_OUTLINE.filter((o) => o.a === 1).map((o) => o.d + REGION_OUTLINE_INSET);
   assert.ok(black.every((d) => d >= -2 && d <= 3), "the black part is a few units wide: about 3 px at 1.33 px a unit");
   assert.ok(Math.abs(REGION_OUTLINE_INSET - 15.5) < 1, "centred 15 to 15.5 units inside the edge (the editor's, measured)");
-  assert.ok(grow - REGION_OUTLINE.find((o) => o.a === 1 && o.d + REGION_OUTLINE_INSET > 0)!.d <= 6, "the fall-off towards the edge is a few units");
+  assert.ok(REGION_OUTLINE[REGION_OUTLINE.length - 1].d - REGION_OUTLINE.find((o) => o.a === 1 && o.d + REGION_OUTLINE_INSET > 0)!.d <= 6, "the fall-off towards the edge is a few units");
   // Along the west edge (the black's outer loop) the strip is cut every 32 units (to lie on the ground).
   const onWest = new Set<number>();
-  for (let i = 0; i < tri.length; i += 3) if (tri[i] === box.left - REGION_OUTLINE[3].d) onWest.add(tri[i + 1]);
+  for (let i = 0; i < tri.length; i += 4) if (tri[i] === box.left - REGION_OUTLINE[3].d) onWest.add(tri[i + 1]);
   assert.ok(onWest.size >= 40, `cut for the ground: ${onWest.size} heights`);
   // Control: the box's inside has nothing (no corner deeper than the thin strip).
   assert.ok(!xs.some((x, i) => x > box.left + REGION_OUTLINE_INSET + 8 && x < box.right - REGION_OUTLINE_INSET - 8 && ys[i] > box.bottom + REGION_OUTLINE_INSET + 8 && ys[i] < box.top - REGION_OUTLINE_INSET - 8));
 });
 
+test("regionOutline: between the edge and the black line an opaque band of the region's colour at 0.255, lighter at the edge, a dark rim outside (we-drive SD, region-outline.w3m)", () => {
+  const box = { left: 640, bottom: -320, right: 1408, top: 320 };
+  const tri = regionOutline(box, 32);
+  // Each triangle of the outline (corners' x, y, shade, alpha): the shade and alpha at a point of the west side, d
+  // units inside the edge (negative: outside), from the topmost strip that covers it (the black line is drawn last).
+  const at = (d: number): { s: number; a: number } | null => {
+    const x = box.left + d, y = 5; // off the side's cuts (every 32 units from the corner)
+    let hit: { s: number; a: number } | null = null;
+    for (let i = 0; i < tri.length; i += 12) {
+      const [x0, y0, x1, y1, x2, y2] = [tri[i], tri[i + 1], tri[i + 4], tri[i + 5], tri[i + 8], tri[i + 9]];
+      const den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+      if (!den) continue;
+      const w0 = ((y1 - y2) * (x - x2) + (x2 - x1) * (y - y2)) / den, w1 = ((y2 - y0) * (x - x2) + (x0 - x2) * (y - y2)) / den, w2 = 1 - w0 - w1;
+      if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+      const s = w0 * tri[i + 2] + w1 * tri[i + 6] + w2 * tri[i + 10], a = w0 * tri[i + 3] + w1 * tri[i + 7] + w2 * tri[i + 11];
+      // Over what lies beneath: an opaque band replaces it, black at alpha a darkens it.
+      hit = hit && a < 1 ? { s: hit.s * (1 - a) + s * a, a: Math.max(hit.a, a) } : { s, a };
+    }
+    return hit;
+  };
+  // The editor's pixels on the west side (straight down, 1.3 px a unit), as a share of the region's red 255, d units in
+  // from the edge as read from its picture, which lies half a unit outside where the black line puts it (REGION_BAND).
+  const READ = 0.5;
+  for (const [d, s] of [[1.16, 0.58], [2.7, 0.435], [4.24, 0.314], [6, 0.255], [8.86, 0.255]] as const) {
+    const got = at(d + READ);
+    assert.ok(got && got.a > 0.999 && Math.abs(got.s - s) < 0.03, `${d} units in: ${JSON.stringify(got)} against the editor's ${s}`);
+  }
+  // Towards the line the band goes black (the line's fall-off over it), and the line itself is black (Studio's fall-off
+  // lies about half a unit further in: within the edge's own pixel, 0.05).
+  for (const [d, s] of [[10.4, 0.145], [12.7, 0.02], [14.5, 0]] as const) {
+    const got = at(d + READ);
+    assert.ok(got && got.a > 0.999 && Math.abs(got.s - s) < 0.05, `${d} units in: ${JSON.stringify(got)} against the editor's ${s}`);
+  }
+  // Outside the edge only a dark rim (black, partly see-through); past 3.5 units nothing.
+  const rim = at(-1.15 + READ);
+  assert.ok(rim && rim.s === 0 && rim.a > 0.3 && rim.a < 0.7, `rim: ${JSON.stringify(rim)}`);
+  assert.equal(at(-4 + READ), null);
+  // Inside the line the fill is left alone.
+  assert.equal(at(REGION_OUTLINE_INSET + 4), null);
+});
+
 test("regionOutline: a box thinner than its strip stays a clean shape; broken or empty boxes give nothing", () => {
   const thin = regionOutline({ left: 200, bottom: 200, right: 202, top: 400 }, 32);
   assert.ok(thin.length > 0);
-  for (let i = 0; i < thin.length; i += 3) assert.ok(Number.isFinite(thin[i]) && Number.isFinite(thin[i + 1]));
+  for (let i = 0; i < thin.length; i += 4) assert.ok(Number.isFinite(thin[i]) && Number.isFinite(thin[i + 1]));
   assert.deepEqual(regionOutline({ left: NaN, bottom: 0, right: 1, top: 1 }), []);
   assert.deepEqual(regionOutline({ left: 5, bottom: 0, right: 5, top: 1 }), [], "no width");
   assert.deepEqual(regionOutline({ left: 9, bottom: 0, right: 1, top: 1 }), [], "inverted");

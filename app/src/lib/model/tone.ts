@@ -368,10 +368,35 @@ export function hdModelLight(l: SceneLight): SceneLight {
 }
 
 /**
- * What a cell of the baked shadow map (war3map.shd) takes off each channel of the classic ground, against the mean (viewshadows.ts
- * SHADOW_LOOK.baked, 0.35): the editor's ground keeps 0.54, 0.56 and 0.72 (red, green, blue) in a full cell where Studio
- * kept 0.65 in all three (we-drive, SD, shadow-terrain.w3x, game view off, 2026-11-27): 0.46, 0.44, 0.28 taken, which
- * is 1.314, 1.257 and 0.8 times 0.35. Shaders: `BAKED_SHADOW_TINT_GLSL`.
+ * A full cell of the baked shadow map (war3map.shd) in the classic view: the texture's colour (sRGB, 0..1) becomes
+ * `colour * keep + add` before the light, a blend towards a dark blue rather than a plain darkening (we-drive, SD,
+ * shadow-terrain.w3x with its calculated shadows, game view off, View > Shadows on and off, branch fix-shadow-region
+ * 2026-12-03). On flat ground (the classic light clamped to 1) per channel the line through the on over off means of
+ * the dirt and the cliff grass in the full shadow, green (whose two means are alike) from a least-squares line over the
+ * pixels (0.527 / 3.4 there): keep 0.505, 0.525, 0.52, add 5.2, 3.2, 10.6 of 255. The dirt keeps 0.54, 0.56, 0.72 of
+ * each channel (the per-channel factor fitted on 2026-11-29), but the dark grass keeps 0.71, 0.56 and 1.20: its blue
+ * gets lighter in the shadow, which no factor gives. A cliff face turned from the sun gets about a third of that lift
+ * (its pixels: blue 0.48 x off + 3.2), as the lift is lit with the surface. `mean` is the share a full cell gets in
+ * viewshadows.ts SHADOW_LOOK.baked (uShadowDark.x), which the shaders divide by. Shaders: `BAKED_SHADOW_GLSL`.
  */
-export const BAKED_SHADOW_TINT = [0.46 / 0.35, 0.44 / 0.35, 0.28 / 0.35] as const;
-export const BAKED_SHADOW_TINT_GLSL = `vec3(${BAKED_SHADOW_TINT.map((v) => v.toFixed(3)).join(", ")})`;
+export const BAKED_SHADOW = { keep: [0.505, 0.525, 0.52], add: [5.2 / 255, 3.2 / 255, 10.6 / 255], mean: 0.35 } as const;
+
+/** A classic texture colour (sRGB, 0..1) under `share` of a full baked shadow cell (0..1), before the light.
+ *  GLSL: `bakedShadow`. */
+export function bakedShadow(rgb: readonly number[], share: number): [number, number, number] {
+  return [0, 1, 2].map((i) => rgb[i] * (1 - share * (1 - BAKED_SHADOW.keep[i])) + share * BAKED_SHADOW.add[i]) as [number, number, number];
+}
+
+/** What an object's shadow image that takes `dark` off every channel still takes off the lit picture where `share` of
+ *  a baked cell already lies: the darker of the two, by the baked cell's mean (BAKED_SHADOW.mean). GLSL: `stampOver`. */
+export function stampOver(share: number, dark: number): number {
+  return Math.min(1, (1 - dark) / (1 - share * BAKED_SHADOW.mean));
+}
+const glslVec = (v: readonly number[]) => `vec3(${v.map((x) => x.toFixed(5)).join(", ")})`;
+export const BAKED_SHADOW_GLSL = `
+// The classic view's baked shadow (tone.ts BAKED_SHADOW, bakedShadow): \`share\` of a full war3map.shd cell, on the texture.
+vec3 bakedShadow(vec3 col, float share) {
+  return col * (vec3(1.0) - share * (vec3(1.0) - ${glslVec(BAKED_SHADOW.keep)})) + share * ${glslVec(BAKED_SHADOW.add)};
+}
+// An object's shadow image (\`dark\` off every channel) over it (tone.ts stampOver): the factor left for the lit picture.
+float stampOver(float share, float dark) { return min(1.0, (1.0 - dark) / (1.0 - share * ${BAKED_SHADOW.mean.toFixed(3)})); }`;

@@ -21,8 +21,8 @@ import { updateShadows } from "./shadows";
 /**
  * How the World Editor's classic view draws shadows (we-drive, SD, 2026-11-09; the ground with View > Shadows on over
  * off, the same with game view on; Studio's pictures, also on over off, fitted to them by shift and scale):
- * - a cell of war3map.shd in full shadow keeps 0.65 of the ground's colour on average (per channel 0.54, 0.56, 0.72 since
- *   2026-11-29: tone.ts BAKED_SHADOW_TINT; cliff.w3m's own cells; TwistedMeadows'
+ * - a cell of war3map.shd in full shadow keeps 0.65 of the ground's colour on average (a blend towards a dark blue since
+ *   2026-12-03: tone.ts BAKED_SHADOW, whose `mean` is this `baked`; cliff.w3m's own cells; TwistedMeadows'
  *   0.63), in the same place and with the same soft edge as Studio's cells filtered between texels (cliff.w3m's
  *   profile across the edge within 0.03);
  * - the objects' shadow images keep 0.59 (the barrel ShadowCrates and four trees' BuildingShadowSmall on a test map)
