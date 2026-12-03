@@ -32,6 +32,7 @@ use commands::config::*;
 use commands::game::*;
 use commands::git::*;
 use commands::launch::*;
+use commands::objects::*;
 #[cfg(test)]
 use backend::{keep_spelling, strip_verbatim, write_file};
 #[cfg(test)]
@@ -390,54 +391,6 @@ async fn terrain_whole(root: String) -> CmdResult<Value> {
         .map_err(err)?
 }
 
-/// Validates object-data JSON by encoding it, and returns it in canonical
-/// formatting so edits from the UI produce minimal diffs. Runs on the `IN_ORDER` thread (`run`).
-#[tauri::command]
-fn objects_canonicalize(name: String, text: String) -> CmdResult<String> {
-    let stem = name.strip_suffix(".json").unwrap_or(&name);
-    let opt = w3proj::objdata::kind(stem).ok_or("not an object data file")?;
-    let bin = w3proj::objdata::from_json(text.as_bytes(), opt).map_err(err)?;
-    let json = w3proj::objdata::to_json(&bin, opt).map_err(err)?;
-    String::from_utf8(json).map_err(err)
-}
-
-/// Writes object data (`text`, in project JSON) as the game's binary file, which the
-/// World Editor imports. `name` says which kind, like `war3map.w3u`.
-fn objects_export(name: String, text: String, path: String) -> CmdResult<()> {
-    let opt = w3proj::objdata::kind(&name).ok_or("not an object data file")?;
-    let bin = w3proj::objdata::from_json(text.as_bytes(), opt).map_err(err)?;
-    w3proj::atomic::write(Path::new(&path), &bin).map_err(err)
-}
-
-/// Reads a binary object data file, like one the World Editor exported, as project JSON.
-fn objects_import(name: String, path: String) -> CmdResult<String> {
-    let opt = w3proj::objdata::kind(&name).ok_or("not an object data file")?;
-    let bin = std::fs::read(&path).map_err(err)?;
-    let json = w3proj::objdata::to_json(&bin, opt).map_err(err)?;
-    String::from_utf8(json).map_err(err)
-}
-
-/// One kind's object data (project JSON) in a `.w3o`.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct W3oPart {
-    kind: String,
-    text: String,
-}
-
-/// Writes all given kinds of object data into one `.w3o` file.
-fn w3o_export(parts: Vec<W3oPart>, path: String) -> CmdResult<()> {
-    let parts: Vec<(String, String)> = parts.into_iter().map(|p| (p.kind, p.text)).collect();
-    let bin = w3proj::w3o::pack_json(&parts).map_err(err)?;
-    w3proj::atomic::write(Path::new(&path), &bin).map_err(err)
-}
-
-/// Reads a `.w3o` as the project JSON of each kind it holds.
-fn w3o_import(path: String) -> CmdResult<Vec<W3oPart>> {
-    let bin = std::fs::read(&path).map_err(err)?;
-    let parts = w3proj::w3o::unpack_json(&bin).map_err(err)?;
-    Ok(parts.into_iter().map(|(kind, text)| W3oPart { kind, text }).collect())
-}
-
 /// The project's trigger tree (`map/triggers/`) in one call, as the app holds it (backend::triggers::read); null without
 /// one. Off the UI thread: a big map has thousands of files.
 async fn triggers_read(app: AppHandle, root: String) -> CmdResult<Option<backend::triggers::Read>> {
@@ -458,12 +411,6 @@ async fn triggers_check(app: AppHandle, root: String) -> CmdResult<Vec<w3proj::t
     let formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || backend::triggers::check(&root, &formats)).await.map_err(err)?
 }
-
-/// Check Objects: what the files of `map/objects/` get wrong (backend::objectview::check); [] without them.
-async fn objects_check(root: String) -> CmdResult<Vec<w3proj::object_layout::check::Issue>> {
-    tauri::async_runtime::spawn_blocking(move || backend::objectview::check(&root)).await.map_err(err)?
-}
-
 /// What Check Trigger Tree's fixes ("renumber", "order", "collapse") would write and remove (backend::triggers::fix):
 /// nothing is written, the app writes them as one undoable edit.
 async fn triggers_fix(app: AppHandle, root: String, fixes: Vec<String>) -> CmdResult<Value> {
@@ -805,7 +752,7 @@ pub fn run() {
             scoped::terrain_open_state,
             scoped::terrain_reach_doodads,
             scoped::terrain_set_open,
-            objects_canonicalize,
+            commands::objects::objects_canonicalize,
             scoped::objects_export,
             scoped::objects_import,
             scoped::w3o_export,

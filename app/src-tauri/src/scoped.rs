@@ -769,6 +769,7 @@ mod tests {
             "commands::config" => include_str!("commands/config.rs"),
             "commands::game" => include_str!("commands/game.rs"),
             "commands::launch" => include_str!("commands/launch.rs"),
+            "commands::objects" => include_str!("commands/objects.rs"),
             "mcp" => include_str!("mcp.rs"),
             "mcpclients" => include_str!("mcpclients.rs"),
             "watcher" => include_str!("watcher.rs"),
