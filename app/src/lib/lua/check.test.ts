@@ -37,6 +37,16 @@ test("a comment ending in a dot isn't a field access", () => {
   assert.deepEqual(checkLua("t.end = 1\nprint(t:then())\n"), []);
 });
 
+test("spaces and line breaks between a dot and a field keep it a field", () => {
+  assert.deepEqual(checkLua("t. end = 1\nprint(t :\n  then())\n"), []);
+});
+
+test("a backslash before a CRLF line break continues the string", () => {
+  assert.deepEqual(checkLua("local s = \"one\\\r\ntwo\"\r\nprint(s)\r\n"), []);
+  // The names check reads the string as one token too: Foo() is text, not a call.
+  assert.deepEqual(checkLua("local s = 'one\\\r\nFoo()'\r\nprint(s)\r\n", new Set(["print"])), []);
+});
+
 test("blocks that don't close, or close too often", () => {
   assert.deepEqual(messages("function f()\n  if x then\n  end\n"), ['"function" isn\'t closed']);
   assert.deepEqual(messages("function f()\nend\nend\n"), ['"end" without anything to close']);

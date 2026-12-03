@@ -20,6 +20,13 @@ function longOpen(s: string, i: number): number {
   return s[n] === "[" ? n - i - 1 : -1;
 }
 
+/** How far a short string's text goes on at `i`: 1, or the length of an escape there (a backslash before a CRLF line
+ *  break continues the string as one before LF does). */
+function escapeLength(s: string, i: number): number {
+  if (s[i] !== "\\") return 1;
+  return s[i + 1] === "\r" && s[i + 2] === "\n" ? 3 : 2;
+}
+
 /** Problems of the Lua text `s`. With `known` (luaKnownNames), also calls of plain names that neither the text nor
  *  `known` defines; null or absent: the syntax check only (null is what luaKnownNames gives when it can't tell). */
 export function checkLua(s: string, known?: ReadonlySet<string> | null): LuaProblem[] {
@@ -60,7 +67,7 @@ function checkSyntax(s: string): { from: number; to: number; message: string }[]
     } else if (c === '"' || c === "'") {
       last = "";
       const from = i++;
-      while (i < s.length && s[i] !== c && s[i] !== "\n") i += s[i] === "\\" ? 2 : 1;
+      while (i < s.length && s[i] !== c && s[i] !== "\n") i += escapeLength(s, i);
       if (s[i] !== c) out.push({ from, to: Math.min(i, from + 40), message: "String isn't closed" });
       else i++;
     } else if (c === "[" && longOpen(s, i) >= 0) {
@@ -99,7 +106,7 @@ function checkSyntax(s: string): { from: number; to: number; message: string }[]
       last = "";
       while (i < s.length && /[\w.]/.test(s[i])) i++;
     } else {
-      if (!/s/.test(c)) last = c === s[i + 1] || c === s[i - 1] ? "" : c;
+      if (!/\s/.test(c)) last = c === s[i + 1] || c === s[i - 1] ? "" : c;
       i++;
     }
   }
@@ -143,7 +150,7 @@ function tokenize(s: string): Tok[] {
     }
     if (c === '"' || c === "'") {
       i++;
-      while (i < s.length && s[i] !== c && s[i] !== "\n") i += s[i] === "\\" ? 2 : 1;
+      while (i < s.length && s[i] !== c && s[i] !== "\n") i += escapeLength(s, i);
       i = Math.min(i + 1, s.length);
       out.push({ k: "str", v: s.slice(from + 1, i - 1), from, to: i, line });
       lines(from, i);
