@@ -203,7 +203,8 @@ export function dropsEditor(host: DropsUiHost, entries: readonly Placed[]): HTML
         } }, "Add a set to each…"), ...randomPicker(host, (id) => send(host, { op: "addSet", set: [{ id, chance: 100 }] }))));
   } else if (drops.mode === "custom") {
     const sets = drops.sets;
-    const withSets = (change: (s: DropItem[][]) => void) => { const next = structuredClone(sets); change(next); send(host, { op: "same", drops: { mode: "custom", sets: next } }); };
+    // Refused when the sets changed since they were shown (an AI edit while the item browser was open): bulkDrops.
+    const withSets = (change: (s: DropItem[][]) => void) => { const next = structuredClone(sets); change(next); send(host, { op: "editSets", seen: sets, sets: next }); };
     parts.push(...sets.map((set, k) => {
       const s = setShares(set), total = setTotal(set);
       return h("div.drops-set.wide", { "data-set": String(k) },

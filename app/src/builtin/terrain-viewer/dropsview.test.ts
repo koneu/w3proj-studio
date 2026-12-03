@@ -147,6 +147,22 @@ test("a set added to each keeps what each drops already; a map item table is ref
   assert.equal((sets(own) as { chance: number }[][])[1][0].chance, 100);
 });
 
+test("own sets edited as a whole are refused once the objects' sets changed since they were shown", () => {
+  const shown = [[{ id: "YjI2", chance: 100 }]];
+  const a = unit("nftt", 0, 0, 24, { itemSets: structuredClone(shown) }), b = unit("nftt", 0, 0, 24, { itemSets: structuredClone(shown) });
+  const next = [[{ id: "YjI2", chance: 50 }, { id: "ratf", chance: 50 }]];
+  const r = bulkDrops([a, b], { op: "editSets", seen: shown, sets: next });
+  assert.ok("drops" in r);
+  assert.deepEqual(r.drops, [{ mode: "custom", sets: next }, { mode: "custom", sets: next }]);
+  // The AI gives b another set while the item browser is open: the edit made from what was shown would undo that.
+  (sets(b) as unknown[]).push([{ id: "YkI1", chance: 100 }]);
+  const late = bulkDrops([a, b], { op: "editSets", seen: shown, sets: next });
+  assert.ok("error" in late && /changed meanwhile/.test(late.error), JSON.stringify(late));
+  // One that went over to a map item table meanwhile is refused too.
+  const tabled = unit("nftt", 0, 0, 24, { itemSets: structuredClone(shown), itemTable: 1 });
+  assert.ok("error" in bulkDrops([tabled], { op: "editSets", seen: shown, sets: next }));
+});
+
 test("the same drops for several objects at once, and drops copied from one to others", () => {
   const source = unit("nomg", 0, 0, 24, { itemSets: [[{ id: "YjI2", chance: 60 }, { id: "ratf", chance: 40 }], [{ id: "YkI1", chance: 100 }]] });
   const targets = [unit("nftt", 0, 0, 24), unit("nftt", 0, 0, 24, { itemTable: 1 }), tree(0, 0)];
