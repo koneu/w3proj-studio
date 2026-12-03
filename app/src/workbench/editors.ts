@@ -577,6 +577,9 @@ export class EditorService {
         ? (await Promise.all([...paths].filter((k) => this.shows(t, k)).map((k) => t.instance!.reloadFile!(k.toLowerCase()).catch(() => false)))).every(Boolean)
         : false;
       if (inPlace) t.stamp = await this.stampOf(t.path);
+      else if (!this.tabs.includes(t)) continue;
+      // Edited while the editor tried the files in place: the edit stays, as for a tab that had it before.
+      else if (this.unsaved(t)) kept.push(t.path);
       else await this.reopen(t);
     }
     return kept;
@@ -714,7 +717,10 @@ export class EditorService {
       if (!this.unsaved(t)) {
         const inPlace = await t.instance!.reloadFile?.(key.toLowerCase()).catch(() => false);
         if (inPlace) t.stamp = await this.stampOf(t.path);
-        else if (t.instance) await this.reopen(t);
+        else if (!this.tabs.includes(t) || !t.instance) continue;
+        // Edited while the editor tried the file in place: the edit stays, as for a tab that had it before.
+        else if (this.unsaved(t)) { if (own) this.flagConflict(t); }
+        else await this.reopen(t);
         continue;
       }
       if (await this.mergeIn(t)) continue;

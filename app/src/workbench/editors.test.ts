@@ -515,4 +515,74 @@ test("closeRelative continues closing remaining tabs if a tab was closed externa
   assert.deepEqual(editors.openPaths(), []);
 });
 
+/** A tab watching `art.blp`, whose in-place reload waits on `gate` and then can't take the file (false). */
+async function watcherWithSlowReload(gate: Promise<void>) {
+  const { editors, docs } = setup();
+  let resolves = 0;
+  editors.registerProvider("test.ed", {
+    async resolve(_el, doc) {
+      resolves++;
+      docs.set(doc.path, doc);
+      return { watches: ["art.blp"], reloadFile: async () => { await gate; return false; } };
+    },
+  });
+  await editors.open("a.txt", "test.ed");
+  return { editors, doc: docs.get("a.txt")!, resolves: () => resolves };
+}
+
+test("an edit made while a watched file's in-place reload runs isn't thrown away by opening the tab again (reload)", async () => {
+  const gate = deferred();
+  const { editors, doc, resolves } = await watcherWithSlowReload(gate.promise);
+  const reloading = editors.reload(new Set(["art.blp"]));
+  await flushMicrotasks();
+  doc.setDirty(true);
+  gate.resolve();
+  const kept = await reloading;
+  assert.equal(resolves(), 1, "the tab with the new edit wasn't opened again");
+  assert.equal(editors.isDirty("a.txt"), true);
+  assert.deepEqual(kept, ["a.txt"], "reported as left for its unsaved changes");
+});
+
+test("an edit made while a watched file's in-place reload runs isn't thrown away by opening the tab again (fileSaved)", async () => {
+  const gate = deferred();
+  const { editors, doc, resolves } = await watcherWithSlowReload(gate.promise);
+  const saved = editors.fileSaved("art.blp");
+  await flushMicrotasks();
+  doc.setDirty(true);
+  gate.resolve();
+  await saved;
+  assert.equal(resolves(), 1, "the tab with the new edit wasn't opened again");
+});
+
+test("a tab closed while an earlier tab of the same reload reloads isn't opened again", async () => {
+  const gate = deferred();
+  const { editors, docs } = setup();
+  const resolved: string[] = [];
+  editors.registerProvider("test.ed", {
+    async resolve(_el, doc) {
+      resolved.push(doc.path);
+      docs.set(doc.path, doc);
+      return { watches: ["art.blp"], reloadFile: async () => { resolved.push(`reload ${doc.path}`); if (doc.path === "a.txt") await gate.promise; return false; } };
+    },
+  });
+  await editors.open("a.txt", "test.ed");
+  await editors.open("b.txt", "test.ed");
+  resolved.length = 0;
+  const reloading = editors.reload(new Set(["art.blp"]));
+  await flushMicrotasks();
+  await editors.closeWhere((p) => p === "b.txt");
+  gate.resolve();
+  await reloading;
+  assert.deepEqual(resolved, ["reload a.txt", "a.txt"], "b.txt, closed, was neither asked to reload nor made again");
+  assert.deepEqual(editors.openPaths(), ["a.txt"]);
+});
+
+test("control: without an edit meanwhile, a reload the editor can't take in place opens the tab again", async () => {
+  const gate = deferred();
+  const { editors, resolves } = await watcherWithSlowReload(gate.promise);
+  gate.resolve();
+  assert.deepEqual(await editors.reload(new Set(["art.blp"])), []);
+  assert.equal(resolves(), 2);
+});
+
 
