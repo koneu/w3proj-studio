@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "GUI trigger (map/triggers/**/*.gui.json)",
-  "description": "A trigger made of events, conditions and actions (docs/trigger-folders-spec.md, section 3A), read and written by crates/w3proj/src/trigger_layout.rs; the ECAs are crates/w3proj/src/wtg.rs's. Unknown keys are errors there, so they are refused here too.",
+  "description": "A trigger made of events, conditions and actions (docs/trigger-folders-spec.md, section 3A), read and written by crates/w3proj/src/trigger_layout/; the ECAs are crates/w3proj/src/wtg.rs's. Unknown keys are errors there, so they are refused here too.",
   "type": "object",
   "additionalProperties": false,
   "required": ["name"],

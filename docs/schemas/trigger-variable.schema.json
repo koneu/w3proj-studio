@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Trigger variable (one line of map/triggers/**/variables.json)",
-  "description": "variables.json holds one JSON object per line (JSON Lines), each a global variable placed in that folder (docs/trigger-folders-spec.md, section 4); this schema is for one line. Read and written by crates/w3proj/src/trigger_layout.rs. Unknown keys are errors there, so they are refused here too.",
+  "description": "variables.json holds one JSON object per line (JSON Lines), each a global variable placed in that folder (docs/trigger-folders-spec.md, section 4); this schema is for one line. Read and written by crates/w3proj/src/trigger_layout/. Unknown keys are errors there, so they are refused here too.",
   "type": "object",
   "additionalProperties": false,
   "required": ["name", "type"],

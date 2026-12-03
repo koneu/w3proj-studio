@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Trigger comment (map/triggers/**/*.comment.json)",
-  "description": "A comment item of a Reforged trigger tree (docs/trigger-folders-spec.md, section 3C), read and written by crates/w3proj/src/trigger_layout.rs. Unknown keys are errors there, so they are refused here too.",
+  "description": "A comment item of a Reforged trigger tree (docs/trigger-folders-spec.md, section 3C), read and written by crates/w3proj/src/trigger_layout/. Unknown keys are errors there, so they are refused here too.",
   "type": "object",
   "additionalProperties": false,
   "required": ["name"],

@@ -1,0 +1,80 @@
+//! Codec-backed project files (decode, canonicalize, write) and the format definitions in effect.
+
+use std::path::{Path, PathBuf};
+
+use backend::{err, exists_checked, CmdResult, Stamp};
+use serde::Serialize;
+use tauri::AppHandle;
+use w3proj::Registry;
+
+use crate::config_dir;
+
+/// Validates a codec-backed project file (e.g. `map/war3map.w3i.json`) by
+/// encoding it to the archive format, and returns it in canonical form. Runs on the `IN_ORDER` thread (`run`).
+pub(crate) fn codec_canonicalize(app: AppHandle, root: String, path: String, text: String) -> CmdResult<String> {
+    backend::codec_canonicalize(&root, &path, &text, &user_format_dirs(&app)?)
+}
+
+/// Decodes a raw project file (e.g. `map/war3map.doo`) to JSON with the
+/// format definitions in effect, for viewers that read either form. Off the UI thread: a big file
+/// takes a while to read and decode.
+pub(crate) async fn codec_decode(app: AppHandle, root: String, path: String) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || backend::codec_decode(&root, &path, &user_format_dirs(&app)?)).await.map_err(err)?
+}
+
+/// Encodes JSON (as produced by `codec_decode`) back to the archive format
+/// and writes it to a raw project file (e.g. `map/war3map.doo`). Runs on the `IN_ORDER` thread (`run`).
+pub(crate) fn codec_write(app: AppHandle, root: String, path: String, text: String) -> CmdResult<Stamp> {
+    backend::codec_write(&root, &path, &text, &user_format_dirs(&app)?)
+}
+
+/// The app's user format folder: `<config>/formats`.
+pub(crate) fn user_format_dirs(app: &AppHandle) -> CmdResult<Vec<PathBuf>> {
+    Ok(vec![config_dir(app)?.join("formats")])
+}
+
+#[derive(Serialize)]
+pub(crate) struct FormatInfo {
+    name: String,
+    description: String,
+    files: Vec<String>,
+    /// "builtin", or the definition file's path.
+    source: String,
+    builtin: bool,
+}
+
+/// Format definitions in effect for a project (or without one).
+pub(crate) fn formats_list(app: AppHandle, root: Option<String>) -> CmdResult<Vec<FormatInfo>> {
+    let user = user_format_dirs(&app)?;
+    let registry = match root {
+        Some(r) => Registry::for_project(Path::new(&r), &user),
+        None => Registry::with_formats(&user),
+    }
+    .map_err(err)?;
+    Ok(registry
+        .formats()
+        .into_iter()
+        .map(|f| {
+            let d = &f.def;
+            let (source, builtin) = match &d.source {
+                w3proj::format::Source::Builtin => ("builtin".to_string(), true),
+                w3proj::format::Source::File(p) => (p.to_string_lossy().into_owned(), false),
+            };
+            FormatInfo { name: d.name.clone(), description: d.description.clone(), files: d.files.clone(), source, builtin }
+        })
+        .collect())
+}
+
+/// Copies a built-in definition into `<project>/.w3proj/formats/<name>.json`
+/// so it can be edited; returns the new file's path.
+pub(crate) fn format_customize(root: String, name: String) -> CmdResult<String> {
+    let text = w3proj::format::builtin_text(&name).ok_or_else(|| format!("no built-in format {name:?}"))?;
+    let dir = w3proj::format::project_dir(Path::new(&root));
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(format!("{name}.json"));
+    if !exists_checked(&path)? {
+        w3proj::atomic::write(&path, text.as_bytes()).map_err(err)?;
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+

@@ -1,6 +1,7 @@
 // Starts the real World Editor for the app's "Open in World Editor" in tests: the program the app runs instead of the
-// editor when W3PROJ_WE_LAUNCH names it (app/src-tauri/src/lib.rs `we_launch_hook`; test builds only, a release build
-// ignores the variable). The app gives it what it gives the editor (`-launch -loadfile <map>`, the map as a path of this
+// editor when W3PROJ_WE_LAUNCH names it (app/src-tauri/src/commands/launch.rs `we_launch_hook`; test builds only, a
+// release build ignores the variable). The app gives it what it gives the editor (`-launch -loadfile <map>`, the map
+// as a path of this
 // machine) and waits on it; it starts World Editor.exe through we-drive's machinery (we-drive.mjs Session: the slot's
 // farm and prefix, its own Xvfb display, bubblewrap without network, the game's files read-only, Proton's
 // `runinprefix` as the app uses) with the map itself, not a copy (the app watches that file for the editor's saves), and

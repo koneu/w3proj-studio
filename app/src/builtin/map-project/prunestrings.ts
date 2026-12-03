@@ -15,7 +15,7 @@
 // A campaign project: its war3campaign.wts keeps every string its own files or any chapter map's files refer to (a
 // chapter is played with the campaign's data), and each chapter map (`maps/<chapter>/`, a project of its own) has its
 // war3map.wts pruned as a map's, from its own files, with its own record (`maps/<chapter>/.w3proj/`): each is a map the
-// editor saves. The same as `w3proj pack` (crates/w3proj/src/project.rs pack_bytes_with).
+// editor saves. The same as `w3proj pack` (crates/w3proj/src/project/pack.rs pack_bytes_with).
 //
 // One undoable edit (the MCP edit log, like Move Texts), after every editor is saved and the map script settled;
 // refused while anything is still unsaved, as an unsaved editor may hold references the files don't have yet.
