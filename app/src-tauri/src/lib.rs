@@ -2086,6 +2086,25 @@ mod config_dir_tests {
 }
 
 #[cfg(test)]
+mod csp_tests {
+    /// The built app's page connects to nothing but the backend and 127.0.0.1 (the fast game transfer); the dev
+    /// server's websocket (Vite's reload, ws://localhost:1420) is let in only by the dev CSP (`tauri dev`).
+    #[test]
+    fn only_the_dev_csp_reaches_the_dev_server() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let security = &conf["app"]["security"];
+        let release = security["csp"]["connect-src"].as_str().unwrap();
+        assert!(!release.contains("localhost:1420") && !release.contains("ws:"), "{release}");
+        assert!(security["devCsp"]["connect-src"].as_str().unwrap().contains("ws://localhost:1420"));
+        // Otherwise the two say the same.
+        let (mut csp, mut dev) = (security["csp"].clone(), security["devCsp"].clone());
+        csp["connect-src"] = serde_json::Value::Null;
+        dev["connect-src"] = serde_json::Value::Null;
+        assert_eq!(csp, dev);
+    }
+}
+
+#[cfg(test)]
 mod shown_text_tests {
     use super::shown_text;
 
