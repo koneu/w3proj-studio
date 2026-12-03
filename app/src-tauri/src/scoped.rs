@@ -73,11 +73,21 @@ pub async fn project_unpack(
     super::project_unpack(app, map, dir, allow_incomplete, install, refuse_deletes, replaces, overwrite_mdl_headers).await
 }
 
+/// Whether `install` names no folder at all ("none", one that isn't there): reading the game from it fails by itself.
+fn no_game_there(install: &str) -> bool {
+    !Path::new(install).is_dir()
+}
+
 /// Ok for an install of the game the page may have read: the one the user's settings name (game.installDir), one
 /// `game_find` found, or a folder the user picked. Once passed, an install isn't looked up again (game_read is called
 /// thousands of times).
 fn check_install(app: &AppHandle, scope: &Scope, install: &str) -> CmdResult<()> {
     if scope.install_ok(install) {
+        return Ok(());
+    }
+    // No game there ("none", a folder that isn't there): nothing is read, and the read fails as without the check. Not
+    // remembered: a folder made there later is checked then.
+    if no_game_there(install) {
         return Ok(());
     }
     let configured = crate::settings::install_dir(&crate::settings::read(&super::config_dir(app)?));
@@ -801,6 +811,15 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The no-game runs (app-smoke's unpack with install "none", game.installDir a folder that isn't there) aren't
+    /// refused: their reads fail as without the check. A folder that is there is checked.
+    #[test]
+    fn an_install_that_names_no_folder_is_no_game_not_a_refusal() {
+        assert!(super::no_game_there("none"));
+        assert!(super::no_game_there(&std::env::temp_dir().join("w3proj-no-such-game-folder").to_string_lossy()));
+        assert!(!super::no_game_there(&std::env::temp_dir().to_string_lossy()));
     }
 
     #[test]
