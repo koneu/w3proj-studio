@@ -14,7 +14,7 @@ import { OBJECTS_SERVICE, TERRAIN_SERVICE, type ObjectsService, type TerrainTool
 import { TerrainToolRegistry, type ViewCommands, type WholeMapGround } from "./toolhost";
 import { setSwitch, SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { parseHeight, placedDrawZ, samplesGround, heightByMoveType, unitSwims } from "./objheights";
-import { insetBy, strictlyInside, waterLimitHits, waterLimitText, type Bounds } from "./limits";
+import { insetBy, strictlyInside, type Bounds } from "./limits";
 import { errorView, h } from "../../workbench/dom";
 import { cameraOf } from "../../lib/viewstate";
 import { ViewClipping } from "../../lib/terrain/cameras";
@@ -51,12 +51,12 @@ import { MINES, surroundingsFrom } from "../../lib/terrain/meleesave";
 import { readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
 import { type Area } from "../../lib/terrain/area";
 import { SELECT_TOGGLE_COMMAND, TAB_COMMANDS } from "./tabkeys";
-import { AREA_COMMAND, FACE_COMMAND, HELD_COMMANDS, joinSteps, KEY_COMMANDS, MOUSE_CONTROLS } from "./selectionkeys";
+import { AREA_COMMAND, FACE_COMMAND, HELD_COMMANDS, KEY_COMMANDS, MOUSE_CONTROLS } from "./selectionkeys";
 import { resetVariations } from "../../lib/terrain/variation";
 import { adjustCliffLevels, cliffShiftRange, randomizeHeightField, resetHeightField } from "../../lib/terrain/wholemap";
 import { askResetHeight, randomSettings, type ResetHeightRequest } from "./resetheight";
 import { CornerUndo, MAX_CLIFF_TYPES } from "../../lib/terrain/cliffs";
-import { centreOf, restoreTiles, tileSnapshot, type CornerArea, type Fragment } from "../../lib/terrain/fragment";
+import { centreOf, tileSnapshot, type CornerArea, type Fragment } from "../../lib/terrain/fragment";
 import { replaceableBy, replaceableKinds, hiddenInPicture, viewOfArea, type ViewAngle } from "./aitools";
 import { importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, swapsOf, type ReplaceRequest, type ReplaceTypes } from "./replace";
@@ -67,8 +67,7 @@ import { judgedHidden, StartJudge, startPreviewHidden, startsKey } from "./start
 import { TerrainRenderer, type ObjectInstance } from "./renderer";
 import { replaceSlots, replaceTileNames, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
 import { readTerrainBytes, TERRAIN_PATHS } from "../../lib/terrain/w3etext";
-import { DERIVED_CLOSED_KEY, editableAt, loadOpenState, OPEN as OPEN_CORNER, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
-import { specialsAfterCliffs } from "../../lib/terrain/specialfit";
+import { DERIVED_CLOSED_KEY, editableAt, loadOpenState, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
 import { startLocations } from "../../lib/terrain/startlocations";
 import { putBack } from "./moveedit";
 import { fieldsFor, skinOfEntry, type Drops, type PropContext } from "./unitprops";
@@ -90,6 +89,7 @@ import { nestedTerrainProject, nestedTerrainText } from "./chapterterrain";
 import { joinPath } from "../../lib/paths";
 import { isShadowFile, objectFileEffects, viewFileEffects } from "./reload";
 import type { Edit, MapLists, TerrainSession } from "./session";
+import { createEditHistory } from "./history";
 import { createPlacedRules } from "./placedrules";
 import { createPalettes } from "./palettes";
 import { createSaveFlow } from "./saveflow";
@@ -1043,132 +1043,38 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** Counts every change of the terrain or the placed objects (each goes past notifyGroups): the judged start
          *  previews (StartJudge) are judged again after one. */
         let edits = 0;
-        const notifyGroups = (e: Edit) => { edits++; for (const g of groupInsts.values()) g.changed?.({ terrain: e.terrain, objects: e.objects }); };
-        /** The regions and cameras as the Regions and Cameras tabs hold them (unsaved ones included), for other modules
-         *  (TerrainService.listedObjects): a list is null when its tab isn't there. */
-        const liveLists = async () => {
-          const r = groupInsts.get("regions"), c = groupInsts.get("cameras");
-          return { regions: r?.regionObjects ? [...await r.regionObjects()] : null, cameras: c?.cameraObjects ? [...await c.cameraObjects()] : null };
-        };
-        const changed = (e: Edit) => {
-          notifyGroups(e);
-          if (toolGroups.liveLists === liveLists) toolGroups.edited({ terrain: e.terrain, objects: e.objects });
-          minimapStale.set();
-          occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
-          if (e.terrain && areaPanel) void showAreaPanel();
-          if (e.terrain) { replanCliffs(); renderer.terrainChanged(); if (!e.objects) refloat(); }
-          if (e.objects) { objectsTouched = true; void rebuildObjects(); }
-          shadowEditsSoon();
-          refreshLayersSoon();
-          doc.setDirty(mark.isDirty(at));
-          redraw();
-        };
-        // Past its own steps, undo and redo go on to a map resize (Map Size), which reopens the editor.
-        const resizeStep = (which: "undo" | "redo") => void w3.commands.execute(`w3.terrainMapSize.${which}`, { quiet: true }).catch(() => {});
-        /** True, with a warning, when the view is lost: then nothing is edited (see lostViews). */
-        const refuseLost = () => { if (glDead) void w3.window.showWarning(VIEW_LOST); return glDead; };
-        const undo = () => { if (refuseLost()) return; if (at > 0) { const e = history[--at]; e.undo(); changed(e); } else resizeStep("undo"); };
-        const redo = () => { if (refuseLost()) return; if (at < history.length) { const e = history[at++]; e.redo(); changed(e); } else resizeStep("redo"); };
         /** While a key edits: whether it's the first press or a repeat of a held key. */
         let keyPress: "first" | "repeat" | null = null;
         /** The undo step a held key is building; a repeat joins it. */
         let keyStep: Edit | null = null;
-        const pushEdit = (e: Edit) => {
-          // A read-only terrain takes no edit: one that got this far (the edits refuse before they change anything) is
-          // taken back, with no undo step and nothing unsaved.
-          if (!editable) {
-            e.undo();
-            changed(e);
-            void w3.window.showWarning(lockedText ?? "This terrain is read-only.");
-            return;
-          }
-          // A stroke commits here, not through changed(): the view layers follow every edit.
-          refreshLayersSoon();
-          notifyGroups(e);
-          // Other modules (TerrainService.onDidEdit) hear of every edit, not only of undo and redo.
-          if (toolGroups.liveLists === liveLists) toolGroups.edited({ terrain: e.terrain, objects: e.objects });
-          shadowEditsSoon();
-          minimapStale.set();
-          occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
-          if (keyPress === "repeat" && keyStep && history[at - 1] === keyStep && at === history.length && mark.isDirty(at) && !mark.pending(at)) {
-            history[at - 1] = keyStep = joinSteps(keyStep, e);
-            doc.setDirty(true);
-            return;
-          }
-          mark.truncated(at);
-          history.length = at;
-          history.push(e);
-          at = history.length;
-          keyStep = keyPress ? e : null;
-          doc.setDirty(mark.isDirty(at));
-        };
-        /** Runs a key's edit; however long the key is held, it's one undo step. */
-        const byKey = (repeat: boolean, edit: () => void) => {
-          keyPress = repeat ? "repeat" : "first";
-          try { edit(); } finally { keyPress = null; }
-        };
+        /** The tile lists as they were before the first tile an edit added under custom-tilesets 0 (ensureTile); the
+         *  commit that follows takes it, so its undo puts the lists back (the flag, and the list drawn). */
+        let pendingTiles: ReturnType<typeof tileSnapshot> | null = null;
         const groundAt = (e: MouseEvent) => {
           const rect = canvas.getBoundingClientRect();
           return renderer.pickGround(renderer.ray(e.clientX - rect.left, e.clientY - rect.top));
         };
-        /** A finished terrain stroke as one undo step; objects on the edited
-         *  ground follow it (doodads with a fixed height, flag 4, keep theirs). */
-        /** The tile lists as they were before the first tile an edit added under custom-tilesets 0 (ensureTile); the
-         *  commit that follows takes it, so its undo puts the lists back (the flag, and the list drawn). */
-        let pendingTiles: ReturnType<typeof tileSnapshot> | null = null;
-        /** `specials`: a cliff brush stroke, after which the special doodads that no longer fit their cliff leave
-         *  war3map.doo in the same undo step (lib/terrain/specialfit.ts), as in the World Editor. */
-        const commitTerrain = (st: { corners: number[]; undo(): void; redo(): void; cliffs?: boolean; specials?: boolean }, pasted = false): boolean => {
-          if (enforceWater()) {
-            // Enforce Water Height Limits: water pushed against the limit of the stored level is cut off
-            // there and loses its shape, so the whole edit is refused instead.
-            const word = () => st.corners.map((i) => ({ hasWater: terrain.corners[i].hasWater, rawWater: terrain.corners[i].rawWater, height: pasted ? undefined : terrain.corners[i].height }));
-            // A paste brings its own water word (the stored level, cut off at the end) with its ground: no height of
-            // the target's says where that water was meant to lie, so a level at either end counts.
-            const after = word();
-            st.undo();
-            const hits = waterLimitHits(word(), after);
-            if (hits.length) {
-              // A tile or cliff type the refused edit added goes with it (claimDefaultCliffType, ensureTile).
-              if (pendingTiles) { restoreTiles(terrain, pendingTiles); pendingTiles = null; void syncTileList(); minimapStale.set(); }
-              if (st.cliffs) replanCliffs(); else void replanShore();
-              renderer.terrainChanged();
-              redraw();
-              void w3.window.showWarning(waterLimitText(hits.length));
-              return false;
-            }
-            st.redo();
-          }
-          const follow = groundFollowers(st.corners);
-          const setZ = (z: number[]) => follow.forEach((p, i) => { p.position = [p.position[0], p.position[1], z[i]]; });
-          const zBefore = follow.map((p) => p.position[2]);
-          const zAfter = follow.map((p) => groundFor(p.id, p.position[0], p.position[1]));
-          const moved = zAfter.some((z, i) => Math.abs(z - zBefore[i]) > 0.01);
-          const tilesBefore = pendingTiles;
-          pendingTiles = null;
-          const tilesAfter = tilesBefore ? tileSnapshot(terrain) : null;
-          const putTiles = (s: ReturnType<typeof tileSnapshot> | null) => { if (!s) return; restoreTiles(terrain, s); void syncTileList(); minimapStale.set(); };
-          // The specials the stroke leaves without their cliff; under a partial load only those wholly in the open part.
-          const dooDoc = dooFile?.doc;
-          const specialsBefore = st.specials && dooDoc && Array.isArray(dooDoc.specials) ? dooDoc.specials as unknown[] : null;
-          const specialsKept = specialsBefore
-            ? specialsAfterCliffs(terrain, specialsBefore, (id) => objects.specialSizes.get(id), partial ? (i) => partial!.corners[i] === OPEN_CORNER : undefined)
-            : null;
-          const specialsAfter = specialsKept?.removed.length ? specialsKept.kept : null;
-          const putSpecials = (list: unknown[] | null) => { if (list && dooDoc) dooDoc.specials = list; };
-          // Before pushEdit: a refused edit's undo puts them back.
-          putSpecials(specialsAfter);
-          pushEdit({
-            undo: () => { st.undo(); putTiles(tilesBefore); if (moved) setZ(zBefore); putSpecials(specialsAfter && specialsBefore); },
-            redo: () => { putTiles(tilesAfter); st.redo(); if (moved) setZ(zAfter); putSpecials(specialsAfter); },
-            terrain: true, objects: moved || !!specialsAfter,
-          });
-          if (moved || specialsAfter) { if (moved) setZ(zAfter); objectsTouched = true; void rebuildObjects(); } else refloat();
-          if (st.cliffs) replanCliffs(); else void replanShore();
-          renderer.terrainChanged();
-          redraw();
-          return true;
-        };
+        // Undo, redo and the edits' steps (history.ts).
+        const {
+          pushEdit, refuseLost, commitTerrain, undo, redo, liveLists, byKey, notifyGroups,
+        } = createEditHistory(session, {
+          get edits() { return edits; }, set edits(v) { edits = v; }, groupInsts, toolGroups, minimapStale,
+          get occupancyPromise() { return occupancyPromise; }, set occupancyPromise(v) { occupancyPromise = v; },
+          get walkPromise() { return walkPromise; }, set walkPromise(v) { walkPromise = v; },
+          get maskPromise() { return maskPromise; }, set maskPromise(v) { maskPromise = v; },
+          get destructablePromise() { return destructablePromise; }, set destructablePromise(v) { destructablePromise = v; },
+          get standingPromise() { return standingPromise; }, set standingPromise(v) { standingPromise = v; },
+          get areaPanel() { return areaPanel; }, get showAreaPanel() { return showAreaPanel; },
+          get replanCliffs() { return replanCliffs; }, refloat,
+          get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; },
+          get rebuildObjects() { return rebuildObjects; }, get shadowEditsSoon() { return shadowEditsSoon; },
+          get refreshLayersSoon() { return refreshLayersSoon; }, mark, get at() { return at; }, set at(v) { at = v; },
+          VIEW_LOST, history, get keyPress() { return keyPress; }, set keyPress(v) { keyPress = v; },
+          get keyStep() { return keyStep; }, set keyStep(v) { keyStep = v; }, enforceWater,
+          get pendingTiles() { return pendingTiles; }, set pendingTiles(v) { pendingTiles = v; },
+          get syncTileList() { return syncTileList; }, get replanShore() { return replanShore; },
+          get groundFollowers() { return groundFollowers; }, get groundFor() { return groundFor; },
+        });
 
         // ---- side panel ---------------------------------------------------------
         // The ground tiles' textures and the tileset's art (groundart.ts); the side panel shows its list.
