@@ -14,7 +14,7 @@ import { readPrunedStrings, reservedStringIds } from "../../lib/formats/prunedst
 import { resetTriggers } from "../../lib/triggers/defaults";
 import { keyOf } from "../../lib/keys";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
-import { StepHistory } from "../../lib/undo";
+import { Snapshots, triggerHistory, withExpanded, type Snapshot } from "./snapshots";
 import { checkpointIfOn } from "../../lib/checkpoint";
 import { parseIni } from "../../lib/formats/text";
 import { decodeImage } from "../../lib/image/index.ts";
@@ -839,7 +839,6 @@ function icon(w3: W3Api, path: string): Promise<string | null> {
 }
 
 type Selection = { kind: "header" } | { kind: "variables" } | { kind: "item"; type: number; id: number };
-interface Snapshot { file: TriggerFile; texts: (string | null)[]; header: string | null }
 
 class TriggerView {
   private tree = h("div.trig-tree-rows");
@@ -850,8 +849,9 @@ class TriggerView {
   private texts = new Map<TriggerItem, string | null>();
   private header: string | null;
   /** The undo steps (lib/undo StepHistory: a step's id is the state after it, so a saved state is known again after
-   *  undo and redo; no limit). */
-  private history = new StepHistory<{ before: Snapshot; after: Snapshot; replaces?: boolean }>();
+   *  undo and redo; at most TRIGGER_UNDO_LIMIT). Its states share what they have in common (snapshots.ts). */
+  private history = triggerHistory();
+  private snapshots = new Snapshots();
   /** The state now: the id of the last step done, 0 for the state the editor opened with. */
   private get state() { return this.history.state; }
   /** Categories expanded or collapsed by hand so far, and how many of those the last save had: a toggle is view state
@@ -944,6 +944,7 @@ class TriggerView {
     this.unsubscribe = kinds.onChange(() => this.renderDetail());
     this.renderTree();
     this.renderDetail();
+    this.warmSoon();
   }
 
   private disposed = false;
@@ -965,7 +966,7 @@ class TriggerView {
     }
   }
   dispose() {
-    this.disposed = true; this.body?.dispose?.(); this.unsubscribe(); this.unsubscribeMenu(); clearTimeout(this.searchTimer);
+    this.disposed = true; this.body?.dispose?.(); this.unsubscribe(); this.unsubscribeMenu(); clearTimeout(this.searchTimer); clearTimeout(this.warmTimer);
     this.el.removeEventListener("keydown", this.keydown);
   }
 
@@ -1350,13 +1351,12 @@ class TriggerView {
   // A snapshot holds the tree's open and closed categories as they were. Undo and redo keep the tree as it is, except
   // across a step that replaced the whole file (`replaces`): there the tree follows the file put back, and the side
   // left takes the tree as it is now, so going back and forth keeps the toggles on each side.
+  // A snapshot is never changed once taken: they share their unchanged items (snapshots.ts).
   private snapshot(): Snapshot {
-    const file = structuredClone(this.file);
-    applyExpanded(file, this.collapsed);
-    return { file, texts: textTriggers(this.file).map((t) => this.texts.get(t) ?? null), header: this.header };
+    return this.snapshots.take(this.file, this.collapsed, textTriggers(this.file).map((t) => this.texts.get(t) ?? null), this.header);
   }
   private restore(s: Snapshot, followExpanded = false) {
-    this.file = structuredClone(s.file);
+    this.file = this.snapshots.restore(s, this.file);
     this.texts = new Map(textTriggers(this.file).map((t, i) => [t, s.texts[i]]));
     this.header = s.header;
     if (followExpanded) this.followExpanded();
@@ -1376,6 +1376,13 @@ class TriggerView {
     if (!opts.keepView) this.renderDetail();
     this.edited();
   }
+  private warmTimer: ReturnType<typeof setTimeout> | undefined;
+  /** A state taken a moment after the editor opened (takeFromDisk takes one anyway): the first snapshot copies every item,
+   *  so the first edit doesn't wait for that (later ones copy what changed). */
+  private warmSoon() {
+    clearTimeout(this.warmTimer);
+    this.warmTimer = setTimeout(() => { if (!this.disposed) this.snapshot(); }, 1500);
+  }
   step(dir: -1 | 1) {
     // Undo takes back what was typed a moment ago, rather than redrawing it away.
     this.flush();
@@ -1383,7 +1390,10 @@ class TriggerView {
     if (!s) return;
     this.picked.clear();
     // The side left takes the tree as it is now (see above).
-    if (s.replaces) applyExpanded((dir < 0 ? s.after : s.before).file, this.collapsed);
+    if (s.replaces) {
+      if (dir < 0) s.after = withExpanded(s.after, this.collapsed);
+      else s.before = withExpanded(s.before, this.collapsed);
+    }
     this.restore(dir < 0 ? s.before : s.after, s.replaces);
     this.report();
     this.edited();
