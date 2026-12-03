@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { drawnGroundTiles, floatingLevelAt, groundHeight, heightAt, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import * as aitools from "./aitools";
-import { boundsOf, freeShapeOf, inFreeShape, groundKind, groupSkipped, pocketSpots, twinPlace, withTwin, replaceByType, entryLook, restoreEntry, replaceableBy, replaceableKinds, dress, followGround, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, replacePlaced, roughenCorners, rowSpots, seededRandom, setCliffType, setWater, swapTiles, scatterSpots, sculptCorners, spotsAround, terrainSummary, textMap, viewOfArea } from "./aitools";
+import { boundsOf, freeShapeOf, inFreeShape, groundKind, groupSkipped, pocketSpots, twinPlace, withTwin, replaceByType, entryLook, restoreEntry, replaceableBy, replaceableKinds, dress, followGround, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, replacePlaced, roughenCorners, rowSpots, seededRandom, setCliffType, setWater, swapTiles, scatterSpots, sculptCorners, spotsAround, terrainSummary, textMap, viewOfArea, pointsOf } from "./aitools";
 import { beyondPlayable, distanceToLine, isKeptClear, parseArea, playableArea } from "../../lib/terrain/area";
 import { mulberry32 } from "../../lib/testhelpers/testutil";
 
@@ -315,6 +315,34 @@ test("a thin path stays in one piece, whatever the fraying does", () => {
     const x = Math.round((100 + 45 * n) / 128), y = Math.round((180 + 39.75 * n) / 128);
     assert.equal(t.corners[y * 17 + x].texture, 1, `${x},${y}`);
   }
+});
+
+test("a thin path's line far off the map costs no more than its part on the map", () => {
+  const t = field();
+  const started = performance.now();
+  paintPath(t, [[0, 1000], [1e11, 1000]], 90, 1, 1, false, () => 0.99);
+  assert.ok(performance.now() - started < 1000, "not stepped 32 units at a time past the map");
+  // On the map it's still in one piece.
+  for (let x = 0; x < 17; x++) assert.equal(t.corners[8 * 17 + x].texture, 1, `${x}`);
+});
+
+test("a line's points are finite numbers: a path to Infinity is refused, not painted over the whole map", () => {
+  assert.deepEqual(pointsOf([[0, 0], [10, 5]]), [[0, 0], [10, 5]]);
+  for (const bad of [[[0, 0], [Infinity, 0]], [[0, 0], [0, NaN]], [[0, 0]], [[0, 0], [1]], "x"]) assert.throws(() => pointsOf(bad), /at least two/, JSON.stringify(bad));
+});
+
+test("rows, lines and scatters too many to place are refused before they're made", () => {
+  assert.throws(() => rowSpots({ left: 0, bottom: 0, right: 1500, top: 1500 }, 1, 1, 0, seededRandom(1)), /spots/);
+  assert.throws(() => rowSpots({ left: 0, bottom: 0, right: 1e12, top: 1e12 }, 64, 64, 0, seededRandom(1)), /spots/);
+  assert.throws(() => lineSpots([0, 0], [2e6, 0], 1, 0), /spots/);
+  assert.throws(() => lineSpots([0, 0], [1e300, 0], 64, 0), /spots/);
+  // A scatter is walked only where the map is: an area far past it costs what the map does.
+  const map = { left: 0, bottom: 0, right: 4096, top: 4096 };
+  const spots = scatterSpots({ left: -1e5, bottom: -1e5, right: 1e5, top: 1e5 }, 64, "box", seededRandom(1), map);
+  assert.ok(spots.length > 3000 && spots.length < 6000, `${spots.length}`);
+  assert.ok(spots.every((s) => s.x >= -192 && s.x <= 4096 + 192 && s.y >= -192 && s.y <= 4096 + 192), "within a few spacings of the map");
+  // Inside the map the walk is the same as without it.
+  assert.deepEqual(scatterSpots(box, 96, "ellipse", seededRandom(3), map), scatterSpots(box, 96, "ellipse", seededRandom(3)));
 });
 
 test("a seed repeats a layout, and another seed doesn't", () => {
