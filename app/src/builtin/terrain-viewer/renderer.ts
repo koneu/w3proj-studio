@@ -121,7 +121,7 @@ import { PHASES, phasesNamed } from "./animvariety";
 import { campPaint, isCampUnit } from "./viewmodes";
 import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Corner, type Terrain } from "../../lib/terrain/w3e";
 import { BORDER_ALPHA, BORDER_PATCH, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, borderStretch, darkWaterCorners, hdBorderKeep, type BorderSpread } from "../../lib/terrain/area";
-import { levelAxes, rollMatrix, rollPoint, unrollPoint, viewDepthRange } from "../../lib/terrain/cameras";
+import { lensMatrix, lensPoint, levelAxes, rollMatrix, rollPoint, unlensPoint, unrollPoint, viewDepthRange, type ViewLens } from "../../lib/terrain/cameras";
 import { zoomPivotRow } from "./wheelzoom";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
 
@@ -1286,6 +1286,8 @@ export class TerrainRenderer {
   /** The preview of a camera object: its roll (radians) and near clipping; 0 and null for the editor view. */
   roll = 0;
   nearZ: number | null = null;
+  /** A lens after the projection (app-drive's World Editor eye, lib/terrain/cameras.ts ViewLens); null for none. */
+  lens: ViewLens | null = null;
   distance: number;
   target: Vec3;
   readonly center: Vec3;
@@ -2100,7 +2102,8 @@ export class TerrainRenderer {
     const f = norm([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
     const { right: r, up: u } = levelAxes(f);
     // A rolled picture is the level one turned (rollPoint): the point of the level picture that is here.
-    const [x, y] = unrollPoint((px / w) * 2 - 1, 1 - (py / h) * 2, this.roll, w / h, rollPivotY(this.canvas.clientHeight));
+    const [lx, ly] = unlensPoint((px / w) * 2 - 1, 1 - (py / h) * 2, this.lens);
+    const [x, y] = unrollPoint(lx, ly, this.roll, w / h, rollPivotY(this.canvas.clientHeight));
     const t = Math.tan(this.fov / 2), nx = x * t * (w / h), ny = y * t;
     return { origin: eye, dir: norm([f[0] + r[0] * nx + u[0] * ny, f[1] + r[1] * nx + u[1] * ny, f[2] + r[2] * nx + u[2] * ny]) };
   }
@@ -2212,7 +2215,8 @@ export class TerrainRenderer {
     const z = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
     if (z <= 0) return null;
     const t = Math.tan(this.fov / 2);
-    const [nx, ny] = rollPoint((d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / z / (t * (w / h)), (d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / z / t, this.roll, w / h, rollPivotY(this.canvas.clientHeight));
+    const [rx, ry] = rollPoint((d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / z / (t * (w / h)), (d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / z / t, this.roll, w / h, rollPivotY(this.canvas.clientHeight));
+    const [nx, ny] = lensPoint(rx, ry, this.lens);
     return [((nx + 1) / 2) * w, ((1 - ny) / 2) * h];
   }
 
@@ -2507,7 +2511,8 @@ export class TerrainRenderer {
       mat4.lookAt(this.eye(), this.target, [0, 0, 1]),
     );
     // A camera's roll turns the finished picture about the camera target's point (rollPoint).
-    const viewProj = this.roll ? mat4.mul(rollMatrix(this.roll, w / Math.max(1, h), rollPivotY(this.canvas.clientHeight)), level) : level;
+    const rolled = this.roll ? mat4.mul(rollMatrix(this.roll, w / Math.max(1, h), rollPivotY(this.canvas.clientHeight)), level) : level;
+    const viewProj = this.lens ? mat4.mul(lensMatrix(this.lens), rolled) : rolled;
     const terrainLight = this.drawnLight(this.terrainLight), unitLight = this.drawnLight(this.unitLight);
     const terrainModelLight = this.modelLight(this.terrainLight), unitModelLight = this.modelLight(this.unitLight);
 
@@ -3009,7 +3014,7 @@ export class TerrainRenderer {
     const eye = this.eye(), t = this.terrain;
     const [zMin, zMax] = (this.heightRange ??= this.groundRange());
     return sunShadowFrame(light.dir, {
-      eye, rays: viewRays(eye, this.target, this.fov, w / Math.max(1, h)), zMin, zMax, reach: this.distance * SUN_REACH,
+      eye, rays: viewRays(eye, this.target, this.fov, w / Math.max(1, h), this.lens), zMin, zMax, reach: this.distance * SUN_REACH,
       rect: [t.offsetX, t.offsetY, t.offsetX + (t.width - 1) * 128, t.offsetY + (t.height - 1) * 128],
     }, SUN_CASTER_HEIGHT, SUN_MAP_SIZE);
   }

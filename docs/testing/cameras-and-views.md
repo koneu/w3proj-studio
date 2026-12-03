@@ -53,6 +53,25 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   corner's own position, in the editor and Studio alike.
   The editor puts the target above the middle of the view (an off-centre projection, at 0.385 of the height), which
   a centred camera matches only at this aspect.
+  These fits were app-drive's `--camera we:` until 2026-12-03; they hold for the ground only (upright things came out 1.09
+  to 1.19 times too tall at 304), see the next point.
+
+- **The editor's own eye** (branch fix-we-camera, 2026-12-03, SD, `--renderer gpu`, game view; `tests/fixtures/we-specs/
+  make-we-eye.mjs`: the camera checker bare and with obelisks COob on a staggered lattice; looks `100,50,D,A`): a pinhole
+  with the eye at the distance from the target along the angle of attack, looking at the target. Across, tan 0.5079 to the
+  view's edge; up and down, tan 0.3782 to 422 px (the editor's pixels 1.045 times as wide as high); the target in the middle
+  column, on a row that depends on the angle only (the same at distance 800, 1200 and 1500): 219.8 at 270, 252.35 at 280,
+  284.2 at 290, 313.9 at 300, 325.1 at 304, 340.8 at 310, 363.95 at 320, 382.85 at 330, 396.75 at 340, 406.1 at 350,
+  407.9 at 355 (all 5-degree rows in we-camera.mjs WE_EYE; the offset's angle is about 0.7 + 9.57 (1 - cos pitch)
+  degrees). Fitted from the bare ground (Studio's bare picture mapped through the ground plane to a candidate camera,
+  5-px-blurred grey difference: free row, focal and centre column gave scale 1.000 up and down, 0.9925 across against
+  the far-clip note's 4:3, centre column 592). `--camera we:` now is that eye: Studio's camera with the same target,
+  distance and pitch 360 - angle, vertical field of view 41.433, and a lens after the projection (lib/terrain/cameras.ts
+  ViewLens: sx 1.04461, cy 1 - 2 row / 844). Through it, against the editor's pictures: the ground within 0.1 px at
+  304, 330 (800, 1200, 1500), 280 and 340 (1200); the obelisks' heights (picture minus the bare one, top to bottom row)
+  0.987 to 1.009 of the editor's, tops and bottoms within 2 px, sides within 1 px (2 to 16 obelisks a look); the fitted
+  stand-in before gave 1.081 to 1.088 at 304 and 1.025 to 1.062 at 330, tops 13 to 18 px high. Not measured: other
+  fields of view, other view sizes (`we:` throws for a field of view but 70).
 
 - **Free cameras** (branch feat/free-camera, 2026-11-26, SD; spec `tests/we-compare/camera-free.json`): Create Free Camera
   (1476,100) stores where the view's eye is: distance 1, target one unit ahead, Z the target's height itself (not over
@@ -90,7 +109,7 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   lines at rows 180, 324, 499, 715). Black beyond it (game view: white), higher ground past it still drawn. Studio with
   the same eye (`app-drive --view-size 1184x1037 --camera x=0,y=0,distance=3000,pitch=56,yaw=-90,fov=49.84`, rows
   193 on as the editor's off-centre view) cut at row 101 to 102, its grid on the same rows; the we-compare picture camera
-  (`we:`, a fitted stand-in with another eye) would put the cut 49 px off at far 3415, so pictures are compared this way.
+  (`we:` until 2026-12-03, a fitted stand-in with another eye) put the cut 49 px off at far 3415; `we:` is this eye now.
   View Entire Map sets the far clipping to twice its distance (HillsbradCreek: 20480, far 40960); zoomed out to the
   wheel's end (100000) the picture is all black. Studio: cameras.ts `stepFarClip`, `viewDepthRange`, the terrain view's
   `w3.terrain.camera.clipNearer` / `clipFarther` (Ctrl+Wheel Up / Down).

@@ -73,14 +73,16 @@ export interface ViewGround {
 }
 
 /** The corner rays of a camera (eye looking at target, vertical field of view fov, width over height aspect) and its
- *  middle, as unit directions: as TerrainRenderer.ray makes them. */
-export function viewRays(eye: readonly number[], target: readonly number[], fov: number, aspect: number): Vec3[] {
+ *  middle, as unit directions: as TerrainRenderer.ray makes them. With a lens (lib/terrain/cameras.ts ViewLens) the
+ *  picture's corners and middle are where the lens puts them. */
+export function viewRays(eye: readonly number[], target: readonly number[], fov: number, aspect: number, lens: { sx: number; sy: number; cx: number; cy: number } | null = null): Vec3[] {
   const f = unit([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
   let r = unit([f[1], -f[0], 0]);
   if (Math.hypot(f[0], f[1]) < 1e-6) r = [1, 0, 0];
   const u = cross(r, f);
   const t = Math.tan(fov / 2);
-  return [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]].map(([nx, ny]) => unit([
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]].map(([x, y]) => (lens ? [(x - lens.cx) / lens.sx, (y - lens.cy) / lens.sy] : [x, y]));
+  return corners.map(([nx, ny]) => unit([
     f[0] + r[0] * nx * t * aspect + u[0] * ny * t,
     f[1] + r[1] * nx * t * aspect + u[1] * ny * t,
     f[2] + r[2] * nx * t * aspect + u[2] * ny * t,

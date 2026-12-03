@@ -30,37 +30,35 @@ export function studioLighting(mode) {
 export const WE_OPENING = Object.freeze({ distance: 3000, aoa: 304, fov: 70, rotation: 90, roll: 0 });
 
 /**
- * Studio's camera for the editor's view of angle of attack 304 and field of view 70, fitted from a 256 grid of marked
- * ground corners at the view's 1184:844 (0.5 px rms; docs/testing/cameras-and-views.md): the target moves towards the eye by SHIFT times the
- * distance, Studio's distance is SCALE times the editor's, pitch and vertical field of view are fixed.
+ * The World Editor's own eye on its 1184x844 view (WE_VIEW) at field of view 70: a pinhole with the eye at the camera's
+ * distance from its target along the angle of attack, looking at the target, whose picture is
+ *   column = 592 + 592 * (right / ahead) / tanX,   row = targetRow(aoa) - 422 * (up / ahead) / tanY
+ * (right, up, ahead: a point in the eye's frame). tanX / tanY is 1.343 against the view's 1184 / 844 (the editor's
+ * pixels are 1.045 times as wide as high), and the target shows above the middle (422), the higher the steeper the view:
+ * the offset's angle is about 0.7 + 9.57 (1 - cos pitch) degrees, `rows` holds the measured rows. Measured (branch
+ * fix-we-camera, docs/testing/cameras-and-views.md "The editor's own eye"): the camera checker's ground at angles of
+ * attack 270 to 355 in steps of 5, distance 800 to 1500 (no change with the distance), and obelisks standing on it
+ * (tests/fixtures/we-specs/make-we-eye.mjs): heights within 1 % at 280 to 340. tanY and the row at 304 are those of the
+ * far clipping's cut line (cameras-and-views.md, "Adjust Clipping") and the SD torch (terrain-and-water.md).
  */
-const FIT = Object.freeze({ aoa: 304, fov: 70, shift: 298 / 3000, scale: 2738 / 3000, pitch: 57.2, fovStudio: 41.06 });
+export const WE_EYE = Object.freeze({
+  fov: 70, tanX: 0.5079, tanY: 0.3782,
+  rows: Object.freeze([
+    [270, 219.8], [275, 236.1], [280, 252.35], [285, 268.45], [290, 284.2], [295, 299.25], [300, 313.9], [304, 325.1],
+    [310, 340.8], [315, 352.9], [320, 363.95], [325, 373.9], [330, 382.85], [335, 390.45], [340, 396.75], [345, 402.1],
+    [350, 406.1], [355, 407.9],
+  ].map((r) => Object.freeze(r))),
+});
 
-/**
- * The same fit at other angles of attack (field of view 70 still): a flat map of 512-unit checker cells (tests/fixtures/
- * we-specs/make-camera-checker.mjs) shot in the editor's game view at distance 1200 and fitted by moving Studio's four camera values
- * until the 8-pixel-blurred pictures differed least (app-drive's stand-in, mean absolute difference 5.0 to 5.4 of 255 at
- * 320 and 340, 8.4 at 270 where the grass fringe differs more; 304's own is 5.7). Angle of attack 340 at distance 2400
- * gave the same shift and scale (0.0622 and 0.9417 against 0.0628 and 0.9391). Between the rows the values are
- * interpolated by the angle: held out, 330 gave 5.3, 290 8.2 and 280 at distance 800 8.5 (docs/testing/cameras-and-views.md).
- * No row is the editor's eye: the editor's view is off-centre, and no pinhole with the eye at the distance along the
- * axis (any focal length, principal row, eye height) came within 9 px of the four fits, so these are only fitted.
- */
-const FITS = Object.freeze([
-  { aoa: 270, shift: 0.1822, scale: 0.9739, pitch: 89.95, fovStudio: 41.19 },
-  FIT,
-  { aoa: 320, shift: 0.0763, scale: 0.9317, pitch: 40.83, fovStudio: 40.21 },
-  { aoa: 340, shift: 0.0628, scale: 0.9391, pitch: 20.37, fovStudio: 39.9 },
-]);
-
-/** The fitted values for an angle of attack: a row, or the rows either side of it blended. null outside the fitted 270 to 340. */
-function fitFor(aoa) {
-  if (!(aoa >= FITS[0].aoa && aoa <= FITS[FITS.length - 1].aoa)) return null;
-  const at = FITS.findIndex((f) => aoa <= f.aoa);
-  const hi = FITS[at], lo = FITS[Math.max(0, at - 1)];
-  const t = hi.aoa === lo.aoa ? 0 : (aoa - lo.aoa) / (hi.aoa - lo.aoa);
-  const mix = (k) => lo[k] + (hi[k] - lo[k]) * t;
-  return { shift: mix("shift"), scale: mix("scale"), pitch: mix("pitch"), fovStudio: mix("fovStudio") };
+/** The row the camera target shows at for an angle of attack (WE_EYE.rows, linear between them, the end rows beyond). */
+export function targetRow(aoa) {
+  const rows = WE_EYE.rows;
+  if (aoa <= rows[0][0]) return rows[0][1];
+  for (let i = 1; i < rows.length; i++) {
+    const [a1, r1] = rows[i];
+    if (aoa <= a1) { const [a0, r0] = rows[i - 1]; return r0 + ((r1 - r0) * (aoa - a0)) / (a1 - a0); }
+  }
+  return rows[rows.length - 1][1];
 }
 
 const names = ["distance", "aoa", "fov", "rotation", "roll"];
@@ -110,33 +108,59 @@ export function resolveLook(look, head) {
   return { ...look, x, y, center: false };
 }
 
+/** The steepest pitch Studio's camera is given (its eye's up is the world's z, which straight down leaves undefined). */
+const MAX_PITCH = 89.95;
+
 /**
- * Studio's camera (app-drive's --camera keys: x, y, distance, pitch, yaw, fov in degrees, fov vertical) showing what
- * the editor's view shows for this look, at the view's aspect (WE_VIEW). Only angles of attack 270 to 340 and field of view 70
- * are fitted (FITS); another angle or field of view throws rather than guess. The rotation turns the fit around the target
- * (yaw = rotation + 180, as Studio's camera preview has it; the fit was made at rotation 90).
+ * Studio's camera (app-drive's --camera keys: x, y, distance, pitch, yaw, fov in degrees, fov vertical, and the lens sx,
+ * sy, cx, cy: lib/terrain/cameras.ts ViewLens) showing what the editor's view shows for this look: the editor's own eye
+ * (WE_EYE) for a canvas of WE_VIEW's size. The same target and distance; pitch 360 - angle of attack; the vertical field
+ * of view of tanY; the lens widens the picture to tanX across and moves the target to targetRow. Angles of attack 270 to 360
+ * (straight down to level; the rows end at 355) and field of view 70; another throws rather than guess. yaw = rotation + 180, as Studio's
+ * camera preview has it.
  */
 export function studioCamera(look) {
   if (look.x === null || look.y === null) throw new Error("the look has no target (resolve the centre first)");
-  const fit = fitFor(look.aoa);
-  if (!fit || look.fov !== FIT.fov) {
-    throw new Error(`only angles of attack ${FITS[0].aoa} to ${FITS[FITS.length - 1].aoa} and field of view ${FIT.fov} are fitted to Studio's camera (got ${look.aoa}, ${look.fov})`);
+  if (!(look.aoa >= 270 && look.aoa < 360) || look.fov !== WE_EYE.fov) {
+    throw new Error(`only angles of attack 270 to 360 and field of view ${WE_EYE.fov} are measured for the editor's eye (got ${look.aoa}, ${look.fov})`);
   }
-  const r = (look.rotation * Math.PI) / 180;
-  const d = look.distance;
   let yaw = ((look.rotation + 180) % 360 + 360) % 360;
   if (yaw >= 180) yaw -= 360;
+  const { width: W, height: H } = WE_VIEW;
   return {
-    x: round(look.x - fit.shift * d * Math.cos(r)),
-    y: round(look.y - fit.shift * d * Math.sin(r)),
-    distance: round(fit.scale * d),
-    pitch: round(fit.pitch),
+    x: round(look.x),
+    y: round(look.y),
+    distance: round(look.distance),
+    pitch: round(Math.min(MAX_PITCH, 360 - look.aoa)),
     yaw: round(yaw),
-    fov: round(fit.fovStudio),
+    fov: round((2 * Math.atan(WE_EYE.tanY) * 180) / Math.PI),
+    sx: round((WE_EYE.tanY * (W / H)) / WE_EYE.tanX, 1e5),
+    sy: 1,
+    cx: 0,
+    cy: round(1 - (2 * targetRow(look.aoa)) / H, 1e5),
   };
 }
 
-const round = (v) => Math.round(v * 1000) / 1000 + 0; // + 0: never -0
+/**
+ * Where the editor's eye shows a world point (x, y, z) for a resolved look: [column, row] in WE_VIEW's pixels (the
+ * centre of the top-left pixel at 0.5, 0.5), or null behind the eye. The eye is at the distance from the target (its
+ * height z0, the ground under it) along the angle of attack. For checking studioCamera against measured pictures.
+ */
+export function eyePixel(look, [x, y, z], z0 = 0) {
+  const a = (look.aoa * Math.PI) / 180, r = (look.rotation * Math.PI) / 180;
+  const f = [Math.cos(a) * Math.cos(r), Math.cos(a) * Math.sin(r), Math.sin(a)]; // where the eye looks
+  const eye = [look.x - f[0] * look.distance, look.y - f[1] * look.distance, z0 - f[2] * look.distance];
+  const right = [Math.sin(r), -Math.cos(r), 0];
+  const up = [right[1] * f[2] - right[2] * f[1], right[2] * f[0] - right[0] * f[2], right[0] * f[1] - right[1] * f[0]];
+  const d = [x - eye[0], y - eye[1], z - eye[2]];
+  const dot = (u) => u[0] * d[0] + u[1] * d[1] + u[2] * d[2];
+  const ahead = dot(f);
+  if (!(ahead > 0)) return null;
+  const { width: W, height: H } = WE_VIEW;
+  return [W / 2 + (W / 2) * (dot(right) / ahead) / WE_EYE.tanX, targetRow(look.aoa) - (H / 2) * (dot(up) / ahead) / WE_EYE.tanY];
+}
+
+const round = (v, by = 1000) => Math.round(v * by) / by + 0; // + 0: never -0
 
 /** The name of the camera object for the look in row `i` (sorts before names a map usually has). */
 export const lookName = (i) => `00 we-drive look ${String(i + 1).padStart(2, "0")}`;

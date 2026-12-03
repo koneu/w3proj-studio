@@ -28,11 +28,14 @@
 //   --open PATH         open a project file in its editor (e.g. map/war3map.w3i.json)
 //   --terrain           open the terrain view (map/war3map.w3e.txt) and wait until its game files are read
 //   --camera SPEC       terrain camera: "game" (the game's default: 1650 away, 56° down, 70° wide at 4:3),
-//                       "top", or key=value pairs: x, y (target), distance, pitch, yaw (degrees), fov (degrees, vertical);
+//                       "top", or key=value pairs: x, y (target), distance, pitch, yaw (degrees), fov (degrees, vertical),
+//                       and a lens after the projection: sx, sy (scale), cx, cy (move; the picture's height is 2, up
+//                       positive; lib/terrain/cameras.ts ViewLens; none without them);
 //                       "we" is the World Editor's opening view (the terrain's centre), "we:X,Y[,distance[,aoa[,fov[,
 //                       rotation]]]]" (or "we:center,…") what the editor shows for we-drive's --look with the same
-//                       values (angle of attack 270 to 340, field of view 70), fitted at the editor view's 1184:844 (use
-//                       --view-size 1184x844; we-camera.mjs)
+//                       values: the editor's own eye (angle of attack 270 to 360, field of view 70; we-camera.mjs
+//                       WE_EYE), for its 1184x844 view (use --view-size 1184x844): the ground and upright things on
+//                       its pixels
 //   --view-size WxH     give the terrain view's canvas this size in pixels (over the rest of the window), so its
 //                       pictures line up with another's, e.g. 1184x844 for the World Editor's view; "off" undoes it
 //   --window-size WxH   resize the app's window (WebDriver's Set Window Rect: Linux only; the window's minimum, 800 px
@@ -153,16 +156,22 @@ export function cameraOf(spec, head = null) {
   if (isWeCamera(spec)) {
     if (!head) throw new Error("--camera we needs the terrain");
     const c = studioCamera(resolveLook(parseLook(spec === "we" ? "center" : spec.slice(3)), head));
-    return { x: c.x, y: c.y, distance: c.distance, pitch: deg(c.pitch), yaw: deg(c.yaw), fov: deg(c.fov) };
+    return { x: c.x, y: c.y, distance: c.distance, pitch: deg(c.pitch), yaw: deg(c.yaw), fov: deg(c.fov), lens: { sx: c.sx, sy: c.sy, cx: c.cx, cy: c.cy } };
   }
-  const v = {};
+  const v = {}, lens = { sx: 1, sy: 1, cx: 0, cy: 0 };
+  let lensGiven = false;
   for (const part of spec.split(",").map((s) => s.trim()).filter(Boolean)) {
     const [k, raw] = part.split("=");
     const n = Number(raw);
     if (!Number.isFinite(n)) throw new Error(`--camera: ${part} isn't key=number`);
     if (k === "x" || k === "y" || k === "distance") v[k] = n;
     else if (k === "pitch" || k === "yaw" || k === "fov") v[k] = deg(n);
-    else throw new Error(`--camera: unknown key ${k} (x, y, distance, pitch, yaw, fov)`);
+    else if (k in lens) { lens[k] = n; lensGiven = true; }
+    else throw new Error(`--camera: unknown key ${k} (x, y, distance, pitch, yaw, fov, sx, sy, cx, cy)`);
+  }
+  if (lensGiven) {
+    if (lens.sx === 0 || lens.sy === 0) throw new Error("--camera: the lens's sx and sy can't be 0");
+    v.lens = lens;
   }
   return v;
 }
@@ -283,7 +292,7 @@ async function main() {
           }
           await page.evaluate(`(() => { const t = window.__driveEd.view().target; window.__driveEd.setView({ target: t, ...${lit(v)} }); })()`);
           await sleep(500);
-          out({ step, view: await page.evaluate(`window.__driveEd.view()`) });
+          out({ step, view: await page.evaluate(`window.__driveEd.view()`), ...(v.lens ? { lens: v.lens } : {}) });
         } else if (step === "--compare-ready") {
           await editor();
           const settings = studioLighting(arg);

@@ -1,10 +1,14 @@
 // we-camera.mjs: looks, the terrain's centre, the camera objects we-drive adds for --look, and Studio's camera for
-// the World Editor's view (the fit recorded in docs/testing/cameras-and-views.md).
+// the World Editor's view (its own eye, docs/testing/cameras-and-views.md "The editor's own eye").
 
 import test from "node:test";
 import assert from "node:assert/strict";
 import { studioLighting, WE_FIXED_HOUR } from "./we-camera.mjs";
-import { addLookCameras, fartherPark, lookCamera, lookName, PARK_NAMES, parkingLooks, parseLook, resolveLook, studioCamera, terrainCentre, terrainHead, WE_OPENING } from "./we-camera.mjs";
+import { addLookCameras, fartherPark, lookCamera, lookName, PARK_NAMES, parkingLooks, parseLook, resolveLook, studioCamera, terrainCentre, terrainHead, WE_OPENING, WE_VIEW } from "./we-camera.mjs";
+import * as weCamera from "./we-camera.mjs";
+import { eyeOf } from "../src/builtin/terrain-viewer/freelook";
+import { mat4 } from "../src/lib/model/renderer";
+import { lensMatrix } from "../src/lib/terrain/cameras";
 
 test("parseLook: the target, then distance, angle of attack, field of view and rotation; the rest the opening camera's", () => {
   assert.deepEqual(parseLook("100,-200"), { center: false, x: 100, y: -200, ...WE_OPENING });
@@ -30,39 +34,74 @@ test("the terrain's centre is offset + (corners - 1) * 64, from war3map.w3e.txt'
   assert.equal(look.distance, 2000);
 });
 
-test("studioCamera: the opening view at the centre is the fitted camera of docs/testing/cameras-and-views.md", () => {
-  // docs/testing/cameras-and-views.md: x=CX, y=CY-298, distance=2738, pitch=57.2, yaw=-90, fov=41.06.
+const DEG = Math.PI / 180;
+// Through the namespace: so this file still builds against a we-camera.mjs without them (scripts/fails-without.mjs).
+const { eyePixel, targetRow } = weCamera;
+
+/** Where Studio's terrain view draws a world point with app-drive's camera `c` (studioCamera's values) on a canvas of
+ *  WE_VIEW's size: the renderer's own chain (renderer.ts drawFrame: perspective, lookAt from its eye, the lens). */
+function studioPixel(c, p) {
+  const { width: W, height: H } = WE_VIEW;
+  const target = [c.x, c.y, 0];
+  const eye = eyeOf({ target, yaw: c.yaw * DEG, pitch: c.pitch * DEG, distance: c.distance });
+  const level = mat4.mul(mat4.perspective(c.fov * DEG, W / H, 10, 100000), mat4.lookAt(eye, target, [0, 0, 1]));
+  const m = c.sx === undefined ? level : mat4.mul(lensMatrix({ sx: c.sx, sy: c.sy, cx: c.cx, cy: c.cy }), level);
+  const clip = [0, 1, 2, 3].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+  return [((clip[0] / clip[3] + 1) / 2) * W, ((1 - clip[1] / clip[3]) / 2) * H];
+}
+
+test("studioCamera is the editor's own eye: the look's target and distance, pitch 360 - angle of attack, the eye's field of view and lens", () => {
+  // WE_EYE: tanY 0.3782 (vertical field of view 41.433), tanX 0.5079 across (sx = 0.3782 * 1184 / 844 / 0.5079), the
+  // target on row 325.1 at 304 and 382.85 at 330 (cy = 1 - 2 row / 844).
   assert.deepEqual(studioCamera(resolveLook(parseLook("center"), { width: 5, height: 3, offsetX: -128, offsetY: -64 })),
-    { x: 128, y: 64 - 298, distance: 2738, pitch: 57.2, yaw: -90, fov: 41.06 });
-  // Scaled with the distance: target y - 0.0993 d, distance 0.9127 d.
-  const c = studioCamera(parseLook("1000,500,1500"));
-  assert.deepEqual([c.x, c.y, c.distance], [1000, 500 - 149, 1369]);
+    { x: 128, y: 64, distance: 3000, pitch: 56, yaw: -90, fov: 41.433, sx: 1.04461, sy: 1, cx: 0, cy: 0.22962 });
+  assert.deepEqual(studioCamera(parseLook("100,50,1200,330")), { x: 100, y: 50, distance: 1200, pitch: 30, yaw: -90, fov: 41.433, sx: 1.04461, sy: 1, cx: 0, cy: 0.09277 });
+  // Straight down stops short of 90 (Studio's eye has the world's z for up); between two measured rows the row is blended.
+  assert.equal(studioCamera(parseLook("0,0,1200,270")).pitch, 89.95);
+  assert.equal(targetRow(270), 219.8);
+  assert.equal(targetRow(302), (313.9 + 325.1) / 2);
+  assert.equal(targetRow(359), 407.9, "beyond the last row, the last row");
 });
 
-test("studioCamera at other angles of attack: the fitted rows at 270, 320 and 340, blended between (we-camera.mjs FITS)", () => {
-  const at = (aoa) => studioCamera(parseLook(`0,0,1200,${aoa},70,90`));
-  // Rotation 90 looks north: the target lies shift * distance south of the look's, pitch and field of view as fitted.
-  assert.deepEqual(at(270), { x: 0, y: -218.64, distance: 1168.68, pitch: 89.95, yaw: -90, fov: 41.19 });
-  assert.deepEqual(at(340), { x: 0, y: -75.36, distance: 1126.92, pitch: 20.37, yaw: -90, fov: 39.9 });
-  assert.deepEqual(at(304), { x: 0, y: -119.2, distance: 1095.2, pitch: 57.2, yaw: -90, fov: 41.06 });
-  // Between two rows the values are in between, and move steadily with the angle.
-  const mid = at(330);
-  assert.ok(mid.pitch > at(340).pitch && mid.pitch < at(320).pitch);
-  assert.ok(mid.y < at(340).y + 1e-9 && mid.y > at(320).y - 1e-9);
-  assert.ok(at(310).pitch < at(304).pitch && at(310).pitch > at(320).pitch);
-  // The same look at twice the distance is the same fit at twice the size (340 at 2400 fitted: 0.0622 and 0.9417).
-  const far = studioCamera(parseLook("0,0,2400,340,70,90"));
-  assert.ok(Math.abs(far.y / 2400 - at(340).y / 1200) < 1e-4 && Math.abs(far.distance / 2400 - at(340).distance / 1200) < 1e-4);
+test("Studio's view with studioCamera puts the ground and upright things on the editor's pixels", () => {
+  // The editor's eye's pixels of the look's target, points of the ground and a point 200 high (an obelisk's tip is about
+  // that), at angles of attack 304, 330 and 280: the editor's ground pictures lie within 0.1 px of them (make-we-eye.mjs,
+  // fit over the whole picture), its obelisks' tops and bottoms within 2 px (heights within 1.3 %).
+  const seen = {
+    "100,50,1200,304": [[[100, 50, 0], [592, 325.1]], [[-200, -300, 0], [243.8, 647.5]], [[400, 0, 0], [890.3, 364.6]], [[400, 0, 200], [939.5, 247]]],
+    "100,50,1200,330": [[[100, 50, 0], [592, 382.9]], [[-200, -300, 0], [202.1, 600.6]], [[400, 0, 0], [894.3, 407]], [[400, 0, 200], [922.9, 226.4]]],
+    "100,50,1200,280": [[[100, 50, 0], [592, 252.4]], [[400, 0, 0], [885.5, 298.5]], [[400, 0, 200], [943.7, 268.6]]],
+  };
+  const misses = [];
+  for (const [spec, points] of Object.entries(seen)) {
+    const c = studioCamera(parseLook(spec));
+    for (const [p, want] of points) {
+      const got = studioPixel(c, p);
+      if (Math.hypot(got[0] - want[0], got[1] - want[1]) >= 0.15) misses.push(`${spec} ${p}: Studio draws it at ${got.map((v) => v.toFixed(1))}, the editor at ${want}`);
+    }
+  }
+  assert.deepEqual(misses, []);
 });
 
-test("studioCamera turns the fit with the rotation, and refuses an angle or field of view that wasn't fitted", () => {
-  // Rotation 0 looks east: the target moves west, towards the eye, and the eye is west (yaw 180).
+test("Studio's view with studioCamera draws everything where the editor's eye (eyePixel) does", () => {
+  // Measured in the editor's pictures (branch fix-we-camera, make-we-eye.mjs): the look's target on targetRow, in the middle column.
+  assert.deepEqual(eyePixel(parseLook("100,50,1200,304"), [100, 50, 0]).map((v) => Math.round(v * 100) / 100), [592, 325.1]);
+  for (const spec of ["100,50,800,304", "100,50,1500,330", "-300,700,1200,280", "0,0,1200,340,70,0", "500,-200,2000,315,70,215"]) {
+    const look = parseLook(spec), c = studioCamera(look);
+    for (const p of [[look.x, look.y, 0], [look.x - 400, look.y + 300, 0], [look.x + 350, look.y - 150, 0], [look.x + 200, look.y + 200, 300], [look.x - 250, look.y, 180]]) {
+      const want = eyePixel(look, p), got = studioPixel(c, p);
+      assert.ok(Math.hypot(got[0] - want[0], got[1] - want[1]) < 0.05, `${spec} ${p}: Studio ${got}, the editor's eye ${want}`);
+    }
+  }
+});
+
+test("studioCamera turns with the rotation, and refuses an angle or field of view not measured", () => {
   const east = studioCamera(parseLook("0,0,3000,304,70,0"));
-  assert.deepEqual([east.x, east.y, east.yaw], [-298, 0, -180]);
+  assert.deepEqual([east.x, east.y, east.yaw], [0, 0, -180], "rotation 0 looks east: the eye is west");
   const south = studioCamera(parseLook("0,0,3000,304,70,270"));
-  assert.deepEqual([south.x, south.y, south.yaw], [0, 298, 90]);
-  assert.throws(() => studioCamera(parseLook("0,0,3000,350")), /only angles of attack 270 to 340/);
-  assert.throws(() => studioCamera(parseLook("0,0,3000,269")), /only angles of attack 270 to 340/);
+  assert.deepEqual([south.x, south.y, south.yaw], [0, 0, 90]);
+  assert.throws(() => studioCamera(parseLook("0,0,3000,360")), /only angles of attack 270 to 360/);
+  assert.throws(() => studioCamera(parseLook("0,0,3000,269")), /only angles of attack 270 to 360/);
   assert.throws(() => studioCamera(parseLook("0,0,3000,304,60")), /field of view 70/);
   assert.throws(() => studioCamera(parseLook("center")), /no target/);
 });

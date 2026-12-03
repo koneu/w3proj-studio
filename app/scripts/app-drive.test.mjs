@@ -37,13 +37,20 @@ test("--camera we is the World Editor's opening view at the terrain's centre; we
   const head = { width: 5, height: 3, offsetX: -128, offsetY: -64 };
   const deg = (r) => Math.round((r * 180) / Math.PI * 1000) / 1000;
   const c = cameraOf("we", head);
-  assert.deepEqual([c.x, c.y, c.distance, deg(c.pitch), deg(c.yaw), deg(c.fov)], [128, 64 - 298, 2738, 57.2, -90, 41.06]);
-  const look = cameraOf("we:1000,500,1500", head);
-  assert.deepEqual([look.x, look.y, look.distance], [1000, 351, 1369]);
-  assert.equal(cameraOf("we:center,1500", head).y, 64 - 149);
+  // The editor's own eye (we-camera.mjs WE_EYE): its target and distance, pitch 56, and the lens of its 1184x844 view.
+  assert.deepEqual([c.x, c.y, c.distance, deg(c.pitch), deg(c.yaw), deg(c.fov)], [128, 64, 3000, 56, -90, 41.433]);
+  assert.deepEqual(c.lens, { sx: 1.04461, sy: 1, cx: 0, cy: 0.22962 });
+  const look = cameraOf("we:1000,500,1500,330", head);
+  assert.deepEqual([look.x, look.y, look.distance, deg(look.pitch), look.lens.cy], [1000, 500, 1500, 30, 0.09277]);
+  assert.equal(cameraOf("we:center,1500", head).y, 64);
   assert.ok(isWeCamera("we") && isWeCamera("we:1,2") && !isWeCamera("west") && !isWeCamera("game"));
   assert.throws(() => cameraOf("we"), /needs the terrain/);
-  assert.throws(() => cameraOf("we:1,2,3000,360", head), /only angles of attack 270 to 340/);
+  assert.throws(() => cameraOf("we:1,2,3000,360", head), /only angles of attack 270 to 360/);
+  // key=value: a lens only when one of its keys is given (none clears the one set before), and never a scale of 0.
+  assert.equal(cameraOf("x=1,y=2,pitch=56").lens, undefined);
+  assert.deepEqual(cameraOf("pitch=56,sx=1.04461,cy=0.22962").lens, { sx: 1.04461, sy: 1, cx: 0, cy: 0.22962 });
+  assert.throws(() => cameraOf("sy=0"), /can't be 0/);
+  assert.throws(() => cameraOf("zoom=2"), /unknown key zoom/);
   assert.equal(deg(cameraOf("game").pitch), 56, "the other presets stay");
 });
 
