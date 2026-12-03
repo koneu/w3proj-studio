@@ -27,6 +27,21 @@ test("an extension whose activate() fails halfway leaves none of what it registe
   assert.deepEqual([...registered], [], "half.cmd was unregistered");
 });
 
+test("extensions that depend on each other (a loop) end with an error, not a hang", async () => {
+  const { host, ext } = hostWith([{ id: "a", extensionDependencies: ["b"] }, { id: "b", extensionDependencies: ["a"] }, { id: "self", extensionDependencies: ["self"] }], {});
+  const done = Promise.all([host.activate(ext("a")), host.activate(ext("self"))]).then(() => "ended");
+  const hung = new Promise((r) => setTimeout(() => r("hung"), 2000).unref());
+  assert.equal(await Promise.race([done, hung]), "ended");
+  assert.equal(ext("a").active, false);
+  assert.equal(ext("self").active, false);
+  assert.match(ext("a").error ?? "", /requires b/, "a says why it didn't start");
+  assert.match(ext("self").error ?? "", /requires self/, "self says why it didn't start");
+  // Control: a dependency without a loop starts first, then its dependent.
+  const plain = hostWith([{ id: "c", extensionDependencies: ["d"] }, { id: "d" }], {});
+  await plain.host.activate(plain.ext("c"));
+  assert.ok(plain.ext("c").active && plain.ext("d").active);
+});
+
 test("control: an extension that activates keeps what it registered", async () => {
   const { host, registered, ext } = hostWith([{ id: "fine" }], { fine: { activate(w3) { w3.commands.register("fine.cmd", () => {}); } } });
   await host.activate(ext("fine"));
