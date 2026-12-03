@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Trigger folder (map/triggers/**/_category.json)",
-  "description": "A folder of the trigger tree: a category or a library (docs/trigger-folders-spec.md, section 2), read and written by crates/w3proj/src/trigger_layout.rs. Unknown keys are errors there, so they are refused here too.",
+  "description": "A folder of the trigger tree: a category or a library (docs/trigger-folders-spec.md, section 2), read and written by crates/w3proj/src/trigger_layout/. Unknown keys are errors there, so they are refused here too.",
   "type": "object",
   "additionalProperties": false,
   "required": ["name"],

@@ -23,7 +23,7 @@ import { badScriptCodes, badTriggerCodes, kindsText, type ScriptCode } from "./o
 import { fixTriggerTree, treeProblem, type TreeIssue } from "./triggertree";
 
 const GITATTRIBUTES = ".gitattributes";
-/** The rule a project with trigger folders needs (written by a new project, crates/w3proj/src/project.rs GITATTRIBUTES). */
+/** The rule a project with trigger folders needs (written by a new project, crates/w3proj/src/project/sync.rs GITATTRIBUTES). */
 /** A file of the object layout (map/objects/: objects.json and the kinds' folders; a campaign chapter's too). Another
  *  file under Objects\ is the game's folder of that name, an import. */
 const OBJECT_LAYOUT = /^(maps\/[^/]+\/)?map\/objects\/(objects\.json$|(units|items|destructables|doodads|abilities|buffs|upgrades)\/)/i;
