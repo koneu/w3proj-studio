@@ -36,6 +36,7 @@ import {
   sortSounds, stepVolume, type Sound, type SoundLabel,
 } from "./sounds";
 import { newAudio } from "../../lib/audio/mute";
+import { PreviewPlayer } from "../../lib/audio/preview";
 
 const RAW = "map/war3map.w3s", FILE = `${RAW}.json`, WTS = "map/war3map.wts";
 const SOUND_INFO = ["AbilitySounds", "AmbienceSounds", "AnimSounds", "CinematicSounds", "DialogSounds", "DialogueCreepsBase", "DialogueDemonBase",
@@ -114,8 +115,8 @@ export function soundNameProblem(sounds: readonly Sound[], s: Sound, name: strin
 }
 
 /** The sound played by w3.sounds.play (one at a time). */
-let playing: { audio: HTMLAudioElement; url: string } | null = null;
-const stopPlaying = () => { playing?.audio.pause(); if (playing) URL.revokeObjectURL(playing.url); playing = null; };
+const playing = new PreviewPlayer();
+const stopPlaying = () => playing.stop();
 
 /** The Sound Editor shown (the active tab; the one opened last until a tab is switched), for the commands of the palette. */
 let current: SoundEditor | null = null;
@@ -179,10 +180,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // Plays a sound file (the map's or the game's) without opening anything: the Object Manager's Play Sound.
     w3.commands.register("w3.sounds.play", async (file: unknown) => {
       if (typeof file !== "string" || !file) throw new Error("w3.sounds.play takes a sound file.");
-      stopPlaying();
-      const game = await loadGameSounds(w3).catch(() => null);
-      playing = await playSoundFile(w3, file, game);
-      return playing !== null;
+      return (await playing.play(async () => playSoundFile(w3, file, await loadGameSounds(w3).catch(() => null)))) !== null;
     }),
     // Rename or delete a map sound from elsewhere (the Object Manager), as the Sound Editor does by hand: it opens at the
     // sound, and the change is an unsaved undo step there (a rename reaches triggers and regions when saved). Delete asks
@@ -411,9 +409,8 @@ class SoundEditor {
   private selected: Sound | null = null;
   /** Sounds whose Dialogue section was opened with "Add dialogue" (no keys exist until a text is typed). */
   private dialogueOpened = new WeakSet<Sound>();
-  private audio: HTMLAudioElement | null = null;
-  private audioUrl: string | null = null;
-  private audioMusic = false;
+  /** The file played from here, and whether as music (the volume keys move the music's or the sounds' volume). */
+  private player = new PreviewPlayer<{ audio: HTMLAudioElement; url: string; music: boolean }>();
   private query = "";
   private open = new Set<string>();
   private tab: "game" | "map" = "game";
@@ -476,22 +473,21 @@ class SoundEditor {
 
   // ---- playback ---------------------------------------------------------------------
   private stop() {
-    this.audio?.pause();
-    this.audio = null;
-    if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
-    this.audioUrl = null;
+    this.player.stop();
   }
   /** Plays a sound file: imported ones from the project, game ones from storage (other extensions tried). */
   private async play(path: string, music = false) {
-    this.stop();
-    const p = await playSoundFile(this.w3, path, this.game, music);
-    if (p) { ({ audio: this.audio, url: this.audioUrl } = p); this.audioMusic = music; }
+    await this.player.play(async () => {
+      const p = await playSoundFile(this.w3, path, this.game, music);
+      return p && { ...p, music };
+    });
   }
   /** Increase/Decrease Sound or Music Volume: the preview volume moves one step (VOLUME_STEP) within 0 to 1, a sound
    *  playing now follows. Returns the new volume. */
   stepVolume(kind: "sound" | "music", dir: -1 | 1): number {
     const v = (previewVolume[kind] = stepVolume(previewVolume[kind], dir));
-    if (this.audio && this.audioMusic === (kind === "music")) this.audio.volume = v;
+    const now = this.player.current;
+    if (now && now.music === (kind === "music")) now.audio.volume = v;
     void this.w3.window.showInfo(`${kind === "music" ? "Music" : "Sound"} volume ${Math.round(v * 100)}%`);
     return v;
   }
