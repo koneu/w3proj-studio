@@ -5,6 +5,7 @@
 import { infoLockText, mapDocProblem } from "./derive";
 import { mapObjectData, readFile } from "./projectfiles";
 import { checkpointOrStop } from "../../lib/checkpoint";
+import { forgetWithGameFiles } from "../../lib/modecache";
 import { loadIdLayout } from "../../lib/terrain/creationids";
 import { openAreaTest } from "../../lib/terrain/openarea";
 import type { EditorDocument, W3Api } from "../../extensions/api";
@@ -368,8 +369,16 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     return checkpointOrStop(w3, "An AI tool's change");
   };
 
+  // A read that failed isn't kept, and one made before the game folder was set is read again once it is.
   let cliffKindsRead: Promise<CliffKind[]> | null = null;
-  const cliffKinds = () => (cliffKindsRead ??= w3.game.readText("TerrainArt\\CliffTypes.slk").then((slk) => parseSlk(slk).filter((r) => r.cliffID).map((r) => ({ cliffID: r.cliffID, groundTile: r.groundTile, cliffModelDir: r.cliffModelDir ?? "", texFile: r.texFile ?? "" }))));
+  const stopForgetting = forgetWithGameFiles(() => { cliffKindsRead = null; });
+  const cliffKinds = () => {
+    if (cliffKindsRead) return cliffKindsRead;
+    const read = w3.game.readText("TerrainArt\\CliffTypes.slk").then((slk) => parseSlk(slk).filter((r) => r.cliffID).map((r) => ({ cliffID: r.cliffID, groundTile: r.groundTile, cliffModelDir: r.cliffModelDir ?? "", texFile: r.texFile ?? "" })));
+    cliffKindsRead = read;
+    read.catch(() => { if (cliffKindsRead === read) cliffKindsRead = null; });
+    return read;
+  };
   /** Each tileset's own ground list (what a slot is drawn with under the w3e flag "custom tilesets" 0, see groundSlot);
    *  empty when the game's tilesets can't be read (then the file's list counts, as the view draws it). */
   const ownGroundLists = async () => new Map((await (await liveEditor()).handle.tilesets().catch(() => [])).map((s) => [s.id, s.tiles] as const));
@@ -454,6 +463,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   };
 
   return [
+    { dispose: stopForgetting },
     w3.mcp.registerTool("terrain_screenshot", async (args) => {
       const hide = hiddenInPicture(args.hide);
       // A project can have two terrain files: the picture is of the one asked for, else the one in front, else an open one.

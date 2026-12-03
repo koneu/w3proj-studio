@@ -6,6 +6,7 @@ import type { W3Api } from "../../extensions/api";
 import { toArchiveName } from "../../lib/formats/archivepath";
 import { parseSlk } from "../../lib/formats/text";
 import { keyOf } from "../../lib/keys";
+import { keptUntilGameReload } from "../../lib/modecache";
 import { ModelPreview } from "../../lib/model/preview";
 import { SOUND_INFO } from "../../lib/script/jass";
 import { h } from "../../workbench/dom";
@@ -86,13 +87,10 @@ interface PickOptions {
   w3?: W3Api;
 }
 
-let gameRows: Promise<Record<string, string>[]> | null = null;
-/** The rows of the game's sound tables (UI\SoundInfo\*.slk). Read once. */
-export function gameSoundRows(w3: W3Api): Promise<Record<string, string>[]> {
-  gameRows ??= Promise.all(SOUND_INFO.map((n) => w3.game.readText(`UI\\SoundInfo\\${n}.slk`).catch(() => ""))).then((t) => t.flatMap((x) => parseSlk(x)));
-  gameRows.catch(() => { gameRows = null; });
-  return gameRows;
-}
+/** The rows of the game's sound tables (UI\SoundInfo\*.slk). Read once (again once the game folder is set or changed:
+ *  read before, there are none). */
+export const gameSoundRows = keptUntilGameReload((w3: W3Api): Promise<Record<string, string>[]> =>
+  Promise.all(SOUND_INFO.map((n) => w3.game.readText(`UI\\SoundInfo\\${n}.slk`).catch(() => ""))).then((t) => t.flatMap((x) => parseSlk(x))));
 
 /** The rows of the sound tables the map brings itself (they replace the game's file of that name, or add labels). A
  *  table that can't be read adds nothing. Not kept: the map's files change. */

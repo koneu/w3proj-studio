@@ -20,6 +20,7 @@ import { generateAiScript } from "../../lib/ai/script";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { StateStack } from "../../lib/undo";
 import { checkpointIfOn } from "../../lib/checkpoint";
+import { keptUntilGameReload } from "../../lib/modecache";
 import { projectWithFiles } from "../../lib/formats/mapdoc";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { callText, paramText, type DisplayContext } from "../../lib/triggers/display";
@@ -39,10 +40,9 @@ const WAI_FILTER = [{ name: "AI files", extensions: ["wai"] }];
 const CODE_KINDS: Record<string, string> = { unitcode: "w3u", itemcode: "w3t", abilcode: "w3a", heroskillcode: "w3a", techcode: "w3q", upgradecode: "w3q" };
 const NO_COND: AiCondition = { name: "", call: null };
 
-/** The AI functions with the game's strings, loaded once. */
-let dataPromise: Promise<TriggerData> | null = null;
-function aiData(w3: W3Api): Promise<TriggerData> {
-  dataPromise ??= (async () => {
+/** The AI functions with the game's strings, loaded once (again once the game folder is set or changed). */
+const aiData = keptUntilGameReload((w3: W3Api): Promise<TriggerData> =>
+  (async () => {
     const strings = new Map<string, string>();
     for (const f of ["UI\\WorldEditStrings.txt", "UI\\WorldEditGameStrings.txt"]) {
       for (const sec of parseIni(await w3.game.readText(f).catch(() => "")).values()) for (const [k, v] of sec) strings.set(k.toUpperCase(), v);
@@ -50,19 +50,14 @@ function aiData(w3: W3Api): Promise<TriggerData> {
     const hints = await w3.game.readText("UI\\TriggerStrings.txt").catch(() => "");
     const parse = (text: string) => parseTriggerData(text, strings, hints);
     return aiTriggerData(parse(await w3.game.readText("UI\\TriggerData.txt")), await w3.game.readText("UI\\AIEditorData.txt"), parse);
-  })();
-  dataPromise.catch(() => { dataPromise = null; });
-  return dataPromise;
-}
+  })());
 
-/** Hero → its skills (Units\UnitAbilities.slk heroAbilList), loaded once. */
-let heroSkills: Promise<Map<string, string[]>> | null = null;
-function loadHeroSkills(w3: W3Api) {
-  heroSkills ??= w3.game.readText("Units\\UnitAbilities.slk")
+/** Hero → its skills (Units\UnitAbilities.slk heroAbilList), loaded once (again once the game folder is set or
+ *  changed: read before, it is empty). */
+const loadHeroSkills = keptUntilGameReload((w3: W3Api): Promise<Map<string, string[]>> =>
+  w3.game.readText("Units\\UnitAbilities.slk")
     .then((t) => new Map(parseSlk(t).filter((r) => r.heroAbilList).map((r) => [r.unitAbilID, r.heroAbilList.split(",").filter(Boolean)])))
-    .catch(() => new Map());
-  return heroSkills;
-}
+    .catch(() => new Map()));
 
 /** Absolute paths with forward slashes (the tab shows the file name). */
 const slashes = (p: string) => p.replace(/\\/g, "/");

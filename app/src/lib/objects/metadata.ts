@@ -7,6 +7,7 @@ import { rangeOf, type FieldRange } from "./limits";
 import { artValue, reforgedArt } from "./artset";
 import { isSkinFileOf, SkinIds } from "./skinids";
 import { listItem, parseIni, parseIniRaw, parseSlk, unquote, westring } from "../formats/text";
+import { forgetWithGameFiles } from "../modecache";
 
 export type ValueType = "int" | "real" | "unreal" | "string";
 
@@ -191,6 +192,8 @@ export function loadWorldEditStrings(w3: W3Api): Promise<Map<string, string>> {
   return stringsOf(new Reads(w3, false), false);
 }
 const cache = new Map<string, { data: Promise<KindData>; reads: Reads }>();
+// Read before the game folder was set, the tables are empty or failed: read again once it is (or changes).
+forgetWithGameFiles(() => { shared = null; strings = null; cache.clear(); });
 
 function loadShared(w3: W3Api, background: boolean): Promise<Shared> {
   if (shared) {
