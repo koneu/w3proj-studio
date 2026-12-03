@@ -8,7 +8,7 @@ import { groundFloor, groundLight, groundNormal, shadeWrap } from "../../lib/mod
 import type { Model, ParticleEmitter2 } from "../../lib/model/mdx";
 import { mat4, MODEL_TEXTURE_UNITS, poseNodes, type Vec3 } from "../../lib/model/renderer";
 import * as R from "./renderer";
-import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, mirrorGroups, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
+import { castsSunShadow, edgeMode, GROUND_DEFAULT, hasSun, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, mirrorGroups, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
 
 test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline waves or see-through previews", () => {
   const one = [{ world: new Float32Array(16), team: 0 }];
@@ -19,6 +19,12 @@ test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline 
   assert.equal(castsSunShadow({ group: "shoreline", instances: one }), false);
   assert.equal(castsSunShadow({ group: "units", instances: one, tint: [1, 1, 1, 0.5] }), false, "a start building's see-through look");
   assert.equal(castsSunShadow({ group: "units", instances: [] }), false);
+});
+
+test("a light without a sun casts no real shadows (the editor's HD view under ambient light alone)", () => {
+  assert.equal(hasSun({ diffuse: [0, 0, 0] }), false, "make-light-hd.mjs --sun 0 --amb 1: no shadow in the editor");
+  assert.equal(hasSun(null), false);
+  assert.equal(hasSun({ diffuse: [0.2, 0.2, 0.3] }), true, "control: a dim sun (the night's moon) casts");
 });
 
 test("HD water's depth picture takes units and doodads, not the start locations: their ring lies under the water", () => {
