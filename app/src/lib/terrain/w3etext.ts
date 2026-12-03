@@ -114,7 +114,8 @@ export function w3eToText(buf: Uint8Array): string {
       continue;
     }
     out.push(`[${f.name}]`);
-    for (let y = height - 1; y >= 0; y--) {
+    // No corners (a width of 0): no rows, as w3e.rs writes it, not a blank line per row.
+    for (let y = height - 1; y >= 0 && width > 0; y--) {
       const row = values.slice(y * width, (y + 1) * width);
       if (!f.numbers) { out.push(row.map((v) => DIGITS[v]).join("")); continue; }
       const tokens: string[] = [];

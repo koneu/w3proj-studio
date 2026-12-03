@@ -178,7 +178,6 @@ fn disagreements(format: &str, read: Reader, data: &TriggerData) -> Vec<String> 
 /// Cases the two sides still read differently when the corpus came in, each fixed by a commit of its own that takes
 /// it off this list (and gone with the last of them).
 const KNOWN: &[&str] = &[
-    "w3e/column",
     "w3e-text/cr-cr-lf",
     "w3e-text/version-plus",
     "w3e-text/version-spaces",
