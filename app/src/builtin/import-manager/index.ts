@@ -32,8 +32,7 @@ import { restoreScroll } from "../../lib/scrollrestore";
 import { readMapDocStrict } from "../../lib/formats/mapdoc";
 import { addImport, describeImports, emptyImports, importTarget, removeImport, type ToolImportsDoc } from "./tools";
 import { cleanedList, cleanupIsEmpty, cleanupSummary, entriesWithoutFile, entryGameNames, importCleanup, type ImportCleanup } from "../../lib/importcleanup";
-import { newAudio } from "../../lib/audio/mute";
-import { PreviewPlayer } from "../../lib/audio/preview";
+import { PreviewPlayer, soundFromBytes } from "../../lib/audio/preview";
 
 /** The import list: the map's, or in a campaign project the campaign's. */
 const lists = (campaign: boolean) => {
@@ -1079,11 +1078,7 @@ class ImportView {
       // One at a time: another Play stops the one before, closing the editor stops it (one whose file is still
       // being read then doesn't start at all).
       void this.run("Play", async () => {
-        const s = await this.sound.play(async () => {
-          const bytes = await this.w3.workspace.readBytes(file);
-          const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
-          return { audio: newAudio(url), url };
-        });
+        const s = await this.sound.play(async () => soundFromBytes(await this.w3.workspace.readBytes(file)));
         if (s) await s.audio.play().catch((e) => { if ((e as Error)?.name !== "AbortError") throw e; });
       });
       return;
