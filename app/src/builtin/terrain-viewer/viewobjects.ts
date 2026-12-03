@@ -185,6 +185,16 @@ export class ViewObjects {
     for (const b of this.host.renderer.batches) for (const inst of b.instances) if (inst.pick?.placed === entry) return inst;
     return this.strays.find((s) => s.inst.pick?.placed === entry)?.inst ?? null;
   };
+  /** findInstance for each of many entries (Select All on 20,000 objects): the instances are looked through once, not
+   *  once per entry. The same answers: an entry's first instance in the same order. */
+  readonly findInstances = (entries: readonly Placed[]): (ObjectInstance | null)[] => {
+    if (entries.length < 8) return entries.map(this.findInstance);
+    const of = new Map<Placed, ObjectInstance>();
+    const add = (inst: ObjectInstance) => { const p = inst.pick?.placed; if (p && !of.has(p)) of.set(p, inst); };
+    for (const b of this.host.renderer.batches) for (const inst of b.instances) add(inst);
+    for (const s of this.strays) add(s.inst);
+    return entries.map((e) => of.get(e) ?? null);
+  };
 
   /** A special's textures: its cliff type's (specialTextures), unless its type names a texture of its own. */
   private readonly specialLook = (p: Placed, skin: Skin | undefined) => {
