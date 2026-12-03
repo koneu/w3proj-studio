@@ -7,6 +7,7 @@ import type { DecodedImage } from "../image/index";
 import { createTexture, emissiveSlot, isOpaqueTexture } from "./gltexture";
 import { standSequences } from "./stand";
 import { SWAY_GLSL } from "./sway";
+import { BILLBOARD_GLSL, billboardNodes } from "./billboard";
 import type { Extent, Model, TextureAnim, Track } from "./mdx";
 import { ParticleInstance, ParticleRenderer } from "./particles";
 import { PopcornInstance } from "./popcorn/instance";
@@ -478,6 +479,7 @@ mat4 bone(float id, int at) {
   return mat4(texelFetch(uBones, ivec2(i % 1024, i / 1024), 0), texelFetch(uBones, ivec2((i + 1) % 1024, (i + 1) / 1024), 0),
               texelFetch(uBones, ivec2((i + 2) % 1024, (i + 2) / 1024), 0), texelFetch(uBones, ivec2((i + 3) % 1024, (i + 3) / 1024), 0));
 }
+${BILLBOARD_GLSL}
 void main() {
   mat4 placed = aWorld;
   int phase = max(int(placed[0][3] + 0.5), 0) % max(uPhases.x, 1);
@@ -488,6 +490,20 @@ void main() {
   vNormal = mat3(placed) * mat3(m) * aNormal;
   vUV = (uTexMatrix * vec3(uCoord > 0.5 ? aUV2 : aUV, 1.0)).xy;
   vec4 world = placed * m * vec4(aPos, 1.0);
+  // Bones on billboarded nodes (billboard.ts) face the screen: each bone's share placed apart.
+  if (uBillboards > 0 && aWeights.x + aWeights.y + aWeights.z + aWeights.w >= 0.001) {
+    vec3 p = vec3(0.0), n = vec3(0.0);
+    for (int i = 0; i < 4; i++) {
+      float w = aWeights[i];
+      if (w <= 0.0) continue;
+      mat4 toWorld = placed * bone(aBones[i], at);
+      int k = billboardOf(aBones[i]);
+      if (k < 0) { p += w * (toWorld * vec4(aPos, 1.0)).xyz; n += w * mat3(toWorld) * aNormal; }
+      else { p += w * billboardPlace(toWorld, uBillboard[k].xyz, aPos); n += w * billboardAxes() * aNormal; }
+    }
+    world = vec4(p, 1.0);
+    vNormal = n;
+  }
   if (uSway.y > 0.0) world.xy += swayOffset(uSway.x, uSway.y, world.z - placed[3].z, placed[3].xy);
   if (uUseHeight > 0.5) {
     world.z += groundAt(world.xy);
@@ -753,7 +769,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the sun's map (5) and the ground's shadows (6). */
 const EDGE_UNIT = 7;
@@ -1110,6 +1126,8 @@ export class ModelGpu {
   /** The sequence (start, end) of the first phase at the last posePhases. */
   private phaseSpan = [NaN, NaN];
   private nodeOrder: number[];
+  /** The billboarded nodes (billboard.ts billboardNodes): pivot and id of each, for the shader. */
+  private readonly billboards: Float32Array;
   /** The layers to draw at the last pose, with what the pose gives them: opacity (layer times geoset),
    *  colour (r, g, b), texture coordinate transform and texture. Every instance shares them. */
   private draws: { g: GpuGeoset; layer: Layer; prio: number; blended: boolean; mode: number; alpha: number; texIndex: number; color: number[]; texMatrix: Float32Array }[] = [];
@@ -1274,6 +1292,7 @@ export class ModelGpu {
     this.boneBase = this.sh.bones.alloc(this.boneStride);
 
     this.nodeOrder = nodeOrder(model);
+    this.billboards = billboardNodes(model);
 
     let vertices = 0, triangles = 0;
     model.geosets.forEach((g, gi) => {
@@ -1526,6 +1545,8 @@ export class ModelGpu {
     gl.uniform1i(u.uBones, 1);
     gl.uniform2i(u.uPhases, this.phasesPosed, this.boneStride);
     gl.uniform1i(u.uBoneBase, this.boneBase);
+    gl.uniform1i(u.uBillboards, this.billboards.length / 4);
+    if (this.billboards.length) gl.uniform4fv(u.uBillboard, this.billboards);
     gl.uniform1i(u.uOrm, 2);
     gl.uniform1i(u.uEmissive, 4);
     const hm = opts.heightMap;
