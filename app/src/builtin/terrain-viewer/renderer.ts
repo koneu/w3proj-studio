@@ -11,7 +11,7 @@ import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustu
 import { BORDER_ALPHA_GLSL, bounds, compile, DEFAULT_LIGHT, HD_BORDER_KNEE_GLSL, INSTANCE_BYTES,mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { BAKED_SHADOW_TINT_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
+import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { ViewDepth } from "../../lib/model/viewdepth";
 import { fitCanvas } from "../../lib/model/canvassize";
@@ -171,6 +171,7 @@ out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
 ${GROUND_LIGHT_FS}
+${BAKED_SHADOW_GLSL}
 ${SUN_FS}
 ${REACHED_ALPHA_GLSL}
 ${BORDER_ALPHA_GLSL}
@@ -179,14 +180,14 @@ void main() {
   highp vec2 at = (vWorld.xy - uShadowRect.xy) / uShadowRect.zw;
   float baked = texture(uShadow, at).r;
   float stamped = texture(uShadow, at - uStampShift).g;
-  // The baked cells take a different share off each channel (BAKED_SHADOW_TINT, classic only), the objects' images the same off all.
-  vec3 dark = max(vec3(baked * uShadowDark.x) * ${BAKED_SHADOW_TINT_GLSL}, vec3(stamped * uShadowDark.y));
+  // The baked cells blend towards a dark blue (BAKED_SHADOW, classic only), the objects' images take the same off all.
+  float bakedShare = baked * uShadowDark.x / ${BAKED_SHADOW.mean.toFixed(3)};
   // HD: the models' real shadows from the sun (SUN_FS), which change the shading rather than darken the picture.
   float lit = sunLit(vWorld, vNormal);
   // The light by the ground's own rule (GROUND_LIGHT_FS: in HD the slopes lit twice as steep, a floor turned from the sun).
   vec3 light = groundLight(uAmbient, uDiffuse, groundNormal(vNormal), uLightDir, lit);
   vec3 lighted = toned(c.rgb, light) * vShade;
-  vec3 col = lighted * (1.0 - dark);
+  vec3 col = toned(bakedShadow(c.rgb, bakedShare), light) * vShade * stampOver(bakedShare, stamped * uShadowDark.y);
   if (uBorderOn > 0.5) {
     float a = borderAlpha(uBorder, (vWorld.xy - uBorderRect.xy) / uBorderRect.zw, uBorderReach, uBorderStretch);
     // Under an object's shadow image the lit ground goes BORDER_PATCH's way instead, by the image's share where the
@@ -2090,8 +2091,8 @@ export class TerrainRenderer {
     return [((nx + 1) / 2) * w, ((1 - ny) / 2) * h];
   }
 
-  /** The Regions layer's outlines (viewcmds.ts regionOutline: black strips on the ground along each box's edges, drawn
-   *  after the layer's fill, over the border too); null or none removes them. */
+  /** The Regions layer's outlines (viewcmds.ts regionOutline: the dim band in the region's colour and the black line on
+   *  the ground along each box's edges, drawn after the layer's fill, over the border too); null or none removes them. */
   setRegionOutlines(boxes: readonly RegionBox[] | null) {
     this.replay("regionOutlines", boxes?.length ? () => this.setRegionOutlines(boxes) : null);
     if (this.regionOutlines) this.freeVao(this.regionOutlines.vao);
@@ -2100,7 +2101,11 @@ export class TerrainRenderer {
     const data: number[] = [];
     for (const b of boxes) {
       const tri = regionOutline(b);
-      for (let i = 0; i < tri.length; i += 3) data.push(tri[i], tri[i + 1], this.groundHeight(tri[i], tri[i + 1]) + 3, 0, 0, 0, tri[i + 2]);
+      const c = b.color ?? { red: 255, green: 255, blue: 255 };
+      for (let i = 0; i < tri.length; i += 4) {
+        const s = tri[i + 2] / 255;
+        data.push(tri[i], tri[i + 1], this.groundHeight(tri[i], tri[i + 1]) + 3, c.red * s, c.green * s, c.blue * s, tri[i + 3]);
+      }
     }
     if (data.length) this.regionOutlines = this.colorMesh(data);
   }
