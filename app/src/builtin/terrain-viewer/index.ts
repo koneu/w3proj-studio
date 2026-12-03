@@ -10,15 +10,15 @@ import type { EditorDocument, ExtensionContext, W3Api } from "../../extensions/a
 import { customTilesFlag, TILESETS } from "../../lib/terrain/tilesets";
 import { errorText, isNotFoundError } from "../../lib/oserror";
 import { fromBase64, parseTerrainBackup, toBase64, type TerrainBackup } from "../../lib/hotexit";
-import { OBJECTS_SERVICE, TERRAIN_SERVICE, type ObjectsService, type TerrainEditorHandle, type TerrainToolGroupInstance, type DefaultCornerState } from "../../extensions/services";
+import { OBJECTS_SERVICE, TERRAIN_SERVICE, type ObjectsService, type TerrainToolGroupInstance } from "../../extensions/services";
 import { TerrainToolRegistry, type ViewCommands, type WholeMapGround } from "./toolhost";
 import { setSwitch, SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { placedValueProblem } from "./values";
-import { doodadGround, parseHeight, placedDrawZ, samplesGround, savedUnitZ, heightByMoveType, unitSwims } from "./objheights";
+import { doodadGround, parseHeight, placedDrawZ, samplesGround, heightByMoveType, unitSwims } from "./objheights";
 import { insetBy, strictlyInside, waterLimitHits, waterLimitText, type Bounds } from "./limits";
 import { errorView, h } from "../../workbench/dom";
 import { cameraOf } from "../../lib/viewstate";
-import { validLens, ViewClipping } from "../../lib/terrain/cameras";
+import { ViewClipping } from "../../lib/terrain/cameras";
 import { cameraGroundAt } from "../../lib/terrain/cameraground";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { textureCandidates } from "../../lib/model/texpath";
@@ -28,7 +28,7 @@ import { cliffList, defaultCliffToAdd, weDefaultCliffType, type CliffType } from
 import { inPlaceProvider, type InPlaceHost } from "./inplace";
 import { applyTileList, cliffGroundInUse, cliffTypeUse, planRemoval, tileUse, unusedTiles } from "./tilecleanup";
 import { applyCliffRemoval, cliffEntryUse, cliffListWith, planCliffRemoval } from "./clifflist";
-import { loadSkins, ObjectLoader, placement, savedScaleRange, scaleRange, unitsEntryKind, type LoadProblem, type Placed, type Skin } from "./objects";
+import { loadSkins, ObjectLoader, placement, savedScaleRange, unitsEntryKind, type LoadProblem, type Placed, type Skin } from "./objects";
 import { isRandomLine, pickFromPool, randomPool, type RandomPools } from "../../lib/terrain/randompool";
 import { loadGamePools, loadRandomPools } from "./randompools";
 import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
@@ -39,10 +39,10 @@ import { clearTileColors, iconKinds, minimapBase, minimapIconImage, minimapSetti
 import { askNewMap, createMap, type NewMapPreset } from "./newmap";
 import { Occupancy, roomShape, type RoomShape } from "./occupancy";
 import { applyTilesetWater } from "./wateroffset";
-import { buildPathingMap, loadPathingData, specialsOf, type PathingData } from "./pathmap";
+import { loadPathingData, specialsOf, type PathingData } from "./pathmap";
 import type { FollowFlags } from "../../lib/script/destructables";
-import { DEFAULT_START_GOLD, loadPlacedFile, newEntry, onBuildingGrid, savePlacedFile, START_CELLS, unitGridCells, type PlacedFile } from "./placement";
-import { presetFixedRot, snapSize, type PathSize } from "./doodadgrid";
+import { DEFAULT_START_GOLD, loadPlacedFile, onBuildingGrid, savePlacedFile, START_CELLS, unitGridCells, type PlacedFile } from "./placement";
+import { snapSize, type PathSize } from "./doodadgrid";
 import { savedFlags } from "./doodadrules";
 import { doodadPose, doodadTurn, fixAsOpened, settleDoodad, snapAsOpened, unitAnglesAsOpened, type DoodadRuleSource, type OpenRuleSource } from "./doodadedit";
 import { applyOpenRulesToProject, openRuleSourceOf } from "./openrules";
@@ -57,7 +57,7 @@ import { editorUnitsVersion, UPGRADED_UNITS_VERSIONS } from "../../lib/terrain/u
 import { editorDooVersion, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../../lib/terrain/dooversion";
 import { meleeAfterSave, meleeFiles, MINES, readMeleeFacts, savedMelee, startSurroundings, surroundingsFrom } from "../../lib/terrain/meleesave";
 import { readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
-import { inArea, isBackdrop, playableArea, type Area } from "../../lib/terrain/area";
+import { inArea, playableArea, type Area } from "../../lib/terrain/area";
 import { SELECT_TOGGLE_COMMAND, TAB_COMMANDS } from "./tabkeys";
 import { AREA_COMMAND, borderFlags, FACE_COMMAND, HELD_COMMANDS, joinSteps, KEY_COMMANDS, MOUSE_CONTROLS } from "./selectionkeys";
 import { resetVariations } from "../../lib/terrain/variation";
@@ -65,19 +65,17 @@ import { adjustCliffLevels, cliffShiftRange, randomizeHeightField, resetHeightFi
 import { askResetHeight, randomSettings, type ResetHeightRequest } from "./resetheight";
 import { CornerUndo, MAX_CLIFF_TYPES } from "../../lib/terrain/cliffs";
 import { centreOf, restoreTiles, tileSnapshot, type CornerArea, type Fragment } from "../../lib/terrain/fragment";
-import { restoreEntry, replaceableBy, replaceableKinds, hiddenInPicture, viewOfArea, type ViewAngle, boundaryRefuses } from "./aitools";
+import { replaceableBy, replaceableKinds, hiddenInPicture, viewOfArea, type ViewAngle } from "./aitools";
 import { importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, roomCells, roomForReplaced, swapsOf, type ReplaceRequest, type ReplaceTypes } from "./replace";
-import { bounds } from "../../lib/model/renderer";
-import { MAP_INFO_SERVICE, type MapInfoService, type TerrainOccupancy, type TerrainView } from "../../extensions/services";
+import { MAP_INFO_SERVICE, type MapInfoService, type TerrainView } from "../../extensions/services";
 import { shadowLookFor, ViewShadows, type Baked } from "./viewshadows";
 import { clearShadowMeshes, predictShadows, readSpecialShadows } from "./shadowmap";
 import { judgedHidden, StartJudge, startPreviewHidden, startsKey } from "./startpreview";
 import { TerrainRenderer, type ObjectInstance } from "./renderer";
-import { maxGroundTiles, drawnGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, markMapEdge, heightAt, parseW3e, waterSurfaceAt, w3eVersionProblem, writeW3e, type Corner, type Terrain } from "../../lib/terrain/w3e";
-import { cornerFields, cornerFieldsProblem, cornerFromFields, edgeMarkProblem, parseLayoutFacts, sameFields, uncoveredCorners, type LayoutFacts } from "../../lib/terrain/defaultcorner";
+import { maxGroundTiles, paintSlot, replaceSlots, replaceTileNames, savedTerrain, settleDrawnList, markMapEdge, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
 import { readTerrainBytes, TERRAIN_PATHS, writeTerrainBytes } from "../../lib/terrain/w3etext";
-import { DERIVED_CLOSED_KEY, editableAt, loadOpenState, notOpenText, OPEN as OPEN_CORNER, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
+import { DERIVED_CLOSED_KEY, editableAt, loadOpenState, OPEN as OPEN_CORNER, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
 import { specialsAfterCliffs } from "../../lib/terrain/specialfit";
 import { applyAllyPriorities, startLocations, syncPlayers, type PlayerInfo, type StartPlayer } from "../../lib/terrain/startlocations";
 import { pushMoveEdit, putBack } from "./moveedit";
@@ -95,11 +93,12 @@ import { ViewObjects } from "./viewobjects";
 import { ViewLight } from "./viewlight";
 import { ViewWeather } from "./viewweather";
 import { registerMcpTools, wholeMap } from "./mcptools";
-import { NEUTRAL, PARTIAL_PALETTE, projectTerrain, type OpenedEditor, type RebuildFrom } from "./editorshare";
+import { NEUTRAL, PARTIAL_PALETTE, projectTerrain, reportOnce, type OpenedEditor, type RebuildFrom } from "./editorshare";
 import { nestedTerrainProject, nestedTerrainText } from "./chapterterrain";
 import { joinPath } from "../../lib/paths";
 import { isShadowFile, objectFileEffects, outsideChangeRoute, terrainChangeOf, viewFileEffects } from "./reload";
 import type { Edit, MapLists, Props, TerrainSession } from "./session";
+import { createEditorHandle } from "./editorhandle";
 import { createSelectionEdit } from "./selectionedit";
 import { createSelection } from "./selection";
 import { clipboardTypesReady, createClipboard } from "./clipboard";
@@ -107,15 +106,6 @@ import { createViewInput } from "./viewinput";
 import type { Pose } from "./moveedit";
 import { createViewControl } from "./viewcontrol";
 import { createResizeFlow, SETTLE_LIMIT } from "./resizeflow";
-
-/** Failures already shown, by message: one cause that fails many small reads is said once. */
-const reported = new Set<string>();
-const reportOnce = (w3: W3Api, what: string, e: unknown) => {
-  const text = `${what}: ${e instanceof Error ? e.message : String(e)}`;
-  if (reported.has(text)) return;
-  reported.add(text);
-  void w3.window.showError(text);
-};
 
 
 /** Map Properties' file (its editor's document). */
@@ -2391,356 +2381,30 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The view's far and near clipping (the World Editor's own when the map opens): the renderer's far plane. */
         const viewClipping = new ViewClipping();
         const clipChanged = () => { renderer.farZ = viewClipping.current().farZ; redraw(); };
-        /** A split terrain's terrain.json as the default corner needs it (lib/terrain/defaultcorner.ts); null for a flat
-         *  one. One that is there but can't be read is an error, never a flat terrain. */
-        const readLayoutFacts = async (): Promise<LayoutFacts | null> => {
-          if (!w3.workspace.files().some((f) => f.path.toLowerCase() === LAYOUT_JSON)) return null;
-          return parseLayoutFacts(await w3.workspace.readText(LAYOUT_JSON));
-        };
-        /** Why the default corner can't be changed here now, or null. */
-        const defaultCornerRefusal = (facts: LayoutFacts): string | null => {
-          if (!editable) return lockedText ?? "This terrain is read-only";
-          if (partial) return "Only some subterrains are open: the closed ones are filled from the default corner while they are closed. Open all subterrains (Open Subterrains…) to change it";
-          if (facts.corners[0] !== terrain.width || facts.corners[1] !== terrain.height) return "map/terrain/terrain.json is for another canvas size than the open terrain: save it first";
-          if (!uncoveredCorners(terrain.width, terrain.height, facts.subterrains).length) return "Every corner lies in a subterrain, so the default corner fills none and changing it would change nothing in the map";
-          return null;
-        };
-        const defaultCornerState = async (): Promise<DefaultCornerState | null> => {
-          const facts = await readLayoutFacts();
-          if (!facts) return null;
-          const same = facts.corners[0] === terrain.width && facts.corners[1] === terrain.height;
-          const idx = same ? uncoveredCorners(terrain.width, terrain.height, facts.subterrains) : [];
-          const first = idx.length ? cornerFields(terrain.corners[idx[0]]) : facts.defaultCorner;
-          const current = idx.every((i) => sameFields(cornerFields(terrain.corners[i]), first)) ? first : null;
-          return { saved: facts.defaultCorner, current, uncovered: idx.length, refused: defaultCornerRefusal(facts) };
-        };
-        const handle: TerrainEditorHandle = {
-          terrain, editable, redraw, host: el, resizeMap, resizeRemovals,
-          restored: (group) => kept?.groups[group] ?? null,
-          viewClip: () => viewClipping.current(),
-          lookThroughClip: (c) => { viewClipping.lookThrough(c); clipChanged(); },
-          path: doc.path, partial: !!partial, undo, redo,
-          terrainChanged: (cliffs) => { renderer.terrainChanged(); if (cliffs) void liveCliffs(); doc.setDirty(true); redraw(); },
-          commitTerrain,
-          tilesets: tilesetList,
-          setTileset: (id) => {
-            if (id === terrain.tileset) return;
-            if (partial) throw new Error(PARTIAL_PALETTE);
-            const set = (v: string, custom: number) => {
-              terrain.tileset = v;
-              terrain.customTilesetsRaw = custom;
-              terrain.customTilesets = custom !== 0;
-              groundArt.loadTilesetArt();
-              reloadLighting();
-            };
-            const before = terrain.tileset, customBefore = terrain.customTilesetsRaw;
-            // The tile list is custom or not by the tileset's own list.
-            const custom = customTilesFlag(terrain.groundTiles, groundArt.ownTiles?.get(id));
-            pushEdit({ undo: () => set(before, customBefore), redo: () => set(id, custom), terrain: true, objects: false });
-            set(id, custom);
-            redraw();
-          },
-          replaceGroundTiles: (tiles) => {
-            if (!tiles.length) return;
-            const most = maxGroundTiles(terrain);
-            changeTileList(tiles.slice(0, most), (old) => Math.min(old, Math.min(tiles.length, most) - 1));
-          },
-          mapTileset: async () => {
-            let id: string | null = null;
-            await editDoc("war3map.w3i", (d) => { id = typeof d.tileset === "string" ? d.tileset : null; return false; }).catch(() => {});
-            return id;
-          },
-          setMapTileset: (id) => editDoc("war3map.w3i", (d) => { if (d.tileset === id) return false; d.tileset = id; }),
-          setW3eVersion: async (version) => {
-            if (version === terrain.version) return;
-            if (!editable) throw new Error(lockedText ?? "This terrain is read-only.");
-            if (partial) throw new Error("Only some subterrains are open: the closed ones' corners aren't loaded, so it can't be told whether the other version holds them. Open all subterrains (Open Subterrains…) first.");
-            // A split terrain's default corner has to fit too (terrain.json's check): the value its uncovered corners have now.
-            const dc = await defaultCornerState();
-            if (disposed) return;
-            if (version === terrain.version) return;
-            // The terrain as the save writes it (with the flag 0 the tileset's own list, and the cliffs' ground tiles).
-            const problem = w3eVersionProblem(savedTerrain(terrain, groundArt.ownTiles?.get(terrain.tileset), cliffGroundOf(terrain)), version)
-              ?? (version === 11 && dc?.current && (dc.current.texture > 15 || dc.current.textureBits !== 0) ? `the default corner (map/terrain/terrain.json) has ground tile ${dc.current.texture} and texture bits ${dc.current.textureBits}, version 11 holds tiles 0 to 15 and no texture bits` : null);
-            if (problem) throw new Error(`The terrain can't be w3e version ${version}: ${problem}.`);
-            const before = terrain.version;
-            pushEdit({ undo: () => { terrain.version = before; }, redo: () => { terrain.version = version; }, terrain: true, objects: false });
-            terrain.version = version;
-            redraw();
-          },
-          defaultCorner: defaultCornerState,
-          setDefaultCorner: async (fields) => {
-            const facts = await readLayoutFacts();
-            // The map-edge marks the save writes (from the w3i, as the save reads it).
-            const edgeInfo = await readMapDoc<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json").catch(() => null);
-            // Everything below is worked out after the reads, with no await: the editor as it is now.
-            if (disposed) return;
-            if (!facts) throw new Error("The terrain isn't split into subterrains (there is no map/terrain/terrain.json), so it has no default corner.");
-            const refused = defaultCornerRefusal(facts);
-            if (refused) throw new Error(`${refused}.`);
-            const idx = uncoveredCorners(terrain.width, terrain.height, facts.subterrains);
-            const problem = cornerFieldsProblem(fields, terrain) ?? edgeMarkProblem(terrain, edgeInfo?.cameraComplements, idx, fields);
-            if (problem) throw new Error(`Not a default corner: ${problem}.`);
-            const after = cornerFromFields(fields, terrain);
-            if (idx.every((i) => sameFields(cornerFields(terrain.corners[i]), fields))) return;
-            const before = idx.map((i) => ({ ...terrain.corners[i] }));
-            const put = (value: (k: number) => Corner) => idx.forEach((i, k) => Object.assign(terrain.corners[i], value(k)));
-            put(() => after);
-            pushEdit({ undo: () => put((k) => before[k]), redo: () => put(() => after), terrain: true, objects: false });
-            void replanCliffs();
-            renderer.terrainChanged();
-            refloat();
-            redraw();
-          },
-          // The own lists first: until they are read a slot would be looked up by the file's list.
-          ensureGroundTile: async (id) => { await ownReady; return ensureTile(id); },
-          paletteGroundTiles: async () => {
-            await ownReady;
-            const own = groundArt.ownTiles?.get(terrain.tileset);
-            return [...new Set([...drawnGroundTiles(terrain, own), ...(terrain.customTilesetsRaw === 0 ? own ?? [] : [])])];
-          },
-          groundTileUsage: () => {
-            const n = terrain.groundTiles.map(() => 0);
-            for (const c of terrain.corners) if (c.texture < n.length) n[c.texture]++;
-            return n;
-          },
-          moveGroundTile: (from, to) => {
-            const t = terrain.groundTiles;
-            if (from === to || from < 0 || to < 0 || from >= t.length || to >= t.length) return;
-            const order = t.map((_, i) => i);
-            order.splice(to, 0, order.splice(from, 1)[0]);
-            const inverse = new Map(order.map((old, nw) => [old, nw]));
-            changeTileList(order.map((i) => t[i]), (old) => inverse.get(old) ?? old);
-          },
-          removeGroundTile: (index, replacement) => {
-            const t = terrain.groundTiles;
-            if (index === replacement || index < 0 || index >= t.length || replacement < 0 || replacement >= t.length) return;
-            const tiles = t.filter((_, i) => i !== index);
-            const shift = (i: number) => (i > index ? i - 1 : i);
-            changeTileList(tiles, (old) => shift(old === index ? replacement : old));
-          },
-          groundTileUse: () => (terrainModels.cliffData ? tileUse(terrain, terrainModels.cliffData.types) : null),
-          removeGroundTiles: (remove, replace) => removeTiles(remove, replace),
-          removeUnusedGroundTiles: removeUnusedTiles,
-          // Per tile id, kept: the palette asks again at every click (and the Slk parse behind the path is not cheap).
-          groundTileThumb: (id) => {
-            let p = tileThumbById.get(id);
-            if (!p) {
-              p = (async () => {
-                try {
-                  const path = (await tilePaths(w3)).get(id);
-                  return path ? await tileThumb(path) : null;
-                } catch (e) {
-                  // Every tile of every palette asks: without the game's data they'd all fail, unseen. Said once, as an error.
-                  reportOnce(w3, "The ground tile pictures couldn't be read", e);
-                  return null;
-                }
-              })();
-              tileThumbById.set(id, p);
-            }
-            return p;
-          },
-          objects: {
-            type: (id) => {
-              const skin = objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? "");
-              // A destructable whose type has no pathing texture isn't turned to its fixed rotation by the World Editor
-              // (placed: any angle, as a doodad; moved: it stays; doodad-turn-we spec): none, and none while the texture is unread (a path that skipped ready).
-              const fixedRot = skin ? presetFixedRot(skin.kind, skin.fixedRot, doodadCells.get(id)) : null;
-              return skin ? { kind: skin.kind, numVar: skin.numVar, randScale: skin.randScale, minScale: skin.minScale, maxScale: skin.maxScale, fixedRot, ...(skin.moveType !== undefined ? { moveType: skin.moveType } : {}), ...(skin.kind === "w3d" && skin.floats ? { floats: true } : {}), ...(elevRadiusOf(id) > 0 ? { elevRadius: elevRadiusOf(id) } : {}) } : null;
-            },
-            ready: async (id) => { if (isDoodadType(id)) await loadDoodadCells(id).catch(() => { /* its type stays as it is */ }); },
-            create: (kind, id, at) => {
-              const f = kind === "w3u" || kind === "w3t" ? unitsFile : dooFile;
-              if (!f) return `This project has no ${kind === "w3u" || kind === "w3t" ? "war3mapUnits.doo" : "war3map.doo"}.`;
-              // A partial load: only into the open subterrains (the save would refuse it), said at once.
-              if (!inOpenArea({ position: [at.x, at.y] })) return notOpenText("Not placed: the spot", at.x, at.y);
-              // A ship in water on the surface, as the World Editor saves it; anything else on the ground.
-              const moveType = kind === "w3u" ? (objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? ""))?.moveType : undefined;
-              const entry = newEntry(f, id, [at.x, at.y, savedUnitZ(moveType, kind === "w3d" ? groundFor(id, at.x, at.y) : heightAt(terrain, at.x, at.y), waterSurfaceAt(terrain, at.x, at.y))], at.player, kind, startGold);
-              entry.angle = at.angle;
-              repositioned.add(entry);
-              entryFile.set(entry, f);
-              return entry;
-            },
-            list: () => [...(unitsFile?.list ?? []), ...(dooFile?.list ?? [])],
-            buildingSpot: async (id, x, y) => { await loadCells(id).catch(() => { /* stays free */ }); return onGrid(id, x, y); },
-            sendBackCrowded: async (list, was, kind) => {
-              const entries = list as Placed[], units = kind === "units";
-              const both = [...entries, ...([...was.values()] as Placed[])];
-              // Units' shapes are read by "kind:id" for the old types too, which a list already changed no longer holds.
-              if (units) await loadRoomShapes(dooFile?.list ?? [], both.map((p) => `${unitRoomKind(p)}:${p.id}`));
-              else await loadRoomShapes(both);
-              // Taken after the wait: only those still in the list and of another type than they were.
-              const changed = new Map(entries.filter((p) => was.has(p) && was.get(p)!.id !== p.id).map((p) => [p, was.get(p) as Placed]));
-              const crowded = crowdedReplacements(entries, changed, units);
-              for (const p of crowded) restoreEntry(p, changed.get(p)!);
-              return crowded.size;
-            },
-            placedSpot: async (kind, id, x, y, angle) => {
-              if (kind === "w3u") { await loadCells(id).catch(() => { /* stays free */ }); const [gx, gy] = onGrid(id, x, y); return { x: gx, y: gy, angle }; }
-              if (kind !== "w3d" && kind !== "w3b") return { x, y, angle };
-              await loadDoodadCells(id).catch(() => { /* stays where it is put */ });
-              return ruledPose(id, x, y, angle);
-            },
-            settleDoodads: async (entries, what) => {
-              await Promise.all([...new Set(entries.map((e) => e.id))].filter(isDoodadType).map((id) => loadDoodadCells(id).catch(() => { /* stays where it is put */ })));
-              const rules = doodadRules();
-              for (const e of entries) if (isDoodadType(e.id)) settleDoodad(e as typeof e & { flags?: number }, rules, (x, y) => groundFor(e.id, x, y), what);
-            },
-            openRules: (entries) => openRules(entries as Placed[]),
-            doodadLights: async (entries) => { await objects.objectsPlaced.catch(() => {}); return doodadLightsIn(entries as Placed[]); },
-            backdrop: (kind, x, y) => isBackdrop(kind, x, y, light.playableEdge, wholeMap(handle)),
-            update: () => {
-              objectsTouched = true;
-              void rebuildObjects();
-            },
-            insert: (entries) => {
-              // A new doodad on its grid and within its scale range, as the World Editor places it (doodadedit.ts). One put
-              // back by a redo already is: the rules change nothing then.
-              settleDoodads((entries as Placed[]).filter((e) => entryFile.get(e) === dooFile && !dooFile?.list.includes(e)), { place: true, scale: true });
-              for (const e of entries) { const f = entryFile.get(e as Placed); if (f && !f.list.includes(e as Placed)) f.list.push(e as Placed); }
-              objectsTouched = true;
-              void rebuildObjects();
-            },
-            remove: (entries) => {
-              for (const e of entries) { const f = entryFile.get(e as Placed) ?? fileOf(e as Placed); const i = f?.list.indexOf(e as Placed) ?? -1; if (i >= 0) f!.list.splice(i, 1); }
-              objectsTouched = true;
-              void rebuildObjects();
-            },
-            setGhost: (g) => {
-              ghostReq++;
-              lastGhost = g;
-              if (!g) { renderer.ghost = null; redraw(); return; }
-              const shown = (g.group && groupCycle > 0 ? cycledId({ id: g.id, randomType: 1, randomGroup: g.group.group, randomPosition: g.group.position }, randomGroups, groupCycle - 1) : undefined) ?? g.id;
-              const skin = objects.ctx?.skins.get(shown) ?? objects.ctx?.skins.get(objects.ctx.bases.get(shown) ?? "");
-              if (!skin) { renderer.ghost = null; redraw(); return; }
-              const req = ghostReq;
-              const entry = { id: shown, variation: g.variation ?? 0, position: [g.x, g.y, groundFor(shown, g.x, g.y)] as [number, number, number], angle: g.angle, scale: [1, 1, 1] as [number, number, number], player: g.player };
-              void loader.modelFor(skin, entry.variation).then((gpu) => {
-                if (req !== ghostReq) return;
-                renderer.ghost = { gpu, world: placement(entry, skin.modelScale, drawnZ(entry, skin.moveType, skin), scaleRange(skin)), team: g.player !== undefined && g.player < TEAM_COLORS.length ? g.player : NEUTRAL, ok: g.ok };
-                redraw();
-              }).catch(() => { renderer.ghost = null; redraw(); });
-            },
-            blockers: (objectsOnly) => {
-              const blocked = async () => {
-                pathingData = pathing();
-                const data = await pathingData;
-                // Units walk off and items are walked over: of those, only buildings stay in the way.
-                const buildings = (unitsFile?.list ?? []).filter((e) => data.unitShape(e.id)?.path).map((entry) => ({ entry, kind: "w3u" }));
-                const placed = [...(dooFile?.list ?? []).map((entry) => ({ entry, kind: "w3d" })), ...buildings];
-                return objectsOnly ? Occupancy.mask(terrain, data, placed) : (await Occupancy.build(terrain, data, placed)).blocked;
-              };
-              return objectsOnly ? (maskPromise ??= blocked()) : (walkPromise ??= blocked());
-            },
-            standing: () => (standingPromise ??= (async () => {
-              pathingData = pathing();
-              const data = await pathingData;
-              const isDestructable = (id: string) => (objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? ""))?.kind === "w3b";
-              const placed = [
-                ...(dooFile?.list ?? []).filter((e) => !isDestructable(e.id)).map((entry) => ({ entry, kind: "w3d" })),
-                ...(unitsFile?.list ?? []).filter((e) => data.unitShape(e.id)?.path).map((entry) => ({ entry, kind: "w3u" })),
-              ];
-              return Occupancy.mask(terrain, data, placed);
-            })()),
-            baseOf: (id) => objects.ctx?.bases.get(id),
-            modelShape: async (id) => {
-              const skin = objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? "");
-              if (!skin) return null;
-              const gpu = await loader.modelFor(skin, 0).catch(() => null);
-              if (!gpu) return null;
-              const { min, max } = bounds(gpu.model);
-              const x = max[0] - min[0], y = max[1] - min[1];
-              return { length: Math.max(x, y) * skin.modelScale, alongX: x >= y };
-            },
-            destructables: () => (destructablePromise ??= (async () => {
-              pathingData = pathing();
-              const isDestructable = (id: string) => (objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? ""))?.kind === "w3b";
-              const placed = (dooFile?.list ?? []).filter((e) => isDestructable(e.id)).map((entry) => ({ entry, kind: "w3b" }));
-              return Occupancy.mask(terrain, await pathingData, placed);
-            })()),
-            occupancy: async () => {
-              const wrap = (occ: Occupancy): TerrainOccupancy => ({
-                blocked: occ.blocked,
-                scratch: () => wrap(occ.copy()),
-                footprint: async (kind, id) => { const fp = await occ.footprint(id, kind); return fp && { width: fp.width, height: fp.height }; },
-                fits: async (kind, id, x, y, angle) => {
-                  // Units and items can't stand on painted Boundary. Doodads can, as past the map's edge.
-                  if (boundaryRefuses(terrain, kind, id, x, y)) return false;
-                  const fp = await occ.footprint(id, kind);
-                  return !fp || occ.fits(fp, x, y, angle);
-                },
-                mark: async (kind, id, x, y, angle) => { const fp = await occ.footprint(id, kind); if (fp) occ.mark(fp, x, y, angle); },
-              });
-              return wrap(await occupancy());
-            },
-          },
-          pushEdit: (e) => pushEdit(e),
-          cliffGroundTiles: () => (terrainModels.cliffData ? cliffList(terrain, terrainModels.cliffData.types).map((c) => c?.groundTile ?? "") : []),
-          defaultCliffType: () => weDefaultCliffType(cliffList(terrain, terrainModels.cliffData?.types ?? new Map()), terrain.tileset, terrainModels.cliffData?.types),
-          claimDefaultCliffType: () => claimDefaultCliffType(),
-          gameCliffTypes: () => (terrainModels.cliffData ? [...terrainModels.cliffData.types.values()].map((c) => ({ id: c.cliffID, groundTile: c.groundTile })) : []),
-          cliffTypeUse: () => (terrainModels.cliffData ? cliffEntryUse(terrain, terrainModels.cliffData.types) : null),
-          addCliffType: (id) => addCliffType(id),
-          removeCliffType: (index, replacement) => removeCliffType(index, replacement),
-          setBrush: (r) => { renderer.setBrush(r); redraw(); },
-          setGroundOverlay: (rgba, w, hgt) => { renderer.setGroundOverlay(rgba, w, hgt); redraw(); },
-          // The Cameras tab's camera models show only while View > Camera Objects is on (the editor's camera mode does so).
-          setShapes: (triangles) => { tabShapes = triangles; drawTabShapes(); },
-          setRings: (rings) => { renderer.setRings("tab", rings ?? []); redraw(); },
-          project: (p) => {
-            const at = renderer.project(p), rect = canvas.getBoundingClientRect();
-            return at && [rect.left + at[0], rect.top + at[1]];
-          },
-          setLabels: (list) => {
-            labels = (list ?? []).map(({ x, y, text, rgb }) => ({ x, y, el: h("span.terrain-label", { style: rgb ? { color: `rgb(${rgb.join(",")})` } : {} }, text) }));
-            labelLayer.replaceChildren(...[...labels, ...closedLabels, ...subterrainLabels].map((l) => l.el));
-            redraw();
-          },
-          pathing: async (opts) => {
-            const doodads = dooFile?.list ?? [];
-            const { wpm } = await buildPathingMap(w3, terrain, doodads, (p) => readFile(w3, doc, p), w3.settings.get<number>("terrain.pathing.deepWater"), specialsOf(dooFile?.doc));
-            if (opts?.filtered !== false) filterPathing(wpm);
-            const v = new DataView(wpm.buffer, wpm.byteOffset);
-            return { cells: wpm.slice(16), width: v.getUint32(8, true), height: v.getUint32(12, true) };
-          },
-          focus: () => keysToMap(),
-          cycleRandomGroups,
-          lookAt: (x, y) => { renderer.target = [x, y, cameraGroundAt(terrain, x, y)]; redraw(); },
-          view: () => ({ target: [...renderer.target], yaw: renderer.yaw, pitch: renderer.pitch, distance: renderer.distance, fov: renderer.fov }),
-          setFreeView: (on) => {
-            if (on === !!freeView) return;
-            if (on) { freeView = { before: { target: [...renderer.target] as [number, number, number], yaw: renderer.yaw, pitch: renderer.pitch, distance: renderer.distance, fov: renderer.fov } }; return; }
-            Object.assign(renderer, freeView!.before);
-            freeView = null;
-            redraw();
-          },
-          aspect: () => (canvas.clientWidth > 0 && canvas.clientHeight > 0 ? canvas.clientWidth / canvas.clientHeight : 4 / 3),
-          setView: (v) => {
-            if (v.target) renderer.target = [...v.target];
-            renderer.roll = v.roll ?? 0;
-            renderer.nearZ = v.nearZ ?? null;
-            renderer.lens = validLens(v.lens) ? { sx: v.lens.sx, sy: v.lens.sy, cx: v.lens.cx, cy: v.lens.cy } : null;
-            Object.assign(renderer, Object.fromEntries((["yaw", "pitch", "distance", "fov"] as const).filter((k) => v[k] !== undefined).map((k) => [k, v[k]])));
-            redraw();
-          },
-          frameCost: () => {
-            const c = renderer.frameCost, out = { ...c };
-            c.frames = c.frameMs = c.poseMs = c.particleMs = c.waterMs = c.uploadMs = c.listMs = c.uploads = c.drawMs = 0;
-            return out;
-          },
-          holdAnimation: (ms) => { renderer.heldAnimTime = ms; redraw(); },
-          foliageWind: (scale) => { renderer.windScale = scale; redraw(); },
-          sunShadows: () => ({ ...renderer.sunShadowState }),
-          waterDepth: () => ({ ...renderer.waterDepthState }),
-          renderStats: () => renderer.renderStats(),
-          drawnSpecials: () => objects.drawnSpecials.map((d) => ({ ...d })),
-          drawnStartBuildings: () => renderer.batches.filter((b) => objects.previewBatches.includes(b)).flatMap((b) => b.instances.map((i) => ({ x: i.world[12], y: i.world[13] }))),
-          drawnUnits: (group = "units") => renderer.batches.filter((b) => b.group === group).flatMap((b) => b.instances.flatMap((i) => {
-            const p = i.pick?.placed;
-            return p ? [{ id: p.id, x: p.position[0], y: p.position[1], z: i.world[14], team: i.team, model: i.pick!.model, radius: i.bounds?.[3], world: [...i.world] }] : [];
-          })),
-        };
+        const {
+          handle,
+        } = createEditorHandle(session, {
+          LAYOUT_JSON, resizeMap, resizeRemovals, get kept() { return kept; }, viewClipping, clipChanged, undo, redo,
+          liveCliffs, commitTerrain, tilesetList, reloadLighting, pushEdit, changeTileList, editDoc, cliffGroundOf,
+          replanCliffs, refloat, ownReady, ensureTile, removeTiles, removeUnusedTiles, tileThumbById, tileThumb, doodadCells,
+          elevRadiusOf, isDoodadType, loadDoodadCells, inOpenArea, groundFor, get startGold() { return startGold; },
+          repositioned, entryFile, loadCells, onGrid, loadRoomShapes, unitRoomKind, crowdedReplacements, ruledPose, doodadRules,
+          openRules, doodadLightsIn,
+          get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; }, rebuildObjects,
+          settleDoodads, fileOf, get ghostReq() { return ghostReq; }, set ghostReq(v) { ghostReq = v; },
+          get lastGhost() { return lastGhost; }, set lastGhost(v) { lastGhost = v; }, get groupCycle() { return groupCycle; },
+          get randomGroups() { return randomGroups; }, drawnZ,
+          get pathingData() { return pathingData; }, set pathingData(v) { pathingData = v; }, pathing,
+          get maskPromise() { return maskPromise; }, set maskPromise(v) { maskPromise = v; },
+          get walkPromise() { return walkPromise; }, set walkPromise(v) { walkPromise = v; },
+          get standingPromise() { return standingPromise; }, set standingPromise(v) { standingPromise = v; },
+          get destructablePromise() { return destructablePromise; }, set destructablePromise(v) { destructablePromise = v; },
+          occupancy, claimDefaultCliffType, addCliffType, removeCliffType,
+          get tabShapes() { return tabShapes; }, set tabShapes(v) { tabShapes = v; },
+          get drawTabShapes() { return drawTabShapes; }, get labels() { return labels; }, set labels(v) { labels = v; },
+          labelLayer, closedLabels, get subterrainLabels() { return subterrainLabels; }, filterPathing, keysToMap,
+          cycleRandomGroups, get freeView() { return freeView; }, set freeView(v) { freeView = v; },
+        });
         const viewKey = `${w3.workspace.project()?.root}|${doc.path}`;
         const carried = lastView?.key === viewKey ? lastView : null;
         /** Set once the editor is closed: a load that ends afterwards selects nothing. */
