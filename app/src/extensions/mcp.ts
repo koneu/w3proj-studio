@@ -208,6 +208,9 @@ export class McpTools {
     try { request = JSON.parse(message); } catch {
       return JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "not JSON" } });
     }
+    if (typeof request !== "object" || request === null || Array.isArray(request)) {
+      return JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "not a request object" } });
+    }
     const answer = (result: unknown) => JSON.stringify({ jsonrpc: "2.0", id: request.id ?? null, result });
     switch (request.method) {
       case "tools/list": return answer({ tools: this.list() });
