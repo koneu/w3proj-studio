@@ -77,8 +77,19 @@ fn respond(line: &str, send: &Send, note: &mut dyn FnMut(&str)) -> Option<String
     let Ok(req) = serde_json::from_str::<Value>(line) else {
         return Some(failure(&Value::Null, -32700, "not JSON"));
     };
-    let id = req.get("id")?;
-    let method = req.get("method")?.as_str()?;
+    let Some(fields) = req.as_object() else {
+        return Some(failure(&Value::Null, -32600, "not a request object"));
+    };
+    // Without an id: a notification (needs no answer, whatever it is).
+    let id = fields.get("id")?;
+    let Some(method) = fields.get("method").and_then(Value::as_str) else {
+        // The client's answer to a request of ours needs none; anything else with an id is an invalid request, and the
+        // client waits for that answer.
+        if fields.contains_key("result") || fields.contains_key("error") {
+            return None;
+        }
+        return Some(failure(id, -32600, "a request needs a method"));
+    };
     let result = match method {
         "initialize" => initialize(&req["params"]),
         "ping" => json!({}),
@@ -237,6 +248,18 @@ mod tests {
         assert!(respond(r#"{"method":"notifications/initialized"}"#, &up, &mut |_| {}).is_none());
         assert_eq!(parsed(respond("{nope", &up, &mut |_| {}))["error"]["code"], -32700);
         assert_eq!(parsed(respond(r#"{"id":3,"method":"resources/list"}"#, &up, &mut |_| {}))["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn an_invalid_request_is_answered_and_a_clients_response_is_not() {
+        for odd in [r#"{"id":5}"#, r#"{"id":5,"method":3}"#, "null", "[1]", "7"] {
+            let got = parsed(respond(odd, &up, &mut |_| {}));
+            assert_eq!(got["error"]["code"], -32600, "{odd}");
+            assert_eq!(got["id"], if odd.starts_with('{') { json!(5) } else { Value::Null }, "{odd}");
+        }
+        // The client's answer to a request of ours (it has a result or an error, no method) needs none.
+        assert!(respond(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#, &up, &mut |_| {}).is_none());
+        assert!(respond(r#"{"jsonrpc":"2.0","id":5,"error":{"code":1,"message":"x"}}"#, &up, &mut |_| {}).is_none());
     }
 
     #[test]

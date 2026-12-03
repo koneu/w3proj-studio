@@ -19,6 +19,8 @@ use crate::CmdResult;
 /// A tool may open a map first. Everything else is answered at once, or the webview isn't there.
 const CALL_LIMIT: Duration = Duration::from_secs(120);
 const QUICK_LIMIT: Duration = Duration::from_secs(5);
+/// After a connection couldn't be taken, before the next try.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// What the webview says about a request: a notification on the way (a long tool's progress), or the answer.
 enum Said {
@@ -94,20 +96,89 @@ const REQUEST_LIMIT: u64 = 1 << 20;
 
 /// One connection, one request: a line in, the answer's line out.
 async fn connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(app: AppHandle, mcp: Mcp, stream: S) -> std::io::Result<()> {
+    serve_one(stream, |line, mut write| async move {
+        let reply = ask(&app, &mcp, &line, &mut write).await;
+        (reply, write)
+    })
+    .await
+}
+
+/// The work of `connection`, with the webview's part (`ask`: the request's line and where notes go, to its answer)
+/// handed in. A request longer than REQUEST_LIMIT isn't handed on cut off: it's answered as invalid at once.
+async fn serve_one<S, F, Fut>(stream: S, ask: F) -> std::io::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+    F: FnOnce(String, tokio::io::WriteHalf<S>) -> Fut,
+    Fut: std::future::Future<Output = (String, tokio::io::WriteHalf<S>)>,
+{
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    let (read, mut write) = tokio::io::split(stream);
+    let (read, write) = tokio::io::split(stream);
     let mut read = BufReader::new(read.take(REQUEST_LIMIT));
     let mut line = String::new();
     if read.read_line(&mut line).await? == 0 {
         return Ok(());
     }
-    let reply = ask(&app, &mcp, line.trim_end(), &mut write).await;
+    let too_long = !line.ends_with('\n') && read.get_ref().limit() == 0;
+    let (reply, mut write) = if too_long {
+        let error = json!({ "code": -32600, "message": format!("The request is longer than {REQUEST_LIMIT} bytes, so it wasn't read.") });
+        (json!({ "jsonrpc": "2.0", "id": null, "error": error }).to_string(), write)
+    } else {
+        ask(line.trim_end().to_owned(), write).await
+    };
     write.write_all(reply.as_bytes()).await?;
     write.write_all(b"\n").await?;
     write.flush().await?;
-    // Closing now could cut off a big answer (a screenshot): the client hangs up first.
-    let _ = tokio::time::timeout(Duration::from_secs(30), read.read_u8()).await;
+    // Closing now could cut off a big answer (a screenshot): the client hangs up first. What it still sends (the rest
+    // of a request too long to read) is read past, or a client still writing it would never get to the answer.
+    let mut rest = read.into_inner().into_inner();
+    let _ = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut buf = [0u8; 8192];
+        while matches!(rest.read(&mut buf).await, Ok(n) if n > 0) {}
+    })
+    .await;
     Ok(())
+}
+
+#[cfg(test)]
+mod serve_one_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// Sends `request` over a connection served by `serve_one` and gives the answer's line, and what `ask` was given.
+    fn exchange(request: Vec<u8>) -> (String, Option<String>) {
+        tauri::async_runtime::block_on(async move {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            let asked = Arc::new(Mutex::new(None));
+            let seen = asked.clone();
+            let served = tokio::spawn(serve_one(server, move |line, write| async move {
+                *seen.lock().unwrap() = Some(line.clone());
+                (format!("answer to {} bytes", line.len()), write)
+            }));
+            let (read, mut write) = tokio::io::split(client);
+            write.write_all(&request).await.unwrap();
+            let mut answer = String::new();
+            BufReader::new(read).read_line(&mut answer).await.unwrap();
+            drop(write);
+            served.await.unwrap().unwrap();
+            let asked = asked.lock().unwrap().take();
+            (answer.trim_end().to_owned(), asked)
+        })
+    }
+
+    #[test]
+    fn a_request_is_handed_on_whole() {
+        assert_eq!(exchange(b"{\"id\":1}\n".to_vec()), ("answer to 8 bytes".into(), Some("{\"id\":1}".into())));
+    }
+
+    #[test]
+    fn a_request_too_long_to_read_is_answered_as_invalid_not_handed_on_cut_off() {
+        let mut long = vec![b'a'; REQUEST_LIMIT as usize + 100];
+        long.push(b'\n');
+        let (answer, asked) = exchange(long);
+        assert_eq!(asked, None, "nothing cut off reaches the webview");
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["error"]["code"], -32600);
+    }
 }
 
 #[cfg(test)]
@@ -155,10 +226,22 @@ mod pipe {
         let mut next = instance(true)?;
         Ok(tauri::async_runtime::spawn(async move {
             loop {
+                // A client gone before it was taken spoils this instance, not the server: a new one takes its place,
+                // made before the old one goes so the pipe's name stays there. Ending here would leave the server
+                // "on" and answering nothing.
                 if next.connect().await.is_err() {
-                    break;
+                    match instance(false) {
+                        Ok(fresh) => next = fresh,
+                        Err(_) => tokio::time::sleep(ACCEPT_PAUSE).await,
+                    }
+                    continue;
                 }
-                let Ok(following) = instance(false) else { break };
+                let following = loop {
+                    match instance(false) {
+                        Ok(following) => break following,
+                        Err(_) => tokio::time::sleep(ACCEPT_PAUSE).await,
+                    }
+                };
                 let (app, mcp) = (app.clone(), mcp.clone());
                 let client = std::mem::replace(&mut next, following);
                 tauri::async_runtime::spawn(async move {
@@ -213,17 +296,35 @@ mod pipe {
         let me = w3proj::own_uid();
         Ok(tauri::async_runtime::spawn(async move {
             let Ok(listener) = tokio::net::UnixListener::from_std(listener) else { return };
-            while let Ok((stream, _)) = listener.accept().await {
-                // Only this user's processes are answered, whatever the folder lets through.
-                if me.is_none() || stream.peer_cred().ok().map(|c| c.uid()) != me {
-                    continue;
-                }
-                let (app, mcp) = (app.clone(), mcp.clone());
-                tauri::async_runtime::spawn(async move {
-                    let _ = connection(app, mcp, stream).await;
-                });
-            }
+            accept_loop(
+                || listener.accept(),
+                |(stream, _): (tokio::net::UnixStream, _)| {
+                    // Only this user's processes are answered, whatever the folder lets through.
+                    if me.is_none() || stream.peer_cred().ok().map(|c| c.uid()) != me {
+                        return;
+                    }
+                    let (app, mcp) = (app.clone(), mcp.clone());
+                    tauri::async_runtime::spawn(async move {
+                        let _ = connection(app, mcp, stream).await;
+                    });
+                },
+            )
+            .await;
         }))
+    }
+
+    /// Hands each connection to `serve` until aborted. A failed accept (out of file handles, a client gone before it
+    /// was taken) doesn't end the server, which would stay "on" and answer nothing: it tries again after a pause.
+    pub(super) async fn accept_loop<T, Fut>(mut accept: impl FnMut() -> Fut, mut serve: impl FnMut(T))
+    where
+        Fut: std::future::Future<Output = std::io::Result<T>>,
+    {
+        loop {
+            match accept().await {
+                Ok(client) => serve(client),
+                Err(_) => tokio::time::sleep(ACCEPT_PAUSE).await,
+            }
+        }
     }
 
     /// Removes the socket file after the server stopped, so a client finds nothing rather than a dead socket.
@@ -256,6 +357,26 @@ mod pipe {
             let _listener = bind(&made.join("s.sock")).unwrap();
             assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
             std::fs::remove_dir_all(&parent).unwrap();
+        }
+
+        #[test]
+        fn a_failed_accept_doesnt_end_the_server() {
+            let served = tauri::async_runtime::block_on(async {
+                let mut tries = vec![Err(std::io::Error::other("EMFILE")), Ok(1), Err(std::io::ErrorKind::ConnectionAborted.into()), Ok(2)].into_iter();
+                let mut served = Vec::new();
+                let accept = || {
+                    let next = tries.next();
+                    async move {
+                        match next {
+                            Some(r) => r,
+                            None => std::future::pending().await,
+                        }
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(1), accept_loop(accept, |n: i32| served.push(n))).await;
+                served
+            });
+            assert_eq!(served, vec![1, 2]);
         }
 
         #[test]

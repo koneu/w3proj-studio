@@ -667,18 +667,22 @@ export class SettingsService implements Settings {
     return this.schema.get(key)?.property.scope !== "user";
   }
 
+  // A layer's own keys only: "toString" and the like, which every object has, are no settings.
   get<T>(key: string, fallback?: T): T {
-    if (key in this.project && this.projectAllowed(key)) return this.project[key] as T;
-    if (key in this.user) return this.user[key] as T;
+    if (Object.hasOwn(this.project, key) && this.projectAllowed(key)) return this.project[key] as T;
+    if (Object.hasOwn(this.user, key)) return this.user[key] as T;
     const decl = this.schema.get(key);
     return (decl && "default" in decl.property ? decl.property.default : fallback) as T;
   }
 
   inspect(key: string) {
-    return { defaultValue: this.schema.get(key)?.property.default, user: this.user[key], project: this.project[key] };
+    const own = (values: Record<string, unknown>) => (Object.hasOwn(values, key) ? values[key] : undefined);
+    return { defaultValue: this.schema.get(key)?.property.default, user: own(this.user), project: own(this.project) };
   }
 
   async set(key: string, value: unknown, target: SettingsTarget = "user") {
+    // Assigned, it would replace the layer's prototype (and its keys would seem set), and the file would lose it.
+    if (key === "__proto__") throw new Error(`"${key}" isn't a setting.`);
     if (target === "project") {
       if (!this.projectFile) throw new Error("No project is open.");
       if (!this.projectAllowed(key)) throw new Error(`${key} is a user setting; projects can't override it.`);

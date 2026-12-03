@@ -18,14 +18,32 @@ const TILE = 128;
 /** The longest side of a text map, in characters. */
 const MAP_SIZE = 64;
 
+/** The most spots a tool's layout may have: more can't be placed anyway (placeObjects takes a few thousand), and
+ *  working them out would hang the app or run it out of memory (a tiny spacing, an area far past the map). */
+export const MAX_SPOTS = 1_000_000;
+
+/** Refuses a layout of `count` spots past MAX_SPOTS (and one that can't be counted), before any is made. */
+function refuseTooMany(count: number) {
+  if (!(count <= MAX_SPOTS)) throw new Error(`Nothing was done: that makes ${Number.isFinite(count) ? Math.round(count) : "endless"} spots, and ${MAX_SPOTS} is the most. Give a smaller area or line, or a larger spacing.`);
+}
+
 /** Spots on a jittered grid, like the Scatter brush, on the pathing grid. The outer part of an
- *  ellipse thins out, so a forest doesn't end in a line. */
-export function scatterSpots(area: Area, spacing: number, shape: Shape, random: () => number) {
+ *  ellipse thins out, so a forest doesn't end in a line. With `within` (the whole map) only the grid near it is
+ *  walked: a spot further out can't stand anywhere. Inside it the spots are the same as without it. */
+export function scatterSpots(area: Area, spacing: number, shape: Shape, random: () => number, within?: Area) {
   const out: { x: number; y: number }[] = [];
   const cx = (area.left + area.right) / 2, cy = (area.bottom + area.top) / 2;
   const rx = (area.right - area.left) / 2, ry = (area.top - area.bottom) / 2;
-  for (let gy = area.bottom + spacing / 2; gy < area.top; gy += spacing) {
-    for (let gx = area.left + spacing / 2; gx < area.right; gx += spacing) {
+  /** The first grid line at or a spacing before `near`, from `low` on. */
+  const firstFrom = (low: number, near: number | undefined) => {
+    const first = low + spacing / 2, skip = near === undefined ? 0 : Math.max(0, Math.floor((near - spacing - first) / spacing));
+    return skip ? first + skip * spacing : first;
+  };
+  const x0 = firstFrom(area.left, within?.left), y0 = firstFrom(area.bottom, within?.bottom);
+  const x1 = within ? Math.min(area.right, within.right + spacing) : area.right, y1 = within ? Math.min(area.top, within.top + spacing) : area.top;
+  refuseTooMany(Math.max(0, Math.ceil((x1 - x0) / spacing)) * Math.max(0, Math.ceil((y1 - y0) / spacing)));
+  for (let gy = y0; gy < y1; gy += spacing) {
+    for (let gx = x0; gx < x1; gx += spacing) {
       const x = Math.round((gx + (random() - 0.5) * spacing * 0.6) / 32) * 32;
       const y = Math.round((gy + (random() - 0.5) * spacing * 0.6) / 32) * 32;
       if (!inArea(x, y, area)) continue;
@@ -484,6 +502,20 @@ export function paintCorners(t: Terrain, area: Area, shape: Shape, slot: number,
   return changed;
 }
 
+/** The part of the way from a to b (0 at a, 1 at b) that runs through `box`, or null where none does. */
+export function segmentPart(ax: number, ay: number, bx: number, by: number, box: Area): [number, number] | null {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  // Liang–Barsky: each side cuts off what lies past it.
+  for (const [p, q] of [[-dx, ax - box.left], [dx, box.right - ax], [-dy, ay - box.bottom], [dy, box.top - ay]]) {
+    if (p === 0) { if (q < 0) return null; continue; }
+    const r = q / p;
+    if (p < 0) t0 = Math.max(t0, r); else t1 = Math.min(t1, r);
+    if (!(t0 <= t1)) return null;
+  }
+  return [t0, t1];
+}
+
 /** Paints a trail along points, frayed along its sides and at its ends. With `flatten` the ground
  *  across it is levelled towards the height along its middle. The changed corners. */
 export function paintPath(t: Terrain, points: readonly [number, number][], width: number, slot: number, edge: number, flatten: boolean, random: () => number) {
@@ -535,9 +567,13 @@ export function paintPath(t: Terrain, points: readonly [number, number][], width
   }
   // Ground has a tile per corner, 128 apart: a thin line can pass between them and break up. The
   // corners nearest the line itself are always painted, so it stays in one piece.
+  // Only the steps over the map are walked: a point far past it (or a segment of endless length) costs nothing more.
+  const map = { left: t.offsetX - TILE, bottom: t.offsetY - TILE, right: t.offsetX + t.width * TILE, top: t.offsetY + t.height * TILE };
   for (let k = 0; k + 1 < points.length; k++) {
     const [ax, ay] = points[k], [bx, by] = points[k + 1], steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 32));
-    for (let n = 0; n <= steps; n++) {
+    const part = segmentPart(ax, ay, bx, by, map);
+    if (!part || !Number.isFinite(steps)) continue;
+    for (let n = Math.max(0, Math.floor(part[0] * steps)), last = Math.min(steps, Math.ceil(part[1] * steps)); n <= last; n++) {
       const x = Math.round((ax + ((bx - ax) * n) / steps - t.offsetX) / TILE), y = Math.round((ay + ((by - ay) * n) / steps - t.offsetY) / TILE);
       if (x < 0 || y < 0 || x >= t.width || y >= t.height) continue;
       const i = y * t.width + x, c = t.corners[i];
@@ -773,12 +809,14 @@ export function lineSpots(from: [number, number], to: [number, number], spacing:
   const dx = to[0] - from[0], dy = to[1] - from[1], length = Math.hypot(dx, dy);
   // Rounded up: pieces overlapping a little look better than gaps.
   const count = Math.max(1, Math.ceil(length / spacing - 0.05));
+  refuseTooMany(count);
   const facing = (((Math.atan2(dy, dx) * 180) / Math.PI + facingOffset) % 360 + 360) % 360;
   return Array.from({ length: count }, (_, i) => ({ x: from[0] + (dx * (i + 0.5)) / count, y: from[1] + (dy * (i + 0.5)) / count, facing }));
 }
 
 /** Rows across an area, for fields and orchards; `jitter` (units) keeps them from looking ruled. */
 export function rowSpots(area: Area, spacingX: number, spacingY: number, jitter: number, random: () => number) {
+  refuseTooMany(Math.max(0, Math.ceil((area.right - area.left) / spacingX)) * Math.max(0, Math.ceil((area.top - area.bottom) / spacingY)));
   const out: { x: number; y: number }[] = [];
   for (let y = area.bottom + spacingY / 2; y < area.top; y += spacingY) {
     for (let x = area.left + spacingX / 2; x < area.right; x += spacingX) {
@@ -939,6 +977,14 @@ export function withTwin<P extends Parameters<typeof twinPlace>[0]>(mirror: unkn
 /** A place scatter_objects fills that is neither a box nor an ellipse: the inside of a polygon (three points or
  *  more), or a band `width` wide along a line of points (a hedge, a shore, a road's edge). */
 export type FreeShape = { polygon: [number, number][] } | { line: [number, number][]; width: number };
+
+/** A line of at least two points as a tool gave it; throws for anything else. A number past what a double holds
+ *  (JSON's 1e400 is Infinity) is refused too: a line to it has no length to step along, and every distance to it is
+ *  NaN, which no "too far" test turns down (a path to it painted the whole map). */
+export function pointsOf(points: unknown): [number, number][] {
+  if (!Array.isArray(points) || points.length < 2 || !points.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "number" && Number.isFinite(n)))) throw new Error("points must be at least two [x, y].");
+  return points as [number, number][];
+}
 
 /** `points` and `width` as a tool gave them: a band along the line with a width, a polygon without. */
 export function freeShapeOf(points: unknown, width: unknown): FreeShape | null {

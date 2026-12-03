@@ -101,6 +101,62 @@ pub fn private_dir(dir: &std::path::Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Studio's folder in the system's temp folder, made when missing: a tool run's files and output, and the locks
+/// that keep runs apart. On Unix the temp folder is shared with other users, so it is `w3proj-studio-tmp-<uid>`,
+/// made with mode 0700, and refused when it belongs to someone else, is a link, or others can open it (they could
+/// read a run's output, hold its locks, or swap its files for links). Elsewhere `w3proj-studio` in the user's own
+/// temp folder.
+pub fn studio_temp() -> std::io::Result<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        let uid = own_uid().map(|u| u.to_string()).unwrap_or_default();
+        private_folder(&std::env::temp_dir().join(format!("w3proj-studio-tmp-{uid}")))
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = std::env::temp_dir().join("w3proj-studio");
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+}
+
+/// `dir`, made with mode 0700 when missing, once it is this user's alone ([`private_dir`]).
+#[cfg(unix)]
+fn private_folder(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    private_dir(dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("Studio's temp folder isn't safe to use: {e}")))?;
+    Ok(dir.to_path_buf())
+}
+
+#[cfg(all(test, unix))]
+mod studio_temp_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn studios_temp_folder_is_this_users_alone() {
+        let dir = studio_temp().unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700, "{}", dir.display());
+        let scratch = std::env::temp_dir().join(format!("w3proj-private-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        // Made by someone for everyone (or left open): not used.
+        let open = scratch.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(private_folder(&open).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        // A link to a folder of ours is not the folder.
+        let own = private_folder(&scratch.join("own")).unwrap();
+        std::os::unix::fs::symlink(&own, scratch.join("link")).unwrap();
+        assert!(private_folder(&scratch.join("link")).is_err());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+}
+
 pub use codec::{Codec, Registry};
 pub use project::{
     create, pack, pack_pruned, pack_with, unpack, verify, Manifest, PackOptions, PackReport, UnpackOptions, UnpackReport,

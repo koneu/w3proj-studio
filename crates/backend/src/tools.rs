@@ -161,7 +161,7 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
     #[cfg(unix)]
     let (proton, _one, mut cmd) = if proton::is_windows_program(&resolved) {
         let (p, key) = proton_lock_for(&resolved)?;
-        let lock = toolrun::one_at_a_time(&key, &std::env::temp_dir().join("w3proj-studio"));
+        let lock = w3proj::studio_temp().ok().and_then(|folder| toolrun::one_at_a_time(&key, &folder));
         // Any tool's arguments: only paths here become Wine's, a Windows flag like `/c` stays (proton::wine_arg).
         let cmd = proton_command(&p, &resolved, &args, proton::wine_arg);
         (Some(p), lock, cmd)
@@ -194,7 +194,7 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
 /// A new empty folder in the system's temp folder, for one tool run's input and output files.
 pub fn temp_dir() -> CmdResult<String> {
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join("w3proj-studio").join(format!("tool-{stamp}"));
+    let dir = w3proj::studio_temp().map_err(|e| e.to_string())?.join(format!("tool-{stamp}"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir.to_string_lossy().into_owned())
 }
@@ -319,6 +319,15 @@ mod tests {
     use std::time::Duration;
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn a_tools_temp_folder_is_in_one_only_this_user_can_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = PathBuf::from(temp_dir().unwrap());
+        let parent = dir.parent().unwrap();
+        assert_eq!(std::fs::metadata(parent).unwrap().permissions().mode() & 0o077, 0, "{}", parent.display());
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     fn steam_prefix(id: &str) -> (PathBuf, PathBuf) {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);

@@ -196,3 +196,17 @@ test("hand-edited values that don't fit their declaration are listed per layer; 
   await s.set("x.n", 3);
   assert.deepEqual(s.issues("user"), []);
 });
+
+test("names every object has are no settings, and __proto__ is no key: neither reaches past the layers", async () => {
+  const { s } = fresh();
+  await s.load(USER);
+  for (const key of ["toString", "constructor", "hasOwnProperty", "__proto__"]) assert.equal(s.get(key, "fallback"), "fallback", key);
+  assert.equal(s.inspect("toString").user, undefined);
+  await assert.rejects(s.set("__proto__", { "terrain.fog": false }), /isn't a setting/);
+  assert.equal(s.get("terrain.fog", "unset"), "unset", "nothing leaked in through the prototype");
+  // A file that has the key keeps it as a plain value, not as the layer's prototype.
+  disk.set(USER, `{"__proto__": {"terrain.fog": false}, "a.b": 1}`);
+  await s.load(USER);
+  assert.equal(s.get("terrain.fog", "unset"), "unset");
+  assert.equal(s.get("a.b"), 1);
+});

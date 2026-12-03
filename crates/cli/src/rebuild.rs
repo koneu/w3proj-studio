@@ -809,9 +809,10 @@ impl Server {
         }
         let p = PathBuf::from(path);
         // A tool's own input files (tool_temp_dir: JassHelper's script and the game's common.j) go in its temp folder.
-        let tools = std::env::temp_dir().join("w3proj-studio");
-        if p.starts_with(&tools) && backend::write_lands_inside(&tools, &p).is_ok() {
-            return Ok(p);
+        if let Ok(tools) = w3proj::studio_temp() {
+            if p.starts_with(&tools) && backend::write_lands_inside(&tools, &p).is_ok() {
+                return Ok(p);
+            }
         }
         backend::write_lands_inside(&self.root, &p).map_err(|e| format!("{e}: w3proj rebuild writes only the project's files"))?;
         Ok(p)

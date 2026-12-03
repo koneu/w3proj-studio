@@ -96,13 +96,16 @@ export class EditLog {
     return this.records;
   }
 
-  /** Another project: its edits and its checkpoint are its own. */
-  reset() {
-    this.records = [];
-    this.past = [];
-    this.group = null;
-    this.checkpointed = false;
-    this.onChange();
+  /** Another project: its edits and its checkpoint are its own. In turn, so an edit still under way for the old
+   *  project lands in the old log, not in the new project's. */
+  reset(): Promise<void> {
+    return this.inTurn(async () => {
+      this.records = [];
+      this.past = [];
+      this.group = null;
+      this.checkpointed = false;
+      this.onChange();
+    });
   }
 
   private inTurn<T>(task: () => Promise<T>): Promise<T> {

@@ -287,7 +287,7 @@ impl RecordLock {
 
     fn lock_file(project: &Path) -> Option<fs::File> {
         let full = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
-        let dir = std::env::temp_dir().join("w3proj-locks");
+        let dir = crate::studio_temp().ok()?.join("locks");
         fs::create_dir_all(&dir).ok()?;
         let name = format!("derived-from-{}.lock", fingerprint(full.to_string_lossy().as_bytes()));
         fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(name)).ok()
@@ -935,6 +935,18 @@ mod tests {
         fs::write(dir.join("map/war3map.doo.json"), "{}").unwrap();
         fs::write(dir.join("map/war3map.wpm"), "pathing").unwrap();
         dir
+    }
+
+    /// The lock is in Studio's own temp folder (crate::studio_temp: this user's alone), not in one every user shares.
+    #[test]
+    #[cfg(unix)]
+    fn the_record_lock_is_in_studios_own_temp_folder() {
+        let dir = project("lock");
+        let full = fs::canonicalize(&dir).unwrap();
+        let name = format!("derived-from-{}.lock", fingerprint(full.to_string_lossy().as_bytes()));
+        let _file = RecordLock::lock_file(&dir).unwrap();
+        assert!(crate::studio_temp().unwrap().join("locks").join(name).is_file());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The copy of the last record's sources is the base only while it is the record's.

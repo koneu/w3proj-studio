@@ -244,7 +244,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
     w3.workspace.onDidChange(() => {
       const now = w3.workspace.project()?.root ?? null;
-      if (now !== root) { root = now; log.reset(); }
+      if (now !== root) { root = now; void log.reset(); }
     }),
     w3.commands.register("w3.mcp.undo", async () => { void w3.window.showInfo(await undo()); }),
     w3.mcp.registerTool("read_guide", async ({ topic }) => {

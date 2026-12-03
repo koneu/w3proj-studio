@@ -46,7 +46,7 @@ import { OUTSIDE_PLAYABLE } from "./selectionkeys";
 import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
 import { removeFilterOf, removeIds, reservedWarning, reservedWarnings, selectRemovals, splitWater, thinSpots, thinningOf, twinKeep } from "./aiedits";
-import { checkWaterArgs, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape } from "./aitools";
+import { checkWaterArgs, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape, pointsOf } from "./aitools";
 import type { McpToolHandler } from "../../extensions/api";
 import { isTerrainText, w3eFromText, w3eToText } from "../../lib/terrain/w3etext";
 import { NO_WALK, NO_BUILD } from "../../lib/terrain/pathing";
@@ -624,7 +624,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       return pathReport(walkSource(handle), start, goal, size, movement ?? "walk");
     }),
     w3.mcp.registerTool("check_route", async ({ points, unitSize, corridorWidth }) => {
-      if (!Array.isArray(points) || points.length < 2 || !points.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "number"))) throw new Error("points must be at least two [x, y].");
+      pointsOf(points);
       await refusePartial("check_route");
       const { handle } = await liveEditor("read");
       const size = typeof unitSize === "number" && unitSize >= 0 ? unitSize : DEFAULT_UNIT_SIZE, wide = typeof corridorWidth === "number" && corridorWidth > 0 ? corridorWidth : 400;
@@ -839,7 +839,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     w3.mcp.registerTool("paint_path", async (args) => {
       const { tile, points, width, edge, flatten } = args;
       if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Ldrt. terrain_info lists them.");
-      if (!Array.isArray(points) || points.length < 2 || !points.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "number"))) throw new Error("points must be at least two [x, y].");
+      pointsOf(points);
       const known = (await (await liveEditor()).handle.tilesets()).flatMap((s) => s.tiles);
       if (!known.includes(tile)) throw new Error(`"${tile}" isn't one of the game's ground tiles. terrain_info lists them.`);
       const across = givenNumber("width", width, { min: 0, max: Infinity, above: true, fallback: 256 });
@@ -1234,7 +1234,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         // doesn't fit at a spot is left out there.
         const smallest = Math.min(...sizes.map((fp) => (fp ? Math.max(fp.width, fp.height) * 32 : 128)));
         const spacing = Math.max(64, smallest) / Math.sqrt(density);
-        for (const asked of scatterSpots(area, spacing, free || args.shape === "box" ? "box" : "ellipse", random)) {
+        for (const asked of scatterSpots(area, spacing, free || args.shape === "box" ? "box" : "ellipse", random, wholeMap(handle))) {
           if (free && !inFreeShape(free, asked.x, asked.y)) continue;
           if ([...counts.values()].reduce((a, b) => a + b, 0) >= limit) { capped = true; break; }
           if (isKeptClear(asked.x, asked.y, keep)) { keptClear++; continue; }
