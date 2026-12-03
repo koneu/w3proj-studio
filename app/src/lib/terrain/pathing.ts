@@ -165,11 +165,21 @@ export function generatePathing(input: PathingInput): Uint8Array {
   const depth = (k: Corner) => waterDepth(k) + raise - (lift.get(k) ?? 0);
 
   const only = input.only?.length === w * h ? input.only : undefined;
+  // What depends on the tile alone, worked out once for its 16 cells: bit 1 known, 2 a cliff, 4 all four corners wet.
+  const tileFacts = new Uint8Array(tw * (t.height - 1));
+  const tileDeepest = new Float64Array(tw * (t.height - 1));
   for (let cy = 0; cy < h; cy++) {
     for (let cx = 0; cx < w; cx++) {
       if (only && !only[cy * w + cx]) continue;
-      const tx = cx >> 2, ty = cy >> 2;
-      const q: Corner[] = [C(tx, ty), C(tx + 1, ty), C(tx, ty + 1), C(tx + 1, ty + 1)];
+      const tx = cx >> 2, ty = cy >> 2, ti = ty * tw + tx;
+      if (!tileFacts[ti]) {
+        const q: Corner[] = [C(tx, ty), C(tx + 1, ty), C(tx, ty + 1), C(tx + 1, ty + 1)];
+        const isCliff = isCliffTile(q) || sides.has(ti) || (q[0].ramp && footless(tx, ty));
+        const depths = q.map(depth);
+        tileFacts[ti] = 1 | (isCliff ? 2 : 0) | (depths.every((d) => d > 0) ? 4 : 0);
+        tileDeepest[ti] = Math.max(...depths);
+      }
+      const cliff = (tileFacts[ti] & 2) !== 0, wet = (tileFacts[ti] & 4) !== 0;
       let p = NO_WATER;
       // Ground texture: the nearest corner's tile.
       const c = C((cx + 2) >> 2, (cy + 2) >> 2);
@@ -181,18 +191,18 @@ export function generatePathing(input: PathingInput): Uint8Array {
         if (!rule.flyable) p |= NO_FLY;
       }
       if (c.blight) p |= BLIGHT;
-      const cliff = isCliffTile(q) || sides.has(ty * (t.width - 1) + tx) || (q[0].ramp && footless(tx, ty));
-      if (q.every((k) => depth(k) > 0) || depth(c) > deep) {
+      const near = depth(c);
+      if (wet || near > deep) {
         // Water (the whole tile is under water) hides cliffs; unwalkable
         // ground stays dry but blocked.
         if (unwalkable) p |= NO_BUILD | BLOCKED;
         else {
           p = (p & ~(NO_WATER | NO_WALK)) | NO_BUILD;
-          if ((cliff ? Math.max(...q.map(depth)) : depth(c)) > deep) p |= NO_WALK;
+          if ((cliff ? tileDeepest[ti] : near) > deep) p |= NO_WALK;
         }
       } else if (cliff) p |= NO_WALK | NO_BUILD | BLOCKED;
       // Shore: dry, but the nearest corner is under water.
-      else if (depth(c) > 0) p |= NO_BUILD;
+      else if (near > 0) p |= NO_BUILD;
       cells[cy * w + cx] = p;
     }
   }
