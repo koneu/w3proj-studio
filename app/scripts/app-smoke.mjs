@@ -35,7 +35,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as
 import { createServer, Socket } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { inflateSync } from "node:zlib";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, Hands, problems, sleep, traceSlow, until } from "./cdp.mjs";
 
@@ -23722,7 +23722,10 @@ async function run() {
   // the file commands take only from folders the backend let in (src-tauri/src/scope.rs).
   // W3PROJ_CONFIRM (test builds only): the backend's own questions (scoped.rs: a new program in the settings, trusting a
   // folder) are answered yes, as no one is there to click them.
-  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, W3PROJ_SCOPE_EXTRA: work, W3PROJ_CONFIRM: "yes", ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
+  // The map corpus (W3PROJ_CORPUS, else smoketest_maps of the main checkout) too: realMapSave, importListCleanup and
+  // others open its maps by their full path. The checks only read it.
+  const corpus = process.env.W3PROJ_CORPUS ?? join(mainCheckout(repo), "smoketest_maps");
+  const configEnv = { W3PROJ_CONFIG_DIR: configDir, W3PROJ_TEST_CLIENT_HOME: CLIENT_HOME, W3PROJ_SCOPE_EXTRA: [work, corpus].join(delimiter), W3PROJ_CONFIRM: "yes", ...(ownFolders && process.platform !== "win32" ? { XDG_DATA_HOME: join(work, "xdg-data"), XDG_CACHE_HOME: join(work, "xdg-cache") } : {}) };
   // AI clients on this machine would connect to a server of this build. Automatic checkpoints come by the clock
   // (the first one at the first 20-second poll that finds a project without one): which project got one, and
   // whether a command's own checkpoint was skipped because one was being made, would depend on how fast the
