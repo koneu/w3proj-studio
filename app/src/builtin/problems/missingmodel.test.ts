@@ -60,16 +60,22 @@ function project(modes: number, ids: string[], w3d?: unknown, more: Record<strin
   };
   const text: Record<string, string> = Object.fromEntries(Object.entries(docs).map(([k, v]) => [k, JSON.stringify(v)]));
   const none = { dispose() {} };
+  const state = { root: "/proj", written: [] as string[] };
   const w3 = {
     workspace: {
-      project: () => ({ root: "/proj", name: "p", manifest: {}, default_output: "" }),
+      project: () => ({ root: state.root, name: "p", manifest: {}, default_output: "" }),
       files: () => Object.keys(text).map((path) => ({ path, size: 1, modified: 1 })),
       resolve: (p: string) => `/proj/${p}`,
       readText: async (p: string) => { if (p in text) return text[p]; throw new Error(`no ${p}`); },
       readBytes: async (p: string) => { throw new Error(`no ${p}`); },
+      writeText: async (p: string, t: string) => { state.written.push(`${state.root}/${p}`); text[p] = t; },
       onDidChange: () => none, onDidSave: () => none,
     },
-    backend: { invoke: async (command: string) => { if (command === "fs_exists") return false; throw new Error(`${command}: not in this test`); } },
+    backend: { invoke: async (command: string, args?: { text?: string }) => {
+      if (command === "fs_exists") return false;
+      if (command === "codec_canonicalize") return args!.text;
+      throw new Error(`${command}: not in this test`);
+    } },
     game: {
       list: async () => LIST,
       read: async (p: string) => { throw new Error(`no ${p}`); },
@@ -83,7 +89,7 @@ function project(modes: number, ids: string[], w3d?: unknown, more: Record<strin
   } as unknown as W3Api;
   const checks = builtinChecks(w3);
   const run = (id: string) => checks.find((c) => c.id === id)!.run() as Promise<Problem[]>;
-  return { graphics: () => run("classicModels"), objectPaths: () => run("objectPaths") };
+  return { graphics: () => run("classicModels"), objectPaths: () => run("objectPaths"), state, text };
 }
 
 const labels = (p: Problem | undefined) => p?.fixes?.map((f) => f.label) ?? [];
@@ -161,6 +167,19 @@ test("conversionPlans: the set's own art first, then the missing model; split ov
   assert.deepEqual(conversionPlans({ de: [z], hd: [z] }, f), [{ source: "de", ...z }]);
   assert.deepEqual(conversionPlans({ de: [gone], hd: [gone] }, f), []);
   assert.deepEqual(variationFiles(y), ["B\\Y0.mdx", "B\\Y1.mdx"]);
+});
+
+test("Remove the placed, found in one project, deletes nothing in another project opened since", async () => {
+  const p = project(1, ["EW00", "EW00"]);
+  const remove = (await p.graphics())[0].fixes!.find((f) => f.label === "Remove the 2 placed")!;
+  p.state.root = "/other";
+  await assert.rejects(Promise.resolve(remove.run()), /Another project is open/);
+  assert.deepEqual(p.state.written, [], "nothing written into /other");
+  // Control: in the project it was found in, the fix removes them.
+  p.state.root = "/proj";
+  await remove.run();
+  assert.deepEqual(p.state.written, ["/proj/map/war3map.doo.json"]);
+  assert.deepEqual(JSON.parse(p.text["map/war3map.doo.json"]).doodads, []);
 });
 
 test("reforgedChoices: models every supported Reforged mode loads, per set; offersReforgedReplace", () => {

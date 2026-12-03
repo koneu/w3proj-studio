@@ -898,7 +898,7 @@ async function classicModels(w3: W3Api, s: RunScope): Promise<Problem[]> {
       fixes.push({
         label: `Remove the ${items.length} placed`,
         title: `Deletes every placed ${name} (${id}) from ${file.slice(4)}`,
-        run: () => removePlaced(w3, file, key, id),
+        run: () => removePlaced(w3, root, file, key, id),
       });
       out.push({
         severity: "warning",
@@ -940,16 +940,16 @@ async function classicModels(w3: W3Api, s: RunScope): Promise<Problem[]> {
 }
 
 /** Deletes every placed object of a type from a placement file (JSON form or raw); pathing, shadows and the minimap
- *  follow. */
-const removePlaced = async (w3: W3Api, file: string, key: string, id: string) => {
+ *  follow. `root`: the project the check found them in (another one opened since is left alone). */
+const removePlaced = (w3: W3Api, root: string | undefined, file: string, key: string, id: string) => serial(async () => {
+  sameProject(w3, root);
   let before: unknown[] | null = null;
-  const root = w3.workspace.project()!.root;
   await editPlacedFile(w3, file, (doc) => {
     if (key === "doodads") before = doc[key] ?? [];
     doc[key] = (doc[key] ?? []).filter((p) => p.id !== id);
   });
-  await rebuildDerived(w3, before, root);
-};
+  await rebuildDerived(w3, before, root!);
+});
 
 /** Fixes run one at a time: each reads and writes war3map.imp and the object data. */
 const serial = serialQueue();
