@@ -10,6 +10,7 @@ import { placedText, splitOwners } from "../../lib/terrain/owner";
 import { allocateNumber, loadIdLayout, type IdLayout, type IssuedNumbers } from "../../lib/terrain/creationids";
 import { doodadNumber } from "../../lib/terrain/dooversion";
 import type { Placed } from "./objects";
+import { requireProject } from "../../lib/formats/mapdoc";
 
 /** First World Editor build whose version-8 placement files (war3map.doo, war3mapUnits.doo)
  *  carry skinId (Reforged 1.32; measured in World Editor: 6088 crashes with skinId, 6089 opens cleanly). */
@@ -149,7 +150,7 @@ export async function loadPlacedFile(w3: W3Api, name: string, key: "doodads" | "
 
 /** `text` is the file as taken earlier; without it the file is serialized now. */
 export async function savePlacedFile(w3: W3Api, f: PlacedFile, text: string = placedText(f.doc)): Promise<void> {
-  const root = w3.workspace.project()!.root, path = `map/${f.name}`;
+  const root = requireProject(w3).root, path = `map/${f.name}`;
   if (f.json) {
     // Canonical formatting keeps diffs minimal (and validates by encoding).
     const canonical = await w3.backend.invoke<string>("codec_canonicalize", { root, path: `${path}.json`, text });

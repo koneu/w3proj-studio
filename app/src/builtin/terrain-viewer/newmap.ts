@@ -24,6 +24,7 @@ import { minimapIcons } from "../../lib/terrain/minimapicons";
 import { buildPathingMap } from "./pathmap";
 import { terrainShadows } from "./shadows";
 import { defaultTriggerFile, defaultWct, MELEE_ACTIONS } from "./triggers";
+import { requireProject } from "../../lib/formats/mapdoc";
 
 export interface NewMapOptions {
   /** Folder to create (must not exist or be empty). */
@@ -466,7 +467,7 @@ export async function createMap(w3: W3Api, o: NewMapOptions): Promise<void> {
   // Switching projects closes the other project's editors (as Open Project does).
   await w3.editors.closeAll();
   await w3.workspace.open(o.dir);
-  const root = w3.workspace.project()!.root;
+  const root = requireProject(w3).root;
   const canonical = async (path: string, value: unknown) => w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(value) });
   const json = async (path: string, value: unknown) => w3.workspace.writeText(path, await canonical(path, value));
   const { doodads, units } = placements(t);
@@ -505,14 +506,14 @@ export async function createMap(w3: W3Api, o: NewMapOptions): Promise<void> {
   // Written here, so it's this app's: the generator below replaces it without asking (lib/script/guard).
   await w3.workspace.writeText(SCRIPT_STAMP, `${scriptHash(script)}\n`);
   // What pathing, shadows and the minimap below are made from (w3proj::derived: `w3proj pack` checks it).
-  const sources = await w3.backend.invoke<Record<string, string>>("derived_sources", { root: w3.workspace.project()!.root }).catch(() => null);
+  const sources = await w3.backend.invoke<Record<string, string>>("derived_sources", { root: requireProject(w3).root }).catch(() => null);
   await w3.workspace.writeBytes("map/war3map.shd", terrainShadows(t));
   await w3.workspace.refresh();
   const read = (p: string) => w3.game.read(p, { shared: true });
   const { wpm } = await buildPathingMap(w3, t, [], read, w3.settings.get<number>("terrain.pathing.deepWater"));
   await w3.workspace.writeBytes("map/war3map.wpm", wpm);
   await w3.workspace.writeBytes("map/war3mapMap.blp", await buildMinimap(w3, t, [], read, minimapSettings(w3), w3.settings.get<number>("terrain.minimap.jpegQuality")));
-  if (sources) await w3.backend.invoke("derived_record", { root: w3.workspace.project()!.root, sources }).catch(() => {});
+  if (sources) await w3.backend.invoke("derived_record", { root: requireProject(w3).root, sources }).catch(() => {});
   await w3.workspace.refresh();
   // The map script from the files above, by the same generator as on save (the simple script
   // written above stays if the Map Script extension is off).

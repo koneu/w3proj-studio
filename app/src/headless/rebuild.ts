@@ -27,6 +27,7 @@ import terrainManifest from "../builtin/terrain-viewer/extension.json";
 import pathingManifest from "../builtin/terrain-pathing/extension.json";
 import scriptManifest from "../builtin/map-script/extension.json";
 import vjassManifest from "../builtin/vjass/extension.json";
+import { requireProject } from "../lib/formats/mapdoc";
 
 export type Part = "wpm" | "shd" | "minimap" | "script";
 
@@ -158,7 +159,7 @@ export async function rebuild(job: Job): Promise<Report> {
         } else {
           if (!same(shd, stored)) await w3.workspace.writeBytes("map/war3map.shd", shd);
           if (facts && !facts.replaying) {
-            await saveInputs(w3, w3.workspace.project()!.root, { shadows: facts }, false)
+            await saveInputs(w3, requireProject(w3).root, { shadows: facts }, false)
               .catch((e) => messages.push({ severity: "warning", text: `${INPUTS_FILE} couldn't be written (${text(e)}): a clone without the game can't make the shadows` }));
           }
           const warning = leftOut ? `warning: ${leftOut} doodad${leftOut === 1 ? "" : "s"} left out of the shadows, their models couldn't be read` : undefined;

@@ -14,7 +14,7 @@ import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { StateStack } from "../../lib/undo";
 import { BusyQueue } from "../../lib/busyqueue";
 import { joinPath } from "../../lib/paths";
-import { projectWithFiles } from "../../lib/formats/mapdoc";
+import { projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
 import { replaceQuestion, wouldDelete } from "../../lib/syncdeletes";
 import { addChapter, buttonsOf, dropFromMapOrder } from "./chapters";
 import { cleanHold, exportMap, removeMap, replaceMap, type CampaignFs, type FileStep } from "./mapfiles";
@@ -108,7 +108,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const openChapter = async (map: string) => {
     const view = [...openViews][0];
     if (view) return view.openMap(map);
-    const dir = joinPath(w3.workspace.project()!.root, "maps", toProjectPath(map));
+    const dir = joinPath(requireProject(w3).root, "maps", toProjectPath(map));
     if (!(await w3.backend.invoke<boolean>("fs_exists", { path: joinPath(dir, "w3proj.toml") }))) throw new Error(`${map} isn't unpacked as a project.`);
     await w3.commands.execute("w3.project.open", dir);
   };
@@ -223,7 +223,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (info.format !== FORMAT) throw new Error(`unsupported format ${info.format}`);
         const wtsText = await readWts(w3.workspace, WTS).catch(() => null);
         const save = async () => {
-          const root = w3.workspace.project()!.root;
+          const root = requireProject(w3).root;
           await view.checkCuts();
           const taken = view.take();
           await doc.writeText(await w3.backend.invoke<string>("codec_canonicalize", { root, path: doc.path, text: JSON.stringify(view.info) }));
@@ -486,7 +486,7 @@ class CampaignView {
   private projectDir(map: string): string | null {
     const dir = toProjectPath(map);
     const has = this.w3.workspace.files().some((f) => f.path.replace(/\\/g, "/").toLowerCase() === `maps/${dir}/w3proj.toml`.toLowerCase());
-    return has ? joinPath(this.w3.workspace.project()!.root, "maps", dir) : null;
+    return has ? joinPath(requireProject(this.w3).root, "maps", dir) : null;
   }
 
   async addMap() {
@@ -520,7 +520,7 @@ class CampaignView {
       const c = await this.w3.window.showWarning("The campaign has unsaved changes. They are saved before the new map opens.", "Save and continue", "Cancel");
       if (c !== "Save and continue") return;
     }
-    const root = this.w3.workspace.project()!.root;
+    const root = requireProject(this.w3).root;
     await this.w3.commands.execute("w3.map.new", {
       parent: joinPath(root, "maps"), suffix: ".w3x", title: "New Chapter Map",
       beforeCreate: async (o: { dir: string; name: string }) => {
@@ -536,7 +536,7 @@ class CampaignView {
 
   // ---- a chapter's map: export, replace, remove ----------------------------------------
   private campaignFs(): CampaignFs {
-    const ws = this.w3.workspace, root = ws.project()!.root;
+    const ws = this.w3.workspace, root = requireProject(this.w3).root;
     return {
       exists: (p) => this.w3.backend.invoke<boolean>("fs_exists", { path: joinPath(root, p) }),
       rename: (from, to) => ws.rename(from, to),

@@ -525,7 +525,7 @@ function regionEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
     backup: () => (unsaved ? JSON.stringify(doc) : null),
     async save() {
       if (!unsaved) return;
-      const root = w3.workspace.project()!.root;
+      const root = requireProject(w3).root;
       const text = JSON.stringify({ format: "w3proj.regions/1", ...doc });
       // The renames this save makes, taken with the text it writes.
       const saved = doc.regions, renamed = names.renamedAtSave(saved);

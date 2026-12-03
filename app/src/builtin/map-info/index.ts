@@ -415,7 +415,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const codec = textCodec((k) => w3.settings.get(k));
         const v = info.version;
         // Start locations (war3mapUnits.doo, either project form): players without one can't be added.
-        const root = w3.workspace.project()!.root;
+        const root = requireProject(w3).root;
         const readStarts = async () => {
           const unitsText = await w3.workspace.readText("map/war3mapUnits.doo.json")
             .catch(() => w3.backend.invoke<string>("codec_decode", { root, path: "map/war3mapUnits.doo" })).catch(() => null);
@@ -924,7 +924,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               if (next !== base && !(now.text === null && next === "")) extraWrite = next;
             }
             infoAsSaved(saved);
-            const text = await w3.backend.invoke<string>("codec_canonicalize", { root: w3.workspace.project()!.root, path: doc.path, text: JSON.stringify(saved) });
+            const text = await w3.backend.invoke<string>("codec_canonicalize", { root: requireProject(w3).root, path: doc.path, text: JSON.stringify(saved) });
             await doc.writeText(text);
             if (extraWrite !== null) await w3.workspace.writeText(MAP_EXTRA_PATH, extraWrite);
             extraSaved = extraNow;
