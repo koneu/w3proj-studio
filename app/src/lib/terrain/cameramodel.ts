@@ -5,6 +5,7 @@
 
 import { parseMdx, type Model } from "../model/mdx";
 import type { MarkerMesh } from "./cameras";
+import { forgetWithGameFiles } from "../modecache";
 
 /** Where the game keeps the editor's camera model. */
 export const CAMERA_MODEL_PATH = "Objects\\CameraHelper\\CameraHelper.mdx";
@@ -22,6 +23,7 @@ export function markerMeshOf(model: Model): MarkerMesh | null {
 }
 
 let cached: Promise<MarkerMesh | null> | null = null;
+forgetWithGameFiles(() => { cached = null; });
 
 /**
  * The camera model, read once with `read` (a game file's bytes). Null when the game can't give it or it can't be read

@@ -16,7 +16,7 @@ import { keyOf } from "../../lib/keys";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { Snapshots, triggerHistory, withExpanded, type Snapshot } from "./snapshots";
 import { checkpointIfOn } from "../../lib/checkpoint";
-import { parseIni } from "../../lib/formats/text";
+import { loadWorldEditStrings } from "../../lib/objects/metadata";
 import { decodeImage } from "../../lib/image/index.ts";
 import { ecaText, type DisplayContext } from "../../lib/triggers/display";
 import { isStringRefRawFile, mapStrings, projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
@@ -41,7 +41,7 @@ import { deleteVariable, nameField, nameFields, newVariable, renameVariable, var
 import { errorText } from "../../lib/oserror";
 import { applyRenames, countInText, countRenames, globalRenames, renameInText, type RenameCount } from "../../lib/triggers/rename";
 import { Listeners } from "../../lib/listeners";
-import { ModeCache } from "../../lib/modecache";
+import { keptUntilGameReload, ModeCache } from "../../lib/modecache";
 
 /** A trigger of events, conditions and actions (not custom text, a script item or a comment). */
 const isGuiTrigger = (it: Item): it is TriggerItem => "ecas" in it && it.type === 8 && !it.isCustom && !it.isComment;
@@ -787,19 +787,11 @@ async function adjustStringIds(w3: W3Api, given: unknown): Promise<number> {
 }
 
 /** TriggerData with WESTRING_ names resolved, loaded once. */
-let dataPromise: Promise<TriggerData> | null = null;
-function triggerData(w3: W3Api): Promise<TriggerData> {
-  dataPromise ??= (async () => {
-    const strings = new Map<string, string>();
-    for (const f of ["UI\\WorldEditStrings.txt", "UI\\WorldEditGameStrings.txt"]) {
-      for (const sec of parseIni(await w3.game.readText(f).catch(() => "")).values()) for (const [k, v] of sec) strings.set(k.toUpperCase(), v);
-    }
-    const hints = await w3.game.readText("UI\\TriggerStrings.txt").catch(() => "");
-    return parseTriggerData(await w3.game.readText("UI\\TriggerData.txt"), strings, hints);
-  })();
-  dataPromise.catch(() => { dataPromise = null; });
-  return dataPromise;
-}
+const triggerData = keptUntilGameReload(async (w3: W3Api): Promise<TriggerData> => {
+  const strings = await loadWorldEditStrings(w3);
+  const hints = await w3.game.readText("UI\\TriggerStrings.txt").catch(() => "");
+  return parseTriggerData(await w3.game.readText("UI\\TriggerData.txt"), strings, hints);
+});
 
 /** Names of the object ids the triggers mention (raw codes and gg_unit_xxxx globals). */
 async function objectNames(w3: W3Api, file: TriggerFile): Promise<Map<string, string>> {

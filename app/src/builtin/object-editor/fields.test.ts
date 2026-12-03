@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseIni } from "../../lib/formats/text";
-import { addListEntries, checkState, removeListEntries, setListValue, shownValue, tickListValue, worldEditTypes, type EditorType } from "./fields";
+import { addListEntries, checkState, loadEditorTypes, removeListEntries, setListValue, shownValue, tickListValue, worldEditTypes, type EditorType } from "./fields";
+import type { W3Api } from "../../extensions/api";
+import { forgetGameTables } from "../../lib/modecache";
 
 const raceType: EditorType = { shape: "single", entries: [
   { value: "human", label: "Human", alts: [] }, { value: "nightelf", label: "Night Elf", alts: [] },
@@ -68,6 +70,23 @@ test("categories, tilesets and lightning effects get their lists from the World 
   assert.equal(tickListValue(sets, "L", ashen, true), "L,A");
   assert.equal(tickListValue(sets, "L,A", summer, false), "A");
   assert.equal(tickListValue(sets, "*", all, false), "");
+});
+
+test("the value types are read once, and again once the game folder changes (forgetGameTables)", async () => {
+  let unitData = "[attackType]\n0=normal,Normal\n";
+  let reads = 0;
+  const w3 = { game: { readText: async (p: string) => {
+    if (p === "UI\\UnitEditorData.txt") { reads++; return unitData; }
+    return "";
+  } } } as unknown as W3Api;
+  forgetGameTables();
+  assert.deepEqual((await loadEditorTypes(w3)).get("attackType")?.entries.map((e) => e.label), ["Normal"]);
+  unitData = "[attackType]\n0=normal,Changed\n";
+  assert.deepEqual((await loadEditorTypes(w3)).get("attackType")?.entries.map((e) => e.label), ["Normal"], "control: kept while the folder stays");
+  assert.equal(reads, 1);
+  forgetGameTables();
+  assert.deepEqual((await loadEditorTypes(w3)).get("attackType")?.entries.map((e) => e.label), ["Changed"], "read from the new folder");
+  assert.equal(reads, 2);
 });
 
 test("adding to and removing from lists of several objects keeps each one's other entries and order", () => {

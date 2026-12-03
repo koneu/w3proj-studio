@@ -36,6 +36,7 @@ import {
   sortSounds, stepVolume, type Sound, type SoundLabel,
 } from "./sounds";
 import { audioType, PreviewPlayer, soundFromBytes } from "../../lib/audio/preview";
+import { keptUntilGameReload } from "../../lib/modecache";
 
 const RAW = "map/war3map.w3s", FILE = `${RAW}.json`, WTS = "map/war3map.wts";
 const SOUND_INFO = ["AbilitySounds", "AmbienceSounds", "AnimSounds", "CinematicSounds", "DialogSounds", "DialogueCreepsBase", "DialogueDemonBase",
@@ -51,9 +52,7 @@ interface GameSounds {
   effects: [string, string][];
 }
 
-let gameSounds: Promise<GameSounds> | null = null;
-function loadGameSounds(w3: W3Api): Promise<GameSounds> {
-  gameSounds ??= (async () => {
+const loadGameSounds = keptUntilGameReload((w3: W3Api): Promise<GameSounds> => (async () => {
     const text = (p: string) => w3.game.readText(p).catch(() => "");
     const files = new Map<string, string>();
     for (const full of await w3.game.list()) {
@@ -71,10 +70,7 @@ function loadGameSounds(w3: W3Api): Promise<GameSounds> {
       .map((r): [string, string] => [r.EAXLabel, str(r.DisplayText || r.EAXLabel)]);
     const labels = labelIndex(await Promise.all(SOUND_INFO.map(async (n) => parseSlk(await text(`UI\\SoundInfo\\${n}.slk`)))));
     return { files, labels, channels, effects };
-  })();
-  gameSounds.catch(() => { gameSounds = null; });
-  return gameSounds;
-}
+  })());
 
 /** The preview volumes (Increase/Decrease Sound/Music Volume): what the editor's own playback is scaled by, 0 to 1. They
  *  belong to this session, not to the map (nothing of them is saved in war3map.w3s). */

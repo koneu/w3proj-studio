@@ -17,6 +17,7 @@ import { nextRegionIndex, regionBoxProblem, regionEdgeOnGrid, regionsOnGrid, shi
 import { worldRect } from "../../lib/terrain/resize";
 import { loadIdLayout, type IdLayout } from "../../lib/terrain/creationids";
 import { openAreaTest } from "../../lib/terrain/openarea";
+import { keptUntilGameReload } from "../../lib/modecache";
 import { notOpenText } from "../../lib/terrain/openset";
 
 const FILE = "map/war3map.w3r";
@@ -136,8 +137,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 }
 
 /** Weather effects: id → display name. */
-let weathers: Promise<[string, string][]> | null = null;
-const weatherList = (w3: W3Api) => (weathers ??= (async () => {
+const weatherList = keptUntilGameReload((w3: W3Api) => (async () => {
   const rows = parseSlk(await w3.game.readText("TerrainArt\\Weather.slk"));
   const strings = new Map<string, string>();
   for (const sec of parseIni(await w3.game.readText("UI\\WorldEditStrings.txt").catch(() => "")).values()) {

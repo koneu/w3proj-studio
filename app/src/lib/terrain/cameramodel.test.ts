@@ -5,6 +5,8 @@ import { gameFiles } from "../testhelpers/gamefiles";
 import { skipOrFail } from "../testhelpers/testutil";
 import { CAMERA_MODEL_PATH, cameraMarkerMesh, forgetCameraMarkerMesh, markerMeshOf } from "./cameramodel";
 import { cameraMarkers, MARKER_STRIDE } from "./cameras";
+import { forgetGameTables } from "../modecache";
+import { tinyMdx } from "../testhelpers/countinggl";
 
 /** A model of one geoset (one triangle) on a material whose first layer has `alpha`. */
 const model = (alpha: number, faces = [0, 1, 2]) => ({
@@ -34,6 +36,20 @@ test("cameraMarkerMesh: the game's model read once; a read that fails or bytes t
   assert.equal(await cameraMarkerMesh(failing), null);
   assert.equal(await cameraMarkerMesh(async (p) => { asked.push(p); return new Uint8Array([1, 2, 3]); }), null, "not a model");
   assert.deepEqual(asked, [CAMERA_MODEL_PATH, CAMERA_MODEL_PATH], "asked again after each failure");
+  forgetCameraMarkerMesh();
+});
+
+test("cameraMarkerMesh: a model read is read again once the game folder changes (forgetGameTables)", async () => {
+  forgetCameraMarkerMesh();
+  let reads = 0;
+  const read = async () => { reads++; return tinyMdx("x.blp"); };
+  const mesh = await cameraMarkerMesh(read);
+  assert.ok(mesh, "a model with triangles is kept");
+  assert.equal(await cameraMarkerMesh(read), mesh, "control: kept while the folder stays");
+  assert.equal(reads, 1);
+  forgetGameTables();
+  assert.notEqual(await cameraMarkerMesh(read), mesh, "read again from the new folder");
+  assert.equal(reads, 2);
   forgetCameraMarkerMesh();
 });
 

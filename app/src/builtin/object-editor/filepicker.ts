@@ -28,19 +28,14 @@ interface FileEntry { path: string; imported: boolean; label?: string }
 
 /** The game's files as data writes them ("Units\Human\…"): no storage or art-set prefix, one
  *  entry per path (any case). Read once. */
-let gameFiles: Promise<string[]> | null = null;
-function loadGameFiles(w3: W3Api): Promise<string[]> {
-  gameFiles ??= w3.game.list().then((list) => {
-    const seen = new Map<string, string>();
-    for (const full of list) {
-      const plain = full.slice(full.lastIndexOf(":") + 1).replace(/\//g, "\\");
-      if (!seen.has(plain.toLowerCase())) seen.set(plain.toLowerCase(), plain);
-    }
-    return [...seen.values()].sort((a, b) => a.localeCompare(b));
-  });
-  gameFiles.catch(() => { gameFiles = null; });
-  return gameFiles;
-}
+const loadGameFiles = keptUntilGameReload((w3: W3Api): Promise<string[]> => w3.game.list().then((list) => {
+  const seen = new Map<string, string>();
+  for (const full of list) {
+    const plain = full.slice(full.lastIndexOf(":") + 1).replace(/\//g, "\\");
+    if (!seen.has(plain.toLowerCase())) seen.set(plain.toLowerCase(), plain);
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}));
 
 /** Files of a kind: the map's imports first, then the game's, named the way object data names
  *  them (models .mdl, the game's .dds images .blp; the game resolves both to what it stores). */
