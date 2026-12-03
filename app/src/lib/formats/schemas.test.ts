@@ -190,14 +190,20 @@ const readSource: ReadSource = (...path) => readFileSync(repoPath(...path), "utf
 /** The text with LF line ends: a Windows checkout (git autocrlf) has CRLF, and the readers below cut at "\n". */
 const lf = (text: string) => text.replace(/\r\n?/g, "\n");
 /** A module of crates/w3proj/src as one text: `<name>.rs`, or the files of `<name>/` (mod.rs first) when it is split
- *  into a folder (`terrain_layout/`, `trigger_layout/`). */
+ *  into a folder (`terrain_layout/`, `trigger_layout/`), or `<name>.rs` followed by the files of `<name>/` when the
+ *  module keeps its own file beside a folder of submodules (`object_layout.rs` + `object_layout/`). */
 function rustModule(read: ReadSource, file: string): string {
   const name = file.replace(/\.rs$/, "");
-  if (!existsSync(repoPath("crates", "w3proj", "src", name))) return read("crates", "w3proj", "src", file);
-  const parts = readdirSync(repoPath("crates", "w3proj", "src", name)).filter((f) => f.endsWith(".rs")).sort();
-  const ordered = [...parts.filter((f) => f === "mod.rs"), ...parts.filter((f) => f !== "mod.rs")];
-  assert.ok(ordered[0] === "mod.rs", `crates/w3proj/src/${name}/ has no mod.rs`);
-  return ordered.map((f) => read("crates", "w3proj", "src", name, f)).join("\n");
+  // repoPath throws for a path that isn't there, so the folder and the file are looked for inside the source folder.
+  const srcDir = repoPath("crates", "w3proj", "src");
+  const folder = join(srcDir, name);
+  const ownFile = existsSync(join(srcDir, `${name}.rs`));
+  if (!existsSync(folder)) return read("crates", "w3proj", "src", file);
+  const parts = readdirSync(folder).filter((f) => f.endsWith(".rs")).sort();
+  const subs = parts.filter((f) => f !== "mod.rs").map((f) => read("crates", "w3proj", "src", name, f));
+  if (ownFile) return [read("crates", "w3proj", "src", `${name}.rs`), ...subs].join("\n");
+  assert.ok(parts.includes("mod.rs"), `crates/w3proj/src/${name}/ has no mod.rs`);
+  return [read("crates", "w3proj", "src", name, "mod.rs"), ...subs].join("\n");
 }
 const rust = (file: string) => lf(rustModule(readSource, file));
 /** The part of `src` from `from` to the first `to` after it; throws when either isn't there (the codec changed). */
