@@ -8,7 +8,7 @@ import { checkpointIfOn } from "../../lib/checkpoint";
 import { matchPlaced, type PlacedLike, type PlacedRef } from "../../lib/terrain/pickmatch";
 import type { EditorDocument, ExtensionContext, W3Api } from "../../extensions/api";
 import { TILESETS } from "../../lib/terrain/tilesets";
-import { errorText, isNotFoundError } from "../../lib/oserror";
+import { errorText } from "../../lib/oserror";
 import { fromBase64, parseTerrainBackup, toBase64, type TerrainBackup } from "../../lib/hotexit";
 import { OBJECTS_SERVICE, TERRAIN_SERVICE, type ObjectsService, type TerrainToolGroupInstance } from "../../extensions/services";
 import { TerrainToolRegistry, type ViewCommands, type WholeMapGround } from "./toolhost";
@@ -19,8 +19,6 @@ import { Emitter, errorView, h } from "../../workbench/dom";
 import { cameraOf } from "../../lib/viewstate";
 import { ViewClipping } from "../../lib/terrain/cameras";
 import { cameraGroundAt } from "../../lib/terrain/cameraground";
-import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
-import { textureCandidates } from "../../lib/model/texpath";
 import { TEAM_COLORS, type Vec3 } from "../../lib/model/renderer";
 import { inPlaceProvider, type InPlaceHost } from "./inplace";
 import { cliffGroundInUse, cliffTypeUse } from "./tilecleanup";
@@ -33,7 +31,7 @@ import { clearTileColors } from "./minimapgen";
 import { askNewMap, createMap, type NewMapPreset } from "./newmap";
 import { Occupancy } from "./occupancy";
 import { applyTilesetWater } from "./wateroffset";
-import { loadPathingData, specialsOf, type PathingData } from "./pathmap";
+import { loadPathingData, type PathingData } from "./pathmap";
 import type { FollowFlags } from "../../lib/script/destructables";
 import { DEFAULT_START_GOLD, loadPlacedFile, onBuildingGrid, START_CELLS, unitGridCells, type PlacedFile } from "./placement";
 import { doodadTurn, unitAnglesAsOpened } from "./doodadedit";
@@ -58,8 +56,7 @@ import { replaceableBy, replaceableKinds } from "./aitools";
 import { importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, swapsOf, type ReplaceRequest, type ReplaceTypes } from "./replace";
 import { MAP_INFO_SERVICE, type MapInfoService, type TerrainView } from "../../extensions/services";
-import { shadowLookFor, ViewShadows, type Baked } from "./viewshadows";
-import { clearShadowMeshes, predictShadows, readSpecialShadows } from "./shadowmap";
+import { clearShadowMeshes } from "./shadowmap";
 import { judgedHidden, StartJudge, startPreviewHidden, startsKey } from "./startpreview";
 import { TerrainRenderer, type ObjectInstance } from "./renderer";
 import { replaceSlots, replaceTileNames, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
@@ -82,8 +79,9 @@ import { registerMcpTools, wholeMap } from "./mcptools";
 import { NEUTRAL, projectTerrain, reportOnce, type OpenedEditor, type RebuildFrom } from "./editorshare";
 import { nestedTerrainProject, nestedTerrainText } from "./chapterterrain";
 import { joinPath } from "../../lib/paths";
-import { isShadowFile, objectFileEffects, viewFileEffects } from "./reload";
+import { objectFileEffects, viewFileEffects } from "./reload";
 import type { Edit, MapLists, TerrainSession } from "./session";
+import { createEditorShadows } from "./editorshadows";
 import { createPictures } from "./pictures";
 import { createEditHistory } from "./history";
 import { createPlacedRules } from "./placedrules";
@@ -108,8 +106,6 @@ const LIVE_EDITOR_MS = 20_000;
 /** How long the destructables' flags (followFlags) wait for a terrain editor's objects before the file is written
  *  without it. */
 const FOLLOW_READY_MS = 5_000;
-/** How long the shadow map waits for edits to pause before predicting the cells they change (ms). */
-const SHADOW_EDIT_DELAY = 700;
 
 
 
@@ -1266,61 +1262,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           requestAnimationFrame(() => { splatsDue = false; void showSplats(); showShadowObjects(); });
         };
         // ---- shadows (View > Shadows) ---------------------------------------------------
-        // The project's terrain shows its war3map.shd (classic graphics), with the cells unsaved edits change
-        // predicted; a game map's view only the objects' own shadows (see viewshadows.ts).
-        renderer.shadowLook = shadowLookFor(renderer.tone);
-        // Game view draws them whatever View > Shadows says, as the World Editor's Lock to Game View Settings does
-        // (we-drive SD, (2)LastRefuge's opening view, 2026-11-18: Shadows off and on the same picture with game view
-        // on, the same as Shadows on without it; Shadows off without it 2.8, 7.9, 1.5 lighter on the mean).
-        const shadowsShown = () => gameViewOn() || switchedOn(w3, "terrain.shadows.visible", true);
-        renderer.showShadows = shadowsShown();
-        const viewShadows = new ViewShadows({
-          terrain, target: renderer, redraw: loadRedraw,
-          readBaked: async (): Promise<Baked> => {
-            if (doc.path.startsWith("game:") || !w3.workspace.project()) return "absent";
-            // A file that isn't there is no shadows; one that's there but can't be read isn't predicted over.
-            return w3.workspace.readBytes("map/war3map.shd").then((bytes) => ({ bytes }), (e): Baked => (isNotFoundError(e) ? "absent" : "unreadable"));
-          },
-          readImage: async (path) => {
-            const read = (p: string) => readFile(w3, doc, p, terrain.tileset).then((buf) => decodeImage(buf, p));
-            return textureCandidates(path).reduce<Promise<DecodedImage>>((p, c) => p.catch(() => read(c)), Promise.reject(new Error("no candidates")));
-          },
-          predict: editable ? async (t, doodads, pause, memo) => {
-            const sun = { azimuth: w3.settings.get<number>("terrain.shadows.sunAzimuth") ?? 225, elevation: w3.settings.get<number>("terrain.shadows.sunElevation") ?? 30 };
-            const skins = objects.ctx?.skins ?? new Map();
-            // The special doodads aren't edited here: the saved state's prediction and the edits' read the same ones.
-            const specials = await readSpecialShadows(w3, specialsOf(dooFile?.doc), skins, (p) => readFile(w3, doc, p, terrain.tileset));
-            return predictShadows(t, doodads, skins, (id) => objects.ctx?.bases.get(id), (p) => readFile(w3, doc, p), sun, pause, artMode, undefined, specials, undefined, memo);
-          } : null,
+        const {
+          shadowEditsSoon, showShadowObjects, shadowsOf, viewShadows, onShadowFile, stopShadows,
+        } = createEditorShadows(session, {
+          gameViewOn, artMode, skinOf, get savedW3e() { return savedW3e; }, get savedDoodads() { return savedDoodads; },
+          get viewSyncs() { return viewSyncs; },
         });
-        void artLoad(viewShadows.reloadBaked());
-        /** Whether units and doodads are shown (View, Ctrl+U, Ctrl+D): hidden ones leave no shadow on the ground either. */
-        const shadowsOf = { units: true, doodads: true };
-        const showShadowObjects = () => {
-          if (objects.ctx) void viewShadows.objectsChanged(shadowsOf.units ? unitsFile?.list ?? [] : [], shadowsOf.doodads ? dooFile?.list ?? [] : [], skinOf);
-        };
-        /** Set while a new prediction of the shadow map is due: it waits for the edits to pause. */
-        let shadowTimer: ReturnType<typeof setTimeout> | undefined;
-        const NO_DOODADS: Placed[] = [];
-        const shadowEditsSoon = () => {
-          viewShadows.editing();
-          clearTimeout(shadowTimer);
-          shadowTimer = setTimeout(() => {
-            if (disposed || !objects.ctx) return;
-            const key = savedW3e, saved = savedDoodads ?? NO_DOODADS;
-            void viewShadows.editsChanged({ key, terrain: () => parseW3e(key), doodads: saved }, structuredClone(dooFile?.list ?? []));
-          }, SHADOW_EDIT_DELAY);
-        };
-        // Saving (or a rebuild after a tool's edit) wrote the shadow map: it's what's stored now.
-        const onShadowFile = (path: string) => { if (isShadowFile(path)) void viewWork.track(viewShadows.reloadBaked()); };
-        const stopShadowSaves = w3.workspace.onDidSave(onShadowFile);
-        const stopShadowSetting = w3.settings.onDidChange((key) => {
-          if (key !== "terrain.shadows.visible" && key !== "terrain.gameView") return;
-          renderer.showShadows = shadowsShown();
-          viewSyncs.forEach((f) => f());
-          redraw();
-        });
-        const stopShadows = () => { clearTimeout(shadowTimer); viewShadows.dispose(); stopShadowSaves.dispose(); stopShadowSetting.dispose(); };
         /** Pathing texture size of each unit type met so far, null for those without: buildings have one. */
         const buildingCells = new Map<string, [number, number] | null>();
         /** What each unit type met so far takes up, half across and up (resize.ts unitHalf): a drag or nudge keeps it
