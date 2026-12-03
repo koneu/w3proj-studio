@@ -5,7 +5,7 @@ import { BORDER_ALPHA, BORDER_SPREAD, borderShade, hdBorderKeep } from "../../li
 import { mapEdgeTiles, markMapEdge, type Terrain } from "../../lib/terrain/w3e";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { groundFloor, groundLight, groundNormal, shadeWrap } from "../../lib/model/tone";
-import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
+import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, particlesAfterWater, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
 
 test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline waves or see-through previews", () => {
   const one = [{ world: new Float32Array(16), team: 0 }];
@@ -179,6 +179,33 @@ test("game view leaves out the editor-only batches; a wireframe or hidden terrai
   assert.equal(shown(view({ groundLook: "hidden" }), cliffs), false);
   assert.equal(shown(view({ groundLook: "hidden" }), units), true);
   assert.equal(shown(view({}), cliffs), true);
+});
+
+test("the shoreline's waves are drawn after the water, every other model's particles and the weather before it", () => {
+  // The World Editor's foam on a round lake lies over the water of the shore tiles (make-water-lake.mjs --depth 100,
+  // SD): drawn before the water, Studio's was covered by it there.
+  assert.equal(particlesAfterWater("shoreline"), true);
+  for (const group of ["doodads", "units", "cliffs", "specials"]) assert.equal(particlesAfterWater(group), false, group);
+  const world = (x: number) => { const m = new Float32Array(16); m[12] = x; return m; };
+  const shore = { world: world(1), team: 0 }, tree = { world: world(2), team: 0 };
+  const steps: number[] = [];
+  const state = { step: (dt: number) => steps.push(dt) };
+  const drawn: number[][] = [];
+  const view = {
+    showEffects: true, showWeather: true, weather: [], target: [0, 0, 0], distance: 1000, lastParticleTime: -1, particleDt: 0,
+    hiddenGroups: new Set(), tone: 1, gameView: false, groupShown: TerrainRenderer.prototype.groupShown,
+    batches: [
+      { group: "shoreline", instances: [shore], effects: { model: {}, textures: [], classic: false }, gpu: {} },
+      { group: "doodads", instances: [tree], effects: { model: {}, textures: [], classic: false }, gpu: {} },
+    ],
+    particleStates: new Map([[shore, state], [tree, state]]), popcornStates: new Map(),
+    particleRenderer: { draw: (_vp: unknown, _eye: unknown, items: { world: Float32Array }[]) => drawn.push(items.map((i) => i.world[12])) },
+  };
+  const draw = TerrainRenderer.prototype["drawParticles"] as (this: unknown, vp: unknown, eye: unknown, fog: null, afterWater?: boolean) => void;
+  draw.call(view, new Float32Array(16), [0, 0, 0], null);
+  draw.call(view, new Float32Array(16), [0, 0, 0], null, true);
+  assert.deepEqual(drawn, [[2], [1]], "the tree's particles first, the waves in the pass after the water");
+  assert.equal(steps.length, 2, "each stepped once a frame");
 });
 
 test("models count as standing in the water on and next to its tiles, up to a little above its surface", () => {

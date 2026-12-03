@@ -196,7 +196,7 @@ export function minimapSettings(w3: W3Api): Partial<MinimapParams> {
 
 export async function buildMinimap(w3: W3Api, terrain: Terrain, doodads: Placed[],
   readFile: (path: string) => Promise<Uint8Array>, params?: Partial<MinimapParams>, quality = MINIMAP_JPEG_QUALITY): Promise<Uint8Array> {
-  const rgba = renderMinimap({ ...await minimapBase(w3, terrain, doodads, readFile), params });
+  const rgba = renderMinimap({ ...await minimapBase(w3, terrain, doodads, readFile), params, savedDots: true });
   return encodeBlp1Jpeg(MINIMAP_SIZE, MINIMAP_SIZE, rgba, quality);
 }
 

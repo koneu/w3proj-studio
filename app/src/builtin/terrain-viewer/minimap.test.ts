@@ -6,6 +6,7 @@ import type { Terrain } from "../../lib/terrain/w3e";
 import { dotReach, footprintTurned, grainAt, groundColors, minimapFrame, renderMinimap, sharpShare, type MinimapInput, type PathMask, type Rgb } from "./minimap";
 import { buildMinimap, minimapBase, minimapObjects, modelTextureColor, shownTextureMean, smallestMipColor, textureOrder } from "./minimapgen";
 import { readFileSync } from "node:fs";
+import { encodeBlp1Jpeg } from "../../lib/image/encode";
 import type { W3Api } from "../../extensions/api";
 import { viewOutline } from "./minimappanel";
 import { parseIni } from "../../lib/formats/text";
@@ -235,6 +236,48 @@ test("sharpShare and the tile edges: an edge pixel keeps 7/8 of its tile, a lone
   assert.ok(soft(9, 5) === 255 && soft(10, 6) === 255, "inner pixels stay pure");
   assert.ok(Math.abs(soft(8, 5) - 223) <= 1 && Math.abs(soft(7, 5) - 31) <= 1, `edge pixel 7/8 of the tile, the one across 1/8: ${soft(8, 5)} ${soft(7, 5)}`);
   assert.ok(Math.abs(soft(8, 4) - 43) <= 2, `corner pixel: ${soft(8, 4)}`);
+});
+
+test("war3mapMap.blp's dots are rounder and, small, fainter than Export Minimap's; the ground stays as it is", () => {
+  // The World Editor's saves (we-drive --save, SD, branch fix-foam-dots 2026-12-03): a one-tile dot at 4 pixels a tile
+  // (the palisade of minimap-dots-more) has its corner pixels at the ground, its edge pixels at 0.15 and its middle at
+  // 0.8 of the dot's colour, where its Export Minimap has 0.17, 0.88 and 1; a 2x2-tile dot's corner pixel is the ground.
+  // (Read through the JPEG: the edge's 0.15 is what the middle's 8 x 8 block spills; before it, Studio's edge is 0.)
+  const draw = (savedDots: boolean, objects: MinimapInput["objects"]) => {
+    const rgba = renderMinimap({ terrain: flat(16, 16), margins: [0, 0, 0, 0], tileColor: () => [0, 0, 0], waterColor: [0, 0, 192], size: 64,
+      params: { groundNoise: 0 }, objects, savedDots });
+    return (x: number, y: number) => rgba[(y * 64 + x) * 4];
+  };
+  // One tile at (8, 8): pixels 32..35 across, rows 28..31 from the top.
+  const one = [{ x: 8 * 128 + 64, y: 8 * 128 + 64, rgb: [255, 255, 255] as Rgb, size: 0 }];
+  const saved = draw(true, one), exported = draw(false, one);
+  assert.equal(exported(33, 29), 255, "control: the export's middle is the dot's colour");
+  assert.ok(exported(32, 28) > 30, `control: the export's corner pixel ${exported(32, 28)}`);
+  const middle = saved(33, 29), edge = saved(33, 28), corner = saved(32, 28);
+  assert.ok(middle > 0.7 * 255 && middle < 0.9 * 255, `middle ${middle}`);
+  assert.ok(edge < 0.35 * 255, `edge ${edge}`);
+  assert.equal(corner, 0, "the corner pixel is the ground");
+  assert.equal(saved(31, 29), 0, "nothing outside");
+  // A 2x2-tile dot (a 4x4 doodad on a tile corner): pixels 16..23, rows 40..47.
+  const two = draw(true, [{ x: 4 * 128 + 128, y: 4 * 128 + 128, rgb: [255, 255, 255], size: 1 }]);
+  assert.equal(two(16, 40), 0, "its corner pixel");
+  assert.equal(two(19, 43), 255, "its middle");
+  assert.ok(two(16, 43) > 0.8 * 255, `the middle of its side: ${two(16, 43)}`);
+  // Without dots the saved picture is the export's, pixel for pixel, the ground and its grain included.
+  const input = { ...base(), objects: [] };
+  assert.equal(digest(renderMinimap({ ...input, savedDots: true })), digest(renderMinimap(input)));
+  // Away from the dots too.
+  const a = renderMinimap({ ...base(), savedDots: true }), b = renderMinimap(base());
+  const frame = minimapFrame(base().terrain, base().margins, 256);
+  const near = (x: number, y: number) => base().objects.some((o) => { const [ox, oy] = frame.toPixel(o.x, o.y); return Math.abs(ox - x) < 24 && Math.abs(oy - y) < 24; });
+  let away = 0;
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+    if (near(x, y)) continue;
+    away++;
+    for (let k = 0; k < 4; k++) assert.equal(a[(y * 256 + x) * 4 + k], b[(y * 256 + x) * 4 + k], `pixel ${x}, ${y}`);
+  }
+  assert.ok(away > 60000);
+  assert.notEqual(digest(a), digest(b), "control: the dots differ");
 });
 
 /** A pathing texture from rows of "#" (a non-black cell) and "." (black), row 0 north. */
@@ -769,4 +812,28 @@ test("buildMinimap and the setting's default save war3mapMap.blp at the World Ed
   const setting = (manifest.contributes.configuration.properties as Record<string, { default: number }>)["terrain.minimap.jpegQuality"].default;
   assert.deepEqual(dqt(await buildMinimap(w3, t, [], read, undefined, setting)), EDITOR_MINIMAP_DQT, "the setting's default, which the save passes");
   assert.notDeepEqual(dqt(await buildMinimap(w3, t, [], read, undefined, 80)), EDITOR_MINIMAP_DQT, "control: another quality writes another table");
+});
+
+test("buildMinimap (the save, rebuild_map, the CLI's rebuild) draws the dots as war3mapMap.blp has them, not as Export Minimap", async () => {
+  const slk = (rows: string[][]) => ["ID;PWXL;N;E", ...rows.flatMap((row, y) => row.map((v, x) => `C;X${x + 1};Y${y + 1};K"${v}"`)), "E"].join("\r\n");
+  const tables: Record<string, string> = {
+    "TerrainArt\\Terrain.slk": slk([["tileID", "dir", "file"], ["Zdrt", "TerrainArt\\Test", "Test_Dirt"]]),
+    "TerrainArt\\CliffTypes.slk": slk([["cliffID", "texDir", "texFile"]]),
+    "TerrainArt\\Water.slk": slk([["waterID", "height", "mmAlpha", "mmRed", "mmGreen", "mmBlue"]]),
+    "Doodads\\Doodads.slk": slk([["doodID", "showInMM", "useMMColor", "pathTex"], ["Ybas", "1", "0", "none"]]),
+    "Units\\DestructableData.slk": slk([["DestructableID"]]),
+    "Doodads\\DoodadSkins.txt": "[Ybas]\r\nfile=Doodads\\Base\\Base\r\n",
+  };
+  const files = new Map<string, Uint8Array>([["TerrainArt\\Test\\Test_Dirt.blp", tgaOf([90, 70, 40])],
+    ["Doodads\\Base\\Base.mdx", mdxOfTextures([[0, "Doodads\\Base\\Base.blp"]])], ["Doodads\\Base\\Base.blp", tgaOf([240, 240, 240])]]);
+  const read = async (p: string) => { const f = files.get(p); if (!f) throw new Error(`no ${p}`); return f; };
+  const w3 = { settings: { get: (k: string) => (k === "game.graphicsMode" ? "sd" : undefined) },
+    game: { readText: async (p: string) => tables[p] ?? "", resolve: async (p: string) => `War3.w3mod:${p}` }, workspace: { files: () => [] } } as unknown as W3Api;
+  const t = { ...flat(64, 64), tileset: "Z", groundTiles: ["Zdrt"], cliffTiles: [] } as unknown as Terrain;
+  const placed = [{ id: "Ybas", position: [20 * 128 + 64, 20 * 128 + 64, 0], angle: 0 }] as unknown as Parameters<typeof buildMinimap>[2];
+  const saved = await buildMinimap(w3, t, placed, read);
+  const input = await minimapBase(w3, t, placed, read);
+  const bytes = (blp: Uint8Array) => digest(Uint8ClampedArray.from(blp));
+  assert.equal(bytes(saved), bytes(encodeBlp1Jpeg(256, 256, renderMinimap({ ...input, savedDots: true }), 40)));
+  assert.notEqual(bytes(saved), bytes(encodeBlp1Jpeg(256, 256, renderMinimap(input), 40)), "control: the export's dots");
 });
