@@ -1,7 +1,21 @@
 //! The file commands as the page calls them, each held to the backend's scope (`scope.rs`) before the command of the
 //! same name in `lib.rs` runs; and the commands that widen the scope: a project opened or made, a dialog's pick.
-//! `fs_exists`, `fs_stat` and `fs_stat_hashed` stay open: they tell whether a file is there and when it changed, never
-//! what is in it (the page checks a game program or a folder a new map would go to before anything is picked).
+//!
+//! Every command that takes a path, and how it is held (the test `every_command_that_takes_a_path_is_checked` keeps
+//! this list whole):
+//! - checked here, each path argument: the fs_* and codec_* commands, project_files/_partial/folders/strays/fix_stray,
+//!   project_pack (root and output), project_unpack (map, replaces; dir by `may_make_project`), project_create (dir by
+//!   `may_make_project`), derived_*, script_*, terrain_* (terrain_convert_on_open: a project folder, let in as
+//!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
+//!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
+//!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust.
+//! - an install of the game (game_info, game_list, game_resolve, game_resolve_many, game_read, project_unpack's
+//!   install): only the one the user's settings name, one `game_find` found, or a folder picked (`check_install`).
+//! - open on purpose: `fs_exists` and `fs_stat` tell whether a file is there and when it changed, never what is in it
+//!   (the page checks a game program or a folder a new map would go to before anything is picked); `path_normalize`
+//!   gives a path's spelling; `project_open` opens only a folder with a project manifest (and lets it in);
+//!   `game_maps_folder` names a folder and lets in only the configured install's; the dialogs let in what the user
+//!   picked.
 
 use std::path::{Path, PathBuf};
 
@@ -41,9 +55,377 @@ pub async fn project_unpack(
     replaces: Option<String>,
     overwrite_mdl_headers: Option<bool>,
 ) -> CmdResult<Value> {
+    scope.check(&map)?;
+    if let Some(r) = &replaces {
+        scope.check(r)?;
+    }
+    if let Some(i) = install.as_deref().filter(|i| !i.is_empty()) {
+        check_install(&app, &scope, i)?;
+    }
     scope.may_make_project(&dir)?;
     scope.allow_folder(Path::new(&dir));
     super::project_unpack(app, map, dir, allow_incomplete, install, refuse_deletes, replaces, overwrite_mdl_headers).await
+}
+
+/// Ok for an install of the game the page may have read: the one the user's settings name (game.installDir), one
+/// `game_find` found, or a folder the user picked. Once passed, an install isn't looked up again (game_read is called
+/// thousands of times).
+fn check_install(app: &AppHandle, scope: &Scope, install: &str) -> CmdResult<()> {
+    if scope.install_ok(install) {
+        return Ok(());
+    }
+    let configured = crate::settings::install_dir(&crate::settings::read(&super::config_dir(app)?));
+    if install == configured || scope.allows(Path::new(install)) {
+        scope.approve_install(install);
+        return Ok(());
+    }
+    Err(format!("{install} isn't the game folder your settings name (game.installDir), one Studio found or one picked: its files aren't read"))
+}
+
+// The commands on a project's root (and paths inside it): the root must be in the scope; each keeps its own check that
+// what it writes stays inside that root.
+
+fn check_opt(scope: &Scope, path: Option<&str>) -> CmdResult<()> {
+    path.map_or(Ok(()), |p| scope.check(p))
+}
+
+#[tauri::command]
+pub fn fs_stat_hashed(scope: State<'_, Scope>, path: String) -> CmdResult<Option<backend::HashedStamp>> {
+    scope.check(&path)?;
+    Ok(super::fs_stat_hashed(path))
+}
+
+#[tauri::command]
+pub fn project_files(scope: State<'_, Scope>, root: String) -> CmdResult<Vec<backend::FileInfo>> {
+    scope.check(&root)?;
+    super::project_files(root)
+}
+
+#[tauri::command]
+pub fn project_files_partial(scope: State<'_, Scope>, root: String) -> CmdResult<super::PartialFiles> {
+    scope.check(&root)?;
+    super::project_files_partial(root)
+}
+
+#[tauri::command]
+pub fn project_folders(scope: State<'_, Scope>, root: String) -> CmdResult<Vec<String>> {
+    scope.check(&root)?;
+    super::project_folders(root)
+}
+
+#[tauri::command]
+pub async fn project_strays(scope: State<'_, Scope>, root: String) -> CmdResult<Vec<crate::strays::Stray>> {
+    scope.check(&root)?;
+    super::project_strays(root).await
+}
+
+#[tauri::command]
+pub async fn project_fix_stray(scope: State<'_, Scope>, root: String, path: String) -> CmdResult<crate::strays::Fixed> {
+    check_project_file(&scope, &root, &path)?;
+    super::project_fix_stray(root, path).await
+}
+
+#[tauri::command]
+pub async fn project_pack(app: AppHandle, scope: State<'_, Scope>, root: String, output: Option<String>, attributes: Option<bool>, list_locale_tables: Option<bool>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    check_opt(&scope, output.as_deref())?;
+    super::project_pack(app, root, output, attributes, list_locale_tables).await
+}
+
+#[tauri::command]
+pub async fn derived_sources(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::derived_sources(root).await
+}
+
+#[tauri::command]
+pub async fn derived_record(scope: State<'_, Scope>, root: String, sources: std::collections::BTreeMap<String, String>) -> CmdResult<()> {
+    scope.check(&root)?;
+    super::derived_record(root, sources).await
+}
+
+#[tauri::command]
+pub async fn script_state(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::script_state(root).await
+}
+
+#[tauri::command]
+pub async fn script_sources(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::script_sources(root).await
+}
+
+#[tauri::command]
+pub async fn script_record(scope: State<'_, Scope>, root: String, sources: std::collections::BTreeMap<String, String>) -> CmdResult<()> {
+    scope.check(&root)?;
+    super::script_record(root, sources).await
+}
+
+#[tauri::command]
+pub async fn script_set_mode(scope: State<'_, Scope>, root: String, mode: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::script_set_mode(root, mode).await
+}
+
+#[tauri::command]
+pub async fn terrain_split(scope: State<'_, Scope>, root: String, rects: Vec<String>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_split(root, rects).await
+}
+
+#[tauri::command]
+pub async fn terrain_create(scope: State<'_, Scope>, root: String, files: std::collections::BTreeMap<String, String>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_create(root, files).await
+}
+
+/// Called before the project is opened (layoutconvert.ts): a folder with a project manifest is let in as project_open
+/// lets it in; any other path out of the scope is refused.
+#[tauri::command]
+pub async fn terrain_convert_on_open(scope: State<'_, Scope>, path: String) -> CmdResult<Value> {
+    if !scope.allows(Path::new(&path)) {
+        let root = backend::project_root(&path);
+        if root.join(w3proj::project::MANIFEST).is_file() {
+            scope.opened_project(&root);
+        } else {
+            scope.check(&path)?;
+        }
+    }
+    super::terrain_convert_on_open(path).await
+}
+
+#[tauri::command]
+pub async fn terrain_merge_hook(scope: State<'_, Scope>, root: String, remove: bool) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_merge_hook(root, remove).await
+}
+
+#[tauri::command]
+pub async fn terrain_relayout(scope: State<'_, Scope>, root: String, plan: Vec<String>, undoable: Option<bool>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_relayout(root, plan, undoable).await
+}
+
+#[tauri::command]
+pub async fn terrain_relayout_undo(scope: State<'_, Scope>, root: String, id: u64, redo: Option<bool>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_relayout_undo(root, id, redo).await
+}
+
+#[tauri::command]
+pub async fn terrain_relayout_preview(scope: State<'_, Scope>, root: String, plan: Vec<String>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_relayout_preview(root, plan).await
+}
+
+#[tauri::command]
+pub async fn terrain_split_preview(scope: State<'_, Scope>, root: String, rects: Vec<String>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_split_preview(root, rects).await
+}
+
+#[tauri::command]
+pub async fn terrain_id_layout(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_id_layout(root).await
+}
+
+#[tauri::command]
+pub async fn terrain_open_state(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_open_state(root).await
+}
+
+#[tauri::command]
+pub async fn terrain_reach_doodads(scope: State<'_, Scope>, root: String, reach: f64) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_reach_doodads(root, reach).await
+}
+
+#[tauri::command]
+pub async fn terrain_set_open(scope: State<'_, Scope>, root: String, names: Vec<String>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_set_open(root, names).await
+}
+
+#[tauri::command]
+pub async fn terrain_check(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_check(root).await
+}
+
+#[tauri::command]
+pub async fn terrain_fix_ids(app: AppHandle, scope: State<'_, Scope>, root: String, mode: Option<String>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_fix_ids(app, root, mode).await
+}
+
+#[tauri::command]
+pub async fn terrain_fix_ranges(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_fix_ranges(root).await
+}
+
+#[tauri::command]
+pub async fn terrain_whole(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::terrain_whole(root).await
+}
+
+#[tauri::command]
+pub async fn triggers_read(app: AppHandle, scope: State<'_, Scope>, root: String) -> CmdResult<Option<backend::triggers::Read>> {
+    scope.check(&root)?;
+    super::triggers_read(app, root).await
+}
+
+#[tauri::command]
+pub async fn triggers_plan(app: AppHandle, scope: State<'_, Scope>, root: String, save: backend::triggers::Save, create: Option<bool>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::triggers_plan(app, root, save, create).await
+}
+
+#[tauri::command]
+pub async fn triggers_check(app: AppHandle, scope: State<'_, Scope>, root: String) -> CmdResult<Vec<w3proj::trigger_check::Issue>> {
+    scope.check(&root)?;
+    super::triggers_check(app, root).await
+}
+
+#[tauri::command]
+pub async fn objects_check(scope: State<'_, Scope>, root: String) -> CmdResult<Vec<w3proj::object_layout::check::Issue>> {
+    scope.check(&root)?;
+    super::objects_check(root).await
+}
+
+#[tauri::command]
+pub async fn triggers_fix(app: AppHandle, scope: State<'_, Scope>, root: String, fixes: Vec<String>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::triggers_fix(app, root, fixes).await
+}
+
+#[tauri::command]
+pub async fn triggers_write(app: AppHandle, scope: State<'_, Scope>, root: String, save: backend::triggers::Save, create: Option<bool>) -> CmdResult<backend::triggers::Written> {
+    scope.check(&root)?;
+    super::triggers_write(app, root, save, create).await
+}
+
+#[tauri::command]
+pub fn formats_list(app: AppHandle, scope: State<'_, Scope>, root: Option<String>) -> CmdResult<Vec<super::FormatInfo>> {
+    check_opt(&scope, root.as_deref())?;
+    super::formats_list(app, root)
+}
+
+#[tauri::command]
+pub fn format_customize(scope: State<'_, Scope>, root: String, name: String) -> CmdResult<String> {
+    scope.check(&root)?;
+    super::format_customize(root, name)
+}
+
+#[tauri::command]
+pub fn reveal_in_explorer(scope: State<'_, Scope>, path: String) -> CmdResult<()> {
+    scope.check(&path)?;
+    super::reveal_in_explorer(path)
+}
+
+#[tauri::command]
+pub fn extensions_scan(app: AppHandle, scope: State<'_, Scope>, project_root: Option<String>) -> CmdResult<Vec<crate::extensions::ExternalExtension>> {
+    check_opt(&scope, project_root.as_deref())?;
+    super::extensions_scan(app, project_root)
+}
+
+#[tauri::command]
+pub fn workspace_trust(app: AppHandle, scope: State<'_, Scope>, root: String) -> CmdResult<super::TrustState> {
+    scope.check(&root)?;
+    super::workspace_trust(app, root)
+}
+
+#[tauri::command]
+pub fn project_watch(app: AppHandle, scope: State<'_, Scope>, watch: State<'_, crate::watcher::ProjectWatch>, root: String) -> CmdResult<()> {
+    scope.check(&root)?;
+    crate::watcher::project_watch(app, watch, root)
+}
+
+// Programs: what they're given to open, and the folder they run in.
+
+#[tauri::command]
+pub fn world_editor_open(app: AppHandle, scope: State<'_, Scope>, watches: State<'_, super::Watches>, exe: String, map: String, root: String) -> CmdResult<()> {
+    scope.check(&map)?;
+    scope.check(&root)?;
+    super::world_editor_open(app, watches, exe, map, root)
+}
+
+#[tauri::command]
+pub fn game_test_map(app: AppHandle, scope: State<'_, Scope>, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
+    scope.check(&map)?;
+    super::game_test_map(app, exe, map, args)
+}
+
+#[tauri::command]
+pub async fn tool_run(app: AppHandle, scope: State<'_, Scope>, exe: String, args: Vec<String>, cwd: String, guard: Option<backend::toolrun::Guard>) -> CmdResult<backend::toolrun::ToolResult> {
+    scope.check(&cwd)?;
+    super::tool_run(app, exe, args, cwd, guard).await
+}
+
+#[tauri::command]
+pub async fn git_status(scope: State<'_, Scope>, root: String) -> CmdResult<Option<super::GitStatus>> {
+    scope.check(&root)?;
+    super::git_status(root).await
+}
+
+#[tauri::command]
+pub async fn git_show(scope: State<'_, Scope>, root: String, path: String, rev: Option<String>, lossless: Option<bool>) -> CmdResult<Option<String>> {
+    scope.check(&root)?;
+    super::git_show(root, path, rev, lossless).await
+}
+
+#[tauri::command]
+pub async fn git_size(scope: State<'_, Scope>, root: String, path: String, rev: Option<String>) -> CmdResult<Option<u64>> {
+    scope.check(&root)?;
+    super::git_size(root, path, rev).await
+}
+
+// The game's data: only an install `check_install` passes.
+
+#[tauri::command]
+pub async fn game_info(app: AppHandle, scope: State<'_, Scope>, state: State<'_, super::Game>, install: String) -> CmdResult<backend::GameInfo> {
+    check_install(&app, &scope, &install)?;
+    super::game_info(state, install).await
+}
+
+#[tauri::command]
+pub async fn game_list(app: AppHandle, scope: State<'_, Scope>, state: State<'_, super::Game>, install: String) -> CmdResult<String> {
+    check_install(&app, &scope, &install)?;
+    super::game_list(state, install).await
+}
+
+#[tauri::command]
+pub async fn game_resolve(app: AppHandle, scope: State<'_, Scope>, state: State<'_, super::Game>, install: String, path: String, mode_name: String, tileset: Option<String>) -> CmdResult<Option<String>> {
+    check_install(&app, &scope, &install)?;
+    super::game_resolve(state, install, path, mode_name, tileset).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn game_resolve_many(app: AppHandle, scope: State<'_, Scope>, state: State<'_, super::Game>, install: String, paths: Vec<String>, mode_name: String, tileset: Option<String>) -> CmdResult<Vec<Option<String>>> {
+    check_install(&app, &scope, &install)?;
+    super::game_resolve_many(state, install, paths, mode_name, tileset).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn game_read(app: AppHandle, scope: State<'_, Scope>, state: State<'_, super::Game>, install: String, path: String, mode_name: String, tileset: Option<String>) -> CmdResult<tauri::ipc::Response> {
+    check_install(&app, &scope, &install)?;
+    super::game_read(state, install, path, mode_name, tileset).await
+}
+
+/// Warcraft III installs in the usual places: each one found may be read (`check_install`) before the user chose it.
+#[tauri::command]
+pub async fn game_find(scope: State<'_, Scope>) -> CmdResult<Vec<crate::gamefind::FoundGame>> {
+    let found = super::game_find().await?;
+    for g in &found {
+        scope.approve_install(&g.path);
+    }
+    Ok(found)
 }
 
 #[tauri::command]
@@ -277,4 +659,71 @@ pub async fn dialog_save(window: tauri::Window, scope: State<'_, Scope>, title: 
         scope.allow_file(&p);
         text(&p)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The commands the page calls that take a path but aren't held here, each on purpose (see the module's list).
+    const OPEN: &[&str] = &["fs_exists", "fs_stat", "path_normalize", "workspace_trust_set"];
+    /// What an argument that names a place on disk is called.
+    const PATHS: &[&str] = &["root", "path", "paths_on_disk", "dir", "map", "output", "install", "cwd", "from", "to", "project_root", "replaces", "folder", "file"];
+
+    fn source(module: &str) -> &'static str {
+        match module {
+            "" => include_str!("lib.rs"),
+            "mcp" => include_str!("mcp.rs"),
+            "mcpclients" => include_str!("mcpclients.rs"),
+            "watcher" => include_str!("watcher.rs"),
+            other => panic!("a command of module {other}: add its source here"),
+        }
+    }
+
+    /// The names of `name`'s arguments in `src` (`fn name(a: T, b: U)`).
+    fn arguments(src: &str, name: &str) -> Vec<String> {
+        let at = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no fn {name}"));
+        let rest = &src[at + name.len() + 4..];
+        let (mut depth, mut end) = (1, 0);
+        for (i, c) in rest.char_indices() {
+            match c {
+                '(' | '<' => depth += 1,
+                ')' | '>' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                end = i;
+                break;
+            }
+        }
+        rest[..end].split(',').filter_map(|a| a.split(':').next()).map(|a| a.trim().trim_start_matches("mut ").to_string()).filter(|a| !a.is_empty()).collect()
+    }
+
+    /// The commands of `lib`'s handler list that take a path and aren't scoped.rs's (nor in OPEN).
+    fn unchecked(lib: &str, source: impl Fn(&str) -> &'static str) -> Vec<String> {
+        let list = &lib[lib.find("generate_handler![").unwrap()..];
+        let list = &list[..list.find("]);").unwrap()];
+        let mut out = Vec::new();
+        for entry in list.lines().skip(1).map(|l| l.trim().trim_end_matches(',')).filter(|l| !l.is_empty()) {
+            if entry.starts_with("scoped::") {
+                continue;
+            }
+            let (module, name) = entry.rsplit_once("::").unwrap_or(("", entry));
+            if OPEN.contains(&name) {
+                continue;
+            }
+            let args = arguments(source(module), name);
+            if args.iter().any(|a| PATHS.contains(&a.as_str())) {
+                out.push(format!("{entry}({})", args.join(", ")));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_command_that_takes_a_path_is_checked() {
+        let found = unchecked(source(""), source);
+        assert!(found.is_empty(), "commands that take a path without scoped.rs's check: {found:?}");
+        // Control: a command on a root, handed to the page as it is, is found.
+        let before = "generate_handler![\n    scoped::fs_read_text,\n    audio_muted,\n    project_files,\n]);\nfn audio_muted() -> bool {}\nfn project_files(root: String) -> X {}";
+        assert_eq!(unchecked(before, |_| before), vec!["project_files(root)".to_string()]);
+    }
 }

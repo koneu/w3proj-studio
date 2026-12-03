@@ -10381,6 +10381,19 @@ async function fileScope(page, found) {
     // Nor in a new folder nothing let in (a project "made" in ~/.ssh would let the page write there).
     refused("project_create in a new folder outside", await call("project_create", { dir: join(outside, "fresh"), name: "x", flags: 0, maxPlayers: 1 }));
     refused("project_unpack into a new folder outside", await call("project_unpack", { map: join(root, "map.w3x"), dir: join(outside, "fresh2"), allowIncomplete: true }));
+    // The other commands that take a path (scoped.rs's list): a root, an output or a map outside is refused too.
+    refused("project_files of a folder outside", await call("project_files", { root: outside }));
+    refused("project_pack to an output outside", await call("project_pack", { root, output: join(outside, "packed.w3x") }));
+    refused("triggers_read of a folder outside", await call("triggers_read", { root: outside }));
+    refused("terrain_check of a folder outside", await call("terrain_check", { root: outside }));
+    refused("format_customize into a folder outside", await call("format_customize", { root: outside, name: "w3i" }));
+    refused("fs_stat_hashed of a file outside", await call("fs_stat_hashed", { path: secret }));
+    refused("git_show of a folder outside", await call("git_show", { root: outside, path: "secret.txt" }));
+    refused("reveal_in_explorer of a file outside", await call("reveal_in_explorer", { path: secret }));
+    refused("terrain_convert_on_open of a folder outside that is no project", await call("terrain_convert_on_open", { path: outside }));
+    refused("tool_run in a folder outside", await call("tool_run", { exe: "git", args: ["log"], cwd: outside }));
+    const install = await call("game_info", { install: outside });
+    if (!/isn't the game folder your settings name/.test(install)) fail(`game_info of a folder outside: not refused (${install.slice(0, 160)})`);
     // A link inside the project that leads out is outside too.
     if (process.platform !== "win32") {
       symlinkSync(outside, join(project, "out"));
@@ -10395,7 +10408,7 @@ async function fileScope(page, found) {
     await program("game_test_map", { exe: notATool, map: join(root, "map.w3x") }, "game");
     if (readDiskFile(secret, "utf8") !== "secret" || existsSync(join(outside, "new.txt")) || existsSync(join(outside, "copied")) || existsSync(join(outside, "made"))
       || existsSync(join(outside, "moved.txt")) || existsSync(join(outside, "w3proj.toml")) || existsSync(join(project, "stolen.txt"))
-      || existsSync(join(outside, "fresh")) || existsSync(join(outside, "fresh2"))) fail("a refused command changed a file");
+      || existsSync(join(outside, "fresh")) || existsSync(join(outside, "fresh2")) || existsSync(join(outside, "packed.w3x")) || existsSync(join(outside, ".w3proj"))) fail("a refused command changed a file");
   } catch (e) {
     fail(e.message ?? String(e));
   } finally {

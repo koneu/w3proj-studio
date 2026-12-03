@@ -25,6 +25,8 @@ struct Grants {
     /// Resolved folders of opened projects' parents: a new or empty folder right in one may become a project (an AI
     /// client's new map without a folder goes next to the open project), unless its name starts with a dot.
     beside: Vec<PathBuf>,
+    /// Installs of the game the page may read (scoped::check_install), as the page names them.
+    installs: Vec<String>,
 }
 
 /// `path` as a write to it would land: the deepest part of it that is there resolved through links (and, on Windows,
@@ -100,6 +102,18 @@ impl Scope {
                 g.beside.push(parent);
             }
         }
+    }
+
+    /// An install of the game the page may read from now on (configured, found by game_find, picked).
+    pub fn approve_install(&self, install: &str) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.installs.iter().any(|i| i == install) {
+            g.installs.push(install.to_string());
+        }
+    }
+
+    pub fn install_ok(&self, install: &str) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).installs.iter().any(|i| i == install)
     }
 
     pub fn allows(&self, path: &Path) -> bool {

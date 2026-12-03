@@ -75,14 +75,12 @@ fn fs_stat(path: String) -> Option<Stamp> {
 /// Size, last write and a hash of the contents: what an editor read or wrote. A write of the same size within
 /// the same millisecond leaves size and time alike; the hash still tells it. None when there is no such file;
 /// no hash when it is there but can't be read (it isn't taken for missing).
-#[tauri::command]
 fn fs_stat_hashed(path: String) -> Option<backend::HashedStamp> {
     backend::stat_hashed(Path::new(&path))
 }
 
 /// All project files except build output and VCS metadata. Any folder that can't be read fails the
 /// whole list: the workspace takes a file missing from it for one deleted by another program.
-#[tauri::command]
 fn project_files(root: String) -> CmdResult<Vec<FileInfo>> {
     backend::walk_project(Path::new(&root), false).map(|(files, _)| files)
 }
@@ -97,7 +95,6 @@ struct PartialFiles {
 /// As `project_files`, but a subfolder that can't be read is skipped and named in `unreadable`
 /// instead of failing the whole list (an unreadable root still fails): for a campaign's files,
 /// where one chapter's unreadable folder must not hide the campaign's own files from every chapter.
-#[tauri::command]
 fn project_files_partial(root: String) -> CmdResult<PartialFiles> {
     backend::walk_project(Path::new(&root), true).map(|(files, unreadable)| PartialFiles { files, unreadable })
 }
@@ -189,7 +186,6 @@ fn project_create(dir: String, name: String, flags: u32, max_players: u32, campa
 /// `w3proj pack --attributes` writes it (setting pack.attributes); left out, the output is as without it.
 /// `list_locale_tables`: the packed import lists name the languages' string tables they don't, as
 /// `w3proj pack --list-locale-tables` (setting pack.listLocaleTables; w3proj.toml's `[pack] list_locale_tables` too).
-#[tauri::command]
 async fn project_pack(app: AppHandle, root: String, output: Option<String>, attributes: Option<bool>, list_locale_tables: Option<bool>) -> CmdResult<Value> {
     let user_formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -212,7 +208,6 @@ fn pack_project(root: &Path, output: Option<&Path>, codecs: &Registry, attribute
 /// The project's terrain and doodad files as they are now (`w3proj::derived`), taken before pathing, shadows and the
 /// minimap are made from them. With subterrains closed, those of the open ones and how many are closed
 /// (`sources_open`): the record then says the files follow part of the map only.
-#[tauri::command]
 async fn derived_sources(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let s = w3proj::derived::sources_open(Path::new(&root)).map_err(err)?;
@@ -224,7 +219,6 @@ async fn derived_sources(root: String) -> CmdResult<Value> {
 
 /// Records that pathing, shadows and the minimap were made from `sources` (`derived_sources`): a pack outside the app
 /// (`w3proj pack`) refuses them once the terrain or doodads change again.
-#[tauri::command]
 async fn derived_record(root: String, sources: std::collections::BTreeMap<String, String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || w3proj::derived::record(Path::new(&root), &sources).map_err(err))
         .await
@@ -232,7 +226,6 @@ async fn derived_record(root: String, sources: std::collections::BTreeMap<String
 }
 
 /// The project's map script mode and, for a generated script, whether it follows its sources (`backend::script::state`).
-#[tauri::command]
 async fn script_state(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::script::state(&root)?).map_err(err))
         .await
@@ -240,7 +233,6 @@ async fn script_state(root: String) -> CmdResult<Value> {
 }
 
 /// The files the map script is made from as they are now, taken before the generator runs (`backend::script::sources`).
-#[tauri::command]
 async fn script_sources(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::script::sources(&root)?).map_err(err))
         .await
@@ -249,7 +241,6 @@ async fn script_sources(root: String) -> CmdResult<Value> {
 
 /// Records that the generated map script was made from `sources` (`script_sources`): `w3proj pack` takes it while they
 /// stay so (`backend::script::record`).
-#[tauri::command]
 async fn script_record(root: String, sources: std::collections::BTreeMap<String, String>) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || backend::script::record(&root, &sources))
         .await
@@ -257,7 +248,6 @@ async fn script_record(root: String, sources: std::collections::BTreeMap<String,
 }
 
 /// Switches the map script between a tracked file and a generated one in `build/derived/` (`backend::script::set_mode`).
-#[tauri::command]
 async fn script_set_mode(root: String, mode: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::script::set_mode(&root, &mode)?).map_err(err))
         .await
@@ -267,7 +257,6 @@ async fn script_set_mode(root: String, mode: String) -> CmdResult<Value> {
 /// Splits the project's terrain and placed objects into `map/terrain/` (`backend::flatview::split`): `rects` as
 /// `name:x,y,w,h`, none for one subterrain `main`. The refusal's reason (corners left uncovered that differ from
 /// the default corner, …) is the error; nothing is written then.
-#[tauri::command]
 async fn terrain_split(root: String, rects: Vec<String>) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::split(&root, &rects)?).map_err(err))
         .await
@@ -276,7 +265,6 @@ async fn terrain_split(root: String, rects: Vec<String>) -> CmdResult<Value> {
 
 /// A new project's first terrain and placed objects (New Map), given as the flat files, written as the split layout
 /// (`backend::flatview::create`): no flat terrain file reaches the disk.
-#[tauri::command]
 async fn terrain_create(root: String, files: std::collections::BTreeMap<String, String>) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::create(&root, files)?).map_err(err))
         .await
@@ -286,7 +274,6 @@ async fn terrain_create(root: String, files: std::collections::BTreeMap<String, 
 /// Converts a project opened in the app whose terrain is still flat, its chapter maps too (`backend::flatview::
 /// convert_on_open`): what was converted, what stayed flat and why, and the message for the user. Called once per open,
 /// before the project's files are listed (not by the refreshes that read `project_open` again).
-#[tauri::command]
 async fn terrain_convert_on_open(path: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::convert_on_open(&path)?).map_err(err))
         .await
@@ -295,7 +282,6 @@ async fn terrain_convert_on_open(path: String) -> CmdResult<Value> {
 
 /// "Install Merge Hook" / "Remove Merge Hook" (`backend::mergehook`, as `w3proj terrain merge-hook`): the hook runs the
 /// w3proj next to this program (its name alone when there is none; W3PROJ_BIN overrides it when the hook runs).
-#[tauri::command]
 async fn terrain_merge_hook(root: String, remove: bool) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         let program = mcp::mcp_bridge_path().unwrap_or_else(|| "w3proj".to_string());
@@ -307,7 +293,6 @@ async fn terrain_merge_hook(root: String, remove: bool) -> CmdResult<Value> {
 
 /// New, resized, renamed and joined subterrains (`backend::flatview::relayout`); `undoable`: kept so
 /// `terrain_relayout_undo` can take it back (`backend::flatview::relayout_undoable`, the layout editor's Apply).
-#[tauri::command]
 async fn terrain_relayout(root: String, plan: Vec<String>, undoable: Option<bool>) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
         if undoable == Some(true) {
@@ -321,7 +306,6 @@ async fn terrain_relayout(root: String, plan: Vec<String>, undoable: Option<bool
 }
 
 /// Takes a change of `terrain_relayout` with `undoable` back, or makes it again (`backend::flatview::relayout_undo`).
-#[tauri::command]
 async fn terrain_relayout_undo(root: String, id: u64, redo: Option<bool>) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::relayout_undo(&root, id, redo == Some(true))?).map_err(err))
         .await
@@ -329,7 +313,6 @@ async fn terrain_relayout_undo(root: String, id: u64, redo: Option<bool>) -> Cmd
 }
 
 /// What `terrain_relayout` would do, nothing written (`backend::flatview::relayout_preview`).
-#[tauri::command]
 async fn terrain_relayout_preview(root: String, plan: Vec<String>) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::relayout_preview(&root, &plan)?).map_err(err))
         .await
@@ -337,7 +320,6 @@ async fn terrain_relayout_preview(root: String, plan: Vec<String>) -> CmdResult<
 }
 
 /// What `terrain_split` would do, nothing written (`backend::flatview::split_preview`).
-#[tauri::command]
 async fn terrain_split_preview(root: String, rects: Vec<String>) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::split_preview(&root, &rects)?).map_err(err))
         .await
@@ -346,7 +328,6 @@ async fn terrain_split_preview(root: String, rects: Vec<String>) -> CmdResult<Va
 
 /// What the app's creation-number allocator goes by in a split project (`backend::flatview::id_layout`); null for a
 /// flat one.
-#[tauri::command]
 async fn terrain_id_layout(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::id_layout(&root)?).map_err(err))
         .await
@@ -354,7 +335,6 @@ async fn terrain_id_layout(root: String) -> CmdResult<Value> {
 }
 
 /// Which subterrains of a split project are open (`backend::flatview::open_state`); null for a flat one.
-#[tauri::command]
 async fn terrain_open_state(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::open_state(&root)?).map_err(err))
         .await
@@ -363,7 +343,6 @@ async fn terrain_open_state(root: String) -> CmdResult<Value> {
 
 /// The doodads reaching into a partial load's open part from beyond its halo (`backend::flatview::reach_doodads`): a
 /// flat war3map.doo.json text, or null.
-#[tauri::command]
 async fn terrain_reach_doodads(root: String, reach: f64) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::reach_doodads(&root, reach)?).map_err(err))
         .await
@@ -371,7 +350,6 @@ async fn terrain_reach_doodads(root: String, reach: f64) -> CmdResult<Value> {
 }
 
 /// Open Subterrains…: opens these subterrains (`backend::flatview::set_open`); the new state.
-#[tauri::command]
 async fn terrain_set_open(root: String, names: Vec<String>) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::set_open(&root, &names)?).map_err(err))
         .await
@@ -380,14 +358,12 @@ async fn terrain_set_open(root: String, names: Vec<String>) -> CmdResult<Value> 
 
 /// "Check Terrain IDs": creation numbers twice, overlapping id ranges, numbers outside their ranges
 /// (`backend::flatview::check`).
-#[tauri::command]
 async fn terrain_check(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || backend::flatview::check(&root)).await.map_err(err)?
 }
 
 /// "Fix Duplicate Creation Numbers…": the plan and the new files' text, nothing written (`backend::flatview::fix_ids`;
 /// the app writes the files as one undoable edit).
-#[tauri::command]
 async fn terrain_fix_ids(app: AppHandle, root: String, mode: Option<String>) -> CmdResult<Value> {
     let formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || backend::flatview::fix_ids(&root, mode.as_deref(), false, &formats)).await.map_err(err)?
@@ -395,14 +371,12 @@ async fn terrain_fix_ids(app: AppHandle, root: String, mode: Option<String>) -> 
 
 /// "Re-assign Overlapping ID Ranges…": the plan and the new files' text, nothing written (`backend::flatview::fix_ranges`;
 /// the app writes the files as one undoable edit).
-#[tauri::command]
 async fn terrain_fix_ranges(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || backend::flatview::fix_ranges(&root, false)).await.map_err(err)?
 }
 
 /// "Check Terrain Seams": the split project's whole terrain from disk, closed subterrains too, and its rectangles
 /// (`backend::flatview::whole`); null for a flat one.
-#[tauri::command]
 async fn terrain_whole(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::whole(&root)?).map_err(err))
         .await
@@ -478,14 +452,12 @@ fn codec_write(app: AppHandle, root: String, path: String, text: String) -> CmdR
 
 /// The project's trigger tree (`map/triggers/`) in one call, as the app holds it (backend::triggers::read); null without
 /// one. Off the UI thread: a big map has thousands of files.
-#[tauri::command]
 async fn triggers_read(app: AppHandle, root: String) -> CmdResult<Option<backend::triggers::Read>> {
     let formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || backend::triggers::read(&root, &formats)).await.map_err(err)?
 }
 
 /// What saving the app's trigger tree would write and remove (backend::triggers::plan): nothing is written.
-#[tauri::command]
 async fn triggers_plan(app: AppHandle, root: String, save: backend::triggers::Save, create: Option<bool>) -> CmdResult<Value> {
     let formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || backend::triggers::plan(&root, &formats, &save, create.unwrap_or(false)).and_then(|p| backend::triggers::plan_json(&p)))
@@ -494,28 +466,24 @@ async fn triggers_plan(app: AppHandle, root: String, save: backend::triggers::Sa
 }
 
 /// Check Trigger Tree: what the files of `map/triggers/` get wrong (backend::triggers::check); [] without them.
-#[tauri::command]
 async fn triggers_check(app: AppHandle, root: String) -> CmdResult<Vec<w3proj::trigger_check::Issue>> {
     let formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || backend::triggers::check(&root, &formats)).await.map_err(err)?
 }
 
 /// Check Objects: what the files of `map/objects/` get wrong (backend::objectview::check); [] without them.
-#[tauri::command]
 async fn objects_check(root: String) -> CmdResult<Vec<w3proj::object_layout::check::Issue>> {
     tauri::async_runtime::spawn_blocking(move || backend::objectview::check(&root)).await.map_err(err)?
 }
 
 /// What Check Trigger Tree's fixes ("renumber", "order", "collapse") would write and remove (backend::triggers::fix):
 /// nothing is written, the app writes them as one undoable edit.
-#[tauri::command]
 async fn triggers_fix(app: AppHandle, root: String, fixes: Vec<String>) -> CmdResult<Value> {
     let formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || backend::triggers::fix(&root, &formats, &fixes)).await.map_err(err)?
 }
 
 /// Saves the app's trigger tree into `map/triggers/`, only the files whose content changed (backend::triggers::write).
-#[tauri::command]
 async fn triggers_write(app: AppHandle, root: String, save: backend::triggers::Save, create: Option<bool>) -> CmdResult<backend::triggers::Written> {
     let formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || backend::triggers::write(&root, &formats, &save, create.unwrap_or(false))).await.map_err(err)?
@@ -537,7 +505,6 @@ struct FormatInfo {
 }
 
 /// Format definitions in effect for a project (or without one).
-#[tauri::command]
 fn formats_list(app: AppHandle, root: Option<String>) -> CmdResult<Vec<FormatInfo>> {
     let user = user_format_dirs(&app)?;
     let registry = match root {
@@ -561,7 +528,6 @@ fn formats_list(app: AppHandle, root: Option<String>) -> CmdResult<Vec<FormatInf
 
 /// Copies a built-in definition into `<project>/.w3proj/formats/<name>.json`
 /// so it can be edited; returns the new file's path.
-#[tauri::command]
 fn format_customize(root: String, name: String) -> CmdResult<String> {
     let text = w3proj::format::builtin_text(&name).ok_or_else(|| format!("no built-in format {name:?}"))?;
     let dir = w3proj::format::project_dir(Path::new(&root));
@@ -658,7 +624,6 @@ use backend::inside;
 
 /// The project's folders (forward slashes), the ones without files too; what `project_files`
 /// leaves out is left out here.
-#[tauri::command]
 fn project_folders(root: String) -> CmdResult<Vec<String>> {
     backend::project_folders(Path::new(&root))
 }
@@ -787,18 +752,15 @@ fn fs_exists(path: String) -> CmdResult<bool> {
 }
 
 /// Stray files of the project at `root` (see `strays`): found, never changed.
-#[tauri::command]
 async fn project_strays(root: String) -> CmdResult<Vec<strays::Stray>> {
     tauri::async_runtime::spawn_blocking(move || strays::scan(Path::new(&root))).await.map_err(err)
 }
 
 /// Moves one stray file of the project where it belongs, or deletes it when it is a copy of the file there.
-#[tauri::command]
 async fn project_fix_stray(root: String, path: String) -> CmdResult<strays::Fixed> {
     tauri::async_runtime::spawn_blocking(move || strays::fix(Path::new(&root), Path::new(&path))).await.map_err(err)?
 }
 
-#[tauri::command]
 fn reveal_in_explorer(path: String) -> CmdResult<()> {
     reveal_command(&path)?.spawn().map(|_| ()).map_err(err)
 }
@@ -902,7 +864,6 @@ fn guide_remove(app: AppHandle, topic: String) -> CmdResult<()> {
 
 /// User extensions (config dir) plus project-local ones
 /// (`<project>/.w3proj/extensions`) of a trusted project.
-#[tauri::command]
 fn extensions_scan(app: AppHandle, project_root: Option<String>) -> CmdResult<Vec<extensions::ExternalExtension>> {
     let mut out = Vec::new();
     extensions::scan(&config_dir(&app)?.join("extensions"), "user", &mut out);
@@ -926,7 +887,6 @@ struct TrustState {
 
 /// Workspace Trust of a project root: the stored answer and whether there is anything to trust. A trust file that can't
 /// be read is an error (the page takes it for "not trusted" and asks nothing).
-#[tauri::command]
 fn workspace_trust(app: AppHandle, root: String) -> CmdResult<TrustState> {
     Ok(TrustState { trusted: extensions::trusted(&config_dir(&app)?, &root)?, extensions: extensions::project_has_extensions(Path::new(&root)) })
 }
@@ -1003,7 +963,6 @@ use backend::{mode, tileset_letter, GameInfo};
 
 /// Warcraft III installs in the usual places (Windows default folders; Steam, Lutris and Wine prefixes on
 /// Linux), newest build first. Reads only each one's .build.info.
-#[tauri::command]
 async fn game_find() -> CmdResult<Vec<gamefind::FoundGame>> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     Ok(gamefind::find(home.as_deref()))
@@ -1017,27 +976,23 @@ fn game_maps_folder(app: AppHandle, install: String) -> CmdResult<String> {
     Ok(dir.join("Maps").to_string_lossy().into_owned())
 }
 
-#[tauri::command]
 async fn game_info(state: State<'_, Game>, install: String) -> CmdResult<GameInfo> {
     Ok(backend::game_info(&*game_data(&state, &install)?))
 }
 
 /// Newline-separated full paths of every stored file (one string keeps the
 /// IPC payload small for ~90k entries).
-#[tauri::command]
 async fn game_list(state: State<'_, Game>, install: String) -> CmdResult<String> {
     Ok(backend::game_list(&*game_data(&state, &install)?))
 }
 
 /// Resolves a plain path (`Units\UnitData.slk`) to the stored full path.
-#[tauri::command]
 async fn game_resolve(state: State<'_, Game>, install: String, path: String, mode_name: String, tileset: Option<String>) -> CmdResult<Option<String>> {
     backend::game_resolve(&*game_data(&state, &install)?, &path, &mode_name, &tileset)
 }
 
 /// `game_resolve` for many paths in one call (the Problems checks look up thousands): the stored
 /// full path of each, or null, in the order given.
-#[tauri::command]
 async fn game_resolve_many(state: State<'_, Game>, install: String, paths: Vec<String>, mode_name: String, tileset: Option<String>) -> CmdResult<Vec<Option<String>>> {
     let g = game_data(&state, &install)?;
     let mode = mode(&mode_name)?;
@@ -1046,7 +1001,6 @@ async fn game_resolve_many(state: State<'_, Game>, install: String, paths: Vec<S
 }
 
 /// Reads a full path (`War3.w3mod:…`) as-is, or resolves a plain path.
-#[tauri::command]
 async fn game_read(state: State<'_, Game>, install: String, path: String, mode_name: String, tileset: Option<String>) -> CmdResult<tauri::ipc::Response> {
     let bytes = backend::game_read(&*game_data(&state, &install)?, &path, &mode_name, &tileset)?;
     Ok(tauri::ipc::Response::new(bytes))
@@ -1120,7 +1074,6 @@ fn audio_muted() -> bool {
 
 /// Opens a map in the World Editor and watches it. Every time the editor
 /// saves, `w3://map-saved` is emitted so the UI can sync the project.
-#[tauri::command]
 fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: String, root: String) -> CmdResult<()> {
     let hook = we_launch_hook(std::env::var_os("W3PROJ_WE_LAUNCH"), cfg!(debug_assertions));
     // The hook (test builds) starts its own program, not `exe`.
@@ -1168,7 +1121,6 @@ fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: 
 /// login when this app wasn't started by Battle.net.
 /// `args`: the Test Map options as flags (map-project/testmap.ts builds them from the settings); without them
 /// the defaults above. Only the World Editor's Test Map flags are let through.
-#[tauri::command]
 fn game_test_map(app: AppHandle, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
     let args = args.unwrap_or_else(|| ["-mapdiff", "1", "-testmapprofile", "WorldEdit", "-fixedseed", "1"].map(String::from).to_vec());
     check_test_map_args(&args)?;
@@ -1242,7 +1194,6 @@ fn check_test_map_args(args: &[String]) -> CmdResult<()> {
 
 /// Runs an external program (e.g. a script compiler a language extension uses, like the game's
 /// JassHelper) in `cwd` and waits for it to exit; no console window, output captured (backend::tools::run).
-#[tauri::command]
 async fn tool_run(app: AppHandle, exe: String, args: Vec<String>, cwd: String, guard: Option<toolrun::Guard>) -> CmdResult<toolrun::ToolResult> {
     // git (Source Control) by its name, found on PATH, only its subcommands (backend::tools::check_git_args); else only
     // the JassHelper the settings name.
@@ -1286,7 +1237,6 @@ struct GitStatus {
 
 /// The project's uncommitted changes (it may sit anywhere inside a repository); None when it
 /// isn't in one.
-#[tauri::command]
 async fn git_status(root: String) -> CmdResult<Option<GitStatus>> {
     tauri::async_runtime::spawn_blocking(move || {
         let Ok(prefix) = git(&root, &["rev-parse", "--show-prefix"]) else { return Ok(None) };
@@ -1339,7 +1289,6 @@ fn shown_text(bytes: Vec<u8>, lossless: bool) -> CmdResult<String> {
 
 /// A project file as committed in HEAD: its text, or None when HEAD doesn't have it. Fails for
 /// files that aren't UTF-8 text, unless `lossless` (see `shown_text`).
-#[tauri::command]
 async fn git_show(root: String, path: String, rev: Option<String>, lossless: Option<bool>) -> CmdResult<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let spec = git_spec(rev.as_deref(), &path)?;
@@ -1370,7 +1319,6 @@ fn git_spec(rev: Option<&str>, path: &str) -> CmdResult<String> {
 }
 
 /// Size of a file in HEAD (for binary files), or None.
-#[tauri::command]
 async fn git_size(root: String, path: String, rev: Option<String>) -> CmdResult<Option<u64>> {
     tauri::async_runtime::spawn_blocking(move || {
         let spec = git_spec(rev.as_deref(), &path)?;
@@ -1420,42 +1368,42 @@ pub fn run() {
             audio_muted,
             path_normalize,
             fs_stat,
-            fs_stat_hashed,
-            project_files,
-            project_files_partial,
-            project_folders,
+            scoped::fs_stat_hashed,
+            scoped::project_files,
+            scoped::project_files_partial,
+            scoped::project_folders,
             scoped::project_unpack,
             scoped::project_create,
             ui_show_cursor,
-            project_pack,
-            derived_sources,
-            derived_record,
-            script_state,
-            script_sources,
-            script_record,
-            script_set_mode,
-            terrain_split,
-            terrain_create,
-            terrain_convert_on_open,
-            terrain_merge_hook,
-            terrain_relayout,
-            terrain_relayout_undo,
-            terrain_relayout_preview,
-            terrain_split_preview,
-            terrain_id_layout,
-            terrain_check,
-            terrain_fix_ids,
-            terrain_fix_ranges,
-            terrain_whole,
-            triggers_read,
-            triggers_plan,
-            triggers_write,
-            triggers_check,
-            objects_check,
-            triggers_fix,
-            terrain_open_state,
-            terrain_reach_doodads,
-            terrain_set_open,
+            scoped::project_pack,
+            scoped::derived_sources,
+            scoped::derived_record,
+            scoped::script_state,
+            scoped::script_sources,
+            scoped::script_record,
+            scoped::script_set_mode,
+            scoped::terrain_split,
+            scoped::terrain_create,
+            scoped::terrain_convert_on_open,
+            scoped::terrain_merge_hook,
+            scoped::terrain_relayout,
+            scoped::terrain_relayout_undo,
+            scoped::terrain_relayout_preview,
+            scoped::terrain_split_preview,
+            scoped::terrain_id_layout,
+            scoped::terrain_check,
+            scoped::terrain_fix_ids,
+            scoped::terrain_fix_ranges,
+            scoped::terrain_whole,
+            scoped::triggers_read,
+            scoped::triggers_plan,
+            scoped::triggers_write,
+            scoped::triggers_check,
+            scoped::objects_check,
+            scoped::triggers_fix,
+            scoped::terrain_open_state,
+            scoped::terrain_reach_doodads,
+            scoped::terrain_set_open,
             objects_canonicalize,
             scoped::objects_export,
             scoped::objects_import,
@@ -1464,8 +1412,8 @@ pub fn run() {
             scoped::codec_canonicalize,
             scoped::codec_decode,
             scoped::codec_write,
-            formats_list,
-            format_customize,
+            scoped::formats_list,
+            scoped::format_customize,
             guide_remove,
             scoped::fs_read_text,
             scoped::fs_write_text,
@@ -1480,32 +1428,32 @@ pub fn run() {
             scoped::fs_list_tree,
             scoped::fs_read_bytes,
             fs_exists,
-            project_strays,
-            project_fix_stray,
-            reveal_in_explorer,
+            scoped::project_strays,
+            scoped::project_fix_stray,
+            scoped::reveal_in_explorer,
             app_paths,
-            extensions_scan,
+            scoped::extensions_scan,
             scoped::dialog_open,
             scoped::dialog_save,
-            workspace_trust,
+            scoped::workspace_trust,
             workspace_trust_set,
-            world_editor_open,
-            game_test_map,
-            tool_run,
-            git_status,
-            git_show,
-            git_size,
+            scoped::world_editor_open,
+            scoped::game_test_map,
+            scoped::tool_run,
+            scoped::git_status,
+            scoped::git_show,
+            scoped::git_size,
             tool_temp_dir,
             watched_maps,
-            watcher::project_watch,
+            scoped::project_watch,
             watcher::project_unwatch,
-            game_find,
+            scoped::game_find,
             scoped::game_maps_folder,
-            game_info,
-            game_list,
-            game_resolve,
-            game_resolve_many,
-            game_read,
+            scoped::game_info,
+            scoped::game_list,
+            scoped::game_resolve,
+            scoped::game_resolve_many,
+            scoped::game_read,
             game_fast_transfer,
             game_fast_transfer_served,
             mcp::mcp_serve,
