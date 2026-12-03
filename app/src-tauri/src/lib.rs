@@ -1531,9 +1531,10 @@ pub fn run() {
         .setup(|app| {
             let scope = app.state::<scope::Scope>();
             scope.allow_folder(&config_dir(app.handle())?);
-            let temp = std::env::temp_dir().join("w3proj-studio");
-            std::fs::create_dir_all(&temp)?;
-            scope.allow_folder(&temp);
+            // One that isn't safe to use (w3proj::studio_temp) isn't reached: a tool run then says why.
+            if let Ok(temp) = w3proj::studio_temp() {
+                scope.allow_folder(&temp);
+            }
             for extra in scope::extra_folders(std::env::var_os("W3PROJ_SCOPE_EXTRA"), cfg!(debug_assertions)) {
                 scope.allow_folder(&extra);
             }
