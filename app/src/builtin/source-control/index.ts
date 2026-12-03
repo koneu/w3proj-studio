@@ -5,7 +5,7 @@
 // backend (git_status, git_show, git_size; tool_run for init/add/commit).
 
 import { goToNextChunk, goToPreviousChunk, MergeView, getChunks } from "@codemirror/merge";
-import { addPage, addRemoteArgs, isMergeLine, mergeArgs, pushArgs, revertArgs, switchArgs,takeVersionArgs, BRANCH_FORMAT, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, noFilter, notFullyMerged, PAGE, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Branch, type Side, type Change, type Commit, type CommitFile } from "./git";
+import { addPage, addRemoteArgs, isMergeLine, mergeArgs, pushArgs, revertArgs, switchArgs,takeVersionArgs, BRANCH_FORMAT, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, noFilter, notFullyMerged, PAGE, readSize, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Branch, type Side, type Change, type Commit, type CommitFile } from "./git";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { OBJECTS_SERVICE, type ObjectsService } from "../../extensions/services";
 import { isFullPath } from "../../lib/paths";
@@ -46,6 +46,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   let moreLog = false, query = "", loadingMore = false, historyList: HTMLElement | null = null;
   /** Changes with each search and each full reading: a page that comes back after it is dropped. */
   let logGeneration = 0;
+  /** How many commits a Load more in flight will list: a refresh that overtakes it reads that many too, so the click isn't lost. */
+  let pagingTo = 0;
   let searchTimer: ReturnType<typeof setTimeout> | undefined, searchedIn: string | null | undefined;
   const item = w3.statusBar.add({ id: "w3.scm.status", text: "", command: "w3.scm.show", align: "left", priority: 50 });
   ctx.subscriptions.push(item);
@@ -68,30 +70,34 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     merging = (await quiet("rev-parse", "--verify", "-q", "MERGE_HEAD")).trim() !== "";
     // What's been paged in stays (up to the commits listed), and the search stays.
     const generation = ++logGeneration;
-    const size = Math.max(PAGE, log.length);
+    const size = readSize(log.length, pagingTo);
     const first = parseLog(await quiet(...logArgs(parseFilter(query), 0, size)));
     if (generation !== logGeneration) return;
     ({ commits: log, more: moreLog } = addPage([], first, size));
     loadingMore = false;
+    pagingTo = 0;
   };
 
   /** Reads the next page of the history (or, with `restart`, the first one of a new search). */
   const readHistory = async (restart: boolean) => {
     const generation = ++logGeneration;
+    if (restart) pagingTo = 0;
     const have = restart ? [] : log;
     const asked = query;
     let fetched: Commit[];
     try { fetched = parseLog(await git(...logArgs(parseFilter(asked), have.length, PAGE))); }
-    catch (e) { if (generation === logGeneration) { loadingMore = false; drawHistory(); } throw e; }
+    catch (e) { if (generation === logGeneration) { loadingMore = false; pagingTo = 0; drawHistory(); } throw e; }
     if (generation !== logGeneration) return;
     ({ commits: log, more: moreLog } = addPage(have, fetched, PAGE));
     if (restart) { openCommit = null; openFiles = []; }
     loadingMore = false;
+    pagingTo = 0;
     drawHistory();
   };
   const loadMore = () => {
     if (loadingMore || !moreLog) return Promise.resolve();
     loadingMore = true;
+    pagingTo = log.length + PAGE;
     drawHistory();
     return readHistory(false);
   };
@@ -110,7 +116,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         status = r ? await w3.backend.invoke<Status | null>("git_status", { root: r }) : undefined;
         error = "";
         if (status) await readRepository();
-        else { branches = []; remotes = []; counts = null; merging = false; log = []; moreLog = false; loadingMore = false; logGeneration++; }
+        else { branches = []; remotes = []; counts = null; merging = false; log = []; moreLog = false; loadingMore = false; pagingTo = 0; logGeneration++; }
         // Another project: its history starts without the last one's search.
         if (r !== searchedIn) { searchedIn = r; if (query) { query = ""; if (status) await readRepository(); } }
       } catch (e) {
