@@ -7,7 +7,8 @@
 // round, its centre at the corner (40, 34), the world point (1024, 256) (corner coordinates, x east, y north; the world is
 // (corner - 32) * 128): a corner has water when it lies at most R corners from the centre. In it, in world units: a
 // footman at (1024, 256), a tree LTlt at (1408, 256) (the Ruins Canopy Tree is `--tree NTtw`), a footman at (640, 256)
-// and a murloc (nmrl) at (1024, 640); on land beside the lake a footman at (-512, 256). The out folder is
+// and a murloc (nmrl) at (1024, 640); on land beside the lake a footman at (-512, 256). `--no-models` leaves them all
+// out (…-bare.w3x: the picture to subtract when measuring the models' rows). The out folder is
 // target/water-lake of the checkout by default.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -24,13 +25,19 @@ const option = (name) => {
   const [, value] = argv.splice(i, 2);
   return value;
 };
+const flag = (name) => {
+  const i = argv.indexOf(name);
+  if (i >= 0) argv.splice(i, 1);
+  return i >= 0;
+};
 const depth = option("--depth"), radius = option("--radius"), treeArg = option("--tree"), treeId = treeArg ?? "LTlt";
+const noModels = flag("--no-models");
 const inRange = (v, lo, hi) => v === undefined || (/^\d+$/.test(v) && +v >= lo && +v <= hi);
 const [cli, game, outArg] = argv.slice(0, 3).map((p) => (p ? resolve(p) : p));
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
-const usage = "usage: make-water-lake.mjs <w3proj cli> <game folder> [out folder] [--depth 1-400] [--radius 2-12] [--tree ID]";
+const usage = "usage: make-water-lake.mjs <w3proj cli> <game folder> [out folder] [--depth 1-400] [--radius 2-12] [--tree ID] [--no-models]";
 if (!game || !inRange(depth, 1, 400) || !inRange(radius, 2, 12) || !/^[A-Za-z0-9]{4}$/.test(treeId)) { console.error(usage); process.exit(2); }
-const outName = `water-lake-d${depth ?? 100}${radius ? `-r${radius}` : ""}${treeArg ?`-${treeId}` : ""}.w3x`;
+const outName = `water-lake-d${depth ?? 100}${radius ? `-r${radius}` : ""}${treeArg ?`-${treeId}` : ""}${noModels ? "-bare" : ""}.w3x`;
 const outDir = outArg || resolve(here, "..", "..", "..", "target", "water-lake");
 const run = (...args) => {
   const r = spawnSync(cli, args, { encoding: "utf8" });
@@ -70,14 +77,15 @@ try {
   const unitsFile = join(dir, "map", "war3mapUnits.doo.json");
   const units = JSON.parse(readFileSync(unitsFile, "utf8"));
   const template = units.units[0];
-  [["hfoo", 1024, 256], ["hfoo", 640, 256], ["nmrl", 1024, 640], ["hfoo", -512, 256]].forEach(([id, x, y], k) => units.units.push({
+  const placed = noModels ? [] : [["hfoo", 1024, 256], ["hfoo", 640, 256], ["nmrl", 1024, 640], ["hfoo", -512, 256]];
+  placed.forEach(([id, x, y], k) => units.units.push({
     ...template, id, skinId: id, position: [x, y, 0], player: 0, editorId: k + 1, trailer: [0, 0],
   }));
   writeFileSync(unitsFile, JSON.stringify(units, null, 2));
 
   const dooFile = join(dir, "map", "war3map.doo.json");
   const doo = JSON.parse(readFileSync(dooFile, "utf8"));
-  doo.doodads.push({
+  if (!noModels) doo.doodads.push({
     id: treeId, variation: 0, position: [1408, 256, 0], angle: 0, scale: [1, 1, 1], skinId: treeId, preFlags: 4294967295, flags: 2,
     life: 100, itemTable: -1, itemSets: [], editorId: 100, trailer: [0, 0, 0], extras: [],
   });

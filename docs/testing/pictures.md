@@ -139,7 +139,10 @@ with doodads, custom doodad types and units added by the release CLI, the editor
   (2) *Specials* (input `tests/fixtures/we-specs/make-specials-look.mjs`: plateau.w3x with 25 specials, flat-ground
   rows of YCd1-4, YCl2, YCc1-4, LCc0, LCc2, YCg1, YCp2, YCu2, YCr2 and caves and collapses on all four faces of the
   two-layer plateau; looks 0,-2560 / 0,-1792 / 0,1536 / 0,-128 at 2600): the editor draws every one, the city types
-  YCd/YCc too (on a Lordaeron Summer map). Same places and shapes as Studio's. Left: (a) on **flat ground** (corner
+  YCd/YCc too (on a Lordaeron Summer map). Same places and shapes as Studio's (through the editor's own eye, branch
+  recheck-we-eye, 2026-12-03, each picture less plateau.w3x's: the plateau look's specials within 2 px in HD, one top 5;
+  SD within 3 px but two tops 10 and 26 px where the special's tan top meets the plateau's tan and the mask splits; flat
+  row A within 3 px). Left: (a) on **flat ground** (corner
   cliff texture 15, the "none" of the w3e) the editor's cliff part is a flat quad with an unresolved texture, **white
   (255, 255, 255) in SD and blue (40, 66, 78) in HD**, tile-aligned at the footprint's edge; Studio's tile of the first cliff type is
   tan like the ground and shows nothing; (b) the dark inside of a cave or collapse is the editor's black all through
@@ -238,7 +241,9 @@ with doodads, custom doodad types and units added by the release CLI, the editor
 
 - **Map 16 again** (branch fix-we-water-map16, 2026-12-02; `16_Particles_Doodads.w3x`, slot 0, gpu, `we-drive
   --compare-ready --look X,Y,D[,270]` against `app-drive --compare-ready game --camera we:…`, 3 to 16 frames 300 to 600
-  ms apart). **HD**: Rising Water's plane is the same size in both and CrystalShield's base the same tan (the v900/v1000
+  ms apart; through the editor's own eye, branch recheck-we-eye, 2026-12-03, `--look 0,1600,3000` and SD also
+  `0,2400,3000`, less a copy without doodads: the solid doodads within 1 px, the Rising Water plane within 5 px as it
+  rises, only particles and sprays off by their animation). **HD**: Rising Water's plane is the same size in both and CrystalShield's base the same tan (the v900/v1000
   material fix); left: Rising Water and the Sun Well's water (blend, alpha 0.5 to 0.7, ORM roughness 33, the
   EnvironmentMap slot) bluer and more opaque in the editor, the Sun Well's inner WaterSpray cylinders (alpha 0.5) white
   in Studio and faint in the editor: (4) above, the HD environment light. **SD**: the Rising Water "smaller in the
