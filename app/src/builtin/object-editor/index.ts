@@ -19,6 +19,7 @@ import type { ObjectConflict } from "./merge";
 import { WtsSession, type WtsSnapshot } from "./wtssession";
 import { loadEditorTypes, type EditorType } from "./fields";
 import { KINDS, trigstrText } from "./shared";
+import { idUsedElsewhere } from "./idclash";
 import { projectWithFiles, readMapDocStrict } from "../../lib/formats/mapdoc";
 import { exportAllObjectData, exportObjects, importObjectData } from "./w3ofiles";
 import { convertVersion, describeConversion, mergeSkin } from "./w3o";
@@ -703,19 +704,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
 
         /** Where an id is in use in the other object types ("a custom item of this map"), or null. */
-        const usedElsewhere = async (id: string): Promise<string | null> => {
-          const ofCampaign = (await campaignIds()).get(id);
-          if (ofCampaign) return `a custom ${ofCampaign} of the campaign`;
-          for (const k of KINDS) {
-            if (k.ext === kind) continue;
-            const text = await w3.workspace.readText(`map/war3map.${k.ext}.json`).catch(() => null);
-            const other = text ? (JSON.parse(text) as ObjectFile) : null;
-            if (other?.custom.some((o) => o.id === id)) return `a custom ${k.singular} of this map`;
-            const okd = await loadKind(w3, k.ext).catch(() => null);
-            if (okd?.baseIds.includes(id)) return `a game ${k.singular} (${stripColors(okd.names.get(id) ?? id)})`;
-          }
-          return null;
-        };
+        const usedElsewhere = (id: string): Promise<string | null> =>
+          idUsedElsewhere(w3, kind, id, { campaignIds, docPath: (ext) => objectDocPath(w3, ext), loadKind });
         /** A chapter map's campaign's custom objects of every kind (id → its kind, singular), read once: a new object's
          *  id shouldn't be one of them, or it would replace the campaign's in this map. Rejects when they can't be read. */
         let campaignIdList: Promise<Map<string, string>> | null = null;

@@ -4963,6 +4963,33 @@ async function triggerValueLimits(page, found) {
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); }
 }
 
+/** A closed Trigger Editor lets go of the trigger kinds' change listeners: each one opened added one for its New menu
+ *  and kept it (and with it the closed view, its tree and undo history) for the rest of the session. Control: an open
+ *  editor listens. */
+async function triggerViewsFreed(page, found) {
+  const fail = (what) => found.push(`trigger views freed: ${what}`);
+  await heightKit(page, "TriggerViewsFreed");
+  const listening = `w3.services.get("w3.triggers").then((s) => s.listeners.size)`;
+  const toolbar = `!!document.querySelector(".editor-pane:not([hidden]) .trig-toolbar")`;
+  try {
+    await page.evaluate(`w3.editors.closeAll()`);
+    const before = await page.evaluate(listening);
+    for (let round = 0; round < 3; round++) {
+      await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+      await until("the Trigger Editor's toolbar", () => page.evaluate(toolbar), 60000);
+      const open = await page.evaluate(listening);
+      if (round === 0 && !(open > before)) return fail(`control: an open Trigger Editor adds no listener (${before}, open ${open})`);
+      await page.evaluate(`w3.editors.closeAll()`);
+      await until("the Trigger Editor closed", async () => !(await page.evaluate(toolbar)), 20000);
+    }
+    const after = await page.evaluate(listening);
+    if (after !== before) fail(`three Trigger Editors opened and closed left ${after - before} listeners behind (${before} before, ${after} after)`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The parameter dialog's Value tab warns about an object code that nothing in the game or the map has, and keeps it all
  *  the same on a second OK (a quick OK shows the warning first); a game unit and the map's own unit pass at once. */
 async function triggerCodeWarning(page, found) {
@@ -24158,6 +24185,7 @@ async function run() {
         triggersAndAi,
         triggerTree,
         triggerValueLimits,
+        triggerViewsFreed,
         truncatedChapter,
         turtleCliffSave,
         typedFieldSave,
@@ -24389,6 +24417,7 @@ const CHECKS = [
   [minimapPanelToggles, "minimap panel toggles"],
   [triggerCodeWarning, "trigger code warning"],
   [triggerValueLimits, "trigger value limits"],
+  [triggerViewsFreed, "trigger views freed"],
   [mapInfoUndoKept, "Map Properties undo"],
   [itemDrops, "item drops"],
   [campTint, "camp tint"],

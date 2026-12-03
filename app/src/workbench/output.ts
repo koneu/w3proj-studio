@@ -8,6 +8,8 @@ export class OutputPanel {
   private body = h("pre.panel-body");
   private channels = new Map<string, string[]>();
   private current = "";
+  /** How many lines the page shows of the current channel. */
+  private shown = 0;
 
   constructor() {
     this.select.addEventListener("change", () => this.showChannel(this.select.value));
@@ -47,20 +49,26 @@ export class OutputPanel {
     lines.push(`[${time}] ${line}`);
     if (lines.length > 5000) lines.splice(0, lines.length - 5000);
     if (name === this.current) {
-      this.body.append(`[${time}] ${line}\n`);
-      this.body.scrollTop = this.body.scrollHeight;
+      // The page keeps to the lines kept too: once 500 past them it shows the kept ones again (one text node).
+      if (++this.shown > 5500) this.showChannel(name);
+      else {
+        this.body.append(`[${time}] ${line}\n`);
+        this.body.scrollTop = this.body.scrollHeight;
+      }
     }
   }
 
   private clear(name: string) {
     this.channels.set(name, []);
-    if (name === this.current) this.body.textContent = "";
+    if (name === this.current) { this.body.textContent = ""; this.shown = 0; }
   }
 
   private showChannel(name: string) {
     this.current = name;
     this.select.value = name;
-    this.body.textContent = (this.channels.get(name) ?? []).join("\n") + "\n";
+    const lines = this.channels.get(name) ?? [];
+    this.shown = lines.length;
+    this.body.textContent = lines.join("\n") + "\n";
     this.body.scrollTop = this.body.scrollHeight;
   }
 }

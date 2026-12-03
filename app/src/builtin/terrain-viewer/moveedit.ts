@@ -14,11 +14,14 @@ export interface MoveDeps<E> {
 /** One undo step for moving or turning entries that are already where they now stand (`poseOf` gives the
  *  pose after). The rings follow them now, and after every undo and redo. */
 export function pushMoveEdit<E>(entries: E[], before: Pose[], after: Pose[], deps: MoveDeps<E>) {
-  const apply = (poses: Pose[]) => {
-    entries.forEach((e, i) => deps.setPlacement(e, [...poses[i].position], poses[i].angle, poses[i].flags));
-    deps.refreshRings();
-  };
-  deps.pushEdit({ undo: () => apply(before), redo: () => apply(after), terrain: false, objects: false });
+  deps.pushEdit({ undo: () => putBack(entries, before, deps), redo: () => putBack(entries, after, deps), terrain: false, objects: false });
+  deps.refreshRings();
+}
+
+/** Puts entries back to poses, the flags too (a fixed height a move or turn cleared on the way), and redraws the
+ *  rings: an undo or redo, and a turn toward the pointer given up (Esc). */
+export function putBack<E>(entries: E[], poses: Pose[], deps: Pick<MoveDeps<E>, "setPlacement" | "refreshRings">) {
+  entries.forEach((e, i) => deps.setPlacement(e, [...poses[i].position], poses[i].angle, poses[i].flags));
   deps.refreshRings();
 }
 

@@ -108,23 +108,33 @@ fn node_type(n: &tl::Node) -> u32 {
 }
 
 /// The map's script language: war3map.w3i's `scriptType` (its JSON, else the raw file read with the format definitions).
-fn language(project: &Path, formats: &[PathBuf]) -> Lang {
+/// Without war3map.w3i JASS (the World Editor's default); one that is there but can't be read is an error, not JASS:
+/// a Lua map's triggers would be shown, checked and saved as JASS.
+fn language(project: &Path, formats: &[PathBuf]) -> CmdResult<Lang> {
     let map_dir = project.join(w3proj::project::MAP_DIR);
+    let unknown = |name: &str, why: String| format!("map/{name} can't be read ({why}), so the map's script language isn't known");
     let mut files = BTreeMap::new();
-    if let Ok(b) = std::fs::read(map_dir.join("war3map.w3i.json")) {
-        files.insert("war3map.w3i.json".to_string(), b);
-        // The JSON needs no format definitions.
-        return tl::language(&files, &w3proj::Registry::empty());
+    match std::fs::read(map_dir.join("war3map.w3i.json")) {
+        Ok(b) => {
+            serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| unknown("war3map.w3i.json", e.to_string()))?;
+            files.insert("war3map.w3i.json".to_string(), b);
+            // The JSON needs no format definitions.
+            return Ok(tl::language(&files, &w3proj::Registry::empty()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unknown("war3map.w3i.json", e.to_string())),
     }
     match std::fs::read(map_dir.join("war3map.w3i")) {
         Ok(b) => {
-            files.insert("war3map.w3i".to_string(), b);
-            match w3proj::Registry::for_project(project, formats) {
-                Ok(r) => tl::language(&files, &r),
-                Err(_) => Lang::Jass,
+            let r = w3proj::Registry::for_project(project, formats).map_err(|e| unknown("war3map.w3i", e.to_string()))?;
+            if !r.for_archive_name("war3map.w3i").any(|c| c.decode("war3map.w3i", &b).is_ok()) {
+                return Err(unknown("war3map.w3i", "no format definition reads it".into()));
             }
+            files.insert("war3map.w3i".to_string(), b);
+            Ok(tl::language(&files, &r))
         }
-        Err(_) => Lang::Jass,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Lang::Jass),
+        Err(e) => Err(unknown("war3map.w3i", e.to_string())),
     }
 }
 
@@ -177,7 +187,7 @@ fn item_files(tree: &Tree) -> Vec<Option<String>> {
 pub fn read(root: &str, formats: &[PathBuf]) -> CmdResult<Option<Read>> {
     let project = Path::new(root);
     let Some((tree, warnings, _)) = tree_on_disk(project)? else { return Ok(None) };
-    in_memory(&tree, language(project, formats), warnings).map(Some)
+    in_memory(&tree, language(project, formats)?, warnings).map(Some)
 }
 
 /// The tree as the app holds it: ids given where the files have none or the same one twice.
@@ -258,7 +268,7 @@ fn in_memory(tree: &Tree, lang: Lang, warnings: Vec<String>) -> CmdResult<Read> 
 pub fn check(root: &str, formats: &[PathBuf]) -> CmdResult<Vec<w3proj::trigger_check::Issue>> {
     let project = Path::new(root);
     let files = disk(project)?;
-    Ok(w3proj::trigger_check::check(&files, Some(language(project, formats))))
+    Ok(w3proj::trigger_check::check(&files, Some(language(project, formats)?)))
 }
 
 /// What Check Trigger Tree's fixes change (`triggers_fix`): `{ write: [{ path, text }], delete: [path] }` (project
@@ -270,7 +280,7 @@ pub fn fix(root: &str, formats: &[PathBuf], fixes: &[String]) -> CmdResult<serde
         .map(|f| w3proj::trigger_check::Fix::parse(f).ok_or_else(|| format!("no fix {f:?} (renumber, order, collapse)")))
         .collect::<CmdResult<Vec<_>>>()?;
     let files = disk(project)?;
-    let changes = w3proj::trigger_check::fix(&files, language(project, formats), &wanted).map_err(err)?;
+    let changes = w3proj::trigger_check::fix(&files, language(project, formats)?, &wanted).map_err(err)?;
     let mut write = Vec::new();
     let mut delete = Vec::new();
     for (path, bytes) in changes {
@@ -388,7 +398,7 @@ pub fn plan(root: &str, formats: &[PathBuf], save: &Save, create: bool) -> CmdRe
         Some((t, _, files)) => (Some(t), files.clone()),
         None => (None, BTreeMap::new()),
     };
-    let lang = language(project, formats);
+    let lang = language(project, formats).map_err(|e| format!("The triggers weren't saved: {e}."))?;
     let tree = saved_tree(save, old)?;
     tl::check_language(&tree, lang).map_err(err)?;
     let new = tl::to_files(&tree, lang, old).map_err(err)?;
@@ -820,5 +830,31 @@ mod tests {
         std::fs::write(p.path().join("map/triggers/Systems/_category.json"), "{not json").unwrap();
         let e = write(&root, &[], &save_of(&r), false).unwrap_err();
         assert!(e.contains("can't be read") && e.contains("_category.json"), "{e}");
+    }
+
+    /// The script language: none without war3map.w3i (JASS, the World Editor's default), the file's when it reads,
+    /// and an error when it is there but can't be read (never JASS for what may be a Lua map).
+    #[test]
+    fn absent_and_unreadable_info_files() {
+        let p = project();
+        let root = p.path().to_string_lossy().to_string();
+        let r = read(&root, &[]).unwrap().unwrap();
+        assert_eq!(r.language, "jass");
+        let info = p.path().join("map/war3map.w3i.json");
+        std::fs::write(&info, r#"{"scriptType":1}"#).unwrap();
+        assert_eq!(read(&root, &[]).unwrap().unwrap().language, "lua");
+        std::fs::write(&info, "{not json").unwrap();
+        let e = read(&root, &[]).unwrap_err();
+        assert!(e.contains("war3map.w3i.json"), "{e}");
+        assert!(check(&root, &[]).unwrap_err().contains("war3map.w3i.json"));
+        assert!(fix(&root, &[], &["order".into()]).unwrap_err().contains("war3map.w3i.json"));
+        let before = tl::read_disk(&p.path().join("map")).unwrap();
+        let e = write(&root, &[], &save_of(&r), false).unwrap_err();
+        assert!(e.contains("weren't saved") && e.contains("war3map.w3i.json"), "{e}");
+        assert_eq!(tl::read_disk(&p.path().join("map")).unwrap(), before, "nothing written");
+        // A raw war3map.w3i the format definitions can't read is an error too.
+        std::fs::remove_file(&info).unwrap();
+        std::fs::write(p.path().join("map/war3map.w3i"), b"\x01\x02").unwrap();
+        assert!(read(&root, &[]).unwrap_err().contains("war3map.w3i"));
     }
 }

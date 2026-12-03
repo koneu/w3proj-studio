@@ -200,6 +200,9 @@ export class ExtensionHost {
         e.error = err instanceof Error ? err.message : String(err);
         this.log(`failed to activate ${e.manifest.id}: ${err}`);
         console.error(err);
+        // What it registered before it failed goes, as when it is disabled: no half-started extension's commands.
+        const left = e.scope?.close(e.ctx?.subscriptions ?? []) ?? [];
+        if (left.length) this.log(`undoing ${e.manifest.id}'s registrations: ${left.join("; ")}`);
       }
     })();
     return e.activating;
