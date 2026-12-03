@@ -12,8 +12,7 @@ import { SOUND_INFO } from "../../lib/script/jass";
 import { h } from "../../workbench/dom";
 import { findListed, folderTree, foldersOf, inFolder, labelFiles, mapSoundTables, pickVariation, storedSound, type Folder } from "./browse";
 import { readImported } from "../../lib/imports";
-import { newAudio } from "../../lib/audio/mute";
-import { PreviewPlayer } from "../../lib/audio/preview";
+import { audioType, PreviewPlayer, soundFromBytes } from "../../lib/audio/preview";
 
 const MAX_ROWS = 300;
 export type FileKind = "model" | "image";
@@ -29,19 +28,14 @@ interface FileEntry { path: string; imported: boolean; label?: string }
 
 /** The game's files as data writes them ("Units\Human\…"): no storage or art-set prefix, one
  *  entry per path (any case). Read once. */
-let gameFiles: Promise<string[]> | null = null;
-function loadGameFiles(w3: W3Api): Promise<string[]> {
-  gameFiles ??= w3.game.list().then((list) => {
-    const seen = new Map<string, string>();
-    for (const full of list) {
-      const plain = full.slice(full.lastIndexOf(":") + 1).replace(/\//g, "\\");
-      if (!seen.has(plain.toLowerCase())) seen.set(plain.toLowerCase(), plain);
-    }
-    return [...seen.values()].sort((a, b) => a.localeCompare(b));
-  });
-  gameFiles.catch(() => { gameFiles = null; });
-  return gameFiles;
-}
+const loadGameFiles = keptUntilGameReload((w3: W3Api): Promise<string[]> => w3.game.list().then((list) => {
+  const seen = new Map<string, string>();
+  for (const full of list) {
+    const plain = full.slice(full.lastIndexOf(":") + 1).replace(/\//g, "\\");
+    if (!seen.has(plain.toLowerCase())) seen.set(plain.toLowerCase(), plain);
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}));
 
 /** Files of a kind: the map's imports first, then the game's, named the way object data names
  *  them (models .mdl, the game's .dds images .blp; the game resolves both to what it stores). */
@@ -132,10 +126,7 @@ export function soundPlayer(w3: W3Api, random: () => number = Math.random, make?
       path = stored;
       bytes = await w3.game.read(stored, { shared: true });
     }
-    const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-    const type = ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac";
-    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
-    return { audio: newAudio(url, make), url };
+    return soundFromBytes(bytes, audioType(path), make);
   };
   return { play, stop };
 }

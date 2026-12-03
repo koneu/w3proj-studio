@@ -22,6 +22,7 @@ import { readWts, StringTable, writeWts, WtsCutError, wtsCuts } from "../../lib/
 import { h } from "../../workbench/dom";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
 import { parseIni } from "../../lib/formats/text";
+import { forgetWithGameFiles } from "../../lib/modecache";
 import { imagePresetOf, parseImagePresets, parsePresets, presetOptions, type ImagePreset, type Preset } from "./presets";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { describeCampaign, setCampaignInfo, type ToolCampaign } from "./tools";
@@ -61,6 +62,7 @@ interface CampaignInfo {
 /** The game's campaign screen and ambient sound presets (UI/WorldEditData.txt); empty lists when the game has none. */
 interface PresetLists { screens: Preset[]; sounds: Preset[]; images: ImagePreset[] }
 let presetLists: Promise<PresetLists> | null = null;
+forgetWithGameFiles(() => { presetLists = null; });
 function loadPresets(w3: W3Api): Promise<PresetLists> {
   presetLists ??= (async () => {
     const we = new Map<string, string>();

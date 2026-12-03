@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { MINI_BLIZZARD_J, MINI_COMMON_J } from "../jass/mini-game.fixture";
 import { checkLua } from "./check";
 import { gameLuaApi, mapLuaNames } from "./env";
+import { forgetGameTables } from "../modecache";
 
 const FILES: Record<string, string> = {
   "Scripts\\common.j": MINI_COMMON_J,
@@ -21,6 +22,18 @@ test("the game's Lua API: null while the game's scripts can't be read, then read
   const after = reads;
   assert.equal(await gameLuaApi(read), api, "read once");
   assert.equal(reads, after);
+});
+
+test("the game's Lua API is read again once the game folder changes (forgetGameTables)", async () => {
+  let reads = 0;
+  const read = async (p: string) => { reads++; return FILES[p]; };
+  const api = await gameLuaApi(read);
+  const before = reads;
+  assert.equal(await gameLuaApi(read), api, "control: kept while the folder stays");
+  assert.equal(reads, before);
+  forgetGameTables();
+  assert.notEqual(await gameLuaApi(read), api, "read again from the new folder");
+  assert.ok(reads > before);
 });
 
 test("a text in a map: the API and the map's scripts' globals; a script with dynamic globals: not judged", async () => {

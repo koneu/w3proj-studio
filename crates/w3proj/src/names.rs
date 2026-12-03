@@ -133,28 +133,44 @@ pub fn parse_listfile(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// An import list's entries as stored, read by `imp_walk`.
+pub(crate) struct ImpList<'a> {
+    /// The count the list states.
+    pub count: u32,
+    /// Flags and path bytes (without the zero) of each entry up to the first that runs past the end.
+    pub entries: Vec<(u8, &'a [u8])>,
+    /// Every stated entry was read and they end exactly where the bytes do.
+    pub whole: bool,
+}
+
+/// The one reading of an import list (`war3map.imp` / `war3campaign.imp`: u32 version, u32 count,
+/// {u8 flags, cstring path}[count]); None when it is too short for the count. Each caller decides what a cut-off or
+/// non-UTF-8 list means for it. A stated count larger than the bytes can hold reserves nothing.
+pub(crate) fn imp_walk(bytes: &[u8]) -> Option<ImpList<'_>> {
+    let count = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+    let mut entries = Vec::new();
+    let mut p = 8;
+    for _ in 0..count {
+        let Some(&flags) = bytes.get(p) else { break };
+        let Some(n) = bytes.get(p + 1..).and_then(|rest| rest.iter().position(|&b| b == 0)) else {
+            break;
+        };
+        entries.push((flags, &bytes[p + 1..p + 1 + n]));
+        p += n + 2;
+    }
+    let whole = entries.len() as u64 == u64::from(count) && p == bytes.len();
+    Some(ImpList { count, entries, whole })
+}
+
 /// `war3map.imp` / `war3campaign.imp`: u32 version, u32 count, {u8 flag, cstring path}[count].
 pub fn parse_imp(bytes: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
-    if bytes.len() < 8 {
-        return out;
-    }
-    let count = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-    let mut p = 8;
-    for _ in 0..count {
-        if p >= bytes.len() {
-            break;
-        }
-        p += 1; // flag
-        let Some(n) = bytes[p..].iter().position(|&b| b == 0) else {
-            break;
-        };
+    for (_, path) in imp_walk(bytes).map(|l| l.entries).unwrap_or_default() {
         // In its bytes, like (listfile)'s names (`parse_listfile`).
-        let s = mpq::name::decode_name(&bytes[p..p + n]);
+        let s = mpq::name::decode_name(path);
         out.push(format!("war3mapImported\\{s}"));
         out.push(format!("war3campImported\\{s}"));
         out.push(s);
-        p += n + 1;
     }
     out
 }
@@ -255,5 +271,48 @@ fn scan_token(s: &str, out: &mut BTreeSet<String>) {
             }
             out.insert(f);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An import list of `entries` (flags, path bytes), stating `count`.
+    fn imp(count: u32, entries: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut b = 1u32.to_le_bytes().to_vec();
+        b.extend(count.to_le_bytes());
+        for (f, p) in entries {
+            b.push(*f);
+            b.extend_from_slice(p);
+            b.push(0);
+        }
+        b
+    }
+
+    #[test]
+    fn imp_walk_reads_entries_and_says_whether_the_list_is_whole() {
+        let b = imp(2, &[(5, b"a.mdx"), (21, b"b.blp")]);
+        let l = imp_walk(&b).unwrap();
+        assert_eq!((l.count, l.whole), (2, true));
+        assert_eq!(l.entries, vec![(5, &b"a.mdx"[..]), (21, &b"b.blp"[..])]);
+        // Cut inside the second path, a byte left over, more stated than held: the entries before, not whole.
+        let cut = imp_walk(&b[..b.len() - 2]).unwrap();
+        assert_eq!((cut.entries.len(), cut.whole), (1, false));
+        let mut extra = b.clone();
+        extra.push(7);
+        assert_eq!(imp_walk(&extra).map(|l| (l.entries.len(), l.whole)), Some((2, false)));
+        let claims = imp(u32::MAX, &[(5, b"a.mdx")]);
+        assert_eq!(imp_walk(&claims).map(|l| (l.entries.len(), l.whole)), Some((1, false)));
+        assert!(imp_walk(&b[..7]).is_none(), "no count");
+        assert_eq!(imp_walk(&imp(0, &[])).map(|l| l.whole), Some(true));
+    }
+
+    #[test]
+    fn parse_imp_names_each_entry_in_both_import_folders_and_as_listed() {
+        let b = imp(2, &[(5, b"x.mdx"), (13, b"Sub/y.blp")]);
+        assert_eq!(parse_imp(&b), ["war3mapImported\\x.mdx", "war3campImported\\x.mdx", "x.mdx", "war3mapImported\\Sub/y.blp", "war3campImported\\Sub/y.blp", "Sub/y.blp"]);
+        assert_eq!(parse_imp(&b[..b.len() - 3]).len(), 3, "a cut-off list: the entries before the cut");
+        assert!(parse_imp(&[1, 0]).is_empty());
     }
 }

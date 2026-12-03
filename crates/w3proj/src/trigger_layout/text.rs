@@ -102,11 +102,6 @@ pub(crate) fn defines_init_trig(text: &str, name: &str) -> bool {
 
 // ---------------------------------------------------------------- slugs
 
-pub(super) const RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
-    "LPT7", "LPT8", "LPT9",
-];
-
 /// A display name as a file or folder name's stem, the same on every system: characters Windows or Linux refuse,
 /// spaces, a leading `$` (order.txt's variable mark) or `.` (a hidden file) and trailing dots become `_`; a name with
 /// no letter or digit gets `fixed` (comment, folder, trigger, script); a Windows device name (with any extension:
@@ -135,9 +130,9 @@ pub fn slug(name: &str, fixed: &str) -> String {
         s.extend(std::iter::repeat_n('_', dots));
     };
     cut(&mut s);
-    let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if RESERVED.contains(&base.as_str()) {
-        s.insert(base.len(), '_');
+    let base = s.split('.').next().unwrap_or("").len();
+    if crate::paths::is_device_name(&s[..base]) {
+        s.insert(base, '_');
         cut(&mut s);
     }
     s

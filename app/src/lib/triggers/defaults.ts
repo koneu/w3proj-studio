@@ -13,6 +13,7 @@
 // ("Untitled"), leaves the category collapsed and writes the comment below.
 
 import type { TriggerData } from "./triggerdata";
+import { ByteWriter } from "../binary";
 import { parseWct, parseWtg, type CustomTextFile, type Item, type TriggerFile } from "./wtg";
 
 /** The melee actions of the default trigger, in order. */
@@ -26,17 +27,9 @@ const MARKER = 0x80000004;
 /** The custom script comment a new map gets (the same text in every game language). */
 const WCT_COMMENT = "Enter map-specific custom script code below.  This text will be included in the map script after variables are declared and before any trigger code except Custom Script Item. Custom Script Item will merge into map script after globals variables declaration with the list order in trigger view.";
 
-class Writer {
-  private bytes: number[] = [];
-  u32(v: number) { this.bytes.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff); return this; }
-  raw(s: string) { this.bytes.push(...new TextEncoder().encode(s)); return this; }
-  str(s: string) { this.raw(s).bytes.push(0); return this; }
-  done() { return new Uint8Array(this.bytes); }
-}
-
 /** `root`: the trigger tree's root, named after the map file. */
 export function defaultWtg(root = "Untitled"): Uint8Array {
-  const w = new Writer().raw("WTG!").u32(MARKER).u32(7);
+  const w = new ByteWriter("the trigger file").raw("WTG!").u32(MARKER).u32(7);
   // Items per type: the map itself, one category, one trigger.
   for (const count of [1, 0, 1, 1, 0, 0, 0, 0]) w.u32(count).u32(0);
   w.u32(2).u32(0).u32(3);
@@ -57,7 +50,7 @@ export function defaultWtg(root = "Untitled"): Uint8Array {
 }
 
 export function defaultWct(): Uint8Array {
-  return new Writer().u32(MARKER).u32(1).str(WCT_COMMENT).u32(0).u32(0).done();
+  return new ByteWriter("the trigger file").u32(MARKER).u32(1).str(WCT_COMMENT).u32(0).u32(0).done();
 }
 
 /** The default trigger file as the app holds it (written into map/triggers/ by a new map). Its functions take no

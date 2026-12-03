@@ -419,7 +419,13 @@ export function rampLift(t: Terrain, x: number, y: number): number {
  *  A cliff's layers (128 per step) are left out of a difference, since the ground beside a cliff is flat. A ramp
  *  really climbs from one layer to the next, so the full height (ramp lift included) is used when a ramp corner is
  *  involved, its layer is at most one off the other corner's, and the ramp runs along that axis (a ramp corner
- *  with a ramp neighbour in that direction); that leaves a ramp's sides and a cliff beside it flat. */
+ *  with a ramp neighbour in that direction); that leaves a ramp's sides and a cliff beside it flat.
+ *  At a ramp corner itself the World Editor's difference is wider, on both axes: it reaches two corners out on a side
+ *  whose opposite neighbour is a ramp corner (one where that is not so, or where a cliff lies between the first and
+ *  the second corner out), and is taken over 256 whatever the span: a ramp's middle corner from x-2 to x+2, its ends
+ *  over three tiles (make-ramp-normals.mjs's ramps, rms 0.028 over 126 corners against 0.051; Mount Hyjal's ramps in HD
+ *  and SD, we-drive straight-down looks, branch fix-hd-slopes-hyjal: mean difference of lit over unlit at the ramps'
+ *  corners 0.095 / 0.072 before, 0.065 / 0.057 after, the middle columns within 0.1 but for the rows at the ramps' ends). */
 export function cornerNormal(t: Terrain, x: number, y: number): [number, number, number] {
   const corner = (cx: number, cy: number): Corner | undefined =>
     cx >= 0 && cy >= 0 && cx < t.width && cy < t.height ? t.corners[cy * t.width + cx] : undefined;
@@ -442,6 +448,19 @@ export function cornerNormal(t: Terrain, x: number, y: number): [number, number,
       }
       return 0;
     };
+    if (ramp && corner(x, y)!.ramp) {
+      // A ramp corner (along the climb and across it): the drawn heights (ramp lift included) two corners out on a
+      // side whose opposite neighbour is a ramp corner (unless a cliff lies between the one and the two), over 256.
+      const drawn = (s: number) => {
+        const cx = clamp(x + ax * s, t.width - 1), cy = clamp(y + ay * s, t.height - 1);
+        return t.corners[cy * t.width + cx].height + rampLift(t, cx, cy);
+      };
+      const reach = (s: number) => {
+        const one = corner(x + ax * s, y + ay * s), two = corner(x + ax * 2 * s, y + ay * 2 * s);
+        return corner(x - ax * s, y - ay * s)?.ramp && one && two && one.layer === two.layer ? 2 : 1;
+      };
+      return (drawn(reach(1)) - drawn(-reach(-1))) / 256;
+    }
     const dh = ramp
       ? a.height + lift(a, px, py) - (b.height + lift(b, mx, my))
       : groundHeight(a) - groundHeight(b);
