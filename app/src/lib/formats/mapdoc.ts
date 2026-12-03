@@ -138,6 +138,12 @@ export function requireProject(w3: W3Api) {
   return project;
 }
 
+/** Which opening of which project `project` is (ProjectInfo.open with its folder), null for none: an AI edit started
+ *  in one writes nothing once another is open (mcp-server/edits.ts EditIO.opening), the same folder opened again too. */
+export function projectOpening(project: { root: string; open?: number } | null | undefined): string | null {
+  return project ? `${project.open ?? ""}\n${project.root}` : null;
+}
+
 /** For code that decides by files() whether a file is there (to create it, start it empty, or refuse): the open
  *  project once its whole file list is read. Right after an open the list may not be yet, and a file not listed yet
  *  isn't an absent one. Throws when none is open, the list can't be read, or another project was opened meanwhile

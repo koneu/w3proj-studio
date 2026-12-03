@@ -12,7 +12,7 @@ import { findPathRefs, findPathRefsOf, updatePathRefs } from "./references";
 import { soundSiblings } from "./siblings";
 import { clickSelection } from "../../lib/selection";
 import { BusyQueue } from "../../lib/busyqueue";
-import { projectWithFiles } from "../../lib/formats/mapdoc";
+import { projectOpening, projectWithFiles } from "../../lib/formats/mapdoc";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { FILTERS, nextSort, passes, sortRows, totals, typeOptions, type FilterValues, type RowFacts, type Sort, type SortKey } from "./view";
 import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, CUSTOM_PATH_FLAGS, entryCandidates, hasModeVersions, IMPORT_FOLDER, importPath, importRows, importTreePath, isMapFile, isJunkFile, kindOf, modeMove, newEntryFlags, pathForUse, projectPath, rowEntries, rowMoves, samePath, sidePathOf, SIDES, takenWithVersions, unlistedFiles, type ImportEntry, type ImportRow, type Side, type UseIn } from "../../lib/imports";
@@ -88,11 +88,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.mcp.registerTool("import_file", async ({ source, path }) => {
       if (typeof source !== "string" || !source.trim()) throw new Error("source must be the file's full path on this computer.");
       const from = source.trim();
+      // The import is of the project open now: once another is open (a switch, or this folder opened again), nothing
+      // more is copied, listed or deleted, since the workspace's paths are the open project's.
+      const startedIn = projectOpening(w3.workspace.project());
+      const switched = () => projectOpening(w3.workspace.project()) !== startedIn;
       if (!(await w3.backend.invoke<boolean>("fs_exists", { path: from }).catch(() => false))) throw new Error(`There's no file ${from} on this computer.`);
       // Any file of this computer can be named: the user says yes to this one first (it would be packed into the map,
       // and read_file reads it back), unless they turned the question off.
       if (w3.settings.get<boolean>("mcp.confirmImport", true) !== false) {
-        const project = w3.workspace.project()?.root;
         const asked = Date.now();
         const agreed = await w3.window.confirm(`AI request: copy ${from} from this computer into the map${typeof path === "string" && path.trim() ? ` as ${path.trim()}` : ""}? It is packed into the map, and AI tools can read it there.`, "Import", IMPORT_CONFIRM_TIME);
         if (!agreed) {
@@ -100,34 +103,41 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           throw new Error("The user said no in Studio, so nothing was imported. Ask them what they'd like instead.");
         }
         // The yes was for the project open when it was asked.
-        if (w3.workspace.project()?.root !== project) throw new Error("Not imported: the open project changed while the user was asked.");
+        if (switched()) throw new Error("Not imported: the open project changed while the user was asked.");
       }
       const { files, name, folder, doc } = await importFacts();
       const target = importTarget(doc, files, from, path, folder);
       // Asked before anything is copied: the list's edit below is refused while an editor has unsaved changes.
       const unsaved = w3.editors.unsavedPaths();
       if (unsaved.length) throw new Error(`Not imported: ${unsaved.join(", ")} ${unsaved.length === 1 ? "has" : "have"} unsaved changes in the editor. Ask the user to save or discard them first.`);
+      if (switched()) throw new Error("Not imported: another project was opened meanwhile.");
       // Copied in the backend: an import can be far larger than the webview can hold.
       const { copied, error } = await w3.window.withProgress(`Importing ${target.archive}`, () => w3.workspace.copyMany([[from, target.file]]));
       if (!copied) throw new Error(`Not imported: ${error ?? "the file couldn't be copied"}`);
+      // The copy went into the project the import started in; its list there isn't the open one's.
+      if (switched()) throw new Error(`Not imported: another project was opened while the file was copied. ${target.file} was copied into the project the import started in, but isn't on its import list.`);
       try {
-        await editMapDoc<ToolImportsDoc>(w3, name, `Import ${target.archive}`, (list) => { list.files ??= []; addImport(list, target.archive); }, emptyImports);
+        await editMapDoc<ToolImportsDoc>(w3, name, `Import ${target.archive}`, (list) => { list.files ??= []; addImport(list, target.archive); }, emptyImports, startedIn);
       } catch (e) {
-        // The file without its entry would be packed into the map all the same.
-        await w3.workspace.delete(target.file).catch(() => {});
+        // The file without its entry would be packed into the map all the same; once another project is open, the
+        // path is that one's.
+        if (!switched()) await w3.workspace.delete(target.file).catch(() => {});
         throw e;
       }
       return { imported: target.archive, file: target.file, note: "undo_last_edit takes the entry off the list again, not the file out of the map folder: remove_import with deleteFile does both." };
     }),
     w3.mcp.registerTool("remove_import", async ({ path, deleteFile }) => {
       if (deleteFile !== undefined && typeof deleteFile !== "boolean") throw new Error("deleteFile must be true or false.");
+      const startedIn = projectOpening(w3.workspace.project());
       const { files, name, folder } = await importFacts();
       let gone: ReturnType<typeof removeImport> | null = null;
-      await editMapDoc<ToolImportsDoc>(w3, name, `Remove import ${String(path)}`, (list) => { gone = removeImport(list, files, path, folder); });
+      await editMapDoc<ToolImportsDoc>(w3, name, `Remove import ${String(path)}`, (list) => { gone = removeImport(list, files, path, folder); }, undefined, startedIn);
       const r = gone as ReturnType<typeof removeImport> | null;
       if (!r) throw new Error("Nothing was changed.");
       if (!r.file) return `Removed ${r.entry.path} from the import list. Its file wasn't in the project.`;
       if (deleteFile !== true) return `Removed ${r.entry.path} from the import list. Its file ${r.file} stays in the map folder, so it is still packed into the map and used by the game: deleteFile: true deletes it too.`;
+      // The path is the open project's: one opened meanwhile keeps its file.
+      if (projectOpening(w3.workspace.project()) !== startedIn) throw new Error(`Removed ${r.entry.path} from the import list, but another project was opened meanwhile, so ${r.file} wasn't deleted.`);
       await w3.workspace.delete(r.file);
       return `Removed ${r.entry.path} from the import list and deleted ${r.file}. undo_last_edit puts the entry back, not the file.`;
     }),

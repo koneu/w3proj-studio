@@ -6,10 +6,13 @@
 export interface McpEditsService {
   /** `change` reads what it needs through `read` and gives the new texts of the files (null: the file goes). Nothing
    *  else runs between the reads and the write. Resolves false if that changed nothing.
-   *  `follow` runs after the edit and after its undo, for files derived from these. */
-  edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>): Promise<boolean>;
+   *  `follow` runs after the edit and after its undo, for files derived from these.
+   *  The edit belongs to one opening of a project: `startedIn` (lib/formats/mapdoc.ts projectOpening, taken where the
+   *  tool started its work), by default the one open at the call. Once another is open it reads and writes nothing
+   *  more and rejects. */
+  edit(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>, startedIn?: string | null): Promise<boolean>;
   /** Like `edit`, resolving with the edit's id (null: nothing changed), for `undoEdit`. */
-  editRecord?(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>): Promise<number | null>;
+  editRecord?(title: string, change: (read: (path: string) => Promise<string | null>) => Promise<{ path: string; text: string | null }[]>, follow?: (undoing: boolean) => Promise<void>, startedIn?: string | null): Promise<number | null>;
   /** The newest edit's id (the one an undo takes back), null for none. */
   newest?(): number | null;
   /** Takes back edit `id` while it is the newest; its title, or null (nothing undone) when another edit is the newest. */

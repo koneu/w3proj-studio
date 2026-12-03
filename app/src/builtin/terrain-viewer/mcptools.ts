@@ -29,7 +29,7 @@ import { placedText, splitOwners } from "../../lib/terrain/owner";
 import { savedUnitsLayout } from "../../lib/terrain/tftflag";
 import { doodadLightsOf, settlePlacedEdit, startsAddedText, startsNotOpenText, storedFlags, type ModelOf, type SaveRulesIo } from "./placedsave";
 import { meleeFiles, savedMelee, startSurroundings } from "../../lib/terrain/meleesave";
-import { jsonPathOf, mapStrings, readMapDoc, readMapDocStrict, requireProject, terrainFacts } from "../../lib/formats/mapdoc";
+import { jsonPathOf, mapStrings, projectOpening, readMapDoc, readMapDocStrict, requireProject, terrainFacts } from "../../lib/formats/mapdoc";
 import { beyondPlayable, inArea, isBackdrop, isKeptClear, playableArea, readArea, type Area, type KeepClear } from "../../lib/terrain/area";
 import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, nearestObject, type Grid } from "./pathcheck";
 import { CAMP_SIGHT, campsOf } from "./meleecheck";
@@ -153,7 +153,9 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
    *  one again when Studio can tell the editor's save would make it one. The map
    *  script's run after the save would do it too, but a moment later and lost when the project closes first. */
   const editPlaced = async (title: string, key: "doodads" | "units", change: (f: PlacedFile) => void | Promise<void>) => {
-    const { root } = requireProject(w3);
+    const project = requireProject(w3), { root } = project;
+    // What's worked out from here on is this project's: the edit writes nothing once another is open.
+    const startedIn = projectOpening(project);
     // Every object tool comes through here (remove_objects without liveEditor too).
     refuseLostView(projectTerrain(w3));
     // A project whose map info can't be read is read-only, as its terrain editor (infoLockText).
@@ -219,13 +221,15 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       // Doodads that can't be read: no rebuild, as it couldn't tell the shadows' change.
       const doodads = await loadPlacedFile(w3, "war3map.doo", "doodads").then((f) => f?.list ?? [], () => null);
       if (doodads) rebuildSoon(() => ({ doodads }));
-    });
+    }, startedIn);
   };
 
   /** One edit of the ground, as the terrain editor would make it: objects follow, derived files
    *  are rebuilt. `change` works on the terrain as it's saved, and gives the corners it changed. */
   const editGround = async (title: string, change: (t: Terrain) => number[], cliffs = false) => {
-    const { root } = requireProject(w3);
+    const project = requireProject(w3), { root } = project;
+    // The live editor and the ground lists below are this project's: the edit writes nothing once another is open.
+    const startedIn = projectOpening(project);
     const path = projectTerrain(w3);
     if (!path) throw new Error("This project has no war3map.w3e.");
     if (!isTerrainText(path)) throw new Error("This project keeps its terrain raw, so it can't be edited here.");
@@ -286,7 +290,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     }, async (undoing) => {
       const from = undoing ? states.after : states.before;
       if (from) rebuildSoon(() => from);
-    });
+    }, startedIn);
     // Pathing, shadows and the minimap follow a moment after the last edit.
     return { changed, corners, objectsMoved: moved, ...(specialsRemoved ? { specialsRemoved } : {}) };
   };

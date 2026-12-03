@@ -12,6 +12,7 @@ import { GUIDES, guideTemplate, hasRules, isTopic, layoutIdea, ownTopics, parseO
 import { isTerrainText, w3eFromText } from "../../lib/terrain/w3etext";
 import { readTextFile, writeTextFile, wtsStrayLines } from "../../lib/formats/wts";
 import { joinPath } from "../../lib/paths";
+import { projectOpening } from "../../lib/formats/mapdoc";
 import { checkpointIfOn } from "../../lib/checkpoint";
 import { resizeHistory } from "../../lib/terrain/resizeundo";
 import { isWaiPath, waiFromText, waiToText } from "../../lib/ai/waitext";
@@ -74,6 +75,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // A map resize (or its undo) rewrites the map's files and reopens the terrain editor on them: an edit among its
     // writes would be lost, or put the old size back.
     busy: () => (resizeHistory.busy ? "the map is being resized (Map Size, or its undo or redo); try again when that is done." : null),
+    // read and write go to whatever project is open: an edit started in another writes nothing more.
+    opening: () => projectOpening(w3.workspace.project()),
   });
   // Only this part changes with an edit: redrawing the view would flash everything else in it.
   /** Where a user's rules for a guide are, whether or not they exist yet. */
@@ -153,7 +156,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       ...(canUndo ? [h("div.ext-item", {}, h("div.ext-actions", {}, h("button", { onclick: () => void w3.commands.execute("w3.mcp.undo").catch((e) => w3.window.showError(String(e))) }, `Undo "${canUndo.title}"`)))] : []));
   };
   log.onChange = showEdits;
-  let root: string | null = w3.workspace.project()?.root ?? null;
+  /** The project opening the log's edits belong to: the same folder opened again (an import over it) starts anew too. */
+  let opening = projectOpening(w3.workspace.project());
 
   const setting = (key: string) => w3.settings.get<boolean>(key, false) === true;
   /** What's going on, for an AI that can't see the window. Never fails: it's how to find out. */
@@ -237,14 +241,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       shown: () => void showGuides().catch(() => {}),
     }),
     w3.services.provide<McpEditsService>(MCP_EDITS_SERVICE, {
-      edit: (title, change, follow) => log.edit(title, change, follow),
-      editRecord: (title, change, follow) => log.editRecord(title, change, follow),
+      edit: (title, change, follow, startedIn) => log.edit(title, change, follow, startedIn),
+      editRecord: (title, change, follow, startedIn) => log.editRecord(title, change, follow, startedIn),
       newest: () => log.newest(),
       undoEdit: (id) => log.undo(id),
     }),
     w3.workspace.onDidChange(() => {
-      const now = w3.workspace.project()?.root ?? null;
-      if (now !== root) { root = now; void log.reset(); }
+      const now = projectOpening(w3.workspace.project());
+      if (now !== opening) { opening = now; void log.reset(); }
     }),
     w3.commands.register("w3.mcp.undo", async () => { void w3.window.showInfo(await undo()); }),
     w3.mcp.registerTool("read_guide", async ({ topic }) => {
