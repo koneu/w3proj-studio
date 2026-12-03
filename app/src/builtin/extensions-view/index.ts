@@ -92,6 +92,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         { icon: "+", title: "Create Sample Extension", command: "w3.extensions.createSample" },
         { icon: "📁", title: "Open User Extensions Folder", command: "w3.extensions.openFolder" },
         { icon: "⟳", title: "Reload Window", command: "workbench.reload" },
+        // A project's own extensions run only in a trusted folder (workbench/trust.ts).
+        { icon: "🛡", title: "Manage Workspace Trust", command: "workbench.trust.manage" },
       ],
       // Extensions are enabled and disabled outside this view too (w3.extensions.setEnabled from another extension):
       // shown again, the list is drawn as they are now, not as they were when it was last drawn.

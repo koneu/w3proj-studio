@@ -58,6 +58,8 @@ type Handler = (args: any, options?: { headers?: Record<string, string> }) => un
 const handlers: Record<string, Handler> = {
   app_paths: () => ({ settings: SETTINGS, user_extensions: "/demo/config/extensions", user_guides: "/demo/config/guides", config_dir: "/demo/config" }),
   extensions_scan: () => [],
+  workspace_trust: () => ({ trusted: null, extensions: false }),
+  workspace_trust_set: () => null,
   formats_list: () => [],
   path_normalize: ({ path }) => path,
   watched_maps: () => [],

@@ -17,6 +17,7 @@ export interface ExtensionToggle {
   errors: string[];
 }
 import { McpTools } from "../extensions/mcp";
+import { ProjectTrust, type TrustState } from "./trust";
 import { backendInvoke } from "./trackedinvoke";
 import { invoke, listen, NotUtf8Error, readBytes, readText, writeBytes, writeText } from "./backend";
 import { CommandService } from "./commands";
@@ -42,6 +43,8 @@ import { settleRounds } from "../lib/settle";
 const showCursor = () => invoke("ui_show_cursor").catch(() => {});
 
 const TEXT_EXT = /\.(j|lua|ai|txt|wts|json|toml|fdf|toc|slk|md|csv|ini|xml|html|css|js|ts|gitignore|gitattributes)$/i;
+
+const TRUST_YES = "Yes, I trust the authors", TRUST_NO = "No, open without them";
 
 /** What the user's "don't care about undo steps" tells AI clients. */
 const UNDO_NOTE = "The user doesn't need undo steps for this work: don't plan around them, skip begin_edit unless it helps you, split the work however is quickest, and don't mention undo.";
@@ -69,7 +72,8 @@ export class Workbench {
     },
     note: (name) => (name === "begin_edit" && this.settings.get<boolean>("mcp.ignoreUndoSteps", false) === true ? UNDO_NOTE : undefined),
     allowed: ({ source, readOnly, needs }) => (readOnly || this.settings.get<boolean>("mcp.writeTools", false) === true)
-      && (source !== "project" || this.settings.get<boolean>("mcp.projectTools", false) === true)
+      // A project's own tools only while that project is trusted (trust.ts), and the user let them in.
+      && (source !== "project" || (this.settings.get<boolean>("mcp.projectTools", false) === true && this.trust.isTrusted()))
       && (!needs || this.settings.get<boolean>(needs, false) === true),
     activity: () => this.progress.current()?.replace(/[….]+$/, ""),
     whyUnavailable: (id) => {
@@ -88,6 +92,20 @@ export class Workbench {
   readonly host: ExtensionHost;
   readonly api: W3Api;
   private log = this.output.channel("Extension Host");
+  /** Workspace Trust: a project's own extensions run only in a folder the user trusts. */
+  readonly trust = new ProjectTrust({
+    get: (root) => invoke<TrustState>("workspace_trust", { root }),
+    set: (root, trusted) => invoke("workspace_trust_set", { root, trusted }),
+    ask: async (root, signal) => {
+      const answer = await this.notifications.show("warning",
+        `Do you trust the authors of the extensions in this folder? ${joinPath(root, ".w3proj", "extensions")} has extensions of its own, which run with all of Studio's rights: they can read and change any file and start programs. Trust it only if you know where it comes from; otherwise it opens without them.`,
+        [TRUST_YES, TRUST_NO], undefined, undefined, signal);
+      return answer === TRUST_YES ? true : answer === TRUST_NO ? false : undefined;
+    },
+    load: (root) => this.loadProjectExtensions(root),
+    current: () => this.workspace.project()?.root ?? null,
+    log: (line) => this.log.append(line),
+  });
 
   constructor(root: HTMLElement) {
     const isGame = (p: string) => p.startsWith(GAME_SCHEME);
@@ -327,13 +345,8 @@ export class Workbench {
       // Tabs saved under another spelling of this folder (8.3 short name) move to the key it has now,
       // before anything (the extension scan) can open or close a tab. Storing is off until restore().
       await adoptOldTabKeys(localStorage, root, (p) => timeLimit(invoke<string>("path_normalize", { path: p }), 2000)).catch(() => 0);
-      try {
-        this.host.addExternal(await invoke("extensions_scan", { projectRoot: root }));
-        await this.host.fire("onStartup");
-        await this.host.fire("*");
-      } catch (e) {
-        this.log.append(`could not scan project extensions: ${e}`);
-      }
+      // Only a trusted folder's own extensions load (trust.ts); an unknown one with extensions asks, not waited for.
+      await this.trust.opened(root);
       if (this.workspace.project()?.root === root) {
         let saved: string | null = null;
         try { saved = localStorage.getItem(layoutKey(root)); } catch { /* nothing remembered */ }
@@ -346,6 +359,17 @@ export class Workbench {
     };
     this.workspace.onDidChange.on(projectChanged);
     void projectChanged();
+  }
+
+  /** A trusted project's own extensions (.w3proj/extensions): the backend lists them only for a trusted root. */
+  private async loadProjectExtensions(root: string) {
+    try {
+      this.host.addExternal(await invoke("extensions_scan", { projectRoot: root }));
+      await this.host.fire("onStartup");
+      await this.host.fire("*");
+    } catch (e) {
+      this.log.append(`could not scan project extensions: ${e}`);
+    }
   }
 
   /** Unsaved changes Studio didn't get to settle last time (lib/hotexit.ts): asks to restore or discard them.
@@ -742,6 +766,25 @@ export class Workbench {
       await this.editors.open(p, "w3.textEditor");
     }, { category: "Preferences" });
     c("workbench.reload", "Reload Window", () => location.reload(), { category: "Developer", keybinding: "ctrl+r" });
+    c("workbench.trust.manage", "Manage Workspace Trust", async (answer?: unknown) => {
+      const root = this.workspace.project()?.root;
+      if (!root) throw new Error("Open or import a project first.");
+      const now = this.trust.isTrusted(root);
+      let trusted: boolean;
+      if (typeof answer === "boolean") trusted = answer;
+      else {
+        const pick = await this.quickInput.pick([
+          { label: "Trust this project's extensions", description: now ? "current" : undefined, value: "yes" },
+          { label: "Don't trust this project's extensions", description: now ? undefined : "current", value: "no" },
+        ], { placeholder: `${root}: ${this.trust.hasExtensions() ? "has extensions of its own" : "has no extensions of its own"}` });
+        if (!pick) return;
+        trusted = pick.value === "yes";
+      }
+      if (this.workspace.project()?.root !== root) return;
+      const { reload } = await this.trust.change(root, trusted);
+      // Offered, not waited for: the command is done once the answer is stored.
+      if (reload) void this.notifications.show("info", "The project's extensions stop running with a reload.", ["Reload Window"]).then((a) => { if (a === "Reload Window") location.reload(); });
+    }, { category: "Workspaces", when: "project" });
     this.keybindings.contribute("core", UNDO_BINDINGS);
     c("workbench.showLog", "Show Extension Host Log", () => this.log.show(), { category: "Developer", menu: "Help:2:1" });
   }

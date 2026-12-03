@@ -54,6 +54,62 @@ pub fn scan(dir: &Path, source: &'static str, out: &mut Vec<ExternalExtension>) 
     }
 }
 
+/// Whether a project has extensions of its own: a folder below `.w3proj/extensions` with an `extension.json`.
+pub fn project_has_extensions(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(project_dir(root)) else { return false };
+    entries.flatten().any(|e| e.path().join("extension.json").is_file())
+}
+
+pub fn project_dir(root: &Path) -> PathBuf {
+    root.join(".w3proj").join("extensions")
+}
+
+/// Workspace Trust's answers, per project root: `<settings folder>/trusted-folders.json`, never inside a project (a
+/// project can't vouch for itself). `{ "folders": { "<root>": true | false } }`; a root not in it was never asked.
+pub fn trust_file(config: &Path) -> PathBuf {
+    config.join("trusted-folders.json")
+}
+
+/// The roots and their answers. No file: none yet. A file that is there but can't be read is an error, never taken
+/// for "none" (a write over it would lose every answer).
+fn read_trust_file(file: &Path) -> Result<serde_json::Map<String, Value>, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::Map::new()),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{} isn't valid JSON: {e}", file.display()))?;
+    match v.get("folders") {
+        None => Ok(serde_json::Map::new()),
+        Some(Value::Object(m)) => Ok(m.clone()),
+        Some(_) => Err(format!("{}: \"folders\" isn't an object", file.display())),
+    }
+}
+
+/// The key a root's answer is kept under: the root in one spelling (backend::normal_path).
+fn trust_key(root: &str) -> String {
+    backend::normal_path(root)
+}
+
+/// The stored answer for `root`: Some(true) trusted, Some(false) not, None never asked.
+pub fn trusted(config: &Path, root: &str) -> Result<Option<bool>, String> {
+    Ok(read_trust_file(&trust_file(config))?.get(&trust_key(root)).and_then(Value::as_bool))
+}
+
+/// Stores the answer for `root`, keeping every other one (and the file's other keys).
+pub fn set_trusted(config: &Path, root: &str, value: bool) -> Result<(), String> {
+    let file = trust_file(config);
+    let mut folders = read_trust_file(&file)?;
+    folders.insert(trust_key(root), Value::Bool(value));
+    let mut whole = match std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok()) {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    whole.insert("folders".into(), Value::Object(folders));
+    let text = serde_json::to_string_pretty(&Value::Object(whole)).map_err(|e| e.to_string())? + "\n";
+    w3proj::atomic::write(&file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +148,41 @@ mod tests {
         std::os::unix::fs::symlink(&dir, ext.join("up")).unwrap();
         assert_eq!(main_inside(&ext, "link.js"), None);
         assert_eq!(main_inside(&ext, "up/secret.js"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trust_is_kept_per_root_outside_the_project_and_an_unreadable_file_is_never_written_over() {
+        let dir = folder("trust");
+        let config = dir.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let a = dir.join("exts").to_string_lossy().into_owned();
+        let b = dir.join("other").to_string_lossy().into_owned();
+        std::fs::create_dir_all(&b).unwrap();
+        assert_eq!(trusted(&config, &a), Ok(None), "no file: never asked");
+        set_trusted(&config, &a, true).unwrap();
+        set_trusted(&config, &b, false).unwrap();
+        assert_eq!(trusted(&config, &a), Ok(Some(true)));
+        assert_eq!(trusted(&config, &b), Ok(Some(false)));
+        assert_eq!(trusted(&config, &dir.to_string_lossy()), Ok(None), "a folder above isn't trusted with it");
+        set_trusted(&config, &a, false).unwrap();
+        assert_eq!(trusted(&config, &a), Ok(Some(false)));
+        assert_eq!(trusted(&config, &b), Ok(Some(false)), "the other answer stays");
+        std::fs::write(trust_file(&config), "{ not json").unwrap();
+        assert!(trusted(&config, &a).is_err(), "unreadable isn't \"never asked\"");
+        assert!(set_trusted(&config, &a, true).is_err());
+        assert_eq!(std::fs::read_to_string(trust_file(&config)).unwrap(), "{ not json", "kept as it was");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_without_an_extension_json_below_has_no_extensions() {
+        let dir = folder("has");
+        assert!(!project_has_extensions(&dir));
+        std::fs::create_dir_all(dir.join(".w3proj/extensions/x")).unwrap();
+        assert!(!project_has_extensions(&dir), "an empty folder");
+        std::fs::write(dir.join(".w3proj/extensions/x/extension.json"), "{}").unwrap();
+        assert!(project_has_extensions(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

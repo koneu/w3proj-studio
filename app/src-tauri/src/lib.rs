@@ -918,15 +918,40 @@ fn guide_remove(app: AppHandle, topic: String) -> CmdResult<()> {
 }
 
 /// User extensions (config dir) plus project-local ones
-/// (`<project>/.w3proj/extensions`).
+/// (`<project>/.w3proj/extensions`) of a trusted project.
 #[tauri::command]
 fn extensions_scan(app: AppHandle, project_root: Option<String>) -> CmdResult<Vec<extensions::ExternalExtension>> {
     let mut out = Vec::new();
     extensions::scan(&config_dir(&app)?.join("extensions"), "user", &mut out);
+    // A project's own extensions only when the user trusts that folder (Workspace Trust): its code runs with the app's
+    // rights. Untrusted, never asked, or a trust file that can't be read: they aren't listed.
     if let Some(root) = project_root {
-        extensions::scan(&Path::new(&root).join(".w3proj").join("extensions"), "project", &mut out);
+        if extensions::trusted(&config_dir(&app)?, &root) == Ok(Some(true)) {
+            extensions::scan(&extensions::project_dir(Path::new(&root)), "project", &mut out);
+        }
     }
     Ok(out)
+}
+
+#[derive(Serialize)]
+struct TrustState {
+    /// The user's answer for this folder; null when never asked.
+    trusted: Option<bool>,
+    /// Whether the project has extensions of its own (a project without any is never asked).
+    extensions: bool,
+}
+
+/// Workspace Trust of a project root: the stored answer and whether there is anything to trust. A trust file that can't
+/// be read is an error (the page takes it for "not trusted" and asks nothing).
+#[tauri::command]
+fn workspace_trust(app: AppHandle, root: String) -> CmdResult<TrustState> {
+    Ok(TrustState { trusted: extensions::trusted(&config_dir(&app)?, &root)?, extensions: extensions::project_has_extensions(Path::new(&root)) })
+}
+
+/// Stores the user's Workspace Trust answer for a project root (in the settings folder, not the project).
+#[tauri::command]
+fn workspace_trust_set(app: AppHandle, root: String, trusted: bool) -> CmdResult<()> {
+    extensions::set_trusted(&config_dir(&app)?, &root, trusted)
 }
 
 // ---------------------------------------------------------------- game data (CASC)
@@ -1440,6 +1465,8 @@ pub fn run() {
             reveal_in_explorer,
             app_paths,
             extensions_scan,
+            workspace_trust,
+            workspace_trust_set,
             world_editor_open,
             game_test_map,
             tool_run,

@@ -10340,6 +10340,82 @@ async function checkpointsView(page, found) {
 /** Enable and Disable in the Extensions view (w3.extensions.installed) apply at once, without a reload, as in VS Code:
  *  Checkpoints' container, view, commands, MCP tools and settings go and come back (its settings' values stay); the
  *  question names the dependents and open editors, and Cancel there changes nothing. */
+/** Workspace Trust (workbench/trust.ts, review 2.1): a project's own extension doesn't run until the user trusts the
+ *  folder; the question comes once, the answer is kept outside the project (trusted-folders.json in the settings folder),
+ *  and a project without extensions never asks. Trusted, the extension runs without a reload; trust can be withdrawn. */
+async function workspaceTrust(page, found) {
+  const fail = (what) => found.push(`workspace trust: ${what}`);
+  const dir = join(work, "trust");
+  const withExt = join(dir, "with-extension"), plain = join(dir, "plain");
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    cpSync(FIXTURE, withExt, { recursive: true });
+    cpSync(FIXTURE, plain, { recursive: true });
+    const ext = join(withExt, ".w3proj", "extensions", "smoke-trust");
+    mkdirSync(ext, { recursive: true });
+    writeFileSync(join(ext, "extension.json"), JSON.stringify({ id: "smoke.trust", name: "Smoke Trust", version: "1.0.0", main: "main.js", activationEvents: ["*"],
+      contributes: { commands: [{ id: "smoke.trust.hello", title: "Smoke Trust Hello" }] } }));
+    writeFileSync(join(ext, "main.js"), "export function activate(ctx) { window.__trustRan = (window.__trustRan ?? 0) + 1; }\n");
+    const config = (await page.evaluate(`w3.backend.invoke("app_paths")`)).config_dir;
+    const trustFile = join(config, "trusted-folders.json");
+    // Never asked yet: a run before this one may have answered for the same folder.
+    rmSync(trustFile, { force: true });
+    await page.evaluate(`(() => { delete window.__trustRan; document.querySelectorAll(".toast").forEach((t) => t.remove()); })()`);
+    const question = () => page.evaluate(`[...document.querySelectorAll(".toast[data-asks]")].find((t) => /trust the authors/.test(t.textContent))?.textContent ?? null`);
+    const state = () => page.evaluate(`({ ran: window.__trustRan ?? 0, listed: w3Workbench.host.extensions.some((e) => e.manifest.id === "smoke.trust"),
+      command: w3Workbench.commands.all().some((c) => c.id === "smoke.trust.hello") })`);
+    const open = (root) => page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(root)}); await w3Workbench.settled(); })()`);
+    const stored = (root) => {
+      if (!existsSync(trustFile)) return undefined;
+      const folders = JSON.parse(readDiskFile(trustFile, "utf8")).folders ?? {};
+      return Object.entries(folders).find(([k]) => k === root)?.[1];
+    };
+
+    // A project without extensions never asks (control for the question below).
+    await open(plain);
+    if (await question()) fail("a project without extensions asked to be trusted");
+
+    await open(withExt);
+    const root = await page.evaluate(`w3.workspace.project()?.root`);
+    const asked = await until("the trust question", question, 15000).catch(() => null);
+    if (!asked) { fail("opening a project with an extension of its own asked nothing"); return; }
+    if (!asked.includes(join(root, ".w3proj", "extensions"))) fail(`the question doesn't name the folder: ${asked}`);
+    const before = await state();
+    if (before.ran || before.listed || before.command) fail(`the untrusted project's extension is there before an answer: ${lit(before)}`);
+    if (stored(root) !== undefined) fail("an answer was stored before the user gave one");
+
+    // Trusted: it runs now, without a reload, and the answer is kept for this folder.
+    await page.evaluate(`window.__trustNoReload = 1`);
+    await page.evaluate(`[...document.querySelectorAll(".toast[data-asks] button")].find((b) => b.textContent === "Yes, I trust the authors")?.click()`);
+    await until("the extension running", async () => (await state()).ran === 1, 15000).catch(() => {});
+    const after = await state();
+    if (after.ran !== 1 || !after.listed || !after.command) fail(`trusting didn't run the extension once: ${lit(after)}`);
+    if (await page.evaluate(`window.__trustNoReload !== 1`)) fail("trusting reloaded the window");
+    if (stored(root) !== true) fail(`trusted-folders.json doesn't keep the answer for ${root}: ${lit(stored(root))}`);
+    if (existsSync(join(withExt, ".w3proj", "trusted-folders.json")) || readdirSync(join(withExt, ".w3proj")).length !== 1) fail("the answer was written into the project");
+
+    // Opened again: no question.
+    await open(plain);
+    await open(withExt);
+    await sleep(500);
+    if (await question()) fail("a trusted project asked again");
+
+    // Withdrawn through the command: stored, and a reload is offered (the running extension stops with it).
+    await page.evaluate(`w3.commands.execute("workbench.trust.manage", false)`);
+    const offer = await until("the reload offer", () => page.evaluate(`[...document.querySelectorAll(".toast")].find((t) => /stop running with a reload/.test(t.textContent))?.textContent ?? null`), 10000).catch(() => null);
+    if (!offer) fail("withdrawing trust from a project whose extension runs didn't offer a reload");
+    if (stored(root) !== false) fail(`withdrawn trust isn't stored: ${lit(stored(root))}`);
+    // The backend no longer lists the project's extension.
+    const listed = await page.evaluate(`w3.backend.invoke("extensions_scan", { projectRoot: ${lit(root)} }).then((l) => l.some((e) => e.source === "project"))`);
+    if (listed) fail("extensions_scan still lists the untrusted project's extension");
+  } catch (e) {
+    fail(e.message ?? String(e));
+  } finally {
+    await page.evaluate(`(() => { document.querySelectorAll(".toast").forEach((t) => t.remove()); delete window.__trustNoReload; })()`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll().then(() => w3.workspace.close?.())`).catch(() => {});
+  }
+}
+
 async function extensionsLive(page, found) {
   const fail = (what) => found.push(`extensions live: ${what}`);
   const ID = "w3.checkpoints";
@@ -23859,6 +23935,7 @@ async function run() {
         wholeMapGround,
         windowResizeEdges,
         workbenchState,
+        workspaceTrust,
         worldEditorReal,
         worldEditorSync,
       };
@@ -24101,6 +24178,7 @@ const CHECKS = [
   [dataSafety, "data safety"],
   [checkpointsView, "checkpoints view"],
   [extensionsLive, "extensions live"],
+  [workspaceTrust, "workspace trust"],
   [unreadableChapter, "unreadable chapter"],
   [truncatedChapter, "truncated chapter"],
   [chapterTerrainInCampaign, "chapter terrain in campaign"],
