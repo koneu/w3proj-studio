@@ -8,7 +8,7 @@ import { groundFloor, groundLight, groundNormal, shadeWrap } from "../../lib/mod
 import type { Model, ParticleEmitter2 } from "../../lib/model/mdx";
 import { mat4, MODEL_TEXTURE_UNITS, poseNodes, type Vec3 } from "../../lib/model/renderer";
 import * as R from "./renderer";
-import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
+import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, mirrorGroups, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
 
 test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline waves or see-through previews", () => {
   const one = [{ world: new Float32Array(16), team: 0 }];
@@ -40,6 +40,29 @@ test("HD water's depth picture sits on a texture unit no model draw samples, so 
   assert.ok(!MODEL_TEXTURE_UNITS.includes(R.WATER_DEPTH_UNIT), `unit ${R.WATER_DEPTH_UNIT} is sampled by the model shader`);
   // WebGL 2 promises 16 units to a fragment shader.
   assert.ok(R.WATER_DEPTH_UNIT >= 0 && R.WATER_DEPTH_UNIT < 16);
+  // The water's mirror of the models and its depth, the same way.
+  for (const unit of [R.WATER_MIRROR_UNIT, R.WATER_MIRROR_DEPTH_UNIT]) {
+    assert.ok(!MODEL_TEXTURE_UNITS.includes(unit) && unit >= 0 && unit < 16 && unit !== R.WATER_DEPTH_UNIT, `unit ${unit}`);
+  }
+  assert.notEqual(R.WATER_MIRROR_UNIT, R.WATER_MIRROR_DEPTH_UNIT);
+});
+
+test("HD water mirrors each model standing in it in the surface where it stands, one mirror per surface level", () => {
+  const at = (x: number, y: number) => ({ world: Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1]) });
+  const tree = at(1408, 256), foot = at(1024, 256), other = at(5000, 0), dry = at(-512, 256), lake2 = at(6000, 0);
+  // A lake at 129.6 (40 deep over 89.6), another at 60, and land.
+  const level = (x: number) => (x < 0 ? null : x < 4096 ? 129.6 : x < 5500 ? 60.1 : 59.95);
+  const groups = mirrorGroups(new Map([["trees", [tree]], ["units", [foot, dry, other, lake2]]]), level);
+  assert.deepEqual(groups.map((g) => g.level).sort((a, b) => a - b), [60, 129.5], "levels a quarter apart or less are one mirror");
+  const lake = groups.find((g) => g.level === 129.5)!;
+  assert.deepEqual([...lake.batches.keys()], ["trees", "units"]);
+  assert.deepEqual(lake.batches.get("units"), [foot]);
+  assert.deepEqual(groups.find((g) => g.level === 60)!.batches.get("units"), [other, lake2]);
+  assert.ok(!groups.some((g) => [...g.batches.values()].flat().includes(dry)), "a model with no water near isn't mirrored");
+  // A turtle on a deep bed whose bounds stay under the surface: nothing to mirror; one reaching over it is.
+  const sunk = { ...at(1024, 600), sphere: [1024, 600, 40, 60] }, wading = { ...at(1024, 640), sphere: [1024, 640, 40, 100] };
+  const deep = mirrorGroups(new Map([["units", [sunk, wading]]]), level);
+  assert.deepEqual(deep[0].batches.get("units"), [wading]);
 });
 
 test("solid marks with a corner under full alpha are see-through (blended, writing no depth); opaque ones aren't", () => {
@@ -47,6 +70,26 @@ test("solid marks with a corner under full alpha are see-through (blended, writi
   assert.equal(R.shapesSeeThrough([...corner(1), ...corner(1), ...corner(1)]), false, "control: the drawn-in marker parts");
   assert.equal(R.shapesSeeThrough([...corner(1), ...corner(0.5), ...corner(1)]), true, "the editor's camera model at 0.5");
   assert.equal(R.shapesSeeThrough([]), false);
+});
+
+test("solid marks of one colour have it as their tint (HD blends them before the picture's curve); mixed ones none", () => {
+  const corner = (r: number, a = 0.5) => [0, 0, 0, 0, 0, 1, r, 0.4, 0.9, a];
+  assert.deepEqual(R.shapesTint([...corner(0.3), ...corner(0.3), ...corner(0.3, 1)]), [0.3, 0.4, 0.9], "the camera model: one colour");
+  assert.equal(R.shapesTint([...corner(0.3), ...corner(0.31), ...corner(0.3)]), null, "two colours: blended as they are");
+  assert.equal(R.shapesTint([]), null);
+  assert.equal(R.shapesTint([...corner(Number.NaN), ...corner(Number.NaN), ...corner(Number.NaN)]), null);
+});
+
+test("solid marks' light: HD's camera model light of the units' light, SD's as it is, the even light without one", () => {
+  // The World Editor's HD camera model at 06:00 under Lordaeron's game light is about as bright as with Lighting off
+  // (we-drive 2026-12-03: 87, 118, 255 against 80, 110, 246 seen from behind), cliff.w3m's light makes it light cyan.
+  const lordaeron: SceneLight = { dir: [-0.5083, -0.509, 0.6946], diffuse: [0.772, 0.772, 0.902], ambient: [0, 0, 0], shadow: 0.35, fill: 0.5 };
+  const hd = R.shapeLight(2, lordaeron);
+  assert.ok(hd.floor && Math.abs(hd.floor[1] - 0.597) < 0.01, `HD: an HD model's floor (0.50) and the lift (0.10) on every face (${hd.floor})`);
+  assert.equal(hd.fill, undefined, "no fill: the level's share doesn't reach it");
+  assert.deepEqual(R.shapeLight(1, lordaeron), lordaeron, "SD: the units' light as it is");
+  assert.deepEqual(R.shapeLight(2, null), GROUND_DEFAULT, "Lighting off: its own colour on every face");
+  assert.deepEqual(R.shapeLight(1, null), GROUND_DEFAULT);
 });
 
 test("past the playable map cliffs and specials shade as the ground, placed models go black (doodads as the ground in HD)", () => {

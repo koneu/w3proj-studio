@@ -42,6 +42,20 @@ test("markerGroundAt: a camera object's marker stands on the ground itself, not 
   assert.equal(markerGroundAt(ground(9, () => 96), 100, 100), 96, "flat ground: the same either way");
 });
 
+test("cameraGroundAt: water doesn't lift the camera, over a 100 deep lake it stands on the bed as the editor's", () => {
+  // we-drive (branch fix-cam-lit-water, 2026-12-03, make-water-lake.mjs, a round lake 6 corners wide round 1024, 256 on
+  // ground 0): free cameras made from camera objects of Z offset 0 viewed in the lake (distance 350, 500, 800 and
+  // 1500, angle of attack 304 and 330; at the middle, 3 and 6 corners out and outside) stood at Pos Absolute Z
+  // distance × sin(angle) over 0 (0.00 to 0.04 off) at depth 20, 60 and 100, and the shore lies on the same pixels
+  // in the editor's picture and Studio's (within 2 px).
+  const lake = ground(65, () => 0);
+  lake.corners.forEach((c, i) => {
+    const x = i % 65, y = Math.floor(i / 65);
+    if ((x - 40) ** 2 + (y - 34) ** 2 <= 36) { c.hasWater = true; c.water = 100; }
+  });
+  for (const [x, y] of [[1024, 256], [1100, 256], [1408, 256], [1792, 256], [-512, 256]]) assert.equal(cameraGroundAt(lake, x, y), 0, `${x}, ${y}`);
+});
+
 test("cameraGroundAt: a plateau counts its layer, at the map's edge the edge corners stand in, odd sizes hold", () => {
   // A level-3 plateau (128 up: a corner's height counts its layer) east of corner 20: half way between its edge's
   // corners the camera stands half way up.

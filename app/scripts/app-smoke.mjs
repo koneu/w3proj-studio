@@ -5245,7 +5245,9 @@ async function explorerDrag(page, found) {
     })()`);
     await osDrop("docs", ["Outside.txt", "a.txt"]);
     await until("os files in docs", async () => (await paths()).includes("docs/Outside.txt"), 10000).catch(async () => fail(`a file dropped from outside wasn't written (errors ${lit(await page.evaluate(`window.__errs`))}, types ${lit(await page.evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(["x"], "x.txt")); return [[...dt.types], dt.items.length, dt.files.length, typeof dt.items[0]?.webkitGetAsEntry]; })()`))})`));
-    if (!(await paths()).includes("docs/a copy 2.txt")) fail(`a dropped file with a taken name: ${lit((await paths()).filter((p) => p.startsWith("docs")))}`);
+    // The drop's files are written one after another (file commands take turns off the main thread), so the second
+    // one is waited for too, not checked the moment the first is there.
+    await until("the second os file", async () => (await paths()).includes("docs/a copy 2.txt"), 10000).catch(async () => fail(`a dropped file with a taken name: ${lit((await paths()).filter((p) => p.startsWith("docs")))}`));
     if ((await imports()).some((p) => /Outside/i.test(p))) fail("a file dropped outside map/ got an import entry");
     if ((await page.evaluate(`w3.workspace.readText("docs/Outside.txt")`)) !== "from outside Outside.txt") fail("the dropped file's content is wrong");
     await osDrop("map", ["Dropped.blp"]);
@@ -6108,11 +6110,13 @@ async function flyingHeights(page, found) {
         .catch(async () => fail(`looking at a naga, a gryphon over a lake and a start location in it, the water's depth picture is ${lit(await depth())}, not one model`));
       await new Promise((r) => setTimeout(r, 500));
       if ((await depth())?.models !== 1) fail(`the water's depth picture came to ${lit(await depth())}: the start location went in (its ring would lie on the water)`);
+      // The naga is mirrored in the water too (drawWaterMirror), as the World Editor mirrors a footman standing in a lake.
+      if ((await depth())?.mirrored !== 1) fail(`the water's mirror holds ${lit(await depth())?.mirrored} models, not the naga alone`);
       const water = `[...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === "Water")?.querySelector("input")`;
       if (await page.evaluate(`${water}?.checked`) !== true) fail("the Water box isn't there, or not on");
       else {
         await page.evaluate(`${water}.click()`);
-        await until("no depth picture with the water hidden", async () => (await depth())?.drawn === false, 20000)
+        await until("no depth picture or mirror with the water hidden", async () => (await depth())?.drawn === false && (await depth())?.mirrored === 0, 20000)
           .catch(async () => fail(`with the water hidden, the water's depth picture is ${lit(await depth())}`));
         await page.evaluate(`${water}.click()`);
       }
@@ -24806,6 +24810,7 @@ async function mapSizeUi(page, found) {
     const tabsBefore = await tabs();
     const nowText = () => page.evaluate(`document.querySelector(".mapsize-info")?.textContent ?? ""`);
     if (!/^Now 64 × 64 tiles/.test(await nowText())) fail(`the Map Size tab says "${await nowText()}" before (control)`);
+    await until("Apply on in the Map Size tab", () => page.evaluate(`document.querySelector(".mapsize-buttons button.primary")?.disabled === false`), 60000);
     await hands.click(".mapsize-buttons button.primary");
     const grew = await soon(async () => { await settled(page); const s = size(); return s.tiles[0] * s.tiles[1] > 64 * 64; }, 30000);
     if (!grew) return fail(`Apply left the map at ${lit(size())}`);
@@ -24918,6 +24923,8 @@ async function keptScriptStarts(page, found) {
     await page.evaluate(`(() => { const i = document.querySelectorAll(".mapsize-num")[0]; i.value = "-32"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
     await settled(page);
     const before = start();
+    // Apply is off until the typed change is taken: a click on it before does nothing.
+    await until("Apply on in the Map Size tab", () => page.evaluate(`document.querySelector(".mapsize-buttons button.primary")?.disabled === false`), 60000);
     await hands.click(".mapsize-buttons button.primary");
     if (!(await soon(async () => { await settled(page); return !near(start(), before); }, 30000))) return fail(`Map Size left the w3i's start at ${lit(start())} (control: the left 32 tiles with the start at ${lit(before)} cut off)`);
     await settle();

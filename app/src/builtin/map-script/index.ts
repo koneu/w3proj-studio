@@ -233,6 +233,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     now.flags = melee.flags;
     const canonical = await w3.backend.invoke<string>("codec_canonicalize", { root, path: INFO_JSON, text: JSON.stringify(now) });
     if (w3.workspace.project()?.root !== root) return;
+    // Canonicalizing took a while: a write of the file that landed meanwhile (Map Size moving a start) is not written over
+    // with the old text. That write is a save of its own, which follows the flag again.
+    if (await w3.workspace.readText(INFO_JSON).catch(() => null) !== stored || w3.workspace.project()?.root !== root || w3.editors.isDirty(INFO_JSON)) return;
     const prevTimer = timer, prevPending = pending;
     await w3.workspace.writeText(INFO_JSON, canonical);
     // This write is a save of a script input (onDidSave): the run it schedules would make again the script being made

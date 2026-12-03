@@ -11,11 +11,11 @@ import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustu
 import { BORDER_ALPHA_GLSL, bounds, compile, HD_BORDER_KNEE_GLSL, INSTANCE_BYTES,mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
+import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, HD_CURVE_GLSL, HD_EXPOSURE, hdLight, hdMarkerLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
-import { ViewDepth } from "../../lib/model/viewdepth";
+import { mirrorViewProj, ViewDepth } from "../../lib/model/viewdepth";
 import { fitCanvas } from "../../lib/model/canvassize";
-import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
+import { decode, encode, HD_MIRROR_FADE, HD_MIRROR_GAIN, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
 
 /** Ground light without the map's lighting: an even light, slopes as bright as flat ground. The World Editor's view
  *  with Lighting off shows its planes falling 0.125 to 1.5 a tile within 0.03 of flat ground in SD and within 0.05 in HD
@@ -207,6 +207,9 @@ void main() { vColor = aColor; gl_Position = uViewProj * vec4(aPos, 1.0); gl_Poi
 const COLOR_FS = `#version 300 es
 precision mediump float; in vec4 vColor; out vec4 outColor;
 void main() { outColor = vColor; }`;
+/** The most light drawLinearShapes keeps on a see-through shape (its light pass stores light / this in 8 bits). */
+const SHAPE_LIGHT_SCALE = 8;
+
 /** Solid editor marks (setShapes): a colour per corner lit by the scene's light and fogged as a placed model is
  *  (objectLight, in the graphics mode's tone), with no texture. */
 const SHAPE_VS = `#version 300 es
@@ -220,7 +223,44 @@ precision mediump float; in vec4 vColor; in vec3 vNormal; out vec4 outColor;
 uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
 ${TONE_FS}
 ${FOG_FS}
-void main() { outColor = vec4(fogged(toned(vColor.rgb, objectLight(uAmbient, uDiffuse, vNormal, uLightDir, 1.0))), vColor.a); }`;
+// uShapePass (drawLinearShapes): 0 the colour; 1 the light on the face (over SHAPE_LIGHT_SCALE); 2 how much fog it has.
+uniform float uShapePass;
+void main() {
+  vec3 light = objectLight(uAmbient, uDiffuse, vNormal, uLightDir, 1.0);
+  if (uShapePass > 1.5) {
+    float f0 = fogged(vec3(0.0)).r;
+    outColor = vec4(vec3(clamp(1.0 - (fogged(vec3(1.0)).r - f0), 0.0, 1.0)), vColor.a);
+  } else if (uShapePass > 0.5) {
+    outColor = vec4(clamp(max(light, vec3(0.0)) / ${SHAPE_LIGHT_SCALE.toFixed(1)}, 0.0, 1.0), vColor.a);
+  } else {
+    outColor = vec4(fogged(toned(vColor.rgb, light)), vColor.a);
+  }
+}`;
+
+// HD's see-through shapes of one colour over the picture, blended before the picture's curve (drawLinearShapes): the
+// picture before them (uScene, sRGB) brought back before its curve (hdUncurve), what of it the shapes let through
+// (uKeep's red: their (1 - a) multiplied) and how much fog they have (its green: each face's over black), and the
+// light on them blended in drawing order (uLight, over SHAPE_LIGHT_SCALE): their colour (uBase, sRGB) under that light
+// after the exposure, fogged towards uFogColor, over the picture's own values, then through the curve.
+const LINEAR_SHAPES_VS = `#version 300 es
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+const LINEAR_SHAPES_FS = `#version 300 es
+precision highp float; uniform sampler2D uScene; uniform sampler2D uKeep; uniform sampler2D uLight; uniform vec3 uBase; uniform vec3 uFogColor;
+out vec4 outColor;
+${HD_CURVE_GLSL}
+vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
+vec3 enc(vec3 l) { l = clamp(l, 0.0, 1.0); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec3 scene = texelFetch(uScene, p, 0).rgb;
+  vec2 k = texelFetch(uKeep, p, 0).rg;
+  float keep = k.r, cover = 1.0 - keep;
+  if (cover < 0.002) { outColor = vec4(scene, 1.0); return; }
+  vec3 light = texelFetch(uLight, p, 0).rgb * ${SHAPE_LIGHT_SCALE.toFixed(1)};
+  vec3 x = hdSaturated(dec(uBase) * light * ${HD_EXPOSURE.toFixed(3)});
+  x = mix(x, cover * hdUncurve(dec(uFogColor)), clamp(k.g / cover, 0.0, 1.0));
+  outColor = vec4(enc(hdCurve(x + keep * hdUncurve(dec(scene)))), 1.0);
+}`;
 
 // Water: the tileset's animated texture (one copy per tile) under a colour that goes from
 // "shallow min" to "shallow max" as the water deepens to 64/128 of a cliff layer (from 10/128),
@@ -269,6 +309,9 @@ uniform samplerCube uSkyCube; uniform float uCubeOn;
 // the eye uEye looking along uForward with the projection's near and far planes (uNearFar).
 uniform highp sampler2D uScene; uniform float uSceneOn; uniform highp vec2 uViewSize;
 uniform highp vec3 uEye; uniform highp vec3 uForward; uniform highp vec2 uNearFar;
+// HD: the mirror of the models standing in the water (uMirrorOn 1; drawWaterMirror), its depth (1 where none is) and
+// the depth's scale (mirrorViewProj's k).
+uniform sampler2D uMirror; uniform highp sampler2D uMirrorDepth; uniform float uMirrorOn; uniform highp float uMirrorK;
 out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
@@ -318,7 +361,21 @@ void main() {
     vec3 cubeAt = srgbDec(texture(uSkyCube, vec3(rr.x, rr.z, -rr.y)).rgb);
     vec3 skyAt = uCubeOn > 0.5 ? mix(cubeAt * HD_CUBE_GAIN, hdSky(rr), hdCubeToSky(rr.z)) : hdSky(rr);
     float green = flatSky || uCubeOn < 0.5 ? 0.0 : hdGraze(view) * cubeAt.g;
-    vec3 sky = ((flatSky ? uSkyFlat.rgb : skyAt) + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x + vec3(0.0, green, 0.0);
+    vec3 above = flatSky ? uSkyFlat.rgb : skyAt;
+    // A model standing in the water is mirrored in place of the sky behind it (HD_MIRROR_GAIN of its colour), what stood
+    // near the surface only: fading out by the height it stood at (HD_MIRROR_FADE; viewdepth.ts mirroredHeight).
+    if (uMirrorOn > 0.5) {
+      highp vec2 at = gl_FragCoord.xy / uViewSize;
+      highp float md = texture(uMirrorDepth, at).r;
+      if (md < 1.0) {
+        highp float along = length(vWorld - uEye), down = -view.z, cosine = dot(view, normalize(uForward));
+        highp float den = down - 2.0 * md * cosine / uMirrorK;
+        highp float stood = den > 0.0 ? (down * along / den - along) * down : 1e9;
+        float keep = 1.0 - smoothstep(${HD_MIRROR_FADE[0].toFixed(1)}, ${HD_MIRROR_FADE[1].toFixed(1)}, stood);
+        above = mix(above, srgbDec(texture(uMirror, at).rgb) * ${HD_MIRROR_GAIN.toFixed(4)}, keep);
+      }
+    }
+    vec3 sky = (above + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x + vec3(0.0, green, 0.0);
     float dimmed = 1.0 - w.z * uReflect.y;
     // The tileset's deep colour, towards its shallow colour in shallow water (the same where it has none).
     vec3 own = w.y * mix(srgbDec(uHdWater), srgbDec(uHdShallow), hdShallowAt(depth));
@@ -346,6 +403,9 @@ void main() {
  *  feedback loop), the picture stayed empty and the water hid all of a model under it as it hides the bed (a footman
  *  on a 100 deep bed showed only its plume). */
 export const WATER_DEPTH_UNIT = 10;
+/** Texture units of HD water's mirror of the models standing in it and of its depth (drawWaterMirror): past the model
+ *  shader's units too, for the same reason. */
+export const WATER_MIRROR_UNIT = 11, WATER_MIRROR_DEPTH_UNIT = 12;
 /** Texture unit of the picture HD water lies over (copyScene). */
 const WATER_BED_UNIT = 7;
 /** Texture unit of the normal map of HD water's waves (setWaterWave). */
@@ -388,6 +448,27 @@ export function wetLevels(tilesX: number, tilesY: number, surface: (x: number, y
     out[y * tilesX + x] = m;
   }
   return out;
+}
+
+/**
+ * The models HD water mirrors (drawWaterMirror), by the surface they're mirrored in: `levelAt(x, y)` the water's surface
+ * at a model's origin (null: no water there, not mirrored), levels within a quarter unit of each other one mirror. A
+ * model whose bounding sphere stays under the surface has nothing to mirror.
+ */
+export function mirrorGroups<B, I extends { world: ArrayLike<number>; sphere?: readonly number[] }>(found: ReadonlyMap<B, readonly I[]>, levelAt: (x: number, y: number) => number | null): { level: number; batches: Map<B, I[]> }[] {
+  const byLevel = new Map<number, Map<B, I[]>>();
+  for (const [b, list] of found) for (const inst of list) {
+    const s = levelAt(inst.world[12], inst.world[13]);
+    if (s === null || !Number.isFinite(s)) continue;
+    if (inst.sphere && inst.sphere[2] + inst.sphere[3] <= s) continue;
+    const key = Math.round(s * 4) / 4;
+    let batches = byLevel.get(key);
+    if (!batches) byLevel.set(key, (batches = new Map()));
+    let own = batches.get(b);
+    if (!own) batches.set(b, (own = []));
+    own.push(inst);
+  }
+  return [...byLevel].map(([level, batches]) => ({ level, batches }));
 }
 
 /** What of a corner the water reads. */
@@ -871,6 +952,9 @@ export function lightSlotOf(group: string): "unit" | "terrain" {
   return group === "units" || group === "doodads" ? "unit" : "terrain";
 }
 
+/** A copy of the picture so far in a texture (TerrainRenderer.copyPicture). */
+interface PictureCopy { tex: WebGLTexture; width: number; height: number }
+
 interface Mesh {
   vao: WebGLVertexArrayObject;
   count: number;
@@ -880,6 +964,8 @@ interface Mesh {
   filled?: boolean;
   /** Solid marks with a corner of alpha under 1 (shapesSeeThrough): blended, without writing depth. */
   seeThrough?: boolean;
+  /** Solid marks' one colour (shapesTint), null when their corners differ. */
+  tint?: Vec3 | null;
 }
 
 /** Whether a set of solid marks (setShapes' triangles, 10 floats a corner) is see-through: some corner's alpha under 1.
@@ -888,6 +974,26 @@ interface Mesh {
 export function shapesSeeThrough(triangles: readonly number[]): boolean {
   for (let i = 9; i < triangles.length; i += 10) if (triangles[i] < 1) return true;
   return false;
+}
+
+/** The light solid marks (setShapes: the camera model) are lit by: in HD the camera model's (tone.ts hdMarkerLight) of
+ *  the units' light, in SD that light as it is, without the map's lighting the ground's even light (GROUND_DEFAULT:
+ *  with Lighting off the editor's camera model keeps its colour on every face). */
+export function shapeLight(tone: Tone, unitLight: SceneLight | null): SceneLight {
+  if (!unitLight) return GROUND_DEFAULT;
+  return tone === 2 ? hdMarkerLight(unitLight) : unitLight;
+}
+
+/** The one colour (r, g, b in 0..1) of a set of solid marks (setShapes' triangles), or null when their corners' colours
+ *  differ or there are none: HD blends a see-through set of one colour before the picture's curve (drawLinearShapes). */
+export function shapesTint(triangles: readonly number[]): Vec3 | null {
+  if (triangles.length < 10) return null;
+  const tint: Vec3 = [triangles[6], triangles[7], triangles[8]];
+  if (!tint.every((v) => Number.isFinite(v))) return null;
+  for (let i = 10; i + 9 < triangles.length; i += 10) {
+    if (triangles[i + 6] !== tint[0] || triangles[i + 7] !== tint[1] || triangles[i + 8] !== tint[2]) return null;
+  }
+  return tint;
 }
 
 /** The sun's shadow map (HD): texels each way, how far above the ground in view a caster can stand and still be in
@@ -1117,8 +1223,11 @@ export class TerrainRenderer {
   private wetInstanceBuffers = new Map<ObjectBatch, { buffer: WebGLBuffer | null; bytes: number }>();
   /** HD: the depth picture of the models under water (viewdepth.ts), made on first use. */
   private waterDepth: ViewDepth | null = null;
-  /** The last frame's: whether HD water read the depth picture of models under it, and how many were in it. */
-  readonly waterDepthState = { drawn: false, models: 0 };
+  /** HD: the mirror of the models standing in water (drawWaterMirror), made on first use. */
+  private waterMirror: ViewDepth | null = null;
+  /** The last frame's: whether HD water read the depth picture of models under it, how many were in it, and how many
+   *  models its mirror held (drawWaterMirror). */
+  readonly waterDepthState = { drawn: false, models: 0, mirrored: 0 };
   /** Room to gather a batch's matrices before they're uploaded. */
   private instanceData = new Float32Array(16 * 1024);
 
@@ -1259,7 +1368,9 @@ export class TerrainRenderer {
     this.lastParticleTime = -1;
     this.sunMap = null;
     this.waterDepth = null;
-    this.sceneCopy = null;
+    this.waterMirror = null;
+    this.sceneCopy = this.keepCopy = this.overCopy = null;
+    this.linearShapesProg = this.emptyVao = null;
     this.crispVao = this.crispBuf = null;
     this.overlayProg = this.gridProg = this.linearProg = this.borderHdProg = null;
     this.gridMesh = null;
@@ -1939,7 +2050,7 @@ export class TerrainRenderer {
       gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 40, at);
     }
     gl.bindVertexArray(null);
-    this.shapes.set(name, { vao, count: Math.floor(triangles.length / 10), seeThrough: shapesSeeThrough(triangles) });
+    this.shapes.set(name, { vao, count: Math.floor(triangles.length / 10), seeThrough: shapesSeeThrough(triangles), tint: shapesTint(triangles) });
   }
 
   /** How many corners each set of shapes has (for tests and the app's state). */
@@ -2475,6 +2586,9 @@ export class TerrainRenderer {
     const noSun = noSunTexture(gl);
     const waterStarted = performance.now();
     const seen = this.drawWaterDepth(viewProj, wet, w, h);
+    // The mirror's depth scale: every point up to twice the fade's top kept, near and far (mirrorViewProj).
+    const mirrorK = near / HD_MIRROR_FADE[1];
+    const mirror = this.drawWaterMirror(viewProj, wet, w, h, mirrorK, { sun, unit: unitModelLight, terrain: terrainModelLight });
     this.frameCost.waterMs += performance.now() - waterStarted;
     // The classic view's objects' shadows (images and textures): in SD, and in HD only in place of real shadows that
     // couldn't be drawn (a GPU without the shadow map). HD without the map's lighting has none at all, as the editor.
@@ -2667,16 +2781,13 @@ export class TerrainRenderer {
       gl.bindVertexArray(m.vao);
       gl.drawArrays(gl.POINTS, 0, m.count);
     }
-    // Solid marks (camera objects): both sides of each face; not in a picture taken by showEverything.
+    // Solid marks (camera objects): both sides of each opaque face, the faces turned to the eye of a see-through set
+    // (the editor's camera model, whose material isn't two-sided); not in a picture taken by showEverything.
     if (this.shapes.size && !this.held) {
-      // The units' light as the lighting model gives it, without the HD picture's response to it (hdLight), which
-      // placed models get: so the World Editor's camera models come out (we-drive, 2026-11-13, HD), blue under
-      // 12b_RoC_Orc04Interlude's night and light cyan under cliff.w3m's strong sun; with the response one colour
-      // couldn't match both (25 levels off at best, against 12 without). With Lighting off the editor's camera model
-      // keeps its own colour on every face, as the ground does (GROUND_DEFAULT): 91, 109, 232 on brown ground in HD
-      // (we-drive 2026-12-03, cameras seen from behind on flat ground and on a hill), where the models' even light
-      // (DEFAULT_LIGHT) gave 56, 98, 203.
-      const light = this.unitLight ?? GROUND_DEFAULT;
+      // Lit as shapeLight says. With Lighting off the editor's camera model keeps its own colour on every face, as the
+      // ground does (GROUND_DEFAULT; we-drive 2026-12-03, HD). In HD a see-through set of one colour blends before the
+      // picture's curve (drawLinearShapes), else over the finished picture.
+      const light = shapeLight(this.tone, this.unitLight);
       gl.useProgram(this.shapeProg);
       const where = (name: string) => gl.getUniformLocation(this.shapeProg, name);
       gl.uniformMatrix4fv(where("uViewProj"), false, viewProj);
@@ -2685,13 +2796,17 @@ export class TerrainRenderer {
       gl.uniform3fv(where("uLightDir"), light.dir);
       gl.uniform3fv(where("uDiffuse"), light.diffuse);
       gl.uniform3fv(where("uAmbient"), light.ambient);
+      gl.uniform1f(where("uShapePass"), 0);
       gl.disable(gl.CULL_FACE);
+      const linear: Mesh[] = [];
       for (const m of this.shapes.values()) {
-        if (m.seeThrough) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+        if (m.seeThrough && m.tint && this.tone === 2) { linear.push(m); continue; }
+        if (m.seeThrough) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.enable(gl.CULL_FACE); }
         gl.bindVertexArray(m.vao);
         gl.drawArrays(gl.TRIANGLES, 0, m.count);
-        if (m.seeThrough) { gl.disable(gl.BLEND); gl.depthMask(true); }
+        if (m.seeThrough) { gl.disable(gl.BLEND); gl.depthMask(true); gl.disable(gl.CULL_FACE); }
       }
+      if (linear.length) this.drawLinearShapes(linear, where, fog);
       gl.enable(gl.CULL_FACE);
       gl.useProgram(this.colorProg);
     }
@@ -2755,6 +2870,15 @@ export class TerrainRenderer {
       gl.uniform3f(gl.getUniformLocation(this.waterProg, "uEye"), eye[0], eye[1], eye[2]);
       gl.uniform3f(gl.getUniformLocation(this.waterProg, "uForward"), forward[0], forward[1], forward[2]);
       gl.uniform2f(gl.getUniformLocation(this.waterProg, "uNearFar"), near, far);
+      // The mirror of the models standing in the water (drawWaterMirror; textures of their own bound when there's none).
+      gl.activeTexture(gl.TEXTURE0 + WATER_MIRROR_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, mirror?.color ?? this.waterWhite);
+      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uMirror"), WATER_MIRROR_UNIT);
+      gl.activeTexture(gl.TEXTURE0 + WATER_MIRROR_DEPTH_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, mirror?.depth ?? this.waterWhite);
+      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uMirrorDepth"), WATER_MIRROR_DEPTH_UNIT);
+      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uMirrorOn"), mirror ? 1 : 0);
+      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uMirrorK"), mirrorK);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, look.frames[frame] ?? look.frames.find((f) => f) ?? this.waterWhite);
       if (hd) gl.disable(gl.BLEND);
@@ -2933,6 +3057,47 @@ export class TerrainRenderer {
     return tex;
   }
 
+  /**
+   * HD water's mirror of the models standing in it (the same as the depth picture's): each drawn lit as in the
+   * picture, mirrored in the water's surface where it stands with only what stood above the surface (mirrorViewProj),
+   * into a colour picture of the view's size and its depth (only for what's drawn there). The water shader puts it in
+   * place of the sky it reflects (the World Editor's mirrored copy of a tree or a footman in a lake, we-drive
+   * 2026-12-03). Null when there's nothing to mirror or no picture.
+   */
+  private drawWaterMirror(viewProj: Mat4, found: ReadonlyMap<ObjectBatch, readonly ObjectInstance[]>, w: number, h: number, k: number,
+    lit: { sun: SunShadow | null; unit: SceneLight | null; terrain: SceneLight | null }): { color: WebGLTexture; depth: WebGLTexture } | null {
+    this.waterDepthState.mirrored = 0;
+    if (!found.size) return null;
+    const t = this.terrain;
+    const groups = mirrorGroups(found, (x, y) => waterSurfaceAt(t, x, y));
+    if (!groups.length) return null;
+    const gl = this.gl;
+    this.waterMirror ??= new ViewDepth(gl, true);
+    if (!this.waterMirror.begin(w, h)) return null;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    // The mirror turns the triangles' winding round.
+    gl.frontFace(gl.CW);
+    let models = 0;
+    for (const { level, batches } of groups) {
+      const mirrored = mirrorViewProj(viewProj, level, k);
+      for (const [b, from] of batches) {
+        const list = this.gatherInstances(b, null, this.wetInstanceBuffers, { from });
+        const light = (lightSlotOf(b.group) === "unit" ? lit.unit : lit.terrain) ?? undefined;
+        // The opaque layers only (cut-out leaves among them): the blended ones' glow is lost in the faint mirror.
+        b.gpu.drawInstances(mirrored, list, { pass: "opaque", light, tone: this.tone, sun: lit.sun, paint: b.paint, alphaMip: b.alphaMip, sway: this.swayOf(b) });
+        models += from.length;
+      }
+    }
+    gl.frontFace(gl.CCW);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    const depth = this.waterMirror.end(), color = this.waterMirror.colorTexture;
+    if (!depth || !color) return null;
+    this.waterDepthState.mirrored = models;
+    return { color, depth };
+  }
+
   /** Grid lines over the ground; the larger the cell, the stronger the line. */
   private drawGrid(viewProj: Mat4) {
     const gl = this.gl, t = this.terrain;
@@ -2956,16 +3121,24 @@ export class TerrainRenderer {
   }
 
   /** The picture so far, for the layers that blend over it themselves (drawLinearLayer); made the size of the canvas. */
-  private sceneCopy: { tex: WebGLTexture; width: number; height: number } | null = null;
+  private sceneCopy: PictureCopy | null = null;
   private linearProg: WebGLProgram | null = null;
 
   /** The picture so far copied into sceneCopy (made again at another size); returns its texture, bound to the active
    *  texture unit. */
   private copyScene(): WebGLTexture {
+    this.sceneCopy = this.copyPicture(this.sceneCopy);
+    return this.sceneCopy.tex;
+  }
+
+  /** The picture so far copied into `old` (made again at another size, or made when null), bound to the active
+   *  texture unit. */
+  private copyPicture(old: PictureCopy | null): PictureCopy {
     const gl = this.gl;
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-    if (!this.sceneCopy || this.sceneCopy.width !== w || this.sceneCopy.height !== h) {
-      if (this.sceneCopy) gl.deleteTexture(this.sceneCopy.tex);
+    let copy = old;
+    if (!copy || copy.width !== w || copy.height !== h) {
+      if (copy) gl.deleteTexture(copy.tex);
       const tex = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       // RGB: the canvas has no alpha, and a copy into a texture with more channels than the framebuffer fails.
@@ -2973,11 +3146,86 @@ export class TerrainRenderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, w, h, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      this.sceneCopy = { tex, width: w, height: h };
+      copy = { tex, width: w, height: h };
     }
-    gl.bindTexture(gl.TEXTURE_2D, this.sceneCopy.tex);
+    gl.bindTexture(gl.TEXTURE_2D, copy.tex);
     gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
-    return this.sceneCopy.tex;
+    return copy;
+  }
+
+  /** drawLinearShapes' copies of the picture: what the shapes let through and their fog, and the light on them. */
+  private keepCopy: PictureCopy | null = null;
+  private overCopy: PictureCopy | null = null;
+  private linearShapesProg: WebGLProgram | null = null;
+  private emptyVao: WebGLVertexArrayObject | null = null;
+
+  /**
+   * See-through shapes of one colour (the camera model at alpha 0.5) blended over the picture before its curve, in
+   * linear light, as HD's picture blends: each face over the one before in drawing order, without writing depth, and
+   * only the faces turned to the eye (the model's material isn't two-sided). we-drive (branch fix-cam-lit-water,
+   * 2026-12-03, HD): seen from behind the World Editor's model is blue 255 over brown ground lit and 246 with Lighting
+   * off, and seen from the side over cliff.w3m's lit grass one face lets half of the grass through yet stays blue 255,
+   * which a blend of the finished colours can't give (188 at most). The picture is copied, then cleared and the faces
+   * drawn three times: to multiply white by their (1 - a) (what they let through, red) and to blend their fog over
+   * black (green), then to blend the light on them over black; the copies are put together in LINEAR_SHAPES_FS. The
+   * shape program is in use, its uniforms set (uShapePass 0); on return blending is off and depth written.
+   */
+  private drawLinearShapes(meshes: readonly Mesh[], where: (name: string) => WebGLUniformLocation | null, fog: Fog | null) {
+    const gl = this.gl;
+    const back = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array;
+    const groups = new Map<string, { tint: Vec3; meshes: Mesh[] }>();
+    for (const m of meshes) {
+      if (!m.tint) continue;
+      const key = m.tint.join(",");
+      const group = groups.get(key) ?? groups.set(key, { tint: m.tint, meshes: [] }).get(key)!;
+      group.meshes.push(m);
+    }
+    const prog = (this.linearShapesProg ??= compile(gl, LINEAR_SHAPES_VS, LINEAR_SHAPES_FS));
+    for (const { tint, meshes: set } of groups.values()) {
+      const drawAll = () => { for (const m of set) { gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.count); } };
+      gl.useProgram(this.shapeProg);
+      gl.activeTexture(gl.TEXTURE0);
+      const scene = this.copyScene();
+      gl.depthMask(false);
+      gl.enable(gl.CULL_FACE);
+      gl.enable(gl.BLEND);
+      gl.clearColor(1, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.colorMask(true, false, false, false);
+      gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+      drawAll();
+      gl.colorMask(false, true, false, false);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1f(where("uShapePass"), 2);
+      drawAll();
+      gl.colorMask(true, true, true, true);
+      gl.activeTexture(gl.TEXTURE1);
+      this.keepCopy = this.copyPicture(this.keepCopy);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform1f(where("uShapePass"), 1);
+      drawAll();
+      gl.uniform1f(where("uShapePass"), 0);
+      gl.activeTexture(gl.TEXTURE2);
+      this.overCopy = this.copyPicture(this.overCopy);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(prog);
+      gl.uniform1i(gl.getUniformLocation(prog, "uScene"), 0);
+      gl.uniform1i(gl.getUniformLocation(prog, "uKeep"), 1);
+      gl.uniform1i(gl.getUniformLocation(prog, "uLight"), 2);
+      gl.uniform3fv(gl.getUniformLocation(prog, "uBase"), tint);
+      const fogColor = fog?.color ?? [0, 0, 0];
+      gl.uniform3f(gl.getUniformLocation(prog, "uFogColor"), fogColor[0], fogColor[1], fogColor[2]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, scene);
+      gl.bindVertexArray((this.emptyVao ??= gl.createVertexArray()));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.enable(gl.DEPTH_TEST);
+    }
+    gl.clearColor(back[0], back[1], back[2], back[3]);
+    gl.depthMask(true);
+    gl.useProgram(this.shapeProg);
   }
 
   /** The view layer's `tex` (or another of its textures), blended over the picture in linear light (LINEAR_OVERLAY_FS). */
@@ -3033,12 +3281,14 @@ export class TerrainRenderer {
 
   dispose() {
     this.setRegionOutlines(null);
-    if (this.sceneCopy) this.gl.deleteTexture(this.sceneCopy.tex);
-    this.sceneCopy = null;
+    for (const copy of [this.sceneCopy, this.keepCopy, this.overCopy]) if (copy) this.gl.deleteTexture(copy.tex);
+    this.sceneCopy = this.keepCopy = this.overCopy = null;
     this.sunMap?.dispose();
     this.sunMap = null;
     this.waterDepth?.dispose();
     this.waterDepth = null;
+    this.waterMirror?.dispose();
+    this.waterMirror = null;
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
 }

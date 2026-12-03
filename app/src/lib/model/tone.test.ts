@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAKED_SHADOW, bakedShadow, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, groundFloor, groundLight, groundNormal, HD_GROUND, HD_MODEL, HD_EXPOSURE, HD_SATURATION, hdLight, hdModelLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
+import { BAKED_SHADOW, bakedShadow, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, groundFloor, groundLight, groundNormal, HD_GROUND, HD_MODEL, HD_EXPOSURE, HD_SATURATION, HD_CURVE_GLSL, hdLight, hdMarkerLight, hdModelLight, hdPixel, hdTone, hdUntone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
 import type { SceneLight } from "./dnclight";
 import { cornerNormal, type Corner, type Terrain } from "../terrain/w3e";
 
@@ -222,6 +222,39 @@ test("HD models: the ground's light response, the shadow intensity's lift and th
   // hdLight (the ground) is another response and is unchanged.
   near(hdLight(l).diffuse[0], 1, 1e-9, "the ground's diffuse power of 1 is 1");
   assert.equal(hdLight(l).floor, undefined);
+});
+
+test("HD camera model: an HD model's light plus the ground's lift by the shadow intensity (we-drive, fix-cam-lit-water)", () => {
+  // The box of a camera seen from behind (its normal 0, -0.559, 0.829) under Lordaeron's and Ashenvale's game lights at
+  // 06:00 (sun 0.77 / 0.90 blue, ambient 0, shadow 0.35) and cliff.w3m's own (sun 1.94, ambient 0.17, shadow 5.85):
+  // the editor gave it about 1.1 to 1.15 and 5 of the light, an HD model's light (hdModelLight) 1.05 and 1.7.
+  const box = [0, -0.559, 0.829];
+  const onBox = (l: SceneLight) => {
+    const m = hdMarkerLight(l);
+    return objectLight(m.ambient[1], m.diffuse[1], box, m.dir, shadeWrap(2, m), m.fill ?? 0, 1, m.floor?.[1] ?? 0);
+  };
+  const lordaeron: SceneLight = { dir: [-0.5083, -0.509, 0.6946], diffuse: [0.772, 0.772, 0.902], ambient: [0, 0, 0], shadow: 0.35, fill: GAME_LIGHT_FILL };
+  const cliff: SceneLight = { dir: [-0.6755, -0.4059, 0.6157], diffuse: [1.942, 1.942, 1.942], ambient: [0.168, 0.168, 0.196], shadow: 5.85 };
+  near(onBox(lordaeron), 1.14, 0.03, "Lordaeron at 06:00");
+  near(onBox(cliff), 4.66, 0.1, "cliff.w3m's light");
+  near(modelFactor(lordaeron, box), 1.05, 0.03, "control: an HD model's light alone is darker");
+  assert.ok(modelFactor(cliff, box) < 2, "control: and far darker under cliff.w3m's");
+  // Without a shadow intensity it is an HD model's light; the lift is the same on every face.
+  assert.deepEqual(hdMarkerLight(sun(1, SOUTH_WEST)), hdModelLight(sun(1, SOUTH_WEST)));
+  const lifted = hdMarkerLight(sun(1, SOUTH_WEST, 0, 2));
+  near(lifted.floor![0] - hdModelLight(sun(1, SOUTH_WEST)).floor![0], (1 - 0.616 / Math.hypot(...SOUTH_WEST)) * 2, 1e-6, "(1 - z) × the shadow intensity of the ground's sun");
+  assert.equal(shadeWrap(2, lifted), 0, "no lift by the normal: shadeWrap stays 0");
+  assert.deepEqual(hdMarkerLight(sun(1, UP, 0, 5.85)), hdModelLight(sun(1, UP, 0, 5.85)), "the sun straight down lifts nothing");
+});
+
+test("hdUntone: the value the curve takes to a picture's level, the least for white", () => {
+  for (const y of [0, 0.002, 0.05, 0.2, 0.5, 0.8, 0.95, 0.999]) near(hdTone(hdUntone(y)), y, 1e-5, `round trip of ${y}`);
+  const white = hdUntone(1);
+  near(hdTone(white), 1, 1e-9, "white");
+  assert.ok(hdTone(white * 0.999) < 1, `the least white: ${white}`);
+  assert.ok(hdUntone(0.3) < hdUntone(0.6), "rises");
+  assert.match(HD_CURVE_GLSL, /float hdUncurve1\(float y\)/);
+  assert.match(HD_CURVE_GLSL, new RegExp(`v / ${HD_EXPOSURE.toFixed(3)}`), "the shaders' curve has the exposure's floor");
 });
 
 test("HD models: a lit surface in the sun's shadow keeps the floor and the ambient", () => {

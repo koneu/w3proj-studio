@@ -20,6 +20,11 @@ test("markerMeshOf: the first geoset's triangles and its layer's alpha; nothing 
   assert.equal(markerMeshOf(model(0.5, [])), null);
   assert.equal(markerMeshOf({ geosets: [], materials: [] } as unknown as Model), null);
   assert.equal(markerMeshOf(model(Number.NaN))!.alpha, 1, "an alpha that isn't a number: opaque");
+  assert.equal(m.color, undefined, "no geoset animation: no colour of its own");
+  const tinted = { ...model(0.5), geosetAnims: [{ geosetId: 1, alpha: 1, color: [1, 0, 0] }, { geosetId: 0, alpha: 1, color: [0.31, 0.435, 0.969] }] } as unknown as Model;
+  assert.deepEqual(markerMeshOf(tinted)!.color, [0.31, 0.435, 0.969], "the first geoset's animation colour");
+  const broken = { ...model(0.5), geosetAnims: [{ geosetId: 0, alpha: 1, color: [Number.NaN, 0, 0] }] } as unknown as Model;
+  assert.equal(markerMeshOf(broken)!.color, undefined, "a colour that isn't one: none");
 });
 
 test("cameraMarkerMesh: the game's model read once; a read that fails or bytes that aren't a model give none, tried again", async () => {
@@ -40,6 +45,7 @@ test("the game's camera model (when the game is there): seen from behind a box t
     forgetCameraMarkerMesh();
     assert.ok(mesh, "read and parsed");
     assert.equal(mesh.alpha, 0.5, "the editor blends it at half alpha");
+    assert.deepEqual(mesh.color?.map((v) => Math.round(v * 255)), [79, 111, 247], "its geoset's blue");
     // Its parts behind the lens (the box and the reels), in its own units: x back from the tip, y across, z up.
     const p = mesh.positions, behind: number[][] = [];
     let back = 0;
