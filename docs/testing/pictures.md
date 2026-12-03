@@ -247,4 +247,5 @@ with doodads, custom doodad types and units added by the release CLI, the editor
   with the crest across the motion; Studio's adds about 1.4 times the editor's light over a full cycle (16 frames from
   above at 900: 15.5 against 11.3 grey levels over the grass south of the plane) and looks denser. Not the cause: the
   lighting (the editor's lit and unlit pictures alike, ground lit = unlit at 06:00), the quad lying in the emitter's own
-  XY plane or standing up (streaks the editor doesn't show). Cause not found.
+  XY plane or standing up (streaks the editor doesn't show). Cause not found here; found by branch fix-foam-light: the
+  editor's particle detail (Particles=1 emits half), terrain-and-water.md.

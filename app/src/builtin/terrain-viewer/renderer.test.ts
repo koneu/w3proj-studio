@@ -5,7 +5,9 @@ import { BORDER_ALPHA, BORDER_SPREAD, borderShade, hdBorderKeep } from "../../li
 import { mapEdgeTiles, markMapEdge, type Terrain } from "../../lib/terrain/w3e";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { groundFloor, groundLight, groundNormal, shadeWrap } from "../../lib/model/tone";
-import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, particlesAfterWater, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
+import type { Model, ParticleEmitter2 } from "../../lib/model/mdx";
+import { mat4, poseNodes, type Vec3 } from "../../lib/model/renderer";
+import { castsSunShadow, edgeMode, GROUND_DEFAULT, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
 
 test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline waves or see-through previews", () => {
   const one = [{ world: new Float32Array(16), team: 0 }];
@@ -179,6 +181,37 @@ test("game view leaves out the editor-only batches; a wireframe or hidden terrai
   assert.equal(shown(view({ groundLook: "hidden" }), cliffs), false);
   assert.equal(shown(view({ groundLook: "hidden" }), units), true);
   assert.equal(shown(view({}), cliffs), true);
+});
+
+test("a placed model's emitters run at the World Editor's default particle detail: half their emission rate", () => {
+  // Shoreline0's wave emitter (0.8 a second, 4.5 s each): the editor keeps 1 or 2 of them alive (we-drive, SD, its
+  // default [Video] Particles=1), Studio kept 3 or 4, twice the foam's light.
+  const node = { name: "Wave", objectId: 0, parentId: -1, flags: 0, kind: "pre2" };
+  const e: ParticleEmitter2 = {
+    node, speed: 30, variation: 0, latitude: 0, gravity: 0, lifespan: 4.5, emissionRate: 0.8, width: 0, length: 0,
+    filterMode: 1, rows: 1, columns: 1, headOrTail: 0, tailLength: 1, time: 0.5,
+    segmentColor: [[1, 1, 1], [1, 1, 1], [1, 1, 1]], segmentAlpha: [0, 255, 0], segmentScaling: [30, 80, 70],
+    headIntervals: [0, 0, 1], headDecayIntervals: [0, 0, 1], tailIntervals: [0, 0, 1], tailDecayIntervals: [0, 0, 1],
+    textureId: 0, squirt: false, priorityPlane: 0, replaceableId: 0,
+  };
+  const extent = { radius: 0, min: [0, 0, 0] as Vec3, max: [0, 0, 0] as Vec3 };
+  const m: Model = {
+    version: 800, name: "wave", extent, sequences: [{ name: "Stand", start: 0, end: 1000, moveSpeed: 0, flags: 0, rarity: 0, extent }],
+    globalSequences: [], textures: [], materials: [], geosets: [], geosetAnims: [], nodes: [node],
+    pivots: new Float32Array([0, 0, 0]), particleEmitters2: [e], ribbons: [], textureAnims: [], skipped: [], warnings: [],
+  };
+  const clock = { frame: 0, seqStart: 0, seqEnd: 1000, time: 0 }, nodes = poseNodes(m, clock);
+  /** The fewest and most alive over 10 s once settled. */
+  const alive = (detail: unknown) => {
+    const p = placedParticles(m, detail, () => 0.5), counts: number[] = [];
+    for (let i = 0; i < 40 * 20; i++) { p.step(0.025, clock, nodes, mat4.identity()); if (i >= 400) counts.push(p.count); }
+    return [Math.min(...counts), Math.max(...counts)];
+  };
+  assert.deepEqual(alive("medium"), [1, 2]);
+  assert.deepEqual(alive(undefined), [1, 2]);
+  // terrain.particles.detail's other levels: the editor's Particles=2 kept 3 or 4, Particles=0 0 or 1.
+  assert.deepEqual(alive("high"), [3, 4]);
+  assert.deepEqual(alive("low"), [0, 1]);
 });
 
 test("the shoreline's waves are drawn after the water, every other model's particles and the weather before it", () => {
