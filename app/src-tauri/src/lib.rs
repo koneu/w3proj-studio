@@ -27,6 +27,7 @@ use w3proj::{Registry, UnpackOptions};
 // The commands that need no window are the backend crate's, shared with `w3proj rebuild`'s headless host.
 use backend::{err, exists_checked, list_tree, normal_path, CmdResult, FileInfo, ProjectInfo, Stamp, Unreadable};
 // The commands by domain (commands/), under the names scoped.rs and the handler list call them by.
+use commands::config::*;
 use commands::game::*;
 use commands::git::*;
 use commands::launch::*;
@@ -593,36 +594,6 @@ fn fs_read_bytes(path: String) -> CmdResult<tauri::ipc::Response> {
     Ok(tauri::ipc::Response::new(backend::read_bytes(Path::new(&path))?))
 }
 
-#[cfg(windows)]
-#[link(name = "user32")]
-extern "system" {
-    fn ShowCursor(show: i32) -> i32;
-}
-
-/// Makes the mouse pointer visible before a native dialog opens. With
-/// Windows' "hide pointer while typing", the web view hides it on a key
-/// press and only shows it again when the mouse moves over the page, which
-/// a dialog opened from the keyboard (command palette, shortcut) prevents.
-/// The display counter is shared with the dialog (same UI thread).
-#[tauri::command]
-fn ui_show_cursor(app: AppHandle) -> CmdResult<()> {
-    #[cfg(windows)]
-    app.run_on_main_thread(|| unsafe {
-        let mut count = ShowCursor(1);
-        while count < 0 {
-            count = ShowCursor(1);
-        }
-        // It was visible already: undo the extra increment.
-        if count > 0 {
-            ShowCursor(0);
-        }
-    })
-    .map_err(err)?;
-    #[cfg(not(windows))]
-    let _ = app;
-    Ok(())
-}
-
 // A file path inside `root` (the open project); deleting and renaming go nowhere else.
 use backend::inside;
 
@@ -815,101 +786,6 @@ fn reveal_command(path: &str) -> CmdResult<Command> {
         Ok(cmd)
     }
 }
-
-// ---------------------------------------------------------------- settings & extensions
-
-fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    let dir = chosen_config_dir(std::env::var_os("W3PROJ_CONFIG_DIR"), || app.path().app_config_dir().map_err(err))?;
-    std::fs::create_dir_all(dir.join("extensions")).map_err(err)?;
-    Ok(dir)
-}
-
-/// The settings folder: W3PROJ_CONFIG_DIR when set (two smoke-test apps of one build run side by side, each with its
-/// own settings: app-smoke.mjs --part), else the system's folder for the app's identifier.
-fn chosen_config_dir(over: Option<std::ffi::OsString>, system: impl FnOnce() -> CmdResult<PathBuf>) -> CmdResult<PathBuf> {
-    match over {
-        Some(dir) if !dir.is_empty() => Ok(PathBuf::from(dir)),
-        _ => system(),
-    }
-}
-
-#[derive(Serialize)]
-struct Paths {
-    config_dir: String,
-    settings: String,
-    user_extensions: String,
-    user_guides: String,
-}
-
-#[tauri::command]
-fn app_paths(app: AppHandle) -> CmdResult<Paths> {
-    let dir = config_dir(&app)?;
-    let s = |p: PathBuf| p.to_string_lossy().into_owned();
-    Ok(Paths {
-        settings: s(dir.join("settings.json")),
-        user_extensions: s(dir.join("extensions")),
-        user_guides: s(dir.join("guides")),
-        config_dir: s(dir),
-    })
-}
-
-/// Removes a user's guide, or their rules for a built-in one. A topic is a plain name, so nothing else can go.
-#[tauri::command]
-fn guide_remove(app: AppHandle, topic: String) -> CmdResult<()> {
-    if topic.is_empty() || !topic.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ')) {
-        return Err(format!("{topic:?} is no guide"));
-    }
-    let path = config_dir(&app)?.join("guides").join(format!("{topic}.md"));
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(err)?;
-    }
-    Ok(())
-}
-
-/// User extensions (config dir) plus project-local ones
-/// (`<project>/.w3proj/extensions`) of a trusted project.
-fn extensions_scan(app: AppHandle, project_root: Option<String>) -> CmdResult<Vec<extensions::ExternalExtension>> {
-    let mut out = Vec::new();
-    extensions::scan(&config_dir(&app)?.join("extensions"), "user", &mut out);
-    // A project's own extensions only when the user trusts that folder (Workspace Trust): its code runs with the app's
-    // rights. Untrusted, never asked, or a trust file that can't be read: they aren't listed.
-    if let Some(root) = project_root {
-        if extensions::trusted(&config_dir(&app)?, &root) == Ok(Some(true)) {
-            extensions::scan(&extensions::project_dir(Path::new(&root)), "project", &mut out);
-        }
-    }
-    Ok(out)
-}
-
-#[derive(Serialize)]
-struct TrustState {
-    /// The user's answer for this folder; null when never asked.
-    trusted: Option<bool>,
-    /// Whether the project has extensions of its own (a project without any is never asked).
-    extensions: bool,
-}
-
-/// Workspace Trust of a project root: the stored answer and whether there is anything to trust. A trust file that can't
-/// be read is an error (the page takes it for "not trusted" and asks nothing).
-fn workspace_trust(app: AppHandle, root: String) -> CmdResult<TrustState> {
-    Ok(TrustState { trusted: extensions::trusted(&config_dir(&app)?, &root)?, extensions: extensions::project_has_extensions(Path::new(&root)) })
-}
-
-/// Stores the user's Workspace Trust answer for a project root (in the settings folder, not the project); the page calls
-/// it through `scoped::workspace_trust_set`, which asks the user before trusting.
-fn workspace_trust_set(app: AppHandle, root: String, trusted: bool) -> CmdResult<()> {
-    extensions::set_trusted(&config_dir(&app)?, &root, trusted)
-}
-
-/// Whether the app's sound is muted for this run (`W3PROJ_MUTE` set to anything but empty or 0): the tests start it so.
-fn mute_flag(value: Option<std::ffi::OsString>) -> bool {
-    value.is_some_and(|v| !v.is_empty() && v != "0")
-}
-
-#[tauri::command]
-fn audio_muted() -> bool {
-    mute_flag(std::env::var_os("W3PROJ_MUTE"))
-}
 /// Commands that run on one thread of their own (`backend::serial`), one at a time in the order they come, instead of
 /// on the main thread: Tauri runs a command that isn't `async` on the main thread, which held the window while these
 /// encode, and an `async` one in a pool, where two calls may run side by side and end in either order. The main thread
@@ -959,7 +835,7 @@ pub fn run() {
     let on_exit = in_order_thread.clone();
     let handler: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Arc::new(tauri::generate_handler![
             scoped::project_open,
-            audio_muted,
+            commands::config::audio_muted,
             path_normalize,
             fs_stat,
             scoped::fs_stat_hashed,
@@ -968,7 +844,7 @@ pub fn run() {
             scoped::project_folders,
             scoped::project_unpack,
             scoped::project_create,
-            ui_show_cursor,
+            commands::config::ui_show_cursor,
             scoped::project_pack,
             scoped::derived_sources,
             scoped::derived_record,
@@ -1008,7 +884,7 @@ pub fn run() {
             scoped::codec_write,
             scoped::formats_list,
             scoped::format_customize,
-            guide_remove,
+            commands::config::guide_remove,
             scoped::fs_read_text,
             scoped::fs_write_text,
             scoped::fs_write_bytes,
@@ -1025,7 +901,7 @@ pub fn run() {
             scoped::project_strays,
             scoped::project_fix_stray,
             scoped::reveal_in_explorer,
-            app_paths,
+            commands::config::app_paths,
             scoped::extensions_scan,
             scoped::dialog_open,
             scoped::dialog_save,
@@ -1660,21 +1536,6 @@ mod pack_tests {
         assert!(mpq::attributes::Attributes::parse(&raw, blocks).is_ok(), "its (attributes) reads");
     }
 }
-
-#[cfg(test)]
-mod config_dir_tests {
-    use super::chosen_config_dir;
-    use std::path::PathBuf;
-
-    #[test]
-    fn the_variable_wins_when_set_and_not_empty() {
-        let system = || Ok(PathBuf::from("system"));
-        assert_eq!(chosen_config_dir(Some("smoke/config".into()), system).unwrap(), PathBuf::from("smoke/config"));
-        assert_eq!(chosen_config_dir(Some("".into()), system).unwrap(), PathBuf::from("system"));
-        assert_eq!(chosen_config_dir(None, system).unwrap(), PathBuf::from("system"));
-    }
-}
-
 #[cfg(test)]
 mod csp_tests {
     /// The built app's page connects to nothing but the backend and 127.0.0.1 (the fast game transfer); the dev
@@ -1691,17 +1552,5 @@ mod csp_tests {
         csp["connect-src"] = serde_json::Value::Null;
         dev["connect-src"] = serde_json::Value::Null;
         assert_eq!(csp, dev);
-    }
-}
-
-#[cfg(test)]
-mod mute_flag_tests {
-    use super::mute_flag;
-    #[test]
-    fn only_a_real_value_mutes() {
-        assert!(mute_flag(Some("1".into())));
-        assert!(!mute_flag(None));
-        assert!(!mute_flag(Some("".into())));
-        assert!(!mute_flag(Some("0".into())));
     }
 }
