@@ -2,10 +2,11 @@
 // normals, w3e.ts cornerNormal), from flat.w3x (the World Editor's own new 64x64 Lordaeron Summer map: ground 0 on
 // level 2; playable corners x 6..58, y 8..60):
 //
-//   node tests/fixtures/we-specs/make-ramp-normals.mjs <w3proj cli> <game folder> [out file] [--sun S --amb A --tilt D --toward west|south --shadow I]
+//   node tests/fixtures/we-specs/make-ramp-normals.mjs <w3proj cli> <game folder> [out file] [--sun S --amb A --tilt D --toward west|south --shadow I] [--across U]
 //
 // With --sun the map lights itself (war3map.w3l, both slots) by one sun of intensity S and ambient A, D degrees from
 // straight down towards the west (default) or south, shadow intensity I (lightmodel.mjs); without, the tileset's light.
+// With --across the ground round both walls rises north by U a tile (the ramps lie across a slope; the planes as they are).
 //
 // Two north-south walls with a ramp through each in every band of rows, and between them plain planes:
 //   wall A  corners x <= 16 one level up; a ramp down to the east over corner columns 16 (upper level), 17 (lower level,
@@ -27,10 +28,13 @@ import { lightFileName, lightMdl } from "./lightmodel.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
-const LIGHT_OPTS = ["--sun", "--amb", "--tilt", "--toward", "--shadow"];
+const LIGHT_OPTS = ["--sun", "--amb", "--tilt", "--toward", "--shadow", "--across"];
 const opt = (name, def) => { const i = args.indexOf(name); return i < 0 ? def : args[i + 1]; };
 const [cli, game, outArg] = args.filter((a, i) => !a.startsWith("--") && !LIGHT_OPTS.includes(args[i - 1])).map((p) => resolve(p));
-if (!game) { console.error("usage: make-ramp-normals.mjs <w3proj cli> <game folder> [out file] [--sun S --amb A --tilt D --toward west|south --shadow I]"); process.exit(2); }
+if (!game) { console.error("usage: make-ramp-normals.mjs <w3proj cli> <game folder> [out file] [--sun S --amb A --tilt D --toward west|south --shadow I] [--across U]"); process.exit(2); }
+/** --across: the ground round the walls (x <= 22 and x >= 42, blending to none over two tiles towards the planes) rises
+ *  north by U world units a tile, so every ramp lies on ground sloping across its climb. */
+const ACROSS = Number(opt("--across", "0"));
 /** --sun: the map gets its own lighting model (lightmodel.mjs) for both slots instead of the tileset's. */
 const light = opt("--sun", null) === null ? null : {
   sun: Number(opt("--sun")), amb: Number(opt("--amb", "0")), tilt: Number(opt("--tilt", "0")), toward: opt("--toward", "west"), shadow: Number(opt("--shadow", "0")),
@@ -59,8 +63,9 @@ const bandOf = (j) => clamp(Math.floor((j - 9) / 7), 0, BANDS.length - 1);
 const ground = (i, j) => {
   const b = BANDS[bandOf(j)];
   // 0 between the planes' tops (x 22..24 and 40..42); the planes make a valley 6 tiles deep.
+  const across = ACROSS * (j - 32) * (clamp(24 - i, 0, 2) + clamp(i - 40, 0, 2)) / 2;
   return b.ramp * (clamp(i, WA - 4, WA + 6) - WA - 6) + b.ramp * (WB - clamp(i, WB - 6, WB + 4) - 6)
-    - b.plane * (clamp(i, 24, 30) - 24) + b.plane * (clamp(i, 34, 40) - 34);
+    - b.plane * (clamp(i, 24, 30) - 24) + b.plane * (clamp(i, 34, 40) - 34) + across;
 };
 const layer = (i, j) => BANDS[bandOf(j)].low + (i <= WA || i >= WB ? 1 : 0);
 const ramp = (i, j) => {
