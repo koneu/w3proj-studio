@@ -19,6 +19,7 @@ import { diffExtensions } from "./diffext";
 import { diffTrigger, diffVariables, triggerFileKind } from "./trigdiff";
 import { diffObjects, flatOfObjectFile, objectFileOf, type ObjectChange } from "./objdiff";
 import { errorText } from "../../lib/oserror";
+import { rerunning } from "../../lib/together";
 import { conflictStages, MERGE, registerMergeEditor } from "./mergeeditor";
 import { writeTextFile } from "../../lib/formats/wts";
 
@@ -100,9 +101,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     searchTimer = setTimeout(() => void readHistory(true).catch(failed), 300);
   };
 
-  let refreshing: Promise<void> | null = null;
-  const refresh = () => {
-    refreshing ??= (async () => {
+  // A refresh asked for while one reads (another project opened, a save, a commit) gets a read of its own after it:
+  // the view never keeps what was read before the change.
+  const refresh = rerunning(async () => {
+    {
       const r = root();
       try {
         status = r ? await w3.backend.invoke<Status | null>("git_status", { root: r }) : undefined;
@@ -120,9 +122,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       item.tooltip = status ? `${n} uncommitted change${n === 1 ? "" : "s"} in the project (Source Control)` : "";
       w3.views.refresh("w3.scm.changes");
       w3.views.refresh("w3.scm.history");
-    })().finally(() => { refreshing = null; });
-    return refreshing;
-  };
+    }
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const refreshSoon = () => { clearTimeout(timer); timer = setTimeout(() => void refresh(), 400); };
 
@@ -134,7 +135,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // first, so the changes below are the ones that exist now.
     await w3.commands.execute("w3.terrain.settle").catch(() => {});
     await w3.editors.saveAll();
-    await refreshing?.catch(() => {});
+    // A refresh begun after the save (rerunning): the changes as they are now.
     await refresh();
     const selected = status?.changes.filter((c) => !unticked.has(c.path)) ?? [];
     if (!status || !selected.length) return;
@@ -590,8 +591,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       async resolve(el, doc) {
         const { rev, dir, other, path } = diffTarget(doc.path.slice(DIFF.length));
         el.classList.add("diff-pane");
-        let view: MergeView | null = null;
-        const render = async () => {
+        let view: MergeView | null = null, disposed = false;
+        // One at a time, the last after the last change (rerunning): an older read never lands over a newer one, and
+        // one that ends after the tab closed makes no view.
+        const render = rerunning(async () => {
           const r = root();
           if (!r) throw new Error("No project is open.");
           // A string table or map script in an old code page as lossless text, as the editors read it (lib/formats/wts
@@ -609,6 +612,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             dir ? ofFolder(`${dir}/${path}`) : shown(rev ? `${rev}^` : undefined),
             rev ? shown(rev) : dir ? ofFolder(other ? `${other}/${path}` : path) : readTextFile(w3.workspace, path).then((t) => ({ text: t as string | null }), (e) => ({ text: null, error: (e as Error).name === "NotUtf8Error" ? "binary file" : String(e) })),
           ]);
+          if (disposed) return;
           const missing = (x: { text: string | null; error?: string }) => x.text === null && !x.error;
           view?.destroy();
           view = null;
@@ -642,7 +646,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               h("button", { title: "Next change", onclick: step(goToNextChunk) }, "↓"),
               missing(after) || other ? null : h("button", { onclick: () => w3.editors.open(path).catch(failed) }, "Open File")));
           el.replaceChildren(head, ...(OBJECT_FILE.test(path) || objectFileOf(path) ? [objectSummary(w3, path, a, b, codec.show)] : []), ...(triggerFileKind(path) ? [triggerSummary(path, before.text, after.text)] : []), box);
-        };
+        });
         await render();
         // Saved again (here or outside the app): redraw.
         const subs = [
@@ -651,7 +655,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         ];
         return {
           focus: () => view?.b.focus(),
-          dispose: () => { view?.destroy(); for (const s of subs) s.dispose(); },
+          dispose: () => { disposed = true; view?.destroy(); view = null; for (const s of subs) s.dispose(); },
         };
       },
     }),
