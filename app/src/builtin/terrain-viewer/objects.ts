@@ -703,7 +703,11 @@ export class ObjectLoader {
     const { gpus, effects: shownEffects } = live();
     const shown = new Set(gpus), used = new Set<WebGLTexture>();
     for (const g of shown) for (const t of g.textures) if (t) used.add(t);
-    for (const e of shownEffects) if (e) for (const t of e.textures) if (t) used.add(t);
+    for (const e of shownEffects) {
+      if (!e) continue;
+      for (const t of e.textures) if (t) used.add(t);
+      if (e.popcorn) for (const t of e.popcorn.textures.values()) if (t) used.add(t);
+    }
     const keep = { models: [] as Promise<ModelGpu>[], textures: [] as Promise<WebGLTexture | null>[] };
     models.forEach((r, i) => {
       if (r.status !== "fulfilled") return;
@@ -838,11 +842,12 @@ export class ObjectLoader {
           const runs = (p: PopcornEmitter) => (stands.length ? stands.some((name) => guideAllows(p.guide, name)) : guideAllows(p.guide, ""));
           const effects = await Promise.all(m.popcorn.map((p) => { const file = runs(p) ? effectFile(p.path) : ""; return file ? this.popcornEffect(file) : null; }));
           if (effects.some((x) => x && drawable(x))) {
-            const pictures = new Map<string, WebGLTexture | null>(), textures: (WebGLTexture | null)[] = [...gpu.textures];
+            // The emitters of its own read the model's texture list itself: its textures may still be loading.
+            const pictures = new Map<string, WebGLTexture | null>();
             for (const name of new Set(effects.flatMap((x) => (x ? effectTextures(x) : [])))) {
-              void this.popcornTexture(name).then((tex) => { pictures.set(name, tex); if (tex) textures.push(tex); });
+              void this.popcornTexture(name).then((tex) => { pictures.set(name, tex); });
             }
-            return { ...own(), textures, popcorn: { effects, textures: pictures } };
+            return { ...own(), popcorn: { effects, textures: pictures } };
           }
           if (drawsParticles(m)) return own();
         }

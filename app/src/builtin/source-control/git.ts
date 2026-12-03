@@ -153,6 +153,12 @@ export function logArgs(filter: HistoryFilter, skip: number, size: number): stri
   ];
 }
 
+/** How many commits a full re-read of the log asks for: a page, or what's listed, or what a Load more in flight
+ *  (`paging`: the length it will reach, 0 for none) is about to list, so a refresh overtaking it doesn't drop the click. */
+export function readSize(listed: number, paging: number): number {
+  return Math.max(PAGE, listed, paging);
+}
+
 export interface HistoryPage { commits: Commit[]; more: boolean }
 
 /** The list after a page came in: `fetched` is what logArgs's command printed (up to size + 1). Commits already

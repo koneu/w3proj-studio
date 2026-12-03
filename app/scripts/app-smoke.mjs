@@ -9730,9 +9730,17 @@ async function subterrains(page, found) {
       const nwSub = current.find((c) => c.name === "nw");
       const nwFile = join(map, "terrain", nwSub.folder, "doodads.json"), swFile = join(map, "terrain", sw.folder, "doodads.json");
       const kept = { nw: readFileSync(nwFile, "utf8"), sw: readFileSync(swFile, "utf8") };
+      // In the file's version: a version-13 doodad keeps its number in trailer[0] (editorId unset), with the 3.0 fields.
+      // One without (as before) made the subterrain's file unreadable: every read of the map's doodads was refused while
+      // it was planted, and the terrain editor's reload of it was left as an uncaught error in the page.
+      // (A subterrain's file has no header: the version is the map's.)
+      const dooVersion = await page.evaluate(`w3.workspace.readText("map/war3map.doo.json").then((t) => JSON.parse(t).version)`);
       const plant = (file, text, x, y, editorId) => {
         const doc = JSON.parse(text);
-        doc.doodads.push({ id: "LTbr", skinId: "LTbr", variation: 0, position: [x, y, 0], angle: 0, scale: [1, 1, 1], flags: 3, life: 100, editorId });
+        const numbered = dooVersion >= 13
+          ? { preFlags: 0xffffffff, itemTable: -1, itemSets: [], editorId: 0xffffffff, trailer: [editorId, 0, 0], extras: [] }
+          : { editorId };
+        doc.doodads.push({ id: "LTbr", skinId: "LTbr", variation: 0, position: [x, y, 0], angle: 0, scale: [1, 1, 1], flags: 3, life: 100, ...numbered });
         writeFileSync(file, JSON.stringify(doc, null, 2));
       };
       const plantedNw = nwSub.idRange[1] - 5, plantedSw = sw.idRange[1] - 5;
@@ -9740,6 +9748,8 @@ async function subterrains(page, found) {
         plant(nwFile, kept.nw, at(neSub.x - 1, 0) + 10, at(neSub.y + 8, 1) + 10, plantedNw);
         plant(swFile, kept.sw, at(sw.x + 2, 0) + 10, at(sw.y + 2, 1) + 10, plantedSw);
         await page.evaluate(`w3.workspace.refresh()`);
+        const plantedRead = await page.evaluate(`w3.workspace.readText("map/war3map.doo.json").then((t) => JSON.parse(t).doodads.length, (e) => String(e?.message ?? e))`);
+        if (typeof plantedRead === "string") fail(`with the barrels planted the map's doodads can't be read: ${plantedRead}`);
         // The planted barrel is a doodad more in sw: its counts and its cache are made again, ne's cache keeps its picture and counts.
         await page.evaluate(`w3.views.refresh("w3.terrainLayout.subterrains")`);
         await until("sw's counts after the planted doodad", async () => (await rows()).find((r) => r.name === "sw")?.counts === want(sw), 30000)
@@ -21807,10 +21817,19 @@ async function triggerMultiSelect(page, found) {
     await expectRows("a click and a Shift-click", ["TrA", "TrB", "TrC"]);
     await row("TrB", { ctrl: true });
     await expectRows("a Ctrl-click on a selected row", ["TrA", "TrC"]);
+    // An edit and its undo build again only the rows they change (the others are the same elements).
+    const markRows = () => page.evaluate(`document.querySelectorAll(".trig-row").forEach((r) => { r.dataset.smokeKept = "1"; })`);
+    const newRows = () => page.evaluate(`[...document.querySelectorAll(".trig-row")].filter((r) => !r.dataset.smokeKept).map((r) => r.textContent.trim())`);
+    await markRows();
     await k.run("w3.triggers.toggleTriggerEnabled");
     if ((await offRows()) !== 2) fail(`Toggle Trigger Enabled on two triggers turned off ${await offRows()}`);
+    const rebuilt = await newRows();
+    if (!same([...rebuilt].sort(), ["TrA", "TrC"])) fail(`Toggle Trigger Enabled on TrA and TrC built these tree rows again: ${lit(rebuilt)}`);
+    await markRows();
     await rowKey("z", { ctrl: true });
     if ((await offRows()) !== 0) fail("one undo of Toggle Trigger Enabled didn't turn both back on");
+    const undoRebuilt = await newRows();
+    if (!same([...undoRebuilt].sort(), ["TrA", "TrC"])) fail(`the undo of Toggle Trigger Enabled built these tree rows again: ${lit(undoRebuilt)}`);
     await row("TrA"); await row("TrC", { ctrl: true });
     await rowKey("c", { ctrl: true });
     await row("Multi");

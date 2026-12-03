@@ -35,7 +35,8 @@ import { copyText, errorView, h, widthSash } from "../../workbench/dom";
 import { copyAs } from "../../lib/triggers/astext";
 import { checkJass } from "../../lib/jass/check";
 import { mapJassOf } from "../../lib/jass/env";
-import { applyExpanded, childrenOf, clickPick, collapsedOf, dropModeAll, moveItem, moveItems, onlyFoldsUnsaved, pasteBlock, pickedRoots, subtree, treeStructure, type DropMode } from "./tree";
+import { applyExpanded, childrenOf, clickPick, collapsedOf, dropModeAll, moveItem, moveItems, onlyFoldsUnsaved, pasteBlock, pickedRoots, rowSignature, subtree, treeRows, treeStructure, type DropMode } from "./tree";
+import { placeRows, RowCache } from "../../lib/rowcache";
 import { clashingVariables, variablesOf } from "../../lib/triggers/pastevars";
 import { deleteVariable, nameField, nameFields, newVariable, renameVariable, variableParams, variablesTable, type NameField, type VariableHost } from "./variables";
 import { errorText } from "../../lib/oserror";
@@ -1575,17 +1576,23 @@ class TriggerView {
     } else { this.picked.clear(); this.anchor = it ?? null; this.selected = sel; }
     this.renderTree(); this.renderDetail(); this.el.focus();
   }
+  /** A row's drag and drop (an editable file's item rows). The row is kept across edits, so the item is looked up when
+   *  the drag happens. */
   private dragHandlers(sel: Selection): Record<string, unknown> {
-    const it = this.find(sel);
-    if (!this.handle.editable || !it || it.type === 1) return {};
     const clear = () => this.tree.querySelectorAll(".drop-into, .drop-before").forEach((e) => e.classList.remove("drop-into", "drop-before"));
     const mode = (e: DragEvent) => {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      return this.dragging ? dropModeAll(this.file, this.dragging, it, e.clientY < r.top + r.height / 3) : null;
+      const it = this.find(sel);
+      return this.dragging && it ? dropModeAll(this.file, this.dragging, it, e.clientY < r.top + r.height / 3) : null;
     };
     return {
       draggable: true,
-      ondragstart: (e: DragEvent) => { this.dragging = this.picked.size > 1 && this.picked.has(it) ? this.pickedItems() : [it]; e.dataTransfer?.setData("text/plain", it.name); },
+      ondragstart: (e: DragEvent) => {
+        const it = this.find(sel);
+        if (!it) { e.preventDefault(); return; }
+        this.dragging = this.picked.size > 1 && this.picked.has(it) ? this.pickedItems() : [it];
+        e.dataTransfer?.setData("text/plain", it.name);
+      },
       ondragend: () => { this.dragging = null; clear(); },
       ondragover: (e: DragEvent) => {
         const m = mode(e);
@@ -1597,10 +1604,10 @@ class TriggerView {
       ondragleave: (e: DragEvent) => (e.currentTarget as HTMLElement).classList.remove("drop-into", "drop-before"),
       ondrop: (e: DragEvent) => {
         e.preventDefault();
-        const m = mode(e), d = this.dragging;
+        const m = mode(e), d = this.dragging, it = this.find(sel);
         clear();
         this.dragging = null;
-        if (m && d) { this.selected = { kind: "item", type: d[0].type, id: d[0].id }; this.drop(d, it, m); }
+        if (m && d && it) { this.selected = { kind: "item", type: d[0].type, id: d[0].id }; this.drop(d, it, m); }
       },
     };
   }
@@ -1649,20 +1656,28 @@ class TriggerView {
   private convertCommand() { this.run("w3.triggers.convertToCustomText"); }
 
   // ---- tree -------------------------------------------------------------------------
-  private row(label: string, cls: string, depth: number, sel: Selection, opts: { toggle?: number; title?: string; off?: boolean; conflict?: boolean } = {}) {
+  /** The tree's rows as built, kept between redraws by what each shows (an edit builds again only the rows it changed):
+   *  by the item, or "#header" and "#variables". */
+  private rowCache = new RowCache<HTMLElement, Item | string>();
+  /** A row of the tree: the kept one when it shows the same, else a new one (`here`: the item it shows). */
+  private row(key: Item | string, label: string, cls: string, depth: number, sel: Selection, opts: { toggle?: number; title?: string; off?: boolean; conflict?: boolean } = {}, here?: Item) {
     const s = this.selected;
-    const here = sel.kind === "item" ? this.find(sel) : undefined;
     const active = (s.kind === sel.kind && (sel.kind !== "item" || (s.kind === "item" && s.type === sel.type && s.id === sel.id))) || (!!here && this.picked.size > 1 && this.picked.has(here));
-    const caret = opts.toggle !== undefined
-      ? h("span.trig-caret", { onclick: (e: Event) => { e.stopPropagation(); this.toggle(opts.toggle!); } }, this.collapsed.has(opts.toggle) ? "▸" : "▾")
-      : h("span.trig-caret");
-    return h(`div.trig-row.${cls}${active ? ".active" : ""}${opts.off ? ".off" : ""}${opts.conflict ? ".trig-conflict" : ""}`, {
-      style: { paddingLeft: `${6 + depth * 14}px` }, title: opts.title ?? "",
-      onclick: (e: MouseEvent) => this.rowClick(sel, e),
-      ondblclick: () => { if (opts.toggle !== undefined) this.toggle(opts.toggle); },
-      oncontextmenu: (e: MouseEvent) => this.menu(e, sel, opts.toggle),
-      ...this.dragHandlers(sel),
-    }, caret, h("span.trig-label", {}, this.codec.show(label)));
+    const closed = opts.toggle !== undefined && this.collapsed.has(opts.toggle);
+    const editable = this.handle.editable;
+    const sig = rowSignature({ label, cls, depth, ...opts }, { id: sel.kind === "item" ? `${sel.type}:${sel.id}` : sel.kind, active, closed, editable });
+    return this.rowCache.get(key, sig, () => {
+      const caret = opts.toggle !== undefined
+        ? h("span.trig-caret", { onclick: (e: Event) => { e.stopPropagation(); this.toggle(opts.toggle!); } }, closed ? "▸" : "▾")
+        : h("span.trig-caret");
+      return h(`div.trig-row.${cls}${active ? ".active" : ""}${opts.off ? ".off" : ""}${opts.conflict ? ".trig-conflict" : ""}`, {
+        style: { paddingLeft: `${6 + depth * 14}px` }, title: opts.title ?? "",
+        onclick: (e: MouseEvent) => this.rowClick(sel, e),
+        ondblclick: () => { if (opts.toggle !== undefined) this.toggle(opts.toggle); },
+        oncontextmenu: (e: MouseEvent) => this.menu(e, sel, opts.toggle),
+        ...(editable && sel.kind === "item" && sel.type !== 1 ? this.dragHandlers(sel) : {}),
+      }, caret, h("span.trig-label", {}, this.codec.show(label)));
+    });
   }
   /** Right-click in the tree: selects the row, then offers new items, moving and deleting. */
   private menu(e: MouseEvent, sel: Selection, category?: number) {
@@ -1719,37 +1734,22 @@ class TriggerView {
     const q = this.query.trim().toLowerCase();
     const CONFLICT = "Changed outside the app too: your unsaved version is kept; saving writes over the other change.";
     if (!q) {
-      rows.push(this.row(root?.name || this.w3.workspace.project()?.name || "Map", "trig-map", 0, { kind: "header" },
+      rows.push(this.row("#header", root?.name || this.w3.workspace.project()?.name || "Map", "trig-map", 0, { kind: "header" },
         this.conflicts.has("#header") ? { title: CONFLICT, conflict: true } : { title: "Map header: custom script code" }));
-      rows.push(this.row(`Variables (${this.file.variables.length})`, "trig-vars", 0, { kind: "variables" }));
+      rows.push(this.row("#variables", `Variables (${this.file.variables.length})`, "trig-vars", 0, { kind: "variables" }));
     }
     // Each folder's contents by the tree's structure (categories may share an id).
     const children = treeStructure(this.file).children;
     // While searching: only matches and the categories around them (expanded).
     const shown = q ? this.searchMatches(q, children) : null;
     if (shown && !shown.size) rows.push(h("div.trig-row.muted", {}, "No matches."));
-    this.shown = [];
-    const walk = (parent: Item | null, depth: number) => {
-      for (const it of children.get(parent) ?? []) {
-        if (shown && !shown.has(it)) continue;
-        this.shown.push(it);
-        const sel: Selection = { kind: "item", type: it.type, id: it.id };
-        const key = this.conflicts.size ? this.keyOf(it) : null;
-        const conflict = !!key && this.conflicts.has(key);
-        if (it.type === 2 || it.type === 4) {
-          const comment = it.type === 4 && it.isComment;
-          rows.push(this.row(it.name, it.type === 4 ? (comment ? "trig-cat.trig-cat-comment" : "trig-cat") : "trig-lib", depth, sel,
-            { toggle: it.id, title: conflict ? CONFLICT : comment ? "Category is Comment" : undefined, conflict }));
-          if (shown || !this.collapsed.has(it.id)) walk(it, depth + 1);
-        } else if (it.type === 64) { if (this.mode !== "triggers") rows.push(this.row(it.name, "trig-var", depth, sel, conflict ? { title: CONFLICT, conflict } : {})); }
-        else if ("ecas" in it && this.mode !== "variables") {
-          rows.push(this.row(it.name, it.type === 16 ? "trig-comment" : it.type === 32 ? "trig-script" : it.isCustom ? "trig-custom" : "trig-gui", depth, sel,
-            { off: !it.enabled, ...(conflict ? { title: CONFLICT, conflict } : {}) }));
-        }
-      }
-    };
-    walk(null, 1);
-    this.tree.replaceChildren(...rows);
+    const items = treeRows(children, { mode: this.mode, collapsed: this.collapsed, shown, conflictTitle: CONFLICT,
+      conflict: (it) => { const key = this.conflicts.size ? this.keyOf(it) : null; return !!key && this.conflicts.has(key); } });
+    this.shown = items.map((r) => r.item);
+    for (const { item, label, cls, depth, ...opts } of items) rows.push(this.row(item, label, cls, depth, { kind: "item", type: item.type, id: item.id }, opts, item));
+    // Rows that left the tree are built again if they come back; the others stay where they are in the page.
+    this.rowCache.prune(new Set<Item | string>([...items.map((r) => r.item), ...(q ? [] : ["#header", "#variables"])]));
+    placeRows(this.tree, rows);
   }
 
   /** Search text of the tree (names, comments, lines of GUI triggers, custom script, variables). */

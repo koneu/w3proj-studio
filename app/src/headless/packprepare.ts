@@ -17,6 +17,7 @@ import * as scriptExtension from "../builtin/map-script/index";
 import terrainManifest from "../builtin/terrain-viewer/extension.json";
 import pathingManifest from "../builtin/terrain-pathing/extension.json";
 import scriptManifest from "../builtin/map-script/extension.json";
+import { requireProject } from "../lib/formats/mapdoc";
 
 export interface PackPrepareJob {
   root: string;
@@ -56,7 +57,7 @@ export async function packPrepare(job: PackPrepareJob): Promise<PackPrepareRepor
     snap: switchedOn(w3, "terrain.doodads.snapOnLoad", SWITCH_DEFAULTS["terrain.doodads.snapOnLoad"]),
     fix: switchedOn(w3, "terrain.doodads.fixOnLoad", SWITCH_DEFAULTS["terrain.doodads.fixOnLoad"]),
   };
-  const done = await applyOpenRulesToProject(w3, w3.workspace.project()!.root, rules);
+  const done = await applyOpenRulesToProject(w3, requireProject(w3).root, rules);
   let derivedFailed: string | undefined;
   const terrain = terrainPath(w3.workspace.files().map((f) => f.path));
   if (done.doodadsBefore && terrain) {

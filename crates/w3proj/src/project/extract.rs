@@ -1,0 +1,449 @@
+//! An archive (or a map folder) into project form, in memory.
+
+use super::*;
+
+/// An archive's contents in project form, not yet on disk.
+pub struct Extracted {
+    pub manifest: Manifest,
+    pub raw_header: Option<Vec<u8>>,
+    /// project path (relative to `map/`) → bytes
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// file name (relative to `unnamed/`) → bytes
+    pub unnamed: BTreeMap<String, Vec<u8>>,
+    /// Campaigns: chapter maps as projects (folder under `maps/` → contents). Maps that can't
+    /// be unpacked completely stay files in `files`.
+    pub nested: BTreeMap<String, Extracted>,
+    pub report: UnpackReport,
+}
+
+pub fn extract(archive: &Archive, codecs: &Registry) -> Extracted {
+    extract_with(archive, codecs, &[])
+}
+
+/// `extra`: more candidate names (e.g. the game's own file paths, which maps override).
+pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> Extracted {
+    extract_archive(archive, codecs, extra, false)
+}
+
+/// `chapter`: the archive is a campaign's chapter map, whose own map files stay files (`finish`).
+pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[String], chapter: bool) -> Extracted {
+    let mut report = UnpackReport::default();
+
+    // Collect candidate names, then keep those that exist.
+    let mut candidates: BTreeSet<String> = names::KNOWN
+        .iter()
+        .chain(names::META_FILES)
+        .map(|s| s.to_string())
+        .chain(extra.iter().cloned())
+        .collect();
+    if let Ok(list) = archive.read("(listfile)") {
+        candidates.extend(names::parse_listfile(&list));
+    }
+    for imp in ["war3map.imp", "war3campaign.imp"] {
+        if let Ok(imp) = archive.read(imp) {
+            candidates.extend(names::parse_imp(&imp));
+        }
+    }
+
+    // slot → name; repeat scanning newly found files until nothing new turns up.
+    let mut named: BTreeMap<usize, String> = BTreeMap::new();
+    let mut scanned: BTreeSet<usize> = BTreeSet::new();
+    let mut tried: BTreeSet<String> = BTreeSet::new();
+    let total = archive.slots().len();
+    // A second pass also reads the files still unnamed (their content doesn't need the name
+    // unless encrypted): models list their textures, scripts their imports.
+    for pass in 0..2 {
+        if pass == 1 {
+            if named.len() == total {
+                break;
+            }
+            for slot in archive.slots() {
+                if !named.contains_key(&slot.slot) {
+                    if let Ok(bytes) = archive.read_block(&slot.block, None) {
+                        names::scan_candidates(&bytes, &mut candidates);
+                    }
+                }
+            }
+        }
+        for _round in 0..4 {
+            for c in std::mem::take(&mut candidates) {
+                if !tried.insert(c.to_ascii_uppercase()) {
+                    continue;
+                }
+                if let Some(slot) = archive.find(&c) {
+                    named.entry(slot.slot).or_insert(c);
+                }
+            }
+            if named.len() == total {
+                break;
+            }
+            let pending: Vec<(usize, String)> = named
+                .iter()
+                .filter(|(s, _)| !scanned.contains(*s))
+                .map(|(s, n)| (*s, n.clone()))
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+            for (slot, name) in pending {
+                scanned.insert(slot);
+                if let Ok(bytes) = archive.read(&name) {
+                    if is_map_name(&name) {
+                        scan_nested_map(bytes, &mut candidates);
+                    } else {
+                        names::scan_candidates(&bytes, &mut candidates);
+                    }
+                }
+            }
+        }
+    }
+
+    let taken = raw_paths(named.values().filter(|n| !names::is_meta(n)));
+    let mut files = BTreeMap::new();
+    let mut unnamed = BTreeMap::new();
+    for slot in archive.slots() {
+        let Some(name) = named.get(&slot.slot) else {
+            let file = format!(
+                "slot{:05}-{:08x}{:08x}.bin",
+                slot.slot, slot.hash.hash_a, slot.hash.hash_b
+            );
+            match archive.read_block(&slot.block, None) {
+                Ok(bytes) => {
+                    unnamed.insert(file.clone(), bytes);
+                }
+                Err(e) => report.errors.push((file.clone(), e.to_string())),
+            }
+            report.unnamed.push(file);
+            continue;
+        };
+        // The archive's own bookkeeping isn't map data and isn't kept in the project: pack writes a
+        // new (listfile) and leaves (attributes) and (signature) out (`build_archive`).
+        if names::is_meta(name) {
+            continue;
+        }
+        let bytes = match archive.read_block(&slot.block, Some(name)) {
+            Ok(b) => b,
+            Err(e) => {
+                report.errors.push((name.clone(), e.to_string()));
+                continue;
+            }
+        };
+        add_file(name, bytes, codecs, &taken, &mut files, &mut report);
+    }
+
+    let prefix = archive.prefix();
+    let settings = ArchiveSettings {
+        sector_size_shift: archive.header().sector_size_shift,
+        // Kept only when bigger than the table pack would make for these files anyway (the World Editor's are; a map
+        // Studio packed has the smallest, and its project stays as it was). A protector's made-up size (not a power
+        // of two, or absurd) isn't kept.
+        hash_table_size: Some(archive.header().hash_table_entries).filter(|n| {
+            let own = mpq::hash_table_size_for(archive.header().block_table_entries as usize, WriteOptions::default().min_hash_table_size);
+            n.is_power_of_two() && *n <= 1 << 20 && *n > own
+        }),
+    };
+    finish(files, unnamed, report, prefix, settings, codecs, extra, chapter)
+}
+
+/// The project paths of the map files `names` as they are (raw), in lower case: a codec's output must not take one
+/// (`add_file`).
+pub(super) fn raw_paths<'a>(names: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
+    names.map(|n| paths::to_project_path(n).to_ascii_lowercase()).collect()
+}
+
+/// One named file of a map into the project's files, through the first codec that reads it back
+/// to the same bytes (else raw). `taken`: `raw_paths` of all the map's files; a codec whose project path is one of them
+/// (war3map.w3i's war3map.w3i.json when the map has a file of that name too, in any case) isn't used, so neither file
+/// overwrites the other.
+pub(super) fn add_file(
+    name: &str,
+    bytes: Vec<u8>,
+    codecs: &Registry,
+    taken: &BTreeSet<String>,
+    files: &mut BTreeMap<String, Vec<u8>>,
+    report: &mut UnpackReport,
+) {
+    let base_path = paths::to_project_path(name);
+    if files.contains_key(&base_path) {
+        return; // same file under another locale
+    }
+    let mut entry = FileEntry {
+        archive_name: name.to_string(),
+        project_path: base_path.clone(),
+        size: bytes.len(),
+        codec: None,
+        note: None,
+        info: Vec::new(),
+    };
+    let mut stored = None;
+    for codec in codecs.for_archive_name(name).filter(|c| c.unpacks()) {
+        if taken.contains(&format!("{base_path}{}", codec.suffix()).to_ascii_lowercase()) {
+            entry.note = Some(format!("{}: the map has a file of its own named like its output", codec.id()));
+            continue;
+        }
+        match codec.decode_with_notes(name, &bytes) {
+            Ok((decoded, info)) => match codec.encode(name, &decoded) {
+                Ok(re) if re == bytes => {
+                    entry.project_path = format!("{base_path}{}", codec.suffix());
+                    entry.codec = Some(codec.id().to_string());
+                    entry.note = None;
+                    entry.info = info;
+                    stored = Some(decoded);
+                    break;
+                }
+                Ok(_) => entry.note = Some(format!("{}: round trip differs", codec.id())),
+                Err(e) => entry.note = Some(format!("{}: {e}", codec.id())),
+            },
+            Err(e) => entry.note = Some(format!("{}: {e}", codec.id())),
+        }
+    }
+    files.insert(entry.project_path.clone(), stored.unwrap_or(bytes));
+    report.files.push(entry);
+}
+
+/// The map's war3map.wtg and war3map.wct (raw among `files`) as the folders of `map/triggers/`
+/// (`crate::trigger_layout::split_map`, which checks that they come back byte for byte), read with the game's
+/// TriggerData. When they can't be (no TriggerData, a function it doesn't know, only one of the two files, a file of the
+/// map's own under `triggers\`, something the layout can't hold), both stay raw and their report entries say why.
+pub(super) fn split_triggers(files: &mut BTreeMap<String, Vec<u8>>, report: &mut UnpackReport, codecs: &Registry) {
+    use crate::trigger_layout as tl;
+    let key = |name: &str| files.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned();
+    let (wtg_key, wct_key) = (key(tl::WTG), key(tl::WCT));
+    let split = match (&wtg_key, &wct_key) {
+        (None, None) => return,
+        (Some(_), None) => Err(format!("the map has no {}", tl::WCT)),
+        (None, Some(_)) => Err(format!("the map has no {}", tl::WTG)),
+        (Some(wtg), Some(wct)) => {
+            if let Some(own) = tl::FOLDER.first_in(files) {
+                Err(format!("the map has a file of its own under {}\\ ({own})", tl::DIR))
+            } else {
+                match codecs.trigger_data() {
+                    None => Err("the game's TriggerData.txt isn't available".into()),
+                    Some(data) => tl::split_map(&files[wtg], &files[wct], &data, tl::language(files, codecs)).map_err(|e| e.to_string()),
+                }
+            }
+        }
+    };
+    let ours = |e: &FileEntry| [&wtg_key, &wct_key].iter().any(|k| k.as_deref() == Some(e.project_path.as_str()));
+    match split {
+        Ok(layout) => {
+            for e in report.files.iter_mut().filter(|e| ours(e)) {
+                e.codec = Some(tl::CODEC_ID.to_string());
+                e.project_path = tl::ROOT_FILE.to_string();
+                e.note = None;
+            }
+            for k in [&wtg_key, &wct_key].into_iter().flatten() {
+                files.remove(k);
+            }
+            files.extend(layout);
+        }
+        Err(why) => {
+            for e in report.files.iter_mut().filter(|e| ours(e)) {
+                e.note = Some(format!("{}: {why}", tl::CODEC_ID));
+            }
+        }
+    }
+}
+
+/// The map's object data (as the codec unpacked it among `files`) cut into `map/objects/`
+/// (`crate::object_layout::split_flat`, which checks that each kind comes back byte for byte). A kind that can't go
+/// into the layout stays as its packed files, raw, and their report entries say why.
+pub(super) fn split_objects(files: &mut BTreeMap<String, Vec<u8>>, report: &mut UnpackReport) {
+    use crate::object_layout as ol;
+    let prefix = ol::Prefix::of_files(files);
+    let split = ol::split_flat(files, prefix);
+    for k in &split.taken {
+        files.remove(k);
+        for e in report.files.iter_mut().filter(|e| e.project_path == *k) {
+            e.codec = Some(ol::CODEC_ID.to_string());
+            e.project_path = ol::ROOT_FILE.to_string();
+            e.note = None;
+        }
+    }
+    files.extend(split.layout);
+    for (kind, why) in split.kept {
+        for h in 0..2 {
+            let name = prefix.packed(kind, h);
+            let json = format!("{name}.json");
+            let note = format!("{}: {why}", ol::CODEC_ID);
+            if let Some(bytes) = files.remove(&json) {
+                match crate::objdata::from_json(&bytes, kind.levels) {
+                    Ok(bin) => {
+                        files.insert(name.clone(), bin);
+                        for e in report.files.iter_mut().filter(|e| e.project_path == json) {
+                            e.codec = None;
+                            e.project_path = name.clone();
+                            e.note = Some(note.clone());
+                        }
+                    }
+                    Err(_) => {
+                        files.insert(json, bytes);
+                    }
+                }
+            } else {
+                for e in report.files.iter_mut().filter(|e| e.project_path == name && e.note.is_none()) {
+                    e.note = Some(note.clone());
+                }
+            }
+        }
+    }
+}
+
+/// What follows reading a map's files: the trigger folders, chapter maps as projects, raw marks,
+/// the header and the manifest. `prefix`: the bytes before the archive. `chapter`: these are a chapter map's files,
+/// whose own map files stay files (only a crafted chapter has any; each nesting would be a level of recursion more).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish(
+    mut files: BTreeMap<String, Vec<u8>>,
+    unnamed: BTreeMap<String, Vec<u8>>,
+    mut report: UnpackReport,
+    prefix: &[u8],
+    archive: ArchiveSettings,
+    codecs: &Registry,
+    extra: &[String],
+    chapter: bool,
+) -> Extracted {
+    // Empty v8 placement files fit both skinIds=false and skinIds=true; resolve from war3map.w3i.
+    let mut w3i = None;
+    for entry in &mut report.files {
+        if entry.codec.is_none() || placed_list_key(&entry.archive_name).is_none() {
+            continue;
+        }
+        let Some(mut bytes) = files.get(&entry.project_path).cloned() else {
+            continue;
+        };
+        let status = *w3i.get_or_insert_with(|| w3i_skin_status_in_map(&files, &report.errors, codecs));
+        if let Some(note) = resolve_empty_v8_skin_ids(&entry.archive_name, &mut bytes, || status, codecs, None) {
+            files.insert(entry.project_path.clone(), bytes);
+            entry.info.retain(|n| !n.starts_with("variants skinIds="));
+            entry.info.push(note);
+        }
+    }
+
+    split_triggers(&mut files, &mut report, codecs);
+    split_objects(&mut files, &mut report);
+
+    // Chapter maps of a campaign become projects of their own (if they unpack completely).
+    let mut nested = BTreeMap::new();
+    if !chapter && (files.contains_key("war3campaign.w3f") || files.keys().any(|k| k.starts_with("war3campaign.w3f."))) {
+        for entry in report.files.iter_mut().filter(|e| e.codec.is_none() && is_map_name(&e.archive_name)) {
+            let Some(bytes) = files.get(&entry.project_path) else { continue };
+            let Ok(inner) = Archive::from_bytes(bytes.clone()) else { continue };
+            let ex = extract_archive(&inner, codecs, extra, true);
+            if !ex.report.is_complete() {
+                entry.note = Some("chapter map kept packed: not all of its files could be named".into());
+                continue;
+            }
+            files.remove(&entry.project_path);
+            let dir = entry.project_path.clone();
+            entry.project_path = format!("../{MAPS_DIR}/{dir}");
+            entry.codec = Some("map project".into());
+            nested.insert(dir, ex);
+        }
+    }
+
+    // A raw file whose path looks like a codec output must be marked raw (and the map's own file named like the trigger
+    // layout's root file, which is the layout's only when it isn't raw, and the map's own files where the object layout
+    // keeps its files: the layout's are those that aren't raw).
+    let mut raw = Vec::new();
+    for e in &report.files {
+        if e.codec.is_none()
+            && (codecs.for_project_path(&e.project_path).is_some()
+                || e.project_path == crate::trigger_layout::ROOT_FILE
+                || crate::object_layout::layout_path(&e.project_path).is_some())
+        {
+            raw.push(e.project_path.clone());
+        }
+    }
+
+    let header = MapHeader::parse(prefix);
+    let exact = header.as_ref().is_some_and(|h| h.to_bytes() == prefix);
+    let raw_header = (!prefix.is_empty() && !exact).then(|| prefix.to_vec());
+
+    let manifest = Manifest {
+        format: FORMAT_VERSION,
+        map: header,
+        archive,
+        pack: PackSettings { output: None, raw, list_locale_tables: false },
+    };
+    Extracted {
+        manifest,
+        raw_header,
+        files,
+        unnamed,
+        nested,
+        report,
+    }
+}
+
+/// A map saved as a folder (the World Editor's "Warcraft III Scenario Folder": loose `war3map.*`
+/// files, imports in subfolders) in project form, like `extract` of the packed map. The folder has
+/// no map header (as maps of World Editor 3.0.1 and Studio's new maps) and no archive settings
+/// (the default sector size). Symbolic links aren't followed; chapter maps saved as folders inside
+/// a campaign folder are reported unreadable.
+pub fn extract_dir(dir: &Path, codecs: &Registry) -> Result<Extracted> {
+    let has = |name: &str| dir.join(name).is_file();
+    if !has("war3map.w3i") && !has("war3campaign.w3f") {
+        return Err(Error::Project(format!(
+            "{} is no map folder (it has no war3map.w3i or war3campaign.w3f)",
+            dir.display()
+        )));
+    }
+    if there(&dir.join(MANIFEST))? {
+        return Err(Error::Project(format!("{} is a project, not a map folder", dir.display())));
+    }
+    let mut report = UnpackReport::default();
+    let mut files = BTreeMap::new();
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    while let Some((at, prefix)) = stack.pop() {
+        for entry in fs::read_dir(&at)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let name = format!("{prefix}{file}");
+            if kind.is_symlink() {
+                report.errors.push((name, "a symbolic link (not followed)".into()));
+            } else if kind.is_dir() && is_map_name(&file) {
+                report.errors.push((name, "a chapter map saved as a folder (not read)".into()));
+            } else if kind.is_dir() {
+                stack.push((entry.path(), format!("{name}\\")));
+            } else if !names::is_meta(&name) {
+                found.push((name, entry.path()));
+            }
+        }
+    }
+    found.sort();
+    let taken = raw_paths(found.iter().map(|(name, _)| name));
+    for (name, path) in found {
+        match fs::read(&path) {
+            Ok(bytes) => add_file(&name, bytes, codecs, &taken, &mut files, &mut report),
+            Err(e) => report.errors.push((name, e.to_string())),
+        }
+    }
+    Ok(finish(files, BTreeMap::new(), report, &[], ArchiveSettings::default(), codecs, &[], false))
+}
+
+pub(super) fn is_map_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".w3x") || lower.ends_with(".w3m")
+}
+
+/// A campaign's chapter map: the files it names (scripts, object data, its own list) are often
+/// imports of the campaign, which may have no list of its own.
+pub(super) fn scan_nested_map(bytes: Vec<u8>, out: &mut BTreeSet<String>) {
+    let Ok(map) = Archive::from_bytes(bytes) else {
+        return;
+    };
+    let mut inner: BTreeSet<String> = names::KNOWN.iter().map(|s| s.to_string()).collect();
+    if let Ok(list) = map.read("(listfile)") {
+        let list = names::parse_listfile(&list);
+        out.extend(list.iter().cloned());
+        inner.extend(list);
+    }
+    for name in inner {
+        if let Ok(b) = map.read(&name) {
+            names::scan_candidates(&b, out);
+        }
+    }
+}

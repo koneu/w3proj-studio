@@ -217,7 +217,9 @@ export interface ResizeSession {
  *  of them before returning, so call it before the first write. */
 export async function beginResize(ws: Workspace, editor: string, title: string, shownBefore?: ReadonlySet<unknown>): Promise<ResizeSession> {
   const io = workspaceIO(ws);
-  const root = ws.project()!.root;
+  const project = ws.project();
+  if (!project) throw new Error("No project is open in W3Proj Studio.");
+  const root = project.root;
   const before = await takeSnapshot(io, resizeCandidates(ws.files().map((f) => f.path), editor));
   return {
     async finish() {

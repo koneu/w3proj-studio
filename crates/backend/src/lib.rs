@@ -761,3 +761,83 @@ mod codec_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    #[cfg(windows)]
+    use std::process::Command;
+
+    fn project() -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("w3proj-fs-test-{}-{}", std::process::id(), rand_suffix()));
+        std::fs::create_dir_all(dir.join("map/sub")).unwrap();
+        std::fs::write(dir.join("map/sub/a.txt"), b"a").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        (dir, root)
+    }
+    /// Unique within this run: the tests run side by side, and a shared folder gets deleted under one.
+    fn rand_suffix() -> usize {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn a_mapped_drive_keeps_its_spelling_and_its_root_separator() {
+        assert_eq!(keep_spelling(r"Z:\"), r"Z:\");
+        assert_eq!(keep_spelling("Z:/"), r"Z:\");
+        assert_eq!(keep_spelling(r"Z:"), r"Z:\");
+        assert_eq!(keep_spelling(r"Z:\maps\p\"), r"Z:\maps\p");
+        assert_eq!(keep_spelling("Z:/maps/p"), "Z:/maps/p");
+    }
+
+    #[test]
+    fn strip_verbatim_takes_the_prefix_off() {
+        assert_eq!(strip_verbatim(r"\\?\C:\x\y"), r"C:\x\y");
+        assert_eq!(strip_verbatim(r"\\?\UNC\server\share\x"), r"\\server\share\x");
+        assert_eq!(strip_verbatim(r"C:\x"), r"C:\x");
+        assert_eq!(strip_verbatim("/home/x"), "/home/x");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn normal_path_has_a_drive_letter_and_no_verbatim_prefix() {
+        let (dir, root) = project();
+        let long = normal_path(&root);
+        let b = long.as_bytes();
+        assert!(!long.starts_with(r"\\"), "{long}");
+        assert!(b[1] == b':' && b[0].is_ascii_alphabetic(), "{long}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn normal_path_is_one_spelling_for_short_and_long_names() {
+        let (dir, root) = project();
+        let long = normal_path(&root);
+        // A trailing separator and a dotted detour are the same place.
+        assert_eq!(normal_path(&format!("{root}{}", std::path::MAIN_SEPARATOR)), long);
+        assert_eq!(normal_path(&dir.join("map").join("..").to_string_lossy()), long);
+        #[cfg(windows)]
+        {
+            assert_eq!(normal_path(&root.to_uppercase()).to_lowercase(), long.to_lowercase());
+            // The 8.3 name of the folder, as the shell hands it out.
+            let out = Command::new("cmd").args(["/C", "for", "%I", "in"]).arg(format!("({root})")).args(["do", "@echo", "%~sI"]).output().unwrap();
+            let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            assert_eq!(normal_path(&short).to_lowercase(), long.to_lowercase(), "short {short}");
+        }
+        assert_eq!(normal_path("Z:/no/such/place"), "Z:/no/such/place");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn list_tree_gives_relative_sorted_files() {
+        let (dir, _) = project();
+        std::fs::create_dir_all(dir.join("map/sub/deep")).unwrap();
+        std::fs::create_dir_all(dir.join("map/empty")).unwrap();
+        std::fs::write(dir.join("map/sub/deep/b.txt"), b"b").unwrap();
+        std::fs::write(dir.join("map/top.txt"), b"t").unwrap();
+        let files = list_tree(&dir.join("map")).unwrap();
+        assert_eq!(files, ["sub/a.txt", "sub/deep/b.txt", "top.txt"]);
+        assert!(list_tree(&dir.join("missing")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

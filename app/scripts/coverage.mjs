@@ -11,7 +11,7 @@
 // Flags: --json <file> writes the numbers; --check compares them with tests/coverage-floor.json;
 // --update-floor raises the floors to the current numbers (--lower also lets them drop).
 
-import { build, transform } from "esbuild";
+import { transform } from "esbuild";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";

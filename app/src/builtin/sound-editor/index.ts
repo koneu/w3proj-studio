@@ -224,7 +224,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       async resolve(el, doc) {
         // The raw file goes through the format engine both ways.
         const raw = !doc.path.toLowerCase().endsWith(".json");
-        const root = w3.workspace.project()!.root;
+        const root = requireProject(w3).root;
         const isNew = !raw && !w3.workspace.files().some((f) => f.path.toLowerCase() === doc.path.toLowerCase());
         const sounds: SoundsDoc = isNew ? { format: "w3proj.sounds/1", version: 3, sounds: [] }
           : JSON.parse(raw ? await w3.backend.invoke<string>("codec_decode", { root, path: doc.path }) : await doc.readText());
@@ -376,7 +376,7 @@ async function saveDialogueStrings(w3: W3Api, strings: DialogueStrings) {
  *  open Trigger Editor or the files, GUI parameters and, after a question, script text). */
 async function renameReferences(w3: W3Api, renames: Map<string, string>) {
   const out = w3.output.channel("Sound Editor");
-  const root = w3.workspace.project()!.root;
+  const root = requireProject(w3).root;
   const regions = await w3.workspace.readText("map/war3map.w3r.json").catch(() => null);
   if (regions) {
     const doc = JSON.parse(regions) as { regions: { sound?: string }[] };

@@ -245,8 +245,12 @@ export function itemDropsEditor(w3: W3Api, el: HTMLElement, deps: ItemDropsDeps)
       bulk: (edit) => {
         const r = bulkDrops(entries, edit);
         if ("error" in r) return r.error;
-        const items = entries.map((entry, i) => ({ entry, facts: info.get(entry)!.facts, drops: r.drops[i] }));
-        if (items.some((it) => !it.facts)) return "the objects changed meanwhile; choose them again.";
+        const items: { entry: Placed; facts: TypeFacts; drops: Drops }[] = [];
+        for (const [i, entry] of entries.entries()) {
+          const facts = info.get(entry)?.facts;
+          if (!facts) return "the objects changed meanwhile; choose them again.";
+          items.push({ entry, facts, drops: r.drops[i] });
+        }
         return src.setDrops(items);
       },
       warn,

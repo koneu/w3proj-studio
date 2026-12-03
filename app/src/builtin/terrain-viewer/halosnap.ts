@@ -6,6 +6,7 @@
 
 import type { W3Api } from "../../extensions/api";
 import { isNotFoundError } from "../../lib/oserror";
+import { doodadNumber } from "../../lib/terrain/dooversion";
 import { doodadSnaps, snapSize, type PathSize } from "./doodadgrid";
 import { appOpenRulesIo, type OpenRulesIo } from "./openrules";
 import type { Placed } from "./objects";
@@ -34,6 +35,12 @@ export interface HaloSnap {
   angle: [number, number];
   /** The snapped place lies in another subterrain's rectangle: the next save of the view moves it into that file. */
   crosses: string | null;
+}
+
+/** A doodad's creation number (a version-13 one's trailer[0], not its unset editorId: doodadNumber), null without one. */
+function numberOf(d: Placed): number | null {
+  const n = doodadNumber(d as unknown as Record<string, unknown>);
+  return typeof n === "number" ? n : null;
 }
 
 /** The subterrain holding the world place (x, y) by corner ownership (spec section 4.3), null when it lies in none. */
@@ -75,7 +82,7 @@ export function haloSnaps(subs: readonly HaloRect[], offset: [number, number], l
         halos: inHalo.get(here)!.map((r) => r.name),
         index: list.indexOf(here),
         id: here.id,
-        editorId: typeof (here as { editorId?: unknown }).editorId === "number" ? ((here as { editorId?: unknown }).editorId as number) : null,
+        editorId: numberOf(here),
         from: [here.position[0], here.position[1]],
         to: [sn.x, sn.y],
         angle: [here.angle, sn.angle],

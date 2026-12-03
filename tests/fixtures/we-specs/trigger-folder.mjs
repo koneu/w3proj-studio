@@ -1,4 +1,4 @@
-// Edits the trigger folders of an unpacked project (map/triggers/, crates/w3proj/src/trigger_layout.rs) for the make-*.mjs
+// Edits the trigger folders of an unpacked project (map/triggers/, crates/w3proj/src/trigger_layout/) for the make-*.mjs
 // generators: one file per trigger, order.txt per folder, variables.json per folder. New items carry no id, `w3proj pack`
 // gives them free ids and raises the counters. A file that is absent means "no text".
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";

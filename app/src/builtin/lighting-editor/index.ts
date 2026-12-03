@@ -21,6 +21,7 @@ import { TILESETS } from "../../lib/terrain/tilesets";
 import { bindUndoKeys, History } from "../../lib/undo";
 import { h } from "../../workbench/dom";
 import { errorText } from "../../lib/oserror";
+import { requireProject } from "../../lib/formats/mapdoc";
 
 const VIEW = "w3.lighting.overview";
 type Kind = LightKind;
@@ -38,14 +39,14 @@ async function readMapDoc<T>(w3: W3Api, name: string): Promise<{ doc: T; json: b
   const path = `map/${name}`;
   if (files.has(`${path}.json`.toLowerCase())) return { doc: JSON.parse(await w3.workspace.readText(`${path}.json`)) as T, json: true };
   if (files.has(path.toLowerCase())) {
-    const text = await w3.backend.invoke<string>("codec_decode", { root: w3.workspace.project()!.root, path });
+    const text = await w3.backend.invoke<string>("codec_decode", { root: requireProject(w3).root, path });
     return { doc: JSON.parse(text) as T, json: false };
   }
   return null;
 }
 
 async function writeMapDoc(w3: W3Api, name: string, doc: unknown, json: boolean) {
-  const root = w3.workspace.project()!.root, path = `map/${name}`;
+  const root = requireProject(w3).root, path = `map/${name}`;
   if (json) await w3.workspace.writeText(`${path}.json`, await w3.backend.invoke<string>("codec_canonicalize", { root, path: `${path}.json`, text: JSON.stringify(doc) }));
   else await w3.backend.invoke("codec_write", { root, path, text: JSON.stringify(doc) });
 }
