@@ -3,7 +3,6 @@
 
 import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { distanceToLine, inArea, type Area } from "../../lib/terrain/area";
-import { NO_BUILD as CELL_NO_BUILD, NO_WALK as CELL_NO_WALK } from "../../lib/terrain/pathing";
 import { diagonalStepBlock, dryIfAbove, matchCliffTypes, MAX_CLIFF_TYPES, rampClick, toggleRamp } from "../../lib/terrain/cliffs";
 import { specialsAfterCliffs, type SpecialTexture } from "../../lib/terrain/specialfit";
 import { flattenWaterRim } from "../../lib/terrain/waterrim";
@@ -404,8 +403,8 @@ export function whyNoRoom(t: Terrain, p: Pathing, standing: { id: string; positi
   if (new Set(q.map((c) => c.layer)).size > 1) return "a cliff runs through there";
   if (q.some((c) => c.hasWater && c.water > c.height)) return "there's water there (ignoreRoom places it anyway)";
   const cell = p.cells[Math.floor((y - t.offsetY) / 32) * p.width + Math.floor((x - t.offsetX) / 32)] ?? 0;
-  if (cell & CELL_NO_WALK) return "the ground there can't be walked or built on, so it's the tile, or an object's pathing";
-  if (cell & CELL_NO_BUILD) return "the ground there can't be built on, so it's the tile, or water close by";
+  if (cell & NO_WALK) return "the ground there can't be walked or built on, so it's the tile, or an object's pathing";
+  if (cell & NO_BUILD) return "the ground there can't be built on, so it's the tile, or water close by";
   return "the spot itself is free, but this object's footprint reaches something beside it";
 }
 
