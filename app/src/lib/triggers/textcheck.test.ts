@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { envFrom } from "../jass/check";
 import { luaApiFrom, luaKnownNames } from "../lua/check";
-import { hasFrontmatter, lintTexts, placeScriptDiagnostics, type TriggerText } from "./textcheck";
+import { hasFrontmatter, lintTexts, placeScriptDiagnostics, textPositions, type TriggerText } from "./textcheck";
 
 const GAME = envFrom(["type unit extends handle\nnative DoNothing takes nothing returns nothing\nnative CreateTrigger takes nothing returns trigger\ntype trigger extends handle\n"]);
 const FRONT = `// @w3proj {"type":8,"name":"Spawn","enabled":true,"initiallyOff":false,"runOnInit":false}`;
@@ -91,4 +91,14 @@ test("the map script's findings in a copied text are told at the file's line, on
   assert.equal(again.moved[0].offset, file.indexOf("Later"), "the reveal is the file's offset");
   // A text that isn't in the script as it is has no place: nothing moves.
   assert.deepEqual(placeScriptDiagnostics(script, [{ path: "map/triggers/A.j", text: `${FRONT}\nfunction Other takes nothing returns nothing\nendfunction\n` }], "jass", diags, []).kept.length, 3);
+});
+
+test("textPositions gives every place the line and editor offset of the text before it, CRLF counted as one", () => {
+  for (const text of ["", "a", "\n", "\r\n", "a\r\nb\nc\r\r\n\n\rd\r\n", "\r\n\r\nx\r", "one\ntwo\r\nthree"]) {
+    const at = textPositions(text);
+    for (let i = -3; i <= text.length + 2; i++) {
+      assert.equal(at.line(i), text.slice(0, i).split("\n").length, `line ${JSON.stringify(text)} @${i}`);
+      assert.equal(at.editorOffset(i), text.slice(0, i).replace(/\r\n/g, "\n").length, `offset ${JSON.stringify(text)} @${i}`);
+    }
+  }
 });
