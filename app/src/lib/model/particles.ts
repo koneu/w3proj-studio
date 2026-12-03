@@ -10,7 +10,7 @@
 // decay interval in the second. "Tail" particles are streaks along their motion.
 
 import { particleFog, setFog, FOG_FS, FOG_VS, type Fog } from "./fog";
-import { SRGB_GLSL } from "./tone";
+import { HD_CURVE_GLSL, HD_EXPOSURE, hdUntone, SRGB_GLSL } from "./tone";
 import { compile, sample, type Clock, type Mat4, type Vec3 } from "./renderer";
 import { PRE2_FLAGS, type Model, type ParticleEmitter2, type RibbonEmitter } from "./mdx";
 
@@ -217,7 +217,7 @@ uniform sampler2D uTex; uniform float uAlphaTest;
 // colour that changes nothing (white for modulate, grey for modulate 2x) where it's clear.
 uniform float uNeutral;
 // 1: the quads' colours are linear light (an HD PopcornFX effect, SpriteItem.linear): the texture is taken from sRGB to
-// linear and multiplied by them; additive quads add that as it is, blended ones mix in its sRGB value.
+// linear and multiplied by them, and the result stays linear (ParticleRenderer.drawLinear blends it before the curve).
 uniform float uLinear;
 out vec4 outColor;
 ${FOG_FS}
@@ -227,18 +227,42 @@ void main() {
   if (uLinear > 0.0) t.rgb = srgbToLinear(t.rgb);
   vec4 c = t * vColor;
   if (c.a < uAlphaTest) discard;
-  if (uLinear > 1.5) c.rgb = linearToSrgb(c.rgb);
   vec4 o = uNeutral > 0.0 ? vec4(mix(vec3(uNeutral), c.rgb, c.a), 1.0) : c;
   outColor = vec4(fogged(o.rgb), o.a);
 }`;
+
+// HD's PopcornFX quads put together with the picture before its curve (ParticleRenderer.drawLinear): the picture
+// before them (uScene, sRGB) brought back before its curve (hdUncurve), times what the blended quads let through
+// (uKeep's red: their (1 - a) multiplied; all of it without blended quads, uKeepOn 0), plus the quads' own light over
+// black in drawing order (uAdd, linear), then through the curve. Pixels no quad touched keep the picture as it was.
+const LINEAR_VS = `#version 300 es
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+const LINEAR_FS = `#version 300 es
+precision highp float; uniform sampler2D uScene; uniform sampler2D uAdd; uniform sampler2D uKeep; uniform float uKeepOn;
+out vec4 outColor;
+${HD_CURVE_GLSL}
+${SRGB_GLSL}
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec3 scene = texelFetch(uScene, p, 0).rgb;
+  vec3 add = texelFetch(uAdd, p, 0).rgb;
+  float keep = uKeepOn > 0.5 ? texelFetch(uKeep, p, 0).r : 1.0;
+  if (keep > 0.998 && max(add.r, max(add.g, add.b)) < 0.5 / 255.0) { outColor = vec4(scene, 1.0); return; }
+  outColor = vec4(linearToSrgb(hdCurve(add * ${HD_EXPOSURE.toFixed(3)} + keep * hdUncurve(srgbToLinear(scene)))), 1.0);
+}`;
+
+/** A copy of the picture so far (ParticleRenderer.drawLinear). */
+interface PictureCopy { tex: WebGLTexture; width: number; height: number }
+
+const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
 /** Quads made elsewhere (a PopcornFX effect's, lib/model/popcorn): six vertices each, in this renderer's vertex layout.
  *  `textures`: the pictures by the batches' texture names (missing or null: a soft dot). */
 export interface SpriteItem {
   batches: { texture: string; filter: number; quads: number[] }[];
   textures: ReadonlyMap<string, WebGLTexture | null>;
-  /** The colours are linear light, as the HD game blends its PopcornFX effects (before its exposure and curve, tone.ts):
-   *  the textures are taken from sRGB to linear first. */
+  /** The colours are linear light, as the HD game blends its PopcornFX effects: the textures are taken from sRGB to
+   *  linear first, and the quads are blended with the picture's values before its curve (tone.ts; drawLinear). */
   linear?: boolean;
 }
 
@@ -301,6 +325,11 @@ export class ParticleRenderer {
     if (gl.isContextLost()) return;
     if (this.soft) gl.deleteTexture(this.soft);
     this.soft = null;
+    for (const copy of [this.sceneCopy, this.addCopy, this.keepCopy]) if (copy) gl.deleteTexture(copy.tex);
+    this.sceneCopy = this.addCopy = this.keepCopy = null;
+    if (this.linearProg) gl.deleteProgram(this.linearProg);
+    if (this.emptyVao) gl.deleteVertexArray(this.emptyVao);
+    this.linearProg = this.emptyVao = null;
     gl.deleteProgram(this.prog);
     gl.deleteVertexArray(this.vao);
     gl.deleteBuffer(this.vbo);
@@ -365,28 +394,132 @@ export class ParticleRenderer {
     gl.enable(gl.BLEND);
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    for (const g of [...groups.values()].sort((a, b) => a.prio - b.prio)) {
-      const floats = g.quads.length;
-      if (this.data.length < floats) this.data = new Float32Array(floats * 2);
-      this.data.set(g.quads);
-      gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, floats), gl.STREAM_DRAW);
-      gl.bindTexture(gl.TEXTURE_2D, g.tex);
-      setFog(gl, (name) => gl.getUniformLocation(this.prog, name), particleFog(fog, g.filter, g.fogged));
-      gl.uniform1f(gl.getUniformLocation(this.prog, "uAlphaTest"), g.filter === 4 ? 0.75 : 0.003);
-      gl.uniform1f(gl.getUniformLocation(this.prog, "uNeutral"), g.filter === 2 ? 1 : g.filter === 3 ? 0.5 : 0);
-      gl.uniform1f(gl.getUniformLocation(this.prog, "uLinear"), g.linear ? (g.filter === 1 ? 1 : 2) : 0);
+    const sorted = [...groups.values()].sort((a, b) => a.prio - b.prio);
+    const linear = sorted.filter((g) => g.linear);
+    if (linear.length) this.drawLinear(linear, fog ?? null);
+    for (const g of sorted) {
+      if (g.linear) continue;
+      this.drawGroup(g, particleFog(fog, g.filter, g.fogged), 0);
       switch (g.filter) {
         case 1: gl.blendFunc(gl.SRC_ALPHA, gl.ONE); break;
         case 2: gl.blendFunc(gl.ZERO, gl.SRC_COLOR); break;
         case 3: gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR); break;
         default: gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       }
-      gl.drawArrays(gl.TRIANGLES, 0, floats / STRIDE);
+      gl.drawArrays(gl.TRIANGLES, 0, g.quads.length / STRIDE);
     }
     gl.bindVertexArray(null);
     gl.depthMask(true);
     gl.enable(gl.CULL_FACE);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  /** Uploads a group's quads and sets its texture and uniforms (the particle program in use, its vertex array bound);
+   *  the caller sets the blend and draws. */
+  private drawGroup(g: { tex: WebGLTexture; filter: number; quads: number[] | Float32Array }, fog: Fog | null, linear: number) {
+    const gl = this.gl;
+    const floats = g.quads.length;
+    if (this.data.length < floats) this.data = new Float32Array(floats * 2);
+    this.data.set(g.quads);
+    gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, floats), gl.STREAM_DRAW);
+    gl.bindTexture(gl.TEXTURE_2D, g.tex);
+    setFog(gl, (name) => gl.getUniformLocation(this.prog, name), fog);
+    gl.uniform1f(gl.getUniformLocation(this.prog, "uAlphaTest"), g.filter === 4 ? 0.75 : 0.003);
+    gl.uniform1f(gl.getUniformLocation(this.prog, "uNeutral"), g.filter === 2 ? 1 : g.filter === 3 ? 0.5 : 0);
+    gl.uniform1f(gl.getUniformLocation(this.prog, "uLinear"), linear);
+  }
+
+  private sceneCopy: PictureCopy | null = null;
+  private addCopy: PictureCopy | null = null;
+  private keepCopy: PictureCopy | null = null;
+  private linearProg: WebGLProgram | null = null;
+  private emptyVao: WebGLVertexArrayObject | null = null;
+
+  /**
+   * HD's PopcornFX quads (`groups`, additive or blended), blended with the picture before its curve in linear light,
+   * as the HD game draws them into its picture before the curve. we-drive (branch fix-torch-glow-flame, 2026-12-03, HD
+   * torch LOth from 500): the editor's torch adds green and blue to the ground round its head (grey net of the ground
+   * 191 K, red 261 K) where Studio's sum of linear light onto the finished sRGB picture gave red alone (grey 131 K, red
+   * 304 K). The picture is copied, then cleared and the quads drawn twice: their light over black in drawing order,
+   * additive ones adding and blended ones mixing (the light they give), then the blended ones multiplying white by
+   * their (1 - a) (what they let through); LINEAR_FS puts the copies together. On return the particle program is in
+   * use with its vertex array bound, blending and the depth test on, depth writes off.
+   */
+  private drawLinear(groups: { tex: WebGLTexture; filter: number; quads: number[] | Float32Array; fogged: boolean }[], fog: Fog | null) {
+    const gl = this.gl;
+    const back = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array | null;
+    gl.activeTexture(gl.TEXTURE1);
+    this.sceneCopy = this.copyPicture(this.sceneCopy);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    for (const g of groups) {
+      // The fog the quads fade to, before the curve: black for additive ones (particleFog), the fog's colour for blended.
+      const f = particleFog(fog, g.filter, g.fogged);
+      this.drawGroup(g, f && { ...f, color: f.color.map((c) => hdUntone(srgbToLinear(c))) as typeof f.color }, 1);
+      if (g.filter === 1) gl.blendFunc(gl.SRC_ALPHA, gl.ONE); else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArrays(gl.TRIANGLES, 0, g.quads.length / STRIDE);
+    }
+    gl.activeTexture(gl.TEXTURE2);
+    this.addCopy = this.copyPicture(this.addCopy);
+    gl.activeTexture(gl.TEXTURE0);
+    const blended = groups.filter((g) => g.filter !== 1);
+    if (blended.length) {
+      gl.clearColor(1, 1, 1, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.colorMask(true, false, false, false);
+      gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+      for (const g of blended) {
+        this.drawGroup(g, null, 1);
+        gl.drawArrays(gl.TRIANGLES, 0, g.quads.length / STRIDE);
+      }
+      gl.colorMask(true, true, true, true);
+      gl.activeTexture(gl.TEXTURE3);
+      this.keepCopy = this.copyPicture(this.keepCopy);
+    } else {
+      // A texture for the sampler all the same (a 1-by-1 one: uKeepOn 0 keeps it from being read).
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, this.white);
+    }
+    const prog = (this.linearProg ??= compile(gl, LINEAR_VS, LINEAR_FS));
+    gl.useProgram(prog);
+    gl.uniform1i(gl.getUniformLocation(prog, "uScene"), 1);
+    gl.uniform1i(gl.getUniformLocation(prog, "uAdd"), 2);
+    gl.uniform1i(gl.getUniformLocation(prog, "uKeep"), 3);
+    gl.uniform1f(gl.getUniformLocation(prog, "uKeepOn"), blended.length ? 1 : 0);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindVertexArray((this.emptyVao ??= gl.createVertexArray()));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    if (back) gl.clearColor(back[0], back[1], back[2], back[3]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.useProgram(this.prog);
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+  }
+
+  /** The picture so far copied into `old` (made again at another size, or made when null), bound to the active
+   *  texture unit. */
+  private copyPicture(old: PictureCopy | null): PictureCopy {
+    const gl = this.gl;
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    let copy = old;
+    if (!copy || copy.width !== w || copy.height !== h) {
+      if (copy) gl.deleteTexture(copy.tex);
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      // RGB: the canvas has no alpha, and a copy into a texture with more channels than the framebuffer fails.
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, w, h, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      copy = { tex, width: w, height: h };
+    }
+    gl.bindTexture(gl.TEXTURE_2D, copy.tex);
+    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    return copy;
   }
 
   /** Two triangles per particle (head) and per tail. `modelWorld`: for model-space emitters. */
