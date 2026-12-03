@@ -908,9 +908,6 @@ export class TerrainRenderer {
     return this.colorMesh(out);
   }
 
-  /** Shows an RGBA texture over the ground (`width` × `height` texels, rows from
-   *  the south, covering the whole map); null removes it. Re-calling with the
-   *  same size only re-uploads the pixels. */
   /** Everything shown, whatever the user switched off, apart from what the tool asks to `hide`,
    *  until the function it returns runs: a tool sees the map, not this person's way of looking at it. */
   showEverything(hide: { groups: string[]; water: boolean } = { groups: [], water: false }) {
@@ -943,6 +940,9 @@ export class TerrainRenderer {
     };
   }
 
+  /** Shows an RGBA texture over the ground (`width` × `height` texels, rows from
+   *  the south, covering the whole map); null removes it. Re-calling with the
+   *  same size only re-uploads the pixels. */
   setGroundOverlay(rgba: Uint8Array | null, width = 0, height = 0) {
     this.replay("overlay", rgba && (() => this.setGroundOverlay(rgba, width, height)));
     const gl = this.gl;
@@ -1415,13 +1415,13 @@ export class TerrainRenderer {
   /** A moment (ms into the animation) the placed objects are posed at instead of the running one, for pictures that
    *  must match (TerrainEditorHandle.holdAnimation); null: it runs. */
   heldAnimTime: number | null = null;
-  /** Milliseconds into the placed objects' animation now. */
   /** The share of the foliage's WindStrength that sways it (TerrainEditorHandle.foliageWind). */
   windScale = 1;
   /** The wind that sways a batch's clumps now (DrawOptions.sway); none for a batch without WindStrength. */
   private swayOf(b: ObjectBatch): { time: number; strength: number } | undefined {
     return b.wind && this.windScale > 0 ? { time: this.animate ? this.animTime() / 1000 : 0, strength: b.wind * this.windScale } : undefined;
   }
+  /** Milliseconds into the placed objects' animation now. */
   private animTime(): number { return this.heldAnimTime ?? performance.now() - this.animStart; }
   /** When the last frame with animated objects was drawn (they redraw about 30 times a second). */
   private lastAnimFrame = 0;
@@ -1486,7 +1486,6 @@ export class TerrainRenderer {
   /** When the last frame was drawn (performance.now). */
   private lastFrameAt = -Infinity;
 
-  /** Weather to draw from now on. */
   /** Weather to draw from now on. `popcorn`: the effects of the weather's HD model, run instead of the row's particles
    *  (none, or empty: the row's particles). The textures of the weather it replaces are deleted. */
   setWeather(list: { effect: WeatherEffect; box: WeatherBox | null; popcorn?: readonly PopcornEffect[] | null }[]) {
@@ -1521,9 +1520,9 @@ export class TerrainRenderer {
     w.pictures.set(name, createTexture(this.gl, img, { repeat: [false, false] }));
   }
 
-  /** Steps and draws the particles of placed objects near the view. */
-  /** `afterWater`: the second pass, after the water: only the groups `particlesAfterWater` names, stepped by the first
-   *  pass's time step; the first pass draws the others and the weather. */
+  /** Steps and draws the particles of placed objects near the view. `afterWater`: the second pass, after the water:
+   *  only the groups `particlesAfterWater` names, stepped by the first pass's time step; the first pass draws the
+   *  others and the weather. */
   private drawParticles(viewProj: Mat4, eye: Vec3, fog: Fog | null, afterWater = false) {
     let dt = this.particleDt;
     if (!afterWater) {

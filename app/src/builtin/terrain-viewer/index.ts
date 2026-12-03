@@ -158,7 +158,6 @@ const viewCommandList: [string, (v: ViewCommands) => string | null | Promise<str
 ];
 
 export function activate(w3: W3Api, ctx: ExtensionContext) {
-  /** The findings of the last check_melee run, and the project they were of: what summary "changes" compares with. */
   /** The key that turns the selection toward the pointer now (Shift+T by default), for hints. */
   const faceKey = () => w3.keybindings.labelFor(FACE_COMMAND) ?? "no key";
   /** The key held for an area of ground, for hints: none by default, since a drag with A held is the World Editor's
@@ -172,7 +171,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return ` · ${drag(MOUSE_CONTROLS.translate)}arrow keys (Shift: faster): pan · ${drag(MOUSE_CONTROLS.rotate)}Ctrl+Left/Right: rotate · ${drag(MOUSE_CONTROLS.zoom)}Wheel or Ctrl+Up/Down: zoom · ${drag(MOUSE_CONTROLS.clip)}Ctrl+Wheel: far clipping`;
   };
   const toolGroups = new TerrainToolRegistry(() => w3.commands.execute("w3.terrain.open").then(() => undefined));
-  /** The open terrain editor, for tools. */
   /** Nearly always a burst of edits: the derived files wait for the last of them. */
   const REBUILD_DELAY = 3000;
   /** After the edits stop: pathing, shadows and the minimap, in the background. `from` is the
@@ -1210,7 +1208,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  and again after war3map.w3i is saved. A view setting: nothing in the map changes. */
         let groupCycle = 0;
         let randomGroups: RandomGroup[] = [];
-        /** The line is also on the canvas (data-random-line), for the smoke tests. */
         /** The selection panel's line for a selected random-group object: what the cycle puts there now. */
         let cycleLine: { el: HTMLElement; pl: Placed } | null = null;
         const cycleText = (pl: Placed): string => {
@@ -1244,6 +1241,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const pick = pickFromPool(pool, `${cycleStamp}|${p.position[0]}|${p.position[1]}|${line}`);
           return { id: pick ?? line };
         };
+        /** The line is also on the canvas (data-random-line), for the smoke tests. */
         const setGroupCycle = (n: number) => { groupCycle = n; cycleStamp++; canvas.dataset.randomLine = String(n); if (cycleLine) cycleLine.el.textContent = cycleText(cycleLine.pl); };
         /** What a placed unit or item is drawn as: a random group's line while cycling, else its skin (the World Editor
          *  draws a footman with a knight's skin as the knight: we-drive, 2026-11-10), else its own type. */
