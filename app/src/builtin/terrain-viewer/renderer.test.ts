@@ -314,7 +314,7 @@ test("models count as standing in the water on and next to its tiles, up to a li
   assert.equal(at(0, 3), -Infinity, "two tiles away: dry");
   assert.equal(at(4, 0), -Infinity);
   // The renderer's test of a model's origin, with that map at offset (0, 0).
-  const view = { terrain: { offsetX: 0, offsetY: 0, width: 6, height: 5 }, wet } as unknown as TerrainRenderer;
+  const view = { terrain: { offsetX: 0, offsetY: 0, width: 6, height: 5 }, meshes: { wet } } as unknown as TerrainRenderer;
   const standsIn = (x: number, y: number, z: number) => TerrainRenderer.prototype["underWater"].call(view, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]));
   assert.equal(standsIn(320, 200, 100), true, "a swimming naga on the surface");
   assert.equal(standsIn(320, 200, -200), true, "a unit wading on the bed");
