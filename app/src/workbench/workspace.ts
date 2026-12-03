@@ -155,14 +155,20 @@ export class WorkspaceService {
     // A list that can't be read doesn't stop the open: the project is open all the same (settings, recent list, tabs
     // and extensions told), the next refresh or focus check reads it again, and the open rejects at the end with why.
     let listFailed: unknown = null;
+    // Closed, or another project opened, during a wait: the rest is the later one's (its settings, its place in the
+    // recent list, its change event); this open ends there.
+    const overtaken = () => gen !== this.openGen || !this.info;
     await this.refresh(false).catch((e) => { listFailed = e ?? new Error("The project's file list couldn't be read."); });
-    await this.settings.loadProject(this.info.root);
+    if (overtaken()) return;
+    const root = this.info!.root;
+    await this.settings.loadProject(root);
+    if (overtaken()) return;
     // The list first, as the entries were saved; then, off the open's way, the entries under another
     // spelling of a folder (8.3 short name) are merged (see tidyRecents).
-    const root = this.info.root;
     const seen = new Set([recentKey(root)]);
     const others = this.settings.get<string[]>("recentProjects", []).filter((p) => !seen.has(recentKey(p)) && !!seen.add(recentKey(p)));
     await this.settings.set("recentProjects", [root, ...others].slice(0, 10));
+    if (overtaken()) return;
     this.tidying = this.tidyRecents(root, gen);
     this.onDidChange.fire();
     if (listFailed) throw listFailed;

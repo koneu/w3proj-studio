@@ -312,6 +312,35 @@ test("filesReady: a switch while the list is read waits for the new project's; a
   await assert.rejects(ws.filesReady(), /No project is open/);
 });
 
+test("an open overtaken while its list is read ends there: closed, it doesn't throw; switched, the later project's settings and recent list stay", async () => {
+  reset();
+  const loaded: (string | null)[] = [];
+  const saved: Record<string, unknown> = { recentProjects: [] };
+  const ws = new WorkspaceService({ loadProject: async (r: string | null) => { loaded.push(r); }, get: (k: string, d: unknown) => saved[k] ?? d, set: async (k: string, v: unknown) => { saved[k] = v; } } as never);
+  let fired = 0;
+  ws.onDidChange.on(() => fired++);
+  let release = holdReads();
+  const closed = ws.open(A);
+  await settle();
+  ws.close();
+  release();
+  await closed;
+  assert.equal(ws.project(), null);
+  assert.deepEqual(loaded, [null], "the closed project's settings aren't loaded after the close");
+  assert.deepEqual(saved.recentProjects, []);
+  release = holdReads();
+  fired = 0;
+  const first = ws.open(A);
+  await settle();
+  const second = ws.open(B);
+  release();
+  await Promise.all([first, second]);
+  assert.equal(ws.project()?.root, B);
+  assert.deepEqual(loaded.slice(1), [B], "only B's settings are loaded");
+  assert.deepEqual(saved.recentProjects, [B]);
+  assert.equal(fired, 1, "told once, by B's open");
+});
+
 test("externalChanges while the first list after an open is read: it waits for it, and nothing is reported as changed", async () => {
   reset();
   const { ws } = make();
