@@ -97,6 +97,20 @@ export const HD_SKY: readonly (readonly number[])[] = [
   [-0.01282, 0.03061, -0.02115, 0.0862, 0.02473, -0.01201, -0.09247, 0.0027, -0.01523],
 ];
 export const HD_SKY_LOWEST = 0.54;
+/**
+ * How much of a model's colour (linear light, as drawn) HD water reflects where the model standing in it is mirrored,
+ * in place of HD_SKY (renderer.ts drawWaterMirror). The World Editor mirrors a footman and a tree standing in a lake
+ * under their waterline (we-drive, HD, 2026-12-03, make-water-lake.mjs 40 deep, `--look 1408,256,1000,330`): the
+ * footman's red shield lifts the water's red by about 20 levels there.
+ */
+export const HD_MIRROR_GAIN = 0.13;
+/**
+ * Only what stands near the surface shows in the water's mirror: fully up to the first height above the surface (world
+ * units), fading out to the second (smoothstep). The editor mirrors the lower part of a footman 40 deep and a tree's
+ * trunk 100 deep, not the tree's crown, which a flat mirror would show in the lake in front of it (we-drive, HD,
+ * 2026-12-03, `--look 1408,256,1000,330`).
+ */
+export const HD_MIRROR_FADE: readonly [number, number] = [20, 60];
 
 /**
  * Per tileset, a sky the water reflects alike in every direction (linear light, at the default settings), in place of

@@ -6074,11 +6074,13 @@ async function flyingHeights(page, found) {
         .catch(async () => fail(`looking at a naga, a gryphon over a lake and a start location in it, the water's depth picture is ${lit(await depth())}, not one model`));
       await new Promise((r) => setTimeout(r, 500));
       if ((await depth())?.models !== 1) fail(`the water's depth picture came to ${lit(await depth())}: the start location went in (its ring would lie on the water)`);
+      // The naga is mirrored in the water too (drawWaterMirror), as the World Editor mirrors a footman standing in a lake.
+      if ((await depth())?.mirrored !== 1) fail(`the water's mirror holds ${lit(await depth())?.mirrored} models, not the naga alone`);
       const water = `[...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === "Water")?.querySelector("input")`;
       if (await page.evaluate(`${water}?.checked`) !== true) fail("the Water box isn't there, or not on");
       else {
         await page.evaluate(`${water}.click()`);
-        await until("no depth picture with the water hidden", async () => (await depth())?.drawn === false, 20000)
+        await until("no depth picture or mirror with the water hidden", async () => (await depth())?.drawn === false && (await depth())?.mirrored === 0, 20000)
           .catch(async () => fail(`with the water hidden, the water's depth picture is ${lit(await depth())}`));
         await page.evaluate(`${water}.click()`);
       }

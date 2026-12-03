@@ -13,9 +13,9 @@ import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, HD_CURVE_GLSL, HD_EXPOSURE, hdLight, hdMarkerLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
-import { ViewDepth } from "../../lib/model/viewdepth";
+import { mirrorViewProj, ViewDepth } from "../../lib/model/viewdepth";
 import { fitCanvas } from "../../lib/model/canvassize";
-import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
+import { decode, encode, HD_MIRROR_FADE, HD_MIRROR_GAIN, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
 
 /** Ground light without the map's lighting: an even light, slopes as bright as flat ground. The World Editor's view
  *  with Lighting off shows its planes falling 0.125 to 1.5 a tile within 0.03 of flat ground in SD and within 0.05 in HD
@@ -309,6 +309,9 @@ uniform samplerCube uSkyCube; uniform float uCubeOn;
 // the eye uEye looking along uForward with the projection's near and far planes (uNearFar).
 uniform highp sampler2D uScene; uniform float uSceneOn; uniform highp vec2 uViewSize;
 uniform highp vec3 uEye; uniform highp vec3 uForward; uniform highp vec2 uNearFar;
+// HD: the mirror of the models standing in the water (uMirrorOn 1; drawWaterMirror), its depth (1 where none is) and
+// the depth's scale (mirrorViewProj's k).
+uniform sampler2D uMirror; uniform highp sampler2D uMirrorDepth; uniform float uMirrorOn; uniform highp float uMirrorK;
 out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
@@ -358,7 +361,21 @@ void main() {
     vec3 cubeAt = srgbDec(texture(uSkyCube, vec3(rr.x, rr.z, -rr.y)).rgb);
     vec3 skyAt = uCubeOn > 0.5 ? mix(cubeAt * HD_CUBE_GAIN, hdSky(rr), hdCubeToSky(rr.z)) : hdSky(rr);
     float green = flatSky || uCubeOn < 0.5 ? 0.0 : hdGraze(view) * cubeAt.g;
-    vec3 sky = ((flatSky ? uSkyFlat.rgb : skyAt) + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x + vec3(0.0, green, 0.0);
+    vec3 above = flatSky ? uSkyFlat.rgb : skyAt;
+    // A model standing in the water is mirrored in place of the sky behind it (HD_MIRROR_GAIN of its colour), what stood
+    // near the surface only: fading out by the height it stood at (HD_MIRROR_FADE; viewdepth.ts mirroredHeight).
+    if (uMirrorOn > 0.5) {
+      highp vec2 at = gl_FragCoord.xy / uViewSize;
+      highp float md = texture(uMirrorDepth, at).r;
+      if (md < 1.0) {
+        highp float along = length(vWorld - uEye), down = -view.z, cosine = dot(view, normalize(uForward));
+        highp float den = down - 2.0 * md * cosine / uMirrorK;
+        highp float stood = den > 0.0 ? (down * along / den - along) * down : 1e9;
+        float keep = 1.0 - smoothstep(${HD_MIRROR_FADE[0].toFixed(1)}, ${HD_MIRROR_FADE[1].toFixed(1)}, stood);
+        above = mix(above, srgbDec(texture(uMirror, at).rgb) * ${HD_MIRROR_GAIN.toFixed(4)}, keep);
+      }
+    }
+    vec3 sky = (above + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x + vec3(0.0, green, 0.0);
     float dimmed = 1.0 - w.z * uReflect.y;
     // The tileset's deep colour, towards its shallow colour in shallow water (the same where it has none).
     vec3 own = w.y * mix(srgbDec(uHdWater), srgbDec(uHdShallow), hdShallowAt(depth));
@@ -386,6 +403,9 @@ void main() {
  *  feedback loop), the picture stayed empty and the water hid all of a model under it as it hides the bed (a footman
  *  on a 100 deep bed showed only its plume). */
 export const WATER_DEPTH_UNIT = 10;
+/** Texture units of HD water's mirror of the models standing in it and of its depth (drawWaterMirror): past the model
+ *  shader's units too, for the same reason. */
+export const WATER_MIRROR_UNIT = 11, WATER_MIRROR_DEPTH_UNIT = 12;
 /** Texture unit of the picture HD water lies over (copyScene). */
 const WATER_BED_UNIT = 7;
 /** Texture unit of the normal map of HD water's waves (setWaterWave). */
@@ -428,6 +448,25 @@ export function wetLevels(tilesX: number, tilesY: number, surface: (x: number, y
     out[y * tilesX + x] = m;
   }
   return out;
+}
+
+/**
+ * The models HD water mirrors (drawWaterMirror), by the surface they're mirrored in: `levelAt(x, y)` the water's surface
+ * at a model's origin (null: none near, not mirrored), levels within a quarter unit of each other one mirror.
+ */
+export function mirrorGroups<B, I extends { world: ArrayLike<number> }>(found: ReadonlyMap<B, readonly I[]>, levelAt: (x: number, y: number) => number | null): { level: number; batches: Map<B, I[]> }[] {
+  const byLevel = new Map<number, Map<B, I[]>>();
+  for (const [b, list] of found) for (const inst of list) {
+    const s = levelAt(inst.world[12], inst.world[13]);
+    if (s === null || !Number.isFinite(s)) continue;
+    const key = Math.round(s * 4) / 4;
+    let batches = byLevel.get(key);
+    if (!batches) byLevel.set(key, (batches = new Map()));
+    let own = batches.get(b);
+    if (!own) batches.set(b, (own = []));
+    own.push(inst);
+  }
+  return [...byLevel].map(([level, batches]) => ({ level, batches }));
 }
 
 /** What of a corner the water reads. */
@@ -1182,8 +1221,11 @@ export class TerrainRenderer {
   private wetInstanceBuffers = new Map<ObjectBatch, { buffer: WebGLBuffer | null; bytes: number }>();
   /** HD: the depth picture of the models under water (viewdepth.ts), made on first use. */
   private waterDepth: ViewDepth | null = null;
-  /** The last frame's: whether HD water read the depth picture of models under it, and how many were in it. */
-  readonly waterDepthState = { drawn: false, models: 0 };
+  /** HD: the mirror of the models standing in water (drawWaterMirror), made on first use. */
+  private waterMirror: ViewDepth | null = null;
+  /** The last frame's: whether HD water read the depth picture of models under it, how many were in it, and how many
+   *  models its mirror held (drawWaterMirror). */
+  readonly waterDepthState = { drawn: false, models: 0, mirrored: 0 };
   /** Room to gather a batch's matrices before they're uploaded. */
   private instanceData = new Float32Array(16 * 1024);
 
@@ -1324,6 +1366,7 @@ export class TerrainRenderer {
     this.lastParticleTime = -1;
     this.sunMap = null;
     this.waterDepth = null;
+    this.waterMirror = null;
     this.sceneCopy = this.keepCopy = this.overCopy = null;
     this.linearShapesProg = this.emptyVao = null;
     this.crispVao = this.crispBuf = null;
@@ -2541,6 +2584,9 @@ export class TerrainRenderer {
     const noSun = noSunTexture(gl);
     const waterStarted = performance.now();
     const seen = this.drawWaterDepth(viewProj, wet, w, h);
+    // The mirror's depth scale: every point up to twice the fade's top kept, near and far (mirrorViewProj).
+    const mirrorK = near / HD_MIRROR_FADE[1];
+    const mirror = this.drawWaterMirror(viewProj, wet, w, h, mirrorK, { sun, unit: unitModelLight, terrain: terrainModelLight });
     this.frameCost.waterMs += performance.now() - waterStarted;
     // The classic view's objects' shadows (images and textures): in SD, and in HD only in place of real shadows that
     // couldn't be drawn (a GPU without the shadow map). HD without the map's lighting has none at all, as the editor.
@@ -2822,6 +2868,15 @@ export class TerrainRenderer {
       gl.uniform3f(gl.getUniformLocation(this.waterProg, "uEye"), eye[0], eye[1], eye[2]);
       gl.uniform3f(gl.getUniformLocation(this.waterProg, "uForward"), forward[0], forward[1], forward[2]);
       gl.uniform2f(gl.getUniformLocation(this.waterProg, "uNearFar"), near, far);
+      // The mirror of the models standing in the water (drawWaterMirror; textures of their own bound when there's none).
+      gl.activeTexture(gl.TEXTURE0 + WATER_MIRROR_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, mirror?.color ?? this.waterWhite);
+      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uMirror"), WATER_MIRROR_UNIT);
+      gl.activeTexture(gl.TEXTURE0 + WATER_MIRROR_DEPTH_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, mirror?.depth ?? this.waterWhite);
+      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uMirrorDepth"), WATER_MIRROR_DEPTH_UNIT);
+      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uMirrorOn"), mirror ? 1 : 0);
+      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uMirrorK"), mirrorK);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, look.frames[frame] ?? look.frames.find((f) => f) ?? this.waterWhite);
       if (hd) gl.disable(gl.BLEND);
@@ -2998,6 +3053,52 @@ export class TerrainRenderer {
     this.waterDepthState.drawn = !!tex;
     this.waterDepthState.models = tex ? models : 0;
     return tex;
+  }
+
+  /**
+   * HD water's mirror of the models standing in it (the same as the depth picture's): each drawn lit as in the
+   * picture, mirrored in the water's surface where it stands with only what stood above the surface (mirrorViewProj),
+   * into a colour picture of the view's size and its depth (only for what's drawn there). The water shader puts it in
+   * place of the sky it reflects (the World Editor's mirrored copy of a tree or a footman in a lake, we-drive
+   * 2026-12-03). Null when there's nothing to mirror or no picture.
+   */
+  private drawWaterMirror(viewProj: Mat4, found: ReadonlyMap<ObjectBatch, readonly ObjectInstance[]>, w: number, h: number, k: number,
+    lit: { sun: SunShadow | null; unit: SceneLight | null; terrain: SceneLight | null }): { color: WebGLTexture; depth: WebGLTexture } | null {
+    this.waterDepthState.mirrored = 0;
+    if (!found.size) return null;
+    const t = this.terrain;
+    const groups = mirrorGroups(found, (x, y) => {
+      const s = waterSurfaceAt(t, x, y);
+      if (s !== null) return s;
+      const tx = Math.floor((x - t.offsetX) / 128), ty = Math.floor((y - t.offsetY) / 128);
+      const near = tx >= 0 && ty >= 0 && tx < t.width - 1 && ty < t.height - 1 ? this.wet[ty * (t.width - 1) + tx] : -Infinity;
+      return Number.isFinite(near) ? near : null;
+    });
+    if (!groups.length) return null;
+    const gl = this.gl;
+    this.waterMirror ??= new ViewDepth(gl, true);
+    if (!this.waterMirror.begin(w, h)) return null;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    // The mirror turns the triangles' winding round.
+    gl.frontFace(gl.CW);
+    let models = 0;
+    for (const { level, batches } of groups) {
+      const mirrored = mirrorViewProj(viewProj, level, k);
+      for (const [b, from] of batches) {
+        const list = this.gatherInstances(b, null, this.wetInstanceBuffers, { from });
+        const light = (lightSlotOf(b.group) === "unit" ? lit.unit : lit.terrain) ?? undefined;
+        b.gpu.drawInstances(mirrored, list, { pass: "all", light, tone: this.tone, sun: lit.sun, paint: b.paint, alphaMip: b.alphaMip, sway: this.swayOf(b) });
+        models += from.length;
+      }
+    }
+    gl.frontFace(gl.CCW);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    const depth = this.waterMirror.end(), color = this.waterMirror.colorTexture;
+    if (!depth || !color) return null;
+    this.waterDepthState.mirrored = models;
+    return { color, depth };
   }
 
   /** Grid lines over the ground; the larger the cell, the stronger the line. */
@@ -3189,6 +3290,8 @@ export class TerrainRenderer {
     this.sunMap = null;
     this.waterDepth?.dispose();
     this.waterDepth = null;
+    this.waterMirror?.dispose();
+    this.waterMirror = null;
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
 }
