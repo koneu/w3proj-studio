@@ -342,10 +342,12 @@ export class EditorService {
   canUndo() { return !!this.active?.instance?.undo || !!this.workspaceUndo(); }
 
   async open(path: string, providerId?: string) {
-    const opened = () => this.tabs.find((t) => t.path === path && (!providerId || t.providerId === providerId));
+    // A file is known by its key (on Windows another case or `\` is the same file): never a second tab of it.
+    const key = this.key(path), same = (t: Tab) => this.key(t.path) === key;
+    const opened = () => this.tabs.find((t) => same(t) && (!providerId || t.providerId === providerId));
     /** The file's tab in another editor is closed first: false when that's cancelled (unsaved changes). */
     const closeOther = async () => {
-      const other = this.tabs.find((t) => t.path === path);
+      const other = this.tabs.find(same);
       return !other || !providerId || this.close(other);
     };
     const existing = opened();
@@ -361,7 +363,7 @@ export class EditorService {
     for (;;) {
       const meanwhile = opened();
       if (meanwhile) return this.showAgain(meanwhile);
-      if (!this.tabs.some((t) => t.path === path)) break;
+      if (!this.tabs.some(same)) break;
       if (!(await closeOther())) return;
     }
     const tab = this.addTab(path, id);
@@ -480,7 +482,7 @@ export class EditorService {
     this.remembering = false;
     try {
       for (const { path, editor, view } of state.tabs) {
-        if (this.tabs.some((t) => t.path === path) || closed.has(path) || !this.contributions.some((c) => c.id === editor) && !this.providers.has(editor)) continue;
+        if (this.tabs.some((t) => this.key(t.path) === this.key(path)) || closed.has(path) || !this.contributions.some((c) => c.id === editor) && !this.providers.has(editor)) continue;
         const tab = this.addTab(path, editor);
         tab.pending = true;
         tab.view = keptView(view);

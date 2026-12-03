@@ -592,6 +592,25 @@ test("a remembered tab whose editor can't start is tried again each time it's op
   assert.equal(resolves, 1, "opened once the extension starts");
 });
 
+test("a file asked for in another spelling of the same file (Windows: case, backslashes) shows its tab, never a second editor of it", async () => {
+  const editors = new EditorService({ ...makeIO(), key: (p) => p.replace(/\\/g, "/").toLowerCase() });
+  editors.projectOpened();
+  let resolves = 0;
+  editors.registerProvider("test.ed", { async resolve() { resolves++; return {}; } });
+  await editors.open("map/war3map.j", "test.ed");
+  await editors.open("Map\\War3map.J", "test.ed");
+  await editors.open("MAP/WAR3MAP.J");
+  assert.equal(resolves, 1);
+  assert.deepEqual(editors.openPaths(), ["map/war3map.j"]);
+  // Control: where the key keeps the case (Linux), they are two files.
+  const linux = new EditorService({ ...makeIO(), key: (p) => p });
+  linux.projectOpened();
+  linux.registerProvider("test.ed", { async resolve() { return {}; } });
+  await linux.open("map/a.j", "test.ed");
+  await linux.open("map/A.j", "test.ed");
+  assert.deepEqual(linux.openPaths(), ["map/a.j", "map/A.j"]);
+});
+
 test("control: without an edit meanwhile, a reload the editor can't take in place opens the tab again", async () => {
   const gate = deferred();
   const { editors, resolves } = await watcherWithSlowReload(gate.promise);
