@@ -392,12 +392,10 @@ uniform mat4 uViewProj; uniform vec4 uRect;
 out vec2 vUV;
 ${FOG_VS}
 void main() { vUV = (aPos.xy - uRect.xy) / uRect.zw; gl_Position = uViewProj * vec4(aPos, 1.0); vFogDepth = gl_Position.w; vFogZ = aPos.z; }`;
-// uReach: the border's dark grown (REACHED_ALPHA_GLSL, area.ts borderReach); 0 for the other layers.
 const OVERLAY_FS = `#version 300 es
-precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform vec2 uReach; out vec4 outColor;
+precision highp float; in vec2 vUV; uniform sampler2D uTex; out vec4 outColor;
 ${FOG_FS}
-${REACHED_ALPHA_GLSL}
-void main() { outColor = texture(uTex, vUV); outColor.a = reachedAlpha(uTex, vUV, uReach); if (outColor.a < 0.01) discard; outColor.rgb = fogged(outColor.rgb); }`;
+void main() { outColor = texture(uTex, vUV); if (outColor.a < 0.01) discard; outColor.rgb = fogged(outColor.rgb); }`;
 
 // The View layers of regions and Pathing - Ground: the World Editor blends them over the picture (water included) in
 // linear light, not in sRGB: a colour of alpha a over a pixel d comes out as enc((1 - a) dec(d) + a dec(c)) (we-drive,
@@ -1445,8 +1443,12 @@ export class TerrainRenderer {
   }
 
   setSplatTexture(path: string, img: DecodedImage) {
-    this.replay(`splatTexture ${path.toLowerCase()}`, () => this.setSplatTexture(path, img));
-    this.splatTextures.set(path.toLowerCase(), createTexture(this.gl, img, { repeat: [false, false] }));
+    const key = path.toLowerCase();
+    this.replay(`splatTexture ${key}`, () => this.setSplatTexture(path, img));
+    // An image read again (an import changed) replaces the texture: the one before is freed, not left on the GPU.
+    const old = this.splatTextures.get(key);
+    if (old) this.gl.deleteTexture(old);
+    this.splatTextures.set(key, createTexture(this.gl, img, { repeat: [false, false] }));
   }
 
   /** The tileset's water (frames are filled in by setWaterFrame as they load). */
@@ -2400,20 +2402,17 @@ export class TerrainRenderer {
     // The border's dark first: the View layers and the tools' marks go over it, as the World Editor's naval view
     // lies over the map's edge. They lie under the water, which is drawn later (but not Regions and Pathing - Ground
     // alone: `linear`, drawn after the water, as the editor's lie over it at any depth).
-    for (const layer of onGround ? [textured && this.showBorder ? this.border : null, this.viewLayer?.linear ? null : this.viewLayer, this.overlay] : []) {
+    // SD's border goes with the ground (borderInGround), HD's over the picture so far (drawHdBorder).
+    if (onGround && textured && this.showBorder && this.border && this.overlayProg && this.tone === 2) this.drawHdBorder(viewProj, fog);
+    for (const layer of onGround ? [this.viewLayer?.linear ? null : this.viewLayer, this.overlay] : []) {
       if (!layer || !this.overlayProg) continue;
-      if (layer === this.border && this.tone === 2) { this.drawHdBorder(viewProj, fog); continue; }
-      if (layer === this.border && borderInGround) continue;
       const t = this.terrain;
       gl.useProgram(this.overlayProg);
-      // The border is part of the map, and fades with it. What a tool shows has to stay readable.
-      setFog(gl, (name) => gl.getUniformLocation(this.overlayProg as WebGLProgram, name), layer === this.border ? fog : null);
+      // What a tool shows has to stay readable: no fog.
+      setFog(gl, (name) => gl.getUniformLocation(this.overlayProg as WebGLProgram, name), null);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.overlayProg, "uViewProj"), false, viewProj);
-      // The border's texels sit on the pathing cells' corners or middles (borderRect), the layers' on the cells.
-      const rect = layer === this.border ? this.borderRect() : [t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128];
-      gl.uniform4f(gl.getUniformLocation(this.overlayProg, "uRect"), rect[0], rect[1], rect[2], rect[3]);
-      const reach = layer === this.border ? borderReach(t, this.borderSpread) : [0, 0];
-      gl.uniform2f(gl.getUniformLocation(this.overlayProg, "uReach"), reach[0], reach[1]);
+      // The layers' texels sit on the pathing cells.
+      gl.uniform4f(gl.getUniformLocation(this.overlayProg, "uRect"), t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, layer.tex);
       gl.uniform1i(gl.getUniformLocation(this.overlayProg, "uTex"), 0);
