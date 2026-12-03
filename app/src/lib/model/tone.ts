@@ -220,6 +220,14 @@ const glsl = (v: number) => v.toFixed(3);
  *  and `sunAmbient(lit)` for a point that gets `lit` of the sun (as sunFacing and sunAmbient above), and
  *  `sunLight(ambient, diffuse, n, l, lit)`, the light there on the ground, `objectLight(…)` on a model (as sunLight and
  *  objectLight above; uSunFill the light's fill). */
+/** GLSL: sRGB to linear light and back (the standard curve; linearToSrgb clamps to 0–1 first). For a shader that
+ *  doesn't include TONE_FS (which has them). */
+export const SRGB_GLSL = `vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+vec3 linearToSrgb(vec3 c) {
+  c = clamp(c, 0.0, 1.0);
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}`;
+
 export const TONE_FS = `uniform float uTone; uniform float uShadeWrap; uniform float uSunFill; uniform vec3 uFloor;
 float facing(vec3 n, vec3 l) {
   vec3 L = normalize(l);
@@ -243,11 +251,7 @@ vec3 objectLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
   vec3 shade = ambient * ${glsl(HD_MODEL_SHADE.ambient)} + diffuse * sunFacing(n, l, 0.0);
   return f * level + (1.0 - f) * mix(shade, full, clamp(lit, 0.0, 1.0));
 }
-vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
-vec3 linearToSrgb(vec3 c) {
-  c = clamp(c, 0.0, 1.0);
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
-}
+${SRGB_GLSL}
 vec3 tonedGlow(vec3 base, vec3 light, vec3 glow) {
   if (uTone > 1.5) {
     vec3 x = (srgbToLinear(clamp(base, 0.0, 1.0)) * max(light, vec3(0.0)) + srgbToLinear(clamp(glow, 0.0, 1.0))) * ${HD_EXPOSURE.toFixed(3)};

@@ -10,6 +10,7 @@
 // decay interval in the second. "Tail" particles are streaks along their motion.
 
 import { particleFog, setFog, FOG_FS, FOG_VS, type Fog } from "./fog";
+import { SRGB_GLSL } from "./tone";
 import { compile, sample, type Clock, type Mat4, type Vec3 } from "./renderer";
 import { PRE2_FLAGS, type Model, type ParticleEmitter2, type RibbonEmitter } from "./mdx";
 
@@ -220,11 +221,7 @@ uniform float uNeutral;
 uniform float uLinear;
 out vec4 outColor;
 ${FOG_FS}
-vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
-vec3 linearToSrgb(vec3 c) {
-  c = clamp(c, 0.0, 1.0);
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
-}
+${SRGB_GLSL}
 void main() {
   vec4 t = texture(uTex, vUv);
   if (uLinear > 0.0) t.rgb = srgbToLinear(t.rgb);
