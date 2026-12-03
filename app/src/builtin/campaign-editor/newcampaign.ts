@@ -8,6 +8,7 @@ import type { W3Api } from "../../extensions/api";
 import { joinPath } from "../../lib/paths";
 import { h } from "../../workbench/dom";
 import { keyOf } from "../../lib/keys";
+import { requireProject } from "../../lib/formats/mapdoc";
 
 export interface NewCampaignOptions { dir: string; name: string; author: string; difficulty: string; description: string; race: number }
 
@@ -96,7 +97,7 @@ export function newCampaignInfo(o: Pick<NewCampaignOptions, "name" | "difficulty
 export async function createCampaign(w3: W3Api, o: NewCampaignOptions): Promise<void> {
   await w3.backend.invoke("project_create", { dir: o.dir, name: o.name, flags: 0, maxPlayers: 0, campaign: true });
   await w3.workspace.open(o.dir);
-  const root = w3.workspace.project()!.root;
+  const root = requireProject(w3).root;
   const path = "map/war3campaign.w3f.json";
   await w3.workspace.writeText(path, await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(newCampaignInfo(o)) }));
   await w3.workspace.refresh();

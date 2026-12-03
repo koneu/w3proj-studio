@@ -9,6 +9,7 @@ import { blocksPacking, countProblems } from "../../lib/problemcount";
 import { loadOpenState } from "../../lib/terrain/openset";
 import { staleScriptReason, type ScriptState } from "../../lib/script/guard";
 import { deleteQuestion, wouldDelete } from "../../lib/syncdeletes";
+import { requireProject } from "../../lib/formats/mapdoc";
 
 interface UnpackReport {
   files: { archive_name: string; codec?: string; note?: string }[];
@@ -317,7 +318,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   };
 
   const editBuild = () => {
-    const p = w3.workspace.project()!;
+    const p = requireProject(w3);
     return joinPath(p.root, "build", `${baseName(p.root)}.edit.w3x`);
   };
 

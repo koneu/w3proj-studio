@@ -4084,7 +4084,6 @@ name = "w3proj-studio"
 version = "0.5.0"
 dependencies = [
  "casc",
- "libc",
  "mpq",
  "notify",
  "serde",

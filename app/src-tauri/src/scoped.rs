@@ -1,5 +1,5 @@
 //! The file commands as the page calls them, each held to the backend's scope (`scope.rs`) before the command of the
-//! same name in `lib.rs` runs; and the commands that widen the scope: a project opened or made, a dialog's pick.
+//! same name in `commands/` runs; and the commands that widen the scope: a project opened or made, a dialog's pick.
 //!
 //! Every command that takes a path, and how it is held (the test `every_command_that_takes_a_path_is_checked` keeps
 //! this list whole):
@@ -766,6 +766,12 @@ mod tests {
     fn source(module: &str) -> &'static str {
         match module {
             "" => include_str!("lib.rs"),
+            "commands::config" => include_str!("commands/config.rs"),
+            "commands::fs" => include_str!("commands/fs.rs"),
+            "commands::game" => include_str!("commands/game.rs"),
+            "commands::launch" => include_str!("commands/launch.rs"),
+            "commands::objects" => include_str!("commands/objects.rs"),
+            "commands::project" => include_str!("commands/project.rs"),
             "mcp" => include_str!("mcp.rs"),
             "mcpclients" => include_str!("mcpclients.rs"),
             "watcher" => include_str!("watcher.rs"),

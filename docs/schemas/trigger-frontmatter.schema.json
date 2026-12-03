@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Script file frontmatter (first line of map/triggers/**/*.j, .vjass, .lua)",
-  "description": "The JSON after `// @w3proj` (JASS) or `-- @w3proj` (Lua) on the first line of a custom-text trigger or script item (docs/trigger-folders-spec.md, section 3B), read and written by crates/w3proj/src/trigger_layout.rs. A file without that line is a trigger or script item made outside Studio. Unknown keys are errors there, so they are refused here too. Editors can't apply this schema to a comment line; the test checks it.",
+  "description": "The JSON after `// @w3proj` (JASS) or `-- @w3proj` (Lua) on the first line of a custom-text trigger or script item (docs/trigger-folders-spec.md, section 3B), read and written by crates/w3proj/src/trigger_layout/. A file without that line is a trigger or script item made outside Studio. Unknown keys are errors there, so they are refused here too. Editors can't apply this schema to a comment line; the test checks it.",
   "type": "object",
   "additionalProperties": false,
   "required": ["type", "name"],

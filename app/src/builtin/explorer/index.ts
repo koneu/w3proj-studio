@@ -2,7 +2,7 @@ import type { ExtensionContext, FileInfo, W3Api } from "../../extensions/api";
 import { keyOf } from "../../lib/keys";
 import { joinPath } from "../../lib/paths";
 import { clickSelection } from "../../lib/selection";
-import { projectWithFiles } from "../../lib/formats/mapdoc";
+import { projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
 import { openTarget, realFiles, virtualOver } from "../../lib/projectview";
 import { formatBytes, h } from "../../workbench/dom";
 import { IMPORT_FOLDER, archivePath, unlistedFiles } from "../../lib/imports";
@@ -385,7 +385,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         "Open map project", "Open here anyway", "Cancel");
       if (c === "Open here anyway") return w3.editors.open(path);
       if (c !== "Open map project") return;
-      await w3.commands.execute("w3.project.open", joinPath(w3.workspace.project()!.root, dir));
+      await w3.commands.execute("w3.project.open", joinPath(requireProject(w3).root, dir));
       await w3.editors.open(openTarget(parts.slice(inner).join("/"), w3.workspace.files()));
     };
     const withBuild = w3.settings.get<boolean>("explorer.showBuild") === true;

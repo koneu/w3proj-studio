@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { addPage, addRemoteArgs, isMergeLine, mergeArgs, pushArgs, revertArgs, switchArgs, takeVersionArgs, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, LOG_FORMAT, noFilter, notFullyMerged, PAGE, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Change, type Commit, type Side } from "./git";
+import { addPage, addRemoteArgs, isMergeLine, mergeArgs, pushArgs, revertArgs, switchArgs, takeVersionArgs, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, LOG_FORMAT, noFilter, notFullyMerged, PAGE, readSize, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Change, type Commit, type Side } from "./git";
 
 test("LFS pointers give the file's real size", () => {
   const pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 271253\n";
@@ -272,4 +272,11 @@ test("rename and delete run as git does, even for odd names", { skip: !hasGit },
     assert.equal(sh(deleteBranchArgs("work", true)).status, 0);
     assert.equal(sh(["branch", "--list"]).stdout.trim(), "* main");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a refresh that overtakes a Load more reads the page the click asked for", () => {
+  assert.equal(readSize(0, 0), PAGE);
+  assert.equal(readSize(PAGE, 0), PAGE);
+  assert.equal(readSize(PAGE, PAGE * 2), PAGE * 2, "a click in flight: the re-read lists its page too");
+  assert.equal(readSize(PAGE * 3, PAGE * 2), PAGE * 3);
 });

@@ -189,7 +189,23 @@ type ReadSource = (...path: string[]) => string;
 const readSource: ReadSource = (...path) => readFileSync(repoPath(...path), "utf8");
 /** The text with LF line ends: a Windows checkout (git autocrlf) has CRLF, and the readers below cut at "\n". */
 const lf = (text: string) => text.replace(/\r\n?/g, "\n");
-const rust = (file: string) => lf(readSource("crates", "w3proj", "src", file));
+/** A module of crates/w3proj/src as one text: `<name>.rs`, or the files of `<name>/` (mod.rs first) when it is split
+ *  into a folder (`terrain_layout/`, `trigger_layout/`), or `<name>.rs` followed by the files of `<name>/` when the
+ *  module keeps its own file beside a folder of submodules (`object_layout.rs` + `object_layout/`). */
+function rustModule(read: ReadSource, file: string): string {
+  const name = file.replace(/\.rs$/, "");
+  // repoPath throws for a path that isn't there, so the folder and the file are looked for inside the source folder.
+  const srcDir = repoPath("crates", "w3proj", "src");
+  const folder = join(srcDir, name);
+  const ownFile = existsSync(join(srcDir, `${name}.rs`));
+  if (!existsSync(folder)) return read("crates", "w3proj", "src", file);
+  const parts = readdirSync(folder).filter((f) => f.endsWith(".rs")).sort();
+  const subs = parts.filter((f) => f !== "mod.rs").map((f) => read("crates", "w3proj", "src", name, f));
+  if (ownFile) return [read("crates", "w3proj", "src", `${name}.rs`), ...subs].join("\n");
+  assert.ok(parts.includes("mod.rs"), `crates/w3proj/src/${name}/ has no mod.rs`);
+  return [read("crates", "w3proj", "src", name, "mod.rs"), ...subs].join("\n");
+}
+const rust = (file: string) => lf(rustModule(readSource, file));
 /** The part of `src` from `from` to the first `to` after it; throws when either isn't there (the codec changed). */
 function part(src: string, from: string, to: string): string {
   const a = src.indexOf(from);
@@ -253,7 +269,7 @@ function check(e: Expect, schema: Json, out: string[]): void {
 /** What each code-defined schema must say, read from the codecs' source. */
 function expectations(read: ReadSource = readSource): Expect[] {
   const out: Expect[] = [];
-  const src = (file: string) => lf(read("crates", "w3proj", "src", file));
+  const src = (file: string) => lf(rustModule(read, file));
   const serde = (schema: string, node: string[], src: string, struct: string, extra: string[] = []) => {
     const s = serdeStruct(src, struct);
     out.push({ schema, node, keys: [...s.keys, ...extra], required: [...s.required, ...extra], closed: s.closed });

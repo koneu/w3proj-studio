@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Split terrain layout (map/terrain/terrain.json)",
-  "description": "The canvas, palettes, default corner and subterrains of a split terrain (docs/terrain-subterrains-spec.md), read and written by crates/w3proj/src/terrain_layout.rs. Unknown keys are errors there, so they are refused here too.",
+  "description": "The canvas, palettes, default corner and subterrains of a split terrain (docs/terrain-subterrains-spec.md), read and written by crates/w3proj/src/terrain_layout/. Unknown keys are errors there, so they are refused here too.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "tileset", "customTilesets", "ground", "cliffs", "corners", "offset", "w3eVersion", "trailer", "defaultCorner", "subterrains"],

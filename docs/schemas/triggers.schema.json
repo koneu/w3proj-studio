@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Trigger tree root (map/triggers/triggers.json)",
-  "description": "The trigger tree's versions, root item and script mode (docs/trigger-folders-spec.md, section 2), read and written by crates/w3proj/src/trigger_layout.rs. Unknown keys are errors there, so they are refused here too.",
+  "description": "The trigger tree's versions, root item and script mode (docs/trigger-folders-spec.md, section 2), read and written by crates/w3proj/src/trigger_layout/. Unknown keys are errors there, so they are refused here too.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "reforged", "version", "wctVersion"],

@@ -618,7 +618,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
           nameDepthOfField(c, true);
         }
       }
-      const root = w3.workspace.project()!.root;
+      const root = requireProject(w3).root;
       const text = JSON.stringify({ format: "w3proj.cameras/1", ...doc });
       // The renames this save makes, taken with the text it writes.
       const saved = doc.cameras, renamed = names.renamedAtSave(saved);

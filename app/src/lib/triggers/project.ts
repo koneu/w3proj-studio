@@ -1,4 +1,4 @@
-// The project's triggers as one document: `map/triggers/` (one file per trigger, crates/w3proj/src/trigger_layout.rs)
+// The project's triggers as one document: `map/triggers/` (one file per trigger, crates/w3proj/src/trigger_layout/)
 // read and saved by the backend in one call each way (crates/backend/src/triggers.rs), never a call per trigger. The
 // app works with the tree as a TriggerFile and its texts as a CustomTextFile (wtg.ts): read, every item has an id
 // (given in memory where the files store none, or the same one twice); saved, they are sliced into the files again and

@@ -25,6 +25,7 @@ import {
 import { mentionedPathsInTurns } from "../../lib/formats/pathrefs";
 import { usedImports } from "../../lib/importrefs";
 import { readTogether } from "../../lib/together";
+import { requireProject } from "../../lib/formats/mapdoc";
 
 const VIEW = "w3.objectManager.tree";
 /** The editors whose unsaved state the rows follow (by editor id). */
@@ -387,7 +388,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
  *  changes included) where one is open, else the saved files (JSON forms; parsed ones kept in `saved` until it's
  *  replaced, which happens when something is saved or changes on disk). */
 async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise<unknown>>): Promise<MapContents> {
-  const root = w3.workspace.project()!.root;
+  const root = requireProject(w3).root;
   const cached = <T>(key: string, read: () => Promise<T>): Promise<T> => {
     let p = saved.get(key) as Promise<T> | undefined;
     if (!p) saved.set(key, (p = read()));

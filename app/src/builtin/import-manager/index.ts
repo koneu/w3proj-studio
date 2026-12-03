@@ -4,7 +4,7 @@
 // archive path. Changes apply at once: the files on disk move, and the list is
 // written right after (so the two never disagree).
 
-import { RowCache } from "./rowcache";
+import { RowCache } from "../../lib/rowcache";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { IMPORTS_SERVICE, type ImportsService } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
@@ -13,7 +13,7 @@ import { findPathRefs, findPathRefsOf, updatePathRefs } from "./references";
 import { soundSiblings } from "./siblings";
 import { clickSelection } from "../../lib/selection";
 import { BusyQueue } from "../../lib/busyqueue";
-import { projectOpening, projectWithFiles } from "../../lib/formats/mapdoc";
+import { projectOpening, projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { FILTERS, nextSort, passes, sortRows, totals, typeOptions, type FilterValues, type RowFacts, type Sort, type SortKey } from "./view";
 import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, CUSTOM_PATH_FLAGS, entryCandidates, hasModeVersions, IMPORT_FOLDER, importPath, importRows, importTreePath, isMapFile, isJunkFile, kindOf, modeMove, newEntryFlags, pathForUse, projectPath, rowEntries, rowMoves, samePath, sidePathOf, SIDES, takenWithVersions, unlistedFiles, type ImportEntry, type ImportRow, type Side, type UseIn } from "../../lib/imports";
@@ -231,7 +231,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.editors.registerProvider("w3.importManager", {
       async resolve(el, doc) {
         const raw = !doc.path.toLowerCase().endsWith(".json");
-        const root = w3.workspace.project()!.root;
+        const root = requireProject(w3).root;
         let isNew = !raw && !w3.workspace.files().some((f) => f.path.toLowerCase() === doc.path.toLowerCase());
         const list: ImportsDoc = isNew ? { format: "w3proj.imports/1", version: 1, files: [] }
           : JSON.parse(raw ? await w3.backend.invoke<string>("codec_decode", { root, path: doc.path }) : await doc.readText());

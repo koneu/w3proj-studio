@@ -30,6 +30,12 @@ test("a doodad in the neighbour's halo that snaps is listed with its place and w
   assert.equal(d.crosses, null);
 });
 
+test("a version-13 doodad is listed with its creation number from trailer[0], not its unset editorId", () => {
+  const v13 = { ...doodad("LTbr", -40, 10, 0xffffffff), trailer: [21, 0, 0] } as unknown as Placed;
+  const found = haloSnaps(subs, OFFSET, new Map([["west", [v13]], ["east", []]]), () => SQUARE);
+  assert.deepEqual(found.map((d) => d.editorId), [21]);
+});
+
 test("control: with no pathing size the doodad stays, and a doodad on its grid stays", () => {
   const lists = new Map<string, Placed[]>([["west", [doodad("ATtr", -40, 10)]], ["east", [doodad("LTbr", -32, 32)]]]);
   assert.deepEqual(haloSnaps(subs, OFFSET, lists, () => null), []);
