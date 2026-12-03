@@ -24,8 +24,13 @@ use crate::{err, exists_checked, CmdResult};
 /// Where the layout's files are, as project paths.
 const PREFIX: &str = "map/";
 
-/// One save of the trigger files at a time (two would each read the files and decide from them).
+/// One save of the trigger files at a time (two would each read the files and decide from them), and no read of them
+/// while one runs (it would see the tree half saved, and a save from it would write that back).
 static WRITING: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The app's `CustomTextFile`.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -185,6 +190,7 @@ fn item_files(tree: &Tree) -> Vec<Option<String>> {
 
 /// The project's trigger tree, for the app (`triggers_read`); None when it has no `map/triggers/`.
 pub fn read(root: &str, formats: &[PathBuf]) -> CmdResult<Option<Read>> {
+    let _one = one_at_a_time();
     let project = Path::new(root);
     let Some((tree, warnings, _)) = tree_on_disk(project)? else { return Ok(None) };
     in_memory(&tree, language(project, formats)?, warnings).map(Some)
@@ -266,6 +272,7 @@ fn in_memory(tree: &Tree, lang: Lang, warnings: Vec<String>) -> CmdResult<Read> 
 /// Check Trigger Tree (`triggers_check`, `w3proj::trigger_check`): what the files of `map/triggers/` on disk get wrong,
 /// in the map's script language; nothing without them.
 pub fn check(root: &str, formats: &[PathBuf]) -> CmdResult<Vec<w3proj::trigger_check::Issue>> {
+    let _one = one_at_a_time();
     let project = Path::new(root);
     let files = disk(project)?;
     Ok(w3proj::trigger_check::check(&files, Some(language(project, formats)?)))
@@ -274,6 +281,7 @@ pub fn check(root: &str, formats: &[PathBuf]) -> CmdResult<Vec<w3proj::trigger_c
 /// What Check Trigger Tree's fixes change (`triggers_fix`): `{ write: [{ path, text }], delete: [path] }` (project
 /// paths); nothing is written (the app writes them as one undoable edit, `w3proj triggers --fix` itself).
 pub fn fix(root: &str, formats: &[PathBuf], fixes: &[String]) -> CmdResult<serde_json::Value> {
+    let _one = one_at_a_time();
     let project = Path::new(root);
     let wanted = fixes
         .iter()
@@ -381,6 +389,12 @@ fn dir_of(path: &str) -> &str {
 /// What a save changes on disk (`triggers_plan`): nothing is written. Without `map/triggers/` only `create` makes it
 /// (a new map); a project whose triggers are kept raw (war3map.wtg, war3map.wct) never gets it next to them.
 pub fn plan(root: &str, formats: &[PathBuf], save: &Save, create: bool) -> CmdResult<Plan> {
+    let _one = one_at_a_time();
+    plan_held(root, formats, save, create)
+}
+
+/// `plan`, with `WRITING` held by the caller.
+fn plan_held(root: &str, formats: &[PathBuf], save: &Save, create: bool) -> CmdResult<Plan> {
     let project = Path::new(root);
     let existing = tree_on_disk(project).map_err(|e| format!("The triggers weren't saved: map/{}/ can't be read ({e}).", tl::DIR))?;
     if existing.is_none() {
@@ -497,38 +511,99 @@ pub fn plan_json(p: &Plan) -> CmdResult<serde_json::Value> {
 /// Saves the app's tree into `map/triggers/` (`triggers_write`): `plan`, then its files written (each in one step) and
 /// removed, with the folders that are left empty.
 pub fn write(root: &str, formats: &[PathBuf], save: &Save, create: bool) -> CmdResult<Written> {
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let plan = plan(root, formats, save, create)?;
+    let _one = one_at_a_time();
+    let plan = plan_held(root, formats, save, create)?;
     apply(Path::new(root), plan)
 }
 
 /// A plan's files written (each in one step, every one: the plan has left out the unchanged) and removed (one already
-/// gone is no error), with the folders left empty up to `map/triggers/`, which stays (`folder_codec`).
+/// gone is no error), with the folders left empty up to `map/triggers/`, which stays (`folder_codec`). A write or
+/// removal that fails puts back every file changed before it (the tree on disk is never half one save, half the one
+/// before): the error says so, or names what couldn't be put back.
 fn apply(project: &Path, plan: Plan) -> CmdResult<Written> {
+    let map_dir = project.join(w3proj::project::MAP_DIR);
+    // Each file changed so far with what it held before (None: it wasn't there).
+    let mut before: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    match apply_files(project, &map_dir, &plan, &mut before) {
+        Ok(also) => Ok(Written {
+            also,
+            written: plan.write.keys().cloned().collect(),
+            deleted: plan.delete.clone(),
+            files: plan.files_after,
+            header_file: plan.header_after,
+        }),
+        Err(e) => {
+            let left = put_back(project, &map_dir, before);
+            if left.is_empty() {
+                Err(format!("The triggers weren't saved: {e}. The files written before it were put back."))
+            } else {
+                Err(format!("The triggers weren't saved: {e}. These files couldn't be put back as they were: {}.", left.join("; ")))
+            }
+        }
+    }
+}
+
+/// What a file held before it is changed: None when it isn't there; one that can't be read is an error (it couldn't
+/// be put back).
+fn contents_before(at: &Path, path: &str, doing: &str) -> CmdResult<Option<Vec<u8>>> {
+    if at.is_dir() {
+        return Err(format!("{path} wasn't {doing}: it is a folder"));
+    }
+    match std::fs::read(at) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path} can't be read to keep its old contents: {e}")),
+    }
+}
+
+fn apply_files(project: &Path, map_dir: &Path, plan: &Plan, before: &mut Vec<(String, Option<Vec<u8>>)>) -> CmdResult<Vec<Also>> {
     let mut also = Vec::new();
     for (path, bytes) in &plan.write {
         let at = w3proj::paths::join_rel(project, path);
         crate::write_lands_inside(project, &at)?;
+        let old = contents_before(&at, path, "written")?;
+        before.push((path.clone(), old));
         let s = crate::write_file(&at, |f| std::io::Write::write_all(f, bytes))?;
         also.push(Also::of(&at, &s));
     }
-    let map_dir = project.join(w3proj::project::MAP_DIR);
     for path in &plan.delete {
         let at = w3proj::paths::join_rel(project, path);
         crate::write_lands_inside(project, &at)?;
-        w3proj::folder_codec::remove_if_there(&at).map_err(|e| format!("{path} wasn't removed: {e}"))?;
+        let old = contents_before(&at, path, "removed")?;
+        let gone = old.is_none();
+        before.push((path.clone(), old));
+        if !gone {
+            w3proj::folder_codec::remove_if_there(&at).map_err(|e| format!("{path} wasn't removed: {e}"))?;
+        }
         also.push(Also::removed(&at));
         if let Some(rel) = path.strip_prefix(PREFIX) {
-            tl::FOLDER.prune_above(&map_dir, rel);
+            tl::FOLDER.prune_above(map_dir, rel);
         }
     }
-    Ok(Written {
-        also,
-        written: plan.write.keys().cloned().collect(),
-        deleted: plan.delete.clone(),
-        files: plan.files_after,
-        header_file: plan.header_after,
-    })
+    Ok(also)
+}
+
+/// Puts back the files `apply_files` changed, last first: each as it was, or removed when it wasn't there (with the
+/// folders that leaves empty). Returns what couldn't be put back, with why.
+fn put_back(project: &Path, map_dir: &Path, before: Vec<(String, Option<Vec<u8>>)>) -> Vec<String> {
+    let mut left = Vec::new();
+    for (path, old) in before.into_iter().rev() {
+        let at = w3proj::paths::join_rel(project, &path);
+        let r = match &old {
+            Some(b) => w3proj::atomic::write(&at, b),
+            None => w3proj::folder_codec::remove_if_there(&at),
+        };
+        match r {
+            Err(e) => left.push(format!("{path} ({e})")),
+            Ok(()) if old.is_none() => {
+                if let Some(rel) = path.strip_prefix(PREFIX) {
+                    tl::FOLDER.prune_above(map_dir, rel);
+                }
+            }
+            Ok(()) => {}
+        }
+    }
+    left
 }
 
 #[cfg(test)]
@@ -811,8 +886,30 @@ mod tests {
         std::fs::create_dir_all(at.join("inside")).unwrap();
         let plan = Plan { delete: vec!["map/triggers/Blocker.j".into()], ..Plan::default() };
         let e = apply(p.path(), plan).unwrap_err();
-        assert!(e.starts_with("map/triggers/Blocker.j wasn't removed: "), "{e}");
+        assert!(e.contains("map/triggers/Blocker.j wasn't removed: "), "{e}");
         assert!(at.join("inside").is_dir());
+    }
+
+    /// A save that fails halfway (a file changed and one added and one removed before it) puts every file back: the
+    /// tree on disk is the one from before, with no file or folder of the failed save left.
+    #[test]
+    fn a_save_failing_halfway_leaves_the_files_as_they_were() {
+        let p = project();
+        let map = p.path().join("map");
+        let all: Vec<String> = disk(p.path()).unwrap().into_keys().map(|k| format!("{PREFIX}{k}")).collect();
+        let nested = all.iter().find(|k| k.ends_with("/Sub/Nested.gui.json")).unwrap().clone();
+        let changed = all.iter().find(|k| !k.ends_with("/Sub/Nested.gui.json") && !k.ends_with("triggers.json")).unwrap().clone();
+        std::fs::create_dir_all(map.join("triggers/Blocker.j/inside")).unwrap();
+        let before = tl::read_disk(&map).unwrap();
+        let mut write = BTreeMap::new();
+        write.insert(changed.clone(), b"changed".to_vec());
+        write.insert("map/triggers/New Folder/New.j".to_string(), b"new".to_vec());
+        let plan = Plan { write, delete: vec![nested, "map/triggers/Blocker.j".into()], ..Plan::default() };
+        let e = apply(p.path(), plan).unwrap_err();
+        assert!(e.contains("Blocker.j wasn't removed") && e.contains("put back"), "{e}");
+        assert_eq!(tl::read_disk(&map).unwrap(), before, "every file as before");
+        assert!(!map.join("triggers/New Folder").exists(), "the new file's folder went with it");
+        assert!(map.join("triggers/Blocker.j/inside").is_dir());
     }
 
     /// No map/triggers/: refused unless asked to create it; a tree that can't be read is never written over.
