@@ -8,6 +8,7 @@
 import { decodeLossless, encodeLossless } from "../formats/lossless";
 import { CALL, CONDITION, type TriggerData, type TriggerFunction } from "../triggers/triggerdata";
 import type { Param } from "../triggers/wtg";
+import { ByteReader, ByteWriter } from "../binary";
 
 export interface AiCall { name: string; hasParams: boolean; params: Param[]; trailer: number }
 /** A condition: a boolean function tree, or none. */
@@ -129,31 +130,6 @@ export const AI_OPTIONS: [number, string][] = [
 ];
 
 
-class Reader {
-  o = 0;
-  private v: DataView;
-  constructor(private b: Uint8Array) { this.v = new DataView(b.buffer, b.byteOffset, b.byteLength); }
-  u32() { const x = this.v.getUint32(this.o, true); this.o += 4; return x; }
-  i32() { const x = this.v.getInt32(this.o, true); this.o += 4; return x; }
-  id() {
-    // Past the end a subarray is just empty: without this a wrong count would run on for good.
-    if (this.o + 4 > this.b.length) throw new Error("unexpected end of file");
-    const s = decodeLossless(this.b.subarray(this.o, this.o + 4));
-    this.o += 4;
-    return s;
-  }
-  str() { const e = this.b.indexOf(0, this.o); if (e < 0) throw new Error("unterminated string"); const s = decodeLossless(this.b.subarray(this.o, e)); this.o = e + 1; return s; }
-  get done() { return this.o >= this.b.length; }
-}
-
-class Writer {
-  private parts: number[] = [];
-  u32(x: number) { this.parts.push(x & 255, (x >>> 8) & 255, (x >>> 16) & 255, (x >>> 24) & 255); return this; }
-  i32(x: number) { return this.u32(x >>> 0); }
-  id(s: string) { this.parts.push(...encodeLossless(s.padEnd(4, "\0")).subarray(0, 4)); return this; }
-  str(s: string) { this.parts.push(...encodeLossless(s), 0); return this; }
-  done() { return new Uint8Array(this.parts); }
-}
 
 /** Argument counts by function name. */
 export type ArgCount = (name: string) => number;
@@ -183,7 +159,7 @@ export function aiArgCount(data: TriggerData): ArgCount {
   };
 }
 
-function readParam(r: Reader, n: ArgCount): Param {
+function readParam(r: ByteReader, n: ArgCount): Param {
   const p: Param = { type: r.i32(), value: r.str() };
   if (r.u32()) {
     const kind = r.u32(), name = r.str(), hasParams = r.u32() !== 0;
@@ -193,7 +169,7 @@ function readParam(r: Reader, n: ArgCount): Param {
   if (r.u32()) p.index = readParam(r, n);
   return p;
 }
-function writeParam(w: Writer, p: Param) {
+function writeParam(w: ByteWriter, p: Param) {
   w.i32(p.type).str(p.value).u32(p.call ? 1 : 0);
   if (p.call) {
     w.u32(p.call.kind).str(p.call.name).u32(p.call.hasParams ? 1 : 0);
@@ -204,14 +180,14 @@ function writeParam(w: Writer, p: Param) {
   if (p.index) writeParam(w, p.index);
 }
 
-function readCondition(r: Reader, n: ArgCount): AiCondition {
+function readCondition(r: ByteReader, n: ArgCount): AiCondition {
   const name = r.str();
   if (!r.u32()) return { name, call: null };
   const fn = r.str(), hasParams = r.u32() !== 0;
   const params = hasParams ? Array.from({ length: n(fn) }, () => readParam(r, n)) : [];
   return { name, call: { name: fn, hasParams, params, trailer: r.u32() } };
 }
-function writeCondition(w: Writer, c: AiCondition) {
+function writeCondition(w: ByteWriter, c: AiCondition) {
   w.str(c.name).u32(c.call ? 1 : 0);
   if (!c.call) return;
   w.str(c.call.name).u32(c.call.hasParams ? 1 : 0);
@@ -221,7 +197,7 @@ function writeCondition(w: Writer, c: AiCondition) {
 
 /** `trace` (optional) learns where each section starts. */
 export function parseWai(buf: Uint8Array, n: ArgCount, trace?: (section: string, offset: number) => void): AiFile {
-  const r = new Reader(buf);
+  const r = new ByteReader(buf);
   try {
     return readWai(r, buf, n, trace ?? (() => {}));
   } catch (e) {
@@ -229,7 +205,7 @@ export function parseWai(buf: Uint8Array, n: ArgCount, trace?: (section: string,
   }
 }
 
-function readWai(r: Reader, buf: Uint8Array, n: ArgCount, trace: (section: string, offset: number) => void): AiFile {
+function readWai(r: ByteReader, buf: Uint8Array, n: ArgCount, trace: (section: string, offset: number) => void): AiFile {
   const version = r.u32();
   if (version !== 2) throw new Error(`unsupported AI file version ${version}`);
   const name = r.str(), race = r.u32(), options = r.u32();
@@ -284,7 +260,7 @@ function readWai(r: Reader, buf: Uint8Array, n: ArgCount, trace: (section: strin
 }
 
 export function writeWai(f: AiFile): Uint8Array {
-  const w = new Writer();
+  const w = new ByteWriter("the AI file");
   w.u32(f.version).str(f.name).u32(f.race).u32(f.options).u32(f.workers.length);
   for (const id of f.workers) w.id(id);
   w.u32(f.conditions.length).u32(f.conditionsUnknown);

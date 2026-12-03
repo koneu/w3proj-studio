@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { classify, completedState, diffSince, fullDue, nextState, plan, readState, smokeChoice, writeState, FULL_EVERY_RUNS } from "../../tests/gate-diff.mjs";
 
 const found = (...files) => ({ found: true, base: "dev", mergeBase: "abc", files });
@@ -30,6 +30,24 @@ test("docs, tests and other scripts select nothing; unknown paths run the whole 
   assert.equal(plan({ diff: found("app/scripts/webdriver.mjs") }).smoke, "full");
   assert.equal(plan({ diff: found("app/src/styles.css") }).smoke, "full");
   assert.equal(classify(["app/scripts/app-smoke.mjs"]).smokePick.length, 1);
+});
+
+test("every module app-smoke.mjs loads, itself or through another, makes the smoke run whole", () => {
+  // The tests run bundled elsewhere: the checkout is found from where the run started, walking up.
+  let repo = process.cwd();
+  while (!existsSync(join(repo, "app", "scripts", "app-smoke.mjs")) && dirname(repo) !== repo) repo = dirname(repo);
+  const seen = new Set();
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    for (const m of readFileSync(file, "utf8").matchAll(/(?:^|\n)\s*(?:import|export)\b[^;]*?from\s+"(\.{1,2}\/[^"]+)"|\bimport\("(\.{1,2}\/[^"]+)"\)/g)) {
+      visit(resolve(dirname(file), m[1] ?? m[2]));
+    }
+  };
+  visit(join(repo, "app", "scripts", "app-smoke.mjs"));
+  const modules = [...seen].map((f) => relative(repo, f).replaceAll("\\", "/")).filter((f) => f !== "app/scripts/app-smoke.mjs");
+  assert.ok(modules.includes("app/scripts/cdp.mjs") && modules.includes("tests/gate-lib.mjs"), `the imports weren't found: ${modules}`);
+  assert.deepEqual(modules.filter((f) => classify([f]).smokeFull.length === 0), []);
 });
 
 test("a full run is forced by --full, an empty diff, no base, and by a due full run", () => {

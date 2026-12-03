@@ -1,0 +1,249 @@
+{
+ "note": "Written by app/scripts/hostile-corpus.mjs from app/src/lib/testhelpers/hostilecorpus.ts; the TypeScript and the Rust parsers are both held to it.",
+ "reader": {
+  "ts": "lib/triggers/wtg.ts parseWct",
+  "rust": "w3proj::wct::parse (and trigger_layout's count of texts)"
+ },
+ "cases": {
+  "reforged": {
+   "about": "a Reforged file, 3 texts",
+   "params": {
+    "triggers": 3
+   },
+   "ok": true,
+   "out": "{\"comment\":\"a comment\",\"header\":\"// header\\r\\n\",\"reforged\":true,\"texts\":[\"call Foo()\\n\",null,\"\"],\"version\":1}"
+  },
+  "classic-1": {
+   "about": "classic version 1",
+   "params": {
+    "triggers": 2
+   },
+   "ok": true,
+   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"x\",\"y\"],\"version\":1}"
+  },
+  "classic-0": {
+   "about": "classic version 0",
+   "params": {
+    "triggers": 1
+   },
+   "ok": true,
+   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"only\"],\"version\":0}"
+  },
+  "reforged-fewer-triggers": {
+   "about": "3 texts for 2 triggers",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  },
+  "reforged-more-triggers": {
+   "about": "3 texts for 4 triggers",
+   "params": {
+    "triggers": 4
+   },
+   "ok": false
+  },
+  "classic-fewer-triggers": {
+   "about": "classic, 2 texts for 1 trigger",
+   "params": {
+    "triggers": 1
+   },
+   "ok": false
+  },
+  "classic-more-triggers": {
+   "about": "classic, 2 texts for 3 triggers",
+   "params": {
+    "triggers": 3
+   },
+   "ok": false
+  },
+  "version-2": {
+   "about": "classic version 2",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  },
+  "classic-trailing": {
+   "about": "classic with a byte after the texts",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  },
+  "reforged-trailing": {
+   "about": "Reforged with a byte after the texts",
+   "params": {
+    "triggers": 3
+   },
+   "ok": false
+  },
+  "unterminated": {
+   "about": "a text without its terminating zero",
+   "params": {
+    "triggers": 1
+   },
+   "ok": false
+  },
+  "inner-zero": {
+   "about": "zero bytes inside a text",
+   "params": {
+    "triggers": 1
+   },
+   "ok": true,
+   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"a\\u0000b\"],\"version\":0}"
+  },
+  "text-huge": {
+   "about": "a text of 0xffffffff bytes",
+   "params": {
+    "triggers": 1
+   },
+   "ok": false
+  },
+  "count-huge": {
+   "about": "0x7fffffff classic texts",
+   "params": {
+    "triggers": 1
+   },
+   "ok": false
+  },
+  "comment-open": {
+   "about": "a comment without its zero",
+   "params": {
+    "triggers": 0
+   },
+   "ok": false
+  },
+  "empty": {
+   "about": "no bytes",
+   "params": {
+    "triggers": 0
+   },
+   "ok": false
+  },
+  "reforged-cut-4": {
+   "about": "the first 4 bytes",
+   "params": {
+    "triggers": 3
+   },
+   "ok": false
+  },
+  "reforged-cut-8": {
+   "about": "the first 8 bytes",
+   "params": {
+    "triggers": 3
+   },
+   "ok": false
+  },
+  "reforged-cut-18": {
+   "about": "the first 18 bytes",
+   "params": {
+    "triggers": 3
+   },
+   "ok": false
+  },
+  "reforged-cut-58": {
+   "about": "the first 58 bytes",
+   "params": {
+    "triggers": 3
+   },
+   "ok": false
+  },
+  "reforged-flip-0": {
+   "about": "byte 56 set to 86",
+   "params": {
+    "triggers": 3
+   },
+   "ok": false
+  },
+  "reforged-flip-1": {
+   "about": "byte 30 set to 197",
+   "params": {
+    "triggers": 3
+   },
+   "ok": true,
+   "out": "{\"comment\":\"a comment\",\"header\":\"// heade􏿅\\r\\n\",\"reforged\":true,\"texts\":[\"call Foo()\\n\",null,\"\"],\"version\":1}"
+  },
+  "reforged-flip-2": {
+   "about": "byte 6 set to 71",
+   "params": {
+    "triggers": 3
+   },
+   "ok": true,
+   "out": "{\"comment\":\"a comment\",\"header\":\"// header\\r\\n\",\"reforged\":true,\"texts\":[\"call Foo()\\n\",null,\"\"],\"version\":4653057}"
+  },
+  "reforged-flip-3": {
+   "about": "byte 32 set to 14",
+   "params": {
+    "triggers": 3
+   },
+   "ok": true,
+   "out": "{\"comment\":\"a comment\",\"header\":\"// header\\r\\u000e\",\"reforged\":true,\"texts\":[\"call Foo()\\n\",null,\"\"],\"version\":1}"
+  },
+  "reforged-flip-4": {
+   "about": "byte 9 set to 195",
+   "params": {
+    "triggers": 3
+   },
+   "ok": true,
+   "out": "{\"comment\":\"a􏿃comment\",\"header\":\"// header\\r\\n\",\"reforged\":true,\"texts\":[\"call Foo()\\n\",null,\"\"],\"version\":1}"
+  },
+  "reforged-flip-5": {
+   "about": "byte 54 set to 191",
+   "params": {
+    "triggers": 3
+   },
+   "ok": false
+  },
+  "classic-1-cut-4": {
+   "about": "the first 4 bytes",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  },
+  "classic-1-cut-6": {
+   "about": "the first 6 bytes",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  },
+  "classic-1-cut-24": {
+   "about": "the first 24 bytes",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  },
+  "classic-1-flip-0": {
+   "about": "byte 3 set to 0",
+   "params": {
+    "triggers": 2
+   },
+   "ok": true,
+   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"x\",\"y\"],\"version\":1}"
+  },
+  "classic-1-flip-1": {
+   "about": "byte 0 set to 160",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  },
+  "classic-1-flip-2": {
+   "about": "byte 10 set to 145",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  },
+  "classic-1-flip-3": {
+   "about": "byte 0 set to 79",
+   "params": {
+    "triggers": 2
+   },
+   "ok": false
+  }
+ }
+}

@@ -45,7 +45,9 @@ export const SMOKE_FULL_RULES = [
   { re: /^(crates\/|app\/src-tauri\/|Cargo\.(toml|lock)|rust-toolchain|\.cargo\/)/, why: "Rust code or Cargo files" },
   { re: /^app\/(package(-lock)?\.json|index\.html|vite\.config\.[a-z]+|tsconfig[^/]*\.json|public\/)/, why: "app build files" },
   { re: /^app\/src\/(main\.ts|styles\.css)$/, why: "the app's entry or styles" },
-  { re: /^app\/scripts\/(webdriver|cdp|smoke-hook|smoke-parts|appctl|verify-build)\.m?js$/, why: "the smoke test's own machinery" },
+  // Every module app-smoke.mjs loads, itself or through another (gate-diff.test.mjs checks the list against its imports).
+  { re: /^app\/scripts\/(webdriver|cdp|smoke-hook|smoke-parts|appctl|verify-build|jslit|smoke-crash|corpus-guard)\.m?js$/, why: "the smoke test's own machinery" },
+  { re: /^tests\/(binfresh|gate-lib|wineservers)\.mjs$/, why: "the smoke test's own machinery" },
   { re: /^tests\/(fixtures\/|gamepath\.mjs$)/, why: "the fixtures or the game's path" },
 ];
 
@@ -53,7 +55,7 @@ export const SMOKE_FULL_RULES = [
 export const IGNORE_RULES = [
   /\.md$/, /^docs\//, /^openpoints\//, /^\.github\//, /^\.gitignore$/, /^LICENSE/,
   /^scripts\//, /^tests\/we-compare\//, /^tests\/fixtures\/we-(specs|compare)\//, /^tests\/coverage-floor\.json$/, /^tests\/mutants-runner\.sh$/,
-  /^tests\/(gate-diff|gate|gate-lib|gate-scheduler|binfresh|gen-args|scratch|wineservers)\.mjs$/,
+  /^tests\/(gate-diff|gate|gate-scheduler|gen-args|scratch)\.mjs$/,
   /^tests\/(corpus-baseline\.tsv|script-baseline\.json)$/,
   /^app\/src\/.*\.test\.tsx?$/, /^app\/scripts\/.*\.test\.mjs$/, /^app\/scripts\/app-smoke-times\.json$/,
   /^app\/scripts\/(?!app-smoke\.mjs$)[^/]+$/, /^app\/scripts\/script-check\//,

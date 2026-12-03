@@ -227,7 +227,7 @@ function callsOf(sprites: SpriteItem[]): string[] {
     createShader: () => ({}), createProgram: () => ({}),
     shaderSource: (s: object, src: string) => { sources.set(s, src); },
     attachShader: (p: object, s: object) => { programs.set(p, (programs.get(p) ?? "") + sources.get(s)); },
-    useProgram: (p: object) => { const src = programs.get(p) ?? ""; program = src.includes("hdUncurve(dec(scene))") ? "curve" : src.includes("uLinear") ? "particles" : "other"; },
+    useProgram: (p: object) => { const src = programs.get(p) ?? ""; program = src.includes("hdUncurve(srgbToLinear(scene))") ? "curve" : src.includes("uLinear") ? "particles" : "other"; },
     copyTexSubImage2D: () => { log.push("copy"); },
     clearColor: (r: number, g: number, b: number) => { log.push(`clear ${r},${g},${b}`); },
     blendFunc: (s: number, d: number) => { log.push(`blend ${names[s]} ${names[d]}`); },

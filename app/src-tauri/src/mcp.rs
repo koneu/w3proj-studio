@@ -466,11 +466,6 @@ pub fn bridge_path() -> Option<String> {
     let bridge = exe.parent()?.join(if cfg!(windows) { "w3proj.exe" } else { "w3proj" });
     let mut asks = std::process::Command::new(&bridge);
     asks.args(["mcp", "--help"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        asks.creation_flags(CREATE_NO_WINDOW);
-    }
+    backend::tools::no_window(&mut asks);
     asks.output().ok()?.status.success().then(|| bridge.to_string_lossy().into_owned())
 }

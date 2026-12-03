@@ -10,7 +10,7 @@
 // decay interval in the second. "Tail" particles are streaks along their motion.
 
 import { particleFog, setFog, FOG_FS, FOG_VS, type Fog } from "./fog";
-import { HD_CURVE_GLSL, HD_EXPOSURE, hdUntone } from "./tone";
+import { HD_CURVE_GLSL, HD_EXPOSURE, hdUntone, SRGB_GLSL } from "./tone";
 import { compile, sample, type Clock, type Mat4, type Vec3 } from "./renderer";
 import { PRE2_FLAGS, type Model, type ParticleEmitter2, type RibbonEmitter } from "./mdx";
 
@@ -221,7 +221,7 @@ uniform float uNeutral;
 uniform float uLinear;
 out vec4 outColor;
 ${FOG_FS}
-vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+${SRGB_GLSL}
 void main() {
   vec4 t = texture(uTex, vUv);
   if (uLinear > 0.0) t.rgb = srgbToLinear(t.rgb);
@@ -241,15 +241,14 @@ const LINEAR_FS = `#version 300 es
 precision highp float; uniform sampler2D uScene; uniform sampler2D uAdd; uniform sampler2D uKeep;
 out vec4 outColor;
 ${HD_CURVE_GLSL}
-vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 enc(vec3 l) { l = clamp(l, 0.0, 1.0); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
+${SRGB_GLSL}
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec3 scene = texelFetch(uScene, p, 0).rgb;
   vec3 add = texelFetch(uAdd, p, 0).rgb;
   float keep = texelFetch(uKeep, p, 0).r;
   if (keep > 0.998 && max(add.r, max(add.g, add.b)) < 0.5 / 255.0) { outColor = vec4(scene, 1.0); return; }
-  outColor = vec4(enc(hdCurve(add * ${HD_EXPOSURE.toFixed(3)} + keep * hdUncurve(dec(scene)))), 1.0);
+  outColor = vec4(linearToSrgb(hdCurve(add * ${HD_EXPOSURE.toFixed(3)} + keep * hdUncurve(srgbToLinear(scene)))), 1.0);
 }`;
 
 /** A copy of the picture so far (ParticleRenderer.drawLinear). */

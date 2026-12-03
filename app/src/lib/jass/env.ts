@@ -6,8 +6,10 @@ import { declarations, envFrom, envWithout, sigText, type JassEnv } from "./chec
 import type { W3Api } from "../../extensions/api";
 import { readImported } from "../imports";
 import { commonJFor } from "./owncommon";
+import { forgetWithGameFiles } from "../modecache";
 
 let game: Promise<JassEnv> | null = null;
+forgetWithGameFiles(() => { game = null; });
 const COMMON_J = "Scripts\\common.j", BLIZZARD_J = "Scripts\\Blizzard.j";
 
 /** Types, natives, globals and functions of the game's common.j and Blizzard.j (cached);

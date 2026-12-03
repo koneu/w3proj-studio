@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use w3proj::object_layout as ol;
 
 use crate::flatview::Also;
-use crate::{err, modified_ms, CmdResult, FileInfo, Stamp};
+use crate::{err, modified_ms, not_found, CmdResult, FileInfo, Stamp};
+use w3proj::paths::join_rel;
 
 /// One flat object file of a project in the layout: its `map/` folder, its kind and half.
 pub struct ObjectFlat {
@@ -29,16 +30,6 @@ pub fn object_of(path: &Path) -> CmdResult<Option<ObjectFlat>> {
     let Some(file) = path.file_name().and_then(|n| n.to_str()) else { return Ok(None) };
     let Some(map_dir) = path.parent() else { return Ok(None) };
     Ok(ol::flat_view(map_dir, file).map_err(err)?.map(|(kind, half)| ObjectFlat { map_dir: map_dir.to_path_buf(), kind, half }))
-}
-
-/// `rel` (a `/`-separated path under `map/`) joined to `base` one component at a time.
-fn join_rel(base: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c))
-}
-
-/// The error a read of a file that isn't there gives (the app tells "not found" by it).
-fn not_found(path: &Path) -> String {
-    format!("{}: {}", path.display(), std::io::Error::from_raw_os_error(2))
 }
 
 impl ObjectFlat {

@@ -170,10 +170,9 @@ fn layout_files(files: &Files, raw: &[String]) -> Result<Files> {
 
 // ---- file names ----
 
-/// Windows' device names among four-letter ids: no file may be named so, in any case.
+/// Windows' device names among four-letter ids (COM0–COM9, LPT0–LPT9): no file may be named so, in any case.
 fn reserved(stem: &str) -> bool {
-    let l = stem.to_ascii_lowercase();
-    (l.starts_with("com") || l.starts_with("lpt")) && l.as_bytes()[3].is_ascii_digit()
+    crate::paths::is_device_name_or_zero(stem)
 }
 
 /// The file name (without `.json`) of the object `id`: the id itself where it is four letters or digits, with `~` and

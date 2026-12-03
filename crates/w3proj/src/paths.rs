@@ -10,6 +10,18 @@ const RESERVED: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// Whether `stem` (a file name up to its first dot) is one of Windows' device names, in any case: CON, PRN, AUX, NUL,
+/// COM1–COM9, LPT1–LPT9. The one list for the project's file names (archive paths, trigger, terrain and object files).
+pub fn is_device_name(stem: &str) -> bool {
+    RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem))
+}
+
+/// `is_device_name`, and also COM0 and LPT0 (which newer Windows documentation lists too): for names the project makes
+/// up itself (terrain folders, object files), where refusing one more name changes no existing archive path.
+pub fn is_device_name_or_zero(stem: &str) -> bool {
+    is_device_name(stem) || stem.eq_ignore_ascii_case("com0") || stem.eq_ignore_ascii_case("lpt0")
+}
+
 fn must_escape(c: char) -> bool {
     matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '%' | '/' | '\\') || (c as u32) < 0x20
 }
@@ -29,7 +41,7 @@ fn push_escaped(out: &mut String, c: char) {
 fn escape_component(comp: &str) -> String {
     let mut out = String::with_capacity(comp.len());
     let stem = comp.split('.').next().unwrap_or("");
-    let reserved = RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem));
+    let reserved = is_device_name(stem);
     let n = comp.chars().count();
     for (i, c) in comp.chars().enumerate() {
         let trailing = i + 1 == n && (c == '.' || c == ' ');
@@ -93,7 +105,10 @@ fn percent_decode(s: &str) -> String {
     while i < b.len() {
         // `get` below also stops at the end, so `<=` here would change nothing (cargo-mutants' one survivor).
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            // Two hex digits, nothing else: from_str_radix alone takes a sign too ("%+1" isn't an escape; the app's
+            // archivepath.ts toArchiveName keeps it as it is).
+            let hex = s.get(i + 1..i + 3).filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()));
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -185,6 +200,19 @@ mod tests {
         // A real private-use character keeps its UTF-8.
         let real = mpq::name::decode_name("\u{F780}.blp".as_bytes());
         assert_eq!(rt(&real), "%EF%9E%80.blp");
+    }
+
+    #[test]
+    fn device_names_whole_stem_any_case() {
+        for d in ["CON", "prn", "Aux", "nul", "COM1", "com9", "LPT1", "lpt9"] {
+            assert!(is_device_name(d), "{d}");
+            assert!(is_device_name_or_zero(d), "{d}");
+        }
+        for plain in ["", "CONS", "CO", "COM", "COM10", "COM0", "LPT0", "LPTX", "con.txt", "x"] {
+            assert!(!is_device_name(plain), "{plain}");
+        }
+        assert!(is_device_name_or_zero("com0") && is_device_name_or_zero("LPT0"));
+        assert!(!is_device_name_or_zero("com10") && !is_device_name_or_zero("lpta"));
     }
 
     #[test]

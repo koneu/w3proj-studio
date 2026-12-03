@@ -134,13 +134,18 @@ function updateFloors(areas, lower) {
 }
 
 const args = process.argv.slice(2);
+const json = args.indexOf("--json");
+// Checked before the minutes of measuring, not when the numbers are written.
+if (json >= 0 && (!args[json + 1] || args[json + 1].startsWith("--"))) {
+  console.error("--json needs a file name after it");
+  process.exit(2);
+}
 const files = await measure();
 const areas = byArea(files);
 const width = Math.max(...Object.keys(areas).map((k) => k.length));
 for (const [name, a] of Object.entries(areas).sort(([x], [y]) => x.localeCompare(y))) {
   console.log(`${name.padEnd(width)}  ${percent(a).toFixed(1).padStart(5)}%  ${String(a.covered).padStart(6)} / ${a.lines}`);
 }
-const json = args.indexOf("--json");
 if (json >= 0) writeFileSync(args[json + 1], JSON.stringify({ areas, files }, null, 2));
 if (args.includes("--update-floor")) updateFloors(areas, args.includes("--lower"));
 if (args.includes("--check") && !checkFloors(areas)) process.exit(1);

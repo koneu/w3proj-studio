@@ -1,0 +1,25 @@
+W3E version 11
+tileset L
+custom-tilesets 1
+ground hex:00000000 hex:41206221
+cliffs CLdi
+corners 5 3
+offset bits:80000000 bits:7fc00000
+
+[height] all 0
+
+[water] all 0
+
+[water-bits] all 0
+
+[texture] all 0
+
+[variation] all 0
+
+[cliff-variation] all 0
+
+[cliff-texture] all 2
+
+[layer] all 2
+
+[flags] all 0

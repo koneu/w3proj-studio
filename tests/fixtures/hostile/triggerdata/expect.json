@@ -1,0 +1,309 @@
+{
+ "note": "Written by app/scripts/hostile-corpus.mjs from app/src/lib/testhelpers/hostilecorpus.ts; the TypeScript and the Rust parsers are both held to it.",
+ "reader": {
+  "ts": "lib/triggers/triggerdata.ts parseTriggerData",
+  "rust": "w3proj::triggerdata::TriggerData::parse"
+ },
+ "cases": {
+  "fixture": {
+   "about": "tests/fixtures/TriggerData.txt",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:419d1d85e1f1c68e:448"
+  },
+  "crlf": {
+   "about": "the fixture with CRLF",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:419d1d85e1f1c68e:448"
+  },
+  "extra": {
+   "about": "quotes, spaces, duplicates, empty and hidden entries",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:20f48e7ecb255b32:388"
+  },
+  "bom": {
+   "about": "a byte-order mark before the first section",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:d298586fbed025fe:520"
+  },
+  "unclosed-section": {
+   "about": "a section line without ]",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:d298586fbed025fe:520"
+  },
+  "before-sections": {
+   "about": "entries before any section",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:5487c8d7d9783032:532"
+  },
+  "odd-quotes": {
+   "about": "an unclosed quote",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:d298586fbed025fe:520"
+  },
+  "nbsp": {
+   "about": "no-break spaces around an argument",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:d298586fbed025fe:520"
+  },
+  "feff-arg": {
+   "about": "an argument of a lone U+FEFF",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:d298586fbed025fe:520"
+  },
+  "nel-arg": {
+   "about": "an argument of a lone U+0085",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:a4980f71872e9e2e:520"
+  },
+  "lone-cr": {
+   "about": "lines ended by CR alone",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:5487c8d7d9783032:532"
+  },
+  "empty": {
+   "about": "an empty file",
+   "params": {
+    "queries": [
+     "MapFooStart",
+     "FooTimerEvent",
+     "IsFooReady",
+     "DoFooThing",
+     "LogFoo",
+     "IfThenElseMultiple",
+     "GetFooValue",
+     "Quoted",
+     "Spaced",
+     "Twice",
+     "Late",
+     "Nothing",
+     "Empty",
+     "_Hidden",
+     "Outside",
+     "Plain"
+    ]
+   },
+   "ok": true,
+   "out": "fnv1a64:5487c8d7d9783032:532"
+  }
+ }
+}

@@ -3,8 +3,10 @@
 
 import { gameJassEnv } from "../jass/env";
 import { luaApiFrom, luaKnownNames } from "./check";
+import { forgetWithGameFiles } from "../modecache";
 
 let api: Promise<Set<string>> | null = null;
+forgetWithGameFiles(() => { api = null; });
 
 /** The game's Lua API (cached). Null when the game's scripts can't be read: names aren't judged then (the syntax
  *  check still runs), and the next call tries again. */

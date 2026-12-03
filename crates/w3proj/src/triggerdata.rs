@@ -14,6 +14,12 @@ pub struct TriggerData {
     args: [HashMap<String, usize>; 4],
 }
 
+/// JavaScript's `trim`, as the app's triggerdata.ts trims: Rust's `trim` keeps a U+FEFF (a byte-order mark before the
+/// first section) and cuts a U+0085, so the two would read another list of functions.
+fn trim(s: &str) -> &str {
+    s.trim_matches(crate::wts::js_space)
+}
+
 /// Splits a comma list, keeping quoted parts (which may contain commas) whole.
 fn split_list(v: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -22,13 +28,13 @@ fn split_list(v: &str) -> Vec<&str> {
         match c {
             '"' => quoted = !quoted,
             ',' if !quoted => {
-                out.push(v[start..i].trim());
+                out.push(trim(&v[start..i]));
                 start = i + 1;
             }
             _ => {}
         }
     }
-    out.push(v[start..].trim());
+    out.push(trim(&v[start..]));
     out
 }
 
@@ -37,7 +43,7 @@ impl TriggerData {
         let mut args: [HashMap<String, usize>; 4] = Default::default();
         let mut section: Option<usize> = None;
         for raw in text.lines() {
-            let line = raw.trim();
+            let line = trim(raw);
             if let Some(rest) = line.strip_prefix('[') {
                 let name = rest.split(']').next().unwrap_or("");
                 section = SECTIONS.iter().position(|s| *s == name);

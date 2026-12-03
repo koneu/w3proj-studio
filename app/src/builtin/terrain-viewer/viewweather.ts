@@ -7,7 +7,7 @@ import { decodeImage } from "../../lib/image/index.ts";
 import { textureCandidates } from "../../lib/model/texpath";
 import { parseSlk } from "../../lib/formats/text";
 import { readMapDoc } from "../../lib/formats/mapdoc";
-import { newAudio } from "../../lib/audio/mute";
+import { audioType, soundFromBytes } from "../../lib/audio/preview";
 import { weatherEffect, type WeatherBox } from "../../lib/model/weather";
 import { parseMdx } from "../../lib/model/mdx";
 import { drawable, effectTextures, parseEffect, type PopcornEffect } from "../../lib/model/popcorn/effect";
@@ -72,9 +72,8 @@ export class ViewWeather {
     const { w3 } = host;
     this.audio = new WeatherSound(async (file) => {
       const bytes = await w3.game.read(file.replace(/\//g, "\\"), { shared: true });
-      const ext = (/\.(\w+)$/.exec(file)?.[1] ?? "").toLowerCase();
-      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: ext === "mp3" ? "audio/mpeg" : ext === "ogg" ? "audio/ogg" : ext === "wav" ? "audio/wav" : "audio/flac" }));
-      return { audio: newAudio(url), dispose: () => URL.revokeObjectURL(url) };
+      const { audio, url } = soundFromBytes(bytes, audioType(file));
+      return { audio, dispose: () => URL.revokeObjectURL(url) };
     });
     // The view going to the back or coming forward (a tab switch changes no setting).
     this.soundTimer = setInterval(this.syncSound, 1000);

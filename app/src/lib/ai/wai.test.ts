@@ -198,7 +198,7 @@ test("damaged files are refused and say where", () => {
   bad[0] = 3;
   assert.throws(() => parseWai(bad, n), /unsupported AI file version 3 \(at byte 4\)/);
   const cut = writeWai(newWai()).subarray(0, 8);
-  assert.throws(() => parseWai(cut, n), /unterminated string \(at byte 4\)/);
+  assert.throws(() => parseWai(cut, n), /unterminated string at 4 \(at byte 4\)/);
   const short = writeWai(newWai());
   assert.throws(() => parseWai(short.subarray(0, short.length - 2), n), /at byte/);
 });
