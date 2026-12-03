@@ -191,7 +191,6 @@ const KNOWN: &[&str] = &[
     "w3e-text/id-umlaut-3",
     "w3e-text/id-umlaut-4",
     "w3e-text/run-plus",
-    "triggerdata/unclosed-section",
 ];
 
 #[test]
