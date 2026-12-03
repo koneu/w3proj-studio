@@ -34,11 +34,15 @@ export class TitleBar {
   guardClose(unsaved: () => number, settle: () => Promise<boolean>, beforeClose?: () => void) {
     try {
       const w = getCurrentWindow();
+      // A second close while the first one asks (the X clicked again) waits for that question, not a second one.
+      let asking = false;
       void w.onCloseRequested(async (e) => {
+        if (asking) { e.preventDefault(); return; }
         try { beforeClose?.(); } catch { /* closing goes on */ }
         if (!unsaved()) return;
         e.preventDefault();
-        if (await settle()) await w.destroy();
+        asking = true;
+        try { if (await settle()) await w.destroy(); } finally { asking = false; }
       });
     } catch { /* No window here: the smoke test's fake backend. */ }
   }

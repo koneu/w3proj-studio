@@ -299,6 +299,12 @@ export class EditorService {
     if (caret) try { back.setSelectionRange(...caret); } catch { /* no caret */ }
   }
 
+  /** Before the window closes: the focused text field commits what was typed into it (commitField), so that text counts
+   *  as an unsaved change rather than going with the window. */
+  commitFields() {
+    for (const t of this.tabs) this.commitField(t);
+  }
+
   /** Whether an editor of the file has unsaved changes. */
   unsavedPaths(): string[] {
     return [...new Set(this.tabs.filter((t) => this.unsaved(t)).map((t) => t.path))];

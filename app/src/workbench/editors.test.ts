@@ -611,6 +611,36 @@ test("a file asked for in another spelling of the same file (Windows: case, back
   assert.deepEqual(linux.openPaths(), ["map/a.j", "map/A.j"]);
 });
 
+test("before the window closes, the focused field's typed text is committed and counts as unsaved", async () => {
+  const { editors } = setup();
+  const doc = globalThis.document as unknown as { activeElement: unknown; body: unknown };
+  const Input = g.HTMLInputElement as new () => Record<string, unknown>;
+  let editorDoc: EditorDocument | null = null;
+  // A name field typed into: the editor takes its text on `change`, which leaving the field fires.
+  const input = Object.assign(new Input(), {
+    type: "text", readOnly: false, disabled: false, isConnected: true, selectionStart: null, selectionEnd: null, value: "Footman 2",
+    blur() { doc.activeElement = doc.body; editorDoc?.setDirty(true); },
+    focus() { doc.activeElement = input; },
+  });
+  editors.registerProvider("test.ed", {
+    async resolve(el, d) {
+      editorDoc = d;
+      (el as unknown as { contains: (x: unknown) => boolean }).contains = (x) => x === input;
+      return {};
+    },
+  });
+  await editors.open("map/war3map.w3u.json", "test.ed");
+  doc.activeElement = input;
+  try {
+    assert.deepEqual(editors.unsavedPaths(), [], "the typed text isn't taken yet");
+    editors.commitFields();
+    assert.deepEqual(editors.unsavedPaths(), ["map/war3map.w3u.json"]);
+    assert.equal(doc.activeElement, input, "the field has the focus back");
+  } finally {
+    doc.activeElement = null;
+  }
+});
+
 test("control: without an edit meanwhile, a reload the editor can't take in place opens the tab again", async () => {
   const gate = deferred();
   const { editors, resolves } = await watcherWithSlowReload(gate.promise);
