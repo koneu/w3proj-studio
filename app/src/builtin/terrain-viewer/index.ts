@@ -15,7 +15,7 @@ import { TerrainToolRegistry, type ViewCommands, type WholeMapGround } from "./t
 import { setSwitch, SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { parseHeight, placedDrawZ, samplesGround, heightByMoveType, unitSwims } from "./objheights";
 import { insetBy, strictlyInside, type Bounds } from "./limits";
-import { errorView, h } from "../../workbench/dom";
+import { Emitter, errorView, h } from "../../workbench/dom";
 import { cameraOf } from "../../lib/viewstate";
 import { ViewClipping } from "../../lib/terrain/cameras";
 import { cameraGroundAt } from "../../lib/terrain/cameraground";
@@ -103,6 +103,8 @@ import { createResizeFlow } from "./resizeflow";
 const MAP_INFO_DOC = "map/war3map.w3i.json";
 /** While objects load: the shortest time between two frames the load or animation asks for. */
 const LOADING_FRAME_MS = 250;
+/** How long a tool waits for the terrain editor it opened to start (liveEditor). */
+const LIVE_EDITOR_MS = 20_000;
 /** How long the destructables' flags (followFlags) wait for a terrain editor's objects before the file is written
  *  without it. */
 const FOLLOW_READY_MS = 5_000;
@@ -386,7 +388,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
    *  comes back (or it is opened again), so no edit lands on a view that isn't drawn. Saving still works. */
   const lostViews = new Set<string>();
   const VIEW_LOST = "The terrain editor's 3D view stopped (the graphics device was reset): nothing is edited there until it comes back. Saving works; if it doesn't come back, save, then reopen the editor.";
-  /** A palette change a partial open refuses (spec "Working on Part of the Map": the palettes are global). */
   /** A split terrain's layout file (docs/terrain-subterrains-spec.md). */
   const LAYOUT_JSON = "map/terrain/terrain.json";
   const refuseLostView = (path: string | null | undefined) => { if (path && lostViews.has(path)) throw new Error(VIEW_LOST); };
@@ -403,14 +404,23 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   // Closing the project ends what this session carries: its reopen takes the camera stored with its tabs (viewState).
   ctx.subscriptions.push(w3.workspace.onDidChange(() => { if (!w3.workspace.project()) lastView = null; }));
 
-  /** The terrain editor, opened if needed, with its objects in place. An edit reopens it, so it can take a moment. */
-  /** The editor of the project's terrain, opened if need be. For an edit (the default) it is refused while its 3D view is lost. */
-  /** With `path`, that terrain file's editor (one of the project's, see pictureTarget) instead. */
+  /** An editor was listed in openedBy (by its document path): what liveEditor waits for. */
+  const listed = new Emitter<string>();
+  /** Resolves once another editor is listed, or after `ms`. */
+  const whenListed = (ms: number) => new Promise<void>((done) => {
+    const finish = () => { clearTimeout(timer); sub.dispose(); done(); };
+    const timer = setTimeout(finish, Math.max(0, ms));
+    const sub = listed.on(finish);
+  });
+  /** The editor of the project's terrain, opened if need be, with its objects in place (an edit reopens it, so it can
+   *  take a moment). With `path`, that terrain file's editor (one of the project's, see pictureTarget) instead. For an
+   *  edit (the default) it is refused while its 3D view is lost. */
   const liveEditor = async (use: "edit" | "read" = "edit", path?: string) => {
     if (path) await w3.editors.open(path, "w3.terrainViewer");
     else await w3.commands.execute("w3.terrain.open");
     const find = () => (path ? editorOf(path) : ownEditor());
-    for (let n = 0; n < 200; n++) {
+    const until = Date.now() + LIVE_EDITOR_MS;
+    while (Date.now() < until) {
       const editor = find();
       if (editor) {
         await editor.ready();
@@ -422,7 +432,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           }
           return editor;
         }
-      } else await new Promise((done) => setTimeout(done, 100));
+      } else {
+        // Woken when an editor is listed; looked for again after a second all the same, as the project's terrain
+        // file may only be known once its files are listed.
+        await whenListed(Math.min(1000, until - Date.now()));
+      }
     }
     throw new Error("The terrain editor couldn't start (see its tab).");
   };
@@ -777,7 +791,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let openState: OpenState | null = null, partial: PartialMask | null = null;
         if (doc.path === projectTerrain(w3) && w3.workspace.files().some((f) => f.path.toLowerCase() === "map/terrain/terrain.json")) {
           try {
-            openState = await loadOpenState((cmd, args) => w3.backend.invoke(cmd, args), w3.workspace.project()!.root);
+            openState = await loadOpenState((cmd, args) => w3.backend.invoke(cmd, args), requireProject(w3).root);
             if (openState?.error) throw new Error(openState.error);
             partial = partialMask(openState, terrain.width, terrain.height);
           } catch (e) {
@@ -2411,7 +2425,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         // A read-only editor of a game map never derives: it isn't the project's. The project's own terrain locked by
         // its map info is listed all the same, for the tools that only read (edits refuse there: liveEditor).
-        if (editable || lockedText) openedBy.set(doc.path, record);
+        if (editable || lockedText) { openedBy.set(doc.path, record); listed.fire(doc.path); }
         // A split project opened whole after a save with subterrains closed: its pathing, shadows and minimap follow part
         // of the map only (derived-from.json counts the closed ones, and `w3proj pack` refuses them): made again now.
         if (editable && openState && !openState.partial) {
