@@ -99,8 +99,13 @@ export interface TriggerFile {
 const MARKER = 0x80000004;
 const te = new TextEncoder();
 
+/** How deep actions and parameters may nest (crates/w3proj/src/wtg.rs MAX_DEPTH, counted the same way): reading
+ *  recurses, and a crafted file would otherwise run the stack out, or be read here while the backend refuses it. */
+const MAX_DEPTH = 128;
+
 class Reader {
   o = 0;
+  depth = 0;
   private dv: DataView;
   constructor(private b: Uint8Array) { this.dv = new DataView(b.buffer, b.byteOffset, b.byteLength); }
   /** Refuses a read past the end, as a cut-off file, before the DataView would. */
@@ -119,6 +124,9 @@ class Reader {
   }
   bytes(n: number) { this.need(n); const s = this.b.subarray(this.o, this.o + n); this.o += n; return s; }
   get done() { return this.o >= this.b.length; }
+  /** One level deeper (an action or a parameter); `leave` when it's read. */
+  enter() { if (++this.depth > MAX_DEPTH) throw new Error(`nested more than ${MAX_DEPTH} levels deep at ${this.o}`); }
+  leave() { this.depth--; }
 }
 
 class Writer {
@@ -146,6 +154,7 @@ function argCount(data: TriggerData, kind: number, name: string): number {
 }
 
 function readParam(r: Reader, data: TriggerData, v7: boolean): Param {
+  r.enter();
   const p: Param = { type: r.i32(), value: r.str() };
   if (r.u32()) {
     const kind = r.u32(), name = r.str(), hasParams = r.u32() !== 0;
@@ -153,15 +162,18 @@ function readParam(r: Reader, data: TriggerData, v7: boolean): Param {
     p.call = { kind, name, hasParams, params, ...(v7 ? { trailer: r.u32() } : {}) };
   }
   if (r.u32()) p.index = readParam(r, data, v7);
+  r.leave();
   return p;
 }
 
 function readEca(r: Reader, data: TriggerData, v7: boolean, child: boolean): Eca {
+  r.enter();
   const kind = r.u32();
   const group = child ? r.u32() : undefined;
   const name = r.str(), enabled = r.u32() !== 0;
   const params = Array.from({ length: argCount(data, kind, name) }, () => readParam(r, data, v7));
   const children = v7 ? Array.from({ length: r.u32() }, () => readEca(r, data, v7, true)) : [];
+  r.leave();
   return { kind, ...(group !== undefined ? { group } : {}), name, enabled, params, children };
 }
 
