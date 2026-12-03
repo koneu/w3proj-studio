@@ -8,7 +8,8 @@ import { groundFloor, groundLight, groundNormal, shadeWrap } from "../../lib/mod
 import type { Model, ParticleEmitter2 } from "../../lib/model/mdx";
 import { mat4, MODEL_TEXTURE_UNITS, poseNodes, type Vec3 } from "../../lib/model/renderer";
 import * as R from "./renderer";
-import { castsSunShadow, edgeMode, GROUND_DEFAULT, hasSun, HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, inWaterDepth, lightSlotOf, meanRedGreen, mirrorGroups, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterLight, waterRamp, waterShadowKeep, waterTile, wetLevels, withGroup } from "./renderer";
+import { castsSunShadow, edgeMode, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterTile, wetLevels, withGroup } from "./renderer";
+import { HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, meanRedGreen, mirrorGroups, waterLight, waterRamp, waterShadowKeep } from "./waterlook";
 
 test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline waves or see-through previews", () => {
   const one = [{ world: new Float32Array(16), team: 0 }];
