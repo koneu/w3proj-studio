@@ -1,0 +1,337 @@
+{
+ "note": "Written by app/scripts/hostile-corpus.mjs from app/src/lib/testhelpers/hostilecorpus.ts; the TypeScript and the Rust parsers are both held to it.",
+ "reader": {
+  "ts": "lib/formats/archivepath.ts toProjectPath, toArchiveName",
+  "rust": "w3proj::paths::to_project_path, to_archive_name"
+ },
+ "cases": {
+  "archive-0": {
+   "about": "archive name \"war3map.j\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"war3map.j\",\"war3map.j\"]"
+  },
+  "archive-1": {
+   "about": "archive name \"war3mapImported\\\\a b.mdx\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"war3mapImported/a b.mdx\",\"war3mapImported\\\\a b.mdx\"]"
+  },
+  "archive-2": {
+   "about": "archive name \"\\\\lead\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%5Clead\",\"\\\\lead\"]"
+  },
+  "archive-3": {
+   "about": "archive name \"end\\\\\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"end%5C\",\"end\\\\\"]"
+  },
+  "archive-4": {
+   "about": "archive name \"double\\\\\\\\sep\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"double/%5Csep\",\"double\\\\\\\\sep\"]"
+  },
+  "archive-5": {
+   "about": "archive name \"con.txt\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%63on.txt\",\"con.txt\"]"
+  },
+  "archive-6": {
+   "about": "archive name \"CON\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%43ON\",\"CON\"]"
+  },
+  "archive-7": {
+   "about": "archive name \"lpt1.x.blp\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%6Cpt1.x.blp\",\"lpt1.x.blp\"]"
+  },
+  "archive-8": {
+   "about": "archive name \"CON.foo_\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%43ON.foo_\",\"CON.foo_\"]"
+  },
+  "archive-9": {
+   "about": "archive name \"com10\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"com10\",\"com10\"]"
+  },
+  "archive-10": {
+   "about": "archive name \"trailing.\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"trailing%2E\",\"trailing.\"]"
+  },
+  "archive-11": {
+   "about": "archive name \"trailing \"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"trailing%20\",\"trailing \"]"
+  },
+  "archive-12": {
+   "about": "archive name \"a:b?.txt\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"a%3Ab%3F.txt\",\"a:b?.txt\"]"
+  },
+  "archive-13": {
+   "about": "archive name \"100%.blp\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"100%25.blp\",\"100%.blp\"]"
+  },
+  "archive-14": {
+   "about": "archive name \"a/b\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"a%2Fb\",\"a/b\"]"
+  },
+  "archive-15": {
+   "about": "archive name \"tab\\there\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"tab%09here\",\"tab\\there\"]"
+  },
+  "archive-16": {
+   "about": "archive name \"Größe\\\\中文.blp\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"Größe/中文.blp\",\"Größe\\\\中文.blp\"]"
+  },
+  "archive-17": {
+   "about": "archive name \"😀.mdx\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"😀.mdx\",\"😀.mdx\"]"
+  },
+  "archive-18": {
+   "about": "archive name \"\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%80%FF\",\"\"]"
+  },
+  "archive-19": {
+   "about": "archive name \"nul.\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%6Eul%2E\",\"nul.\"]"
+  },
+  "archive-20": {
+   "about": "archive name \"a\\\\.\\\\b\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"a/%2E/b\",\"a\\\\.\\\\b\"]"
+  },
+  "archive-21": {
+   "about": "archive name \"..\\\\up\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\".%2E/up\",\"..\\\\up\"]"
+  },
+  "archive-22": {
+   "about": "archive name \"AUX\\\\x\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%41UX/x\",\"AUX\\\\x\"]"
+  },
+  "archive-23": {
+   "about": "archive name \"%41\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"%2541\",\"%41\"]"
+  },
+  "archive-24": {
+   "about": "archive name \"x%\"",
+   "params": {
+    "dir": "archive"
+   },
+   "ok": true,
+   "out": "[\"x%25\",\"x%\"]"
+  },
+  "project-0": {
+   "about": "project path \"war3map.j\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"war3map.j\"]"
+  },
+  "project-1": {
+   "about": "project path \"a/b\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"a\\\\b\"]"
+  },
+  "project-2": {
+   "about": "project path \"a%+1b\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"a%+1b\"]"
+  },
+  "project-3": {
+   "about": "project path \"%zz\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"%zz\"]"
+  },
+  "project-4": {
+   "about": "project path \"%4\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"%4\"]"
+  },
+  "project-5": {
+   "about": "project path \"%41%42\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"AB\"]"
+  },
+  "project-6": {
+   "about": "project path \"%C3%A9\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"é\"]"
+  },
+  "project-7": {
+   "about": "project path \"%FF\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"\"]"
+  },
+  "project-8": {
+   "about": "project path \"%ED%A0%80\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"\"]"
+  },
+  "project-9": {
+   "about": "project path \"%2F\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"/\"]"
+  },
+  "project-10": {
+   "about": "project path \"%25\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"%\"]"
+  },
+  "project-11": {
+   "about": "project path \"a//b\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"a\\\\\\\\b\"]"
+  },
+  "project-12": {
+   "about": "project path \"%e4%b8%ad\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"中\"]"
+  },
+  "project-13": {
+   "about": "project path \"\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"\"]"
+  },
+  "project-14": {
+   "about": "project path \"%5C\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"\\\\\"]"
+  },
+  "project-15": {
+   "about": "project path \"%-1\"",
+   "params": {
+    "dir": "project"
+   },
+   "ok": true,
+   "out": "[\"%-1\"]"
+  }
+ }
+}

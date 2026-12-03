@@ -1,0 +1,33 @@
+// Made up for the tests: invented function names, nothing from the game.
+// Same layout as the game's UI\TriggerData.txt, as far as the wtg codec reads it.
+[TriggerEvents]
+_MapFooStart_Category=TC_FOO
+MapFooStart=0,nothing
+FooTimerEvent=0,real
+
+[TriggerConditions]
+IsFooReady=0,integer,integer
+
+[TriggerActions]
+DoFooThing=0,string,real
+LogFoo=0,string
+// The one name from the game: the editors know its three blocks (If, Then, Else) by it.
+IfThenElseMultiple=0
+
+[TriggerCalls]
+GetFooValue=0,1,integer,integer
+
+[TriggerActions]
+Quoted=0,"a,b",string
+Spaced = 0 , unit , real 
+Twice=0,unit
+Twice=0,unit,unit,unit
+Nothing=0,nothing,nothing
+Empty=0,,,
+_Hidden=0,unit
+=0,unit
+//Plain=0,unit
+[TriggerCalls]
+Late=0,1,real,unit,unit
+[Other]
+Outside=0,unit

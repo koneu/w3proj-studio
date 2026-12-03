@@ -1,0 +1,221 @@
+{
+ "note": "Written by app/scripts/hostile-corpus.mjs from app/src/lib/testhelpers/hostilecorpus.ts; the TypeScript and the Rust parsers are both held to it.",
+ "reader": {
+  "ts": "lib/triggers/wtg.ts parseWtg",
+  "rust": "w3proj::wtg::parse"
+ },
+ "cases": {
+  "reforged": {
+   "about": "a Reforged file",
+   "ok": true,
+   "out": "fnv1a64:b7607caf39f1b773:1380"
+  },
+  "classic-7": {
+   "about": "a version 7 file",
+   "ok": true,
+   "out": "fnv1a64:f4791050f7fc577c:739"
+  },
+  "classic-4": {
+   "about": "a version 4 file",
+   "ok": true,
+   "out": "fnv1a64:ff813bee9e9f05f6:727"
+  },
+  "depth-ok": {
+   "about": "parameters 127 deep below an action (128 levels)",
+   "ok": true,
+   "out": "fnv1a64:37147adabf6d8e0e:5646"
+  },
+  "depth-over": {
+   "about": "parameters 128 deep below an action (129 levels)",
+   "ok": false
+  },
+  "depth-far": {
+   "about": "parameters 1500 deep",
+   "ok": false
+  },
+  "children-ok": {
+   "about": "actions 128 levels deep",
+   "ok": true,
+   "out": "fnv1a64:0694076eb7da5ce3:12763"
+  },
+  "children-over": {
+   "about": "actions 129 levels deep",
+   "ok": false
+  },
+  "magic": {
+   "about": "WTG? for WTG!",
+   "ok": false
+  },
+  "version-5": {
+   "about": "classic version 5",
+   "ok": false
+  },
+  "version-0": {
+   "about": "classic version 0",
+   "ok": false
+  },
+  "trailing": {
+   "about": "a byte after the data",
+   "ok": false
+  },
+  "deleted-huge": {
+   "about": "0x7fffffff deleted ids",
+   "ok": false
+  },
+  "variables-huge": {
+   "about": "0x7fffffff variables",
+   "ok": false
+  },
+  "categories-max": {
+   "about": "0xffffffff classic categories",
+   "ok": false
+  },
+  "string-open": {
+   "about": "the last string without its zero",
+   "ok": false
+  },
+  "flag-2": {
+   "about": "an action's enabled flag 2",
+   "ok": false
+  },
+  "unknown-function": {
+   "about": "a function TriggerData doesn't know",
+   "ok": false
+  },
+  "variable-flag-7": {
+   "about": "a variable's is-array flag 7",
+   "ok": false
+  },
+  "item-type-3": {
+   "about": "item type 3",
+   "ok": false
+  },
+  "items-huge": {
+   "about": "0x7fffffff items",
+   "ok": false
+  },
+  "reforged-cut-0": {
+   "about": "the first 0 bytes",
+   "ok": false
+  },
+  "reforged-cut-4": {
+   "about": "the first 4 bytes",
+   "ok": false
+  },
+  "reforged-cut-8": {
+   "about": "the first 8 bytes",
+   "ok": false
+  },
+  "reforged-cut-11": {
+   "about": "the first 11 bytes",
+   "ok": false
+  },
+  "reforged-cut-12": {
+   "about": "the first 12 bytes",
+   "ok": false
+  },
+  "reforged-cut-80": {
+   "about": "the first 80 bytes",
+   "ok": false
+  },
+  "reforged-cut-137": {
+   "about": "the first 137 bytes",
+   "ok": false
+  },
+  "reforged-cut-259": {
+   "about": "the first 259 bytes",
+   "ok": false
+  },
+  "reforged-cut-495": {
+   "about": "the first 495 bytes",
+   "ok": false
+  },
+  "reforged-flip-0": {
+   "about": "byte 311 set to 43",
+   "ok": false
+  },
+  "reforged-flip-1": {
+   "about": "byte 199 set to 17",
+   "ok": true,
+   "out": "fnv1a64:25838ceb4229ab33:1385"
+  },
+  "reforged-flip-2": {
+   "about": "byte 27 set to 29",
+   "ok": false
+  },
+  "reforged-flip-3": {
+   "about": "byte 215 set to 247",
+   "ok": false
+  },
+  "reforged-flip-4": {
+   "about": "byte 81 set to 165",
+   "ok": false
+  },
+  "reforged-flip-5": {
+   "about": "byte 295 set to 33",
+   "ok": false
+  },
+  "reforged-flip-6": {
+   "about": "byte 348 set to 254",
+   "ok": false
+  },
+  "reforged-flip-7": {
+   "about": "byte 195 set to 242",
+   "ok": true,
+   "out": "fnv1a64:6a69d1cf5ac573e3:1385"
+  },
+  "reforged-flip-8": {
+   "about": "byte 111 set to 191",
+   "ok": false
+  },
+  "reforged-flip-9": {
+   "about": "byte 3 set to 202",
+   "ok": false
+  },
+  "classic-7-cut-8": {
+   "about": "the first 8 bytes",
+   "ok": false
+  },
+  "classic-7-cut-12": {
+   "about": "the first 12 bytes",
+   "ok": false
+  },
+  "classic-7-cut-226": {
+   "about": "the first 226 bytes",
+   "ok": false
+  },
+  "classic-7-flip-0": {
+   "about": "byte 188 set to 5",
+   "ok": false
+  },
+  "classic-7-flip-1": {
+   "about": "byte 126 set to 201",
+   "ok": true,
+   "out": "fnv1a64:f00c11f2247142b5:743"
+  },
+  "classic-7-flip-2": {
+   "about": "byte 188 set to 64",
+   "ok": false
+  },
+  "classic-7-flip-3": {
+   "about": "byte 176 set to 251",
+   "ok": false
+  },
+  "classic-7-flip-4": {
+   "about": "byte 110 set to 33",
+   "ok": false
+  },
+  "garbage-after-magic-0": {
+   "about": "64 random bytes after the magic",
+   "ok": false
+  },
+  "garbage-after-magic-1": {
+   "about": "71 random bytes after the magic",
+   "ok": false
+  },
+  "garbage-after-magic-2": {
+   "about": "78 random bytes after the magic",
+   "ok": false
+  }
+ }
+}

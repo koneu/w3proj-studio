@@ -247,8 +247,26 @@ pub(crate) fn id_text(id: &[u8; 4]) -> Result<String> {
     }
 }
 
+/// A whole number written as ASCII digits only, as app/src/lib/terrain/w3etext.ts reads one: `str::parse` alone also
+/// takes a `+`, which the app refuses.
+fn whole<T: std::str::FromStr>(s: &str) -> Option<T> {
+    if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// Two hex digits as a byte (`from_str_radix` alone takes a sign too).
+fn hex_byte(s: &str) -> Option<u8> {
+    if s.len() != 2 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u8::from_str_radix(s, 16).ok()
+}
+
 pub(crate) fn id_parse(id: &str) -> Result<[u8; 4]> {
-    if let Ok(b) = id.as_bytes().try_into() {
+    // Four ASCII characters (the app's w3etext.ts reads no others): a character of two bytes and two of one aren't an id.
+    if let (true, Ok(b)) = (id.is_ascii(), id.as_bytes().try_into()) {
         return Ok(b);
     }
     let bad = || err(format!("tile id \"{id}\" isn't 4 characters or hex:XXXXXXXX"));
@@ -256,7 +274,7 @@ pub(crate) fn id_parse(id: &str) -> Result<[u8; 4]> {
     let hex = id.strip_prefix("hex:").filter(|h| h.len() == 8 && h.is_ascii()).ok_or_else(bad)?;
     let mut out = [0u8; 4];
     for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| bad())?;
+        *b = hex_byte(&hex[i * 2..i * 2 + 2]).ok_or_else(bad)?;
     }
     Ok(out)
 }
@@ -272,8 +290,13 @@ pub(crate) fn float_text(v: f32) -> String {
 
 pub(crate) fn parse_float(s: &str) -> Result<f32> {
     match s.strip_prefix("bits:") {
-        Some(h) => u32::from_str_radix(h, 16).map(f32::from_bits).map_err(|_| err(format!("bad offset {s}"))),
-        None => s.parse::<i64>().map(|v| v as f32).map_err(|_| err(format!("bad offset {s}"))),
+        // 1 to 8 hex digits, as the text writes them and the app reads them.
+        Some(h) if (1..=8).contains(&h.len()) && h.bytes().all(|c| c.is_ascii_hexdigit()) => {
+            u32::from_str_radix(h, 16).map(f32::from_bits).map_err(|_| err(format!("bad offset {s}")))
+        }
+        Some(_) => Err(err(format!("bad offset {s}"))),
+        // A whole number a double holds exactly (up to 2^53 - 1, as the app's w3etext.ts takes it), rounded to a float once.
+        None => s.parse::<i64>().ok().filter(|v| v.unsigned_abs() < 1 << 53).map(|v| v as f32).ok_or_else(|| err(format!("bad offset {s}"))),
     }
 }
 
@@ -407,7 +430,7 @@ pub(crate) fn terrain_from_text(bytes: &[u8]) -> Result<Terrain> {
         head.insert(k.to_string(), v.trim().to_string());
     }
     let key = |k: &str| head.get(k).map(String::as_str).ok_or_else(|| err(format!("missing \"{k}\"")));
-    let version = key("W3E")?.strip_prefix("version ").and_then(|v| v.trim().parse::<u32>().ok()).ok_or_else(|| err("bad \"W3E version\" line"))?;
+    let version = key("W3E")?.strip_prefix("version ").and_then(whole::<u32>).ok_or_else(|| err("bad \"W3E version\" line"))?;
     if version != 11 && version != 12 {
         return Err(err(format!("unsupported version {version}")));
     }
@@ -415,7 +438,7 @@ pub(crate) fn terrain_from_text(bytes: &[u8]) -> Result<Terrain> {
         [c] => *c,
         _ => return Err(err("tileset must be one character")),
     };
-    let custom_tilesets = key("custom-tilesets")?.parse().map_err(|_| err("bad custom-tilesets"))?;
+    let custom_tilesets = whole(key("custom-tilesets")?).ok_or_else(|| err("bad custom-tilesets"))?;
     let ids = |k: &str| -> Result<Vec<[u8; 4]>> {
         key(k)?
             .split_whitespace()
@@ -425,8 +448,9 @@ pub(crate) fn terrain_from_text(bytes: &[u8]) -> Result<Terrain> {
     let (ground, cliffs) = (ids("ground")?, ids("cliffs")?);
     let nums: Vec<&str> = key("corners")?.split_whitespace().collect();
     let [w, h] = nums[..] else { return Err(err("\"corners\" needs width and height")) };
-    let width: usize = w.parse().map_err(|_| err("bad width"))?;
-    let height: usize = h.parse().map_err(|_| err("bad height"))?;
+    // 32 bits each, as the file stores them (a wider one would be written cut).
+    let width = whole::<u32>(w).ok_or_else(|| err("bad width"))? as usize;
+    let height = whole::<u32>(h).ok_or_else(|| err("bad height"))? as usize;
     let off: Vec<&str> = key("offset")?.split_whitespace().collect();
     let [ox, oy] = off[..] else { return Err(err("\"offset\" needs x and y")) };
     let offset = [parse_float(ox)?, parse_float(oy)?];
@@ -462,7 +486,7 @@ pub(crate) fn read_grids<'a>(
             let hex: String = lines.next_if(|l| !l.starts_with('[')).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
             trailer = (0..hex.len())
                 .step_by(2)
-                .map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()).ok_or_else(|| err("bad trailer hex".into())))
+                .map(|i| hex.get(i..i + 2).and_then(hex_byte).ok_or_else(|| err("bad trailer hex".into())))
                 .collect::<Result<_>>()?;
             continue;
         }
@@ -490,7 +514,7 @@ pub(crate) fn read_grids<'a>(
             if f.numbers {
                 for tok in row.split_whitespace() {
                     let (v, count) = match tok.split_once('*') {
-                        Some((v, c)) => (v, c.parse::<usize>().ok().filter(|&c| c >= 1 && c <= width).ok_or_else(|| err(format!("[{name}]: bad run \"{tok}\"")))?),
+                        Some((v, c)) => (v, whole::<usize>(c).filter(|&c| c >= 1 && c <= width).ok_or_else(|| err(format!("[{name}]: bad run \"{tok}\"")))?),
                         None => (tok, 1),
                     };
                     let v = value(v)?;

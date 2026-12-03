@@ -1,0 +1,109 @@
+{
+ "note": "Written by app/scripts/hostile-corpus.mjs from app/src/lib/testhelpers/hostilecorpus.ts; the TypeScript and the Rust parsers are both held to it.",
+ "reader": {
+  "ts": "lib/formats/lossless.ts decodeLossless",
+  "rust": "w3proj::lossless::decode"
+ },
+ "cases": {
+  "ascii": {
+   "about": "ASCII",
+   "ok": true,
+   "out": "706c61696e20746578740a"
+  },
+  "utf8": {
+   "about": "UTF-8 of several scripts",
+   "ok": true,
+   "out": "4772c3b6c39f6520ed959ceab5adec96b420e4b8ade6968720f09f9880"
+  },
+  "bom": {
+   "about": "a byte-order mark",
+   "ok": true,
+   "out": "efbbbf41"
+  },
+  "continuation": {
+   "about": "a lone continuation byte",
+   "ok": true,
+   "out": "41f48fbe8042"
+  },
+  "overlong-2": {
+   "about": "an overlong 2-byte form",
+   "ok": true,
+   "out": "f48fbf80f48fbe80"
+  },
+  "overlong-3": {
+   "about": "an overlong 3-byte form",
+   "ok": true,
+   "out": "f48fbfa0f48fbe80f48fbe80"
+  },
+  "overlong-4": {
+   "about": "an overlong 4-byte form",
+   "ok": true,
+   "out": "f48fbfb0f48fbe80f48fbe80f48fbe80"
+  },
+  "surrogate": {
+   "about": "a surrogate in UTF-8",
+   "ok": true,
+   "out": "f48fbfadf48fbea0f48fbe80"
+  },
+  "past-max": {
+   "about": "a code point past U+10FFFF",
+   "ok": true,
+   "out": "f48fbfb4f48fbe90f48fbe80f48fbe80"
+  },
+  "cut-4": {
+   "about": "a 4-byte sequence cut after 3",
+   "ok": true,
+   "out": "f48fbfb0f48fbe9ff48fbe98"
+  },
+  "cut-then-ascii": {
+   "about": "a cut sequence before ASCII",
+   "ok": true,
+   "out": "f48fbfb0f48fbe90f48fbe8041"
+  },
+  "high-escape": {
+   "about": "a real U+10FF41",
+   "ok": true,
+   "out": "f48fbfb4f48fbe8ff48fbebdf48fbe81"
+  },
+  "cp949": {
+   "about": "Korean in CP949",
+   "ok": true,
+   "out": "f48fbf87d1b1f48fbf9b"
+  },
+  "f5": {
+   "about": "bytes 0xf5 to 0xff",
+   "ok": true,
+   "out": "f48fbfb5f48fbfb8f48fbfbef48fbfbf"
+  },
+  "empty": {
+   "about": "no bytes",
+   "ok": true,
+   "out": ""
+  },
+  "zero": {
+   "about": "zero bytes",
+   "ok": true,
+   "out": "004100"
+  },
+  "garbage-0": {
+   "about": "random bytes",
+   "ok": true,
+   "out": "f48fbe9f2a164b6837f48fbfa65e36f48fbf90f48fbfae6d3039f48fbfa6f48fbfa845f48fbfae6fe392bef48fbfb40c"
+  },
+  "garbage-1": {
+   "about": "random bytes",
+   "ok": true,
+   "out": "1275f48fbeb2f48fbe91f48fbfa44d65f48fbeacf48fbf9d1df48fbfbff48fbeb85ef48fbf9958f48fbf8c2033f48fbeb0f48fbeaaf48fbeb704f48fbfb1f48fbf87f48fbf8f1ef48fbfb17472"
+  },
+  "garbage-2": {
+   "about": "random bytes",
+   "ok": true,
+   "out": "11f48fbfb94f36f48fbe88f48fbf9cf48fbfb9f48fbe980b0ff48fbf833ac691f48fbf8d3a5263f48fbe8cdca04cf48fbf8a43f48fbeb51c43234af48fbea52cf48fbebdf48fbf84f48fbfb6"
+  },
+  "garbage-3": {
+   "about": "random bytes",
+   "ok": true,
+   "out": "fnv1a64:43d91c0ff396e0ac:192"
+  }
+ }
+}

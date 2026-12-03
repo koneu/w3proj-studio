@@ -80,7 +80,8 @@ export function parseTriggerData(text: string, strings: Map<string, string> = ne
   let section = "";
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
-    if (line.startsWith("[")) { section = line.slice(1, line.indexOf("]")); continue; }
+    // Without its `]` the section is the rest of the line (as triggerdata.rs reads it), not the rest less one character.
+    if (line.startsWith("[")) { const close = line.indexOf("]"); section = line.slice(1, close < 0 ? undefined : close); continue; }
     if (!line || line.startsWith("//")) continue;
     const eq = line.indexOf("=");
     if (eq <= 0) continue;

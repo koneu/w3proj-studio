@@ -99,8 +99,13 @@ export interface TriggerFile {
 const MARKER = 0x80000004;
 const te = new TextEncoder();
 
+/** How deep actions and parameters may nest (crates/w3proj/src/wtg.rs MAX_DEPTH, counted the same way): reading
+ *  recurses, and a crafted file would otherwise run the stack out, or be read here while the backend refuses it. */
+const MAX_DEPTH = 128;
+
 class Reader {
   o = 0;
+  depth = 0;
   private dv: DataView;
   constructor(private b: Uint8Array) { this.dv = new DataView(b.buffer, b.byteOffset, b.byteLength); }
   /** Refuses a read past the end, as a cut-off file, before the DataView would. */
@@ -109,6 +114,13 @@ class Reader {
   }
   u32() { this.need(4); const v = this.dv.getUint32(this.o, true); this.o += 4; return v; }
   i32() { this.need(4); const v = this.dv.getInt32(this.o, true); this.o += 4; return v; }
+  /** A yes/no field: 0 or 1, anything else refused (as wtg.rs reads it). Taken as "yes", it would be written back as 1:
+   *  a save would change a file it didn't edit. */
+  flag() {
+    const v = this.u32();
+    if (v > 1) throw new Error(`flag ${v} at ${this.o - 4}`);
+    return v === 1;
+  }
   str() {
     const e = this.b.indexOf(0, this.o);
     if (e < 0) throw new Error(`unterminated string at ${this.o}`);
@@ -119,6 +131,9 @@ class Reader {
   }
   bytes(n: number) { this.need(n); const s = this.b.subarray(this.o, this.o + n); this.o += n; return s; }
   get done() { return this.o >= this.b.length; }
+  /** One level deeper (an action or a parameter); `leave` when it's read. */
+  enter() { if (++this.depth > MAX_DEPTH) throw new Error(`nested more than ${MAX_DEPTH} levels deep at ${this.o}`); }
+  leave() { this.depth--; }
 }
 
 class Writer {
@@ -146,22 +161,26 @@ function argCount(data: TriggerData, kind: number, name: string): number {
 }
 
 function readParam(r: Reader, data: TriggerData, v7: boolean): Param {
+  r.enter();
   const p: Param = { type: r.i32(), value: r.str() };
-  if (r.u32()) {
-    const kind = r.u32(), name = r.str(), hasParams = r.u32() !== 0;
+  if (r.flag()) {
+    const kind = r.u32(), name = r.str(), hasParams = r.flag();
     const params = hasParams ? Array.from({ length: argCount(data, kind, name) }, () => readParam(r, data, v7)) : [];
     p.call = { kind, name, hasParams, params, ...(v7 ? { trailer: r.u32() } : {}) };
   }
-  if (r.u32()) p.index = readParam(r, data, v7);
+  if (r.flag()) p.index = readParam(r, data, v7);
+  r.leave();
   return p;
 }
 
 function readEca(r: Reader, data: TriggerData, v7: boolean, child: boolean): Eca {
+  r.enter();
   const kind = r.u32();
   const group = child ? r.u32() : undefined;
-  const name = r.str(), enabled = r.u32() !== 0;
+  const name = r.str(), enabled = r.flag();
   const params = Array.from({ length: argCount(data, kind, name) }, () => readParam(r, data, v7));
   const children = v7 ? Array.from({ length: r.u32() }, () => readEca(r, data, v7, true)) : [];
+  r.leave();
   return { kind, ...(group !== undefined ? { group } : {}), name, enabled, params, children };
 }
 
@@ -177,7 +196,7 @@ export function parseWtg(buf: Uint8Array, data: TriggerData): TriggerFile {
     });
     const unknown = r.u32();
     const variables = Array.from({ length: r.u32() }, (): Variable => ({
-      name: r.str(), type: r.str(), unknown: r.u32(), isArray: r.u32() !== 0, arraySize: r.u32(), initialized: r.u32() !== 0,
+      name: r.str(), type: r.str(), unknown: r.u32(), isArray: r.flag(), arraySize: r.u32(), initialized: r.flag(),
       initialValue: r.str(), id: r.u32(), parent: r.i32(),
     }));
     const items = Array.from({ length: r.u32() }, (): Item => {
@@ -185,7 +204,7 @@ export function parseWtg(buf: Uint8Array, data: TriggerData): TriggerFile {
       if (type === 1 || type === 2 || type === 4) return { type, id: r.u32(), name: r.str(), isComment: r.u32(), expanded: r.u32(), parent: r.i32() };
       if (type === 8 || type === 16 || type === 32) {
         const name = r.str(), description = r.str(), isComment = r.u32(), id = r.u32();
-        const enabled = r.u32() !== 0, isCustom = r.u32() !== 0, initiallyOff = r.u32() !== 0, runOnInit = r.u32() !== 0, parent = r.i32();
+        const enabled = r.flag(), isCustom = r.flag(), initiallyOff = r.flag(), runOnInit = r.flag(), parent = r.i32();
         const ecas = Array.from({ length: r.u32() }, () => readEca(r, data, true, false));
         return { type, name, description, isComment, id, enabled, isCustom, initiallyOff, runOnInit, parent, ecas };
       }
@@ -204,12 +223,12 @@ export function parseWtg(buf: Uint8Array, data: TriggerData): TriggerFile {
   });
   const unknown = r.u32();
   const variables = Array.from({ length: r.u32() }, (_, i): Variable => {
-    const name = r.str(), type = r.str(), unknown = r.u32(), isArray = r.u32() !== 0;
-    return { name, type, unknown, isArray, arraySize: v7 ? r.u32() : 1, initialized: r.u32() !== 0, initialValue: r.str(), id: i, parent: -1 };
+    const name = r.str(), type = r.str(), unknown = r.u32(), isArray = r.flag();
+    return { name, type, unknown, isArray, arraySize: v7 ? r.u32() : 1, initialized: r.flag(), initialValue: r.str(), id: i, parent: -1 };
   });
   for (let n = r.u32(), i = 0; i < n; i++) {
     const name = r.str(), description = r.str(), isComment = v7 ? r.u32() : 0;
-    const enabled = r.u32() !== 0, isCustom = r.u32() !== 0, initiallyOff = r.u32() !== 0, runOnInit = r.u32() !== 0, parent = r.i32();
+    const enabled = r.flag(), isCustom = r.flag(), initiallyOff = r.flag(), runOnInit = r.flag(), parent = r.i32();
     const ecas = Array.from({ length: r.u32() }, () => readEca(r, data, v7, false));
     items.push({ type: 8, name, description, isComment, id: i, enabled, isCustom, initiallyOff, runOnInit, parent, ecas });
   }
@@ -292,12 +311,14 @@ export interface CustomTextFile {
   texts: (string | null)[];
 }
 
-/** Length-prefixed text; the stored length counts the terminating zero. */
+/** Length-prefixed text; the stored length counts the terminating zero, which must be there (zero bytes before it
+ *  belong to the text). */
 function readText(r: Reader): string | null {
   const n = r.u32();
   if (!n) return null;
   const b = r.bytes(n);
-  return decodeLossless(b[n - 1] === 0 ? b.subarray(0, n - 1) : b);
+  if (b[n - 1] !== 0) throw new Error(`a text without its terminating zero, ending at ${r.o}`);
+  return decodeLossless(b.subarray(0, n - 1));
 }
 function writeText(w: Writer, s: string | null) {
   if (s === null) { w.u32(0); return; }
@@ -305,7 +326,8 @@ function writeText(w: Writer, s: string | null) {
   w.u32(b.length + 1).bytes(b).bytes(new Uint8Array(1));
 }
 
-/** `triggers`: how many GUI triggers the wtg has (Reforged files store no count). */
+/** `triggers`: how many GUI triggers the wtg has (Reforged files store no count; a classic file's count has to be the
+ *  same). Refuses what crates/w3proj/src/wct.rs and the backend's trigger read refuse. */
 export function parseWct(buf: Uint8Array, triggers: number): CustomTextFile {
   const r = new Reader(buf);
   const first = r.u32();
@@ -316,8 +338,11 @@ export function parseWct(buf: Uint8Array, triggers: number): CustomTextFile {
     return { reforged: true, version, comment, header, texts };
   }
   const version = first;
+  if (version > 1) throw new Error(`unknown custom script version ${version}`);
   const comment = version >= 1 ? r.str() : "", header = version >= 1 ? readText(r) : null;
   const texts = Array.from({ length: r.u32() }, () => readText(r));
+  if (!r.done) throw new Error(`${buf.length - r.o} bytes after the custom script`);
+  if (texts.length !== triggers) throw new Error(`${texts.length} custom texts for ${triggers} triggers`);
   return { reforged: false, version, comment, header, texts };
 }
 

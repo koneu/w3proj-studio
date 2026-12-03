@@ -1,0 +1,241 @@
+{
+ "note": "Written by app/scripts/hostile-corpus.mjs from app/src/lib/testhelpers/hostilecorpus.ts; the TypeScript and the Rust parsers are both held to it.",
+ "reader": {
+  "ts": "lib/terrain/w3etext.ts w3eToText",
+  "rust": "w3proj::w3e::to_text"
+ },
+ "cases": {
+  "v11": {
+   "about": "version 11, 5×3 corners",
+   "ok": true,
+   "out": "fnv1a64:8656827c3c3eaaaf:381"
+  },
+  "v12": {
+   "about": "version 12 with texture bits",
+   "ok": true,
+   "out": "fnv1a64:0c891238c00ac50d:415"
+  },
+  "trailer": {
+   "about": "bytes after the corners",
+   "ok": true,
+   "out": "fnv1a64:0c98d231bc0fcbbd:399"
+  },
+  "flat": {
+   "about": "every corner alike, odd ids and offsets",
+   "ok": true,
+   "out": "fnv1a64:c61e5ae015afdc1e:300"
+  },
+  "empty": {
+   "about": "no corners",
+   "ok": true,
+   "out": "fnv1a64:a620cab8cd6548bc:226"
+  },
+  "column": {
+   "about": "width 0, height 3",
+   "ok": true,
+   "out": "fnv1a64:e0e4725fa6d0506d:226"
+  },
+  "row": {
+   "about": "width 3, height 0",
+   "ok": true,
+   "out": "fnv1a64:aa3bdfad7453ae15:226"
+  },
+  "magic": {
+   "about": "W3e! for W3E!",
+   "ok": false
+  },
+  "version-10": {
+   "about": "version 10",
+   "ok": false
+  },
+  "version-13": {
+   "about": "version 13",
+   "ok": false
+  },
+  "tileset-space": {
+   "about": "tileset a space",
+   "ok": false
+  },
+  "tileset-high": {
+   "about": "tileset 0xc4",
+   "ok": false
+  },
+  "ground-huge": {
+   "about": "0x7fffffff ground tiles",
+   "ok": false
+  },
+  "ground-max": {
+   "about": "0xffffffff ground tiles",
+   "ok": false
+  },
+  "size-overflow": {
+   "about": "65536×65536 corners",
+   "ok": false
+  },
+  "size-max": {
+   "about": "0xffffffff×0xffffffff corners",
+   "ok": false
+  },
+  "size-short": {
+   "about": "one corner more than stored",
+   "ok": false
+  },
+  "v11-cut-0": {
+   "about": "the first 0 bytes",
+   "ok": false
+  },
+  "v11-cut-3": {
+   "about": "the first 3 bytes",
+   "ok": false
+  },
+  "v11-cut-4": {
+   "about": "the first 4 bytes",
+   "ok": false
+  },
+  "v11-cut-8": {
+   "about": "the first 8 bytes",
+   "ok": false
+  },
+  "v11-cut-9": {
+   "about": "the first 9 bytes",
+   "ok": false
+  },
+  "v11-cut-12": {
+   "about": "the first 12 bytes",
+   "ok": false
+  },
+  "v11-cut-13": {
+   "about": "the first 13 bytes",
+   "ok": false
+  },
+  "v11-cut-16": {
+   "about": "the first 16 bytes",
+   "ok": false
+  },
+  "v11-cut-17": {
+   "about": "the first 17 bytes",
+   "ok": false
+  },
+  "v11-cut-29": {
+   "about": "the first 29 bytes",
+   "ok": false
+  },
+  "v11-cut-37": {
+   "about": "the first 37 bytes",
+   "ok": false
+  },
+  "v11-cut-52": {
+   "about": "the first 52 bytes",
+   "ok": false
+  },
+  "v11-cut-53": {
+   "about": "the first 53 bytes",
+   "ok": false
+  },
+  "v11-cut-157": {
+   "about": "the first 157 bytes",
+   "ok": false
+  },
+  "v11-flip-0": {
+   "about": "byte 112 set to 73",
+   "ok": true,
+   "out": "fnv1a64:4739dcb24444dbda:401"
+  },
+  "v11-flip-1": {
+   "about": "byte 150 set to 26",
+   "ok": true,
+   "out": "fnv1a64:72b6789ed70096ef:405"
+  },
+  "v11-flip-2": {
+   "about": "byte 59 set to 167",
+   "ok": true,
+   "out": "fnv1a64:6a25220ae02f9fdd:405"
+  },
+  "v11-flip-3": {
+   "about": "byte 49 set to 78",
+   "ok": true,
+   "out": "fnv1a64:f45f0a478ac8b0ba:381"
+  },
+  "v11-flip-4": {
+   "about": "byte 88 set to 94",
+   "ok": true,
+   "out": "fnv1a64:122e3f669b444468:381"
+  },
+  "v11-flip-5": {
+   "about": "byte 157 set to 113",
+   "ok": true,
+   "out": "fnv1a64:9f7862fa02c96e39:405"
+  },
+  "v11-flip-6": {
+   "about": "byte 106 set to 105",
+   "ok": true,
+   "out": "fnv1a64:5f667991a5d675f1:381"
+  },
+  "v11-flip-7": {
+   "about": "byte 48 set to 140",
+   "ok": true,
+   "out": "fnv1a64:32b99a41a2fbbe6d:390"
+  },
+  "v12-cut-53": {
+   "about": "the first 53 bytes",
+   "ok": false
+  },
+  "v12-cut-172": {
+   "about": "the first 172 bytes",
+   "ok": false
+  },
+  "v12-flip-0": {
+   "about": "byte 145 set to 198",
+   "ok": true,
+   "out": "fnv1a64:aaf47376f37d8c77:415"
+  },
+  "v12-flip-1": {
+   "about": "byte 32 set to 60",
+   "ok": false
+  },
+  "v12-flip-2": {
+   "about": "byte 59 set to 83",
+   "ok": true,
+   "out": "fnv1a64:450b35e87024b725:415"
+  },
+  "v12-flip-3": {
+   "about": "byte 9 set to 74",
+   "ok": true,
+   "out": "fnv1a64:21e431d3174e96cd:416"
+  },
+  "v12-flip-4": {
+   "about": "byte 10 set to 93",
+   "ok": true,
+   "out": "fnv1a64:3174eab9a93829f2:419"
+  },
+  "v12-flip-5": {
+   "about": "byte 89 set to 65",
+   "ok": true,
+   "out": "fnv1a64:82b3998eda08ec88:415"
+  },
+  "garbage-0": {
+   "about": "40 random bytes",
+   "ok": false
+  },
+  "garbage-1": {
+   "about": "47 random bytes",
+   "ok": false
+  },
+  "garbage-2": {
+   "about": "54 random bytes",
+   "ok": false
+  },
+  "garbage-after-magic-0": {
+   "about": "60 random bytes after the magic",
+   "ok": false
+  },
+  "garbage-after-magic-1": {
+   "about": "67 random bytes after the magic",
+   "ok": false
+  },
+  "garbage-after-magic-2": {
+   "about": "74 random bytes after the magic",
+   "ok": false
+  }
+ }
+}
