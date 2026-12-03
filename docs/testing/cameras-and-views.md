@@ -65,7 +65,12 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   offset 0, distance 1500, angle of attack 304; free camera Pos Absolute Z 1493.49 at the first): a camera's target
   stands on the ground smoothed by a bell of 3.5 tiles, not on the ground (branch fix-hill-camera-height; the only
   kernel of those tried to fit both spots). Studio: lib/terrain/cameraground.ts `cameraGroundAt`, for the view's
-  target and every camera's Z offset. Not measured: cliffs, water and the map's edge.
+  target and every camera's Z offset. **Water doesn't lift it** (branch fix-cam-lit-water, 2026-12-03, HD,
+  `make-water-lake.mjs` lakes 20, 60 and 100 deep on ground 0; looks at the middle, 3 and 6 corners out and outside, distance
+  350 to 1500, angle of attack 304 and 330, a free camera made from each view and saved): every free camera's Pos Absolute Z
+  was distance × sin(angle) over 0 (0.00 to 0.04 off), and the shore lies on the same pixels in the editor's picture and
+  Studio's (within 2 px at `--look 1024,256,1500` and `1792,256,800`). The models standing in the lake (footman, tree) sit
+  30 to 36 px lower in the editor's picture than in Studio's there: not the camera. Not measured: cliffs and the map's edge.
 
 - **A new camera's clipping** (branch camera-farz-we, 2026-11-15, SD; specs `tests/we-compare/camera-farz.json`, input
   `camera-farz.w3m`: eight cameras at 0, 0 from 500 to 5000, every second with far 9000 / near 50): Create Camera, Create
@@ -164,9 +169,22 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   ground the view counts from: against Studio's flat-ground offset the hilltop camera's box sat 61 and 50 px lower with
   the smoothed ground, 21 and 10 px with the ground (the rest is the `we:` fit, which holds for the ground, not for
   points 600 up). **Lighting off**: the editor's marker keeps its colour on every face (91, 109, 232 over brown); Studio
-  lights it as the ground then (GROUND_DEFAULT): 65, 111, 230 (was 56, 98, 203). Lit, at 06:00 on this map the editor's
-  is as bright as unlit (90, 110, 241) where Studio's is 47, 81, 181 (not changed: the colour was fitted on 12b's night
-  and cliff.w3m's day).
+  lights it as the ground then (GROUND_DEFAULT): 65, 111, 230 (was 56, 98, 203).
+  Branch fix-cam-lit-water (2026-12-03, HD, `--renderer gpu`, Lighting on at 06:00 and off, Camera Objects on and off, the
+  same maps in Studio as we-drive's copies with their `--look` cameras: plateau.w3x with the hill, 12b_RoC_Orc04Interlude
+  and cliff.w3m with three cameras of distance 1500 to 2000): **the lit marker is lit, not unlit**: on cliff.w3m's own
+  light (sun 1.95, shadow intensity 5.85) it is light cyan (box 168, 231, 255 against 79, 111, 246 unlit), under the game's
+  Lordaeron and Ashenvale lights a little brighter than unlit. It takes an HD model's light plus the ground's lift by the
+  shadow intensity (tone.ts `hdMarkerLight`). **It blends before the picture's curve, in linear light**: seen from the side
+  over cliff.w3m's lit grass a single face lets half the grass through yet stays blue 255, which no blend of finished
+  colours gives; with Lighting off the same face is 58, 123, 188 over grass 0, 133, 0 (half of it in linear light).
+  **Only the faces turned to the eye are drawn** (one face from the side, not two). A box seen from behind looked opaque
+  in these pictures because we-drive's `--look` cameras with the same target stand in front of it (each look adds a
+  camera, the same look twice adds it twice): compare with the same cameras. Studio (renderer.ts `drawLinearShapes`,
+  `shapeLight`; the model's geoset colour 79, 111, 247 instead of MARKER_RGB): box from behind lit 80, 114, 255 against
+  87, 118, 255 (plateau), 78, 115, 255 against 83, 115, 255 (12b), 158, 225, 255 against 168, 231, 255 (cliff.w3m); unlit
+  76, 109, 255 against 80, 110, 246; cliff.w3m's side views unlit 53, 121, 187 against 58, 123, 188, lit red 110 to 114
+  against 122 to 147, green 231 to 236 against 241 to 255.
 
 - **Wheel zoom** (branch wheel-zoom-pivot, 2026-11-13, cliff.w3m, SD): each notch changes the camera distance by 1.1
   and keeps the camera target fixed, the eye sliding along the ray to it, wherever the pointer is: three notches in

@@ -49,6 +49,26 @@ test("solid marks with a corner under full alpha are see-through (blended, writi
   assert.equal(R.shapesSeeThrough([]), false);
 });
 
+test("solid marks of one colour have it as their tint (HD blends them before the picture's curve); mixed ones none", () => {
+  const corner = (r: number, a = 0.5) => [0, 0, 0, 0, 0, 1, r, 0.4, 0.9, a];
+  assert.deepEqual(R.shapesTint([...corner(0.3), ...corner(0.3), ...corner(0.3, 1)]), [0.3, 0.4, 0.9], "the camera model: one colour");
+  assert.equal(R.shapesTint([...corner(0.3), ...corner(0.31), ...corner(0.3)]), null, "two colours: blended as they are");
+  assert.equal(R.shapesTint([]), null);
+  assert.equal(R.shapesTint([...corner(Number.NaN), ...corner(Number.NaN), ...corner(Number.NaN)]), null);
+});
+
+test("solid marks' light: HD's camera model light of the units' light, SD's as it is, the even light without one", () => {
+  // The World Editor's HD camera model at 06:00 under Lordaeron's game light is about as bright as with Lighting off
+  // (we-drive 2026-12-03: 87, 118, 255 against 80, 110, 246 seen from behind), cliff.w3m's light makes it light cyan.
+  const lordaeron: SceneLight = { dir: [-0.5083, -0.509, 0.6946], diffuse: [0.772, 0.772, 0.902], ambient: [0, 0, 0], shadow: 0.35, fill: 0.5 };
+  const hd = R.shapeLight(2, lordaeron);
+  assert.ok(hd.floor && Math.abs(hd.floor[1] - 0.597) < 0.01, `HD: an HD model's floor (0.50) and the lift (0.10) on every face (${hd.floor})`);
+  assert.equal(hd.fill, undefined, "no fill: the level's share doesn't reach it");
+  assert.deepEqual(R.shapeLight(1, lordaeron), lordaeron, "SD: the units' light as it is");
+  assert.deepEqual(R.shapeLight(2, null), GROUND_DEFAULT, "Lighting off: its own colour on every face");
+  assert.deepEqual(R.shapeLight(1, null), GROUND_DEFAULT);
+});
+
 test("past the playable map cliffs and specials shade as the ground, placed models go black (doodads as the ground in HD)", () => {
   for (const tone of [1, 2] as const) {
     assert.equal(edgeMode({ group: "cliffs", followGround: true }, tone), "pixel", `cliffs, tone ${tone}`);

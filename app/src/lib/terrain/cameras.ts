@@ -290,9 +290,10 @@ export function nameDepthOfField(c: DepthOfField, fill = false): void {
 
 const RAD = Math.PI / 180;
 
-/** The camera marker's colour before light (RGB; the renderer lights it with the map's light, setShapes): fitted on
- *  the World Editor's HD pictures (we-drive, 2026-11-13) of 12b_RoC_Orc04Interlude's 28 cameras (mean 49,67,151 at
- *  its opening view) and of cameras on cliff.w3m (136,242,254), together. */
+/** The drawn-in marker's colour before light (RGB; the renderer lights it with the map's light, setShapes), for when
+ *  the game's camera model isn't there (which brings its own, MarkerMesh.color): fitted on the World Editor's HD
+ *  pictures (we-drive, 2026-11-13) of 12b_RoC_Orc04Interlude's 28 cameras (mean 49,67,151 at its opening view) and of
+ *  cameras on cliff.w3m (136,242,254), together. */
 export const MARKER_RGB: readonly [number, number, number] = [66, 112, 228];
 
 /**
@@ -348,6 +349,8 @@ export interface MarkerMesh {
   normals: ArrayLike<number>;
   faces: ArrayLike<number>;
   alpha: number;
+  /** Its geoset's colour (r, g, b in 0..1, the geoset animation's: 79, 111, 247 for the game's), else none. */
+  color?: readonly [number, number, number];
 }
 
 /** How much a MarkerMesh is scaled (per unit of a camera's distance) so its back lies at MARKER's back; null for a mesh
@@ -390,16 +393,18 @@ export const MARKER_STRIDE = 10;
  * isn't a number, or no distance, is left out.
  *
  * With `mesh` (the editor's own camera model, MarkerMesh) each marker is that model, scaled so its back lies where
- * MARKER's does (0.365 of the distance from the target) and see-through by its alpha; without it (no game files) the
+ * MARKER's does (0.365 of the distance from the target), in its geoset's colour (unless `rgb` is given) and see-through
+ * by its alpha; without it (no game files) the
  * parts of MARKER, opaque. The editor's model seen from behind is a box taller than wide with the reels' edges in a
  * strip above it and the lens showing through (we-drive 2026-12-03, HD, cameras of distance 2000 on flat ground and
  * on a hill), which MARKER's flat box with small reels doesn't give.
  */
 export function cameraMarkers(cameras: readonly CameraObject[], groundZ: (x: number, y: number) => number,
-  rgb: readonly number[] = MARKER_RGB, mesh: MarkerMesh | null = null): number[] {
+  rgb?: readonly number[], mesh: MarkerMesh | null = null): number[] {
   const out: number[] = [];
-  const col = [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1];
   const shape = mesh && meshScale(mesh);
+  const own = shape && mesh?.color?.length === 3 && mesh.color.every((v) => Number.isFinite(v)) ? mesh.color.map((v) => Math.min(1, Math.max(0, v))) : null;
+  const col = rgb ? [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1] : own ? [...own, 1] : [MARKER_RGB[0] / 255, MARKER_RGB[1] / 255, MARKER_RGB[2] / 255, 1];
   for (const c of cameras) {
     if (shape && mesh) {
       const axes = markerAxes(c, groundZ);

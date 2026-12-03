@@ -48,6 +48,21 @@ export function hdTone(x: number): number {
   return Math.min(1, Math.max(o + HD_SHOULDER.gain * o ** HD_SHOULDER.power * (1 - o), v / HD_EXPOSURE));
 }
 
+/** The linear light value hdTone takes to `y` (0–1, linear): the least that reaches it, for white the least that
+ *  gives white (the curve rises where it isn't white yet). The picture's own values brought back before the curve,
+ *  for blending over them there (the HD camera model: renderer.ts drawLinearShapes). GLSL: HD_CURVE_GLSL's
+ *  `hdUncurve`. */
+export function hdUntone(y: number): number {
+  let lo = 0, hi = HD_UNTONE_MAX;
+  for (let i = 0; i < HD_UNTONE_STEPS; i++) {
+    const m = (lo + hi) / 2;
+    if (hdTone(m) < y) lo = m; else hi = m;
+  }
+  return hi;
+}
+const HD_UNTONE_MAX = 16, HD_UNTONE_STEPS = 24;
+
+
 /**
  * The HD picture's saturation, of the linear colour before the curve (hdSaturate): what keeps grass's red and blue
  * near 0 without ACES's toe (hdTone), where a darker curve would also darken grey ground. Fitted on map 03 (grass
@@ -66,6 +81,23 @@ export function hdSaturate(rgb: readonly number[]): [number, number, number] {
   const l = LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2];
   return [0, 1, 2].map((c) => Math.max(0, l + HD_SATURATION * (rgb[c] - l))) as [number, number, number];
 }
+
+/** For fragment shaders: `hdSaturated(x)` (hdSaturate), `hdCurve(x)` (hdTone per channel, linear in and out) and
+ *  `hdUncurve(y)` (hdUntone per channel). */
+export const HD_CURVE_GLSL = `
+vec3 hdSaturated(vec3 x) { float l = dot(x, vec3(${LUMA.join(", ")})); return max(vec3(l) + ${HD_SATURATION.toFixed(3)} * (x - vec3(l)), vec3(0.0)); }
+float hdCurve1(float v) {
+  v = max(v, 0.0);
+  float o = min(1.0, (v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14));
+  return min(1.0, max(o + ${HD_SHOULDER.gain.toFixed(3)} * pow(o, ${HD_SHOULDER.power.toFixed(3)}) * (1.0 - o), v / ${HD_EXPOSURE.toFixed(3)}));
+}
+vec3 hdCurve(vec3 v) { return vec3(hdCurve1(v.r), hdCurve1(v.g), hdCurve1(v.b)); }
+float hdUncurve1(float y) {
+  float lo = 0.0, hi = ${HD_UNTONE_MAX.toFixed(1)};
+  for (int i = 0; i < ${HD_UNTONE_STEPS}; i++) { float m = 0.5 * (lo + hi); if (hdCurve1(m) < y) lo = m; else hi = m; }
+  return hi;
+}
+vec3 hdUncurve(vec3 y) { return vec3(hdUncurve1(y.r), hdUncurve1(y.g), hdUncurve1(y.b)); }`;
 
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const toSrgb = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
@@ -365,6 +397,27 @@ export function hdModelLight(l: SceneLight): SceneLight {
     dir: l.dir,
     diffuse: k(HD_MODEL.slope, l.diffuse), ambient: k(HD_MODEL.ambient, l.ambient), floor: k(HD_MODEL.floor, l.diffuse),
   };
+}
+
+/**
+ * The light the World Editor's camera model (Objects\CameraHelper, the Camera Objects layer) gets in HD: an HD model's
+ * (hdModelLight) plus the lift the ground gets from the light's shadow intensity (shadeWrap's (1 - z) × intensity, of
+ * the ground's sun hdLight), the same on every face. we-drive (branch fix-cam-lit-water, 2026-12-03, HD, Lighting on
+ * at 06:00, the box of a camera seen from behind, the face's n.l 0.86 / 0.74; the tone curve and the linear blend
+ * taken off): Lordaeron's and Ashenvale's game lights (shadow 0.35) gave the box about 1.1 to 1.15 of the light,
+ * cliff.w3m's own (sun 1.95 from 52°, shadow 5.85) about 5; an HD model's light gives 1.05 and 1.7, with the models'
+ * own share of the lift 1.12 and 3.8, this 1.14 and 4.7. Not an unlit model: Lighting off it keeps its colour, lit on
+ * cliff.w3m it is light cyan. With drawLinearShapes' blend Studio's box seen from behind came out 80, 114, 255 against
+ * the editor's 87, 118, 255 on plateau.w3x (Lordaeron), 78, 115, 255 against 83, 115, 255 on 12b_RoC_Orc04Interlude
+ * (Ashenvale) and 158, 225, 255 against 168, 231, 255 on cliff.w3m (was 47, 81, 181 against 90, 110, 241 on the first).
+ * Left: cliff.w3m's cameras seen from the side, red 110 to 114 against 122 to 147.
+ */
+export function hdMarkerLight(l: SceneLight): SceneLight {
+  const m = hdModelLight(l), sun = hdLight(l);
+  const len = Math.hypot(l.dir[0], l.dir[1], l.dir[2]) || 1;
+  const lift = (1 - Math.max(0, l.dir[2] / len)) * Math.max(0, l.shadow ?? 0);
+  const floor = m.floor ?? [0, 0, 0];
+  return { ...m, floor: [floor[0] + sun.diffuse[0] * lift, floor[1] + sun.diffuse[1] * lift, floor[2] + sun.diffuse[2] * lift] };
 }
 
 /**

@@ -88,6 +88,18 @@ test("cameraMarkers with the editor's model: its tip on the target, its back at 
   assert.ok(Math.abs((far[5][1] - 200) - 2 * (p[5][1] - 200)) < 1e-6);
 });
 
+test("cameraMarkers with the editor's model: its geoset's colour (79, 111, 247 for the game's), unless one is given", () => {
+  // The World Editor's camera model is CameraHelper.mdx's white texture under its geoset colour; with Lighting off in
+  // HD its box seen from behind is 80, 110, 246 over brown ground (we-drive 2026-12-03), where MARKER_RGB (66, 112,
+  // 228, fitted on the drawn-in parts) left Studio's red 14 and blue 20 low.
+  const c = { targetX: 0, targetY: 0, rotation: 90, angleOfAttack: 304, distance: 1000, fieldOfView: 70 };
+  const own = [79 / 255, 111 / 255, 247 / 255] as const;
+  for (const col of colours(cameraMarkers([c], () => 0, undefined, { ...MESH, color: own }))) assert.deepEqual(col, [...own, 0.5]);
+  for (const col of colours(cameraMarkers([c], () => 0, [10, 20, 30], { ...MESH, color: own }))) assert.deepEqual(col, [10 / 255, 20 / 255, 30 / 255, 0.5], "a colour given wins");
+  for (const col of colours(cameraMarkers([c], () => 0, undefined, { ...MESH, color: [NaN, 0, 0] }))) assert.deepEqual(col, [...MARKER_RGB.map((v) => v / 255), 0.5], "a colour that isn't one: the marker's");
+  for (const col of colours(cameraMarkers([c], () => 0, undefined, { ...MESH, color: own, faces: [0, 1] }))) assert.deepEqual(col, [...MARKER_RGB.map((v) => v / 255), 1], "control: the drawn-in parts keep theirs");
+});
+
 test("cameraMarkers: a model it can't draw falls back to the drawn-in marker", () => {
   const c = { targetX: 0, targetY: 0, rotation: 90, angleOfAttack: 304, distance: 1000, fieldOfView: 70 };
   const own = cameraMarkers([c], () => 0);
