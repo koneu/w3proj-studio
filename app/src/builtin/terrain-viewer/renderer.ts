@@ -11,7 +11,7 @@ import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustu
 import { BORDER_ALPHA_GLSL, bounds, compile, DEFAULT_LIGHT, HD_BORDER_KNEE_GLSL, INSTANCE_BYTES,mat4, NO_TEAM, flushBones, noSunTexture, poseCost, poseNodes, REACHED_ALPHA_GLSL, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { Model } from "../../lib/model/mdx";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { BAKED_SHADOW_TINT_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
+import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { ViewDepth } from "../../lib/model/viewdepth";
 import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
@@ -170,6 +170,7 @@ out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
 ${GROUND_LIGHT_FS}
+${BAKED_SHADOW_GLSL}
 ${SUN_FS}
 ${REACHED_ALPHA_GLSL}
 ${BORDER_ALPHA_GLSL}
@@ -178,14 +179,14 @@ void main() {
   highp vec2 at = (vWorld.xy - uShadowRect.xy) / uShadowRect.zw;
   float baked = texture(uShadow, at).r;
   float stamped = texture(uShadow, at - uStampShift).g;
-  // The baked cells take a different share off each channel (BAKED_SHADOW_TINT, classic only), the objects' images the same off all.
-  vec3 dark = max(vec3(baked * uShadowDark.x) * ${BAKED_SHADOW_TINT_GLSL}, vec3(stamped * uShadowDark.y));
+  // The baked cells blend towards a dark blue (BAKED_SHADOW, classic only), the objects' images take the same off all.
+  float bakedShare = baked * uShadowDark.x / ${BAKED_SHADOW.mean.toFixed(3)};
   // HD: the models' real shadows from the sun (SUN_FS), which change the shading rather than darken the picture.
   float lit = sunLit(vWorld, vNormal);
   // The light by the ground's own rule (GROUND_LIGHT_FS: in HD the slopes lit twice as steep, a floor turned from the sun).
   vec3 light = groundLight(uAmbient, uDiffuse, groundNormal(vNormal), uLightDir, lit);
   vec3 lighted = toned(c.rgb, light) * vShade;
-  vec3 col = lighted * (1.0 - dark);
+  vec3 col = toned(bakedShadow(c.rgb, bakedShare), light) * vShade * stampOver(bakedShare, stamped * uShadowDark.y);
   if (uBorderOn > 0.5) {
     float a = borderAlpha(uBorder, (vWorld.xy - uBorderRect.xy) / uBorderRect.zw, uBorderReach, uBorderStretch);
     // Under an object's shadow image the lit ground goes BORDER_PATCH's way instead, by the image's share where the

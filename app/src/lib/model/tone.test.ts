@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAKED_SHADOW_TINT, BAKED_SHADOW_TINT_GLSL, facing, GAME_LIGHT_FILL, groundFloor, groundLight, groundNormal, HD_GROUND, HD_MODEL, HD_EXPOSURE, HD_SATURATION, hdLight, hdModelLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
+import { BAKED_SHADOW, bakedShadow, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, groundFloor, groundLight, groundNormal, HD_GROUND, HD_MODEL, HD_EXPOSURE, HD_SATURATION, hdLight, hdModelLight, hdPixel, hdTone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
 import type { SceneLight } from "./dnclight";
 import { cornerNormal, type Corner, type Terrain } from "../terrain/w3e";
 
@@ -230,13 +230,30 @@ test("HD models: a lit surface in the sun's shadow keeps the floor and the ambie
   assert.ok(modelFactor(l, UP, 0) >= hdModelLight(l).floor![1], "the floor stays");
 });
 
-test("classic ground: a full baked shadow cell keeps 0.54, 0.56, 0.72 (red, green, blue), as the editor's", () => {
-  const baked = 0.35; // viewshadows.ts SHADOW_LOOK.baked, the mean
-  const keeps = BAKED_SHADOW_TINT.map((t) => 1 - baked * t);
-  near(keeps[0], 0.54, 0.005, "red");
-  near(keeps[1], 0.56, 0.005, "green");
-  near(keeps[2], 0.72, 0.005, "blue");
-  assert.match(BAKED_SHADOW_TINT_GLSL, /^vec3\(1\.314, 1\.257, 0\.800\)$/);
+test("classic ground under a full baked shadow cell: the editor's dirt and grass (shadow-terrain.w3x, we-drive SD)", () => {
+  // Mean sRGB colours of one region with View > Shadows off and on (branch fix-shadow-region, 2026-12-03, the 304 look
+  // 2300,-2400,2200): the dirt east of the two-level cliff and the cliff grass beside it.
+  const cases: [string, number[], number[]][] = [
+    ["dirt", [143.73, 100.1, 53.51], [77.61, 55.8, 38.51]],
+    ["grass", [26.34, 97.5, 16.04], [18.7, 54.28, 19.26]],
+  ];
+  for (const [name, off, on] of cases) {
+    const got = bakedShadow(off.map((v) => v / 255), 1).map((v) => v * 255);
+    for (let i = 0; i < 3; i++) {
+      // Within 0.05 of the editor's kept share, and 1.5 levels.
+      near(got[i] / off[i], on[i] / off[i], 0.05, `${name} ${"rgb"[i]} kept`);
+      near(got[i], on[i], 1.5, `${name} ${"rgb"[i]}`);
+    }
+  }
+  // No shadow leaves the colour (HD, which draws no baked cells, included).
+  assert.deepEqual(bakedShadow([0.5, 0.4, 0.3], 0), [0.5, 0.4, 0.3]);
+  // An object's image alone takes its share off; over a full baked cell it takes only what the cell's mean hasn't.
+  near(stampOver(0, 0.41), 0.59, 1e-9, "image alone");
+  assert.equal(stampOver(1, 0.2), 1, "a lighter image over a full cell adds nothing");
+  near(stampOver(1, 0.41) * (1 - BAKED_SHADOW.mean), 0.59, 1e-9, "a darker image keeps its own share");
+  assert.match(BAKED_SHADOW_GLSL, /vec3 bakedShadow\(vec3 col, float share\)/);
+  assert.match(BAKED_SHADOW_GLSL, /float stampOver\(float share, float dark\)/);
+  assert.ok(BAKED_SHADOW_GLSL.includes("vec3(0.02039, 0.01255, 0.04157)"), "the GLSL lift is BAKED_SHADOW.add");
 });
 
 // The ground's slopes (make-ramp-normals.mjs's plain planes, we-drive 2026-12-02, branch fix-slope-light): the editor's
