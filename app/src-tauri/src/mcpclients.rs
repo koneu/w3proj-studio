@@ -441,10 +441,15 @@ fn set_up_with_claude_command(client: &Client, bridge: &str) -> Option<CmdResult
     })
 }
 
-/// Adds the server to one client's configuration.
+/// Adds the server to one client's configuration. In `blocking`: it starts the bridge and the `claude` command, and
+/// waits for them.
 #[tauri::command]
-pub fn mcp_client_setup(id: String) -> CmdResult<SetupResult> {
-    let bridge = crate::mcp::mcp_bridge_path().ok_or(crate::mcp::NO_BRIDGE)?;
+pub async fn mcp_client_setup(id: String) -> CmdResult<SetupResult> {
+    crate::blocking(move || client_setup(id)).await
+}
+
+fn client_setup(id: String) -> CmdResult<SetupResult> {
+    let bridge = crate::mcp::bridge_path().ok_or(crate::mcp::NO_BRIDGE)?;
     let all = known_clients();
     let client = all.iter().find(|c| c.id == id).ok_or_else(|| format!("unknown client {id}"))?;
     if client.id == "claudeCode" && std::env::var_os("W3PROJ_TEST_CLIENT_HOME").is_none() {

@@ -37,6 +37,13 @@ use std::io::Write;
 #[derive(Default)]
 struct Watches(Mutex<Vec<PathBuf>>);
 
+/// Runs blocking work (the disk, the game's storage, a child process) on Tauri's blocking pool: not on the main
+/// thread, where a command that isn't `async` runs and holds the window, nor on an async worker, where it holds the
+/// other `async` commands. For work whose order doesn't matter; file commands that must keep theirs are `IN_ORDER`.
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
+}
+
 // ---------------------------------------------------------------- project
 
 /// The path in one spelling (see `normal_path`): the key open tabs are remembered under. Off the
@@ -284,7 +291,7 @@ async fn terrain_convert_on_open(path: String) -> CmdResult<Value> {
 /// w3proj next to this program (its name alone when there is none; W3PROJ_BIN overrides it when the hook runs).
 async fn terrain_merge_hook(root: String, remove: bool) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
-        let program = mcp::mcp_bridge_path().unwrap_or_else(|| "w3proj".to_string());
+        let program = mcp::bridge_path().unwrap_or_else(|| "w3proj".to_string());
         serde_json::to_value(backend::mergehook::run(std::path::Path::new(&root), remove, &program)?).map_err(err)
     })
     .await
@@ -897,6 +904,9 @@ fn workspace_trust_set(app: AppHandle, root: String, trusted: bool) -> CmdResult
 }
 
 // ---------------------------------------------------------------- game data (CASC)
+//
+// The game commands are `async` and do their work in `blocking`: opening the storage and decompressing a file take
+// long, and on an async worker they held the other async commands.
 
 /// The opened game storage, keyed by install folder (backend::GameCache). Shared with the fast transfer's server.
 #[derive(Default)]
@@ -963,8 +973,11 @@ use backend::{mode, tileset_letter, GameInfo};
 /// Warcraft III installs in the usual places (Windows default folders; Steam, Lutris and Wine prefixes on
 /// Linux), newest build first. Reads only each one's .build.info.
 async fn game_find() -> CmdResult<Vec<gamefind::FoundGame>> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    Ok(gamefind::find(home.as_deref()))
+    blocking(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        Ok(gamefind::find(home.as_deref()))
+    })
+    .await
 }
 
 /// The game's `Maps` folder for the player's own maps (gamefind::user_folder), which its Custom Game lists. The
@@ -976,32 +989,40 @@ fn game_maps_folder(app: AppHandle, install: String) -> CmdResult<String> {
 }
 
 async fn game_info(state: State<'_, Game>, install: String) -> CmdResult<GameInfo> {
-    Ok(backend::game_info(&*game_data(&state, &install)?))
+    let cache = state.0.clone();
+    blocking(move || Ok(backend::game_info(&*cache.get(&install)?))).await
 }
 
 /// Newline-separated full paths of every stored file (one string keeps the
 /// IPC payload small for ~90k entries).
 async fn game_list(state: State<'_, Game>, install: String) -> CmdResult<String> {
-    Ok(backend::game_list(&*game_data(&state, &install)?))
+    let cache = state.0.clone();
+    blocking(move || Ok(backend::game_list(&*cache.get(&install)?))).await
 }
 
 /// Resolves a plain path (`Units\UnitData.slk`) to the stored full path.
 async fn game_resolve(state: State<'_, Game>, install: String, path: String, mode_name: String, tileset: Option<String>) -> CmdResult<Option<String>> {
-    backend::game_resolve(&*game_data(&state, &install)?, &path, &mode_name, &tileset)
+    let cache = state.0.clone();
+    blocking(move || backend::game_resolve(&*cache.get(&install)?, &path, &mode_name, &tileset)).await
 }
 
 /// `game_resolve` for many paths in one call (the Problems checks look up thousands): the stored
 /// full path of each, or null, in the order given.
 async fn game_resolve_many(state: State<'_, Game>, install: String, paths: Vec<String>, mode_name: String, tileset: Option<String>) -> CmdResult<Vec<Option<String>>> {
-    let g = game_data(&state, &install)?;
-    let mode = mode(&mode_name)?;
-    let tileset = tileset_letter(&tileset);
-    Ok(paths.iter().map(|p| g.resolve(p, mode, tileset).map(str::to_string)).collect())
+    let cache = state.0.clone();
+    blocking(move || {
+        let g = cache.get(&install)?;
+        let mode = mode(&mode_name)?;
+        let tileset = tileset_letter(&tileset);
+        Ok(paths.iter().map(|p| g.resolve(p, mode, tileset).map(str::to_string)).collect())
+    })
+    .await
 }
 
 /// Reads a full path (`War3.w3mod:…`) as-is, or resolves a plain path.
 async fn game_read(state: State<'_, Game>, install: String, path: String, mode_name: String, tileset: Option<String>) -> CmdResult<tauri::ipc::Response> {
-    let bytes = backend::game_read(&*game_data(&state, &install)?, &path, &mode_name, &tileset)?;
+    let cache = state.0.clone();
+    let bytes = blocking(move || backend::game_read(&*cache.get(&install)?, &path, &mode_name, &tileset)).await?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -1073,7 +1094,9 @@ fn audio_muted() -> bool {
 
 /// Opens a map in the World Editor and watches it. Every time the editor
 /// saves, `w3://map-saved` is emitted so the UI can sync the project.
-fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: String, root: String) -> CmdResult<()> {
+/// Run in `blocking` by scoped::world_editor_open: on Linux the start through Proton looks through /proc and compares
+/// graphics DLLs (proton.rs).
+pub(crate) fn world_editor_start(app: AppHandle, exe: String, map: String, root: String) -> CmdResult<()> {
     let hook = we_launch_hook(std::env::var_os("W3PROJ_WE_LAUNCH"), cfg!(debug_assertions));
     // The hook (test builds) starts its own program, not `exe`.
     if hook.is_none() {
@@ -1083,7 +1106,7 @@ fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: 
     let hooked = hook.clone();
     let mut child = launch_world_editor(&exe, &map, hook)?;
     let map_path = PathBuf::from(&map);
-    watches.0.lock().unwrap().push(map_path.clone());
+    app.state::<Watches>().0.lock().unwrap().push(map_path.clone());
     std::thread::spawn(move || {
         let mut last = modified(&map_path);
         loop {
@@ -1120,7 +1143,8 @@ fn world_editor_open(app: AppHandle, watches: State<Watches>, exe: String, map: 
 /// login when this app wasn't started by Battle.net.
 /// `args`: the Test Map options as flags (map-project/testmap.ts builds them from the settings); without them
 /// the defaults above. Only the World Editor's Test Map flags are let through.
-fn game_test_map(app: AppHandle, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
+/// Run in `blocking` by scoped::game_test_map, as `world_editor_start`.
+pub(crate) fn game_test_start(app: AppHandle, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
     let args = args.unwrap_or_else(|| ["-mapdiff", "1", "-testmapprofile", "WorldEdit", "-fixedseed", "1"].map(String::from).to_vec());
     check_test_map_args(&args)?;
     configured_program(&app, &exe, Program::Game)?;
@@ -1351,7 +1375,36 @@ fn watched_maps(watches: State<Watches>) -> Vec<String> {
 /// of one file land in the order they were asked for (the page's write queue waits for each anyway,
 /// `WorkspaceService.queued`). Which answer reaches the page first was never certain: a big one takes longer to get there
 /// (app-smoke `inOrderOffMain`). Each stays a plain function, so its answer and its errors are as before.
-const IN_ORDER: [&str; 4] = ["codec_write", "codec_canonicalize", "objects_canonicalize", "project_create"];
+/// The file commands that read, write, hash or walk the disk are here too (app-smoke `fileCommandsOffMain`): on the
+/// main thread a big file's hash or a big project's walk held the window, and here they keep the order they had there,
+/// with each other and with the codec's writes (a read asked for after a write reads what it wrote).
+const IN_ORDER: &[&str] = &[
+    "codec_write",
+    "codec_canonicalize",
+    "objects_canonicalize",
+    "project_create",
+    "fs_read_text",
+    "fs_write_text",
+    "fs_write_bytes",
+    "fs_read_bytes",
+    "fs_stat",
+    "fs_stat_hashed",
+    "fs_exists",
+    "fs_mkdir",
+    "fs_rmdir",
+    "fs_list_held",
+    "fs_remove_held",
+    "fs_delete",
+    "fs_rename",
+    "project_files",
+    "project_files_partial",
+    "project_folders",
+    "objects_export",
+    "objects_import",
+    "w3o_export",
+    "w3o_import",
+    "format_customize",
+];
 
 /// Whether `command` runs on the `IN_ORDER` thread.
 fn in_order(command: &str) -> bool {
@@ -1515,6 +1568,29 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod off_main_tests {
+    use super::*;
+
+    #[test]
+    fn blocking_work_runs_on_another_thread_and_passes_its_answer_and_errors_on() {
+        let caller = std::thread::current().id();
+        let ran = tauri::async_runtime::block_on(blocking(move || Ok(std::thread::current().id()))).unwrap();
+        assert_ne!(ran, caller);
+        let failed: CmdResult<()> = tauri::async_runtime::block_on(blocking(|| Err("refused".to_string())));
+        assert_eq!(failed, Err("refused".to_string()));
+    }
+
+    #[test]
+    fn the_file_commands_run_in_order_off_the_main_thread_and_quick_ones_stay() {
+        for command in ["fs_write_text", "fs_write_bytes", "fs_read_text", "fs_read_bytes", "fs_stat_hashed", "project_files", "fs_delete", "fs_rename", "codec_write"] {
+            assert!(in_order(command), "{command}");
+        }
+        // The app-smoke checks' probe of the main thread (inOrderOffMain, fileCommandsOffMain) stays there.
+        assert!(!in_order("audio_muted"));
+    }
 }
 
 #[cfg(test)]

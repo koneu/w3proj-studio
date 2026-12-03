@@ -14,6 +14,7 @@ import type { SceneLight } from "../../lib/model/dnclight";
 import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundLight, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, TONE_FS, type Tone } from "../../lib/model/tone";
 import { setSunShadow, SUN_FS, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
 import { ViewDepth } from "../../lib/model/viewdepth";
+import { fitCanvas } from "../../lib/model/canvassize";
 import { decode, encode, HD_WATER_DEFAULTS, HD_WATER_GLSL, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
 
 /** Ground light without the map's lighting: an even light, slopes as bright as flat ground. The World Editor's view
@@ -2374,8 +2375,7 @@ export class TerrainRenderer {
     const gl = this.gl;
     // The border's shade follows the graphics mode (set after the renderer was made).
     if (this.border && this.borderSpread !== BORDER_SPREAD[this.tone === 2 ? "hd" : "sd"]) this.refreshBorder();
-    const w = this.canvas.clientWidth * devicePixelRatio, h = this.canvas.clientHeight * devicePixelRatio;
-    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+    const [w, h] = fitCanvas(this.canvas, devicePixelRatio);
     const { near, far } = viewDepthRange(this.distance, this.farZ, this.nearZ);
     const level = mat4.mul(
       mat4.perspective(this.fov, w / Math.max(1, h), near, far),

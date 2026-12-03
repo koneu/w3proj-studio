@@ -31,7 +31,7 @@
 
 import { spawn, spawnSync as spawnSyncRaw } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync as readDiskFile, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, Socket } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { inflateSync } from "node:zlib";
@@ -4152,8 +4152,9 @@ async function objectListSuffix(page, found) {
 }
 
 /** codec_write, codec_canonicalize, objects_canonicalize and project_create run off the main thread, one at a time in the
- *  order they come (lib.rs `IN_ORDER`): while a big canonical text is made, a main-thread command (fs_stat) answers at
- *  once (on the main thread it waited for the text: 1902 of 1979 ms), and of two raw writes of one file (straight to
+ *  order they come (lib.rs `IN_ORDER`): while a big canonical text is made, a main-thread command (audio_muted; fs_stat
+ *  was one until it moved to `IN_ORDER` too) answers at once (on the main thread it waited for the text: 1902 of
+ *  1979 ms), and of two raw writes of one file (straight to
  *  Tauri, past the page's write queue), a slow one and a quick one, the one asked for last is what the disk keeps.
  *  Not checked: which of two answers the page gets first. A big answer takes long to reach it, so a small one asked for
  *  later can come first, on the main thread too (measured on dev: 1902 against 1979 ms). Controls: the big text takes
@@ -4173,7 +4174,7 @@ async function inOrderOffMain(page, found) {
     const bigText = doodads(${IN_ORDER_DOODADS});
     const t0 = now();
     const big = invoke("codec_canonicalize", { root, path, text: bigText }).then(() => now());
-    const stat = invoke("fs_stat", { path: root }).then(() => now());
+    const stat = invoke("audio_muted").then(() => now());
     const [bigAt, statAt] = await Promise.all([big, stat]);
     const first = invoke("codec_write", { root, path: "map/war3map.doo", text: bigText });
     const last = invoke("codec_write", { root, path: "map/war3map.doo", text: doodads(2) });
@@ -4181,11 +4182,65 @@ async function inOrderOffMain(page, found) {
     return { big: bigAt - t0, stat: statAt - t0, firstSize: a.size, lastSize: b.size };
   })()`);
   if (r.big < 300) return fail(`the big canonical text took ${Math.round(r.big)} ms: too quick to tell (control)`);
-  if (r.stat >= r.big / 2) fail(`fs_stat answered at ${Math.round(r.stat)} ms, the big canonical text at ${Math.round(r.big)} ms: the main thread was held`);
+  if (r.stat >= r.big / 2) fail(`audio_muted answered at ${Math.round(r.stat)} ms, the big canonical text at ${Math.round(r.big)} ms: the main thread was held`);
   if (r.firstSize === r.lastSize) fail(`both writes are ${r.firstSize} bytes: their order can't be told (control)`);
   const disk = statSync(join(root, "map", "war3map.doo")).size;
   if (disk !== r.lastSize) fail(`the disk has ${disk} bytes, the write asked for last ${r.lastSize}, the first ${r.firstSize}`);
-  console.log(`in order off main: big canonical text ${Math.round(r.big)} ms, fs_stat ${Math.round(r.stat)} ms`);
+  console.log(`in order off main: big canonical text ${Math.round(r.big)} ms, audio_muted ${Math.round(r.stat)} ms`);
+  rmSync(root, { recursive: true, force: true });
+}
+
+/** The file commands run off the main thread too (lib.rs `IN_ORDER`): while fs_stat_hashed hashes a big file, or
+ *  project_files walks a big tree, a command that stays on the main thread (audio_muted) answers at once; on the main
+ *  thread it waited for them. And they keep the order they come in, as on the main thread: a raw write that isn't waited
+ *  for, then fs_stat_hashed and fs_read_text of the same file, see the written bytes; of a big write and a small one of
+ *  one file, the disk keeps the one asked for last. Controls: the hash takes long enough to tell, the writes differ. */
+const OFF_MAIN_HASHED_MB = 128;
+async function fileCommandsOffMain(page, found) {
+  const fail = (what) => found.push(`file commands off main: ${what}`);
+  const root = join(work, "file-commands-off-main");
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(join(root, "map"), { recursive: true });
+  const big = join(root, "big.bin");
+  // Sparse: nothing on the disk, all of it read and hashed.
+  writeFileSync(big, "");
+  truncateSync(big, OFF_MAIN_HASHED_MB * 1024 * 1024);
+  for (let d = 0; d < 200; d++) {
+    const dir = join(root, "map", `d${d}`);
+    mkdirSync(dir);
+    for (let f = 0; f < 50; f++) writeFileSync(join(dir, `f${f}.txt`), "x");
+  }
+  const r = await page.evaluate(`(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke, now = () => performance.now();
+    const probe = async (cmd, args) => {
+      const t0 = now();
+      const heavy = invoke(cmd, args).then(() => now() - t0);
+      const quick = invoke("audio_muted").then(() => now() - t0);
+      const [h, q] = await Promise.all([heavy, quick]);
+      return { heavy: h, quick: q };
+    };
+    const hashed = await probe("fs_stat_hashed", { path: ${lit(big)} });
+    const files = await probe("project_files", { root: ${lit(root)} });
+    // In order: the write isn't waited for before the reads are asked for.
+    const file = ${lit(join(root, "map", "order.txt"))};
+    const wrote = invoke("fs_write_text", { path: file, text: "written first" });
+    const [stamp, text] = await Promise.all([invoke("fs_stat_hashed", { path: file }), invoke("fs_read_text", { path: file }), wrote]);
+    const longText = "y".repeat(20000000);
+    const first = invoke("fs_write_text", { path: file, text: longText });
+    const last = invoke("fs_write_text", { path: file, text: "small" });
+    const [a, b] = await Promise.all([first, last]);
+    return { hashed, files, statSize: stamp?.size ?? null, text, firstSize: a.size, lastSize: b.size };
+  })()`);
+  const ms = (x) => Math.round(x);
+  if (r.hashed.heavy < 300) fail(`hashing ${OFF_MAIN_HASHED_MB} MB took ${ms(r.hashed.heavy)} ms: too quick to tell (control)`);
+  else if (r.hashed.quick >= r.hashed.heavy / 2) fail(`audio_muted answered at ${ms(r.hashed.quick)} ms, fs_stat_hashed at ${ms(r.hashed.heavy)} ms: the main thread was held`);
+  // The walk is quick on a fast disk: held to the rule only when it takes long enough to tell.
+  if (r.files.heavy >= 300 && r.files.quick >= r.files.heavy / 2) fail(`audio_muted answered at ${ms(r.files.quick)} ms, project_files at ${ms(r.files.heavy)} ms: the main thread was held`);
+  if (r.text !== "written first" || r.statSize !== "written first".length) fail(`after a write not waited for, fs_read_text read ${lit(r.text)} and fs_stat_hashed saw ${r.statSize} bytes`);
+  if (r.firstSize === r.lastSize) fail(`both writes are ${r.firstSize} bytes: their order can't be told (control)`);
+  const disk = statSync(join(root, "map", "order.txt")).size;
+  if (disk !== r.lastSize) fail(`the disk has ${disk} bytes, the write asked for last ${r.lastSize}, the first ${r.firstSize}`);
+  console.log(`file commands off main: fs_stat_hashed ${ms(r.hashed.heavy)} ms (audio_muted ${ms(r.hashed.quick)} ms), project_files ${ms(r.files.heavy)} ms (audio_muted ${ms(r.files.quick)} ms)`);
   rmSync(root, { recursive: true, force: true });
 }
 
@@ -23878,6 +23933,7 @@ async function run() {
         explorerRealFiles,
         extensionsLive,
         fastGameTransfer,
+        fileCommandsOffMain,
         fileScope,
         flatProjectOpens,
         floatingDoodads,
@@ -24394,6 +24450,7 @@ const CHECKS = [
   [textEditorTabs, "text editor Tab keys"],
   [playerSyncRefused, "player sync refused"],
   [inOrderOffMain, "in order off main"],
+  [fileCommandsOffMain, "file commands off main"],
 ];
 
 /** Which checks found problems, for W3_SMOKE_RESULT: the gate's --failed runs those again instead of the whole part.

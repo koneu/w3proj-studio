@@ -429,16 +429,16 @@ pub fn project_watch(app: AppHandle, scope: State<'_, Scope>, watch: State<'_, c
 // Programs: what they're given to open, and the folder they run in.
 
 #[tauri::command]
-pub fn world_editor_open(app: AppHandle, scope: State<'_, Scope>, watches: State<'_, super::Watches>, exe: String, map: String, root: String) -> CmdResult<()> {
+pub async fn world_editor_open(app: AppHandle, scope: State<'_, Scope>, exe: String, map: String, root: String) -> CmdResult<()> {
     scope.check(&map)?;
     scope.check(&root)?;
-    super::world_editor_open(app, watches, exe, map, root)
+    super::blocking(move || super::world_editor_start(app, exe, map, root)).await
 }
 
 #[tauri::command]
-pub fn game_test_map(app: AppHandle, scope: State<'_, Scope>, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
+pub async fn game_test_map(app: AppHandle, scope: State<'_, Scope>, exe: String, map: String, args: Option<Vec<String>>) -> CmdResult<()> {
     scope.check(&map)?;
-    super::game_test_map(app, exe, map, args)
+    super::blocking(move || super::game_test_start(app, exe, map, args)).await
 }
 
 #[tauri::command]
