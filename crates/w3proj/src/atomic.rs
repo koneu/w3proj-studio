@@ -153,24 +153,58 @@ fn follow_links(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
 }
 
+/// The temporary files found in a folder when it was last listed, with their modification times.
+struct Listing {
+    at: std::time::Instant,
+    temps: Vec<(String, Option<std::time::SystemTime>)>,
+}
+
+/// Each folder's [`Listing`], made by the first write into it and made again once it is [`STALE`] old:
+/// a sync writing 2,000 files into one folder lists it once, not 2,000 times. A temporary file made
+/// after the listing is fresh then, so it can't be stale before the folder is listed again.
+static LISTINGS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Listing>>> = std::sync::Mutex::new(None);
+
 /// Removes leftover temporary files of `name` in `dir` older than [`STALE`]. Best effort: one that
 /// can't be listed or removed stays (listings leave it out anyway).
 fn remove_stale(dir: &Path, name: &str) {
     let prefix = temp_prefix(name);
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let file = entry.file_name();
-        let file = file.to_string_lossy();
-        // The prefix must be followed by the id alone: `.a.b.1-2.tmp` belongs to `a.b`, not to `a`.
-        let ours = is_temp(&file) && file.strip_prefix(prefix.as_str()).is_some_and(|id| !id.trim_end_matches(".tmp").contains('.'));
-        if !ours {
-            continue;
+    // The prefix must be followed by the id alone: `.a.b.1-2.tmp` belongs to `a.b`, not to `a`.
+    let ours = |file: &str| file.strip_prefix(prefix.as_str()).is_some_and(|id| !id.trim_end_matches(".tmp").contains('.'));
+    let mut listings = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let listings = listings.get_or_insert_with(Default::default);
+    let listing = match listings.get_mut(dir) {
+        Some(l) if l.at.elapsed() < STALE => l,
+        _ => {
+            let Ok(entries) = fs::read_dir(dir) else { return };
+            let mut temps = Vec::new();
+            for entry in entries.flatten() {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                if is_temp(&file) && entry.file_type().is_ok_and(|t| t.is_file()) {
+                    temps.push((file, entry.metadata().ok().and_then(|m| m.modified().ok())));
+                }
+            }
+            listings.insert(dir.to_path_buf(), Listing { at: std::time::Instant::now(), temps });
+            listings.get_mut(dir).expect("just inserted")
         }
-        let old = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok());
-        if old.is_some_and(|age| age >= STALE) && entry.file_type().is_ok_and(|t| t.is_file()) {
-            let _ = fs::remove_file(entry.path());
+    };
+    listing.temps.retain_mut(|(file, modified)| {
+        let stale = |t: Option<std::time::SystemTime>| t.and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= STALE);
+        if !ours(file) || !stale(*modified) {
+            return true;
         }
-    }
+        // Looked at again before it goes: a write still filling it would have touched it since the listing.
+        let path = dir.join(file);
+        let now = fs::symlink_metadata(&path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
+        if now.is_some() && !stale(now) {
+            *modified = now;
+            return true;
+        }
+        // Gone already (another process) counts as removed; one that can't be removed is tried again next time.
+        match fs::remove_file(&path) {
+            Ok(()) => false,
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        }
+    });
 }
 
 /// The name to rename onto: on a file system that ignores case (Windows, macOS), a file that is
@@ -272,6 +306,31 @@ mod tests {
         }
         write(&p, b"1").unwrap();
         assert_eq!(names(&dir), [".a.999-2.tmp", ".a.b.999-3.tmp", "a"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_listed_by_an_earlier_write_still_gives_up_the_stale_temp_files() {
+        let dir = scratch("stale-listed");
+        let old = dir.join(".a.999-1.tmp");
+        let other = dir.join(".a.b.999-3.tmp");
+        let past = std::time::SystemTime::now() - STALE - Duration::from_secs(60);
+        for f in [&old, &other] {
+            fs::write(f, b"x").unwrap();
+            fs::File::options().write(true).open(f).unwrap().set_modified(past).unwrap();
+        }
+        // The write of `b` lists the folder; `a`'s writes use that listing.
+        write(&dir.join("b"), b"1").unwrap();
+        assert_eq!(names(&dir), [".a.999-1.tmp", ".a.b.999-3.tmp", "b"]);
+        write(&dir.join("a"), b"1").unwrap();
+        assert_eq!(names(&dir), [".a.b.999-3.tmp", "a", "b"]);
+        // One touched since the listing (a write still filling it) stays.
+        fs::File::options().write(true).open(&other).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+        write(&dir.join("a.b"), b"1").unwrap();
+        assert_eq!(names(&dir), [".a.b.999-3.tmp", "a", "a.b", "b"]);
+        // Removed by someone else meanwhile: no error, and it leaves the listing.
+        fs::remove_file(&other).unwrap();
+        write(&dir.join("a.b"), b"2").unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 

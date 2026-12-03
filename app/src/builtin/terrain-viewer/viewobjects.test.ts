@@ -87,3 +87,22 @@ test("a reload whose imports can't be taken in keeps them due: the next reload t
   await objects.objectReload.settled();
   assert.equal(log.includes("importsChanged"), false);
 });
+
+test("findInstances answers as findInstance for each entry: the first instance, batches before strays, null without one", () => {
+  const { objects } = fixture();
+  const placed = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}` }));
+  const inst = (p: object | undefined, tag: string) => ({ tag, ...(p ? { pick: { placed: p } } : {}) });
+  // p0 twice in batches (the first counts), p1 in a batch and a stray (the batch's), p2 a stray only, p11 nowhere.
+  const batches = [
+    { group: "doodads", instances: [inst(placed[0], "a"), inst(undefined, "no pick"), inst(placed[1], "b"), ...placed.slice(3, 11).map((p, i) => inst(p, `d${i}`))] },
+    { group: "units", instances: [inst(placed[0], "second p0")] },
+  ];
+  (objects as unknown as { host: { renderer: { batches: unknown[] } } }).host.renderer.batches = batches;
+  objects.strays = [{ group: "units", inst: inst(placed[1], "stray p1") }, { group: "units", inst: inst(placed[2], "stray p2") }] as never;
+  const asked = [placed[11], ...placed, placed[2], placed[0]] as never[];
+  const one = asked.map((p) => objects.findInstance(p));
+  assert.deepEqual(objects.findInstances(asked), one);
+  assert.deepEqual(one.slice(0, 4).map((i) => (i as { tag?: string } | null)?.tag ?? null), [null, "a", "b", "stray p2"]);
+  // Few entries take the same answers by the one-by-one path.
+  assert.deepEqual(objects.findInstances(asked.slice(0, 3)), one.slice(0, 3));
+});
