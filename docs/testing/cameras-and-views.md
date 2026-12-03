@@ -89,7 +89,9 @@ Camera bounds, the default camera, camera objects, zoom and the View menu. Part 
   350 to 1500, angle of attack 304 and 330, a free camera made from each view and saved): every free camera's Pos Absolute Z
   was distance × sin(angle) over 0 (0.00 to 0.04 off), and the shore lies on the same pixels in the editor's picture and
   Studio's (within 2 px at `--look 1024,256,1500` and `1792,256,800`). The models standing in the lake (footman, tree) sit
-  30 to 36 px lower in the editor's picture than in Studio's there: not the camera. Not measured: cliffs and the map's edge.
+  30 to 36 px lower in the editor's picture than in Studio's there: not the camera's height; it was the old `we:` fit
+  (through the editor's own eye their tops lie within 2 px: terrain-and-water.md, branch recheck-we-eye). Not measured:
+  cliffs and the map's edge.
 
 - **A new camera's clipping** (branch camera-farz-we, 2026-11-15, SD; specs `tests/we-compare/camera-farz.json`, input
   `camera-farz.w3m`: eight cameras at 0, 0 from 500 to 5000, every second with far 9000 / near 50): Create Camera, Create

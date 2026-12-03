@@ -152,7 +152,11 @@ share; the share the editor's number needs falls from about 1 at 12 deep to gree
 largest (0.573 against 0.635; that core is the smallest, 2778 pixels). Left: 8 deep blue (Studio 0.633: its water shows
 its blue reflection there, the editor's doesn't), and the shadow's shape on deep water: the editor's is longer than
 Studio's (80 deep, scale 1: from the tree's top 148 pixels along against Studio's 120, land shadows alike at 233), as if
-the editor looked the shadow up below the surface.
+the editor looked the shadow up below the surface. Through the editor's own eye (branch recheck-we-eye, 2026-12-03,
+`make-water-shadows.mjs --depth 30 --deep 80 --lake-trees --no-units`, `--look 1408,256,2000`, game view off, the editor
+`--renderer software`, 2 / 4 frames with Shadows on and off): the tree's top on the same pixel (592, 332 in both, foot row
+462 in both), and the shadow ends about 148 px from it in both (the on / off ratio along the shadow, 8 px steps, back over
+0.9 at the same step); the old 120 was the `we:` fit. The editor's core is darker there (0.74 against 0.81 of the light).
 
 **Calculate Shadows in DE** (branch fix-water-shadow-de, 2026-11-22; `de-ruins.w3x`, `make-shadow-probes.mjs de-ruins`,
 we-drive `--mode de --save-shadows` against Studio with `game.graphicsMode` de): the editor's DE and HD shadow maps are the
@@ -174,7 +178,11 @@ ground's normal up to 40 units over a cliff level where the model's own faces mo
 cliffs with Shadows on and off, and faces turned from the sun dark. Studio lit cliffs as units and trees are
 (`objectLight`, its fill); as the ground (`sunLight`) the two-level faces are (83, 66, 24), (92, 72, 27) and
 (20, 15, 3) at R 90, 0 and 180 against the editor's (76, 58, 21), (91, 71, 24) and (34, 25, 8); before, (98, 77, 30),
-(103, 81, 31) and (80, 64, 24). Ramps (`shadow-ramps`) show no new edge. Not matched: the editor's SD ground shadow is
+(103, 81, 31) and (80, 64, 24). Through the editor's own eye (branch recheck-we-eye, 2026-12-03, gpu, `--look
+1536,-2688,2200,304,70,R`, the mean of 300 to 400 columns a row): the faces on the same rows within 6 px (R 90 the editor's
+foot grass 6 to 10 px higher), Studio (80, 62, 22), (93, 74, 28), (15, 10, 2) against the editor's (75, 58, 21), (91,
+71, 25), (35, 27, 8): the same verdict, the face turned from the sun still darker in Studio. Ramps (`shadow-ramps`) show
+no new edge. Not matched: the editor's SD ground shadow is
 darker than Studio's (0.54, 0.56, 0.72 by channel against 0.65), for all ground (matched since: "SD baked shadows
 against the editor's picture" below).
 
@@ -182,7 +190,7 @@ against the editor's picture" below).
 `tests/fixtures/we-specs/make-light-hd.mjs` (flat Barrens ground, footmen, a farm, a barracks, rocks, trees, a hay cart,
 a granary, a crate; one white sun and ambient light for both slots; `--sun S --amb A --tilt D`, `--empty`, `--hill H,S`),
 close-ups `--look X,Y,450,304,70,90` on each model, game view for the lit pictures and `--compare-ready-unlit` for the
-unlit one, Studio `--camera we:X,Y,450,304,70,90` `--compare-ready game|unlit` (the picture sits 6 to 45 px off the
+unlit one, Studio `--camera we:X,Y,450,304,70,90` `--compare-ready game|unlit` (the picture sat 6 to 45 px off the
 editor's: found per model by correlation; the models' pixels are those Studio's unlit picture changes over the same map
 without models, minus the red placement marks). **The editor's models over their own unlit picture, per pixel against
 Studio's geometric normal** (binned by n.l, linear light): with a sun straight down of intensity 0.5 / 1 / 2 the ratio
@@ -200,6 +208,13 @@ taking 0.6 off the ambient (`HD_METAL_AMBIENT`) brings the footman to 0.8 to 0.9
 foliage) are 1.6 to 2.1 times brighter in the editor under every light, unlit too (1.63); the rocks 1.15 to 1.4 under
 all; the shadow intensity's lift (shadeWrap) doesn't reach the models (with it the game's light came out 18 % bright,
 without 7 %). The ORM's normal map isn't used by Studio's model shader: the per-bin fit already holds its spread.
+**Measured again through the editor's own eye** (branch recheck-we-eye, 2026-12-03, gpu, `make-light-hd.mjs --sun 1
+--amb 0.3` and `--empty`, close-ups at 450 on the footmen, the farm, the rocks and the trees; the models' pixels Studio's
+unlit picture with less without models): the models now sit on the editor's pixels (tops, bottoms and sides within 2 px,
+no shift needed; the 6 to 45 px were the old `we:` fit). Editor over Studio, linear grey: farm 0.92, rocks 1.02, trees
+0.78 (blue 0.27) lit and 1.01 unlit; the ground 0.96. The 1.6 to 2.1 for the trees doesn't come out. The footman can't be
+compared in this run: the editor drew its metal black (0.28 lit, 0.84 unlit; software and gpu alike), as if without its
+environment map (an SD run the same day printed "Failed to load Environment Map for tileset L" in the view).
 
 **SD baked shadows per channel** (branch fix/lighting-cluster, 2026-11-29): the editor's classic ground keeps 0.54, 0.56,
 0.72 (red, green, blue) of its colour in a full war3map.shd cell (the 2026-11-27 measurement on `shadow-terrain.w3x`), where
