@@ -3426,6 +3426,13 @@ async function unitProperties(page, found) {
     .then(() => "accepted", (e) => e.message);
   if (!/objects\[1\]: hfoo has no gold/.test(wrong)) fail(`place_objects with a footman's gold: ${wrong}`);
   if (hash(join(k.root, "map", "war3mapUnits.doo.json")) !== placedBefore) fail("a refused place_objects changed war3mapUnits.doo");
+  // Refused with room checked: the knight it had found room for leaves no footprint behind (the next call finds the
+  // spot free, review 1.11.1).
+  const roomRefused = await k.tool("place_objects", { objects: [{ id: "hkni", x: -768, y: -768, player: 1 }, { id: "hfoo", x: -1024, y: -768, player: 1, properties: { gold: 5 } }] })
+    .then(() => "accepted", (e) => e.message);
+  if (!/objects\[1\]: hfoo has no gold/.test(roomRefused)) fail(`place_objects with a footman's gold, room checked: ${roomRefused}`);
+  const after = JSON.parse(await k.tool("place_objects", { objects: [{ id: "hkni", x: -768, y: -768, player: 1 }], dryRun: true }));
+  if (after?.wouldPlace !== 1 || after.skipped?.length) fail(`after a refused place_objects its knight's spot isn't free: ${lit(after)}`);
   const units = k.read("war3mapUnits.doo.json"), info = k.read("war3map.w3i.json"), regions = k.read("war3map.w3r.json");
   if (!Array.isArray(info.itemTables)) return fail(`a new map's war3map.w3i has no item tables: ${Object.keys(info).join(", ")}`);
   units.subversion = 11;

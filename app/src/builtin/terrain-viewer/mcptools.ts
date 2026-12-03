@@ -732,7 +732,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         waysWide,
       });
       const fill = async (f: PlacedFile | null) => {
-        const room = await handle.objects.occupancy();
+        // On a copy (see place_objects): a run that fails leaves the editor's map of what's taken as it was.
+        const room = (await handle.objects.occupancy()).scratch();
         await Promise.all((ids as string[]).map((id) => handle.objects.ready(id)));
         const types = (ids as string[]).map((id) => {
           const type = handle.objects.type(id);
@@ -1118,8 +1119,9 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         skipped.length = shifted.length = 0;
         builtOn.clear();
         warned.length = warnedCount = 0;
-        const shared = ignoreRoom === true ? null : await handle.objects.occupancy();
-        const room = place ? shared : shared?.scratch() ?? null;
+        // A real run marks a copy too: the editor's map is dropped once the edit lands, and one refused after some
+        // objects were marked (a property they can't have) must leave no footprints behind for the next call.
+        const room = ignoreRoom === true ? null : (await handle.objects.occupancy()).scratch();
         let placed = 0;
         for (const [i, o] of wanted.entries()) {
           call.progress(place ? "Placing objects" : "Looking for room", i, wanted.length);
@@ -1233,7 +1235,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const put: { id: string; x: number; y: number }[] = [];
       // With a null file nothing is placed: the same spots are found and counted (dryRun).
       const run = async (f: PlacedFile | null) => {
-        const room = f ? await handle.objects.occupancy() : (await handle.objects.occupancy()).scratch();
+        // On a copy (see place_objects): a run that fails leaves the editor's map of what's taken as it was.
+        const room = (await handle.objects.occupancy()).scratch();
         await Promise.all((ids as string[]).map((id) => handle.objects.ready(id)));
         const types = (ids as string[]).map((id) => {
           const type = handle.objects.type(id);
