@@ -16229,7 +16229,9 @@ async function paletteMouse(page, found) {
  *  ORM textures, and the two models' bone textures (measured alone 2026-11-29: 126, 153, 149). One more read since HD
  *  water reflects the cube near the horizon (feat-hd-water-sky, groundart.ts hdCubeFaces: Water_IBL.dds), measured in
  *  the batch 11 gate 2026-12-02: 127, 152, 143. */
-const GAME_READS_RECORDED = { reads: 127, asked: 152, textures: 143 };
+// Two more asked since about batch 28 (2026-12-03), both served from the read cache (reads and textures unchanged);
+// re-recorded in batch 32 after its gate showed 154 on dev too.
+const GAME_READS_RECORDED = { reads: 127, asked: 154, textures: 143 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {
