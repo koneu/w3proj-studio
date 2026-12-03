@@ -68,6 +68,8 @@ export interface MinimapInput {
   blightColor?: Rgb | null;
   /** The whole map, unplayable border included, instead of the playable area. */
   wholeMap?: boolean;
+  /** The doodads' dots as war3mapMap.blp has them (savedDotShare), not as Export Minimap draws them. */
+  savedDots?: boolean;
   /** Per pathing cell over the whole map (4 per tile, rows from the south), RGBA blended over the ground. */
   overlay?: { rgba: Uint8Array; width: number; height: number };
   /** Units and items, as squares in their owner's colour. */
@@ -131,6 +133,22 @@ export function dotReach(u: number, cells: number): [number, number] {
 export function sharpShare(b: number): number {
   return Math.min(1, Math.max(0, 0.5 + 3 * (b - 0.5)));
 }
+
+/** The dots of the minimap the World Editor saves (war3mapMap.blp) are rounder and, small, fainter than its Export
+ *  Minimap's (whose rule, sharpShare at the tile edges, stays the export's and the panel's): the export's dot picture
+ *  softened once more by the pixels around. A pixel's dot cover is the export's cover of the pixels around it, weighted
+ *  by a Gaussian of SAVED_DOT_SIGMA pixels cut at SAVED_DOT_REACH, through this curve (none up to 0.42, all from 0.55);
+ *  the same in pixels at 2, 4 and 8 pixels a tile. Fitted on the editor's SD saves (we-drive --save, branch
+ *  fix-foam-dots 2026-12-03; Studio's through its own JPEG) of minimap-dots, -zoom, -128 and -more, and of three real
+ *  maps for the forests (HillsbradCreek, TurtleRock, SnowareBay; a curve fitted on lone dots alone left their forests
+ *  thinner than the editor's). Mean dot windows of the four probe maps 2.4, 1.6, 4.7 and 18.4 grey levels off before,
+ *  1.6, 1.4, 1.5 and 2.1 after; a one-tile dot's centre (the palisade at 4 pixels a tile) 191 before, 157 after, the
+ *  editor's 158; the real maps' 16-pixel squares 1.63, 2.06, 2.51 off on average before, 1.52, 2.03, 2.34 after. */
+export function savedDotShare(around: number): number {
+  return Math.min(1, Math.max(0, (around - 0.42) / 0.13));
+}
+export const SAVED_DOT_SIGMA = 1.5;
+export const SAVED_DOT_REACH = 5;
 
 /** How big a preview icon is on a 256 pixel minimap. */
 export const ICON_SIZE = 16;
@@ -293,6 +311,64 @@ export function renderMinimap(input: MinimapInput): Uint8ClampedArray {
   /** [offset in tiles, weight] along one axis: `lo`/`hi`: whether the pixel is on the tile's edge at that side. */
   const axisTiles = (lo: boolean, hi: boolean): [number, number][] => (lo && hi ? [[0, 0.625], [-1, 0.1875], [1, 0.1875]] : lo ? [[0, 0.625], [-1, 0.375]] : hi ? [[0, 0.625], [1, 0.375]] : [[0, 1]]);
 
+  // war3mapMap.blp's dots (`savedDots`): the export's dot picture once more through the pixels around (savedDotShare).
+  const savedDots = !!input.savedDots && dotRgb.length > 0 && sharp;
+  /** Per drawn pixel: how much of it the export's rule gives the dots together (`pixelCover`), and the dot of its own
+   *  tile or else of the heaviest tile it mixes (`pixelDot`, -1 for none and outside the drawn area). */
+  const pixelDot = savedDots ? new Int32Array(N * N).fill(-1) : null;
+  const pixelCover = savedDots ? new Float32Array(N * N) : null;
+  if (pixelDot && pixelCover) {
+    for (let py = top; py < top + boxH; py++) {
+      for (let px = left; px < left + boxW; px++) {
+        const tx = tileOfX(px), ty = tileOfY(py);
+        const xs = axisTiles(px > left && tileOfX(px - 1) !== tx, px < left + boxW - 1 && tileOfX(px + 1) !== tx);
+        const ys = axisTiles(py < top + boxH - 1 && tileOfY(py + 1) !== ty, py > top && tileOfY(py - 1) !== ty);
+        let share = 0, heaviest = -1, weight = -1;
+        for (const [dj, wy] of ys) for (const [di, wx] of xs) {
+          const id = dotAt[clampY(ty + dj) * t.width + clampX(tx + di)];
+          if (id < 0) continue;
+          share += wx * wy;
+          if (wx * wy > weight) { weight = wx * wy; heaviest = id; }
+        }
+        pixelCover[py * N + px] = sharpShare(share);
+        pixelDot[py * N + px] = heaviest;
+      }
+    }
+  }
+  const R = SAVED_DOT_REACH, kernel: number[] = [];
+  let kernelSum = 0;
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+    const k = Math.exp(-(dx * dx + dy * dy) / (2 * SAVED_DOT_SIGMA * SAVED_DOT_SIGMA));
+    kernel.push(k);
+    kernelSum += k;
+  }
+  /** The saved picture's dot at a pixel: its colour id and how much of the pixel it covers (into `out`, by colour id). */
+  const savedDotShares = (px: number, py: number, out: number[]): number[] => {
+    const acc: number[] = [];
+    let all = 0;
+    for (let dy = -R, k = 0; dy <= R; dy++) {
+      const qy = py + dy;
+      for (let dx = -R; dx <= R; dx++, k++) {
+        const qx = px + dx;
+        if (qx < 0 || qy < 0 || qx >= N || qy >= N) continue;
+        const id = pixelDot![qy * N + qx];
+        if (id < 0) continue;
+        const w = kernel[k] * pixelCover![qy * N + qx];
+        acc[id] = (acc[id] ?? 0) + w;
+        all += w;
+      }
+    }
+    // Dots of several colours side by side (a forest of mixed trees) cover the ground as one, in the colour that has
+    // the most of it: mixing them (lighter where a few grey rocks stand in a dark forest) left SnowareBay's border
+    // forest with pale patches the editor's lacks.
+    const cover = savedDotShare(all / kernelSum);
+    if (cover <= 0) return out;
+    let most = -1, weight = -1;
+    acc.forEach((v, id) => { if (v > weight) { weight = v; most = id; } });
+    out[most] = cover;
+    return out;
+  };
+
   for (let py = 0; py < N; py++) {
     for (let px = 0; px < N; px++) {
       // Tiles from the playable area's bottom-left.
@@ -337,7 +413,8 @@ export function renderMinimap(input: MinimapInput): Uint8ClampedArray {
         // The dots over it, each colour by its share of the four tiles, as the ground's.
         let total = 0;
         const shares: number[] = [];
-        for (let n = 0; n < tileCount; n++) {
+        if (savedDots) savedDotShares(px, py, shares).forEach((s) => { total += s; });
+        else for (let n = 0; n < tileCount; n++) {
           const id = dotAt[tileList[n]];
           if (id < 0 || shares[id] !== undefined) continue;
           let share = 0;
