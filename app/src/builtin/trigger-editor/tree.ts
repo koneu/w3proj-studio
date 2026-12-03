@@ -34,10 +34,17 @@ export function collapsedOf(file: TriggerFile): Set<number> {
 export function applyExpanded(file: TriggerFile, collapsed: ReadonlySet<number>): void {
   if (!file.reforged) return;
   for (const it of file.items) {
-    if (!isCategory(it) || !("expanded" in it)) continue;
-    if (collapsed.has(it.id)) { if (it.expanded) it.expanded = 0; }
-    else if (!it.expanded) it.expanded = 1;
+    const v = expandedFor(it, collapsed);
+    if (v !== undefined && "expanded" in it) it.expanded = v;
   }
+}
+
+/** The `expanded` that applyExpanded gives the item in a Reforged file (as it is when nothing disagrees); undefined
+ *  for an item that has none. */
+export function expandedFor(it: Item, collapsed: ReadonlySet<number>): number | undefined {
+  if (!isCategory(it) || !("expanded" in it)) return undefined;
+  if (collapsed.has(it.id)) return it.expanded ? 0 : it.expanded;
+  return it.expanded ? it.expanded : 1;
 }
 
 /** The tree's structure, from the items' order: each item's folder (null: the map root) and each folder's contents

@@ -25328,11 +25328,13 @@ async function editorUndoStacks(page, found) {
     await trigSteps("redo", 1);
     if (await enabled() !== false) fail("Trigger Editor: a new change kept a redo step");
     await k.save();
-    // 201 steps from the saved one: all undoable (no limit), back to the saved step.
+    // 201 steps from the saved one: 199 kept (snapshots.ts TRIGGER_UNDO_LIMIT), so undoing all reaches the state after
+    // the second toggle: disabled as saved, but unsaved (the saved step is gone). No limit would reach the saved step,
+    // 200 the state after the first toggle (enabled).
     const toggled = await page.evaluate(`(async () => { for (let i = 0; i < 201; i++) { try { await w3.commands.execute("w3.triggers.toggleTriggerEnabled"); } catch (e) { return String(e); } } return null; })()`);
     if (toggled) return fail(`201 toggles: ${toggled} (control)`);
     await trigSteps("undo", 201);
-    if (await tdirty()) fail("Trigger Editor: 201 undos after 201 toggles didn't reach the saved step (a step limit?)");
+    if (await enabled() !== false || !(await tdirty())) fail(`Trigger Editor: 201 undos after 201 toggles gave enabled ${await enabled()}, unsaved ${await tdirty()} (199 steps kept: disabled and unsaved)`);
     await trigSteps("redo", 201);
     if (await enabled() !== true || !(await tdirty())) fail(`Trigger Editor: redoing 201 toggles gave enabled ${await enabled()}, unsaved ${await tdirty()}`);
     await k.save();

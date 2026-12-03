@@ -4,6 +4,7 @@
 // archive path. Changes apply at once: the files on disk move, and the list is
 // written right after (so the two never disagree).
 
+import { RowCache } from "./rowcache";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { IMPORTS_SERVICE, type ImportsService } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
@@ -1091,29 +1092,43 @@ class ImportView {
   }
 
   // ---- view -------------------------------------------------------------------------
+  /** Redraws from the files and list as they are now. */
   render() {
+    this.base = null;
+    this.draw();
+  }
+  /** What the list is drawn from, worked out once per render(): typing in the filter, sorting and the filter lists
+   *  redraw from it (draw()) instead of reading the whole project again. */
+  private base: { files: Map<string, FileInfo>; facts: RowFacts[]; lower: string[][]; allRows: ImportRow[]; unlisted: string[]; total: number } | null = null;
+  private getBase() {
+    if (this.base) return this.base;
     const files = this.files();
-    const q = this.query.trim().toLowerCase();
     const allRows = this.rows(files);
-    const sizeOfRow = (r: ImportRow) => rowEntries(r).reduce((n, e) => n + (this.fileOf(e, files)?.size ?? 0), 0);
-    const matching = allRows.filter((r) => !q || rowEntries(r).some((e) => e.path.toLowerCase().includes(q)) || r.path.toLowerCase().includes(q))
-      .map((row): RowFacts => ({ row, size: sizeOfRow(row) })).filter((f) => passes(f, this.filters));
-    const listedFacts = sortRows(matching, this.sort);
-    const listed = listedFacts.map((f) => f.row);
+    const facts = allRows.map((row): RowFacts => ({ row, size: rowEntries(row).reduce((n, e) => n + (this.fileOf(e, files)?.size ?? 0), 0) }));
+    const lower = allRows.map((r) => [r.path.toLowerCase(), ...rowEntries(r).map((e) => e.path.toLowerCase())]);
     // Files in the map folder that the list doesn't register (and that aren't the map's own); the Problems view warns
     // of each (the same rule: lib/imports.ts unlistedFiles).
-    const unlisted = unlistedFiles([...files.values()].map((f) => f.path), this.list.files, this.folder).map(archivePath)
-      .filter((p) => !q || p.toLowerCase().includes(q));
+    const unlisted = unlistedFiles([...files.values()].map((f) => f.path), this.list.files, this.folder).map(archivePath);
+    const total = this.list.files.reduce((n, e) => n + (this.fileOf(e, files)?.size ?? 0), 0);
+    return (this.base = { files, facts, lower, allRows, unlisted, total });
+  }
+  private draw() {
+    const { files, allRows, total } = this.getBase();
+    const q = this.query.trim().toLowerCase();
+    const base = this.base!;
+    const matching = base.facts.filter((_, i) => !q || base.lower[i].some((p) => p.includes(q))).filter((f) => passes(f, this.filters));
+    const listedFacts = sortRows(matching, this.sort);
+    const listed = listedFacts.map((f) => f.row);
+    const unlisted = base.unlisted.filter((p) => !q || p.toLowerCase().includes(q));
     this.shown = listed;
     const shownKeys = new Set(listed.map((r) => r.key));
     for (const k of this.selected) if (!shownKeys.has(k)) this.selected.delete(k);
-    const total = this.list.files.reduce((n, e) => n + (this.fileOf(e, files)?.size ?? 0), 0);
 
     const search = h("input.imp-search", { type: "search", placeholder: "Filter by path", value: this.query,
       oninput: () => {
         const caret = search.selectionStart ?? search.value.length;
         this.query = search.value;
-        this.render();
+        this.draw();
         // The redrawn box keeps the focus and the cursor where it was.
         const box = this.el.querySelector(".imp-search") as HTMLInputElement | null;
         box?.focus();
@@ -1137,31 +1152,11 @@ class ImportView {
         matching.length === allRows.length ? `${this.list.files.length} imported · ${formatBytes(total)}`
           : `${totals(listedFacts).entries} of ${this.list.files.length} imported · ${formatBytes(totals(listedFacts).size)} of ${formatBytes(total)}`));
 
-    const rows = listed.map((r) => {
-      const found = rowEntries(r).map((e) => this.fileOf(e, files));
-      const shown = shownEntry(r, this.mode());
-      const f = this.fileOf(shown, files);
-      const active = this.selected.has(r.key);
-      const size = found.reduce((n, x) => n + (x?.size ?? 0), 0);
-      return h(`tr.imp-row${active ? ".active" : ""}${found.some((x) => !x) ? ".missing" : ""}`, {
-        onclick: (ev: MouseEvent) => {
-          const next = clickSelection(listed.map((x) => x.key), this.selected, this.anchor, r.key, { ctrl: ev.ctrlKey || ev.metaKey, shift: ev.shiftKey });
-          this.selected = next.selected;
-          this.anchor = next.anchor;
-          this.render();
-        },
-        ondblclick: () => { if (f && f.size <= MAX_OPEN) this.openFile(shown.path, f.path); },
-        title: found.some((x) => !x) ? "Not in the project's map folder" : "",
-      }, h("td.imp-path", {}, r.classic ? this.shownPath(r.classic, found[0]) : r.path, ...this.badges(r)), h("td", {}, kindOf(r.path)),
-      h("td.imp-size", {}, found.every((x) => !x) ? "missing" : formatBytes(size)), h("td.muted", {}, rowEntries(r).map((e) => String(e.flags)).join(" / ")));
-    });
+    const rows = listed.map((r) => this.rowEl(r, files));
     const table = h("table.imp-table", {}, h("thead", {}, h("tr", {}, this.sortHeader("path", "Path in the map"), this.sortHeader("type", "Type"), this.sortHeader("size", "Size"), h("th", { title: "Import flags (war3map.imp)" }, "Flags"))),
       h("tbody", {}, ...rows));
 
-    const sel = listed.filter((r) => this.selected.has(r.key));
-    const detail = sel.length > 1 ? this.detailMany(sel, files)
-      : sel.length ? this.detail(sel[0], files)
-      : h("p.muted", {}, "Select a file to change its path, open, export or remove it. Ctrl and Shift select several.");
+    const detail = this.detailPane(files);
 
     const main = h("div.imp-main", {}, toolbar,
       listed.length ? table : h("p.muted", {}, q || Object.values(this.filters).some(Boolean) ? "No imported file matches." : "No imported files yet."),
@@ -1169,9 +1164,53 @@ class ImportView {
         h("p.muted", {}, "They are packed into the map, but the World Editor's Import Manager doesn't show them."),
         h("div.imp-unlisted", {}, ...unlisted.map((p) => h("div.imp-unlisted-row", {}, h("span.imp-path", {}, p),
           ...(this.editable ? [h("button", { onclick: () => this.register(p) }, "Add to list")] : []))))] : []));
+    this.rowCache.prune(shownKeys);
     this.el.replaceChildren(main, h("div.imp-detail", {}, detail));
     // The list's place as its tab last had it (viewState), put back once the rows are there.
     if (this.pendingScroll !== undefined) { this.stopScroll(); this.stopScroll = restoreScroll(main, this.pendingScroll); this.pendingScroll = undefined; }
+  }
+
+  /** The detail pane's content for the selection. */
+  private detailPane(files: Map<string, FileInfo>): HTMLElement {
+    const sel = this.shown.filter((r) => this.selected.has(r.key));
+    return sel.length > 1 ? this.detailMany(sel, files)
+      : sel.length ? this.detail(sel[0], files)
+      : h("p.muted", {}, "Select a file to change its path, open, export or remove it. Ctrl and Shift select several.");
+  }
+
+  /** The built <tr> per row key with what it was built from: a redraw reuses the ones whose row is unchanged (typing in
+   *  the filter or clicking a row must not rebuild 1,600 rows). */
+  private rowCache = new RowCache<HTMLElement>();
+  private rowEl(r: ImportRow, files: Map<string, FileInfo>): HTMLElement {
+    const found = rowEntries(r).map((e) => this.fileOf(e, files));
+    const shown = shownEntry(r, this.mode());
+    const f = this.fileOf(shown, files);
+    const sig = JSON.stringify([rowEntries(r).map((e) => [e.path, e.flags]), found.map((x) => x ? [x.path, x.size] : null), shown.path, this.mode(), this.folder]);
+    const tr = this.rowCache.get(r.key, sig, () => {
+      const size = found.reduce((n, x) => n + (x?.size ?? 0), 0);
+      const tr = h(`tr.imp-row${found.some((x) => !x) ? ".missing" : ""}`, {
+        onclick: (ev: MouseEvent) => {
+          const next = clickSelection(this.shown.map((x) => x.key), this.selected, this.anchor, r.key, { ctrl: ev.ctrlKey || ev.metaKey, shift: ev.shiftKey });
+          this.selected = next.selected;
+          this.anchor = next.anchor;
+          this.renderSelection();
+        },
+        ondblclick: () => { if (f && f.size <= MAX_OPEN) this.openFile(shown.path, f.path); },
+        title: found.some((x) => !x) ? "Not in the project's map folder" : "",
+      }, h("td.imp-path", {}, r.classic ? this.shownPath(r.classic, found[0]) : r.path, ...this.badges(r)), h("td", {}, kindOf(r.path)),
+      h("td.imp-size", {}, found.every((x) => !x) ? "missing" : formatBytes(size)), h("td.muted", {}, rowEntries(r).map((e) => String(e.flags)).join(" / ")));
+      return tr;
+    });
+    tr.classList.toggle("active", this.selected.has(r.key));
+    return tr;
+  }
+
+  /** A click changed only the selection: the rows' highlight and the detail pane, not the list. */
+  private renderSelection() {
+    for (const [k, tr] of this.rowCache.entries()) if (tr.classList.contains("active") !== this.selected.has(k)) tr.classList.toggle("active");
+    const pane = this.el.querySelector(".imp-detail");
+    if (!pane) return this.render();
+    pane.replaceChildren(this.detailPane(this.getBase().files));
   }
 
   /** The list's scroll position (the tab's viewState). */
@@ -1184,7 +1223,7 @@ class ImportView {
   private sortHeader(key: SortKey, label: string): HTMLElement {
     const on = this.sort?.key === key;
     return h("th.imp-sort", { title: "Sort by this column; click again to reverse", "aria-sort": on ? (this.sort!.dir === 1 ? "ascending" : "descending") : "none",
-      onclick: () => { this.sort = nextSort(this.sort, key); this.render(); } }, label, on ? (this.sort!.dir === 1 ? " ▲" : " ▼") : "");
+      onclick: () => { this.sort = nextSort(this.sort, key); this.draw(); } }, label, on ? (this.sort!.dir === 1 ? " ▲" : " ▼") : "");
   }
   /** One choice list per filter (view.ts FILTERS); the types are those the list holds. */
   private filterBoxes(rows: ImportRow[]): HTMLElement[] {
@@ -1192,7 +1231,7 @@ class ImportView {
       const options = f.id === "type" ? [f.options[0], ...typeOptions(rows).map((t) => ({ value: t, label: t }))] : f.options;
       const cur = this.filters[f.id] ?? "";
       const box = h(`select.imp-filter.imp-filter-${f.id}`, { title: `Filter by ${f.label.toLowerCase()}`,
-        onchange: () => { this.filters = { ...this.filters, [f.id]: box.value }; this.render(); } },
+        onchange: () => { this.filters = { ...this.filters, [f.id]: box.value }; this.draw(); } },
       ...options.map((o) => h("option", { value: o.value, title: (o as { title?: string }).title ?? "", selected: o.value === cur }, o.label))) as HTMLSelectElement;
       return box;
     });
