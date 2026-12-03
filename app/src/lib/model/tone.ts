@@ -174,16 +174,27 @@ const GROUND_FILL = GAME_SHADOW_FILL / GAME_LIGHT_FILL;
 
 /** The light on a model at a point of normal `n` that gets `lit` of the sun (`floor`: the light every surface gets, HD_MODEL): the fill share (`fill`, the game's own
  *  lighting: GAME_LIGHT_FILL) of the light on flat ground (normal straight up) on every surface, lit or in shadow, and
- *  the light model's own (sunLight without a fill) the rest, so a surface facing up keeps its light. The shaders'
+ *  the light model's own the rest (lit: ambient, floor and the sun's cosine; in full shadow what HD_MODEL_SHADE
+ *  keeps), so a surface facing up keeps its light. The shaders'
  *  `objectLight` does the same per channel. */
 export function objectLight(ambient: number, diffuse: number, n: readonly number[], l: readonly number[], wrap: number, fill: number, lit: number, floor = 0): number {
   const f = Math.min(1, Math.max(0, fill));
   const level = ambient + floor + diffuse * facing([0, 0, 1], l, wrap);
   const full = ambient + floor + diffuse * facing(n, l, wrap);
-  const shade = ambient * sunAmbient(0) + floor + diffuse * sunFacing(n, l, wrap, 0);
+  const shade = ambient * HD_MODEL_SHADE.ambient + diffuse * sunFacing(n, l, wrap, 0);
   const v = Math.min(1, Math.max(0, lit));
   return f * level + (1 - f) * (shade + (full - shade) * v);
 }
+
+/**
+ * What a model keeps in the sun's real shadow (objectLight): the ambient light times `ambient`, and none of the sun's
+ * floor (HD_MODEL.floor), which goes with the sun as its cosine part does. Measured (we-drive through the editor's own
+ * eye, branch fix-hd-cliff-tree-light, 2026-12-03, gpu, game view, `make-light-hd.mjs` close-ups at 450 on the trees):
+ * under a sun alone straight down the trunks under their crowns are black in the editor; under sun 1 and ambient 0.3
+ * they kept 0.27 of their unlit light, where Studio's floor and the ground's 1.87 times the ambient (SUN_SHADE) made
+ * them 1.2 (the trees' blue 3.7 times the editor's).
+ */
+export const HD_MODEL_SHADE = { ambient: 1 };
 
 /** facing() at a point that gets `lit` of the sun (1 lit, 0 in full shadow, between at the soft edge): no cosine in
  *  shadow, the shadow intensity's lift SUN_SHADE.lift times stronger. The shaders' `sunFacing` does the same. */
@@ -229,7 +240,7 @@ vec3 objectLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
   float f = clamp(uSunFill, 0.0, 1.0);
   vec3 level = ambient + uFloor + diffuse * facing(vec3(0.0, 0.0, 1.0), l);
   vec3 full = ambient + uFloor + diffuse * facing(n, l);
-  vec3 shade = ambient * sunAmbient(0.0) + uFloor + diffuse * sunFacing(n, l, 0.0);
+  vec3 shade = ambient * ${glsl(HD_MODEL_SHADE.ambient)} + diffuse * sunFacing(n, l, 0.0);
   return f * level + (1.0 - f) * mix(shade, full, clamp(lit, 0.0, 1.0));
 }
 vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
@@ -311,6 +322,23 @@ export function groundFloor(tone: Tone | undefined, light?: SceneLight | null): 
   return tone === 2 ? HD_GROUND.floor * Math.max(0, light?.shadow ?? 0) : 0;
 }
 
+/**
+ * The floor of the sun's light the HD view leaves on the models that are part of the ground (cliffs, special doodads:
+ * lit as the ground, sunLight) where they turn from the sun, as a share of the light's shadow intensity (the ground's
+ * is HD_GROUND.floor). Measured (we-drive through the editor's own eye, branch fix-hd-cliff-tree-light, 2026-12-03,
+ * shadow-terrain.w3x under Lordaeron's game light, shadow intensity 0.265, gpu, game view off, `--look
+ * 1536,-2688,2200,304,70,180`): the two-level cliff's east face, turned from the sun, is 35, 27, 8 in the editor where
+ * the shadow intensity's lift alone (shadeWrap) gave 15, 10, 2 and the ground's 0.45 gave 45, 33, 10 (linear light
+ * 4.5 times the lift's, where the editor's is 3.5 times: 0.26); the faces the sun lights (R 0 and 90, cosine 0.39 and
+ * 0.17) keep their light.
+ */
+export const HD_GROUND_MODEL_FLOOR = 0.26;
+
+/** groundFloor for the models lit as the ground (HD_GROUND_MODEL_FLOOR). */
+export function groundModelFloor(tone: Tone | undefined, light?: SceneLight | null): number {
+  return tone === 2 ? HD_GROUND_MODEL_FLOOR * Math.max(0, light?.shadow ?? 0) : 0;
+}
+
 /** The light on the ground at a point of (already groundNormal'd) normal `n` that gets `lit` of the sun: sunLight, and
  *  where the cosine to the sun is below `floor` (groundFloor), the diffuse light up to it where the sun reaches. The
  *  ground shader's `groundLight` does the same per channel. */
@@ -376,11 +404,20 @@ export function hdLight(l: SceneLight): SceneLight {
  * 0.3 to 0.97 under ambient alone. The ground's response stays hdLight's (the editor's ground and its models take
  * different light), and the shadow intensity's lift (shadeWrap) doesn't reach the models: with it, the game's own light
  * (Barrens, shadow intensity 0.27) made the models 18 % too bright, without 7 %.
+ *
+ * Measured again through the editor's own eye (branch fix-hd-cliff-tree-light, 2026-12-03, gpu, close-ups at 450 on
+ * the farm, the rocks and the trees, which now sit on the editor's pixels; the models' pixels from Studio's unlit
+ * pictures with and without them): ambient 1 alone came out 1.05 / 1.37 / 1.04 (editor over Studio, linear grey) with
+ * the gain 0.86 (the trees' 1.04 only through the lighter shade the ground's 1.87 times the ambient gave their trunks):
+ * 1.03. Beside a sun the ambient adds as it reads (`besideSun` times A, as the ground's: hdLight): the trunks under the
+ * crowns, which get the ambient alone, are 79, 57, 30 under sun 1 and ambient 0.3 where 1.03 * A^0.79 made them 91,
+ * 66, 38, and the three models' lit pixels were 3 to 10 % lighter than the editor's there but not under a sun alone.
  */
 export const HD_MODEL = {
   floor: { gain: 0.57, pow: 0.5 },
   slope: { gain: 0.71, pow: 0.42 },
-  ambient: { gain: 0.86, pow: 0.79 },
+  ambient: { gain: 1.03, pow: 0.79 },
+  besideSun: 1,
 };
 
 /** How much of a metal's colour the ambient light leaves out of an HD model: the ORM texture's metallic channel (blue)
@@ -393,10 +430,9 @@ export const HD_METAL_AMBIENT = 0.6;
 export function hdModelLight(l: SceneLight): SceneLight {
   const pow = (v: number, p: number) => Math.max(0, v) ** p;
   const k = (g: { gain: number; pow: number }, v: readonly number[]): [number, number, number] => [g.gain * pow(v[0], g.pow), g.gain * pow(v[1], g.pow), g.gain * pow(v[2], g.pow)];
-  return {
-    dir: l.dir,
-    diffuse: k(HD_MODEL.slope, l.diffuse), ambient: k(HD_MODEL.ambient, l.ambient), floor: k(HD_MODEL.floor, l.diffuse),
-  };
+  const sun = Math.max(...l.diffuse) > 0;
+  const ambient = sun ? k({ gain: HD_MODEL.besideSun, pow: 1 }, l.ambient) : k(HD_MODEL.ambient, l.ambient);
+  return { dir: l.dir, diffuse: k(HD_MODEL.slope, l.diffuse), ambient, floor: k(HD_MODEL.floor, l.diffuse) };
 }
 
 /**

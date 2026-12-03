@@ -13,7 +13,7 @@ import { ParticleInstance, ParticleRenderer } from "./particles";
 import { PopcornInstance } from "./popcorn/instance";
 import type { PopcornEffect } from "./popcorn/effect";
 import type { SceneLight } from "./dnclight";
-import { BAKED_SHADOW, BAKED_SHADOW_GLSL, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
+import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundModelFloor, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
 import { depthTexture, setSunShadow, SUN_FS, SUN_UNIT, type SunShadow } from "./sunshadow";
 import { fitCanvas } from "./canvassize";
 
@@ -554,6 +554,7 @@ uniform float uGroundLit; uniform sampler2D uGroundShadow; uniform highp vec4 uG
 out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
+${GROUND_LIGHT_FS}
 ${BAKED_SHADOW_GLSL}
 ${SUN_FS}
 ${REACHED_ALPHA_GLSL}
@@ -589,12 +590,13 @@ void main() {
   if (uHd > 0.5) c.rgb = mix(c.rgb, c.rgb * uTeam, texture(uOrm, vUV).a);
   c.rgb *= uColor.rgb;
   float lit = uUnshaded > 0.5 ? 1.0 : sunLit(vWorldPos, vNormal);
-  // What is part of the ground is lit as the ground is (sunLight): objectLight's fill would light a cliff's face that
-  // looks away from the sun half as bright as flat ground.
+  // What is part of the ground is lit as the ground is (groundLight, with its floor uGroundFloor: tone.ts
+  // HD_GROUND_MODEL_FLOOR): objectLight's fill would light a cliff's face that looks away from the sun half as bright as
+  // flat ground.
   // HD metals take less of the ambient light (HD_METAL_AMBIENT).
   vec3 amb = uAmbient;
   if (uHd > 0.5 && uTone > 1.5) { vec4 o = texture(uOrm, vUV); amb *= 1.0 - ${HD_METAL_AMBIENT.toFixed(3)} * o.b; }
-  vec3 light = uUnshaded > 0.5 ? vec3(1.0) : uGroundLit > 0.5 ? sunLight(uAmbient, uDiffuse, vNormal, uLightDir, lit) : objectLight(amb, uDiffuse, vNormal, uLightDir, lit);
+  vec3 light = uUnshaded > 0.5 ? vec3(1.0) : uGroundLit > 0.5 ? groundLight(uAmbient, uDiffuse, vNormal, uLightDir, lit) : objectLight(amb, uDiffuse, vNormal, uLightDir, lit);
   vec3 glow = uGlow > 0.5 ? texture(uEmissive, vUV).rgb * uColor.rgb : vec3(0.0);
   // The ground's baked shadow goes on the texture, before the light (tone.ts BAKED_SHADOW); an object's shadow image after it.
   float bakedShare = 0.0, stampLeft = 1.0;
@@ -769,7 +771,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundSlope", "uGroundFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the sun's map (5) and the ground's shadows (6). */
 const EDGE_UNIT = 7;
@@ -1572,6 +1574,10 @@ export class ModelGpu {
       gl.uniform3f(u.uAmbient, light.ambient[0], light.ambient[1], light.ambient[2]);
       const under = opts.groundShadow;
       gl.uniform1f(u.uGroundLit, under ? 1 : 0);
+      // The models lit as the ground keep a floor of the sun turned from it (tone.ts HD_GROUND_MODEL_FLOOR), not the
+      // ground's steeper slopes.
+      gl.uniform1f(u.uGroundSlope, 1);
+      gl.uniform1f(u.uGroundFloor, under ? groundModelFloor(opts.tone, light) : 0);
       gl.activeTexture(gl.TEXTURE0 + GROUND_SHADOW_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, under?.texture ?? sh.white);
       gl.uniform1i(u.uGroundShadow, GROUND_SHADOW_UNIT);

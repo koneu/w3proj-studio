@@ -871,6 +871,13 @@ export function castsSunShadow(b: Pick<ObjectBatch, "group" | "instances" | "tin
   return b.instances.length > 0 && !b.tint && !b.followGround && b.group !== "cliffs" && b.group !== "shoreline";
 }
 
+/** Whether a light has a sun to cast HD's real shadows: a lighting model with ambient light alone has none (the World
+ *  Editor's HD view shows no shadow under one: make-light-hd.mjs --sun 0 --amb 1, we-drive 2026-12-03, where Studio drew
+ *  the trees' shadows lighter than the lit ground, its shade's ambient). */
+export function hasSun(light: Pick<SceneLight, "diffuse"> | null): boolean {
+  return !!light && Math.max(...light.diffuse) > 0;
+}
+
 /** How high over a cliff level a cliff model's foot is lit as the ground (DrawOptions.cliffFoot). Both art sets'
  *  straight cliffs rise to 17 and then 31 units before the face: in the classic ones that is all grass, in Reforged's
  *  the rock already starts above 17 (compared with the World Editor, docs/testing/lighting-and-shadows.md). */
@@ -2543,7 +2550,8 @@ export class TerrainRenderer {
     this.frameCost.waterMs += performance.now() - waterStarted;
     // The classic view's objects' shadows (images and textures): in SD, and in HD only in place of real shadows that
     // couldn't be drawn (a GPU without the shadow map). HD without the map's lighting has none at all, as the editor.
-    const standIns = this.tone !== 2 || (!sun && !!terrainLight);
+    // A light without a sun casts nothing (hasSun), stand-ins neither.
+    const standIns = this.tone !== 2 || (!sun && !!terrainLight && hasSun(unitLight ?? terrainLight));
 
     gl.viewport(0, 0, w, h);
     // Past the end of the fog there's nothing to see, so the background is the fog too. The fog counts from
@@ -2963,7 +2971,7 @@ export class TerrainRenderer {
    * textured ground, and something to cast.
    */
   private sunFit(w: number, h: number, light: SceneLight | null) {
-    if (this.tone !== 2 || !this.showShadows || !light || this.groundLook !== "textured" || this.gl.isContextLost()) return null;
+    if (this.tone !== 2 || !this.showShadows || !light || !hasSun(light) || this.groundLook !== "textured" || this.gl.isContextLost()) return null;
     if (!this.batches.some((b) => this.casts(b))) return null;
     const eye = this.eye(), t = this.terrain;
     const [zMin, zMax] = (this.heightRange ??= this.groundRange());

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAKED_SHADOW, bakedShadow, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, groundFloor, groundLight, groundNormal, HD_GROUND, HD_MODEL, HD_EXPOSURE, HD_SATURATION, HD_CURVE_GLSL, hdLight, hdMarkerLight, hdModelLight, hdPixel, hdTone, hdUntone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
+import { BAKED_SHADOW, bakedShadow, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, groundFloor, groundLight, groundModelFloor, groundNormal, HD_GROUND, HD_MODEL, HD_EXPOSURE, HD_SATURATION, HD_CURVE_GLSL, hdLight, hdMarkerLight, hdModelLight, hdPixel, hdTone, hdUntone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
 import type { SceneLight } from "./dnclight";
 import { cornerNormal, type Corner, type Terrain } from "../terrain/w3e";
 
@@ -257,10 +257,55 @@ test("hdUntone: the value the curve takes to a picture's level, the least for wh
   assert.match(HD_CURVE_GLSL, new RegExp(`v / ${HD_EXPOSURE.toFixed(3)}`), "the shaders' curve has the exposure's floor");
 });
 
-test("HD models: a lit surface in the sun's shadow keeps the floor and the ambient", () => {
-  const l = sun(1, UP, 0.5);
+/** The sRGB colour (0..1) that hdPixel turns into `picture` (sRGB 0..255) under `light`. */
+function baseFor(picture: readonly number[], light: readonly number[]): number[] {
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const srgb = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+  let base = [0.5, 0.5, 0.5];
+  for (let i = 0; i < 200; i++) {
+    const got = hdPixel(base, light);
+    base = base.map((b, k) => Math.min(1, srgb((lin(b) * lin(picture[k] / 255)) / Math.max(1e-9, lin(got[k])))));
+  }
+  return base;
+}
+const linear = (v: number) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+
+test("HD models in the sun's shadow keep the ambient alone: the trees' trunks under their crowns (we-drive, fix-hd-cliff-tree-light)", () => {
+  // A trunk's side under the crown (normal sideways, in full shadow) and a surface facing up, lit.
+  const side = [1, 0, 0];
+  // Sun 1 straight down alone: the editor's trunks are black there.
+  near(modelFactor(sun(1, UP), side, 0), 0, 1e-9, "sun alone, in shadow");
+  assert.ok(modelFactor(sun(1, UP), side, 1) > 0.5, "control: the same side lit keeps the sun's floor");
+  // Sun 1 and ambient 0.3: the editor's trunk (the left tree, x 225..265, y 220..280 at 384,-512,450,304,70,90) is
+  // 78, 55, 29 lit and 145, 105, 62 with Lighting off: 0.27 of its unlit light (linear, red); Studio's floor and 1.87
+  // times the ambient made it 150, 108, 66 (1.1).
+  const l = sun(1, UP, 0.3);
+  const m = hdModelLight(l);
+  const base = baseFor([145, 105, 62], [1, 1, 1]);
+  const shaded = [0, 1, 2].map((k) => objectLight(m.ambient[k], m.diffuse[k], side, m.dir, 0, 0, 0, m.floor![k]));
+  const got = hdPixel(base, shaded).map((v) => v * 255);
+  near(linear(got[0]) / linear(145), linear(78) / linear(145), 0.06, "sun 1 and ambient 0.3, in shadow, red kept");
+  for (let k = 0; k < 3; k++) near(got[k], [78, 55, 29][k], 12, `sun 1 and ambient 0.3, in shadow, ${"rgb"[k]}`);
   assert.ok(modelFactor(l, UP, 0) < modelFactor(l, UP, 1), "shadow takes the sun's part");
-  assert.ok(modelFactor(l, UP, 0) >= hdModelLight(l).floor![1], "the floor stays");
+  near(modelFactor(sun(0, UP, 1), UP, 0), modelFactor(sun(0, UP, 1), UP, 1), 1e-9, "ambient alone: in shadow or not, the same");
+});
+
+test("HD cliffs: a face turned from the sun keeps a floor of the shadow intensity (shadow-terrain.w3x, we-drive, fix-hd-cliff-tree-light)", () => {
+  // Lordaeron's terrain light at 06:00 (as in the slopes' test below); the two-level cliff at `--look
+  // 1536,-2688,2200,304,70,R`, the face's mean sRGB (columns 300..400, rows 592..624 at R 180).
+  const h = hdLight({ dir: [-0.392, -0.169, 0.904], diffuse: [1.026, 1.026, 1.199], ambient: [-0.03, -0.03, -0.03], shadow: 0.265 });
+  const wrap = shadeWrap(2, h), floor = groundModelFloor(2, h);
+  const at = (n: number[], f: number) => [0, 1, 2].map((k) => groundLight(h.ambient[k], h.diffuse[k], n, h.dir, wrap, 0, 1, f));
+  // R 180, the east face (turned from the sun): Studio with the shadow intensity's lift alone 16.6, 10.9, 2.2; the
+  // editor 35.3, 26.0, 8.5.
+  const east = [1, 0, 0];
+  const base = baseFor([16.6, 10.9, 2.2], at(east, 0));
+  const got = hdPixel(base, at(east, floor)).map((v) => v * 255);
+  for (let k = 0; k < 3; k++) near(got[k], [35.3, 26.0, 8.5][k], 5, `the east face, ${"rgb"[k]}`);
+  // R 0 and 90 (the west and south faces, which the sun lights: cosine 0.39 and 0.17) keep their light.
+  for (const n of [[-1, 0, 0], [0, -1, 0]]) assert.deepEqual(at(n, floor), at(n, 0), `the face ${n}`);
+  assert.equal(groundModelFloor(1, h), 0, "SD: none");
+  assert.ok(floor < groundFloor(2, h), "less than the ground's");
 });
 
 test("classic ground under a full baked shadow cell: the editor's dirt and grass (shadow-terrain.w3x, we-drive SD)", () => {
