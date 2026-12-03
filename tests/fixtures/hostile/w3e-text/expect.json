@@ -1,0 +1,253 @@
+{
+ "note": "Written by app/scripts/hostile-corpus.mjs from app/src/lib/testhelpers/hostilecorpus.ts; the TypeScript and the Rust parsers are both held to it.",
+ "reader": {
+  "ts": "lib/terrain/w3etext.ts w3eFromText",
+  "rust": "w3proj::w3e::from_text"
+ },
+ "cases": {
+  "v11": {
+   "about": "the text of the w3e case v11",
+   "ok": true,
+   "out": "fnv1a64:8bcf3a91c899b02f:316"
+  },
+  "v12": {
+   "about": "the text of the w3e case v12",
+   "ok": true,
+   "out": "fnv1a64:b26f439c724c5fa1:346"
+  },
+  "trailer": {
+   "about": "the text of the w3e case trailer",
+   "ok": true,
+   "out": "fnv1a64:3ce94918d3f632b6:322"
+  },
+  "flat": {
+   "about": "the text of the w3e case flat",
+   "ok": true,
+   "out": "fnv1a64:d2cec23421b4f06f:308"
+  },
+  "empty": {
+   "about": "the text of the w3e case empty",
+   "ok": true,
+   "out": "573345210b0000004c01000000030000004c6472744c6772734c726f6b01000000434c646900000000000000000000a0c30000003f"
+  },
+  "column": {
+   "about": "the text of the w3e case column",
+   "ok": false
+  },
+  "row": {
+   "about": "the text of the w3e case row",
+   "ok": true,
+   "out": "573345210b0000004c01000000030000004c6472744c6772734c726f6b01000000434c646903000000000000000000a0c30000003f"
+  },
+  "crlf": {
+   "about": "CRLF line ends",
+   "ok": true,
+   "out": "fnv1a64:8bcf3a91c899b02f:316"
+  },
+  "cr-cr-lf": {
+   "about": "two CRs before each line end",
+   "ok": false
+  },
+  "comments": {
+   "about": "comments and blank lines",
+   "ok": true,
+   "out": "fnv1a64:8bcf3a91c899b02f:316"
+  },
+  "bom": {
+   "about": "a byte-order mark first",
+   "ok": false
+  },
+  "version-plus": {
+   "about": "W3E version +11",
+   "ok": false
+  },
+  "version-spaces": {
+   "about": "two spaces after version",
+   "ok": false
+  },
+  "version-12-texture": {
+   "about": "version 12 header on a version 11 text with textures above 15",
+   "ok": true,
+   "out": "fnv1a64:5bc43207949eac70:346"
+  },
+  "texture-high-v11": {
+   "about": "version 11 with textures above 15",
+   "ok": false
+  },
+  "custom-plus": {
+   "about": "custom-tilesets +1",
+   "ok": false
+  },
+  "custom-huge": {
+   "about": "custom-tilesets past 32 bits",
+   "ok": false
+  },
+  "corners-plus": {
+   "about": "corners +5 3",
+   "ok": false
+  },
+  "corners-three": {
+   "about": "corners 5 3 1",
+   "ok": false
+  },
+  "corners-huge": {
+   "about": "corners 99999 99999",
+   "ok": false
+  },
+  "offset-big": {
+   "about": "an offset past 64 bits",
+   "ok": true,
+   "out": "fnv1a64:ea42ccc69ba90efc:316"
+  },
+  "offset-round": {
+   "about": "an offset a float rounds",
+   "ok": true,
+   "out": "fnv1a64:49898af84ef8c096:316"
+  },
+  "offset-bits-plus": {
+   "about": "offset bits:+ff",
+   "ok": false
+  },
+  "offset-bits-long": {
+   "about": "offset bits with 9 digits",
+   "ok": false
+  },
+  "offset-fraction": {
+   "about": "offset 1.5",
+   "ok": false
+  },
+  "tileset-two": {
+   "about": "tileset LL",
+   "ok": false
+  },
+  "tileset-umlaut": {
+   "about": "tileset Ä",
+   "ok": true,
+   "out": "fnv1a64:e256d98608b5378d:316"
+  },
+  "id-umlaut-3": {
+   "about": "a tile id of 3 characters and 4 bytes",
+   "ok": false
+  },
+  "id-umlaut-4": {
+   "about": "a tile id of 4 characters and 5 bytes",
+   "ok": true,
+   "out": "fnv1a64:66314ddeed08ff75:316"
+  },
+  "id-hex": {
+   "about": "a tile id in hex",
+   "ok": true,
+   "out": "fnv1a64:ed8096f38394485a:316"
+  },
+  "id-hex-bad": {
+   "about": "a tile id in bad hex",
+   "ok": false
+  },
+  "id-short": {
+   "about": "a tile id of 3 characters",
+   "ok": false
+  },
+  "missing-key": {
+   "about": "no cliffs line",
+   "ok": false
+  },
+  "missing-section": {
+   "about": "no [layer]",
+   "ok": false
+  },
+  "section-twice": {
+   "about": "[flags] twice",
+   "ok": false
+  },
+  "section-unknown": {
+   "about": "an unknown section",
+   "ok": false
+  },
+  "section-unclosed": {
+   "about": "a section without ]",
+   "ok": false
+  },
+  "texture-bits-v11": {
+   "about": "[texture-bits] in version 11",
+   "ok": false
+  },
+  "row-long": {
+   "about": "a height row too long",
+   "ok": false
+  },
+  "row-short": {
+   "about": "a height row too short",
+   "ok": false
+  },
+  "rows-few": {
+   "about": "a grid row missing",
+   "ok": false
+  },
+  "run-zero": {
+   "about": "a run of 0",
+   "ok": false
+  },
+  "run-long": {
+   "about": "a run past the row",
+   "ok": false
+  },
+  "run-plus": {
+   "about": "a run of +5",
+   "ok": false
+  },
+  "value-plus": {
+   "about": "a height of +3",
+   "ok": true,
+   "out": "fnv1a64:16eaa34e389bc96f:316"
+  },
+  "value-high": {
+   "about": "a height past its range",
+   "ok": false
+  },
+  "value-digit-high": {
+   "about": "a layer digit past 15",
+   "ok": false
+  },
+  "all-two": {
+   "about": "all with two values",
+   "ok": false
+  },
+  "trailer-odd": {
+   "about": "an odd number of trailer digits",
+   "ok": false
+  },
+  "trailer-bad": {
+   "about": "trailer digits that aren't hex",
+   "ok": false
+  },
+  "trailer-spaced": {
+   "about": "trailer digits with spaces",
+   "ok": true,
+   "out": "fnv1a64:cd158f60fe40f2bf:320"
+  },
+  "v12-texture-bits": {
+   "about": "version 12, the text of v12 with a texture-bits row too long",
+   "ok": false
+  },
+  "empty-text": {
+   "about": "an empty file",
+   "ok": false
+  },
+  "flip-0": {
+   "about": "character 349 set to %",
+   "ok": false
+  },
+  "flip-1": {
+   "about": "character 243 set to q",
+   "ok": false
+  },
+  "flip-2": {
+   "about": "character 184 set to a",
+   "ok": false
+  },
+  "flip-3": {
+   "about": "character 269 set to N",
+   "ok": false
+  }
+ }
+}
