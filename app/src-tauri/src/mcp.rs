@@ -64,24 +64,25 @@ async fn relay<W: tokio::io::AsyncWrite + Unpin>(wait: &mut mpsc::UnboundedRecei
 async fn ask<W: tokio::io::AsyncWrite + Unpin>(app: &AppHandle, mcp: &Mcp, line: &str, out: &mut W) -> String {
     let request: Value = serde_json::from_str(line).unwrap_or(Value::Null);
     let limit = if request["method"] == "tools/call" { CALL_LIMIT } else { QUICK_LIMIT };
-    // The files an AI client names in a tool call (an import's source, an export's target, a new map's folder) come
-    // into what the page may reach on disk (scope.rs): the client is a program of this user on this computer.
-    if request["method"] == "tools/call" {
-        let mut named = Vec::new();
-        crate::scope::named_paths(&request["params"]["arguments"], &mut named);
-        let scope = tauri::Manager::state::<crate::scope::Scope>(app);
-        for p in named {
-            scope.allow_named(&p);
-        }
-    }
     let streams = request["w3progress"] == true;
     let key = mcp.0.next.fetch_add(1, Ordering::Relaxed);
+    // The paths an AI client names in a tool's path arguments (import_file's source, new_map's folder: scope::MCP_PATHS)
+    // come into what the page may reach on disk (scope.rs) until this call is answered: the client is a program of this
+    // user on this computer. A whole drive or the home folder as a new map's folder isn't let in.
+    let scope = tauri::Manager::state::<crate::scope::Scope>(app);
+    if request["method"] == "tools/call" {
+        let home = tauri::Manager::path(app).home_dir().ok();
+        for (path, kind) in crate::scope::declared_paths(&request) {
+            let _ = scope.grant_call(key, &path, kind, home.as_deref());
+        }
+    }
     let (said, mut wait) = mpsc::unbounded_channel();
     mcp.0.waiting.lock().unwrap().insert(key, said);
     let sent = app.emit("w3://mcp-request", json!({ "key": key, "message": line }));
     let until = tokio::time::Instant::now() + limit;
     let reply = if sent.is_ok() { relay(&mut wait, until, streams, out).await } else { None };
     mcp.0.waiting.lock().unwrap().remove(&key);
+    scope.end_call(key);
     reply.unwrap_or_else(|| {
         let error = json!({ "code": -32000, "message": "W3Proj Studio didn't answer in time." });
         json!({ "jsonrpc": "2.0", "id": request["id"], "error": error }).to_string()

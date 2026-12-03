@@ -1,7 +1,7 @@
 //! What the page may reach on disk through the file commands (`fs_*`, `codec_*`): the backend keeps it, not the page.
 //! A command names a path; it is done only when the path, resolved through any link, lies in a folder the backend let
 //! in (the projects opened, the app's settings folder, its temp folder, folders picked in a dialog) or is a file picked
-//! in a dialog or named by an AI client over MCP. A root the page sends along is checked the same way: it can't widen
+//! in a dialog or named by an AI client over MCP (for that call only). A root the page sends along is checked the same way: it can't widen
 //! what the page reaches. So a script that got into the page (a bad extension that wasn't trusted, a page bug) can't
 //! read or change the computer's other files through these commands.
 
@@ -19,14 +19,39 @@ struct Grants {
     folders: Vec<PathBuf>,
     /// Resolved files: only these.
     files: Vec<PathBuf>,
-    /// Resolved folders a new project may be made in (a new or empty folder anywhere below), without letting in what
-    /// is there: a new map's folder an AI client named.
-    places: Vec<PathBuf>,
     /// Resolved folders of opened projects' parents: a new or empty folder right in one may become a project (an AI
     /// client's new map without a folder goes next to the open project), unless its name starts with a dot.
     beside: Vec<PathBuf>,
     /// Installs of the game the page may read (scoped::check_install), as the page names them.
     installs: Vec<String>,
+    /// What MCP tool calls under way let in, by call (resolved): gone when the call is answered.
+    calls: Vec<(u64, Named, PathBuf)>,
+}
+
+/// What an MCP tool's path argument names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Named {
+    /// A file to read or write (import_file's source).
+    File,
+    /// A folder to make a new project in (new_map's folder).
+    Place,
+}
+
+/// The arguments of Studio's MCP tools that are paths on this computer (their extension.json says "full path"): only
+/// these are let in for a call. The test `every_full_path_argument_is_declared` keeps it in step with the manifests.
+pub const MCP_PATHS: &[(&str, &str, Named)] = &[("import_file", "source", Named::File), ("new_map", "folder", Named::Place)];
+
+/// The paths of an MCP tools/call's arguments that `MCP_PATHS` declares for its tool: full paths only.
+pub fn declared_paths(request: &serde_json::Value) -> Vec<(PathBuf, Named)> {
+    let Some(tool) = request["params"]["name"].as_str() else { return Vec::new() };
+    MCP_PATHS
+        .iter()
+        .filter(|(t, _, _)| *t == tool)
+        .filter_map(|(_, arg, kind)| {
+            let s = request["params"]["arguments"][*arg].as_str()?;
+            (s.len() < 4096 && Path::new(s).is_absolute()).then(|| (PathBuf::from(s), *kind))
+        })
+        .collect()
 }
 
 /// `path` as a write to it would land: the deepest part of it that is there resolved through links (and, on Windows,
@@ -72,25 +97,25 @@ impl Scope {
         }
     }
 
-    /// Lets in what an AI client named over MCP: a folder that is there as a folder, anything else as one file (and,
-    /// for a new map's folder that isn't there yet, a place a project may be made in).
-    pub fn allow_named(&self, path: &Path) {
-        if path.is_dir() {
-            self.allow_folder(path)
-        } else {
-            self.allow_file(path);
-            self.allow_place(path);
-        }
-    }
-
-    /// A folder a new project may be made in, below it; what is there isn't let in.
-    pub fn allow_place(&self, folder: &Path) {
-        if let Ok(real) = resolved(folder) {
-            let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            if !g.places.contains(&real) {
-                g.places.push(real);
+    /// Lets in, for the MCP tool call `call` only (`end_call` takes it back), a path an AI client named in an argument
+    /// the tool declares as a path (`MCP_PATHS`): one file, or a place a new project may be made in (what is there
+    /// isn't let in). A filesystem root or the home folder itself isn't let in as a place.
+    pub fn grant_call(&self, call: u64, path: &Path, kind: Named, home: Option<&Path>) -> CmdResult<()> {
+        let real = resolved(path)?;
+        if kind == Named::Place {
+            let home = home.and_then(|h| std::fs::canonicalize(h).ok());
+            if real.parent().is_none() || home.as_deref() == Some(real.as_path()) {
+                return Err(format!("{}: a whole drive or the home folder isn't given to a tool; name a folder in it", path.display()));
             }
         }
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.calls.push((call, kind, real));
+        Ok(())
+    }
+
+    /// The end of MCP tool call `call`: what it let in goes.
+    pub fn end_call(&self, call: u64) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).calls.retain(|(c, _, _)| *c != call);
     }
 
     /// A project opened at `root`: a new project may also be made right next to it (`may_make_project`).
@@ -119,7 +144,7 @@ impl Scope {
     pub fn allows(&self, path: &Path) -> bool {
         let Ok(real) = resolved(path) else { return false };
         let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.folders.iter().any(|f| real.starts_with(f)) || g.files.contains(&real)
+        g.folders.iter().any(|f| real.starts_with(f)) || g.files.contains(&real) || g.calls.iter().any(|(_, k, p)| *k == Named::File && *p == real)
     }
 
     /// Ok when the page may read or write `path`; else an error that says why.
@@ -150,7 +175,7 @@ impl Scope {
             return Err(refused());
         }
         let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let below_place = g.places.iter().any(|f| real.starts_with(f) && real != *f);
+        let below_place = g.calls.iter().any(|(_, k, f)| *k == Named::Place && real.starts_with(f) && real != *f);
         let dotted = real.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
         let next_to_project = !dotted && real.parent().is_some_and(|parent| g.beside.iter().any(|b| b == parent));
         if below_place || next_to_project {
@@ -168,18 +193,6 @@ pub fn extra_folders(value: Option<std::ffi::OsString>, honoured: bool) -> Vec<P
     match value {
         Some(v) if honoured && !v.is_empty() => std::env::split_paths(&v).filter(|p| p.is_absolute()).collect(),
         _ => Vec::new(),
-    }
-}
-
-/// The full paths among the arguments of an MCP tool call (any depth): what an AI client asks Studio to read or write
-/// on the computer (an import's source, an export's target, a new map's folder). The client runs on this computer as
-/// the user and reaches these files itself; the page gets them for this call's sake.
-pub fn named_paths(args: &serde_json::Value, out: &mut Vec<PathBuf>) {
-    match args {
-        serde_json::Value::String(s) if s.len() < 4096 && Path::new(s).is_absolute() => out.push(PathBuf::from(s)),
-        serde_json::Value::Array(items) => items.iter().take(10_000).for_each(|v| named_paths(v, out)),
-        serde_json::Value::Object(map) => map.values().take(10_000).for_each(|v| named_paths(v, out)),
-        _ => {}
     }
 }
 
@@ -260,7 +273,7 @@ mod tests {
         assert!(scope.may_make_project(&s(dir.join("other"))).is_ok());
         assert!(scope.may_make_project(&s(dir.join("other/new/deeper"))).is_ok());
         // A place an AI client named: a new or empty folder below it, not one with files.
-        scope.allow_place(&dir.join("named"));
+        scope.grant_call(1, &dir.join("named"), Named::Place, None).unwrap();
         assert!(scope.may_make_project(&s(dir.join("named/map"))).is_ok());
         std::fs::create_dir_all(dir.join("named/full")).unwrap();
         std::fs::write(dir.join("named/full/x"), b"x").unwrap();
@@ -291,11 +304,67 @@ mod tests {
     }
 
     #[test]
-    fn full_paths_named_in_a_tool_call_are_found_at_any_depth() {
+    fn only_the_path_arguments_a_tool_declares_are_taken() {
         let abs = if cfg!(windows) { r"C:\maps\a.w3x" } else { "/maps/a.w3x" };
-        let args = serde_json::json!({ "from": abs, "path": "war3mapImported\\a.blp", "list": [{ "to": abs }], "n": 3 });
-        let mut out = Vec::new();
-        named_paths(&args, &mut out);
-        assert_eq!(out, vec![PathBuf::from(abs), PathBuf::from(abs)]);
+        let call = |name: &str, args: serde_json::Value| serde_json::json!({ "method": "tools/call", "params": { "name": name, "arguments": args } });
+        // import_file's source; not its map path, not a full path in another argument or nested.
+        let got = declared_paths(&call("import_file", serde_json::json!({ "source": abs, "path": "war3mapImported\\a.blp", "list": [{ "to": abs }] })));
+        assert_eq!(got, vec![(PathBuf::from(abs), Named::File)]);
+        assert!(declared_paths(&call("edit_text_file", serde_json::json!({ "path": abs }))).is_empty(), "a tool without path arguments");
+        assert!(declared_paths(&call("import_file", serde_json::json!({ "source": "relative.blp" }))).is_empty());
+    }
+
+    #[test]
+    fn a_tool_calls_grant_lasts_for_the_call_only() {
+        let dir = folder("call");
+        let scope = Scope::default();
+        let file = dir.join("other/secret.txt");
+        scope.grant_call(7, &file, Named::File, None).unwrap();
+        assert!(scope.check(&s(file.clone())).is_ok());
+        assert!(scope.check(&s(dir.join("other/else.txt"))).is_err(), "a file, not its folder");
+        // A place: a new project may be made below it, but what is there isn't let in.
+        scope.grant_call(7, &dir.join("other"), Named::Place, None).unwrap();
+        assert!(scope.may_make_project(&s(dir.join("other/new map"))).is_ok());
+        assert!(scope.check(&s(dir.join("other/else.txt"))).is_err());
+        scope.end_call(8);
+        assert!(scope.check(&s(file.clone())).is_ok(), "another call's end");
+        scope.end_call(7);
+        assert!(scope.check(&s(file)).is_err(), "gone after the call");
+        assert!(scope.may_make_project(&s(dir.join("other/new map"))).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_whole_drive_or_the_home_folder_isnt_a_place() {
+        let dir = folder("home");
+        let scope = Scope::default();
+        let root: PathBuf = dir.ancestors().last().unwrap().to_path_buf();
+        assert!(scope.grant_call(1, &root, Named::Place, None).is_err());
+        assert!(scope.grant_call(1, &dir.join("project"), Named::Place, Some(&dir.join("project"))).is_err());
+        assert!(scope.grant_call(1, &dir.join("project/map"), Named::Place, Some(&dir.join("project"))).is_ok(), "a folder in it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every argument of a built-in MCP tool whose description says "full path" is in MCP_PATHS: an argument missing
+    /// there would leave its tool unable to reach the file the client named.
+    #[test]
+    fn every_full_path_argument_is_declared() {
+        let builtin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/builtin");
+        let mut found = Vec::new();
+        for ext in std::fs::read_dir(&builtin).unwrap().flatten() {
+            let Ok(text) = std::fs::read_to_string(ext.path().join("extension.json")) else { continue };
+            let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for tool in manifest["contributes"]["mcpTools"].as_array().into_iter().flatten() {
+                for (arg, schema) in tool["inputSchema"]["properties"].as_object().into_iter().flatten() {
+                    if schema["description"].as_str().is_some_and(|d| d.to_lowercase().contains("full path")) {
+                        found.push((tool["name"].as_str().unwrap().to_string(), arg.clone()));
+                    }
+                }
+            }
+        }
+        assert!(found.len() >= 2, "the manifests weren't read: {found:?}");
+        for (tool, arg) in &found {
+            assert!(MCP_PATHS.iter().any(|(t, a, _)| t == tool && a == arg), "{tool}'s {arg} is a full path: add it to MCP_PATHS");
+        }
     }
 }
