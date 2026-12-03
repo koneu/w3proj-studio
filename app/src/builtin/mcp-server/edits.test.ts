@@ -120,6 +120,22 @@ test("a checkpoint comes before the first edit only; if it fails the edit still 
   assert.equal(log.list().length, 1);
 });
 
+test("another project while an edit is under way: the edit stays out of the new project's log and checkpoint", async () => {
+  const { log, state } = setup({ "map/a": "1" });
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const first = log.edit("Project A", async () => { await held; return [{ path: "map/a", text: "2" }]; });
+  await new Promise((r) => setTimeout(r, 0));
+  const reset = log.reset();
+  release();
+  await first;
+  await reset;
+  assert.deepEqual(log.list(), [], "project A's edit isn't undoable in project B");
+  assert.deepEqual(log.history(), []);
+  await log.edit("Project B", put("map/a", "3"));
+  assert.equal(state.checkpoints, 2, "project B's first edit gets its own checkpoint");
+});
+
 test("an edit changing nothing leaves no trace", async () => {
   const { log, state } = setup({ "map/a": "same" });
   assert.equal(await log.edit("Nothing", put("map/a", "same")), false);
@@ -251,7 +267,7 @@ test("what was done stays listed after an undo, marked", async () => {
   await log.undo();
   assert.deepEqual(log.history(), [{ title: "Forest", undone: true }, { title: "One", undone: false }].map((e) => ({ id: e.title === "One" ? 1 : 2, ...e })));
   assert.equal(log.list().length, 1);
-  log.reset();
+  await log.reset();
   assert.equal(log.history().length, 0);
 });
 
