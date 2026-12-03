@@ -2,6 +2,7 @@
 // open again in place (EditorContribution.graphicsMode). The terrain editor follows by itself.
 
 import type { Disposable } from "../extensions/api";
+import { baseName } from "../lib/paths";
 
 export interface GraphicsModeHost {
   get(): string | undefined;
@@ -27,7 +28,7 @@ export function followGraphicsMode(host: GraphicsModeHost): Disposable {
     mode = now;
     void host.follow().then(async (kept) => {
       if (!kept.length) return;
-      const names = kept.map((p) => p.split(/[/:]/).pop()).join(", ");
+      const names = kept.map((p) => baseName(p)).join(", ");
       const one = kept.length === 1;
       const pick = await host.ask(`${names} ${one ? "has" : "have"} unsaved changes, so ${one ? "it still shows" : "they still show"} the graphics mode `
         + `${one ? "it was" : "they were"} opened in. Save to see the new one.`, SAVE_AND_REOPEN);

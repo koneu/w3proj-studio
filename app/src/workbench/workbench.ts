@@ -35,7 +35,7 @@ import { QuickInput } from "./quickinput";
 import { StatusBar } from "./statusbar";
 import { ViewService } from "./views";
 import { PROJECT_SETTINGS, SettingsService, WorkspaceService } from "./workspace";
-import { isFullPath, joinPath, separatorOf } from "../lib/paths";
+import { baseName, isFullPath, joinPath, separatorOf } from "../lib/paths";
 import { BACKUP_FOLDER } from "../lib/hotexit";
 import { settleRounds } from "../lib/settle";
 
@@ -406,7 +406,7 @@ export class Workbench {
   private async offerUnsaved(root: string) {
     const found = await this.editors.leftBackups();
     if (!found.length || this.workspace.project()?.root !== root) return;
-    const names = found.map((b) => virtualTab(b.backup.path, this.workspace.files())?.label ?? b.backup.path.split(/[/:]/).pop()!);
+    const names = found.map((b) => virtualTab(b.backup.path, this.workspace.files())?.label ?? baseName(b.backup.path));
     const when = new Date(Math.max(...found.map((b) => b.backup.time))).toLocaleString();
     const answer = await this.notifications.show("warning", `Studio didn't close properly: restore the unsaved changes of ${names.join(", ")} (last kept ${when})?`, ["Restore", "Discard"]);
     if (this.workspace.project()?.root !== root) return;
@@ -735,7 +735,7 @@ export class Workbench {
       const path = this.editors.activePath();
       if (!path || path.startsWith("w3:")) throw new Error("Open a file first.");
       // "*.w3u.json" for "map/war3map.w3u.json": everything from the first dot of the name.
-      const name = path.split(/[/:]/).pop()!;
+      const name = baseName(path);
       const glob = name.includes(".") ? `*${name.slice(name.indexOf("."))}` : name;
       const options = [...this.editors.candidates(path)];
       for (const id of ["w3.textEditor", "w3.hexViewer"]) {

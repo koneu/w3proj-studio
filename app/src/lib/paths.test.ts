@@ -1,6 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gameProgram, isAbsolutePath, isFullPath, joinPath } from "./paths";
+import { baseName, gameProgram, isAbsolutePath, isFullPath, joinPath } from "./paths";
+
+test("baseName: the file name of a project path, a game path and a full path on either system", () => {
+  assert.equal(baseName("map/war3map.w3u.json"), "war3map.w3u.json");
+  assert.equal(baseName("game:War3.w3mod:units/human/footman.mdx"), "footman.mdx");
+  // The user settings on Windows: its tab is "settings.json", not the whole path.
+  assert.equal(baseName("C:\\Users\\Tester\\AppData\\Roaming\\dev.w3proj.studio\\settings.json"), "settings.json");
+  assert.equal(baseName("\\\\server\\share\\maps\\a.wai"), "a.wai");
+  assert.equal(baseName("/home/tester/.config/dev.w3proj.studio/settings.json"), "settings.json");
+  // On Linux a backslash is part of a file name.
+  assert.equal(baseName("map/odd\\name.txt"), "odd\\name.txt");
+});
 
 test("gameProgram: the path set for it wins; else the program in the game's folder", () => {
   assert.equal(gameProgram(undefined, "C:\\Program Files (x86)\\Warcraft III", "World Editor.exe"), "C:\\Program Files (x86)\\Warcraft III\\_retail_\\x86_64\\World Editor.exe");

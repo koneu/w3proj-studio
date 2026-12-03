@@ -4,7 +4,7 @@ import { closeInOrder, tabsToClose, type CloseMode } from "./tabclose";
 import { graphicsModeReopens, keptView } from "./tabmemory";
 import type { Stamp } from "./workspace";
 import { backupName, backupText, readBackups, type Backup, type BackupStore } from "../lib/hotexit";
-import { joinPath } from "../lib/paths";
+import { baseName, joinPath } from "../lib/paths";
 import { PendingWork } from "../lib/settle";
 
 /** A change of several files that Undo takes back while it is the newest action (EditorService.offerUndo). */
@@ -412,7 +412,7 @@ export class EditorService {
     const named = this.io.tab?.(path);
     const title = named?.label ?? (path.startsWith("w3:")
       ? (about ? `${about.split("/").pop()} (${editorTitle})` : editorTitle)
-      : path.split(/[/:]/).pop()!);
+      : baseName(path));
     const tab: Tab = { path, providerId: id, el, dirty: false, writing: 0, edits: 0, backedUp: 0, tabEl: h("div.tab", { title: named?.tooltip ?? path }) };
     const closeBtn = h("span.tab-close", { onclick: (e: MouseEvent) => { e.stopPropagation(); this.close(tab); } }, "×");
     tab.tabEl.append(h("span.tab-label", {}, title), closeBtn);
@@ -664,7 +664,7 @@ export class EditorService {
     const now = await this.stampOf(t.path);
     if (!this.tabs.includes(t) || t.instance !== instance) return false;
     if (now === undefined || sameStamp(now, t.stamp)) return true;
-    const name = t.path.split(/[/:]/).pop();
+    const name = baseName(t.path);
     const r = await this.confirm(`${name} changed on disk since this editor read it${now ? "" : " (it was deleted)"}. Saving writes over that change with what the editor has.`, "Overwrite", "Cancel");
     return r === "Overwrite";
   }
@@ -936,7 +936,7 @@ export class EditorService {
     if (!(await this.mayDropDrafts([...this.tabs]))) return false;
     const dirty = this.tabs.filter((t) => this.unsaved(t));
     if (dirty.length) {
-      const names = dirty.map((t) => t.path.split(/[/:]/).pop()).join(", ");
+      const names = dirty.map((t) => baseName(t.path)).join(", ");
       const r = await this.confirm(`Unsaved changes in ${dirty.length === 1 ? names : `${dirty.length} files (${names})`}. Save before closing?`,
         "Save All", "Don't Save", "Cancel");
       if (r === "Save All") {
