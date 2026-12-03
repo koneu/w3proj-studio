@@ -247,3 +247,19 @@ test("a stamp turns by the editor's single precision quarter, also above 2 pi (w
   const old = (deg: number) => (((Math.round(Math.fround((deg * Math.PI) / 180) / (Math.PI / 2)) + 1) % 4) + 4) % 4 % 2 ? "y" : "x";
   assert.equal(old(405), "x");
 });
+
+test("only some cells asked for (each tile's facts are worked out once): those cells come out as in the whole map", () => {
+  // A cliff, a ramp, deep water over part of it and a shore: each tile kind once.
+  const t = ground();
+  corner(t, 3, 3).layer = 3; corner(t, 4, 3).layer = 3; corner(t, 3, 4).layer = 3; corner(t, 4, 4).layer = 3;
+  for (let y = 0; y <= 1; y++) for (let x = 0; x <= 2; x++) { corner(t, x, y).ramp = true; if (x === 2) corner(t, x, y).layer = 3; }
+  for (const [x, y] of [[0, 2], [1, 2], [0, 3], [1, 3], [0, 4], [1, 4]]) { corner(t, x, y).hasWater = true; corner(t, x, y).water = 120; }
+  corner(t, 2, 3).hasWater = true; corner(t, 2, 3).water = 30;
+  const input = { terrain: t, margins: [0, 0, 0, 0] as [number, number, number, number], tileRules: new Map() };
+  const whole = generatePathing(input).subarray(16);
+  assert.ok(new Set(whole).size >= 4, "the map has several kinds of cell");
+  // Every third cell: a tile's first cell asked for is any of its 16.
+  const only = new Uint8Array(whole.length).map((_, i) => (i % 3 === 1 ? 1 : 0));
+  const some = generatePathing({ ...input, only }).subarray(16);
+  for (let i = 0; i < whole.length; i++) assert.equal(some[i], only[i] ? whole[i] : 0, `cell ${i}`);
+});

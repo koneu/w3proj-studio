@@ -17,7 +17,7 @@ import { gameLuaApi } from "../../lib/lua/env";
 import { ident } from "../../lib/script/names";
 import { readScriptFile } from "../../lib/script/guard";
 import { TRIGGERS_ROOT, type ProjectTriggers } from "../../lib/triggers/project";
-import { lintTexts, placeScriptDiagnostics, type TextDiagnostic, type TriggerText } from "../../lib/triggers/textcheck";
+import { lintTexts, placeScriptDiagnostics, textPositions, type TextDiagnostic, type TriggerText } from "../../lib/triggers/textcheck";
 import { mapScriptJassEnv } from "../../lib/jass/env";
 import { parseMdx, renameTextures } from "../../lib/model/mdx";
 import { loadKind } from "../../lib/objects/metadata";
@@ -152,9 +152,10 @@ export function builtinChecks(w3: W3Api, scope: () => RunScope = () => new RunSc
           const { kept, moved } = placeScriptDiagnostics(script, texts, language, diags, perFile);
           const files = [...perFile, ...moved].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line).map(fileProblem);
           // The text editor counts a line break as one character, also in CRLF files.
+          const at = textPositions(script);
           return [...files, ...kept.map((d): Problem => ({
-            severity: d.severity, message: d.message, location: `${path.slice(4)}:${script.slice(0, d.from).split("\n").length}`,
-            reveal: { command: "w3.text.revealAt", args: [path, script.slice(0, d.from).replace(/\r\n/g, "\n").length] },
+            severity: d.severity, message: d.message, location: `${path.slice(4)}:${at.line(d.from)}`,
+            reveal: { command: "w3.text.revealAt", args: [path, at.editorOffset(d.from)] },
           }))];
         };
         if (language === "lua") {

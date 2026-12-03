@@ -46,6 +46,8 @@ impl Default for WriteOptions {
 #[derive(Default)]
 pub struct ArchiveBuilder {
     files: Vec<(String, Vec<u8>)>,
+    /// Each file's place in `files`, by its name in upper case.
+    index: std::collections::HashMap<String, usize>,
     pub options: WriteOptions,
 }
 
@@ -53,16 +55,23 @@ impl ArchiveBuilder {
     pub fn new(options: WriteOptions) -> Self {
         ArchiveBuilder {
             files: Vec::new(),
+            index: Default::default(),
             options,
         }
     }
 
-    /// Adds a file. Names use `\` separators; `/` is normalised.
+    /// Adds a file. Names use `\` separators; `/` is normalised. A file of the same name (any case) is
+    /// replaced: its name and bytes become the new ones (the archive's order comes from the names alone).
     pub fn add(&mut self, name: &str, data: Vec<u8>) {
         let name = name.replace('/', "\\");
         let key = name.to_ascii_uppercase();
-        self.files.retain(|(n, _)| n.to_ascii_uppercase() != key);
-        self.files.push((name, data));
+        match self.index.get(&key) {
+            Some(&i) => self.files[i] = (name, data),
+            None => {
+                self.index.insert(key, self.files.len());
+                self.files.push((name, data));
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -215,6 +224,28 @@ fn encode_file(data: &[u8], sector: usize, compress: bool) -> Result<(Vec<u8>, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name added again (any case, either separator) replaces the file: one entry, the last name and bytes, and
+    /// the same archive as one built with the last add alone.
+    #[test]
+    fn a_file_added_again_replaces_the_first() {
+        let mut b = ArchiveBuilder::new(WriteOptions::default());
+        b.add("war3map.j", vec![1; 10]);
+        b.add("dir/a.mdx", vec![2; 10]);
+        b.add("z.txt", vec![3; 10]);
+        b.add("WAR3MAP.J", vec![4; 10]);
+        b.add("DIR\\A.mdx", vec![5; 10]);
+        assert_eq!(b.len(), 3);
+        let twice = b.write(&[]).unwrap();
+        let mut once = ArchiveBuilder::new(WriteOptions::default());
+        once.add("z.txt", vec![3; 10]);
+        once.add("DIR\\A.mdx", vec![5; 10]);
+        once.add("WAR3MAP.J", vec![4; 10]);
+        assert_eq!(twice, once.write(&[]).unwrap());
+        let back = crate::Archive::from_bytes(twice).unwrap();
+        assert_eq!(back.read("war3map.j").unwrap(), vec![4; 10]);
+        assert_eq!(back.read("dir\\a.mdx").unwrap(), vec![5; 10]);
+    }
 
     /// An archive past what 32-bit offsets hold is refused, not wrapped into one that points at the wrong bytes. Four
     /// GiB is too much for a test, so the limit is lowered: the same code with the real limit is `write`. The control:
