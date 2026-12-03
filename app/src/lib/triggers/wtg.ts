@@ -311,12 +311,14 @@ export interface CustomTextFile {
   texts: (string | null)[];
 }
 
-/** Length-prefixed text; the stored length counts the terminating zero. */
+/** Length-prefixed text; the stored length counts the terminating zero, which must be there (zero bytes before it
+ *  belong to the text). */
 function readText(r: Reader): string | null {
   const n = r.u32();
   if (!n) return null;
   const b = r.bytes(n);
-  return decodeLossless(b[n - 1] === 0 ? b.subarray(0, n - 1) : b);
+  if (b[n - 1] !== 0) throw new Error(`a text without its terminating zero, ending at ${r.o}`);
+  return decodeLossless(b.subarray(0, n - 1));
 }
 function writeText(w: Writer, s: string | null) {
   if (s === null) { w.u32(0); return; }
@@ -324,7 +326,8 @@ function writeText(w: Writer, s: string | null) {
   w.u32(b.length + 1).bytes(b).bytes(new Uint8Array(1));
 }
 
-/** `triggers`: how many GUI triggers the wtg has (Reforged files store no count). */
+/** `triggers`: how many GUI triggers the wtg has (Reforged files store no count; a classic file's count has to be the
+ *  same). Refuses what crates/w3proj/src/wct.rs and the backend's trigger read refuse. */
 export function parseWct(buf: Uint8Array, triggers: number): CustomTextFile {
   const r = new Reader(buf);
   const first = r.u32();
@@ -335,8 +338,11 @@ export function parseWct(buf: Uint8Array, triggers: number): CustomTextFile {
     return { reforged: true, version, comment, header, texts };
   }
   const version = first;
+  if (version > 1) throw new Error(`unknown custom script version ${version}`);
   const comment = version >= 1 ? r.str() : "", header = version >= 1 ? readText(r) : null;
   const texts = Array.from({ length: r.u32() }, () => readText(r));
+  if (!r.done) throw new Error(`${buf.length - r.o} bytes after the custom script`);
+  if (texts.length !== triggers) throw new Error(`${texts.length} custom texts for ${triggers} triggers`);
   return { reforged: false, version, comment, header, texts };
 }
 

@@ -48,32 +48,28 @@
    "params": {
     "triggers": 1
    },
-   "ok": true,
-   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"x\",\"y\"],\"version\":1}"
+   "ok": false
   },
   "classic-more-triggers": {
    "about": "classic, 2 texts for 3 triggers",
    "params": {
     "triggers": 3
    },
-   "ok": true,
-   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"x\",\"y\"],\"version\":1}"
+   "ok": false
   },
   "version-2": {
    "about": "classic version 2",
    "params": {
     "triggers": 2
    },
-   "ok": true,
-   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"x\",\"y\"],\"version\":2}"
+   "ok": false
   },
   "classic-trailing": {
    "about": "classic with a byte after the texts",
    "params": {
     "triggers": 2
    },
-   "ok": true,
-   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"x\",\"y\"],\"version\":1}"
+   "ok": false
   },
   "reforged-trailing": {
    "about": "Reforged with a byte after the texts",
@@ -87,8 +83,7 @@
    "params": {
     "triggers": 1
    },
-   "ok": true,
-   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"abc\"],\"version\":0}"
+   "ok": false
   },
   "inner-zero": {
    "about": "zero bytes inside a text",
@@ -234,8 +229,7 @@
    "params": {
     "triggers": 2
    },
-   "ok": true,
-   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"x\",\"y\"],\"version\":160}"
+   "ok": false
   },
   "classic-1-flip-2": {
    "about": "byte 10 set to 145",
@@ -249,8 +243,7 @@
    "params": {
     "triggers": 2
    },
-   "ok": true,
-   "out": "{\"comment\":\"\",\"header\":null,\"reforged\":false,\"texts\":[\"x\",\"y\"],\"version\":79}"
+   "ok": false
   }
  }
 }
