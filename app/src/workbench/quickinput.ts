@@ -20,6 +20,15 @@ function fuzzy(query: string, text: string): number {
   return 100 + gaps;
 }
 
+/** How many entries the list shows (the best matches): typing narrows it to the rest. */
+export const SHOWN_MAX = 200;
+
+/** The highlighted entry after an arrow key (`step` -1 or 1): it stays among the `count` matches shown, the first when
+ *  there are none. */
+export function stepActive(active: number, step: number, count: number): number {
+  return Math.max(0, Math.min(active + step, Math.min(count, SHOWN_MAX) - 1));
+}
+
 /** The single overlay used for the command palette, quick picks and input boxes. */
 export class QuickInput {
   private root = h("div.quick-input", { hidden: true });
@@ -62,7 +71,7 @@ export class QuickInput {
           .map((x) => x.it);
         active = Math.min(active, Math.max(0, shown.length - 1));
         this.list.replaceChildren(
-          ...shown.slice(0, 200).map((it, i) =>
+          ...shown.slice(0, SHOWN_MAX).map((it, i) =>
             h(
               `div.quick-input-item${i === active ? ".active" : ""}${it.disabled ? ".disabled" : ""}`,
               {
@@ -88,8 +97,8 @@ export class QuickInput {
       };
       const onKey = (e: KeyboardEvent) => {
         const key = keyOf(e);
-        if (key === "ArrowDown") { active = Math.min(active + 1, shown.length - 1); render(); e.preventDefault(); }
-        else if (key === "ArrowUp") { active = Math.max(active - 1, 0); render(); e.preventDefault(); }
+        if (key === "ArrowDown") { active = stepActive(active, 1, shown.length); render(); e.preventDefault(); }
+        else if (key === "ArrowUp") { active = stepActive(active, -1, shown.length); render(); e.preventDefault(); }
         else if (key === "Enter") { if (!shown[active]?.disabled) finish(shown[active]); e.preventDefault(); }
         else if (key === "Escape") { finish(undefined); e.preventDefault(); }
       };
