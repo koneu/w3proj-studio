@@ -9,6 +9,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+mod extensions;
 mod gamefind;
 mod mcp;
 mod mcpclients;
@@ -916,48 +917,14 @@ fn guide_remove(app: AppHandle, topic: String) -> CmdResult<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
-struct ExternalExtension {
-    dir: String,
-    source: &'static str,
-    manifest: Value,
-    main_source: Option<String>,
-}
-
-fn scan_extensions(dir: &Path, source: &'static str, out: &mut Vec<ExternalExtension>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    dirs.sort();
-    for d in dirs {
-        let Ok(text) = std::fs::read_to_string(d.join("extension.json")) else {
-            continue;
-        };
-        let Ok(manifest) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let main = manifest
-            .get("main")
-            .and_then(Value::as_str)
-            .and_then(|m| std::fs::read_to_string(d.join(m)).ok());
-        out.push(ExternalExtension {
-            dir: d.to_string_lossy().into_owned(),
-            source,
-            manifest,
-            main_source: main,
-        });
-    }
-}
-
 /// User extensions (config dir) plus project-local ones
 /// (`<project>/.w3proj/extensions`).
 #[tauri::command]
-fn extensions_scan(app: AppHandle, project_root: Option<String>) -> CmdResult<Vec<ExternalExtension>> {
+fn extensions_scan(app: AppHandle, project_root: Option<String>) -> CmdResult<Vec<extensions::ExternalExtension>> {
     let mut out = Vec::new();
-    scan_extensions(&config_dir(&app)?.join("extensions"), "user", &mut out);
+    extensions::scan(&config_dir(&app)?.join("extensions"), "user", &mut out);
     if let Some(root) = project_root {
-        scan_extensions(&Path::new(&root).join(".w3proj").join("extensions"), "project", &mut out);
+        extensions::scan(&Path::new(&root).join(".w3proj").join("extensions"), "project", &mut out);
     }
     Ok(out)
 }
