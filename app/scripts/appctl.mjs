@@ -37,17 +37,25 @@ export function buildCommand(appDir, patch) {
   return [process.execPath, [join(appDir, "node_modules", "@tauri-apps", "cli", "tauri.js"), "build", "--debug", "--no-bundle", "--config", patch]];
 }
 
+/** The test build's `app` config over tauri.conf.json `conf`: the windows shown on Linux (inside xvfb-run, a display
+ *  nobody sees, a window has to be shown to be drawn), and the CSP's script-src with 'unsafe-eval' added: WebKitGTK's
+ *  WebDriver runs the checks' expressions through eval (webdriver.mjs evaluateScript), which the shipped CSP refuses.
+ *  Everything else of the CSP is the shipped one. */
+export function testBuildApp(conf) {
+  const windows = conf.app.windows.map((w) => ({ ...w, visible: LINUX }));
+  const scriptSrc = conf.app.security?.csp?.["script-src"];
+  return { windows, ...(scriptSrc ? { security: { csp: { "script-src": `${scriptSrc} 'unsafe-eval'` } } } : {}) };
+}
+
 /** Builds the smoke app (debug, no bundle) with this identifier; incremental, so cheap when nothing changed.
  *  `appDir` is the app/ folder to build in (default: this checkout's; verify-build.mjs gives its archive's).
  *  Does nothing when W3_APP_BIN names a prebuilt app. */
 export function buildApp(id, work, appDir = app) {
   if (prebuilt() && appDir === app) return;
   const conf = JSON.parse(readFileSync(join(appDir, "src-tauri", "tauri.conf.json"), "utf8"));
-  // Linux runs it inside xvfb-run, a display nobody sees, where the window has to be shown to be drawn.
-  const windows = conf.app.windows.map((w) => ({ ...w, visible: LINUX }));
   mkdirSync(work, { recursive: true });
   const patch = join(work, "tauri.smoke.json");
-  writeFileSync(patch, JSON.stringify({ identifier: id, app: { windows }, build: { beforeBuildCommand: "npm run build" } }));
+  writeFileSync(patch, JSON.stringify({ identifier: id, app: testBuildApp(conf), build: { beforeBuildCommand: "npm run build" } }));
   const [cmd, args] = buildCommand(appDir, patch);
   const r = spawnSync(cmd, args, { cwd: appDir, stdio: ["ignore", process.stderr, process.stderr], timeout: BUILD_TIMEOUT_MS });
   if (r.error?.code === "ETIMEDOUT") throw new Error(`the app build took longer than ${BUILD_TIMEOUT_MS / 60000} minutes (stopped)`);

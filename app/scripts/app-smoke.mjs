@@ -49,7 +49,7 @@ function spawnSync(file, args, options) {
   }
 }
 import { launch } from "./webdriver.mjs";
-import { ensureCli, smokeId, startApp } from "./appctl.mjs";
+import { ensureCli, smokeId, startApp, testBuildApp } from "./appctl.mjs";
 import { checkFresh, sourceFingerprint, staleAllowed, writeStamp } from "../../tests/binfresh.mjs";
 import { chosenGamePath, gamePath, mainCheckout } from "../../tests/gamepath.mjs";
 import { holdFolder, releaseFolder, withGateQueue } from "../../tests/gate-lib.mjs";
@@ -152,10 +152,9 @@ const PAGE_CALL_TIMEOUT = Number(process.env.W3_SMOKE_CALL_TIMEOUT) || 60000;
 
 function build() {
   const conf = JSON.parse(readFileSync(join(app, "src-tauri", "tauri.conf.json"), "utf8"));
-  // Linux runs it inside xvfb-run, a display nobody sees, where the window has to be shown to be drawn.
-  const windows = conf.app.windows.map((w) => ({ ...w, visible: LINUX }));
   const patch = join(work, "tauri.smoke.json");
-  writeFileSync(patch, JSON.stringify({ identifier: IDENTIFIER, app: { windows }, build: { beforeBuildCommand: "npm run build" } }));
+  // Shown windows on Linux, and eval for the checks' expressions (appctl.mjs testBuildApp).
+  writeFileSync(patch, JSON.stringify({ identifier: IDENTIFIER, app: testBuildApp(conf), build: { beforeBuildCommand: "npm run build" } }));
   const r = spawnSync(`npx tauri build --debug --no-bundle --config "${patch}"`, { cwd: app, shell: true, stdio: "inherit" });
   if (r.status !== 0) throw new Error("the build failed");
   // Which sources it was built from: a run with --no-build after it accepts the app also when cargo had nothing to
