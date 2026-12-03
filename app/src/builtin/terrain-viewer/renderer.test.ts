@@ -42,6 +42,12 @@ test("HD water's depth picture sits on a texture unit no model draw samples, so 
   assert.ok(R.WATER_DEPTH_UNIT >= 0 && R.WATER_DEPTH_UNIT < 16);
 });
 
+test("solid marks with a corner under full alpha are see-through (blended, writing no depth); opaque ones aren't", () => {
+  const corner = (a: number) => [0, 0, 0, 0, 0, 1, 0.3, 0.4, 0.9, a];
+  assert.equal(R.shapesSeeThrough([...corner(1), ...corner(1), ...corner(1)]), false, "control: the drawn-in marker parts");
+  assert.equal(R.shapesSeeThrough([...corner(1), ...corner(0.5), ...corner(1)]), true, "the editor's camera model at 0.5");
+  assert.equal(R.shapesSeeThrough([]), false);
+});
 
 test("past the playable map cliffs and specials shade as the ground, placed models go black (doodads as the ground in HD)", () => {
   for (const tone of [1, 2] as const) {

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cameraGroundAt } from "./cameraground";
+import { cameraGroundAt, markerGroundAt } from "./cameraground";
 import { heightAt, parseW3e, type Corner, type Terrain } from "./w3e";
 import { mainCheckout } from "../testhelpers/gamefiles";
 import { skipOrFail } from "../testhelpers/testutil";
@@ -31,6 +31,15 @@ test("cameraGroundAt: flat ground is its own height, a hill's top lower and its 
   // Between corners: bilinear between the smoothed corners, so it moves smoothly and stays between them.
   const a = cameraGroundAt(hill, 128, 0), b = cameraGroundAt(hill, 256, 0), mid = cameraGroundAt(hill, 192, 0);
   assert.ok(Math.abs(mid - (a + b) / 2) < 1e-9);
+});
+
+test("markerGroundAt: a camera object's marker stands on the ground itself, not on the camera's smoothed ground", () => {
+  // The hill of the editor's pictures (we-drive 2026-12-03): 384 high, a bell 4 corners wide.
+  const hill = ground(65, (x, y) => 384 * Math.exp(-((x - 32) ** 2 + (y - 32) ** 2) / (2 * 4 * 4)));
+  assert.equal(markerGroundAt(hill, 0, 0), 384, "on the top");
+  assert.ok(cameraGroundAt(hill, 0, 0) < 230, "control: the view's ground there is 166 lower");
+  for (const [x, y] of [[300, -200], [64, 64], [1500, 900]]) assert.equal(markerGroundAt(hill, x, y), heightAt(hill, x, y));
+  assert.equal(markerGroundAt(ground(9, () => 96), 100, 100), 96, "flat ground: the same either way");
 });
 
 test("cameraGroundAt: a plateau counts its layer, at the map's edge the edge corners stand in, odd sizes hold", () => {

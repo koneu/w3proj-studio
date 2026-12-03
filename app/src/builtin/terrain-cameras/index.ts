@@ -10,10 +10,11 @@
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { TERRAIN_SERVICE, TRIGGERS_SERVICE, type TerrainEditorHandle, type TerrainService, type TerrainToolGroupInstance, type TerrainView, type TriggersService } from "../../extensions/services";
-import { cameraGroundAt } from "../../lib/terrain/cameraground";
+import { cameraGroundAt, markerGroundAt } from "../../lib/terrain/cameraground";
+import { cameraMarkerMesh } from "../../lib/terrain/cameramodel";
 import { moveInList, stepInList, type ListCommand } from "../../lib/terrain/objectlist";
 import { horizontalFov, verticalFov } from "../../lib/terrain/camerafov";
-import { CAMERA_FIELDS, cameraMarkers, markerHandles, nameDepthOfField, segmentDistance, targetInCameraBounds, typedCameraValue, VIEW_OUTSIDE_BOUNDS, viewInCameraBounds, type CameraField, isFreeCamera, freeCameraAt, lookCamera, markerCamera, sightPoint } from "../../lib/terrain/cameras";
+import { CAMERA_FIELDS, cameraMarkers, markerHandles, nameDepthOfField, segmentDistance, targetInCameraBounds, typedCameraValue, VIEW_OUTSIDE_BOUNDS, viewInCameraBounds, type CameraField, type MarkerMesh, isFreeCamera, freeCameraAt, lookCamera, markerCamera, sightPoint } from "../../lib/terrain/cameras";
 import { readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
 import { storableFloat32 } from "../../lib/formats/float32";
 import { renameInTriggers, SavedNames } from "../../lib/triggers/renamed";
@@ -113,6 +114,8 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   let doc: CamerasDoc = { version: 3, cameras: [] };
   /** Kept as map/war3map.w3c.json (else the raw file, through the backend). */
   let asJson = true, unsaved = false, active = false;
+  /** The editor's own camera model the markers are drawn with, once read from the game (cameramodel.ts). */
+  let markerMesh: MarkerMesh | null = null;
   /** The selected cameras (Shift+click adds or takes one away); the last is the one dragged, viewed and previewed. */
   let selection: Camera[] = [];
   let selected: Camera | null = null;
@@ -158,6 +161,8 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   // ---- geometry ----------------------------------------------------------------------
   /** The ground a camera's Z offset counts from: smoothed, as the World Editor's (cameraground.ts). */
   const ground = (x: number, y: number) => cameraGroundAt(t, x, y);
+  /** The ground a camera's marker stands on, drawn and taken alike: the ground itself (cameraground.ts markerGroundAt). */
+  const markerGround = (x: number, y: number) => markerGroundAt(t, x, y);
   /** How high a camera's target stands: its height offset over the ground. */
   const targetZ = (c: Camera) => ground(c.targetX, c.targetY) + (c.zOffset ?? 0);
   /** A camera whose target has numbers (else it has no marker or circle). */
@@ -212,7 +217,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
     if (previewing) { clear(); return; }
     // As the World Editor's camera mode: each camera's model (as the Camera Objects layer draws it), and a green
     // circle round the target of each selected one.
-    ed.setShapes(cameraMarkers(doc.cameras, ground));
+    ed.setShapes(cameraMarkers(doc.cameras, markerGround, undefined, markerMesh));
     ed.setRings(selection.filter(drawable).map((c) => markerCamera(c, ground)).map((c) => ({ x: c.targetX, y: c.targetY, r: 0, rgb: SELECTED_RGB, outline: circleOutline(c.targetX, c.targetY, SELECTED_RADIUS * c.distance), crisp: true, wide: true })));
     ed.setLabels(doc.cameras.map((c) => ({ x: c.targetX, y: c.targetY, text: c.name })));
   };
@@ -364,7 +369,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
     const [px, py] = client;
     const on = (p: number[]) => ed.project(p as [number, number, number]);
     for (const cam of doc.cameras) {
-      const m = markerHandles(cam, ground);
+      const m = markerHandles(cam, markerGround);
       if (!m) continue;
       const tip = on(m.target), front = on(m.front), back = on(m.back);
       if (!tip || !front || !back) continue;
@@ -483,7 +488,10 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
 
   return {
     toolbar,
-    activate() { active = true; previewing = false; learnBounds(); void load.then(() => { renderPanel(); render(); }); },
+    activate() {
+      active = true; previewing = false; learnBounds(); void load.then(() => { renderPanel(); render(); });
+      if (!markerMesh) void cameraMarkerMesh((p) => w3.game.read(p, { shared: true })).then((m) => { if (!m || markerMesh) return; markerMesh = m; render(); });
+    },
     deactivate() { endTypedPreview(); freeViewBox.checked = false; ed.setFreeView(false); active = false; drag = null; clear(); ed.host.style.cursor = ""; },
     pointerDown(p) {
       if (!ed.editable || !p.ground) return false;

@@ -24,7 +24,8 @@ import { initialViewState, composeLayers, splitEdge, cycleIndex, viewOrder, GRID
 import { acquireRings, anyGroundLayer, CAMERA_BOUNDS_RGB, cameraMoveOf, campTintShown, dropRings, EDGE_SCROLL, edgeScroll, groundLayersDrawn, lightDisc, lightRings, pathingSwitch, TAB_DRAWN, lineAlong, nextTerrainLook, shownView, SUBTERRAIN_RGB, subterrainOutline, TERRAIN_LOOKS, type RangeRing, type TerrainLook, type ToggleLayer, type ViewSet, dragClipDelta, dragPanScale, dragTurn, dragZoomFactor } from "./viewmodes";
 import { cameraOf } from "../../lib/viewstate";
 import { cameraMarkers, type CameraObject, ViewClipping } from "../../lib/terrain/cameras";
-import { cameraGroundAt } from "../../lib/terrain/cameraground";
+import { cameraGroundAt, markerGroundAt } from "../../lib/terrain/cameraground";
+import { cameraMarkerMesh } from "../../lib/terrain/cameramodel";
 import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { textureCandidates } from "../../lib/model/texpath";
 import { levelFor } from "../../lib/model/gltexture";
@@ -4606,9 +4607,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               }));
             }
             if (on.cameras) {
-              late.push(camerasNow().then((cams) => {
+              // The editor's own camera model, from the game (cameramodel.ts); without it cameras.ts' shape.
+              late.push(Promise.all([camerasNow(), cameraMarkerMesh((p) => w3.game.read(p, { shared: true }))]).then(([cams, mesh]) => {
                 if (!latest()) return;
-                renderer.setShapes("cameras", cameraMarkers(cams, (x, y) => cameraGroundAt(terrain, x, y)));
+                renderer.setShapes("cameras", cameraMarkers(cams, (x, y) => markerGroundAt(terrain, x, y), undefined, mesh));
                 redraw();
               }));
             }
