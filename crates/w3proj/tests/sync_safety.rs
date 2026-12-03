@@ -548,3 +548,70 @@ fn an_mdl_whose_only_change_is_its_export_header_is_kept() {
     assert!(overwrite_report.kept_mdl.is_empty(), "{:?}", overwrite_report.kept_mdl);
     assert_eq!(fs::read(map.join("dnc.mdl")).unwrap(), dnc_new);
 }
+
+/// A project cloned from elsewhere can hold symbolic links: one leading out of the project (or nowhere) stops a sync
+/// before anything is written (it would write through it) and a pack (it would read what it points at into the map);
+/// one that stays inside the project packs as before.
+#[cfg(unix)]
+#[test]
+fn links_out_of_the_project_stop_sync_and_pack() {
+    use std::os::unix::fs::symlink;
+    let dir = workdir("links-out");
+    let root = new_project(&dir);
+    let codecs = w3proj::Registry::with_formats(&[]).unwrap();
+    let outside = dir.join("outside.txt");
+    fs::write(&outside, b"the user's own file").unwrap();
+    let map = root.join("map");
+    // A link to a file outside: the sync would write the map's script over it.
+    fs::remove_file(map.join("war3map.j")).unwrap();
+    symlink(&outside, map.join("war3map.j")).unwrap();
+    let e = project::write_files(&root, extracted(&root, "Map", &[("war3map.j", SCRIPT)])).unwrap_err().to_string();
+    assert!(e.contains("war3map.j") && e.contains("symbolic link"), "{e}");
+    assert_eq!(fs::read(&outside).unwrap(), b"the user's own file", "nothing was written through the link");
+    let e = project::pack(&root, Some(&dir.join("out.w3x")), &codecs).unwrap_err().to_string();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert!(!dir.join("out.w3x").exists());
+    // A link to nothing (a write would make its target) and a linked folder outside: refused too.
+    fs::remove_file(map.join("war3map.j")).unwrap();
+    fs::write(map.join("war3map.j"), SCRIPT).unwrap();
+    symlink(dir.join("made-by-a-write"), map.join("x.txt")).unwrap();
+    assert!(project::write_files(&root, extracted(&root, "Map", &[("war3map.j", SCRIPT), ("x.txt", b"x")])).is_err());
+    assert!(!dir.join("made-by-a-write").exists());
+    fs::remove_file(map.join("x.txt")).unwrap();
+    fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    symlink(dir.join("elsewhere"), map.join("war3mapImported")).unwrap();
+    assert!(project::write_files(&root, extracted(&root, "Map", &[("war3map.j", SCRIPT), ("war3mapImported/a.txt", b"a")])).is_err());
+    assert!(fs::read_dir(dir.join("elsewhere")).unwrap().next().is_none());
+    fs::remove_file(map.join("war3mapImported")).unwrap();
+    // A link that stays inside the project packs what it points at, as before.
+    fs::write(root.join("notes.txt"), b"inside").unwrap();
+    symlink(root.join("notes.txt"), map.join("notes.txt")).unwrap();
+    project::pack(&root, Some(&dir.join("in.w3x")), &codecs).unwrap();
+    let packed = mpq::Archive::from_bytes(fs::read(dir.join("in.w3x")).unwrap()).unwrap();
+    assert_eq!(packed.read("notes.txt").unwrap(), b"inside");
+}
+
+/// `[pack] output` in w3proj.toml names a place inside the project; one outside it (absolute, climbing out) is refused,
+/// so packing a cloned project writes nowhere else. The project still opens: only the pack refuses.
+#[test]
+fn a_pack_output_outside_the_project_is_refused() {
+    let dir = workdir("pack-output");
+    let root = new_project(&dir);
+    let mut m = Manifest::load(&root).unwrap();
+    let absolute = dir.join("victim.txt").to_string_lossy().into_owned();
+    for bad in ["../victim.txt", "build/../../victim.txt", absolute.as_str(), ""] {
+        m.pack.output = Some(bad.into());
+        let e = project::default_output(&root, &m).unwrap_err().to_string();
+        assert!(e.contains("isn't a path inside the project"), "{bad}: {e}");
+    }
+    m.pack.output = Some("out/./x.w3x".into());
+    assert_eq!(project::default_output(&root, &m).unwrap(), root.join("out/./x.w3x"));
+    m.pack.output = None;
+    assert_eq!(project::default_output(&root, &m).unwrap(), root.join("build").join("proj.w3x"));
+    // Packing with it refuses; nothing is written outside.
+    m.pack.output = Some("../victim.txt".into());
+    m.save(&root).unwrap();
+    let codecs = w3proj::Registry::with_formats(&[]).unwrap();
+    assert!(project::pack(&root, None, &codecs).is_err());
+    assert!(!dir.join("victim.txt").exists());
+}

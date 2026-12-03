@@ -202,8 +202,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const on = enabled(), writing = setting("mcp.writeTools"), saving = setting("mcp.saveTool"), loose = setting("mcp.ignoreUndoSteps");
         const asks = (key: string) => w3.settings.get<boolean>(key, true) !== false;
         /** A big change an AI asks about first, unless the user would rather it didn't. */
-        const askRow = (key: string, what: string) => h("div.ext-item", {},
-          h("div.ext-desc", {}, asks(key) ? `AI tools ask you before ${what}.` : `AI tools can go ahead with ${what}, after a checkpoint.`),
+        const askRow = (key: string, what: string, after = ", after a checkpoint") => h("div.ext-item", {},
+          h("div.ext-desc", {}, asks(key) ? `AI tools ask you before ${what}.` : `AI tools can go ahead with ${what}${after}.`),
           h("div.ext-actions", {}, h("button", { onclick: () => void w3.settings.set(key, !asks(key)) }, asks(key) ? "Stop asking" : "Ask first")));
         showEdits();
         void showGuides().catch(() => {});
@@ -222,7 +222,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           ...(writing ? [h("div.ext-item", {},
             h("div.ext-desc", {}, loose ? "AI tools work however is quickest, without planning around undo steps." : "AI tools group their work into undo steps."),
             h("div.ext-actions", {}, h("button", { onclick: () => void w3.settings.set("mcp.ignoreUndoSteps", !loose) }, loose ? "Keep undo steps" : "Don't care about undo")))] : []),
-          ...(writing ? [askRow("mcp.confirmTileset", "changing the tileset"), askRow("mcp.confirmResize", "resizing the map")] : []),
+          ...(writing ? [askRow("mcp.confirmTileset", "changing the tileset"), askRow("mcp.confirmResize", "resizing the map"), askRow("mcp.confirmImport", "importing a file from this computer", ", any file you can read")] : []),
           ...(writing ? [editList] : []),
           guideList,
           h("div.ext-section-title", {}, "CLIENTS"),

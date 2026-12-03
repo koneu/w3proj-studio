@@ -64,9 +64,17 @@ pub fn to_project_path(archive_name: &str) -> String {
 }
 
 /// A `/`-separated relative path (as project files are named) under `base`, joined one component at a time: the result
-/// has the platform's separator throughout (a `/` left inside would be mixed with `\` on Windows).
+/// has the platform's separator throughout (a `/` left inside would be mixed with `\` on Windows). Only plain names are
+/// joined: `.`, `..`, a root or a drive (`C:`, a `\` on Windows) are left out, so the result stays under `base`
+/// whatever a project file names (project files never hold them).
 pub fn join_rel(base: &std::path::Path, rel: &str) -> std::path::PathBuf {
-    rel.split('/').filter(|c| !c.is_empty()).fold(base.to_path_buf(), |p, c| p.join(c))
+    rel.split('/')
+        .flat_map(|part| std::path::Path::new(part).components())
+        .filter_map(|c| match c {
+            std::path::Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .fold(base.to_path_buf(), |p, c| p.join(c))
 }
 
 /// Relative project path → archive name.
@@ -199,6 +207,17 @@ mod tests {
         assert_eq!(join_rel(base, "a/b/c.txt"), base.join("a").join("b").join("c.txt"));
         assert_eq!(join_rel(base, "/a//b/"), base.join("a").join("b"));
         assert_eq!(join_rel(base, ""), base.to_path_buf());
+        // Nothing climbs out or starts over at a root or drive.
+        assert_eq!(join_rel(base, "../a/./../b"), base.join("a").join("b"));
+        assert_eq!(join_rel(base, "a/.."), base.join("a"));
+        #[cfg(windows)]
+        {
+            assert_eq!(join_rel(base, "C:/a"), base.join("a"));
+            assert_eq!(join_rel(base, "a/\\b"), base.join("a").join("b"));
+            assert_eq!(join_rel(base, "a/..\\..\\b"), base.join("a").join("b"));
+        }
+        #[cfg(not(windows))]
+        assert_eq!(join_rel(base, "a\\..\\b"), base.join("a\\..\\b"), "on Linux a backslash is part of a name");
     }
 
     /// The pairs the app's TypeScript side checks too (`app/src/lib/formats/archivepath.test.ts`):

@@ -177,6 +177,30 @@ export function renameBranchArgs(from: string, to: string): string[] {
   return ["branch", "-m", "--", from, to];
 }
 
+// The commands below take names git reads from the repository (a branch, a remote) or the user typed (a remote's
+// address). They come after `--end-of-options`, so a name starting with `-` stays a name: a repository copied from
+// elsewhere can hold a branch named like `--abort` (git lists it), which git would otherwise take for an option.
+
+/** `git switch` arguments: to the existing branch `name`. */
+export function switchArgs(name: string): string[] {
+  return ["switch", "--end-of-options", name];
+}
+
+/** `git merge` arguments: `ref` into the current branch, with git's own message. */
+export function mergeArgs(ref: string): string[] {
+  return ["merge", "--no-edit", "--end-of-options", ref];
+}
+
+/** `git remote add` arguments: `url` as the remote origin. */
+export function addRemoteArgs(url: string): string[] {
+  return ["remote", "add", "--end-of-options", "origin", url];
+}
+
+/** `git push -u` arguments: `branch` to `remote`, which becomes its upstream. */
+export function pushArgs(remote: string, branch: string): string[] {
+  return ["push", "-u", "--end-of-options", remote, branch];
+}
+
 /** A commit's full or short hash, as the history lists it: nothing git could take for an option or another revision. */
 const isHash = (hash: string) => /^[0-9a-f]{7,64}$/.test(hash);
 

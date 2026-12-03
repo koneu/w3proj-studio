@@ -171,6 +171,8 @@ pub fn fix(root: &Path, file: &Path) -> Result<Fixed, String> {
     if !meta.is_file() {
         return Err(format!("{shown} isn't a file"));
     }
+    // Through any link on the way (a folder of the project linked elsewhere): nothing is moved out of the project.
+    backend::write_lands_inside(root, &target)?;
     let there = target.try_exists().map_err(|e| format!("{}: {e}", target.display()))?;
     if !there {
         if let Some(parent) = target.parent() {
@@ -209,6 +211,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("proj").join("map")).unwrap();
         dir
+    }
+
+    /// A folder of the project linked to one outside it: a stray that belongs below it isn't moved out there.
+    #[test]
+    fn a_stray_is_never_moved_through_a_link_out_of_the_project() {
+        let dir = temp("link");
+        let root = dir.join("proj");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("map").join("Scripts")).unwrap();
+        let stray = root.join("map").join(r"Scripts\a.lua");
+        std::fs::write(&stray, b"lua").unwrap();
+        assert_eq!(belongs(&root, &stray), Some(Ok(root.join("map").join("Scripts").join("a.lua"))), "control: it belongs there");
+        assert!(fix(&root, &stray).is_err());
+        assert!(stray.exists(), "the stray stays");
+        assert!(!outside.join("a.lua").exists(), "nothing landed outside");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

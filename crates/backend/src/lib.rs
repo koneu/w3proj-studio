@@ -88,7 +88,9 @@ pub fn open_project(path: &str) -> CmdResult<ProjectInfo> {
     let manifest = project::Manifest::load(&root).map_err(err)?;
     Ok(ProjectInfo {
         name: manifest.display_name(&root),
+        // A `[pack] output` outside the project doesn't stop the project opening: packing refuses it, saying why.
         default_output: project::default_output(&root, &manifest)
+            .or_else(|_| project::build_output(&root))
             .map_err(err)?
             .to_string_lossy()
             .into_owned(),

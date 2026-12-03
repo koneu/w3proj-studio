@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { addPage, isMergeLine, revertArgs, takeVersionArgs, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, LOG_FORMAT, noFilter, notFullyMerged, PAGE, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Change, type Commit, type Side } from "./git";
+import { addPage, addRemoteArgs, isMergeLine, mergeArgs, pushArgs, revertArgs, switchArgs, takeVersionArgs, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, LOG_FORMAT, noFilter, notFullyMerged, PAGE, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Change, type Commit, type Side } from "./git";
 
 test("LFS pointers give the file's real size", () => {
   const pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 271253\n";
@@ -215,6 +215,41 @@ test("the branch rules agree with git check-ref-format", { skip: !hasGit }, () =
     if (n.startsWith("-")) { assert.notEqual(branchProblem(n), null, n); continue; }
     assert.equal(branchProblem(n) === null, git, `${JSON.stringify(n)}: git ${git}`);
   }
+});
+
+test("switch, merge, push and add remote hand git names as names, also ones that start with -", { skip: !hasGit }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "w3-scm-options-"));
+  const repo = join(dir, "repo");
+  const sh = (args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, LC_ALL: "C", GIT_CEILING_DIRECTORIES: dir } });
+  try {
+    mkdirSync(repo);
+    sh(["init", "-q", "-b", "main"]);
+    sh(["commit", "-q", "--allow-empty", "-m", "one"]);
+    // A repository copied from elsewhere can hold a branch whose name starts with - (git lists it, and the branch view
+    // offers it), and a remote named so (.git/config).
+    const head = sh(["rev-parse", "HEAD"]).stdout.trim();
+    writeFileSync(join(repo, ".git", "refs", "heads", "--side"), `${head}\n`);
+    assert.match(sh(["for-each-ref", "--format=%(refname:short)", "refs/heads"]).stdout, /^--side$/m, "git lists the branch");
+    // The control: the arguments as source control built them before: git takes the name for an option.
+    assert.match(sh(["switch", "--side"]).stderr, /unknown option/);
+    assert.match(sh(["merge", "--no-edit", "--side"]).stderr, /unknown option/);
+    assert.equal(sh(switchArgs("--side")).status, 0);
+    assert.equal(sh(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), "--side");
+    sh(["commit", "-q", "--allow-empty", "-m", "two"]);
+    assert.equal(sh(switchArgs("main")).status, 0);
+    assert.equal(sh(mergeArgs("--side")).status, 0);
+    assert.equal(sh(["log", "-1", "--format=%s"]).stdout.trim(), "two");
+    // A remote's address that starts with - is kept as typed (git's transport refuses to use such an address itself),
+    // and a remote named so.
+    assert.equal(sh(addRemoteArgs("-remote.git")).status, 0);
+    assert.equal(sh(["remote", "get-url", "origin"]).stdout.trim(), "-remote.git");
+    sh(["init", "-q", "--bare", join(dir, "r.git")]);
+    sh(["config", "remote.-r.url", join(dir, "r.git")]);
+    assert.match(sh(["push", "-u", "-r", "main"]).stderr, /unknown switch|unknown option/);
+    assert.equal(sh(pushArgs("-r", "main")).status, 0);
+    assert.equal(sh(["config", "branch.main.remote"]).stdout.trim(), "-r");
+    assert.equal(spawnSync("git", ["rev-parse", "main"], { cwd: join(dir, "r.git"), encoding: "utf8" }).stdout.trim(), sh(["rev-parse", "main"]).stdout.trim());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("rename and delete run as git does, even for odd names", { skip: !hasGit }, () => {
