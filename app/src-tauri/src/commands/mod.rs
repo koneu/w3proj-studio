@@ -1,0 +1,3 @@
+//! The backend's commands by domain; `lib.rs` registers them, `scoped.rs` holds the path-taking ones to the scope.
+
+pub(crate) mod git;
