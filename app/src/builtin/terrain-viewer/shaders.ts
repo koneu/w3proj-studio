@@ -15,7 +15,7 @@ import { HD_WATER_EDGE, HD_WATER_EDGE_KEEP, WATER_SHADE_GLSL } from "./waterlook
 // textures are twice as wide and add 16 full-tile variations. Negative cells
 // stand for a variation and are resolved once the texture's size is known.
 const GROUND_VS = `#version 300 es
-in vec3 aPos; in vec3 aNormal; in vec2 aLocal; in float aCell; in float aShade;
+layout(location = 0) in vec3 aPos; in vec3 aNormal; in vec2 aLocal; in float aCell; in float aShade;
 uniform mat4 uViewProj; uniform float uExtended;
 out vec2 vUV; out vec3 vNormal; out float vShade; out highp vec3 vWorld;
 ${FOG_VS}
@@ -379,7 +379,16 @@ void main() {
   outColor = vec4(fogged(rgb / a), a);
 }`;
 
+// Depth-only ground shader for soft-particle scene depth (shares ground VAOs with aPos at location 0).
+const GROUND_DEPTH_VS = `#version 300 es
+layout(location = 0) in vec3 aPos;
+uniform mat4 uViewProj;
+void main() { gl_Position = uViewProj * vec4(aPos, 1.0); }`;
+const GROUND_DEPTH_FS = `#version 300 es
+precision mediump float;
+void main() {}`;
+
 export {
-  GROUND_VS, GROUND_FS, COLOR_VS, COLOR_FS, SHAPE_LIGHT_SCALE, SHAPE_VS, SHAPE_FS, LINEAR_SHAPES_VS, LINEAR_SHAPES_FS,
+  GROUND_VS, GROUND_FS, GROUND_DEPTH_VS, GROUND_DEPTH_FS, COLOR_VS, COLOR_FS, SHAPE_LIGHT_SCALE, SHAPE_VS, SHAPE_FS, LINEAR_SHAPES_VS, LINEAR_SHAPES_FS,
   WATER_VS, WATER_FS, SPLAT_VS, SPLAT_FS, OVERLAY_VS, OVERLAY_FS, LINEAR_OVERLAY_FS, BORDER_HD_FS, GRID_VS, GRID_FS,
 };

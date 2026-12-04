@@ -58,6 +58,8 @@ export interface Renderer {
   position: number; size: number; size2: number; enabled: number; rotation: number; axis: number; normal: number; color: number; textureId: number;
   /** Material that bends the picture behind it (not drawn). */
   distortion: boolean;
+  /** SoftParticles.SoftnessDistance in effect units when SoftParticles is enabled, 0 otherwise. */
+  softness: number;
 }
 
 export interface Layer {
@@ -152,6 +154,11 @@ function renderer(pkb: Pkb, rec: PkbRecord, fieldCount: number): Renderer {
     return [v.getInt32(0, true), v.getInt32(4, true), v.getInt32(8, true), v.getInt32(12, true)];
   };
   const on = (name: string) => ints(name)?.[0] === -1;
+  const float0 = (name: string): number | null => {
+    const b = raw(props.get(name), 2);
+    return b && b.length >= 4 ? new DataView(b.buffer, b.byteOffset, 4).getFloat32(0, true) : null;
+  };
+  const softDist = float0("SoftParticles.SoftnessDistance");
   const out: Renderer = {
     kind: on("GeometryBillboard") ? "billboard" : on("GeometryRibbon") ? "ribbon" : "other",
     texture: texturePath(str(pkb, props.get("Diffuse.DiffuseMap"), 3)),
@@ -160,6 +167,7 @@ function renderer(pkb: Pkb, rec: PkbRecord, fieldCount: number): Renderer {
     atlas: [1, 1],
     position: -1, size: -1, size2: -1, enabled: -1, rotation: -1, axis: -1, normal: -1, color: -1, textureId: -1,
     distortion: /distortion/i.test(str(pkb, rec, 3)),
+    softness: on("SoftParticles") ? (softDist !== null && Number.isFinite(softDist) ? Math.max(0, softDist) : 1) : 0,
   };
   if (props.has("EnableRendering") && !on("EnableRendering")) out.kind = "other";
   const sub = on("Atlas") ? ints("Atlas.SubDiv") : null;
