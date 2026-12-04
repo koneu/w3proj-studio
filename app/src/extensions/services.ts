@@ -395,6 +395,8 @@ export interface TerrainDebugTelemetry {
   /** What the view holds to draw: the ground's quads (per tile and texture layer), the water's triangles, per object
    *  group (cliffs, doodads, units, …) the models and their instances. For measuring (scripts/measure-subterrains.mjs). */
   renderStats(): { groundQuads: number; waterTriangles: number; groups: Record<string, { batches: number; instances: number }> };
+  /** The see-through placement previews drawn now (a tool's, a brush's, a paste's), where they stand. For tests. */
+  drawnPreviews(): { x: number; y: number }[];
   /** The see-through start buildings drawn now (one per start location), where they stand. For tests. */
   drawnStartBuildings(): { x: number; y: number }[];
   /** The special doodads (cliff and cave models placed by tile) drawn now: type id, position and model. They can't be
@@ -496,7 +498,28 @@ export interface TerrainObjects {
    *  leaves these out: it blocks them at runtime, and frees the ground when they're destroyed. */
   destructables(): Promise<Uint8Array>;
   /** A see-through preview of an object at a spot (red when `ok` is false); null hides it. */
-  setGhost(ghost: { id: string; x: number; y: number; angle: number; variation?: number; player?: number; group?: { group: number; position: number }; ok: boolean } | null): void;
+  setGhost(ghost: TerrainGhost | null): void;
+  /** Several previews at once, for a brush that places many (Scatter): at most 300 are drawn. Empty hides them. */
+  setGhosts(ghosts: readonly TerrainGhost[]): void;
+  /** The placed object under the pointer, as a click selects it (hidden groups left out); null over none. */
+  at(e: MouseEvent): { kind: string; id: string; player?: number; x: number; y: number } | null;
+}
+
+/** A see-through preview of an object of type `id` at a spot. */
+export interface TerrainGhost {
+  id: string;
+  x: number;
+  y: number;
+  /** Radians. */
+  angle: number;
+  variation?: number;
+  /** Default 1, 1, 1. */
+  scale?: readonly [number, number, number];
+  player?: number;
+  /** A unit or item from a random group: drawn as the line the view shows now. */
+  group?: { group: number; position: number };
+  /** False: drawn red (no room there). */
+  ok: boolean;
 }
 
 export interface TerrainOccupancy {

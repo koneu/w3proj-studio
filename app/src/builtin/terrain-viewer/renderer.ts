@@ -114,6 +114,8 @@ interface Mesh {
 const SUN_MAP_SIZE = 2048, SUN_CASTER_HEIGHT = 800, SUN_REACH = 4;
 /** Most placed models whose PopcornFX effects run in one frame. */
 const MOST_POPCORN = 48;
+/** How solid a placement preview is drawn, and the part of it in the ground or behind something. */
+const PREVIEW_ALPHA = 0.75, PREVIEW_HIDDEN_ALPHA = 0.2;
 
 export { BLIGHT_TEXTURE } from "./groundmesh";
 
@@ -294,6 +296,47 @@ export class TerrainRenderer {
   ghost: { gpu: ModelGpu; world: Mat4; team: number; ok: boolean } | null = null;
   /** Several at once, for what's being pasted. */
   ghosts: NonNullable<TerrainRenderer["ghost"]>[] = [];
+  /** Several at once, for what a tool's brush would place (Scatter). */
+  toolGhosts: NonNullable<TerrainRenderer["ghost"]>[] = [];
+  /** Every preview drawn now. */
+  private previews(): NonNullable<TerrainRenderer["ghost"]>[] {
+    return [...(this.ghost ? [this.ghost] : []), ...this.ghosts, ...this.toolGhosts];
+  }
+  /** The previews' world matrices, one buffer for all of them (a brush previews hundreds of one model). */
+  private previewBuffer: { buffer: WebGLBuffer | null; bytes: number } | null = null;
+  /** The previews by model and by whether they fit, each lot's instances in runs of one player colour. */
+  private gatherPreviews(previews: NonNullable<TerrainRenderer["ghost"]>[]): { gpu: ModelGpu; ok: boolean; list: InstanceRuns }[] {
+    const gl = this.gl, lots = new Map<ModelGpu, [NonNullable<TerrainRenderer["ghost"]>[], NonNullable<TerrainRenderer["ghost"]>[]]>();
+    for (const g of previews) {
+      let lot = lots.get(g.gpu);
+      if (!lot) lots.set(g.gpu, (lot = [[], []]));
+      lot[g.ok ? 0 : 1].push(g);
+    }
+    const entry = (this.previewBuffer ??= { buffer: gl.createBuffer(), bytes: 0 });
+    const data = new Float32Array(previews.length * 16), out: { gpu: ModelGpu; ok: boolean; list: InstanceRuns }[] = [];
+    let at = 0;
+    for (const [gpu, lot] of lots) {
+      for (const [i, some] of lot.entries()) {
+        if (!some.length) continue;
+        const runs: InstanceRuns["runs"] = [];
+        for (const g of [...some].sort((a, b) => a.team - b.team)) {
+          data.set(g.world, at * 16);
+          const last = runs[runs.length - 1];
+          if (last && last.team === g.team) last.count++;
+          else runs.push({ team: g.team, first: at, count: 1 });
+          at++;
+        }
+        out.push({ gpu, ok: i === 0, list: { buffer: entry.buffer, runs } });
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, entry.buffer);
+    if (entry.bytes < data.byteLength) {
+      entry.bytes = Math.max(data.byteLength, 16 * INSTANCE_BYTES, entry.bytes * 2);
+      gl.bufferData(gl.ARRAY_BUFFER, entry.bytes, gl.DYNAMIC_DRAW);
+    }
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+    return out;
+  }
   readonly batches: ObjectBatch[] = [];
 
   /** Puts the batches of one group in place of its old ones. Groups keep a fixed order, so what is
@@ -331,7 +374,7 @@ export class TerrainRenderer {
   /** The models and effects this draws or holds now (batches, sky, ghosts): what a loader must not delete. */
   inUse(): { gpus: ModelGpu[]; effects: (EffectSource | undefined)[] } {
     return {
-      gpus: [...this.batches.map((b) => b.gpu), ...(this.sky ? [this.sky.gpu] : []), ...[this.ghost, ...this.ghosts].flatMap((g) => (g ? [g.gpu] : []))],
+      gpus: [...this.batches.map((b) => b.gpu), ...(this.sky ? [this.sky.gpu] : []), ...this.previews().map((g) => g.gpu)],
       effects: this.batches.map((b) => b.effects),
     };
   }
@@ -514,6 +557,8 @@ export class TerrainRenderer {
     this.sky = null;
     this.ghost = null;
     this.ghosts = [];
+    this.toolGhosts = [];
+    this.previewBuffer = null;
     this.particleRenderer = null;
     this.particleStates = new WeakMap();
     this.popcornStates = new WeakMap();
@@ -1486,7 +1531,7 @@ export class TerrainRenderer {
       const span = Math.max(1, c.seqEnd - c.seqStart), moment = t + phase * span;
       return { ...c, frame: c.seqStart + (moment % span), time: moment };
     };
-    const previewed = new Set([this.ghost, ...this.ghosts].map((g) => g?.gpu));
+    const previewed = new Set(this.previews().map((g) => g.gpu));
     const shown = this.batches.filter((b) => this.groupShown(b.group) && (inView.has(b) || b.effects || previewed.has(b.gpu)));
     const named = phasesNamed(shown);
     const posed = new Set<ModelGpu>();
@@ -1976,10 +2021,6 @@ export class TerrainRenderer {
       this.frameCost.particleMs += performance.now() - started;
     }
     else this.lastParticleTime = -1;
-    // Placement preview: see-through, red where the object doesn't fit.
-    for (const g of this.ghost ? [this.ghost, ...this.ghosts] : this.ghosts) {
-      g.gpu.draw(viewProj, g.world, { team: g.team, pass: "all", tint: [1, 1, 1, 0.75], mix: g.ok ? undefined : [1, 0.1, 0.1, 0.65], onTop: true });
-    }
     gl.enable(gl.CULL_FACE);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -2124,6 +2165,22 @@ export class TerrainRenderer {
       this.frameCost.particleMs += performance.now() - started;
       // What follows is drawn in the state the water left (the particles' renderer turns culling back on).
       if (!culled) gl.disable(gl.CULL_FACE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.colorProg);
+    }
+    // Placement previews: see-through, red where the object doesn't fit. Over the water (a ship's hull shows through
+    // it), and what is in the ground or behind something only faintly, so where the object will stand can be seen.
+    const previews = this.previews();
+    if (previews.length) {
+      const culled = gl.isEnabled(gl.CULL_FACE);
+      for (const { gpu, ok, list } of this.gatherPreviews(previews)) {
+        const mix: [number, number, number, number] | undefined = ok ? undefined : [1, 0.1, 0.1, 0.65];
+        gpu.drawInstances(viewProj, list, { pass: "all", tint: [1, 1, 1, PREVIEW_HIDDEN_ALPHA], mix, behind: true });
+        gpu.drawInstances(viewProj, list, { pass: "all", tint: [1, 1, 1, PREVIEW_ALPHA], mix });
+      }
+      // What follows is drawn in the state the water left.
+      if (culled) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.useProgram(this.colorProg);

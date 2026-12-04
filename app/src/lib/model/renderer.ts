@@ -1032,6 +1032,9 @@ export interface DrawOptions {
   mix?: [number, number, number, number];
   /** Draw over everything (no depth test), e.g. a preview that must stay visible. */
   onTop?: boolean;
+  /** Draw only what lies behind what is drawn so far (the depth test turned round, no depth written): the part of a
+   *  preview that is in the ground or behind something. */
+  behind?: boolean;
   /** Every layer unshaded (its texture's colour, no light), whatever its flags say: a sky, which the game draws so. */
   unshaded?: boolean;
   /** Scene light (default: DEFAULT_LIGHT). */
@@ -1699,6 +1702,7 @@ export class ModelGpu {
       if (opts.edge && !shadow) { const ec = edgeColorForBlend(mode); gl.uniform3f(u.uEdgeColor, ec[0], ec[1], ec[2]); }
       if (sf & 0x80) gl.depthMask(false);
       if (opts.onTop) gl.disable(gl.DEPTH_TEST);
+      if (opts.behind) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.GREATER); gl.depthMask(false); }
       if (opts.tint && mode <= 1) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
       // Into the shadow map: depth only, every face (a leaf card or a cloak casts from both sides), always tested.
       if (shadow) { gl.disable(gl.BLEND); gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); }
@@ -1722,6 +1726,7 @@ export class ModelGpu {
     gl.bindVertexArray(null);
     gl.depthMask(true);
     gl.enable(gl.DEPTH_TEST);
+    if (opts.behind) gl.depthFunc(gl.LEQUAL);
   }
 
   /** Points a vertex array's world matrix attribute at an instance buffer from instance `first` on (it stays set in the array). */

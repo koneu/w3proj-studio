@@ -6,6 +6,8 @@
 // player, placing it again moves it; saving adds/moves/removes the map's players to match.
 // One at a time, an object takes the toolbar's look (lib/terrain/randomplace): a chosen or random
 // variation, random rotation and random scale. "Random…" places a Random Unit, Building or Item.
+// What a click would place is previewed under the pointer, for Scatter every object of the brush. Pick takes the type
+// to place from an object on the map.
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import {
@@ -21,6 +23,7 @@ import { askRandom } from "./randomdialog";
 import { placedList, placedTypes, type PlacedThing } from "./placedinfo";
 import { parseRecent, withRecent, type RecentPlaced } from "./recent";
 import { readArea } from "../../lib/terrain/area";
+import { newSeed, scatterPoints, scatterSpacing, seeded } from "../../lib/terrain/scatter";
 import { h } from "../../workbench/dom";
 
 const NEUTRALS: Record<number, string> = { 24: "Neutral Hostile", 25: "Neutral Extra", 26: "Neutral Victim", 27: "Neutral Passive" };
@@ -63,7 +66,9 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
   const PATTERNS = [["random", "Random"], ["circle", "Packed circle"], ["square", "Packed square"]] as const;
   let pattern: "random" | ForestShape = PATTERNS.find(([v]) => v === w3.settings.get<string>("terrain.placement.scatterPattern"))?.[0] ?? "random";
   const keptForest = kept("terrain.placement.forestSize", 2, 8, 5);
-  let forestSize: number = FOREST_SIZES.find((n) => n === keptForest) ?? 5;
+  /** The packed brush's sizes: the World Editor's palette sizes but 1, which is one object at a time. */
+  const FOREST_STOPS = FOREST_SIZES.filter((n) => n > 1);
+  let forestSize: number = FOREST_STOPS.find((n) => n === keptForest) ?? 5;
   /** The shape of the packed brush in use; null: one at a time, or loose scatter. */
   const packed = (): ForestShape | null => (scatter && pattern !== "random" ? pattern : null);
   /** The packed brush's spacing for the type being placed (its footprint, or without one its model's width, once
@@ -98,11 +103,102 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     void showGhost(lastGround);
   };
 
+  /** Pick: the next click on a placed object takes its type (and a unit's owner) as what is placed. */
+  let picking = false;
+  /** A place one object of a brush fill goes to, and its look where the type has a choice. */
+  type Spot = { x: number; y: number; angle: number; variation?: number; scale?: [number, number, number] };
+  /** What the random numbers of the next brush fill come from: the same until something was placed, so the preview
+   *  keeps its shape while the pointer moves and a click places what the preview showed. */
+  let seed = newSeed();
+
+  /** Where Scatter's brush at `pos` places the chosen type, and how each object looks. `before`: what the drag has
+   *  placed so far. `dry`: for the preview, nothing is marked as taken. */
+  const brushSpots = async (pos: [number, number, number], before: readonly PlacedEntry[], dry: boolean): Promise<Spot[]> => {
+    if (!placing) return [];
+    const { kind, id } = placing;
+    const type = ed.objects.type(id), options = lookOptions(), random = seeded(seed), fitted = respect();
+    const shared = await ed.objects.occupancy();
+    const occ = dry && fitted ? shared.scratch() : shared;
+    const fp = await occ.footprint(kind, id);
+    /** One object's look: the same count of random numbers each time, so an object keeps its look whichever others are left out. */
+    const look = () => {
+      const angle = placeAngle(type, options.randomRotation, random), v = random(), k = random();
+      const size = type?.randScale && type.maxScale > type.minScale ? type.minScale + k * (type.maxScale - type.minScale) : null;
+      return { angle, variation: type && type.numVar > 1 ? Math.floor(v * type.numVar) : undefined, scale: size === null ? undefined : [size, size, size] as [number, number, number] };
+    };
+    const spots: Spot[] = [];
+    const shape = packed();
+    if (shape) {
+      const layout = await layoutOf(kind, id, fp), apart = layout.spacing;
+      // The centre: the pointer itself for a pathless doodad; else the place the type's own grid gives nearest the
+      // pointer (a tree's is the 64 grid, a barrel's lies half a cell off it: World Editor, 2026-11-28).
+      const own = layout.free ? null : await ed.objects.placedSpot(kind, id, pos[0], pos[1], placeAngle(type, false));
+      const [cx, cy] = own ? [own.x, own.y] : [pos[0], pos[1]];
+      // Never two of a type with a footprint on top of each other, whether or not pathing is respected: filling a spot
+      // again adds nothing. A pathless doodad collides with nothing: the whole pattern again, as the World Editor.
+      const reach = forestReach(forestSize, apart) + apart;
+      const near = layout.free ? [] : ed.objects.list().filter((o) => o.id === id && Math.abs(o.position[0] - cx) <= reach && Math.abs(o.position[1] - cy) <= reach)
+        .map((o) => ({ x: o.position[0], y: o.position[1] }));
+      for (const [dx, dy] of forestPoints(forestSize, shape, apart)) {
+        const l = look();
+        // A point halfway between two places of the type's grid (a barrel's shifted rows) goes to the one farther
+        // from the map's middle, as the editor rounds (-960 to -992, 512 to 544).
+        const away = (v: number) => (layout.free ? v : v + Math.sign(v) * 0.01);
+        const spot = await ed.objects.placedSpot(kind, id, away(cx + dx), away(cy + dy), l.angle);
+        if (!layout.free && near.some((o) => forestOverlaps(o, spot, apart))) continue;
+        if (fitted && fp) {
+          if (!ed.objects.backdrop(kind, spot.x, spot.y) && !(await occ.fits(kind, id, spot.x, spot.y, spot.angle))) continue;
+          await occ.mark(kind, id, spot.x, spot.y, spot.angle);
+        }
+        near.push(spot);
+        spots.push({ ...l, ...spot });
+      }
+      return spots;
+    }
+    // A jittered grid over the brush, spaced by the footprint (wider at lower density).
+    const spacing = scatterSpacing(fp, w3.settings.get<number>("terrain.placement.scatterDensity") ?? 1);
+    const taken = before.map((e) => ({ x: e.position[0], y: e.position[1] }));
+    for (const { dx, dy, extra: l } of scatterPoints(size * 128, spacing, random, look)) {
+      // Snap to the pathing grid like the World Editor (cell centres for trees; a doodad's own grid, doodadedit.ts).
+      const spot = await ed.objects.placedSpot(kind, id, Math.round((pos[0] + dx) / 32) * 32, Math.round((pos[1] + dy) / 32) * 32, l.angle);
+      if (fp) {
+        if (fitted) {
+          if (!ed.objects.backdrop(kind, spot.x, spot.y) && !(await occ.fits(kind, id, spot.x, spot.y, spot.angle))) continue;
+          await occ.mark(kind, id, spot.x, spot.y, spot.angle);
+        } else if ([...spots, ...taken].some((o) => Math.hypot(o.x - spot.x, o.y - spot.y) < spacing * 0.75)) continue;
+      }
+      spots.push({ ...l, ...spot });
+    }
+    return spots;
+  };
+
+  /** Scatter's preview: every object a click would place now, at the pointer. One run at a time; a request made
+   *  meanwhile runs after it, from where the pointer is then. Nothing while a drag fills (it places as it moves). */
+  let brushBusy = false, brushAgain = false;
+  const showBrush = async () => {
+    if (brushBusy) { brushAgain = true; return; }
+    brushBusy = true;
+    try {
+      do {
+        brushAgain = false;
+        const g = lastGround, p = placing;
+        if (!g || !p || !scatter || picking || drag || isStart()) { ed.objects.setGhosts([]); continue; }
+        const spots = await brushSpots(g, [], true).catch(() => [] as Spot[]);
+        if (brushAgain) continue;
+        const group = p.random?.by === "group" ? { group: p.random.group, position: p.random.position } : undefined;
+        ed.objects.setGhosts(spots.map((s) => ({ id: p.id, x: s.x, y: s.y, angle: s.angle, variation: s.variation, scale: s.scale, player: p.kind === "w3u" ? owner : undefined, group, ok: true })));
+      } while (brushAgain);
+    } finally {
+      brushBusy = false;
+    }
+  };
+
   /** Ghost preview at the pointer: the latest request wins (fit checks are async). */
   let ghostSeq = 0;
   const showGhost = async (g: [number, number, number] | null) => {
     const seq = ++ghostSeq;
-    if (!g || !placing || scatter) { ed.objects.setGhost(null); return; }
+    void showBrush();
+    if (!g || !placing || scatter || picking) { ed.objects.setGhost(null); return; }
     const { kind, id, random: spec } = placing;
     const type = ed.objects.type(id);
     // Where a click puts it: a building on its grid, a doodad on its own (turned by quarters if its footprint isn't square).
@@ -113,7 +209,7 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       ok = ed.objects.backdrop(kind, x, y) || await occ.fits(kind, id, x, y, angle);
     }
     if (seq !== ghostSeq) return;
-    ed.objects.setGhost({ id, x, y, angle, variation: next?.variation, player: kind === "w3u" ? owner : undefined, group: spec?.by === "group" ? { group: spec.group, position: spec.position } : undefined, ok });
+    ed.objects.setGhost({ id, x, y, angle, variation: next?.variation, scale: next?.scale, player: kind === "w3u" ? owner : undefined, group: spec?.by === "group" ? { group: spec.group, position: spec.position } : undefined, ok });
   };
 
   const START = { kind: "w3u", id: "sloc", name: "Start Location" };
@@ -153,64 +249,20 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     const type = ed.objects.type(id);
     // Taken before the waits below: a click places what its ghost showed, even if the pointer moved on meanwhile.
     const look = stroke ? null : next ?? rollLook(type, lookOptions());
-    const occ = respect() || stroke ? await ed.objects.occupancy() : null;
-    const fp = occ ? await occ.footprint(kind, id) : null;
-    const facing = () => placeAngle(type, lookOptions().randomRotation);
-
-    const spots: { x: number; y: number; angle: number }[] = [];
+    const spots: Spot[] = [];
     if (!stroke) {
+      const occ = respect() ? await ed.objects.occupancy() : null;
+      const fp = occ ? await occ.footprint(kind, id) : null;
       const { x, y, angle } = await ed.objects.placedSpot(kind, id, pos[0], pos[1], look!.angle);
       if (respect() && fp && !ed.objects.backdrop(kind, x, y) && !(await occ!.fits(kind, id, x, y, angle))) {
         w3.window.showWarning(`No room for ${name} here (its footprint overlaps blocked ground or another object). Turn off "Respect pathing" to place it anyway.`);
         return;
       }
-      spots.push({ x, y, angle });
-    } else if (packed()) {
-      const shape = packed()!, layout = await layoutOf(kind, id, fp), apart = layout.spacing;
-      // The centre: the pointer itself for a pathless doodad; else the place the type's own grid gives nearest the
-      // pointer (a tree's is the 64 grid, a barrel's lies half a cell off it: World Editor, 2026-11-28).
-      const own = layout.free ? null : await ed.objects.placedSpot(kind, id, pos[0], pos[1], facing());
-      const [cx, cy] = own ? [own.x, own.y] : [pos[0], pos[1]];
-      // Never two of a type with a footprint on top of each other, whether or not pathing is respected: filling a spot
-      // again adds nothing. A pathless doodad collides with nothing: the whole pattern again, as the World Editor.
-      const reach = forestReach(forestSize, apart) + apart;
-      const near = layout.free ? [] : ed.objects.list().filter((o) => o.id === id && Math.abs(o.position[0] - cx) <= reach && Math.abs(o.position[1] - cy) <= reach)
-        .map((o) => ({ x: o.position[0], y: o.position[1] }));
-      for (const [dx, dy] of forestPoints(forestSize, shape, apart)) {
-        // A point halfway between two places of the type's grid (a barrel's shifted rows) goes to the one farther
-        // from the map's middle, as the editor rounds (-960 to -992, 512 to 544).
-        const away = (v: number) => (layout.free ? v : v + Math.sign(v) * 0.01);
-        const spot = await ed.objects.placedSpot(kind, id, away(cx + dx), away(cy + dy), facing());
-        if (!layout.free && near.some((o) => forestOverlaps(o, spot, apart))) continue;
-        if (respect() && fp) {
-          if (!ed.objects.backdrop(kind, spot.x, spot.y) && !(await occ!.fits(kind, id, spot.x, spot.y, spot.angle))) continue;
-          await occ!.mark(kind, id, spot.x, spot.y, spot.angle);
-        }
-        near.push(spot);
-        spots.push(spot);
-      }
-      if (!spots.length) return;
+      spots.push({ x, y, angle, variation: look!.variation, scale: [...look!.scale] });
     } else {
-      // A jittered grid over the brush, spaced by the footprint (wider at lower density).
-      const density = Math.min(1, Math.max(0.05, w3.settings.get<number>("terrain.placement.scatterDensity") ?? 1));
-      const spacing = Math.max(64, fp ? Math.max(fp.width, fp.height) * 32 : 128) / Math.sqrt(density);
-      const radius = size * 128;
-      for (let gy = -radius; gy <= radius; gy += spacing) {
-        for (let gx = -radius; gx <= radius; gx += spacing) {
-          const x = pos[0] + gx + (Math.random() - 0.5) * spacing * 0.6, y = pos[1] + gy + (Math.random() - 0.5) * spacing * 0.6;
-          if (Math.hypot(x - pos[0], y - pos[1]) > radius) continue;
-          // Snap to the pathing grid like the World Editor (cell centres for trees; a doodad's own grid, doodadedit.ts).
-          const { x: sx, y: sy, angle } = await ed.objects.placedSpot(kind, id, Math.round(x / 32) * 32, Math.round(y / 32) * 32, facing());
-          if (fp) {
-            if (respect()) {
-              if (!ed.objects.backdrop(kind, sx, sy) && !(await occ!.fits(kind, id, sx, sy, angle))) continue;
-              await occ!.mark(kind, id, sx, sy, angle);
-            } else if ([...spots, ...stroke.entries.map((e) => ({ x: e.position[0], y: e.position[1] }))]
-              .some((s) => Math.hypot(s.x - sx, s.y - sy) < spacing * 0.75)) continue;
-          }
-          spots.push({ x: sx, y: sy, angle });
-        }
-      }
+      spots.push(...await brushSpots(pos, stroke.entries, false));
+      // The next fill, and its preview, look different again.
+      seed = newSeed();
       if (!spots.length) return;
     }
 
@@ -218,16 +270,8 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     for (const s of spots) {
       const e = ed.objects.create(kind, id, { x: s.x, y: s.y, angle: s.angle, player: kind === "w3u" ? owner : undefined });
       if (typeof e === "string") { w3.window.showError(e); return; }
-      if (stroke) {
-        if ((type?.numVar ?? 1) > 1) e.variation = Math.floor(Math.random() * type!.numVar);
-        if (type?.randScale && type.maxScale > type.minScale) {
-          const k = type.minScale + Math.random() * (type.maxScale - type.minScale);
-          e.scale = [k, k, k];
-        }
-      } else {
-        e.variation = look!.variation;
-        e.scale = [...look!.scale];
-      }
+      if (s.variation !== undefined) e.variation = s.variation;
+      if (s.scale) e.scale = [...s.scale];
       if (random) applyRandom(e as unknown as Record<string, unknown>, random);
       entries.push(e);
     }
@@ -253,26 +297,35 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     ...Array.from({ length: 28 }, (_, i) => h("option", { value: String(i), selected: i === owner }, ownerName(i))));
   const ownerWrap = h("span.terrain-tool-opt", {}, "for ", ownerSel);
   const sizeWrap = h("label.terrain-tool-opt", { title: "Scatter brush radius in tiles" }, "Size ",
-    h("input", { type: "range", min: "1", max: "10", value: String(size), oninput: (e: Event) => { size = Number((e.target as HTMLInputElement).value); },
-      onchange: () => { void w3.settings.set("terrain.placement.scatterSize", size); } }));
+    h("input", { type: "range", min: "1", max: "10", value: String(size), oninput: (e: Event) => { size = Number((e.target as HTMLInputElement).value); void showBrush(); },
+      onchange: () => { void w3.settings.set("terrain.placement.scatterSize", size); ed.focus(); } }));
   const patternSel = h("select.terrain-place-pattern", { title: "Random: spread loosely over the brush. Packed: the World Editor's multiple placement, as close as the footprints allow (forests); a doodad without pathing is spaced by its model's width and placed again at every press, also on top of what is there; setting terrain.placement.scatterPattern",
     onchange: () => {
       pattern = patternSel.value as typeof pattern;
       void w3.settings.set("terrain.placement.scatterPattern", pattern);
       update();
+      void showBrush();
       ed.focus();
     } }, ...PATTERNS.map(([v, label]) => h("option", { value: v, selected: v === pattern }, label)));
   const patternWrap = h("label.terrain-tool-opt", {}, "Pattern ", patternSel);
-  const forestSel = h("select.terrain-place-forest", { title: "The packed brush's size, as the World Editor's palette sizes (setting terrain.placement.forestSize)",
+  // The packed brush's size: a slider as the other brushes', over the World Editor's palette sizes (2, 3, 5, 8).
+  const forestValue = h("span.terrain-place-forest-value", {}, String(forestSize));
+  const takeForest = () => {
+    forestSize = FOREST_STOPS[Number(forestInput.value)] ?? forestSize;
+    forestValue.textContent = String(forestSize);
+    void showBrush();
+  };
+  const forestInput = h("input.terrain-place-forest", { type: "range", min: "0", max: String(FOREST_STOPS.length - 1), step: "1", value: String(FOREST_STOPS.findIndex((n) => n === forestSize)),
+    oninput: takeForest,
     onchange: () => {
-      forestSize = Number(forestSel.value);
+      takeForest();
       void w3.settings.set("terrain.placement.forestSize", forestSize);
       ed.focus();
-    } }, ...FOREST_SIZES.filter((n) => n > 1).map((n) => h("option", { value: String(n), selected: n === forestSize }, String(n))));
-  const forestWrap = h("label.terrain-tool-opt", {}, "Size ", forestSel);
+    } });
+  const forestWrap = h("label.terrain-tool-opt", { title: "The packed brush's size, as the World Editor's palette sizes: 2, 3, 5 or 8 (setting terrain.placement.forestSize)" }, "Size ", forestInput, forestValue);
   const densityWrap = h("label.terrain-place-opt", { title: "Scatter density: 100% packs objects as close as their footprints allow (setting terrain.placement.scatterDensity)" }, "Density ",
     h("input", { type: "range", min: "10", max: "100", value: String(Math.round((w3.settings.get<number>("terrain.placement.scatterDensity") ?? 1) * 100)),
-      onchange: (e: Event) => { void w3.settings.set("terrain.placement.scatterDensity", Number((e.target as HTMLInputElement).value) / 100); ed.focus(); } }));
+      onchange: (e: Event) => { void w3.settings.set("terrain.placement.scatterDensity", Number((e.target as HTMLInputElement).value) / 100).then(showBrush); ed.focus(); } }));
   // Per placement (not Scatter, which always varies): Variation, Random Rotation and Random Scale, as the World
   // Editor's palettes and Tools › Random Doodad Scaling. Settings, so they stay for the next session.
   const variationSel = h("select.terrain-place-variation", { title: "Variation of the placed object: one of the type's, or a random one each time (setting terrain.placement.randomVariation)",
@@ -304,7 +357,10 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     variationWrap.hidden = n <= 1 || scatter;
   };
   const update = () => {
-    hint.textContent = !placing ? "Choose what to place: Place…, Random… or Start location."
+    pickButton.classList.toggle("active", picking);
+    pickButton.setAttribute("aria-pressed", String(picking));
+    hint.textContent = picking ? "Pick: click a placed object to place more of its type · Esc to stop"
+      : !placing ? "Choose what to place: Place…, Random…, Pick or Start location."
       : isStart() ? "Placing the start location: click the ground (moves it if the player has one) · Esc to stop"
       : `Placing ${placing.name} (${placing.id}): click the ground · Esc to stop`;
     ownerWrap.hidden = placing?.kind !== "w3u";
@@ -324,7 +380,8 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     free = false;
     update();
     reroll();
-    if (p) void ed.objects.occupancy().then(async (occ) => { const l = await layoutOf(p.kind, p.id, await occ.footprint(p.kind, p.id)); if (placing === p) ({ spacing, free } = l); }).catch(() => { /* a tree's */ });
+    if (p) void ed.objects.occupancy().then(async (occ) => { const l = await layoutOf(p.kind, p.id, await occ.footprint(p.kind, p.id)); if (placing === p) { ({ spacing, free } = l); void showBrush(); } }).catch(() => { /* a tree's */ });
+    seed = newSeed();
     // A destructable's fixed rotation depends on its pathing texture, which is read now: look again.
     if (p) void ed.objects.ready(p.id).then(() => { if (placing === p) { update(); reroll(); } });
   };
@@ -384,6 +441,15 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     startPlacing({ kind: r.kind, id: r.id, name });
   };
 
+  /** Pick on or off: while on, the previews are away and a click takes an object's type. */
+  const setPicking = (on: boolean) => {
+    picking = on;
+    if (on) ed.setBrush(null);
+    update();
+    void showGhost(on ? null : lastGround);
+  };
+  const pickButton = h("button.terrain-place-pick", { title: "Pick from the map: click a placed object to place more of its type, a unit's for its owner (as Select In Tool Palette does for the selection)",
+    onclick: () => { setPicking(!picking); ed.focus(); } }, "Pick");
   const select = async (what: { kind: string; id: string; player?: number }) => {
     if (what.id === START.id) startPlacing(START);
     else if (/^[uib]DNR$/.test(what.id)) {
@@ -395,6 +461,7 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       startPlacing({ kind: what.kind, id: what.id, name: await objects.name(what.id, [what.kind]).catch(() => undefined) ?? what.id });
     }
     if (what.kind === "w3u" && typeof what.player === "number" && what.player >= 0 && what.player < 28) { owner = what.player; ownerSel.value = String(owner); keepOwner(); }
+    picking = false;
     update();
     void showGhost(null);
     return true;
@@ -403,11 +470,12 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     h("button", { title: "Choose a unit, item, doodad or destructable", onclick: () => void choose() }, "Place…"),
     h("button.terrain-place-random", { title: "Place a Random Unit, Random Building or Random Item: chosen when the game starts, by level or from a random group of Map Properties",
       onclick: () => void chooseRandom() }, "Random…"),
+    pickButton,
     h("button", { title: "Place or move a player's start location; saving adds, moves or removes the map's players to match",
       onclick: () => { startPlacing(START); ed.focus(); } }, "Start location"),
     recentSel, hint, ownerWrap, variationWrap, rotationWrap, scaleWrap,
     toggle("Scatter", "Click or drag to fill the brush with this object, spaced by its footprint, with random variation, facing and scale",
-      () => scatter, (v) => { scatter = v; void w3.settings.set("terrain.placement.scatter", v); update(); void showGhost(null); }),
+      () => scatter, (v) => { scatter = v; void w3.settings.set("terrain.placement.scatter", v); update(); void showGhost(lastGround); }),
     patternWrap, forestWrap, sizeWrap, densityWrap,
     toggle("Auto cycle random groups", "Every 3 seconds the units and items from a random group are drawn as a random line of the group (maybe the same again), as the World Editor does; setting terrain.placement.autoCycleRandomGroups",
       () => autoCycle(), (v) => void w3.settings.set("terrain.placement.autoCycleRandomGroups", v)),
@@ -423,24 +491,40 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     paletteCommand(c) {
       if (!("player" in c)) return false;
       owner = c.player; ownerSel.value = String(owner); keepOwner();
+      void showGhost(lastGround);
       return true;
     },
+    // What is placed changed (also by an undo, or another tab): the brush's preview shows what fits now.
+    changed(what) { if (what.objects || what.terrain) void showBrush(); },
     dispose() { scaleWatch.dispose(); },
     // No activate: opening the tab asks nothing (the object browser lay over the view and this toolbar); Place… and
     // the hint are there.
-    deactivate() { ed.setBrush(null); void showGhost(null); },
+    deactivate() { lastGround = null; picking = false; update(); ed.setBrush(null); void showGhost(null); },
     pointerDown(p) {
+      if (picking) {
+        // The click is the pick's whether or not it hit: nothing is selected, and a miss leaves Pick on.
+        const hit = ed.objects.at(p.event);
+        if (hit) { ed.setBrush(null); void select(hit); }
+        return true;
+      }
       if (!ed.editable || !placing || !p.ground) return false;
       if (!scatter || isStart()) { void placeAt(p.ground); return true; }
       const d: NonNullable<typeof drag> = { entries: [], last: p.ground, queue: Promise.resolve() };
       d.queue = placeAt(p.ground, d);
       drag = d;
+      void showBrush();
       return true;
     },
     pointerMove(p) {
       lastGround = p.ground ?? null;
+      if (picking) {
+        // A ring round what a click would take.
+        const hit = ed.objects.at(p.event);
+        ed.setBrush(hit ? { x: hit.x, y: hit.y, r: 64, rgb: [255, 217, 51] } : null);
+        return;
+      }
       const shape = packed(), centre = shape && p.ground ? centreOf(p.ground[0], p.ground[1]) : null;
-      ed.setBrush(scatter && placing && !isStart() && p.ground
+      ed.setBrush(scatter && placing && !picking && !isStart() && p.ground
         ? { x: centre?.[0] ?? p.ground[0], y: centre?.[1] ?? p.ground[1], r: shape ? forestReach(forestSize, spacing) : size * 128, rgb: [140, 230, 140], square: shape === "square" }
         : null);
       void showGhost(p.ground);
@@ -460,15 +544,17 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       drag = null;
       if (!d) return;
       void d.queue.then(() => {
-        if (!d.entries.length) { if (placing) w3.window.showWarning(`No free room for ${placing.name} under the brush.`); return; }
+        if (!d.entries.length) { if (placing) w3.window.showWarning(`No free room for ${placing.name} under the brush.`); void showBrush(); return; }
         if (d.placed) noteRecent(d.placed);
         const entries = d.entries;
         ed.pushEdit({ undo: () => ed.objects.remove(entries), redo: () => ed.objects.insert(entries), terrain: false, objects: true });
+        void showBrush();
       });
     },
     pointerLeave() { lastGround = null; ed.setBrush(null); void showGhost(null); },
     // Escape (the view's Cancel) stops placing.
     cancel() {
+      if (picking) { setPicking(false); return true; }
       if (!placing) return false;
       placing = null; update(); void showGhost(null);
       return true;

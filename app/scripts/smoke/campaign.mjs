@@ -315,11 +315,30 @@ async function placerAndCampaign(page, found) {
     await soon(() => page.evaluate(`/Placing .*LTlt/.test(document.querySelector(".terrain-place-hint")?.textContent ?? "")`), 5000);
     const alone = trees().length;
     await page.evaluate(`[...document.querySelectorAll(".terrain-place-opt")].find((l) => l.textContent.trim() === "Scatter").querySelector("input").click()`);
-    if (!(await set(".terrain-place-pattern", "circle")) || !(await set(".terrain-place-forest", "3"))) fail("Scatter shows no Pattern and packed Size");
+    // The packed size is a slider over the World Editor's sizes 2, 3, 5 and 8 (its second stop: 3), as the other brushes'.
+    if (!(await set(".terrain-place-pattern", "circle")) || !(await set(".terrain-place-forest", "1"))) fail("Scatter shows no Pattern and packed Size");
+    const sizeShown = await page.evaluate(`(() => { const i = document.querySelector(".terrain-place-forest"); return [i?.type, document.querySelector(".terrain-place-forest-value")?.textContent]; })()`);
+    if (lit(sizeShown) !== lit(["range", "3"]) || (await k.setting("terrain.placement.forestSize")) !== 3) fail(`the packed Size slider's second stop shows ${lit(sizeShown)}, setting ${await k.setting("terrain.placement.forestSize")}, not a range at 3`);
     await settled(page);
+    // The brush's preview: with the pointer over the spot, every tree a click would place is drawn see-through, and the
+    // click places exactly those; over the forest it then shows none (nothing more fits there).
+    await page.evaluate(`(async () => {
+      const s = await w3.services.get("w3.terrain");
+      window.__ppEd = null;
+      window.__ppGroup?.dispose();
+      window.__ppGroup = s.registerToolGroup({ id: "smoke-previews", title: "smoke-previews", order: 998, create: (ed) => { window.__ppEd = ed; return { toolbar: document.createElement("div") }; } });
+    })()`);
+    const previews = () => page.evaluate(`(window.__ppEd?.drawnPreviews() ?? []).map((p) => p.x + "," + p.y).sort()`);
+    const hover = async (x, y) => { await k.look(x, y); const c = await k.hands.where(".model-stage canvas"); await k.hands.mouse("mouseMoved", c.x + 1, c.y); await k.hands.mouse("mouseMoved", c.x, c.y); };
+    await hover(-640, 768);
+    if (!(await soon(async () => (await previews()).length === 15, 8000))) fail(`the packed brush previews ${(await previews()).length} trees over free ground, not 15`);
+    const brushShowed = await previews();
     await click(-640, 768);
     await k.save();
     const forest = trees().filter((d) => Math.abs(d.position[0] + 640) < 400 && Math.abs(d.position[1] - 768) < 400);
+    if (lit(forest.map((d) => d.position[0] + "," + d.position[1]).sort()) !== lit(brushShowed)) fail(`the packed brush placed trees at ${lit(forest.map((d) => d.position[0] + "," + d.position[1]).sort())}, its preview showed ${lit(brushShowed)}`);
+    await hover(-640, 768);
+    if (!(await soon(async () => (await previews()).length === 0, 8000))) fail(`over the forest just placed the brush still previews ${(await previews()).length} trees`);
     const middle = (i) => (Math.min(...forest.map((d) => d.position[i])) + Math.max(...forest.map((d) => d.position[i]))) / 2;
     const rows = [...new Set(forest.map((d) => d.position[1]))].sort((a, b) => b - a)
       .map((y) => [y - middle(1), forest.filter((d) => d.position[1] === y).map((d) => d.position[0] - middle(0)).sort((a, b) => a - b)]);
@@ -371,9 +390,35 @@ async function placerAndCampaign(page, found) {
       await k.save();
       if (flowers().length !== 1) fail(`two undos after the flowers left ${flowers().length - 1} of them`);
     }
+    // The loose pattern's preview: some objects under the brush, the same ones while the pointer rests.
     await set(".terrain-place-pattern", "random");
+    await hover(-600, 300);
+    if (!(await soon(async () => (await previews()).length > 1, 8000))) fail(`the loose brush previews ${(await previews()).length} objects over free ground`);
     await page.evaluate(`[...document.querySelectorAll(".terrain-place-opt")].find((l) => l.textContent.trim() === "Scatter").querySelector("input").click()`);
     await soon(async () => (await k.setting("terrain.placement.scatter")) === false, 5000);
+    // Without Scatter: the one object a click places.
+    await hover(-600, 300);
+    if (!(await soon(async () => (await previews()).length === 1, 8000))) fail(`one at a time, the placer previews ${(await previews()).length} objects`);
+    // Pick: the next click on a placed object takes its type (the tree's) and places nothing; Pick is then off again.
+    const hintIs = (re) => soon(() => page.evaluate(`${re}.test(document.querySelector(".terrain-place-hint")?.textContent ?? "")`), 5000);
+    const doodadsBefore = k.doodads().length;
+    await k.hands.click(".terrain-group-tools button", "Pick");
+    if (!(await hintIs("/^Pick:/"))) fail("the Pick button doesn't start picking");
+    await hover(-600, 300);
+    await sleep(300); // nothing is to appear: the previews stay away while picking
+    if ((await previews()).length) fail(`while picking, ${(await previews()).length} previews are drawn`);
+    await click(-1408, 896);
+    if (!(await hintIs("/Placing .*LTlt/"))) fail(`Pick on the tree left the hint at ${lit(await page.evaluate(`document.querySelector(".terrain-place-hint")?.textContent`))}`);
+    if (await page.evaluate(`document.querySelector(".terrain-place-pick")?.classList.contains("active")`)) fail("Pick stays on after it took an object");
+    await k.save();
+    if (k.doodads().length !== doodadsBefore) fail(`the picking click changed the doodads from ${doodadsBefore} to ${k.doodads().length}`);
+    // Escape ends a pick that took nothing, and what was placed before stays chosen.
+    await k.hands.click(".terrain-group-tools button", "Pick");
+    await hintIs("/^Pick:/");
+    await k.focusMap();
+    await k.hands.key("Escape", "Escape", 27);
+    if (!(await hintIs("/Placing .*LTlt/"))) fail("Escape didn't end Pick with the tree still chosen");
+    await page.evaluate(`(() => { window.__ppGroup?.dispose(); window.__ppGroup = null; window.__ppEd = null; })()`);
     await k.clearToasts();
     // Place… names a doodad's tilesets, finds by them, and opens again on the tab and search it was left with.
     const openPlace = async () => {
@@ -505,7 +550,7 @@ async function placerAndCampaign(page, found) {
       // The World Editor draws its "?" above every cycled line, a plain footman's too (we-drive 2026-11-29): group 7's
       // line 1 is hfoo, and the mark is over the unit placed at 512, 512. Back at the question mark it is one model alone.
       if (want === "line 1" || want === "question mark") {
-        const at512 = () => page.evaluate(`(async () => ((await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state().unitModels ?? []).filter((m) => Math.abs(m.x - 512) < 1 && Math.abs(m.y - 512) < 1))()`);
+        const at512 = () => page.evaluate(`(async () => ((await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state().unitModels ?? []).filter((m) => Math.abs(m.x - 512) < 1 && Math.abs(m.y - 512) < 1))()`);
         if (want === "line 1") await soon(async () => (await at512()).length === 2, 15000);
         else await soon(async () => (await at512()).length === 1, 15000);
         const at = await at512(), body = at.find((m) => m.picked), mark = at.find((m) => !m.picked);
@@ -539,7 +584,7 @@ async function placerAndCampaign(page, found) {
         await soon(async () => await panelLine() === label, 5000);
         if (await panelLine() !== label) fail(`the ${what} from group 8 says "${await panelLine()}" while cycling, not ${label}`);
         // The concrete model of the pool (a creep, a neutral building) with the question mark above it, not the question mark alone.
-        const modelsAt = () => page.evaluate(`(async () => ((await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state().unitModels ?? []).filter((m) => Math.abs(m.x - ${x}) < 1 && Math.abs(m.y - ${y}) < 1))()`);
+        const modelsAt = () => page.evaluate(`(async () => ((await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state().unitModels ?? []).filter((m) => Math.abs(m.x - ${x}) < 1 && Math.abs(m.y - ${y}) < 1))()`);
         await soon(async () => (await modelsAt()).some((m) => m.picked && !/RandomObject/i.test(m.model)), 15000);
         const at = await modelsAt(), body = at.find((m) => m.picked), mark = at.find((m) => !m.picked);
         if (!body || /RandomObject/i.test(body.model)) fail(`the ${what} from group 8 is drawn as ${lit(body?.model)} while cycling, not a model of its pool`);

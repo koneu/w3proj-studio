@@ -1706,7 +1706,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           repositioned, entryFile, loadCells, onGrid, loadRoomShapes, unitRoomKind, crowdedReplacements, ruledPose, doodadRules,
           openRules, doodadLightsIn,
           get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; }, rebuildObjects,
-          settleDoodads, fileOf, get groupCycle() { return groupCycle; },
+          settleDoodads, fileOf, get groupCycle() { return groupCycle; }, pickRadius,
           get randomGroups() { return randomGroups; }, drawnZ, pathing,
           claimDefaultCliffType, addCliffType, removeCliffType,
           drawTabShapes: () => drawTabShapes(), labelLayer, closedLabels, subterrainLabels: () => subterrainLabels(),
@@ -1814,7 +1814,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const showPickTarget = (t: Placed | null) => {
           if (!t && !pickRing) return;
           pickRing = !!t;
-          renderer.setBrush(t ? { x: t.position[0], y: t.position[1], r: 64, rgb: [1, 0.85, 0.2] } : null);
+          renderer.setBrush(t ? { x: t.position[0], y: t.position[1], r: 64, rgb: [255, 217, 51] } : null);
           redraw();
         };
         // However the pick ends (click, Esc, Cancel, another pick), the ring goes.

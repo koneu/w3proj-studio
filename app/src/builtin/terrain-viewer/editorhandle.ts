@@ -5,7 +5,7 @@
 // host, so a handle is only as live as its editor.
 
 import { type LayoutFacts, parseLayoutFacts, uncoveredCorners, cornerFields, sameFields, cornerFieldsProblem, edgeMarkProblem, cornerFromFields } from "../../lib/terrain/defaultcorner";
-import { type DefaultCornerState, type TerrainEditorHandle, type TerrainOccupancy } from "../../extensions/services";
+import { type DefaultCornerState, type TerrainEditorHandle, type TerrainGhost, type TerrainOccupancy } from "../../extensions/services";
 import { PARTIAL_PALETTE, NEUTRAL, reportOnce } from "./editorshare";
 import type { Sides } from "../../lib/terrain/resize";
 import { customTilesFlag } from "../../lib/terrain/tilesets";
@@ -18,6 +18,7 @@ import { notOpenText } from "../../lib/terrain/openset";
 import { newEntry, type PlacedFile } from "./placement";
 import { savedUnitZ } from "./objheights";
 import { type Placed, placement, scaleRange, type Skin, unitsEntryKind } from "./objects";
+import { type ObjectInstance } from "./renderer";
 import { restoreEntry, boundaryRefuses } from "./aitools";
 import { settleDoodad, type DoodadRuleSource } from "./doodadedit";
 import { isBackdrop } from "../../lib/terrain/area";
@@ -70,6 +71,7 @@ export interface EditorHandleHost {
   readonly startGold: number;
   objectsTouched: boolean;
   readonly groupCycle: number;
+  readonly pickRadius: (inst: ObjectInstance) => number;
   readonly randomGroups: RandomGroup[];
   readonly loadCells: (id: string) => Promise<void>;
   readonly onGrid: (id: string, x: number, y: number) => [number, number];
@@ -115,7 +117,19 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
   /** Latest ghost request (older model loads are dropped). */
   let ghostReq = 0;
   /** The ghost last asked for, drawn again when the view restores or the random-group line changes. */
-  let lastGhost: Parameters<typeof handle.objects.setGhost>[0] = null;
+  let lastGhost: TerrainGhost | null = null;
+  /** The same for a brush's previews (setGhosts). */
+  let ghostsReq = 0, lastGhosts: readonly TerrainGhost[] = [];
+  const MOST_GHOSTS = 300;
+  /** What the renderer draws for a preview, once its model is loaded; null for a type without a model. */
+  const ghostOf = async (g: TerrainGhost): Promise<NonNullable<typeof renderer.ghost> | null> => {
+    const shown = (g.group && dd.groupCycle > 0 ? cycledId({ id: g.id, randomType: 1, randomGroup: g.group.group, randomPosition: g.group.position }, dd.randomGroups, dd.groupCycle - 1) : undefined) ?? g.id;
+    const skin = sess.objects.ctx?.skins.get(shown) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(shown) ?? "");
+    if (!skin) return null;
+    const entry = { id: shown, variation: g.variation ?? 0, position: [g.x, g.y, groundFor(shown, g.x, g.y)] as [number, number, number], angle: g.angle, scale: [...(g.scale ?? [1, 1, 1])] as [number, number, number], player: g.player };
+    const gpu = await sess.loader.modelFor(skin, entry.variation);
+    return { gpu, world: placement(entry, skin.modelScale, drawnZ(entry, skin.moveType, skin), scaleRange(skin)), team: g.player !== undefined && g.player < TEAM_COLORS.length ? g.player : NEUTRAL, ok: g.ok };
+  };
   /** What the open tab asked to be drawn as solid marks. */
   let tabShapes: readonly number[] | null = null;
   /** The Cameras tab's Free view (freelook.ts), while it is on: the view as it was before. */
@@ -351,19 +365,33 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
         void rebuildObjects();
       },
       setGhost: (g) => {
-        ghostReq++;
+        const req = ++ghostReq;
         lastGhost = g;
         if (!g) { renderer.ghost = null; redraw(); return; }
-        const shown = (g.group && dd.groupCycle > 0 ? cycledId({ id: g.id, randomType: 1, randomGroup: g.group.group, randomPosition: g.group.position }, dd.randomGroups, dd.groupCycle - 1) : undefined) ?? g.id;
-        const skin = sess.objects.ctx?.skins.get(shown) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(shown) ?? "");
-        if (!skin) { renderer.ghost = null; redraw(); return; }
-        const req = ghostReq;
-        const entry = { id: shown, variation: g.variation ?? 0, position: [g.x, g.y, groundFor(shown, g.x, g.y)] as [number, number, number], angle: g.angle, scale: [1, 1, 1] as [number, number, number], player: g.player };
-        void sess.loader.modelFor(skin, entry.variation).then((gpu) => {
+        void ghostOf(g).catch(() => null).then((ghost) => {
           if (req !== ghostReq) return;
-          renderer.ghost = { gpu, world: placement(entry, skin.modelScale, drawnZ(entry, skin.moveType, skin), scaleRange(skin)), team: g.player !== undefined && g.player < TEAM_COLORS.length ? g.player : NEUTRAL, ok: g.ok };
+          renderer.ghost = ghost;
           redraw();
-        }).catch(() => { renderer.ghost = null; redraw(); });
+        });
+      },
+      setGhosts: (list) => {
+        const req = ++ghostsReq;
+        lastGhosts = list.slice(0, MOST_GHOSTS);
+        if (!lastGhosts.length) { if (renderer.toolGhosts.length) { renderer.toolGhosts = []; redraw(); } return; }
+        void Promise.all(lastGhosts.map((g) => ghostOf(g).catch(() => null))).then((ghosts) => {
+          if (req !== ghostsReq) return;
+          renderer.toolGhosts = ghosts.filter((g) => g !== null);
+          redraw();
+        });
+      },
+      at: (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const p = renderer.pickObject(renderer.ray(e.clientX - rect.left, e.clientY - rect.top), dd.pickRadius, sess.objects.strays)?.pick?.placed;
+        if (!p) return null;
+        const kind = (sess.objects.ctx?.skins.get(p.id) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(p.id) ?? ""))?.kind;
+        const [x, y] = p.position;
+        if (sess.unitsFile?.list.includes(p)) return { kind: unitsEntryKind(p, kind), id: p.id, player: p.player, x, y };
+        return { kind: kind === "w3b" ? "w3b" : "w3d", id: p.id, x, y };
       },
       blockers: (objectsOnly) => {
         const blocked = async () => {
@@ -476,6 +504,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
     waterDepth: () => ({ ...renderer.waterDepthState }),
     renderStats: () => renderer.renderStats(),
     drawnSpecials: () => sess.objects.drawnSpecials.map((d) => ({ ...d })),
+    drawnPreviews: () => [...(renderer.ghost ? [renderer.ghost] : []), ...renderer.ghosts, ...renderer.toolGhosts].map((g) => ({ x: g.world[12], y: g.world[13] })),
     drawnStartBuildings: () => renderer.batches.filter((b) => sess.objects.previewBatches.includes(b)).flatMap((b) => b.instances.map((i) => ({ x: i.world[12], y: i.world[13] }))),
     drawnUnits: (group = "units") => renderer.batches.filter((b) => b.group === group).flatMap((b) => b.instances.flatMap((i) => {
       const p = i.pick?.placed;
@@ -485,7 +514,10 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
   return {
     handle,
     invalidateOccupancy: () => { occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null; },
-    redrawGhost: (onlyGroup = false) => { if (lastGhost && (!onlyGroup || lastGhost.group)) handle.objects.setGhost(lastGhost); },
+    redrawGhost: (onlyGroup = false) => {
+      if (lastGhost && (!onlyGroup || lastGhost.group)) handle.objects.setGhost(lastGhost);
+      if (lastGhosts.length && (!onlyGroup || lastGhosts.some((g) => g.group))) handle.objects.setGhosts(lastGhosts);
+    },
     isFreeView: () => !!freeView,
     tabShapes: () => tabShapes,
     labels: () => labels,
