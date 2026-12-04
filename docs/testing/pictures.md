@@ -244,9 +244,16 @@ with doodads, custom doodad types and units added by the release CLI, the editor
   ms apart; through the editor's own eye, branch recheck-we-eye, 2026-12-03, `--look 0,1600,3000` and SD also
   `0,2400,3000`, less a copy without doodads: the solid doodads within 1 px, the Rising Water plane within 5 px as it
   rises, only particles and sprays off by their animation). **HD**: Rising Water's plane is the same size in both and CrystalShield's base the same tan (the v900/v1000
-  material fix); left: Rising Water and the Sun Well's water (blend, alpha 0.5 to 0.7, ORM roughness 33, the
-  EnvironmentMap slot) bluer and more opaque in the editor, the Sun Well's inner WaterSpray cylinders (alpha 0.5) white
-  in Studio and faint in the editor: (4) above, the HD environment light. **SD**: the Rising Water "smaller in the
+  material fix). **Matched (branch `fix-hd-model-linear-blend`, 2026-12-04):** the Rising Water and Sun Well water
+  difference was pre-curve linear HDR blending rather than missing environment light. HD blended/additive model layers
+  (`filterMode` 2..4) now composite over the opaque scene before `hdCurve` (`app/src/lib/model/renderer.ts`,
+  `app/src/builtin/terrain-viewer/shaders.ts` `LINEAR_MODEL_FS`, `app/src/builtin/terrain-viewer/renderer.ts`). On
+  `water-doodads.w3x` (`--compare-ready` against `we-drive`): Rising Water (`IZrw` raised/top) is `[127.6, 111.3, 142.4]`
+  vs WE `[124.9, 108.9, 140.1]` (`+2.7, +2.4, +2.3`, vs `-38` blue before); Sun Well (`YOsw`, Effects off to isolate
+  from `HolyEnergy.pkb`'s `SoftParticles` fixed in `fix-hd-soft-particles`) matches across all regions: `upper_bowl`
+  `[122, 146, 196]` vs `[129, 148, 197]`, `upper_pool_L` `[111, 127, 196]` vs `[103, 121, 195]`, `upper_pool_F`
+  `[104, 127, 199]` vs `[99, 125, 199]`, `inner_spray` `[113, 141, 200]` vs `[109, 138, 199]`, and `lower_pool_C`
+  `[116, 142, 209]` vs `[111, 137, 205]`. **SD**: the Rising Water "smaller in the
   editor" of a single picture is its animation (the plane rises from -73 and its ends fold up over the 5 s Stand; the
   editor's frames show both states). Its XY-quad foam (ShorelineParticleXY, additive, not Unshaded) lies flat in both
   with the crest across the motion; Studio's adds about 1.4 times the editor's light over a full cycle (16 frames from

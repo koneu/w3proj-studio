@@ -87,9 +87,9 @@ export const FOG_VS = "out float vFogDepth; out float vFogZ;";
 /** For fragment shaders: fogged(rgb). */
 export const FOG_FS = `in float vFogDepth; in float vFogZ;
 uniform vec4 uFogColor; uniform vec3 uFogRange; uniform float uFogStyle; uniform vec2 uFogHeight;
-vec3 fogged(vec3 c) {
+float fogFactor() {
   // The colour's alpha is the most fog there is (0: none, a thing that isn't fogged).
-  if (uFogColor.a <= 0.0) return c;
+  if (uFogColor.a <= 0.0) return 0.0;
   float amount;
   float lin = uFogRange.y > uFogRange.x ? clamp((vFogDepth - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0) : (vFogDepth >= uFogRange.y ? 1.0 : 0.0);
   if (uFogStyle < 0.5) amount = lin;
@@ -106,7 +106,11 @@ vec3 fogged(vec3 c) {
     float d = min(max(vFogDepth, 0.0) * uFogRange.z, 20.0);
     amount = clamp(1.0 - exp(uFogStyle < 1.5 ? -d : -d * d), 0.0, 1.0);
   }
-  return mix(c, uFogColor.rgb, amount * uFogColor.a);
+  return amount * uFogColor.a;
+}
+vec3 fogged(vec3 c) {
+  float f = fogFactor();
+  return f > 0.0 ? mix(c, uFogColor.rgb, f) : c;
 }`;
 
 /** Sets the shader's fog; null turns it off. */

@@ -50,7 +50,7 @@ import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
 import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type MeshChanges, type MeshInputs } from "./groundmesh";
 import { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type Ring } from "./batches";
 export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
-import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_FS, GROUND_VS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
+import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_FS, GROUND_VS, LINEAR_MODEL_FS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
 import { hdWaterColor, hdWaterShallow, meanRedGreen, mirrorGroups, WATER_DEFAULT, waterLight, waterRamp, type WaterLook } from "./waterlook";
 
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
@@ -522,7 +522,7 @@ export class TerrainRenderer {
     this.waterMirror?.dispose(true);
     this.waterMirror = null;
     this.sceneCopy = this.keepCopy = this.overCopy = null;
-    this.linearShapesProg = this.emptyVao = null;
+    this.linearShapesProg = this.linearModelProg = this.emptyVao = null;
     this.crispVao = this.crispBuf = null;
     this.overlayProg = this.gridProg = this.linearProg = this.borderHdProg = null;
     this.gridMesh = null;
@@ -1890,18 +1890,66 @@ export class TerrainRenderer {
     const edge = this.edgeShade(textured);
     const edges = new Map<EdgeShade["mode"], EdgeShade>();
     const drawStarted = performance.now();
-    for (const pass of ["opaque", "blended"] as const) {
-      for (const [b, list, flat] of gathered) {
-        const unitSlot = lightSlotOf(b.group) === "unit";
-        const light = (b.followGround || b.group === "cliffs" ? (unitSlot ? unitLight : terrainLight) : unitSlot ? unitModelLight : terrainModelLight) ?? undefined;
-        // A see-through batch is blended whole, after everything opaque (which then shows through it).
-        if (b.tint && pass === "opaque") continue;
-        const mode = edgeMode(b, this.tone);
-        const shade = edge && (edges.get(mode) ?? edges.set(mode, { ...edge, mode }).get(mode));
-        // What is part of the ground (cliffs, special doodads) is lit and shadowed as the ground, a cliff's foot too.
-        b.gpu.drawInstances(viewProj, list, { pass: b.tint ? "all" : pass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint, paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade, alphaMip: b.alphaMip, sway: this.swayOf(b),
-          groundShadow: b.followGround && textured ? under : null, cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0 });
-      }
+    const drawBatch = (b: ObjectBatch, list: InstanceRuns, flat: boolean | undefined, pass: "opaque" | "blended" | "all", linearPass?: "color" | "keep" | "rest") => {
+      const unitSlot = lightSlotOf(b.group) === "unit";
+      const light = (b.followGround || b.group === "cliffs" ? (unitSlot ? unitLight : terrainLight) : unitSlot ? unitModelLight : terrainModelLight) ?? undefined;
+      const mode = edgeMode(b, this.tone);
+      const shade = edge && (edges.get(mode) ?? edges.set(mode, { ...edge, mode }).get(mode));
+      // What is part of the ground (cliffs, special doodads) is lit and shadowed as the ground, a cliff's foot too.
+      b.gpu.drawInstances(viewProj, list, {
+        pass, linearPass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint,
+        paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade, alphaMip: b.alphaMip,
+        sway: this.swayOf(b), groundShadow: b.followGround && textured ? under : null,
+        cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0,
+      });
+    };
+    for (const [b, list, flat] of gathered) {
+      // A see-through batch is blended whole, after everything opaque (which then shows through it).
+      if (!b.tint) drawBatch(b, list, flat, "opaque");
+    }
+    const linearBatches = this.tone === 2 ? gathered.filter(([b]) => !b.tint && b.gpu.hasLinearBlended()) : [];
+    if (linearBatches.length) {
+      const clear = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array;
+      gl.activeTexture(gl.TEXTURE0);
+      const scene = this.copyScene();
+      gl.clearColor(1, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.colorMask(true, false, false, false);
+      for (const [b, list, flat] of linearBatches) drawBatch(b, list, flat, "blended", "keep");
+      gl.colorMask(true, true, true, true);
+      gl.activeTexture(gl.TEXTURE1);
+      this.keepCopy = this.copyPicture(this.keepCopy);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      for (const [b, list, flat] of linearBatches) drawBatch(b, list, flat, "blended", "color");
+      gl.activeTexture(gl.TEXTURE2);
+      this.overCopy = this.copyPicture(this.overCopy);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE);
+      const prog = (this.linearModelProg ??= compile(gl, LINEAR_SHAPES_VS, LINEAR_MODEL_FS));
+      const u = this.uniforms(prog);
+      gl.useProgram(prog);
+      gl.uniform1i(u("uScene"), 0);
+      gl.uniform1i(u("uKeep"), 1);
+      gl.uniform1i(u("uOver"), 2);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, scene);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.keepCopy.tex);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.overCopy.tex);
+      gl.bindVertexArray((this.emptyVao ??= gl.createVertexArray()));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindVertexArray(null);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.enable(gl.CULL_FACE);
+      gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
+      for (const [b, list, flat] of gathered) drawBatch(b, list, flat, b.tint ? "all" : "blended", b.tint ? undefined : "rest");
+    } else {
+      for (const [b, list, flat] of gathered) drawBatch(b, list, flat, b.tint ? "all" : "blended");
     }
     this.frameCost.drawMs += performance.now() - drawStarted;
     if (this.showEffects || this.showWeather) {
@@ -2317,6 +2365,7 @@ export class TerrainRenderer {
   private keepCopy: PictureCopy | null = null;
   private overCopy: PictureCopy | null = null;
   private linearShapesProg: WebGLProgram | null = null;
+  private linearModelProg: WebGLProgram | null = null;
   private emptyVao: WebGLVertexArrayObject | null = null;
 
   /**
@@ -2446,6 +2495,7 @@ export class TerrainRenderer {
     this.setRegionOutlines(null);
     for (const copy of [this.sceneCopy, this.keepCopy, this.overCopy]) if (copy) this.gl.deleteTexture(copy.tex);
     this.sceneCopy = this.keepCopy = this.overCopy = null;
+    this.linearShapesProg = this.linearModelProg = null;
     this.sunMap?.dispose();
     this.sunMap = null;
     this.waterDepth?.dispose();

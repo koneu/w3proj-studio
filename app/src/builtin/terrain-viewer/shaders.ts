@@ -3,7 +3,7 @@
 // sets their uniforms; what each uniform is stands beside its shader.
 
 import { FOG_FS, FOG_VS } from "../../lib/model/fog";
-import { BORDER_ALPHA_GLSL, HD_BORDER_KNEE_GLSL, REACHED_ALPHA_GLSL } from "../../lib/model/renderer";
+import { BORDER_ALPHA_GLSL, HD_BORDER_KNEE_GLSL, MODEL_LINEAR_SCALE, REACHED_ALPHA_GLSL } from "../../lib/model/renderer";
 import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, HD_CURVE_GLSL, HD_EXPOSURE, SRGB_GLSL, TONE_FS } from "../../lib/model/tone";
 import { SUN_FS } from "../../lib/model/sunshadow";
 import { BORDER_ALPHA, BORDER_PATCH } from "../../lib/terrain/area";
@@ -142,6 +142,24 @@ void main() {
   vec3 x = hdSaturated(srgbToLinear(uBase) * light * ${HD_EXPOSURE.toFixed(3)});
   x = mix(x, cover * hdUncurve(srgbToLinear(uFogColor)), clamp(k.g / cover, 0.0, 1.0));
   outColor = vec4(linearToSrgb(hdCurve(x + keep * hdUncurve(srgbToLinear(scene)))), 1.0);
+}`;
+
+// HD's blended model layers (filter modes 2..4), composited over the opaque picture before its curve (drawFrame):
+// uScene is brought back before the curve (hdUncurve), attenuated by uKeep (product of (1 - a) from blend layers),
+// added to uOver (linear HDR light scaled by 1/MODEL_LINEAR_SCALE), and passed back through the HD curve.
+const LINEAR_MODEL_FS = `#version 300 es
+precision highp float; uniform sampler2D uScene; uniform sampler2D uKeep; uniform sampler2D uOver;
+out vec4 outColor;
+${HD_CURVE_GLSL}
+${SRGB_GLSL}
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec3 scene = texelFetch(uScene, p, 0).rgb;
+  float keep = texelFetch(uKeep, p, 0).r;
+  vec3 over = texelFetch(uOver, p, 0).rgb;
+  if (keep > 0.998 && over.r + over.g + over.b < 0.002) { outColor = vec4(scene, 1.0); return; }
+  vec3 lin = over * ${MODEL_LINEAR_SCALE.toFixed(1)} + keep * hdUncurve(srgbToLinear(scene));
+  outColor = vec4(linearToSrgb(hdCurve(lin)), 1.0);
 }`;
 
 // Water: the tileset's animated texture (one copy per tile) under a colour that goes from
@@ -380,6 +398,6 @@ void main() {
 }`;
 
 export {
-  GROUND_VS, GROUND_FS, COLOR_VS, COLOR_FS, SHAPE_LIGHT_SCALE, SHAPE_VS, SHAPE_FS, LINEAR_SHAPES_VS, LINEAR_SHAPES_FS,
+  GROUND_VS, GROUND_FS, COLOR_VS, COLOR_FS, SHAPE_LIGHT_SCALE, SHAPE_VS, SHAPE_FS, LINEAR_SHAPES_VS, LINEAR_SHAPES_FS, LINEAR_MODEL_FS,
   WATER_VS, WATER_FS, SPLAT_VS, SPLAT_FS, OVERLAY_VS, OVERLAY_FS, LINEAR_OVERLAY_FS, BORDER_HD_FS, GRID_VS, GRID_FS,
 };
