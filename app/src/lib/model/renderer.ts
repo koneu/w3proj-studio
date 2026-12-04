@@ -13,7 +13,7 @@ import { ParticleInstance, ParticleRenderer } from "./particles";
 import { PopcornInstance } from "./popcorn/instance";
 import type { PopcornEffect } from "./popcorn/effect";
 import type { SceneLight } from "./dnclight";
-import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundModelFloor, groundPow, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
+import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundModelFloor, groundPow, HD_CURVE_GLSL, HD_EXPOSURE, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
 import { depthTexture, setSunShadow, SUN_FS, SUN_UNIT, type SunShadow } from "./sunshadow";
 import { fitCanvas } from "./canvassize";
 
@@ -528,12 +528,17 @@ void main() {
   vFogZ = world.z;
 }`;
 
+/** Upper bound of pre-curve linear light stored in 8-bit overCopy when compositing HD blended model layers. */
+export const MODEL_LINEAR_SCALE = 4;
+
 const FS = `#version 300 es
 precision mediump float;
 in vec3 vNormal; in vec2 vUV; in highp vec3 vWorldPos; in float vFlat;
 uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest; uniform float uUnshaded; uniform float uAlphaMip;
 // uShadowPass 1: drawing the sun's shadow map (depth only): what the alpha test keeps casts.
 uniform float uShadowPass;
+// uLinearPass 0: normal draw; 1: pre-curve linear HDR colour scaled by MODEL_LINEAR_SCALE; 2: keep pass (1, 0, 0, c.a).
+uniform float uLinearPass;
 // uOpaque 1: an opaque layer (filter mode None), whose texture's alpha doesn't count (layerAlpha).
 uniform float uOpaque;
 // HD materials: the ORM texture's alpha masks where team colour goes.
@@ -554,6 +559,7 @@ uniform float uFlatPow; uniform float uFlatFloor;
 out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
+${HD_CURVE_GLSL}
 ${GROUND_LIGHT_FS}
 ${BAKED_SHADOW_GLSL}
 ${SUN_FS}
@@ -585,6 +591,7 @@ void main() {
   if (uOpaque > 0.5) c.a = uColor.a;
   if (c.a < uAlphaTest) discard;
   if (uShadowPass > 0.5) { outColor = vec4(1.0); return; }
+  if (uLinearPass > 1.5) { outColor = vec4(1.0, 0.0, 0.0, c.a); return; }
   if (uHd > 0.5) c.rgb = mix(c.rgb, c.rgb * uTeam, texture(uOrm, vUV).a);
   c.rgb *= uColor.rgb;
   float lit = uUnshaded > 0.5 ? 1.0 : sunLit(vWorldPos, vNormal);
@@ -612,6 +619,21 @@ void main() {
     highp vec2 at = (vWorldPos.xy - uGroundRect.xy) / uGroundRect.zw;
     bakedShare = texture(uGroundShadow, at).r * uGroundDark.x / ${BAKED_SHADOW.mean.toFixed(3)};
     stampLeft = stampOver(bakedShare, texture(uGroundShadow, at - uGroundShift).g * uGroundDark.y);
+  }
+  if (uLinearPass > 0.5) {
+    vec3 base = bakedShadow(c.rgb, bakedShare);
+    vec3 x = hdSaturated((srgbToLinear(clamp(base, 0.0, 1.0)) * max(light, vec3(0.0)) + srgbToLinear(clamp(glow, 0.0, 1.0))) * ${HD_EXPOSURE.toFixed(3)}) * stampLeft;
+    if (uMix.a > 0.0) x = mix(x, hdUncurve(srgbToLinear(uMix.rgb)), uMix.a);
+    float f = fogFactor();
+    if (f > 0.0) x = mix(x, hdUncurve(srgbToLinear(uFogColor.rgb)), f);
+    float e = edgeShade();
+    if (e > 0.0) {
+      e = hdBorderKnee(e, uEdgeKnee);
+      float ke = srgbToLinear(vec3(clamp(1.0 - e, 0.0, 1.0))).r;
+      x = mix(hdUncurve(srgbToLinear(fogged(uEdgeColor))), x, ke);
+    }
+    outColor = vec4(clamp(x / ${MODEL_LINEAR_SCALE.toFixed(1)}, 0.0, 1.0), c.a);
+    return;
   }
   vec3 col = tonedGlow(bakedShadow(c.rgb, bakedShare), light, glow) * stampLeft;
   outColor = vec4(edged(fogged(mix(col, uMix.rgb, uMix.a)), edgeShade()), c.a);
@@ -779,7 +801,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uLinearPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the sun's map (5) and the ground's shadows (6). */
 const EDGE_UNIT = 7;
@@ -992,6 +1014,8 @@ export interface DrawOptions {
   wireframe?: boolean;
   /** Opaque layers, blended layers, or both (opaque first). */
   pass?: DrawPass;
+  /** HD pre-curve linear blend sub-pass: "keep" blends alpha transmission, "color" outputs scaled linear HDR, "rest" draws modulate layers (mode >= 5). */
+  linearPass?: "color" | "keep" | "rest";
   /** Raise vertices and shade flat/foot parts using a terrain RGBA32F map (height without layers + cornerNormal). */
   heightMap?: HeightMap;
   /** The ground's shadows on a model that is part of the ground (cliffs, special doodads): it darkens as the ground
@@ -1522,6 +1546,11 @@ export class ModelGpu {
   /** The layers as the next draw takes them (classified): for tests. */
   get drawList(): readonly { layer: Layer; mode: number; alpha: number; texIndex: number }[] { return this.classified(); }
 
+  /** Whether any visible layer uses blend or additive modes (2..4) suited for HD pre-curve linear compositing. */
+  hasLinearBlended(): boolean {
+    return this.classified().some((l) => l.blended && l.alpha > 0.01 && l.mode >= 2 && l.mode <= 4);
+  }
+
   /** Draws the posed model with a world transform. */
   draw(viewProj: Mat4, world: Mat4, opts: DrawOptions = {}) {
     const gl = this.gl, sh = this.sh;
@@ -1541,10 +1570,12 @@ export class ModelGpu {
     if (!total || !instances.buffer) return;
     const gl = this.gl, m = this.model, sh = this.sh, u = sh.u;
     const shadow = opts.shadowPass === true;
+    const lp = shadow ? undefined : opts.linearPass;
     // The shadow map holds what hides the sun: opaque layers (and blend layers drawn as opaque, see classified).
     const pass = shadow ? "opaque" : opts.pass ?? "all";
     gl.useProgram(sh.prog);
     gl.uniform1f(u.uShadowPass, shadow ? 1 : 0);
+    gl.uniform1f(u.uLinearPass, lp === "keep" ? 2 : lp === "color" ? 1 : 0);
     // Never the map being drawn into as a texture at the same time.
     setSunShadow(gl, (name) => (u as Record<string, WebGLUniformLocation | null>)[name], shadow ? null : opts.sun, sh.noSun);
     gl.uniformMatrix4fv(u.uViewProj, false, viewProj);
@@ -1619,6 +1650,9 @@ export class ModelGpu {
 
     for (const { g, layer, blended, mode, alpha, color, texMatrix, texIndex } of this.classified()) {
       if ((pass === "opaque" && blended) || (pass === "blended" && !blended)) continue;
+      if (lp === "color" && (mode < 2 || mode > 4)) continue;
+      if (lp === "keep" && mode !== 2) continue;
+      if (lp === "rest" && mode >= 2 && mode <= 4) continue;
       if (alpha <= 0.01) continue;
       gl.uniform4f(u.uColor, color[0] * tint[0] * paint[0], color[1] * tint[1] * paint[1], color[2] * tint[2] * paint[2], alpha * tint[3]);
       gl.uniformMatrix3fv(u.uTexMatrix, false, texMatrix);
@@ -1659,6 +1693,7 @@ export class ModelGpu {
         case 5: gl.enable(gl.BLEND); gl.blendFunc(gl.ZERO, gl.SRC_COLOR); gl.depthMask(false); break;
         default: gl.enable(gl.BLEND); gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR); gl.depthMask(false);
       }
+      if (lp === "keep") { gl.enable(gl.BLEND); gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
       // Shading flag 0x20: the layer isn't fogged.
       if (opts.fog) { const fc = fogColorForBlend(mode, opts.fog.color); gl.uniform4f(u.uFogColor, fc[0], fc[1], fc[2], sf & 0x20 ? 0 : opts.fog.maxOpacity ?? 1); }
       if (opts.edge && !shadow) { const ec = edgeColorForBlend(mode); gl.uniform3f(u.uEdgeColor, ec[0], ec[1], ec[2]); }

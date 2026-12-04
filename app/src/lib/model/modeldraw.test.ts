@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ModelGpu } from "./renderer";
+import { MODEL_LINEAR_SCALE, ModelGpu } from "./renderer";
+import { HD_EXPOSURE, hdSaturate, hdTone, hdUntone } from "./tone";
 
 /** A WebGL context that does nothing but note each uniform1f by the uniform's name. */
 function recordingGl() {
@@ -223,4 +224,46 @@ test("an HD layer whose ORM texture can't be loaded is all player colour, as in 
   assert.deepEqual(hd(), [0], "still loading");
   gpu.unavailable.add(2);
   assert.deepEqual(hd(), [1]);
+});
+
+test("HD linear blend pass selection and uniform setup (filter modes 2..4 vs 5..6)", () => {
+  const withAlpha = (mode: number, alpha: number) => {
+    const m = model(mode);
+    m.materials[0].layers[0].alpha = alpha;
+    return m;
+  };
+  const { gl: gl0 } = recordingGl();
+  assert.equal(new ModelGpu(gl0, withAlpha(0, 1)).hasLinearBlended(), false);
+  assert.equal(new ModelGpu(gl0, withAlpha(5, 1)).hasLinearBlended(), false);
+  assert.equal(new ModelGpu(gl0, withAlpha(2, 0)).hasLinearBlended(), false);
+  for (const mode of [2, 3, 4]) {
+    const gpu = new ModelGpu(gl0, withAlpha(mode, 0.5));
+    gpu.pose({ frame: 0, seqStart: 0, seqEnd: 0, time: 0 });
+    assert.equal(gpu.hasLinearBlended(), true, `mode ${mode} uses linear blend`);
+  }
+
+  assert.deepEqual(drawRecord(2, { pass: "blended", linearPass: "keep" }).f("uLinearPass"), [2]);
+  assert.deepEqual(drawRecord(2, { pass: "blended", linearPass: "keep" }).draws, [3]);
+  assert.deepEqual(drawRecord(3, { pass: "blended", linearPass: "keep" }).draws, [], "additive skipped in keep pass");
+  assert.deepEqual(drawRecord(2, { pass: "blended", linearPass: "color" }).f("uLinearPass"), [1]);
+  assert.deepEqual(drawRecord(3, { pass: "blended", linearPass: "color" }).draws, [3]);
+  assert.deepEqual(drawRecord(5, { pass: "blended", linearPass: "color" }).draws, [], "modulate skipped in color pass");
+  assert.deepEqual(drawRecord(2, { pass: "blended", linearPass: "rest" }).draws, [], "mode 2 already composited");
+  assert.deepEqual(drawRecord(5, { pass: "blended", linearPass: "rest" }).draws, [3], "modulate drawn in rest pass");
+});
+
+test("pre-curve linear blend preserves HDR over-exposure color and blue balance (RisingWater)", () => {
+  const s2l = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const l2s = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.min(1, Math.max(0, v)) ** (1 / 2.4) - 0.055);
+  // Orange dirt background sRGB [134, 93, 27] and RisingWater texture [109, 135, 214] under lit diffuse ~0.95 at alpha=0.328:
+  const sceneSrgb = [134 / 255, 93 / 255, 27 / 255];
+  const sceneLin = sceneSrgb.map((v) => hdUntone(s2l(v)));
+  const overLin = hdSaturate([109 / 255, 135 / 255, 214 / 255].map((v) => s2l(v) * 0.95 * HD_EXPOSURE));
+  assert.ok(overLin.every((v) => v <= MODEL_LINEAR_SCALE), "fits inside MODEL_LINEAR_SCALE");
+  const a = 0.328;
+  const linearBlend = [0, 1, 2].map((k) => Math.round(l2s(hdTone(overLin[k] * a + (1 - a) * sceneLin[k])) * 255));
+  const overToned = overLin.map((v) => l2s(hdTone(v)));
+  const srgbBlend = [0, 1, 2].map((k) => Math.round((overToned[k] * a + (1 - a) * sceneSrgb[k]) * 255));
+  // Pre-curve linear blend keeps the water blue (~135-145) where post-curve sRGB crushes it below 110.
+  assert.ok(linearBlend[2] - srgbBlend[2] >= 25, `linear=${linearBlend} vs srgb=${srgbBlend}`);
 });
