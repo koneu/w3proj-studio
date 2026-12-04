@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Model, ParticleEmitter2, Track } from "./mdx";
-import { particleDensity, ParticleInstance, ParticleRenderer, spriteCell, tailQuad, type SpriteItem } from "./particles";
+import { particleDensity, ParticleInstance, ParticleRenderer, SOFT_DEPTH_UNIT, softFade, spriteCell, tailQuad, type SpriteItem } from "./particles";
 import { mat4, poseNodes, type Clock } from "./renderer";
 
 /** A model with one emitter at (0, 0, 100) shooting straight up. */
@@ -262,4 +262,47 @@ test("HD's PopcornFX quads are blended with the picture before its curve (the to
   const plain = callsOf([item(1)]);
   assert.ok(!plain.includes("copy") && !plain.includes("draw curve"), plain.join("; "));
   assert.ok(plain.includes("blend SRC_ALPHA ONE") && plain.includes("draw particles"));
+});
+
+test("softFade fades quadratically with eye-space distance in front of scene depth and stays 1 without softness", () => {
+  const near = 10, far = 1000;
+  // Convert an eye distance z back to [0, 1] depth buffer value for the test.
+  const depthOf = (z: number) => ((far + near - (2 * near * far) / z) / (far - near) + 1) / 2;
+  const sceneD = depthOf(200);
+  assert.equal(softFade(sceneD, depthOf(250), near, far, 20), 0);
+  assert.equal(softFade(sceneD, depthOf(200), near, far, 20), 0);
+  assert.ok(Math.abs(softFade(sceneD, depthOf(190), near, far, 20) - 0.25) < 1e-6);
+  assert.ok(Math.abs(softFade(sceneD, depthOf(150), near, far, 20) - 1) < 1e-6);
+  assert.equal(softFade(sceneD, depthOf(200), near, far, 0), 1);
+});
+
+test("ParticleRenderer binds scene depth onto SOFT_DEPTH_UNIT, sets uSoftness per group, and unbinds it after draw", () => {
+  const quad = Array(54).fill(0);
+  const softValues: number[] = [];
+  const depthBinds: unknown[] = [];
+  let active = 0;
+  const base: Record<string, unknown> = {
+    getExtension: () => null, getError: () => 0, getAttribLocation: () => 0, NO_ERROR: 0, isContextLost: () => false,
+    getParameter: () => new Float32Array([0, 0, 0, 1]), getShaderParameter: () => true, getProgramParameter: () => true,
+    getUniformLocation: (_p: unknown, name: string) => name,
+    TEXTURE0: 0x84c0,
+    activeTexture: (unit: number) => { active = unit - 0x84c0; },
+    bindTexture: (_t: number, tex: unknown) => { if (active === SOFT_DEPTH_UNIT) depthBinds.push(tex); },
+    uniform1f: (loc: string, v: number) => { if (loc === "uSoftness") softValues.push(v); },
+  };
+  const gl = new Proxy(base, {
+    get: (t, k) => (k in t ? t[k as string] : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
+  }) as unknown as WebGL2RenderingContext;
+  const depthTex = {} as WebGLTexture;
+  const sprites: SpriteItem[] = [{
+    batches: [
+      { texture: "a.dds", filter: 1, quads: [...quad], softness: 15 },
+      { texture: "a.dds", filter: 1, quads: [...quad] },
+    ],
+    textures: new Map(),
+    linear: true,
+  }];
+  new ParticleRenderer(gl).draw(mat4.identity(), [0, 0, 0], [], null, sprites, { texture: depthTex, near: 10, far: 1000 });
+  assert.deepEqual(softValues, [15, 0]);
+  assert.deepEqual(depthBinds, [depthTex, null]);
 });

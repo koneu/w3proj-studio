@@ -12,6 +12,7 @@
 import { particleFog, setFog, FOG_FS, FOG_VS, type Fog } from "./fog";
 import { HD_CURVE_GLSL, HD_EXPOSURE, hdUntone, SRGB_GLSL } from "./tone";
 import { compile, sample, type Clock, type Mat4, type Vec3 } from "./renderer";
+import { eyeDistance } from "./viewdepth";
 import { PRE2_FLAGS, type Model, type ParticleEmitter2, type RibbonEmitter } from "./mdx";
 
 interface Particle {
@@ -219,13 +220,27 @@ uniform float uNeutral;
 // 1: the quads' colours are linear light (an HD PopcornFX effect, SpriteItem.linear): the texture is taken from sRGB to
 // linear and multiplied by them, and the result stays linear (ParticleRenderer.drawLinear blends it before the curve).
 uniform float uLinear;
+// Soft particles (SoftParticles.SoftnessDistance in world units): fade alpha where scene depth lies close behind.
+uniform highp sampler2D uSceneDepth;
+uniform highp float uSoftness;
+uniform highp vec2 uNearFar;
 out vec4 outColor;
 ${FOG_FS}
 ${SRGB_GLSL}
+highp float eyeDist(highp float d, highp float near, highp float far) {
+  highp float ndc = 2.0 * d - 1.0;
+  return (2.0 * near * far) / (far + near - ndc * (far - near));
+}
 void main() {
   vec4 t = texture(uTex, vUv);
   if (uLinear > 0.0) t.rgb = srgbToLinear(t.rgb);
   vec4 c = t * vColor;
+  if (uSoftness > 0.0) {
+    highp float sceneD = texelFetch(uSceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+    highp float delta = eyeDist(sceneD, uNearFar.x, uNearFar.y) - eyeDist(gl_FragCoord.z, uNearFar.x, uNearFar.y);
+    float f = clamp(delta / uSoftness, 0.0, 1.0);
+    c.a *= f * f;
+  }
   if (c.a < uAlphaTest) discard;
   vec4 o = uNeutral > 0.0 ? vec4(mix(vec3(uNeutral), c.rgb, c.a), 1.0) : c;
   outColor = vec4(fogged(o.rgb), o.a);
@@ -256,10 +271,28 @@ interface PictureCopy { tex: WebGLTexture; width: number; height: number }
 
 const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
+/** Texture unit of the opaque scene depth texture for soft particles (past terrain-viewer water units 7–12). */
+export const SOFT_DEPTH_UNIT = 13;
+
+/** Scene depth texture for soft-particle fading (world-unit fade over eye-space depth delta). */
+export interface SceneDepth {
+  texture: WebGLTexture;
+  near: number;
+  far: number;
+}
+
+/** Quadratic fade factor (0–1) for a soft particle at depth `fragDepth` in front of `sceneDepth`. */
+export function softFade(sceneDepth: number, fragDepth: number, near: number, far: number, softness: number): number {
+  if (!(softness > 0)) return 1;
+  const delta = eyeDistance(sceneDepth, near, far) - eyeDistance(fragDepth, near, far);
+  const f = Math.min(1, Math.max(0, delta / softness));
+  return f * f;
+}
+
 /** Quads made elsewhere (a PopcornFX effect's, lib/model/popcorn): six vertices each, in this renderer's vertex layout.
  *  `textures`: the pictures by the batches' texture names (missing or null: a soft dot). */
 export interface SpriteItem {
-  batches: { texture: string; filter: number; quads: number[] }[];
+  batches: { texture: string; filter: number; quads: number[]; softness?: number }[];
   textures: ReadonlyMap<string, WebGLTexture | null>;
   /** The colours are linear light, as the HD game blends its PopcornFX effects: the textures are taken from sRGB to
    *  linear first, and the quads are blended with the picture's values before its curve (tone.ts; drawLinear). */
@@ -340,10 +373,10 @@ export class ParticleRenderer {
    *  `eye`: the camera position (quads face it); `textures`: the GPU textures of the emitters'
    *  model (by texture id; null: not loaded yet, drawn white). `fog`: the map's, over what is drawn (an item with
    *  `fogged: false` stays clear: a weather whose table row says it isn't fogged). */
-  draw(viewProj: Mat4, eye: Vec3, items: { particles: ParticleInstance; textures: (WebGLTexture | null)[]; world: Mat4; fogged?: boolean }[], fog?: Fog | null, sprites: SpriteItem[] = []) {
+  draw(viewProj: Mat4, eye: Vec3, items: { particles: ParticleInstance; textures: (WebGLTexture | null)[]; world: Mat4; fogged?: boolean }[], fog?: Fog | null, sprites: SpriteItem[] = [], depth?: SceneDepth | null) {
     const gl = this.gl;
-    // Quads grouped by texture and blend mode.
-    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[] | Float32Array; fogged: boolean; linear?: boolean }>();
+    // Quads grouped by texture, blend mode and soft-particle distance.
+    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[] | Float32Array; fogged: boolean; linear?: boolean; softness?: number }>();
     // Ready-made quads (PopcornFX effects): those of one picture and blend mode go in one draw.
     const ids = this.textureIds;
     for (const it of sprites) {
@@ -351,10 +384,11 @@ export class ParticleRenderer {
         const tex = it.textures.get(b.texture) ?? this.softTexture();
         let id = ids.get(tex);
         if (id === undefined) ids.set(tex, (id = this.nextTextureId++));
-        const key = `sprite|${b.filter}|${id}|${!!it.linear}`;
+        const softness = b.softness ?? 0;
+        const key = `sprite|${b.filter}|${id}|${!!it.linear}|${softness}`;
         const g = groups.get(key);
         // The first batch's own array takes the others' quads: batches are made for one draw.
-        if (!g) groups.set(key, { tex, filter: b.filter, prio: 0, quads: b.quads, fogged: true, linear: !!it.linear });
+        if (!g) groups.set(key, { tex, filter: b.filter, prio: 0, quads: b.quads, fogged: true, linear: !!it.linear, softness });
         else { const q = g.quads as number[]; for (let i = 0; i < b.quads.length; i++) q.push(b.quads[i]); }
       }
     }
@@ -387,6 +421,10 @@ export class ParticleRenderer {
     gl.useProgram(this.prog);
     gl.uniformMatrix4fv(gl.getUniformLocation(this.prog, "uViewProj"), false, viewProj);
     gl.uniform1i(gl.getUniformLocation(this.prog, "uTex"), 0);
+    gl.activeTexture(gl.TEXTURE0 + SOFT_DEPTH_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, depth?.texture ?? this.white);
+    gl.uniform1i(gl.getUniformLocation(this.prog, "uSceneDepth"), SOFT_DEPTH_UNIT);
+    gl.uniform2f(gl.getUniformLocation(this.prog, "uNearFar"), depth?.near ?? 1, depth?.far ?? 1000);
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(false);
@@ -396,10 +434,11 @@ export class ParticleRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     const sorted = [...groups.values()].sort((a, b) => a.prio - b.prio);
     const linear = sorted.filter((g) => g.linear);
-    if (linear.length) this.drawLinear(linear, fog ?? null);
+    const soft = (g: { softness?: number }) => (depth && (g.softness ?? 0) > 0 ? g.softness! : 0);
+    if (linear.length) this.drawLinear(linear, fog ?? null, !!depth);
     for (const g of sorted) {
       if (g.linear) continue;
-      this.drawGroup(g, particleFog(fog, g.filter, g.fogged), 0);
+      this.drawGroup(g, particleFog(fog, g.filter, g.fogged), 0, soft(g));
       switch (g.filter) {
         case 1: gl.blendFunc(gl.SRC_ALPHA, gl.ONE); break;
         case 2: gl.blendFunc(gl.ZERO, gl.SRC_COLOR); break;
@@ -408,6 +447,9 @@ export class ParticleRenderer {
       }
       gl.drawArrays(gl.TRIANGLES, 0, g.quads.length / STRIDE);
     }
+    gl.activeTexture(gl.TEXTURE0 + SOFT_DEPTH_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(null);
     gl.depthMask(true);
     gl.enable(gl.CULL_FACE);
@@ -416,7 +458,7 @@ export class ParticleRenderer {
 
   /** Uploads a group's quads and sets its texture and uniforms (the particle program in use, its vertex array bound);
    *  the caller sets the blend and draws. */
-  private drawGroup(g: { tex: WebGLTexture; filter: number; quads: number[] | Float32Array }, fog: Fog | null, linear: number) {
+  private drawGroup(g: { tex: WebGLTexture; filter: number; quads: number[] | Float32Array; softness?: number }, fog: Fog | null, linear: number, softness: number) {
     const gl = this.gl;
     const floats = g.quads.length;
     if (this.data.length < floats) this.data = new Float32Array(floats * 2);
@@ -427,6 +469,7 @@ export class ParticleRenderer {
     gl.uniform1f(gl.getUniformLocation(this.prog, "uAlphaTest"), g.filter === 4 ? 0.75 : 0.003);
     gl.uniform1f(gl.getUniformLocation(this.prog, "uNeutral"), g.filter === 2 ? 1 : g.filter === 3 ? 0.5 : 0);
     gl.uniform1f(gl.getUniformLocation(this.prog, "uLinear"), linear);
+    gl.uniform1f(gl.getUniformLocation(this.prog, "uSoftness"), softness);
   }
 
   private sceneCopy: PictureCopy | null = null;
@@ -445,7 +488,7 @@ export class ParticleRenderer {
    * their (1 - a) (what they let through); LINEAR_FS puts the copies together. On return the particle program is in
    * use with its vertex array bound, blending and the depth test on, depth writes off.
    */
-  private drawLinear(groups: { tex: WebGLTexture; filter: number; quads: number[] | Float32Array; fogged: boolean }[], fog: Fog | null) {
+  private drawLinear(groups: { tex: WebGLTexture; filter: number; quads: number[] | Float32Array; fogged: boolean; softness?: number }[], fog: Fog | null, hasDepth: boolean) {
     const gl = this.gl;
     const back = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array | null;
     gl.activeTexture(gl.TEXTURE1);
@@ -453,10 +496,11 @@ export class ParticleRenderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    const soft = (g: { softness?: number }) => (hasDepth && (g.softness ?? 0) > 0 ? g.softness! : 0);
     for (const g of groups) {
       // The fog the quads fade to, before the curve: black for additive ones (particleFog), the fog's colour for blended.
       const f = particleFog(fog, g.filter, g.fogged);
-      this.drawGroup(g, f && { ...f, color: f.color.map((c) => hdUntone(srgbToLinear(c))) as typeof f.color }, 1);
+      this.drawGroup(g, f && { ...f, color: f.color.map((c) => hdUntone(srgbToLinear(c))) as typeof f.color }, 1, soft(g));
       if (g.filter === 1) gl.blendFunc(gl.SRC_ALPHA, gl.ONE); else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.drawArrays(gl.TRIANGLES, 0, g.quads.length / STRIDE);
     }
@@ -470,7 +514,7 @@ export class ParticleRenderer {
       gl.colorMask(true, false, false, false);
       gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
       for (const g of blended) {
-        this.drawGroup(g, null, 1);
+        this.drawGroup(g, null, 1, soft(g));
         gl.drawArrays(gl.TRIANGLES, 0, g.quads.length / STRIDE);
       }
       gl.colorMask(true, true, true, true);

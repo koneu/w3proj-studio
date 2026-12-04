@@ -34,7 +34,7 @@ export function playRect(t: Pick<Terrain, "width" | "height" | "offsetX" | "offs
   return [t.offsetX + x0 * 128, t.offsetY + y0 * 128, t.offsetX + x1 * 128, t.offsetY + y1 * 128];
 }
 
-import { particleDensity, ParticleInstance, ParticleRenderer, type SpriteItem } from "../../lib/model/particles";
+import { particleDensity, ParticleInstance, ParticleRenderer, type SceneDepth, type SpriteItem } from "../../lib/model/particles";
 import { PopcornInstance } from "../../lib/model/popcorn/instance";
 import type { PopcornEffect } from "../../lib/model/popcorn/effect";
 import { terrainScene } from "../../lib/model/popcorn/scene";
@@ -50,7 +50,7 @@ import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
 import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type MeshChanges, type MeshInputs } from "./groundmesh";
 import { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type Ring } from "./batches";
 export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
-import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_FS, GROUND_VS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
+import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_DEPTH_FS, GROUND_DEPTH_VS, GROUND_FS, GROUND_VS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
 import { hdWaterColor, hdWaterShallow, meanRedGreen, mirrorGroups, WATER_DEFAULT, waterLight, waterRamp, type WaterLook } from "./waterlook";
 
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
@@ -347,6 +347,9 @@ export class TerrainRenderer {
   private waterDepth: ViewDepth | null = null;
   /** HD: the mirror of the models standing in water (drawWaterMirror), made on first use. */
   private waterMirror: ViewDepth | null = null;
+  /** Depth picture of opaque ground and models for soft PopcornFX particles, made on first use. */
+  private softDepth: ViewDepth | null = null;
+  private groundDepthProg: WebGLProgram | null = null;
   /** The last frame's: whether HD water read the depth picture of models under it, how many were in it, and how many
    *  models its mirror held (drawWaterMirror). */
   readonly waterDepthState = { drawn: false, models: 0, mirrored: 0 };
@@ -521,6 +524,9 @@ export class TerrainRenderer {
     this.waterDepth = null;
     this.waterMirror?.dispose(true);
     this.waterMirror = null;
+    this.softDepth?.dispose(true);
+    this.softDepth = null;
+    this.groundDepthProg = null;
     this.sceneCopy = this.keepCopy = this.overCopy = null;
     this.linearShapesProg = this.emptyVao = null;
     this.crispVao = this.crispBuf = null;
@@ -1548,7 +1554,7 @@ export class TerrainRenderer {
   /** Steps and draws the particles of placed objects near the view. `afterWater`: the second pass, after the water:
    *  only the groups `particlesAfterWater` names, stepped by the first pass's time step; the first pass draws the
    *  others and the weather. */
-  private drawParticles(viewProj: Mat4, eye: Vec3, fog: Fog | null, afterWater = false) {
+  private drawParticles(viewProj: Mat4, eye: Vec3, fog: Fog | null, afterWater = false, near = 1, far = 1000, getSoftDepth?: () => WebGLTexture | null) {
     let dt = this.particleDt;
     if (!afterWater) {
       const now = performance.now();
@@ -1619,7 +1625,10 @@ export class TerrainRenderer {
     }
     if (!items.length && !sprites.length) return;
     this.particleRenderer ??= new ParticleRenderer(this.gl);
-    this.particleRenderer.draw(viewProj, eye, items, fog, sprites);
+    const hasSoft = !!getSoftDepth && sprites.some((it) => it.batches.some((b) => (b.softness ?? 0) > 0));
+    const sceneTex = hasSoft ? getSoftDepth() : null;
+    const depth: SceneDepth | null = sceneTex ? { texture: sceneTex, near, far } : null;
+    this.particleRenderer.draw(viewProj, eye, items, fog, sprites, depth);
   }
 
   /** CPU time of the frames drawn (ms, by performance.now): all of render, posing the placed models
@@ -1904,9 +1913,14 @@ export class TerrainRenderer {
       }
     }
     this.frameCost.drawMs += performance.now() - drawStarted;
+    let softDepthCache: WebGLTexture | null | undefined;
+    const ensureSoftDepth = () => {
+      if (softDepthCache === undefined) softDepthCache = this.drawSoftDepth(viewProj, gathered, w, h, textured);
+      return softDepthCache;
+    };
     if (this.showEffects || this.showWeather) {
       const started = performance.now();
-      this.drawParticles(viewProj, this.eye(), fog);
+      this.drawParticles(viewProj, this.eye(), fog, false, near, far, ensureSoftDepth);
       this.frameCost.particleMs += performance.now() - started;
     }
     else this.lastParticleTime = -1;
@@ -2054,7 +2068,7 @@ export class TerrainRenderer {
     // The shoreline's waves over the water (particlesAfterWater).
     if (this.showEffects) {
       const started = performance.now(), culled = gl.isEnabled(gl.CULL_FACE);
-      this.drawParticles(viewProj, this.eye(), fog, true);
+      this.drawParticles(viewProj, this.eye(), fog, true, near, far, ensureSoftDepth);
       this.frameCost.particleMs += performance.now() - started;
       // What follows is drawn in the state the water left (the particles' renderer turns culling back on).
       if (!culled) gl.disable(gl.CULL_FACE);
@@ -2212,6 +2226,43 @@ export class TerrainRenderer {
     const tex = this.waterDepth.end();
     this.waterDepthState.drawn = !!tex;
     this.waterDepthState.models = tex ? models : 0;
+    return tex;
+  }
+
+  /**
+   * Depth picture of opaque scene geometry (ground + opaque model layers) from the camera for soft-particle fading.
+   * Built on demand when an active sprite batch enables `SoftParticles`.
+   */
+  private drawSoftDepth(viewProj: Mat4, gathered: readonly [ObjectBatch, InstanceRuns, boolean?][], w: number, h: number, textured: boolean): WebGLTexture | null {
+    const gl = this.gl;
+    if (gl.isContextLost()) return null;
+    this.softDepth ??= new ViewDepth(gl);
+    if (!this.softDepth.begin(w, h)) return null;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.enable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+    if (textured && this.ranges.length) {
+      const prog = (this.groundDepthProg ??= compile(gl, GROUND_DEPTH_VS, GROUND_DEPTH_FS));
+      gl.useProgram(prog);
+      gl.uniformMatrix4fv(this.uniforms(prog)("uViewProj"), false, viewProj);
+      for (const r of this.ranges) {
+        gl.bindVertexArray(r.vao);
+        gl.drawElements(gl.TRIANGLES, r.count, gl.UNSIGNED_SHORT, r.offset);
+      }
+      gl.bindVertexArray(null);
+    }
+    for (const [b, list] of gathered) {
+      if (b.tint) continue;
+      b.gpu.drawInstances(viewProj, list, { shadowPass: true, heightMap: b.followGround ? this.heightMap : undefined, alphaMip: b.alphaMip, sway: this.swayOf(b) });
+    }
+    const tex = this.softDepth.end();
+    gl.viewport(0, 0, w, h);
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
     return tex;
   }
 
@@ -2452,6 +2503,10 @@ export class TerrainRenderer {
     this.waterDepth = null;
     this.waterMirror?.dispose();
     this.waterMirror = null;
+    this.softDepth?.dispose();
+    this.softDepth = null;
+    if (this.groundDepthProg) this.gl.deleteProgram(this.groundDepthProg);
+    this.groundDepthProg = null;
     this.replays.clear();
     this.batches.length = 0;
     this.textures = [];

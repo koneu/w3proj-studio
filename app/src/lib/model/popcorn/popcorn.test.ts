@@ -309,3 +309,56 @@ test("a model's emitter: its emission rate reaches the effect; without an effect
   none.step(0.1, { frame: 0, seqStart: 0, seqEnd: 1000, time: 0 }, [IDENTITY], IDENTITY, EYE);
   assert.deepEqual([none.count, none.quads(EYE)], [0, []]);
 });
+
+test("SoftParticles: reads SoftnessDistance only when enabled, scales with emitter unit, and separates batches", () => {
+  const onBytes = new Uint8Array(16).fill(255);
+  const fBytes = (x: number) => {
+    const out = new Uint8Array(16);
+    new DataView(out.buffer).setFloat32(0, x, true);
+    return out;
+  };
+  const makeRendererEffect = (specs: { on: boolean; dist?: number }[]) => {
+    const w = new PkbWriter();
+    const a = new Asm();
+    a.store(a.constant(TYPE.float3, 0, 0, 0), 0);
+    a.store(a.constant(TYPE.float, 1), 1);
+    const field = (n: string) => w.rec("CLayerCompileCacheField", [[0, "u", w.str(n)]]);
+    const input = (which: number, f: number) => w.rec("CLayerCompileCacheRendererParticleInput", [[0, "u", which], [1, "u", f]]);
+    const renderers = specs.map(({ on, dist }) => {
+      const props = [
+        w.rec("CLayerCompileCacheRendererProperty", [[0, "u", w.str("GeometryBillboard")], [2, "x", onBytes]]),
+        w.rec("CLayerCompileCacheRendererProperty", [[0, "u", w.str("Diffuse.DiffuseMap")], [1, "u", 12], [3, "u", w.str(MINI.texture)]]),
+      ];
+      if (on) props.push(w.rec("CLayerCompileCacheRendererProperty", [[0, "u", w.str("SoftParticles")], [2, "x", onBytes]]));
+      if (dist !== undefined) props.push(w.rec("CLayerCompileCacheRendererProperty", [[0, "u", w.str("SoftParticles.SoftnessDistance")], [1, "u", 7], [2, "x", fBytes(dist)]]));
+      return w.rec("CLayerCompileCacheRenderer", [[1, "a", [input(0, 0), input(1, 1)]], [2, "a", props]]);
+    });
+    const layer = w.rec("CLayerCompileCache", [
+      [2, "a", [field("Position"), field("Size")]],
+      [8, "a", renderers],
+      [9, "u", scriptRecord(w, a, [["Position", "float3"], ["Size", "float"]])],
+    ]);
+    w.rec("CLayerGraphCompileCache", [
+      [2, "a", [w.rec("CLayerGraphCompileCache_LayerSlot", [[0, "u", layer]])]],
+      [3, "a", [w.rec("CLayerGraphCompileCache_EventSlot", [[1, "i", 0xffffffff], [2, "a", [0]]])]],
+    ]);
+    return parseEffect(w.bytes);
+  };
+
+  const eff = makeRendererEffect([{ on: true, dist: 0.3 }, { on: false, dist: 0.3 }, { on: true }]);
+  const softs = eff.layers[0].renderers.map((r) => r.softness);
+  assert.ok(Math.abs(softs[0] - Math.fround(0.3)) < 1e-6);
+  assert.equal(softs[1], 0);
+  assert.equal(softs[2], 1);
+
+  const sim = new PopcornSim(eff);
+  sim.start();
+  const half = IDENTITY.slice();
+  half[0] = half[5] = half[10] = 0.5;
+  sim.step(0.1, half, EYE);
+  const batches = sim.quads(EYE);
+  assert.equal(batches.length, 3);
+  assert.equal(batches.find((b) => b.softness === undefined) !== undefined, true);
+  assert.ok(batches.some((b) => Math.abs((b.softness ?? 0) - Math.fround(0.3) * UNIT) < 1e-4));
+  assert.ok(batches.some((b) => Math.abs((b.softness ?? 0) - UNIT) < 1e-4));
+});

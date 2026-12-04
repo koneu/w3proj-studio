@@ -237,12 +237,16 @@ Stand-ins (the effect runs, this part of it doesn't do what the game does):
   map without torches, 16 frames, branch fix-torch-glow-flame, 2026-12-03): editor red 261, green 94, blue 218, grey 191
   thousand; Studio adding linear light onto the finished sRGB picture 304, 17, 72, 131 (the glow and smoke only
   reddened the ground), blended before the curve 337, 117, 157, 204 (without the exposure 526, 230, 222, 326). Over the
-  head (rows 190–230) the editor's grey is 138 and Studio's 132; Studio's red is high in the glow round it (its glow
-  covers the pole, the editor's doesn't).
+  head (rows 190–230) the editor's grey is 138 and Studio's 132; with quadratic soft particles
+  (`SoftParticles`, `SoftnessDistance` × `UNIT` in world units, faded against ground and non-tinted opaque
+  models via `renderer.ts` `drawSoftDepth`), the glow disc is no longer drawn over the torch's pole and cup
+  (branch fix-hd-soft-particles, 2026-12-04; red/green/blue/grey from 500: editor 258.3, 94.1, 219.0, 190.5 K;
+  Studio 298.3, 96.9, 149.7, 181.6 K; cup rows 240–259 dropped from 23.0 K to 8.0 K red against editor
+  2.6 K, grey 9.9 against 9.8 K).
 - Billboards (every mode, flipbooks, rotation in degrees) and ribbons (a strip through a layer's particles in spawn
   order) with additive or alpha blending, through the classic particles' renderer. Colours above 1 (the effects are
   authored for HDR) saturate. A picture the game doesn't store (`Popcorn/…`) is a soft dot.
-- Not drawn: distortion materials (103 renderers), the one light, meshes (24 files), soft particles, alpha remap,
+- Not drawn: distortion materials (103 renderers), the one light, meshes (24 files), alpha remap,
   motion vectors, lighting of particles.
 - Of the 2,233 files, all are read whole (no script fails to decode); 2,208 have something Studio draws, and 2,162
   show quads within three seconds of starting when played alone (`sim.ts` over each; the others wait for a trigger,

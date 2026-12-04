@@ -68,8 +68,9 @@ interface LayerState {
 }
 
 /** A group of quads with one picture and blend mode. `quads`: six vertices each of position 3, uv 2, colour 4
- *  (ParticleRenderer's layout); `filter`: its blend modes (0 blend, 1 additive). */
-export interface SpriteBatch { texture: string; filter: number; quads: number[] }
+ *  (ParticleRenderer's layout); `filter`: its blend modes (0 blend, 1 additive); `softness`: soft-particle fade
+ *  distance in game units when enabled. */
+export interface SpriteBatch { texture: string; filter: number; quads: number[]; softness?: number }
 
 function link(layer: Layer, script: Script | null): Linked | null {
   if (!script) return null;
@@ -614,9 +615,11 @@ export class PopcornSim implements Host {
       for (const r of state.def.renderers) {
         if (r.kind === "other" || r.distortion || r.position < 0) continue;
         const filter = r.blend === 2 || r.blend === 3 ? 0 : 1;
-        const key = `${r.texture}|${filter}`;
+        // SoftnessDistance is in world units (UNIT = 100), independent of emitter node scale.
+        const softness = r.softness > 0 ? r.softness * UNIT : 0;
+        const key = `${r.texture}|${filter}|${softness}`;
         let b = batches.get(key);
-        if (!b) batches.set(key, (b = { texture: r.texture, filter, quads: [] }));
+        if (!b) batches.set(key, (b = softness > 0 ? { texture: r.texture, filter, softness, quads: [] } : { texture: r.texture, filter, quads: [] }));
         if (r.kind === "ribbon") ribbon(b.quads, state.parts, r, eye, this.unit);
         else for (const p of state.parts) billboard(b.quads, p.f, r, eye, this.unit);
       }
