@@ -1342,7 +1342,7 @@ async function areaReplaceCt0Steps(page, found) {
   await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)}`), 20000);
   const listed = () => page.evaluate(`Number(/^Ground textures \\((\\d+)\\)/.exec([...document.querySelectorAll("h4")].map((e) => e.textContent).find((t) => t.startsWith("Ground textures")) ?? "")?.[1] ?? -1)`);
   await until("the file's 2 tiles listed", async () => (await listed()) === 2, 20000).catch(async () => fail(`the side panel lists ${await listed()} ground tiles, not the file's 2 (control)`));
-  const replacer = `(await w3.services.get("w3.terrain")).replaceTypes.get(${lit(TXT)})`;
+  const replacer = `(await w3.services.get("w3.terrain")).editors.get(${lit(TXT)})?.replaceTypes`;
 
   // An area block a cliff level up: its cliffs are of the map's first cliff type (Lordaeron's dirt, Ldrt's), a tile the
   // file's ground list hasn't got. Replace Cliff Type counts them by cliff type, not through the ground list.
@@ -2551,7 +2551,7 @@ async function subterrains(page, found) {
       await until("the Pathing tab", () => page.evaluate(`document.querySelector(".terrain-tab.on")?.textContent === "Pathing"`), 5000);
       const overridden = () => page.evaluate(`[...document.querySelectorAll(".pathing-bar .muted")].map((e) => e.textContent).join("")`);
       await until("the pathing overlay", async () => /cells overridden/.test(await overridden()), 20000);
-      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get("map/war3map.w3e.txt")(0, 0))()`);
+      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get("map/war3map.w3e.txt")?.look(0, 0))()`);
       await settled(page);
       const c = await hands.where(".model-stage canvas");
       await hands.mouse("mouseMoved", c.x, c.y);
@@ -2669,7 +2669,7 @@ async function subterrains(page, found) {
       // Stage 5: Toggle Subterrain Overlay (the palette command; the toolbar box is the same switch): every subterrain's
       // outline, closed ones too, and the open one's name besides the closed ones' labels; off again, none.
       {
-        const overlay = () => page.evaluate(`(async () => { const s = (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state(); return { on: s?.subterrains, rings: s?.rings?.subterrains ?? 0, names: [...document.querySelectorAll(".terrain-label.subterrain-name")].map((e) => e.textContent).sort(), box: [...document.querySelectorAll("label.model-toggle")].some((l) => l.textContent.trim() === "Subterrains") }; })()`);
+        const overlay = () => page.evaluate(`(async () => { const s = (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state(); return { on: s?.subterrains, rings: s?.rings?.subterrains ?? 0, names: [...document.querySelectorAll(".terrain-label.subterrain-name")].map((e) => e.textContent).sort(), box: [...document.querySelectorAll("label.model-toggle")].some((l) => l.textContent.trim() === "Subterrains") }; })()`);
         const toggled = await run("w3.terrain.toggleSubterrains");
         if (toggled) fail(`Toggle Subterrain Overlay failed: ${toggled}`);
         const on = await overlay();
@@ -2682,7 +2682,7 @@ async function subterrains(page, found) {
         const picked = await page.evaluate(`(async () => {
           try {
             await w3.commands.execute("w3.terrain.selectAll");
-            const s = (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).state();
+            const s = (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands.state();
             return s.selection.map((p) => [p.id, Math.round(p.position[0]), Math.round(p.position[1])]);
           } catch (e) { return [["error", String(e?.message ?? e)]]; }
         })()`);
@@ -2724,7 +2724,7 @@ async function subterrains(page, found) {
         await page.evaluate(`w3.commands.execute("w3.terrain.selectAll")`);
         await page.evaluate(`document.querySelector(".model-stage canvas").focus()`);
         await hands.key("c", "KeyC", 67, 2);
-        await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get("map/war3map.w3e.txt")(${swSpot.x}, ${swSpot.y}))()`);
+        await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get("map/war3map.w3e.txt")?.look(${swSpot.x}, ${swSpot.y}))()`);
         await settled(page);
         await page.evaluate(`document.querySelector(".model-stage canvas").focus()`);
         await hands.key("v", "KeyV", 86, 2);

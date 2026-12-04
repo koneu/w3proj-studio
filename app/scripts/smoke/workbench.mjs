@@ -1120,7 +1120,7 @@ async function workbenchState(page, found) {
     // ---- 2b. The terrain camera, the side bar, the Import Manager's place: closed with the project, back on reopen ----
     {
       const T = "map/war3map.w3e.txt";
-      const cam = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(${lit(T)})?.state().camera ?? null)()`);
+      const cam = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(${lit(T)})?.viewCommands?.state().camera ?? null)()`);
       const near = (a, b) => a && b && Math.abs(a.distance - b.distance) < 1 && Math.abs(a.yaw - b.yaw) < 1e-3 && Math.abs(a.pitch - b.pitch) < 1e-3 && a.target.every((n, i) => Math.abs(n - b.target[i]) < 1);
       const reopen = async (between) => {
         const root = await page.evaluate(`w3.workspace.project().root`);
@@ -1142,7 +1142,7 @@ async function workbenchState(page, found) {
       };
       await page.evaluate(`w3.editors.open(${lit(T)})`);
       await until("the terrain camera", async () => !!(await cam()), 30000);
-      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(${lit(T)})(1000, 500))()`);
+      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(${lit(T)})?.look(1000, 500))()`);
       for (let i = 0; i < 4; i++) await page.evaluate(`w3.commands.execute("w3.terrain.camera.zoomIn")`);
       const moved = await cam();
       // The side bar: another container, 333 wide, its first view collapsed, scrolled.
@@ -1456,7 +1456,7 @@ async function keybindings(page, found) {
   const fail = (what) => found.push(`keybindings: ${what}`);
   const k = await heightKit(page, "Keybindings");
   const TXT = "map/war3map.w3e.txt";
-  const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(${lit(TXT)})?.state() ?? null)()`);
+  const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(${lit(TXT)})?.viewCommands?.state() ?? null)()`);
   const grid = async () => (await state())?.grid;
   /** A key in the map, then the app at rest (what the key does done, drawn). */
   const press = async (chord) => { await k.focusMap(); await k.hands.chord(chord); await settled(page); };
@@ -3315,7 +3315,7 @@ async function niceToHaves(page, found) {
     await k.tab("Select");
 
     // ---- The minimap panel: on, a picture, the view's outline; a click moves the camera there -----------------------------
-    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state() ?? null)()`);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`);
     // A new view shows the minimap (the World Editor's default): off first, so the command turns it on.
     await page.evaluate(`w3.settings.set("terrain.minimap.panel", false, "user")`);
     await soon(async () => !(await state()).minimap.shown, 5000);

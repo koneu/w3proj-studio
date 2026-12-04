@@ -458,7 +458,7 @@ async function lightSideBar(page, found) {
   const fail = (what) => found.push(`Lighting side bar: ${what}`);
   const k = await heightKit(page, "LightSide");
   const TXT = "map/war3map.w3e.txt";
-  const lit_ = () => page.evaluate(`(async () => JSON.stringify((await w3.services.get("w3.terrain")).viewCommands.get(${lit(TXT)})?.state().light ?? null))()`);
+  const lit_ = () => page.evaluate(`(async () => JSON.stringify((await w3.services.get("w3.terrain")).editors.get(${lit(TXT)})?.viewCommands?.state().light ?? null))()`);
   const session = `document.querySelector(".lighting-session")`;
   const press = (label) => page.evaluate(`(() => { const b = [...${session}.querySelectorAll("button")].find((x) => x.textContent === ${lit(label)}); if (!b || b.disabled) return false; b.click(); return true; })()`);
   const time = (v) => page.evaluate(`(() => { const s = ${session}.querySelector(".lighting-hour"); s.value = ${lit(String(v))}; s.dispatchEvent(new Event("input", { bubbles: true })); })()`);

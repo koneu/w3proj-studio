@@ -150,7 +150,7 @@
           ]
         },
         {
-          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.units?.length; i++) await new Promise((r) => setTimeout(r, 500)); [...document.querySelectorAll('.terrain-tab')].find((b) => b.textContent === 'Select').click(); await new Promise((r) => setTimeout(r, 500)); await s.look.get('map/war3map.w3e.txt')(2432, 0, { id: 'hfoo', x: 2432, y: 0 }); await new Promise((r) => setTimeout(r, 800)); document.querySelector('.model-stage canvas').focus(); await w3.commands.execute('w3.terrain.copy'); await w3.commands.execute('w3.terrain.paste'); await new Promise((r) => setTimeout(r, 300));"
+          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.units?.length; i++) await new Promise((r) => setTimeout(r, 500)); [...document.querySelectorAll('.terrain-tab')].find((b) => b.textContent === 'Select').click(); await new Promise((r) => setTimeout(r, 500)); await s.editors.get('map/war3map.w3e.txt')?.look(2432, 0, { id: 'hfoo', x: 2432, y: 0 }); await new Promise((r) => setTimeout(r, 800)); document.querySelector('.model-stage canvas').focus(); await w3.commands.execute('w3.terrain.copy'); await w3.commands.execute('w3.terrain.paste'); await new Promise((r) => setTimeout(r, 300));"
         },
         {
           "ui": [
@@ -166,7 +166,7 @@
           ]
         },
         {
-          "eval": "const s = await w3.services.get('w3.terrain'); const c = document.querySelector('.model-stage canvas'); c.focus(); for (const type of ['keydown', 'keyup']) c.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', bubbles: true })); await new Promise((r) => setTimeout(r, 300)); await s.look.get('map/war3map.w3e.txt')(2432, -512, { id: 'LPcr', x: 2432, y: -512 }); await new Promise((r) => setTimeout(r, 800)); c.focus(); await w3.commands.execute('w3.terrain.copy'); await w3.commands.execute('w3.terrain.paste'); await new Promise((r) => setTimeout(r, 300));"
+          "eval": "const s = await w3.services.get('w3.terrain'); const c = document.querySelector('.model-stage canvas'); c.focus(); for (const type of ['keydown', 'keyup']) c.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', bubbles: true })); await new Promise((r) => setTimeout(r, 300)); await s.editors.get('map/war3map.w3e.txt')?.look(2432, -512, { id: 'LPcr', x: 2432, y: -512 }); await new Promise((r) => setTimeout(r, 800)); c.focus(); await w3.commands.execute('w3.terrain.copy'); await w3.commands.execute('w3.terrain.paste'); await new Promise((r) => setTimeout(r, 300));"
         },
         {
           "ui": [

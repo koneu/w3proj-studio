@@ -293,7 +293,7 @@ async function drawCalls(page, found) {
   /** The counts of one whole frame, drawn with the camera looking at (x, y). */
   const frame = async (x, y) => {
     const path = await page.evaluate(`w3.editors.activePath()`);
-    const look = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(${lit(path)})(${x}, ${y}))()`);
+    const look = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(${lit(path)})?.look(${x}, ${y}))()`);
     // Counted once the camera has moved: a frame begun before that (an animation's) would be the old view.
     await look();
     const before = await page.evaluate(`window.__drawCount.frames`);
@@ -378,7 +378,7 @@ async function contextLossChecks(page, found) {
   const framesPassed = () => page.evaluate(`(async () => { for (let i = 0; i < 2; i++) await new Promise((done) => { const t = setTimeout(done, 1000); requestAnimationFrame(() => { clearTimeout(t); done(); }); }); })()`);
   const clickReopen = () => page.evaluate(`(() => { const c = ${canvasNow}; const b = [...(c?.parentElement.querySelectorAll(".gl-lost button") ?? [])].find((x) => /Reopen/.test(x.textContent)); b?.click(); return !!b; })()`);
   const dirty = () => page.evaluate(`w3.editors.isDirty(${lit(ground)})`);
-  const look = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(${lit(ground)})(0, 0))()`);
+  const look = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(${lit(ground)})?.look(0, 0))()`);
 
   // The terrain viewer.
   await page.evaluate(`w3.editors.open(${lit(ground)})`);
@@ -526,7 +526,7 @@ async function glContextRestore(page, found) {
       if (!(await soon(async () => !(await dirty()), 5000))) fail(`Ctrl+Z ${when} didn't take the paint back`);
     };
     // The footman selected (its ring is in the pictures below; the paints are made with it selected too).
-    await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(${lit(ground)})(0, 0, { id: "hfoo", x: 0, y: 0 }))()`);
+    await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(${lit(ground)})?.look(0, 0, { id: "hfoo", x: 0, y: 0 }))()`);
     const failedBefore = found.length;
     await paintAndUndo("on the live view (control)");
     if (found.length > failedBefore) return;

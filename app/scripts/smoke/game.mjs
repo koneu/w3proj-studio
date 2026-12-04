@@ -190,7 +190,7 @@ async function gameReadsOnce(page, found) {
   // game files of its icons and the tiles' colours. What it reads is bounded, not counted: it depends on the checks before.
   const panelAt = [await reads(), await asked()];
   await page.evaluate(`w3.settings.set("terrain.minimap.panel", true, "user")`);
-  const terrainState = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state() ?? null)()`);
+  const terrainState = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`);
   await until("the minimap's picture", async () => (await terrainState())?.minimap?.picture === true, 30000);
   await readsSettled();
   const panelReads = (await reads()) - panelAt[0], panelAsked = (await asked()) - panelAt[1];  console.log(`  game reads: the minimap panel read ${panelReads} game files, asked for ${panelAsked} (at most ${PANEL_READS_MAX.reads}, ${PANEL_READS_MAX.asked})`);

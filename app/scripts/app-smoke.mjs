@@ -450,7 +450,7 @@ async function heightKit(page, name) {
     doodads: () => kit.read("war3map.doo.json").doodads,
     units: () => kit.read("war3mapUnits.doo.json").units,
     look: async (x, y, ref) => {
-      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get("map/war3map.w3e.txt")(${x}, ${y}${ref ? `, ${lit(ref)}` : ""}))()`);
+      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get("map/war3map.w3e.txt")?.look(${x}, ${y}${ref ? `, ${lit(ref)}` : ""}))()`);
       // The object is selected once the view has drawn it, which can be later: the keys and commands that follow act on
       // the selection. Its position boxes show where it stands.
       if (ref) {
@@ -509,7 +509,7 @@ async function heightKit(page, name) {
  *  has the large grid, the bounds and the panel, as a fresh World Editor's), by the commands and the setting. The
  *  pictures are compared pixel for pixel, and the panel's own redraws after an edit would count as the map's. */
 async function plainGridView(page) {
-  const view = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state() ?? null)()`);
+  const view = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`);
   const run = (id) => page.evaluate(`w3.commands.execute(${lit(id)})`);
   for (let i = 0; i < 4 && (await view())?.grid !== "none"; i++) await run("w3.terrain.cycleGrid");
   if ((await view())?.cameraBounds) await run("w3.terrain.toggleCameraBounds");

@@ -151,7 +151,7 @@ async function hdWeather(page, found) {
     await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
     await tool("new_map", { name: "Rain", width: 32, height: 32, folder, baseTile: "Lgrs" });
     await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
-    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state()?.weatherDrawn ?? null)()`);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state()?.weatherDrawn ?? null)()`);
     let last = await state();
     if (!last || last.running !== 0) fail(`a map without weather runs PopcornFX weather: ${lit(last)}`);
     await tool("set_weather", { effect: "RLls" });
@@ -192,7 +192,7 @@ async function terrainSelectCameras(page, found) {
   await k.focusMap();
   await k.hands.key("a", "KeyA", 65, 2);
   await settled(page);
-  const camera = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state().camera ?? null)()`);
+  const camera = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state().camera ?? null)()`);
   const from = await camera(), looks = [];
   // Ctrl+A selects the start location too (as the World Editor's does): three stops, the fourth press back at the first,
   // Previous from there to the third.
@@ -251,7 +251,7 @@ async function terrainSelectCameras(page, found) {
   if (err) fail(`Toggle Camera Objects: ${err}`);
   const shown = await pixelsApart(page, plain, await mapPicture(page));
   // As the World Editor's: a solid marker per camera (an arrow from a small camera model), not a picture on the ground.
-  const marks = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state().shapes ?? null)()`))?.cameras ?? 0;
+  const marks = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state().shapes ?? null)()`))?.cameras ?? 0;
   const markCorners = await marks();
   if (!markCorners) fail("the Camera Objects layer draws no camera marker");
   await k.run("w3.terrain.toggleCameraObjects");
@@ -267,7 +267,7 @@ async function terrainSelectCameras(page, found) {
   if (await marks()) fail("on the Cameras tab, the Camera Objects layer's markers stay drawn over the tab's own cameras");
   // The tab's own: the World Editor's camera mode, a camera model each and a green circle round the selected one's
   // target (the camera made from the view is selected).
-  const drawn = () => page.evaluate(`(async () => { const s = (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state(); return s ? { shapes: s.shapes.tab ?? 0, rings: s.rings.tab ?? 0 } : null; })()`);
+  const drawn = () => page.evaluate(`(async () => { const s = (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state(); return s ? { shapes: s.shapes.tab ?? 0, rings: s.rings.tab ?? 0 } : null; })()`);
   const onTab = await drawn();
   if (!onTab?.shapes || onTab.shapes !== markCorners) fail(`the Cameras tab doesn't draw the camera's model as the layer does: ${onTab?.shapes} corners, the layer's ${markCorners}`);
   if (onTab?.rings !== 1) fail(`the Cameras tab draws ${onTab?.rings} circles for the one camera selected`);
@@ -377,7 +377,7 @@ async function viewModes(page, found) {
   const fail = (what) => found.push(`view modes: ${what}`);
   const k = await heightKit(page, "ViewModes");
   const TXT = "map/war3map.w3e.txt";
-  const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state() ?? null)()`);
+  const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`);
   const key = async (name, code, vk, modifiers = 0) => { await k.focusMap(); await k.hands.key(name, code, vk, modifiers); await settled(page); };
   const CTRL = 2, SHIFT = 8;
   /** The camera's distance for a close look at one object (Ctrl+Up until it is this near). */
@@ -437,7 +437,7 @@ async function viewModes(page, found) {
   await page.evaluate(`w3.settings.set("terrain.shadows.visible", false)`);
   await until("the Shadows setting off", async () => (await k.setting("terrain.shadows.visible")) === false, 5000).catch(() => {});
   if (!(await state()).shadowsDrawn || !(await shadowsBox())) fail(`game view with View > Shadows off: shadows drawn ${(await state()).shadowsDrawn}, box ticked ${await shadowsBox()}`);
-  const refused = await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).toggleLayer("regions"))()`);
+  const refused = await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands.toggleLayer("regions"))()`);
   if (typeof refused !== "string" || (await state()).regions) fail(`a layer toggle in game view: ${lit(refused)}`);
   // The start location can't be picked where it isn't drawn.
   await k.look(start.position[0], start.position[1]);
@@ -504,7 +504,7 @@ async function viewModes(page, found) {
   if ((await changed()) > 150) fail("Ctrl+R twice isn't the plain picture");
   // The Regions tab draws the regions itself, and the Pathing tab the ground pathing: the box and the state say they're
   // shown, and the layer can't be turned off under the tab; back on Select it's the choice again, off or on as it was.
-  const toggleUnder = (layer) => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).toggleLayer(${lit(layer)}))()`);
+  const toggleUnder = (layer) => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands.toggleLayer(${lit(layer)}))()`);
   for (const [tab, label, layer, before] of [["Regions", "Regions", "regions", false], ["Pathing", "Ground pathing", "pathing", false], ["Pathing", "Ground pathing", "pathing", true]]) {
     const what = `the ${tab} tab (${label} ${before ? "on" : "off"} before)`;
     const layerBox = `(() => { const i = [...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === ${lit(label)})?.querySelector("input"); return i ? { checked: i.checked, disabled: i.disabled } : null; })()`;
@@ -891,7 +891,7 @@ async function cameraEditing(page, found) {
   const TXT = "map/war3map.w3e.txt", SHIFT = 8;
   const cameras = () => k.read("war3map.w3c.json").cameras ?? [];
   const dirty = () => page.evaluate(`w3.editors.isDirty(${lit(TXT)}) || w3.editors.unsavedPaths().length > 0`);
-  const view = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(${lit(TXT)})?.state().camera ?? null)()`);
+  const view = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(${lit(TXT)})?.viewCommands?.state().camera ?? null)()`);
   const button = (label) => page.evaluate(`(() => { const b = [...document.querySelectorAll(".terrain-group-tools button")].find((x) => x.textContent === ${lit(label)}); if (!b) return "missing"; b.click(); return "clicked"; })()`);
   /** A camera field (its label: X, Y, Dist, …): its input, given a value and the event. */
   const field = (label) => `[...document.querySelectorAll(".terrain-camera-field")].find((l) => l.firstChild?.textContent === ${lit(label)})?.querySelector("input")`;
@@ -1330,7 +1330,7 @@ async function heightsLimits(page, found) {
   // passed on the way: the look starts past both).
   await k.tab("Select");
   const mapRight = offsetX + (cornersX - 1) * 128;
-  const targetX = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state().camera.target ?? null)()`))?.[0];
+  const targetX = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state().camera.target ?? null)()`))?.[0];
   for (const on of [true, false]) {
     if (((await k.setting("terrain.enforceCameraBounds")) !== false) !== on) await k.run("w3.terrain.toggleEnforceCameraBounds");
     await k.look(mapRight - 300, 0);
@@ -1514,7 +1514,7 @@ async function gridDefault(page, found) {
   const fail = (what) => found.push(`gridDefault: ${what}`);
   await heightKit(page, "GridDefault");
   const TXT = "map/war3map.w3e.txt";
-  const grid = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(${lit(TXT)})?.state()?.grid ?? null)()`);
+  const grid = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(${lit(TXT)})?.viewCommands?.state()?.grid ?? null)()`);
   const reopen = async () => {
     await page.evaluate(`w3.editors.closeAll()`);
     await page.evaluate(`w3.editors.open(${lit(TXT)}, "w3.terrainViewer")`);
@@ -1544,7 +1544,7 @@ async function cameraMouseDrags(page, found) {
   const fail = (what) => found.push(`camera mouse drags: ${what}`);
   const k = await heightKit(page, "CameraMouse");
   try {
-    const cam = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state() ?? null)()`)).camera;
+    const cam = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`)).camera;
     const where = await k.hands.where(".model-stage canvas");
     /** A drag of `dx`, `dy` pixels in four moves (the zoom and the clipping count every move), as page events. */
     const drag = async (button, mods, dx, dy) => {
@@ -1623,7 +1623,7 @@ async function toggleGroups(page, found) {
   try {
     const NOTE = "Forced by game view (V)";
     const run = (id) => page.evaluate(`w3.commands.execute(${lit(id)}).then(() => null, (e) => String(e))`);
-    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state() ?? null)()`);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`);
     const box = (label) => page.evaluate(`(() => { const l = [...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === ${lit(label)}); const i = l?.querySelector("input"); return i ? { checked: i.checked, disabled: i.disabled, title: l.title, group: l.closest("[data-group]")?.dataset.group ?? null } : null; })()`);
     await until("the terrain view's toolbar", async () => (await state()) !== null && (await box("Doodads")) !== null, 20000);
     if ((await state()).gameView) await run("w3.terrain.toggleGameView");
@@ -1800,7 +1800,7 @@ async function viewCommandsOn(page, fail, shots, size) {
   const bad = (what) => fail(`view commands: ${what}`);
   mkdirSync(shots, { recursive: true });
   const run = (id) => page.evaluate(`w3.commands.execute(${lit(id)}).then(() => null, (e) => String(e))`);
-  const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state() ?? null)()`);
+  const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`);
   const picture = async (name) => {
     const data = await mapPicture(page);
     writeFileSync(join(shots, `${name}.png`), Buffer.from(data, "base64"));
@@ -1959,7 +1959,7 @@ async function viewCommandsOn(page, fail, shots, size) {
   await trial(far.plain, far.noise, "w3.terrain.toggleHeightMap", "heights", "height-map", 2000);
 
   // Close to the unit: what is thin, and the grids, whose lines would vanish from far away.
-  await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(w3.editors.activePath())(256, 0, { id: "hfoo", x: 256, y: 0 }))()`);
+  await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.look(256, 0, { id: "hfoo", x: 256, y: 0 }))()`);
   await settled(page);
   const beforeSel = (await state()).camera;
   const nothing =await run("w3.terrain.viewSelection");
@@ -2122,7 +2122,7 @@ async function viewCommandsOn(page, fail, shots, size) {
     await openTab("Select");
     await page.evaluate(`document.querySelector(".model-stage canvas").focus()`);
     for (let i = 0; i < nudges; i++) {
-      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(w3.editors.activePath())(256, 0, { id: "hfoo", x: 256, y: 0 }))()`);
+      await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.look(256, 0, { id: "hfoo", x: 256, y: 0 }))()`);
       await settled(page);
       await page.evaluate(`document.querySelector(".model-stage canvas").focus()`);
       await hands.key("Delete", "Delete", 46);
@@ -2167,7 +2167,7 @@ async function viewCommandsOn(page, fail, shots, size) {
   // View In Object Manager by its key, F1 as the World Editor's (Edit > View Selection): the Object Manager shows, the
   // unit's row selected under its opened type.
   const selectFootman = async () => {
-    await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).look.get(w3.editors.activePath())(256, 0, { id: "hfoo", x: 256, y: 0 }))()`);
+    await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.look(256, 0, { id: "hfoo", x: 256, y: 0 }))()`);
     await settled(page);
     await page.evaluate(`document.querySelector(".model-stage canvas").focus()`);
   };

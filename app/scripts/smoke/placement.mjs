@@ -233,7 +233,7 @@ async function foliage(page, found) {
     await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
     await tool("new_map", { name: "Foliage", width: 32, height: 32, folder, baseTile: "Lgrs" });
     await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
-    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state()?.foliageDrawn ?? null)()`);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state()?.foliageDrawn ?? null)()`);
     const run = (id) => page.evaluate(`w3.commands.execute(${lit(id)}).then(() => null, (e) => String(e))`);
     const planted = async (what, ok) => {
       let last = null;
@@ -304,7 +304,7 @@ async function popcornFx(page, found) {
     await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
     await tool("new_map", { name: "Popcorn", width: 32, height: 32, folder, baseTile: "Lgrs" });
     await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
-    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath())?.state()?.popcornDrawn ?? null)()`);
+    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state()?.popcornDrawn ?? null)()`);
     let last = await state();
     if (!last || last.instances !== 0) fail(`an empty map draws PopcornFX effects: ${lit(last)}`);
     await tool("place_objects", { objects: [{ id: "LOth", x: 0, y: 0 }], ignoreRoom: true });
@@ -547,8 +547,8 @@ async function campTint(page, found) {
   })()`);
   try {
     await until("the editor", () => page.evaluate(`!!window.__campEd`), 20000);
-    const toggle = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).toggleLayer("info"))()`);
-    const shown = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).state().shown.info)()`);
+    const toggle = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands.toggleLayer("info"))()`);
+    const shown = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands.state().shown.info)()`);
     const blue = async (x, y) => {
       await page.evaluate(`window.__campEd.setView({ target: [${x}, ${y}, 0], yaw: -Math.PI / 2, pitch: Math.PI / 2 - 0.001, distance: 260 })`);
       const c = await meanColour(page, await settledMapPicture(page), [0.45, 0.45, 0.55, 0.55]);
@@ -632,7 +632,7 @@ async function specialDoodads(page, found) {
 async function groundUnderSpecial(page, special, fail) {
   if (!special) return;
   const ed = "window.__spEd", box = [0.45, 0.45, 0.55, 0.55];
-  const toggle = (layer) => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).toggleLayer(${lit(layer)}))()`);
+  const toggle = (layer) => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands.toggleLayer(${lit(layer)}))()`);
   const at = async (x, y) => {
     await page.evaluate(`${ed}.setView({ target: [${x}, ${y}, 0], yaw: -Math.PI / 2, pitch: Math.PI / 2 - 0.001, distance: 500 })`);
     return meanColour(page, await settledMapPicture(page), box);
@@ -672,7 +672,7 @@ async function borderShadeOfModels(page, k, doo, offset, fail) {
   await k.tool("place_objects", { objects: feet.map(([x, y]) => ({ id: "hfoo", x, y, player: 1 })), ignoreRoom: true });
   const animate = await k.setting("terrain.animate");
   await page.evaluate(`w3.settings.set("terrain.animate", false)`);
-  const toggle = (layer) => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).viewCommands.get(w3.editors.activePath()).toggleLayer(${lit(layer)}))()`);
+  const toggle = (layer) => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands.toggleLayer(${lit(layer)}))()`);
   const boundary = (on) => page.evaluate(`w3.settings.set("terrain.boundary", ${on})`);
   try {
     let specials = [];
