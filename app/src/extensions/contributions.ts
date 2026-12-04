@@ -45,32 +45,53 @@ const isDisposable = (v: unknown): v is Disposable =>
   !!v && typeof v === "object" && typeof (v as Disposable).dispose === "function";
 
 /** What one extension's activate() registered through its API. Closed when the extension unloads: whatever it still
- *  registers afterwards (an async continuation) is undone at once. */
+ *  registers afterwards (an async continuation) is undone at once. What the extension undoes itself meanwhile (an
+ *  editor's listeners when it closes) is let go of then: held on to, each closed editor would stay in memory through
+ *  its listeners (a terrain editor some 70 MB) until the extension unloads. */
 export class ApiScope {
-  private held: Undo[] = [];
+  private held = new Set<Undo>();
   private closed = false;
 
   constructor(readonly extensionId: string, private onServiceGet: (service: string) => void = () => {}) {}
 
-  hold(u: Undo) {
-    if (this.closed) { disposeAll([u]); return; }
-    this.held.push(u);
+  /** How many things are held now (for tests). */
+  get count(): number {
+    return this.held.size;
+  }
+
+  /** Holds `u` until the scope closes or `u` is undone by its owner. Returned is what the owner gets: a Disposable
+   *  itself, with its dispose letting go of it here; a function wrapped the same way. */
+  hold<U extends Undo>(u: U): U {
+    if (this.closed) { disposeAll([u]); return u; }
+    if (typeof u === "function") {
+      const own = (() => { this.held.delete(own); (u as () => void)(); }) as U;
+      this.held.add(own);
+      return own;
+    }
+    const dispose = u.dispose;
+    try {
+      u.dispose = () => { this.held.delete(u); dispose.call(u); };
+    } catch {
+      // One that can't be changed (frozen) is held until the scope closes.
+    }
+    this.held.add(u);
+    return u;
   }
 
   /** Undoes what was held (with `more`, e.g. the context's subscriptions, each once); the errors thrown. */
   close(more: Iterable<Undo> = []): string[] {
     this.closed = true;
     const list = [...this.held, ...more];
-    this.held = [];
+    this.held.clear();
     return disposeAll(list);
   }
 
   /** A call's result: a Disposable handed back is held; `backend.listen`'s promised one too. */
   result(path: string, args: unknown[], value: unknown): unknown {
     if (path === "services.get" && typeof args[0] === "string") this.onServiceGet(args[0]);
-    if (isDisposable(value)) this.hold(value);
-    else if (path === "backend.listen" && value instanceof Promise) {
-      return value.then((d) => { if (isDisposable(d) || typeof d === "function") this.hold(d as Undo); return d; });
+    if (isDisposable(value)) return this.hold(value);
+    if (path === "backend.listen" && value instanceof Promise) {
+      return value.then((d) => (isDisposable(d) || typeof d === "function" ? this.hold(d as Undo) : d));
     }
     return value;
   }

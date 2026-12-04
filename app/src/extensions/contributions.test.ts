@@ -118,3 +118,32 @@ test("the scoped API keeps a class instance's methods working (settings)", () =>
   assert.equal(w3.settings.get("a"), 1);
   assert.ok(w3.settings instanceof Store);
 });
+
+test("what the extension disposes itself is let go of by the scope: a closed editor's listeners don't stay held", async () => {
+  const listeners = new Set<() => void>();
+  const disposed: string[] = [];
+  const api = {
+    settings: { onDidChange: (l: () => void) => { listeners.add(l); return { dispose: () => { listeners.delete(l); disposed.push("settings"); } }; } },
+    backend: { listen: async (_e: string) => () => { disposed.push("listen"); } },
+  };
+  const scope = new ApiScope("x");
+  const w3 = scopeApi(api, scope);
+  // An editor opened and closed a hundred times: each subscribes and disposes its own.
+  for (let i = 0; i < 100; i++) {
+    const sub = w3.settings.onDidChange(() => {});
+    const unlisten = await w3.backend.listen("ev");
+    assert.equal(scope.count, 2);
+    sub.dispose();
+    unlisten();
+  }
+  assert.equal(scope.count, 0);
+  assert.equal(listeners.size, 0);
+  assert.equal(disposed.length, 200);
+  // What is still open when the scope closes is undone once, also when the extension's own list names it too.
+  const open = w3.settings.onDidChange(() => {});
+  const stop = await w3.backend.listen("ev");
+  disposed.length = 0;
+  assert.deepEqual(scope.close([open, stop]), []);
+  assert.deepEqual(disposed.sort(), ["listen", "settings"]);
+  assert.equal(scope.count, 0);
+});
