@@ -422,10 +422,11 @@ export function rampLift(t: Terrain, x: number, y: number): number {
  *  with a ramp neighbour in that direction); that leaves a ramp's sides and a cliff beside it flat.
  *  At a ramp corner itself the World Editor's difference is wider, on both axes: it reaches two corners out on a side
  *  whose opposite neighbour is a ramp corner (one where that is not so, or where a cliff lies between the first and
- *  the second corner out), and is taken over 256 whatever the span: a ramp's middle corner from x-2 to x+2, its ends
- *  over three tiles (make-ramp-normals.mjs's ramps, rms 0.028 over 126 corners against 0.051; Mount Hyjal's ramps in HD
- *  and SD, we-drive straight-down looks, branch fix-hd-slopes-hyjal: mean difference of lit over unlit at the ramps'
- *  corners 0.095 / 0.072 before, 0.065 / 0.057 after, the middle columns within 0.1 but for the rows at the ramps' ends). */
+ *  the second corner out), using along-axis ramp lift only (no cross-axis lift jump at the ramp ends), and is taken
+ *  over 256 whatever the span: a ramp's middle corner from x-2 to x+2, its ends over three tiles.
+ *  When both immediate neighbours along the axis are ramp corners on the same layer (across the ramp), it uses the
+ *  local 2-tile difference over 128 directly, avoiding cliff steps two corners away while tracking curved slopes; and
+ *  it never crosses a non-ramp cliff layer step into ramp mode. */
 export function cornerNormal(t: Terrain, x: number, y: number): [number, number, number] {
   const corner = (cx: number, cy: number): Corner | undefined =>
     cx >= 0 && cy >= 0 && cx < t.width && cy < t.height ? t.corners[cy * t.width + cx] : undefined;
@@ -437,9 +438,10 @@ export function cornerNormal(t: Terrain, x: number, y: number): [number, number,
     const [mx, my] = [clamp(x - ax, t.width - 1), clamp(y - ay, t.height - 1)];
     const steps = Math.abs(px - mx) + Math.abs(py - my);
     if (steps === 0) return 0;
-    const a = corner(px, py)!, b = corner(mx, my)!;
+    const c0 = corner(x, y)!, a = corner(px, py)!, b = corner(mx, my)!;
     const along = (c: Corner, cx: number, cy: number) => !c.ramp || rampAlong(cx, cy, ax, ay);
-    const ramp = (a.ramp || b.ramp) && Math.abs(a.layer - b.layer) <= 1 && along(a, px, py) && along(b, mx, my);
+    const nonRampCliff = (c: Corner) => c.layer !== c0.layer && (!c.ramp || !c0.ramp);
+    const ramp = (a.ramp || b.ramp) && Math.abs(a.layer - b.layer) <= 1 && along(a, px, py) && along(b, mx, my) && !nonRampCliff(a) && !nonRampCliff(b);
     const lift = (c: Corner, cx: number, cy: number) => {
       if (!c.ramp) return 0;
       for (const s of [1, -1]) {
@@ -448,13 +450,16 @@ export function cornerNormal(t: Terrain, x: number, y: number): [number, number,
       }
       return 0;
     };
-    if (ramp && corner(x, y)!.ramp) {
-      // A ramp corner (along the climb and across it): the drawn heights (ramp lift included) two corners out on a
-      // side whose opposite neighbour is a ramp corner (unless a cliff lies between the one and the two), over 256.
+    if (ramp && c0.ramp) {
+      // A ramp corner (along the climb and across it): the drawn heights (along-axis ramp lift included) two corners out on
+      // a side whose opposite neighbour is a ramp corner (unless a cliff lies between the one and the two), over 256,
+      // or the 2-tile difference over 128 across the ramp where both immediate neighbours are ramp corners on the same layer.
       const drawn = (s: number) => {
         const cx = clamp(x + ax * s, t.width - 1), cy = clamp(y + ay * s, t.height - 1);
-        return t.corners[cy * t.width + cx].height + rampLift(t, cx, cy);
+        const c = t.corners[cy * t.width + cx];
+        return c.height + lift(c, cx, cy);
       };
+      if (a.ramp && b.ramp && a.layer === c0.layer && b.layer === c0.layer) return (drawn(1) - drawn(-1)) / 128;
       const reach = (s: number) => {
         const one = corner(x + ax * s, y + ay * s), two = corner(x + ax * 2 * s, y + ay * 2 * s);
         return corner(x - ax * s, y - ay * s)?.ramp && one && two && one.layer === two.layer ? 2 : 1;

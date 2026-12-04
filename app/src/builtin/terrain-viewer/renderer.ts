@@ -42,7 +42,7 @@ import { PopcornWeather } from "../../lib/model/popcorn/weather";
 import { MOST_PARTICLES, placeWeather, viewBox, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import { PHASES, phasesNamed } from "./animvariety";
 import { campPaint, isCampUnit } from "./viewmodes";
-import { heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
+import { cornerNormal, heightAt, pickGroundOn, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
 import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect, borderStretch, type BorderSpread } from "../../lib/terrain/area";
 import { lensMatrix, lensPoint, levelAxes, rollMatrix, rollPoint, unlensPoint, unrollPoint, viewDepthRange, type ViewLens } from "../../lib/terrain/cameras";
 import { zoomPivotRow } from "./wheelzoom";
@@ -619,8 +619,10 @@ export class TerrainRenderer {
       const pos = this.overlayPositions(), first = y0 * W * 3, rows = pos.subarray(first, (y1 + 1) * W * 3);
       this.placeOverlayCorners(pos, x0, y0, x1, y1);
       for (const layer of [this.overlay, this.border, this.viewLayer, this.held?.viewLayer, this.gridMesh]) if (layer) this.reshapeOverlay(layer.pos, first * 4, rows);
+      const rx0 = Math.max(0, x0 - 2), ry0 = Math.max(0, y0 - 2);
+      const rx1 = Math.min(W - 1, x1 + 2), ry1 = Math.min(this.terrain.height - 1, y1 + 2);
       gl.bindTexture(gl.TEXTURE_2D, this.heightMap.texture);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1, gl.RED, gl.FLOAT, this.groundHeights(x0, y0, x1, y1));
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, rx0, ry0, rx1 - rx0 + 1, ry1 - ry0 + 1, gl.RGBA, gl.FLOAT, this.groundHeightData(rx0, ry0, rx1, ry1));
     }
     // Without the w3i's complements the marks of the tiles past the playable map are part of the corners.
     if (!this.complements || !this.border) this.refreshBorder();
@@ -711,21 +713,23 @@ export class TerrainRenderer {
   }
 
   /** Heights for the height map (cliff layers left out), of the corners x0..x1, y0..y1 (all by default). */
-  private groundHeights(x0 = 0, y0 = 0, x1 = this.terrain.width - 1, y1 = this.terrain.height - 1): Float32Array {
-    const t = this.terrain, w = x1 - x0 + 1, out = new Float32Array(w * (y1 - y0 + 1));
+  private groundHeightData(x0 = 0, y0 = 0, x1 = this.terrain.width - 1, y1 = this.terrain.height - 1): Float32Array {
+    const t = this.terrain, w = x1 - x0 + 1, out = new Float32Array(w * (y1 - y0 + 1) * 4);
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-      const c = t.corners[y * t.width + x];
-      out[(y - y0) * w + x - x0] = c.height - (c.layer - 2) * 128;
+      const c = t.corners[y * t.width + x], n = cornerNormal(t, x, y);
+      const k = ((y - y0) * w + x - x0) * 4;
+      out[k] = c.height - (c.layer - 2) * 128;
+      out[k + 1] = n[0]; out[k + 2] = n[1]; out[k + 3] = n[2];
     }
     return out;
   }
 
   private buildHeightMap(): HeightMap {
     const t = this.terrain, gl = this.gl;
-    const data = this.groundHeights();
+    const data = this.groundHeightData();
     const texture = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, t.width, t.height, 0, gl.RED, gl.FLOAT, data);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, t.width, t.height, 0, gl.RGBA, gl.FLOAT, data);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     return { texture, x: t.offsetX, y: t.offsetY, width: t.width, height: t.height };
