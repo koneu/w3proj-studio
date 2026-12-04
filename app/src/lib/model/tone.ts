@@ -453,25 +453,31 @@ export function groundLight(ambient: number, diffuse: number, n: readonly number
  *  uGroundPow (groundPow) and uGroundFloor (groundFloor). */
 export const GROUND_LIGHT_FS = `uniform float uGroundHd; uniform float uGroundPow; uniform float uGroundFloor;
 ${HD_TILT_GLSL}
-vec3 groundNormal(vec3 n) {
+vec3 hdGroundNormal(vec3 n) {
   float h = length(n.xy);
-  if (uGroundHd < 0.5 || h <= 0.0 || n.z <= 0.0) return normalize(n);
+  if (h <= 0.0 || n.z <= 0.0) return normalize(n);
   return normalize(vec3(n.xy * (hdTilt(h / n.z) * n.z / h), n.z));
 }
-vec3 groundLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
+vec3 groundNormal(vec3 n) {
+  return uGroundHd > 0.5 ? hdGroundNormal(n) : normalize(n);
+}
+vec3 groundLightWith(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit, float hd, float gpow, float gfloor) {
   vec3 L = normalize(l), N = normalize(n);
   float c = dot(N, L);
-  float d = pow(max(c, 0.0), uGroundPow);
+  float d = pow(max(c, 0.0), gpow);
   float flatLift = (1.0 - max(L.z, 0.0)) * uShadeWrap;
   float lift = flatLift, keep = 1.0;
-  if (uGroundHd > 0.5) {
+  if (hd > 0.5) {
     lift = uShadeWrap * (${glsl(HD_GROUND.lift.gain)} * (1.0 - c) * max(c + ${glsl(HD_GROUND.lift.wrap)}, 0.0) + ${glsl(HD_GROUND.lift.steep)} * (1.0 - N.z));
     keep = N.z > 0.0 ? hdKeep(sqrt(max(1.0 - N.z * N.z, 0.0)) / N.z) : ${glsl(HD_GROUND.keep[HD_GROUND.keep.length - 1][1])};
   }
   vec3 full = ambient + diffuse * keep * (d + lift);
   vec3 shade = ambient * sunAmbient(0.0) + diffuse * flatLift * ${glsl(SUN_SHADE.lift)} + uSunFill * ${glsl(GROUND_FILL)} * full;
   float v = clamp(lit, 0.0, 1.0);
-  return mix(shade, full, v) + diffuse * keep * max(uGroundFloor - d - lift, 0.0) * v;
+  return mix(shade, full, v) + diffuse * keep * max(gfloor - d - lift, 0.0) * v;
+}
+vec3 groundLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
+  return groundLightWith(ambient, diffuse, n, l, lit, uGroundHd, uGroundPow, uGroundFloor);
 }`;
 
 /** Sets the ground shader's GROUND_LIGHT_FS uniforms for tone `tone` and `light`. */

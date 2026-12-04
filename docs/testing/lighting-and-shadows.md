@@ -332,7 +332,16 @@ cornerNormal: two corners out on a side whose opposite neighbour is a ramp corne
 Mean |editor - Studio| over the ramps' corners before / after: Hyjal HD 0.095 / 0.065 (with the new HD lift; 0.084 with
 the old one and the old rule), SD 0.072 / 0.057; the across map HD 0.092 / 0.055, SD 0.048 / 0.032 (its sides 0.83 /
 0.74 against the editor's 0.75, the SD middle 0.65 / 0.75 against 0.73-0.76). Hyjal's middle columns are within 0.1 in
-HD and SD on the ramps' inner rows (SD row 72 0.54 against 0.71). Not matched: the ramps' first and last rows (Hyjal
+HD and SD on the ramps' inner rows (SD row 72 0.54 against 0.71). Not matched before `fix-hyjal-ramp-lighting`: the ramps' first and last rows (Hyjal
 (32,64) 0.73 against 0.39 in HD, (32,73) 0.84 against 0.65, (32,87) 0.61 against 0.86; the across map's (17,14) 0.59
 against 0.34), the side corner (31,65) in HD (0.59 against 0.44), and dark spots only Studio has at (33,72) and (33,88)
 in both modes (0.44 against 0.68, 0.44 against 0.64). The ramp-end tile (31,63): 0.87 / 0.83 HD, 0.71 / 0.66 SD.
+  **Matched on Mount Hyjal** (branch `fix-hyjal-ramp-lighting`, 2026-12-04; gridless `terrain.grid.default="none"`,
+  Foliage off to match `we-drive` in HD): (1) `w3e.ts` `cornerNormal` excludes cross-axis `rampLift` jumps at ramp
+  ends, refuses to cross non-ramp cliff layer steps, and takes the 2-tile `(drawn(1) - drawn(-1)) / 128` across a ramp
+  when both immediate neighbours are ramp corners on the same layer; (2) `terrain-viewer/renderer.ts` packs
+  `cornerNormal` into the RGBA32F `heightMap` so cliff/transition models follow the terrain's normal (and in HD their
+  flat/foot/`CliffTrans` z=64 seam parts take `hdGroundNormal`, `HD_GROUND` pow/floor via `groundLightWith` in
+  `tone.ts`/`model/renderer.ts`). Gridless SD dark spots at (33,72)/(33,88) turned out to be yellow grid lines. Across
+  all 61 corners (`x 31..33`, rows `64..73`, `87..96`, and `(31,63)`): HD mean `|Studio − WE| = 0.036`, max `0.097`
+  (`0/61 > 0.10`); SD mean `0.034`, max `0.095` (`0/61 > 0.10`).

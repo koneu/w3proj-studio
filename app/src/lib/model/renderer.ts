@@ -13,7 +13,7 @@ import { ParticleInstance, ParticleRenderer } from "./particles";
 import { PopcornInstance } from "./popcorn/instance";
 import type { PopcornEffect } from "./popcorn/effect";
 import type { SceneLight } from "./dnclight";
-import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundModelFloor, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
+import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundModelFloor, groundPow, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
 import { depthTexture, setSunShadow, SUN_FS, SUN_UNIT, type SunShadow } from "./sunshadow";
 import { fitCanvas } from "./canvassize";
 
@@ -446,13 +446,13 @@ uniform highp sampler2D uBones;
 // range of the texture every model shares: BoneStore): x how many, y texels apart. An instance names its phase in its
 // world matrix's element [0][3], which a placement leaves 0 (see INSTANCE_BYTES).
 uniform ivec2 uPhases; uniform int uBoneBase;
-// Optional ground height map (R32F, one texel per terrain corner): cliff models
-// follow it. uHeightRect = world x/y of corner (0,0), corners per row/column.
+// Optional ground height map (RGBA32F, one texel per terrain corner: r = ground height without layers,
+// gba = terrain cornerNormal): cliff models follow it. uHeightRect = world x/y of corner (0,0), corners per row/col.
 uniform highp sampler2D uHeight; uniform float uUseHeight; uniform vec4 uHeightRect; uniform float uCliffFoot;
 // The wind (sway.ts): x the time in seconds, y the strength; 0 strength: still.
 uniform vec2 uSway;
 ${EDGE_UNIFORMS}
-out vec3 vNormal; out vec2 vUV; out highp vec3 vWorldPos;
+out vec3 vNormal; out vec2 vUV; out highp vec3 vWorldPos; out float vFlat;
 // The border shade of the whole instance, at its origin (EdgeShade's "object" and "tile").
 flat out float vEdge;
 ${FOG_VS}
@@ -466,12 +466,12 @@ float instanceEdge() {
   return texelFetch(uEdge, clamp(t, ivec2(0), textureSize(uEdge, 0) - 1), 0).a > 0.0 ? 1.0 : 0.0;
 }
 ${SWAY_GLSL}
-float groundAt(vec2 p) {
+vec4 groundAt(vec2 p) {
   vec2 g = clamp((p - uHeightRect.xy) / 128.0, vec2(0.0), uHeightRect.zw - 1.0);
   ivec2 i0 = ivec2(floor(g)), i1 = min(i0 + 1, ivec2(uHeightRect.zw) - 1);
   vec2 f = g - vec2(i0);
-  float a = mix(texelFetch(uHeight, i0, 0).r, texelFetch(uHeight, ivec2(i1.x, i0.y), 0).r, f.x);
-  float b = mix(texelFetch(uHeight, ivec2(i0.x, i1.y), 0).r, texelFetch(uHeight, i1, 0).r, f.x);
+  vec4 a = mix(texelFetch(uHeight, i0, 0), texelFetch(uHeight, ivec2(i1.x, i0.y), 0), f.x);
+  vec4 b = mix(texelFetch(uHeight, ivec2(i0.x, i1.y), 0), texelFetch(uHeight, i1, 0), f.x);
   return mix(a, b, f.y);
 }
 mat4 bone(float id, int at) {
@@ -505,22 +505,21 @@ void main() {
     vNormal = n;
   }
   if (uSway.y > 0.0) world.xy += swayOffset(uSway.x, uSway.y, world.z - placed[3].z, placed[3].xy);
+  vFlat = 0.0;
   if (uUseHeight > 0.5) {
-    world.z += groundAt(world.xy);
-    // A cliff's top and foot are ground: shaded with the ground's normal there (as the terrain works it out,
-    // across two tiles), not the model's own tilted one, or each cliff tile shows as a lighter or darker square.
+    vec4 g = groundAt(world.xy);
+    world.z += g.r;
+    // A cliff's top and foot are ground: shaded with the terrain's corner normal there (without layers or jumps),
+    // not the model's own or layer-stripped finite difference.
     vec3 n = normalize(vNormal);
     float flatness = smoothstep(0.85, 0.95, n.z);
     // A cliff model's strip along its foot rises to the face with the face's tilted normals, which differ between a
     // tile's two sides: lit by them, each tile's foot is a dark block. The World Editor shows it lit as the ground.
     // (The face's own vertices at a level's height look sideways, n.z about 0.1.)
     if (uCliffFoot > 0.0 && n.z > 0.3 && mod(aPos.z + 0.5, 128.0) <= uCliffFoot + 0.5) flatness = 1.0;
-    if (flatness > 0.0) {
-      vec2 p = world.xy;
-      float sx = (groundAt(p + vec2(128.0, 0.0)) - groundAt(p - vec2(128.0, 0.0))) / 256.0;
-      float sy = (groundAt(p + vec2(0.0, 128.0)) - groundAt(p - vec2(0.0, 128.0))) / 256.0;
-      vNormal = mix(n, normalize(vec3(-sx, -sy, 1.0)), flatness);
-    }
+    if (uCliffFoot > 0.0 && n.z > 0.75 && abs(mod(aPos.z, 128.0) - 64.0) <= 1.0) flatness = 1.0;
+    vFlat = flatness;
+    if (flatness > 0.0) vNormal = mix(n, normalize(g.gba), flatness);
   }
   vWorldPos = world.xyz;
   vEdge = instanceEdge();
@@ -531,7 +530,7 @@ void main() {
 
 const FS = `#version 300 es
 precision mediump float;
-in vec3 vNormal; in vec2 vUV; in highp vec3 vWorldPos;
+in vec3 vNormal; in vec2 vUV; in highp vec3 vWorldPos; in float vFlat;
 uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest; uniform float uUnshaded; uniform float uAlphaMip;
 // uShadowPass 1: drawing the sun's shadow map (depth only): what the alpha test keeps casts.
 uniform float uShadowPass;
@@ -551,6 +550,7 @@ uniform highp float uEdgeKnee;
 flat in float vEdge;
 // The ground's shadows (GroundShadow), for the models that are part of the ground; uGroundDark 0 for the others.
 uniform float uGroundLit; uniform sampler2D uGroundShadow; uniform highp vec4 uGroundRect; uniform vec2 uGroundShift; uniform vec2 uGroundDark;
+uniform float uFlatPow; uniform float uFlatFloor;
 out vec4 outColor;
 ${FOG_FS}
 ${TONE_FS}
@@ -594,7 +594,17 @@ void main() {
   // HD metals take less of the ambient light (HD_METAL_AMBIENT).
   vec3 amb = uAmbient;
   if (uHd > 0.5 && uTone > 1.5) { vec4 o = texture(uOrm, vUV); amb *= 1.0 - ${HD_METAL_AMBIENT.toFixed(3)} * o.b; }
-  vec3 light = uUnshaded > 0.5 ? vec3(1.0) : uGroundLit > 0.5 ? groundLight(uAmbient, uDiffuse, vNormal, uLightDir, lit) : objectLight(amb, uDiffuse, vNormal, uLightDir, lit);
+  vec3 light;
+  if (uUnshaded > 0.5) light = vec3(1.0);
+  else if (uGroundLit > 0.5) {
+    light = groundLight(uAmbient, uDiffuse, vNormal, uLightDir, lit);
+    if (vFlat > 0.0 && uTone > 1.5) {
+      vec3 flatL = groundLightWith(uAmbient, uDiffuse, hdGroundNormal(vNormal), uLightDir, lit, 1.0, uFlatPow, uFlatFloor);
+      light = mix(light, flatL, vFlat);
+    }
+  } else {
+    light = objectLight(amb, uDiffuse, vNormal, uLightDir, lit);
+  }
   vec3 glow = uGlow > 0.5 ? texture(uEmissive, vUV).rgb * uColor.rgb : vec3(0.0);
   // The ground's baked shadow goes on the texture, before the light (tone.ts BAKED_SHADOW); an object's shadow image after it.
   float bakedShare = 0.0, stampLeft = 1.0;
@@ -769,7 +779,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the sun's map (5) and the ground's shadows (6). */
 const EDGE_UNIT = 7;
@@ -982,7 +992,7 @@ export interface DrawOptions {
   wireframe?: boolean;
   /** Opaque layers, blended layers, or both (opaque first). */
   pass?: DrawPass;
-  /** Raise vertices by a terrain height map (R32F texture, one texel per corner). */
+  /** Raise vertices and shade flat/foot parts using a terrain RGBA32F map (height without layers + cornerNormal). */
   heightMap?: HeightMap;
   /** The ground's shadows on a model that is part of the ground (cliffs, special doodads): it darkens as the ground
    *  round it does. */
@@ -1577,6 +1587,8 @@ export class ModelGpu {
       gl.uniform1f(u.uGroundHd, 0);
       gl.uniform1f(u.uGroundPow, 1);
       gl.uniform1f(u.uGroundFloor, under ? groundModelFloor(opts.tone, light) : 0);
+      gl.uniform1f(u.uFlatPow, groundPow(opts.tone));
+      gl.uniform1f(u.uFlatFloor, under ? groundFloor(opts.tone, light) : 0);
       gl.activeTexture(gl.TEXTURE0 + GROUND_SHADOW_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, under?.texture ?? sh.white);
       gl.uniform1i(u.uGroundShadow, GROUND_SHADOW_UNIT);

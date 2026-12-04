@@ -80,11 +80,15 @@ test("a ramp corner's slope reaches two corners out where the other side is a ra
   assert.ok(Math.abs(n(2, 3)[1] - 0.5) < 1e-9, `low end, across: ${n(2, 3)[1]}`);
   // Along the climb the middle corner spans x-2..x+2: 224 - 96 over 256.
   assert.ok(Math.abs(n(3, 3)[0] - 0.5) < 1e-9, `middle corner, along: ${n(3, 3)[0]}`);
-  // The ramp's first row: one corner out to the south (no ramp corner beyond), two to the north, the middle corner's
-  // lift counted: 128 - 0 over 256 (was 0.25).
-  assert.ok(Math.abs(n(3, 1)[1] - 0.5) < 1e-9, `first row, across: ${n(3, 1)[1]}`);
-  // A cliff between the first and the second corner out keeps the reach at one: (4,4) from (4,2) to (4,5), 96 over 256.
-  assert.ok(Math.abs(n(4, 4)[1] - 0.375) < 1e-9, `beside the cliff: ${n(4, 4)[1]}`);
+  // The ramp's first and last rows: one corner out to each side (across the ramp, no cross-axis lift jump),
+  // 64 - 0 over 256 (0.25).
+  assert.ok(Math.abs(n(3, 1)[1] - 0.25) < 1e-9, `first row, across: ${n(3, 1)[1]}`);
+  assert.ok(Math.abs(n(3, 5)[1] - 0.25) < 1e-9, `last row, across: ${n(3, 5)[1]}`);
+  // Across the ramp with both immediate neighbours on the same layer: local 2-tile difference over 128 avoids the cliff
+  // two corners away at (4,6).
+  assert.ok(Math.abs(n(4, 4)[1] - 0.5) < 1e-9, `beside the cliff: ${n(4, 4)[1]}`);
+  // Ramp high-end corner directly south of a non-ramp cliff step keeps the true ground slope rather than crossing it.
+  assert.ok(Math.abs(n(4, 5)[1] - 0.25) < 1e-9, `high-end before cliff: ${n(4, 5)[1]}`);
 });
 
 test("an edge corner tilts as much as the slope it is on", () => {
