@@ -412,7 +412,7 @@ float ${name}(float t[${k.length}], float d) {
 }`;
 
 /** GLSL of the above: hdWaterPath, hdWaterAt (as vec3 through, own, reflect), hdShallowAt, hdTableDepth, hdSky,
- *  hdGraze, HD_CUBE_GAIN, hdCubeToSky, hdWaveLean, srgbDec, srgbEnc. */
+ *  hdGraze, HD_CUBE_GAIN, hdCubeToSky, hdWaveLean. */
 export const HD_WATER_GLSL = `${tableGlsl("hdTable", "HD_DEPTHS", HD_WATER_DEPTHS)}${tableGlsl("hdPathTable", "HD_PATHS", HD_WATER_PATHS)}${tableGlsl("hdShallowTable", "HD_SHALLOW_DEPTHS", HD_SHALLOW_DEPTHS)}
 // view: unit, from the eye to the point; forward: unit, the camera's axis.
 float hdWaterPath(float d, vec3 view, vec3 forward) {
@@ -439,6 +439,4 @@ float hdWaveLean(vec2 lean, vec3 view) {
   float share = ${f(HD_WAVE_RED)} * length(view.xy);
   return (lean.y + share * lean.x) / sqrt(1.0 + share * share * ${f(WAVE_RED_SPREAD ** 2)});
 }
-vec3 srgbDec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 srgbEnc(vec3 l) { l = clamp(l, 0.0, 1.0); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
 `;

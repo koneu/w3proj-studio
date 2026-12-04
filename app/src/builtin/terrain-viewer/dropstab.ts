@@ -64,7 +64,7 @@ const KIND_LABEL: Record<string, string> = { w3u: "unit", w3b: "destructable", w
 
 export function itemDropsEditor(w3: W3Api, el: HTMLElement, deps: ItemDropsDeps): EditorInstance {
   const { registry } = deps;
-  const source = () => registry.dropSources.get(deps.terrainPath() ?? "") ?? null;
+  const source = () => registry.editors.get(deps.terrainPath() ?? "")?.dropSource ?? null;
   const root = h("div.drops-tab", { tabindex: "-1", onkeydown: (e: KeyboardEvent) => {
     // The boxes keep their own keys (Ctrl+Z there takes back what was typed).
     if ((e.target as HTMLElement).closest("input, textarea, select")) return;

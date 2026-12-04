@@ -113,7 +113,7 @@ pub(super) const DOO: &[&str] = &["doodadsVersion", "doodadsSubversion", "unitsV
 impl Layout {
     /// Reads `terrain.json` without `check` (`w3proj terrain check` lists what is wrong rather than stopping at it).
     pub fn parse_unchecked(bytes: &[u8]) -> Result<Layout> {
-        let doc =objects::strict_json(bytes).map_err(|e| bad(format!("isn't JSON: {e}")))?;
+        let doc = crate::json::strict_json(bytes).map_err(|e| bad(format!("isn't JSON: {e}")))?;
         let o = object(&doc, "the file", TOP, &["dooHeader", "objects"])?;
         if o["format"].as_str() != Some(FORMAT) {
             return Err(bad(format!("format isn't \"{FORMAT}\"")));

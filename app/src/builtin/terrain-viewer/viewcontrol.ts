@@ -19,7 +19,7 @@ import { cameraMarkers, type CameraObject, type ViewClipping } from "../../lib/t
 import { readMapDoc } from "../../lib/formats/mapdoc";
 import { NEUTRAL_HOSTILE } from "./dropsview";
 import { CAMP_RANGE, type TypeFacts } from "./unitprops";
-import { type ViewCommands, type TerrainToolRegistry } from "./toolhost";
+import { type ViewCommands } from "./toolhost";
 import { KEY_COMMANDS } from "./selectionkeys";
 import { type PlacedFile } from "./placement";
 import { matchPlaced, type PlacedLike } from "../../lib/terrain/pickmatch";
@@ -34,28 +34,17 @@ import type { TerrainSession } from "./session";
 
 /** What createViewControl needs of the terrain editor besides the session: read when used (index.ts makes it of getters). */
 export interface ViewControlHost {
-  readonly toolGroups: TerrainToolRegistry;
   readonly artMode: () => string;
   readonly keysToMap: () => void;
   readonly labelLayer: HTMLDivElement;
-  readonly labels: { x: number; y: number; el: HTMLElement; }[];
+  readonly labels: () => readonly { x: number; y: number; el: HTMLElement; }[];
   readonly closedLabels: { x: number; y: number; el: HTMLSpanElement; }[];
-  subterrainLabels: { x: number; y: number; el: HTMLElement; }[];
   readonly lightOn: () => boolean;
   readonly applyLight: () => void;
   readonly skySelect: HTMLSelectElement;
   readonly gameViewOn: () => boolean;
   readonly gameBadge: HTMLDivElement;
-  viewChanged: () => void;
-  lightsPulseTick: () => void;
-  showCameraBounds: (_again?: boolean) => void;
-  showSubterrains: (_again?: boolean) => void;
-  acquireRangesAgain: () => void;
   readonly minimapPanelSoon: (_ms?: number) => void;
-  layersAfterTab: () => void;
-  layersAfterBorder: () => void;
-  viewSyncsAfterTab: () => void;
-  readonly cameraCorners: [number, number][] | null;
   readonly groupInsts: Map<string, TerrainToolGroupInstance>;
   readonly refuseLost: () => boolean;
   readonly markerBoxes: Map<"doodads" | "units", HTMLInputElement>;
@@ -68,7 +57,7 @@ export interface ViewControlHost {
   readonly fileOf: (entry: Placed) => PlacedFile | null;
   readonly deleteEntries: (entries: Placed[]) => void;
   readonly factsOf: (entries: Placed[]) => Promise<{ entry: Placed; facts: TypeFacts; }[]>;
-  readonly terrainArea: (CornerArea & { objects: boolean; }) | null;
+  readonly terrainArea: () => (CornerArea & { objects: boolean; }) | null;
   readonly earlyKeys: (ids: readonly string[], repeat: boolean) => boolean;
   readonly tabKeys: (ids: readonly string[]) => boolean;
   readonly clearSelection: () => void;
@@ -77,19 +66,18 @@ export interface ViewControlHost {
   readonly clipChanged: () => void;
   readonly handle: TerrainEditorHandle;
   readonly activeGroup: string | null;
-  readonly tabShapes: readonly number[] | null;
-  drawTabShapes: () => void;
+  readonly tabShapes: () => readonly number[] | null;
   readonly activeInst: () => TerrainToolGroupInstance | null;
   readonly showTab: (id: string | null) => void;
-  readonly freeView: { before: { target: [number, number, number]; yaw: number; pitch: number; distance: number; fov: number; }; } | null;
+  readonly isFreeView: () => boolean;
   readonly minimapPanel: MinimapPanel;
   readonly lateKeys: (ids: readonly string[], repeat: boolean) => boolean;
   readonly ready: () => Promise<void>;
 }
 
 export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
-  const { w3, terrain, renderer, redraw, canvas, openState, doc } = sess;
-  const { lightOn, gameViewOn, markerBoxes, viewClipping, clipChanged, selectedEntries, fileOf, groupInsts, showTab, handle, artMode, factsOf, labelLayer, closedLabels, replanFoliage, shadowsOf, showShadowObjects, gameBadge, applyLight, clearSelection, cycleRandomGroups, earlyKeys, tabKeys, activeInst, refuseLost, deleteEntries, skySelect, viewShadows, foliageState, toolGroups, keysToMap } = d;
+  const { w3, terrain, renderer, redraw, canvas, openState } = sess;
+  const { lightOn, gameViewOn, markerBoxes, viewClipping, clipChanged, selectedEntries, fileOf, groupInsts, showTab, handle, artMode, factsOf, labelLayer, closedLabels, replanFoliage, shadowsOf, showShadowObjects, gameBadge, applyLight, clearSelection, cycleRandomGroups, earlyKeys, tabKeys, activeInst, refuseLost, deleteEntries, skySelect, viewShadows, foliageState, keysToMap } = d;
   /** The View items as chosen (the toolbar, the side panel's Doodads and Units, the commands and keys). Lighting,
    *  fog and weather are settings. Game view sets the choice aside without changing it: `shown` is what's drawn. */
   const viewState = initialViewState(w3.settings.get("terrain.grid.default", "large"));
@@ -98,7 +86,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
   let shown = shownView(viewSet(), gameViewOn());
   /** Redraws the toolbar's boxes after a command changed what they show. */
   const viewSyncs: (() => void)[] = [];
-  d.viewSyncsAfterTab = () => viewSyncs.forEach((f) => f());
+  const syncViewControls = () => viewSyncs.forEach((f) => f());
   const FORCED_NOTE = "Forced by game view (V)";
   const GAME_VIEW_NOTE = "Game view is on (V): the view shows the map as the game does. Turn it off to change what the view shows.";
   /** The tooltip of a greyed item (game view forces it, or the open tab does): `reason` is its text, null when it can be
@@ -114,7 +102,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
   /** One step of the World Editor's zoom (a wheel notch, Ctrl+Up or Ctrl+Down): about its camera target, the point
    *  at wheelzoom.ts zoomPivotRow, wherever the pointer is. */
   const zoomView = (out: boolean) => {
-    if (d.freeView) { renderer.target = flyStep(renderer, !out, groundUnder); redraw(); return; }
+    if (d.isFreeView()) { renderer.target = flyStep(renderer, !out, groundUnder); redraw(); return; }
     const next = zoomStep({ width: canvas.clientWidth, height: canvas.clientHeight, target: renderer.target, distance: renderer.distance, ray: (x, y) => renderer.ray(x, y) }, out, 200, maxDistance());
     renderer.target = next.target;
     renderer.distance = next.distance;
@@ -164,9 +152,10 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       redraw();
       return null;
     }
-    if (d.terrainArea) {
-      const a = d.terrainArea, [lo, hi] = cornerHeights(a.x0, a.y0, a.x1, a.y1);
-      frameBox({ minX: terrain.offsetX + a.x0 * 128, maxX: terrain.offsetX + a.x1 * 128, minY: terrain.offsetY + a.y0 * 128, maxY: terrain.offsetY + a.y1 * 128, minZ: lo, maxZ: hi }, { margin: 1.15, minDistance: 500 });
+    const area = d.terrainArea();
+    if (area) {
+      const [lo, hi] = cornerHeights(area.x0, area.y0, area.x1, area.y1);
+      frameBox({ minX: terrain.offsetX + area.x0 * 128, maxX: terrain.offsetX + area.x1 * 128, minY: terrain.offsetY + area.y0 * 128, maxY: terrain.offsetY + area.y1 * 128, minZ: lo, maxZ: hi }, { margin: 1.15, minDistance: 500 });
       return null;
     }
     return "Nothing is selected: click an object, or select an area, first.";
@@ -274,14 +263,14 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     async () => (await readMapDoc<{ regions?: RegionBox[] }>(w3, "map/war3map.w3r.json"))?.regions ?? []);
   /** The ground layers drawn (groundLayersDrawn): those shown, except the one the active tab draws itself. */
   const groundLayersOn = () => groundLayersDrawn(shown, d.activeGroup);
-  d.layersAfterBorder = () => { if (anyGroundLayer(shown)) void refreshLayers(); };
-  d.layersAfterTab = () => { if (shown.pathing || shown.regions || shown.cameras) void refreshLayers(); };
+  const layersAfterBorder = () => { if (anyGroundLayer(shown)) void refreshLayers(); };
+  const layersAfterTab = () => { if (shown.pathing || shown.regions || shown.cameras) void refreshLayers(); };
   const refreshLayersSoon = () => {
     if (shown.lightRanges) showLightRanges();
     showDropRings();
     showAcquireRings();
-    d.showCameraBounds(true);
-    d.showSubterrains(true);
+    showCameraBounds(true);
+    showSubterrains(true);
     d.minimapPanelSoon();
     if (!anyGroundLayer(shown)) return;
     clearTimeout(layerTimer);
@@ -332,7 +321,9 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
   };
   // Pulsing rings: while a light with an animated intensity is shown, ten times a second (not while the page or
   // the view is hidden, or objects stand still) the rings are made again; one that didn't change isn't redrawn.
-  d.lightsPulseTick = () => { if (lightsPulse && shown.lightRanges && !document.hidden && canvas.clientWidth > 0 && w3.settings.get<boolean>("terrain.animate", true) !== false) showLightRanges(); };
+  const lightsPulseTimer = setInterval(() => {
+    if (lightsPulse && shown.lightRanges && !document.hidden && canvas.clientWidth > 0 && w3.settings.get<boolean>("terrain.animate", true) !== false) showLightRanges();
+  }, 100);
   /** Info Display: a ring round every placed unit that drops items, while units and Info Display are shown. Made
    *  again when the units or their places change (dropsKey). */
   let dropsKey = "";
@@ -368,35 +359,40 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       set(acquireRings(creeps as Parameters<typeof acquireRings>[0], (u) => ranges.get(u.id) ?? 0, CAMP_RANGE));
     }, (e) => { if (run === acquireRun && !sess.disposed) w3.window.showError(`The acquire ranges couldn't be read: ${(e as Error)?.message ?? e}`); });
   };
-  d.acquireRangesAgain = showAcquireRings;
+  /** The camera bounds' four corners as last read (the Camera Bounds line, B); null until then or without them. */
+  let cameraCorners: [number, number][] | null = null;
+  /** The subterrain overlay's names (showSubterrains), when it is on. */
+  let subterrainLabels: { x: number; y: number; el: HTMLElement }[] = [];
   /** Camera Bounds (B): a line round the map's camera bounds, following the ground. Made again when the bounds
    *  were read again (a save of war3map.w3i, a map size change) or the choice changed (boundsKey), and after
    *  edits (`again`: the ground under it may have moved). */
   let boundsKey = "";
-  d.showCameraBounds = (again = false) => {
-    const corners = shown.cameraBounds ? d.cameraCorners : null;
+  const showCameraBounds = (again = false) => {
+    const corners = shown.cameraBounds ? cameraCorners : null;
     const key = corners ? corners.join(";") : "";
     if (key === boundsKey && !(again && corners)) return;
     boundsKey = key;
     renderer.setRings("cameraBounds", corners ? [{ x: 0, y: 0, r: 0, rgb: CAMERA_BOUNDS_RGB, outline: lineAlong(corners), crisp: true }] : []);
     redraw();
   };
+  const setCameraCorners = (corners: [number, number][] | null) => { cameraCorners = corners; showCameraBounds(); };
   /** The subterrain overlay (Toggle Subterrain Overlay): a split terrain's rectangles, following the ground, and
    *  their names; closed ones too (a partial load names them "(closed)" anyway, so they keep that label). Made
    *  again when the choice changed, and after edits (`again`: the ground under the lines may have moved). */
   let subterrainsOn = false;
-  d.showSubterrains = (again = false) => {
+  const showSubterrains = (again = false) => {
     const subs = shown.subterrains ? openState?.subterrains ?? [] : [];
     if (subterrainsOn === subs.length > 0 && !(again && subs.length)) return;
     subterrainsOn = subs.length > 0;
     renderer.setRings("subterrains", subs.map((s) => ({ x: 0, y: 0, r: 0, rgb: SUBTERRAIN_RGB, outline: lineAlong(subterrainOutline(s, terrain.offsetX, terrain.offsetY)), crisp: true })));
-    d.subterrainLabels = subs.filter((s) => !(openState?.partial && !s.open)).map((s) => ({
+    subterrainLabels = subs.filter((s) => !(openState?.partial && !s.open)).map((s) => ({
       x: terrain.offsetX + 128 * (s.x + s.w / 2), y: terrain.offsetY + 128 * (s.y + s.h / 2),
       el: h("span.terrain-label.subterrain-name", { title: `Subterrain ${s.name}: corners ${s.x}–${s.x + s.w - 1}, ${s.y}–${s.y + s.h - 1}${s.halo ? " (read-only strip)" : ""}` }, s.name),
     }));
-    labelLayer.replaceChildren(...[...d.labels, ...closedLabels, ...d.subterrainLabels].map((l) => l.el));
+    labelLayer.replaceChildren(...[...d.labels(), ...closedLabels, ...subterrainLabels].map((l) => l.el));
     redraw();
   };
+  const drawTabShapes = () => { renderer.setShapes("tab", d.activeGroup === TAB_DRAWN.cameras && !shown.cameras ? null : d.tabShapes()); redraw(); };
   /** Draws what `shown` says, after the choice or game view changed. */
   const applyView = () => {
     const was = shown;
@@ -429,16 +425,14 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     showLightRanges();
     showDropRings();
     showAcquireRings();
-    d.showCameraBounds();
-    d.showSubterrains();
+    showCameraBounds();
+    showSubterrains();
     // A selected start location can't stay selected where it isn't shown.
     if (!shown.starts && selectedEntries().some((p) => p.id === "sloc")) clearSelection();
     viewSyncs.forEach((f) => f());
-    d.drawTabShapes();
+    drawTabShapes();
     redraw();
   };
-  d.viewChanged = applyView;
-  d.drawTabShapes = () => { renderer.setShapes("tab", d.activeGroup === TAB_DRAWN.cameras && !shown.cameras ? null : d.tabShapes); redraw(); };
   const refusedInGameView = () => (gameViewOn() ? GAME_VIEW_NOTE : null);
   /** The Regions tab draws the regions itself while it's open, the Pathing tab the ground pathing and the Cameras
    *  tab the cameras (TAB_DRAWN): that layer is on then, and stays so. */
@@ -514,7 +508,6 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       foliageDrawn: foliageState(), popcornDrawn: { ...renderer.popcornDrawn }, weatherDrawn: { ...renderer.weatherDrawn } }),
   };
   const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
-  toolGroups.viewCommands.set(doc.path, viewCommands);
   const { withKey, keyTitle, layerToggle, switchBox, toggle, toggleGroup } = toolbarBoxes({
     w3, viewState, shown: () => shown, viewSyncs, gameViewOn, toggleLayer, shownByTab, tabNote: (layer) => TAB_LAYERS[layer]!.note,
     greyTip, forcedNote: FORCED_NOTE, keysToMap, redraw, setSwitch: (key, value) => setSwitch(w3, key, value),
@@ -530,13 +523,15 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
   const gameViewBox = h("input", { type: "checkbox", checked: gameViewOn(), onchange: () => { if (gameViewBox.checked !== gameViewOn()) void toggleGameView(); keysToMap(); } });
   viewSyncs.push(() => { gameViewBox.checked = gameViewOn(); });
   return {
-    viewSyncs, refreshLayersSoon, viewState, toggleLayer, greyTip, FORCED_NOTE, showLightRanges,
-    showDropRings, viewSelection, selectInPalette, keyTitle, gameViewBox, toggleGroup, terrainSelect, layerToggle,
-    toggle, switchBox, gridSelect, layerBusy, viewEntireMap, withKey, applyView, groundUnder, maxDistance, zoomView,
-    settleLayers, regionsNow, viewCommands, stopCampSetting,
+    viewSyncs, syncViewControls, layersAfterTab, layersAfterBorder, refreshLayersSoon, viewState, toggleLayer, greyTip,
+    FORCED_NOTE, showLightRanges, showDropRings, showAcquireRings, setCameraCorners, drawTabShapes, viewSelection,
+    selectInPalette, keyTitle, gameViewBox, toggleGroup, terrainSelect, layerToggle, toggle, switchBox, gridSelect,
+    layerBusy, viewEntireMap, withKey, applyView, groundUnder, maxDistance, zoomView, settleLayers, regionsNow,
+    viewCommands, stopCampSetting,
+    subterrainLabels: () => subterrainLabels,
     /** What is drawn now (the choice, or game view's). */
     shownNow: () => shown,
     /** The editor closed: a layer picture still due, or being made, isn't drawn any more. */
-    disposeLayers: () => { clearTimeout(layerTimer); layerSeq++; },
+    disposeLayers: () => { clearTimeout(layerTimer); clearInterval(lightsPulseTimer); layerSeq++; },
   };
 }

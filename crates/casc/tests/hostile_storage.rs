@@ -259,3 +259,13 @@ fn an_index_whose_entries_start_past_its_end_is_refused() {
     p.idx.truncate(30);
     assert_refused("idx-entries-past-end", p);
 }
+
+#[test]
+fn a_non_ascii_10_byte_idx_filename_does_not_panic() {
+    let p = parts();
+    let root = install("non-ascii-idx-stem", &p);
+    // 10 UTF-8 bytes ("é" is 2 bytes + 8 ASCII chars), not ASCII: read_indices must skip it without panicking.
+    std::fs::write(root.join("Data/data/\u{00e9}12345678.idx"), &p.idx).unwrap();
+    let s = Storage::open(&root, "w3").expect("valid index still opens");
+    assert_eq!(s.ekey_for(&FILE_CKEY), Some(FILE_EKEY));
+}

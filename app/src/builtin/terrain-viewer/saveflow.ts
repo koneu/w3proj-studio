@@ -25,11 +25,9 @@ import { saveSnapshot, type Stale, type SaveMark } from "./savemark";
 import { deriveAfterSave } from "./savederived";
 import { SETTLE_LIMIT } from "./resizeflow";
 import { type OpenedEditor, type RebuildFrom } from "./editorshare";
-import { type Occupancy } from "./occupancy";
 import { type ViewShadows } from "./viewshadows";
 import { type TerrainModels } from "./terrainmodels";
 import { type PlacedRef } from "../../lib/terrain/pickmatch";
-import { type ObjectInstance } from "./renderer";
 import { type ViewObjects } from "./viewobjects";
 import { type TerrainToolGroupInstance } from "../../extensions/services";
 import { type DoodadLights } from "../../lib/terrain/dooversion";
@@ -46,8 +44,9 @@ export interface SaveFlowHost {
   readonly reloadLighting: () => undefined;
   readonly onLightFile: (p: string) => void;
   readonly minimapPanelSoon: (_ms?: number) => void;
-  readonly history: Edit[];
-  at: number;
+  readonly at: () => number;
+  readonly isDirty: () => boolean;
+  readonly clearHistory: () => void;
   readonly mark: SaveMark;
   readonly minimapStale: Stale;
   readonly groupInsts: Map<string, TerrainToolGroupInstance>;
@@ -78,13 +77,8 @@ export interface SaveFlowHost {
   readonly snapOnOpen: (f: PlacedFile, quiet?: boolean) => Promise<void>;
   readonly fixOnOpen: (f: PlacedFile, scales: boolean, quiet?: boolean, w3iRead?: Promise<{ cameraComplements?: number[]; } | null>) => Promise<void>;
   readonly settleMoved: () => Promise<void>;
-  occupancyPromise: Promise<Occupancy> | null;
-  walkPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  maskPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  destructablePromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  standingPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  readonly selected: ObjectInstance | null;
-  readonly group: Placed[];
+  readonly invalidateOccupancy: () => void;
+  readonly hasSelection: () => boolean;
   readonly selectionRefs: () => PlacedRef[];
   readonly clearSelection: () => void;
   readonly reselect: (refs: readonly PlacedRef[]) => boolean;
@@ -99,7 +93,7 @@ export interface SaveFlowHost {
 
 export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
   const { terrain, w3, partial, doc, renderer, redraw } = sess;
-  const { minimapStale, filterPathing, openedBy, history, mark, reloadLighting, syncTileList, viewShadows, notifyGroups, replanCliffs, selectionRefs, dooUpgradeDue, snapsDoodads, snapOnOpen, fixesDoodads, fixOnOpen, inOpenArea, unitsUpgradeDue, clearSelection, rebuildObjects, reselect, groupInsts, refreshLayersSoon, onObjectFile, onLightFile, onShadowFile, objectReload, SUPERSEDED, settleMoved, ownReady, groundUnitsForSave, lostViews, removeUnusedTiles, doodadLights, cliffGroundOf, upgradeUnits, upgradeDoodads, editDoc, rebuilding, filterWith, rebuildSoon } = d;
+  const { minimapStale, filterPathing, openedBy, mark, reloadLighting, syncTileList, viewShadows, notifyGroups, replanCliffs, selectionRefs, dooUpgradeDue, snapsDoodads, snapOnOpen, fixesDoodads, fixOnOpen, inOpenArea, unitsUpgradeDue, clearSelection, rebuildObjects, reselect, groupInsts, refreshLayersSoon, onObjectFile, onLightFile, onShadowFile, objectReload, SUPERSEDED, settleMoved, ownReady, groundUnitsForSave, lostViews, removeUnusedTiles, doodadLights, cliffGroundOf, upgradeUnits, upgradeDoodads, editDoc, rebuilding, filterWith, rebuildSoon } = d;
   /** The live state the derived files read besides terrain and doodads, as a save took it. `units` null: no units file. */
   type DerivedTaken = {
     units: Placed[] | null;
@@ -131,12 +125,10 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
    *  new ground tile or another map size needs a real reopen. */
   const takeChange = async (path: string): Promise<boolean> => {
     const reopenInstead = () => { if (openedBy.get(doc.path) === d.record) openedBy.delete(doc.path); return false; };
-    d.occupancyPromise = d.walkPromise = d.maskPromise = d.destructablePromise = d.standingPromise = null;
+    d.invalidateOccupancy();
     minimapStale.set();
     // The editor's undo steps were for the map as it was.
-    history.length = 0;
-    d.at = 0;
-    mark.reset();
+    d.clearHistory();
     if (path === doc.path.toLowerCase()) {
       const bytes = await readTerrainBytes(doc.path, doc), fresh = parseW3e(bytes);
       // Another size or place needs everything built anew: the editor opens again (camera and selection stay).
@@ -186,7 +178,7 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
         if (unitsUpgradeDue(f)) d.unitAnglesUnsaved = true;
         if (d.unitAnglesUnsaved) d.objectsTouched = true;
       }
-      if (d.selected || d.group.length) clearSelection();
+      if (d.hasSelection()) clearSelection();
       await rebuildObjects();
       reselect(kept);
       notifyGroups({ terrain: false, objects: true } as Edit);
@@ -292,7 +284,7 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
     // each other and with the undo position. An edit made while they are written is not in them,
     // and stays unsaved.
     const snap = await saveSnapshot(mark, {
-      at: () => d.at,
+      at: d.at,
       take: () => ({
         // With the flag 0 the tileset's own list, and the cliffs' ground tiles the list lacks, as the World
         // Editor's save writes it (the terrain kept).
@@ -354,7 +346,7 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
           if (remelee) void w3.window.showInfo("This map is a melee map again: it meets the World Editor's melee rules, whose save makes it one.");
         }
       },
-      saved: () => doc.setDirty(mark.isDirty(d.at)),
+      saved: () => doc.setDirty(d.isDirty()),
     });
     if (startsAdded.length) void rebuildObjects();
     // The tool groups' files first (the Pathing tool's overrides): in a split project they are map/terrain/*/pathing.txt,

@@ -147,7 +147,7 @@ pub fn txt(cells: &[Cell]) -> Vec<u8> {
 /// bytes.
 pub(crate) fn parse_json(bytes: &[u8], corners: [usize; 2]) -> Result<Vec<Cell>> {
     let bad = |why: String| Error::Format(format!("{JSON_NAME} can't go into the subterrains' {FILE}: {why}"));
-    let doc = crate::terrain_objects::strict_json(bytes).map_err(|e| bad(format!("it isn't JSON ({e})")))?;
+    let doc = crate::json::strict_json(bytes).map_err(|e| bad(format!("it isn't JSON ({e})")))?;
     let o = doc.as_object().ok_or_else(|| bad("it isn't a JSON object".into()))?;
     if let Some(k) = o.keys().find(|k| !["format", "width", "height", "cells"].contains(&k.as_str())) {
         return Err(bad(format!("it holds \"{k}\", and a split project keeps the overrides only (merge the subterrains to keep it)")));

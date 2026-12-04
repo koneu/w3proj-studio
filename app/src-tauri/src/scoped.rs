@@ -133,7 +133,9 @@ pub async fn settings_write(app: AppHandle, scope: State<'_, Scope>, text: Strin
     let config = super::config_dir(&app)?;
     // Text that isn't a JSON object sets nothing: the defaults hold, which name no program the page chose.
     if let Some(new) = crate::settings::parse(&text) {
-        let changes = crate::settings::unchosen_changes(&crate::settings::read(&config), &new, |p| scope.was_chosen(p));
+        let config_read = config.clone();
+        let current = tauri::async_runtime::spawn_blocking(move || crate::settings::read(&config_read)).await.map_err(backend::err)?;
+        let changes = crate::settings::unchosen_changes(&current, &new, |p| scope.was_chosen(p));
         if !changes.is_empty() {
             let text = format!("Studio is asked to start other programs or read another game folder from now on:\n\n{}\n\nAllow it only if you made this change.", changes.join("\n"));
             let app2 = app.clone();
@@ -143,7 +145,8 @@ pub async fn settings_write(app: AppHandle, scope: State<'_, Scope>, text: Strin
             }
         }
     }
-    super::fs_write_text(config.join("settings.json").to_string_lossy().into_owned(), text)
+    let path = config.join("settings.json").to_string_lossy().into_owned();
+    crate::blocking(move || super::fs_write_text(path, text)).await
 }
 
 /// Stores the user's Workspace Trust answer for a project root. Trusting asks first, in the backend's own question:
@@ -708,48 +711,62 @@ fn text(p: &Path) -> String {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn dialog_open(window: tauri::Window, scope: State<'_, Scope>, title: Option<String>, filters: Option<Vec<Filter>>, multiple: Option<bool>, directory: Option<bool>, default_path: Option<String>) -> CmdResult<Value> {
-    let d = with_filters(window.dialog().file(), title, filters);
-    #[cfg(any(windows, target_os = "macos"))]
-    let d = d.set_parent(&window);
-    // A remembered file asked for again (the page's pickAgain): the dialog opens at it.
-    let d = with_default_path(d, default_path);
-    if directory == Some(true) {
-        return Ok(match d.blocking_pick_folder().and_then(picked) {
-            Some(p) => {
-                scope.allow_folder(&p);
-                scope.chose(&p);
-                Value::String(text(&p))
-            }
-            None => Value::Null,
-        });
+    enum Picked {
+        Folder(Option<PathBuf>),
+        Many(Option<Vec<PathBuf>>),
+        One(Option<PathBuf>),
     }
-    if multiple == Some(true) {
-        let Some(files) = d.blocking_pick_files() else { return Ok(Value::Null) };
-        let files: Vec<PathBuf> = files.into_iter().filter_map(picked).collect();
-        for f in &files {
-            scope.allow_file(f);
-            scope.chose(f);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let d = with_filters(window.dialog().file(), title, filters);
+        #[cfg(any(windows, target_os = "macos"))]
+        let d = d.set_parent(&window);
+        // A remembered file asked for again (the page's pickAgain): the dialog opens at it.
+        let d = with_default_path(d, default_path);
+        if directory == Some(true) {
+            Picked::Folder(d.blocking_pick_folder().and_then(picked))
+        } else if multiple == Some(true) {
+            Picked::Many(d.blocking_pick_files().map(|files| files.into_iter().filter_map(picked).collect()))
+        } else {
+            Picked::One(d.blocking_pick_file().and_then(picked))
         }
-        return Ok(Value::Array(files.iter().map(|f| Value::String(text(f))).collect()));
-    }
-    Ok(match d.blocking_pick_file().and_then(picked) {
-        Some(p) => {
+    })
+    .await
+    .map_err(backend::err)?;
+    Ok(match res {
+        Picked::Folder(Some(p)) => {
+            scope.allow_folder(&p);
+            scope.chose(&p);
+            Value::String(text(&p))
+        }
+        Picked::Folder(None) | Picked::Many(None) | Picked::One(None) => Value::Null,
+        Picked::Many(Some(files)) => {
+            for f in &files {
+                scope.allow_file(f);
+                scope.chose(f);
+            }
+            Value::Array(files.iter().map(|f| Value::String(text(f))).collect())
+        }
+        Picked::One(Some(p)) => {
             scope.allow_file(&p);
             scope.chose(&p);
             Value::String(text(&p))
         }
-        None => Value::Null,
     })
 }
 
 /// A native dialog to choose where to save (the page's pickSaveFile): the file chosen comes into the scope.
 #[tauri::command]
 pub async fn dialog_save(window: tauri::Window, scope: State<'_, Scope>, title: Option<String>, default_path: Option<String>, filters: Option<Vec<Filter>>) -> CmdResult<Option<String>> {
-    let d = with_filters(window.dialog().file(), title, filters);
-    #[cfg(any(windows, target_os = "macos"))]
-    let d = d.set_parent(&window);
-    let d = with_default_path(d, default_path);
-    Ok(d.blocking_save_file().and_then(picked).map(|p| {
+    let picked_path = tauri::async_runtime::spawn_blocking(move || {
+        let d = with_filters(window.dialog().file(), title, filters);
+        #[cfg(any(windows, target_os = "macos"))]
+        let d = d.set_parent(&window);
+        let d = with_default_path(d, default_path);
+        d.blocking_save_file().and_then(picked)
+    })
+    .await
+    .map_err(backend::err)?;
+    Ok(picked_path.map(|p| {
         scope.allow_file(&p);
         scope.chose(&p);
         text(&p)

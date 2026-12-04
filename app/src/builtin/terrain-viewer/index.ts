@@ -22,14 +22,13 @@ import { cameraGroundAt } from "../../lib/terrain/cameraground";
 import { TEAM_COLORS, type Vec3 } from "../../lib/model/renderer";
 import { inPlaceProvider, type InPlaceHost } from "./inplace";
 import { cliffGroundInUse, cliffTypeUse } from "./tilecleanup";
-import { ObjectLoader, placement, unitsEntryKind, type LoadProblem, type Placed, type Skin } from "./objects";
+import { ObjectLoader, placement, type LoadProblem, type Placed, type Skin } from "./objects";
 import { isRandomLine, pickFromPool, randomPool, type RandomPools } from "../../lib/terrain/randompool";
 import { loadGamePools, loadRandomPools } from "./randompools";
 import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
 import { exportMinimap, type ExportOptions } from "./minimapexport";
 import { clearTileColors } from "./minimapgen";
 import { askNewMap, createMap, type NewMapPreset } from "./newmap";
-import { Occupancy } from "./occupancy";
 import { applyTilesetWater } from "./wateroffset";
 import { loadPathingData, type PathingData } from "./pathmap";
 import type { FollowFlags } from "../../lib/script/destructables";
@@ -37,7 +36,7 @@ import { DEFAULT_START_GOLD, loadPlacedFile, onBuildingGrid, START_CELLS, unitGr
 import { doodadTurn, unitAnglesAsOpened } from "./doodadedit";
 import { applyOpenRulesToProject } from "./openrules";
 import { readHaloSnaps } from "./halosnap";
-import { SaveMark, Stale, serial } from "./savemark";
+import { Stale, serial } from "./savemark";
 import { RebuildJobs } from "./rebuildjob";
 import { placedText, splitOwners } from "../../lib/terrain/owner";
 import { doodadLightsOf, groundUnits, lightless } from "./placedsave";
@@ -51,21 +50,21 @@ import { resetVariations } from "../../lib/terrain/variation";
 import { adjustCliffLevels, cliffShiftRange, randomizeHeightField, resetHeightField } from "../../lib/terrain/wholemap";
 import { askResetHeight, randomSettings, type ResetHeightRequest } from "./resetheight";
 import { CornerUndo, MAX_CLIFF_TYPES } from "../../lib/terrain/cliffs";
-import { centreOf, tileSnapshot, type CornerArea, type Fragment } from "../../lib/terrain/fragment";
+import { centreOf } from "../../lib/terrain/fragment";
 import { replaceableBy, replaceableKinds } from "./aitools";
 import { importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, swapsOf, type ReplaceRequest, type ReplaceTypes } from "./replace";
-import { MAP_INFO_SERVICE, type MapInfoService, type TerrainView } from "../../extensions/services";
+import { type TerrainView } from "../../extensions/services";
 import { clearShadowMeshes } from "./shadowmap";
 import { judgedHidden, StartJudge, startPreviewHidden, startsKey } from "./startpreview";
-import { TerrainRenderer, type ObjectInstance } from "./renderer";
+import { TerrainRenderer } from "./renderer";
 import { replaceSlots, replaceTileNames, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
 import { readTerrainBytes, TERRAIN_PATHS } from "../../lib/terrain/w3etext";
 import { DERIVED_CLOSED_KEY, editableAt, loadOpenState, openSummary, partialMask, type OpenState, type PartialMask } from "../../lib/terrain/openset";
 import { startLocations } from "../../lib/terrain/startlocations";
 import { putBack } from "./moveedit";
 import { fieldsFor, skinOfEntry, type Drops, type PropContext } from "./unitprops";
-import { loadStartGold, type FactsData } from "./typefacts";
+import { loadStartGold } from "./typefacts";
 import { ITEM_DROPS_DOC, itemDropsEditor, type DropsSource } from "./dropstab";
 import { itemTablesDiffer } from "./dropsview";
 import { PendingWork } from "../../lib/settle";
@@ -76,11 +75,12 @@ import { ViewObjects } from "./viewobjects";
 import { ViewLight } from "./viewlight";
 import { ViewWeather } from "./viewweather";
 import { registerMcpTools, wholeMap } from "./mcptools";
+import { openHeadlessTerrainDoc, type McpTerrainDoc } from "./headlessdoc";
 import { NEUTRAL, projectTerrain, reportOnce, type OpenedEditor, type RebuildFrom } from "./editorshare";
 import { nestedTerrainProject, nestedTerrainText } from "./chapterterrain";
 import { joinPath } from "../../lib/paths";
 import { objectFileEffects, viewFileEffects } from "./reload";
-import type { Edit, MapLists, TerrainSession } from "./session";
+import type { TerrainSession } from "./session";
 import { createEditorShadows } from "./editorshadows";
 import { createPictures } from "./pictures";
 import { createEditHistory } from "./history";
@@ -226,7 +226,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.terrain.settleViews", async () => {
       // The custom types a Ctrl+C gathers for a paste in another map, read from the object data as it goes on.
       await clipboardTypesReady();
-      await Promise.all([...toolGroups.settleView.values()].map((settle) => settle()));
+      await Promise.all([...toolGroups.editors.values()].map((e) => e.settleView()));
     }),
     // Calculate Shadows (the World Editor's Calculate Shadows and Save Map): everything unsaved is saved, then
     // war3map.shd is made again in whole from the saved terrain and doodads (edits only update the cells they change).
@@ -434,7 +434,33 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }
     throw new Error("The terrain editor couldn't start (see its tab).");
   };
-  ctx.subscriptions.push(...registerMcpTools(w3, { liveEditor, ownEditor, editorOf, refuseLostView, rebuildSoon, rebuilding }));
+  const terrainDoc = async (use: "edit" | "read" = "edit"): Promise<McpTerrainDoc> => {
+    for (;;) {
+      const editor = ownEditor();
+      if (!editor) break;
+      await editor.ready();
+      if (ownEditor() !== editor) continue;
+      if (use === "edit") {
+        refuseLostView(projectTerrain(w3));
+        if (editor.locked) throw new Error(editor.locked);
+      }
+      return {
+        terrain: editor.handle.terrain,
+        locked: editor.locked,
+        partial: editor.partial,
+        tilesets: () => editor.handle.tilesets(),
+        gameCliffTypes: async () => editor.handle.gameCliffTypes(),
+        derive: (before) => editor.derive(before),
+        pathing: () => editor.handle.pathing(),
+        objects: editor.handle.objects,
+      };
+    }
+    if (use === "edit") refuseLostView(projectTerrain(w3));
+    const doc = await openHeadlessTerrainDoc(w3, { deriveSaved });
+    if (use === "edit" && doc.locked) throw new Error(doc.locked);
+    return doc;
+  };
+  ctx.subscriptions.push(...registerMcpTools(w3, { liveEditor, terrainDoc, ownEditor, editorOf, refuseLostView, rebuildSoon, rebuilding }));
   ctx.subscriptions.push(
     w3.services.provide(TERRAIN_SERVICE, toolGroups),
     // The dialog, or `given` options as they are (scripts and tests); the picture is of the terrain editor as it is.
@@ -454,7 +480,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       toolGroups.pendingLook = [x, y, pick];
       await w3.commands.execute("w3.terrain.open");
       // The editor of the project's terrain, not whichever tab opened last.
-      const look = toolGroups.look.get(projectTerrain(w3) ?? "");
+      const look = toolGroups.editors.get(projectTerrain(w3) ?? "")?.look;
       if (look && toolGroups.pendingLook) { look(x, y, pick); toolGroups.pendingLook = null; }
     }),
     // A region or camera by name, for the Object Manager: shown, renamed or deleted in its tab of the project's terrain
@@ -469,7 +495,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await w3.commands.execute("w3.terrain.open");
       // Another project opened meanwhile: the name was this one's.
       if (w3.workspace.project()?.root !== root) return;
-      const view = toolGroups.viewCommands.get(projectTerrain(w3) ?? "");
+      const view = toolGroups.editors.get(projectTerrain(w3) ?? "")?.viewCommands;
       if (!view) throw new Error("The terrain editor didn't open.");
       const why = await view.groupItemAction(group, named ? name : null, action, typeof to === "string" ? to.trim() : undefined);
       if (why) throw new Error(why);
@@ -481,21 +507,21 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const root = w3.workspace.project()?.root;
       await w3.commands.execute("w3.terrain.open");
       if (w3.workspace.project()?.root !== root) return;
-      const view = toolGroups.viewCommands.get(projectTerrain(w3) ?? "");
+      const view = toolGroups.editors.get(projectTerrain(w3) ?? "")?.viewCommands;
       if (!view) throw new Error("The terrain editor didn't open.");
       // Opened just now, the editor may still be loading its placed objects.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const loaded = await Promise.race([view.ready().then(() => true), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), 30000); })]);
       clearTimeout(timer);
       if (!loaded) throw new Error("The terrain editor is still loading the placed objects. Try again in a moment.");
-      if (w3.workspace.project()?.root !== root || toolGroups.viewCommands.get(projectTerrain(w3) ?? "") !== view) return;
+      if (w3.workspace.project()?.root !== root || toolGroups.editors.get(projectTerrain(w3) ?? "")?.viewCommands !== view) return;
       const why = view.deletePlaced({ id: typeof ref?.id === "string" ? ref.id : undefined, editorId: typeof ref?.editorId === "number" ? ref.editorId : undefined, x, y });
       if (why) throw new Error(why);
     }),
     // The View commands act on the terrain editor in front: another tab's would change what no one sees.
     ...viewCommandList.map(([id, run]) => w3.commands.register(id, async () => {
       const path = w3.editors.activePath();
-      const view = path ? toolGroups.viewCommands.get(path) : undefined;
+      const view = path ? toolGroups.editors.get(path)?.viewCommands : undefined;
       if (!view) throw new Error("Switch to a terrain editor first.");
       refuseLostView(path);
       const why = await run(view);
@@ -504,7 +530,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // So do the view's key commands, run otherwise than by their keys in the view.
     ...[...KEY_COMMANDS].map((id) => w3.commands.register(id, () => {
       const path = w3.editors.activePath();
-      const view = path ? toolGroups.viewCommands.get(path) : undefined;
+      const view = path ? toolGroups.editors.get(path)?.viewCommands : undefined;
       if (!view) throw new Error("Switch to a terrain editor first.");
       refuseLostView(path);
       // From the palette there is no pointer over an object to tell what is meant: said, not silent.
@@ -520,7 +546,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     })),
     // Object heights, on the terrain editor that has the focus.
     w3.commands.register("w3.terrain.setUniformDoodadHeights", async (given?: number) => {
-      const view = (w3.editors.activePath() ? toolGroups.heightCommands.get(w3.editors.activePath()!) : undefined) ?? toolGroups.heightCommands.get(projectTerrain(w3) ?? "");
+      const view = (w3.editors.activePath() ? toolGroups.editors.get(w3.editors.activePath()!)?.heightCommands : undefined) ?? toolGroups.editors.get(projectTerrain(w3) ?? "")?.heightCommands;
       if (!view) throw new Error("Switch to a terrain editor first.");
       let height = typeof given === "number" ? given : undefined;
       if (height === undefined) {
@@ -540,7 +566,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // The World Editor's key Y: the same, at the selection's mean height, with no dialog (verification round 3,
     // 2026-11-13: two doodads at 150 and 400 went to 275 with flags 6, nothing asked).
     w3.commands.register("w3.terrain.setUniformDoodadHeightsToMean", async () => {
-      const view = (w3.editors.activePath() ? toolGroups.heightCommands.get(w3.editors.activePath()!) : undefined) ?? toolGroups.heightCommands.get(projectTerrain(w3) ?? "");
+      const view = (w3.editors.activePath() ? toolGroups.editors.get(w3.editors.activePath()!)?.heightCommands : undefined) ?? toolGroups.editors.get(projectTerrain(w3) ?? "")?.heightCommands;
       if (!view) throw new Error("Switch to a terrain editor first.");
       const mean = view.uniformDefaultHeight();
       if (mean === null) { void w3.window.showInfo("No doodads are selected: select doodads or destructables first."); return; }
@@ -548,7 +574,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       if (why) void w3.window.showInfo(why);
     }),
     w3.commands.register("w3.terrain.resetFixedObjectHeights", () => {
-      const view = (w3.editors.activePath() ? toolGroups.heightCommands.get(w3.editors.activePath()!) : undefined) ?? toolGroups.heightCommands.get(projectTerrain(w3) ?? "");
+      const view = (w3.editors.activePath() ? toolGroups.editors.get(w3.editors.activePath()!)?.heightCommands : undefined) ?? toolGroups.editors.get(projectTerrain(w3) ?? "")?.heightCommands;
       if (!view) throw new Error("Switch to a terrain editor first.");
       const why = view.resetFixedHeights();
       if (why) void w3.window.showInfo(why);
@@ -563,7 +589,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       .map(([id, key, standard]) => w3.commands.register(id, () => setSwitch(w3, key, !switchedOn(w3, key, standard)))),
     w3.commands.register("w3.terrain.resetVariations", async () => {
       const path = w3.editors.activePath();
-      const reset = path ? toolGroups.resetVariations.get(path) : undefined;
+      const reset = path ? toolGroups.editors.get(path)?.resetVariations : undefined;
       if (!reset) throw new Error("Switch to a terrain editor first.");
       refuseLostView(path);
       if (!reset()) void w3.window.showInfo("The map has no ground tiles to reset.");
@@ -573,7 +599,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // dialog (flat or Random), or does `given` as it is (scripts and tests).
     w3.commands.register("w3.terrain.resetHeightField", async (given?: ResetHeightRequest) => {
       const path = w3.editors.activePath();
-      const ground = path ? toolGroups.wholeMapGround.get(path) : undefined;
+      const ground = path ? toolGroups.editors.get(path)?.wholeMapGround : undefined;
       if (!ground) throw new Error("Switch to a terrain editor first.");
       refuseLostView(path);
       let req = given && typeof given === "object" ? given : undefined;
@@ -581,7 +607,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         req = await askResetHeight() ?? undefined;
         if (!req) return;
         // The editor may have closed, or its view been lost, while the dialog was open.
-        if (toolGroups.wholeMapGround.get(path!) !== ground) return;
+        if (toolGroups.editors.get(path!)?.wholeMapGround !== ground) return;
         refuseLostView(path);
       }
       const random = randomSettings(req);
@@ -591,7 +617,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
     w3.commands.register("w3.terrain.adjustCliffLevels", async (given?: number) => {
       const path = w3.editors.activePath();
-      const ground = path ? toolGroups.wholeMapGround.get(path) : undefined;
+      const ground = path ? toolGroups.editors.get(path)?.wholeMapGround : undefined;
       if (!ground) throw new Error("Switch to a terrain editor first.");
       refuseLostView(path);
       let by = typeof given === "number" ? given : undefined;
@@ -603,7 +629,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         by = /^[+-]?\d+$/.test(t) ? Number(t) : Number.NaN;
         if (!Number.isInteger(by)) { void w3.window.showWarning(`"${typed}" isn't a whole number of cliff levels.`); return; }
         // The editor may have closed while the box was open.
-        if (toolGroups.wholeMapGround.get(path!) !== ground) return;
+        if (toolGroups.editors.get(path!)?.wholeMapGround !== ground) return;
       }
       const r = ground.adjustCliffLevels(by);
       if (typeof r === "string") void w3.window.showWarning(r);
@@ -613,8 +639,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     ...([["w3.terrain.replaceCliffType", "cliffs"], ["w3.terrain.replaceTiles", "tiles"], ["w3.terrain.replaceDoodads", "doodads"], ["w3.terrain.replaceUnits", "units"]] as const)
       .map(([id, kind]) => w3.commands.register(id, async (given?: ReplaceRequest) => {
         const path = w3.editors.activePath();
-        const at = path && toolGroups.replaceTypes.has(path) ? path : projectTerrain(w3);
-        const replacer = at ? toolGroups.replaceTypes.get(at) : undefined;
+        const at = path && toolGroups.editors.has(path) ? path : projectTerrain(w3);
+        const replacer = at ? toolGroups.editors.get(at)?.replaceTypes : undefined;
         if (!replacer || !at) throw new Error("Open the terrain editor first.");
         refuseLostView(at);
         let req: ReplaceRequest | null = given ?? null;
@@ -628,7 +654,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (!req) return 0;
         }
         // The editor may have closed while the dialog was open.
-        if (toolGroups.replaceTypes.get(at) !== replacer) throw new Error("The terrain editor closed meanwhile; nothing was replaced.");
+        if (toolGroups.editors.get(at)?.replaceTypes !== replacer) throw new Error("The terrain editor closed meanwhile; nothing was replaced.");
         const n = await replacer.run(kind, req);
         if (!given) void w3.window.showInfo(n ? `${replaceTitle(kind)}: ${n.toLocaleString()} ${kind === "tiles" || kind === "cliffs" ? "corners" : kind} changed. Undo takes it back.` : "Nothing to replace.");
         return n;
@@ -721,12 +747,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.terrain.itemDrops", async (what?: unknown) => {
       if (!w3.workspace.project()) throw new Error("Open or import a project first.");
       const root = w3.workspace.project()?.root;
-      if (!toolGroups.dropSources.get(projectTerrain(w3) ?? "")) await w3.commands.execute("w3.terrain.open");
+      if (!toolGroups.editors.get(projectTerrain(w3) ?? "")?.dropSource) await w3.commands.execute("w3.terrain.open");
       // Another project meanwhile: its tab shows its own map.
       if (w3.workspace.project()?.root !== root) return;
       if (what === "selection") {
         const path = projectTerrain(w3) ?? "";
-        const src = toolGroups.dropSources.get(path);
+        const src = toolGroups.editors.get(path)?.dropSource;
         if (src) {
           toolGroups.pendingDrops = { path, entries: src.selection() };
           toolGroups.dropsRequests.fire(toolGroups.pendingDrops);
@@ -857,8 +883,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let glDead = false;
         /** What the toolbar and panels lost to the message (inert), given back once the view is made again. */
         let glInert: HTMLElement[] = [];
-        /** Set with the paste (below): the models loaded again with the new loader, the batches, cliffs, sky and previews. */
-        let afterRestore = () => {};
         const glMessage = h("div.gl-lost-text");
         const glLost = h("div.gl-lost", { hidden: true }, glMessage);
         const reopenAfterLoss = async () => {
@@ -897,7 +921,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             for (const x of glInert) x.inert = false;
             glInert = [];
             glLost.hidden = true;
-            afterRestore();
+            onContextRestored();
             redraw();
           },
         });
@@ -918,15 +942,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const artSettled = async () => { while (artLoads.size) await Promise.allSettled([...artLoads]); };
         const labelLayer = h("div.terrain-labels");
-        let labels: { x: number; y: number; el: HTMLElement }[] = [];
         /** A partial load: each closed subterrain's name over the middle of its (empty) rectangle. */
         const closedLabels = (openState?.partial ? openState.subterrains.filter((s) => !s.open) : []).map((s) => ({
           x: terrain.offsetX + 128 * (s.x + s.w / 2), y: terrain.offsetY + 128 * (s.y + s.h / 2),
           el: h("span.terrain-label.subterrain-closed", { title: `Subterrain ${s.name} is closed: Open Subterrains… opens it` }, `${s.name} (closed)`),
         }));
         labelLayer.append(...closedLabels.map((l) => l.el));
-        /** The subterrain overlay's names (showSubterrains), when it is on. */
-        let subterrainLabels: { x: number; y: number; el: HTMLElement }[] = [];
         /** What this editor's parts share (session.ts); what is made further down is read when it is needed. */
         const session: TerrainSession = {
           w3, doc, el, canvas, terrain, renderer, partial, openState, lockedText, redraw, loadRedraw, artLoad, viewWork,
@@ -950,7 +971,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           get loader() { return loader; },
           disposed: () => disposed, track: (job) => viewWork.track(job), gameViewOn: () => gameViewOn(),
           lightingRead: () => void replanShore(),
-          cameraBoundsRead: (corners) => { cameraCorners = corners; showCameraBounds(); },
+          cameraBoundsRead: (corners) => setCameraCorners(corners),
           playableMoved: () => layersAfterBorder(),
         });
         const { lightOn, applyLight, loadBorder, showSkyChoice, loadMapExtra, reloadLighting, onLightFile, showBoundary, lightBox, lightSelect, skySelect } = light;
@@ -961,26 +982,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const gameBadge = h("div.terrain-gameview-badge", { hidden: !gameViewOn(), title: "Game view (V): lit and fogged as in the game, without the editor's marks" }, "Game View");
         /** A partial load says so: closed subterrains aren't drawn, the dimmed strip beside the open ones is read-only. */
         const partialBadge = h("div.terrain-partial-badge", { hidden: !openState?.partial }, openState?.partial ? `${openSummary(openState)} · the dimmed strip is read-only` : "");
-        /** Set with the View commands (below): draws the view again after a setting it depends on changed. */
-        let viewChanged = () => {};
-        /** Set with Light Ranges (below): the rings again at the lights' moment; the timer calls it. */
-        let lightsPulseTick = () => {};
-        const lightsPulseTimer = setInterval(() => lightsPulseTick(), 100);
-        /** Set with the View commands (below): the Camera Bounds line again, after the bounds or the choice changed. */
-        let showCameraBounds = (_again?: boolean) => {};
-        /** Set with the View commands (below): the subterrain overlay again, after the choice changed or edits. */
-        let showSubterrains = (_again?: boolean) => {};
-        /** Set with the View commands (below): the acquire range rings again, after the types' ranges were saved. */
-        let acquireRangesAgain = () => {};
-        /** Set with the minimap panel (below): its picture again after edits, its outline after the camera moved, and
-         *  the panel shown or not after its setting changed. */
-        let minimapPanelSoon = (_ms?: number) => {}, minimapOutline = () => {}, minimapSetting = () => {};
-        /** Set with the layers (below): after another tab opened, the layers that tab draws itself. */
-        let layersAfterTab = () => {};
-        /** Set with the layers (below): after the playable map moved, every ground layer drawn (they go by its edge). */
-        let layersAfterBorder = () => {};
-        /** The toolbar's boxes after the tab changed (the Regions tab holds the Regions box on). */
-        let viewSyncsAfterTab = () => {};
         renderer.showBorder = showBoundary();
         renderer.showFog = w3.settings.get<boolean>("terrain.fog", false) === true;
         renderer.particleDetail = w3.settings.get("terrain.particles.detail");
@@ -1007,7 +1008,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (key === "terrain.sky" || key === "terrain.gameView") void showSkyChoice();
           if (key === "terrain.preserveCopiedHeight" || key === "terrain.enforceWaterLimits" || key === "terrain.enforceCameraBounds" || key === "terrain.resetFixedHeights" || key === "terrain.animate" || key === "terrain.boundary" || /^terrain\.minimap\.(showNeutralBuildings|showCreepCamps|gameMinimap)$/.test(key)) viewSyncs.forEach((f) => f());
           if (key.startsWith("terrain.lighting.")) light.lightSettingChanged(key);
-          if (key === "terrain.gameView" || key === "terrain.fog" || key === "terrain.weather") viewChanged();
+          if (key === "terrain.gameView" || key === "terrain.fog" || key === "terrain.weather") applyView();
           if (key === "terrain.weatherSound" || key === "terrain.weather" || key === "terrain.gameView") syncWeatherSound();
           if (key === "terrain.animate") { renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false); redraw(); }
           if (key === "terrain.particles.detail") renderer.particleDetail = w3.settings.get("terrain.particles.detail");
@@ -1023,8 +1024,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const preserveHeight = () => switchedOn(w3, "terrain.preserveCopiedHeight", SWITCH_DEFAULTS["terrain.preserveCopiedHeight"]);
         const resetFixedOn = () => switchedOn(w3, "terrain.resetFixedHeights", SWITCH_DEFAULTS["terrain.resetFixedHeights"]);
         const enforceWater = () => switchedOn(w3, "terrain.enforceWaterLimits", SWITCH_DEFAULTS["terrain.enforceWaterLimits"]);
-        /** The camera bounds' four corners as last read (the Camera Bounds line, B); null until then or without them. */
-        let cameraCorners: [number, number][] | null = null;
         /** Where a dragged or nudged object's centre may go: on the map, a unit or item with its collision size or
          *  footprint inside the playable part (unitHalves); a start location 64 inside the whole map, its grid's last
          *  point (we-drive 2026-11-13: nudged on a 64×64 map whose edge is 4096, it stopped at 4032, 4032, past the
@@ -1033,46 +1032,25 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const moveBounds = (e: Placed): Bounds => dooFile?.list.includes(e) ? strictlyInside(wholeMap(handle))
           : e.id === "sloc" ? insetBy(wholeMap(handle), START_CELLS.map((c) => c * 16) as [number, number])
             : insetBy(light.playableEdge ?? wholeMap(handle), unitHalves.get(e.id) ?? [0, 0]);
-        /** Undo history; `at` edits are applied, `mark` knows which position the files match. */
-        const history: Edit[] = [];
-        let at = 0;
-        const mark = new SaveMark();
         /** Set by every edit; the minimap is redrawn on the next save. */
         const minimapStale = new Stale();
         /** Tool groups of other extensions, by group id. */
         const groupInsts = new Map<string, TerrainToolGroupInstance>();
-        /** Counts every change of the terrain or the placed objects (each goes past notifyGroups): the judged start
-         *  previews (StartJudge) are judged again after one. */
-        let edits = 0;
-        /** While a key edits: whether it's the first press or a repeat of a held key. */
-        let keyPress: "first" | "repeat" | null = null;
-        /** The undo step a held key is building; a repeat joins it. */
-        let keyStep: Edit | null = null;
-        /** The tile lists as they were before the first tile an edit added under custom-tilesets 0 (ensureTile); the
-         *  commit that follows takes it, so its undo puts the lists back (the flag, and the list drawn). */
-        let pendingTiles: ReturnType<typeof tileSnapshot> | null = null;
         const groundAt = (e: MouseEvent) => {
           const rect = canvas.getBoundingClientRect();
           return renderer.pickGround(renderer.ray(e.clientX - rect.left, e.clientY - rect.top));
         };
         // Undo, redo and the edits' steps (history.ts).
         const {
-          pushEdit, refuseLost, commitTerrain, undo, redo, liveLists, byKey, notifyGroups,
+          mark, at, isDirty, edits, stepPosition, clearHistory, getPendingTiles, setPendingTiles,
+          pushEdit, refuseLost, commitTerrain, undo, redo, liveLists, byKey, joinPair, notifyGroups,
         } = createEditHistory(session, {
-          get edits() { return edits; }, set edits(v) { edits = v; }, groupInsts, toolGroups, minimapStale,
-          get occupancyPromise() { return occupancyPromise; }, set occupancyPromise(v) { occupancyPromise = v; },
-          get walkPromise() { return walkPromise; }, set walkPromise(v) { walkPromise = v; },
-          get maskPromise() { return maskPromise; }, set maskPromise(v) { maskPromise = v; },
-          get destructablePromise() { return destructablePromise; }, set destructablePromise(v) { destructablePromise = v; },
-          get standingPromise() { return standingPromise; }, set standingPromise(v) { standingPromise = v; },
-          get areaPanel() { return areaPanel; }, get showAreaPanel() { return showAreaPanel; },
+          groupInsts, toolGroups, minimapStale, invalidateOccupancy: () => invalidateOccupancy(),
+          areaPanel: () => areaPanel(), get showAreaPanel() { return showAreaPanel; },
           get replanCliffs() { return replanCliffs; }, refloat,
           get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; },
           get rebuildObjects() { return rebuildObjects; }, get shadowEditsSoon() { return shadowEditsSoon; },
-          get refreshLayersSoon() { return refreshLayersSoon; }, mark, get at() { return at; }, set at(v) { at = v; },
-          VIEW_LOST, history, get keyPress() { return keyPress; }, set keyPress(v) { keyPress = v; },
-          get keyStep() { return keyStep; }, set keyStep(v) { keyStep = v; }, enforceWater,
-          get pendingTiles() { return pendingTiles; }, set pendingTiles(v) { pendingTiles = v; },
+          get refreshLayersSoon() { return refreshLayersSoon; }, VIEW_LOST, enforceWater,
           get syncTileList() { return syncTileList; }, get replanShore() { return replanShore; },
           get groundFollowers() { return groundFollowers; }, get groundFor() { return groundFor; },
         });
@@ -1088,7 +1066,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           claimDefaultCliffType, addCliffType, removeCliffType,
         } = createPalettes(session, {
           syncTileList, pushEdit, get replanCliffs() { return replanCliffs; }, minimapStale, VIEW_LOST,
-          get pendingTiles() { return pendingTiles; }, set pendingTiles(v) { pendingTiles = v; }, artMode,
+          getPendingTiles, setPendingTiles, artMode,
         });
 
         /** The side panel's Doodads and Units boxes: the same View items as the toolbar's (kept in step by applyView). */
@@ -1161,7 +1139,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           rebuilt: () => afterRebuild(),
           importsChanged: () => importsChanged(), pathingChanged: () => pathingChanged(), typesChanged: (changed) => typesChanged(changed),
           reloadFailed: (e) => void w3.window.showError(`The placed objects couldn't be loaded again after the save: ${(e as Error).message ?? e}`),
-          startHidden: (x, y) => startHidden(x, y), startsEdited: (units) => startJudge.changed(`${edits}|${startsKey(units)}`),
+          startHidden: (x, y) => startHidden(x, y), startsEdited: (units) => startJudge.changed(`${edits()}|${startsKey(units)}`),
         });
         const { rebuild: rebuildObjects, refreshStartPreviews, drawMarkers, allInstances, shownInstances, findInstance, findInstances, showSplats, objectReload } = objects;
         // The cliffs, the shoreline and the foliage, planned from the ground (terrainmodels.ts).
@@ -1201,15 +1179,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** The units' file holds facings the open gave (unitAnglesAsOpened) that no save has written yet: a doodad file
          *  read again keeps the placement files to be saved then. */
         let unitAnglesUnsaved = false;
-        /** An object to select once the placed objects have models (Object Manager double-click). */
-        let pendingSel: PlacedRef | null = null;
         /** Cycle Random Groups: 0 shows objects placed from a random group as the question mark, n as what the group's
          *  nth line puts there (a shorter group wraps). `randomGroups` is Map Properties' list, read when cycling starts
          *  and again after war3map.w3i is saved. A view setting: nothing in the map changes. */
         let groupCycle = 0;
         let randomGroups: RandomGroup[] = [];
-        /** The selection panel's line for a selected random-group object: what the cycle puts there now. */
-        let cycleLine: { el: HTMLElement; pl: Placed } | null = null;
         const cycleText = (pl: Placed): string => {
           const id = groupCycle > 0 ? cycledId(pl as Placed & { randomType?: number }, randomGroups, groupCycle - 1) : undefined;
           return id === undefined ? "the question mark" : cycledRandomLabel(id) ?? id;
@@ -1242,7 +1216,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           return { id: pick ?? line };
         };
         /** The line is also on the canvas (data-random-line), for the smoke tests. */
-        const setGroupCycle = (n: number) => { groupCycle = n; cycleStamp++; canvas.dataset.randomLine = String(n); if (cycleLine) cycleLine.el.textContent = cycleText(cycleLine.pl); };
+        const setGroupCycle = (n: number) => { groupCycle = n; cycleStamp++; canvas.dataset.randomLine = String(n); refreshCycleLine(); };
         /** What a placed unit or item is drawn as: a random group's line while cycling, else its skin (the World Editor
          *  draws a footman with a knight's skin as the knight: we-drive, 2026-11-10), else its own type. */
         const shownAs = (p: Placed) => cycledDrawn(p)?.id ?? (skinOfEntry(p) !== p.id ? skinOfEntry(p) : undefined);
@@ -1273,8 +1247,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const unitHalves = new Map<string, [number, number]>();
         const loadCells = async (id: string) => {
           if (buildingCells.has(id) || id === "sloc") return;
-          pathingData = pathing();
-          const data = await pathingData, shape = data.unitShape(id);
+          const data = await pathing(), shape = data.unitShape(id);
           const image = shape?.path ? await data.texture(shape.path).catch(() => null) : null;
           const cells: [number, number] | null = image ? [image.width, image.height] : null;
           buildingCells.set(id, cells);
@@ -1328,8 +1301,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             }
           }
           if (!moved) return;
-          if (selected?.pick) selectObject(selected);
-          if (group.length) { groupRingsStale = true; refreshGroupRings(); }
+          const sel = selected();
+          if (sel?.pick) selectObject(sel);
+          if (group().length) refreshGroupRings(true);
         }
         /** A rebuild's problem list: each problem shows its objects when clicked; those without a model can be removed
          *  at once. */
@@ -1357,14 +1331,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         /** A rebuild drew the objects: the selection stays on the same entries, the rest follows. */
         const afterRebuild = () => {
           // Keep the selection on the same entries.
-          if (group.length) selectEntries(group.filter((p) => fileOf(p)));
+          const grp = group(), sel = selected();
+          if (grp.length) selectEntries(grp.filter((p) => fileOf(p)));
           else {
-            const entry = selected?.pick?.placed;
+            const entry = sel?.pick?.placed;
             const again = entry ? findInstance(entry) : null;
-            if (again) selectObject(again); else if (selected) clearSelection();
+            if (again) selectObject(again); else if (sel) clearSelection();
           }
-          if (pendingSel) trySelect(pendingSel);
-          pendingSel = null;
+          const pending = takePendingSel();
+          if (pending) trySelect(pending);
           // The light ranges of the objects as they are now, and Info Display's rings of the units.
           showLightRanges();
           showDropRings();
@@ -1390,20 +1365,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           doodadCells.clear();
           roomShapes.clear();
           unitHalves.clear();
-          occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
+          invalidateOccupancy();
         };
         const typesChanged = (changed: ReadonlySet<string>) => {
           for (const id of changed) { buildingCells.delete(id); doodadCells.delete(id); }
-          if (changed.size) roomShapes.clear();
-          if (changed.size) occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null;
+          if (changed.size) { roomShapes.clear(); invalidateOccupancy(); }
         };
         const onObjectFile = (p: string) => {
           const e = objectFileEffects(p, { projectObjects, cycling: groupCycle > 0 });
           if (e.races) void viewWork.track(objects.reloadRaces());
           if (e.randomGroups) void viewWork.track(readRandomGroups().then((g) => { if (g && !disposed) { randomGroups = g; return rebuildObjects(); } }));
           // The properties panel reads its lists and the types' facts anew.
-          if (e.mapLists) mapLists = null;
-          if (e.facts) { factsData = null; acquireRangesAgain(); }
+          if (e.mapLists) invalidateMapLists();
+          if (e.facts) { invalidateFacts(); showAcquireRings(); }
           if (e.startGold) readStartGold();
           // Also before the first load is done (see objectReload): it may have read the file before this save.
           if (e.objects) objects.objectsSaved(e.objects.imports, e.objects.pathing);
@@ -1421,8 +1395,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const placed = unitsFile.list.filter((u) => u.id === "sloc" || MINES.has(u.id)).map((u): Placed => ({ ...u, position: [...u.position] }));
           const near = placed.filter((u) => u.id === "sloc").map((u) => u.position);
           const dooText = dooFile ? JSON.stringify(dooFile.doc) : null;
-          pathingData = pathing();
-          const data = await pathingData;
+          const data = await pathing();
           const around = await surroundingsFrom({
             tileRules: data.tileRules, ownTiles: (ts) => data.ownTiles(ts), waterOffset: (ts) => data.waterOffset(ts), texture: (p) => data.texture(p),
             pathTex: (id) => { const info = data.placedTex(id); return info ? (info.path ?? "") : undefined; },
@@ -1448,8 +1421,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const autoCycleOn = () => w3.settings.get<boolean>("terrain.placement.autoCycleRandomGroups", true) !== false;
         const mostLines = (groups: readonly RandomGroup[]) => Math.max(0, ...groups.map((g) => g.lines?.length ?? 0));
-        /** The ghost last asked for, drawn again when the line it is shown as changes. */
-        let lastGhost: Parameters<typeof handle.objects.setGhost>[0] = null;
         /** One tick of Auto Cycle Random Groups (the World Editor's timer): a random line of the groups. */
         const autoCycleTick = async () => {
           if (disposed || !autoCycleOn() || !objects.ctx) return;
@@ -1462,7 +1433,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // Only what is drawn from a group changes: no rebuild for a map without group objects.
           const placedGroup = (unitsFile?.list ?? []).some((u) => (u as { randomType?: number }).randomType === 1);
           if (placedGroup) await rebuildObjects();
-          if (lastGhost?.group) handle.objects.setGhost(lastGhost);
+          redrawGhost(true);
         };
         let stopAutoCycleTimer = startAutoCycle(() => autoCycleTick());
         // Switched on: the first change comes 3 s later, not at whatever was left of the wait while it was off.
@@ -1559,8 +1530,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const snapsDoodads = () => switchedOn(w3, "terrain.doodads.snapOnLoad", SWITCH_DEFAULTS["terrain.doodads.snapOnLoad"]);
         const fixesDoodads = () => switchedOn(w3, "terrain.doodads.fixOnLoad", SWITCH_DEFAULTS["terrain.doodads.fixOnLoad"]);
-        /** Group rings are rebuilt once per frame batch of moves, not per object. */
-        let groupRingsStale = false;
         // Where placed objects may stand and how they move (placedrules.ts).
         const {
           groundFollowers, groundFor, loadDoodadCells, refreshGroupRings, deleteEntries, fileOf, doodadCells, roomShapes,
@@ -1568,78 +1537,50 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           ruledPose, setPlacement, moveEdits, flagsOf, loadRoomShapes, skinById, crowdedReplacements, editProps, deleteSelected,
           elevRadiusOf, unitRoomKind, openRules, settleMoved,
         } = createPlacedRules(session, {
-          get pathingData() { return pathingData; }, set pathingData(v) { pathingData = v; }, pathing, snapsDoodads,
-          fixesDoodads, get scalesKnown() { return scalesKnown; },
+          pathing, snapsDoodads, fixesDoodads, get scalesKnown() { return scalesKnown; },
           get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; }, inOpenArea,
-          findInstance, onGrid, skinOf, moveSplats, drawnZ, get selected() { return selected; },
-          get selectObject() { return selectObject; }, drawMarkers, get group() { return group; },
-          get groupRingsStale() { return groupRingsStale; }, set groupRingsStale(v) { groupRingsStale = v; }, findInstances,
-          get ringOf() { return ringOf; }, pushEdit, get selectedEntries() { return selectedEntries; },
+          findInstance, onGrid, skinOf, moveSplats, drawnZ, selected: () => selected(),
+          get selectObject() { return selectObject; }, drawMarkers, group: () => group(),
+          findInstances, get ringOf() { return ringOf; }, pushEdit, get selectedEntries() { return selectedEntries; },
           get clearSelection() { return clearSelection; }, rebuildObjects, get handle() { return handle; },
         });
         // ---- properties: hit points, hero, inventory, drops, … (unitprops.ts) ---------------------
-        /** The types' facts, read once and again after the object data or gameplay constants are saved. */
-        let factsData: Promise<FactsData> | null = null;
-        /** The lists as saved, read once and again after a save. */
-        let mapLists: Promise<MapLists> | null = null;
-        /** The lists as last read, for a change that can't wait for them (the Item Drops tab reads them before it shows). */
-        let knownLists: MapLists | null = null, listsRead = 0;
-        /** Map Properties' service, for the item tables as its open editor holds them; null without it (disabled). */
-        let mapInfoService: Promise<MapInfoService | null> | null = null;
         /** This editor's project: Map Properties of another one (opened meanwhile) isn't its. */
         const listsRoot = w3.workspace.project()?.root ?? "";
         const {
           turnSelection, allPlaced, landed, dropsSlot, propsSlot, selectSameTypes, turnButtons, heightButtons, varsOf, massEdit,
           applyMass, selectMatching, factsOf, loadMapLists, loadSavedLists, changePropsEach, createTableFor, replaceEntries,
-          keyEdit, heightCommands,
+          keyEdit, heightCommands, invalidateFacts, invalidateMapLists, knownLists, mapInfoService,
         } = createSelectionEdit(session, {
-          get listsRead() { return listsRead; }, set listsRead(v) { listsRead = v; },
-          get mapInfoService() { return mapInfoService; }, set mapInfoService(v) { mapInfoService = v; }, listsRoot,
-          get knownLists() { return knownLists; }, set knownLists(v) { knownLists = v; },
-          get mapLists() { return mapLists; }, set mapLists(v) { mapLists = v; }, skinOf, fileOf,
-          get factsData() { return factsData; }, set factsData(v) { factsData = v; }, refuseLost, pushEdit,
+          listsRoot, skinOf, fileOf, refuseLost, pushEdit,
           get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; }, rebuildObjects,
           get selectedEntries() { return selectedEntries; }, snapshot, movesOrTurns, repositioned, settleDoodads,
           get handle() { return handle; }, shownInstances, get selectEntries() { return selectEntries; },
           get boxKinds() { return boxKinds; }, groundFor, resetFixedOn, get rotateSelected() { return rotateSelected; }, poseOf,
           doodadRules, buildingCells, isDoodadType, moveBounds, ruledPose, setPlacement, moveEdits, flagsOf, refreshGroupRings,
           loadCells, loadDoodadCells, loadRoomShapes, skinById, onGrid, crowdedReplacements, findInstances, keysToMap,
-          VIEW_LOST, history, get at() { return at; }, toolGroups,
+          VIEW_LOST, stepPosition,
         });
 
         // ---- copy and paste ----------------------------------------------------------------
-        /** While pasting: what's being pasted. Each click places a copy, until Esc. */
-        let pasting: Fragment | null = null;
-        /** The block of ground Ctrl+C takes. */
-        let terrainArea: (CornerArea & { objects: boolean }) | null = null;
-        /** Whether the side panel shows the area. */
-        let areaPanel = false;
-        /** The Select tab's mode: dragging selects objects or a block of ground. Holding the area key (AREA_COMMAND, no key by default)
-         *  does an area in either; `areaKeyCode` is the key held, so that its release ends it. */
-        let areaMode = false, withObjects = true, areaKey = false, areaKeyCode = "";
-        /** A press on the way to being an area: where it began. */
-        let areaPress: { from: [number, number]; x: number; y: number; moved: boolean } | null = null;
         const {
           showAreaPanel, loaderLive, reloadPasteModels, setArea, readTileNames, earlyKeys, tabKeys, placePaste, showPaste,
+          pasting, terrainArea, areaPanel, setAreaObjects,
         } = createClipboard(session, {
           get selectedEntries() { return selectedEntries; }, onGrid, ruledPose, doodadRules, buildingCells, isDoodadType,
           doodadCells, loadDoodadCells, loadCells,
-          get terrainArea() { return terrainArea; }, set terrainArea(v) { terrainArea = v; },
-          get areaPanel() { return areaPanel; }, set areaPanel(v) { areaPanel = v; },
           get clearSelection() { return clearSelection; }, get handle() { return handle; }, commitTerrain,
           get selInfo() { return selInfo; }, ownReady, tryEnsureTile,
-          get pasting() { return pasting; }, set pasting(v) { pasting = v; }, groundFor, preserveHeight, drawnZ,
+          groundFor, preserveHeight, drawnZ,
           get showTab() { return showTab; }, skinOf, ensureTile, inOpenArea, refuseLost,
-          get pendingTiles() { return pendingTiles; }, set pendingTiles(v) { pendingTiles = v; },
-          get keyStep() { return keyStep; }, set keyStep(v) { keyStep = v; },
-          get keyPress() { return keyPress; }, set keyPress(v) { keyPress = v; }, syncTileList, settleDoodads, repositioned,
+          getPendingTiles, setPendingTiles, joinPair, syncTileList, settleDoodads, repositioned,
           pushEdit, get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; },
           rebuildObjects, toolGroups, get showPickTarget() { return showPickTarget; },
           get activeGroup() { return activeGroup; }, turnSelection, deleteEntries,
           get selectEntries() { return selectEntries; }, allPlaced, get activeInst() { return activeInst; },
         });
 
-        afterRestore = () => {
+        const onContextRestored = () => {
           // The models came from a loader on the lost context: a new loader loads them again (the renderer emptied
           // the batches, the sky and the previews), each through the load that made it first.
           loader = makeLoader();
@@ -1651,13 +1592,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           void rebuildObjects();
           void light.showSkyChoice();
           reloadPasteModels();
-          if (lastGhost) handle.objects.setGhost(lastGhost);
+          redrawGhost();
         };
 
         /** "Face point": the selection turns toward the pointer until a click (apply) or Esc. */
         let facing: { entries: Placed[]; before: Pose[] } | null = null;
-        /** Facing with Ctrl and the button held: it ends when the button is let go. */
-        let faceHeld = false;
         const startFacing = () => {
           // A building keeps its facing, as under the turn keys (rotateSelected): the World Editor's Ctrl+drag turns a
           // peasant toward the pointer, never a farm (we-compare building-face-*, branch we-terrain-items).
@@ -1707,56 +1646,26 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (entries.every((e, i) => JSON.stringify(poseOf(e)) === JSON.stringify(before[i]))) return;
           moveEdits(entries, before);
         };
-        /** Blocked ground and object footprints, built when placing needs it
-         *  and dropped after any edit. */
-        let occupancyPromise: Promise<Occupancy> | null = null;
-        /** What stops a walking unit; dropped with the above. */
-        let walkPromise: Promise<Uint8Array> | null = null;
-        let maskPromise: Promise<Uint8Array> | null = null;
-        let destructablePromise: Promise<Uint8Array> | null = null;
-        let standingPromise: Promise<Uint8Array> | null = null;
         let pathingData: Promise<PathingData> | null = null;
         /** The footprints of the game's and the map's types, read once (until the object data changes). */
         function pathing(): Promise<PathingData> { return (pathingData ??= loadPathingData(w3, (p) => readFile(w3, doc, p), (id) => objects.ctx?.bases.get(id))); }
-        const occupancy = () => {
-          occupancyPromise ??= (async () => {
-            pathingData = pathing();
-            const kindOf = (id: string) => (objects.ctx?.skins.get(id) ?? objects.ctx?.skins.get(objects.ctx.bases.get(id) ?? ""))?.kind;
-            const placed = [
-              ...(dooFile?.list ?? []).map((entry) => ({ entry, kind: "w3d" })),
-              ...(unitsFile?.list ?? []).map((entry) => ({ entry, kind: unitsEntryKind(entry, kindOf(entry.id)) })),
-            ];
-            return Occupancy.build(terrain, await pathingData, placed);
-          })();
-          return occupancyPromise;
-        };
 
         // ---- selection --------------------------------------------------------------
-        /** The one selected object. */
-        let selected: ObjectInstance | null = null;
-        /** Several selected objects (box or Ctrl+click); `selected` is then null. */
-        let group: Placed[] = [];
-        /** What was selected before the selection was cleared, for Select the Last Selection (RECALL_COMMAND). */
-        let lastSelected: Placed[] = [];
         const {
           showEntries, selectObject, selectEntries, clearSelection, ringOf, selectedEntries, boxKinds, selInfo, reselect,
           selectBar, side, pickRadius, pickAt, openObject, objectsInBox, selectionRefs,
+          selected, group, lastSelected, hasSelection, areaMode, withObjects, selectSingle, refreshCycleLine,
+          setPendingSel, takePendingSel,
         } = createSelection(session, {
-          inOpenArea, get pendingSel() { return pendingSel; }, set pendingSel(v) { pendingSel = v; },
-          get selected() { return selected; }, set selected(v) { selected = v; },
-          get cycleLine() { return cycleLine; }, set cycleLine(v) { cycleLine = v; }, cycleText, ownerName, dropsSlot,
-          editProps, propsSlot, selectSameTypes, get viewSelection() { return viewSelection; }, keysToMap,
+          inOpenArea, cycleText, ownerName, dropsSlot, editProps, propsSlot, selectSameTypes,
+          get viewSelection() { return viewSelection; }, keysToMap,
           get selectInPalette() { return selectInPalette; }, faceKey, startFacing, turnButtons, heightButtons, deleteSelected,
-          get lastSelected() { return lastSelected; }, set lastSelected(v) { lastSelected = v; },
-          get group() { return group; }, set group(v) { group = v; },
-          get areaMode() { return areaMode; }, set areaMode(v) { areaMode = v; }, withAreaKey,
-          get pathingData() { return pathingData; }, set pathingData(v) { pathingData = v; }, pathing, moveTypeOf, flagsOf,
-          findInstances, get look() { return look; }, varsOf, massEdit, applyMass, skinOf, groundFor, pushEdit,
+          withAreaKey, pathing, moveTypeOf, flagsOf, findInstances, get look() { return look; },
+          varsOf, massEdit, applyMass, skinOf, groundFor, pushEdit,
           get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; }, rebuildObjects,
           allPlaced, shownInstances, groundFacts, cliffInfo, foliageInfo, texInfo, texHeading, texList, markerList, problems,
-          get withObjects() { return withObjects; }, set withObjects(v) { withObjects = v; },
-          get terrainArea() { return terrainArea; }, set terrainArea(v) { terrainArea = v; },
-          get dragHint() { return dragHint; }, get dragHintText() { return dragHintText; }, setArea, modeHint, selectMatching,
+          get dragHint() { return dragHint; }, get dragHintText() { return dragHintText; }, setArea, setAreaObjects,
+          modeHint, selectMatching,
         });
         // ---- tool groups of other extensions ("w3.terrain") --------------------------
         /** wpm bytes (header + cells): applies every group's pathing filter. */
@@ -1767,15 +1676,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
         const filterPathing = (wpm: Uint8Array) =>
           filterWith(wpm, [...groupInsts.values()].flatMap((g) => g.filterPathing ? [(c: Uint8Array, w: number, h: number) => g.filterPathing!(c, w, h)] : []));
-        /** Latest ghost request (older model loads are dropped). */
-        let ghostReq = 0;
         /** File each created entry goes to (set by objects.create). */
         const entryFile = new WeakMap<Placed, PlacedFile>();
         /** Edits a JSON-backed map file in either project form; `change` returning false skips the write. */
         const editDoc = (name: string, change: (d: Record<string, unknown>) => void | boolean) => editMapDoc(w3, name, change);
         // Map Size and Camera Bounds (resizeflow.ts).
         const { resizeMap, resizeLocked, resizeRemovals } = createResizeFlow(session, {
-          dirty: () => mark.isDirty(at), save: () => editorApi.save?.(), record: () => record, editorOf, rebuildEditor,
+          dirty: isDirty, save: () => editorApi.save?.(), record: () => record, editorOf, rebuildEditor,
           setSuperseded: (on) => { superseded = on; }, loadBorder, loadCells, buildingCells, pathingData: () => pathingData,
           flagsOf, upgradeUnits, upgradeDoodads, cliffGroundOf, filterPathing, editDoc,
         });
@@ -1790,7 +1697,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const viewClipping = new ViewClipping();
         const clipChanged = () => { renderer.farZ = viewClipping.current().farZ; redraw(); };
         const {
-          handle,
+          handle, invalidateOccupancy, redrawGhost, isFreeView, tabShapes, labels,
         } = createEditorHandle(session, {
           LAYOUT_JSON, resizeMap, resizeRemovals, get kept() { return kept; }, viewClipping, clipChanged, undo, redo,
           liveCliffs, commitTerrain, tilesetList, reloadLighting, pushEdit, changeTileList, editDoc, cliffGroundOf,
@@ -1799,19 +1706,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           repositioned, entryFile, loadCells, onGrid, loadRoomShapes, unitRoomKind, crowdedReplacements, ruledPose, doodadRules,
           openRules, doodadLightsIn,
           get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; }, rebuildObjects,
-          settleDoodads, fileOf, get ghostReq() { return ghostReq; }, set ghostReq(v) { ghostReq = v; },
-          get lastGhost() { return lastGhost; }, set lastGhost(v) { lastGhost = v; }, get groupCycle() { return groupCycle; },
-          get randomGroups() { return randomGroups; }, drawnZ,
-          get pathingData() { return pathingData; }, set pathingData(v) { pathingData = v; }, pathing,
-          get maskPromise() { return maskPromise; }, set maskPromise(v) { maskPromise = v; },
-          get walkPromise() { return walkPromise; }, set walkPromise(v) { walkPromise = v; },
-          get standingPromise() { return standingPromise; }, set standingPromise(v) { standingPromise = v; },
-          get destructablePromise() { return destructablePromise; }, set destructablePromise(v) { destructablePromise = v; },
-          occupancy, claimDefaultCliffType, addCliffType, removeCliffType,
-          get tabShapes() { return tabShapes; }, set tabShapes(v) { tabShapes = v; },
-          get drawTabShapes() { return drawTabShapes; }, get labels() { return labels; }, set labels(v) { labels = v; },
-          labelLayer, closedLabels, get subterrainLabels() { return subterrainLabels; }, filterPathing, keysToMap,
-          cycleRandomGroups, get freeView() { return freeView; }, set freeView(v) { freeView = v; },
+          settleDoodads, fileOf, get groupCycle() { return groupCycle; },
+          get randomGroups() { return randomGroups; }, drawnZ, pathing,
+          claimDefaultCliffType, addCliffType, removeCliffType,
+          drawTabShapes: () => drawTabShapes(), labelLayer, closedLabels, subterrainLabels: () => subterrainLabels(),
+          filterPathing, keysToMap, cycleRandomGroups,
         });
         const viewKey = `${w3.workspace.project()?.root}|${doc.path}`;
         const carried = lastView?.key === viewKey ? lastView : null;
@@ -1826,13 +1725,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // The objects selected when it last closed, once they are loaded, unless something was selected meanwhile.
         if (carried?.selection.length) {
           void objects.firstLoad.then(() => {
-            if (disposed || selected || group.length) return;
+            if (disposed || hasSelection()) return;
             if (reselect(carried.selection)) redraw();
           }, () => {});
         }
         const tabsEl = h("div.terrain-tabs");
         /** The hint for the left button's drag in the Select tab's mode, naming the area key in effect. */
-        const dragHintText = () => (areaMode ? "Drag: select an area" : `Drag: select box${withAreaKey(" · Hold {key} and drag: select an area")}`);
+        const dragHintText = () => (areaMode() ? "Drag: select an area" : `Drag: select box${withAreaKey(" · Hold {key} and drag: select an area")}`);
         const dragHint = h("span", {}, dragHintText());
         /** The camera's mouse buttons, named as they are bound now. */
         const cameraHint = h("span", {}, cameraHelp());
@@ -1840,13 +1739,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const groupBar = h("div.model-toolbar.terrain-tools", {}, builtinBar);
         /** The active tab: null = the built-in tools. */
         let activeGroup: string | null = null;
-        /** What the open tab asked to be drawn as solid marks, and whether the view lets it show. */
-        let tabShapes: readonly number[] | null = null;
-        let drawTabShapes = () => { renderer.setShapes("tab", tabShapes); redraw(); };
         /** The tab open before the last switch away from a tab: where Space goes back to from the Select tab. */
         let lastTab: string | null = null;
-        /** A drag taken by the active group's pointerDown. */
-        let groupDrag = false;
         const activeInst = () => (activeGroup ? groupInsts.get(activeGroup) ?? null : null);
         const showTab = (id: string | null) => {
           if (id === activeGroup) return;
@@ -1860,7 +1754,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           inst?.activate?.();
           renderTabs();
           layersAfterTab();
-          viewSyncsAfterTab();
+          syncViewControls();
           redraw();
         };
         const renderTabs = () => {
@@ -1941,7 +1835,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (disposed) return;
             // The tab shows Map Properties' item tables with their unsaved changes: one Ctrl+S saves those too. Decided
             // before the terrain's save (which reads the saved lists anew), Map Properties saved after it.
-            const [svc, saved] = await Promise.all([mapInfoService ??= w3.services.get<MapInfoService>(MAP_INFO_SERVICE).catch(() => null), loadSavedLists().catch(() => null)]);
+            const [svc, saved] = await Promise.all([mapInfoService(), loadSavedLists().catch(() => null)]);
             if (disposed) return;
             const live = svc?.liveItemTables(listsRoot) ?? null;
             const tablesToo = !!live && w3.editors.isDirty(MAP_INFO_DOC) && itemTablesDiffer(live, saved?.tables ?? null);
@@ -1949,8 +1843,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             // Another project opened meanwhile: its Map Properties isn't this tab's.
             if (tablesToo && w3.workspace.project()?.root === listsRoot) await w3.editors.save(MAP_INFO_DOC);
           },
-          setDrops: (changes) => changePropsEach(changes.map((c) => ({ entry: c.entry, facts: c.facts, change: { field: "drops", value: c.drops as Drops } })),
-            { tables: knownLists?.tables?.map((t) => t.number), regions: knownLists?.regions.map((r) => r.index) }),
+          setDrops: (changes) => {
+            const lists = knownLists();
+            return changePropsEach(changes.map((c) => ({ entry: c.entry, facts: c.facts, change: { field: "drops", value: c.drops as Drops } })),
+              { tables: lists?.tables?.map((t) => t.number), regions: lists?.regions.map((r) => r.index) });
+          },
           show: async (entries) => {
             await w3.editors.open(doc.path, "w3.terrainViewer");
             if (disposed || !entries.length) return;
@@ -1973,15 +1870,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           },
           ownerName,
         };
-        if (editable && projectObjects) {
-          toolGroups.dropSources.set(doc.path, dropSource);
-          toolGroups.dropSourcesChanged.fire();
-        }
         const look = (x: number, y: number, ref?: PlacedRef) => {
           renderer.target = [x, y, cameraGroundAt(terrain, x, y)];
           // Normal selection (side panel, keys); no undo step, nothing dirty. Models may still be
           // loading: then it waits for the end of rebuildObjects.
-          if (ref) { pendingSel = null; if (!trySelect(ref)) pendingSel = ref; }
+          if (ref) { setPendingSel(null); if (!trySelect(ref)) setPendingSel(ref); }
           redraw();
         };
         function trySelect(ref: PlacedRef): boolean {
@@ -1989,11 +1882,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const at = matchPlaced(insts.map((i) => i.pick!.placed as unknown as PlacedLike), ref);
           if (at < 0) return false;
           endFacing(false);
-          group = [];
-          selectObject(insts[at]);
+          selectSingle(insts[at]);
           return true;
         }
-        toolGroups.look.set(doc.path, look);
         const resetGround = () => {
           if (!editable) throw new Error("This terrain is read-only.");
           if (glDead) throw new Error(VIEW_LOST);
@@ -2002,7 +1893,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           commitTerrain(log.step(terrain));
           return true;
         };
-        toolGroups.resetVariations.set(doc.path, resetGround);
         // Reset Height Field and Adjust Cliff Levels: the whole map's ground, one undo step each. What stands on the
         // ground follows it (commitTerrain), doodads with a height of their own stay, as in the World Editor.
         const wholeGround = (change: (log: CornerUndo) => number | string): number | string => {
@@ -2018,7 +1908,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           adjustCliffLevels: (by) => wholeGround((log) => adjustCliffLevels(terrain, by, log)),
           range: () => cliffShiftRange(terrain),
         };
-        toolGroups.wholeMapGround.set(doc.path, wholeGroundCmds);
         // ---- Replace Cliff Type, Tiles, Doodads, Units (commands; the dialog is in replace.ts) -------------------
         const replaceTypes: ReplaceTypes = {
           choices: async (kind) => {
@@ -2097,49 +1986,36 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const replacePool = (kind: "doodads" | "units") => kind === "doodads"
           ? { list: dooFile?.list ?? [], fits: (_p: Placed) => true }
           : { list: unitsFile?.list ?? [], fits: (p: Placed) => p.id !== "sloc" && (handle.objects.type(p.id)?.kind ?? "w3u") === "w3u" };
-        toolGroups.replaceTypes.set(doc.path, replaceTypes);
         if (toolGroups.pendingLook) { const [px, py, pref] = toolGroups.pendingLook; toolGroups.pendingLook = null; requestAnimationFrame(() => look(px, py, pref)); }
         if (editable) queueMicrotask(syncGroups);
 
-        /** The Cameras tab's Free view (freelook.ts), while it is on: the view as it was before, which comes back with it off. */
-        let freeView: { before: { target: [number, number, number]; yaw: number; pitch: number; distance: number; fov: number } } | null = null;
         // ---- View commands: View Selection, View Entire Map, Select In Tool Palette, grids and layers -----------
         const {
-          viewSyncs, refreshLayersSoon, viewState, toggleLayer, greyTip, FORCED_NOTE, showLightRanges, showDropRings,
-          viewSelection, selectInPalette, keyTitle, gameViewBox, toggleGroup, terrainSelect, layerToggle, toggle, switchBox,
-          gridSelect, layerBusy, viewEntireMap, withKey, applyView, groundUnder, maxDistance, zoomView, settleLayers,
-          regionsNow, viewCommands, stopCampSetting, shownNow, disposeLayers,
+          viewSyncs, syncViewControls, layersAfterTab, layersAfterBorder, refreshLayersSoon, viewState, toggleLayer,
+          greyTip, FORCED_NOTE, showLightRanges, showDropRings, showAcquireRings, setCameraCorners, drawTabShapes,
+          viewSelection, selectInPalette, keyTitle, gameViewBox, toggleGroup, terrainSelect, layerToggle, toggle,
+          switchBox, gridSelect, layerBusy, viewEntireMap, withKey, applyView, groundUnder, maxDistance, zoomView,
+          settleLayers, regionsNow, viewCommands, stopCampSetting, shownNow, subterrainLabels, disposeLayers,
         } = createViewControl(session, {
           lightOn, gameViewOn,
-          get viewSyncsAfterTab() { return viewSyncsAfterTab; }, set viewSyncsAfterTab(v) { viewSyncsAfterTab = v; },
-          markerBoxes, get freeView() { return freeView; }, viewClipping, clipChanged, selectedEntries, fileOf,
-          get terrainArea() { return terrainArea; }, groupInsts, showTab, handle, get activeGroup() { return activeGroup; },
-          get layersAfterBorder() { return layersAfterBorder; }, set layersAfterBorder(v) { layersAfterBorder = v; },
-          get layersAfterTab() { return layersAfterTab; }, set layersAfterTab(v) { layersAfterTab = v; },
-          get showCameraBounds() { return showCameraBounds; }, set showCameraBounds(v) { showCameraBounds = v; },
-          get showSubterrains() { return showSubterrains; }, set showSubterrains(v) { showSubterrains = v; },
-          get minimapPanelSoon() { return minimapPanelSoon; }, artMode,
-          get lightsPulseTick() { return lightsPulseTick; }, set lightsPulseTick(v) { lightsPulseTick = v; }, factsOf,
-          get acquireRangesAgain() { return acquireRangesAgain; }, set acquireRangesAgain(v) { acquireRangesAgain = v; },
-          get cameraCorners() { return cameraCorners; },
-          get subterrainLabels() { return subterrainLabels; }, set subterrainLabels(v) { subterrainLabels = v; }, labelLayer,
-          get labels() { return labels; }, closedLabels, replanFoliage, shadowsOf, showShadowObjects, gameBadge, applyLight,
-          clearSelection, get drawTabShapes() { return drawTabShapes; }, set drawTabShapes(v) { drawTabShapes = v; },
-          get viewChanged() { return viewChanged; }, set viewChanged(v) { viewChanged = v; },
-          get tabShapes() { return tabShapes; }, get ready() { return ready; }, cycleRandomGroups, earlyKeys, tabKeys,
+          markerBoxes, isFreeView, viewClipping, clipChanged, selectedEntries, fileOf,
+          terrainArea, groupInsts, showTab, handle, get activeGroup() { return activeGroup; },
+          minimapPanelSoon: (ms) => minimapPanelSoon(ms), artMode, factsOf,
+          labels, labelLayer, closedLabels,
+          replanFoliage, shadowsOf, showShadowObjects, gameBadge, applyLight,
+          clearSelection, tabShapes, get ready() { return ready; }, cycleRandomGroups, earlyKeys, tabKeys,
           get lateKeys() { return lateKeys; }, activeInst, refuseLost, deleteEntries, skySelect, viewShadows,
-          get minimapPanel() { return minimapPanel; }, foliageState, toolGroups, keysToMap,
+          get minimapPanel() { return minimapPanel; }, foliageState, keysToMap,
         });
 
         // ---- Minimap panel, Export Minimap's source and the screenshot (pictures.ts) ---------------------------
         const {
           minimapPanel, minimapShown, settleMinimapPanel, takeScreenshot, exportSource, disposeMinimap,
+          minimapPanelSoon, minimapOutline, minimapSetting,
         } = createPictures(session, {
-          get minimapPanelSoon() { return minimapPanelSoon; }, set minimapPanelSoon(v) { minimapPanelSoon = v; },
-          get minimapOutline() { return minimapOutline; }, set minimapOutline(v) { minimapOutline = v; }, viewSyncs,
-          get minimapSetting() { return minimapSetting; }, set minimapSetting(v) { minimapSetting = v; },
-          get ready() { return ready; }, handle, regionsNow, factsOf, artSettled, get labels() { return labels; }, closedLabels,
-          get subterrainLabels() { return subterrainLabels; },
+          viewSyncs,
+          get ready() { return ready; }, handle, regionsNow, factsOf, artSettled, labels, closedLabels,
+          subterrainLabels,
         });
         const lightingLabel = h("label.model-toggle", keyTitle("The map's day and night lighting; off: an even light", "w3.terrain.toggleLighting"), lightBox, " Lighting");
         greyTip(lightingLabel, () => (gameViewOn() ? FORCED_NOTE : null));
@@ -2210,24 +2086,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const {
           lateKeys, resetCamera, disposeInput,
         } = createViewInput(session, {
-          selectedEntries, poseOf, get freeView() { return freeView; }, handle, groundUnder, maxDistance, moveBounds, ruledPose,
+          selectedEntries, poseOf, isFreeView, handle, groundUnder, maxDistance, moveBounds, ruledPose,
           landed, setPlacement, refreshGroupRings, keysToMap, toolGroups, groundAt, pickTarget, showPickTarget,
-          get pasting() { return pasting; }, placePaste, activeInst,
-          get groupDrag() { return groupDrag; }, set groupDrag(v) { groupDrag = v; }, get facing() { return facing; },
-          endFacing, get activeGroup() { return activeGroup; },
-          get areaKey() { return areaKey; }, set areaKey(v) { areaKey = v; }, get areaMode() { return areaMode; },
-          get areaPress() { return areaPress; }, set areaPress(v) { areaPress = v; }, setArea, startFacing,
-          get faceHeld() { return faceHeld; }, set faceHeld(v) { faceHeld = v; }, faceToward, pickRadius, showPaste,
-          get withObjects() { return withObjects; }, pickAt, redo, undo, showTab, clearSelection,
-          get lastTab() { return lastTab; }, groupInsts, selectEntries, get lastSelected() { return lastSelected; },
+          pasting, placePaste, activeInst,
+          get facing() { return facing; }, endFacing, get activeGroup() { return activeGroup; },
+          areaMode, setArea, startFacing,
+          faceToward, pickRadius, showPaste, withObjects, pickAt, redo, undo, showTab, clearSelection,
+          get lastTab() { return lastTab; }, groupInsts, selectEntries, lastSelected,
           findInstance, openObject, deleteSelected, byKey, keyEdit, zoomView, viewClipping, clipChanged,
-          get areaKeyCode() { return areaKeyCode; }, set areaKeyCode(v) { areaKeyCode = v; }, earlyKeys, tabKeys,
-          get terrainArea() { return terrainArea; }, showAreaPanel, moveEdits, objectsInBox,
+          earlyKeys, tabKeys, terrainArea, showAreaPanel, moveEdits, objectsInBox,
         });
 
         /** Names over the map: HTML over the canvas, placed again whenever the view is drawn. */
         const placeLabels = () => {
-          for (const { el, x, y } of [...labels, ...closedLabels, ...subterrainLabels]) {
+          for (const { el, x, y } of [...labels(), ...closedLabels, ...subterrainLabels()]) {
             const at = renderer.project([x, y, renderer.groundHeight(x, y)]);
             el.hidden = !at;
             if (at) el.style.transform = `translate(-50%, -50%) translate(${Math.round(at[0])}px, ${Math.round(at[1])}px)`;
@@ -2263,20 +2135,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           updateDerived, reloadFile, saveNow,
         } = createSaveFlow(session, {
           minimapStale, filterPathing, openedBy, get record() { return record; },
-          get occupancyPromise() { return occupancyPromise; }, set occupancyPromise(v) { occupancyPromise = v; },
-          get walkPromise() { return walkPromise; }, set walkPromise(v) { walkPromise = v; },
-          get maskPromise() { return maskPromise; }, set maskPromise(v) { maskPromise = v; },
-          get destructablePromise() { return destructablePromise; }, set destructablePromise(v) { destructablePromise = v; },
-          get standingPromise() { return standingPromise; }, set standingPromise(v) { standingPromise = v; }, history,
-          get at() { return at; }, set at(v) { at = v; }, mark, reloadLighting, syncTileList,
+          invalidateOccupancy, at, isDirty, clearHistory, mark, reloadLighting, syncTileList,
           get savedW3e() { return savedW3e; }, set savedW3e(v) { savedW3e = v; }, viewShadows, notifyGroups, replanCliffs,
-          get minimapPanelSoon() { return minimapPanelSoon; }, selectionRefs,
+          minimapPanelSoon, selectionRefs,
           get savedDoodads() { return savedDoodads; }, set savedDoodads(v) { savedDoodads = v; },
           get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; },
           get unitAnglesUnsaved() { return unitAnglesUnsaved; }, set unitAnglesUnsaved(v) { unitAnglesUnsaved = v; },
           dooUpgradeDue, snapsDoodads, snapOnOpen, fixesDoodads, fixOnOpen, get scalesKnown() { return scalesKnown; },
           get savedStarts() { return savedStarts; }, set savedStarts(v) { savedStarts = v; }, inOpenArea, unitsUpgradeDue,
-          get selected() { return selected; }, get group() { return group; }, clearSelection, rebuildObjects, reselect,
+          hasSelection, clearSelection, rebuildObjects, reselect,
           groupInsts, refreshLayersSoon, get superseded() { return superseded; }, onObjectFile, onLightFile, onShadowFile,
           objectReload, SUPERSEDED, settleMoved, ownReady, groundUnitsForSave, lostViews, removeUnusedTiles, doodadLights,
           cliffGroundOf, upgradeUnits, upgradeDoodads, editDoc, rebuilding, filterWith, rebuildSoon,
@@ -2304,7 +2171,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // The drawn frame on screen: one frame later it has been shown.
           if (drawing()) await frame();
         };
-        toolGroups.settleView.set(doc.path, settleView);
+        const stopEditorReg = toolGroups.registerEditor(doc.path, {
+          look, resetVariations: resetGround, wholeMapGround: wholeGroundCmds, settleView,
+          viewCommands, heightCommands, replaceTypes,
+          ...(editable && projectObjects ? { dropSource } : {}),
+        });
         /** Set once this editor is handed to the workbench (resolve returned): before that its tab has no editor to save,
          *  so a save asked for while it opens would be lost (followFlags). */
         let handed = false;
@@ -2325,7 +2196,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (superseded) return;
             minimapStale.set();
             // With unsaved edits in the editor, what's made has them: not what the files hold.
-            const unsaved = mark.isDirty(at);
+            const unsaved = isDirty();
             await updateDerived(dooFile?.list ?? [], from?.terrain ?? terrain, from?.doodads ?? dooFile?.list ?? [], terrain, minimapStale.take(), unsaved);
           },
           minimapSource: exportSource,
@@ -2347,7 +2218,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const changes = follow(f.list as unknown as Parameters<FollowFlags>[0]);
             // Not an edit of the user's: no undo step. The file follows the script as the World Editor's save writes it.
             for (const c of changes) (f.list[c.index] as Placed & { flags?: number }).flags = c.flags;
-            const clean = !mark.isDirty(at) && !w3.editors.isDirty(doc.path);
+            const clean = !isDirty() && !w3.editors.isDirty(doc.path);
             // Whether the file's flags differ from the ones held now: flags taken while it had unsaved edits, which were
             // undone since, or the ones just taken. Changes that only put back what the file holds (opening set the flag
             // in memory, Fix Doodads on Load, and the script takes it off again) leave the file as it is: a save then
@@ -2431,14 +2302,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               // Closed (unsaved changes gone with it): the saved files are what there is again (TerrainService.onDidEdit).
               toolGroups.edited({ terrain: false, objects: true });
             }
-            if (toolGroups.look.get(doc.path) === look) toolGroups.look.delete(doc.path);
-            if (toolGroups.dropSources.get(doc.path) === dropSource) { toolGroups.dropSources.delete(doc.path); toolGroups.dropSourcesChanged.fire(); }
-            if (toolGroups.resetVariations.get(doc.path) === resetGround) toolGroups.resetVariations.delete(doc.path);
-            if (toolGroups.wholeMapGround.get(doc.path) === wholeGroundCmds) toolGroups.wholeMapGround.delete(doc.path);
-            if (toolGroups.viewCommands.get(doc.path) === viewCommands) toolGroups.viewCommands.delete(doc.path);
-            if (toolGroups.settleView.get(doc.path) === settleView) toolGroups.settleView.delete(doc.path);
-            if (toolGroups.heightCommands.get(doc.path) === heightCommands) toolGroups.heightCommands.delete(doc.path);
-            if (toolGroups.replaceTypes.get(doc.path) === replaceTypes) toolGroups.replaceTypes.delete(doc.path);
+            stopEditorReg.dispose();
             disposeLayers();
             terrainModels.dispose();
             for (const g of groupInsts.values()) g.dispose?.();
@@ -2453,7 +2317,6 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             objectReload.cancel();
             stopLightSettings.dispose();
             light.dispose();
-            clearInterval(lightsPulseTimer);
             weather.dispose();
             disposeMinimap();
             stopWeatherWatch.dispose();

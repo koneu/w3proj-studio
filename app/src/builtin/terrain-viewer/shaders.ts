@@ -4,7 +4,7 @@
 
 import { FOG_FS, FOG_VS } from "../../lib/model/fog";
 import { BORDER_ALPHA_GLSL, HD_BORDER_KNEE_GLSL, REACHED_ALPHA_GLSL } from "../../lib/model/renderer";
-import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, HD_CURVE_GLSL, HD_EXPOSURE, TONE_FS } from "../../lib/model/tone";
+import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, HD_CURVE_GLSL, HD_EXPOSURE, SRGB_GLSL, TONE_FS } from "../../lib/model/tone";
 import { SUN_FS } from "../../lib/model/sunshadow";
 import { BORDER_ALPHA, BORDER_PATCH } from "../../lib/terrain/area";
 import { HD_MIRROR_FADE, HD_MIRROR_GAIN, HD_WATER_GLSL } from "./hdwater";
@@ -131,8 +131,7 @@ const LINEAR_SHAPES_FS = `#version 300 es
 precision highp float; uniform sampler2D uScene; uniform sampler2D uKeep; uniform sampler2D uLight; uniform vec3 uBase; uniform vec3 uFogColor;
 out vec4 outColor;
 ${HD_CURVE_GLSL}
-vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 enc(vec3 l) { l = clamp(l, 0.0, 1.0); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
+${SRGB_GLSL}
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec3 scene = texelFetch(uScene, p, 0).rgb;
@@ -140,9 +139,9 @@ void main() {
   float keep = k.r, cover = 1.0 - keep;
   if (cover < 0.002) { outColor = vec4(scene, 1.0); return; }
   vec3 light = texelFetch(uLight, p, 0).rgb * ${SHAPE_LIGHT_SCALE.toFixed(1)};
-  vec3 x = hdSaturated(dec(uBase) * light * ${HD_EXPOSURE.toFixed(3)});
-  x = mix(x, cover * hdUncurve(dec(uFogColor)), clamp(k.g / cover, 0.0, 1.0));
-  outColor = vec4(enc(hdCurve(x + keep * hdUncurve(dec(scene)))), 1.0);
+  vec3 x = hdSaturated(srgbToLinear(uBase) * light * ${HD_EXPOSURE.toFixed(3)});
+  x = mix(x, cover * hdUncurve(srgbToLinear(uFogColor)), clamp(k.g / cover, 0.0, 1.0));
+  outColor = vec4(linearToSrgb(hdCurve(x + keep * hdUncurve(srgbToLinear(scene)))), 1.0);
 }`;
 
 // Water: the tileset's animated texture (one copy per tile) under a colour that goes from
@@ -229,7 +228,7 @@ void main() {
     // In high precision: the squares of world distances overflow medium precision (16-bit floats on some drivers).
     highp vec3 view = normalize(vWorld - uEye);
     vec3 w = hdWaterAt(depth, hdWaterPath(hdTableDepth(depth, uDepthExtra), view, normalize(uForward)));
-    vec3 bed = srgbDec(texelFetch(uBed, ivec2(gl_FragCoord.xy), 0).rgb);
+    vec3 bed = srgbToLinear(texelFetch(uBed, ivec2(gl_FragCoord.xy), 0).rgb);
     // The waves: the game's water normal map, two layers drifting against each other (hdwater.ts HD_WAVES), away
     // from its mean adds to the reflection or takes from it (hdWaveLean, HD_WAVE_LIGHT): the mean stays.
     highp vec2 p = vec2(vWorld.x, -vWorld.y);
@@ -241,7 +240,7 @@ void main() {
     // (uCubeOn 1; hdwater.ts HD_CUBE_GAIN, hdCubeDir, HD_CUBE_TO_SKY), else the fitted sky alone (hdSky), and grazing
     // views add the cube's green, whatever the reflectivity (hdGraze; none without the cube: hdReflected).
     vec3 rr = vec3(view.xy, -view.z);
-    vec3 cubeAt = srgbDec(texture(uSkyCube, vec3(rr.x, rr.z, -rr.y)).rgb);
+    vec3 cubeAt = srgbToLinear(texture(uSkyCube, vec3(rr.x, rr.z, -rr.y)).rgb);
     vec3 skyAt = uCubeOn > 0.5 ? mix(cubeAt * HD_CUBE_GAIN, hdSky(rr), hdCubeToSky(rr.z)) : hdSky(rr);
     float green = flatSky || uCubeOn < 0.5 ? 0.0 : hdGraze(view) * cubeAt.g;
     vec3 above = flatSky ? uSkyFlat.rgb : skyAt;
@@ -255,13 +254,13 @@ void main() {
         highp float den = down - 2.0 * md * cosine / uMirrorK;
         highp float stood = den > 0.0 ? (down * along / den - along) * down : 1e9;
         float keep = 1.0 - smoothstep(${HD_MIRROR_FADE[0].toFixed(1)}, ${HD_MIRROR_FADE[1].toFixed(1)}, stood);
-        above = mix(above, srgbDec(texture(uMirror, at).rgb) * ${HD_MIRROR_GAIN.toFixed(4)}, keep);
+        above = mix(above, srgbToLinear(texture(uMirror, at).rgb) * ${HD_MIRROR_GAIN.toFixed(4)}, keep);
       }
     }
     vec3 sky = (above + uWaveLight * (flatSky ? uSkyFlat.w : 1.0) * hdWaveLean(lean, view)) * uReflect.x + vec3(0.0, green, 0.0);
     float dimmed = 1.0 - w.z * uReflect.y;
     // The tileset's deep colour, towards its shallow colour in shallow water (the same where it has none).
-    vec3 own = w.y * mix(srgbDec(uHdWater), srgbDec(uHdShallow), hdShallowAt(depth));
+    vec3 own = w.y * mix(srgbToLinear(uHdWater), srgbToLinear(uHdShallow), hdShallowAt(depth));
     // The models' real shadows fall on the water too, keeping WATER_SHADE_KEEP of its own colour and reflection by
     // depth, all of it from 10 to 12 deep (waterShadowKeep); past the playable map those are black (the bed
     // seen through stays the border's dark ground).
@@ -271,7 +270,7 @@ void main() {
     vec3 through = w.x * bed * dimmed;
     vec3 water = (own * dimmed + w.z * sky) * shade * lit * (1.0 - waterShadow());
     // The bed came fogged already: the fog goes over the water's part only.
-    vec3 c = srgbEnc(through + water);
+    vec3 c = linearToSrgb(through + water);
     outColor = vec4(mix(c, fogged(c), 1.0 - w.x), 1.0);
     return;
   }
@@ -315,22 +314,21 @@ ${FOG_FS}
 void main() { outColor = texture(uTex, vUV); if (outColor.a < 0.01) discard; outColor.rgb = fogged(outColor.rgb); }`;
 
 // The View layers of regions and Pathing - Ground: the World Editor blends them over the picture (water included) in
-// linear light, not in sRGB: a colour of alpha a over a pixel d comes out as enc((1 - a) dec(d) + a dec(c)) (we-drive,
+// linear light, not in sRGB: a colour of alpha a over a pixel d comes out as linearToSrgb((1 - a) srgbToLinear(d) + a srgbToLinear(c)) (we-drive,
 // 2026-11-14, regions of eight colours over land and water: 193 against 194 for pure colour at alpha 0.53 over black,
 // 208 against 209 over the grass's 125). The pixels under it are the picture so far, copied (TerrainRenderer.sceneCopy).
 const LINEAR_OVERLAY_FS = `#version 300 es
 precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform sampler2D uDst; out vec4 outColor;
-vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 enc(vec3 l) { l = max(l, vec3(0.0)); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
+${SRGB_GLSL}
 void main() {
   vec4 c = texture(uTex, vUV);
   if (c.a < 0.01) discard;
   vec3 d = texelFetch(uDst, ivec2(gl_FragCoord.xy), 0).rgb;
-  outColor = vec4(enc(mix(dec(d), dec(c.rgb), c.a)), 1.0);
+  outColor = vec4(linearToSrgb(mix(srgbToLinear(d), srgbToLinear(c.rgb), c.a)), 1.0);
 }`;
 
 // The border's shade in HD (area.ts hdBorderKeep): the World Editor's HD picture multiplies the linear light under it
-// by the shade's 1 - a taken as sRGB, dec(1 - a), not the sRGB value by 1 - a as SD and OVERLAY_FS do. The pixels under
+// by the shade's 1 - a taken as sRGB, srgbToLinear(1 - a), not the sRGB value by 1 - a as SD and OVERLAY_FS do. The pixels under
 // it are the picture so far, copied (TerrainRenderer.copyScene); the fog goes over the dark part as OVERLAY_FS's.
 // uKnee: the full shade's alpha for the fade's knee (area.ts hdBorderKnee), 0 for none.
 const BORDER_HD_FS = `#version 300 es
@@ -338,14 +336,13 @@ precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform sampler2D uD
 ${FOG_FS}
 ${REACHED_ALPHA_GLSL}
 ${HD_BORDER_KNEE_GLSL}
-vec3 dec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 enc(vec3 l) { l = max(l, vec3(0.0)); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
+${SRGB_GLSL}
 void main() {
   float a = hdBorderKnee(reachedAlpha(uTex, vUV, uReach), uKnee);
   if (a < 0.01) discard;
-  float keep = dec(vec3(1.0 - a)).r;
+  float keep = srgbToLinear(vec3(1.0 - a)).r;
   vec3 d = texelFetch(uDst, ivec2(gl_FragCoord.xy), 0).rgb;
-  outColor = vec4(enc(mix(dec(fogged(vec3(0.0))), dec(d), keep)), 1.0);
+  outColor = vec4(linearToSrgb(mix(srgbToLinear(fogged(vec3(0.0))), srgbToLinear(d), keep)), 1.0);
 }`;
 
 // Grid lines over the ground, drawn per pixel so any map size costs the same: up to three sets of lines (finest first,

@@ -12,8 +12,7 @@ import { specialsAfterCliffs } from "../../lib/terrain/specialfit";
 import { OPEN as OPEN_CORNER } from "../../lib/terrain/openset";
 import { type TerrainToolGroupInstance } from "../../extensions/services";
 import { type TerrainToolRegistry } from "./toolhost";
-import { type Stale, type SaveMark } from "./savemark";
-import { type Occupancy } from "./occupancy";
+import { type Stale, SaveMark } from "./savemark";
 import { type TerrainModels } from "./terrainmodels";
 import { type ViewObjects } from "./viewobjects";
 import { type Placed } from "./objects";
@@ -24,15 +23,8 @@ export interface EditHistoryHost {
   readonly toolGroups: TerrainToolRegistry;
   readonly VIEW_LOST: "The terrain editor's 3D view stopped (the graphics device was reset): nothing is edited there until it comes back. Saving works; if it doesn't come back, save, then reopen the editor.";
   readonly enforceWater: () => boolean;
-  readonly history: Edit[];
-  at: number;
-  readonly mark: SaveMark;
   readonly minimapStale: Stale;
   readonly groupInsts: Map<string, TerrainToolGroupInstance>;
-  edits: number;
-  keyPress: "first" | "repeat" | null;
-  keyStep: Edit | null;
-  pendingTiles: { ground: string[]; cliffs: string[]; custom: boolean; raw: number; } | null;
   readonly syncTileList: () => Promise<void>;
   readonly rebuildObjects: ViewObjects["rebuild"];
   readonly replanCliffs: TerrainModels["replanCliffs"];
@@ -42,20 +34,30 @@ export interface EditHistoryHost {
   readonly refloat: () => void;
   readonly groundFollowers: (corners: number[]) => Placed[];
   readonly groundFor: (id: string, x: number, y: number) => number;
-  readonly areaPanel: boolean;
+  readonly areaPanel: () => boolean;
   readonly showAreaPanel: () => Promise<void>;
-  occupancyPromise: Promise<Occupancy> | null;
-  walkPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  maskPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  destructablePromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  standingPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
+  readonly invalidateOccupancy: () => void;
   readonly refreshLayersSoon: () => void;
 }
 
 export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
   const { renderer, doc, redraw, w3, lockedText, terrain, partial } = sess;
-  const { groupInsts, toolGroups, minimapStale, refloat, mark, VIEW_LOST, history, enforceWater } = d;
-  const notifyGroups = (e: Edit) => { d.edits++; for (const g of groupInsts.values()) g.changed?.({ terrain: e.terrain, objects: e.objects }); };
+  const { groupInsts, toolGroups, minimapStale, refloat, VIEW_LOST, enforceWater } = d;
+  /** Undo history; `at` edits are applied, `mark` knows which position the files match. */
+  const history: Edit[] = [];
+  let at = 0;
+  const mark = new SaveMark();
+  /** Counts every change of the terrain or the placed objects (each goes past notifyGroups): the judged start
+   *  previews (StartJudge) are judged again after one. */
+  let edits = 0;
+  /** While a key edits: whether it's the first press or a repeat of a held key. */
+  let keyPress: "first" | "repeat" | null = null;
+  /** The undo step a held key is building; a repeat joins it. */
+  let keyStep: Edit | null = null;
+  /** The tile lists as they were before the first tile an edit added under custom-tilesets 0 (ensureTile); the
+   *  commit that follows takes it, so its undo puts the lists back (the flag, and the list drawn). */
+  let pendingTiles: ReturnType<typeof tileSnapshot> | null = null;
+  const notifyGroups = (e: Edit) => { edits++; for (const g of groupInsts.values()) g.changed?.({ terrain: e.terrain, objects: e.objects }); };
   /** The regions and cameras as the Regions and Cameras tabs hold them (unsaved ones included), for other modules
    *  (TerrainService.listedObjects): a list is null when its tab isn't there. */
   const liveLists = async () => {
@@ -66,21 +68,21 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
     notifyGroups(e);
     if (toolGroups.liveLists === liveLists) toolGroups.edited({ terrain: e.terrain, objects: e.objects });
     minimapStale.set();
-    d.occupancyPromise = d.walkPromise = d.maskPromise = d.destructablePromise = d.standingPromise = null;
-    if (e.terrain && d.areaPanel) void d.showAreaPanel();
+    d.invalidateOccupancy();
+    if (e.terrain && d.areaPanel()) void d.showAreaPanel();
     if (e.terrain) { d.replanCliffs(); renderer.terrainChanged(); if (!e.objects) refloat(); }
     if (e.objects) { d.objectsTouched = true; void d.rebuildObjects(); }
     d.shadowEditsSoon();
     d.refreshLayersSoon();
-    doc.setDirty(mark.isDirty(d.at));
+    doc.setDirty(mark.isDirty(at));
     redraw();
   };
   // Past its own steps, undo and redo go on to a map resize (Map Size), which reopens the editor.
   const resizeStep = (which: "undo" | "redo") => void w3.commands.execute(`w3.terrainMapSize.${which}`, { quiet: true }).catch(() => {});
   /** True, with a warning, when the view is lost: then nothing is edited (see lostViews). */
   const refuseLost = () => { if (sess.glDead) void w3.window.showWarning(VIEW_LOST); return sess.glDead; };
-  const undo = () => { if (refuseLost()) return; if (d.at > 0) { const e = history[--d.at]; e.undo(); changed(e); } else resizeStep("undo"); };
-  const redo = () => { if (refuseLost()) return; if (d.at < history.length) { const e = history[d.at++]; e.redo(); changed(e); } else resizeStep("redo"); };
+  const undo = () => { if (refuseLost()) return; if (at > 0) { const e = history[--at]; e.undo(); changed(e); } else resizeStep("undo"); };
+  const redo = () => { if (refuseLost()) return; if (at < history.length) { const e = history[at++]; e.redo(); changed(e); } else resizeStep("redo"); };
   const pushEdit = (e: Edit) => {
     // A read-only terrain takes no edit: one that got this far (the edits refuse before they change anything) is
     // taken back, with no undo step and nothing unsaved.
@@ -97,23 +99,33 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
     if (toolGroups.liveLists === liveLists) toolGroups.edited({ terrain: e.terrain, objects: e.objects });
     d.shadowEditsSoon();
     minimapStale.set();
-    d.occupancyPromise = d.walkPromise = d.maskPromise = d.destructablePromise = d.standingPromise = null;
-    if (d.keyPress === "repeat" && d.keyStep && history[d.at - 1] === d.keyStep && d.at === history.length && mark.isDirty(d.at) && !mark.pending(d.at)) {
-      history[d.at - 1] = d.keyStep = joinSteps(d.keyStep, e);
+    d.invalidateOccupancy();
+    if (keyPress === "repeat" && keyStep && history[at - 1] === keyStep && at === history.length && mark.isDirty(at) && !mark.pending(at)) {
+      history[at - 1] = keyStep = joinSteps(keyStep, e);
       doc.setDirty(true);
       return;
     }
-    mark.truncated(d.at);
-    history.length = d.at;
+    mark.truncated(at);
+    history.length = at;
     history.push(e);
-    d.at = history.length;
-    d.keyStep = d.keyPress ? e : null;
-    doc.setDirty(mark.isDirty(d.at));
+    at = history.length;
+    keyStep = keyPress ? e : null;
+    doc.setDirty(mark.isDirty(at));
   };
   /** Runs a key's edit; however long the key is held, it's one undo step. */
   const byKey = (repeat: boolean, edit: () => void) => {
-    d.keyPress = repeat ? "repeat" : "first";
-    try { edit(); } finally { d.keyPress = null; }
+    keyPress = repeat ? "repeat" : "first";
+    try { edit(); } finally { keyPress = null; }
+  };
+  /** Combines two sequential edits into one undo step; if `first` returns false, `second` is skipped. */
+  const joinPair = (first: () => boolean, second: () => void) => {
+    keyStep = null;
+    keyPress = "first";
+    let ok = false;
+    try { ok = first(); } catch (e) { keyPress = null; keyStep = null; throw e; }
+    if (!ok) { keyPress = null; keyStep = null; return; }
+    keyPress = "repeat";
+    try { second(); } finally { keyPress = null; keyStep = null; }
   };
   /** A finished terrain stroke as one undo step; objects on the edited ground follow it (doodads with a fixed
    *  height, flag 4, keep theirs). `specials`: a cliff brush stroke, after which the special doodads that no longer
@@ -130,7 +142,7 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
       const hits = waterLimitHits(word(), after);
       if (hits.length) {
         // A tile or cliff type the refused edit added goes with it (claimDefaultCliffType, ensureTile).
-        if (d.pendingTiles) { restoreTiles(terrain, d.pendingTiles); d.pendingTiles = null; void d.syncTileList(); minimapStale.set(); }
+        if (pendingTiles) { restoreTiles(terrain, pendingTiles); pendingTiles = null; void d.syncTileList(); minimapStale.set(); }
         if (st.cliffs) d.replanCliffs(); else void d.replanShore();
         renderer.terrainChanged();
         redraw();
@@ -144,8 +156,8 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
     const zBefore = follow.map((p) => p.position[2]);
     const zAfter = follow.map((p) => d.groundFor(p.id, p.position[0], p.position[1]));
     const moved = zAfter.some((z, i) => Math.abs(z - zBefore[i]) > 0.01);
-    const tilesBefore = d.pendingTiles;
-    d.pendingTiles = null;
+    const tilesBefore = pendingTiles;
+    pendingTiles = null;
     const tilesAfter = tilesBefore ? tileSnapshot(terrain) : null;
     const putTiles = (s: ReturnType<typeof tileSnapshot> | null) => { if (!s) return; restoreTiles(terrain, s); void d.syncTileList(); minimapStale.set(); };
     // The specials the stroke leaves without their cliff; under a partial load only those wholly in the open part.
@@ -170,6 +182,10 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
     return true;
   };
   return {
-    pushEdit, refuseLost, commitTerrain, undo, redo, liveLists, byKey, notifyGroups,
+    mark, at: () => at, isDirty: () => mark.isDirty(at), edits: () => edits,
+    stepPosition: () => ({ length: history.length, at }),
+    clearHistory: () => { history.length = 0; at = 0; mark.reset(); },
+    getPendingTiles: () => pendingTiles, setPendingTiles: (v: ReturnType<typeof tileSnapshot> | null) => { pendingTiles = v; },
+    pushEdit, refuseLost, commitTerrain, undo, redo, liveLists, byKey, joinPair, notifyGroups,
   };
 }

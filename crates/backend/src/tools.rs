@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 #[cfg(not(windows))]
@@ -194,12 +195,40 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
     result
 }
 
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
 /// A new empty folder in the system's temp folder, for one tool run's input and output files.
 pub fn temp_dir() -> CmdResult<String> {
+    let base = w3proj::studio_temp().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = w3proj::studio_temp().map_err(|e| e.to_string())?.join(format!("tool-{stamp}"));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir.to_string_lossy().into_owned())
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("tool-{pid}-{stamp}-{seq}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir.to_string_lossy().into_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(format!("{}: could not create a unique temp folder", base.display()))
+}
+
+#[cfg(test)]
+mod temp_dir_tests {
+    use super::*;
+
+    #[test]
+    fn temp_dir_creates_unique_directories() {
+        let dirs: Vec<String> = (0..32).map(|_| temp_dir().unwrap()).collect();
+        let unique: std::collections::HashSet<&str> = dirs.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), dirs.len());
+        for d in &dirs {
+            assert!(Path::new(d).is_dir(), "{d} exists");
+            let _ = std::fs::remove_dir(d);
+        }
+    }
 }
 
 #[cfg(test)]

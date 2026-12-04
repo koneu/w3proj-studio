@@ -25,7 +25,8 @@ export interface PalettesHost {
   readonly VIEW_LOST: "The terrain editor's 3D view stopped (the graphics device was reset): nothing is edited there until it comes back. Saving works; if it doesn't come back, save, then reopen the editor.";
   readonly minimapStale: Stale;
   readonly pushEdit: (e: Edit) => void;
-  pendingTiles: { ground: string[]; cliffs: string[]; custom: boolean; raw: number; } | null;
+  readonly getPendingTiles: () => { ground: string[]; cliffs: string[]; custom: boolean; raw: number; } | null;
+  readonly setPendingTiles: (v: { ground: string[]; cliffs: string[]; custom: boolean; raw: number; } | null) => void;
   readonly syncTileList: () => Promise<void>;
   readonly replanCliffs: TerrainModels["replanCliffs"];
 }
@@ -123,9 +124,9 @@ export function createPalettes(sess: TerrainSession, d: PalettesHost) {
     const type = () => weDefaultCliffType(cliffList(terrain, types ?? new Map()), terrain.tileset, types);
     const id = sess.editable && types ? defaultCliffToAdd(terrain.cliffTiles, terrain.tileset, types, MAX_CLIFF_TYPES) : null;
     if (id === null) return { type: type(), takeBack: () => {} };
-    const before = tileSnapshot(terrain), hadPending = d.pendingTiles;
+    const before = tileSnapshot(terrain), hadPending = d.getPendingTiles();
     terrain.cliffTiles.push(id);
-    d.pendingTiles ??= before;
+    if (!hadPending) d.setPendingTiles(before);
     const added = terrain.cliffTiles.join();
     void syncTileList();
     return {
@@ -134,7 +135,7 @@ export function createPalettes(sess: TerrainSession, d: PalettesHost) {
         // Only the list this claim made: a later change of it (an undo, Cliffs…) is left alone.
         if (terrain.cliffTiles.join() !== added) return;
         restoreTiles(terrain, before);
-        d.pendingTiles = hadPending;
+        d.setPendingTiles(hadPending);
         void syncTileList();
       },
     };
@@ -175,7 +176,7 @@ export function createPalettes(sess: TerrainSession, d: PalettesHost) {
     const snap = tileSnapshot(terrain);
     const slot = addTile(id);
     // Under flag 0 the list is the tileset's own: the edit's undo gives the lists back (see pendingTiles).
-    if (snap.raw === 0 && !d.pendingTiles && (snap.raw !== terrain.customTilesetsRaw || snap.ground.join() !== terrain.groundTiles.join())) d.pendingTiles = snap;
+    if (snap.raw === 0 && !d.getPendingTiles() && (snap.raw !== terrain.customTilesetsRaw || snap.ground.join() !== terrain.groundTiles.join())) d.setPendingTiles(snap);
     return slot;
   };
   const addTile = (id: string): number | null => {
@@ -217,7 +218,7 @@ export function createPalettes(sess: TerrainSession, d: PalettesHost) {
    *  puts the tile lists back as they were before, so a run that replaced nothing leaves no tile added (nor the
    *  list settled or the flag changed). Call it with no wait in between, as placePaste does. */
   const tryEnsureTile = (id: string): { slot: number | null; takeBack(): void } => {
-    const before = tileSnapshot(terrain), hadPending = d.pendingTiles;
+    const before = tileSnapshot(terrain), hadPending = d.getPendingTiles();
     const slot = ensureTile(id);
     return {
       slot,
@@ -225,7 +226,7 @@ export function createPalettes(sess: TerrainSession, d: PalettesHost) {
         const now = tileSnapshot(terrain);
         if (now.raw === before.raw && now.ground.join() === before.ground.join() && now.cliffs.join() === before.cliffs.join()) return;
         restoreTiles(terrain, before);
-        d.pendingTiles = hadPending;
+        d.setPendingTiles(hadPending);
         void syncTileList();
         minimapStale.set();
       },

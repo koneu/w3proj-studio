@@ -30,8 +30,11 @@ struct Client {
 
 /// The first folder in `dir` whose name starts with `prefix`.
 fn folder_starting(dir: &Path, prefix: &str) -> Option<PathBuf> {
-    let found = std::fs::read_dir(dir).ok()?.flatten().find(|d| d.file_name().to_string_lossy().starts_with(prefix))?;
-    Some(found.path()).filter(|p| p.is_dir())
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|d| d.file_name().to_string_lossy().starts_with(prefix) && d.path().is_dir())
+        .map(|d| d.path())
 }
 
 /// Where Claude Desktop keeps its settings. The Microsoft Store version has moved twice: into
@@ -423,15 +426,40 @@ fn claude(args: &[&str]) -> std::io::Result<std::process::Output> {
     command.output()
 }
 
+/// Existing `(command, args)` for `SERVER` in `client.config`, if readable as JSON.
+fn existing_claude_entry(client: &Client) -> Option<(String, Vec<String>)> {
+    let text = std::fs::read_to_string(&client.config).ok()?;
+    let root = parse(&text, &client.config).ok()?;
+    let entry = root.get(client.key)?.get(SERVER)?;
+    let cmd = entry.get("command")?.as_str()?.to_string();
+    let args = entry
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    Some((cmd, args))
+}
+
 /// Through the `claude` command; None if it isn't there.
 fn set_up_with_claude_command(client: &Client, bridge: &str) -> Option<CmdResult<SetupResult>> {
+    let path = client.config.to_string_lossy().into_owned();
+    let prev = existing_claude_entry(client);
+    if let Some((cmd, args)) = &prev {
+        if cmd == bridge && args.as_slice() == ["mcp"] {
+            return Some(Ok(SetupResult { path, changed: false, backup: None }));
+        }
+    }
     // Not found first: nothing to replace yet, and an entry with an old path would make add fail.
     let _ = claude(&["mcp", "remove", "--scope", "user", SERVER]).ok()?;
     let added = claude(&["mcp", "add", "--scope", "user", SERVER, "--", bridge, "mcp"]).ok()?;
-    let path = client.config.to_string_lossy().into_owned();
     Some(if added.status.success() {
         Ok(SetupResult { path, changed: true, backup: None })
     } else {
+        if let Some((old_cmd, old_args)) = &prev {
+            let mut restore: Vec<&str> = vec!["mcp", "add", "--scope", "user", SERVER, "--", old_cmd];
+            restore.extend(old_args.iter().map(String::as_str));
+            let _ = claude(&restore);
+        }
         Err(format!("claude mcp add failed: {}", String::from_utf8_lossy(&added.stderr).trim()))
     })
 }
@@ -447,7 +475,8 @@ fn client_setup(id: String) -> CmdResult<SetupResult> {
     let bridge = crate::mcp::bridge_path().ok_or(crate::mcp::NO_BRIDGE)?;
     let all = known_clients();
     let client = all.iter().find(|c| c.id == id).ok_or_else(|| format!("unknown client {id}"))?;
-    if client.id == "claudeCode" && std::env::var_os("W3PROJ_TEST_CLIENT_HOME").is_none() {
+    let test_home = cfg!(debug_assertions) && std::env::var_os("W3PROJ_TEST_CLIENT_HOME").is_some();
+    if client.id == "claudeCode" && !test_home {
         if let Some(done) = set_up_with_claude_command(client, &bridge) {
             return done;
         }
@@ -742,5 +771,16 @@ mod tests {
         home.write(&c, r#"{"mcpServers":{"w3proj":{"command":"x"}}}"#);
         let now = info(&c);
         assert!(now.found && now.configured);
+    }
+
+    #[test]
+    fn folder_starting_skips_matching_files() {
+        let home = Home::new();
+        let parent = at(&home.0, "local/Claude-Data");
+        std::fs::create_dir_all(&parent).unwrap();
+        std::fs::write(parent.join("claude_file"), "").unwrap();
+        let real_dir = parent.join("claude_real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        assert_eq!(folder_starting(&parent, "claude_"), Some(real_dir));
     }
 }

@@ -48,26 +48,22 @@ export interface ViewInputHost {
   readonly deleteSelected: () => void;
   readonly landed: (from: Pose, x: number, y: number, id: string) => { position: [number, number, number]; flags: number | undefined; };
   readonly keyEdit: (key: SelectionKey) => void;
-  readonly pasting: Fragment | null;
-  readonly terrainArea: (CornerArea & { objects: boolean; }) | null;
+  readonly pasting: () => Fragment | null;
+  readonly terrainArea: () => (CornerArea & { objects: boolean; }) | null;
   readonly setArea: (a: (CornerArea & { objects: boolean; }) | null) => void;
   readonly showAreaPanel: () => Promise<void>;
-  areaKey: boolean;
-  readonly areaMode: boolean;
-  readonly withObjects: boolean;
-  areaKeyCode: string;
-  areaPress: { from: [number, number]; x: number; y: number; moved: boolean; } | null;
+  readonly areaMode: () => boolean;
+  readonly withObjects: () => boolean;
   readonly showPaste: (g: Vec3) => void;
   readonly placePaste: (g: Vec3) => Promise<void>;
   readonly earlyKeys: (ids: readonly string[], repeat: boolean) => boolean;
   readonly tabKeys: (ids: readonly string[]) => boolean;
   readonly facing: { entries: Placed[]; before: Pose[]; } | null;
-  faceHeld: boolean;
   readonly startFacing: () => void;
   readonly faceToward: (g: Vec3) => void;
   readonly endFacing: (apply: boolean) => void;
   readonly openObject: (kind: string, id: string) => void;
-  readonly lastSelected: Placed[];
+  readonly lastSelected: () => Placed[];
   readonly clearSelection: () => void;
   readonly pickRadius: (inst: ObjectInstance) => number;
   readonly selectEntries: (entries: Placed[]) => void;
@@ -79,12 +75,11 @@ export interface ViewInputHost {
   readonly handle: TerrainEditorHandle;
   readonly activeGroup: string | null;
   readonly lastTab: string | null;
-  groupDrag: boolean;
   readonly activeInst: () => TerrainToolGroupInstance | null;
   readonly showTab: (id: string | null) => void;
   readonly pickTarget: (g: [number, number, number] | null) => Placed | null;
   readonly showPickTarget: (t: Placed | null) => void;
-  readonly freeView: { before: { target: [number, number, number]; yaw: number; pitch: number; distance: number; fov: number; }; } | null;
+  readonly isFreeView: () => boolean;
   readonly groundUnder: (x: number, y: number) => number;
   readonly maxDistance: () => number;
   readonly zoomView: (out: boolean) => void;
@@ -110,19 +105,19 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     renderer.target[0] += (sn * dx * sx - cy * dy * sy);
     renderer.target[1] += (-cy * dx * sx - sn * dy * sy);
     // Free view looks anywhere, also at the sky: nothing to hold to the map.
-    if (!d.freeView) {
+    if (!d.isFreeView()) {
       const pivot = wheelPivot(renderer.ray(canvas.clientWidth / 2, zoomPivotRow(canvas.clientHeight)), renderer.target, renderer.distance * 20);
       renderer.target = heldPan(renderer.target, pivot, wholeMap(handle));
     }
     redraw();
   };
   const pan = (dx: number, dy: number) => {
-    const s = (d.freeView ? panReach(renderer, groundUnder) : renderer.distance) / Math.max(1, canvas.clientHeight) * 0.9;
+    const s = (d.isFreeView() ? panReach(renderer, groundUnder) : renderer.distance) / Math.max(1, canvas.clientHeight) * 0.9;
     panBy(dx, dy, s, s);
   };
   /** A zoom by `factor` of the distance (above 1 out), about the same point as the wheel's (zoomStep), within its limits. */
   const zoomBy = (factor: number) => {
-    if (d.freeView || !(factor > 0)) return;
+    if (d.isFreeView() || !(factor > 0)) return;
     const next = zoomByFactor({ width: canvas.clientWidth, height: canvas.clientHeight, target: renderer.target, distance: renderer.distance, ray: (x, y) => renderer.ray(x, y) }, factor, 200, maxDistance());
     renderer.target = next.target;
     renderer.distance = next.distance;
@@ -169,6 +164,10 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   /** Where the left button went down; a release close by is a click (select). */
   let press: { x: number; y: number } | null = null;
+  /** Held area key state, in-flight area drag, tab pointer drag, and Ctrl+drag face hold. */
+  let areaKey = false, areaKeyCode = "";
+  let areaPress: { from: [number, number]; x: number; y: number; moved: boolean } | null = null;
+  let groupDrag = false, faceHeld = false;
   canvas.addEventListener("mousedown", (e) => {
     keysToMap();
     if (toolGroups.picking && e.button === 0) {
@@ -179,7 +178,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
       if (g) toolGroups.picking.finish({ x: g[0], y: g[1], ...(target ? { object: target } : {}) });
       return;
     }
-    if (d.pasting && e.button === 0) {
+    if (d.pasting() && e.button === 0) {
       e.preventDefault();
       const g = groundAt(e);
       if (g) void placePaste(g);
@@ -188,7 +187,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     const gi = activeInst();
     if (gi && e.button === 0 && gi.pointerDown?.({ ground: groundAt(e), event: e, down: false })) {
       e.preventDefault();
-      d.groupDrag = true;
+      groupDrag = true;
       return;
     }
     if (d.facing) {
@@ -197,11 +196,11 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
       return;
     }
     const ctrl = e.ctrlKey || e.metaKey;
-    if (e.button === 0 && !d.activeGroup && !e.altKey && !ctrl && !e.shiftKey && (d.areaKey || d.areaMode)) {
+    if (e.button === 0 && !d.activeGroup && !e.altKey && !ctrl && !e.shiftKey && (areaKey || d.areaMode())) {
       const g = groundAt(e);
       if (g) {
         e.preventDefault();
-        d.areaPress = { from: tileOf(terrain, g[0], g[1]), x: e.clientX, y: e.clientY, moved: false };
+        areaPress = { from: tileOf(terrain, g[0], g[1]), x: e.clientX, y: e.clientY, moved: false };
         return;
       }
     }
@@ -218,7 +217,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
         else {
           startFacing();
           // Nothing to turn when every selected object is a building (startFacing leaves them).
-          if (d.facing) { d.faceHeld = true; faceToward(g); }
+          if (d.facing) { faceHeld = true; faceToward(g); }
         }
         refreshGroupRings();
         return;
@@ -253,15 +252,15 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
   });
   canvas.addEventListener("mousemove", (e) => {
     if (toolGroups.picking?.objects) { showPickTarget(pickTarget(groundAt(e))); return; }
-    if (d.pasting) { const g = groundAt(e); if (g) showPaste(g); }
-    if (d.areaPress) {
-      if (Math.hypot(e.clientX - d.areaPress.x, e.clientY - d.areaPress.y) >= 4) d.areaPress.moved = true;
-      const g = d.areaPress.moved ? groundAt(e) : null;
-      if (g) setArea({ ...areaBetween(d.areaPress.from, tileOf(terrain, g[0], g[1])), objects: d.withObjects });
+    if (d.pasting()) { const g = groundAt(e); if (g) showPaste(g); }
+    if (areaPress) {
+      if (Math.hypot(e.clientX - areaPress.x, e.clientY - areaPress.y) >= 4) areaPress.moved = true;
+      const g = areaPress.moved ? groundAt(e) : null;
+      if (g) setArea({ ...areaBetween(areaPress.from, tileOf(terrain, g[0], g[1])), objects: d.withObjects() });
       return;
     }
-    activeInst()?.pointerMove?.({ ground: groundAt(e), event: e, down: d.groupDrag });
-    if (d.groupDrag) return;
+    activeInst()?.pointerMove?.({ ground: groundAt(e), event: e, down: groupDrag });
+    if (groupDrag) return;
     if (d.facing) { const g = groundAt(e); if (g) faceToward(g); return; }
     if (objDrag) {
       const p = groundAt(e);
@@ -273,7 +272,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     }
     if (drag) return;
   });
-  canvas.addEventListener("mouseleave", () => { if (!d.groupDrag) activeInst()?.pointerLeave?.(); });
+  canvas.addEventListener("mouseleave", () => { if (!groupDrag) activeInst()?.pointerLeave?.(); });
   canvas.addEventListener("mouseup", (e) => {
     if (e.button === 0 && press && !box?.shown) pickAt(e);
     press = null;
@@ -317,7 +316,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     }
     if (ids.includes(RECALL_COMMAND) && !d.activeGroup) {
       if (repeat || d.facing) return true;
-      if (selectedEntries().length) clearSelection(); else selectEntries(d.lastSelected);
+      if (selectedEntries().length) clearSelection(); else selectEntries(d.lastSelected());
       return true;
     }
     if (ids.includes(OBJECT_EDITOR_COMMAND)) {
@@ -343,7 +342,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     if ("pan" in move) pan(-move.pan[0] * canvas.clientHeight, move.pan[1] * canvas.clientHeight);
     else if ("zoom" in move) zoomView(move.zoom > 1);
     else if ("clip" in move) { viewClipping.stepFar(move.clip.farther); clipChanged(); }
-    else if (d.freeView) { Object.assign(renderer, lookAround(renderer, move.turn, 0)); redraw(); }
+    else if (d.isFreeView()) { Object.assign(renderer, lookAround(renderer, move.turn, 0)); redraw(); }
     else { renderer.yaw += move.turn; renderer.roll = 0; renderer.nearZ = null; redraw(); }
     return true;
   };
@@ -356,7 +355,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     // tab's, then the rest.
     const ids = w3.keybindings.commandsFor(e);
     // The area key counts while held (up again: areaKeyUp), whatever else it does.
-    if (ids.includes(AREA_COMMAND)) { d.areaKey = true; d.areaKeyCode = keyCodeOf(e); }
+    if (ids.includes(AREA_COMMAND)) { areaKey = true; areaKeyCode = keyCodeOf(e); }
     if (earlyKeys(ids, e.repeat)) { e.preventDefault(); return; }
     if (tabKeys(ids)) { e.preventDefault(); return; }
     if (activeInst()?.keyDown?.(e)) { e.preventDefault(); return; }
@@ -375,14 +374,14 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     drag.x = e.clientX; drag.y = e.clientY;
     if (drag.mode === "translate") {
-      if (d.freeView) pan(dx, dy);
+      if (d.isFreeView()) pan(dx, dy);
       else { const s = dragPanScale(renderer.distance); panBy(dx, dy, s.across, s.along); }
     } else if (drag.mode === "zoom") {
       zoomBy(dragZoomFactor(dy));
     } else if (drag.mode === "clip") {
       viewClipping.moveFar(dragClipDelta(dy, renderer.distance));
       clipChanged();
-    } else if (d.freeView) {
+    } else if (d.isFreeView()) {
       Object.assign(renderer, lookAround(renderer, -dx * 0.005, dy * 0.005));
     } else {
       const t = dragTurn(dx, dy);
@@ -394,16 +393,16 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     redraw();
   };
   const onUp = (e: MouseEvent) => {
-    if (d.faceHeld) { d.faceHeld = false; endFacing(true); return; }
-    if (d.areaPress) {
-      const { moved } = d.areaPress;
-      d.areaPress = null;
+    if (faceHeld) { faceHeld = false; endFacing(true); return; }
+    if (areaPress) {
+      const { moved } = areaPress;
+      areaPress = null;
       if (!moved) setArea(null);
-      else if (d.terrainArea) { clearSelection(); void showAreaPanel(); }
+      else if (d.terrainArea()) { clearSelection(); void showAreaPanel(); }
       return;
     }
-    if (d.groupDrag) {
-      d.groupDrag = false;
+    if (groupDrag) {
+      groupDrag = false;
       activeInst()?.pointerUp?.({ ground: groundAt(e), event: e, down: false });
       return;
     }
@@ -421,8 +420,8 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
   window.addEventListener("mousemove", onMove);
   window.addEventListener("mouseup", onUp);
   // Wherever the key comes up, and if it never does here: Alt+Tab takes it along.
-  const areaKeyUp = (e: KeyboardEvent) => { if (d.areaKey && keyCodeOf(e) === d.areaKeyCode) d.areaKey = false; };
-  const areaKeyLost = () => { d.areaKey = false; };
+  const areaKeyUp = (e: KeyboardEvent) => { if (areaKey && keyCodeOf(e) === areaKeyCode) areaKey = false; };
+  const areaKeyLost = () => { areaKey = false; };
   window.addEventListener("keyup", areaKeyUp);
   window.addEventListener("blur", areaKeyLost);
   canvas.addEventListener("wheel", (e) => {
@@ -454,7 +453,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
   let edgeRaf = 0, edgeLast = 0;
   const edgeStep = (now: number) => {
     edgeRaf = 0;
-    const free = edgeAt && !drag && !box && !objDrag && !d.areaPress && !d.groupDrag && !sess.glDead && !sess.disposed
+    const free = edgeAt && !drag && !box && !objDrag && !areaPress && !groupDrag && !sess.glDead && !sess.disposed
       && document.activeElement === canvas && document.hasFocus();
     const dir = free ? edgeScroll(edgeAt!.x, edgeAt!.y, canvas.clientWidth, canvas.clientHeight) : null;
     if (!dir) { edgeLast = 0; return; }

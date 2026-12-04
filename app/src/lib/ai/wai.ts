@@ -159,14 +159,17 @@ export function aiArgCount(data: TriggerData): ArgCount {
   };
 }
 
-function readParam(r: ByteReader, n: ArgCount): Param {
+const MAX_DEPTH = 128;
+
+function readParam(r: ByteReader, n: ArgCount, depth = 0): Param {
+  if (depth > MAX_DEPTH) throw new Error("AI condition nested too deep");
   const p: Param = { type: r.i32(), value: r.str() };
   if (r.u32()) {
     const kind = r.u32(), name = r.str(), hasParams = r.u32() !== 0;
-    const params = hasParams ? Array.from({ length: n(name) }, () => readParam(r, n)) : [];
+    const params = hasParams ? Array.from({ length: n(name) }, () => readParam(r, n, depth + 1)) : [];
     p.call = { kind, name, hasParams, params, trailer: r.u32() };
   }
-  if (r.u32()) p.index = readParam(r, n);
+  if (r.u32()) p.index = readParam(r, n, depth + 1);
   return p;
 }
 function writeParam(w: ByteWriter, p: Param) {

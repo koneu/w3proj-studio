@@ -265,3 +265,15 @@ test("AI functions are the ones marked for AI, plus the AI Editor's own", () => 
   assert.equal(n("GetUnitCount"), 1);
   assert.equal(n("GetTownCount"), 0);
 });
+
+test("deeply nested AI conditions are refused cleanly without overflowing the call stack", () => {
+  const ai = newWai();
+  let leaf: { type: number; value: string; index?: { type: number; value: string } } = { type: 3, value: "0" };
+  for (let i = 0; i < 140; i++) leaf = { type: 1, value: "udg_x", index: leaf };
+  ai.conditions = [{
+    index: 0,
+    name: "deep",
+    call: { name: "OperatorCompareInteger", hasParams: true, trailer: 0, params: [leaf, { type: 0, value: "OperatorEqual" }, { type: 3, value: "0" }] },
+  }];
+  assert.throws(() => parseWai(writeWai(ai), n), /nested too deep/i);
+});

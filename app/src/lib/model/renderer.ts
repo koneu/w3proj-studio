@@ -564,15 +564,13 @@ float edgeShade() {
   if (uEdgeMode < 0.5) return 0.0;
   return uEdgeMode < 1.5 ? borderAlpha(uEdge, (vWorldPos.xy - uEdgeRect.xy) / uEdgeRect.zw, uEdgeReach, uEdgeStretch) : vEdge;
 }
-vec3 edgeDec(vec3 s) { return mix(pow((s + 0.055) / 1.055, vec3(2.4)), s / 12.92, vec3(lessThanEqual(s, vec3(0.04045)))); }
-vec3 edgeEnc(vec3 l) { l = max(l, vec3(0.0)); return mix(1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, l * 12.92, vec3(lessThanEqual(l, vec3(0.0031308)))); }
-// The shade over a colour: SD's plain mix towards uEdgeColor; HD's in linear light, keeping dec(1 - s) of the colour's
-// light, as the ground under the border (terrain-viewer BORDER_HD_FS, area.ts hdBorderKeep).
+// The shade over a colour: SD's plain mix towards uEdgeColor; HD's in linear light, keeping srgbToLinear(1 - s) of
+// the colour's light, as the ground under the border (terrain-viewer BORDER_HD_FS, area.ts hdBorderKeep).
 vec3 edged(vec3 c, float s) {
   if (s <= 0.0) return c;
   if (uTone < 1.5) return mix(c, fogged(uEdgeColor), s);
   s = hdBorderKnee(s, uEdgeKnee);
-  return edgeEnc(mix(edgeDec(fogged(uEdgeColor)), edgeDec(c), edgeDec(vec3(1.0 - s)).r));
+  return linearToSrgb(mix(srgbToLinear(fogged(uEdgeColor)), srgbToLinear(c), srgbToLinear(vec3(1.0 - s)).r));
 }
 void main() {
   vec4 c = texture(uTex, vUV);
@@ -1839,6 +1837,9 @@ export class ModelRenderer {
    *  model whose effects are PopcornFX (not drawn), its classic copy's. Its textures come by
    *  setEffectTexture. */
   setEffectModel(m: Model) {
+    if (!this.gl.isContextLost()) {
+      for (const t of this.effectTextures) if (t) this.gl.deleteTexture(t);
+    }
     this.effectModel = m;
     this.effectTextures = m.textures.map(() => null);
     this.particles = new ParticleInstance(m);
@@ -1848,6 +1849,8 @@ export class ModelRenderer {
   setEffectTexture(i: number, img: DecodedImage) {
     if (this.freed) return;
     if (!this.effectModel) return;
+    const old = this.effectTextures[i];
+    if (old && !this.gl.isContextLost()) this.gl.deleteTexture(old);
     const { flags } = this.effectModel.textures[i];
     this.effectTextures[i] = createTexture(this.gl, img, { repeat: [(flags & 1) !== 0, (flags & 2) !== 0] });
   }
@@ -1873,6 +1876,7 @@ export class ModelRenderer {
   get hasParticles() { return this.particles !== null || this.popcorn !== null; }
 
   dispose() {
+    this.freed = true;
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
 

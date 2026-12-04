@@ -84,7 +84,7 @@ fn damaged(why: impl std::fmt::Display) -> Error {
 
 /// The names a file holds: `{"format": …, "open": [names…]}`, at least one, none twice. Anything else is an error.
 pub fn parse(bytes: &[u8]) -> Result<Vec<String>> {
-    let doc = objects::strict_json(bytes).map_err(|e| damaged(format!("it isn't JSON: {e}")))?;
+    let doc = crate::json::strict_json(bytes).map_err(|e| damaged(format!("it isn't JSON: {e}")))?;
     let o = doc.as_object().ok_or_else(|| damaged("it isn't a JSON object"))?;
     if let Some(k) = o.keys().find(|k| *k != "format" && *k != "open") {
         return Err(damaged(format!("it has an unknown key \"{k}\"")));

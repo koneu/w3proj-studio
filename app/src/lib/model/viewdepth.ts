@@ -159,8 +159,12 @@ export class ViewDepth {
     this.width = this.height = 0;
   }
 
-  dispose() {
-    this.free();
+  dispose(lost = false) {
+    if (lost || this.stale || this.gl.isContextLost()) {
+      this.fbo = this.texture = this.colorTex = null;
+      this.width = this.height = 0;
+      this.stale = false;
+    } else this.free();
     this.gl.canvas.removeEventListener?.("webglcontextlost", this.onLost);
   }
 }

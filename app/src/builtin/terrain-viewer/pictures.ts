@@ -30,12 +30,9 @@ const PICTURE_WAIT_MS = 120_000;
 /** What createPictures needs of the terrain editor besides the session: read when used (index.ts makes it of getters). */
 export interface PicturesHost {
   readonly artSettled: () => Promise<void>;
-  readonly labels: { x: number; y: number; el: HTMLElement; }[];
+  readonly labels: () => readonly { x: number; y: number; el: HTMLElement; }[];
   readonly closedLabels: { x: number; y: number; el: HTMLSpanElement; }[];
-  readonly subterrainLabels: { x: number; y: number; el: HTMLElement; }[];
-  minimapPanelSoon: (_ms?: number) => void;
-  minimapOutline: () => void;
-  minimapSetting: () => void;
+  readonly subterrainLabels: () => readonly { x: number; y: number; el: HTMLElement; }[];
   readonly factsOf: (entries: Placed[]) => Promise<{ entry: Placed; facts: TypeFacts; }[]>;
   readonly handle: TerrainEditorHandle;
   readonly viewSyncs: (() => void)[];
@@ -96,7 +93,6 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     if (minimapDue && minimapPanel.shown && !sess.disposed) await runMinimapRefresh();
     await minimapRunning;
   };
-  d.minimapPanelSoon = refreshMinimapPanelSoon;
   /** The view's outline on the panel, after the camera moved (each frame drawn). */
   const showMinimapOutline = () => {
     if (!minimapPanel.shown || !canvas.clientWidth) return;
@@ -104,7 +100,6 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     const ground = viewOutline((x, y) => renderer.ray(x, y), canvas.clientWidth, canvas.clientHeight, renderer.target[2], renderer.distance * 20);
     minimapPanel.setOutline(ground.map(([x, y]) => frame.toPixel(x, y)));
   };
-  d.minimapOutline = showMinimapOutline;
   const minimapShown = () => w3.settings.get<boolean>("terrain.minimap.panel", true) === true;
   const applyMinimapSetting = () => {
     const on = minimapShown();
@@ -113,7 +108,6 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     viewSyncs.forEach((f) => f());
     if (on) refreshMinimapPanelSoon(0);
   };
-  d.minimapSetting = applyMinimapSetting;
   applyMinimapSetting();
   /** What Export Minimap and the minimap panel draw, as the editor has it now (unsaved edits included). */
   const exportSource = async (): Promise<ExportSource> => {
@@ -202,7 +196,7 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
       g.textBaseline = "middle";
       g.shadowColor = "#000";
       g.shadowBlur = 3;
-      for (const { el, x, y } of [...d.labels, ...closedLabels, ...d.subterrainLabels]) {
+      for (const { el, x, y } of [...d.labels(), ...closedLabels, ...d.subterrainLabels()]) {
         const at = renderer.project([x, y, renderer.groundHeight(x, y)]);
         if (!at || !el.textContent) continue;
         g.fillStyle = el.style.color || getComputedStyle(el).color || "#fff";
@@ -217,5 +211,8 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
   };
   /** The editor closed: the panel's picture still due, or being made, isn't drawn any more. */
   const disposeMinimap = () => { clearTimeout(minimapTimer); minimapSeq++; };
-  return { minimapPanel, minimapShown, settleMinimapPanel, takeScreenshot, exportSource, disposeMinimap };
+  return {
+    minimapPanel, minimapShown, settleMinimapPanel, takeScreenshot, exportSource, disposeMinimap,
+    minimapPanelSoon: refreshMinimapPanelSoon, minimapOutline: showMinimapOutline, minimapSetting: applyMinimapSetting,
+  };
 }

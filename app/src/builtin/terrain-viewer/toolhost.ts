@@ -91,6 +91,18 @@ export interface WholeMapGround {
 type Point = { x: number; y: number; object?: unknown };
 type PickObjects = { file: "units" | "doodads"; accept(entry: unknown): boolean; radius?: number };
 
+/** Per-editor commands, queries and drop source exposed by one open terrain editor on `doc.path`. */
+export interface RegisteredTerrainEditor {
+  look: (x: number, y: number, ref?: PlacedRef) => void;
+  resetVariations: () => boolean;
+  wholeMapGround: WholeMapGround;
+  settleView: () => Promise<void>;
+  viewCommands: ViewCommands;
+  heightCommands: HeightCommands;
+  replaceTypes: ReplaceTypes;
+  dropSource?: DropsSource;
+}
+
 export class TerrainToolRegistry implements TerrainService {
   private groups: TerrainToolGroup[] = [];
   private listeners = new Set<() => void>();
@@ -122,24 +134,23 @@ export class TerrainToolRegistry implements TerrainService {
     }
   }
 
-  /** Set by the open terrain editor: moves its camera to a point. */
-  readonly look = new Map<string, (x: number, y: number, ref?: PlacedRef) => void>();
-  /** Set by each open terrain editor, by its file: Reset Texture Variations, as one undo step; false when nothing changed. */
-  readonly resetVariations = new Map<string, () => boolean>();
-  /** Set by each open terrain editor, by its file: Reset Height Field and Adjust Cliff Levels. */
-  readonly wholeMapGround = new Map<string, WholeMapGround>();
-  /** Set by each open terrain editor, by its file: resolves once its view is at rest (w3.terrain.settleViews). */
-  readonly settleView = new Map<string, () => Promise<void>>();
-  /** Set by each open terrain editor, by its file: the View commands (command palette) on that editor. */
-  readonly viewCommands = new Map<string, ViewCommands>();
-  /** Set by each open terrain editor, by its file: Set Uniform Doodad Heights and Reset Selected Doodad Heights. */
-  readonly heightCommands = new Map<string, HeightCommands>();
-  /** Set by each open terrain editor, by its file: Replace Cliff Type, Tiles, Doodads and Units. */
-  readonly replaceTypes = new Map<string, ReplaceTypes>();
+  /** Open terrain editors registered by their document path. */
+  readonly editors = new Map<string, RegisteredTerrainEditor>();
+
+  registerEditor(path: string, entry: RegisteredTerrainEditor): { dispose(): void } {
+    const prev = this.editors.get(path);
+    this.editors.set(path, entry);
+    if (entry.dropSource || prev?.dropSource) this.dropSourcesChanged.fire();
+    return {
+      dispose: () => {
+        if (this.editors.get(path) !== entry) return;
+        this.editors.delete(path);
+        if (entry.dropSource) this.dropSourcesChanged.fire();
+      },
+    };
+  }
   /** A point to show once the terrain editor has opened. */
   pendingLook: [number, number, PlacedRef?] | null = null;
-  /** Set by each open terrain editor that can be edited, by its file: its placed objects' drops, for the Item Drops tab. */
-  readonly dropSources = new Map<string, DropsSource>();
   /** A drops source came or went (an editor opened, closed or reopened). */
   readonly dropSourcesChanged = new Listeners<void>();
   /** What the Item Drops tab is asked to edit (the Selection panel's Edit drops…): the objects, in the editor of `path`. */

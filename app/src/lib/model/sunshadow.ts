@@ -296,8 +296,11 @@ export class SunShadowMap {
     this.fbo = this.texture = null;
   }
 
-  dispose() {
-    this.free();
+  dispose(lost = false) {
+    if (lost || this.stale || this.gl.isContextLost()) {
+      this.fbo = this.texture = null;
+      this.stale = false;
+    } else this.free();
     this.gl.canvas.removeEventListener?.("webglcontextlost", this.onLost);
   }
 }

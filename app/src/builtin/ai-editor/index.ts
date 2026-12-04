@@ -382,6 +382,9 @@ class AiView {
       void this.objects.name(id).then((name) => {
         this.names.set(id, name ?? id);
         if ([...this.pending].every((p) => this.names.has(p))) this.render();
+      }).catch(() => {
+        this.names.set(id, id);
+        if ([...this.pending].every((p) => this.names.has(p))) this.render();
       });
     }
     return id;
@@ -421,10 +424,23 @@ class AiView {
       },
     }));
   }
-  private text(value: string, set: (v: string) => void, cls = "ai-text") {
+  private text(value: string, set: (v: string) => void, cls = "ai-text", validate?: (v: string) => string | null) {
     return this.watchTyping(h(`input.${cls}`, {
       type: "text", value, readOnly: !this.editable,
-      onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v !== value) this.change(() => set(v)); },
+      onchange: (e: Event) => {
+        const input = e.target as HTMLInputElement;
+        const v = input.value;
+        if (v === value) return;
+        const refused = validate?.(v);
+        if (refused) {
+          void this.w3.window.showError(refused);
+          input.value = value;
+          this.typing = false;
+          this.showDirty();
+          return;
+        }
+        this.change(() => set(v));
+      },
     }));
   }
   private select<T extends number | string>(value: T, options: [T, string][], set: (v: T) => void, cls?: string) {
@@ -615,10 +631,8 @@ class AiView {
           this.change(() => { removeCondition(ai, c.index); this.cond = -1; });
         }, !c]),
       c ? h("div.ai-detail", {},
-        this.field("Name", this.text(c.name, (v) => {
-          if (ai.conditions.some((x) => x !== c && x.name.toLowerCase() === v.toLowerCase())) { void this.w3.window.showError("This condition name is already in use."); return; }
-          c.name = v;
-        })),
+        this.field("Name", this.text(c.name, (v) => { c.name = v; }, "ai-text",
+          (v) => ai.conditions.some((x) => x !== c && x.name.toLowerCase() === v.toLowerCase()) ? "This condition name is already in use." : null)),
         c.call ? this.callEditor(c.call, (call) => { c.call = call; }) : null,
         conditionUses(ai, c.index) ? h("p.muted", {}, `Used by ${conditionUses(ai, c.index)} priorities or attack units. Deleting it removes the condition from them.`) : null)
         : null);

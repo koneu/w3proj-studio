@@ -9,6 +9,7 @@ pub mod derived;
 pub mod folder_codec;
 pub mod format;
 pub mod header;
+pub(crate) mod json;
 pub mod lossless;
 mod manifest_text;
 pub mod names;

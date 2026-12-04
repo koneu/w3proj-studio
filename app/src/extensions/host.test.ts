@@ -42,6 +42,20 @@ test("extensions that depend on each other (a loop) end with an error, not a han
   assert.ok(plain.ext("c").active && plain.ext("d").active);
 });
 
+test("an extension dependency loop behind an async dependency ends with an error, not a deadlock", async () => {
+  const { host, ext } = hostWith(
+    [{ id: "a", extensionDependencies: ["ok", "b"] }, { id: "ok" }, { id: "b", extensionDependencies: ["a"] }],
+    { ok: { async activate() { await new Promise((r) => setTimeout(r, 10)); } } },
+  );
+  const done = host.activate(ext("a")).then(() => "ended");
+  const hung = new Promise((r) => setTimeout(() => r("hung"), 2000).unref());
+  assert.equal(await Promise.race([done, hung]), "ended");
+  assert.equal(ext("a").active, false);
+  assert.equal(ext("ok").active, true);
+  assert.match(ext("a").error ?? "", /requires b/);
+  assert.match(ext("b").error ?? "", /dependency cycle/);
+});
+
 test("control: an extension that activates keeps what it registered", async () => {
   const { host, registered, ext } = hostWith([{ id: "fine" }], { fine: { activate(w3) { w3.commands.register("fine.cmd", () => {}); } } });
   await host.activate(ext("fine"));

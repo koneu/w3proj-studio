@@ -438,6 +438,27 @@ export class TerrainRenderer {
     this.distance = Math.max(w, h) * 0.9;
   }
 
+  private uniformLookup = new WeakMap<WebGLProgram, (name: string) => WebGLUniformLocation | null>();
+
+  /** Resolves uniform locations once per WebGLProgram; a new program after context restore gets a fresh entry. */
+  private uniforms(prog: WebGLProgram): (name: string) => WebGLUniformLocation | null {
+    const lookup = (this.uniformLookup ??= new WeakMap());
+    let get = lookup.get(prog);
+    if (!get) {
+      const cache = new Map<string, WebGLUniformLocation | null>();
+      get = (name: string) => {
+        let loc = cache.get(name);
+        if (loc === undefined) {
+          loc = this.gl.getUniformLocation(prog, name);
+          cache.set(name, loc);
+        }
+        return loc;
+      };
+      lookup.set(prog, get);
+    }
+    return get;
+  }
+
   /** What every frame needs on the GPU: the programs, the small textures, and the ground, water, height map and
    *  border made from the terrain (with the cliffs' tiles and the playable map as set). */
   private makeGpu() {
@@ -494,8 +515,11 @@ export class TerrainRenderer {
     this.particleStates = new WeakMap();
     this.popcornStates = new WeakMap();
     this.lastParticleTime = -1;
+    this.sunMap?.dispose(true);
     this.sunMap = null;
+    this.waterDepth?.dispose(true);
     this.waterDepth = null;
+    this.waterMirror?.dispose(true);
     this.waterMirror = null;
     this.sceneCopy = this.keepCopy = this.overCopy = null;
     this.linearShapesProg = this.emptyVao = null;
@@ -811,13 +835,14 @@ export class TerrainRenderer {
   private drawUnitShadows(wet: boolean, viewProj: Float32Array, fog: Fog | null, noSun: WebGLTexture) {
     const gl = this.gl, list = this.unitShadows.filter((s) => s.wet === wet);
     if (!list.length) return;
+    const splatU = this.uniforms(this.splatProg);
     gl.useProgram(this.splatProg);
-    setSunShadow(gl, (name) => gl.getUniformLocation(this.splatProg, name), null, noSun);
-    setFog(gl, (name) => gl.getUniformLocation(this.splatProg, name), fog);
-    gl.uniformMatrix4fv(gl.getUniformLocation(this.splatProg, "uViewProj"), false, viewProj);
-    gl.uniform1i(gl.getUniformLocation(this.splatProg, "uTex"), 0);
-    setTone(gl, (name) => gl.getUniformLocation(this.splatProg, name), this.tone);
-    gl.uniform4f(gl.getUniformLocation(this.splatProg, "uColor"), 0, 0, 0, this.shadowLook.unit);
+    setSunShadow(gl, splatU, null, noSun);
+    setFog(gl, splatU, fog);
+    gl.uniformMatrix4fv(splatU("uViewProj"), false, viewProj);
+    gl.uniform1i(splatU("uTex"), 0);
+    setTone(gl, splatU, this.tone);
+    gl.uniform4f(splatU("uColor"), 0, 0, 0, this.shadowLook.unit);
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
@@ -1615,6 +1640,7 @@ export class TerrainRenderer {
 
   private drawFrame() {
     const gl = this.gl;
+    if (gl.isContextLost()) return;
     // The border's shade follows the graphics mode (set after the renderer was made).
     if (this.border && this.borderSpread !== BORDER_SPREAD[this.tone === 2 ? "hd" : "sd"]) this.refreshBorder();
     const [w, h] = fitCanvas(this.canvas, devicePixelRatio);
@@ -1742,41 +1768,42 @@ export class TerrainRenderer {
 
     // Ground: lowest texture first, the others blend over it.
     gl.useProgram(this.groundProg);
-    setFog(gl, (name) => gl.getUniformLocation(this.groundProg, name), fog);
-    gl.uniformMatrix4fv(gl.getUniformLocation(this.groundProg, "uViewProj"), false, viewProj);
+    const groundU = this.uniforms(this.groundProg);
+    setFog(gl, groundU, fog);
+    gl.uniformMatrix4fv(groundU("uViewProj"), false, viewProj);
     const groundSun = terrainLight ?? GROUND_DEFAULT;
-    setSunShadow(gl, (name) => gl.getUniformLocation(this.groundProg, name), sun, noSun);
-    setTone(gl, (name) => gl.getUniformLocation(this.groundProg, name), this.tone, groundSun);
-    setGroundLight(gl, (name) => gl.getUniformLocation(this.groundProg, name), this.tone, groundSun);
-    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uLightDir"), groundSun.dir);
-    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uDiffuse"), groundSun.diffuse);
-    gl.uniform3fv(gl.getUniformLocation(this.groundProg, "uAmbient"), groundSun.ambient);
-    gl.uniform1i(gl.getUniformLocation(this.groundProg, "uTex"), 0);
+    setSunShadow(gl, groundU, sun, noSun);
+    setTone(gl, groundU, this.tone, groundSun);
+    setGroundLight(gl, groundU, this.tone, groundSun);
+    gl.uniform3fv(groundU("uLightDir"), groundSun.dir);
+    gl.uniform3fv(groundU("uDiffuse"), groundSun.diffuse);
+    gl.uniform3fv(groundU("uAmbient"), groundSun.ambient);
+    gl.uniform1i(groundU("uTex"), 0);
     const shadowMap = this.showShadows ? this.shadowMap : null;
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, shadowMap ?? this.noShadow);
-    gl.uniform1i(gl.getUniformLocation(this.groundProg, "uShadow"), 1);
+    gl.uniform1i(groundU("uShadow"), 1);
     const under = this.groundShadow(standIns);
-    gl.uniform4f(gl.getUniformLocation(this.groundProg, "uShadowRect"), ...under.rect);
-    gl.uniform2f(gl.getUniformLocation(this.groundProg, "uStampShift"), ...under.shift);
-    gl.uniform2f(gl.getUniformLocation(this.groundProg, "uShadowDark"), ...under.dark);
+    gl.uniform4f(groundU("uShadowRect"), ...under.rect);
+    gl.uniform2f(groundU("uStampShift"), ...under.shift);
+    gl.uniform2f(groundU("uShadowDark"), ...under.dark);
     // SD's border shade goes with the ground (GROUND_FS); HD's over the picture after it (drawHdBorder).
     const borderInGround = this.borderInGround(textured);
-    gl.uniform1f(gl.getUniformLocation(this.groundProg, "uBorderOn"), borderInGround ? 1 : 0);
+    gl.uniform1f(groundU("uBorderOn"), borderInGround ? 1 : 0);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, borderInGround && this.border ? this.border.tex : this.noShadow);
-    gl.uniform1i(gl.getUniformLocation(this.groundProg, "uBorder"), 2);
+    gl.uniform1i(groundU("uBorder"), 2);
     if (borderInGround) {
       const rect = this.borderRect(), reach = borderReach(this.terrain, this.borderSpread), stretch = borderStretch(this.terrain, this.borderSpread);
-      gl.uniform4f(gl.getUniformLocation(this.groundProg, "uBorderRect"), rect[0], rect[1], rect[2], rect[3]);
-      gl.uniform2f(gl.getUniformLocation(this.groundProg, "uBorderReach"), reach[0], reach[1]);
-      gl.uniform4f(gl.getUniformLocation(this.groundProg, "uBorderStretch"), stretch[0], stretch[1], stretch[2], stretch[3]);
+      gl.uniform4f(groundU("uBorderRect"), rect[0], rect[1], rect[2], rect[3]);
+      gl.uniform2f(groundU("uBorderReach"), reach[0], reach[1]);
+      gl.uniform4f(groundU("uBorderStretch"), stretch[0], stretch[1], stretch[2], stretch[3]);
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     // By texture, then by chunk (uploadMeshes): a texture is bound once.
-    const extended = gl.getUniformLocation(this.groundProg, "uExtended");
+    const extended = groundU("uExtended");
     let bound = -1;
     for (const r of textured ? this.ranges : []) {
       if (r.texture !== bound) {
@@ -1799,15 +1826,16 @@ export class TerrainRenderer {
     for (const layer of onGround ? [this.viewLayer?.linear ? null : this.viewLayer, this.overlay] : []) {
       if (!layer || !this.overlayProg) continue;
       const t = this.terrain;
+      const overlayU = this.uniforms(this.overlayProg);
       gl.useProgram(this.overlayProg);
       // What a tool shows has to stay readable: no fog.
-      setFog(gl, (name) => gl.getUniformLocation(this.overlayProg as WebGLProgram, name), null);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.overlayProg, "uViewProj"), false, viewProj);
+      setFog(gl, overlayU, null);
+      gl.uniformMatrix4fv(overlayU("uViewProj"), false, viewProj);
       // The layers' texels sit on the pathing cells.
-      gl.uniform4f(gl.getUniformLocation(this.overlayProg, "uRect"), t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128);
+      gl.uniform4f(overlayU("uRect"), t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, layer.tex);
-      gl.uniform1i(gl.getUniformLocation(this.overlayProg, "uTex"), 0);
+      gl.uniform1i(overlayU("uTex"), 0);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
@@ -1823,24 +1851,26 @@ export class TerrainRenderer {
 
     // Building ground marks, on the ground under the objects.
     if (this.splats.length && !this.hiddenGroups.has("units") && textured) {
+      const splatU = this.uniforms(this.splatProg);
       gl.useProgram(this.splatProg);
-      setFog(gl, (name) => gl.getUniformLocation(this.splatProg, name), fog);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.splatProg, "uViewProj"), false, viewProj);
-      gl.uniform1i(gl.getUniformLocation(this.splatProg, "uTex"), 0);
-      setTone(gl, (name) => gl.getUniformLocation(this.splatProg, name), this.tone);
-      setSunShadow(gl, (name) => gl.getUniformLocation(this.splatProg, name), sun, noSun);
+      setFog(gl, splatU, fog);
+      gl.uniformMatrix4fv(splatU("uViewProj"), false, viewProj);
+      gl.uniform1i(splatU("uTex"), 0);
+      setTone(gl, splatU, this.tone);
+      setSunShadow(gl, splatU, sun, noSun);
       const lit = this.flatLight(terrainLight), shade = this.flatLight(terrainLight, 0);
-      gl.uniform3f(gl.getUniformLocation(this.splatProg, "uLight"), lit[0], lit[1], lit[2]);
-      gl.uniform3f(gl.getUniformLocation(this.splatProg, "uShadeLight"), shade[0], shade[1], shade[2]);
+      gl.uniform3f(splatU("uLight"), lit[0], lit[1], lit[2]);
+      gl.uniform3f(splatU("uShadeLight"), shade[0], shade[1], shade[2]);
       gl.activeTexture(gl.TEXTURE0);
       gl.enable(gl.BLEND);
       gl.depthMask(false);
       gl.disable(gl.CULL_FACE);
+      const splatColorLoc = splatU("uColor");
       for (const s of this.splats) {
         const tex = this.splatTextures.get(s.texture.toLowerCase());
         if (!tex) continue;
         gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.uniform4fv(gl.getUniformLocation(this.splatProg, "uColor"), s.color);
+        gl.uniform4fv(splatColorLoc, s.color);
         gl.blendFunc(gl.SRC_ALPHA, s.blend === 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
         gl.bindVertexArray(s.vao);
         gl.drawArrays(gl.TRIANGLES, 0, s.count);
@@ -1888,9 +1918,10 @@ export class TerrainRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
+    const colorU = this.uniforms(this.colorProg);
     gl.useProgram(this.colorProg);
-    gl.uniformMatrix4fv(gl.getUniformLocation(this.colorProg, "uViewProj"), false, viewProj);
-    gl.uniform1f(gl.getUniformLocation(this.colorProg, "uPointSize"), 5000);
+    gl.uniformMatrix4fv(colorU("uViewProj"), false, viewProj);
+    gl.uniform1f(colorU("uPointSize"), 5000);
     if (this.groundLook === "wireframe") {
       this.terrainWire ??= this.buildTerrainWire();
       gl.bindVertexArray(this.terrainWire.vao);
@@ -1911,7 +1942,7 @@ export class TerrainRenderer {
       // picture's curve (drawLinearShapes), else over the finished picture.
       const light = shapeLight(this.tone, this.unitLight);
       gl.useProgram(this.shapeProg);
-      const where = (name: string) => gl.getUniformLocation(this.shapeProg, name);
+      const where = this.uniforms(this.shapeProg);
       gl.uniformMatrix4fv(where("uViewProj"), false, viewProj);
       setTone(gl, where, this.tone, light);
       setFog(gl, where, fog);
@@ -1936,71 +1967,72 @@ export class TerrainRenderer {
       const look = this.waterLook, frame = this.waterFrame(), groundShadow = this.groundShadow(standIns);
       this.waterFrameShown = frame;
       this.waterWaveShown = performance.now();
+      const waterU = this.uniforms(this.waterProg);
       gl.useProgram(this.waterProg);
-      setSunShadow(gl, (name) => gl.getUniformLocation(this.waterProg, name), sun, noSun);
-      setFog(gl, (name) => gl.getUniformLocation(this.waterProg, name), fog);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.waterProg, "uViewProj"), false, viewProj);
-      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uTex"), 0);
+      setSunShadow(gl, waterU, sun, noSun);
+      setFog(gl, waterU, fog);
+      gl.uniformMatrix4fv(waterU("uViewProj"), false, viewProj);
+      gl.uniform1i(waterU("uTex"), 0);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, groundShadow.texture);
-      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uShadow"), 1);
-      gl.uniform4f(gl.getUniformLocation(this.waterProg, "uShadowRect"), ...groundShadow.rect);
-      gl.uniform2f(gl.getUniformLocation(this.waterProg, "uStampShift"), ...groundShadow.shift);
-      gl.uniform2f(gl.getUniformLocation(this.waterProg, "uShadowDark"), ...groundShadow.dark);
+      gl.uniform1i(waterU("uShadow"), 1);
+      gl.uniform4f(waterU("uShadowRect"), ...groundShadow.rect);
+      gl.uniform2f(waterU("uStampShift"), ...groundShadow.shift);
+      gl.uniform2f(waterU("uShadowDark"), ...groundShadow.dark);
       gl.activeTexture(gl.TEXTURE0);
       const ramp = waterRamp(look, this.waterTint);
       for (const [name, v] of [["uShallowMin", ramp.shallowMin], ["uShallowMax", ramp.shallowMax], ["uDeepMin", ramp.deepMin], ["uDeepMax", ramp.deepMax]] as const) {
-        gl.uniform4fv(gl.getUniformLocation(this.waterProg, name), v);
+        gl.uniform4fv(waterU(name), v);
       }
-      setTone(gl, (name) => gl.getUniformLocation(this.waterProg, name), this.tone);
-      gl.uniform3fv(gl.getUniformLocation(this.waterProg, "uHdWater"), hdWaterColor(this.terrain.tileset, this.waterTint));
-      gl.uniform3fv(gl.getUniformLocation(this.waterProg, "uHdShallow"), hdWaterShallow(this.terrain.tileset, this.waterTint));
+      setTone(gl, waterU, this.tone);
+      gl.uniform3fv(waterU("uHdWater"), hdWaterColor(this.terrain.tileset, this.waterTint));
+      gl.uniform3fv(waterU("uHdShallow"), hdWaterShallow(this.terrain.tileset, this.waterTint));
       const [reflect, dim] = hdReflectScale(this.hdWater);
-      gl.uniform2f(gl.getUniformLocation(this.waterProg, "uReflect"), reflect * hdTintReflect(this.waterTint), dim);
+      gl.uniform2f(waterU("uReflect"), reflect * hdTintReflect(this.waterTint), dim);
       const flatSky = hdSkyFlat(this.terrain.tileset);
-      gl.uniform4fv(gl.getUniformLocation(this.waterProg, "uSkyFlat"), flatSky ? [...flatSky.sky, flatSky.waves] : [0, 0, 0, 0]);
-      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uDepthExtra"), hdDepthExtra(this.terrain.tileset));
+      gl.uniform4fv(waterU("uSkyFlat"), flatSky ? [...flatSky.sky, flatSky.waves] : [0, 0, 0, 0]);
+      gl.uniform1f(waterU("uDepthExtra"), hdDepthExtra(this.terrain.tileset));
       // The waves' normal map, drifted to where it is now (a texture is always bound to the sampler).
       const wave = this.waterWave;
       gl.activeTexture(gl.TEXTURE0 + WATER_WAVE_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, wave?.tex ?? this.waterWhite);
-      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uWave"), WATER_WAVE_UNIT);
-      gl.uniform2fv(gl.getUniformLocation(this.waterProg, "uWaveSize"), HD_WAVES.map((l) => l.size));
-      gl.uniform4fv(gl.getUniformLocation(this.waterProg, "uWaveShift"), hdWaveShift(performance.now() / 1000));
-      gl.uniform2fv(gl.getUniformLocation(this.waterProg, "uWaveMean"), wave?.mean ?? [0, 0]);
-      gl.uniform3fv(gl.getUniformLocation(this.waterProg, "uWaveLight"), wave ? hdWaveLight(this.hdWater) : [0, 0, 0]);
+      gl.uniform1i(waterU("uWave"), WATER_WAVE_UNIT);
+      gl.uniform2fv(waterU("uWaveSize"), HD_WAVES.map((l) => l.size));
+      gl.uniform4fv(waterU("uWaveShift"), hdWaveShift(performance.now() / 1000));
+      gl.uniform2fv(waterU("uWaveMean"), wave?.mean ?? [0, 0]);
+      gl.uniform3fv(waterU("uWaveLight"), wave ? hdWaveLight(this.hdWater) : [0, 0, 0]);
       gl.activeTexture(gl.TEXTURE0 + WATER_CUBE_UNIT);
       gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.waterCube ?? this.waterCubeBlank);
-      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uSkyCube"), WATER_CUBE_UNIT);
-      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uCubeOn"), this.waterCube ? 1 : 0);
+      gl.uniform1i(waterU("uSkyCube"), WATER_CUBE_UNIT);
+      gl.uniform1f(waterU("uCubeOn"), this.waterCube ? 1 : 0);
       // HD water blends over the picture so far itself, in linear light (hdwater.ts): a copy of it before the water.
       const hd = this.tone === 2;
       gl.activeTexture(gl.TEXTURE0 + WATER_BED_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, hd ? this.copyScene() : this.waterWhite);
-      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uBed"), WATER_BED_UNIT);
+      gl.uniform1i(waterU("uBed"), WATER_BED_UNIT);
       // The border's black water goes with the border's shade (the Boundary switch, and the textured ground it lies on).
-      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uEdgeDark"), this.showBorder && textured ? 1 : 0);
-      gl.uniform4fv(gl.getUniformLocation(this.waterProg, "uPlayRect"), this.playRect);
-      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uLight"), look.lit ? waterLight(this.unitLight ?? this.terrainLight) : 1);
+      gl.uniform1f(waterU("uEdgeDark"), this.showBorder && textured ? 1 : 0);
+      gl.uniform4fv(waterU("uPlayRect"), this.playRect);
+      gl.uniform1f(waterU("uLight"), look.lit ? waterLight(this.unitLight ?? this.terrainLight) : 1);
       // The models' depth picture (a texture of its own is always bound to the sampler, as for the shadow map).
       const eye = this.eye(), forward = norm([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
       gl.activeTexture(gl.TEXTURE0 + WATER_DEPTH_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, seen ?? this.waterWhite);
-      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uScene"), WATER_DEPTH_UNIT);
-      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uSceneOn"), seen ? 1 : 0);
-      gl.uniform2f(gl.getUniformLocation(this.waterProg, "uViewSize"), w, h);
-      gl.uniform3f(gl.getUniformLocation(this.waterProg, "uEye"), eye[0], eye[1], eye[2]);
-      gl.uniform3f(gl.getUniformLocation(this.waterProg, "uForward"), forward[0], forward[1], forward[2]);
-      gl.uniform2f(gl.getUniformLocation(this.waterProg, "uNearFar"), near, far);
+      gl.uniform1i(waterU("uScene"), WATER_DEPTH_UNIT);
+      gl.uniform1f(waterU("uSceneOn"), seen ? 1 : 0);
+      gl.uniform2f(waterU("uViewSize"), w, h);
+      gl.uniform3f(waterU("uEye"), eye[0], eye[1], eye[2]);
+      gl.uniform3f(waterU("uForward"), forward[0], forward[1], forward[2]);
+      gl.uniform2f(waterU("uNearFar"), near, far);
       // The mirror of the models standing in the water (drawWaterMirror; textures of their own bound when there's none).
       gl.activeTexture(gl.TEXTURE0 + WATER_MIRROR_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, mirror?.color ?? this.waterWhite);
-      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uMirror"), WATER_MIRROR_UNIT);
+      gl.uniform1i(waterU("uMirror"), WATER_MIRROR_UNIT);
       gl.activeTexture(gl.TEXTURE0 + WATER_MIRROR_DEPTH_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, mirror?.depth ?? this.waterWhite);
-      gl.uniform1i(gl.getUniformLocation(this.waterProg, "uMirrorDepth"), WATER_MIRROR_DEPTH_UNIT);
-      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uMirrorOn"), mirror ? 1 : 0);
-      gl.uniform1f(gl.getUniformLocation(this.waterProg, "uMirrorK"), mirrorK);
+      gl.uniform1i(waterU("uMirrorDepth"), WATER_MIRROR_DEPTH_UNIT);
+      gl.uniform1f(waterU("uMirrorOn"), mirror ? 1 : 0);
+      gl.uniform1f(waterU("uMirrorK"), mirrorK);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, look.frames[frame] ?? look.frames.find((f) => f) ?? this.waterWhite);
       if (hd) gl.disable(gl.BLEND);
@@ -2035,13 +2067,14 @@ export class TerrainRenderer {
     // The View layers' part over the border, over the water too (setViewLayer's `top`).
     if (onGround && this.viewLayer?.top && this.overlayProg) {
       const layer = this.viewLayer, t = this.terrain, prog = this.overlayProg;
+      const u = this.uniforms(prog);
       gl.useProgram(prog);
-      setFog(gl, (name) => gl.getUniformLocation(prog, name), null);
-      gl.uniformMatrix4fv(gl.getUniformLocation(prog, "uViewProj"), false, viewProj);
-      gl.uniform4f(gl.getUniformLocation(prog, "uRect"), t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128);
+      setFog(gl, u, null);
+      gl.uniformMatrix4fv(u("uViewProj"), false, viewProj);
+      gl.uniform4f(u("uRect"), t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, layer.top!);
-      gl.uniform1i(gl.getUniformLocation(prog, "uTex"), 0);
+      gl.uniform1i(u("uTex"), 0);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
@@ -2098,11 +2131,12 @@ export class TerrainRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.crispBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.DYNAMIC_DRAW);
     const ident = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-    gl.uniformMatrix4fv(gl.getUniformLocation(this.colorProg, "uViewProj"), false, ident);
-    gl.uniform1f(gl.getUniformLocation(this.colorProg, "uPointSize"), 1);
+    const colorU = this.uniforms(this.colorProg);
+    gl.uniformMatrix4fv(colorU("uViewProj"), false, ident);
+    gl.uniform1f(colorU("uPointSize"), 1);
     gl.drawArrays(gl.POINTS, 0, out.length / 7);
-    gl.uniformMatrix4fv(gl.getUniformLocation(this.colorProg, "uViewProj"), false, viewProj);
-    gl.uniform1f(gl.getUniformLocation(this.colorProg, "uPointSize"), 5000);
+    gl.uniformMatrix4fv(colorU("uViewProj"), false, viewProj);
+    gl.uniform1f(colorU("uPointSize"), 5000);
   }
 
   /** Whether a batch casts into the sun's shadow map: one that's drawn and castsSunShadow. */
@@ -2225,17 +2259,19 @@ export class TerrainRenderer {
   /** Grid lines over the ground; the larger the cell, the stronger the line. */
   private drawGrid(viewProj: Mat4) {
     const gl = this.gl, t = this.terrain;
+    if (gl.isContextLost()) return;
     this.gridProg ??= compile(gl, GRID_VS, GRID_FS);
     this.gridMesh ??= this.overlayMesh(this.gridProg);
+    const gridU = this.uniforms(this.gridProg);
     gl.useProgram(this.gridProg);
-    setFog(gl, (name) => gl.getUniformLocation(this.gridProg as WebGLProgram, name), null);
-    gl.uniformMatrix4fv(gl.getUniformLocation(this.gridProg, "uViewProj"), false, viewProj);
-    gl.uniform2f(gl.getUniformLocation(this.gridProg, "uOrigin"), t.offsetX, t.offsetY);
+    setFog(gl, gridU, null);
+    gl.uniformMatrix4fv(gridU("uViewProj"), false, viewProj);
+    gl.uniform2f(gridU("uOrigin"), t.offsetX, t.offsetY);
     // As the World Editor's: the medium grid keeps the large one's yellow lines, the small one both (gridLines).
     const lines = gridLines(this.gridStep);
-    gl.uniform1i(gl.getUniformLocation(this.gridProg, "uLevels"), lines.length);
-    gl.uniform1fv(gl.getUniformLocation(this.gridProg, "uSteps"), new Float32Array([0, 1, 2].map((i) => lines[i]?.step ?? 1)));
-    gl.uniform4fv(gl.getUniformLocation(this.gridProg, "uColors"), new Float32Array([0, 1, 2].flatMap((i) => lines[i]?.rgba ?? [0, 0, 0, 0])));
+    gl.uniform1i(gridU("uLevels"), lines.length);
+    gl.uniform1fv(gridU("uSteps"), new Float32Array([0, 1, 2].map((i) => lines[i]?.step ?? 1)));
+    gl.uniform4fv(gridU("uColors"), new Float32Array([0, 1, 2].flatMap((i) => lines[i]?.rgba ?? [0, 0, 0, 0])));
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -2334,13 +2370,14 @@ export class TerrainRenderer {
       this.overCopy = this.copyPicture(this.overCopy);
       gl.disable(gl.BLEND);
       gl.disable(gl.DEPTH_TEST);
+      const u = this.uniforms(prog);
       gl.useProgram(prog);
-      gl.uniform1i(gl.getUniformLocation(prog, "uScene"), 0);
-      gl.uniform1i(gl.getUniformLocation(prog, "uKeep"), 1);
-      gl.uniform1i(gl.getUniformLocation(prog, "uLight"), 2);
-      gl.uniform3fv(gl.getUniformLocation(prog, "uBase"), tint);
+      gl.uniform1i(u("uScene"), 0);
+      gl.uniform1i(u("uKeep"), 1);
+      gl.uniform1i(u("uLight"), 2);
+      gl.uniform3fv(u("uBase"), tint);
       const fogColor = fog?.color ?? [0, 0, 0];
-      gl.uniform3f(gl.getUniformLocation(prog, "uFogColor"), fogColor[0], fogColor[1], fogColor[2]);
+      gl.uniform3f(u("uFogColor"), fogColor[0], fogColor[1], fogColor[2]);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, scene);
       gl.bindVertexArray((this.emptyVao ??= gl.createVertexArray()));
@@ -2359,13 +2396,14 @@ export class TerrainRenderer {
     const prog = (this.linearProg ??= compile(gl, OVERLAY_VS, LINEAR_OVERLAY_FS));
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.copyScene());
+    const u = this.uniforms(prog);
     gl.useProgram(prog);
-    gl.uniformMatrix4fv(gl.getUniformLocation(prog, "uViewProj"), false, viewProj);
-    gl.uniform4f(gl.getUniformLocation(prog, "uRect"), t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128);
-    gl.uniform1i(gl.getUniformLocation(prog, "uDst"), 1);
+    gl.uniformMatrix4fv(u("uViewProj"), false, viewProj);
+    gl.uniform4f(u("uRect"), t.offsetX, t.offsetY, (t.width - 1) * 128, (t.height - 1) * 128);
+    gl.uniform1i(u("uDst"), 1);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex ?? layer.tex);
-    gl.uniform1i(gl.getUniformLocation(prog, "uTex"), 0);
+    gl.uniform1i(u("uTex"), 0);
     gl.disable(gl.BLEND);
     gl.depthMask(false);
     gl.bindVertexArray(layer.vao);
@@ -2384,17 +2422,18 @@ export class TerrainRenderer {
     const prog = (this.borderHdProg ??= compile(gl, OVERLAY_VS, BORDER_HD_FS));
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.copyScene());
+    const u = this.uniforms(prog);
     gl.useProgram(prog);
-    setFog(gl, (name) => gl.getUniformLocation(prog, name), fog);
-    gl.uniformMatrix4fv(gl.getUniformLocation(prog, "uViewProj"), false, viewProj);
+    setFog(gl, u, fog);
+    gl.uniformMatrix4fv(u("uViewProj"), false, viewProj);
     const rect = this.borderRect(), reach = borderReach(this.terrain, this.borderSpread);
-    gl.uniform4f(gl.getUniformLocation(prog, "uRect"), rect[0], rect[1], rect[2], rect[3]);
-    gl.uniform2f(gl.getUniformLocation(prog, "uReach"), reach[0], reach[1]);
-    gl.uniform1f(gl.getUniformLocation(prog, "uKnee"), this.borderKnee());
-    gl.uniform1i(gl.getUniformLocation(prog, "uDst"), 1);
+    gl.uniform4f(u("uRect"), rect[0], rect[1], rect[2], rect[3]);
+    gl.uniform2f(u("uReach"), reach[0], reach[1]);
+    gl.uniform1f(u("uKnee"), this.borderKnee());
+    gl.uniform1i(u("uDst"), 1);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, layer.tex);
-    gl.uniform1i(gl.getUniformLocation(prog, "uTex"), 0);
+    gl.uniform1i(u("uTex"), 0);
     gl.disable(gl.BLEND);
     gl.depthMask(false);
     gl.bindVertexArray(layer.vao);
@@ -2413,6 +2452,11 @@ export class TerrainRenderer {
     this.waterDepth = null;
     this.waterMirror?.dispose();
     this.waterMirror = null;
+    this.replays.clear();
+    this.batches.length = 0;
+    this.textures = [];
+    this.splatTextures.clear();
+    this.weather.length = 0;
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
 }

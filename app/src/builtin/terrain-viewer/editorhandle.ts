@@ -17,7 +17,7 @@ import { presetFixedRot, type PathSize } from "./doodadgrid";
 import { notOpenText } from "../../lib/terrain/openset";
 import { newEntry, type PlacedFile } from "./placement";
 import { savedUnitZ } from "./objheights";
-import { type Placed, placement, scaleRange, type Skin } from "./objects";
+import { type Placed, placement, scaleRange, type Skin, unitsEntryKind } from "./objects";
 import { restoreEntry, boundaryRefuses } from "./aitools";
 import { settleDoodad, type DoodadRuleSource } from "./doodadedit";
 import { isBackdrop } from "../../lib/terrain/area";
@@ -45,9 +45,8 @@ export interface EditorHandleHost {
   readonly kept: TerrainBackup | null;
   readonly keysToMap: () => void;
   readonly labelLayer: HTMLDivElement;
-  labels: { x: number; y: number; el: HTMLElement; }[];
   readonly closedLabels: { x: number; y: number; el: HTMLSpanElement; }[];
-  readonly subterrainLabels: { x: number; y: number; el: HTMLElement; }[];
+  readonly subterrainLabels: () => readonly { x: number; y: number; el: HTMLElement; }[];
   readonly reloadLighting: () => undefined;
   readonly undo: () => void;
   readonly redo: () => void;
@@ -77,7 +76,6 @@ export interface EditorHandleHost {
   readonly drawnZ: (p: Placed, moveType?: string | undefined, skin?: Skin | undefined) => number;
   readonly refloat: () => void;
   readonly cycleRandomGroups: (step: 1 | -1) => Promise<string>;
-  lastGhost: { id: string; x: number; y: number; angle: number; variation?: number; player?: number; group?: { group: number; position: number; }; ok: boolean; } | null;
   readonly doodadLightsIn: (list: readonly Placed[]) => Promise<DoodadLights>;
   readonly doodadCells: Map<string, PathSize | null>;
   readonly loadDoodadCells: (id: string) => Promise<void>;
@@ -93,29 +91,49 @@ export interface EditorHandleHost {
   readonly openRules: (list: Placed[]) => Promise<void>;
   readonly fileOf: (entry: Placed) => PlacedFile | null;
   readonly repositioned: Set<Placed>;
-  walkPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  maskPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  destructablePromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  standingPromise: Promise<Uint8Array<ArrayBufferLike>> | null;
-  pathingData: Promise<PathingData> | null;
   readonly pathing: () => Promise<PathingData>;
-  readonly occupancy: () => Promise<Occupancy>;
   readonly filterPathing: (wpm: Uint8Array) => void;
-  ghostReq: number;
   readonly entryFile: WeakMap<Placed, PlacedFile>;
   readonly editDoc: (name: string, change: (d: Record<string, unknown>) => void | boolean) => Promise<void>;
   readonly resizeMap: (change: Sides, complements: Sides) => Promise<{ removed: number; }>;
   readonly resizeRemovals: (change: Sides, complements: Sides) => Promise<number>;
   readonly viewClipping: ViewClipping;
   readonly clipChanged: () => void;
-  tabShapes: readonly number[] | null;
   readonly drawTabShapes: () => void;
-  freeView: { before: { target: [number, number, number]; yaw: number; pitch: number; distance: number; fov: number; }; } | null;
 }
 
 export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
   const { w3, lockedText, partial, terrain, redraw, el, doc, renderer, canvas } = sess;
-  const { LAYOUT_JSON, resizeMap, resizeRemovals, viewClipping, clipChanged, undo, redo, liveCliffs, commitTerrain, tilesetList, reloadLighting, pushEdit, changeTileList, editDoc, cliffGroundOf, replanCliffs, refloat, ownReady, ensureTile, removeTiles, removeUnusedTiles, tileThumbById, tileThumb, doodadCells, elevRadiusOf, isDoodadType, loadDoodadCells, inOpenArea, groundFor, repositioned, entryFile, loadCells, onGrid, loadRoomShapes, unitRoomKind, crowdedReplacements, ruledPose, doodadRules, openRules, doodadLightsIn, rebuildObjects, settleDoodads, fileOf, drawnZ, pathing, occupancy, claimDefaultCliffType, addCliffType, removeCliffType, labelLayer, closedLabels, filterPathing, keysToMap, cycleRandomGroups } = dd;
+  const { LAYOUT_JSON, resizeMap, resizeRemovals, viewClipping, clipChanged, undo, redo, liveCliffs, commitTerrain, tilesetList, reloadLighting, pushEdit, changeTileList, editDoc, cliffGroundOf, replanCliffs, refloat, ownReady, ensureTile, removeTiles, removeUnusedTiles, tileThumbById, tileThumb, doodadCells, elevRadiusOf, isDoodadType, loadDoodadCells, inOpenArea, groundFor, repositioned, entryFile, loadCells, onGrid, loadRoomShapes, unitRoomKind, crowdedReplacements, ruledPose, doodadRules, openRules, doodadLightsIn, rebuildObjects, settleDoodads, fileOf, drawnZ, pathing, claimDefaultCliffType, addCliffType, removeCliffType, labelLayer, closedLabels, filterPathing, keysToMap, cycleRandomGroups } = dd;
+  /** Blocked ground and object footprints, built when placing needs it and dropped after any edit. */
+  let occupancyPromise: Promise<Occupancy> | null = null;
+  /** What stops a walking unit; dropped with the above. */
+  let walkPromise: Promise<Uint8Array> | null = null;
+  let maskPromise: Promise<Uint8Array> | null = null;
+  let destructablePromise: Promise<Uint8Array> | null = null;
+  let standingPromise: Promise<Uint8Array> | null = null;
+  /** Latest ghost request (older model loads are dropped). */
+  let ghostReq = 0;
+  /** The ghost last asked for, drawn again when the view restores or the random-group line changes. */
+  let lastGhost: Parameters<typeof handle.objects.setGhost>[0] = null;
+  /** What the open tab asked to be drawn as solid marks. */
+  let tabShapes: readonly number[] | null = null;
+  /** The Cameras tab's Free view (freelook.ts), while it is on: the view as it was before. */
+  let freeView: { before: { target: [number, number, number]; yaw: number; pitch: number; distance: number; fov: number } } | null = null;
+  /** Names over the map from tool groups. */
+  let labels: { x: number; y: number; el: HTMLElement }[] = [];
+  const occupancy = () => {
+    occupancyPromise ??= (async () => {
+      const data = await pathing();
+      const kindOf = (id: string) => (sess.objects.ctx?.skins.get(id) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(id) ?? ""))?.kind;
+      const placed = [
+        ...(sess.dooFile?.list ?? []).map((entry) => ({ entry, kind: "w3d" })),
+        ...(sess.unitsFile?.list ?? []).map((entry) => ({ entry, kind: unitsEntryKind(entry, kindOf(entry.id)) })),
+      ];
+      return Occupancy.build(terrain, data, placed);
+    })();
+    return occupancyPromise;
+  };
   /** A split terrain's terrain.json as the default corner needs it (lib/terrain/defaultcorner.ts); null for a flat
    *  one. One that is there but can't be read is an error, never a flat terrain. */
   const readLayoutFacts = async (): Promise<LayoutFacts | null> => {
@@ -333,34 +351,32 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
         void rebuildObjects();
       },
       setGhost: (g) => {
-        dd.ghostReq++;
-        dd.lastGhost = g;
+        ghostReq++;
+        lastGhost = g;
         if (!g) { renderer.ghost = null; redraw(); return; }
         const shown = (g.group && dd.groupCycle > 0 ? cycledId({ id: g.id, randomType: 1, randomGroup: g.group.group, randomPosition: g.group.position }, dd.randomGroups, dd.groupCycle - 1) : undefined) ?? g.id;
         const skin = sess.objects.ctx?.skins.get(shown) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(shown) ?? "");
         if (!skin) { renderer.ghost = null; redraw(); return; }
-        const req = dd.ghostReq;
+        const req = ghostReq;
         const entry = { id: shown, variation: g.variation ?? 0, position: [g.x, g.y, groundFor(shown, g.x, g.y)] as [number, number, number], angle: g.angle, scale: [1, 1, 1] as [number, number, number], player: g.player };
         void sess.loader.modelFor(skin, entry.variation).then((gpu) => {
-          if (req !== dd.ghostReq) return;
+          if (req !== ghostReq) return;
           renderer.ghost = { gpu, world: placement(entry, skin.modelScale, drawnZ(entry, skin.moveType, skin), scaleRange(skin)), team: g.player !== undefined && g.player < TEAM_COLORS.length ? g.player : NEUTRAL, ok: g.ok };
           redraw();
         }).catch(() => { renderer.ghost = null; redraw(); });
       },
       blockers: (objectsOnly) => {
         const blocked = async () => {
-          dd.pathingData = pathing();
-          const data = await dd.pathingData;
+          const data = await pathing();
           // Units walk off and items are walked over: of those, only buildings stay in the way.
           const buildings = (sess.unitsFile?.list ?? []).filter((e) => data.unitShape(e.id)?.path).map((entry) => ({ entry, kind: "w3u" }));
           const placed = [...(sess.dooFile?.list ?? []).map((entry) => ({ entry, kind: "w3d" })), ...buildings];
           return objectsOnly ? Occupancy.mask(terrain, data, placed) : (await Occupancy.build(terrain, data, placed)).blocked;
         };
-        return objectsOnly ? (dd.maskPromise ??= blocked()) : (dd.walkPromise ??= blocked());
+        return objectsOnly ? (maskPromise ??= blocked()) : (walkPromise ??= blocked());
       },
-      standing: () => (dd.standingPromise ??= (async () => {
-        dd.pathingData = pathing();
-        const data = await dd.pathingData;
+      standing: () => (standingPromise ??= (async () => {
+        const data = await pathing();
         const isDestructable = (id: string) => (sess.objects.ctx?.skins.get(id) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(id) ?? ""))?.kind === "w3b";
         const placed = [
           ...(sess.dooFile?.list ?? []).filter((e) => !isDestructable(e.id)).map((entry) => ({ entry, kind: "w3d" })),
@@ -378,11 +394,11 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
         const x = max[0] - min[0], y = max[1] - min[1];
         return { length: Math.max(x, y) * skin.modelScale, alongX: x >= y };
       },
-      destructables: () => (dd.destructablePromise ??= (async () => {
-        dd.pathingData = pathing();
+      destructables: () => (destructablePromise ??= (async () => {
+        const data = await pathing();
         const isDestructable = (id: string) => (sess.objects.ctx?.skins.get(id) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(id) ?? ""))?.kind === "w3b";
         const placed = (sess.dooFile?.list ?? []).filter((e) => isDestructable(e.id)).map((entry) => ({ entry, kind: "w3b" }));
-        return Occupancy.mask(terrain, await dd.pathingData, placed);
+        return Occupancy.mask(terrain, data, placed);
       })()),
       occupancy: async () => {
         const wrap = (occ: Occupancy): TerrainOccupancy => ({
@@ -411,15 +427,15 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
     setBrush: (r) => { renderer.setBrush(r); redraw(); },
     setGroundOverlay: (rgba, w, hgt) => { renderer.setGroundOverlay(rgba, w, hgt); redraw(); },
     // The Cameras tab's camera models show only while View > Camera Objects is on (the editor's camera mode does so).
-    setShapes: (triangles) => { dd.tabShapes = triangles; dd.drawTabShapes(); },
+    setShapes: (triangles) => { tabShapes = triangles; dd.drawTabShapes(); },
     setRings: (rings) => { renderer.setRings("tab", rings ?? []); redraw(); },
     project: (p) => {
       const at = renderer.project(p), rect = canvas.getBoundingClientRect();
       return at && [rect.left + at[0], rect.top + at[1]];
     },
     setLabels: (list) => {
-      dd.labels = (list ?? []).map(({ x, y, text, rgb }) => ({ x, y, el: h("span.terrain-label", { style: rgb ? { color: `rgb(${rgb.join(",")})` } : {} }, text) }));
-      labelLayer.replaceChildren(...[...dd.labels, ...closedLabels, ...dd.subterrainLabels].map((l) => l.el));
+      labels = (list ?? []).map(({ x, y, text, rgb }) => ({ x, y, el: h("span.terrain-label", { style: rgb ? { color: `rgb(${rgb.join(",")})` } : {} }, text) }));
+      labelLayer.replaceChildren(...[...labels, ...closedLabels, ...dd.subterrainLabels()].map((l) => l.el));
       redraw();
     },
     pathing: async (opts) => {
@@ -434,10 +450,10 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
     lookAt: (x, y) => { renderer.target = [x, y, cameraGroundAt(terrain, x, y)]; redraw(); },
     view: () => ({ target: [...renderer.target], yaw: renderer.yaw, pitch: renderer.pitch, distance: renderer.distance, fov: renderer.fov }),
     setFreeView: (on) => {
-      if (on === !!dd.freeView) return;
-      if (on) { dd.freeView = { before: { target: [...renderer.target] as [number, number, number], yaw: renderer.yaw, pitch: renderer.pitch, distance: renderer.distance, fov: renderer.fov } }; return; }
-      Object.assign(renderer, dd.freeView!.before);
-      dd.freeView = null;
+      if (on === !!freeView) return;
+      if (on) { freeView = { before: { target: [...renderer.target] as [number, number, number], yaw: renderer.yaw, pitch: renderer.pitch, distance: renderer.distance, fov: renderer.fov } }; return; }
+      Object.assign(renderer, freeView!.before);
+      freeView = null;
       redraw();
     },
     aspect: () => (canvas.clientWidth > 0 && canvas.clientHeight > 0 ? canvas.clientWidth / canvas.clientHeight : 4 / 3),
@@ -468,5 +484,10 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
   };
   return {
     handle,
+    invalidateOccupancy: () => { occupancyPromise = walkPromise = maskPromise = destructablePromise = standingPromise = null; },
+    redrawGhost: (onlyGroup = false) => { if (lastGhost && (!onlyGroup || lastGhost.group)) handle.objects.setGhost(lastGhost); },
+    isFreeView: () => !!freeView,
+    tabShapes: () => tabShapes,
+    labels: () => labels,
   };
 }

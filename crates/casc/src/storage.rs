@@ -194,7 +194,7 @@ fn read_indices(dir: &Path) -> Result<HashMap<[u8; 9], Location>> {
         let path = e?.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
         let Some(stem) = name.strip_suffix(".idx") else { continue };
-        if stem.len() != 10 {
+        if stem.len() != 10 || !stem.is_ascii() {
             continue;
         }
         let (Ok(bucket), Ok(version)) = (u8::from_str_radix(&stem[..2], 16), u32::from_str_radix(&stem[2..], 16)) else {
@@ -292,20 +292,24 @@ fn blte_decode_at(d: &[u8], depth: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Largest lone-chunk zlib payload decoded when the chunk header omits an uncompressed size.
+const MAX_LONE_CHUNK: usize = 256 << 20;
+
 /// Decodes one chunk onto `out`. `size` is the decoded size the chunk table claims (a lone chunk has
-/// none): a zlib chunk stops one byte past it and is refused, so it can't decode without end.
+/// none, capped at `MAX_LONE_CHUNK`): a zlib chunk stops one byte past it and is refused, so it can't decode without end.
 fn decode_chunk(c: &[u8], size: Option<usize>, out: &mut Vec<u8>, depth: usize) -> Result<()> {
     let (&mode, body) = c.split_first().ok_or(Error::Corrupt("empty BLTE chunk"))?;
     match mode {
         b'N' => out.extend_from_slice(body),
         b'Z' => {
             let before = out.len();
-            let limit = size.map_or(u64::MAX, |n| n as u64 + 1);
+            let cap = size.unwrap_or(MAX_LONE_CHUNK);
+            let limit = (cap as u64).saturating_add(1);
             flate2::read::ZlibDecoder::new(body)
                 .take(limit)
                 .read_to_end(out)
                 .map_err(|_| Error::Corrupt("zlib chunk"))?;
-            if size.is_some_and(|n| out.len() - before > n) {
+            if out.len() - before > cap {
                 return Err(Error::Corrupt("zlib chunk decodes past its size"));
             }
         }

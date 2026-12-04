@@ -9,7 +9,7 @@ import { forgetWithGameFiles } from "../../lib/modecache";
 import { loadIdLayout } from "../../lib/terrain/creationids";
 import { openAreaTest } from "../../lib/terrain/openarea";
 import type { EditorDocument, W3Api } from "../../extensions/api";
-import { PROBLEMS_SERVICE, type ProblemsService, type TerrainEditorHandle } from "../../extensions/services";
+import { PROBLEMS_SERVICE, type ProblemsService, type TerrainDocumentHandle } from "../../extensions/services";
 import { SWITCH_DEFAULTS, switchedOn } from "./switches";
 import { toolWaterRefusal } from "./toollimits";
 import { givenNumber, placedValueProblem } from "./values";
@@ -61,14 +61,17 @@ import { changeAllOf, notOffered, propChangesOf, type PropContext } from "./unit
 import { loadFactsData, loadStartGold, typeFacts } from "./typefacts";
 import { playableSize, resizeProblem, type Sides } from "../../lib/terrain/resize";
 import { PARTIAL_PALETTE, projectTerrain, type OpenedEditor, type RebuildFrom } from "./editorshare";
+import type { McpTerrainDoc } from "./headlessdoc";
 
 /** All of the map, the border included. */
-export const wholeMap = ({ terrain: t }: TerrainEditorHandle) => ({ left: t.offsetX, bottom: t.offsetY, right: t.offsetX + (t.width - 1) * 128, top: t.offsetY + (t.height - 1) * 128 });
+export const wholeMap = ({ terrain: t }: Pick<TerrainDocumentHandle, "terrain">) => ({ left: t.offsetX, bottom: t.offsetY, right: t.offsetX + (t.width - 1) * 128, top: t.offsetY + (t.height - 1) * 128 });
 
 /** What the tools share with the editors the extension keeps. */
 export interface McpToolsHost {
   /** The editor of the project's terrain, opened if need be. For an edit (the default) it is refused while its 3D view is lost. */
   liveEditor(use?: "edit" | "read", path?: string): Promise<OpenedEditor>;
+  /** The open terrain editor when present, else a headless document read from the project's files. */
+  terrainDoc(use?: "edit" | "read"): Promise<McpTerrainDoc>;
   /** The editor of the project's own terrain, which is the only one that writes into the project. */
   ownEditor(): OpenedEditor | null;
   /** The open editor of one of the project's terrain files. */
@@ -80,7 +83,7 @@ export interface McpToolsHost {
 }
 
 export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
-  const { liveEditor, ownEditor, editorOf, refuseLostView, rebuildSoon, rebuilding } = host;
+  const { liveEditor, terrainDoc, ownEditor, editorOf, refuseLostView, rebuildSoon, rebuilding } = host;
   let lastMelee: { root: string; findings: MeleeFinding[] } | null = null;
   /** Refuses an AI tool that looks at the whole map (check_melee, check_path, …) while subterrains are closed (Open
    *  Subterrains…): its answer would leave them out. `w3proj check` checks the whole map whatever is open. */
@@ -97,8 +100,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   const fileKey = (kind: unknown) => (kind === "doodads" ? "doodads" as const : "units" as const);
   /** Which placement file a type belongs in. The type decides: put in the wrong file, an object
    *  silently isn't what was asked for. */
-  const fileOfType = (handle: TerrainEditorHandle, id: string, kind: unknown) => {
-    const type = handle.objects.type(id)?.kind;
+  const fileOfType = (doc: Pick<McpTerrainDoc, "objects">, id: string, kind: unknown) => {
+    const type = doc.objects.type(id)?.kind;
     if (!type) return kind === undefined ? null : fileKey(kind);
     const key = type === "w3d" || type === "w3b" ? "doodads" as const : "units" as const;
     if (kind !== undefined && kind !== key) throw new Error(`${id} is one of the map's ${key}, not ${String(kind)}.`);
@@ -234,11 +237,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     const path = projectTerrain(w3);
     if (!path) throw new Error("This project has no war3map.w3e.");
     if (!isTerrainText(path)) throw new Error("This project keeps its terrain raw, so it can't be edited here.");
-    const { handle } = await liveEditor();
+    const doc = await terrainDoc();
     // Floating doodads (lily pads, …) follow onto the water where there is water, as the terrain editor puts them.
-    const floats = (id: string) => !!handle.objects.type(id)?.floats;
+    const floats = (id: string) => !!doc.objects.type(id)?.floats;
     // Stone walls, gates, icy rocks: the mean of the ground round them (objheights.ts doodadGround).
-    const radius = (id: string) => handle.objects.type(id)?.elevRadius ?? 0;
+    const radius = (id: string) => doc.objects.type(id)?.elevRadius ?? 0;
     const own = await ownGroundLists();
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     const states = { before: null as { terrain: Terrain; doodads: Placed[] } | null, after: null as { terrain: Terrain; doodads: Placed[] } | null };
@@ -251,7 +254,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const was = await applyTilesetWater(w3, parseW3e(bytes));
       let touched = change(terrain);
       // Subterrains closed (Open Subterrains…): the edit changes nothing outside the open ones, as a brush there doesn't.
-      const partialNow = ownEditor()?.partial;
+      const partialNow = ownEditor()?.partial ?? doc.partial;
       if (partialNow && partialNow.width === terrain.width && partialNow.height === terrain.height) {
         for (const i of partialNow.locked) Object.assign(terrain.corners[i], was.corners[i]);
         touched = touched.filter((i) => partialNow.corners[i] === OPEN_CORNER);
@@ -262,7 +265,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const refused = toolWaterRefusal(w3, was, terrain, touched);
       if (refused) throw new Error(refused);
       // With the flag 0 the tileset's own list, and the cliffs' ground tiles, as the World Editor's save writes it (savedTerrain).
-      const cliffGround = cliffGroundInUse(terrain, new Map(handle.gameCliffTypes().map((c) => [c.id, c] as const)));
+      const cliffGround = cliffGroundInUse(terrain, new Map((await doc.gameCliffTypes()).map((c) => [c.id, c] as const)));
       const files = [{ path, text: w3eToText(writeW3e(savedTerrain(terrain, own.get(terrain.tileset), cliffGround))) }];
       states.before = { terrain: was, doodads: [] };
       states.after = { terrain, doodads: [] };
@@ -322,18 +325,18 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     }));
   };
 
-  /** The open editor's ground and objects, as check_melee and check_path read them (meleefacts.ts). */
-  const walkSource = (handle: TerrainEditorHandle): WalkSource => ({
-    terrain: handle.terrain,
-    pathing: () => handle.pathing(),
-    blockers: (objectsOnly) => handle.objects.blockers(objectsOnly),
-    list: () => handle.objects.list() as unknown as Placed[],
-    baseOf: (id) => handle.objects.baseOf(id),
+  /** The terrain document's ground and objects, as check_melee and check_path read them (meleefacts.ts). */
+  const walkSource = (doc: Pick<McpTerrainDoc, "terrain" | "pathing" | "objects">): WalkSource => ({
+    terrain: doc.terrain,
+    pathing: () => doc.pathing(),
+    blockers: (objectsOnly) => doc.objects.blockers(objectsOnly),
+    list: () => doc.objects.list() as unknown as Placed[],
+    baseOf: (id) => doc.objects.baseOf(id),
   });
 
   /** What stands by the tight or stuck place of a report: usually the reason. */
-  const withNeighbour = <T extends { narrowest?: { at: [number, number] }; stuckAt?: [number, number] }>(handle: TerrainEditorHandle, report: T) =>
-    neighbourOf(walkSource(handle), report);
+  const withNeighbour = <T extends { narrowest?: { at: [number, number] }; stuckAt?: [number, number] }>(doc: Pick<McpTerrainDoc, "terrain" | "pathing" | "objects">, report: T) =>
+    neighbourOf(walkSource(doc), report);
 
   /** The map's playable part, null if it can't be read. */
   const playable = async () => {
@@ -342,7 +345,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   };
 
   /** What a unit can't walk on: the pathing map, and what stands there, which it leaves out. */
-  const walkGrid = (handle: TerrainEditorHandle): Promise<Grid> => gridOf(walkSource(handle));
+  const walkGrid = (doc: Pick<McpTerrainDoc, "terrain" | "pathing" | "objects">): Promise<Grid> => gridOf(walkSource(doc));
 
   /** How long Studio waits for a yes. Less than a tool call may take, or the answer goes nowhere. */
   const CONFIRM_TIME = 90_000;
@@ -381,11 +384,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   };
   /** Each tileset's own ground list (what a slot is drawn with under the w3e flag "custom tilesets" 0, see groundSlot);
    *  empty when the game's tilesets can't be read (then the file's list counts, as the view draws it). */
-  const ownGroundLists = async () => new Map((await (await liveEditor()).handle.tilesets().catch(() => [])).map((s) => [s.id, s.tiles] as const));
+  const ownGroundLists = async () => new Map((await loadTilesets(w3).catch(() => ({ sets: [] }))).sets.map((s) => [s.id, s.tiles.map((t) => t.id)] as const));
 
   /** What the melee tools go by: units, trees, routes, and how wide things are. */
   const meleeFacts = async (size: number) => {
-    const { handle } = await liveEditor("read");
+    const handle = await terrainDoc("read");
     return { handle, ...(await meleeFactsOf(w3, walkSource(handle), size)) };
   };
 
@@ -412,7 +415,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   /** The seed a tool was given, or a new one: the answer says it, so any result can be repeated. */
   const seedOf = (seed: unknown) => (typeof seed === "number" ? seed : Math.floor(Math.random() * 1e9));
 
-  const add = (f: PlacedFile, handle: TerrainEditorHandle, id: string, x: number, y: number, player: number | undefined, asked: Dressing, vary: boolean, random: () => number = Math.random, startGold = DEFAULT_START_GOLD) => {
+  const add = (f: PlacedFile, handle: Pick<McpTerrainDoc, "terrain" | "objects">, id: string, x: number, y: number, player: number | undefined, asked: Dressing, vary: boolean, random: () => number = Math.random, startGold = DEFAULT_START_GOLD) => {
     // At the height the World Editor saves it with: a ship in water on the surface, anything else (doodads have no
     // movement type) on the ground, a floating doodad on the water where there is water.
     const type = handle.objects.type(id);
@@ -436,7 +439,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   };
   /** The object kind of a placed type in a placement file (units: w3u or w3t; doodads: w3b or w3d), as the panel has it. */
   /** An entry of a type neither the game nor the map knows is typed by its record (unitsEntryKind). */
-  const placedKindOf = (handle: TerrainEditorHandle, key: "units" | "doodads") => (entry: Placed) => {
+  const placedKindOf = (handle: Pick<McpTerrainDoc, "objects">, key: "units" | "doodads") => (entry: Placed) => {
     const t = handle.objects.type(entry.id)?.kind;
     return key === "units" ? unitsEntryKind(entry, t) : (t === "w3b" ? "w3b" : "w3d");
   };
@@ -485,7 +488,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const swaps = args.swaps as Record<string, string> | undefined;
       if (!swaps || typeof swaps !== "object" || !Object.keys(swaps).length) throw new Error("swaps must say what becomes what, like {\"LTlt\": \"FTtw\"}.");
       const area = await readArea(w3, args);
-      const { handle } = await liveEditor();
+      const handle = await terrainDoc();
       const look = (id: string) => handle.objects.type(id);
       for (const to of Object.values(swaps)) if (!look(to)) throw new Error(`"${to}" isn't an object type here. list_objects gives them.`);
       let changed = 0;
@@ -531,20 +534,20 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (typeof tileset !== "string") throw new Error("tileset must be a letter; terrain_info lists them.");
       requireProject(w3);
       // A dry run only reads; the change itself is refused on a lost view (before and after the question).
-      const { handle, locked } = await liveEditor("read");
-      const sets = await handle.tilesets();
+      const doc = await terrainDoc("read");
+      const sets = await doc.tilesets();
       const set = sets.find((s) => s.id === tileset);
       if (!set) throw new Error(`"${tileset}" isn't a tileset. They are: ${sets.map((s) => `${s.id} (${s.name})`).join(", ")}.`);
-      const t = handle.terrain, old = sets.find((s) => s.id === t.tileset);
+      const t = doc.terrain, old = sets.find((s) => s.id === t.tileset);
       const swap = replaceTiles !== false, before = [...t.groundTiles];
       const { tiles, kept } = swap ? swapTiles(before, old?.tiles ?? [], set.tiles) : { tiles: before, kept: [] };
       const plan = { tileset: set.id, name: set.name, tiles: before.map((from, i) => ({ from, to: tiles[i] })), keptFromOtherTilesets: kept };
       if (dryRun === true) return plan;
       refuseLostView(projectTerrain(w3));
-      if (locked) throw new Error(locked);
+      if (doc.locked) throw new Error(doc.locked);
       const stays = kept.length ? `, keeping ${kept.join(", ")}` : "";
       await withConsent(`change the tileset from ${old?.name ?? t.tileset} to ${set.name}${swap ? `, replacing its ground tiles${stays}` : ""}?`, "Change tileset", "mcp.confirmTileset");
-      refuseLostView(projectTerrain(w3));
+      const { handle } = await liveEditor();
       // An unreadable map info (war3map.w3i) refuses the change before the editor or any file is touched.
       const infoProblem = await mapDocProblem(w3, "war3map.w3i");
       if (infoProblem) throw new Error(`${infoProblem}. Nothing was changed.`);
@@ -553,7 +556,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (swap) handle.replaceGroundTiles(tiles);
       await handle.setMapTileset(set.id);
       await w3.editors.saveAll();
-      return { ...plan, groundTiles: t.groundTiles };
+      return { ...plan, groundTiles: handle.terrain.groundTiles };
     }),
     w3.mcp.registerTool("clean_up_tiles", async ({ tiles, cliffs, replace, dryRun }) => {
       for (const [name, v] of [["tiles", tiles], ["cliffs", cliffs], ["dryRun", dryRun]] as const) {
@@ -567,17 +570,17 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (!path) throw new Error("This project has no war3map.w3e.");
       if (!isTerrainText(path)) throw new Error("This project keeps its terrain raw, so it can't be edited here.");
       // A dry run only reads; the change itself is refused on a lost view, read-only and with subterrains closed.
-      const { handle, locked } = await liveEditor("read");
+      const doc = await terrainDoc("read");
       // The game's cliff types: which ground tile each belongs to (the art fields aren't needed here).
       const types = new Map<string, CliffType>((await cliffKinds()).map((k) => [k.cliffID, { cliffID: k.cliffID, groundTile: k.groundTile, cliffModelDir: "", rampModelDir: "", texDir: "", texFile: "" }]));
-      const own = new Map((await handle.tilesets().catch(() => [])).map((s) => [s.id, s.tiles] as const));
+      const own = new Map((await doc.tilesets().catch(() => [])).map((s) => [s.id, s.tiles] as const));
       const opts = { tiles: tiles !== false, cliffs: cliffs !== false, replace: new Map(Object.entries((replace ?? {}) as Record<string, string>)) };
       const plan = (t: Terrain) => cleanUpTiles(t, types, opts, own.get(t.tileset));
       // As saved: the change is made on the file (and refused while the editor has unsaved edits).
       if (dryRun === true) return { ...plan(parseW3e(w3eFromText(await w3.workspace.readText(path)))), dryRun: true };
       refuseLostView(path);
-      if (locked) throw new Error(locked);
-      if (handle.partial) throw new Error(PARTIAL_PALETTE);
+      if (doc.locked) throw new Error(doc.locked);
+      if (doc.partial) throw new Error(PARTIAL_PALETTE);
       const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
       let done: TileCleanup | null = null, before: RebuildFrom | null = null;
       const changed = await edits.edit("Clean up ground tiles and cliff types", async (read) => {
@@ -634,19 +637,19 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (movement !== undefined && movement !== "walk" && movement !== "float") throw new Error('movement must be "walk" or "float".');
       const [start, goal] = [await readPlace(from, "from"), await readPlace(to, "to")];
       const size = typeof unitSize === "number" && unitSize >= 0 ? unitSize : DEFAULT_UNIT_SIZE;
-      const { handle } = await liveEditor("read");
+      const handle = await terrainDoc("read");
       return pathReport(walkSource(handle), start, goal, size, movement ?? "walk");
     }),
     w3.mcp.registerTool("check_route", async ({ points, unitSize, corridorWidth }) => {
       pointsOf(points);
       await refusePartial("check_route");
-      const { handle } = await liveEditor("read");
+      const handle = await terrainDoc("read");
       const size = typeof unitSize === "number" && unitSize >= 0 ? unitSize : DEFAULT_UNIT_SIZE, wide = typeof corridorWidth === "number" && corridorWidth > 0 ? corridorWidth : 400;
       return withNeighbour(handle, checkRoute(await walkGrid(handle), points as [number, number][], size, wide));
     }),
     w3.mcp.registerTool("find_pockets", async (args) => {
       await refusePartial("find_pockets");
-      const { handle } = await liveEditor("read");
+      const handle = await terrainDoc("read");
       const grid = await walkGrid(handle), bounds = await playable().catch(() => null);
       // What's past the playable part isn't ground anyone walks on.
       if (bounds) for (let y = 0; y < grid.height; y++) for (let x = 0; x < grid.width; x++) {
@@ -672,7 +675,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const [place] = await readKeepClear([args]);
       const own = name.trim(), twinName = `${own} (twin)`;
       // The twin: the place turned 180° around the map's middle, kept as its own area, by the name and " (twin)".
-      const twin = args.mirror === true ? twinKeep(place, wholeMap((await liveEditor("read")).handle)) : null;
+      const twin = args.mirror === true ? twinKeep(place, wholeMap(await terrainDoc("read"))) : null;
       // A place that is its own twin (centred on the map) is kept once.
       const same = twin !== null && JSON.stringify(twin) === JSON.stringify(place);
       const changed = await editReserved(`Reserve "${own}"`, (all) => [
@@ -701,7 +704,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (args.inWater !== undefined && typeof args.inWater !== "boolean") throw new Error("inWater must be true or false.");
       const free = rowSpots(area, spacingX, spacingY, givenNumber("jitter", jitter, { min: 0, max: Infinity, fallback: 0 }), seededRandom(seed)).filter((s) => !isKeptClear(s.x, s.y, keep));
       // Spots on water (all four corners of the tile under them) are left out and counted, unless inWater asks for them.
-      const ground = (await liveEditor("read")).handle.terrain;
+      const ground = (await terrainDoc("read")).terrain;
       const { dry: spots, wet } = args.inWater === true ? { dry: free, wet: 0 } : splitWater(free, (x, y) => groundKind(ground, x, y) === "water");
       if (!spots.length && wet) throw new Error(`Nothing was placed: all ${wet} spots are in water (inWater: true places them there).`);
       const objects = spots.map((s) => ({ id, x: s.x, y: s.y, ...(facing !== undefined ? { facing } : {}) }));
@@ -718,7 +721,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const keep = [...await readKeepClear(args.avoid), ...reserved];
       if (!keep.length) throw new Error("Nothing is reserved, so the whole map would become forest. Reserve the bases, mines, ways, clearings and shops first (reserve_area), then fill what is left.");
       const seed = seedOf(args.seed), random = seededRandom(seed);
-      const { handle } = await liveEditor();
+      const handle = await terrainDoc();
       const whole = wholeMap(handle), edge = await playable().catch(() => null), t = handle.terrain;
       const inside = (x: number, y: number) => (args.border === true || !edge || inArea(x, y, edge)) && !onBoundary(t, x, y);
       // The kept places by name, each by its middle: the ways run between these.
@@ -824,7 +827,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const radius = givenNumber("radius", args.radius, { min: 256, max: 1500, fallback: 448 });
       const opening = givenNumber("opening", args.opening, { min: 192, max: 1500, fallback: 384 });
       const rings = givenNumber("thickness", args.thickness, { min: 1, max: 6, whole: true, fallback: 2 });
-      const { handle } = await liveEditor("read");
+      const handle = await terrainDoc("read");
       const type = handle.objects.type(id);
       if (!type) throw new Error(`"${id}" isn't an object type here. list_objects gives them.`);
       const fp = await (await handle.objects.occupancy()).footprint(type.kind, id);
@@ -840,7 +843,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       return { clearing: { x, y, radius }, mouth: { direction: Math.round(((direction % 360) + 360) % 360), opening }, rings, spacing, seed, ...report };
     }),
     w3.mcp.registerTool("list_ground_tiles", async ({ filter }) => {
-      const { handle } = await liveEditor("read");
+      const handle = await terrainDoc("read");
       const wanted = typeof filter === "string" ? filter.toLowerCase() : "";
       const seen = new Map<string, string[]>();
       for (const s of await handle.tilesets()) for (const id of s.tiles) seen.set(id, [...(seen.get(id) ?? []), s.name]);
@@ -855,7 +858,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const { tile, points, width, edge, flatten } = args;
       if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Ldrt. terrain_info lists them.");
       pointsOf(points);
-      const known = (await (await liveEditor()).handle.tilesets()).flatMap((s) => s.tiles);
+      const known = (await loadTilesets(w3)).sets.flatMap((s) => s.tiles.map((t) => t.id));
       if (!known.includes(tile)) throw new Error(`"${tile}" isn't one of the game's ground tiles. terrain_info lists them.`);
       const across = givenNumber("width", width, { min: 0, max: Infinity, above: true, fallback: 256 });
       const fray = givenNumber("edge", edge, { min: 0, max: 1, fallback: 0.4 });
@@ -868,7 +871,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Lgrs. terrain_info lists them.");
       const area = await readArea(w3, args);
       if (!area) throw new Error("paint_terrain needs a region, or left, bottom, right and top.");
-      const known = (await (await liveEditor()).handle.tilesets()).flatMap((s) => s.tiles);
+      const known = (await loadTilesets(w3)).sets.flatMap((s) => s.tiles.map((t) => t.id));
       if (!known.includes(tile)) throw new Error(`"${tile}" isn't one of the game's ground tiles. terrain_info lists them.`);
       const edge = givenNumber("edge", args.edge, { min: 0, max: 1, fallback: 0.3 });
       const shape = args.shape === "box" ? "box" : "ellipse";
@@ -934,10 +937,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const parts = asked === undefined ? ["wpm", "minimap"] : (asked as string[]);
       if (parts.includes("wpm") || parts.includes("minimap")) {
         // Only the derived files are written, without the GPU: it works on a lost view too.
-        const editor = await liveEditor("read");
-        if (editor.locked) throw new Error(editor.locked);
+        const doc = await terrainDoc("read");
+        if (doc.locked) throw new Error(doc.locked);
         // In the rebuilds' turn, which write the same files.
-        await rebuilding.run(() => editor.derive());
+        await rebuilding.run(() => doc.derive());
       }
       if (parts.includes("shd")) await w3.commands.execute("w3.terrain.calculateShadows");
       if (parts.includes("script")) await w3.commands.execute("w3.script.generate", { quiet: true, force: args.force === true });
@@ -955,7 +958,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const refused = await problems?.meleeRefusal();
       if (refused) throw new Error(`check_melee: ${refused}`);
       await refusePartial("check_melee");
-      const { handle } = await liveEditor("read");
+      const handle = await terrainDoc("read");
       if (summary !== undefined && summary !== "full" && summary !== "findings" && summary !== "changes") throw new Error(`summary must be "full", "findings" or "changes".`);
       const root = w3.workspace.project()?.root ?? "";
       const report = await meleeReport(w3, walkSource(handle), typeof unitSize === "number" && unitSize > 0 ? unitSize : DEFAULT_UNIT_SIZE);
@@ -983,7 +986,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     }),
     w3.mcp.registerTool("explain_open_ground", async (args) => {
       await refusePartial("explain_open_ground");
-      const { handle } = await liveEditor("read");
+      const handle = await terrainDoc("read");
       const t = handle.terrain;
       const [pathing, standing, destructables, edge] = await Promise.all([handle.pathing(), handle.objects.standing(), handle.objects.destructables(), playable().catch(() => null)]);
       const given = await readArea(w3, args);
@@ -997,14 +1000,14 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       };
     }),
     w3.mcp.registerTool("terrain_info", async (args) => {
-      const editor = await liveEditor("read");
-      const t = editor.handle.terrain;
+      const doc = await terrainDoc("read");
+      const t = doc.terrain;
       const whole = { left: t.offsetX, bottom: t.offsetY, right: t.offsetX + (t.width - 1) * 128, top: t.offsetY + (t.height - 1) * 128 };
       // The game's pathing file leaves out trees and other destructables: what stands there counts.
-      const [pathing, room] = await Promise.all([editor.handle.pathing(), editor.handle.objects.occupancy()]);
+      const [pathing, room, sets] = await Promise.all([doc.pathing(), doc.objects.occupancy(), doc.tilesets()]);
       const cells = pathing.cells.map((c, i) => (room.blocked[i] ? c | NO_WALK : c));
       const area = (await readArea(w3, args)) ?? whole;
-      const tiles = (await editor.handle.tilesets()).find((s) => s.id === t.tileset)?.tiles ?? [];
+      const tiles = sets.find((s) => s.id === t.tileset)?.tiles ?? [];
       const bounds = await playable().catch(() => null);
       const past = bounds && beyondPlayable(area, bounds);
       // The tiles as drawn: with the flag 0 by the tileset's own list, not the file's (drawnGroundTiles).
@@ -1013,14 +1016,14 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         ...terrainSummary(t, { ...pathing, cells }, area, tiles),
         ...(bounds ? { playable: bounds } : {}), ...(past ? { warning: past } : {}),
         tilesInMap: inMap, otherTilesOfTheTileset: tiles.filter((id) => !inMap.includes(id)),
-        tilesets: (await editor.handle.tilesets()).map((s) => ({ id: s.id, name: s.name })),
+        tilesets: sets.map((s) => ({ id: s.id, name: s.name })),
         ...(args.heights === true ? { heights: heightGrid(t, area) } : {}),
       };
     }),
     w3.mcp.registerTool("place_line", async ({ kind, id, from, to, spacing, facingOffset, ignoreRoom, ignoreReserved, dryRun, mirror }, call) => {
       if (typeof id !== "string" || id.length !== 4) throw new Error("id must be four characters, like LTlt.");
       const [start, end] = [await readPlace(from, "from"), await readPlace(to, "to")];
-      const { handle } = await liveEditor();
+      const handle = await terrainDoc();
       const type = handle.objects.type(id);
       if (!type) throw new Error(`"${id}" isn't an object type here. list_objects gives them.`);
       const room = await handle.objects.occupancy();
@@ -1038,7 +1041,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (!Array.isArray(objects) || !objects.length || objects.length > 3000) throw new Error("objects must list 1 to 3000 things to place.");
       const wanted = objects as ({ id: unknown; x: unknown; y: unknown; player?: unknown; facing?: number; scale?: number; variation?: number; properties?: unknown } & UnitChoices)[];
       const { root } = requireProject(w3);
-      const { handle } = await liveEditor();
+      const handle = await terrainDoc();
       const files = new Set(wanted.map((o) => (typeof o.id === "string" ? fileOfType(handle, o.id, kind) : null)).filter(Boolean));
       if (files.size > 1) throw new Error("objects mixes units and doodads: place each in its own call.");
       const key = [...files][0] ?? fileKey(kind ?? "doodads");
@@ -1224,7 +1227,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const everyReserved = await readReserved();
       const keep = [...await readKeepClear(args.avoid), ...(args.ignoreReserved === true ? [] : everyReserved)];
       const seed = seedOf(args.seed), random = seededRandom(seed);
-      const { handle } = await liveEditor();
+      const handle = await terrainDoc();
       const files = new Set((ids as string[]).map((i) => fileOfType(handle, i, args.kind)).filter(Boolean));
       if (files.size > 1) throw new Error("ids mixes units and doodads: scatter each in its own call.");
       const edge = await playable().catch(() => null), whole = wholeMap(handle);
@@ -1306,7 +1309,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     w3.mcp.registerTool("move_object", async ({ kind, index, id, x, y, facing, scale }) => {
       if (typeof x !== "number" || typeof y !== "number") throw new Error("x and y must be numbers.");
       if (!Number.isInteger(index)) throw new Error("index must be the object's number from list_placed.");
-      const { handle } = await liveEditor();
+      const handle = await terrainDoc();
       // A place off the map, a facing or scale that isn't a number: refused, nothing moved (values.ts).
       const why = placedValueProblem({ x, y, facing: facing as number | undefined, scale: scale === undefined ? undefined : [scale as number] }, wholeMap(handle));
       if (why) throw new Error(`Not moved: ${why}`);
@@ -1342,7 +1345,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const key = filter && args.kind === undefined ? "doodads" as const : fileKey(args.kind);
       if (filter && key !== "doodads") throw new Error(`filter ${filter} is for destructables and doodads: kind must be doodads.`);
       const needsEditor = !!filter || args.mirror === true;
-      const handle = needsEditor ? (await liveEditor("read")).handle : null;
+      const handle = needsEditor ? await terrainDoc("read") : null;
       const whole = args.mirror === true && handle ? wholeMap(handle) : null;
       // Which ids are trees: the game's table says (targType), as the melee tools read it.
       const treeIds = filter === "trees" ? new Set(parseSlk(await w3.game.readText("Units\\DestructableData.slk")).filter((r) => r.targType === "tree").map((r) => r.DestructableID)) : null;
@@ -1386,7 +1389,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       for (const [i, it] of listed.entries()) if (!Number.isInteger(it?.index) || typeof it?.id !== "string") throw new Error(`items[${i}] needs an index and an id.`);
       const key = fileKey(kind);
       const { root } = requireProject(w3);
-      const { handle } = await liveEditor();
+      const handle = await terrainDoc();
       const { lists, ctx } = await propLists();
       const changes = propChangesOf(properties as Record<string, unknown>, lists.regions, lists.groups);
       if (!changes.length) throw new Error("properties names nothing to change.");

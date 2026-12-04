@@ -42,10 +42,10 @@ export interface ClipboardHost {
   readonly inOpenArea: (p: { position: readonly number[]; }) => boolean;
   readonly preserveHeight: () => boolean;
   readonly refuseLost: () => boolean;
-  keyPress: "first" | "repeat" | null;
-  keyStep: Edit | null;
+  readonly joinPair: (first: () => boolean, second: () => void) => void;
   readonly pushEdit: (e: Edit) => void;
-  pendingTiles: { ground: string[]; cliffs: string[]; custom: boolean; raw: number; } | null;
+  readonly getPendingTiles: () => { ground: string[]; cliffs: string[]; custom: boolean; raw: number; } | null;
+  readonly setPendingTiles: (v: { ground: string[]; cliffs: string[]; custom: boolean; raw: number; } | null) => void;
   readonly commitTerrain: (st: { corners: number[]; undo(): void; redo(): void; cliffs?: boolean; specials?: boolean; }, pasted?: boolean) => boolean;
   readonly ownReady: Promise<void>;
   readonly syncTileList: () => Promise<void>;
@@ -69,9 +69,6 @@ export interface ClipboardHost {
   readonly deleteEntries: (entries: Placed[]) => void;
   readonly allPlaced: () => { p: Placed; kind: string; id: string; }[];
   readonly turnSelection: (turn: Turn) => void;
-  pasting: Fragment | null;
-  terrainArea: (CornerArea & { objects: boolean; }) | null;
-  areaPanel: boolean;
   readonly selInfo: HTMLDivElement;
   readonly clearSelection: () => void;
   readonly selectEntries: (entries: Placed[]) => void;
@@ -86,6 +83,12 @@ export interface ClipboardHost {
 export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   const { renderer, w3, terrain, redraw, partial } = sess;
   const { onGrid, ruledPose, doodadRules, buildingCells, isDoodadType, doodadCells, loadDoodadCells, loadCells, commitTerrain, ownReady, tryEnsureTile, groundFor, preserveHeight, drawnZ, skinOf, ensureTile, inOpenArea, refuseLost, syncTileList, settleDoodads, repositioned, pushEdit, rebuildObjects, toolGroups, turnSelection, deleteEntries, allPlaced } = d;
+  /** While pasting: what's being pasted. Each click places a copy, until Esc. */
+  let pasting: Fragment | null = null;
+  /** The block of ground Ctrl+C takes. */
+  let terrainArea: (CornerArea & { objects: boolean }) | null = null;
+  /** Whether the side panel shows the area. */
+  let areaPanel = false;
   /** Where the pointer last was over the ground. */
   let pasteAt: Vec3 | null = null;
   type Ghost = NonNullable<typeof renderer.ghost>;
@@ -163,10 +166,10 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     renderer.setGroundOverlay(rgba, W, H);
     redraw();
   };
-  const setArea = (a: typeof d.terrainArea) => {
-    d.terrainArea = a;
+  const setArea = (a: typeof terrainArea) => {
+    terrainArea = a;
     drawArea(a);
-    if (!a && d.areaPanel) { d.areaPanel = false; d.clearSelection(); }
+    if (!a && areaPanel) { areaPanel = false; d.clearSelection(); }
   };
   /** Tile names by id, once read. */
   let tileNames: Promise<Map<string, string>> | null = null;
@@ -181,11 +184,11 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
       h("div.terrain-sel-actions", {}, h("button", { onclick: () => void Promise.resolve(run(fromEl.value, toEl.value)).catch((e) => w3.window.showError(String(e))) }, "Replace")));
   };
   const showAreaPanel = async () => {
-    const a = d.terrainArea;
+    const a = terrainArea;
     if (!a) return;
-    d.areaPanel = true;
+    areaPanel = true;
     const names = await readTileNames(), sets = await d.handle.tilesets().catch(() => []);
-    if (d.terrainArea !== a) return;
+    if (terrainArea !== a) return;
     const cliffGrounds = d.handle.cliffGroundTiles();
     const inArea: Corner[] = [];
     for (let y = a.y0; y <= a.y1; y++) for (let x = a.x0; x <= a.x1; x++) inArea.push(terrain.corners[y * terrain.width + x]);
@@ -241,7 +244,7 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     );
   };
   /** A block of ground, with what stands on it if so chosen. */
-  const copyArea = (a: NonNullable<typeof d.terrainArea>) => {
+  const copyArea = (a: NonNullable<typeof terrainArea>) => {
     const worldX = (x: number) => terrain.offsetX + x * 128, worldY = (y: number) => terrain.offsetY + y * 128;
     const centre = centreOf([[worldX(a.x0), worldY(a.y0)], [worldX(a.x1), worldY(a.y1)]]);
     const inside = { left: worldX(a.x0), right: worldX(a.x1), bottom: worldY(a.y0), top: worldY(a.y1) };
@@ -259,7 +262,7 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   };
   /** Where an object of the fragment lands, null if that's off the map. */
   const pasteSpot = (o: FragmentObject, g: Vec3): [number, number, number] | null => {
-    const [cx, cy] = pasteCentre(d.pasting as Fragment, g);
+    const [cx, cy] = pasteCentre(pasting as Fragment, g);
     // A doodad on its grid (doodadedit.ts), as placed; placeObjects turns it as the grid has it.
     const at = ruledPose(String(o.entry.id), cx + o.at[0], cy + o.at[1], o.angle);
     const [x, y] = o.list === "units" ? onGrid(String(o.entry.id), cx + o.at[0], cy + o.at[1]) : [at.x, at.y];
@@ -276,7 +279,7 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   };
   const showPaste = (g: Vec3) => {
     pasteAt = g;
-    const f = d.pasting;
+    const f = pasting;
     if (!f) return;
     if (f.ground) {
       const [x, y] = groundOrigin(terrain, f.ground, g[0], g[1]);
@@ -320,7 +323,7 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     setArea(null);
     d.showTab(null);
     d.clearSelection();
-    const f = d.pasting = clipboard;
+    const f = pasting = clipboard;
     pasteModels = [];
     const what = [...(f.ground ? [`${f.ground.width - 1} × ${f.ground.height - 1} tiles`] : []), ...(f.objects.length || !f.ground ? [`${f.objects.length} object${f.objects.length === 1 ? "" : "s"}`] : [])];
     d.selInfo.textContent = `Pasting ${what.join(" and ")}. Click to place, as often as you like · H and V mirror · Shift+R turns · Esc ends.`;
@@ -340,15 +343,15 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
       const gpu = await by.modelFor(skin, Number(o.entry.variation) || 0).catch(() => null);
       return gpu ? { gpu, modelScale: skin.modelScale, scaleRange: scaleRange(skin) } : null;
     })).then((models) => {
-      if (d.pasting !== f || by !== sess.loader) return;
+      if (pasting !== f || by !== sess.loader) return;
       pasteModels = models;
       if (pasteAt) showPaste(pasteAt);
     });
   };
   /** A lost context came back (afterRestore): the paste's models again, through the new loader. */
-  const reloadPasteModels = () => { if (d.pasting) { pasteModels = []; loadPasteModels(d.pasting); } };
+  const reloadPasteModels = () => { if (pasting) { pasteModels = []; loadPasteModels(pasting); } };
   const endPaste = () => {
-    d.pasting = null;
+    pasting = null;
     pasteModels = [];
     renderer.ghosts = [];
     drawArea(null);
@@ -386,7 +389,7 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     return null;
   };
   const placePaste = async (g: Vec3) => {
-    const f = d.pasting;
+    const f = pasting;
     if (!f) return;
     const outside = pasteNotOpen(f, g);
     if (outside) { void w3.window.showWarning(outside); return; }
@@ -396,32 +399,28 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     // The pathing sizes of what's pasted: the grid it lands on, and a destructable's fixed rotation, hold only once read.
     await objectsReady(f.objects.map((o) => ({ list: o.list, id: String(o.entry.id) })));
     // Another project, or the paste ended, while the question was open: nothing is placed.
-    if (!renames || d.pasting !== f || w3.workspace.project()?.root !== root || refuseLost()) return;
+    if (!renames || pasting !== f || w3.workspace.project()?.root !== root || refuseLost()) return;
     // The spots once the sizes are read (an object's grid can move it over the edge).
     const outsideNow = pasteNotOpen(f, g);
     if (outsideNow) { void w3.window.showWarning(outsideNow); return; }
     // Tiles the ground needs are added to the map's lists as it is stamped; if the ground is refused they go again.
     // From here to the end there is no wait: the lists are taken right before the tiles are added, so putting them
     // back can't drop a tile another edit added in between.
-    const tiles = tileSnapshot(terrain), hadPending = d.pendingTiles;
+    const tiles = tileSnapshot(terrain), hadPending = d.getPendingTiles();
     const stamped = placeGround(f, g);
     // Ground and objects are one undo step, and objects stand on the new ground. Each click is its
-    // own step: without clearing keyStep this click would join the one before.
-    d.keyStep = null;
-    d.keyPress = "first";
-    const applied = stamped?.corners.length ? commitTerrain({ ...stamped, cliffs: true }, true) : true;
-    if (!applied) {
+    // own step: without joinPair this click would join the one before.
+    d.joinPair(() => {
+      const applied = stamped?.corners.length ? commitTerrain({ ...stamped, cliffs: true }, true) : true;
+      if (applied) return true;
       // Neither the ground nor the objects that stand on it.
-      d.keyPress = null;
       const added = terrain.groundTiles.length !== tiles.ground.length;
       restoreTiles(terrain, tiles);
-      d.pendingTiles = hadPending;
+      d.setPendingTiles(hadPending);
       // The side list's rows and counts for the tiles that went again.
       if (added) void syncTileList();
-      return;
-    }
-    d.keyPress = "repeat";
-    try { placeObjects(f, g, renames); } finally { d.keyPress = null; d.keyStep = null; }
+      return false;
+    }, () => placeObjects(f, g, renames));
   };
   const placeObjects = (f: Fragment, g: Vec3, renames: ReadonlyMap<string, string> = new Map()) => {
     const added: { entry: Placed; f: PlacedFile }[] = [];
@@ -461,20 +460,20 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     // Escape (Cancel) ends picking a point for a tool, then the paste, then the area drawn.
     if (ids.includes(CANCEL_COMMAND)) {
       if (toolGroups.picking) { d.showPickTarget(null); toolGroups.picking.finish(undefined); return true; }
-      if (d.pasting) { endPaste(); return true; }
-      if (d.terrainArea) { setArea(null); return true; }
+      if (pasting) { endPaste(); return true; }
+      if (terrainArea) { setArea(null); return true; }
     }
     const turn = turnOf(ids);
-    if (turn && d.pasting) {
-      if (!repeat) { d.pasting = turnFragment(d.pasting, turn); if (pasteAt) showPaste(pasteAt); }
+    if (turn && pasting) {
+      if (!repeat) { pasting = turnFragment(pasting, turn); if (pasteAt) showPaste(pasteAt); }
       return true;
     }
     if (turn && sess.editable && !d.activeGroup && d.selectedEntries().length) { if (!repeat) turnSelection(turn); return true; }
     if (ids.includes(CLIPBOARD_COMMANDS.copy)) {
-      if (d.terrainArea) { copyArea(d.terrainArea); return true; }
+      if (terrainArea) { copyArea(terrainArea); return true; }
       if (copySelection()) return true;
     }
-    if (ids.includes(CLIPBOARD_COMMANDS.cut) && !d.terrainArea && sess.editable && copySelection()) { deleteEntries(copyable()); return true; }
+    if (ids.includes(CLIPBOARD_COMMANDS.cut) && !terrainArea && sess.editable && copySelection()) { deleteEntries(copyable()); return true; }
     if (ids.includes(CLIPBOARD_COMMANDS.paste) && sess.editable && startPaste()) return true;
     if (ids.includes(CLIPBOARD_COMMANDS.selectAll) && !d.activeGroup) { d.selectEntries(allPlaced().map((o) => o.p)); return true; }
     return false;
@@ -500,5 +499,7 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   };
   return {
     showAreaPanel, loaderLive, reloadPasteModels, setArea, readTileNames, earlyKeys, tabKeys, placePaste, showPaste,
+    pasting: () => pasting, terrainArea: () => terrainArea, areaPanel: () => areaPanel,
+    setAreaObjects: (withObjects: boolean) => { if (terrainArea) terrainArea = { ...terrainArea, objects: withObjects }; },
   };
 }

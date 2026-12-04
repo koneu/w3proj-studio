@@ -108,3 +108,23 @@ test("a context lost: ModelRenderer.free deletes nothing", () => {
   r.free();
   assert.deepEqual(c.deletes, deletes);
 });
+
+test("ModelRenderer deletes replaced effect textures and skips loads after dispose()", () => {
+  const c = warm();
+  const r = renderer(c);
+  const fx = parseModel(tinyMdx("a.tga"));
+  r.setEffectModel(fx);
+  const before = c.live.texture.size;
+  r.setEffectTexture(0, decodeImage(tinyTga(), "a.tga"));
+  r.setEffectTexture(0, decodeImage(tinyTga(), "a.tga"));
+  assert.equal(c.live.texture.size - before, 1, "only the latest effect texture lives");
+  r.setEffectModel(fx);
+  assert.equal(c.live.texture.size - before, 0, "replacing the effect model deletes old effect textures");
+  r.setEffectTexture(0, decodeImage(tinyTga(), "a.tga"));
+  const beforeDispose = c.creates.texture;
+  r.dispose();
+  r.setTexture(0, decodeImage(tinyTga(), "a.tga"));
+  r.setEffectTexture(0, decodeImage(tinyTga(), "a.tga"));
+  assert.equal(c.creates.texture, beforeDispose, "no textures created after dispose()");
+  assert.deepEqual(c.bad, []);
+});

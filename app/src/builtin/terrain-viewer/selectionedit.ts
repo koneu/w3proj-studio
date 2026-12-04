@@ -30,20 +30,18 @@ import { scaledNudge, type Bounds } from "./limits";
 import { type Turn, centreOf, turnOffset, turnAngle } from "../../lib/terrain/fragment";
 import { entryLook, replacePlaced, restoreEntry, replaceableKinds, replaceableBy } from "./aitools";
 import { variationAfter } from "./replace";
-import { type HeightCommands, type TerrainToolRegistry } from "./toolhost";
+import { type HeightCommands } from "./toolhost";
 import { type PlacedFile } from "./placement";
 import { type ViewObjects } from "./viewobjects";
 import type { TerrainSession } from "./session";
 
 /** What createSelectionEdit needs of the terrain editor besides the session: read when used (index.ts makes it of getters). */
 export interface SelectionEditHost {
-  readonly toolGroups: TerrainToolRegistry;
   readonly VIEW_LOST: "The terrain editor's 3D view stopped (the graphics device was reset): nothing is edited there until it comes back. Saving works; if it doesn't come back, save, then reopen the editor.";
   readonly keysToMap: () => void;
   readonly resetFixedOn: () => boolean;
   readonly moveBounds: (e: Placed) => Bounds;
-  readonly history: Edit[];
-  readonly at: number;
+  readonly stepPosition: () => { length: number; at: number };
   readonly refuseLost: () => boolean;
   readonly pushEdit: (e: Edit) => void;
   readonly rebuildObjects: ViewObjects["rebuild"];
@@ -72,11 +70,6 @@ export interface SelectionEditHost {
   readonly flagsOf: (e: Placed) => number | undefined;
   readonly snapshot: (e: Placed) => Props;
   readonly movesOrTurns: (p: Placed, c: Partial<Props>) => boolean;
-  factsData: Promise<FactsData> | null;
-  mapLists: Promise<MapLists> | null;
-  listsRead: number;
-  knownLists: MapLists | null;
-  mapInfoService: Promise<MapInfoService | null> | null;
   readonly listsRoot: string;
   readonly rotateSelected: (deg: number) => void;
   readonly selectedEntries: () => Placed[];
@@ -86,22 +79,31 @@ export interface SelectionEditHost {
 }
 
 export function createSelectionEdit(sess: TerrainSession, dd: SelectionEditHost) {
-  const { w3, el, terrain, renderer, doc } = sess;
-  const { listsRoot, skinOf, fileOf, refuseLost, pushEdit, rebuildObjects, snapshot, movesOrTurns, repositioned, settleDoodads, shownInstances, groundFor, resetFixedOn, poseOf, doodadRules, buildingCells, isDoodadType, moveBounds, ruledPose, setPlacement, moveEdits, flagsOf, refreshGroupRings, loadCells, loadDoodadCells, loadRoomShapes, skinById, onGrid, crowdedReplacements, findInstances, keysToMap, VIEW_LOST, history, toolGroups } = dd;
+  const { w3, el, terrain, renderer } = sess;
+  const { listsRoot, skinOf, fileOf, refuseLost, pushEdit, rebuildObjects, snapshot, movesOrTurns, repositioned, settleDoodads, shownInstances, groundFor, resetFixedOn, poseOf, doodadRules, buildingCells, isDoodadType, moveBounds, ruledPose, setPlacement, moveEdits, flagsOf, refreshGroupRings, loadCells, loadDoodadCells, loadRoomShapes, skinById, onGrid, crowdedReplacements, findInstances, keysToMap, VIEW_LOST } = dd;
+  /** The types' facts, read once and again after the object data or gameplay constants are saved. */
+  let factsData: Promise<FactsData> | null = null;
+  /** The lists as saved, read once and again after a save. */
+  let mapLists: Promise<MapLists> | null = null;
+  /** The lists as last read, for a change that can't wait for them (the Item Drops tab reads them before it shows). */
+  let knownLists: MapLists | null = null, listsRead = 0;
+  /** Map Properties' service, for the item tables as its open editor holds them; null without it (disabled). */
+  let mapInfoService: Promise<MapInfoService | null> | null = null;
+  const getMapInfoService = () => (mapInfoService ??= w3.services.get<MapInfoService>(MAP_INFO_SERVICE).catch(() => null));
   /** The lists now: the item tables of an open Map Properties editor of this project (unsaved changes included),
    *  else as saved. */
   const loadMapLists = async (): Promise<MapLists> => {
-    const read = ++dd.listsRead;
-    const [saved, svc] = await Promise.all([loadSavedLists(), dd.mapInfoService ??= w3.services.get<MapInfoService>(MAP_INFO_SERVICE).catch(() => null)]);
+    const read = ++listsRead;
+    const [saved, svc] = await Promise.all([loadSavedLists(), getMapInfoService()]);
     const live = svc?.liveItemTables(listsRoot) ?? null;
     const lists: MapLists = live ? { ...saved, tables: live, tablesLive: true } : saved;
     // A read overtaken by a newer one (after a save, or an edit in Map Properties) doesn't overwrite its lists.
-    if (read === dd.listsRead) dd.knownLists = lists;
+    if (read === listsRead) knownLists = lists;
     return lists;
   };
   const loadSavedLists = (): Promise<MapLists> => {
-    if (dd.mapLists) return dd.mapLists;
-    return dd.mapLists = (async (): Promise<MapLists> => {
+    if (mapLists) return mapLists;
+    return mapLists = (async (): Promise<MapLists> => {
       const text = await mapStrings(w3).catch(() => (v: string) => v);
       // A file that isn't there has no tables or regions; one that can't be read leaves the tables unknown (null):
       // then nothing is refused for naming a table, and nothing is offered either.
@@ -117,9 +119,9 @@ export function createSelectionEdit(sess: TerrainSession, dd: SelectionEditHost)
     return fileOf(p) === sess.dooFile ? (k === "w3d" ? "w3d" : k ?? "w3d") : unitsEntryKind(p, k);
   };
   const factsOf = async (entries: Placed[]): Promise<{ entry: Placed; facts: TypeFacts }[]> => {
-    const load = dd.factsData ??= loadFactsData(w3);
+    const load = factsData ??= loadFactsData(w3);
     // A failed read is tried again next time.
-    const d = await load.catch((e) => { if (dd.factsData === load) dd.factsData = null; throw e; });
+    const d = await load.catch((e) => { if (factsData === load) factsData = null; throw e; });
     return entries.map((entry) => ({ entry, facts: typeFacts(entry.id, kindOfEntry(entry), d) }));
   };
   /** A properties change to the objects as one undo step; the reason when it's refused, and then nothing changed. */
@@ -295,7 +297,9 @@ export function createSelectionEdit(sess: TerrainSession, dd: SelectionEditHost)
           const x = field === "x" ? v : p.position[0], y = field === "y" ? v : p.position[1];
           return { position: [x, y, heightAt(terrain, x, y)] };
         }
-        case "z": return { position: [p.position[0], p.position[1], v] };
+        case "z": return isDoodadType(p.id)
+          ? { position: [p.position[0], p.position[1], v], flags: (flagsOf(p) ?? 2) | FIXED_HEIGHT }
+          : { position: [p.position[0], p.position[1], v] };
         case "facing": return { angle: v / DEG };
         case "scale": return { scale: [v, v, v] };
         case "variation": return { variation: v };
@@ -450,21 +454,22 @@ export function createSelectionEdit(sess: TerrainSession, dd: SelectionEditHost)
       if (!doodads.length) return "No doodads are selected: select doodads or destructables first.";
       const z = height ?? uniformDefaultHeight(doodads)!;
       if (!Number.isFinite(z)) return "That isn't a height.";
-      const steps = history.length, atBefore = dd.at;
+      const beforePos = dd.stepPosition();
       applyMass(doodads, (p) => uniformHeight({ position: p.position, flags: flagsOf(p) }, z));
-      return history.length === steps && dd.at === atBefore ? "The selected doodads stand at that height already." : null;
+      const afterPos = dd.stepPosition();
+      return afterPos.length === beforePos.length && afterPos.at === beforePos.at ? "The selected doodads stand at that height already." : null;
     },
     resetFixedHeights: () => {
       if (!sess.editable) return "This terrain is read-only.";
       if (sess.glDead) return VIEW_LOST;
       const doodads = selectedDoodads();
       if (!doodads.length) return "No doodads are selected: select doodads or destructables first.";
-      const steps = history.length, atBefore = dd.at;
+      const beforePos = dd.stepPosition();
       applyMass(doodads, (p) => resetFixedHeight({ position: p.position, flags: flagsOf(p) }, groundFor(p.id, p.position[0], p.position[1])));
-      return history.length === steps && dd.at === atBefore ? "None of the selected doodads has a fixed height." : null;
+      const afterPos = dd.stepPosition();
+      return afterPos.length === beforePos.length && afterPos.at === beforePos.at ? "None of the selected doodads has a fixed height." : null;
     },
   };
-  toolGroups.heightCommands.set(doc.path, heightCommands);
   const heightButtons = (includeReset = true) => !selectedDoodads().length ? [] : [
     h("button", { title: "Put the selected doodads at one height (command: Set Uniform Doodad Heights)", onclick: () => void w3.commands.execute("w3.terrain.setUniformDoodadHeights").then(() => keysToMap()) }, "Set height…"),
     ...(includeReset ? [h("button", { title: "Put the selected doodads that have a height of their own back onto the ground and let them follow it again (command: Reset Selected Doodad Heights)", onclick: () => void w3.commands.execute("w3.terrain.resetFixedObjectHeights").then(() => keysToMap()) }, "Reset height")] : []),
@@ -473,5 +478,9 @@ export function createSelectionEdit(sess: TerrainSession, dd: SelectionEditHost)
     turnSelection, allPlaced, landed, dropsSlot, propsSlot, selectSameTypes, turnButtons, heightButtons, varsOf,
     massEdit, applyMass, selectMatching, factsOf, loadMapLists, loadSavedLists, changePropsEach, createTableFor,
     replaceEntries, keyEdit, heightCommands,
+    invalidateFacts: () => { factsData = null; },
+    invalidateMapLists: () => { mapLists = null; },
+    knownLists: () => knownLists,
+    mapInfoService: getMapInfoService,
   };
 }

@@ -166,21 +166,24 @@ export class ExtensionHost {
 
   /** Activates the extensions `e` depends on; throws naming a missing or
    *  disabled one. */
-  private async activateDependencies(e: ExtensionRecord) {
+  private async activateDependencies(e: ExtensionRecord, chain: ReadonlySet<string>) {
     for (const id of e.manifest.extensionDependencies ?? []) {
+      if (chain.has(id)) throw new Error(`requires ${id}, which depends on it (dependency cycle)`);
       const dep = this.extensions.find((x) => x.manifest.id === id);
       if (!dep) throw new Error(`requires ${id}, which isn't installed`);
       if (dep.disabled) throw new Error(`requires ${dep.manifest.name} (${id}), which is disabled`);
-      await this.activate(dep);
+      await this.activate(dep, chain);
       if (dep.error) throw new Error(`requires ${id}, which failed to activate`);
     }
   }
 
-  activate(e: ExtensionRecord): Promise<void> {
+  activate(e: ExtensionRecord, chain?: ReadonlySet<string>): Promise<void> {
+    const next = new Set(chain);
+    next.add(e.manifest.id);
     e.activating ??= (async () => {
       const started = performance.now();
       try {
-        await this.activateDependencies(e);
+        await this.activateDependencies(e, next);
         const mod = await e.load();
         e.module = mod;
         e.ctx = { extensionId: e.manifest.id, extensionPath: e.dir, subscriptions: [] };

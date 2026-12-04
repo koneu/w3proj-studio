@@ -21,7 +21,6 @@ import { type PathingData } from "./pathmap";
 import { type ViewObjects } from "./viewobjects";
 import { type ObjVars } from "./massedit";
 import { type TerrainModels } from "./terrainmodels";
-import { type CornerArea } from "../../lib/terrain/fragment";
 import type { Edit, MassField, Props, TerrainSession } from "./session";
 
 const KIND_LABELS: Record<string, string> = { w3u: "Unit", w3t: "Item", w3b: "Destructable", w3d: "Doodad" };
@@ -45,8 +44,6 @@ export interface SelectionHost {
   readonly cliffInfo: TerrainModels["cliffInfo"];
   readonly foliageInfo: TerrainModels["foliageInfo"];
   objectsTouched: boolean;
-  pendingSel: PlacedRef | null;
-  cycleLine: { el: HTMLElement; pl: Placed; } | null;
   readonly cycleText: (pl: Placed) => string;
   readonly ownerName: (n: number) => string;
   readonly skinOf: (p: Placed) => Skin | undefined;
@@ -65,17 +62,11 @@ export interface SelectionHost {
   readonly selectMatching: (src: string) => Promise<string | null>;
   readonly turnButtons: () => HTMLButtonElement[];
   readonly heightButtons: (includeReset?: boolean) => HTMLButtonElement[];
-  terrainArea: (CornerArea & { objects: boolean; }) | null;
-  areaMode: boolean;
-  withObjects: boolean;
-  readonly setArea: (a: (CornerArea & { objects: boolean; }) | null) => void;
+  readonly setArea: (a: null) => void;
+  readonly setAreaObjects: (withObjects: boolean) => void;
   readonly startFacing: () => void;
   readonly modeHint: HTMLSpanElement;
-  pathingData: Promise<PathingData> | null;
   readonly pathing: () => Promise<PathingData>;
-  selected: ObjectInstance | null;
-  group: Placed[];
-  lastSelected: Placed[];
   readonly dragHintText: () => string;
   readonly dragHint: HTMLSpanElement;
   readonly look: (x: number, y: number, ref?: PlacedRef) => void;
@@ -86,6 +77,18 @@ export interface SelectionHost {
 export function createSelection(sess: TerrainSession, d: SelectionHost) {
   const { w3, renderer, redraw, terrain, partial, canvas } = sess;
   const { inOpenArea, cycleText, ownerName, dropsSlot, editProps, propsSlot, selectSameTypes, keysToMap, faceKey, startFacing, turnButtons, heightButtons, deleteSelected, withAreaKey, pathing, moveTypeOf, flagsOf, findInstances, varsOf, massEdit, applyMass, skinOf, groundFor, pushEdit, rebuildObjects, allPlaced, shownInstances, groundFacts, cliffInfo, foliageInfo, texInfo, texHeading, texList, markerList, problems, setArea, modeHint, selectMatching } = d;
+  /** The one selected object. */
+  let selected: ObjectInstance | null = null;
+  /** Several selected objects (box or Ctrl+click); `selected` is then null. */
+  let group: Placed[] = [];
+  /** What was selected before the selection was cleared, for Select the Last Selection (RECALL_COMMAND). */
+  let lastSelected: Placed[] = [];
+  /** The Select tab's mode: dragging selects objects or an area of ground; `withObjects` copies objects with an area. */
+  let areaMode = false, withObjects = true;
+  /** The selection panel's line for a selected random-group object: what the cycle puts there now. */
+  let cycleLine: { el: HTMLElement; pl: Placed } | null = null;
+  /** An object to select once the placed objects have models (Object Manager double-click). */
+  let pendingSel: PlacedRef | null = null;
   const selInfo = h("div.terrain-selection.muted", {}, "Click a unit, item, doodad or destructable.");
   const row = (label: string, value: string) => h("div.terrain-sel-row", {}, h("span.muted", {}, label), h("span", {}, value));
   const fmt = (v: number) => (Math.round(v * 10) / 10).toString();
@@ -99,11 +102,11 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
       selInfo.replaceChildren(READ_ONLY_PICK);
       return;
     }
-    d.pendingSel = null;
-    d.selected = inst;
+    pendingSel = null;
+    selected = inst;
     const p = inst.pick!, pl = p.placed;
-    d.cycleLine = (pl as Placed & { randomType?: number }).randomType === 1 && /^[uib]DNR$/.test(p.id) ? { el: h("span", {}, ""), pl } : null;
-    if (d.cycleLine) d.cycleLine.el.textContent = cycleText(pl);
+    cycleLine = (pl as Placed & { randomType?: number }).randomType === 1 && /^[uib]DNR$/.test(p.id) ? { el: h("span", {}, ""), pl } : null;
+    if (cycleLine) cycleLine.el.textContent = cycleText(pl);
     const iconEl = h("img.terrain-sel-icon", { alt: "", hidden: true });
     void w3.services.get<ObjectsService>(OBJECTS_SERVICE).then((s) => s.icon(p.kind, p.id))
       .then((src) => { if (src) { iconEl.src = src; iconEl.hidden = false; } }).catch(() => { /* no icon */ });
@@ -121,7 +124,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
         // An empty box or one that isn't a number changes nothing, and says so (Number("") would be 0).
         if (typed.trim() !== "" && Number.isFinite(v)) return commit(v);
         void w3.window.showWarning("Not changed: type a number.");
-        if (d.selected) selectObject(d.selected);
+        if (selected) selectObject(selected);
       } });
     const triple = (values: number[], step: string, commit: (v: [number, number, number]) => void) =>
       h("span.terrain-sel-triple", {}, ...values.map((v, i) => num(v, step, (nv) => {
@@ -141,7 +144,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
     selInfo.replaceChildren(
       h("div.terrain-sel-title", {}, iconEl, nameEl),
       row("Type", `${KIND_LABELS[p.kind] ?? p.kind} · ${p.id}${p.base ? ` ← ${p.base}` : ""}`),
-      ...(d.cycleLine?.pl === pl ? [h("div.terrain-sel-row.terrain-sel-cycle", {}, h("span.muted", {}, "Cycle shows"), d.cycleLine.el)] : []),
+      ...(cycleLine?.pl === pl ? [h("div.terrain-sel-row.terrain-sel-cycle", {}, h("span.muted", {}, "Cycle shows"), cycleLine.el)] : []),
       // Near the top, where it's found: what it drops (a creep's loot is what one looks for most).
       dropsSlot([pl]),
       ...(sess.editable ? [
@@ -181,14 +184,14 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
     w3.commands.execute("w3.objectEditor.open", kind, id).catch((e) => w3.window.showError(String(e)));
   };
   const clearSelection = () => {
-    d.pendingSel = null;
+    pendingSel = null;
     const was = selectedEntries();
-    if (was.length) d.lastSelected = was;
-    d.selected = null;
-    d.cycleLine = null;
-    d.group = [];
+    if (was.length) lastSelected = was;
+    selected = null;
+    cycleLine = null;
+    group = [];
     selInfo.className = "terrain-selection muted";
-    selInfo.replaceChildren(d.areaMode ? "Drag over the ground to select an area." : `Click a unit, item, doodad or destructable, or drag a box around several.${withAreaKey(" Hold {key} and drag for an area.") || " The Area button selects ground."}`);
+    selInfo.replaceChildren(areaMode ? "Drag over the ground to select an area." : `Click a unit, item, doodad or destructable, or drag a box around several.${withAreaKey(" Hold {key} and drag for an area.") || " The Area button selects ground."}`);
     renderer.setSelection(null);
     redraw();
   };
@@ -204,8 +207,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
     if (!ringLoading.has(key)) {
       ringLoading.add(key);
       void (async () => {
-        d.pathingData = pathing();
-        const data = await d.pathingData;
+        const data = await pathing();
         const texRadius = async (path?: string) => { const t = path ? await data.texture(path) : null; return t ? Math.max(t.width, t.height) * 16 : undefined; };
         let r: number | undefined;
         if (kind === "w3t") r = 24;
@@ -239,7 +241,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
     radiusOf(inst.pick!.kind, inst.pick!.id) ?? Math.min(96, Math.max(24, (inst.sphere?.[3] ?? 64) * 0.4));
   /** Redraws the selection rings (after a size became known). */
   const refreshRings = () => {
-    const insts = findInstances(d.group.length ? d.group : d.selected?.pick ? [d.selected.pick.placed] : []).filter((i): i is ObjectInstance => !!i?.pick);
+    const insts = findInstances(group.length ? group : selected?.pick ? [selected.pick.placed] : []).filter((i): i is ObjectInstance => !!i?.pick);
     renderer.setSelection(insts.map(ringOf));
     redraw();
   };
@@ -253,13 +255,13 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
   };
   /** Selects these entries: none clears, one shows its details, more a summary. */
   const selectEntries = (entries: Placed[]) => {
-    d.pendingSel = null;
+    pendingSel = null;
     const open = partial ? entries.filter(inOpenArea) : entries;
     const insts = findInstances(open).filter((i): i is ObjectInstance => !!i?.pick);
     if (!insts.length) { clearSelection(); if (open.length < entries.length) selInfo.replaceChildren(READ_ONLY_PICK); return; }
-    if (insts.length === 1) { d.group = []; selectObject(insts[0]); return; }
-    d.selected = null;
-    d.group = insts.map((i) => i.pick!.placed);
+    if (insts.length === 1) { group = []; selectObject(insts[0]); return; }
+    selected = null;
+    group = insts.map((i) => i.pick!.placed);
     renderer.setSelection(insts.map(ringOf));
     // Summary: counts per type, most common first.
     const counts = new Map<string, { kind: string; id: string; n: number }>();
@@ -282,7 +284,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
         }, "↗"));
     }), ...(rows.length > shown.length ? [h("div.muted", {}, `… ${rows.length - shown.length} more types`)] : []));
     // Owner for all selected units at once.
-    const units = d.group.filter((p) => p.player !== undefined && sess.objects.ctx?.skins.get(p.id)?.kind !== "w3t");
+    const units = group.filter((p) => p.player !== undefined && sess.objects.ctx?.skins.get(p.id)?.kind !== "w3t");
     const ownerSel = units.length ? (() => {
       const first = units[0].player!, same = units.every((u) => u.player === first);
       const sel = h("select", { onchange: () => setGroupOwner(units, Number(sel.value)) },
@@ -291,7 +293,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
       return sel;
     })() : null;
     // "Edit all": an expression per field, applied to every selected object.
-    const vars = d.group.map(varsOf);
+    const vars = group.map(varsOf);
     const common = (k: MassField) => {
       const vs = vars.map((v) => v[k]);
       return vs.every((v) => Math.abs(v - vs[0]) < 1e-3) ? fmt(vs[0]) : "mixed";
@@ -301,7 +303,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
         type: "text", placeholder: common(k), title,
         onkeydown: (e: KeyboardEvent) => {
           if (eventKey(e) !== "Enter" || !input.value.trim()) return;
-          const err = massEdit(d.group, k, input.value.trim());
+          const err = massEdit(group, k, input.value.trim());
           input.classList.toggle("invalid", !!err);
           input.title = err ? `${err}\n\n${title}` : title;
           if (err) w3.window.showWarning(err);
@@ -314,13 +316,13 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
     const quick = (label: string, title: string, fn: () => void) => h("button", { title, onclick: fn }, label);
     selInfo.className = "terrain-selection";
     selInfo.replaceChildren(
-      h("div.terrain-sel-name", {}, `${d.group.length} objects selected`),
+      h("div.terrain-sel-name", {}, `${group.length} objects selected`),
       list,
-      dropsSlot(d.group),
+      dropsSlot(group),
       ...(sess.editable ? [] : [h("div.terrain-sel-actions", {}, quick("Select all of these types", "Select every object of the selected types", selectSameTypes))]),
       ...(sess.editable ? [
         ...(ownerSel ? [h("div.terrain-sel-row", {}, h("span.muted", {}, `Owner (${units.length})`), ownerSel)] : []),
-        propsSlot(d.group),
+        propsSlot(group),
         h("div.terrain-sel-sub.muted", { title: help }, "Edit all (Enter applies; hover for help)"),
         massField("X", "x", help), massField("Y", "y", help), massField("Z", "z", help),
         massField("Facing", "facing", help), massField("Scale", "scale", help), massField("Variation", "variation", help),
@@ -328,19 +330,19 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
           quick("Select all of these types", "Select every object of the selected types", selectSameTypes),
           quick("Face point", `Turn every selected object toward the pointer (${faceKey()}); click to apply`, startFacing),
           ...turnButtons(), ...heightButtons(false),
-          quick("Random facing", "A random facing for each object", () => void massEdit(d.group, "facing", "random(0..360)")),
-          quick("Random variation", "A random model variation for each object", () => applyMass(d.group, (p) => {
+          quick("Random facing", "A random facing for each object", () => void massEdit(group, "facing", "random(0..360)")),
+          quick("Random variation", "A random model variation for each object", () => applyMass(group, (p) => {
             const n = skinOf(p)?.numVar ?? 1;
             return n > 1 ? { variation: Math.floor(Math.random() * n) } : null;
           })),
-          quick("Random scale", "A random scale within each type's own range (game data)", () => applyMass(d.group, (p) => {
+          quick("Random scale", "A random scale within each type's own range (game data)", () => applyMass(group, (p) => {
             const sk = skinOf(p);
             if (!sk || sk.maxScale <= sk.minScale) return null;
             const k = sk.minScale + Math.random() * (sk.maxScale - sk.minScale);
             return { scale: [k, k, k] };
           })),
-          quick("Drop to ground", "Put every selected object onto the ground under it and clear fixed doodad heights", () => applyMass(d.group, (p) => dropToGround({ position: p.position, flags: flagsOf(p) }, groundFor(p.id, p.position[0], p.position[1]), !!sess.dooFile?.list.includes(p)))),
-          h("button", { title: "Delete all selected (Del)", onclick: deleteSelected }, `Delete ${d.group.length}`)),
+          quick("Drop to ground", "Put every selected object onto the ground under it and clear fixed doodad heights", () => applyMass(group, (p) => dropToGround({ position: p.position, flags: flagsOf(p) }, groundFor(p.id, p.position[0], p.position[1]), !!sess.dooFile?.list.includes(p)))),
+          h("button", { title: "Delete all selected (Del)", onclick: deleteSelected }, `Delete ${group.length}`)),
         h("div.muted", {}, `Drag one to move all · [ ] turn each · ${faceKey()} face point · Del delete · Ctrl+click adds/removes · Shift+box adds`),
       ] : []),
     );
@@ -355,7 +357,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
     void rebuildObjects();
   };
   /** Entries currently selected (one or many). */
-  const selectedEntries = (): Placed[] => (d.group.length ? d.group : d.selected?.pick ? [d.selected.pick.placed] : []);
+  const selectedEntries = (): Placed[] => (group.length ? group : selected?.pick ? [selected.pick.placed] : []);
   /** What is selected, said so that it can be found again among entries loaded anew (see matchPlaced). */
   const selectionRefs = (): PlacedRef[] => selectedEntries().map((p) => ({ id: p.id, editorId: (p as Placed & { editorId?: number }).editorId, x: p.position[0], y: p.position[1] }));
   /** Selects what `refs` name among the placed objects as they are now; true when any was found. */
@@ -386,7 +388,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
       return;
     }
     // The ground isn't selectable; it's edited with brushes.
-    if (inst) { d.group = []; selectObject(inst); } else clearSelection();
+    if (inst) { group = []; selectObject(inst); } else clearSelection();
   };
 
   const tiles = `${terrain.width - 1} × ${terrain.height - 1}`;
@@ -405,9 +407,9 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
   function selectBar() {
     const objectsOnly = h("button.chip", { title: `A drag selects objects (a box)${withAreaKey(". Hold {key} and drag to select a block of ground")}`, onclick: () => setMode(false) }, "Objects");
     const ground = h("button.chip", { title: `A drag selects a block of ground, then Ctrl+C copies it. Esc clears it${withAreaKey(". Holding {key} and dragging does this in Objects too")}`, onclick: () => setMode(true) }, "Area");
-    const standing = h("input", { type: "checkbox", checked: d.withObjects, onchange: () => {
-      d.withObjects = standing.checked;
-      if (d.terrainArea) d.terrainArea = { ...d.terrainArea, objects: d.withObjects };
+    const standing = h("input", { type: "checkbox", checked: withObjects, onchange: () => {
+      withObjects = standing.checked;
+      d.setAreaObjects(withObjects);
       keysToMap();
     } });
     const standingWrap = h("label.terrain-tool-opt", { title: "Copy the units, items and doodads standing on the area along with its ground" }, standing, " With objects");
@@ -418,7 +420,7 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
         }));
     const filterRun = h("button", { title: "Select every object matching the filter", onclick: () => void runFilter() }, "Select matching");
     const setMode = (area: boolean) => {
-      d.areaMode = area;
+      areaMode = area;
       objectsOnly.classList.toggle("on", !area);
       ground.classList.toggle("on", area);
       standingWrap.hidden = !area;
@@ -447,5 +449,12 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
   return {
     showEntries, selectObject, selectEntries, clearSelection, ringOf, selectedEntries, boxKinds, selInfo, reselect,
     selectBar, side, pickRadius, pickAt, openObject, objectsInBox, selectionRefs,
+    selected: () => selected, group: () => group, lastSelected: () => lastSelected,
+    hasSelection: () => !!selected || group.length > 0,
+    areaMode: () => areaMode, withObjects: () => withObjects,
+    selectSingle: (inst: ObjectInstance) => { group = []; selectObject(inst); },
+    refreshCycleLine: () => { if (cycleLine) cycleLine.el.textContent = cycleText(cycleLine.pl); },
+    setPendingSel: (ref: PlacedRef | null) => { pendingSel = ref; },
+    takePendingSel: () => { const p = pendingSel; pendingSel = null; return p; },
   };
 }

@@ -44,11 +44,9 @@ export interface PlacedRulesHost {
   readonly scalesKnown: boolean;
   readonly snapsDoodads: () => boolean;
   readonly fixesDoodads: () => boolean;
-  groupRingsStale: boolean;
-  pathingData: Promise<PathingData> | null;
   readonly pathing: () => Promise<PathingData>;
-  readonly selected: ObjectInstance | null;
-  readonly group: Placed[];
+  readonly selected: () => ObjectInstance | null;
+  readonly group: () => Placed[];
   readonly selectObject: (inst: ObjectInstance) => void;
   readonly ringOf: (inst: ObjectInstance) => { x: number; y: number; z: number | undefined; r: number; rgb: Vec3; };
   readonly selectedEntries: () => Placed[];
@@ -59,12 +57,13 @@ export interface PlacedRulesHost {
 export function createPlacedRules(sess: TerrainSession, d: PlacedRulesHost) {
   const { terrain, w3, partial, redraw, renderer } = sess;
   const { pathing, snapsDoodads, fixesDoodads, inOpenArea, findInstance, onGrid, skinOf, moveSplats, drawnZ, drawMarkers, findInstances, pushEdit, rebuildObjects } = d;
+  /** Group rings are rebuilt once per frame batch of moves, not per object. */
+  let groupRingsStale = false;
   /** Pathing texture size of each doodad and destructable type met so far, null for those without (doodadgrid.ts). */
   const doodadCells = new Map<string, PathSize | null>();
   const loadDoodadCells = async (id: string) => {
     if (doodadCells.has(id)) return;
-    d.pathingData = pathing();
-    const data = await d.pathingData;
+    const data = await pathing();
     const info = data.placedTex(id);
     doodadCells.set(id, info?.path ? snapSize(await data.placedImage(info)) : null);
   };
@@ -79,8 +78,7 @@ export function createPlacedRules(sess: TerrainSession, d: PlacedRulesHost) {
     for (const p of sess.unitsFile?.list ?? []) keys.add(`${unitRoomKind(p)}:${p.id}`);
     const missing = [...keys].filter((k) => !roomShapes.has(k));
     if (!missing.length) return;
-    d.pathingData = pathing();
-    const data = await d.pathingData;
+    const data = await pathing();
     await Promise.all(missing.map(async (k) => {
       const at = k.indexOf(":");
       roomShapes.set(k, await roomShape(data, k.slice(at + 1), k.slice(0, at)).catch(() => null));
@@ -245,16 +243,16 @@ export function createPlacedRules(sess: TerrainSession, d: PlacedRulesHost) {
       // Turning an off-centre model (a wall, a bridge) swings its bounds round too: placed again from the model's own.
       if (inst.bounds) inst.sphere = worldSphere(inst.world, inst.bounds);
       else if (inst.sphere) inst.sphere = [inst.sphere[0] + dx, inst.sphere[1] + dy, inst.sphere[2] + dz, inst.sphere[3]];
-      if (inst === d.selected) d.selectObject(inst);
+      if (inst === d.selected()) d.selectObject(inst);
       if (sess.objects.strays.some((s) => s.inst === inst)) drawMarkers();
     }
-    if (d.group.includes(entry)) d.groupRingsStale = true;
+    if (d.group().includes(entry)) groupRingsStale = true;
     redraw();
   };
-  const refreshGroupRings = () => {
-    if (!d.groupRingsStale) return;
-    d.groupRingsStale = false;
-    renderer.setSelection(findInstances(d.group).filter((i): i is ObjectInstance => !!i?.pick).map(d.ringOf));
+  const refreshGroupRings = (force = false) => {
+    if (!force && !groupRingsStale) return;
+    groupRingsStale = false;
+    renderer.setSelection(findInstances(d.group()).filter((i): i is ObjectInstance => !!i?.pick).map(d.ringOf));
   };
   const poseOf = (p: Placed): Pose => ({ position: [...p.position] as [number, number, number], angle: p.angle, flags: flagsOf(p) });
   /** One undo step for moving/turning several entries. */
@@ -286,10 +284,15 @@ export function createPlacedRules(sess: TerrainSession, d: PlacedRulesHost) {
   /** Deletes placements as one undo step. */
   const deleteEntries = (entries: Placed[]) => {
     // Each entry with its file and index, so undo restores the order.
-    const items = entries.map((entry) => ({ entry, f: fileOf(entry)! })).filter((x) => x.f)
-      .map((x) => ({ ...x, i: x.f.list.indexOf(x.entry) })).sort((a, b) => a.i - b.i);
+    const items = [...new Set(entries)].map((entry) => ({ entry, f: fileOf(entry)! })).filter((x) => x.f)
+      .map((x) => ({ ...x, i: x.f.list.indexOf(x.entry) })).filter((x) => x.i >= 0).sort((a, b) => a.i - b.i);
     if (!items.length) return;
-    const doIt = () => { for (const { entry, f } of items) f.list.splice(f.list.indexOf(entry), 1); };
+    const doIt = () => {
+      for (const { entry, f } of items) {
+        const idx = f.list.indexOf(entry);
+        if (idx >= 0) f.list.splice(idx, 1);
+      }
+    };
     doIt();
     d.clearSelection();
     pushEdit({ undo: () => { for (const { entry, f, i } of items) f.list.splice(i, 0, entry); }, redo: doIt, terrain: false, objects: true });
@@ -311,7 +314,8 @@ export function createPlacedRules(sess: TerrainSession, d: PlacedRulesHost) {
       facing: change.angle === undefined ? undefined : (change.angle * 180) / Math.PI, scale: change.scale }, wholeMap(d.handle));
     if (why) {
       void w3.window.showWarning(`Not changed: ${why}`);
-      if (d.selected) d.selectObject(d.selected);
+      const sel = d.selected();
+      if (sel) d.selectObject(sel);
       return;
     }
     const before = snapshot(entry);
@@ -323,7 +327,8 @@ export function createPlacedRules(sess: TerrainSession, d: PlacedRulesHost) {
     const after = snapshot(entry);
     // Ruled back to what it was (a scale past its type's range that already is at the end): no step.
     if (ruled && JSON.stringify(after) === JSON.stringify(before)) {
-      if (d.selected) d.selectObject(d.selected);
+      const sel = d.selected();
+      if (sel) d.selectObject(sel);
       return;
     }
     pushEdit({ undo: () => Object.assign(entry, structuredClone(before)), redo: () => Object.assign(entry, structuredClone(after)), terrain: false, objects: true });
