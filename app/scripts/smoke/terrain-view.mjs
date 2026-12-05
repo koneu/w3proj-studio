@@ -1976,12 +1976,19 @@ async function viewCommandsOn(page, fail, shots, size) {
   const far = await settle("plain");
   await trial(far.plain, far.noise, "w3.terrain.toggleNavalPathing", "naval", "naval", 2000);
   // As the World Editor's: the map's edge (the west one, inside the view's left side) flat brown over its dark,
-  // and the sailable water left as it is.
+  // and the sailable water left as it is. Its colours were measured with the editor's Foliage off (the farm's default,
+  // docs/testing/foliage.md "The border"; branch-rounds.md we-compare-13 (4)), so they are held with View > Foliage off:
+  // HD's grass on this Lgrs map stands over the View layers, and its blades (full-size at every distance since
+  // we-foliage-checks, FOLIAGE_MIP_CAP) darkened the border's brown by 7 levels.
+  const foliageOff = await run("w3.terrain.toggleFoliage");
+  if (foliageOff) bad(`w3.terrain.toggleFoliage: ${foliageOff}`);
+  const bare = await picture("naval-plain");
   await run("w3.terrain.toggleNavalPathing");
   const naval = await picture("naval-colours");
   await run("w3.terrain.toggleNavalPathing");
+  await run("w3.terrain.toggleFoliage");
   const edgeBox = [weMap.left + weMap.edge * 0.2, 0.4, weMap.left + weMap.edge * 0.8, 0.6], waterBox = [0.25, 0.4, 0.35, 0.6];
-  const [edge0, edge1] = [await meanColour(page, far.plain, edgeBox), await meanColour(page, naval, edgeBox)];
+  const [edge0, edge1] = [await meanColour(page, bare, edgeBox), await meanColour(page, naval, edgeBox)];
   const [water0, water1] = [await meanColour(page, far.plain, waterBox), await meanColour(page, naval, waterBox)];
   const round = (c) => c.map(Math.round).join(",");
   // The editor's half of the edge's dark and half of 211.5, 93.5, 25.5 (viewcmds.ts NAVAL_EDGE), drawn over the dark, not
