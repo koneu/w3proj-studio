@@ -131,6 +131,13 @@ async function sourceControlHistory(page, found) {
   await page.evaluate(`w3.commands.execute("w3.scm.show")`);
   await until("the first page", async () => (await rows()) === 200, 20000)
     .catch(async () => fail(`the first page has ${await rows()} commits, not 200`));
+  // The history's search box and the branch row's buttons (name, ✎, ✕, Push/Pull/remote) lie inside the side bar's width.
+  const outside = await page.evaluate(`(() => {
+    const side = document.querySelector(".sidebar").getBoundingClientRect();
+    const els = [document.querySelector(".scm-log-search"), ...document.querySelectorAll(".scm-branch button")];
+    return els.map((e) => e && e.getBoundingClientRect()).map((r, i) => !r || r.width === 0 || r.left < side.left || r.right > side.right ? i + ":" + (r && Math.round(r.left) + "-" + Math.round(r.right)) + " in " + Math.round(side.left) + "-" + Math.round(side.right) : null).filter(Boolean);
+  })()`);
+  if (outside.length) fail(`the search box or a branch button sticks out of the side bar: ${lit(outside)}`);
   if (!(await hasMore())) fail("no Load more after the first page of a 260 commit history");
   await page.evaluate(`document.querySelector(".scm-log-more").click()`);
   await until("all commits", async () => (await rows()) === 260, 20000)
