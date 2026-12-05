@@ -62,7 +62,7 @@ import { campaignFieldFocus, campaignNumbersRefused, campaignPresets, campaignSt
   chapterTerrainInCampaign, placerAndCampaign, truncatedChapter, unreadableChapter } from "./smoke/campaign.mjs";
 import { addPathReady, aiAllBut, aiDocTools, aiNumbersRefused, aiTestRun, lightNumbersRefused, lightSideBar,
   lightTangents, soundEditorColorTools, soundEditorKeys, soundNumbersRefused } from "./smoke/editors.mjs";
-import { filesProject } from "./smoke/files-project.mjs";
+import { filesProject, soundFilePlayer } from "./smoke/files-project.mjs";
 import { aiClientSetup, fastGameTransfer, gameReadsOnce, testMapWithoutGame, worldEditorReal, worldEditorSync } from "./smoke/game.mjs";
 import { artModeReload, groundTextureReload, importArtReload, importedBlightWaterReload, importListCleanup,
   importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder } from "./smoke/imports.mjs";
@@ -1091,6 +1091,7 @@ async function run() {
         shouldHaves,
         soundEditorColorTools,
         soundEditorKeys,
+        soundFilePlayer,
         soundNumbersRefused,
         sourceControlHistory,
         sourceControlMerge,
@@ -1469,6 +1470,7 @@ const CHECKS = [
   [gameReadsOnce, "game reads"],
   [fastGameTransfer, "fast game transfer"],
   [filesProject, "files project"],
+  [soundFilePlayer, "sound file player"],
   [editorTabRaces, "editor tabs", "project"],
   [playerStarts, "player starts", "project"],
   [objectFilePicker, "object file picker", "project"],

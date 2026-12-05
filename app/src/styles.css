@@ -1230,3 +1230,13 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .terrain-settings-locked { margin-bottom: 10px; padding: 4px 6px; border-radius: 3px; background: rgba(229, 192, 123, 0.14); max-width: 640px; }
 .gs-numlist { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .gs-numrow { display: inline-flex; align-items: center; }
+
+/* Sound Player */
+.snd-player { padding: 16px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
+.snd-player .snd-name { font-size: 1.2em; font-weight: 600; word-break: break-all; }
+.snd-player .snd-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
+.snd-player .snd-facts dt { color: var(--muted, #888); }
+.snd-player .snd-facts dd { margin: 0; }
+.snd-player .snd-controls { display: flex; align-items: center; gap: 8px; }
+.snd-player .snd-seek { flex: 1; min-width: 80px; }
+.snd-player .snd-pos { font-variant-numeric: tabular-nums; white-space: nowrap; }

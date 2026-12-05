@@ -1,0 +1,9 @@
+{
+  "id": "w3.soundPlayer",
+  "name": "Sound Player",
+  "version": "0.1.0",
+  "description": "Plays a sound file (wav, mp3, flac, ogg) of any project: its format facts, play and pause, stop, a seek bar and a loop toggle.",
+  "contributes": {
+    "editors": [{ "id": "w3.soundPlayer", "title": "Sound Player", "patterns": ["*.wav", "*.mp3", "*.flac", "*.ogg"] }]
+  }
+}

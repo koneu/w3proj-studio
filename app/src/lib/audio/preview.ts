@@ -46,3 +46,11 @@ export function soundFromBytes(bytes: Uint8Array, type?: string, make?: (url: st
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], type === undefined ? undefined : { type }));
   return { audio: newAudio(url, make), url };
 }
+
+/** The preview volumes (Increase/Decrease Sound/Music Volume): what a preview's playback is scaled by, 0 to 1. They
+ *  belong to this session, not to the map (nothing of them is saved in war3map.w3s). The Sound Editor moves them,
+ *  the Sound Player plays at the sound one. */
+export const previewVolume = { sound: 1, music: 1 };
+
+/** The one sound the Sound Player plays (and the w3.sounds.play command): another one starting stops it. */
+export const soundPreview = new PreviewPlayer();
