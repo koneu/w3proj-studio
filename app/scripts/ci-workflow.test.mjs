@@ -28,7 +28,7 @@ test("the self-hosted job is gated: needs, event, branch, repository, variable, 
   assert.match(j, /cancel-in-progress: true/);
   assert.match(j, /^ {4}timeout-minutes: \d+$/m);
   const cond = j.slice(j.indexOf("if:"), j.indexOf("runs-on:"));
-  for (const part of ["github.repository == 'koneu/w3proj-studio'", "vars.SELF_HOSTED_GATE == 'on'", "github.ref == 'refs/heads/dev'", "github.ref == 'refs/heads/master'"]) {
+  for (const part of ["github.repository == 'koneu/w3proj-studio'", "vars.SELF_HOSTED_GATE == 'on'", "(github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))"]) {
     assert.ok(cond.includes(part), `the if: has ${part}`);
   }
   assert.ok(!/pull_request/.test(cond), "pull requests are not in the if:");

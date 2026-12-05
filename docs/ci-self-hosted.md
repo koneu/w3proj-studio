@@ -16,7 +16,7 @@ All of these must hold, or the job doesn't run:
 - `needs: [windows, linux]`: the hosted jobs have to pass first. This protects nothing; it only saves your machine's time.
 - Event `push` or `workflow_dispatch`, never `pull_request` / `pull_request_target`. Code from a pull request never reaches the machine.
 - Who started it decides the environment: the repository owner's own push runs at once, anybody else's push or re-run waits for the owner's approval (see "Approving").
-- Branch `dev` or `master` only (only people with write access can push there).
+- Pushes to `dev` only (only people with write access can push there); on `master` by a manual start only. `master` is moved to a commit the job passed on `dev`: a second run for the same commit would only cancel the first, since one runner takes one job at a time.
 - `github.repository == 'koneu/w3proj-studio'`: forks (which copy the workflow) never queue it.
 - Repository variable `SELF_HOSTED_GATE == 'on'`: off until you switch it on.
 - `environment:` `self-hosted-gate-owner` for the owner's own runs, `self-hosted-gate` (required reviewer) for everybody else's (see "Approving").
@@ -84,7 +84,7 @@ Without a dedicated user (not recommended): `scripts/setup-runner.sh --dir <fold
 
 Two environments decide who waits for a click. The job picks one by who started the run:
 
-| Who pushed to `dev` or `master` | Environment | What happens |
+| Who pushed to `dev` | Environment | What happens |
 |---|---|---|
 | the repository owner (and the owner started the run) | `self-hosted-gate-owner`: no reviewer, "Deployment branches" = `dev`, `master` | runs at once |
 | anybody else with write access, or a run somebody else started again | `self-hosted-gate`: the owner as required reviewer | waits for the owner's approval |

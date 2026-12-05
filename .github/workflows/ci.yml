@@ -152,13 +152,15 @@ jobs:
   # Xvfb, JassHelper through Proton), on the maintainer's own machine. Off until the repository variable SELF_HOSTED_GATE
   # is 'on'; docs/ci-self-hosted.md says what that costs and how it is gated (never on pull requests, environment,
   # only dev and master, forks never).
+  # On pushes to dev only: master is moved to a commit this job passed on dev, and a second run for the same commit
+  # on master would cancel the first (one runner, one concurrency group). On master it runs by a manual start only.
   self-hosted-gate:
     needs: [windows, linux]
     if: >-
       github.repository == 'koneu/w3proj-studio' &&
       vars.SELF_HOSTED_GATE == 'on' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master')
+      (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
     runs-on: [self-hosted, linux, w3proj-gate]
     # The owner's own pushes run at once (environment self-hosted-gate-owner: no reviewer); anybody else's push, and
     # a run somebody else started again, waits for the reviewer of self-hosted-gate (docs/ci-self-hosted.md "Approving").
