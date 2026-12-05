@@ -875,3 +875,23 @@ function workspaceOf(w3: W3Api) {
   if (!ws) throw new Error("not a headless w3 of this test");
   return ws;
 }
+
+test("change_subterrains on a project never split: it is one subterrain main, and the result is the split into the final rectangles", async () => {
+  const viaTool = project("flat-tool");
+  const w3 = await open(viaTool);
+  const before = snapshot(viaTool);
+  // Resizing main to half leaves corners out that aren't the default one: refused as for a split project, nothing changed.
+  await assert.rejects(changeSubterrainsTool(w3, { action: "resize", name: "main", rect: "0,0,2,3" }), /corner \d,0 lies in no subterrain and differs from defaultCorner.*Nothing was changed/);
+  assert.deepEqual(changedFiles(before, snapshot(viaTool)), [], "a refusal writes nothing");
+  const previewed = await changeSubterrainsTool(w3, { action: "new", name: "east", rect: "2,0,3,3", preview: true }) as { plan: string[]; subterrains: { name: string }[] };
+  assert.deepEqual([previewed.plan, previewed.subterrains.map((s) => s.name)], [["main:0,0,2,3", "east:2,0,3,3"], ["main", "east"]]);
+  assert.deepEqual(changedFiles(before, snapshot(viaTool)), [], "a preview writes nothing, the unsplit map stays as it is");
+  const done = await changeSubterrainsTool(w3, { action: "new", name: "east", rect: "2,0,3,3" }) as { subterrains: { name: string; x: number; w: number }[] };
+  assert.deepEqual(done.subterrains.map((s) => [s.name, s.x, s.w]), [["main", 0, 2], ["east", 2, 3]]);
+  // The same rectangles through Split Terrain: the same files.
+  const direct = project("flat-direct");
+  await changeSubterrainsTool(await open(direct), { action: "split", rects: ["main:0,0,2,3", "east:2,0,3,3"] });
+  const a = snapshot(viaTool), b = snapshot(direct);
+  assert.deepEqual([...a.keys()].sort(), [...b.keys()].sort());
+  assert.deepEqual(changedFiles(a, b), []);
+});

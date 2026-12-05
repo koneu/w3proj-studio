@@ -346,10 +346,14 @@ const rectText = (s: { x: number; y: number; w: number; h: number }) => `${s.x},
 async function changeSubterrains(w3: W3Api, what: string, plan: (subs: SubRect[]) => Promise<PlannedSubterrain[] | string | undefined>, quiet: boolean, preview?: boolean): Promise<Converted | Previewed | null> {
   const project = w3.workspace.project();
   if (!project) throw new Error(`${what}: no project is open.`);
+  // A project never split is one subterrain `main` over the whole canvas: the change's rectangles are then the split.
+  const flat = !isSplit(w3);
+  const splitOf = (p: PlannedSubterrain[]) => p.map((r) => `${r.name}:${rectText(r)}`);
   if (preview) {
     // Only what it would do: nothing is written, so unsaved changes don't stop it (they would stop the change).
     const p = await planned(w3, what, plan);
     if (p === undefined) return null;
+    if (flat) return { plan: splitOf(p), preview: await previewSplitRects(w3, splitOf(p)) };
     return { plan: p.map(planText), preview: await previewLayout(w3, p, what) };
   }
   const unsaved = w3.editors.unsavedPaths();
@@ -358,6 +362,12 @@ async function changeSubterrains(w3: W3Api, what: string, plan: (subs: SubRect[]
   if (p === undefined) return null;
   // The questions took time: another project, or an edit made meanwhile, stops it.
   if (w3.workspace.project()?.root !== project.root) throw new Error(`${what}: the project changed meanwhile. Nothing was changed.`);
+  if (flat) {
+    if (isSplit(w3)) throw new Error(`${what}: the terrain was split meanwhile. Nothing was changed.`);
+    const done = await splitTerrain(w3, { layout: splitOf(p), quiet });
+    w3.views.refresh(SUBTERRAINS_VIEW);
+    return done;
+  }
   const done = await convert(w3, what, (root) => w3.backend.invoke<Converted>("terrain_relayout", { root, plan: p.map(planText) }), quiet);
   w3.views.refresh(SUBTERRAINS_VIEW);
   return done;
@@ -365,8 +375,10 @@ async function changeSubterrains(w3: W3Api, what: string, plan: (subs: SubRect[]
 
 /** The new set `plan` makes from the subterrains on disk; a string from `plan` is the refusal (thrown). */
 async function planned(w3: W3Api, what: string, plan: (subs: SubRect[]) => Promise<PlannedSubterrain[] | string | undefined>): Promise<PlannedSubterrain[] | undefined> {
-  const s = await openState(w3, what);
-  const p = await plan(s.subterrains.map(({ name, x, y, w, h }) => ({ name, x, y, w, h })));
+  const subs: SubRect[] = isSplit(w3)
+    ? (await openState(w3, what)).subterrains.map(({ name, x, y, w, h }) => ({ name, x, y, w, h }))
+    : await readTerrain(w3).then((t) => [{ name: "main", x: 0, y: 0, w: t.width, h: t.height }]);
+  const p = await plan(subs);
   if (typeof p === "string") throw new Error(`${what}: ${p.replace(/\.?$/, ".")} Nothing was changed.`);
   return p;
 }
