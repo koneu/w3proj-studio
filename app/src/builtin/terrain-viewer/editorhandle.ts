@@ -448,7 +448,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
     cliffGroundTiles: () => (sess.terrainModels.cliffData ? cliffList(terrain, sess.terrainModels.cliffData.types).map((c) => c?.groundTile ?? "") : []),
     defaultCliffType: () => weDefaultCliffType(cliffList(terrain, sess.terrainModels.cliffData?.types ?? new Map()), terrain.tileset, sess.terrainModels.cliffData?.types),
     claimDefaultCliffType: () => claimDefaultCliffType(),
-    gameCliffTypes: () => (sess.terrainModels.cliffData ? [...sess.terrainModels.cliffData.types.values()].map((c) => ({ id: c.cliffID, groundTile: c.groundTile })) : []),
+    gameCliffTypes: () => (sess.terrainModels.cliffData ? [...sess.terrainModels.cliffData.types.values()].map((c) => ({ id: c.cliffID, groundTile: c.groundTile, upperTile: c.upperTile })) : []),
     cliffTypeUse: () => (sess.terrainModels.cliffData ? cliffEntryUse(terrain, sess.terrainModels.cliffData.types) : null),
     addCliffType: (id) => addCliffType(id),
     removeCliffType: (index, replacement) => removeCliffType(index, replacement),

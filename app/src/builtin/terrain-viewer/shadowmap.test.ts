@@ -520,3 +520,26 @@ test("a prediction that builds on the last one works out only the area an edit c
   await predictShadows(terrain, rocks, await rockSkins(mode), () => undefined, read, { azimuth: 135, elevation: 30 }, undefined, () => mode, undefined, [], undefined, m);
   assert.equal(m.lastCells, cells, "other skins: every cell");
 });
+
+test("a cliff tile casts the model of the type cliffTileType gives it, not its bottom-left corner's (we-compare cliff-type-save-shd)", async () => {
+  const slk = ["ID;PWXL;N;E", "C;Y1;X1;K\"cliffID\"", "C;X2;K\"cliffModelDir\"", "C;Y2;X1;K\"CLdi\"", "C;X2;K\"CliffA\"",
+    "C;Y3;X1;K\"CLgr\"", "C;X2;K\"CliffB\"", "E"].join("\n");
+  // One raised corner (3,3): four cliff tiles, all corners on 15 (no type) but the raised one's, 1.
+  const run = async (raisedType: number, mode: string) => {
+    const t = makeFlat(8);
+    t.cliffTiles = ["CLdi", "CLgr"];
+    for (const c of t.corners) c.cliffTexture = 15;
+    const top = t.corners[3 * t.width + 3];
+    top.layer += 1;
+    top.cliffTexture = raisedType;
+    const read: string[] = [];
+    await predictShadows(t, [], new Map() as never, () => undefined, async (p) => {
+      read.push(p);
+      if (p === "TerrainArt\\CliffTypes.slk") return new TextEncoder().encode(slk);
+      throw new Error("no model");
+    }, undefined, undefined, () => mode);
+    return new Set(read.filter((p) => p.startsWith("Doodads\\Terrain\\")).map((p) => p.split("\\")[2]));
+  };
+  assert.deepEqual([...await run(1, "cliff-type-shd-a")], ["CliffB"], "every tile finds the raised corner's type");
+  assert.deepEqual([...await run(15, "cliff-type-shd-b")], ["CliffA"], "the control: no corner names a type, the first");
+});

@@ -37,11 +37,11 @@ test("a third cliff type: corners on number 2 are drawn with it and counted as i
   const t = flat();
   mesa(t, 4, 4, 2);
   assert.equal(cliffList(t, TYPES)[2]?.cliffID, "CAdi");
-  assert.deepEqual(cliffEntryUse(t, TYPES), { corners: [0, 0, 4], tiles: [0, 0, 4] });
+  assert.deepEqual(cliffEntryUse(t, TYPES), { corners: [0, 0, 4], tiles: [0, 0, 4], bottomLeft: [0, 0, 4] });
   // A save keeps the list and the numbers.
   const back = parseW3e(writeW3e(t));
   assert.deepEqual(back.cliffTiles, ["CLdi", "CLgr", "CAdi"]);
-  assert.deepEqual(cliffEntryUse(back, TYPES), { corners: [0, 0, 4], tiles: [0, 0, 4] });
+  assert.deepEqual(cliffEntryUse(back, TYPES), { corners: [0, 0, 4], tiles: [0, 0, 4], bottomLeft: [0, 0, 4] });
 });
 
 test("adding a cliff type: any of the game's, once, up to 15 entries", () => {
@@ -59,7 +59,7 @@ test("removing a cliff type nothing uses: the later entries move up and their co
   const plan = planCliffRemoval(t.cliffTiles, 1, undefined, cliffEntryUse(t, TYPES));
   applyCliffRemoval(t, plan);
   assert.deepEqual(t.cliffTiles, ["CLdi", "CAdi"]);
-  assert.deepEqual(cliffEntryUse(t, TYPES), { corners: [0, 4], tiles: [0, 4] }, "the mesa is still CAdi");
+  assert.deepEqual(cliffEntryUse(t, TYPES), { corners: [0, 4], tiles: [0, 4], bottomLeft: [0, 4] }, "the mesa is still CAdi");
   assert.equal(t.corners.filter((c) => c.cliffTexture === 15).length, t.corners.length - 4, "15 stays 15");
 });
 
@@ -77,6 +77,21 @@ test("removing a cliff type in use is refused without a replacement, and remaps 
   applyCliffRemoval(t, planCliffRemoval(t.cliffTiles, 1, 2, use));
   assert.deepEqual(t.cliffTiles, ["CLdi", "CAdi"]);
   assert.deepEqual(cliffEntryUse(t, TYPES).corners, [0, 8], "both mesas' corners are CAdi");
+});
+
+test("an entry only the bottom-left rule draws with (a cliff tile's bottom-left corner on 15) is kept, as on Hammerfall", () => {
+  // The mesa's top corner on 1, its other corners on 15: cliffTileType gives all four tiles entry 1, the bottom-left
+  // rule three of them entry 0.
+  const t = flat(["CLdi", "CLgr"]);
+  corner(t, 4, 4).layer = 3;
+  corner(t, 4, 4).cliffTexture = 1;
+  const use = cliffEntryUse(t, TYPES);
+  assert.deepEqual(use, { corners: [0, 1], tiles: [0, 4], bottomLeft: [3, 1] });
+  assert.throws(() => planCliffRemoval(t.cliffTiles, 0, undefined, use), /CLdi is kept: 3 cliff tiles/);
+  assert.deepEqual(planCliffRemoval(t.cliffTiles, 0, 1, use).list, ["CLgr"], "with a replacement it goes");
+  // The control: with its bottom-left corners naming entry 1 too, nothing keeps entry 0.
+  for (const [x, y] of [[3, 3], [4, 3], [3, 4]]) corner(t, x, y).cliffTexture = 1;
+  assert.deepEqual(planCliffRemoval(t.cliffTiles, 0, undefined, cliffEntryUse(t, TYPES)).list, ["CLgr"]);
 });
 
 test("a list longer than 15: a corner's 15 isn't the 16th entry's use, and stays 15 when an entry goes", () => {

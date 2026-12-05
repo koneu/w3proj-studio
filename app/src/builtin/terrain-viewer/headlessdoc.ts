@@ -33,7 +33,7 @@ export interface McpTerrainDoc {
   locked: string | null;
   partial: PartialMask | null;
   tilesets(): Promise<{ id: string; name: string; tiles: string[] }[]>;
-  gameCliffTypes(): Promise<{ id: string; groundTile: string }[]>;
+  gameCliffTypes(): Promise<{ id: string; groundTile: string; upperTile?: string }[]>;
   derive(from?: RebuildFrom): Promise<void>;
   pathing(): Promise<{ cells: Uint8Array; width: number; height: number }>;
   objects: Pick<
@@ -104,11 +104,11 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
   let pathingDataPromise: Promise<PathingData> | null = null;
   const pathingData = () => (pathingDataPromise ??= loadPathingData(w3, readProj, (id) => objData.bases.get(id)));
 
-  let cliffTypesPromise: Promise<{ id: string; groundTile: string }[]> | null = null;
+  let cliffTypesPromise: Promise<{ id: string; groundTile: string; upperTile?: string }[]> | null = null;
   const loadGameCliffTypes = () => (cliffTypesPromise ??= w3.game.readText("TerrainArt\\CliffTypes.slk")
     .then((text) => parseSlk(text)
       .filter((r) => r.cliffID)
-      .map((r) => ({ id: r.cliffID, groundTile: r.groundTile ?? "" })))
+      .map((r) => ({ id: r.cliffID, groundTile: r.groundTile ?? "", upperTile: r.upperTile })))
     .catch(() => []));
 
   const doodadCells = new Map<string, PathSize | null>();
