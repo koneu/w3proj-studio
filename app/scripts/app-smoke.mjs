@@ -94,7 +94,7 @@ import { jassLiveNames, keptScriptStarts, luaNames, scriptGenerated, scriptGuard
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
-  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, staleEditors,
+  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
   syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
 
 const LINUX = process.platform === "linux";
@@ -1139,6 +1139,7 @@ async function run() {
         verify3Steps,
         viewCommands,
         viewModes,
+        viewStateReopen,
         vjassCheck,
         waterPathing,
         wholeMapGround,
@@ -1374,6 +1375,7 @@ const CHECKS = [
   [problemsIgnore, "problems ignore"],
   [problemsLive, "problems live"],
   [problemsMeleeSetting, "problems melee setting"],
+  [viewStateReopen, "view state reopen"],
   [staleEditors, "stale editors"],
   [scriptGuard, "script guard"],
   [vjassCheck, "vJASS check"],
