@@ -55,6 +55,8 @@ export interface TerrainModelsHost {
   specialRects(): readonly TileRect[];
   /** A cliff plan was made (before its models load): the specials are drawn again when their look changed. */
   specialsAfterPlan(): void;
+  /** The ground tiles a cliff plan draws past the map's list (CliffPlan's extraGround, SD): their textures are loaded. */
+  extraGroundTiles?(tiles: readonly string[]): void;
 }
 
 /** One terrain view's cliffs, shoreline and foliage. */
@@ -177,7 +179,8 @@ export class TerrainModels {
     this.cliffsHidden = [...hidden].join();
     // A partial load places no cliffs in the closed subterrains (their tiles aren't drawn either).
     const noCliffs = partial ? new Set([...hidden, ...this.host.partialHiddenTiles()]) : hidden;
-    const { requests, groundOverrides, hiddenTiles } = planCliffs(terrain, this.cliffData.types, this.cliffData.exists, noCliffs);
+    const { requests, groundOverrides, hiddenTiles, extraGround } = planCliffs(terrain, this.cliffData.types, this.cliffData.exists, noCliffs, this.host.artMode() === "sd");
+    this.host.extraGroundTiles?.(extraGround);
     // The specials take the cliff texture and the layer of their ground.
     this.host.specialsAfterPlan();
     const { batches, failed } = await loader.loadModels("cliffs", requests);

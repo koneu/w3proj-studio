@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchCliffTypes, rampClick, rampSides, slopeBand, toggleRamp, widestRun } from "./cliffs";
+import { cliffTileType, matchCliffTypes, rampClick, rampSides, slopeBand, toggleRamp, widestRun } from "./cliffs";
 import type { Corner, Terrain } from "./w3e";
 
 /** Rows from the north, a digit per corner: its cliff level. */
@@ -433,4 +433,54 @@ test("cliff types follow a list longer than two; a number past 14 isn't written 
   assert.ok(typed(undefined, long).every((n) => n === 15), "Match the ground with its cliff at 15 leaves the corners");
   assert.ok(typed(16, long).every((n) => n === 15), "a chosen 16 is left out too");
   assert.ok(typed(undefined, [...long.slice(0, 14), "Ydrt"]).every((n) => n === 14), "control: at 14 it is written");
+});
+
+/** A 13x13 field of corners holding 15, with `types` ([x, y, type]) set: the tile types are asked of the tile with
+ *  bottom-left corner (6, 6) and its neighbours. */
+function typedField(types: [number, number, number][], size = 13): Terrain {
+  const corners = Array.from({ length: size * size }, () => ({ cliffTexture: 15, layer: 2 } as Corner));
+  for (const [x, y, n] of types) corners[y * size + x].cliffTexture = n;
+  return { width: size, height: size, offsetX: 0, offsetY: 0, corners } as Terrain;
+}
+
+test("a cliff tile's type: its bottom-left corner, else its other corners, else the 5x5 round it column by column", () => {
+  // make-cliff-types.mjs, we-drive SD, 2026-12-05 (branch fix-cliff-type-rules); offsets from the bottom-left corner.
+  const at = (types: [number, number, number][], count = 4) => cliffTileType(typedField(types.map(([dx, dy, n]) => [6 + dx, 6 + dy, n])), 6, 6, count);
+  // ct-a pins: a typed bottom-left corner decides whatever the other three hold.
+  assert.equal(at([[0, 0, 3], [1, 0, 2], [0, 1, 1], [1, 1, 0]]), 3);
+  assert.equal(at([[0, 0, 0], [1, 0, 1], [0, 1, 2], [1, 1, 3]]), 0);
+  // ct-d: of the tile's own corners bottom-right before top-left, both before top-right.
+  assert.equal(at([[1, 0, 1], [0, 1, 3]]), 1, "d pin 12,40: bottom-right grass over top-left snow");
+  assert.equal(at([[1, 0, 3], [1, 1, 1]]), 3, "d pin 24,40: bottom-right snow over top-right grass");
+  assert.equal(at([[0, 1, 1], [1, 1, 3]]), 1, "d pin 36,40: top-left grass over top-right snow");
+  // c: an own corner wins over one in the 5x5 nearer the bottom-left corner (pin 36,24's south-east tile).
+  assert.equal(at([[-2, 0, 1], [1, 0, 3]]), 3);
+  // b, c: two away in each direction reaches, also diagonally; three away doesn't.
+  assert.equal(at([[-2, 0, 1]]), 1, "32a's P15: the abyss plateau's corner two to the west");
+  assert.equal(at([[-2, -2, 1]]), 1, "c pin 8,40: diagonally");
+  assert.equal(at([[2, 0, 2]]), 2, "b: two to the east");
+  assert.equal(at([[0, -2, 3]]), 3, "b: two to the south (the snow plateau below)");
+  assert.equal(at([[-3, 0, 1]]), 0, "three to the west: the first entry");
+  assert.equal(at([[3, 0, 1], [0, 3, 1], [-3, -3, 1]]), 0, "three to the east, north, south-west: the first entry");
+  // c: the western column first, in a column the southern corner.
+  assert.equal(at([[-2, 0, 1], [-1, 0, 3]]), 1, "c pin 24,40");
+  assert.equal(at([[-1, 0, 1], [-2, 0, 3]]), 3, "c pin 32,40");
+  assert.equal(at([[0, -2, 1], [0, -1, 3]]), 1, "c pin 40,40: the farther south one");
+  assert.equal(at([[0, -1, 1], [0, -2, 3]]), 3, "c pin 48,40");
+  assert.equal(at([[-2, 2, 1], [2, -2, 3]]), 1, "c pin 56,40: the western column, though further north");
+});
+
+test("15 and a number past the cliff list name no type", () => {
+  const field = (n: number) => typedField([[6, 6, n], [4, 6, 1]]);
+  // 32a: corners of 15 under a list of 16 drew like the first entry, and took the abyss type two to the west.
+  assert.equal(cliffTileType(field(15), 6, 6, 16), 1, "15 under a list of 16");
+  // ct-b/c: a plateau of 7 under a list of 4 took the grass corner two to the west; alone, the first entry.
+  assert.equal(cliffTileType(field(7), 6, 6, 4), 1);
+  assert.equal(cliffTileType(typedField([[6, 6, 7]]), 6, 6, 4), 0);
+  assert.equal(cliffTileType(field(3), 6, 6, 4), 3, "control: 3 under a list of 4 is its own");
+  // ct-c: a 7 one to the west, the grass corner two.
+  assert.equal(cliffTileType(typedField([[5, 6, 7], [4, 6, 1]]), 6, 6, 4), 1);
+  // the map's edge: corners past it are none.
+  assert.equal(cliffTileType(typedField([[1, 0, 2]]), 0, 0, 4), 2);
+  assert.equal(cliffTileType(typedField([]), 12, 12, 4), 0);
 });

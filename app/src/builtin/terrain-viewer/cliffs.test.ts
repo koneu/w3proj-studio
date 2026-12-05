@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { hdSlots } from "../../lib/model/renderer";
-import { cliffList, cliffRetexture, defaultCliffToAdd, planCliffs, weDefaultCliffType, type CliffType } from "./cliffs";
+import { cliffList, cliffRetexture, defaultCliffToAdd, EXTRA_GROUND_TEXTURE, planCliffs, weDefaultCliffType, type CliffType } from "./cliffs";
 
 const CITY = { texDir: "TerrainArt\\CityScape", texFile: "City_Cliff1" };
 
@@ -133,4 +133,58 @@ test("cliff models take their type from the cliff list's numbers", () => {
   const textures = (t2: typeof t) => planCliffs(t2, LORDAERON, () => true).requests.map((r) => r.replaceable?.[11]);
   assert.deepEqual(textures(t), ["TerrainArt\\LordaeronSummer\\Lords_Cliff1.blp"]);
   assert.deepEqual(textures({ ...t, cliffTiles: ["CLdi", "CLgr"] }), ["TerrainArt\\LordaeronSummer\\Lords_Cliff0.blp"], "control: the other order");
+});
+
+const ABYSS = new Map([...LORDAERON, ["COrd", { cliffID: "COrd", cliffModelDir: "Cliffs", rampModelDir: "CliffTrans", texDir: "TerrainArt\\Outland",
+  texFile: "Outland_Cliff1", groundTile: "Oaby", upperTile: "Osmb" } as CliffType], ["CLdi", { ...LORDAERON.get("CLdi")!, upperTile: "_" }]]);
+/** A 9x9 field, every corner of cliff type `type`, with a plateau one level up on corners x 3..5, y 3..5. */
+function plateauField(type: number, groundTiles: string[], cliffTiles: string[]) {
+  const corners = Array.from({ length: 81 }, (_, i) => {
+    const x = i % 9, y = Math.floor(i / 9);
+    return { height: 0, water: 0, texture: 0, variation: 0, cliffVariation: 0, cliffTexture: type, layer: x >= 3 && x <= 5 && y >= 3 && y <= 5 ? 3 : 2,
+      ramp: false, blight: false, hasWater: false, boundary: false, rawHeight: 0x2000, rawWater: 0x2000, texExtra: 0 };
+  });
+  return { version: 11, tileset: "L", customTilesets: true, customTilesetsRaw: 1, groundTiles, cliffTiles, width: 9, height: 9, offsetX: 0, offsetY: 0, corners, trailer: new Uint8Array(0) };
+}
+
+test("a plateau of 15 takes the cliff type of a corner two west of its west column there, the first entry elsewhere", () => {
+  // Map 32a's P15 (we-drive SD and DE, 2026-12-05): its west column drew as the abyss plateau's cliff two corners west.
+  const t = plateauField(15, ["Ldrt"], ["CLdi", "COrd"]);
+  for (let y = 0; y < 9; y++) t.corners[y * 9].cliffTexture = 1;
+  const byTexture = new Map<string | undefined, number[]>();
+  for (const r of planCliffs(t, ABYSS, () => true).requests) byTexture.set(r.replaceable?.[11], [...(byTexture.get(r.replaceable?.[11]) ?? []), ...r.tiles]);
+  const abyss = (byTexture.get("TerrainArt\\Outland\\Outland_Cliff1.blp") ?? []).map((i) => [i % 8, Math.floor(i / 8)]).sort();
+  assert.deepEqual(abyss, [[2, 2], [2, 3], [2, 4], [2, 5]], "the west column (tiles x 2), all four rows");
+  assert.equal(byTexture.get("TerrainArt\\LordaeronSummer\\Lords_Cliff0.blp")?.length, 8, "the other eight cliff tiles: CLdi");
+  for (let y = 0; y < 9; y++) t.corners[y * 9].cliffTexture = 15;
+  assert.equal(planCliffs(t, ABYSS, () => true).requests.every((r) => r.replaceable?.[11] === "TerrainArt\\LordaeronSummer\\Lords_Cliff0.blp"), true, "control: without that corner all CLdi");
+});
+
+test("the abyss cliff's rim takes its upper tile, its foot its ground; SD draws tiles the ground list lacks", () => {
+  // make-cliff-types.mjs e and 32a's P14 (we-drive 2026-12-05): Osmb on the plateau's top corners, Oaby round its foot.
+  const listed = plateauField(1, ["Ldrt", "Oaby", "Osmb"], ["CLdi", "COrd"]);
+  const tex = (plan: ReturnType<typeof planCliffs>, x: number, y: number) => plan.groundOverrides.get(y * 9 + x);
+  for (const classic of [false, true]) {
+    const plan = planCliffs(listed, ABYSS, () => true, new Set(), classic);
+    assert.equal(tex(plan, 3, 3), 2, "a top corner: Osmb");
+    assert.equal(tex(plan, 4, 5), 2);
+    assert.equal(tex(plan, 2, 2), 1, "a foot corner: Oaby");
+    assert.equal(tex(plan, 6, 4), 1);
+    assert.equal(tex(plan, 4, 4), undefined, "the plateau's middle touches no cliff tile");
+    assert.deepEqual(plan.extraGround, []);
+  }
+  // 32a lists neither: the World Editor's SD view draws both over the list's tiles, its DE and HD views neither.
+  const unlisted = plateauField(1, ["Ldrt", "Lgrs"], ["CLdi", "COrd"]);
+  const sd = planCliffs(unlisted, ABYSS, () => true, new Set(), true);
+  assert.deepEqual(sd.extraGround, ["Oaby", "Osmb"], "met from the south: the foot first");
+  assert.equal(tex(sd, 2, 2), EXTRA_GROUND_TEXTURE);
+  assert.equal(tex(sd, 3, 3), EXTRA_GROUND_TEXTURE + 1);
+  const de = planCliffs(unlisted, ABYSS, () => true);
+  assert.deepEqual(de.extraGround, []);
+  assert.equal(de.groundOverrides.size, 0);
+  // A cliff type without an upper tile ("_") paints its ground on all four corners.
+  const dirt = planCliffs(plateauField(0, ["Lgrs", "Ldrt"], ["CLdi", "COrd"]), ABYSS, () => true, new Set(), true);
+  assert.equal(tex(dirt, 3, 3), 1);
+  assert.equal(tex(dirt, 2, 2), 1);
+  assert.deepEqual(dirt.extraGround, []);
 });

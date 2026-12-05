@@ -12,6 +12,7 @@ import { importOr, readFile, readImport } from "./projectfiles";
 import { loadTilesets } from "./newmap";
 import { BLIGHT_TEXTURE, type TerrainRenderer } from "./renderer";
 import type { ShoreModels } from "./shoreline";
+import { EXTRA_GROUND_TEXTURE } from "./cliffs";
 
 /** Ground tile id → texture path, from TerrainArt\Terrain.slk. */
 export async function tilePaths(w3: W3Api): Promise<Map<string, string>> {
@@ -136,6 +137,33 @@ export class GroundArt {
       this.status(row, "ok");
       this.host.loadRedraw();
     }).catch((e) => this.status(row, "missing", `${path}: ${(e as Error).message ?? e}`)));
+  }
+
+  /** The ground tiles drawn past the map's list (texture EXTRA_GROUND_TEXTURE + k), as last asked. */
+  private extraTiles: readonly string[] = [];
+
+  /** Loads the textures of the ground tiles a cliff plan draws past the map's list (planCliffs' extraGround, SD): tile
+   *  k into texture EXTRA_GROUND_TEXTURE + k. A load that a later call made another tile's is dropped. */
+  loadExtraTiles(tiles: readonly string[]) {
+    const before = this.extraTiles;
+    this.extraTiles = [...tiles];
+    const { w3, doc, renderer } = this.host;
+    tiles.forEach((id, k) => {
+      if (before[k] === id) return;
+      void this.host.artLoad(tilePaths(w3).then(async (paths) => {
+        const path = paths.get(id);
+        if (!path || this.extraTiles[k] !== id) return;
+        let img = this.tileImages.get(id);
+        if (!img) {
+          img = readGroundTexture(w3, doc, path).then(({ buf, name }) => ({ img: decodeImage(buf, name), name }));
+          this.tileImages.set(id, img);
+        }
+        const { img: mip } = await img;
+        if (this.extraTiles[k] !== id) return;
+        renderer.setGroundTexture(EXTRA_GROUND_TEXTURE + k, mip);
+        this.host.loadRedraw();
+      }).catch(() => { /* the cliff's ground stays undrawn there, as without the tile */ }));
+    });
   }
 
   /** Rebuilds the side list and the renderer's textures after the tile list changed. */

@@ -27,6 +27,28 @@ export const MAX_CLIFF_TYPES = 15;
  *  entry (map 32a, played 2026-11-22: such corners drew like entry 0, not entry 15), so 15 and above mean the first. */
 export const cliffSlot = (n: number) => (n < MAX_CLIFF_TYPES ? n : 0);
 
+/** The cliff list entry the World Editor draws the cliff tile with bottom-left corner (x, y) with, `count` the length
+ *  of the map's cliff list: the first of the tile's own corners whose type names an entry (bottom-left, bottom-right,
+ *  top-left, top-right), else the first such corner of the 5x5 round the bottom-left one, column by column from the
+ *  west, each from the south, else the first entry. 15, and a number past the list, name none. Measured with
+ *  make-cliff-types.mjs (we-drive SD, 2026-12-05, branch fix-cliff-type-rules): a typed bottom-left corner decides
+ *  whatever the other three hold; an all-15 plateau two corners east of an abyss plateau (map 32a) drew its west column
+ *  as the abyss cliff and its other cliffs as the first entry; a typed corner 2 away (also diagonally) gave a 15 tile
+ *  its type, 3 away not; of two in reach, one of the tile's own corners won over one nearer the bottom-left corner,
+ *  else the one in the more western column, and in a column the more southern one. */
+export function cliffTileType(t: Pick<Terrain, "corners" | "width" | "height">, x: number, y: number, count: number): number {
+  const n = Math.min(count, MAX_CLIFF_TYPES);
+  const at = (cx: number, cy: number) => {
+    if (cx < 0 || cy < 0 || cx >= t.width || cy >= t.height) return -1;
+    const v = t.corners[cy * t.width + cx].cliffTexture;
+    return v < n ? v : -1;
+  };
+  for (const [dx, dy] of OWN_CORNERS) { const v = at(x + dx, y + dy); if (v >= 0) return v; }
+  for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) { const v = at(x + dx, y + dy); if (v >= 0) return v; }
+  return 0;
+}
+const OWN_CORNERS: readonly (readonly [number, number])[] = [[0, 0], [1, 0], [0, 1], [1, 1]];
+
 /** Corners of cliff tiles get the cliff type `fixed` (a cliff type number, as chosen in the World
  *  Editor's cliff palette), or without it the cliff type of their ground tile where it has one,
  *  so painting grass next to a cliff, or raising a cliff on grass, gives a grass cliff. That's what the World

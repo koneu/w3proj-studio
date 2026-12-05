@@ -10,7 +10,7 @@
 import type { Mat4 } from "../../lib/model/renderer";
 import type { ModelRequest } from "./objects";
 import type { Terrain } from "../../lib/terrain/w3e";
-import { cliffSlot, rampSides } from "../../lib/terrain/cliffs";
+import { cliffSlot, cliffTileType, rampSides } from "../../lib/terrain/cliffs";
 
 /** A Reforged cliff model's texture as drawn: its placeholders for the cliff type's HD set become that set
  *  (TerrainArt\CityScape\City_Cliff1_Diffuse.blp). The Cliffs models name Doodads\Terrain\#ignore_Cliffs\Cliff1_…,
@@ -37,7 +37,15 @@ export interface CliffType {
   texFile: string;
   /** Ground tile the cliff belongs to (and paints around itself). */
   groundTile: string;
+  /** Ground tile of the cliff tiles' upper corners ("_" or missing: none; Outland's abyss cliff COrd has Osmb). */
+  upperTile?: string;
 }
+
+/** Where the textures of the ground tiles a classic (SD) cliff plan draws though the map's list lacks them start
+ *  (CliffPlan's extraGround): past the most ground tiles a list holds (64), before the blight (100), so they are drawn
+ *  over the list's tiles. */
+export const EXTRA_GROUND_TEXTURE = 64;
+const MAX_EXTRA_GROUND = 36;
 
 /** What the default cliff type is picked by (tilesetDefaultCliff): CliffTypes.slk's id, model folder and texture. */
 export type CliffLook = Pick<CliffType, "cliffID" | "cliffModelDir" | "texFile">;
@@ -86,6 +94,9 @@ export interface CliffPlan {
   groundOverrides: Map<number, number>;
   /** The tiles another model stands for (`hidden`, inside the map), cliff tiles or flat: no ground is drawn there. */
   hiddenTiles: number[];
+  /** The ground tiles groundOverrides names past the map's list (classic only): texture EXTRA_GROUND_TEXTURE + k is
+   *  tile k. */
+  extraGround: string[];
 }
 
 /** The cliff types a corner's cliff texture index refers to: the w3e's own cliff list, in its order, whatever the
@@ -104,12 +115,29 @@ export type CliffList = readonly (CliffType | undefined)[];
  *  flat ground too (the plan's `hiddenTiles`). The World Editor leaves every tile of a special's footprint without
  *  ground: on flat ground, where the cave or collapse model doesn't cover its tiles, the view shows through to what is
  *  behind the ground (we-specials-5, 2026-11-18: the white quads of SD and the blue ones of HD at the footprint's edge,
- *  the black inside of a cave; Studio drew the ground there). */
+ *  the black inside of a cave; Studio drew the ground there).
+ *
+ *  A cliff tile's corners show its type's ground tile, those above the tile's lowest layer its upper tile where it has
+ *  one (the abyss cliff COrd: Osmb on the plateau's rim over the black Oaby round its foot, in SD and DE alike when the
+ *  map lists both; make-cliff-types.mjs e, we-drive 2026-12-05). `classic` (SD): a tile the map's ground list lacks is
+ *  drawn all the same, over the list's tiles (extraGround); the World Editor's SD view blends it round the cliff (the
+ *  32a abyss plateau's jagged black edge and Osmb rim, the snow of CWsn on Lordaeron), its HD and DE views draw no
+ *  ground there. */
 export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (path: string) => boolean,
-  hidden: ReadonlySet<number> = new Set()): CliffPlan {
+  hidden: ReadonlySet<number> = new Set(), classic = false): CliffPlan {
   const list = cliffList(t, types);
   const byPath = new Map<string, CliffRequest>();
   const groundOverrides = new Map<number, number>();
+  const extraGround: string[] = [];
+  /** The texture a ground tile id is drawn with: its index in the map's list, else (classic) an extra one, else -1. */
+  const groundIndex = (id: string | undefined) => {
+    if (!id || id === "_") return -1;
+    const i = t.groundTiles.indexOf(id);
+    if (i >= 0 || !classic) return i;
+    let k = extraGround.indexOf(id);
+    if (k < 0 && extraGround.length < MAX_EXTRA_GROUND) k = extraGround.push(id) - 1;
+    return k < 0 ? -1 : EXTRA_GROUND_TEXTURE + k;
+  };
   const corner = (x: number, y: number) => t.corners[y * t.width + x];
   const tw = t.width - 1;
   const add = (path: string, type: CliffType, world: Mat4, tiles: number[]) => {
@@ -159,7 +187,7 @@ export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (p
     for (const i of tiles) covered.add(i);
     // The block's corners take the cliff's ground like an ordinary cliff tile's: the ground blends round the side piece
     // and across the ramp's mouth (we-drive shadow-ramps, 2026-11-29). The block's tiles themselves stay under the model.
-    const ground = t.groundTiles.indexOf(type.groundTile);
+    const ground = groundIndex(type.groundTile);
     if (ground >= 0) for (let cy = by; cy <= by + bh; cy++) for (let cx = bx; cx <= bx + bw; cx++) rampGround.set(cy * t.width + cx, ground);
     return true;
   });
@@ -174,8 +202,8 @@ export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (p
       const base = Math.min(...cs.map((c) => c.layer));
       if (cs.some((c) => c.layer - base > 2)) continue;
       const name = cs.map((c) => String.fromCharCode(65 + c.layer - base)).join("");
-      // The bottom-left corner decides; 15 is reserved and taken as the first type.
-      const type = list[cliffSlot(bl.cliffTexture)] ?? list[0];
+      // The bottom-left corner decides; where it names no entry (15, or past the list), the corners round it.
+      const type = list[cliffTileType(t, x, y, list.length)] ?? list[0];
       if (!type) continue;
       const dir = `Doodads\\Terrain\\${type.cliffModelDir}\\${type.cliffModelDir}${name}`;
       // Missing variations fall back to the highest one that exists.
@@ -184,9 +212,10 @@ export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (p
       const path = `${dir}${v}.mdx`;
       if (!exists(path)) continue;
 
-      const ground = t.groundTiles.indexOf(type.groundTile);
-      if (ground >= 0) {
-        for (const [cx, cy] of [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]]) groundOverrides.set(cy * t.width + cx, ground);
+      const ground = groundIndex(type.groundTile), upper = groundIndex(type.upperTile);
+      for (const [cx, cy] of [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]]) {
+        const g = upper >= 0 && corner(cx, cy).layer > base ? upper : ground;
+        if (g >= 0) groundOverrides.set(cy * t.width + cx, g);
       }
 
       // Cliff models stand on their lowest layer; the renderer adds the ground
@@ -198,5 +227,5 @@ export function planCliffs(t: Terrain, types: Map<string, CliffType>, exists: (p
     }
   }
   for (const [i, ground] of rampGround) groundOverrides.set(i, ground);
-  return { requests: [...byPath.values()], groundOverrides, hiddenTiles };
+  return { requests: [...byPath.values()], groundOverrides, hiddenTiles, extraGround };
 }

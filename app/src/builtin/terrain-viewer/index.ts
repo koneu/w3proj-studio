@@ -1149,6 +1149,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           ownTiles: () => groundArt.ownTiles?.get(terrain.tileset), lightingFlags: () => light.lighting?.flags,
           specialRects: () => objects.specialRects,
           specialsAfterPlan: () => objects.specialsAfterPlan(),
+          extraGroundTiles: (tiles) => groundArt.loadExtraTiles(tiles),
         });
         const { cliffInfo, foliageInfo, replanShore, replanFoliage, settleFoliage, foliageState, replanCliffs, liveCliffs } = terrainModels;
         /** The ground tiles of the cliff types a terrain's cliffs are drawn with (savedTerrain adds the missing ones);
