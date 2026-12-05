@@ -126,3 +126,19 @@ test("runner-stop, runner-start and runner-uninstall parse, explain themselves a
   assert.match(read(join(repo, "scripts", "runner-stop.sh")), /A job is running on the runner right now\. Stop anyway and cancel it\? \[y\/N\]/);
   assert.match(read(join(repo, "scripts", "runner-uninstall.sh")), /read -r -p "Remove \$what\? \[y\/N\] "/);
 });
+
+test("documentation-only changes skip the heavy jobs: windows and linux wait for `changes`, `docs` runs instead", () => {
+  for (const name of ["windows", "linux"]) {
+    const j = job(name);
+    assert.match(j, /^ {4}needs: changes$/m, `${name} needs changes`);
+    assert.match(j, /^ {4}if: needs\.changes\.outputs\.code == 'true'$/m, `${name} runs on code changes only`);
+  }
+  assert.match(job("docs"), /^ {4}if: needs\.changes\.outputs\.code != 'true'$/m);
+  assert.match(job("docs"), /npm test -- scripts\/docs-links\.test\.mjs/);
+  const c = job("changes");
+  // What it can't tell counts as code: the default is true, and only a readable, short file list of documentation turns it off.
+  assert.match(c, /code=true\n/);
+  assert.ok(c.includes("grep -qvE '^docs/|^LICENSE$|\\.md$'"), "the documentation paths");
+  assert.ok(!/secrets\./.test(c), "no secret");
+});
+
