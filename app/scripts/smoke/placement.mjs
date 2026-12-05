@@ -624,6 +624,37 @@ async function specialDoodads(page, found) {
   }
 }
 
+/** set_cliff_level takes the special doodads that no longer fit their cliff out of war3map.doo in the same step (as a cliff
+ *  brush does; the World Editor takes made-up ones on flat ground out too): the tool says how many, the file loses them, an
+ *  id nothing is known about stays, and Undo Last AI Edit brings them back. */
+async function cliffLevelSpecials(page, found) {
+  try {
+  const fail = (what) => found.push(`cliff level specials: ${what}`);
+  const k = await heightKit(page, "CliffSpecials");
+  await k.save();
+  const doo = k.read("war3map.doo.json");
+  const specials = [{ id: "YCl2", z: 0, x: 3, y: 2 }, { id: "ZZZZ", z: 0, x: 5, y: 5 }];
+  doo.specials = specials;
+  await page.evaluate(`w3.workspace.writeText("map/war3map.doo.json", ${lit(JSON.stringify(doo, null, 2))})`);
+  await k.save();
+  const ids = () => (k.read("war3map.doo.json").specials ?? []).map((s) => s.id);
+  if (lit(ids()) !== lit(["YCl2", "ZZZZ"])) return fail(`the specials written are ${lit(ids())} (control)`);
+  const said = JSON.parse(await k.tool("set_cliff_level", { level: 3, left: 0, right: 384, bottom: 0, top: 384, shape: "box" }));
+  await settled(page);
+  if (said.specialsRemoved !== 1) fail(`set_cliff_level answered ${lit(said)}, specialsRemoved 1 expected`);
+  if (lit(ids()) !== lit(["ZZZZ"])) fail(`after set_cliff_level the specials are ${lit(ids())}: the one without a model stays, the cliff doodad that fits no cliff goes`);
+  // An AI edit is taken back by Undo Last AI Edit (the tool undo_last_edit), not by the editor's own undo stack.
+  await page.evaluate(`w3.commands.execute("w3.mcp.undo")`);
+  await until("Undo Last AI Edit to bring the special back", () => lit(ids()) === lit(["YCl2", "ZZZZ"]), 15000)
+    .catch(() => fail(`after Undo Last AI Edit the specials are ${lit(ids())}, not both again`));
+  await settled(page);
+  await k.save();
+  await page.evaluate(`w3.editors.closeAll()`);
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** A special doodad on flat ground leaves its tiles without ground, as the World Editor does (cliffs.ts planCliffs,
  *  we-specials-5): seen from above with the cliffs hidden (the specials go with them), the middle of its footprint shows
  *  what is behind the ground (the black background of a map without fog), a spot three tiles east of it the ground.
@@ -1529,6 +1560,6 @@ async function startDeleteUndoRound(page, map, stray, found) {
   }
 }
 
-export { campTint, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
+export { campTint, cliffLevelSpecials, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow };

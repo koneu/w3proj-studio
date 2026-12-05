@@ -68,10 +68,10 @@ import { artModeReload, groundTextureReload, importArtReload, importedBlightWate
   importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder } from "./smoke/imports.mjs";
 import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePageTextEditor, dataSafety,
   derivedAfterDeletes, derivedSaveQueue, derivedSaveTaken, editDuringSave, fileCommandsOffMain, inOrderOffMain,
-  mapInfoColorTools, mapInfoUndoKept, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
+  mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
   startGoldPalette, stringsBeforeListing, tabsBeforeListing, typedFieldSave } from "./smoke/map.mjs";
-import { mcpEditSwitch, mcpGuides, mcpLimits, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
+import { mcpEditSwitch, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
   modelViewerTileset, shadowTextureOrder, terrainModelTexture } from "./smoke/models.mjs";
 import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
@@ -79,10 +79,10 @@ import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, obj
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   objectManagerSkin, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
   techtreeRandomLevels, unitEditRederives, unitProperties } from "./smoke/objects.mjs";
-import { campTint, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
+import { campTint, cliffLevelSpecials, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
-import { checkpointsView, sourceControlHistory, sourceControlMerge } from "./smoke/source-control.mjs";
+import { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge } from "./smoke/source-control.mjs";
 import { areaLevels, areaReplaceCt0, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
@@ -95,7 +95,7 @@ import { jassLiveNames, keptScriptStarts, luaNames, scriptGenerated, scriptGuard
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
-  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, shouldHaves, staleEditors,
+  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
   syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
 
 const LINUX = process.platform === "linux";
@@ -954,6 +954,7 @@ async function run() {
         checkpointsView,
         classicRefusal,
         cliCheck,
+        cliffLevelSpecials,
         cliffTypeList,
         codePageChoice,
         codePageOtherEditors,
@@ -1021,16 +1022,19 @@ async function run() {
         luaNames,
         mapInfoColorTools,
         mapInfoUndoKept,
+        mapNumberTyping,
         mapPropertiesPriorities,
         mapShapeTools,
         mapSizeUi,
         mcpEditSwitch,
         mcpGuides,
         mcpLimits,
+        mcpPlayerAndOpenGround,
         mcpReplaceSnap,
         mcpReplaceUnitsRoom,
         mcpStartMove,
         meleeByHand,
+        mergeHookPalette,
         mineStartGrid,
         minimapPanelToggles,
         modelViewerTextures,
@@ -1074,6 +1078,7 @@ async function run() {
         popcornFx,
         problemsIgnore,
         problemsLive,
+        problemsMeleeSetting,
         realMapSave,
         rebuildCli,
         replaceUndoLife,
@@ -1137,6 +1142,7 @@ async function run() {
         verify3Steps,
         viewCommands,
         viewModes,
+        viewStateReopen,
         vjassCheck,
         waterPathing,
         wholeMapGround,
@@ -1298,6 +1304,7 @@ const CHECKS = [
   [terrainWiring, "terrain wiring"],
   [placeObjects, "place objects"],
   [mcpStartMove, "start location moved by a tool"],
+  [mcpPlayerAndOpenGround, "MCP set_player and explain_open_ground"],
   [atmosphereTools, "sky and weather tools"],
   [meleeByHand, "melee by hand"],
   [mcpGuides, "MCP guides"],
@@ -1310,6 +1317,7 @@ const CHECKS = [
   [tileCleanup, "tile cleanup"],
   [sourceControlHistory, "source control history"],
   [sourceControlMerge, "source control merge"],
+  [mergeHookPalette, "merge hook palette"],
   [objectsWhileOpening, "objects while opening"],
   [testMapWithoutGame, "test map"],
   [heightsPreserve, "height tools (heightsPreserve)"],
@@ -1364,10 +1372,13 @@ const CHECKS = [
   [mapInfoUndoKept, "Map Properties undo"],
   [itemDrops, "item drops"],
   [campTint, "camp tint"],
+  [cliffLevelSpecials, "cliff level specials"],
   [techtreeRandomLevels, "techtree random levels"],
   [triggersAndAi, "triggers and AI"],
   [problemsIgnore, "problems ignore"],
   [problemsLive, "problems live"],
+  [problemsMeleeSetting, "problems melee setting"],
+  [viewStateReopen, "view state reopen"],
   [staleEditors, "stale editors"],
   [scriptGuard, "script guard"],
   [vjassCheck, "vJASS check"],
@@ -1494,6 +1505,7 @@ const CHECKS = [
   [popcornFx, "PopcornFX effects"],
   [hdWeather, "HD weather"],
   [mapSizeUi, "map size by the UI"],
+  [mapNumberTyping, "map number typing"],
   [keptScriptStarts, "kept script starts"],
   [packNoGameTables, "pack without the game's tables"],
   [objectEditorWtsTwoTabs, "Object Editor wts in two tabs"],

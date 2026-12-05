@@ -476,4 +476,40 @@ async function mcpReplaceUnitsRoom(page, found) {
   }
 }
 
-export { mcpEditSwitch, mcpGuides, mcpLimits, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife };
+/** set_player and explain_open_ground called live on a new map: set_player changes player 1's race and Fixed Start Location
+ *  in war3map.w3i in one edit that undo_last_edit takes back whole (a refused call changes nothing); explain_open_ground
+ *  gives the whole map's cells by kind and a 2 x 2 split whose parts add up to it. */
+async function mcpPlayerAndOpenGround(page, found) {
+  try {
+  const fail = (what) => found.push(`MCP set_player and explain_open_ground: ${what}`);
+  const k = await heightKit(page, "PlayerOpenGround");
+  const w3i = () => k.read("war3map.w3i.json");
+  const player1 = () => w3i().players.find((p) => p.id === 0);
+  const was = JSON.stringify(w3i());
+  const wasPlayer = player1();
+  const edits = JSON.parse(await k.tool("list_edits")).length;
+  const bad = await k.tool("set_player", { player: 1, race: "elf" }).then(() => null, (e) => e.message);
+  if (!bad || !/race must be one of/.test(bad) || JSON.stringify(w3i()) !== was) fail(`set_player with an unknown race answered ${lit(bad)} (and must change nothing)`);
+  const said = await k.tool("set_player", { player: 1, race: "orc", fixedStart: wasPlayer.fixedStart !== 1 ? true : false });
+  if (!/player 1's race is orc/.test(said)) fail(`set_player answered ${lit(said)}`);
+  const list = JSON.parse(await k.tool("list_edits"));
+  if (list.length !== edits + 1 || lit(list.at(-1).files) !== lit(["map/war3map.w3i.json"])) fail(`set_player made ${lit(list.slice(edits))}, not one edit of war3map.w3i`);
+  // The map script's follow-up (the Melee flag) mustn't have rewritten the file after the edit, or the undo is refused.
+  await settled(page);
+  const undone = await k.tool("undo_last_edit").catch((e) => e.message);
+  if (!/^Undone: Set player 1/.test(undone)) fail(`undo_last_edit after set_player answered ${lit(undone)}`);
+  if (JSON.stringify(w3i()) !== was) fail("undo_last_edit after set_player didn't put war3map.w3i back as it was");
+
+  const all = JSON.parse(await k.tool("explain_open_ground", { rows: 2, columns: 2 }));
+  const kinds = ["open", "cliffs", "water", "ground", "destructables", "doodads", "border"];
+  const sum = (o) => kinds.reduce((n, kind) => n + (o.counts[kind] ?? 0), 0);
+  if (!(all.cells > 0) || sum(all) !== all.cells) fail(`explain_open_ground's counts add to ${sum(all)} of ${all.cells} cells`);
+  if (!(all.counts.open > 0)) fail(`a new map has no open ground by explain_open_ground: ${lit(all.counts)}`);
+  if (all.parts?.length !== 4 || all.parts.reduce((n, p) => n + p.cells, 0) !== all.cells || all.parts.some((p) => sum(p) !== p.cells)) fail(`the 2 x 2 parts don't add up to the whole: ${lit(all.parts?.map((p) => p.cells))} of ${all.cells}`);
+  await k.save();
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
+export { mcpEditSwitch, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife };

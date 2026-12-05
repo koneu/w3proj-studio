@@ -20,14 +20,16 @@ import { applyPlayer } from "./playerprops";
 import { applySky, FOG_STYLE_LABELS, fogViewNote, resolveChoice, type SkyArgs } from "../../lib/terrain/atmosphere";
 import { namedTerrainFog, type TerrainFog } from "../../lib/formats/terrainfog";
 import { skyList, type SkyChoice } from "../../lib/terrain/skies";
+import { keyOf } from "../../lib/keys";
 import { moveTextsToStringTable } from "./movetexts";
 import { LOADING_TEXTS_UNUSED, loadingTextsUnused, mapSummary, setW3iColorHex, w3iColorHex } from "./summary";
-import { filterInfoTyping, INFO_NUMBERS, infoNumber, infoTypingDecimal, infoTypingFiltered, infoTypingLimit, setInfoNumber, WATER_NUMBERS, type InfoNumberKey } from "./numbers";
+import { filterInfoTyping, INFO_NUMBERS, infoNumber, infoTypingDecimal, infoTypingFiltered, setInfoNumber, WATER_NUMBERS, type InfoNumberKey } from "./numbers";
 import { addItemTable, ITEM_TABLES_ANCHOR, itemTableAnchor, itemTablesShown, renderTechtree, type TechInfo } from "./techtree";
 import {
   addPlayer, applyAllyPriorities, autoAllyPriorities, editorAllyPriorities, maxPlayers, MODIFY_ALLY_PRIORITIES, removePlayer, startLocations, type PlayerInfo,
 } from "../../lib/terrain/startlocations";
 import { parseW3e } from "../../lib/terrain/w3e";
+import { meleeFiles, savedMelee } from "../../lib/terrain/meleesave";
 import { weatherName } from "../../lib/terrain/weather";
 import { readTerrainBytes, terrainPath } from "../../lib/terrain/w3etext";
 import { FIXED_START, fixedStartForRace, HUD_SKINS, priorityOf, RACE_SELECTABLE, withPriority, type Priority } from "./priorities";
@@ -253,6 +255,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const doc = JSON.parse(text);
       changes = applyPlayer(doc, player, { race, force, fixedStart });
       if (!changes.length) return [];
+      // The Melee flag as the World Editor's save leaves it for these players, in this edit: left to the map script's
+      // follow-up after the write, it changed war3map.w3i again and the edit's undo was refused ("changed after").
+      const unitsText = await read(jsonPathOf(w3, "war3mapUnits.doo")).catch(() => null);
+      const placed = unitsText === null ? [] : (JSON.parse(unitsText) as { units?: { id: string; player?: number; position?: number[] }[] }).units ?? [];
+      if (typeof doc.flags === "number") doc.flags = (await savedMelee(meleeFiles(w3), doc, placed)).flags;
       return [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(doc) }) }];
     });
     return changes.length ? `Changed:\n- ${changes.join("\n- ")}` : "Nothing changed: the player already had these settings.";
@@ -516,19 +523,29 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const num = (key: InfoNumberKey, opts: { player?: number; then?: () => void } = {}) => {
           const kind = INFO_NUMBERS[key].kind;
           const shown = () => String(infoNumber(info, key, opts.player) ?? "");
-          // A box that drops characters as they are typed (digits only) or holds only a few is a text one (a number box
-          // keeps what is typed until it changes); the others are number boxes.
+          // A box that drops characters as they are typed (digits only, at most a few: the filter cuts those, not maxlength, so a
+          // dropped "-" doesn't use up a place) is a text one (a number box keeps what is typed until it changes); the others
+          // are number boxes.
           const filtered = infoTypingFiltered(key);
           const input = h("input.form-input.form-num", filtered
-            ? { type: "text", inputMode: infoTypingDecimal(key) ? "decimal" : "numeric", value: shown(), maxLength: infoTypingLimit(key) }
+            ? { type: "text", inputMode: infoTypingDecimal(key) ? "decimal" : "numeric", value: shown() }
             : { type: "number", value: shown(), step: kind === "f32" ? "any" : "1" });
           input.dataset.field = key;
           if (opts.player === undefined) numInputs.set(key, input);
-          if (filtered) input.addEventListener("input", () => {
-            const f = filterInfoTyping(key, input.value);
-            if (f !== input.value) input.value = f;
-          });
+          // Setting the value from the filter makes the webview forget that the box was edited: no `change` comes when the
+          // last key typed (or the whole paste) was one the filter dropped ("abc" in a zoom box, "2000x"). `typed` is that
+          // case; leaving the box (or Enter) then takes what it shows as the change would have.
+          let typed = false;
+          if (filtered) {
+            input.addEventListener("input", () => {
+              const f = filterInfoTyping(key, input.value);
+              if (f !== input.value) { input.value = f; typed = true; }
+            });
+            input.addEventListener("blur", () => { if (typed) input.dispatchEvent(new Event("change", { bubbles: true })); });
+            input.addEventListener("keydown", (e) => { if (typed && keyOf(e) === "Enter") input.dispatchEvent(new Event("change", { bubbles: true })); });
+          }
           input.addEventListener("change", () => {
+            typed = false;
             const r = setInfoNumber(info, key, input.value, opts.player);
             if ("refused" in r) {
               void w3.window.showError(r.refused);

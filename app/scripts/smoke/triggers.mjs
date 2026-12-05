@@ -646,8 +646,51 @@ async function triggersAndAi(page, found) {
       }
       return null;
     };
+    // A text editor open on a script trigger's file (saved: typed in, then Ctrl+S): the rename rewrites that file, and the
+    // editor takes the new text in place: the same editor, the cursor where it was, the undo history still there.
+    const gateScript = await page.evaluate(`w3.workspace.files().map((f) => f.path).find((p) => /Gate_Script\\.j$/i.test(p)) ?? null`);
+    const scriptTab = `w3Workbench.editors.tabs.find((t) => t.path === ${lit(gateScript)})`;
+    if (!gateScript) fail("no Gate_Script.j file in the triggers (control)");
+    else {
+      await page.evaluate(`w3.editors.open(${lit(gateScript)})`);
+      await until("the script file's text editor", () => page.evaluate(`!!${scriptTab}?.instance?.viewState && !!document.querySelector(".editor-pane:not([hidden]) .cm-content")`), 20000);
+      await k.hands.click(".editor-pane:not([hidden]) .cm-content");
+      await k.hands.chord("Ctrl+End");
+      await k.hands.type("// by hand");
+      await k.hands.chord("Ctrl+S");
+      await settled(page);
+      await page.evaluate(`${scriptTab}.instance.__smoke = "kept"`);
+      var cursorBefore = await page.evaluate(`${scriptTab}.instance.viewState()`);
+      if (await page.evaluate(`w3.editors.isDirty(${lit(gateScript)})`)) fail("the script file's editor is unsaved after Ctrl+S (control)");
+    }
     const r1 = await renameRegion("Smoke Gate", "Smoke Door");
     if (r1) fail(r1);
+    if (gateScript) {
+      const text = () => page.evaluate(`${scriptTab}?.instance?.backup?.() ?? null`);
+      await until("the open script file's editor to take the new name", async () => /gg_rct_Smoke_Door/.test((await text()) ?? ""), 15000)
+        .catch(async () => fail(`the open text editor of ${gateScript} still shows ${lit(((await text()) ?? "").slice(0, 120))}`));
+      const same = await page.evaluate(`${scriptTab}?.instance?.__smoke ?? null`);
+      if (same !== "kept") fail("the text editor of the script file was opened again, not reloaded in place");
+      const cursorAfter = await page.evaluate(`${scriptTab}?.instance?.viewState?.() ?? null`);
+      if (!cursorAfter || cursorAfter.anchor !== cursorBefore.anchor || cursorAfter.head !== cursorBefore.head) fail(`the cursor was ${lit(cursorBefore)} before the rename and is ${lit(cursorAfter)} after`);
+      if (!/\/\/ by hand/.test((await text()) ?? "")) fail("the typed text went with the reload");
+      if (await page.evaluate(`w3.editors.isDirty(${lit(gateScript)})`)) fail("the reload left the script file's editor with unsaved changes");
+      // The undo history is still there: undoing (a step or two: the reload is an edit of its own) takes the typed text away.
+      await page.evaluate(`w3.editors.open(${lit(gateScript)})`);
+      let undos = 0;
+      while (/\/\/ by hand/.test((await text()) ?? "") && undos < 4) {
+        await page.evaluate(`w3.commands.execute("workbench.undo")`);
+        undos++;
+        await settled(page);
+      }
+      if (/\/\/ by hand/.test((await text()) ?? "")) fail(`${undos} undos in the reloaded text editor didn't take the typed text back (the history is gone)`);
+      for (let i = 0; i < undos + 1 && (await page.evaluate(`w3.editors.isDirty(${lit(gateScript)})`)); i++) {
+        await page.evaluate(`w3.commands.execute("workbench.redo")`);
+        await settled(page);
+      }
+      if (await page.evaluate(`w3.editors.isDirty(${lit(gateScript)})`)) fail("redoing the undone steps didn't bring the script file's editor back to saved");
+      await page.evaluate(`w3.editors.close(${lit(gateScript)})`);
+    }
     const askedRegion = await warned();
     if (askedRegion.length !== 1 || !/gg_rct_Smoke_Gate appears 2 times in custom script/.test(askedRegion[0] ?? "")) fail(`renaming the region asked ${lit(askedRegion)}`);
     const doorWtg = JSON.stringify(wtgFile());

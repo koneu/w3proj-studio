@@ -135,8 +135,6 @@ function fogBoxValue(text: string): number {
   return /^-?(\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) + 0 : 0;
 }
 
-/** The text field `key`'s box takes at most (for its maxlength), if limited. */
-export const infoTypingLimit = (key: InfoNumberKey): number | undefined => TYPING[key]?.maxLength;
 /** Whether field `key`'s box is a plain text one (its filter drops characters a number box would keep). */
 export const infoTypingFiltered = (key: InfoNumberKey): boolean => TYPING[key] !== undefined;
 /** Whether field `key`'s box keeps a sign and a decimal point (a fog box): for the keyboard it asks for. */

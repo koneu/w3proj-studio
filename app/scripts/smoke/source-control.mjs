@@ -1,7 +1,7 @@
 // The app smoke test's checks of source control: merges, history and checkpoints.
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
-import { basename, cpSync, dirname, existsSync, FIXTURE, heightKit, join, lit, mcpTool, mkdirSync, readdirSync,
+import { basename, cpSync, dirname, existsSync, FIXTURE, Hands, heightKit, join, lit, mcpTool, mkdirSync, readdirSync,
   readFileSync, restoreWindow, rmSync, run, settled, sleep, spawnSync, statSync, until, work, writeFileSync } from "../app-smoke.mjs";
 
 /** The merge editor: a real merge conflict (git, in a scratch project) in a text file, a JSON file of keyed entries and a
@@ -92,6 +92,52 @@ async function sourceControlMerge(page, found) {
   }
 }
 
+/** "Install Merge Hook" and "Remove Merge Hook" in the command palette (category Source Control) of a project in a git
+ *  repository: picked there, Install writes .git/hooks/post-merge and a notice shows the hook's path; Remove takes it away. */
+async function mergeHookPalette(page, found) {
+  const hands = new Hands(page);
+  try {
+  const fail = (what) => found.push(`merge hook palette: ${what}`);
+  const folder = join(work, "scm-hook");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+  await mcpTool(page)("new_map", { name: "ScmHook", width: 64, height: 64, folder });
+  const root = await page.evaluate(`w3.workspace.project().root`);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  if (spawnSync("git", ["init", "-q", "-b", "main"], { cwd: root, encoding: "utf8", env }).status !== 0) return fail("git init failed");
+  const hook = join(root, ".git", "hooks", "post-merge");
+  const shown = `!document.querySelector(".quick-input").hidden`;
+  const entries = () => page.evaluate(`[...document.querySelectorAll(".quick-input-item")].map((e) => e.textContent)`);
+  const toasts = () => page.evaluate(`[...document.querySelectorAll(".notification, .toast")].map((e) => e.textContent).join(" | ")`);
+  const pick = async (title) => {
+    await page.evaluate(`document.querySelectorAll(".notification, .toast").forEach((e) => e.remove())`);
+    await settled(page);
+    await hands.chord("Ctrl+Shift+P");
+    await until("the command palette", () => page.evaluate(shown), 5000);
+    await hands.type(title);
+    await until(`${title} listed`, async () => (await entries()).some((t) => t.includes(title)), 10000)
+      .catch(async () => fail(`"${title}" isn't in the command palette (${lit((await entries()).slice(0, 6))})`));
+    const listed = (await entries()).filter((t) => t.includes("Merge Hook"));
+    if (listed.length !== 1 || !/Source Control/.test(listed[0])) fail(`typing "${title}" lists ${lit(listed)}, one entry of the Source Control category expected`);
+    await hands.chord("Enter");
+    await until("the palette closed", async () => !(await page.evaluate(shown)), 5000);
+  };
+  if (existsSync(hook)) fail("the hook is there before Install (control)");
+  await pick("Install Merge Hook");
+  await until("the hook installed", () => existsSync(hook), 20000).catch(() => fail("Install Merge Hook from the palette wrote no .git/hooks/post-merge"));
+  await until("the notice", async () => /Install Merge Hook/.test(await toasts()), 10000).catch(() => {});
+  const note = await toasts();
+  if (!/post-merge/.test(note)) fail(`the notice after Install doesn't show the hook path: ${lit(note)}`);
+  await pick("Remove Merge Hook");
+  await until("the hook removed", () => !existsSync(hook), 20000).catch(() => fail("Remove Merge Hook from the palette left .git/hooks/post-merge"));
+  await settled(page);
+  } finally {
+    if (await page.evaluate(`!document.querySelector(".quick-input").hidden`)) await hands.chord("Escape");
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
 /** Source Control's history and branches in a scratch repository of 260 tiny commits (made with git fast-import in the
  *  project folder): the first page is 200, Load more adds the rest (also with a refresh overtaking it), the search finds by message, author and path (and says
  *  "No matches."), and branches are renamed and deleted: the current one and an unmerged one only after a question. */
@@ -131,6 +177,13 @@ async function sourceControlHistory(page, found) {
   await page.evaluate(`w3.commands.execute("w3.scm.show")`);
   await until("the first page", async () => (await rows()) === 200, 20000)
     .catch(async () => fail(`the first page has ${await rows()} commits, not 200`));
+  // The history's search box and the branch row's buttons (name, ✎, ✕, Push/Pull/remote) lie inside the side bar's width.
+  const outside = await page.evaluate(`(() => {
+    const side = document.querySelector(".sidebar").getBoundingClientRect();
+    const els = [document.querySelector(".scm-log-search"), ...document.querySelectorAll(".scm-branch button")];
+    return els.map((e) => e && e.getBoundingClientRect()).map((r, i) => !r || r.width === 0 || r.left < side.left || r.right > side.right ? i + ":" + (r && Math.round(r.left) + "-" + Math.round(r.right)) + " in " + Math.round(side.left) + "-" + Math.round(side.right) : null).filter(Boolean);
+  })()`);
+  if (outside.length) fail(`the search box or a branch button sticks out of the side bar: ${lit(outside)}`);
   if (!(await hasMore())) fail("no Load more after the first page of a 260 commit history");
   // A refresh overtakes the Load more every time (it came by chance before, from the watcher or a save, and the click
   // was lost: 200 commits): the second page's git log is held until a refresh has run, then let go (it is dropped).
@@ -406,4 +459,4 @@ async function checkpointsView(page, found) {
   }
 }
 
-export { checkpointsView, sourceControlHistory, sourceControlMerge };
+export { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge };

@@ -86,6 +86,8 @@ test("arguments: options, repeatable --set (JSON or text), steps in order, and t
     parseArgs(["--app", "bin/app"]);
     assert.ok(process.env.W3_APP_BIN.endsWith("app"), "--app sets W3_APP_BIN");
     assert.equal(parseArgs([]).opts.build, true);
+    assert.equal(parseArgs([]).opts.mcpImages, undefined);
+    assert.ok(parseArgs(["--mcp-images", "pics"]).opts.mcpImages.endsWith("pics"), "--mcp-images names the folder for an answer's pictures");
   } finally {
     if (saved === undefined) delete process.env.W3_APP_BIN; else process.env.W3_APP_BIN = saved;
   }
