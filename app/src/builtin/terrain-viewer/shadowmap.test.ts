@@ -521,7 +521,10 @@ test("a prediction that builds on the last one works out only the area an edit c
   assert.equal(m.lastCells, cells, "other skins: every cell");
 });
 
-test("a cliff tile casts the model of the type cliffTileType gives it, not its bottom-left corner's (we-compare cliff-type-save-shd)", async () => {
+// Measured with we-compare on ct-g.w3x (make-cliff-types.mjs g; Calculate Shadows and Save Map, HD, war3map.shd as
+// bytes, branch fix-cliff-type-rules): 9 bytes off the editor's with the bottom-left rule, 4 with cliffTileType, one
+// diagonal edge at tile (40,30) where Studio shades and the editor doesn't. Not a spec: bytes can't name those cells.
+test("a cliff tile casts the model of the type cliffTileType gives it, not its bottom-left corner's (ct-g.w3x: 9 shd bytes off the editor's before, 4 after)", async () => {
   const slk = ["ID;PWXL;N;E", "C;Y1;X1;K\"cliffID\"", "C;X2;K\"cliffModelDir\"", "C;Y2;X1;K\"CLdi\"", "C;X2;K\"CliffA\"",
     "C;Y3;X1;K\"CLgr\"", "C;X2;K\"CliffB\"", "E"].join("\n");
   // One raised corner (3,3): four cliff tiles, all corners on 15 (no type) but the raised one's, 1.
