@@ -74,6 +74,7 @@ import { TerrainModels } from "./terrainmodels";
 import { ViewObjects } from "./viewobjects";
 import { ViewLight } from "./viewlight";
 import { ViewWeather } from "./viewweather";
+import { FrameMeter, fpsText } from "./fps";
 import { registerMcpTools, wholeMap } from "./mcptools";
 import { openHeadlessTerrainDoc, type McpTerrainDoc } from "./headlessdoc";
 import { NEUTRAL, projectTerrain, reportOnce, type OpenedEditor, type RebuildFrom } from "./editorshare";
@@ -276,6 +277,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // The view's own settings that no key takes: Animate and Boundary flip, the time of day goes on an hour.
     ...([["w3.terrain.toggleAnimate", "terrain.animate"], ["w3.terrain.toggleBoundary", "terrain.boundary"]] as const)
       .map(([id, key]) => w3.commands.register(id, () => w3.settings.set(key, w3.settings.get<boolean>(key, true) === false))),
+    // Show FPS: the frames per second and frame time over the terrain view (off by default).
+    w3.commands.register("w3.terrain.toggleFps", () => w3.settings.set("terrain.showFps", w3.settings.get<boolean>("terrain.showFps", false) !== true)),
     w3.commands.register("w3.terrain.nextTimeOfDay", () => w3.settings.set("terrain.lighting.hour", (Math.round(Number(w3.settings.get<number>("terrain.lighting.hour", 12)) || 0) + 1) % 24)),
     // Window > Minimap: the minimap panel in every terrain view, on or off (a setting, kept for the next session).
     w3.commands.register("w3.terrain.toggleMinimap", async () => {
@@ -979,6 +982,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
          *  A setting, so it holds for every terrain editor and stays for the next session. */
         const gameViewOn = () => w3.settings.get<boolean>("terrain.gameView", false) === true;
         /** In the view's upper right while game view is on, as the World Editor's "Game View Settings". */
+        // Frames per second over the view (setting terrain.showFps): counted in tick, shown twice a second.
+        const frameMeter = new FrameMeter();
+        const fpsBadge = h("div.terrain-fps-badge", { hidden: true, title: "Frames drawn per second and the time per frame, over the last second (Toggle Show FPS)" });
+        const updateFps = () => {
+          const on = w3.settings.get<boolean>("terrain.showFps", false) === true;
+          fpsBadge.hidden = !on;
+          if (on) fpsBadge.textContent = fpsText(frameMeter.sample(performance.now()));
+        };
+        updateFps();
+        const fpsTimer = setInterval(updateFps, 500);
         const gameBadge = h("div.terrain-gameview-badge", { hidden: !gameViewOn(), title: "Game view (V): lit and fogged as in the game, without the editor's marks" }, "Game View");
         /** A partial load says so: closed subterrains aren't drawn, the dimmed strip beside the open ones is read-only. */
         const partialBadge = h("div.terrain-partial-badge", { hidden: !openState?.partial }, openState?.partial ? `${openSummary(openState)} · the dimmed strip is read-only` : "");
@@ -1010,6 +1023,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           if (key.startsWith("terrain.lighting.")) light.lightSettingChanged(key);
           if (key === "terrain.gameView" || key === "terrain.fog" || key === "terrain.weather") applyView();
           if (key === "terrain.weatherSound" || key === "terrain.weather" || key === "terrain.gameView") syncWeatherSound();
+          if (key === "terrain.showFps") { frameMeter.reset(); updateFps(); }
           if (key === "terrain.animate") { renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false); redraw(); }
           if (key === "terrain.particles.detail") renderer.particleDetail = w3.settings.get("terrain.particles.detail");
         });
@@ -2066,7 +2080,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               // One line, cut off where the room ends; the whole text is its tooltip.
               h("span.muted.terrain-view-hint", { onmouseenter: (e: Event) => { const el = e.currentTarget as HTMLElement; el.title = el.textContent ?? ""; } }, dragHint, cameraHint)),
             ...(editable ? [tabsEl, groupBar] : lockedText ? [h("div.terrain-locked", { role: "status" }, lockedText)] : []),
-            h("div.model-stage", {}, canvas, labelLayer, gameBadge, partialBadge, minimapPanel.el, glLost)),
+            h("div.model-stage", {}, canvas, labelLayer, gameBadge, fpsBadge, partialBadge, minimapPanel.el, glLost)),
           side));
         // Keys bound under terrainFocus are the map's while it has the keyboard (Ctrl+R: Regions, not Reload Window): the
         // workbench leaves them to the keydown handler below.
@@ -2124,6 +2138,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             placeLabels();
             minimapOutline();
             dirty = loadDirty = false;
+            frameMeter.record(performance.now());
             lastSize = size;
             lastFrame = now;
           }
@@ -2308,6 +2323,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             terrainModels.dispose();
             for (const g of groupInsts.values()) g.dispose?.();
             cancelAnimationFrame(raf);
+            clearInterval(fpsTimer);
             if (openedBy.get(doc.path) === record) openedBy.delete(doc.path);
             disposed = true;
             stopAutoCycle();

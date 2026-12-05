@@ -88,7 +88,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
-import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, groundLights, hdWeather, heightsLimits,
+import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
@@ -991,6 +991,7 @@ async function run() {
         flyingHeights,
         fogOverSkyAndParticles,
         foliage,
+        fpsOverlay,
         gameReadsOnce,
         glContextRestore,
         graphicsModes,
@@ -1337,6 +1338,7 @@ const CHECKS = [
   [mcpEditSwitch, "mcp edit switch"],
   [flyingHeights, "flying heights"],
   [gridDefault, "grid default"],
+  [fpsOverlay, "fps overlay"],
   [specialDoodads, "special doodads"],
   [startPreviewFollow, "start preview"],
   [artModeReload, "art mode reload"],
