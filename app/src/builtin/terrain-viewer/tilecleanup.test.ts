@@ -260,16 +260,30 @@ test("the custom tiles flag follows the list: the tileset's own list is 0, anoth
   assert.equal(u.customTilesets, true);
 });
 
-test("cliffGroundInUse: the ground tiles of the cliff types drawn, by a cliff tile's bottom-left corner, met from the south (we-compare cliff-ground-*)", () => {
+test("cliffGroundInUse: the ground and upper tiles of the cliff types drawn (cliffTileType), met from the south (we-compare cliff-ground-*, cliff-type-save-w3e)", () => {
   // Only listed (no cliff), or only on flat corners: nothing.
   const t = flat();
   corner(t, 1, 1).cliffTexture = 2;
   assert.deepEqual(cliffGroundInUse(t, TYPES), []);
-  // A mesa of CLro: its ground tile; corner 15 (or past the list) counts as the first type, CLdi.
+  // A mesa of CLro: its ground tile. A tile whose bottom-left corner holds 15 takes its other corners' type
+  // (cliffTileType); a mesa all 15, with nothing typed in reach, the first type, CLdi (cliff-ground-f-only).
   mesa(t, 2);
   assert.deepEqual(cliffGroundInUse(t, TYPES), ["Lrok"]);
   corner(t, 3, 3).cliffTexture = 15;
-  assert.deepEqual(cliffGroundInUse(t, TYPES), ["Ldrt", "Lrok"]);
+  assert.deepEqual(cliffGroundInUse(t, TYPES), ["Lrok"], "the tile at (3, 3) is CLro by its bottom-right corner");
+  const none = flat();
+  mesa(none, 15);
+  assert.deepEqual(cliffGroundInUse(none, TYPES), ["Ldrt"]);
+  // we-compare cliff-type-save-w3e (ct-g.w3x): a 15 tile two corners east of an abyss corner is COrd, and the save
+  // appends its ground tile and then its upper tile.
+  const abyss = new Map([...TYPES, ["COrd", { ...type("COrd", "Oaby"), upperTile: "Osmb" }]]);
+  const g = flat();
+  g.cliffTiles = ["CLdi", "CLgr", "COrd"];
+  mesa(g, 15);
+  corner(g, 1, 3).cliffTexture = 2;
+  assert.deepEqual(cliffGroundInUse(g, abyss), ["Oaby", "Osmb", "Ldrt"], "the mesa's west tiles COrd, its east ones CLdi");
+  corner(g, 1, 3).cliffTexture = 15;
+  assert.deepEqual(cliffGroundInUse(g, abyss), ["Ldrt"], "control: without the abyss corner");
   // cliff-ground-north-low: the type only on the mesa's top corners (bottom-left of no cliff tile) isn't drawn.
   const low = flat();
   mesa(low, 1);

@@ -95,6 +95,14 @@ const VARIANTS = {
     plateau(16, 26, 20, 30, 0), plateau(28, 26, 32, 30, 1),
     plateau(40, 24, 48, 32, 0), { kind: "raise", x0: 43, y0: 27, x1: 45, y1: 29, layer: 4, type: 0 },
   ] },
+  // g (we-compare cliff-type-save): where the bottom-left rule and cliffTileType disagree, for what a save writes. The
+  // ground list without Oaby and Ysqd (custom tilesets 1); an all-15 plateau (x 24..26, y 30..32) with an abyss corner
+  // two west of its west column (21, 31): its west column is COrd; a pin (40, 30) whose 3x3 holds 15 but its top
+  // middle corner (40, 31) the city cliff CYsq (CityCliffs models): its two north tiles are CYsq. By the bottom-left
+  // corner every cliff tile is CLdi.
+  g: { ground: "Ldrt Ldro Ldrg Lrok Lgrs Lgrd", cliffs: "CLdi CLgr COrd CYsq", features: [
+    plateau(24, 30, 26, 32, 15), mark(21, 31, 2), ...pinWith(40, 30, [[0, 1, 3]]),
+  ] },
 };
 
 function edit(dir, { features, cliffs = "CLdi CLgr COrd CWsn", ground }) {

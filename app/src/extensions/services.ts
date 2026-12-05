@@ -260,7 +260,7 @@ export interface TerrainDocumentHandle {
    *  into its undo step (and gives it back when it is refused); `takeBack` removes it when no stroke is committed. */
   claimDefaultCliffType(): { type: number; takeBack(): void };
   /** Every cliff type the game defines (CliffTypes.slk) and the ground tile it belongs to; empty until read. */
-  gameCliffTypes(): { id: string; groundTile: string }[];
+  gameCliffTypes(): { id: string; groundTile: string; upperTile?: string }[];
   /** Per entry of the w3e's cliff list: corners naming it, and cliff tiles drawn with it. Null until the game's cliff
    *  types are read. */
   cliffTypeUse(): { corners: number[]; tiles: number[] } | null;

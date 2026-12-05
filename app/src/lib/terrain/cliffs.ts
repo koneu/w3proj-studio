@@ -35,8 +35,9 @@ export const cliffSlot = (n: number) => (n < MAX_CLIFF_TYPES ? n : 0);
  *  whatever the other three hold; an all-15 plateau two corners east of an abyss plateau (map 32a) drew its west column
  *  as the abyss cliff and its other cliffs as the first entry; a typed corner 2 away (also diagonally) gave a 15 tile
  *  its type, 3 away not; of two in reach, one of the tile's own corners won over one nearer the bottom-left corner,
- *  else the one in the more western column, and in a column the more southern one. */
-export function cliffTileType(t: Pick<Terrain, "corners" | "width" | "height">, x: number, y: number, count: number): number {
+ *  else the one in the more western column, and in a column the more southern one. `none`: the answer when no corner
+ *  names an entry (the first entry, 0, by default). */
+export function cliffTileType(t: Pick<Terrain, "corners" | "width" | "height">, x: number, y: number, count: number, none = 0): number {
   const n = Math.min(count, MAX_CLIFF_TYPES);
   const at = (cx: number, cy: number) => {
     if (cx < 0 || cy < 0 || cx >= t.width || cy >= t.height) return -1;
@@ -45,7 +46,7 @@ export function cliffTileType(t: Pick<Terrain, "corners" | "width" | "height">, 
   };
   for (const [dx, dy] of OWN_CORNERS) { const v = at(x + dx, y + dy); if (v >= 0) return v; }
   for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) { const v = at(x + dx, y + dy); if (v >= 0) return v; }
-  return 0;
+  return none;
 }
 const OWN_CORNERS: readonly (readonly [number, number])[] = [[0, 0], [1, 0], [0, 1], [1, 1]];
 
