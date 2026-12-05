@@ -1,0 +1,47 @@
+[
+  {
+    "name": "w3e-version-11",
+    "description": "test.md 'A terrain Studio turned from version 12 back to 11' (World Editor half; branch we-saved-checks, 2026-12-05): flat.w3x (war3map.w3e version 12) opened in Studio's terrain view, Terrain Settings' w3e version set to 11 (the editor's setW3eVersion, what the select calls), saved; the World Editor opens Studio's map (from: studio) and saves it. The editor reading it whole is the check; the terrain corner by corner as Studio wrote it. Measured: the editor opens the version-11 file and its save writes the terrain back as version 12 (every corner, the w3i the same as Studio's): the header's version is the expected difference",
+    "input": {
+      "map": "${REPO}/tests/fixtures/we-specs/flat.w3x"
+    },
+    "we": {
+      "mode": "sd",
+      "from": "studio",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": []
+    },
+    "studio": {
+      "steps": [
+        {
+          "terrain": true
+        },
+        {
+          "eval": "await window.__driveEd.setW3eVersion(11); await w3.commands.execute('workbench.save'); await w3Workbench.settled(); const head = (await w3.workspace.readText('map/terrain/terrain.json').catch(() => null)) ?? (await w3.workspace.readText('map/war3map.w3e.txt')); if (!/\"w3eVersion\": 11|W3E version 11/.test(head)) throw new Error('the saved terrain is not version 11: ' + head.slice(0, 200));"
+        },
+        {
+          "sleep": 1000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.w3e",
+        "as": "w3e",
+        "expect": "differs",
+        "expectPaths": [
+          "header.version"
+        ]
+      },
+      {
+        "file": "war3map.w3i",
+        "as": "parsed",
+        "ignore": [
+          "saves"
+        ]
+      }
+    ]
+  }
+]

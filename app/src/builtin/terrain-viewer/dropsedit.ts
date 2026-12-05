@@ -6,7 +6,7 @@
 import { h } from "../../workbench/dom";
 import { ITEM_CLASSES, MAX_ITEM_LEVEL, randomIdLabel, randomObjectId, withItemFilter } from "../../lib/objects/randomids";
 import { itemFilterSelects } from "../../lib/objects/itemfilterui";
-import { dropChance, dropsText, dropsVariants, isEmptyItem, itemLabel, setHeading, setShares, type BulkDrops } from "./dropsview";
+import { dropChance, dropsText, dropsVariants, isEmptyItem, itemLabel, setHeading, setItemChance, setShares, type BulkDrops } from "./dropsview";
 import type { Placed } from "./objects";
 import { dropsOf, ownSetsOnly, redistribute, sameValue, setTotal, tableChoice, type DropItem } from "./unitprops";
 
@@ -222,7 +222,7 @@ export function dropsEditor(host: DropsUiHost, entries: readonly Placed[]): HTML
             onchange: (ev: Event) => {
               const input = ev.target as HTMLInputElement, t = dropChance(input.value);
               if ("refused" in t) { host.warn(`Not changed: ${t.refused}`); input.value = String(it.chance); }
-              else if (t.value !== it.chance) withSets((x) => { x[k][j] = { ...x[k][j], chance: t.value }; });
+              else if (t.value !== it.chance) withSets((x) => { x[k] = setItemChance(x[k], j, t.value); });
               else input.value = String(it.chance); // typed 101 over 100: the clamp changes nothing, the box shows the kept value
             } }), h("span.muted", {}, "%"),
           bar(it.share),

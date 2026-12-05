@@ -1,0 +1,26 @@
+[
+  {
+    "name": "pack-attributes",
+    "description": "test.md 'The World Editor opens and saves a map packed with `w3proj pack --attributes`' (branch we-saved-checks, 2026-12-05): attrs.w3x (make-we-saved-checks.mjs: flat.w3x unpacked and packed with --attributes, an unencrypted (listfile) and (attributes)) opened and saved by the editor; Studio's side the plain open/save/pack. The editor opening it and saving it whole is the check; the w3i, the units and the terrain come back as Studio keeps them",
+    "input": { "map": "${REPO}/target/we-saved-checks/attrs.w3x", "make": "make-we-saved-checks.mjs" },
+    "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [] },
+    "studio": { "steps": [{ "sleep": 500 }] },
+    "compare": [
+      { "file": "war3map.w3i", "as": "parsed", "ignore": ["saves"] },
+      { "file": "war3mapUnits.doo", "as": "parsed" },
+      { "file": "war3map.w3e", "as": "w3e" }
+    ]
+  },
+  {
+    "name": "pack-hash-size",
+    "description": "test.md 'A map unpacked after 2026-11-28 packs with the original map's hash table size' (World Editor half; branch we-saved-checks, 2026-12-05): hash32768.w3x (make-we-saved-checks.mjs: flat.w3x unpacked, w3proj.toml's [archive] hash_table_size 32768, packed; the generator checks the archive's 32768 slots) opened and saved by the editor; Studio's side the plain open/save/pack",
+    "input": { "map": "${REPO}/target/we-saved-checks/hash32768.w3x", "make": "make-we-saved-checks.mjs" },
+    "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [] },
+    "studio": { "steps": [{ "sleep": 500 }] },
+    "compare": [
+      { "file": "war3map.w3i", "as": "parsed", "ignore": ["saves"] },
+      { "file": "war3mapUnits.doo", "as": "parsed" },
+      { "file": "war3map.w3e", "as": "w3e" }
+    ]
+  }
+]

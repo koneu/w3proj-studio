@@ -19,13 +19,15 @@ export type RunResult = { output: string } | { log: string; current: string | nu
  *  Measured (docs/testing/saved-data-rules.md "Map preferences"; the game's jasshelper.exe, 2026-11-28): --debug keeps
  *  the `debug` lines and stops the inlining, --nooptimize stops the inlining, --nopreprocessor keeps the script's own
  *  formatting and still inlines. The editor's saves inline with its optimizer off and drop `debug` lines with debug mode
- *  on (Frostwolf Clan: EnableJassHelperDebug=true, none of its texts' 30 `debug` lines in the saved script), and keep the
- *  formatting with vJass off: so only vJass reaches JassHelper (off: --nopreprocessor), debug mode and the optimizer don't. */
+ *  on (Frostwolf Clan: EnableJassHelperDebug=true, none of its texts' 30 `debug` lines in the saved script): debug mode
+ *  and the optimizer don't reach JassHelper. vJass off does, but not as --nopreprocessor: on a real map (smoketest_maps
+ *  Firebrand Exarchate Race, 181 trigger files; tests/we-compare/jass-helper-real.json, 2026-12-05) the editor's save
+ *  with vJass off is reformatted as JassHelper's preprocessor does and not inlined, the same with its optimizer on or
+ *  off, which is --nooptimize; with vJass on it is inlined (36 calls), as Studio's compile without switches. */
 export function jassHelperFlags(map: JassHelperSwitches | undefined, settings: { debug?: boolean; optimize?: boolean }): string[] {
   return [
-    ...(map && !map.vjass ? ["--nopreprocessor"] : []),
     ...(settings.debug === true ? ["--debug"] : []),
-    ...(settings.optimize === false ? ["--nooptimize"] : []),
+    ...((map && !map.vjass) || settings.optimize === false ? ["--nooptimize"] : []),
   ];
 }
 

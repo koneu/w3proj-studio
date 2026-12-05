@@ -1,0 +1,170 @@
+[
+  {
+    "name": "jass-helper-nopreprocessor-real",
+    "description": "test.md 'A plain JASS map with Enable JassHelper and vJass off' (branch we-saved-checks, 2026-12-05): jass-helper.w3x (make-we-saved-checks.mjs: smoketest_maps Firebrand Exarchate Race, a JASS map of 181 trigger files whose one vJass trigger is disabled, 8 players, not melee, no custom forces, with war3mapExtra.txt EnableJassHelper=true, EnableJassHelperVJass=false) opened and saved by the editor (with an audio device: SetSoundDuration); Studio generates the script (w3.script.generate, JassHelper with the map's switches) and saves. Measured: the editor's save with vJass off is reformatted by JassHelper's preprocessor and not inlined (its optimizer on or off alike), which is --nooptimize, not --nopreprocessor (Studio's before: the editor's formatting kept and 36 calls inlined; vjass/run.ts jassHelperFlags); and its config has SetGamePlacement(MAP_PLACEMENT_TEAMS_TOGETHER) (Studio writes USE_MAP_SETTINGS for a map that isn't melee: lib/script/setup.ts teamsTogether). Expected to differ in two lines (all four specs): 4454, SetSoundDuration of gg_snd_HuntressCannotBuildThere1, a .flac, the editor 1282, Studio 1782 (the sound's length, not JassHelper); 9677, SetGamePlacement, the editor TEAMS_TOGETHER, Studio USE_MAP_SETTINGS (on hold, user's decision 2026-11-12: openpoints onhold.md 'SetGamePlacement')",
+    "input": {
+      "map": "${REPO}/target/we-saved-checks/jass-helper.w3x",
+      "make": "make-we-saved-checks.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": [],
+      "nullAudio": true
+    },
+    "studio": {
+      "settings": {
+        "script.generateOnSave": true
+      },
+      "steps": [
+        {
+          "command": "w3.script.generate",
+          "args": {
+            "quiet": true,
+            "force": true
+          }
+        },
+        {
+          "sleep": 2000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.j",
+        "as": "text",
+        "expect": "differs",
+        "expectPaths": ["4454", "9677"]
+      }
+    ],
+    "limit": 30
+  },
+  {
+    "name": "jass-helper-optimizer-real",
+    "description": "jass-helper-nopreprocessor-real with EnableJassHelperOptimizer=true and vJass off (make-we-saved-checks.mjs jass-helper-opt.w3x): the saved war3map.j of both",
+    "input": {
+      "map": "${REPO}/target/we-saved-checks/jass-helper-opt.w3x",
+      "make": "make-we-saved-checks.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": [],
+      "nullAudio": true
+    },
+    "studio": {
+      "settings": {
+        "script.generateOnSave": true
+      },
+      "steps": [
+        {
+          "command": "w3.script.generate",
+          "args": {
+            "quiet": true,
+            "force": true
+          }
+        },
+        {
+          "sleep": 2000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.j",
+        "as": "text",
+        "expect": "differs",
+        "expectPaths": ["4454", "9677"]
+      }
+    ],
+    "limit": 30
+  },
+  {
+    "name": "jass-helper-vjass-real",
+    "description": "jass-helper-nopreprocessor-real with vJass on (no EnableJassHelperVJass line), the optimizer off (make-we-saved-checks.mjs jass-helper-vjass.w3x): the saved war3map.j of both",
+    "input": {
+      "map": "${REPO}/target/we-saved-checks/jass-helper-vjass.w3x",
+      "make": "make-we-saved-checks.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": [],
+      "nullAudio": true
+    },
+    "studio": {
+      "settings": {
+        "script.generateOnSave": true
+      },
+      "steps": [
+        {
+          "command": "w3.script.generate",
+          "args": {
+            "quiet": true,
+            "force": true
+          }
+        },
+        {
+          "sleep": 2000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.j",
+        "as": "text",
+        "expect": "differs",
+        "expectPaths": ["4454", "9677"]
+      }
+    ],
+    "limit": 30
+  },
+  {
+    "name": "jass-helper-vjass-optimizer-real",
+    "description": "jass-helper-nopreprocessor-real with vJass on and EnableJassHelperOptimizer=true (make-we-saved-checks.mjs jass-helper-vjass-opt.w3x): the saved war3map.j of both",
+    "input": {
+      "map": "${REPO}/target/we-saved-checks/jass-helper-vjass-opt.w3x",
+      "make": "make-we-saved-checks.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": [],
+      "nullAudio": true
+    },
+    "studio": {
+      "settings": {
+        "script.generateOnSave": true
+      },
+      "steps": [
+        {
+          "command": "w3.script.generate",
+          "args": {
+            "quiet": true,
+            "force": true
+          }
+        },
+        {
+          "sleep": 2000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.j",
+        "as": "text",
+        "expect": "differs",
+        "expectPaths": ["4454", "9677"]
+      }
+    ],
+    "limit": 30
+  }
+]

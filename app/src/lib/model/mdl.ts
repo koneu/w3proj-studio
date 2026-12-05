@@ -699,7 +699,10 @@ class MdlReader {
       if (colorTrack) light.colorTrack = colorTrack;
       if (intensityTrack) light.intensityTrack = intensityTrack;
       // The World Editor reads a text model's colour the other way round from a binary one's (mdx.ts ModelLight.fixed).
-      light.fixed = { color: [color[2], color[1], color[0]], intensity, ...rest };
+      // An animated colour has no fixed one in the text: the editor's block is white then, not the first key (we-drive
+      // 2026-12-05, tests/we-compare/doo-light-types.json).
+      const fixedColor: [number, number, number] = colorTrack ? [1, 1, 1] : [color[2], color[1], color[0]];
+      light.fixed = { color: fixedColor, intensity, ...rest };
       (this.m.lights ??= []).push(light);
     }
   }

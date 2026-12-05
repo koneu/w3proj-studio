@@ -83,12 +83,15 @@ export function mapTextsToStrings(info: Record<string, unknown>, first: number):
 /** The texts of war3map.w3i the World Editor reads when it opens a map: MAP_TEXTS, the players' and the forces' names. A
  *  TRIGSTR_ reference among them whose string `has` says the table lacks is read as no text, and its save writes it
  *  as "" (studio-paths-nowts: the names; wts-missing: the names, with the map's texts written by Map Properties' OK).
- *  Sets those to "" in `info`; gives the numbers they referred to. The prologue's texts and anything else stay. */
-export function blankStringlessTexts(info: Record<string, unknown>, has: (num: number) => boolean): number[] {
+ *  Sets those to "" in `info`; gives the numbers they referred to. The prologue's texts and anything else stay.
+ *  `mapTexts` false: the names only, as a plain save does: without war3map.wts it writes the names' stringless
+ *  references as "" and keeps the map's (name, author, description, suggested players, loading screen) as they are
+ *  (we-compare wts-missing-trigstr, 2026-12-05); only Map Properties' OK writes those as "". */
+export function blankStringlessTexts(info: Record<string, unknown>, has: (num: number) => boolean, { mapTexts = true }: { mapTexts?: boolean } = {}): number[] {
   const players = Array.isArray(info.players) ? info.players : [];
   const forces = Array.isArray(info.forces) ? info.forces : [];
   const blanked: number[] = [];
-  for (const [owner, key] of [...mapTextFields(info), ...players.map((p) => [p, "name"] as const), ...forces.map((f) => [f, "name"] as const)]) {
+  for (const [owner, key] of [...(mapTexts ? mapTextFields(info) : []), ...players.map((p) => [p, "name"] as const), ...forces.map((f) => [f, "name"] as const)]) {
     if (!owner || typeof owner !== "object") continue;
     const o = owner as Record<string, unknown>, text = o[key];
     if (typeof text !== "string" || !REF.test(text)) continue;

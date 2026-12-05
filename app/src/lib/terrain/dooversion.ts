@@ -46,7 +46,10 @@ export function lightBlock(index: number, l: LightFixed): number[] {
 export function lightBlocks(lights: readonly ModelLight[] | undefined): number[][] | null {
   if (!lights?.length) return [];
   if (!lights.every((l) => l.fixed)) return null;
-  return lights.map((l, i) => lightBlock(i, l.fixed as LightFixed));
+  // Only omni lights get a block: a directional or ambient one none, in a text model as in a binary one (we-drive
+  // 2026-12-05, tests/we-compare/doo-light-types.json). A block keeps its light's index among all of the model's lights
+  // (a model mixing the types is unmeasured).
+  return lights.flatMap((l, i) => (l.type === 0 ? [lightBlock(i, l.fixed as LightFixed)] : []));
 }
 
 /** A doodad's light blocks from its model (lightBlocks), or null where they aren't known (its type or model unread). */

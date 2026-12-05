@@ -6,13 +6,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JASSHELPER_ATTEMPTS, jassHelperFlags, runJassHelper, type RunIo, type ToolResult } from "./run";
 
-test("the map's switches reach JassHelper as the World Editor passes them: only vJass off; the settings add theirs", () => {
+test("the map's switches reach JassHelper as the World Editor passes them: only vJass off, as --nooptimize; the settings add theirs", () => {
   // Debug mode and the optimizer on in the map: the editor's saved script has no debug lines and is inlined.
   assert.deepEqual(jassHelperFlags({ debug: true, optimizer: false, vjass: true }, {}), []);
-  assert.deepEqual(jassHelperFlags({ debug: false, optimizer: true, vjass: false }, {}), ["--nopreprocessor"]);
+  // vJass off: reformatted and not inlined, the optimizer on or off (tests/we-compare/jass-helper-real.json).
+  assert.deepEqual(jassHelperFlags({ debug: false, optimizer: true, vjass: false }, {}), ["--nooptimize"]);
+  assert.deepEqual(jassHelperFlags({ debug: false, optimizer: false, vjass: false }, {}), ["--nooptimize"]);
   assert.deepEqual(jassHelperFlags(undefined, {}), []);
   assert.deepEqual(jassHelperFlags(undefined, { debug: true, optimize: false }), ["--debug", "--nooptimize"]);
-  assert.deepEqual(jassHelperFlags({ debug: false, optimizer: false, vjass: false }, { debug: true, optimize: true }), ["--nopreprocessor", "--debug"]);
+  assert.deepEqual(jassHelperFlags({ debug: false, optimizer: false, vjass: false }, { debug: true, optimize: true }), ["--debug", "--nooptimize"]);
+  assert.deepEqual(jassHelperFlags({ debug: false, optimizer: false, vjass: false }, { optimize: false }), ["--nooptimize"], "once");
 });
 
 /** A backend whose tool_run "runs" one scripted outcome per call: the files it writes into its folder and its result. */
