@@ -20,12 +20,13 @@ test("the self-hosted job is gated: needs, event, branch, repository, variable, 
   const j = job("self-hosted-gate");
   assert.match(j, /^ {4}needs: \[windows, linux\]$/m);
   assert.match(j, /^ {4}runs-on: \[self-hosted, linux, w3proj-gate\]$/m);
-  assert.match(j, /^ {4}environment: self-hosted-gate$/m);
+  // Two environments: the owner's own runs go to the one without a reviewer, everybody else's to the reviewed one.
+  assert.ok(j.includes("    environment: ${{ (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) && 'self-hosted-gate-owner' || 'self-hosted-gate' }}\n"), "the environment is chosen by who started the run");
   assert.match(j, /^ {6}contents: read$/m);
   assert.match(j, /cancel-in-progress: true/);
   assert.match(j, /^ {4}timeout-minutes: \d+$/m);
   const cond = j.slice(j.indexOf("if:"), j.indexOf("runs-on:"));
-  for (const part of ["github.repository == 'koneu/w3proj-studio'", "vars.SELF_HOSTED_GATE == 'on'", "github.actor == github.repository_owner", "github.triggering_actor == github.repository_owner", "github.ref == 'refs/heads/dev'", "github.ref == 'refs/heads/master'"]) {
+  for (const part of ["github.repository == 'koneu/w3proj-studio'", "vars.SELF_HOSTED_GATE == 'on'", "github.ref == 'refs/heads/dev'", "github.ref == 'refs/heads/master'"]) {
     assert.ok(cond.includes(part), `the if: has ${part}`);
   }
   assert.ok(!/pull_request/.test(cond), "pull requests are not in the if:");

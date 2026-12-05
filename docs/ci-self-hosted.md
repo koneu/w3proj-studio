@@ -15,11 +15,11 @@ All of these must hold, or the job doesn't run:
 
 - `needs: [windows, linux]`: the hosted jobs have to pass first. This protects nothing; it only saves your machine's time.
 - Event `push` or `workflow_dispatch`, never `pull_request` / `pull_request_target`. Code from a pull request never reaches the machine.
-- Started by the repository owner (`github.actor` and, for re-runs, `github.triggering_actor`): a collaborator's push or a re-run by someone else never queues it.
+- Who started it decides the environment: the repository owner's own push runs at once, anybody else's push or re-run waits for the owner's approval (see "Approving").
 - Branch `dev` or `master` only (only people with write access can push there).
 - `github.repository == 'koneu/w3proj-studio'`: forks (which copy the workflow) never queue it.
 - Repository variable `SELF_HOSTED_GATE == 'on'`: off until you switch it on.
-- `environment: self-hosted-gate`: with a required reviewer, a run waits for an approval (see "Approving").
+- `environment:` `self-hosted-gate-owner` for the owner's own runs, `self-hosted-gate` (required reviewer) for everybody else's (see "Approving").
 - `permissions: contents: read`, no secrets, `persist-credentials: false` (the checkout leaves no token on the machine), a 120-minute timeout, `concurrency` (a newer push cancels the older run), and the workspace is reset at the start (`git clean`, only `target/` stays so cargo doesn't rebuild everything).
 
 `app/scripts/ci-workflow.test.mjs` checks the gating text of the workflow and the scripts' `--dry-run`.
@@ -59,7 +59,7 @@ On most systems `/home/<you>` is `drwxr-xr-x`: every local user, `w3runner` too,
 
 ## One-time steps
 
-1. GitHub: the environment `self-hosted-gate` exists (see "Approving" for the reviewer). Settings > Actions: require approval for fork pull request workflows.
+1. GitHub: the environments `self-hosted-gate` (you as required reviewer) and `self-hosted-gate-owner` (no reviewer, branches `dev` and `master`) exist (see "Approving"). Settings > Actions: require approval for all external contributors.
 2. Machine: `scripts/setup-linux.sh` once as yourself (apt packages; the game started once from Steam). Then a registration token (valid an hour):
 
    ```sh
@@ -80,10 +80,22 @@ Without a dedicated user (not recommended): `scripts/setup-runner.sh --dir <fold
 
 ## Approving
 
-The job's `if:` requires that the repository owner pushed and started the run. With a required reviewer every run still waits for a click; GitHub has no setting that approves your own pushes. Two ways:
+Two environments decide who waits for a click. The job picks one by who started the run:
 
-- **(a) No reviewer** (recommended for a one-maintainer repository): take the reviewer off the environment and keep "Deployment branches" = `dev`, `master`. What protects then: owner-only, no `pull_request`, only those branches, forks excluded, the variable. What doesn't: someone with your token or session can push and, with a reviewer, also approve, so the reviewer protects against your mistakes, not against someone using your account.
-- **(b) Keep the reviewer and approve from the shell**: after a push, read the commit, then `scripts/approve-gate.sh` (the newest waiting run of `ci.yml`; `--run <id>`, `--reject`, `--dry-run`). It calls `gh api repos/<owner>/<repo>/actions/runs/<id>/pending_deployments`.
+| Who pushed to `dev` or `master` | Environment | What happens |
+|---|---|---|
+| the repository owner (and the owner started the run) | `self-hosted-gate-owner`: no reviewer, "Deployment branches" = `dev`, `master` | runs at once |
+| anybody else with write access, or a run somebody else started again | `self-hosted-gate`: the owner as required reviewer | waits for the owner's approval |
+
+Approve a waiting run in the browser, or from the shell after reading the commit: `scripts/approve-gate.sh` (the newest waiting run of `ci.yml`; `--run <id>`, `--reject`, `--dry-run`).
+
+What this does not close:
+
+- **Write access.** Somebody who can push a branch can push a workflow of their own with `runs-on: self-hosted` and no environment; the runner takes it. A personal repository has no runner groups to forbid that. Give write access only to people who may run code as the runner's user.
+- **Fork pull requests.** A pull request runs the workflow file of the fork, which could name the self-hosted runner. Set Settings > Actions > General > "Require approval for all external contributors" (`gh api -X PUT repos/<owner>/<repo>/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`), and read a pull request's changes under `.github/workflows/` before "Approve and run".
+- **A stolen login of the owner** pushes and runs like the owner.
+
+The dedicated user and a closed home limit what any of these can reach.
 
 ## Stop and remove
 
@@ -111,7 +123,7 @@ On a public repository anyone can open a pull request. A self-hosted job that ru
 What each gate closes:
 
 - **No `pull_request` trigger:** strangers' code never reaches the machine. Only people with write access can push to `dev` or `master`. This is the one that matters.
-- **Owner-only (`github.actor`):** a collaborator's push doesn't start it.
+- **Two environments:** the owner's push runs at once; a collaborator's push waits for the owner's approval. It doesn't stop a collaborator's own workflow file (see "Approving").
 - **Environment with a required reviewer:** even a pushed commit waits for a click, so a pushed commit from a stolen token can't start it unseen (unless that token can also approve).
 - **`needs:`:** no protection by itself (a pull request can change the hosted jobs too); it only saves time.
 - **"Require approval for fork pull request workflows":** irrelevant once `pull_request` isn't a trigger of the self-hosted job, but still worth setting for the hosted jobs.
@@ -124,4 +136,4 @@ What stays open whatever you do:
 - **A compromised dependency** in `npm ci` or cargo runs on the machine in the job. This is the same as running the gate by hand today, only automatic.
 - With a required reviewer, you are the last gate: the click approves the commit's code, so read the diff first.
 
-Recommendation: owner-only job on `dev`/`master`, a dedicated user with your home closed, the variable off whenever you don't expect the gate.
+Recommendation: the two environments on `dev`/`master`, approval for all external contributors' pull requests, a dedicated user with your home closed, the variable off whenever you don't expect the gate.

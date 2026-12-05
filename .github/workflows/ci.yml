@@ -107,12 +107,12 @@ jobs:
     if: >-
       github.repository == 'koneu/w3proj-studio' &&
       vars.SELF_HOSTED_GATE == 'on' &&
-      github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master')
     runs-on: [self-hosted, linux, w3proj-gate]
-    environment: self-hosted-gate
+    # The owner's own pushes run at once (environment self-hosted-gate-owner: no reviewer); anybody else's push, and
+    # a run somebody else started again, waits for the reviewer of self-hosted-gate (docs/ci-self-hosted.md "Approving").
+    environment: ${{ (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) && 'self-hosted-gate-owner' || 'self-hosted-gate' }}
     permissions:
       contents: read
     concurrency:

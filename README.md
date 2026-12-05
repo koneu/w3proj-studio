@@ -1015,6 +1015,10 @@ The MPQ Huffman tables come from [wow-mpq](https://github.com/wowemulation-dev/w
 has them from [StormLib](https://github.com/ladislav-zezula/StormLib) by Ladislav Zezula. They're
 used under the MIT license; the notice is in `crates/mpq/src/huffman_tables.rs`.
 
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md): fork, branch from `dev`, run `node tests/gate.mjs`, open a pull request.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
