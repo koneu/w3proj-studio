@@ -94,7 +94,7 @@ import { jassLiveNames, keptScriptStarts, luaNames, scriptGenerated, scriptGuard
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
-  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, shouldHaves, staleEditors,
+  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, staleEditors,
   syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
 
 const LINUX = process.platform === "linux";
@@ -1073,6 +1073,7 @@ async function run() {
         popcornFx,
         problemsIgnore,
         problemsLive,
+        problemsMeleeSetting,
         realMapSave,
         rebuildCli,
         replaceUndoLife,
@@ -1366,6 +1367,7 @@ const CHECKS = [
   [triggersAndAi, "triggers and AI"],
   [problemsIgnore, "problems ignore"],
   [problemsLive, "problems live"],
+  [problemsMeleeSetting, "problems melee setting"],
   [staleEditors, "stale editors"],
   [scriptGuard, "script guard"],
   [vjassCheck, "vJASS check"],

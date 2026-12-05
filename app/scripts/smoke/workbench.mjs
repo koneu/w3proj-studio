@@ -149,6 +149,46 @@ async function problemsLive(page, found) {
   }
 }
 
+/** The Problems view's "Melee checks" row (Auto / Always / Never) after a run: a click rewrites `melee` in w3proj.toml, and
+ *  with "Never" the AI tool check_melee refuses, naming the setting; Auto and Always make it run again. */
+async function problemsMeleeSetting(page, found) {
+  try {
+  const fail = (what) => found.push(`problems melee setting: ${what}`);
+  const k = await heightKit(page, "MeleeSetting");
+  const { hands, root } = k;
+  const toml = () => (existsSync(join(root, "w3proj.toml")) ? readFileSync(join(root, "w3proj.toml"), "utf8") : "");
+  const melee = () => /^melee\s*=\s*"(\w+)"/m.exec(toml())?.[1] ?? null;
+  const row = () => page.evaluate(`[...document.querySelectorAll(".problems-melee button")].map((b) => b.textContent + (b.disabled ? "*" : ""))`);
+  const refusal = async () => k.tool("check_melee", {}).then(() => null, (e) => e.message);
+  await page.evaluate(`w3.views.show("problems")`);
+  if ((await page.evaluate(`document.querySelector(".problems-melee")`)) !== null) fail("the Melee checks row is there before the checks ran");
+  await page.evaluate(`w3.commands.execute("w3.problems.run")`);
+  await until("the Melee checks row after a run", async () => (await row()).length === 3, 60000).catch(async () => fail(`no Melee checks row after a run: ${lit(await row())}`));
+  if (lit(await row()) !== lit(["Auto (Melee flag)*", "Always", "Never"])) fail(`the row is ${lit(await row())}, not Auto chosen of Auto / Always / Never`);
+  const choose = async (label, want) => {
+    await hands.click(".problems-melee button", label);
+    await until(`${want ?? "no melee line"} in w3proj.toml`, () => melee() === want, 15000).catch(() => fail(`${label} wrote ${lit(toml())}, not ${want === null ? "no melee line" : `melee = "${want}"`}`));
+    await until(`${label} chosen in the row`, async () => (await row()).some((b) => b.startsWith(label) && b.endsWith("*")), 15000).catch(async () => fail(`after ${label} the row is ${lit(await row())}`));
+  };
+  // Control: with the setting off its way (Auto) the tool runs.
+  const before = await refusal();
+  if (before) fail(`check_melee under Auto refused: ${before}`);
+  await choose("Never", "off");
+  const off = await refusal();
+  if (!off || !/melee/.test(off) || !/\[checks\] melee/.test(off)) fail(`check_melee under Never answered ${lit(off)}, not the refusal naming the setting`);
+  await choose("Always", "on");
+  const on = await refusal();
+  if (on) fail(`check_melee under Always refused: ${on}`);
+  await choose("Never", "off");
+  await choose("Auto (Melee flag)", null); // the default: the line goes
+  const auto = await refusal();
+  if (auto) fail(`check_melee under Auto again refused: ${auto}`);
+  await settled(page);
+  } finally {
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
 /** The minimap panel's three toggles: Show Neutral Buildings (a gold mine's icon), Show Creep Camp icons (a camp of two
  *  creeps) and View Game Minimap (the stored picture, which has no units: a footman's dot goes). Each changes the picture,
  *  and switched back it is the same picture again (the control); the commands switch the settings. */
@@ -3509,5 +3549,5 @@ async function editorUndoStacks(page, found) {
 
 export { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
-  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, shouldHaves, staleEditors,
+  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, staleEditors,
   syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust };
