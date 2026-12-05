@@ -248,8 +248,13 @@ async function foliage(page, found) {
     if (low.models !== 5) fail(`Lgrs's five models were drawn as ${low.models} batches`);
     if (Math.abs(low.clumps - high / 2) > high * 0.08) fail(`Low planted ${low.clumps} clumps, about ${Math.round(high / 2)} wanted`);
     if (!low.shown || low.drawn.instances <= 0 || low.drawn.batches !== low.models) fail(`the view drew ${lit(low.drawn)} of Low's foliage`);
+    // Medium: 0.75 of High's clumps, in between (FOLIAGE_LEVELS), also in what is drawn.
+    await page.evaluate(`w3.settings.set("terrain.foliage.density", "medium", "user")`);
+    const mid = await planted("Medium's foliage", (s) => s.level === "medium");
+    if (mid && (mid.clumps <= low.clumps || Math.abs(mid.clumps / (high * 0.75) - 1) > 0.08 || mid.drawn.instances <= low.drawn.instances)) fail(`Medium planted ${mid.clumps} clumps (${mid.drawn.instances} drawn), Low ${low.clumps} (${low.drawn.instances}): not in between, about ${Math.round(high * 0.75)} wanted`);
     await page.evaluate(`w3.settings.set("terrain.foliage.density", "high", "user")`);
     const more = await planted("High's foliage", (s) => s.level === "high");
+    if (mid && more && more.drawn.instances <= mid.drawn.instances) fail(`High draws ${more.drawn.instances} instances, Medium ${mid.drawn.instances}`);
     if (more && Math.abs(more.clumps / low.clumps - 2) > 0.2) fail(`High planted ${more.clumps} clumps, Low ${low.clumps}: not twice as many`);
     console.log(`  foliage: Low ${low.clumps} clumps (${low.drawn.instances} in view), High ${more?.clumps} (${more?.drawn.instances} in view); ${Math.round(high)} wanted at High`);
     // View > Foliage off: none drawn (the control: some were drawn above).
@@ -258,6 +263,12 @@ async function foliage(page, found) {
     await planted("the foliage hidden", (s) => !s.shown && s.drawn.instances === 0);
     await run("w3.terrain.toggleFoliage");
     await planted("the foliage shown again", (s) => s.shown && s.drawn.instances > 0);
+    // Ctrl+F (View > Foliage's key) hides and shows them too, from the map view.
+    await page.evaluate(`document.querySelector(".model-stage canvas").focus()`);
+    await new Hands(page).chord("Ctrl+F");
+    await planted("the foliage hidden by Ctrl+F", (s) => !s.shown && s.drawn.instances === 0);
+    await new Hands(page).chord("Ctrl+F");
+    await planted("the foliage shown again by Ctrl+F", (s) => s.shown && s.drawn.instances > 0);
     // Rock (Lrok has no foliage) over the west half: about half the clumps go once the ground is planned again, and
     // the edit's undo brings them back where they were.
     const all = more?.clumps ?? 0;
