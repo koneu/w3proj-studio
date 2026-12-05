@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertInTable, cgroupHeadroomMb, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, cgroupPath, checkFloors, gamePrefixBusy, holdFolder, memAvailableMb, memoryBudget, missingDeps, processLines, releaseFolder, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "../../tests/gate-lib.mjs";
+import { assertInTable, cgroupHeadroomMb, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, cgroupPath, checkFloors, gamePrefixBusy, prefixSkipArg, holdFolder, memAvailableMb, memoryBudget, missingDeps, processLines, releaseFolder, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "../../tests/gate-lib.mjs";
 
 // The tests run bundled elsewhere, so the repository is found from app/, where `npm test` starts.
 const repo = join(process.cwd(), "..");
@@ -545,4 +545,16 @@ test("the record: a tier run starts it, a rerun adds to it, the checks' rerun cl
   assert.deepEqual(rerunPlan(odd, ["appsmoke1"]), { steps: ["tstestcorpus", "appsmoke1"], checks: [] });
   // A new tier run replaces the record.
   assert.deepEqual(Object.keys(mergeResults(all, { tier: "commit", fresh: true, tree: "C", at: "t3", ran: { tsc: { ok: true, seconds: 5 } }, smoke: {} }).steps), ["tsc"]);
+});
+
+test("W3_GATE_SKIP_PREFIX=1 turns into a --skip= for the checks that need a writable prefix, and nothing else does", () => {
+  assert.equal(prefixSkipArg({ W3_GATE_SKIP_PREFIX: "1" }, ["vjassCheck", "scriptGenerated"]), " --skip=vjassCheck,scriptGenerated");
+  assert.equal(prefixSkipArg({}, ["vjassCheck"]), "");
+  assert.equal(prefixSkipArg({ W3_GATE_SKIP_PREFIX: "0" }, ["vjassCheck"]), "");
+  assert.equal(prefixSkipArg({ W3_GATE_SKIP_PREFIX: "1" }, []), "");
+  // The gate uses it on all its smoke commands, with names app-smoke knows.
+  const gate = readFileSync(join(repo, "tests", "gate.mjs"), "utf8");
+  assert.equal((gate.match(/--no-build\$\{skipPrefix\}/g) ?? []).length, 3);
+  const smoke = readFileSync(join(repo, "app", "scripts", "app-smoke.mjs"), "utf8");
+  for (const name of ["vjassCheck", "scriptGenerated"]) assert.ok(smoke.includes(`  [${name},`), `app-smoke has a check ${name}`);
 });
