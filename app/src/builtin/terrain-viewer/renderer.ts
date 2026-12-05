@@ -1510,7 +1510,7 @@ export class TerrainRenderer {
    *  sequence lengths. The start of the sequence while objects stand still. */
   standMoment(gpu: ModelGpu): { clock: Clock; globalSeqs: number[] } {
     const base = standClock(gpu.model, gpu.props), t = this.animate ? this.animTime() : 0;
-    const clock: Clock = { ...base, frame: base.seqStart + (t % Math.max(1, base.seqEnd - base.seqStart)), time: t };
+    const clock: Clock = base.hold ? { ...base, time: t } : { ...base, frame: base.seqStart + (t % Math.max(1, base.seqEnd - base.seqStart)), time: t };
     return { clock, globalSeqs: gpu.model.globalSequences };
   }
 
@@ -1528,6 +1528,7 @@ export class TerrainRenderer {
   private poseAnimated(inView: ReadonlySet<ObjectBatch>) {
     const t = this.animTime();
     const at =(c: Clock, phase = 0): Clock => {
+      if (c.hold) return c;
       const span = Math.max(1, c.seqEnd - c.seqStart), moment = t + phase * span;
       return { ...c, frame: c.seqStart + (moment % span), time: moment };
     };
@@ -1539,7 +1540,8 @@ export class TerrainRenderer {
       if (!posed.has(b.gpu) && b.gpu.model.sequences.length) {
         posed.add(b.gpu);
         const stand = standClock(b.gpu.model, b.gpu.props, b.gpu.variant), mask = named.get(b.gpu) ?? 1;
-        const top = 32 - Math.clz32(mask);
+        // A held pose is one for every instance: one phase (an instance naming another stands in the first).
+        const top = stand.hold ? 1 : 32 - Math.clz32(mask);
         b.gpu.posePhases(Array.from({ length: top }, (_, k) => (k === 0 || mask & (1 << k) ? at(stand, b.gpu.phase + k / PHASES) : null)));
       }
       const fx = b.effects;

@@ -2,6 +2,7 @@
 // Set Uniform Doodad Heights and Reset Selected Doodad Heights. A doodad with FIXED_HEIGHT (flag 4) has a
 // height of its own; any other stands on the ground, and follows it when the ground is edited.
 
+import { DEAD_LOOK } from "../../lib/model/stand";
 import { DEEP_WATER } from "../../lib/terrain/pathing";
 import { floatingLevelAt, heightAt, waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
 import { FIXED_HEIGHT } from "./selectionkeys";
@@ -155,6 +156,12 @@ export function unitSwims(moveType: string | undefined, ground: number, surface:
  *  swimming unit in its Swim ones. */
 export function unitLooks(uprooted: boolean, swimming: boolean): string[] {
   return [...(uprooted ? ["alternate"] : []), ...(swimming ? ["swim"] : [])];
+}
+
+/** The looks a placed doodad or destructable stands in besides its type's Animprops: a destructable placed dead
+ *  (life 0) at the end of its Death animation (stand.ts deadSequence), as the World Editor draws it. */
+export function doodadLooks(kind: string | undefined, life: number | undefined): string[] {
+  return kind === "w3b" && life === 0 ? [DEAD_LOOK] : [];
 }
 
 /** A number typed for a height, or null: it has to be finite. A comma may be the decimal mark. */

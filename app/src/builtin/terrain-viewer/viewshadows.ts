@@ -96,7 +96,7 @@ type SkinOf = (p: Placed) => Skin | undefined;
 
 /** Where each building's and destructable's shadow image goes: the placed objects whose type names one. Not an Ancient
  *  placed uprooted (it walks: its shadow is the unit's texture) and not a destructable placed dead (life 0: it has
- *  fallen, the standing shape's image would be wrong; not measured against the editor). */
+ *  fallen: the World Editor's classic view draws none under a dead tree's stump, we-drive, branch we-picture-checks). */
 export function shadowStamps(objects: readonly (Placed & { life?: number })[], skinOf: SkinOf): { x: number; y: number; name: string; onWater: boolean }[] {
   const out: { x: number; y: number; name: string; onWater: boolean }[] = [];
   for (const p of objects) {

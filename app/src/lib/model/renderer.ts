@@ -5,7 +5,7 @@
 import { fogColorForBlend, FOG_FS, FOG_VS, setFog, type Fog } from "./fog";
 import type { DecodedImage } from "../image/index";
 import { createTexture, emissiveSlot, isOpaqueTexture } from "./gltexture";
-import { standSequences } from "./stand";
+import { DEAD_LOOK, deadSequence, standSequences } from "./stand";
 import { SWAY_GLSL } from "./sway";
 import { BILLBOARD_GLSL, billboardNodes } from "./billboard";
 import type { Extent, Model, TextureAnim, Track } from "./mdx";
@@ -77,6 +77,8 @@ export interface Clock {
   seqEnd: number;
   /** Milliseconds since start, for global sequences. */
   time: number;
+  /** The pose stays at `frame`: the sequence isn't played (a destructable placed dead, at its Death's end). */
+  hold?: boolean;
 }
 
 /** What sampling a track's key times found last: whether they never go down (as the format has them;
@@ -341,7 +343,10 @@ export function standChoice(model: Model, props: readonly string[] = []): Model[
   if (!looks) standChoices.set(model.sequences, (looks = new Map()));
   const look = props.join(",");
   let stands = looks.get(look);
-  if (!stands) looks.set(look, (stands = standSequences(model.sequences, props)));
+  if (!stands) {
+    const dead = props.includes(DEAD_LOOK) ? deadSequence(model.sequences) : undefined;
+    looks.set(look, (stands = dead ? [dead] : standSequences(model.sequences, props)));
+  }
   return stands;
 }
 
@@ -350,6 +355,8 @@ export function standChoice(model: Model, props: readonly string[] = []): Model[
 export function standClock(model: Model, props: readonly string[] = [], variant = 0): Clock {
   const stands = standChoice(model, props);
   const stand = stands[stands.length ? ((Math.trunc(variant) % stands.length) + stands.length) % stands.length : 0];
+  // A destructable placed dead stands at the last frame of its Death animation, not played (stand.ts deadSequence).
+  if (stand && props.includes(DEAD_LOOK) && stand === deadSequence(model.sequences)) return { frame: stand.end, seqStart: stand.start, seqEnd: stand.end, time: 0, hold: true };
   return { frame: stand?.start ?? 0, seqStart: stand?.start ?? 0, seqEnd: stand?.end ?? 0, time: 0 };
 }
 

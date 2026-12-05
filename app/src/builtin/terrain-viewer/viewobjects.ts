@@ -14,7 +14,7 @@ import { isUprooted } from "../../lib/terrain/owner";
 import { cliffList } from "./cliffs";
 import { changedTypes, DebouncedReload } from "./filewatch";
 import { loadSkins, withObjectArt, type LoadProblem, type ObjectLoader, type Placed, type Skin, type Stray } from "./objects";
-import { unitLooks } from "./objheights";
+import { doodadLooks, unitLooks } from "./objheights";
 import { specialsOf, type PathImage } from "./pathmap";
 import { loadPlacedFile, type PlacedFile } from "./placement";
 import { mapObjectData, readFile } from "./projectfiles";
@@ -271,7 +271,8 @@ export class ViewObjects {
     const rects = specialList.filter((sp) => skins.has(sp.id)).map((sp) => specialTiles(sp, this.specialSizes.get(sp.id) ?? undefined));
     specialPlaced.forEach((p, i) => this.specialTileOf.set(p, rects[i]));
     const look = this.specialLooks(specialPlaced, rects);
-    const [d, u, s, sp] = await Promise.all([loader.load("doodads", doodads, skins, () => 0, { baseOf, shownAs: host.skinShown }),
+    const [d, u, s, sp] = await Promise.all([loader.load("doodads", doodads, skins, () => 0, { baseOf, shownAs: host.skinShown,
+        looksOf: (p, skin) => doodadLooks(skin.kind, (p as { life?: number }).life) }),
       loader.load("units", units, skins, team, { baseOf, heightOf: (p, skin) => host.drawnZ(p, skin.moveType, skin), shownAs: host.shownAs, questionAbove: host.questionAbove,
         looksOf: (p, skin) => unitLooks(isUprooted(p), host.swims(p, skin.moveType)) }),
       loader.load("units", startPreviews(units, this.startRaces, host.startHidden), skins, team, { placeholders: false }),
