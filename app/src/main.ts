@@ -1,10 +1,12 @@
 import { Workbench } from "./workbench/workbench";
 import { invoke } from "./workbench/backend";
+import { refuseStrayDrops } from "./lib/nodrop";
 import { initAudioMute, liveAudio, audioMuted, newAudio } from "./lib/audio/mute";
 
 // A test run starts the app with W3PROJ_MUTE=1: no sound reaches the speakers (lib/audio/mute.ts).
 const muteKnown = initAudioMute(() => invoke<boolean>("audio_muted"));
 
+refuseStrayDrops();
 const wb = new Workbench(document.getElementById("app")!);
 // Handy for poking at the API from devtools.
 (window as any).w3 = wb.api;
