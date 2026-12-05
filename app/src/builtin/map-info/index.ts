@@ -29,6 +29,7 @@ import {
   addPlayer, applyAllyPriorities, autoAllyPriorities, editorAllyPriorities, maxPlayers, MODIFY_ALLY_PRIORITIES, removePlayer, startLocations, type PlayerInfo,
 } from "../../lib/terrain/startlocations";
 import { parseW3e } from "../../lib/terrain/w3e";
+import { meleeFiles, savedMelee } from "../../lib/terrain/meleesave";
 import { weatherName } from "../../lib/terrain/weather";
 import { readTerrainBytes, terrainPath } from "../../lib/terrain/w3etext";
 import { FIXED_START, fixedStartForRace, HUD_SKINS, priorityOf, RACE_SELECTABLE, withPriority, type Priority } from "./priorities";
@@ -254,6 +255,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const doc = JSON.parse(text);
       changes = applyPlayer(doc, player, { race, force, fixedStart });
       if (!changes.length) return [];
+      // The Melee flag as the World Editor's save leaves it for these players, in this edit: left to the map script's
+      // follow-up after the write, it changed war3map.w3i again and the edit's undo was refused ("changed after").
+      const unitsText = await read(jsonPathOf(w3, "war3mapUnits.doo")).catch(() => null);
+      const placed = unitsText === null ? [] : (JSON.parse(unitsText) as { units?: { id: string; player?: number; position?: number[] }[] }).units ?? [];
+      if (typeof doc.flags === "number") doc.flags = (await savedMelee(meleeFiles(w3), doc, placed)).flags;
       return [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(doc) }) }];
     });
     return changes.length ? `Changed:\n- ${changes.join("\n- ")}` : "Nothing changed: the player already had these settings.";

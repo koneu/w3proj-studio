@@ -70,7 +70,7 @@ import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
   mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
   startGoldPalette, stringsBeforeListing, tabsBeforeListing, typedFieldSave } from "./smoke/map.mjs";
-import { mcpEditSwitch, mcpGuides, mcpLimits, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
+import { mcpEditSwitch, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
   modelViewerTileset, shadowTextureOrder, terrainModelTexture } from "./smoke/models.mjs";
 import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
@@ -1027,6 +1027,7 @@ async function run() {
         mcpEditSwitch,
         mcpGuides,
         mcpLimits,
+        mcpPlayerAndOpenGround,
         mcpReplaceSnap,
         mcpReplaceUnitsRoom,
         mcpStartMove,
@@ -1299,6 +1300,7 @@ const CHECKS = [
   [terrainWiring, "terrain wiring"],
   [placeObjects, "place objects"],
   [mcpStartMove, "start location moved by a tool"],
+  [mcpPlayerAndOpenGround, "MCP set_player and explain_open_ground"],
   [atmosphereTools, "sky and weather tools"],
   [meleeByHand, "melee by hand"],
   [mcpGuides, "MCP guides"],

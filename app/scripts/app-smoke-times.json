@@ -78,6 +78,7 @@
   "mcpLimits": 11,
   "mcpReplaceSnap": 7,
   "mcpReplaceUnitsRoom": 3,
+  "mcpPlayerAndOpenGround": 5,
   "mcpStartMove": 5,
   "meleeByHand": 9,
   "mineStartGrid": 18,
