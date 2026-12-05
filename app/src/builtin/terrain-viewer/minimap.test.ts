@@ -60,9 +60,9 @@ test("war3mapMap.blp's picture: a change detector for the whole render (the real
   assert.equal(digest(renderMinimap(base())), "21f816b2fd4c1424");
 });
 
-test("groundColors: a tile point colours its tile, a point next to a cliff its cliff type, no cliff type its ground", () => {
-  // 4 × 3 points: texture 1 in the east column, layer 3 at point (1, 1), cliff type 0 except at point (2, 0) (none)
-  // and (0, 2) (type 1, whose colour isn't known).
+test("groundColors: a tile point colours its tile, a point next to a cliff its tile's cliff type (cliffTileType), a type without a colour its ground", () => {
+  // 4 × 3 points: texture 1 in the east column, layer 3 at point (1, 1), cliff type 0 except at point (2, 0) (none:
+  // its tile takes its east neighbour's, 0) and (0, 2) (type 1, whose colour isn't known).
   const width = 4, height = 3;
   const corners = Array.from({ length: width * height }, (_, i) => {
     const x = i % width, y = Math.floor(i / width);
@@ -72,11 +72,20 @@ test("groundColors: a tile point colours its tile, a point next to a cliff its c
   const tile = (id: string): Rgb => (id === "Ldrt" ? [1, 1, 1] : [2, 2, 2]);
   const colors = groundColors(t, tile, (id) => (id === "CLdi" ? [9, 9, 9] : null));
   const at = (x: number, y: number) => colors[(y * width + x) * 3];
-  // Every point within one of (1, 1) is next to the cliff; (2, 0) and (0, 2) keep their ground.
-  assert.deepEqual([0, 1, 2].map((y) => [0, 1, 2, 3].map((x) => at(x, y))), [[9, 9, 1, 2], [9, 9, 9, 2], [1, 9, 9, 2]]);
+  // Every point within one of (1, 1) is next to the cliff; (0, 2) keeps its ground.
+  assert.deepEqual([0, 1, 2].map((y) => [0, 1, 2, 3].map((x) => at(x, y))), [[9, 9, 9, 2], [9, 9, 9, 2], [1, 9, 9, 2]]);
   // Without cliff colours (as before them) every point shows its ground.
   const plain = groundColors(t, tile);
   assert.deepEqual([...Array(width * height).keys()].map((i) => plain[i * 3]), corners.map((c) => (c.texture ? 2 : 1)));
+  // Every corner on 15 (no type) but (0, 0), on 1 (we-compare cliff-type-save-minimap, ct-g.w3x: the pin's and the
+  // plateau's points, all on 15, take the colours of the types cliffTileType finds, the first where it finds none).
+  for (const c of corners) c.cliffTexture = 15;
+  corners[0].cliffTexture = 1;
+  const found = groundColors(t, tile, (id) => (id === "CLdi" ? [9, 9, 9] : [7, 7, 7]));
+  assert.deepEqual([0, 1, 2].map((y) => [0, 1, 2, 3].map((x) => found[(y * width + x) * 3])), [[7, 7, 7, 2], [7, 7, 7, 2], [7, 7, 7, 2]]);
+  corners[0].cliffTexture = 15;
+  const first = groundColors(t, tile, (id) => (id === "CLdi" ? [9, 9, 9] : [7, 7, 7]));
+  assert.deepEqual([0, 1, 2].map((y) => [0, 1, 2, 3].map((x) => first[(y * width + x) * 3])), [[9, 9, 9, 2], [9, 9, 9, 2], [9, 9, 9, 2]], "the control: no corner names a type");
 });
 
 test("the grain: even between 0 and 1, the same on every drawing, different from pixel to pixel", () => {
