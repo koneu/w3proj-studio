@@ -183,7 +183,7 @@ pub fn walk_project(root: &Path, skip_unreadable: bool) -> CmdResult<(Vec<FileIn
                 }
             };
             if is_dir {
-                if !matches!(rel.as_str(), ".git" | "node_modules") && !(rel == "build" && !files_project) {
+                if rel != ".git" && rel != "node_modules" && (rel != "build" || files_project) {
                     stack.push(path);
                 }
             } else if !temp() {
