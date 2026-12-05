@@ -7,7 +7,9 @@ import { join } from "node:path";
 // The tests start in app/ (npm test): the repository is one up.
 const repo = join(process.cwd(), "..");
 const workflows = join(repo, ".github", "workflows");
-const ci = readFileSync(join(workflows, "ci.yml"), "utf8");
+// Line ends as in the repository: a Windows checkout may give \r\n, which the patterns below don't expect.
+const read = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+const ci = read(join(workflows, "ci.yml"));
 
 /** The text of one job of ci.yml: from its two-space key to the next job (no YAML parser in the repository). */
 function job(name) {
@@ -36,7 +38,7 @@ test("the self-hosted job is gated: needs, event, branch, repository, variable, 
 
 test("nothing else in the workflows may run on a self-hosted runner, and none on pull_request_target", () => {
   for (const f of readdirSync(workflows).filter((n) => /\.ya?ml$/.test(n))) {
-    const text = readFileSync(join(workflows, f), "utf8");
+    const text = read(join(workflows, f));
     assert.ok(!/pull_request_target/.test(text), `${f}: no pull_request_target`);
     const hits = text.match(/self-hosted/g)?.length ?? 0;
     if (f !== "ci.yml") assert.equal(hits, 0, `${f}: no self-hosted runner`);
@@ -49,7 +51,7 @@ test("the self-hosted job runs a tier gate.mjs has, and the hosted Linux job doe
   const j = job("self-hosted-gate");
   const tier = /node tests\/gate\.mjs (\w+)/.exec(j)?.[1];
   assert.ok(tier, "the job runs the gate with a tier");
-  const gate = readFileSync(join(repo, "tests", "gate.mjs"), "utf8");
+  const gate = read(join(repo, "tests", "gate.mjs"));
   assert.match(gate, new RegExp(`^  ${tier}: \\["${tier}"\\],$`, "m"));
   assert.match(job("linux"), /node tests\/gate\.mjs\s*$/m, "hosted Linux runs the commit tier");
 });
@@ -109,4 +111,18 @@ test("setup-runner-user.sh and approve-gate.sh only print with --dry-run, and th
   const approve = spawnSync("bash", [join(repo, "scripts", "approve-gate.sh"), "--run", "123", "--repo", "o/r", "--dry-run"], { encoding: "utf8" });
   assert.equal(approve.status, 0, approve.stderr);
   assert.match(approve.stdout, /actions\/runs\/123\/pending_deployments/);
+});
+
+test("runner-stop, runner-start and runner-uninstall parse, explain themselves and refuse what they don't know", { skip: process.platform === "win32" }, () => {
+  for (const name of ["runner-stop.sh", "runner-start.sh", "runner-uninstall.sh"]) {
+    const script = join(repo, "scripts", name);
+    assert.equal(spawnSync("bash", ["-n", script]).status, 0, `${name} parses`);
+    const help = spawnSync("bash", [script, "--help"], { encoding: "utf8" });
+    assert.equal(help.status, 0, `${name} --help`);
+    assert.match(help.stdout, /--dry-run/, `${name} has a dry run`);
+    assert.equal(spawnSync("bash", [script, "--no-such-option"], { encoding: "utf8" }).status, 2, `${name} refuses an unknown option`);
+  }
+  // Stopping asks before it cancels a running job, and the uninstall asks before it removes anything.
+  assert.match(read(join(repo, "scripts", "runner-stop.sh")), /A job is running on the runner right now\. Stop anyway and cancel it\? \[y\/N\]/);
+  assert.match(read(join(repo, "scripts", "runner-uninstall.sh")), /read -r -p "Remove \$what\? \[y\/N\] "/);
 });

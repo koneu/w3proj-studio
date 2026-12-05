@@ -99,18 +99,25 @@ What this does not close:
 
 The dedicated user and a closed home limit what any of these can reach.
 
-## Stop and remove
+## Stop, start, remove
 
-- Pause: `gh variable delete SELF_HOSTED_GATE`, or `sudo systemctl stop w3proj-gate-runner`.
-- Remove:
+Three scripts, run as yourself (they call sudo where needed; each has `--dry-run`):
 
-  ```sh
-  export RUNNER_TOKEN=$(gh api -X POST repos/koneu/w3proj-studio/actions/runners/remove-token --jq .token)
-  sudo --preserve-env=RUNNER_TOKEN scripts/setup-runner-user.sh --user w3runner \
-    --dir /srv/w3proj-gate-runner --owner koneu --uninstall
-  ```
+| | |
+|---|---|
+| `scripts/runner-stop.sh` | The machine is yours: stops the runner and keeps it off, also after a restart. If a job is running on it right now it asks first (stopping cancels that job); `--wait` stops once the job is done, `--force` doesn't ask. |
+| `scripts/runner-start.sh` | Starts it again; it runs in the background and with the machine. A job that waited meanwhile (up to 24 hours) is picked up. |
+| `scripts/runner-uninstall.sh` | Removes it: the service, the registration on GitHub, the runner folder, the access it was given (ACLs, your home's old mode), and deletes the variable `SELF_HOSTED_GATE` so the CI job is skipped again. `--remove-user` also deletes the runner's user and its home (Node, Rust, caches). |
 
-  `--remove-user` also deletes the user and its home (Node, Rust, caches).
+To only skip the job and leave the runner alone: `gh variable delete SELF_HOSTED_GATE`.
+
+By hand, what the uninstall script runs:
+
+```sh
+export RUNNER_TOKEN=$(gh api -X POST repos/koneu/w3proj-studio/actions/runners/remove-token --jq .token)
+sudo --preserve-env=RUNNER_TOKEN scripts/setup-runner-user.sh --user w3runner \
+  --dir /srv/w3proj-gate-runner --owner koneu --uninstall
+```
 
 ## No runner online
 
