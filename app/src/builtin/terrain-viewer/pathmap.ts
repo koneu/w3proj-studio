@@ -10,7 +10,7 @@ import type { Placed } from "./objects";
 import { parseWaterOffsets, type Terrain } from "../../lib/terrain/w3e";
 import { ownGroundTiles } from "../../lib/terrain/tilesets";
 import { image, json, nullable, type Codec, type Facts } from "./derivedinputs";
-import { requireProject } from "../../lib/formats/mapdoc";
+import { requireMap } from "../../lib/formats/mapdoc";
 
 /** A map file as the format engine's JSON: `map/<name>.json` if the project
  *  keeps it that way, else decoded from the raw file. */
@@ -19,7 +19,7 @@ export async function readMapJson<T>(w3: W3Api, name: string): Promise<T | null>
   const path = `map/${name}`;
   if (files.has(`${path}.json`.toLowerCase())) return JSON.parse(await w3.workspace.readText(`${path}.json`)) as T;
   if (!files.has(path.toLowerCase())) return null;
-  return JSON.parse(await w3.backend.invoke<string>("codec_decode", { root: requireProject(w3).root, path })) as T;
+  return JSON.parse(await w3.backend.invoke<string>("codec_decode", { root: requireMap(w3).root, path })) as T;
 }
 
 interface ObjectFile {

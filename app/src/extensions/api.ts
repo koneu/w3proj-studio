@@ -19,8 +19,9 @@ export interface CommandContribution {
   /** Where it shows in the menu bar: "Tools", or with a group and a place in it, "File:2:1". A menu
    *  not there yet is added. Without this it's in the command palette only. */
   menu?: string;
-  /** What it needs to run; its menu entry is greyed out without it. */
-  when?: "project" | "editor" | "save" | "undo" | "terrain";
+  /** What it needs to run; its menu entry is greyed out without it. "map": a project with a map (not a files project,
+   *  w3proj.toml `[project] kind = "files"`); running it in a files project fails with one sentence saying so. */
+  when?: "project" | "editor" | "save" | "undo" | "terrain" | "map";
 }
 
 export interface ViewContainerContribution {
@@ -29,6 +30,8 @@ export interface ViewContainerContribution {
   /** A short glyph shown in the activity bar. */
   icon: string;
   order?: number;
+  /** "map": not shown while a files project (no map) is open. */
+  when?: "map";
 }
 
 export interface ViewContribution {
@@ -44,6 +47,8 @@ export interface EditorContribution {
   patterns: string[];
   /** "default" editors open on click; "option" ones only via "Reopen With…". */
   priority?: "default" | "option";
+  /** "map": not offered for a file in a files project (no map): the file opens in the viewer or text editor that suits it. */
+  when?: "map";
   /** What happens to its tabs when the graphics mode (game.graphicsMode) changes. "reopen": it shows the mode's art,
    *  so its tabs without unsaved changes open again in place (their viewState kept). "self": the editor follows
    *  the mode by itself. Not given: only its tabs of game files ("game:…", which are read in the mode) open again. */
@@ -84,6 +89,8 @@ export interface McpToolContribution {
   readOnly?: boolean;
   /** A boolean setting that must be on as well, for what asks for more trust than editing. */
   needs?: string;
+  /** "map": works on the map, so it isn't offered while a files project (no map) is open, and a call is answered with why. */
+  when?: "map";
 }
 
 export type McpContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };

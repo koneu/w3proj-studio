@@ -5,7 +5,7 @@
 
 import type { W3Api } from "../../extensions/api";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
-import { requireProject, STRING_REF_TEXT_FILE, stringRefsInMap } from "../../lib/formats/mapdoc";
+import { requireMap, STRING_REF_TEXT_FILE, stringRefsInMap } from "../../lib/formats/mapdoc";
 import { readPrunedStrings, recordPrunedStrings } from "../../lib/formats/prunedstrings";
 import { LOCALE_WTS, moveTexts, OBJECT_KINDS, type MoveTextsResult, type TextMapInfo, type TextObjectFile } from "../../lib/formats/movetexts";
 import { loadKind, type KindData } from "../../lib/objects/metadata";
@@ -39,7 +39,7 @@ async function gameData(w3: W3Api, kinds: string[]): Promise<Map<string, KindDat
 
 /** See the top. Gives what was done; nothing to do is no edit. */
 export async function moveTextsToStringTable(w3: W3Api): Promise<MoveTextsOutcome> {
-  const root = requireProject(w3).root;
+  const root = requireMap(w3).root;
   // Which strings are used and which tables there are come from the file list: only once it has every file (right
   // after an open it may not yet; a string only an unlisted file refers to would be dropped).
   await w3.workspace.filesReady();

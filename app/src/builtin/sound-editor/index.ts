@@ -29,7 +29,7 @@ import { Listeners } from "../../lib/listeners";
 import { SOUNDS_SERVICE, type SoundsService } from "../../extensions/services";
 import { editMapDoc } from "../../extensions/mcpdocs";
 import { importedPath } from "../../lib/imports";
-import { readMapDoc, requireProject } from "../../lib/formats/mapdoc";
+import { readMapDoc, requireMap } from "../../lib/formats/mapdoc";
 import { describeSound, emptySounds, removeSound, setSound, type SoundFacts, type ToolSoundsDoc } from "./tools";
 import {
   findLabel, isUnset, labelNamed, labelValue, type LabelSetting, labelIndex, logicalPath, newSound, soundName, IMPORTED, LOOPING, MUSIC, SOUND_EXTENSIONS, STOP_OUT_OF_RANGE, THREE_D, UNSET,
@@ -141,11 +141,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   };
   ctx.subscriptions.push(
     w3.mcp.registerTool("list_sounds", async () => {
-      requireProject(w3);
+      requireMap(w3);
       return ((await readMapDoc<ToolSoundsDoc>(w3, FILE))?.sounds ?? []).map(describeSound);
     }),
     w3.mcp.registerTool("set_sound", async (args) => {
-      requireProject(w3);
+      requireMap(w3);
       const facts = await soundFacts();
       let done: ReturnType<typeof setSound> | null = null;
       await editMapDoc<ToolSoundsDoc>(w3, "war3map.w3s", `Set sound ${typeof args.name === "string" && args.name.trim() ? args.name.trim() : String(args.file ?? "")}`,
@@ -155,7 +155,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       return { ...(r.created ? { created: true } : r.changed ? { changed: true } : { changed: false, note: "It had these values already." }), sound: describeSound(r.sound) };
     }),
     w3.mcp.registerTool("remove_sound", async ({ name }) => {
-      requireProject(w3);
+      requireMap(w3);
       let gone = "";
       await editMapDoc<ToolSoundsDoc>(w3, "war3map.w3s", `Remove sound ${String(name)}`, (doc) => { gone = removeSound(doc, name).name; });
       return `Removed the sound ${gone}. list_problems shows triggers still using it.`;
@@ -224,7 +224,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       async resolve(el, doc) {
         // The raw file goes through the format engine both ways.
         const raw = !doc.path.toLowerCase().endsWith(".json");
-        const root = requireProject(w3).root;
+        const root = requireMap(w3).root;
         const isNew = !raw && !w3.workspace.files().some((f) => f.path.toLowerCase() === doc.path.toLowerCase());
         const sounds: SoundsDoc = isNew ? { format: "w3proj.sounds/1", version: 3, sounds: [] }
           : JSON.parse(raw ? await w3.backend.invoke<string>("codec_decode", { root, path: doc.path }) : await doc.readText());
@@ -376,7 +376,7 @@ async function saveDialogueStrings(w3: W3Api, strings: DialogueStrings) {
  *  open Trigger Editor or the files, GUI parameters and, after a question, script text). */
 async function renameReferences(w3: W3Api, renames: Map<string, string>) {
   const out = w3.output.channel("Sound Editor");
-  const root = requireProject(w3).root;
+  const root = requireMap(w3).root;
   const regions = await w3.workspace.readText("map/war3map.w3r.json").catch(() => null);
   if (regions) {
     const doc = JSON.parse(regions) as { regions: { sound?: string }[] };

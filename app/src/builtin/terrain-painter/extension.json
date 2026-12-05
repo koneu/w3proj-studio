@@ -11,7 +11,7 @@
     } },
     "editors": [{ "id": "w3.terrainSettings", "title": "Terrain Settings", "patterns": ["w3:terrain-settings"] }],
     "commands": [
-      { "id": "w3.terrain.settings", "when": "project", "title": "Edit Tileset / Terrain Settings", "category": "Terrain" }
+      { "id": "w3.terrain.settings", "when": "map", "title": "Edit Tileset / Terrain Settings", "category": "Terrain" }
     ]
   }
 }

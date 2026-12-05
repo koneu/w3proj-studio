@@ -9,7 +9,7 @@ import { parseIni, parseSlk } from "../../lib/formats/text";
 import { weatherName } from "../../lib/terrain/weather";
 import { moveInList, stepInList, type ListCommand } from "../../lib/terrain/objectlist";
 import { renameInTriggers, SavedNames } from "../../lib/triggers/renamed";
-import { jsonPathOf, readMapDoc, requireProject, terrainFacts } from "../../lib/formats/mapdoc";
+import { jsonPathOf, readMapDoc, requireMap, terrainFacts } from "../../lib/formats/mapdoc";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { h } from "../../workbench/dom";
 import { NO_WEATHER as NONE, resolveWeather } from "../../lib/terrain/atmosphere";
@@ -44,7 +44,7 @@ const NO_WEATHER = "0x00000000";
 
 /** One edit of the map's regions. */
 async function editRegions(w3: W3Api, title: string, change: (doc: RegionsDoc) => void) {
-  const { root } = requireProject(w3);
+  const { root } = requireMap(w3);
   const path = jsonPathOf(w3, "war3map.w3r");
   const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
   return edits.edit(title, async (read) => {
@@ -96,7 +96,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
   );
   ctx.subscriptions.push(w3.mcp.registerTool("set_weather", async ({ region, effect }) => {
-    requireProject(w3);
+    requireMap(w3);
     if (region !== undefined && (typeof region !== "string" || !region.trim())) throw new Error("region must be a region's name, or left out for the map's global weather.");
     if (typeof effect !== "string") throw new Error("effect must be a weather effect's id or name, or \"none\".");
     const list = await weatherList(w3);
@@ -104,7 +104,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const id = resolveWeather(effect, list);
     const label = id === NONE ? "no weather" : `${list.find(([i]) => i === id)?.[1] ?? id} (${id})`;
     if (region === undefined) {
-      const { root } = requireProject(w3);
+      const { root } = requireMap(w3);
       const path = jsonPathOf(w3, "war3map.w3i");
       const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
       const changed = await edits.edit(`Set the map's weather to ${label}`, async (read) => {
@@ -125,7 +125,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return changed ? `The weather of region ${region} is now ${label}.` : `The weather of region ${region} was already ${label}.`;
   }));
   ctx.subscriptions.push(w3.mcp.registerTool("list_regions", async () => {
-    requireProject(w3);
+    requireMap(w3);
     const file = await readMapDoc<{ regions: { name: string; left: number; bottom: number; right: number; top: number; weather: string; sound: string }[] }>(w3, "map/war3map.w3r.json");
     return (file?.regions ?? []).map(({ name, left, bottom, right, top, weather, sound }) => ({
       name, left, bottom, right, top, ...(weather !== "0x00000000" ? { weather } : {}), ...(sound ? { sound } : {}),
@@ -525,7 +525,7 @@ function regionEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
     backup: () => (unsaved ? JSON.stringify(doc) : null),
     async save() {
       if (!unsaved) return;
-      const root = requireProject(w3).root;
+      const root = requireMap(w3).root;
       const text = JSON.stringify({ format: "w3proj.regions/1", ...doc });
       // The renames this save makes, taken with the text it writes.
       const saved = doc.regions, renamed = names.renamedAtSave(saved);

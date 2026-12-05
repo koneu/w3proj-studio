@@ -4,10 +4,10 @@
   "version": "0.1.0",
   "description": "The map's own day/night lighting (war3map.w3l), like World Editor 3.0.1's lighting editor: copy the game's terrain or unit lighting into the map and edit its intensities, colours over the day and direction.",
   "contributes": {
-    "viewContainers": [{ "id": "lighting", "title": "Lighting", "icon": "☀", "order": 4.5 }],
+    "viewContainers": [{ "id": "lighting", "when": "map", "title": "Lighting", "icon": "☀", "order": 4.5 }],
     "views": [{ "id": "w3.lighting.overview", "title": "Lighting", "container": "lighting" }],
     "services": [{ "id": "w3.lightPreview", "description": "The light being edited in the Lighting side bar and the preview's time of day, for the terrain view to show." }],
-    "editors": [{ "id": "w3.lightingEditor", "title": "Lighting Editor", "graphicsMode": "reopen", "patterns": ["*.mdl"] }],
-    "commands": [{ "id": "w3.lighting.show", "when": "project", "menu": "Module:2:3", "title": "Lighting", "category": "Module" }]
+    "editors": [{ "id": "w3.lightingEditor", "when": "map", "title": "Lighting Editor", "graphicsMode": "reopen", "patterns": ["*.mdl"] }],
+    "commands": [{ "id": "w3.lighting.show", "when": "map", "menu": "Module:2:3", "title": "Lighting", "category": "Module" }]
   }
 }

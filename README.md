@@ -425,7 +425,7 @@ to raw instead of breaking the map.
 
 ```
 MyMap/
-  w3proj.toml       map header + archive/pack settings
+  w3proj.toml       map header + archive/pack settings ([project] kind = "files": a folder with no map, see below)
   map/              one file per archive file (object data as *.json), the triggers as folders (map/triggers/)
   unnamed/          files of protected maps whose names can't be recovered (not packed)
   .w3proj/          what the project adds to Studio, in git: settings.json, extensions/, formats/, ...
@@ -448,6 +448,29 @@ A project from an older Studio had the derived files, their record, the script s
 backups in `.w3proj/`. Opening, packing, syncing or converting it moves them into `build/` and replaces the old
 `.gitignore` lines with `build/` (a file that is in both places and differs stays where it was). If the old script
 stamp was committed, Git shows it as deleted.
+
+### Files projects (any folder)
+
+"Open Project Folder…" opens any folder, as VS Code does. One without a `w3proj.toml` is asked about first (nothing is
+written before you say yes): "Create and Open" writes a manifest that marks it as a project without a map, and a folder
+holding loose `war3map.*` files also offers "Import as Map…". The manifest key:
+
+```toml
+format = 1
+
+[project]
+kind = "files"   # absent (the default) = a map or campaign project, as before
+```
+
+In a files project the Explorer lists the whole folder from its root, and what works on one file works: the model, image,
+sound, text, JSON and binary viewers, Source Control, search. A model's textures are looked up in the folder first (the
+path as the model names it, relative to the folder's root, then to the model's own folder), then in the game's files.
+Everything that needs a map is off: Pack, Test Map, Sync from Map, the map's editors and views (terrain, Map Properties,
+Object Editor, Trigger Editor, Import Manager, Sound Editor, Problems, checkpoints), the map's MCP tools, and no
+background job (automatic problem runs, script generation, checkpoints, derived files) starts. They refuse with one
+sentence, as `w3proj pack` / `w3proj check` / `w3proj rebuild` do: `<dir> is a files project (w3proj.toml [project] kind =
+"files"): it has no map to pack`. An extension marks what needs a map with `"when": "map"` on a command, view container,
+editor or MCP tool.
 
 ## Repository layout
 

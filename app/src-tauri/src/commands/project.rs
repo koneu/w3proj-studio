@@ -25,10 +25,13 @@ pub(crate) async fn project_open(path: String) -> CmdResult<ProjectInfo> {
         let info = backend::open_project(&path)?;
         // A project from before the local files (derived files, their record, the script stamp, the open subterrains) were
         // in build/: moved there. What can't move stays where it was; the next open tries again.
-        let _ = w3proj::derived::move_local(Path::new(&info.root));
-        // A project split before derived files and pathing overrides moved out of git: moved now. One that can't move
-        // (two copies that differ, overrides that don't fit) stays, and reading those files says why.
-        let _ = w3proj::terrain_layout::migrate_split(Path::new(&info.root));
+        // A files project has no map, so none of its files are looked at or moved.
+        if info.manifest["project"]["kind"] != "files" {
+            let _ = w3proj::derived::move_local(Path::new(&info.root));
+            // A project split before derived files and pathing overrides moved out of git: moved now. One that can't move
+            // (two copies that differ, overrides that don't fit) stays, and reading those files says why.
+            let _ = w3proj::terrain_layout::migrate_split(Path::new(&info.root));
+        }
         Ok(info)
     })
     .await

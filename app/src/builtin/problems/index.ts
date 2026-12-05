@@ -16,6 +16,7 @@ import { deleteInvalid } from "./invalid";
 import { mapChecks } from "./mapchecks";
 import { resultsStale } from "./projectkey";
 import { RunScope } from "./runscope";
+import { isFilesProject, noMapSentence } from "../../lib/projectkind";
 import { AutoRun } from "./autorun";
 import { countProblems, describeCounts } from "../../lib/problemcount";
 
@@ -96,6 +97,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** What the view shows, as text: a run that finds the same leaves the view as it is (scroll, selection). */
   const shownKey = () => JSON.stringify([ran, ranFor, ranMode, ignoreBad, configBad, groups.map((g) => [g.check.id, g.error ?? null, g.problems.map((p) => [p.severity, p.message, p.location ?? null, p.about ?? null, (p.fixes ?? []).map((f) => f.label)])]), ignoredCount()]);
   const start = (quiet = false) => {
+    // A files project has no map to check: no run starts (the view and the tools say why).
+    const p = w3.workspace.project();
+    if (p && isFilesProject(p)) return Promise.reject(new Error(noMapSentence(p.root, "check")));
     if (running && quietRun && !quiet) { quietRun = false; w3.views.refresh("w3.problems.list"); }
     if (!running) quietRun = quiet;
     const before = running ? null : shownKey();
@@ -174,7 +178,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   // those results are for.
   const auto = new AutoRun({
     delay: AUTO_RUN_DELAY_MS,
-    enabled: () => w3.settings.get<boolean>("problems.autoRun") !== false && ran && !!w3.workspace.project(),
+    enabled: () => w3.settings.get<boolean>("problems.autoRun") !== false && ran && !!w3.workspace.project() && !isFilesProject(w3.workspace.project()),
     run: () => startAfter(true).then(() => undefined),
   });
   const autoPath = (p: string) => !/^(build|\.w3proj|\.git)\//i.test(p.replace(/\\/g, "/"));

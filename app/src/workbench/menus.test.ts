@@ -71,6 +71,11 @@ test("a menu entry says why it can't run, and only then", () => {
   assert.match(whyBlocked("project", { ...none, editor: true }) ?? "", /project/);
   assert.equal(whyBlocked("terrain", { ...none, terrain: true }), undefined);
   for (const when of ["editor", "save", "undo", "terrain"] as const) assert.ok(whyBlocked(when, { ...none, project: true }), when);
+  // "map": a project with a map; a files project is one without.
+  assert.equal(whyBlocked("map", { ...none, project: true }), undefined);
+  assert.match(whyBlocked("map", none) ?? "", /Open or import a project/);
+  assert.match(whyBlocked("map", { ...none, project: true, files: true }) ?? "", /files project.*no map/);
+  assert.equal(whyBlocked("project", { ...none, project: true, files: true }), undefined, "other commands still run in a files project");
   const [file] = menuTree([{ ...cmd("a", "File"), when: "project" }]);
   assert.equal(file.groups[0][0].when, "project");
 });

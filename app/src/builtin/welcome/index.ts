@@ -19,7 +19,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                   action("New Map…", "w3.map.new", "an empty map as a new project folder (Ctrl+N)"),
                   action("New Campaign…", "w3.campaign.new", "an empty campaign (.w3n) as a new project folder"),
                   action("Import Map or Campaign…", "w3.project.importMap", "unpack a .w3x/.w3m/.w3n into a new project folder"),
-                  action("Open Project Folder…", "w3.project.open", "a folder containing w3proj.toml"),
+                  action("Open Project Folder…", "w3.project.open", "any folder: a map project, or just its files (models, textures, sounds)"),
                   action("Open Settings", "workbench.openSettings", "World Editor and game paths"),
                   action("Command Palette", "workbench.commandPalette", "Ctrl+Shift+P"),
                 ),

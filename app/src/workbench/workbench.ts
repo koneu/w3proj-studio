@@ -25,6 +25,7 @@ import { conflictsOf, eventChord, isViewBinding, keyLabel, KeybindingService, mo
 import { h, showContextMenu } from "./dom";
 import { MenuBar } from "./menubar";
 import { menuTree, whyBlocked } from "./menus";
+import { isFilesProject, noMapSentence } from "../lib/projectkind";
 import { TitleBar } from "./titlebar";
 import { createWindowEdges } from "./window-edges";
 import { EditorService, type OpenEditors } from "./editors";
@@ -75,6 +76,10 @@ export class Workbench {
       // A project's own tools only while that project is trusted (trust.ts), and the user let them in.
       && (source !== "project" || (this.settings.get<boolean>("mcp.projectTools", false) === true && this.trust.isTrusted()))
       && (!needs || this.settings.get<boolean>(needs, false) === true),
+    noMap: () => {
+      const p = this.workspace.project();
+      return p && isFilesProject(p) ? noMapSentence(p.root, "work on") : undefined;
+    },
     activity: () => this.progress.current()?.replace(/[….]+$/, ""),
     whyUnavailable: (id) => {
       const e = this.host.extensions.find((x) => x.manifest.id === id);
@@ -194,6 +199,11 @@ export class Workbench {
     this.views.activate = fire;
     this.editors.activate = fire;
     this.views.run = (c) => this.run(c);
+    // A files project has no map: the commands and side-bar views that need one are held back (api.ts `when: "map"`).
+    this.commands.refuse = (info) => (info.when === "map" && isFilesProject(this.workspace.project()) ? this.blockedNow("map") : undefined);
+    this.editors.notOffered = (c) => c.when === "map" && isFilesProject(this.workspace.project());
+    this.views.hidden = (c) => c.when === "map" && isFilesProject(this.workspace.project());
+    this.workspace.onDidChange.on(() => this.views.refreshContainers());
     this.views.settingsTitle = () => { const key = this.keybindings.primaryKey("w3.settings.open"); return key ? `Open Settings (${keyLabel(key)})` : "Open Settings"; };
     this.editors.confirm = (m, ...a) => this.notifications.show("warning", m, a);
     this.editors.showMenu = (at, items) => showContextMenu(at, items);
@@ -688,7 +698,7 @@ export class Workbench {
 
   /** Why a command with this `when` can't run now (menus and the palette); undefined when it can. */
   private blockedNow(when: CommandContribution["when"]) {
-    return whyBlocked(when, { project: !!this.workspace.project(), editor: !!this.editors.activePath(), save: this.editors.canSave(), undo: this.editors.canUndo(), terrain: this.editors.terrainActive() });
+    return whyBlocked(when, { project: !!this.workspace.project(), files: isFilesProject(this.workspace.project()), editor: !!this.editors.activePath(), save: this.editors.canSave(), undo: this.editors.canUndo(), terrain: this.editors.terrainActive() });
   }
 
   private registerCoreCommands() {

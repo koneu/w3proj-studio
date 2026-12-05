@@ -6,12 +6,12 @@
   "activationEvents": ["onStartup"],
   "extensionDependencies": ["w3.objectEditor"],
   "contributes": {
-    "viewContainers": [{ "id": "objectManager", "title": "Object Manager", "icon": "☰", "order": 6 }],
+    "viewContainers": [{ "id": "objectManager", "when": "map", "title": "Object Manager", "icon": "☰", "order": 6 }],
     "views": [{ "id": "w3.objectManager.tree", "title": "Object Manager", "container": "objectManager" }],
     "commands": [
-      { "id": "w3.objectManager.refresh", "title": "Object Manager: Refresh", "category": "Module" },
-      { "id": "w3.objectManager.summary", "title": "Object Manager: Map Summary", "category": "Module", "hidden": true },
-      { "id": "w3.objectManager.reveal", "title": "Object Manager: Show a Placed Object", "category": "Module", "hidden": true }
+      { "id": "w3.objectManager.refresh", "when": "map", "title": "Object Manager: Refresh", "category": "Module" },
+      { "id": "w3.objectManager.summary", "when": "map", "title": "Object Manager: Map Summary", "category": "Module", "hidden": true },
+      { "id": "w3.objectManager.reveal", "when": "map", "title": "Object Manager: Show a Placed Object", "category": "Module", "hidden": true }
     ]
   }
 }

@@ -66,3 +66,20 @@ export function textureCandidates(raw: string, modelPath = ""): string[] {
   }
   return [...new Set(out)];
 }
+
+/** The file in a files project (a folder opened for its files, no map) a model's texture stands for, or null: the texture's
+ *  path as the model names it, relative to the project's root first, then relative to the model's own folder
+ *  (`modelPath`, a project path). Its other names (.blp for .tga, the .dds the game stores it as) follow each. `files`
+ *  are the project's files; a name is found whatever its case, as the game finds it. The caller reads what it names. */
+export function projectTextureFile(raw: string, modelPath: string, files: readonly string[]): string | null {
+  const byLower = new Map(files.map((f) => [f.replace(/\\/g, "/").toLowerCase(), f]));
+  const dir = modelPath.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
+  const names = neverStoredLast(textureCandidates(raw)).filter((n) => !/^(?:[a-z]:)?\//i.test(n));
+  for (const base of ["", dir]) {
+    for (const n of names) {
+      const hit = byLower.get((base ? `${base}/${n}` : n).toLowerCase());
+      if (hit) return hit;
+    }
+  }
+  return null;
+}

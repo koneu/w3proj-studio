@@ -213,10 +213,13 @@ export class EditorService {
     return closeInOrder(this.tabs.filter((t) => editorIds.has(t.providerId)), (t) => this.close(t));
   }
 
+  /** Set by the workbench: whether an editor isn't offered now (one that needs a map, in a files project). */
+  notOffered: (c: EditorContribution) => boolean = () => false;
+
   /** Editors that can open a path, default ones first. */
   candidates(path: string) {
     return this.contributions
-      .filter((c) => c.patterns.some((p) => globMatch(p, path)))
+      .filter((c) => c.patterns.some((p) => globMatch(p, path)) && !this.notOffered(c))
       // Defaults first; among them an exact file name ("war3mapMisc.txt") before a wildcard ("*.txt").
       .sort((a, b) => (a.priority === "option" ? 1 : 0) - (b.priority === "option" ? 1 : 0)
         || Number(!a.patterns.some((p) => !p.includes("*") && globMatch(p, path))) - Number(!b.patterns.some((p) => !p.includes("*") && globMatch(p, path))));
