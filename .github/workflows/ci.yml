@@ -1,4 +1,4 @@
-# Checks on every push and pull request: the same steps as `node tests/gate.mjs` (TESTING.md):
+# Checks on every push and pull request that changes more than documentation: the same steps as `node tests/gate.mjs` (TESTING.md):
 # types, module boundaries, unit and system tests, clippy, and the app starting in headless Edge.
 # Windows runs the steps one by one; Linux runs the gate itself.
 # The hosted jobs need no game; the corpus tier runs in the self-hosted-gate job (docs/ci-self-hosted.md), off by default.
@@ -13,7 +13,55 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Did anything but documentation change? A push or pull request that only touches docs/, *.md files or LICENSE
+  # skips the Windows, Linux and self-hosted jobs and runs the small `docs` job instead. Anything it can't tell
+  # (a new branch, a forced push, a fork's commits, 300 files or more, a manual start) counts as code.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          code=true
+          if [[ "$EVENT" != workflow_dispatch && -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
+            if files=$(gh api "repos/$REPO/compare/$BASE...$HEAD" --jq '.files[].filename') && [[ -n "$files" ]] && (( $(wc -l <<<"$files") < 300 )); then
+              echo "$files"
+              if ! grep -qvE '^docs/|^LICENSE$|\.md$' <<<"$files"; then code=false; fi
+            fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
+  # Documentation only: the links and headings the code and the docs point at still exist.
+  docs:
+    needs: changes
+    if: needs.changes.outputs.code != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: App dependencies
+        working-directory: app
+        run: npm ci
+      - name: Documentation links
+        working-directory: app
+        run: npm test -- scripts/docs-links.test.mjs
+
   windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +109,8 @@ jobs:
   # The commit gate itself on Linux (WebKitGTK build of the Tauri crate, headless Chrome for the UI smoke test).
   # No game and no map corpus here: the tests that need them skip as they do locally without them.
   linux:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
