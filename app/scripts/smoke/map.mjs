@@ -3270,6 +3270,18 @@ async function mapSizeUi(page, found) {
     };
     const before = size();
     if (before.tiles[0] !== 64 || before.wpm[0] !== 256 || before.wpm[1] !== 256) return fail(`a new 64 x 64 map is ${lit(before)} (control)`);
+    // Cut in two (west and east, as the Subterrains view does): the resize below is one of a split project, whose edge
+    // subterrains have to grow with the canvas (the old failure was a race, 3 of 4 first runs left the layout behind).
+    const layoutFile = () => JSON.parse(readFileSync(join(k.root, "map", "terrain", "terrain.json"), "utf8"));
+    for (const [id, arg] of [["w3.terrainLayout.newSubterrain", { name: "east", rect: "32,0,33,65", quiet: true }], ["w3.terrainLayout.renameSubterrain", { name: "main", to: "west", quiet: true }]]) {
+      const said = await k.run(id, arg);
+      if (said) return fail(`${id} failed: ${said}`);
+      await settled(page);
+    }
+    const cut = layoutFile();
+    if (lit(cut.subterrains.map((s) => [s.name, s.x, s.w])) !== lit([["west", 0, 32], ["east", 32, 33]])) return fail(`the cut project's subterrains are ${lit(cut.subterrains)} (control)`);
+    await until("the terrain editor after the cut", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt" && !!document.querySelector(".model-stage canvas") && !!document.querySelector(".terrain-tab")`), 30000);
+    await settled(page);
     // The question before a resize is answered "Apply" (put back by the finally).
     await page.evaluate(`(() => { window.__sizeAsk = w3.window.showWarning; w3.window.showWarning = async () => "Apply"; })()`);
     // The terrain editor's tab, in front now, is marked (its pane, its tab, its drawn stage): made again in place, the tab
@@ -3313,6 +3325,13 @@ async function mapSizeUi(page, found) {
     if (after.wpm[0] !== after.tiles[0] * 4 || after.wpm[1] !== after.tiles[1] * 4) fail(`the pathing map is ${after.wpm.join(" x ")} cells for ${after.tiles.join(" x ")} tiles`);
     const shd = readMapFile(join(k.root, "map", "war3map.shd")).length;
     if (shd !== after.tiles[0] * 4 * after.tiles[1] * 4) fail(`the shadow map has ${shd} cells for ${after.tiles.join(" x ")} tiles`);
+    // The subterrains cover the grown canvas: the west one starts at the new left edge and takes the 32 tiles, the east one
+    // follows it and ends at the canvas's right edge (what the Subterrains overlay draws).
+    const grown = layoutFile();
+    const rects = grown.subterrains.map((s) => [s.name, s.x, s.y, s.w, s.h]);
+    const [cw, ch] = grown.corners;
+    if (lit(grown.corners) !== lit([cut.corners[0] + 32, cut.corners[1]])) fail(`the grown canvas is ${lit(grown.corners)}, was ${lit(cut.corners)}`);
+    else if (lit(rects) !== lit([["west", 0, 0, 64, ch], ["east", 64, 0, 33, ch]])) fail(`the subterrains after +32 on the left: ${lit(rects)}, not west 0..64 and east 64..${cw} over the full height`);
   } finally {
     await page.evaluate(`(() => { if (window.__sizeAsk) w3.window.showWarning = window.__sizeAsk; window.__sizeAsk = null; })()`).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
