@@ -42,7 +42,10 @@ export function buildCommand(appDir, patch) {
  *  WebDriver runs the checks' expressions through eval (webdriver.mjs evaluateScript), which the shipped CSP refuses.
  *  Everything else of the CSP is the shipped one. */
 export function testBuildApp(conf) {
-  const windows = conf.app.windows.map((w) => ({ ...w, visible: LINUX }));
+  // The platform file (tauri.linux.conf.json) is merged by tauri before this patch, but an array in the patch replaces
+  // it whole, so a window's settings made for Linux are carried over here.
+  const platform = LINUX && existsSync(join(app, "src-tauri", "tauri.linux.conf.json")) ? JSON.parse(readFileSync(join(app, "src-tauri", "tauri.linux.conf.json"), "utf8")).app?.windows ?? [] : [];
+  const windows = conf.app.windows.map((w) => ({ ...w, ...platform.find((p) => p.label === w.label), visible: LINUX }));
   const scriptSrc = conf.app.security?.csp?.["script-src"];
   return { windows, ...(scriptSrc ? { security: { csp: { "script-src": `${scriptSrc} 'unsafe-eval'` } } } : {}) };
 }

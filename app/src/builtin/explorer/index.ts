@@ -6,7 +6,7 @@ import { projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
 import { openTarget, realFiles, virtualOver } from "../../lib/projectview";
 import { formatBytes, h } from "../../workbench/dom";
 import { IMPORT_FOLDER, archivePath, unlistedFiles } from "../../lib/imports";
-import { takeDropped } from "./dropped";
+import { copyingDrag, cssPoint, droppedFromPaths, takeDropped, type DropItem, type Dropped } from "./dropped";
 import { expandMoves, planCopies, planDrops, planMoves, takenOnDisk } from "./moves";
 
 interface Node {
@@ -222,6 +222,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const root = w3.workspace.project()?.root;
     // Taken before any await: the drop's entries are gone after the event.
     const found = await takeDropped(dt);
+    await placeDropped(found, folder, root);
+  };
+  /** The same for a drop that came as paths (Tauri's drag-drop event: the window takes the drop itself on Linux). */
+  const dropFromPaths = async (paths: string[], folder: string) => {
+    const root = w3.workspace.project()?.root;
+    const items = await w3.backend.invoke<DropItem[]>("drop_expand", { paths });
+    await placeDropped(droppedFromPaths(items), folder, root);
+  };
+  const placeDropped = async (found: Dropped[], folder: string, root: string | undefined) => {
     await listedProject(root);
     if (!found.length) return;
     const tops = [...new Set(found.map((d) => d.rel.split("/")[0]))];
@@ -235,8 +244,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     for (const d of found) {
       const top = d.rel.split("/")[0];
       const to = placed.get(top)! + d.rel.slice(top.length);
-      if (!d.file) { await w3.workspace.createFolder(to); continue; }
       if (w3.workspace.project()?.root !== root) throw new Error("The project changed meanwhile; the rest wasn't copied.");
+      if (d.from !== undefined) { await w3.backend.invoke("drop_copy", { from: d.from, to: joinPath(root!, to) }); written.push(to); continue; }
+      if (!d.file) { await w3.workspace.createFolder(to); continue; }
       await w3.workspace.writeBytes(to, new Uint8Array(await d.file.arrayBuffer()));
       written.push(to);
     }
@@ -395,7 +405,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     shown = [];
     const clearDrop = () => { for (const x of list.querySelectorAll(".drop-target")) x.classList.remove("drop-target"); list.classList.remove("drop-target"); };
     // Ctrl while dragging copies (Alt on a Mac), as in VS Code.
-    const copying = (e: DragEvent) => (/Mac/i.test(navigator.platform) ? e.altKey : e.ctrlKey);
+    const copying = (e: DragEvent) => copyingDrag(e, /Mac/i.test(navigator.platform));
     const fromOs = (e: DragEvent) => !dragging.length && !!e.dataTransfer && Array.from(e.dataTransfer.types ?? []).includes("Files");
     const drop = (e: DragEvent, folder: string) => {
       e.preventDefault();
@@ -406,8 +416,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       dragging = [];
       if (paths.length) (copying(e) ? copyInto : moveInto)(paths, folder).catch(fail);
     };
-    const over = (e: DragEvent) => { if (e.dataTransfer) e.dataTransfer.dropEffect = fromOs(e) || copying(e) ? "copy" : "move"; };
-    const list: HTMLElement = h("div.tree", { tabindex: 0, onkeydown: keyDown,
+    // Without Ctrl the effect is left as the system chose it: WebKitGTK shows the held key only there (see copyingDrag).
+    const over = (e: DragEvent) => { if (e.dataTransfer && (fromOs(e) || copying(e))) e.dataTransfer.dropEffect = "copy"; else if (e.dataTransfer && e.dataTransfer.dropEffect === "none") e.dataTransfer.dropEffect = "move"; };
+    const list: HTMLElement = h("div.tree", { tabindex: 0, onkeydown: keyDown, "data-drop-folder": "",
       // Between the rows: the project's top.
       ondragover: (e: DragEvent) => { if (!dragging.length && !fromOs(e)) return; e.preventDefault(); over(e); clearDrop(); list.classList.add("drop-target"); },
       ondragleave: (e: DragEvent) => { if (e.target === list) list.classList.remove("drop-target"); },
@@ -425,6 +436,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           `div.tree-row${selected.has(child.path) ? ".selected" : ""}`,
           {
             style: { paddingLeft: `${8 + depth * 12}px` },
+            "data-drop-folder": dropFolder,
             title: !child.file || child.file.size < 0 ? child.path : `${child.path} — ${formatBytes(child.file.size)}${/(^|\/)map\/terrain\/terrain\.json$/i.test(child.path) ? " · opens the terrain editor (Open With… shows the file)" : ""}`,
             draggable: true,
             ondragstart: (e: DragEvent) => {
@@ -477,6 +489,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (refocus) { refocus = false; requestAnimationFrame(() => list.focus({ preventScroll: true })); }
   };
 
+  // Where the window takes drops itself (Linux), files from the file manager arrive as this event with their paths and
+  // the pointer's place (physical pixels), not as the page's drop event.
+  void w3.backend.listen<{ paths: string[]; position: { x: number; y: number } }>("tauri://drag-drop", ({ paths, position }) => {
+    const at = cssPoint(position, window.devicePixelRatio);
+    const folder = document.elementFromPoint(at.x, at.y)?.closest("[data-drop-folder]")?.getAttribute("data-drop-folder");
+    if (folder === null || folder === undefined || !paths.length || !w3.workspace.project()) return;
+    dropFromPaths(paths, folder).catch(fail);
+  });
   ctx.subscriptions.push(
     w3.views.register("w3.explorer.files", {
       render,

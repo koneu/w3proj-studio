@@ -598,6 +598,74 @@ pub async fn fs_copy(scope: State<'_, Scope>, from: String, to: String) -> CmdRe
     super::fs_copy(from, to).await
 }
 
+/// One path of a drop from the file manager and what is in it, `/`-separated below it: files, and folders (also the
+/// empty ones) with a `/` at the end. A file has no entries.
+#[derive(serde::Serialize)]
+pub struct DropItem {
+    pub path: String,
+    pub name: String,
+    pub dir: bool,
+    pub entries: Vec<String>,
+}
+
+fn walk_drop(dir: &Path, rel: &str, out: &mut Vec<String>, depth: usize) -> CmdResult<()> {
+    if depth > 64 {
+        return Err(format!("{}: folders nested too deep", dir.display()));
+    }
+    let mut names: Vec<_> = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.filter_map(|e| e.ok()).collect();
+    names.sort_by_key(|e| e.file_name());
+    for e in names {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        // Links aren't followed, so a link back up can't make this endless (and none leads out of the drop).
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            out.push(format!("{r}/"));
+            walk_drop(&e.path(), &r, out, depth + 1)?;
+        } else if kind.is_file() {
+            out.push(r);
+        }
+    }
+    Ok(())
+}
+
+/// What is in the paths dropped onto the window (the page asks after the native drop event).
+#[tauri::command]
+pub async fn drop_expand(scope: State<'_, Scope>, paths: Vec<String>) -> CmdResult<Vec<DropItem>> {
+    let mut items = Vec::new();
+    for p in &paths {
+        let real = scope.check_dropped(p)?;
+        items.push((p.clone(), real));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        items
+            .into_iter()
+            .map(|(path, real)| {
+                let dir = real.is_dir();
+                let mut entries = Vec::new();
+                if dir {
+                    walk_drop(&real, "", &mut entries, 0)?;
+                }
+                let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| format!("{path} has no name"))?;
+                Ok(DropItem { path, name, dir, entries })
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Copies one file of the last drop into the project.
+#[tauri::command]
+pub async fn drop_copy(scope: State<'_, Scope>, from: String, to: String) -> CmdResult<()> {
+    let from = crate::scope::spelled(&scope.check_dropped(&from)?);
+    let to = scope.check_write(&to)?;
+    super::fs_copy(from, to).await
+}
+
 #[tauri::command]
 pub async fn fs_list_tree(scope: State<'_, Scope>, path: String) -> CmdResult<Vec<String>> {
     let path = scope.check(&path)?;

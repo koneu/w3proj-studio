@@ -449,6 +449,24 @@ async function explorerDrag(page, found) {
     await osDrop("map", ["Dropped.blp"]);
     await until("os file in map", async () => (await paths()).includes("map/Dropped.blp"), 10000).catch(() => fail("a file dropped on map wasn't written"));
     await until("its import entry", async () => (await imports()).some((p) => /Dropped\.blp$/i.test(p)), 10000).catch(async () => fail(`no import entry for the file dropped on map/: ${lit(await imports())}`));
+    // 2b. A drop that comes as paths (Linux: the window takes the drop and Tauri's drag-drop event carries the paths and
+    // the pointer's place). The folder docs/ stands in for one dropped from the file manager; the event is emitted from
+    // the page (the real one comes from the window and needs a person).
+    const nativeDrop = (paths, target) => page.evaluate(`(async () => {
+      const r = ${row(target)}.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "tauri://drag-drop", payload: { paths: ${lit(paths)}, position: { x: (r.left + r.width / 2) * d, y: (r.top + r.height / 2) * d } } });
+    })()`);
+    const root = await page.evaluate(`w3.workspace.project().root`);
+    await page.evaluate(`(async () => { await w3.workspace.writeText("docs/sub/deep.txt", "deep"); await w3.workspace.createFolder("docs/empty"); await w3.workspace.refresh(); })()`);
+    await nativeDrop([`${root}${root.includes("\\") ? "\\" : "/"}docs`], "map");
+    await until("a folder dropped as a path", async () => (await paths()).includes("map/docs/sub/deep.txt") && (await paths()).includes("map/docs/keep.txt"), 10000).catch(async () => fail(`a folder dropped as paths wasn't copied into map/: ${lit((await paths()).filter((p) => p.startsWith("map/docs")))}, errors ${lit(await page.evaluate(`window.__errs`))}`));
+    if (!(await page.evaluate(`w3.workspace.folders()`)).includes("map/docs/empty")) fail("an empty folder dropped as paths wasn't kept");
+    if ((await page.evaluate(`w3.workspace.readText("map/docs/sub/deep.txt")`)) !== "deep") fail("a file dropped as a path has the wrong content");
+    if (!(await paths()).includes("docs/keep.txt")) fail("a drop as paths moved the source instead of copying it");
+    await until("its import entries", async () => (await imports()).some((p) => /docs[\\/]sub[\\/]deep\.txt$/i.test(p)), 10000).catch(async () => fail(`files dropped as paths on map/ have no import entry: ${lit(await imports())}`));
+    // A drop on the window anywhere else never navigates it (a dropped .html replaced the app).
+    const stray = await page.evaluate(`(() => { const e = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }); document.body.dispatchEvent(e); const o = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }); document.body.dispatchEvent(o); return [e.defaultPrevented, o.defaultPrevented]; })()`);
+    if (!stray[0] || !stray[1]) fail(`a drop outside the Explorer isn't refused (so the webview could open the file): ${lit(stray)}`);
     // 3. Moving an import inside map/ goes through Change path; references follow, one undo step.
     await page.evaluate(`(() => { window.__askedInfo = []; window.__keptInfo = w3.window.showInfo; w3.window.showInfo = async (m, ...a) => { window.__askedInfo.push(m); return a.includes("Update references") ? "Update references" : undefined; }; })()`);
     await page.evaluate(`(() => { const r = ${row("map/war3mapImported")}; if (r && !${row("map/war3mapImported/Ref.txt")}) r.dispatchEvent(new MouseEvent("click", { bubbles: true })); })()`);

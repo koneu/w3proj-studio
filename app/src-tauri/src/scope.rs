@@ -32,6 +32,9 @@ struct Grants {
     /// Resolved paths the user picked in a dialog this run, and installs `game_find` found: a program or game folder
     /// set to one of them needs no question (`settings_write`).
     chosen: Vec<PathBuf>,
+    /// Resolved paths of the last drop of files from the operating system's file manager onto the window: they may be
+    /// read (not written) to be copied into the project (`drop_expand`, `drop_copy`).
+    dropped: Vec<PathBuf>,
 }
 
 /// What an MCP tool's path argument names.
@@ -87,7 +90,7 @@ fn outside(path: &str) -> String {
 }
 
 /// A resolved path as a command takes it: on Windows without the `\\?\` that resolving puts in front.
-fn spelled(real: &Path) -> String {
+pub(crate) fn spelled(real: &Path) -> String {
     backend::strip_verbatim(&real.to_string_lossy())
 }
 
@@ -154,6 +157,23 @@ impl Scope {
 
     pub fn install_ok(&self, install: &str) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).installs.iter().any(|i| i == install)
+    }
+
+    /// The paths of a drop onto the window (the native event, not the page's word): they replace the earlier drop's.
+    pub fn set_dropped(&self, paths: &[PathBuf]) {
+        let real: Vec<PathBuf> = paths.iter().filter_map(|p| resolved(p).ok()).collect();
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).dropped = real;
+    }
+
+    /// `path` resolved, when it is one of the last drop's paths or lies below one (a link inside a dropped folder
+    /// resolves elsewhere and is refused), or is in the scope anyway (reading it is no more than the file commands do).
+    pub fn check_dropped(&self, path: &str) -> CmdResult<PathBuf> {
+        let real = resolved(Path::new(path)).map_err(|_| outside(path))?;
+        if self.allows(&real) {
+            return Ok(real);
+        }
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.dropped.iter().any(|d| real.starts_with(d)) { Ok(real) } else { Err(format!("{path} wasn't dropped onto the window")) }
     }
 
     pub fn allows(&self, path: &Path) -> bool {
@@ -250,6 +270,19 @@ pub fn extra_folders(value: Option<std::ffi::OsString>, honoured: bool) -> Vec<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_was_dropped_may_be_read_for_copying() {
+        let dir = folder("dropped");
+        let scope = Scope::default();
+        assert!(scope.check_dropped(&s(dir.join("other/secret.txt"))).is_err(), "nothing dropped yet");
+        scope.set_dropped(&[dir.join("other")]);
+        assert!(scope.check_dropped(&s(dir.join("other/secret.txt"))).is_ok(), "below a dropped folder");
+        assert!(scope.check_dropped(&s(dir.join("project/map/a.txt"))).is_err(), "not dropped");
+        assert!(scope.check(&s(dir.join("other/secret.txt"))).is_err(), "a drop doesn't widen the file commands");
+        scope.set_dropped(&[dir.join("project")]);
+        assert!(scope.check_dropped(&s(dir.join("other/secret.txt"))).is_err(), "a later drop replaces the earlier");
+    }
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("w3proj-scope-test-{}-{name}", std::process::id()));
