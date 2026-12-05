@@ -122,6 +122,12 @@ else
 fi
 [[ -z "$GAME" || -d "$GAME" ]] || die "$GAME is not a folder"
 [[ -z "$CORPUS" || -d "$CORPUS" ]] || die "$CORPUS is not a folder"
+# GitHub's runner refuses to configure itself unless it can LIST every folder above its own ("Permission to read the
+# directory contents is required for ... and each directory up the hierarchy"). Under the owner's home that would mean
+# showing NAME the names of everything in the home: refused here; a folder under /srv or /opt has open parents.
+if (( ! UNINSTALL )) && [[ -n "${owner_home:-}" && ( "$dir" == "$owner_home" || "$dir" == "$owner_home"/* ) ]]; then
+  die "$dir is inside $owner_home: the runner must be able to list every folder above its own, and $USER_NAME must not list your home. Take a folder outside it, for example --dir /srv/w3proj-gate-runner"
+fi
 if [[ -z "${RUNNER_TOKEN:-}" && ! -f "$dir/.runner" ]]; then
   (( DRY )) || die "RUNNER_TOKEN is not set (sudo --preserve-env=RUNNER_TOKEN ...); see scripts/setup-runner.sh --help"
 fi

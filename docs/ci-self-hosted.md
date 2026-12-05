@@ -32,7 +32,7 @@ The runner runs as its own Unix user (below: `w3runner`), as a systemd system se
 |---|---|
 | user | `useradd --system`, home `/var/lib/w3runner`, shell `nologin` (`sudo -u` still works) |
 | runner folder | made for `--owner` (you), owned by `w3runner`; you keep read/write by ACL. Outside the repository: the script refuses otherwise |
-| ACLs, traverse | `setfacl -m u:w3runner:x` on every parent folder of the runner, game and corpus folders that everybody can't enter already: the user can walk through, not list or read. For the example path below that is `/home/koneu`, `/home/koneu/Dokumente`, `/home/koneu/Dokumente/self-hosted-runners`; for the game, each folder of its path (under Steam: `…/steamapps/compatdata/<id>/pfx/drive_c/…`) |
+| ACLs, traverse | `setfacl -m u:w3runner:x` on every parent folder of the runner, game and corpus folders that everybody can't enter already: the user can walk through, not list or read. The example path below (`/srv/…`) needs none; for the game, each folder of its path (under Steam: `…/steamapps/compatdata/<id>/pfx/drive_c/…`) |
 | ACLs, read | `setfacl -R -m u:w3runner:rX` plus a default ACL (new files stay readable) on the game folder and the corpus. If the game is in a Steam prefix: also the Proton build named in `compatdata/<id>/config_info`, and that file. Read only: the user can't change your game or Steam |
 | toolchain | Node 26 (nvm), Rust (rustup, the version of `rust-toolchain.toml`) and `tauri-driver`, all in `/var/lib/w3runner`, downloaded as that user; nvm's installer and rustup-init checksum-checked, the pins read from `scripts/setup-linux.sh`. No shell profile is edited; the job loads them itself. System packages (WebKitGTK, Xvfb, build tools) are only checked and listed (`scripts/setup-linux.sh` installs them) |
 | runner | `scripts/setup-runner.sh` as that user: download (checksum), registration with label `w3proj-gate`, `.env` with `W3PROJ_GAME`, `W3PROJ_CORPUS`, `W3_GATE_SKIP_PREFIX=1` |
@@ -69,11 +69,13 @@ On most systems `/home/<you>` is `drwxr-xr-x`: every local user, `w3runner` too,
 
    ```sh
    sudo --preserve-env=RUNNER_TOKEN scripts/setup-runner-user.sh --user w3runner \
-     --dir /home/koneu/Dokumente/self-hosted-runners/w3-proj --owner koneu \
+     --dir /srv/w3proj-gate-runner --owner koneu \
      --game "<the Warcraft III folder>" --corpus "<smoketest_maps>" --dry-run
    ```
 
    Add `--close-home` to close your home (see above).
+
+   The runner folder can't be inside your home: GitHub's runner must be able to list every folder above its own, and the runner's user must not list your home. The script refuses such a folder.
 4. Switch the job on: `gh variable set SELF_HOSTED_GATE --body on`.
 
 Without a dedicated user (not recommended): `scripts/setup-runner.sh --dir <folder outside the repository> --game … --corpus …` installs a systemd user service as yourself; `loginctl enable-linger $USER` keeps it running logged out. The Proton checks then run in your own prefix (leave `W3_GATE_SKIP_PREFIX` unset), but the job runs as you.
@@ -105,7 +107,7 @@ The dedicated user and a closed home limit what any of these can reach.
   ```sh
   export RUNNER_TOKEN=$(gh api -X POST repos/koneu/w3proj-studio/actions/runners/remove-token --jq .token)
   sudo --preserve-env=RUNNER_TOKEN scripts/setup-runner-user.sh --user w3runner \
-    --dir /home/koneu/Dokumente/self-hosted-runners/w3-proj --owner koneu --uninstall
+    --dir /srv/w3proj-gate-runner --owner koneu --uninstall
   ```
 
   `--remove-user` also deletes the user and its home (Node, Rust, caches).

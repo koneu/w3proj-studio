@@ -79,18 +79,29 @@ test("setup-runner.sh refuses a runner folder inside the repository, and --dry-r
   assert.ok(!outside.stdout.includes("RUNNER_TOKEN=t") && !/ t( |$)/m.test(outside.stdout.replace("<RUNNER_TOKEN>", "")), "the token is not printed");
 });
 
+// A user name no machine has: the dry run's text depends on whether the user exists (on the machine that runs the real
+// runner, w3runner does).
+const NOBODY = "w3runner-dry-test";
+
+test("setup-runner-user.sh refuses a runner folder inside the owner's home (the runner must list every folder above its own)", { skip: process.platform === "win32" || !process.env.HOME || !process.env.USER }, () => {
+  const user = join(repo, "scripts", "setup-runner-user.sh");
+  const r = spawnSync("bash", [user, "--user", NOBODY, "--dir", join(process.env.HOME, "w3proj-runner-in-home"), "--owner", process.env.USER, "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "t" } });
+  assert.notEqual(r.status, 0, "refused");
+  assert.match(r.stdout + r.stderr, /is inside .*: the runner must be able to list every folder above its own/);
+});
+
 test("setup-runner-user.sh and approve-gate.sh only print with --dry-run, and the user script keeps its guards", { skip: process.platform === "win32" }, () => {
   const user = join(repo, "scripts", "setup-runner-user.sh");
-  const dry = spawnSync("bash", [user, "--user", "w3runner", "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--close-home", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "secret-token" } });
+  const dry = spawnSync("bash", [user, "--user", NOBODY, "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--close-home", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "secret-token" } });
   assert.equal(dry.status, 0, dry.stderr);
-  for (const part of ["useradd --system", "--home-dir /var/lib/w3runner", "--shell /usr/sbin/nologin", "chmod o-rwx", "User=w3runner", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "W3_GATE_SKIP_PREFIX=1", "systemctl enable --now"]) {
+  for (const part of ["useradd --system", `--home-dir /var/lib/${NOBODY}`, "--shell /usr/sbin/nologin", "chmod o-rwx", `User=${NOBODY}`, "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "W3_GATE_SKIP_PREFIX=1", "systemctl enable --now"]) {
     assert.ok(dry.stdout.includes(part), `the dry run shows ${part}`);
   }
   assert.ok(!dry.stdout.includes("secret-token"), "the token is not printed");
   // Control: without --close-home the home folder is left alone; inside the repository it refuses; --user can't be root.
-  const open = spawnSync("bash", [user, "--user", "w3runner", "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "t" } });
+  const open = spawnSync("bash", [user, "--user", NOBODY, "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "t" } });
   assert.ok(!open.stdout.includes("chmod o-rwx"));
-  const inside = spawnSync("bash", [user, "--user", "w3runner", "--dir", join(repo, "r"), "--owner", "root", "--dry-run"], { encoding: "utf8" });
+  const inside = spawnSync("bash", [user, "--user", NOBODY, "--dir", join(repo, "r"), "--owner", "root", "--dry-run"], { encoding: "utf8" });
   assert.equal(inside.status, 1);
   assert.match(inside.stderr, /inside the repository/);
   const asRoot = spawnSync("bash", [user, "--user", "root", "--dir", join("/", "tmp", "x"), "--owner", "root", "--dry-run"], { encoding: "utf8" });
