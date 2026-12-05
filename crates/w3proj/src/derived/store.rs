@@ -22,9 +22,9 @@ pub const FILES: [&str; 5] = ["war3map.wpm", "war3map.shd", "war3mapMap.blp", "w
 /// What a pack of a split project needs, one entry per file (any of its names).
 pub(super) const REQUIRED: [&[&str]; 4] = [&["war3map.wpm"], &["war3map.shd"], &["war3mapMap.blp"], &["war3map.mmp", "war3map.mmp.json"]];
 
-/// The minimap a pack writes when the real one can't be made (`fill_blank_minimap`): the app's minimap encoding (BLP1
-/// JPEG, 256 × 256, quality 40) of an all-black picture, checked against the app's encoder by
-/// app/src/builtin/terrain-viewer/blankminimap.test.ts.
+/// The minimap a pack writes when the real one can't be made (`fill_blank_minimap`): an all-black BLP1 JPEG, 256 × 256,
+/// in the app's encoder's layout before 2026-12-06 (components 1–4), for which the game draws the map's terrain as the
+/// minimap (play checklist 02, 2026-12-06). Kept as it is: app/src/builtin/terrain-viewer/blankminimap.test.ts.
 pub const BLANK_MINIMAP: &[u8] = include_bytes!("blank-minimap.blp");
 
 /// The minimap icons (war3map.mmp) written beside `BLANK_MINIMAP`: version 0, no icons.
