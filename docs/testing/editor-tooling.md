@@ -246,3 +246,8 @@ picture of a settled view measured on lavapipe (minimap blocks at a tight tolera
 texture filtering noise (mean diff up to about 2.7). File-diff specs run on whichever. Specs with another renderer are
 another we-drive process (`weGroupKey`). No hardware Vulkan driver (we-drive's skip message): the process is
 started again with software, one printed line, never a failure (an explicit `--renderer gpu` still reports the skip).
+Proven on a machine with a GPU (2026-12-05) by `node scripts/we-nogpu-fallback.mjs [--slot N]` (in `app/`): it runs an HD
+spec under `--renderer auto` inside `bwrap --bind / /` with only lavapipe's manifests over `/usr/share/vulkan/icd.d`
+(that is all the fallback looks at: `gpuIcds()`), and checks the one line, two editor starts, the editor's driver
+(`lavapipe`) and a terrain picture with many colours (kept as `target/we-nogpu-fallback.png`). It is the World Editor's
+fallback; Studio itself has no renderer switch. Local only, waits for the slot's lock.
