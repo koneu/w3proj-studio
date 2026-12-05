@@ -18,6 +18,7 @@
 //                       its grid: --command w3.terrain.cycleGrid changes it). A key the app doesn't declare, or a value
 //                       that doesn't fit, stops the run
 //   --strict            exit 1 if the page reported a problem
+//   --keep-git          --project's copy keeps the project's .git (a merge in progress, history), else it is left out
 //   --mcp-images DIR    the pictures an --mcp answer holds (terrain_screenshot) are written to DIR/<n>-<tool>.png
 //
 // Steps:
@@ -102,6 +103,7 @@ export function parseArgs(argv) {
     };
     if (a === "--no-build") opts.build = false;
     else if (a === "--strict") opts.strict = true;
+    else if (a === "--keep-git") opts.keepGit = true;
     else if (a === "--mcp-images") opts.mcpImages = resolve(value());
     else if (a === "--fixture-triggers") opts.fixtureTriggers = true;
     else if (a === "--allow-stale") continue; // read by tests/binfresh.mjs
@@ -273,7 +275,7 @@ async function main() {
           out({ step, project: dir });
         } else if (step === "--project") {
           const src = resolve(arg), dir = join(opts.work, basename(src));
-          cpSync(src, dir, { recursive: true, filter: (p) => !/[\\/](build|\.git)$/.test(p) });
+          cpSync(src, dir, { recursive: true, filter: (p) => !(opts.keepGit ? /[\\/]build$/ : /[\\/](build|\.git)$/).test(p) });
           await open(dir);
           out({ step, project: dir });
         } else if (step === "--open") {

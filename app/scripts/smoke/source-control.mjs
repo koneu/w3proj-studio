@@ -1,8 +1,8 @@
 // The app smoke test's checks of source control: merges, history and checkpoints.
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
-import { basename, cpSync, dirname, existsSync, FIXTURE, Hands, heightKit, join, lit, mcpTool, mkdirSync, readdirSync,
-  readFileSync, restoreWindow, rmSync, run, settled, sleep, spawnSync, statSync, until, work, writeFileSync } from "../app-smoke.mjs";
+import { basename, cli, cpSync, dirname, existsSync, FIXTURE, game, Hands, heightKit, join, lit, mcpTool, mkdirSync, readdirSync,
+  readFileSync, relative, restoreWindow, rmSync, run, settled, sleep, spawnSync, statSync, until, work, writeFileSync } from "../app-smoke.mjs";
 
 /** The merge editor: a real merge conflict (git, in a scratch project) in a text file, a JSON file of keyed entries and a
  *  third file. The text file is solved per conflict (Accept Both, Accept Incoming), the JSON merges by entry (only the
@@ -88,6 +88,112 @@ async function sourceControlMerge(page, found) {
   if (readFileSync(join(root, "merge/third.txt"), "utf8") !== "base\n") fail(`discarding with Base left ${lit(readFileSync(join(root, "merge/third.txt"), "utf8"))}`);
   if (!(await page.evaluate(`window.__asked.some((m) => /in conflict/.test(m))`))) fail("discarding a conflicted file asked no question about the version");
   } finally {
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
+/** The merge editor on a map's own files: a made map (an object with a hit points field and a name, and a script trigger)
+ *  merged from two branches that change the same fields and the same line. The object file (one file per object, merged
+ *  by entry) shows its two conflicts and merges the field only the incoming branch added on its own; the trigger's text
+ *  shows one. The two are resolved by clicks, saved by Complete Merge; the merged files parse, pack (`w3proj pack`) and the
+ *  packed map unpacks again with the resolved values. */
+async function sourceControlMergeProject(page, found) {
+  try {
+  const fail = (what) => found.push(`source control merge of a map: ${what}`);
+  const folder = join(work, "scm-merge-map");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+  const tool = mcpTool(page);
+  await tool("new_map", { name: "ScmMergeMap", width: 64, height: 64, folder });
+  const id = JSON.parse(await tool("create_object", { kind: "units", base: "hfoo", name: "Merge Unit" })).id;
+  await tool("set_object_fields", { kind: "units", id, changes: [{ field: "uhpm", value: 400 }] });
+  await tool("create_script_trigger", { name: "Merge Trigger", script: 'function InitTrig_Merge_Trigger takes nothing returns nothing\n    call BJDebugMsg("base")\nendfunction\n' });
+  const root = await page.evaluate(`w3.workspace.project().root`);
+  const unitFile = join(root, "map", "objects", "units", "custom", `${id}.json`);
+  const triggerFile = join(root, "map", "triggers", "Initialization", "Merge_Trigger.j");
+  await until("the object and the trigger on disk", async () => existsSync(unitFile) && existsSync(triggerFile) && /"uhpm"/.test(readFileSync(unitFile, "utf8")), 20000);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], { cwd: root, encoding: "utf8", env });
+  if (git("init", "-q", "-b", "main").status !== 0) return fail("git init failed");
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  const edit = (hp, name, mods, word) => {
+    let text = readFileSync(unitFile, "utf8");
+    text = text.replace('"value": 400}', `"value": ${hp}}${mods}`).replace('"value": "Merge Unit"', `"value": "Merge Unit (${name})"`);
+    writeFileSync(unitFile, text);
+    writeFileSync(triggerFile, readFileSync(triggerFile, "utf8").replace('"base"', `"${word}"`));
+  };
+  git("switch", "-q", "-c", "other");
+  edit(650, "theirs", ',\n      {"field": "umvs", "type": "int", "value": 300}', "theirs");
+  git("commit", "-q", "-am", "theirs");
+  git("switch", "-q", "main");
+  edit(500, "ours", "", "ours");
+  git("commit", "-q", "-am", "ours");
+  if (git("merge", "--no-edit", "other").status === 0) return fail("the scratch merge had no conflict");
+  const unmerged = () => [...new Set(git("ls-files", "-u").stdout.split("\n").filter(Boolean).map((l) => l.split("\t")[1]))].sort();
+  const rel = (f) => relative(root, f).replace(/\\/g, "/");
+  if (lit(unmerged()) !== lit([rel(triggerFile), rel(unitFile)].sort())) return fail(`the conflicts are ${lit(unmerged())}`);
+  await page.evaluate(`w3.workspace.refresh().then(() => w3.commands.execute("w3.scm.show"))`);
+  await page.evaluate(`w3.commands.execute("w3.scm.refresh")`);
+  const conflicts = () => page.evaluate(`document.querySelectorAll(".merge-conflict").length`);
+  const click = (n, cls) => page.evaluate(`document.querySelector('.merge-conflict[data-conflict="${n}"] .${cls}').click()`);
+  const resultText = () => page.evaluate(`document.querySelector(".merge-result .cm-content").textContent`);
+  const labels = () => page.evaluate(`[...document.querySelectorAll(".merge-conflict-head code")].map((e) => e.textContent)`);
+  const complete = async (path) => {
+    await page.evaluate(`document.querySelector(".merge-complete").click()`);
+    await until(`${path} staged`, () => !unmerged().includes(path), 15000).catch(() => fail(`Complete Merge left ${path} unmerged`));
+    await settled(page);
+  };
+  /** Both panes and the Result hold text one can read: lines of the file, not an empty or placeholder box. */
+  const readable = async (what, word, incomingWord = word) => {
+    const panes = await page.evaluate(`[...document.querySelectorAll(".merge-sides .cm-content")].map((e) => e.textContent)`);
+    if (panes.length !== 2 || !panes[0].includes(incomingWord) || !panes[1].includes(word)) fail(`${what}: the panes hold ${lit(panes.map((t) => t.slice(0, 60)))}`);
+    if (!(await resultText()).includes(word)) fail(`${what}: the Result is ${lit((await resultText()).slice(0, 80))}`);
+  };
+
+  await page.evaluate(`w3.commands.execute("w3.scm.resolve", ${lit(rel(unitFile))})`);
+  await until("the object's merge editor", async () => (await conflicts()) === 2, 20000).catch(async () => fail(`the object file shows ${await conflicts()} conflicts, not 2`));
+  const names = await labels();
+  if (lit(names) !== lit(["data.mods[uhpm||].value", "skin.mods[unam||].value"])) fail(`the object's conflicts are labelled ${lit(names)}`);
+  await readable("object", `"uhpm"`, `"umvs"`);
+  await click(0, "merge-theirs");
+  await click(1, "merge-ours");
+  await until("the Result with both choices", async () => /650/.test(await resultText()) && /Merge Unit \(ours\)/.test(await resultText()), 10000).catch(async () => fail(`the object's Result is ${lit(await resultText())}`));
+  await complete(rel(unitFile));
+
+  await page.evaluate(`w3.commands.execute("w3.scm.resolve", ${lit(rel(triggerFile))})`);
+  await until("the trigger's merge editor", async () => (await conflicts()) === 1, 20000).catch(async () => fail(`the trigger shows ${await conflicts()} conflicts, not 1`));
+  await readable("trigger", "InitTrig_Merge_Trigger");
+  await click(0, "merge-theirs");
+  await until("the trigger's Result", async () => /theirs/.test(await resultText()) && !/ours/.test(await resultText()), 10000).catch(async () => fail(`the trigger's Result is ${lit(await resultText())}`));
+  await complete(rel(triggerFile));
+  if (unmerged().length) fail(`still unmerged: ${lit(unmerged())}`);
+
+  // The merged object parses with the resolved values and the field theirs added alone; the merged script is theirs.
+  let unit;
+  try { unit = JSON.parse(readFileSync(unitFile, "utf8")); } catch (e) { return fail(`the merged object file doesn't parse: ${e.message}`); }
+  const mod = (half, field) => unit[half]?.mods?.find((m) => m.field === field)?.value;
+  if (mod("data", "uhpm") !== 650 || mod("data", "umvs") !== 300 || mod("skin", "unam") !== "Merge Unit (ours)") fail(`the merged object holds ${lit(unit)}`);
+  if (!readFileSync(triggerFile, "utf8").includes('BJDebugMsg("theirs")')) fail(`the merged trigger holds ${lit(readFileSync(triggerFile, "utf8"))}`);
+  git("commit", "-q", "--no-edit");
+
+  // The merged project packs, and the packed map unpacks again with the resolved values.
+  const packed = join(work, "scm-merge-map.w3x");
+  const pack = spawnSync(cli, ["pack", root, "--output", packed], { encoding: "utf8" });
+  if (pack.status !== 0) return fail(`w3proj pack: ${(pack.stdout + pack.stderr).slice(-300)}`);
+  const back = join(work, "scm-merge-map-back");
+  rmSync(back, { recursive: true, force: true });
+  const un = spawnSync(cli, ["unpack", packed, back, "--game", game ?? "none"], { encoding: "utf8" });
+  if (un.status !== 0) return fail(`unpacking the packed map: ${(un.stdout + un.stderr).slice(-300)}`);
+  let again;
+  try { again = JSON.parse(readFileSync(join(back, "map", "objects", "units", "custom", `${id}.json`), "utf8")); } catch (e) { return fail(`the unpacked object doesn't read: ${e.message}`); }
+  const m = (half, field) => again[half]?.mods?.find((x) => x.field === field)?.value;
+  if (m("data", "uhpm") !== 650 || m("data", "umvs") !== 300 || m("skin", "unam") !== "Merge Unit (ours)") fail(`the packed and unpacked object holds ${lit(again)}`);
+  const script = spawnSync(cli, ["cat", packed, "war3map.j"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout;
+  if (!script.includes('BJDebugMsg("theirs")') || script.includes('BJDebugMsg("ours")')) fail("the packed map's script doesn't hold the resolved trigger");
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page).catch(() => {});
   }
 }
@@ -459,4 +565,4 @@ async function checkpointsView(page, found) {
   }
 }
 
-export { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge };
+export { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge, sourceControlMergeProject };
