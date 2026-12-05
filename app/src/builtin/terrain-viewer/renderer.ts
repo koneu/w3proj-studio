@@ -10,8 +10,10 @@ import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
 import { bounds, compile, INSTANCE_BYTES, mat4, flushBones, noSunTexture, poseCost, poseNodes, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { SceneLight } from "../../lib/model/dnclight";
-import { groundFloor, groundLight, groundPow, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, type Tone } from "../../lib/model/tone";
+import { classicGroundLight, groundFloor, groundLight, groundPow, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, type Tone } from "../../lib/model/tone";
 import { setSunShadow, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
+import { pickPointLights, pointLightArrays, setPointLights, type PointLightArrays } from "../../lib/model/pointlights";
+import { placedLights } from "./groundlights";
 import { mirrorViewProj, ViewDepth } from "../../lib/model/viewdepth";
 import { fitCanvas } from "../../lib/model/canvassize";
 import { HD_MIRROR_FADE, HD_WATER_DEFAULTS, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTintReflect, hdWaveLight, hdWaveShift, type HdWaterSettings } from "./hdwater";
@@ -1506,6 +1508,23 @@ export class TerrainRenderer {
   /** When the last frame with animated objects was drawn (they redraw about 30 times a second). */
   private lastAnimFrame = 0;
 
+  /** The last frame's lights of placed models on the ground: how many the objects shown have, and how many lit it
+   *  (the nearest MAX_POINT_LIGHTS to the camera's target). */
+  groundLights = { placed: 0, used: 0 };
+  private pointArrays: PointLightArrays | null = null;
+  /** The placed models' lights for this frame's ground and models, null without the map's lighting (`light`) and in
+   *  HD: the World Editor's classic view lights them with them when its lighting is on, by day too (where the ground is
+   *  fully lit already); its HD view drew no lamp post's or brazier's light on the ground (pointlights.ts). */
+  private framePointLights(light: SceneLight | null): PointLightArrays | null {
+    if (!light || this.tone === 2) { this.groundLights = { placed: 0, used: 0 }; return null; }
+    const all = placedLights(this.batches, (b) => this.batchShown(b), (b) => this.standMoment(b.gpu));
+    const used = pickPointLights(all, this.target);
+    this.groundLights = { placed: all.length, used: used.length };
+    if (!used.length) return null;
+    this.pointArrays = pointLightArrays(used, 1, this.pointArrays ?? undefined);
+    return this.pointArrays;
+  }
+
   /** Where a model's Stand animation is now, for what follows it (a light's pulsing ring): its clock and global
    *  sequence lengths. The start of the sequence while objects stand still. */
   standMoment(gpu: ModelGpu): { clock: Clock; globalSeqs: number[] } {
@@ -1712,7 +1731,9 @@ export class TerrainRenderer {
     // A camera's roll turns the finished picture about the camera target's point (rollPoint).
     const rolled = this.roll ? mat4.mul(rollMatrix(this.roll, w / Math.max(1, h), rollPivotY(this.canvas.clientHeight)), level) : level;
     const viewProj = this.lens ? mat4.mul(lensMatrix(this.lens), rolled) : rolled;
-    const terrainLight = this.drawnLight(this.terrainLight), unitLight = this.drawnLight(this.unitLight);
+    // The classic view lights its terrain with a white ambient light (classicGroundLight).
+    const terrainLight = this.tone === 1 && this.terrainLight ? classicGroundLight(this.terrainLight) : this.drawnLight(this.terrainLight);
+    const unitLight = this.drawnLight(this.unitLight);
     const terrainModelLight = this.modelLight(this.terrainLight), unitModelLight = this.modelLight(this.unitLight);
 
     // Placed objects in view, and (HD's real shadows) those that cast into it, posed before anything is drawn: the
@@ -1839,6 +1860,9 @@ export class TerrainRenderer {
     gl.uniform3fv(groundU("uLightDir"), groundSun.dir);
     gl.uniform3fv(groundU("uDiffuse"), groundSun.diffuse);
     gl.uniform3fv(groundU("uAmbient"), groundSun.ambient);
+    // The placed models' lights (groundlights.ts; SD): per terrain corner on the ground, the models get them too.
+    const points = this.framePointLights(terrainLight);
+    setPointLights(gl, groundU, points);
     gl.uniform1i(groundU("uTex"), 0);
     const shadowMap = this.showShadows ? this.shadowMap : null;
     gl.activeTexture(gl.TEXTURE1);
@@ -1961,7 +1985,7 @@ export class TerrainRenderer {
         pass, linearPass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint,
         paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade, alphaMip: b.alphaMip,
         sway: this.swayOf(b), groundShadow: b.followGround && textured ? under : null,
-        cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0,
+        cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0, points,
       });
     };
     for (const [b, list, flat] of gathered) {

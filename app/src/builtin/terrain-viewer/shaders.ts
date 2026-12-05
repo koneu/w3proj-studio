@@ -6,6 +6,7 @@ import { FOG_FS, FOG_VS } from "../../lib/model/fog";
 import { BORDER_ALPHA_GLSL, HD_BORDER_KNEE_GLSL, MODEL_LINEAR_SCALE, REACHED_ALPHA_GLSL } from "../../lib/model/renderer";
 import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, HD_CURVE_GLSL, HD_EXPOSURE, SRGB_GLSL, TONE_FS } from "../../lib/model/tone";
 import { SUN_FS } from "../../lib/model/sunshadow";
+import { POINT_LIGHTS_GLSL } from "../../lib/model/pointlights";
 import { BORDER_ALPHA, BORDER_PATCH } from "../../lib/terrain/area";
 import { HD_MIRROR_FADE, HD_MIRROR_GAIN, HD_WATER_GLSL } from "./hdwater";
 import { HD_WATER_EDGE, HD_WATER_EDGE_KEEP, WATER_SHADE_GLSL } from "./waterlook";
@@ -18,9 +19,20 @@ const GROUND_VS = `#version 300 es
 layout(location = 0) in vec3 aPos; in vec3 aNormal; in vec2 aLocal; in float aCell; in float aShade;
 uniform mat4 uViewProj; uniform float uExtended;
 out vec2 vUV; out vec3 vNormal; out float vShade; out highp vec3 vWorld;
+// The placed models' lights per terrain corner (POINT_LIGHTS_GLSL; SD only, uPointCount 0 otherwise): what the
+// corner's light takes of them up to its full light (1) with the sun's and the ambient light; blended across the tile.
+out vec3 vPoint;
+uniform mediump vec3 uLightDir; uniform mediump vec3 uDiffuse; uniform mediump vec3 uAmbient;
+${POINT_LIGHTS_GLSL}
 ${FOG_VS}
 void main() {
   vWorld = aPos;
+  vPoint = vec3(0.0);
+  if (uPointCount > 0) {
+    vec3 n = normalize(aNormal);
+    vec3 base = uAmbient + uDiffuse * max(dot(n, normalize(uLightDir)), 0.0);
+    vPoint = min(pointLights(aPos, n), max(vec3(1.0) - base, vec3(0.0)));
+  }
   int cell = int(aCell);
   bool ext = uExtended > 0.5;
   if (cell < 0) {
@@ -38,7 +50,7 @@ void main() {
 }`;
 const GROUND_FS = `#version 300 es
 precision mediump float;
-in vec2 vUV; in vec3 vNormal; in float vShade; in highp vec3 vWorld;
+in vec2 vUV; in vec3 vNormal; in float vShade; in highp vec3 vWorld; in vec3 vPoint;
 uniform sampler2D uTex;
 uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
 // The ground's shadow map (one texel per 32 × 32 cell over uShadowRect: x, y, width, height): red the baked
@@ -69,6 +81,8 @@ void main() {
   float lit = sunLit(vWorld, vNormal);
   // The light by the ground's own rule (GROUND_LIGHT_FS: in HD the slopes lit steeper, the cosine to a power, a floor).
   vec3 light = groundLight(uAmbient, uDiffuse, groundNormal(vNormal), uLightDir, lit);
+  // The placed models' lights, per corner (vPoint).
+  light += vPoint;
   vec3 lighted = toned(c.rgb, light) * vShade;
   vec3 col = toned(bakedShadow(c.rgb, bakedShare), light) * vShade * stampOver(bakedShare, stamped * uShadowDark.y);
   if (uBorderOn > 0.5) {
