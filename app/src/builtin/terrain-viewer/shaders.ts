@@ -111,8 +111,7 @@ uniform float uShapePass;
 void main() {
   vec3 light = objectLight(uAmbient, uDiffuse, vNormal, uLightDir, 1.0);
   if (uShapePass > 1.5) {
-    float f0 = fogged(vec3(0.0)).r;
-    outColor = vec4(vec3(clamp(1.0 - (fogged(vec3(1.0)).r - f0), 0.0, 1.0)), vColor.a);
+    outColor = vec4(vec3(clamp(1.0 - fogFactor(), 0.0, 1.0)), vColor.a);
   } else if (uShapePass > 0.5) {
     outColor = vec4(clamp(max(light, vec3(0.0)) / ${SHAPE_LIGHT_SCALE.toFixed(1)}, 0.0, 1.0), vColor.a);
   } else {
