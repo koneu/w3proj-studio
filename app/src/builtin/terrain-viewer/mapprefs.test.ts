@@ -38,3 +38,16 @@ test("war3mapExtra.txt's TimeOfDay fixes the hour the view is lit at: dawn 6, no
   assert.deepEqual([0, 5, -1].map(hour), [null, null, null]);
   assert.equal(mapFixedHour(readMapExtra("")), null);
 });
+
+test("the hours are the World Editor's: a lighting model whose sun's red runs with the hour read them back", () => {
+  // we-drive, SD, branch feat-night-ground-lights (make-picture-checks.mjs hour0..hour4): the map's own lighting
+  // model with the sun's red hour / 24, green 0.5, blue 1 - hour / 24; the ground's red over green at TimeOfDay 0 (not
+  // fixed: the editor stands at 06:00), 1, 2, 3 and 4. 18:00 lit as noon on Lordaeron's own lighting comes from the
+  // classic ground's white ambient light (tone.ts classicGroundLight), not from another hour.
+  const redOverGreen = [0.7111, 0.7111, 1.4329, 2.1545, 0];
+  const measured = redOverGreen.map((r) => (6 * r) / redOverGreen[0]);
+  [1, 2, 3, 4].forEach((t) => {
+    const h = mapFixedHour(readMapExtra(`[MapExtraInfo]\nTimeOfDay=${t}\n`))!;
+    assert.ok(Math.abs(h - measured[t]) < 0.3, `TimeOfDay ${t}: ${h} against the editor's ${measured[t].toFixed(2)}`);
+  });
+});
