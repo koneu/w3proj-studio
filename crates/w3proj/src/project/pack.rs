@@ -119,7 +119,7 @@ pub fn build_archive_with(manifest: &Manifest, prefix: &[u8], files: BTreeMap<St
 pub type ProjectContents = (Manifest, Vec<u8>, BTreeMap<String, Vec<u8>>);
 
 pub fn read_project(project: &Path) -> Result<ProjectContents> {
-    let manifest = Manifest::load(project)?;
+    let manifest = Manifest::load_map(project, "pack")?;
     let header_path = project.join(HEADER_FILE);
     let prefix = if there(&header_path)? {
         fs::read(header_path)?
@@ -586,8 +586,8 @@ pub fn pack_with(project: &Path, output: Option<&Path>, codecs: &Registry, optio
 
 pub(super) fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, options: PackOptions) -> Result<PackReport> {
     let PackOptions { prune, attributes, list_locale_tables } = options;
+    let manifest = Manifest::load_map(project, "pack")?;
     refuse_outside_links(project)?;
-    let manifest = Manifest::load(project)?;
     let mut outcome = wts::PruneOutcome::default();
     // A chapter map packed on its own comes out as the campaign packs it (and the app exports it): pruned with its own
     // record. Its campaign's war3campaign.wts isn't in it, so what the chapter refers to there doesn't matter here.

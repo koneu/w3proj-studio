@@ -119,6 +119,11 @@ pub(crate) fn project_create(dir: String, name: String, flags: u32, max_players:
     w3proj::project::create_as(Path::new(&dir), header, campaign.unwrap_or(false)).map_err(err)
 }
 
+/// Makes the folder `dir` a files project: a `w3proj.toml` with `[project] kind = "files"`, nothing else written.
+pub(crate) fn project_create_files(dir: String) -> CmdResult<()> {
+    w3proj::project::create_files(Path::new(&dir)).map_err(err)
+}
+
 /// Packs the project (`w3proj::pack`). `attributes`: the map (and its chapter maps) gets an (attributes) as
 /// `w3proj pack --attributes` writes it (setting pack.attributes); left out, the output is as without it.
 /// `list_locale_tables`: the packed import lists name the languages' string tables they don't, as

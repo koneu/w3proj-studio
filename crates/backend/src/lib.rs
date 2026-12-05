@@ -664,6 +664,32 @@ mod stamp_tests {
 }
 
 #[cfg(test)]
+mod files_project_tests {
+    use super::*;
+
+    /// A folder made a files project opens: its name is the folder's, the manifest the page gets says what kind it is,
+    /// and a folder with no manifest still fails (the page asks before it makes one).
+    #[test]
+    fn open_project_opens_a_files_project_and_still_refuses_a_folder_without_a_manifest() {
+        let dir = std::env::temp_dir().join(format!("w3proj-backend-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        std::fs::write(dir.join("models/a.mdx"), b"x").unwrap();
+        assert!(open_project(&dir.to_string_lossy()).is_err(), "no manifest yet");
+        w3proj::project::create_files(&dir).unwrap();
+        let info = open_project(&dir.to_string_lossy()).unwrap();
+        assert_eq!(info.manifest["project"]["kind"], "files");
+        assert_eq!(info.name, dir.file_name().unwrap().to_string_lossy());
+        assert_eq!(normal_path(&info.root), normal_path(&dir.to_string_lossy()));
+        // Control: a map project's manifest has no `project` key.
+        let map = dir.join("map-project");
+        w3proj::project::create(&map, None).unwrap();
+        assert!(open_project(&map.to_string_lossy()).unwrap().manifest.get("project").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod codec_tests {
     use super::*;
 

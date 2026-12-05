@@ -5,7 +5,7 @@
 //! this list whole):
 //! - checked here, each path argument: the fs_* and codec_* commands, project_files/_partial/folders/strays/fix_stray,
 //!   project_pack (root and output), project_unpack (map, replaces; dir by `may_make_project`), project_create (dir by
-//!   `may_make_project`), derived_*, script_*, terrain_* (terrain_convert_on_open: a project folder, let in as
+//!   `may_make_project`), project_create_files (dir), derived_*, script_*, terrain_* (terrain_convert_on_open: a project folder, let in as
 //!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
 //!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
 //!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust, workspace_trust_set. The commands that
@@ -46,6 +46,14 @@ pub fn project_create(scope: State<'_, Scope>, dir: String, name: String, flags:
     scope.may_make_project(&dir)?;
     scope.allow_folder(Path::new(&dir));
     super::project_create(dir, name, flags, max_players, campaign, header)
+}
+
+/// The question "create a w3proj.toml here?" was answered yes: the folder must be one the page may reach already (picked in
+/// a dialog this run, or inside an opened project), as for any file the page writes.
+#[tauri::command]
+pub fn project_create_files(scope: State<'_, Scope>, dir: String) -> CmdResult<()> {
+    scope.check(&dir)?;
+    super::project_create_files(dir)
 }
 
 #[tauri::command]

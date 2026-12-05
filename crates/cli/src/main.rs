@@ -306,6 +306,16 @@ fn check_trigger_data(file: &Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a files project (`[project] kind = "files"`) for what needs a map (`what`: "pack", "check", "rebuild"), saying
+/// so. A folder with no manifest, or one that can't be read, goes on: the command says what is wrong with it.
+pub(crate) fn needs_map(project: &std::path::Path, what: &str) -> Result<()> {
+    let root = backend::project_root(&project.to_string_lossy());
+    if let Ok(manifest) = w3proj::project::Manifest::load(&root) {
+        manifest.require_map(&root, what)?;
+    }
+    Ok(())
+}
+
 /// A project and its chapter maps (`maps/<folder>/` with a manifest), as a pack takes them: (place in the pack, folder).
 fn packed_projects(project: &std::path::Path) -> Vec<(String, PathBuf)> {
     let mut projects = vec![(String::new(), project.to_path_buf())];
@@ -1042,6 +1052,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Cmd::Pack { project, output, keep_unused_strings, attributes, list_locale_tables, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
+            needs_map(&project, "pack")?;
             check_trigger_data(&trigger_data)?;
             check_derived(&project, force_stale, allow_terrain_only_derived, &game, &extra)?;
             // The placed objects as the app's Pack Map leaves them, before the script reads them (without the game: said
@@ -1201,6 +1212,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Cmd::Rebuild { project, only, force, replace_script, game, mode } => {
+            needs_map(&project, "rebuild")?;
             // A campaign: every chapter map (a project of its own under maps/), one after the other; the campaign's own
             // archive has no terrain or script to make. One failing chapter doesn't stop the others.
             if w3proj::project::is_campaign_project(&project).with_context(|| format!("looking at {}", project.display()))? {
@@ -1230,6 +1242,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return rebuild::run(rebuild::Options { project, only, force, replace_script, game, mode, formats: extra });
         }
         Cmd::Check { project, only, path, melee, unit_size, warnings_fail, json, game, mode } => {
+            needs_map(&project, "check")?;
             return check::run(check::Options { project, only, path, melee, unit_size, warnings_fail, json, game, mode, formats: extra });
         }
         Cmd::Mcp => mcp::run()?,
