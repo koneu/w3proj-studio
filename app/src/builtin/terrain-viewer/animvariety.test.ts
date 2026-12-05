@@ -119,6 +119,19 @@ test("DoodadSkins' Vertex Colors and the map's dvr1/dvg1/dvb1 give per-variation
   assert.equal(skins.get("LTlt")?.varColors, undefined, "the base type keeps its own");
 });
 
+test("dvr1/dvg1/dvb1 at level n colour variation n - 1, as the World Editor draws them", () => {
+  // Measured (we-drive, SD, branch we-behaviour-checks, 2026-12-05; make-doodad-varcolor.mjs): LRrk changed in the
+  // map's object data to level 1 green and level 2 red, placed at variations 0, 1 and 2: the editor drew variation 0
+  // green, variation 1 red and variation 2 in the game's colours.
+  const skins = new Map([["LRrk", { ...plainSkin("w3d", "Doodads\\R\\R"), numVar: 10 }]]);
+  const colour = (level: number, [r, g, b]: number[]) => [{ field: "dvr1", value: r, level }, { field: "dvg1", value: g, level }, { field: "dvb1", value: b, level }];
+  const out = withObjectArt(skins, [{ kind: "w3d", original: [{ base: "LRrk", mods: [...colour(1, [0, 255, 0]), ...colour(2, [255, 0, 0])] }] }]);
+  const skin = out.get("LRrk")!;
+  assert.deepEqual(paintOf(skin, 0), [0, 1, 0]);
+  assert.deepEqual(paintOf(skin, 1), [1, 0, 0]);
+  assert.equal(paintOf(skin, 2), undefined);
+});
+
 test("a destructable's and an item's colour fields, and the tinting fields of a unit, are read from the map's object data", () => {
   const skins = new Map([["B000", plainSkin("w3b", "D\\B")], ["I000", plainSkin("w3t", "I\\I")]]);
   const b = withObjectArt(skins, [{ kind: "w3b", original: [{ base: "B000", mods: [{ field: "bvcr", value: 10 }, { field: "bvcb", value: 20 }, { field: "btco", value: 3 }] }] }]);

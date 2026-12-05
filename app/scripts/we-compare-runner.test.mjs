@@ -981,8 +981,9 @@ test("a palette setting that stays for the editor's session (the brush shape) is
 
 /** A fake Studio driver: each start is a new session; `dies(session, spec)` says when a session's page is gone. */
 function fakeStudio(dies) {
-  const log = { starts: 0, stops: [], packed: [] };
-  const start = async () => {
+  const log = { starts: 0, stops: [], packed: [], startArgs: [], unpacked: [] };
+  const start = async (args) => {
+    log.startArgs.push(args);
     const session = ++log.starts;
     let current = null;
     let gone = false;
@@ -991,6 +992,7 @@ function fakeStudio(dies) {
       page: {
         async evaluate(expr) {
           if (gone) throw new Error("WebDriver /execute/async: session deleted because of page crash or hang");
+          if (expr.includes("project_unpack")) log.unpacked.push(JSON.parse(/ map: ("(?:[^"\\]|\\.)*")/.exec(expr)[1]));
           const root = / dir: "([^"]*)"/.exec(expr)?.[1];
           if (root) current = root.split(/[\\/]+/).at(-2); // a Windows path comes JSON-escaped with backslashes
           if (current && dies(session, current) && expr.includes("project_pack")) { gone = true; throw new Error("WebDriver /execute/async: session deleted because of page crash or hang"); }
@@ -1023,6 +1025,22 @@ test("Studio: a spec whose page died is ERROR, Studio is stopped and restarted, 
   assert.deepEqual(log.packed.map(([s, n]) => `${s}:${n}`), ["1:a", "2:c"]);
   assert.equal(log.starts, 2);
   assert.deepEqual(log.stops, [1, 2]);
+});
+
+test("Studio: the app reaches the whole work folder and unpacks the spec's copy, not the input map where it lies", async () => {
+  const work = scratchDir("we-compare-studio-scope-");
+  const outside = scratchDir("we-compare-studio-scope-input-");
+  const map = join(outside, "in.w3x");
+  writeFileSync(map, "m");
+  const specs = [{ name: "a", input: { map }, studio: { settings: {}, steps: [] }, exports: [] }];
+  const { log, start } = fakeStudio(() => false);
+  await run.runStudio(specs, { work }, null, { start, build: () => {}, maxRestarts: 0 });
+  assert.equal(specs[0].error, undefined);
+  // The app's file scope (scope.rs W3PROJ_SCOPE_EXTRA) since 2026-12-03 refuses a map outside it.
+  assert.equal(resolve(log.startArgs[0].env?.W3PROJ_SCOPE_EXTRA ?? ""), resolve(work));
+  assert.equal(log.unpacked.length, 1);
+  assert.equal(resolve(log.unpacked[0]), resolve(work, "a", "input.w3x"));
+  assert.notEqual(resolve(log.unpacked[0]), resolve(map));
 });
 
 test("Studio: restarts are capped, the specs after the cap are ERROR, and a non-crash failure restarts nothing", async () => {

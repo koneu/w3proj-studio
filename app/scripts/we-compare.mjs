@@ -305,9 +305,9 @@ export async function runStudio(specs, opts, game, { start = startApp, build = b
   build(id, work);
   let page, stop;
   const begin = async () => {
-    // The whole work folder is let in, not only the app's own: each spec's input copy, project and saves are in
-    // <work>/<spec>/ (since the scope check of 2026-12-03 every spec failed with "outside the open project").
-    ({ page, stop } = await start({ id, work, game, env: { W3PROJ_SCOPE_EXTRA: opts.work } }));
+    // The whole work folder in the app's file scope (test builds: W3PROJ_SCOPE_EXTRA, src-tauri/src/scope.rs): each
+    // spec's input copy, project and new map lie beside studio-app, not in it.
+    ({ page, stop } = await start({ id, work, game, env: { W3PROJ_SCOPE_EXTRA: resolve(opts.work) } }));
     await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
     await page.evaluate(`(async () => { const h = w3Workbench.host; await Promise.all(h.extensions.filter((e) => !e.disabled).map((e) => h.activate(e))); })()`);
   };
@@ -337,10 +337,10 @@ export async function runStudio(specs, opts, game, { start = startApp, build = b
         for (const [k, v] of Object.entries(spec.studio.settings)) await page.evaluate(`w3.settings.set(${JSON.stringify(k)}, ${JSON.stringify(v)})`);
         if (spec.input.map) {
           const project = join(dir, "project");
-          cpSync(spec.input.map, join(dir, "input.w3x"));
-          // The copy, inside the work folder the test build lets in (W3PROJ_SCOPE_EXTRA, begin below): the app's file
-          // commands refuse a map elsewhere (src-tauri/src/scope.rs), as a generator's ${REPO}/target/… input is.
-          await page.evaluate(`w3.backend.invoke("project_unpack", { map: ${JSON.stringify(join(dir, "input.w3x"))}, dir: ${JSON.stringify(project)}, allowIncomplete: false, install: ${JSON.stringify(game)} })`, { timeout: 300000 });
+          const input = join(dir, "input.w3x");
+          cpSync(spec.input.map, input);
+          // The copy: the original may lie anywhere, outside what the app's file commands reach.
+          await page.evaluate(`w3.backend.invoke("project_unpack", { map: ${JSON.stringify(input)}, dir: ${JSON.stringify(project)}, allowIncomplete: false, install: ${JSON.stringify(game)} })`, { timeout: 300000 });
           await page.evaluate(`w3.workspace.open(${JSON.stringify(project)})`);
           await until("the project", () => page.evaluate(`w3.workspace.project()?.root === ${JSON.stringify(project)}`));
         } else {

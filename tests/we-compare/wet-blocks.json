@@ -1,0 +1,42 @@
+[
+  {
+    "name": "wet-blocks-up2",
+    "description": "test.md 'Increase Two, Decrease One/Two and the water brushes dry wet corners above their surface': level-wet-low.w3x (make-level-wet.mjs: flat.w3x, every corner wet, the surface 89.6 below the ground), Increase Two size 2 with Grass Cliff at 748,500: the raised cross and the blocks 7,8 and 8,8 round it (corners 28..36 x 32..36) dry, as with Level and Increase One (level-wet-up1; dryAboveWater) (branch we-behaviour-checks, 2026-12-05)",
+    "input": { "map": "${REPO}/tests/fixtures/we-specs/level-wet-low.w3x" },
+    "we": { "saveAccept": ["Warning"], "steps": [["--key", "t"], ["--click", "1424,569"], ["--click", "1537,282"], ["--click", "1409,367"], ["--click", "748,500"], ["--sleep", "1500"]] },
+    "studio": { "steps": [{ "terrain": true }, { "ui": [["tab", "Terrain"], ["view", "we"], ["tool", "+2:"], ["cliff", "Grass"], ["tool", "+2:"], ["size", 2], ["click", 748, 500]] }, { "sleep": 1000 }] },
+    "compare": [{ "file": "war3map.w3e", "as": "w3e" }]
+  },
+  {
+    "name": "wet-blocks-down1",
+    "description": "the same with Decrease One: the same blocks dry except the lowered cross, whose ground went below the surface (branch we-behaviour-checks, 2026-12-05)",
+    "input": { "map": "${REPO}/tests/fixtures/we-specs/level-wet-low.w3x" },
+    "we": { "saveAccept": ["Warning"], "steps": [["--key", "t"], ["--click", "1424,569"], ["--click", "1441,282"], ["--click", "1409,367"], ["--click", "748,500"], ["--sleep", "1500"]] },
+    "studio": { "steps": [{ "terrain": true }, { "ui": [["tab", "Terrain"], ["view", "we"], ["tool", "−1:"], ["cliff", "Grass"], ["tool", "−1:"], ["size", 2], ["click", 748, 500]] }, { "sleep": 1000 }] },
+    "compare": [{ "file": "war3map.w3e", "as": "w3e" }]
+  },
+  {
+    "name": "wet-blocks-down2",
+    "description": "the same with Decrease Two: the blocks dry except the cross, now at level 0 (branch we-behaviour-checks, 2026-12-05)",
+    "input": { "map": "${REPO}/tests/fixtures/we-specs/level-wet-low.w3x" },
+    "we": { "saveAccept": ["Warning"], "steps": [["--key", "t"], ["--click", "1424,569"], ["--click", "1409,282"], ["--click", "1409,367"], ["--click", "748,500"], ["--sleep", "1500"]] },
+    "studio": { "steps": [{ "terrain": true }, { "ui": [["tab", "Terrain"], ["view", "we"], ["tool", "−2:"], ["cliff", "Grass"], ["tool", "−2:"], ["size", 2], ["click", 748, 500]] }, { "sleep": 1000 }] },
+    "compare": [{ "file": "war3map.w3e", "as": "w3e" }]
+  },
+  {
+    "name": "wet-blocks-shallow",
+    "description": "the same with Shallow Water size 2: the water brush lowers the cross to level 1 and dries the rest of the same blocks, as the cliff brushes do (Studio's water brushes kept them wet before: applyLayer called dryAboveWater for the cliff tools only) (branch we-behaviour-checks, 2026-12-05)",
+    "input": { "map": "${REPO}/tests/fixtures/we-specs/level-wet-low.w3x" },
+    "we": { "saveAccept": ["Warning"], "steps": [["--key", "t"], ["--click", "1424,569"], ["--click", "1473,310"], ["--click", "748,500"], ["--sleep", "1500"]] },
+    "studio": { "steps": [{ "terrain": true }, { "ui": [["tab", "Terrain"], ["view", "we"], ["tool", "Shallow:"], ["size", 2], ["click", 748, 500]] }, { "sleep": 1000 }] },
+    "compare": [{ "file": "war3map.w3e", "as": "w3e" }]
+  },
+  {
+    "name": "wet-blocks-deep",
+    "description": "the same with Deep Water size 2: the cross to level 0, the rest of the blocks dry (branch we-behaviour-checks, 2026-12-05)",
+    "input": { "map": "${REPO}/tests/fixtures/we-specs/level-wet-low.w3x" },
+    "we": { "saveAccept": ["Warning"], "steps": [["--key", "t"], ["--click", "1424,569"], ["--click", "1441,310"], ["--click", "748,500"], ["--sleep", "1500"]] },
+    "studio": { "steps": [{ "terrain": true }, { "ui": [["tab", "Terrain"], ["view", "we"], ["tool", "Deep:"], ["size", 2], ["click", 748, 500]] }, { "sleep": 1000 }] },
+    "compare": [{ "file": "war3map.w3e", "as": "w3e" }]
+  }
+]

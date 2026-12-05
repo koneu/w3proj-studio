@@ -79,3 +79,20 @@ test("clashingVariables lists same-named variables of another type or array-ness
   // Control: matching variables clash with nothing.
   assert.deepEqual(clashingVariables(file(false, carried), carried, lines), []);
 });
+
+test("a pasted line keeps the map's variable of the same name and another type or array-ness, as the World Editor does", () => {
+  // Measured (we-drive, SD, branch we-behaviour-checks, 2026-12-05; make-paste-var.mjs): "Set count = 5" copied from a
+  // map whose count is an integer, pasted into one whose count is a real and one whose count is an integer array. The
+  // editor asked nothing and kept the map's variable and the line as copied; the real map saved (set udg_count = 5),
+  // the array map's save stopped at "Trigger 'Melee Initialization' has been disabled due to errors".
+  const setCount = [eca([{ type: 1, value: "count" }, { type: 3, value: "5" }])];
+  const carried = [v("count")];
+  for (const mine of [v("count", { type: "real" }), v("count", { isArray: true, arraySize: 2 })]) {
+    const dst = file(false, [mine]);
+    assert.deepEqual(missingVariableNames(dst, setCount), [], "nothing to create");
+    assert.deepEqual(createVariables(dst, carried, ["count"]), []);
+    assert.deepEqual(dst.variables, [mine], "the map's variable stays as it is");
+    // Studio's addition: the lines are flagged and a warning names the variable.
+    assert.equal(clashingVariables(dst, carried, setCount).length, 1);
+  }
+});
