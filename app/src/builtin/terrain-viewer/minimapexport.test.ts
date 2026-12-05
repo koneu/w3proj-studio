@@ -8,7 +8,7 @@ import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { parseW3e, type Terrain } from "../../lib/terrain/w3e";
 import { w3eFromText } from "../../lib/terrain/w3etext";
 import { renderMinimap, type MinimapInput, type Rgb } from "./minimap";
-import { DEFAULT_EXPORT, PANEL_EXPORT, exportMinimap, gameMinimapSource, panelExport, exportPicture, pathingOverlay, type ExportOptions, type ExportSource } from "./minimapexport";
+import { DEFAULT_EXPORT, PANEL_EXPORT, exportMinimap, panelPicture, panelExport, exportPicture, pathingOverlay, type ExportOptions, type ExportSource } from "./minimapexport";
 import { minimapObjects } from "./minimapgen";
 import type { Placed } from "./objects";
 import { fixturePath } from "../../lib/testhelpers/testutil";
@@ -534,15 +534,14 @@ test("panelExport: the toggles set the neutral buildings and the camps; the game
   assert.deepEqual([off.neutralBuildings, off.camps, off.units], [false, false, false]);
 });
 
-test("View Game Minimap draws the stored picture and icons everywhere; with none it is the editor's picture", async () => {
-  const STORED: Rgb = [9, 99, 199];
-  const picture = { width: 32, height: 32, rgba: new Uint8Array(32 * 32 * 4).map((_, i) => (i % 4 === 3 ? 255 : STORED[i % 4])) };
+test("View Game Minimap draws the editor's picture without the units, as the World Editor does, not the stored war3mapMap.blp", async () => {
+  // Measured 2026-12-05: a map whose imported war3mapMap.blp is coloured quarters shows its terrain in the editor's
+  // panel with View Game Minimap ticked as well (pc-minimapimp of make-picture-checks.mjs).
   const s = source({ units: [unit("hfoo", -256, 256, 1)] });
-  const stored = { open: (x: number) => x < 0, picture, icons: [{ type: 0 as const, x: -256, y: -256 }] };
-  const live = await exportPicture(s, opts({ size: 64, doodads: false }));
-  assert.deepEqual(px(live, 64, 16, 16), [100, 200, 100], "control: the editor's picture");
-  const game = await exportPicture(gameMinimapSource(s, stored), opts({ size: 64, doodads: false, icons: true }));
-  assert.deepEqual(px(game, 64, 16, 40), STORED, "even where the editor's part was open");
-  assert.deepEqual(px(game, 64, 16, 48), [255, 255, 255], "the stored icon");
-  assert.equal(gameMinimapSource(s, { ...stored, picture: null }), s, "no stored picture: unchanged");
+  const shows = { neutralBuildings: true, creepCamps: false, game: false };
+  const live = await panelPicture(s, shows, 64);
+  assert.notDeepEqual(px(live, 64, 16, 16), [100, 200, 100], "control: the footman's dot on the editor's picture");
+  const game = await panelPicture(s, { ...shows, game: true }, 64);
+  assert.deepEqual(px(game, 64, 16, 16), [100, 200, 100], "no unit dot");
+  assert.deepEqual(px(game, 64, 48, 48), px(live, 64, 48, 48), "the editor's ground");
 });

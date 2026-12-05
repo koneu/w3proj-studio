@@ -6,7 +6,7 @@
 import { MinimapPanel, viewOutline } from "./minimappanel";
 import { minimapFrame, MINIMAP_SIZE } from "./minimap";
 import { cameraGroundAt } from "../../lib/terrain/cameraground";
-import { gameMinimapSource, exportPicture, panelExport, type ExportSource } from "./minimapexport";
+import { panelPicture, type ExportSource } from "./minimapexport";
 import { partialPicture, minimapBase, iconKinds, minimapIconImage, minimapSettings } from "./minimapgen";
 import { readFile } from "./projectfiles";
 import { editableAt } from "../../lib/terrain/openset";
@@ -64,10 +64,8 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     if (!minimapPanel.shown) return;
     const seq = ++minimapSeq;
     const shows = minimapShows();
-    let src = await exportSource();
-    // View Game Minimap: the stored picture and icons, as the game draws them (the editor's when there is none).
-    if (shows.game) src = gameMinimapSource(src, await partialPicture(w3, terrain, src.base.margins, () => false));
-    const rgba = await exportPicture(src, { ...panelExport(shows), size: MINIMAP_SIZE });
+    const src = await exportSource();
+    const rgba = await panelPicture(src, shows, MINIMAP_SIZE);
     // A later refresh, or the panel turned off, wins.
     if (seq !== minimapSeq || !minimapPanel.shown) return;
     minimapMargins = src.base.margins;
