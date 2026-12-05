@@ -1052,6 +1052,81 @@ async function playerSyncRefused(page, found) {
   }
 }
 
+/** Map Properties' water, zoom and fog boxes with real keys (map-info/numbers.ts typing rules): the water and zoom boxes
+ *  drop "-" and "." as they are typed, the fog boxes keep them; and an edit that breaks a pair (zoom maximum below the
+ *  default, water maximum below the minimum, fog End below Start) shows the neighbouring box moved at once. */
+async function mapNumberTyping(page, found) {
+  try {
+  const fail = (what) => found.push(`map number typing: ${what}`);
+  const k = await heightKit(page, "NumberTyping");
+  const { hands } = k;
+  const w3i = "map/war3map.w3i.json";
+  await page.evaluate(`w3.editors.closeAll()`);
+  await page.evaluate(`w3.editors.open(${lit(w3i)})`);
+  await until("Map Properties", () => page.evaluate(`!!document.querySelector(".map-info .form-nav")`), 20000);
+  const section = async (label) => {
+    await page.evaluate(`[...document.querySelectorAll(".map-info .form-nav-item")].find((b) => b.textContent === ${lit(label)})?.click()`);
+    await settled(page);
+  };
+  const box = (key) => `document.querySelector(".map-info input[data-field=${key}]")`;
+  const shown = (key) => page.evaluate(`${box(key)}?.value ?? null`);
+  /** Types `text` over the box's value (the keys, not a script's value): what the box shows then, before it is left. */
+  const typeIn = async (key, text) => {
+    await until(`the ${key} box`, () => page.evaluate(`!!${box(key)}`), 10000).catch(() => fail(`Map Properties has no ${key} box`));
+    if (!(await page.evaluate(`!!${box(key)}`))) return null;
+    await page.evaluate(`${box(key)}.dataset.smoke = "num"`);
+    await hands.click("[data-smoke=num]");
+    await hands.chord("Ctrl+A");
+    for (const ch of text) await hands.type(ch); // one key at a time: the box filters after each
+    const typed = await shown(key);
+    await hands.chord("Tab");
+    await settled(page);
+    await page.evaluate(`document.querySelectorAll("[data-smoke=num]").forEach((e) => delete e.dataset.smoke)`);
+    return typed;
+  };
+  const expect = async (key, text, whileTyped, left) => {
+    const typed = await typeIn(key, text);
+    if (typed === null) return;
+    if (typed !== whileTyped) fail(`${text} typed into ${key} shows ${lit(typed)}, the World Editor's box ${lit(whileTyped)}`);
+    if ((await shown(key)) !== left) fail(`${key} typed ${text} and left shows ${lit(await shown(key))}, not ${lit(left)}`);
+  };
+  const neighbour = async (key, want, why) => {
+    if ((await shown(key)) !== want) fail(`${why}: the ${key} box shows ${lit(await shown(key))}, not ${lit(want)}`);
+  };
+  // Zoom: digits only, "-2.000" is 2000; the default is pulled down under a maximum typed below it.
+  await section("Options");
+  await expect("zoomMax", "3000", "3000", "3000"); // a new map's zoom is 0 in all three: a default needs a maximum above it
+  await expect("zoomDefault", "2800", "2800", "2800");
+  await expect("zoomMax", "-2.000", "2000", "2000");
+  await neighbour("zoomDefault", "2000", "a zoom maximum typed below the default");
+  // Letters only: the box is empty, that is 0 and the range's lowest (1250), and the pair follows; no "change" comes from
+  // the webview when the last key was dropped by the box's filter, so leaving the box has to take it.
+  await expect("zoomMax", "abc", "", "1250");
+  await neighbour("zoomDefault", "1250", "a zoom maximum typed as letters");
+  // Water: "-5.5" is 55; the minimum is pushed down to a maximum typed below it.
+  await section("Environment");
+  await expect("waterMinOpacity", "-5.5", "55", "55");
+  await expect("waterMaxOpacity", "40", "40", "40");
+  await neighbour("waterMinOpacity", "40", "a water maximum typed below the minimum");
+  // Fog: the box keeps "-5.5" while typing (the value, left, is pulled to 0); End below Start moves Start.
+  await expect("terrainFogLinearStart", "-5.5", "-5.5", "0");
+  await expect("terrainFogLinearStart", "9000", "9000", "9000");
+  await expect("terrainFogLinearEnd", "100", "100", "100");
+  await neighbour("terrainFogLinearStart", "100", "a fog End typed below Start");
+  await expect("fogStart", "50.25", "50.25", "50.25");
+  await expect("fogEnd", "10", "10", "10");
+  await neighbour("fogStart", "10", "a fog End Z typed below Start Z");
+  // The typed values are the map's: saved, and the file holds them.
+  await k.save();
+  const info = k.read("war3map.w3i.json");
+  if (info.cameraZoom?.max !== 1250 || info.cameraZoom?.default !== 1250) fail(`the saved camera zoom is ${lit(info.cameraZoom)}`);
+  if (info.terrainFog && (info.terrainFog.linearStart !== 100 || info.terrainFog.linearEnd !== 100)) fail(`the saved terrain fog is ${lit(info.terrainFog)}`);
+  if (await page.evaluate(`w3.editors.isDirty(${lit(w3i)})`)) fail("Map Properties is unsaved after the save");
+  } finally {
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
 /** Ctrl+S with the cursor still in a field of an editor that takes a field's text when the field is left (its `change`
  *  event): the save has the typed text and leaves the tab saved. A key doesn't leave the field, so the save used to go
  *  without the text, and the tab stayed saved too until the field was left. The Object Editor (a value cell), Map
@@ -3321,6 +3396,6 @@ async function packNoGameTables(page, found) {
 
 export { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePageTextEditor, dataSafety,
   derivedAfterDeletes, derivedSaveQueue, derivedSaveTaken, editDuringSave, fileCommandsOffMain, inOrderOffMain,
-  mapInfoColorTools, mapInfoUndoKept, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
+  mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
   startGoldPalette, stringsBeforeListing, tabsBeforeListing, typedFieldSave };

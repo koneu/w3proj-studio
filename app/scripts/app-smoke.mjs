@@ -67,7 +67,7 @@ import { artModeReload, groundTextureReload, importArtReload, importedBlightWate
   importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder } from "./smoke/imports.mjs";
 import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePageTextEditor, dataSafety,
   derivedAfterDeletes, derivedSaveQueue, derivedSaveTaken, editDuringSave, fileCommandsOffMain, inOrderOffMain,
-  mapInfoColorTools, mapInfoUndoKept, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
+  mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
   startGoldPalette, stringsBeforeListing, tabsBeforeListing, typedFieldSave } from "./smoke/map.mjs";
 import { mcpEditSwitch, mcpGuides, mcpLimits, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
@@ -1019,6 +1019,7 @@ async function run() {
         luaNames,
         mapInfoColorTools,
         mapInfoUndoKept,
+        mapNumberTyping,
         mapPropertiesPriorities,
         mapShapeTools,
         mapSizeUi,
@@ -1489,6 +1490,7 @@ const CHECKS = [
   [popcornFx, "PopcornFX effects"],
   [hdWeather, "HD weather"],
   [mapSizeUi, "map size by the UI"],
+  [mapNumberTyping, "map number typing"],
   [keptScriptStarts, "kept script starts"],
   [packNoGameTables, "pack without the game's tables"],
   [objectEditorWtsTwoTabs, "Object Editor wts in two tabs"],
