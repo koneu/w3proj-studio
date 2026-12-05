@@ -32,6 +32,7 @@
 // - one 3×3 tent pass softens it, inside the drawn area (the black bands keep a sharp edge);
 // - values are cut to whole numbers, not rounded.
 
+import { cliffTileType } from "../../lib/terrain/cliffs";
 import { DEEP_WATER } from "../../lib/terrain/pathing";
 import type { Terrain } from "../../lib/terrain/w3e";
 
@@ -206,7 +207,9 @@ export function minimapFrame(t: Pick<Terrain, "width" | "height" | "offsetX" | "
 }
 
 /** The flat colour every tile point gives the tile to its north-east (RGB per point, rows from the south): its ground
- *  texture's, or next to a cliff (the layers of the points around it differ) its cliff type's, where it has one. A
+ *  texture's, or next to a cliff (the layers of the points around it differ) the cliff type's of that tile, as
+ *  cliffTileType takes it (the first where no corner near names one; we-compare cliff-type-save-minimap, branch
+ *  fix-cliff-type-rules: ct-g.w3x 13 blocks off with the point's own type, 1 with this), where it has a colour. A
  *  blighted point not coloured by a cliff takes `blight` when given (Export Minimap's Include Blight). `drawn`: the
  *  tile each ground slot is drawn with (MinimapInput.drawnTiles), by default the terrain's list. */
 export function groundColors(t: Pick<Terrain, "width" | "height" | "corners" | "groundTiles" | "cliffTiles">,
@@ -220,7 +223,7 @@ export function groundColors(t: Pick<Terrain, "width" | "height" | "corners" | "
       const c = corners[y * width + x];
       let nearCliff = false;
       for (let j = -1; j <= 1 && !nearCliff; j++) for (let i = -1; i <= 1; i++) if (layer(x + i, y + j) !== c.layer) { nearCliff = true; break; }
-      const cliff = nearCliff ? t.cliffTiles?.[c.cliffTexture] : undefined;
+      const cliff = nearCliff && t.cliffTiles ? t.cliffTiles[cliffTileType(t, x, y, t.cliffTiles.length)] : undefined;
       const color = cliff !== undefined ? cliffColor?.(cliff) : null;
       out.set(color ?? (blight && c.blight ? blight : tileColor(drawn[c.texture])), (y * width + x) * 3);
     }

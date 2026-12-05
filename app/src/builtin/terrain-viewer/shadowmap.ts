@@ -14,7 +14,7 @@ import type { SpecialDoodad } from "./pathmap";
 import { SPECIAL_FACING, specialBase, specialFootprints, specialTiles, type Footprint, type TileRect } from "./specials";
 import type { W3Api } from "../../extensions/api";
 import type { Terrain } from "../../lib/terrain/w3e";
-import { cliffSlot, rampSides } from "../../lib/terrain/cliffs";
+import { cliffSlot, cliffTileType, rampSides } from "../../lib/terrain/cliffs";
 import { alphaMask, checkTriangles, f32, i16, indices, json, nullable, triangles, type Codec, type Facts } from "./derivedinputs";
 
 type Skins = Awaited<ReturnType<typeof loadSkins>>;
@@ -265,7 +265,8 @@ const MAX_CLIFF_VARIATIONS = 16;
 function clearCliffHeights(): void { cliffHeights.clear(); cliffDirs.clear(); rampMeshes.clear(); specialMeshes.clear(); }
 
 /** The cliff tiles' heights for the terrain's shadows: per tile, the model shadowCliffName names in its cliff type's
- *  folder (CliffTypes.slk `cliffModelDir`; the bottom-left corner's type and variation, a variation the name doesn't
+ *  folder (CliffTypes.slk `cliffModelDir`; the tile's type as cliffTileType takes it, as the renderer does (measured on ct-g.w3x,
+ *  shadowmap.test.ts, branch fix-cliff-type-rules), and the bottom-left corner's variation, a variation the name doesn't
  *  have counted round its variations: shadowCliffVariation; we-drive, branch we-shadow-4: variation 3 on BAAB and BBAA,
  *  which have two, reads variation 1, make-shadow-probes.mjs shadow-cliffvar: 0 cells off, 383 with variation 0); a
  *  ramp side's tiles from its ramp model (shadowRampName). Undefined when the cliff types can't be read; a tile whose
@@ -364,7 +365,7 @@ async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint
   for (const i of tiles) {
     if (byTile.has(i) || special.has(i)) continue;
     const tx = i % tw, ty = (i - tx) / tw, bl = t.corners[ty * t.width + tx];
-    const dir = (list[cliffSlot(bl.cliffTexture)] ?? list[0])?.cliff;
+    const dir = (list[cliffTileType(t, tx, ty, list.length)] ?? list[0])?.cliff;
     if (!dir) continue;
     const stem = `Doodads\\Terrain\\${dir}\\${dir}${shadowCliffName(t, tx, ty)}`;
     const n = await variations(stem);
