@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fogAmount, fogColorForBlend, fogOf, particleFog } from "./fog";
+import { fogAmount, fogColorForBlend, fogOf, particleFog, viewFog } from "./fog";
 
 const fog = { style: 0, start: 3000, end: 5000, density: 0.5, color: [255, 128, 0, 255] };
 
@@ -137,4 +137,21 @@ test("fog styles 3 to 5 are not exponential 2: height by height, new exponential
   assert.ok(Math.abs(fogAmount({ ...e1, style: 5 }, 600) - (1 - Math.exp(-0.25))) < 1e-9);
   assert.equal(fogAmount({ ...e1, style: 5 }, 5000), 1);
   assert.notEqual(fogAmount(e1, 1100), fogAmount({ ...e1, style: 2 }, 1100));
+});
+
+test("the terrain view draws the fog as the World Editor's view does: no New Exponential, Classic without Height or Max Opacity", () => {
+  // we-drive 2026-12-05 (make-picture-checks fog maps, 1650 away): styles 4 and 5 drew the fogless picture in SD and HD;
+  // in SD Height drew the Linear map's amounts (0.32, 0.25, 0.18 from the top) and Max Opacity 0.5 changed nothing.
+  const block = { heightStart: 100, heightEnd: -100, maxOpacity: 0.5, drawOverSky: 0 };
+  const map = (style: number) => fogOf({ flags: 0x2000, fog: { ...fog, style, start: 500, end: 3000, density: 0.0005 }, terrainFog: block })!;
+  for (const style of [4, 5]) for (const classic of [true, false]) assert.equal(viewFog(map(style), classic), null, `style ${style}, ${classic ? "SD" : "HD"}`);
+  const linear = viewFog(map(0), true)!;
+  close(fogAmount(linear, 1650), 1150 / 2500, "Classic: no cap");
+  const height = viewFog(map(3), true)!;
+  assert.equal(height.style, 0, "Classic: Height is Linear");
+  close(fogAmount(height, 1650, 0), fogAmount(linear, 1650), "whatever the height range");
+  close(fogAmount(viewFog(map(1), true)!, 1650), fogAmount({ ...map(1), maxOpacity: 1 }, 1650), "Exponential: no cap either");
+  // Reforged keeps the map's fog as it is; no fog stays none.
+  assert.deepEqual(viewFog(map(3), false), map(3));
+  assert.equal(viewFog(null, true), null);
 });

@@ -38,6 +38,19 @@ export function fogOf(info: { flags?: number; fog?: { style: number; start: numb
   return out;
 }
 
+/** What the terrain view draws of a map's fog (fogOf), as the World Editor's view does in its graphics mode (`classic`:
+ *  SD). Measured with we-drive on 2026-12-05 (make-picture-checks.mjs fog maps, the game's camera at 1650, fog from 500
+ *  to 3000, density 0.0005 and 0.002): the New Exponential styles (4, 5) draw no fog at all in Classic or Reforged (the
+ *  picture is the fogless one's, every band within 0.005 of it); in Classic, Height (3) is drawn as Linear whatever the
+ *  height range (Height Start / End 300 / 0 and 100 / -100 over ground at 0 gave the Linear map's amounts, 0.32, 0.25,
+ *  0.18 from the top) and Max Opacity 0.5 changes nothing (Linear, Exponential and Height as with 1). */
+export function viewFog(fog: Fog | null | undefined, classic: boolean): Fog | null {
+  if (!fog || fog.style >= 4) return null;
+  if (!classic) return fog;
+  const { maxOpacity: _cap, heightStart: _hs, heightEnd: _he, ...rest } = fog;
+  return { ...rest, style: fog.style === 3 ? 0 : fog.style };
+}
+
 /** A fog for something drawn in a blend mode that isn't plain alpha (a particle's filter mode: 0 blend, 1 additive,
  *  2 modulate, 3 modulate 2x, 4 alpha key) or null for a thing the table says is not fogged: it fades toward the
  *  colour that changes nothing (fogColorForBlend), as a model's layers do. */

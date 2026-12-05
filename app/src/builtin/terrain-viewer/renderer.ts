@@ -4,7 +4,7 @@
 
 import { crispPixels, widenPixels } from "./crispline";
 import type { DecodedImage } from "../../lib/image/index";
-import { setFog, type Fog } from "../../lib/model/fog";
+import { setFog, viewFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
@@ -1802,8 +1802,9 @@ export class TerrainRenderer {
     gl.viewport(0, 0, w, h);
     // Past the end of the fog there's nothing to see, so the background is the fog too. The fog counts from
     // the eye as in the game, also from further out than the game's camera: zoomed out, a near fog covers
-    // everything, as it does there (the view's Fog box turns it off).
-    const fog = this.showFog && this.fog ? this.fog : null;
+    // everything, as it does there (the view's Fog box turns it off). What the World Editor's view draws of it in the
+    // graphics mode (viewFog).
+    const fog = this.showFog ? viewFog(this.fog, this.tone === 1) : null;
     // With the terrain as a wireframe or hidden, the World Editor shows black behind it, and past the map's edge too
     // (we-drive, map 03 and HillsbradCreek, 2026-11-12: 0, 0, 0 there; Studio's was 28, 31, 36).
     const textured = this.groundLook === "textured";
