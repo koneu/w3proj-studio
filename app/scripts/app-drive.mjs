@@ -18,6 +18,7 @@
 //                       its grid: --command w3.terrain.cycleGrid changes it). A key the app doesn't declare, or a value
 //                       that doesn't fit, stops the run
 //   --strict            exit 1 if the page reported a problem
+//   --mcp-images DIR    the pictures an --mcp answer holds (terrain_screenshot) are written to DIR/<n>-<tool>.png
 //
 // Steps:
 //   --fixture-triggers  the made-up TriggerData (tests/fixtures/TriggerData.txt) instead of the game's: for projects
@@ -101,6 +102,7 @@ export function parseArgs(argv) {
     };
     if (a === "--no-build") opts.build = false;
     else if (a === "--strict") opts.strict = true;
+    else if (a === "--mcp-images") opts.mcpImages = resolve(value());
     else if (a === "--fixture-triggers") opts.fixtureTriggers = true;
     else if (a === "--allow-stale") continue; // read by tests/binfresh.mjs
     else if (a === "--app") process.env.W3_APP_BIN = resolve(value());
@@ -213,6 +215,7 @@ async function main() {
 
   const { page, stop } = await startApp({ id, work: opts.work, game, fixtureTriggers: opts.fixtureTriggers, settings: opts.settings });
   const out = (o) => console.log(JSON.stringify(o));
+  let pictures = 1;
   let failed = false;
   try {
     // The extensions activate on demand; commands and tools need them.
@@ -363,7 +366,15 @@ async function main() {
           const eq = arg.indexOf("=");
           const name = eq < 0 ? arg : arg.slice(0, eq);
           const args = eq < 0 ? {} : JSON.parse(arg.slice(eq + 1));
-          out({ step, tool: name, text: await mcpCall(page, name, args) });
+          // --mcp-images DIR: the pictures of the answer (terrain_screenshot) as DIR/<n>-<tool>.png
+          const saved = [];
+          const text = await mcpCall(page, name, args, opts.mcpImages ? (data, type) => {
+            mkdirSync(opts.mcpImages, { recursive: true });
+            const file = join(opts.mcpImages, `${pictures++}-${name}.${/jpe?g/.test(type ?? "") ? "jpg" : "png"}`);
+            writeFileSync(file, Buffer.from(data, "base64"));
+            saved.push(file);
+          } : undefined);
+          out({ step, tool: name, text, ...(saved.length ? { images: saved } : {}) });
         } else if (step === "--command") {
           // Not awaited to the end: a command can wait for its toast's buttons.
           const r = await page.evaluate(`Promise.race([w3.commands.execute(${lit(arg)}).then(() => null, (e) => String(e)), new Promise((r) => setTimeout(() => r("still running after 10 s (waiting for an answer?)"), 10000))])`);
