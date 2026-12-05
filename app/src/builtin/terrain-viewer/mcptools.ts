@@ -378,7 +378,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   const stopForgetting = forgetWithGameFiles(() => { cliffKindsRead = null; });
   const cliffKinds = () => {
     if (cliffKindsRead) return cliffKindsRead;
-    const read = w3.game.readText("TerrainArt\\CliffTypes.slk").then((slk) => parseSlk(slk).filter((r) => r.cliffID).map((r) => ({ cliffID: r.cliffID, groundTile: r.groundTile, cliffModelDir: r.cliffModelDir ?? "", texFile: r.texFile ?? "" })));
+    const read = w3.game.readText("TerrainArt\\CliffTypes.slk").then((slk) => parseSlk(slk).filter((r) => r.cliffID).map((r) => ({ cliffID: r.cliffID, groundTile: r.groundTile, upperTile: r.upperTile, cliffModelDir: r.cliffModelDir ?? "", texFile: r.texFile ?? "" })));
     cliffKindsRead = read;
     read.catch(() => { if (cliffKindsRead === read) cliffKindsRead = null; });
     return read;
@@ -573,7 +573,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       // A dry run only reads; the change itself is refused on a lost view, read-only and with subterrains closed.
       const doc = await terrainDoc("read");
       // The game's cliff types: which ground tile each belongs to (the art fields aren't needed here).
-      const types = new Map<string, CliffType>((await cliffKinds()).map((k) => [k.cliffID, { cliffID: k.cliffID, groundTile: k.groundTile, cliffModelDir: "", rampModelDir: "", texDir: "", texFile: "" }]));
+      const types = new Map<string, CliffType>((await cliffKinds()).map((k) => [k.cliffID, { cliffID: k.cliffID, groundTile: k.groundTile, upperTile: k.upperTile, cliffModelDir: "", rampModelDir: "", texDir: "", texFile: "" }]));
       const own = new Map((await doc.tilesets().catch(() => [])).map((s) => [s.id, s.tiles] as const));
       const opts = { tiles: tiles !== false, cliffs: cliffs !== false, replace: new Map(Object.entries((replace ?? {}) as Record<string, string>)) };
       const plan = (t: Terrain) => cleanUpTiles(t, types, opts, own.get(t.tileset));

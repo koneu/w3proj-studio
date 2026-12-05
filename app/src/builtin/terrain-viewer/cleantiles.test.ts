@@ -84,3 +84,17 @@ test("nothing to do changes nothing", () => {
   assert.deepEqual([r.removedTiles, r.removedCliffTypes, r.replaced], [[], [], []]);
   assert.deepEqual([t.groundTiles, t.cliffTiles], [["Lgrs"], ["CLgr"]]);
 });
+
+test("clean-up keeps a cliff type and its ground tile that only the bottom-left rule draws with (Hammerfall: corners on 15)", () => {
+  // The mesa's top corner names CLgr, the rest hold 15: cliffTileType draws all four tiles CLgr, the bottom-left rule
+  // three of them CLdi (entry 0), whose ground tile Ldrt no corner shows.
+  const run = (allNamed: boolean) => {
+    const t = flat();
+    corner(t, 4, 4).layer = 3;
+    for (const [x, y] of allNamed ? [[3, 3], [4, 3], [3, 4], [4, 4]] : [[4, 4]]) corner(t, x, y).cliffTexture = 1;
+    cleanUpTiles(t, TYPES, { tiles: true, cliffs: true, replace: NONE }, undefined);
+    return [t.groundTiles, t.cliffTiles];
+  };
+  assert.deepEqual(run(false), [["Ldrt", "Lgrs"], ["CLdi", "CLgr"]]);
+  assert.deepEqual(run(true), [["Lgrs"], ["CLgr"]], "the control: every bottom-left corner names CLgr");
+});

@@ -150,7 +150,7 @@ function cornersIn(t: Terrain, area: Area, shape: Shape) {
 
 /** A cliff type of the game (CliffTypes.slk) and the ground tile it belongs to; with its model folder and texture,
  *  the tileset's default cliff type can be told (tilesetDefaultCliff, set_water's). */
-export interface CliffKind { cliffID: string; groundTile: string; cliffModelDir?: string; texFile?: string }
+export interface CliffKind { cliffID: string; groundTile: string; upperTile?: string; cliffModelDir?: string; texFile?: string }
 
 /** Remembers which corners shared terrain code changed. */
 class Touched {
