@@ -83,26 +83,51 @@ function branchName(block: string, group: number): string {
 /** Whether a gg_trg_ global of `name` is run from anywhere in the map script: GUI parameters or script text.
  *  Only what the script has counts: lines and triggers that are disabled, comments (items, Comment lines)
  *  aren't in it, so naming the trigger there runs nothing. */
-function runsFromElsewhere(file: TriggerFile, scripts: string[], t: TriggerItem, language: "jass" | "lua"): boolean {
-  const global = `gg_trg_${ident(t.name)}`;
-  const word = new RegExp(`(?<![A-Za-z0-9_])${global}(?![A-Za-z0-9_])`);
-  if (scripts.some((s) => word.test(s))) return true;
-  let found = false;
-  const visit = (p: Param) => {
-    if (found) return;
-    if ((p.type === 1 && p.value === global) || (p.type === 3 && word.test(withoutComments(p.value, language)))) { found = true; return; }
-    p.call?.params.forEach(visit);
-    if (p.index) visit(p.index);
-  };
-  const walk = (e: Eca) => {
-    if (!e.enabled || e.name === "CommentString") return;
-    e.params.forEach(visit);
-    e.children.forEach(walk);
-  };
+interface TriggerNameUses {
+  /** The gg_trg_ names the scripts' texts use. */
+  inScripts: Set<string>;
+  /** The gg_trg_ names the parameters of enabled GUI triggers use, by the triggers using them. */
+  byTrigger: Map<string, Set<TriggerItem>>;
+}
+
+/** Who names which trigger, found in one pass over the tree and the scripts: asked of each trigger separately
+ *  the pass was the whole tree again (a big map's 2600 triggers held the page for 42 s). A name in a text is a
+ *  whole word: from a gg_trg_ not preceded by a word character to the end of the run of word characters. */
+function triggerNameUses(file: TriggerFile, scripts: string[], language: "jass" | "lua"): TriggerNameUses {
+  const WORD = /(?<![A-Za-z0-9_])gg_trg_[A-Za-z0-9_]*/g;
+  const inScripts = new Set<string>();
+  for (const s of scripts) for (const m of s.matchAll(WORD)) inScripts.add(m[0]);
+  const byTrigger = new Map<string, Set<TriggerItem>>();
   for (const it of file.items) {
-    if ("ecas" in it && it !== t && it.type !== 16 && !it.isComment && it.enabled) it.ecas.forEach(walk);
+    if (!("ecas" in it) || it.type === 16 || it.isComment || !it.enabled) continue;
+    const use = (name: string) => {
+      let users = byTrigger.get(name);
+      if (!users) byTrigger.set(name, (users = new Set()));
+      users.add(it);
+    };
+    const visit = (p: Param) => {
+      if (p.type === 1 && p.value.startsWith("gg_trg_")) use(p.value);
+      else if (p.type === 3) for (const m of withoutComments(p.value, language).matchAll(WORD)) use(m[0]);
+      p.call?.params.forEach(visit);
+      if (p.index) visit(p.index);
+    };
+    const walk = (e: Eca) => {
+      if (!e.enabled || e.name === "CommentString") return;
+      e.params.forEach(visit);
+      e.children.forEach(walk);
+    };
+    it.ecas.forEach(walk);
   }
-  return found;
+  return { inScripts, byTrigger };
+}
+
+function runsFromElsewhere(uses: TriggerNameUses, t: TriggerItem): boolean {
+  const global = `gg_trg_${ident(t.name)}`;
+  if (uses.inScripts.has(global)) return true;
+  const users = uses.byTrigger.get(global);
+  if (!users) return false;
+  for (const u of users) if (u !== t) return true;
+  return false;
 }
 
 /** Script text without its line comments (`//` in JASS, `--` in Lua): a call commented out runs nothing. A comment
@@ -147,6 +172,7 @@ export function validateTriggers(file: TriggerFile, data: TriggerData, opts: Val
   const language = opts.language ?? "jass";
   const given = opts.scripts === undefined ? [] : opts.scripts;
   const scripts = given && given.filter((s): s is string => s !== null).map((s) => withoutComments(s, language));
+  let uses: TriggerNameUses | null = null;
   for (const t of file.items) {
     if (!("ecas" in t) || t.type !== 8 || t.isCustom || t.isComment) continue;
     const severity = t.enabled ? "error" as const : "warning" as const;
@@ -240,7 +266,7 @@ export function validateTriggers(file: TriggerFile, data: TriggerData, opts: Val
     };
     walk(t.ecas, []);
     // A disabled event isn't in the script either; an initially off trigger isn't run at map initialization.
-    if (scripts && t.enabled && !(t.runOnInit && !t.initiallyOff) &&!t.ecas.some((e) => e.kind === EVENT && e.enabled) && doesSomething(t) && !runsFromElsewhere(file, scripts, t, language)) {
+    if (scripts && t.enabled && !(t.runOnInit && !t.initiallyOff) &&!t.ecas.some((e) => e.kind === EVENT && e.enabled) && doesSomething(t) && !runsFromElsewhere(uses ??= triggerNameUses(file, scripts, language), t)) {
       const off = t.ecas.some((e) => e.kind === EVENT);
       add({ kind: "noEvents", severity: "warning", message: `has no ${off ? "enabled " : ""}events, and no trigger or script runs it` });
     }

@@ -182,6 +182,23 @@ test("only what the map script has runs a trigger; a trigger that does nothing i
   assert.deepEqual(found([{ ...lonely, ecas: [eca(1, "IsAlive", [P.variable("Hero")])] }]).length, 1, "a condition alone is something");
 });
 
+test("a big tree is checked in a stretch the page can bear: who runs a trigger is looked up, not searched for each", () => {
+  // The Problems list runs this on the page's main thread after each save. WoWR (2600 triggers, most of them called
+  // from others) held the page for 42 s when every trigger without events went through all the others' parameters.
+  const N = 5000;
+  const items: TriggerItem[] = [];
+  for (let i = 0; i < N; i++) {
+    // Trigger i + 1 is run by trigger i's Custom Script line; nothing runs T0 (the control: it is found).
+    const calls = i + 1 < N ? `call TriggerExecute(gg_trg_T${i + 1}) // ${"x".repeat(60)}` : "// nothing";
+    items.push(trigger(`T${i}`, [eca(2, "KillUnit", [P.variable("Hero")]), eca(2, "CustomScriptCode", [P.value(calls)])], { id: i + 1 }));
+  }
+  const start = performance.now();
+  const lonely = validateTriggers(fileOf(items), DATA, { scripts: ["// header"] }).filter((i) => i.kind === "noEvents").map((i) => i.trigger.name);
+  const took = performance.now() - start;
+  assert.deepEqual(lonely, ["T0"], "only the one nothing runs");
+  assert.ok(took < 1000, `${N} triggers took ${Math.round(took)} ms`);
+});
+
 test("the script texts that run triggers: the header and enabled custom text triggers", () => {
   const items = [
     trigger("Gui", [], { id: 1 }),
