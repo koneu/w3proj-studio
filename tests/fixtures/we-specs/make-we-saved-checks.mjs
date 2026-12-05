@@ -9,6 +9,8 @@
 //                       a footman, war3map.doo version 8 and war3mapUnits.doo version 8 / subversion 11, both without
 //                       skin ids (the editor tells their layout by editorVersion)
 //   prereforged-v7.w3x  the same with war3map.doo version 7 (no item tables, item sets or skin ids)
+//   nowts-trigstr.w3x   flat.w3x without war3map.wts, its map name, author, description, suggested players, loading
+//                       screen and prologue texts TRIGSTR_003 to _012, none with a string
 //   doo-v8-snap.w3x     flat.w3x with war3map.doo version 8 with skin ids holding one LTbr at 256,256, scale 1, angle 0
 //                       (app-smoke resizeDooV13's doodad, which Studio's Map Size moved to 288,288)
 //   jass-helper.w3x     smoketest_maps "Firebrand Exarchate Race" (a plain JASS map: its one vJass trigger, Damage Engine,
@@ -87,7 +89,20 @@ const preReforgedObjects = (project) => {
     // Subversion 11 (item tables, hero attributes): the start location again with all its fields.
     doc.units = [unit("sloc", start.position[0], start.position[1], { targetAcquisition: 0, level: 0, editorId: 0 }), unit("hfoo", 0, 0, { editorId: 1 })];
   });
-  edit(project, "war3map.w3i.json", (w3i) => { w3i.editorVersion = 6059; });
+  // war3map.w3i as World Editor 1.31 wrote it: version 25 (no game version, script type, modes, fog, water, zooms or
+  // HUD skins; the layout MatrixPCDefense_v4.3 has), editorVersion 6059. With flat.w3x's version 39 under 6059 the
+  // editor's open grew past its 20 GB memory cap (2026-12-05).
+  edit(project, "war3map.w3i.json", (w3i) => {
+    w3i.version = 25;
+    w3i.editorVersion = 6059;
+    for (const k of ["cameraZoom", "gameDataVersion", "gameVersion", "playerHudSkins", "scriptType", "supportedModes", "terrainFog", "water"]) delete w3i[k];
+    for (const p of w3i.players) for (const k of ["enemyHigh", "enemyLow", "hudSkin"]) delete p[k];
+  });
+  // Files only Reforged's editor writes.
+  for (const f of ["war3map.w3l.json", "war3map.w3grp"]) rmSync(join(project, "map", f), { force: true });
+  // A pre-Reforged editor wrote war3map.w3e version 11 (flat.w3x's is 12).
+  const w3e = join(project, "map", "war3map.w3e.txt");
+  writeFileSync(w3e, readFileSync(w3e, "utf8").replace(/^W3E version 12\n/, "W3E version 11\n"));
 };
 
 const final = join(repo, "target", "we-saved-checks");
@@ -122,6 +137,19 @@ edit(v7, "war3map.doo.json", oldLayout("doodads", 7));
 edit(v7, "war3mapUnits.doo.json", oldLayout("units", 8, 11));
 pack(v7, "prereforged-v7.w3x");
 
+// nowts-trigstr.w3x: no war3map.wts, and the w3i's map name, author, description, suggested players, loading screen and
+// prologue texts all TRIGSTR_ references that have no string (the player's and force's names already are).
+const nowts = copy("nowts");
+rmSync(join(nowts, "map", "war3map.wts"));
+edit(nowts, "war3map.w3i.json", (w3i) => {
+  let n = 3;
+  const ref = () => `TRIGSTR_${String(n++).padStart(3, "0")}`;
+  for (const k of ["name", "author", "description", "suggestedPlayers"]) w3i[k] = ref();
+  for (const k of ["text", "title", "subtitle"]) w3i.loadingScreen[k] = ref();
+  for (const k of ["text", "title", "subtitle"]) w3i.prologue[k] = ref();
+});
+pack(nowts, "nowts-trigstr.w3x", "--keep-unused-strings");
+
 const snap = copy("snap");
 edit(snap, "war3map.doo.json", (doc) => {
   Object.assign(doc, { version: 8, skinIds: true, doodads: [{ id: "LTbr", variation: 0, position: [256, 256, 0], angle: 0, scale: [1, 1, 1], skinId: "LTbr", flags: 2, life: 100, itemTable: -1, itemSets: [], editorId: 7 }] });
@@ -137,7 +165,7 @@ if (existsSync(firebrand)) {
   rmSync(jh, { recursive: true, force: true });
 } else console.warn(`no ${firebrand}: jass-helper.w3x not made`);
 
-for (const dir of ["flat", "attrs", "hash", "prereforged-v8", "prereforged-v7", "snap"]) rmSync(join(out, dir), { recursive: true, force: true });
+for (const dir of ["flat", "attrs", "hash", "prereforged-v8", "prereforged-v7", "nowts", "snap"]) rmSync(join(out, dir), { recursive: true, force: true });
 rmSync(final, { recursive: true, force: true });
 renameSync(out, final);
 console.log(`made ${final}`);
