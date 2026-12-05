@@ -1,0 +1,23 @@
+[
+  {
+    "name": "studio-water-basin",
+    "description": "Water without a cliff from the Water tools (branch feat-water-tools): a Lordaeron Summer map made in Studio (new_map 64x64), a pit lowered by the height tools (sculpt_terrain lower, no cliff level moved) filled by fill_basin (the painter's Fill: surface 100 over the pit's floor, so its middle is too deep to walk), and a second pit beside it given water by set_water spread (the painter's Spread: the first lake's level, only where the ground is below it). The World Editor opens Studio's pack and saves it with no edit; Studio packs it again unchanged: the editor keeps the corners' water flags, water levels (the dry shore corners' level words too), ground and cliff levels, and its pathing map is Studio's. Pictures of the same map (we-drive --compare-ready against app-drive --compare-ready game, SD, look 0,-256,2400) are in docs/testing/terrain-and-water.md. Export Minimap (terrain, water, playable) against Studio's: the water by each tile's south-west point, as the ground (minimap.ts pointColour; Studio's bilinear depth had the lakes a tile smaller, 111 blocks off)",
+    "input": {
+      "new": { "name": "WaterBasin", "width": 64, "height": 64, "tileset": "L" },
+      "steps": [
+        { "mcp": "sculpt_terrain", "args": { "mode": "lower", "amount": 160, "shape": "ellipse", "left": -1536, "bottom": -1024, "right": -256, "top": 512 } },
+        { "mcp": "fill_basin", "args": { "at": [-896, -256], "depth": 100 } },
+        { "mcp": "sculpt_terrain", "args": { "mode": "lower", "amount": 120, "shape": "ellipse", "left": 256, "bottom": -1024, "right": 1536, "top": 512 } },
+        { "mcp": "set_water", "args": { "mode": "spread", "shape": "box", "left": 128, "bottom": -1152, "right": 1664, "top": 640 } }
+      ]
+    },
+    "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--sleep", "500"]] },
+    "studio": { "settings": { "game.graphicsMode": "sd" }, "steps": [] },
+    "compare": [
+      { "file": "war3map.w3e", "as": "w3e" },
+      { "file": "war3map.wpm", "as": "wpm" }
+    ],
+    "exports": [{ "name": "lakes", "boxes": "terrain,water,playable", "tolerance": 12, "block": 4 }],
+    "limit": 30
+  }
+]

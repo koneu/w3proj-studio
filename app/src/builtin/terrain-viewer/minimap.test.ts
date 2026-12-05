@@ -56,8 +56,10 @@ test("war3mapMap.blp's picture: a change detector for the whole render (the real
   // again when the ground got the World Editor's colours, cliffs and grain (2026-11-11), and when the water did
   // (2026-11-12: its minimap colour at mmAlpha, twice where deep), and when the drawn area, the sampling, one softening
   // pass, bigger dots and cut values came from the editor's exports of seven maps (2026-11-13). Taken again when the
-  // dots became tiles and the edges the editor's own smoothing (2026-11-17, branch we-minimap-2: intended).
-  assert.equal(digest(renderMinimap(base())), "21f816b2fd4c1424");
+  // dots became tiles and the edges the editor's own smoothing (2026-11-17, branch we-minimap-2: intended), and when
+  // the water went by each tile's south-west point as the ground does (2026-12-05, branch feat-water-tools: intended,
+  // we-compare studio-water-basin).
+  assert.equal(digest(renderMinimap(base())), "6ff3ecb279c8c62b");
 });
 
 test("groundColors: a tile point colours its tile, a point next to a cliff its tile's cliff type (cliffTileType), a type without a colour its ground", () => {

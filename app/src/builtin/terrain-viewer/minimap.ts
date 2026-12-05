@@ -253,7 +253,6 @@ export function renderMinimap(input: MinimapInput): Uint8ClampedArray {
   const [left, top, boxW, boxH] = frame.box;
   const scale = Math.max(...frame.scale); // pixels per tile
   const clampX = (x: number) => Math.min(t.width - 1, Math.max(0, x)), clampY = (y: number) => Math.min(t.height - 1, Math.max(0, y));
-  const C = (x: number, y: number) => t.corners[clampY(y) * t.width + clampX(x)];
   const waterAlpha = Math.min(1, Math.max(0, input.waterAlpha ?? WATER_ALPHA));
   const img = new Float32Array(N * N * 3);
   /** Where the ground is drawn (the grain goes there, not on the black around it or on dots and squares). */
@@ -372,15 +371,32 @@ export function renderMinimap(input: MinimapInput): Uint8ClampedArray {
     return out;
   };
 
+  // Water, as the World Editor's Export Minimap draws it: by each tile's south-west point, as the ground colour: the
+  // water colour over it where that corner is flagged and its surface above its ground, twice where deeper than one
+  // can walk; the pixels at a tile's edges mix it with the tiles beside as they mix the ground. we-compare
+  // studio-water-basin (branch feat-water-tools, 2026-12-05): the editor's lakes of cliff-less water came out a tile
+  // wider than Studio's bilinear depth (a dry corner counted -64) had them, 599 of 65,536 pixels off; this rule 40
+  // before the edge mixing.
+  const pointColour = new Float32Array(t.width * t.height * 3);
+  let hasWaterPoint = false;
+  for (let i = 0; i < t.width * t.height; i++) {
+    const c = t.corners[i], d = c.water - c.height;
+    const layers = showWater && c.hasWater ? (d > DEEP_WATER ? 2 : d > 0 ? 1 : 0) : 0;
+    if (layers) hasWaterPoint = true;
+    for (let k = 0; k < 3; k++) {
+      let v = ground ? ground[i * 3 + k] * P.groundBrightness : 0;
+      for (let n = 0; n < layers; n++) v = v * (1 - waterAlpha) + waterColor[k] * waterAlpha;
+      pointColour[i * 3 + k] = v;
+    }
+  }
+
   for (let py = 0; py < N; py++) {
     for (let px = 0; px < N; px++) {
       // Tiles from the playable area's bottom-left.
       if (!drawn(px, py)) continue;
       const [fx, fy] = sample(px, py);
       const gx = fx + ml, gy = fy + mb;
-      const x0 = Math.floor(gx), y0 = Math.floor(gy), u = gx - x0, v = gy - y0;
-      const q = [C(x0, y0), C(x0 + 1, y0), C(x0, y0 + 1), C(x0 + 1, y0 + 1)];
-      const w = [(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v];
+      const x0 = Math.floor(gx), y0 = Math.floor(gy);
       const col = [0, 0, 0];
       // The tile's south-west point colours the whole tile; smoothed, the tiles across the edges it is on count too.
       tileCount = 0;
@@ -393,18 +409,13 @@ export function renderMinimap(input: MinimapInput): Uint8ClampedArray {
       } else {
         tileList[0] = clampY(y0) * t.width + clampX(x0); tileWeights[0] = 1; tileCount = 1;
       }
-      if (ground) {
+      // The ground and the water as each tile's point has them, mixed as the ground's tiles are (pointColour).
+      if (ground || hasWaterPoint) {
         for (let n = 0; n < tileCount; n++) tileOffsets[n] = tileList[n] * 3;
-        mixed(colour, ground, tileOffsets, tileWeights, tileCount);
-        for (let k = 0; k < 3; k++) col[k] = colour[k] * P.groundBrightness;
+        mixed(colour, pointColour, tileOffsets, tileWeights, tileCount);
+        for (let k = 0; k < 3; k++) col[k] = colour[k];
       }
       grain[py * N + px] = 1;
-      let depth = 0;
-      q.forEach((c, i) => { depth += (c.hasWater ? c.water - c.height : -64) * w[i]; });
-      // The water colour over the ground, twice over water too deep to walk.
-      for (let layer = 0; showWater && layer < (depth > DEEP_WATER ? 2 : depth > 0 ? 1 : 0); layer++) {
-        for (let k = 0; k < 3; k++) col[k] = col[k] * (1 - waterAlpha) + waterColor[k] * waterAlpha;
-      }
       if (overlay) {
         const cx = Math.floor(gx * 4), cy = Math.floor(gy * 4);
         if (cx >= 0 && cy >= 0 && cx < overlay.width && cy < overlay.height) {

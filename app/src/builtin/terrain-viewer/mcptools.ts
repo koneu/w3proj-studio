@@ -47,12 +47,13 @@ import { OUTSIDE_PLAYABLE } from "./selectionkeys";
 import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
 import { removeFilterOf, removeIds, reservedWarning, reservedWarnings, selectRemovals, splitWater, thinSpots, thinningOf, twinKeep } from "./aiedits";
-import { checkWaterArgs, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape, pointsOf } from "./aitools";
+import { checkWaterArgs, fillBasinAt, shiftWaterAt, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape, pointsOf } from "./aitools";
 import type { McpToolHandler } from "../../extensions/api";
 import { isTerrainText, w3eFromText, w3eToText } from "../../lib/terrain/w3etext";
 import { NO_WALK, NO_BUILD } from "../../lib/terrain/pathing";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { onBoundary, drawnGroundTiles, savedTerrain, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
+import { FILL_LIMIT } from "../../lib/terrain/watertools";
 import { readTerrainBytes, TERRAIN_PATHS } from "../../lib/terrain/w3etext";
 import { loadOpenState, notOpenText, OPEN as OPEN_CORNER } from "../../lib/terrain/openset";
 import { pictureTarget } from "./picturetarget";
@@ -924,7 +925,24 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const place = area ?? { points: points!, width };
       const kinds = await cliffKinds();
       const where = area ? area.name ?? "an area" : "a line";
-      return editGround(`${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}`, withTwin(args.mirror, place, (t, where_) => setWater(t, where_, args.shape === "box" ? "box" : "ellipse", mode, kinds)), true);
+      const surface = typeof args.surface === "number" ? args.surface : undefined;
+      // Spread changes no cliff level: no cliff models to plan again.
+      return editGround(`${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}`, withTwin(args.mirror, place, (t, where_) => setWater(t, where_, args.shape === "box" ? "box" : "ellipse", mode, kinds, surface)), mode !== "spread");
+    }),
+    w3.mcp.registerTool("fill_basin", async (args) => {
+      const [x, y] = await readPlace(args.at, "at");
+      if (args.surface !== undefined && !(typeof args.surface === "number" && Number.isFinite(args.surface))) throw new Error("surface must be a number: the water's world height.");
+      const depth = givenNumber("depth", args.depth, { min: 0, max: 2000, above: true, fallback: 64 });
+      const limit = givenNumber("limit", args.limit, { min: 1, max: 1_000_000, whole: true, fallback: FILL_LIMIT });
+      const opts = { surface: args.surface as number | undefined, depth, limit };
+      return editGround("Fill a basin with water", withTwin(args.mirror, [x, y] as const, (t, [px, py]) => fillBasinAt(t, px, py, opts)));
+    }),
+    w3.mcp.registerTool("water_level", async (args) => {
+      const [x, y] = await readPlace(args.at, "at");
+      if (typeof args.by !== "number" || !Number.isFinite(args.by) || args.by === 0) throw new Error("by must be a number of world units other than 0: up (positive) or down.");
+      const by = args.by;
+      const limit = givenNumber("limit", args.limit, { min: 1, max: 1_000_000, whole: true, fallback: FILL_LIMIT });
+      return editGround(`${by > 0 ? "Raise" : "Lower"} the water level`, withTwin(args.mirror, [x, y] as const, (t, [px, py]) => shiftWaterAt(t, px, py, by, limit)));
     }),
     w3.mcp.registerTool("rebuild_map", async (args) => {
       // The parts `w3proj rebuild` has, made by the same code: pathing and the minimap as an edit's rebuild writes them,

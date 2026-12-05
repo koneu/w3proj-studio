@@ -779,3 +779,34 @@ test("a free shape is a polygon's inside or a band along a line", () => {
   assert.throws(() => freeShapeOf([[0, 0], [1, 1]], 0), /width must be above 0/);
   assert.throws(() => freeShapeOf([[0, "a"]], 5), /points must be a list of \[x, y\]/);
 });
+
+test("fill_basin, water_level and set_water spread make a lake in a lowered pit with no cliff", () => {
+  const t = field();
+  // A pit lowered by the height tools (sculpt_terrain lower): no cliff level moves.
+  sculptCorners(t, { left: 512, bottom: 512, right: 1536, top: 1536 }, "ellipse", "lower", 120);
+  const layers = t.corners.map((c) => c.layer), heights = t.corners.map((c) => c.rawHeight);
+  const changed = aitools.fillBasinAt(t, 1024, 1024, { depth: 80, limit: 1000 });
+  const wet = t.corners.flatMap((c, i) => (c.hasWater ? [i] : []));
+  assert.ok(wet.length > 4 && wet.every((i) => changed.includes(i)), `${wet.length} wet`);
+  assert.ok(wet.every((i) => t.corners[i].water > t.corners[i].height), "every wet corner under the surface");
+  assert.equal(t.corners[0].hasWater, false, "the flat beyond stays dry");
+  assert.deepEqual(t.corners.map((c) => c.layer), layers);
+  assert.deepEqual(t.corners.map((c) => c.rawHeight), heights);
+  // The water there is the surface the next fill takes; a point on dry flat ground with no depth to reach is refused.
+  assert.throws(() => aitools.fillBasinAt(t, 0, 0, { depth: 80, limit: 10 }), /more than 10 corners/);
+  assert.throws(() => aitools.fillBasinAt(t, 99999, 0, { depth: 80, limit: 10 }), /outside the map/);
+  // Up by 30: more corners; down by 30 again: as before.
+  aitools.shiftWaterAt(t, 1024, 1024, 30, 1000);
+  const wider = t.corners.filter((c) => c.hasWater).length;
+  assert.ok(wider > wet.length, `${wider} after raising, ${wet.length} before`);
+  aitools.shiftWaterAt(t, 1024, 1024, -30, 1000);
+  assert.equal(t.corners.filter((c) => c.hasWater).length, wet.length);
+  assert.throws(() => aitools.shiftWaterAt(t, 0, 0, 10, 1000), /no water there/);
+  // Spread over the whole field: the level of the pit's water, only below it.
+  const dryField = field();
+  sculptCorners(dryField, { left: 512, bottom: 512, right: 1536, top: 1536 }, "ellipse", "lower", 120);
+  assert.throws(() => setWater(dryField, hill, "box", "spread", []), /no water to spread/);
+  setWater(dryField, hill, "box", "spread", [], -40);
+  assert.ok(dryField.corners.some((c) => c.hasWater) && dryField.corners.every((c) => !c.hasWater || c.water > c.height));
+  assert.throws(() => aitools.checkWaterArgs({ mode: "lake", surface: 3, left: 0, bottom: 0, right: 1, top: 1 }), /for mode spread/);
+});

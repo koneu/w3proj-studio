@@ -6,6 +6,7 @@ import { distanceToLine, inArea, type Area } from "../../lib/terrain/area";
 import { diagonalStepBlock, dryIfAbove, matchCliffTypes, MAX_CLIFF_TYPES, rampClick, toggleRamp } from "../../lib/terrain/cliffs";
 import { specialsAfterCliffs, type SpecialTexture } from "../../lib/terrain/specialfit";
 import { flattenWaterRim } from "../../lib/terrain/waterrim";
+import { fillBasin, fillSurface, levelFor, nearestWaterLevel, shiftBody, spreadWater, waterBody } from "../../lib/terrain/watertools";
 import { defaultCliffToAdd, weDefaultCliffType, type CliffLook } from "./cliffs";
 import { groundLimitText } from "./limits";
 import { variationText } from "./values";
@@ -249,7 +250,33 @@ export function setCliffType(t: Terrain, area: Area, shape: Shape, tile: string,
   return [...log.corners];
 }
 
-export type WaterMode = "shallow" | "deep" | "dry" | "ford" | "lake";
+export type WaterMode = "shallow" | "deep" | "dry" | "ford" | "lake" | "spread";
+
+/** The corner nearest a world point; refused outside the map. */
+function cornerAt(t: Terrain, x: number, y: number): number {
+  const cx = Math.round((x - t.offsetX) / 128), cy = Math.round((y - t.offsetY) / 128);
+  if (!(cx >= 0 && cy >= 0 && cx < t.width && cy < t.height)) throw new Error(`${x}, ${y} is outside the map.`);
+  return cy * t.width + cx;
+}
+
+/** fill_basin: the painter's Fill at a world point (lib/terrain/watertools.ts fillBasin), the surface `surface` or the
+ *  water there or the ground plus `depth`. Throws why when it would fill nothing or too much. The changed corners. */
+export function fillBasinAt(t: Terrain, x: number, y: number, opts: { surface?: number; depth: number; limit: number }): number[] {
+  const i = cornerAt(t, x, y);
+  const level = levelFor(t, fillSurface(t, i, opts.depth, opts.surface));
+  if (typeof level === "string") throw new Error(level);
+  const r = fillBasin(t, i, level, () => {}, opts.limit);
+  if ("refused" in r) throw new Error(r.refused);
+  return r.changed;
+}
+
+/** water_level: the painter's Water + and Water − at a world point: the body of water there moves by `by` world units
+ *  (rounded to the stored quarter units). Throws why when refused. The changed corners. */
+export function shiftWaterAt(t: Terrain, x: number, y: number, by: number, limit: number): number[] {
+  const r = shiftBody(t, waterBody(t, cornerAt(t, x, y)), Math.round(by * 4), () => {}, limit);
+  if ("refused" in r) throw new Error(r.refused);
+  return r.changed;
+}
 
 /** Depth in the middle of sloped water. Units walk through up to 52 (the game's limit in this app's
  *  pathing); 38 is what the game's shallow water has, 102 the usual depth of Echo Isles' sea. */
@@ -309,8 +336,11 @@ function slopedWater(t: Terrain, inside: readonly { i: number; r: number }[], de
  *  or a `region` with a rectangle. */
 export function checkWaterArgs(args: Record<string, unknown>): { mode: WaterMode; points?: [number, number][]; width: number } {
   const { mode, points, width } = args;
-  if (mode !== "ford" && mode !== "lake" && mode !== "shallow" && mode !== "deep" && mode !== "dry") {
-    throw new Error("mode must be ford, lake, shallow, deep or dry.");
+  if (mode !== "ford" && mode !== "lake" && mode !== "shallow" && mode !== "deep" && mode !== "dry" && mode !== "spread") {
+    throw new Error("mode must be ford, lake, shallow, deep, dry or spread.");
+  }
+  if (args.surface !== undefined && !(mode === "spread" && typeof args.surface === "number" && Number.isFinite(args.surface))) {
+    throw new Error("surface is a number, for mode spread.");
   }
   const hasPoints = points !== undefined;
   const hasRegion = args.region !== undefined;
@@ -334,10 +364,18 @@ export function checkWaterArgs(args: Record<string, unknown>): { mode: WaterMode
  *  `shallow` and `deep` are the brushes': the ground one or two levels down, the surface just below
  *  where the ground was, so a cliff goes all round. They go by dry ground in the area, so widening
  *  a lake keeps its surface. `dry` only takes the water away: the ground stays down. The changed corners. */
-export function setWater(t: Terrain, place: Area | { points: readonly [number, number][]; width: number }, shape: Shape, mode: WaterMode, kinds: readonly CliffKind[]) {
+export function setWater(t: Terrain, place: Area | { points: readonly [number, number][]; width: number }, shape: Shape, mode: WaterMode, kinds: readonly CliffKind[], spreadSurface?: number) {
   const inside = "points" in place ? cornersAlong(t, place.points, place.width) : cornersIn(t, place, shape);
   if (!inside.length) throw new Error("That area has no ground in the map.");
   if (mode === "ford" || mode === "lake") return slopedWater(t, inside, SLOPED_DEPTH[mode], mode === "ford");
+  if (mode === "spread") {
+    // The painter's Spread Water (lib/terrain/watertools.ts): the surface given, else the water nearest the middle.
+    const m = middleOf(inside).i;
+    const level = spreadSurface !== undefined ? levelFor(t, spreadSurface) : nearestWaterLevel(t, m % t.width, Math.floor(m / t.width));
+    if (level === null) throw new Error("The map has no water to spread: give surface (the water's world height).");
+    if (typeof level === "string") throw new Error(level);
+    return spreadWater(t, inside.map(({ i }) => i), level, () => {});
+  }
   const changed: number[] = [];
   if (mode === "dry") {
     for (const { i } of inside) if (t.corners[i].hasWater) { t.corners[i].hasWater = false; changed.push(i); }

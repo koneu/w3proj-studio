@@ -158,6 +158,9 @@ function cornersIn(t: Terrain, b: Brush): { i: number; w: number }[] {
   return out;
 }
 
+/** The corners a cliff, water or texture brush takes (the Water tools' brush too). */
+export const brushCorners = (t: Terrain, b: Brush): number[] => cornersIn(t, b).map(({ i }) => i);
+
 /** Records corner states before a stroke changes them, for undo/redo. */
 export class Stroke {
   private before = new Map<number, Corner>();

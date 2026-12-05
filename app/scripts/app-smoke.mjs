@@ -87,7 +87,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
-  waterPathing, wholeMapGround } from "./smoke/terrain.mjs";
+  waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
 import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
@@ -1149,6 +1149,7 @@ async function run() {
         viewStateReopen,
         vjassCheck,
         waterPathing,
+        waterTools,
         wholeMapGround,
         windowResizeEdges,
         workbenchState,
@@ -1313,6 +1314,7 @@ const CHECKS = [
   [meleeByHand, "melee by hand"],
   [mcpGuides, "MCP guides"],
   [waterPathing, "water pathing"],
+  [waterTools, "water tools"],
   [tileTemplate, "tile template"],
   [terrainSettingsEdit, "terrain settings edit"],
   [tilesetUnreadable, "tileset unreadable"],
