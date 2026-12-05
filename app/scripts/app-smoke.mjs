@@ -82,7 +82,7 @@ import { campTint, cliffLevelSpecials, unitAnimVariety, doodadRulesEdit, doodadS
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
 import { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge } from "./smoke/source-control.mjs";
-import { areaLevels, areaReplaceCt0, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
+import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
@@ -939,6 +939,7 @@ async function run() {
         areaLevels,
         areaReplaceCt0,
         artModeReload,
+        ashenvaleCliffs,
         atmosphereTools,
         byHand,
         cameraEditing,
@@ -1371,6 +1372,7 @@ const CHECKS = [
   [itemDrops, "item drops"],
   [campTint, "camp tint"],
   [cliffLevelSpecials, "cliff level specials"],
+  [ashenvaleCliffs, "Ashenvale cliffs"],
   [unitAnimVariety, "unit animation variety"],
   [techtreeRandomLevels, "techtree random levels"],
   [triggersAndAi, "triggers and AI"],
