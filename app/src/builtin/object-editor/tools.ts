@@ -9,7 +9,7 @@
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
-import { capped, jsonPathOf, mapStrings, readMapDoc, readMapDocStrict, requireProject, terrainFacts } from "../../lib/formats/mapdoc";
+import { capped, jsonPathOf, mapStrings, readMapDoc, readMapDocStrict, requireMap, terrainFacts } from "../../lib/formats/mapdoc";
 import { StringTable } from "../../lib/formats/wts";
 import { nextFreeId, type KindData } from "../../lib/objects/metadata";
 import { idsUsedBy, modsOf } from "../../lib/objects/refs";
@@ -163,7 +163,7 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
   };
   /** A tool's `kind` argument: the tables, what the project has of it, and in a chapter map its campaign's. */
   const toolKind = async (name: unknown) => {
-    requireProject(w3);
+    requireMap(w3);
     const kind = kindOf(name);
     const prefix = objectPrefix(w3);
     const [data, main, skin, resolve, campaign] = await Promise.all([
@@ -210,7 +210,7 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
    *  tidy, as the editor keeps them. `change` gets the chapter map's campaign's objects of the kind (null when it isn't
    *  a chapter; an error when they can't be read, for `change` to fail with where it needs them). */
   const editObjects = async (title: string, kindName: unknown, change: (file: EditFile, kind: string, data: KindData, campaign: Campaign | Error | null) => void | Promise<void>) => {
-    const root = requireProject(w3).root;
+    const root = requireMap(w3).root;
     const kind = kindOf(kindName);
     const prefix = objectPrefix(w3);
     const path = jsonPathOf(w3, `${prefix}.${kind}`);

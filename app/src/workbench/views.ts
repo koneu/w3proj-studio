@@ -29,6 +29,21 @@ export class ViewService {
   onLayoutChange: () => void = () => {};
   activate: (event: string) => Promise<void> = async () => {};
   run: (command: string) => void = () => {};
+  /** Set by the workbench: containers that don't show now (those that need a map, in a files project). */
+  hidden: (c: ViewContainerContribution) => boolean = () => false;
+
+  /** The activity bar and side bar again after what `hidden` says changed (a project opened or closed): a container
+   *  that went is left for the explorer, one that came back is in the bar again. */
+  refreshContainers() {
+    const shown = this.containers.find((c) => c.id === this.active);
+    if (shown && this.hidden(shown)) {
+      const next = this.containers.find((x) => x.id === "explorer" && !this.hidden(x)) ?? this.containers.find((x) => !this.hidden(x));
+      this.active = null;
+      if (next && !this.sidebar.hidden) void this.showContainer(next.id);
+      else this.sidebar.replaceChildren();
+    }
+    this.renderActivityBar();
+  }
   /** The gear's tooltip: the command's title with the key it has now. */
   settingsTitle: () => string = () => "Open Settings";
 
@@ -140,7 +155,7 @@ export class ViewService {
     if (!this.applying) this.onLayoutChange();
   }
 
-  async showContainer(id: string, force = false) {
+  async showContainer(id: string, force = false): Promise<void> {
     if (!force && this.active === id && !this.sidebar.hidden && this.sidebar.childElementCount) {
       this.renderActivityBar();
       return;
@@ -150,6 +165,8 @@ export class ViewService {
     this.active = id;
     this.sidebar.hidden = false;
     const container = this.containers.find((c) => c.id === id);
+    // A container that needs a map isn't shown in a files project (a remembered layout may name one): the explorer is.
+    if (container && this.hidden(container) && id !== "explorer") return this.showContainer("explorer", force);
     const views = [...this.views.values()].filter((v) => v.contribution.container === id);
     this.sidebar.replaceChildren(
       h("div.sidebar-title", {}, container?.title.toUpperCase() ?? id),
@@ -198,7 +215,7 @@ export class ViewService {
     const gear = h("button.activity.activity-settings", { title: this.settingsTitle(), "aria-label": "Open Settings",
       onmouseenter: () => { gear.title = this.settingsTitle(); }, onclick: () => this.run("w3.settings.open") }, "⚙");
     this.activityBar.replaceChildren(
-      ...this.containers.map((c) =>
+      ...this.containers.filter((c) => !this.hidden(c)).map((c) =>
         h(
           `button.activity${c.id === this.active && !this.sidebar.hidden ? ".active" : ""}`,
           {

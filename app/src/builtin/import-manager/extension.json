@@ -5,21 +5,21 @@
   "description": "The map's imported files (war3map.imp) like the World Editor's Import Manager: import files from disk, change their path in the archive, export, open, remove, list files in the map that aren't registered, and clean up the list (entries without a file out, unlisted files in).",
   "contributes": {
     "mcpTools": [
-      {"name":"import_file","description":"Imports a file from this computer into the map (a campaign project: into the campaign): copies it into the map folder and lists it in the import list, as the Import Manager's Import files does. The open Import Manager shows it at once. Without path it goes to war3mapImported\\<its name>; a path of a game file (like Units\\Human\\Footman\\Footman.mdx) replaces that file in this map. Studio asks the user first, naming the file (setting mcp.confirmImport). Needs the setting mcp.writeTools; undo_last_edit takes the list entry back, not the copied file.","inputSchema":{"type":"object","required":["source"],"properties":{"source":{"type":"string","description":"The file's full path on this computer."},"path":{"type":"string","description":"Its path in the map, with \\ or /. Must be free."}}}},
-      {"name":"remove_import","description":"Takes a file off the map's import list, as one edit; with deleteFile its file is deleted from the map folder too (otherwise it is still packed into the map). What names the file (models, object data, triggers) is not changed: list_problems shows it. Needs the setting mcp.writeTools; undo_last_edit puts the entry back, not a deleted file.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"The import's path, as list_imports gives it."},"deleteFile":{"type":"boolean","description":"Also delete the file. Default false."}}}},
-      {"name":"list_imports","description":"The map's import list (a campaign project: the campaign's): each entry's path, the project file it stands for and its size, or missing: true when the project has no such file; unlisted names the files in the map folder that no entry stands for (packed into the map all the same).","readOnly":true}
+      {"name":"import_file","when":"map","description":"Imports a file from this computer into the map (a campaign project: into the campaign): copies it into the map folder and lists it in the import list, as the Import Manager's Import files does. The open Import Manager shows it at once. Without path it goes to war3mapImported\\<its name>; a path of a game file (like Units\\Human\\Footman\\Footman.mdx) replaces that file in this map. Studio asks the user first, naming the file (setting mcp.confirmImport). Needs the setting mcp.writeTools; undo_last_edit takes the list entry back, not the copied file.","inputSchema":{"type":"object","required":["source"],"properties":{"source":{"type":"string","description":"The file's full path on this computer."},"path":{"type":"string","description":"Its path in the map, with \\ or /. Must be free."}}}},
+      {"name":"remove_import","when":"map","description":"Takes a file off the map's import list, as one edit; with deleteFile its file is deleted from the map folder too (otherwise it is still packed into the map). What names the file (models, object data, triggers) is not changed: list_problems shows it. Needs the setting mcp.writeTools; undo_last_edit puts the entry back, not a deleted file.","inputSchema":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"The import's path, as list_imports gives it."},"deleteFile":{"type":"boolean","description":"Also delete the file. Default false."}}}},
+      {"name":"list_imports","when":"map","description":"The map's import list (a campaign project: the campaign's): each entry's path, the project file it stands for and its size, or missing: true when the project has no such file; unlisted names the files in the map folder that no entry stands for (packed into the map all the same).","readOnly":true}
     ],
     "services": [{ "id": "w3.imports", "description": "The map's import list as the open Import Manager holds it (changes not yet written included): liveImports, onDidEdit." }],
-    "editors": [{ "id": "w3.importManager", "title": "Import Manager", "patterns": ["war3map.imp.json", "war3map.imp", "war3campaign.imp.json", "war3campaign.imp"] }],
+    "editors": [{ "id": "w3.importManager", "when": "map", "title": "Import Manager", "patterns": ["war3map.imp.json", "war3map.imp", "war3campaign.imp.json", "war3campaign.imp"] }],
     "commands": [
-      { "id": "w3.imports.open", "when": "project", "menu": "Module:1:5", "title": "Import Manager", "category": "Module", "keybinding": "f9" },
-      { "id": "w3.imports.replace", "when": "project", "title": "Import Manager: Replace File…", "category": "Module" },
-      { "id": "w3.imports.addVersion", "when": "project", "title": "Import Manager: Add Reforged or Classic Version…", "category": "Module" },
-      { "id": "w3.imports.addDeVersion", "when": "project", "title": "Import Manager: Add 3.0 Version…", "category": "Module" },
-      { "id": "w3.imports.cleanUp", "when": "project", "title": "Import Manager: Clean Up Import List…", "category": "Module" },
-      { "id": "w3.imports.selectAll", "title": "Import Manager: Select All", "category": "Module" },
-      { "id": "w3.imports.removeSelected", "title": "Import Manager: Remove Selected from Import List", "category": "Module" },
-      { "id": "w3.imports.add", "when": "project", "title": "Import Manager: Add to Import List", "category": "Module", "hidden": true }
+      { "id": "w3.imports.open", "when": "map", "menu": "Module:1:5", "title": "Import Manager", "category": "Module", "keybinding": "f9" },
+      { "id": "w3.imports.replace", "when": "map", "title": "Import Manager: Replace File…", "category": "Module" },
+      { "id": "w3.imports.addVersion", "when": "map", "title": "Import Manager: Add Reforged or Classic Version…", "category": "Module" },
+      { "id": "w3.imports.addDeVersion", "when": "map", "title": "Import Manager: Add 3.0 Version…", "category": "Module" },
+      { "id": "w3.imports.cleanUp", "when": "map", "title": "Import Manager: Clean Up Import List…", "category": "Module" },
+      { "id": "w3.imports.selectAll", "when": "map", "title": "Import Manager: Select All", "category": "Module" },
+      { "id": "w3.imports.removeSelected", "when": "map", "title": "Import Manager: Remove Selected from Import List", "category": "Module" },
+      { "id": "w3.imports.add", "when": "map", "title": "Import Manager: Add to Import List", "category": "Module", "hidden": true }
     ],
     "keybindings": [
       { "key": "ctrl+a", "command": "w3.imports.selectAll", "when": "importManager && !inputFocus" },

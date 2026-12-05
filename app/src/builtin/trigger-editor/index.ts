@@ -19,7 +19,7 @@ import { checkpointIfOn } from "../../lib/checkpoint";
 import { loadWorldEditStrings } from "../../lib/objects/metadata";
 import { decodeImage } from "../../lib/image/index.ts";
 import { ecaText, type DisplayContext } from "../../lib/triggers/display";
-import { isStringRefRawFile, mapStrings, projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
+import { isStringRefRawFile, mapStrings, projectWithFiles, requireMap } from "../../lib/formats/mapdoc";
 import { addScriptTrigger, addVariable, variableArgs, exportedTriggers, mapFileName, removeVariable, findTrigger, isScript, removeTrigger, scriptWarning, triggerDetail, triggerList } from "./triggerinfo";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { ident } from "../../lib/script/jass";
@@ -153,7 +153,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   };
   /** The map's triggers for a tool. */
   const toolTriggers = async () => {
-    requireProject(w3);
+    requireMap(w3);
     const read = await projectTriggers(w3);
     if (!read) throw new Error("This map has no triggers (no map/triggers/ and no war3map.wtg).");
     return read;
@@ -172,7 +172,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** Changes the trigger folders as they are on disk (read in one call; only the files of the items that change are
    *  written, through the edit log): a map that keeps its triggers raw can't take an edit here. */
   const editTriggers = async (title: string, change: (file: TriggerFile, scripts: CustomTextFile) => void) => {
-    requireProject(w3);
+    requireMap(w3);
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     return edits.edit(title, async () => {
       const layout = await w3.workspace.readTriggers();
@@ -676,7 +676,7 @@ async function forgetStringHistory(w3: W3Api) {
 
 /** See w3.triggers.adjustStringIds. */
 async function adjustStringIds(w3: W3Api, given: unknown): Promise<number> {
-  const asked = requireProject(w3).root;
+  const asked = requireMap(w3).root;
   // The tables and the files that refer to strings come from the file list: only once it has every file.
   await w3.workspace.filesReady();
   if (w3.workspace.project()?.root !== asked) throw new Error("Not changed: the project changed meanwhile.");

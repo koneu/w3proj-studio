@@ -24,6 +24,8 @@ export interface McpHostHooks {
   /** What the app is busy with right now, in a few words (the status bar's progress text), if anything: what a long
    *  tool's progress says when the tool itself says nothing. */
   activity?(): string | undefined;
+  /** Why tools that work on the map can't be used now (a files project is open: it has no map), or undefined. */
+  noMap?(): string | undefined;
   /** Why an extension can't answer, if it's known. */
   whyUnavailable(extensionId: string): string | undefined;
   log(line: string): void;
@@ -166,7 +168,7 @@ export class McpTools {
   }
 
   private usable(d: Declared) {
-    return this.hooks.allowed({ source: d.source, readOnly: d.tool.readOnly === true, needs: d.tool.needs });
+    return this.hooks.allowed({ source: d.source, readOnly: d.tool.readOnly === true, needs: d.tool.needs }) && !(d.tool.when === "map" && this.hooks.noMap?.());
   }
 
   list() {
@@ -185,6 +187,9 @@ export class McpTools {
 
   async call(name: string, args: Record<string, unknown>, call: McpCall = QUIET): Promise<{ content: McpContent[]; isError?: boolean }> {
     const d = this.declared.get(name);
+    // A tool of the map in a files project: said why, not as one that doesn't exist.
+    const noMap = d?.tool.when === "map" ? this.hooks.noMap?.() : undefined;
+    if (d && noMap && this.hooks.allowed({ source: d.source, readOnly: d.tool.readOnly === true, needs: d.tool.needs })) return failed(noMap);
     if (!d || !this.usable(d)) return failed(`There's no tool "${name}".`);
     const unknown = unknownArguments(d.tool.inputSchema, args);
     if (unknown.length) {

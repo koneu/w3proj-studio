@@ -4,7 +4,7 @@
 import type { EditorDocument, W3Api } from "../../extensions/api";
 import type { TerrainObjects, TerrainOccupancy } from "../../extensions/services";
 import { parseSlk } from "../../lib/formats/text";
-import { requireProject } from "../../lib/formats/mapdoc";
+import { requireMap } from "../../lib/formats/mapdoc";
 import { bounds } from "../../lib/model/renderer";
 import { loadOpenState, partialMask, type PartialMask } from "../../lib/terrain/openset";
 import { parseW3e, type Terrain } from "../../lib/terrain/w3e";
@@ -60,7 +60,7 @@ export interface HeadlessDocOptions {
 
 /** Loads the project's terrain, object tables and placement files from disk so AI tools run without opening a WebGL tab. */
 export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions): Promise<McpTerrainDoc> {
-  const { root } = requireProject(w3);
+  const { root } = requireMap(w3);
   const path = projectTerrain(w3);
   if (!path) throw new Error("No terrain file (war3map.w3e or map/terrain/terrain.json) is in this project.");
 

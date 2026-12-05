@@ -12,7 +12,7 @@ import type { LightKind } from "../../lib/terrain/lightslots";
 import { h } from "../../workbench/dom";
 import { exportLight } from "./export";
 import { lightForms, type FormHost } from "./form";
-import { requireProject } from "../../lib/formats/mapdoc";
+import { requireMap } from "../../lib/formats/mapdoc";
 
 /** How long after a change the file is written: one write for the many steps of a dragged colour. */
 const SAVE_AFTER = 300;
@@ -72,7 +72,7 @@ export function lightSession(w3: W3Api, refresh: () => void) {
     const model = readLightMdl(await w3.workspace.readText(path));
     if (!model.lights.length) throw new Error(`${file} has no lights.`);
     const element = h("div.lighting-session");
-    const o: Open = { kind, file, root: requireProject(w3).root, model, element, history: null!, unbind: () => {} };
+    const o: Open = { kind, file, root: requireMap(w3).root, model, element, history: null!, unbind: () => {} };
     const body = h("div.lighting-forms.lighting-editor");
     const host: FormHost = {
       model: () => o.model,

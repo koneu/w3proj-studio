@@ -11,6 +11,36 @@ pub struct Manifest {
     pub archive: ArchiveSettings,
     #[serde(default)]
     pub pack: PackSettings,
+    /// `[project] kind = "files"`: a folder opened to look at its files, with no map. Left out (and not written) for a
+    /// map or campaign project, so those manifests read and save as they were.
+    #[serde(default, skip_serializing_if = "ProjectSettings::is_default")]
+    pub project: ProjectSettings,
+}
+
+/// What the project is for. `Map` (the default) is a map or campaign unpacked into `map/`; `Files` is any folder, listed
+/// whole, with no map: nothing that needs a map (pack, check, the map's editors) runs there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectKind {
+    #[default]
+    Map,
+    Files,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSettings {
+    #[serde(default, skip_serializing_if = "is_map_kind")]
+    pub kind: ProjectKind,
+}
+
+fn is_map_kind(kind: &ProjectKind) -> bool {
+    *kind == ProjectKind::Map
+}
+
+impl ProjectSettings {
+    fn is_default(&self) -> bool {
+        *self == ProjectSettings::default()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +90,8 @@ impl Manifest {
     /// One that is there but can't be read as TOML is an error and stays as it is.
     pub fn save(&self, project: &Path) -> Result<()> {
         let body = toml::to_string_pretty(self).map_err(|e| Error::Project(e.to_string()))?;
-        let fresh = format!("# w3proj project manifest. Pack with `w3proj pack`.\n{body}");
+        let how = if self.is_files() { "A folder opened as a files project: it has no map." } else { "Pack with `w3proj pack`." };
+        let fresh = format!("# w3proj project manifest. {how}\n{body}");
         let path = project.join(MANIFEST);
         let kept = |why: String| Error::Project(format!("{}: {why}; it is kept as it is", path.display()));
         let text = match fs::read(&path) {
@@ -82,6 +113,39 @@ impl Manifest {
         };
         if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
             write_atomic(&path, text.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// A manifest of a files project (no map).
+    pub fn files() -> Manifest {
+        Manifest {
+            format: FORMAT_VERSION,
+            map: None,
+            archive: ArchiveSettings::default(),
+            pack: PackSettings::default(),
+            project: ProjectSettings { kind: ProjectKind::Files },
+        }
+    }
+
+    pub fn is_files(&self) -> bool {
+        self.project.kind == ProjectKind::Files
+    }
+
+    /// The manifest of a project that has a map: a files project is refused, saying so. `what`: what was asked for
+    /// ("pack", "check").
+    pub fn load_map(project: &Path, what: &str) -> Result<Manifest> {
+        let manifest = Manifest::load(project)?;
+        manifest.require_map(project, what)?;
+        Ok(manifest)
+    }
+
+    pub fn require_map(&self, project: &Path, what: &str) -> Result<()> {
+        if self.is_files() {
+            return Err(Error::Project(format!(
+                "{} is a files project ({MANIFEST} [project] kind = \"files\"): it has no map to {what}",
+                project.display()
+            )));
         }
         Ok(())
     }

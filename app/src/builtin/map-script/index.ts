@@ -18,7 +18,7 @@ import { getChunks, goToNextChunk, goToPreviousChunk, MergeView } from "@codemir
 import { EditorState } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView, lineNumbers } from "@codemirror/view";
-import { capped, requireProject } from "../../lib/formats/mapdoc";
+import { capped, requireMap } from "../../lib/formats/mapdoc";
 import { checkJass } from "../../lib/jass/check";
 import { jassSymbols, triggerOfFunctions } from "../../lib/jass/env";
 import { checkLua } from "../../lib/lua/check";
@@ -43,6 +43,7 @@ import { parseTriggerData, type TriggerData } from "../../lib/triggers/triggerda
 import { compiledTexts, parseWct, parseWtg, textTriggers, type CustomTextFile, type TriggerFile } from "../../lib/triggers/wtg";
 import { WCT_RAW, WTG_RAW } from "../../lib/triggers/project";
 import { rerunning } from "../../lib/together";
+import { isFilesProject } from "../../lib/projectkind";
 
 /** Hash of the script this app wrote last: a script that still has it holds nothing but what the
  *  map's triggers made, so it's replaced without looking (see lib/script/guard). */
@@ -132,7 +133,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     },
     languages: () => [...languages],
     source: async (held) => {
-      const root = requireProject(w3).root;
+      const root = requireMap(w3).root;
       const made = await generate(true, held);
       if (w3.workspace.project()?.root !== root) throw new Error("Another project is open now.");
       if (made.path !== scriptPath(false)) throw new Error("This map's script is Lua.");
@@ -787,7 +788,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     regen.cancel();
     questions.abort();
     questions = new AbortController();
-    opening = root
+    // A files project has no map script: nothing is looked at or made when it opens.
+    opening = root && !isFilesProject(project)
       ? adopt("opened", gen)
         .then(() => refreshChapter(root, gen))
         .then(() => refreshGenerated(root, gen))
@@ -917,7 +919,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       },
     }),
     w3.mcp.registerTool("build_script", async () => {
-      const root = requireProject(w3).root;
+      const root = requireMap(w3).root;
       clearTimeout(timer);
       pending = null;
       const built = await write("build_script", false, root);
@@ -942,6 +944,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // Gameplay constants don't make the script, but saving them can take the Melee flag off, which generate does;
       // with generateOnSave off only the flag is looked at (meleeAfterSave).
       const root = w3.workspace.project()?.root;
+      if (isFilesProject(w3.workspace.project())) return;
       const melee = MELEE_INPUT.test(path);
       const input = isScriptInput(path, campaignOf(root)) || melee;
       if (!input || !root || (!melee && !w3.settings.get<boolean>("script.generateOnSave"))) return;
@@ -1025,7 +1028,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // a checkpoint keeps it first. `yes`: agreed already (MCP, tests). What happened: the mode, the lost functions,
     // whether the script was written; null when the user said no.
     w3.commands.register("w3.script.regenerate", async (opts?: { yes?: boolean }) => {
-      const root = requireProject(w3).root;
+      const root = requireMap(w3).root;
       const state = await scriptState(root);
       if (state?.mode === "generated") {
         const written = await write("Regenerate Map Script", true, root, { compile: true });

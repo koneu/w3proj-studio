@@ -29,7 +29,14 @@ export class CommandService {
     return disposable(() => { if (this.handlers.get(id) === handler) this.handlers.delete(id); });
   }
 
+  /** Set by the workbench: why a declared command can't run now (a map command in a files project), or undefined. Held
+   *  here so every way to run a command (menu, key, palette, another extension's execute) is refused alike. */
+  refuse: (info: CommandInfo) => string | undefined = () => undefined;
+
   async execute<T>(id: string, ...args: any[]): Promise<T> {
+    const info = this.contributed.get(id);
+    const why = info && this.refuse(info);
+    if (why) throw new Error(why);
     if (!this.handlers.has(id)) await this.activate(`onCommand:${id}`);
     const handler = this.handlers.get(id);
     if (!handler) throw new Error(commandNotFound(id));

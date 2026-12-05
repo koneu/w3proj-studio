@@ -9,7 +9,7 @@ import { importStrings, readWts, StringTable, writeWts, wtsBytes, WtsCutError, w
 import { bindUndoKeys, History } from "../../lib/undo";
 import { MAP_INFO_SERVICE, OBJECTS_SERVICE, type LiveItemTable, type MapInfoService, type ObjectsService } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
-import { jsonPathOf, mapStrings, projectWithFiles, readMapDoc, requireProject, stringNumbersTaken, stringRefsInMap, terrainFacts } from "../../lib/formats/mapdoc";
+import { jsonPathOf, mapStrings, projectWithFiles, readMapDoc, requireMap, stringNumbersTaken, stringRefsInMap, terrainFacts } from "../../lib/formats/mapdoc";
 import { addLocaleStrings, isLocaleWts } from "../../lib/formats/localewts";
 import { SCRIPT_FILES } from "../../lib/script/guard";
 import { playableArea } from "../../lib/terrain/area";
@@ -192,7 +192,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   };
   ctx.subscriptions.push(w3.services.provide(MAP_INFO_SERVICE, service));
   ctx.subscriptions.push(w3.mcp.registerTool("map_info", async () => {
-    requireProject(w3);
+    requireMap(w3);
     const info = await readMapDoc<Parameters<typeof mapSummary>[0]>(w3, PATH);
     if (!info) throw new Error("This map's war3map.w3i can't be read (missing, or damaged by a map protector).");
     const facts = await terrainFacts(w3).catch(() => null);
@@ -203,7 +203,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     };
   }));
   ctx.subscriptions.push(w3.mcp.registerTool("set_map_text", async ({ field, text }) => {
-    const { root } = requireProject(w3);
+    const { root } = requireMap(w3);
     if (typeof text !== "string") throw new Error("text must be text.");
     const path = jsonPathOf(w3, "war3map.w3i");
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
@@ -241,7 +241,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return changed ? `Changed ${String(field)}.` : "It already said that.";
   }));
   ctx.subscriptions.push(w3.mcp.registerTool("set_player", async ({ player, race, force, fixedStart }) => {
-    const { root } = requireProject(w3);
+    const { root } = requireMap(w3);
     const path = jsonPathOf(w3, "war3map.w3i");
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     let changes: string[] = [];
@@ -258,7 +258,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return changes.length ? `Changed:\n- ${changes.join("\n- ")}` : "Nothing changed: the player already had these settings.";
   }));
   ctx.subscriptions.push(w3.mcp.registerTool("set_sky", async (args) => {
-    const { root } = requireProject(w3);
+    const { root } = requireMap(w3);
     if (!Object.keys(args).length) throw new Error("set_sky needs at least one setting: sky, lightEnvironment, fogStyle, fogStart, fogEnd, fogDensity, fogColor, useFog, overSky, waterTint, tintWater.");
     const { sky, ...rest } = args as SkyArgs & { sky?: unknown };
     const lists = await loadGameLists(w3);
@@ -415,7 +415,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const codec = textCodec((k) => w3.settings.get(k));
         const v = info.version;
         // Start locations (war3mapUnits.doo, either project form): players without one can't be added.
-        const root = requireProject(w3).root;
+        const root = requireMap(w3).root;
         const readStarts = async () => {
           const unitsText = await w3.workspace.readText("map/war3mapUnits.doo.json")
             .catch(() => w3.backend.invoke<string>("codec_decode", { root, path: "map/war3mapUnits.doo" })).catch(() => null);
@@ -924,7 +924,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               if (next !== base && !(now.text === null && next === "")) extraWrite = next;
             }
             infoAsSaved(saved);
-            const text = await w3.backend.invoke<string>("codec_canonicalize", { root: requireProject(w3).root, path: doc.path, text: JSON.stringify(saved) });
+            const text = await w3.backend.invoke<string>("codec_canonicalize", { root: requireMap(w3).root, path: doc.path, text: JSON.stringify(saved) });
             await doc.writeText(text);
             if (extraWrite !== null) await w3.workspace.writeText(MAP_EXTRA_PATH, extraWrite);
             extraSaved = extraNow;

@@ -7,7 +7,8 @@ import { parseMdx, type Model } from "../../lib/model/mdx";
 import { drawable, effectTextures, parseEffect, type PopcornEffect } from "../../lib/model/popcorn/effect";
 import { effectFile } from "../../lib/model/popcorn/instance";
 import { watchContextLoss } from "../../lib/model/contextloss";
-import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
+import { neverStoredLast, projectTextureFile, textureCandidates } from "../../lib/model/texpath";
+import { isFilesProject } from "../../lib/projectkind";
 import { ModelRenderer, TEAM_COLORS, type Clock } from "../../lib/model/renderer";
 import { errorText } from "../../lib/oserror";
 import { readImportedFor } from "../../lib/imports";
@@ -29,6 +30,10 @@ function textureLoader(w3: W3Api, doc: EditorDocument, tileset?: string) {
       for (const v of variants(slash)) {
         try { return await w3.game.read(layer + v, { shared: true }); } catch { /* next */ }
       }
+    } else if (isFilesProject(w3.workspace.project())) {
+      // A folder opened for its files: the textures beside the model (relative to the folder's root, then to the model's own), then the game's.
+      const own = projectTextureFile(path, doc.path, w3.workspace.files().map((x) => x.path));
+      if (own) { try { return await w3.workspace.readBytes(own); } catch { /* next */ } }
     } else if (w3.workspace.project()) {
       // Under its name on disk, whatever the case the model asks for (as the game finds it). A map's Reforged version
       // (below _HD.w3mod) reads the Reforged textures first, another model those of the graphics mode set.
