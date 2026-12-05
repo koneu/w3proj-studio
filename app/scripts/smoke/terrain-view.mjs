@@ -2568,13 +2568,19 @@ async function triggerByHand(page, hands, root, fail) {
 async function groundLights(page, found) {
   const fail = (what) => found.push(`ground lights: ${what}`);
   const userMode = await page.evaluate(`w3.settings.get("game.graphicsMode") ?? null`);
+  // SD (the HD view draws no model's light on the ground, as the World Editor's), before the map opens.
+  await page.evaluate(`w3.settings.set("game.graphicsMode", "sd")`);
   const k = await heightKit(page, "GroundLights");
   try {
-    await page.evaluate(`Promise.all([w3.settings.set("game.graphicsMode", "sd"), w3.settings.set("terrain.gameView", true), w3.settings.set("terrain.lighting.enabled", true), w3.settings.set("terrain.lighting.hour", 0)])`);
-    const state = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state()?.groundLights ?? null)()`);
+    await page.evaluate(`Promise.all([w3.settings.set("terrain.gameView", true), w3.settings.set("terrain.lighting.enabled", true), w3.settings.set("terrain.lighting.hour", 0)])`);
+    const view = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`);
+    const state = async () => (await view())?.groundLights ?? null;
+    // In to about 2500 away (the picture's left edge then lies some 1000 units from the lamp, its light about 570 long),
+    // then at the lamp's place.
+    for (let i = 0; i < 60 && ((await view())?.camera.distance ?? 0) > 2500; i++) await k.run("w3.terrain.camera.zoomIn");
     await k.look(0, 0);
-    // Beside the lamp (just south of the view's target, below its post) and far off (the picture's top-left corner).
-    const NEAR = [0.4, 0.56, 0.6, 0.7], FAR = [0.02, 0.02, 0.15, 0.12];
+    // Beside the lamp (round the view's target, where its post stands) and far off on the same rows (the picture's left).
+    const NEAR = [0.44, 0.48, 0.56, 0.58], FAR = [0.02, 0.48, 0.12, 0.58];
     const ratio = async () => {
       const shot = await mapPicture(page);
       const [n, f] = [await meanColour(page, shot, NEAR), await meanColour(page, shot, FAR)];
@@ -2582,10 +2588,11 @@ async function groundLights(page, found) {
     };
     const before = await ratio();
     if (!(before < 1.15)) fail(`without a lamp the ground near the view's middle is ${before.toFixed(2)} times as bright as far off`);
-    await k.tool("place_objects", { objects: [{ id: "LOlp", x: 0, y: 0 }], ignoreRoom: true });
+    // Variation 0: the SD art has only LanternPost0 and 1 (the others are HD's), and a model not found is a cube, unlit.
+    await k.tool("place_objects", { objects: [{ id: "LOlp", x: 0, y: 0, variation: 0 }], ignoreRoom: true });
     let lights = null;
     await until("the lamp post's light collected", async () => { await settled(page); lights = await state(); return lights?.placed === 1 && lights.used === 1; }, 60000)
-      .catch(() => fail(`a lamp post at night: ${lit(lights)} lights`));
+      .catch(async () => fail(`a lamp post at night: ${lit(lights)} lights (${lit(await page.evaluate(`[...document.querySelectorAll(".model-warn")].map((e) => e.textContent)`))})`));
     const after = await ratio();
     if (!(after > before * 1.3)) fail(`at night the ground beside a lamp post is ${after.toFixed(2)} times as bright as far off (${before.toFixed(2)} before it was placed)`);
     console.log(`  ground lights: beside the lamp ${after.toFixed(2)} times as bright as far off at night (${before.toFixed(2)} before)`);
