@@ -10,3 +10,17 @@ export function sliceTurn(ms = 12): () => Promise<void> {
     last = performance.now();
   };
 }
+
+/** A job written as a generator that yields between its pieces, run to its end at once. */
+export function finish<T>(steps: Generator<void, T>): T {
+  for (;;) { const r = steps.next(); if (r.done) return r.value; }
+}
+
+/** The same job, awaiting `turn` after each piece. */
+export async function drive<T>(steps: Generator<void, T>, turn: () => Promise<void>): Promise<T> {
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+    await turn();
+  }
+}

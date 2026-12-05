@@ -4,6 +4,8 @@
 // functions declared before use). Declarations come from an environment built
 // from other sources (common.j, Blizzard.j, the map script) with `envFrom`.
 
+import { drive, finish } from "../slice";
+
 export interface Diagnostic { from: number; to: number; message: string; severity: "error" | "warning" }
 
 /** A declaration with its place in the source (for completion, hover and go to definition). */
@@ -45,16 +47,6 @@ const KEYWORDS = new Set(["globals", "endglobals", "type", "extends", "constant"
 /** How a long job is cut up for a caller that must not hold the page: the work is a generator that yields now and then
  *  (about every 100 KB of text, at each top-level declaration), `drive` awaits `turn` between the pieces. */
 export type Turn = () => Promise<void>;
-async function drive<T>(steps: Generator<void, T>, turn: Turn): Promise<T> {
-  for (;;) {
-    const r = steps.next();
-    if (r.done) return r.value;
-    await turn();
-  }
-}
-function finish<T>(steps: Generator<void, T>): T {
-  for (;;) { const r = steps.next(); if (r.done) return r.value; }
-}
 
 const SLICE_CHARS = 100_000;
 

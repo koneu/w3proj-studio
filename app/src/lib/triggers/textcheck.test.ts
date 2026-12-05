@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { envFrom } from "../jass/check";
 import { luaApiFrom, luaKnownNames } from "../lua/check";
-import { hasFrontmatter, lintTexts, placeScriptDiagnostics, textPositions, type TriggerText } from "./textcheck";
+import { hasFrontmatter, lintTexts, placeScriptDiagnostics, placeScriptDiagnosticsSliced, textPositions, type TriggerText } from "./textcheck";
 
 const GAME = envFrom(["type unit extends handle\nnative DoNothing takes nothing returns nothing\nnative CreateTrigger takes nothing returns trigger\ntype trigger extends handle\n"]);
 const FRONT = `// @w3proj {"type":8,"name":"Spawn","enabled":true,"initiallyOff":false,"runOnInit":false}`;
@@ -62,7 +62,7 @@ test("frontmatter is the first line only, in the file's language", () => {
   assert.equal(hasFrontmatter(`-- @w3proj {}\nx`, true), true);
 });
 
-test("the map script's findings in a copied text are told at the file's line, once", () => {
+test("the map script's findings in a copied text are told at the file's line, once", async () => {
   const body = "function A takes nothing returns nothing\n    call Later()\n    call Nope()\nendfunction\n";
   const texts: TriggerText[] = [
     { path: "map/triggers/header.j", text: "// header\n" },
@@ -89,6 +89,11 @@ test("the map script's findings in a copied text are told at the file's line, on
   ]);
   const file = texts[1].text;
   assert.equal(again.moved[0].offset, file.indexOf("Later"), "the reveal is the file's offset");
+  // The sliced one (what the Problems view runs) gives the same, with a turn for the page between the texts.
+  let turns = 0;
+  const sliced = await placeScriptDiagnosticsSliced(script, texts, "jass", diags, [], async () => { turns++; });
+  assert.deepEqual(sliced, again);
+  assert.ok(turns >= texts.length, `${turns} turns for ${texts.length} texts`);
   // A text that isn't in the script as it is has no place: nothing moves.
   assert.deepEqual(placeScriptDiagnostics(script, [{ path: "map/triggers/A.j", text: `${FRONT}\nfunction Other takes nothing returns nothing\nendfunction\n` }], "jass", diags, []).kept.length, 3);
 });

@@ -18,7 +18,7 @@ import { gameLuaApi } from "../../lib/lua/env";
 import { ident } from "../../lib/script/names";
 import { readScriptFile } from "../../lib/script/guard";
 import { TRIGGERS_ROOT, type ProjectTriggers } from "../../lib/triggers/project";
-import { lintTexts, placeScriptDiagnostics, textPositions, type TextDiagnostic, type TriggerText } from "../../lib/triggers/textcheck";
+import { lintTexts, placeScriptDiagnosticsSliced, textPositions, type TextDiagnostic, type TriggerText } from "../../lib/triggers/textcheck";
 import { mapScriptJassEnv } from "../../lib/jass/env";
 import { parseMdx, renameTextures } from "../../lib/model/mdx";
 import { loadKind } from "../../lib/objects/metadata";
@@ -149,8 +149,9 @@ export function builtinChecks(w3: W3Api, scope: () => RunScope = () => new RunSc
           severity: d.severity, message: d.message, location: `${d.path}:${d.line}`, reveal: { command: "w3.text.revealAt", args: [d.path, d.offset] },
         });
         /** The script's findings that aren't in a file's text, and those that are (moved to the file). */
-        const told = <D extends { from: number; message: string; severity: "error" | "warning" }>(script: string, path: string, diags: D[], perFile: TextDiagnostic[]): Problem[] => {
-          const { kept, moved } = placeScriptDiagnostics(script, texts, language, diags, perFile);
+        const turn = sliceTurn();
+        const told = async <D extends { from: number; message: string; severity: "error" | "warning" }>(script: string, path: string, diags: D[], perFile: TextDiagnostic[]): Promise<Problem[]> => {
+          const { kept, moved } = await placeScriptDiagnosticsSliced(script, texts, language, diags, perFile, turn);
           const files = [...perFile, ...moved].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line).map(fileProblem);
           // The text editor counts a line break as one character, also in CRLF files.
           const at = textPositions(script);
@@ -166,7 +167,7 @@ export function builtinChecks(w3: W3Api, scope: () => RunScope = () => new RunSc
           const api = await gameLuaApi((p) => w3.game.readText(p));
           const perFile = lintTexts(texts, "lua", null, true, luaSrc === null ? null : luaKnownNames(api, [luaSrc, ...texts.map((t) => t.text)]));
           const diags = luaSrc === null ? [] : checkLua(luaSrc, luaKnownNames(api));
-          return capped(told(luaSrc ?? "", LUA_SCRIPT, diags, perFile), "script problems");
+          return capped(await told(luaSrc ?? "", LUA_SCRIPT, diags, perFile), "script problems");
         }
         if (src === null && !texts.length) return [];
         // The map's own Scripts\common.j or Blizzard.j, where it imports one, stands in for the game's (its common.j only
@@ -181,12 +182,11 @@ export function builtinChecks(w3: W3Api, scope: () => RunScope = () => new RunSc
         // are the whole script's to judge (a kept script may not follow the triggers): what that check finds in the
         // file's text is moved to the file's line below.
         // The script is megabytes on a big map: read in pieces that let the page go on (a save starts this run by itself).
-        const turn = sliceTurn();
         const declared = await envFromSliced([...(src !== null ? [src] : []), ...texts.map((t) => t.text)], env, ["map"], turn);
         const perFile = lintTexts(texts, "jass", declared, false);
         await turn();
         const diags = src === null ? [] : await checkJassSliced(src, env, turn);
-        return [...commonWarnings, ...capped(told(src ?? "", JASS_SCRIPT, diags, perFile), "script problems")];
+        return [...commonWarnings, ...capped(await told(src ?? "", JASS_SCRIPT, diags, perFile), "script problems")];
       },
     },
     {
