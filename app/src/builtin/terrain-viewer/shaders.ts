@@ -192,8 +192,8 @@ uniform float uEdgeDark; uniform highp vec4 uPlayRect;
 uniform sampler2D uTex;
 // Classic: how bright the light makes the water (waterLight; the map's water tint is in the ramp: waterRamp).
 uniform float uLight;
-// The ground's shadow map (see GROUND_FS): on the water the baked shadows (doodads) and the images of objects whose
-// shadow lies on water (blue).
+// The ground's shadow map (see GROUND_FS): on the water the images of objects whose shadow lies on water (blue); the
+// baked shadows' weight is 0 there (waterlook.ts waterShadowDark: only the bed under the water is shadowed).
 uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampShift; uniform vec2 uShadowDark;
 // HD (uTone 2): hdwater.ts in linear light over the picture so far (uBed, the scene copied before the water), the
 // tileset's deep colour uHdWater (uHdShallow in the shallows), the reflection's scale and dimming uReflect

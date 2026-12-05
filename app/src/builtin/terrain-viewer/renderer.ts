@@ -51,7 +51,7 @@ import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type MeshChanges, type Mesh
 import { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type Ring } from "./batches";
 export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
 import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_DEPTH_FS, GROUND_DEPTH_VS, GROUND_FS, GROUND_VS, LINEAR_MODEL_FS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
-import { hdWaterColor, hdWaterShallow, meanRedGreen, mirrorGroups, WATER_DEFAULT, waterLight, waterRamp, type WaterLook } from "./waterlook";
+import { hdWaterColor, hdWaterShallow, meanRedGreen, mirrorGroups, WATER_DEFAULT, waterLight, waterRamp, waterShadowDark, type WaterLook } from "./waterlook";
 
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
@@ -2087,7 +2087,7 @@ export class TerrainRenderer {
       gl.uniform1i(waterU("uShadow"), 1);
       gl.uniform4f(waterU("uShadowRect"), ...groundShadow.rect);
       gl.uniform2f(waterU("uStampShift"), ...groundShadow.shift);
-      gl.uniform2f(waterU("uShadowDark"), ...groundShadow.dark);
+      gl.uniform2f(waterU("uShadowDark"), ...waterShadowDark(groundShadow.dark));
       gl.activeTexture(gl.TEXTURE0);
       const ramp = waterRamp(look, this.waterTint);
       for (const [name, v] of [["uShallowMin", ramp.shallowMin], ["uShallowMax", ramp.shallowMax], ["uDeepMin", ramp.deepMin], ["uDeepMax", ramp.deepMax]] as const) {
