@@ -163,8 +163,10 @@ export function fillBasin(t: Terrain, start: number, level: number, touch: (i: n
   return { changed, area };
 }
 
-/** The body of water corner `i` belongs to: the flagged corners of its level joined to it side by side; when `i` itself
- *  isn't flagged, the body of the nearest flagged corner within `reach` corners. Empty: no water there. */
+/** The body of water corner `i` belongs to: the corners holding water (isWater) at its level joined to it side by side;
+ *  when `i` itself holds none, the body of the nearest such corner within `reach` corners. Empty: no water there.
+ *  Flagged corners above their surface are no part of it: the World Editor's saves flag most of a map's corners (on
+ *  SnowareBay 23,671 of 25,921 were flagged, 5,788 held water), and a body of those would dry them all. */
 export function waterBody(t: Terrain, i: number, reach = 2): number[] {
   const W = t.width, H = t.height;
   let start = -1;
@@ -172,7 +174,7 @@ export function waterBody(t: Terrain, i: number, reach = 2): number[] {
   let best = Infinity;
   for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
     const x = x0 + dx, y = y0 + dy, d = dx * dx + dy * dy;
-    if (x < 0 || y < 0 || x >= W || y >= H || d >= best || !t.corners[y * W + x].hasWater) continue;
+    if (x < 0 || y < 0 || x >= W || y >= H || d >= best || !isWater(t, y * W + x)) continue;
     best = d;
     start = y * W + x;
   }
@@ -189,7 +191,7 @@ export function waterBody(t: Terrain, i: number, reach = 2): number[] {
       const n = ny * W + nx;
       if (seen[n]) continue;
       seen[n] = 1;
-      if (t.corners[n].hasWater && levelOf(t, n) === level) queue.push(n);
+      if (levelOf(t, n) === level && isWater(t, n)) queue.push(n);
     }
   }
   return out.sort((a, b) => a - b);

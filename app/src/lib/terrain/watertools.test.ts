@@ -149,6 +149,14 @@ test("Raise Water widens a body over the corners it now covers, Lower Water drie
   assert.equal(t.corners[at(t, 15, 16)].hasWater, false);
   assert.equal(levelOf(t, at(t, 15, 16)), level(t, -100), "the dried corner keeps the new level word for the shore");
   assert.deepEqual(waterBody(t, at(t, 5, 5)), [], "no water near: no body");
+  // A corner flagged at the lake's level but above its surface (the editor's saves flag most corners) holds no water:
+  // it is no part of the body, and moving the body leaves its flag.
+  const flaggedDry = t.corners[at(t, 17, 18)];
+  flaggedDry.hasWater = true; flaggedDry.rawWater = levelOf(t, at(t, 16, 16)); flaggedDry.water = t.corners[at(t, 16, 16)].water;
+  assert.deepEqual(waterBody(t, at(t, 16, 16)), [at(t, 16, 16)]);
+  shiftBody(t, waterBody(t, at(t, 16, 16)), 240, () => {});
+  shiftBody(t, waterBody(t, at(t, 16, 16)), -240, () => {});
+  assert.equal(flaggedDry.hasWater, true, "a flagged corner above the water keeps its flag");
   assert.ok("refused" in shiftBody(t, [], 4, () => {}));
 });
 
