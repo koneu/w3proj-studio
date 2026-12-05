@@ -20,7 +20,8 @@
 // Not measured, chosen here: where exactly the clumps go (a jittered grid per tile type, FOLIAGE_JITTER: the editor's
 // are as even, its places can't be matched), their turn (random), FoliageSnap read as the
 // largest tilt toward the ground's slope in degrees (100: always along the slope), no foliage on the cliff tiles
-// themselves, and no wind (the editor sways the grass by WindStrength; its models have no animation of their own).
+// themselves. The wind (the editor sways the grass by WindStrength at High only; its models have no animation of their
+// own) is the model shader's (lib/model/sway.ts, foliageWind).
 
 import { heightAt, type Terrain } from "../../lib/terrain/w3e";
 import { parseIni } from "../../lib/formats/text";
@@ -46,6 +47,11 @@ export const FOLIAGE_LEVELS = { low: 0.5, medium: 0.75, high: 1 } as const;
 export type FoliageLevel = keyof typeof FOLIAGE_LEVELS;
 /** The level a setting's value names (anything else: low, the level the World Editor this was measured beside uses). */
 export const foliageLevel = (v: unknown): FoliageLevel => (v === "medium" || v === "high" || v === "low" ? v : "low");
+
+/** The WindStrength a model's clumps sway by at a level: the World Editor sways the grass at High only (we-drive
+ *  2026-12-05, a 48x48 Lgrs field, frames 1.2 to 16 s apart: High changed 3,000 to 11,000 pixels a pair, Medium and Low
+ *  none at all), so Low and Medium stand still. */
+export const foliageWind = (level: FoliageLevel, wind: number): number => (level === "high" && wind > 0 ? wind : 0);
 
 /** Clumps per tile per unit of Density at High. The editor showed 216 grass clumps (blobs of the foliage's difference)
  *  on 1396.5 tiles × density (Adrg, Bdrg and Ldrg patches and six views of a 48x48 Ldrg field), 0.155 ± 0.011 if every

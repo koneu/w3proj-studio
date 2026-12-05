@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Corner, Terrain } from "../../lib/terrain/w3e";
 import { fixedRuns } from "./renderer";
 import { NO_TEAM } from "../../lib/model/renderer";
-import { FOLIAGE_CAP, FOLIAGE_CHUNK, FOLIAGE_DENSITY_MAX, FOLIAGE_JITTER, FOLIAGE_LEVELS, FOLIAGE_PER_TILE, foliageInstances, foliageLevel, foliageMatrix, foliageTileAt, parseFoliage, planFoliage, type FoliagePlan, type FoliageTable } from "./foliage";
+import { FOLIAGE_CAP, FOLIAGE_CHUNK, FOLIAGE_DENSITY_MAX, FOLIAGE_JITTER, FOLIAGE_LEVELS, FOLIAGE_PER_TILE, foliageInstances, foliageLevel, foliageMatrix, foliageTileAt, foliageWind, parseFoliage, planFoliage, type FoliagePlan, type FoliageTable } from "./foliage";
 
 // A made-up table in Foliage.txt's shape, with its quirks: a list ending in a comma, a path without ".mdl", a section
 // without models, a density that isn't a number.
@@ -92,6 +92,14 @@ test("Low and Medium keep half and three quarters of High's clumps, each among t
   assert.equal(foliageLevel("medium"), "medium");
   assert.equal(foliageLevel(undefined), "low");
   assert.equal(foliageLevel("ultra"), "low");
+});
+
+test("the grass sways at High only, as the World Editor's (Low and Medium: frames 1.2 s apart the same, High 3,000 to 11,000 pixels apart)", () => {
+  assert.equal(foliageWind("high", 50), 50);
+  assert.equal(foliageWind("medium", 50), 0);
+  assert.equal(foliageWind("low", 50), 0);
+  assert.equal(foliageWind("high", 0), 0);
+  assert.equal(foliageWind("high", -3), 0);
 });
 
 test("a corner's tile decides the quarter tiles round it: a lone grass corner grows a patch one tile across", () => {
