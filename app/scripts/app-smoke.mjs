@@ -78,7 +78,7 @@ import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, obj
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   objectManagerSkin, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
   techtreeRandomLevels, unitEditRederives, unitProperties } from "./smoke/objects.mjs";
-import { campTint, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
+import { campTint, cliffLevelSpecials, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
 import { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge } from "./smoke/source-control.mjs";
@@ -953,6 +953,7 @@ async function run() {
         checkpointsView,
         classicRefusal,
         cliCheck,
+        cliffLevelSpecials,
         cliffTypeList,
         codePageChoice,
         codePageOtherEditors,
@@ -1365,6 +1366,7 @@ const CHECKS = [
   [mapInfoUndoKept, "Map Properties undo"],
   [itemDrops, "item drops"],
   [campTint, "camp tint"],
+  [cliffLevelSpecials, "cliff level specials"],
   [techtreeRandomLevels, "techtree random levels"],
   [triggersAndAi, "triggers and AI"],
   [problemsIgnore, "problems ignore"],
