@@ -90,7 +90,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
 import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
-import { jassLiveNames, keptScriptStarts, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
+import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag,
@@ -1021,6 +1021,7 @@ async function run() {
         lightSideBar,
         lightTangents,
         liveWatch,
+        luaGuiTriggers,
         luaNames,
         mapInfoColorTools,
         mapInfoUndoKept,
@@ -1429,6 +1430,7 @@ const CHECKS = [
   [triggerFolders, "trigger folders"],
   [triggerTree, "check trigger tree"],
   [luaNames, "Lua names"],
+  [luaGuiTriggers, "Lua GUI triggers"],
   [importArtReload, "import art reload"],
   [importPathTab, "import path tab"],
   [importTextureMove, "import texture move"],
