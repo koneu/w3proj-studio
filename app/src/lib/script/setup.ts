@@ -210,9 +210,12 @@ export function mainSection(i: SetupInput): string {
  *  a melee map of more than one player gets it and others USE_MAP_SETTINGS, with custom forces or
  *  without: World Editor 2.0 (7003) saved a one-player melee copy of smoketest_maps/cliff.w3m with
  *  USE_MAP_SETTINGS (with "modify ally priorities" set too), the same copy with a second player
- *  with TEAMS_TOGETHER (we-drive saves, 2026-11-09). */
+ *  with TEAMS_TOGETHER (we-drive saves, 2026-11-09). A map that isn't melee and has no custom forces gets it with more
+ *  than one player too: smoketest_maps Firebrand Exarchate Race (8 players, flags 0x2cc1a, editorVersion 7003) saved
+ *  with TEAMS_TOGETHER (tests/we-compare/jass-helper-real.json, 2026-12-05). Custom forces without melee and more than
+ *  one player: unmeasured, USE_MAP_SETTINGS as before. */
 const oldPlacement = (i: SetupInput) => ((i.info.editorVersion as number | undefined) ?? 6116) < 6116;
-const teamsTogether = (i: SetupInput) => oldPlacement(i) || ((i.info.flags & MELEE) !== 0 && i.info.players.length > 1);
+const teamsTogether = (i: SetupInput) => oldPlacement(i) || (((i.info.flags & MELEE) !== 0 || (i.info.flags & CUSTOM_FORCES) === 0) && i.info.players.length > 1);
 
 /** The arguments of SetDayNightModels (terrain, unit) as the World Editor writes them from
  *  war3map.w3l: the format's first model (`terrainModel`), when switched on, goes into the unit

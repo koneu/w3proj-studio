@@ -14,7 +14,9 @@
 //   doo-v8-snap.w3x     flat.w3x with war3map.doo version 8 with skin ids holding one LTbr at 256,256, scale 1, angle 0
 //                       (app-smoke resizeDooV13's doodad, which Studio's Map Size moved to 288,288)
 //   jass-helper.w3x     smoketest_maps "Firebrand Exarchate Race" (a plain JASS map: its one vJass trigger, Damage Engine,
-//                       is disabled) with a war3mapExtra.txt of EnableJassHelper=true, EnableJassHelperVJass=false
+//                       is disabled) with a war3mapExtra.txt of EnableJassHelper=true, EnableJassHelperVJass=false;
+//                       jass-helper-opt.w3x with EnableJassHelperOptimizer=true too, jass-helper-vjass.w3x and
+//                       jass-helper-vjass-opt.w3x the same with vJass on (no EnableJassHelperVJass line)
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, openSync, readSync, closeSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -160,8 +162,13 @@ const firebrand = join(mainCheckout(), "smoketest_maps", "new(er)_maps", "Firebr
 if (existsSync(firebrand)) {
   const jh = join(out, "jass-helper");
   run("unpack", firebrand, jh, "--game", game);
-  writeFileSync(join(jh, "map", "war3mapExtra.txt"), "[MapExtraInfo]\nEnableJassHelper=true\nEnableJassHelperVJass=false\n");
-  run("pack", "--keep-objects", "--keep-script", jh, "-o", join(out, "jass-helper.w3x"), "--allow-terrain-only-derived");
+  // The JassHelper menu's switches in the editor's key order (lib/formats/mapextra.ts): vJass off or on (the default),
+  // the optimizer off (the default) or on.
+  for (const [name, keys] of [["jass-helper", ["EnableJassHelperVJass=false"]], ["jass-helper-opt", ["EnableJassHelperOptimizer=true", "EnableJassHelperVJass=false"]],
+    ["jass-helper-vjass", []], ["jass-helper-vjass-opt", ["EnableJassHelperOptimizer=true"]]]) {
+    writeFileSync(join(jh, "map", "war3mapExtra.txt"), ["[MapExtraInfo]", "EnableJassHelper=true", ...keys, ""].join("\n"));
+    run("pack", "--keep-objects", "--keep-script", jh, "-o", join(out, `${name}.w3x`), "--allow-terrain-only-derived");
+  }
   rmSync(jh, { recursive: true, force: true });
 } else console.warn(`no ${firebrand}: jass-helper.w3x not made`);
 
