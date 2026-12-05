@@ -124,7 +124,7 @@ test("Install Merge Hook writes the shared backend's hook into the project's rep
   // A flat project has no seams to check.
   await assert.rejects(mergeHook(flat, { quiet: true }), /no split terrain/);
   // The commands are in the manifest, for an open project, and call the same function.
-  for (const id of ["installMergeHook", "removeMergeHook"]) assert.ok((manifest as ExtensionManifest).contributes?.commands?.some((c) => c.id === `w3.terrainLayout.${id}` && c.when === "project"), id);
+  for (const id of ["installMergeHook", "removeMergeHook"]) assert.ok((manifest as ExtensionManifest).contributes?.commands?.some((c) => c.id === `w3.terrainLayout.${id}` && c.when === "map"), id);
   activate(grid, { subscriptions: [] } as unknown as ExtensionContext);
   assert.equal((await grid.commands.execute<MergeHookResult>("w3.terrainLayout.installMergeHook", { quiet: true })).action, "installed");
   assert.equal((await grid.commands.execute<MergeHookResult>("w3.terrainLayout.removeMergeHook", { quiet: true })).action, "removed");

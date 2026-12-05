@@ -18,7 +18,7 @@ on:
         type: string
         default: ""
       previous_tag:
-        description: Previous tag to compare changelog against (default: latest reachable v* tag)
+        description: "Previous tag to compare changelog against (default: latest reachable v* tag)"
         type: string
         default: ""
 

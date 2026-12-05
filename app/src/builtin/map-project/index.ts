@@ -10,6 +10,8 @@ import { loadOpenState } from "../../lib/terrain/openset";
 import { staleScriptReason, type ScriptState } from "../../lib/script/guard";
 import { deleteQuestion, wouldDelete } from "../../lib/syncdeletes";
 import { requireProject } from "../../lib/formats/mapdoc";
+import { prepareFolder } from "./openfolder";
+import { isFilesProject, noMapSentence } from "../../lib/projectkind";
 
 interface UnpackReport {
   files: { archive_name: string; codec?: string; note?: string }[];
@@ -66,16 +68,26 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return p.root;
   };
 
+  /** The open project's folder for what needs its map; a files project refuses with its sentence (the commands are held
+   *  by their `when: "map"` already; this is for the calls that reach these functions by another way). */
+  const mapRoot = (what: string) => {
+    const r = root();
+    if (isFilesProject(w3.workspace.project())) throw new Error(noMapSentence(r, what));
+    return r;
+  };
+
   const updateStatus = () => {
     const p = w3.workspace.project();
     projectItem.text = p ? `◈ ${p.name.replace(/\|c[0-9a-f]{8}|\|r/gi, "")}` : "";
     projectItem.tooltip = p?.root ?? "";
-    buildItem.text = p ? "⬇ Build" : "";
-    buildItem.tooltip = p ? `Pack the project into ${p.default_output} (Ctrl+Shift+B outside the terrain view)` : "";
-    toGameItem.text = p ? "⇪ To Game" : "";
-    toGameItem.tooltip = p ? "Pack the project into Warcraft III's Maps folder (its w3proj folder), to start it from Custom Game" : "";
-    testItem.text = p ? "▶ Test" : "";
-    testItem.tooltip = p ? "Pack and start Warcraft III with the map (Ctrl+F5)" : "";
+    // A files project has no map to pack or test: no buttons for it.
+    const map = p && !isFilesProject(p) ? p : null;
+    buildItem.text = map ? "⬇ Build" : "";
+    buildItem.tooltip = map ? `Pack the project into ${map.default_output} (Ctrl+Shift+B outside the terrain view)` : "";
+    toGameItem.text = map ? "⇪ To Game" : "";
+    toGameItem.tooltip = map ? "Pack the project into Warcraft III's Maps folder (its w3proj folder), to start it from Custom Game" : "";
+    testItem.text = map ? "▶ Test" : "";
+    testItem.tooltip = map ? "Pack and start Warcraft III with the map (Ctrl+F5)" : "";
   };
   ctx.subscriptions.push(w3.workspace.onDidChange(updateStatus));
 
@@ -85,7 +97,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const root = w3.workspace.project()?.root ?? null;
     if (root === checkedRoot) return;
     checkedRoot = root;
-    if (root) void checkOpenedProject(w3, root, out).catch((e) => out.append(`could not look at ${root}: ${e instanceof Error ? e.message : String(e)}`));
+    // Stray files and case clashes are about a map's files: a files project has none to look at.
+    if (root && !isFilesProject(w3.workspace.project())) void checkOpenedProject(w3, root, out).catch((e) => out.append(`could not look at ${root}: ${e instanceof Error ? e.message : String(e)}`));
   };
   ctx.subscriptions.push(w3.workspace.onDidChange(checkOpened));
   checkOpened();
@@ -144,7 +157,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // Setting pack.listLocaleTables: the packed import list names the languages' string tables (`w3proj pack
     // --list-locale-tables`); w3proj.toml's [pack] list_locale_tables does it in the backend whatever the setting.
     const listLocaleTables = w3.settings.get<boolean>("pack.listLocaleTables") === true;
-    const args = { root: root(), output, ...(attributes ? { attributes } : {}), ...(listLocaleTables ? { listLocaleTables } : {}) };
+    const args = { root: mapRoot("pack"), output, ...(attributes ? { attributes } : {}), ...(listLocaleTables ? { listLocaleTables } : {}) };
     const r = await w3.window.withProgress("Packing map", () => w3.backend.invoke<PackReport>("project_pack", args));
     for (const t of r.listed_locale_tables ?? []) out.append(`listed a language's string table in the packed import list: ${t}`);
     for (const w of r.warnings ?? []) out.append(`warning: ${w}`);
@@ -164,7 +177,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     await w3.commands.execute("w3.terrain.settle").catch(() => {});
     // A split project with subterrains closed (Open Subterrains…): its derived files follow part of the map only.
     if (w3.workspace.files().some((f) => f.path.toLowerCase() === "map/terrain/terrain.json")) {
-      const state = await loadOpenState((cmd, args) => w3.backend.invoke(cmd, args), root());
+      const state = await loadOpenState((cmd, args) => w3.backend.invoke(cmd, args), mapRoot("pack"));
       if (state?.error) throw new Error(`Not packed: ${state.error}`);
       if (state?.partial) {
         const closed = state.subterrains.filter((s) => !s.open).length;
@@ -243,7 +256,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // A generated map script (out of git, in build/derived/) is made now when it doesn't follow its sources (a vJASS
     // one isn't made on saves), and a build never takes one that still doesn't, as `w3proj pack` refuses it.
     await w3.commands.execute("w3.script.forPack").catch(() => {});
-    const scriptState = await w3.backend.invoke<ScriptState>("script_state", { root: root() }).catch(() => null);
+    const scriptState = await w3.backend.invoke<ScriptState>("script_state", { root: mapRoot("pack") }).catch(() => null);
     const stale = staleScriptReason(scriptState);
     if (stale) throw new Error(`Not packed: ${stale}. Regenerate Map Script… makes it (see the Map Script output for why it wasn't made).`);
     return true;
@@ -253,7 +266,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
    *  as for restoring a checkpoint). `dir`: the project the map belongs to, which must still be the open one; the
    *  tabs, the file list and the script are those of the open project, so none of that is touched once another
    *  project is open (a switch while the backend unpacks, or while a question waits). */
-  const sync = async (map: string, askDeletes = true, dir = root(), overwriteMdlHeaders = false) => {
+  const sync = async (map: string, askDeletes = true, dir = mapRoot("sync into"), overwriteMdlHeaders = false) => {
     const elsewhere = () => w3.workspace.project()?.root !== dir;
     /** Checked after every wait: true (and said) once another project is open. */
     const moved = (what = `the sync from ${map} finished`) => {
@@ -349,8 +362,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   ctx.subscriptions.push(
     w3.commands.register("w3.project.open", async (path?: string) => {
-      path ??= (await w3.window.pickFolder({ title: "Open map project folder" })) ?? undefined;
+      path ??= (await w3.window.pickFolder({ title: "Open project folder" })) ?? undefined;
       if (!path) return;
+      // A folder with no w3proj.toml: asked first (it becomes a files project, or is imported as the map it holds).
+      const asked = await prepareFolder({
+        exists: (p) => w3.backend.invoke<boolean>("fs_exists", { path: p }),
+        ask: (m, ...b) => w3.window.showWarning(m, ...b),
+        createFiles: async (dir) => { await w3.backend.invoke("project_create_files", { dir }); out.append(`made ${dir} a files project (w3proj.toml)`); },
+        importMap: (dir) => w3.commands.execute("w3.project.importMapFolder", dir),
+      }, path);
+      if (asked !== "open") return;
       if (!(await w3.editors.closeAllAsking())) return;
       await w3.workspace.open(path);
       out.append(`opened ${path}`);
@@ -394,7 +415,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // `file`: the map to sync from (else asked for). `opts.replace`: the user agreed already that the project's map
     // files are replaced (restoring a checkpoint), so files the map doesn't have are removed without asking.
     w3.commands.register("w3.project.syncFromMap", async (file?: string, opts?: { replace?: boolean }) => {
-      const dir = root();
+      const dir = mapRoot("sync into");
       const map = typeof file === "string" && file ? file : await w3.window.pickFile({ title: "Sync project from map", filters: MAP_FILTERS });
       if (map) await sync(map, opts?.replace !== true, dir, opts?.replace === true);
     }),
@@ -420,11 +441,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }),
 
     w3.commands.register("w3.project.openInWorldEditor", async () => {
-      root();
+      mapRoot("open in the World Editor");
       const exe = program("worldEditor.path", "World Editor.exe");
       const map = editBuild();
       if (!openOn.get(map)) await pack(map);
-      await w3.backend.invoke("world_editor_open", { exe, map, root: root() });
+      await w3.backend.invoke("world_editor_open", { exe, map, root: mapRoot("open in the World Editor") });
       out.append(`World Editor opened ${map}; saving there syncs back into the project`);
       editorsOpen++;
       openOn.set(map, (openOn.get(map) ?? 0) + 1);

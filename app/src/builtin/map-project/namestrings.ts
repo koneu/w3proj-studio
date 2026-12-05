@@ -9,9 +9,10 @@
 // A name with a `}` stays plain: the game and the editor end a string of war3map.wts at its first `}` and there is no
 // way to keep one (lib/formats/wts wtsCutLines), while war3map.w3i holds the name whole. The outcome names those fields.
 //
-// A map without war3map.wts: a TRIGSTR_ reference among the texts the editor reads (the names, the map's texts) has no
-// string, and the editor's save writes it as "" (we-compare studio-paths-nowts; infostrings blankStringlessTexts). So
-// does this, in the same edit, without making a table when no name needs one. With a war3map.wts such a reference stays.
+// A map without war3map.wts: a TRIGSTR_ reference among the players' and forces' names has no string, and the editor's
+// save writes it as "" (we-compare studio-paths-nowts; infostrings blankStringlessTexts). So does this, in the same
+// edit, without making a table when no name needs one. The map's own texts (name, author, description, suggested
+// players, loading screen) keep such a reference (we-compare wts-missing-trigstr). With a war3map.wts every one stays.
 //
 // One undoable edit (the MCP edit log, like Drop Unused Strings, which runs after it), after every editor is saved and
 // the map script settled; nothing while anything is still unsaved, nothing without the edit log, and nothing when
@@ -73,8 +74,9 @@ async function mapNames(w3: W3Api, root: string, prefix: string, read: (p: strin
   if (!info || typeof info !== "object" || Array.isArray(info)) throw new Error(`${infoPath} is there but can't be read`);
   const plainKept = namesTableCantHold(info as Record<string, unknown>).map((n) => (prefix ? `${prefix.slice(0, -1)}: ${n}` : n));
   const wts = await read(wtsPath);
-  // No war3map.wts: a TRIGSTR_ reference among the texts the editor reads has no string, and its save writes "".
-  const blanked = wts === null ? blankStringlessTexts(info as Record<string, unknown>, () => false) : [];
+  // No war3map.wts: a TRIGSTR_ reference among the names has no string, and the editor's save writes it as "" (the
+  // map's own texts it keeps: wts-missing-trigstr).
+  const blanked = wts === null ? blankStringlessTexts(info as Record<string, unknown>, () => false, { mapTexts: false }) : [];
   const plain = namesToStrings(JSON.parse(JSON.stringify(info)) as Record<string, unknown>, 1, undefined, tableCantHold).length;
   // Nothing plain and nothing blanked: nothing else is read.
   if (!plain && !blanked.length) return { ...none, plainKept };

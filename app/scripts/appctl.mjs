@@ -176,9 +176,11 @@ async function waitFor(done, ms) {
 }
 
 /** Calls an MCP tool of the app, as an AI client would; a tool error throws. Returns the reply's text. */
-export async function mcpCall(page, name, args = {}) {
+export async function mcpCall(page, name, args = {}, onImage = undefined) {
   const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
   const reply = JSON.parse(await page.evaluate(`w3.mcp.handle(${JSON.stringify(message)})`));
+  // `onImage(base64, mimeType)`: each picture the answer holds (terrain_screenshot's), which the text leaves out.
+  if (onImage) for (const c of reply.result?.content ?? []) if (c.type === "image" && typeof c.data === "string") onImage(c.data, c.mimeType);
   const text = reply.result?.content?.map((c) => c.text ?? `[${c.type}]`).join("\n") ?? reply.error?.message ?? "";
   if (reply.error || reply.result?.isError) throw new Error(`${name}: ${text}`);
   return text;

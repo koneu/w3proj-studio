@@ -1,0 +1,18 @@
+[
+  {
+    "name": "ramp-specials-look",
+    "description": "test.md 'A Ramp click takes out the special doodads that don't fit their cliff': specials-look.w3x (make-specials-look.mjs: plateau.w3x with 25 specials, 15 of them made up on flat ground, which a Level or Increase One stroke anywhere takes out: special-paint-level-far), Ramp size 3 at 600,630 on the plateau's south face: the editor flags the ramp and keeps all 25 specials. So the Ramp tool is no cliff brush for the specials rule (lib/terrain/specialfit.ts; terrain-painter commitTerrain specials only for the layer tools) (branch we-behaviour-checks, 2026-12-05)",
+    "input": { "map": "${REPO}/target/specials-look/specials-look.w3x", "make": "make-specials-look.mjs" },
+    "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--key", "t"], ["--click", "1456,569"], ["--click", "1505,311"], ["--click", "600,630"], ["--sleep", "1500"]] },
+    "studio": { "steps": [{ "terrain": true }, { "ui": [["tab", "Terrain"], ["view", "we"], ["tool", "Ramp"], ["size", 3], ["click", 600, 630]] }, { "sleep": 1000 }] },
+    "compare": [{ "file": "war3map.doo", "as": "parsed" }, { "file": "war3map.w3e", "as": "w3e" }]
+  },
+  {
+    "name": "ramp-specials-lone",
+    "description": "lone-LCc0.w3x (the cave on flat ground, which any cliff brush stroke takes out), Ramp size 3 at 1150,200 on flat ground: the editor changes nothing and keeps the cave (branch we-behaviour-checks, 2026-12-05)",
+    "input": { "map": "${REPO}/target/specials-look/lone-LCc0.w3x", "make": "make-specials-look.mjs" },
+    "we": { "mode": "sd", "saveAccept": ["Warning"], "steps": [["--key", "t"], ["--click", "1456,569"], ["--click", "1505,311"], ["--click", "1150,200"], ["--sleep", "1500"]] },
+    "studio": { "steps": [{ "terrain": true }, { "ui": [["tab", "Terrain"], ["view", "we"], ["tool", "Ramp"], ["size", 3], ["click", 1150, 200]] }, { "sleep": 1000 }] },
+    "compare": [{ "file": "war3map.doo", "as": "parsed" }, { "file": "war3map.w3e", "as": "w3e" }]
+  }
+]

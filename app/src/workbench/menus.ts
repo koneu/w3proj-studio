@@ -20,8 +20,11 @@ function place(menu: string) {
 }
 
 /** Why a command can't run now; undefined when it can. */
-export function whyBlocked(when: MenuEntry["when"], now: { project: boolean; editor: boolean; save: boolean; undo: boolean; terrain: boolean }): string | undefined {
+export function whyBlocked(when: MenuEntry["when"], now: { project: boolean; editor: boolean; save: boolean; undo: boolean; terrain: boolean; files?: boolean }): string | undefined {
   if (when === "project" && !now.project) return "Open or import a project first.";
+  // "map": a project with a map; a folder opened as a files project has none.
+  if (when === "map" && !now.project) return "Open or import a project first.";
+  if (when === "map" && now.files) return "This is a files project (w3proj.toml [project] kind = \"files\"): it has no map.";
   if (when === "editor" && !now.editor) return "Nothing is open.";
   if (when === "save" && !now.save) return "This can't be saved.";
   if (when === "undo" && !now.undo) return "This editor has no undo.";

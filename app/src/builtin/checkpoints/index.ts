@@ -8,6 +8,7 @@ import { joinPath } from "../../lib/paths";
 import { checkpointErrorText } from "./errortext";
 import { formatBytes, h } from "../../workbench/dom";
 import { changesBetween, changeSummary, checkpointName, checkpointState, COMPLETE, EXTRA, extrasOf, fingerprint, inCheckpoint, isExtra, newestFirst, recoveredOf, toPrune, type Changes, type Manifest } from "./checkpoints";
+import { isFilesProject } from "../../lib/projectkind";
 
 const FOLDER = "build/checkpoints";
 /** The checkpoint folder of a project, or a checkpoint in it. */
@@ -125,7 +126,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const tick = async () => {
     // Captured once: everything below is about this project, also if another one is opened meanwhile.
     const project = w3.workspace.project();
-    if (!project || running || w3.settings.get<boolean>("checkpoints.enabled") === false) return;
+    // A files project has no map to keep checkpoints of.
+    if (!project || isFilesProject(project) || running || w3.settings.get<boolean>("checkpoints.enabled") === false) return;
     const minutes = w3.settings.get<number>("checkpoints.intervalMinutes") ?? 5;
     const megabytes = w3.settings.get<number>("checkpoints.maxMegabytes") ?? 500;
     const newest = newestFirst(await list(project.root))[0]?.time ?? null;

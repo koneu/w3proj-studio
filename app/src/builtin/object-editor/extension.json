@@ -5,11 +5,11 @@
   "description": "Table editor for unit, item, ability, buff, doodad, destructable and upgrade data.",
   "contributes": {
     "mcpTools": [
-      {"name":"set_object_fields","description":"Changes fields of an object in the object data of the map (in a campaign project: the campaign's, which every chapter has), as one edit. In a chapter map, the campaign's custom objects are changed in the campaign project. Find fields with get_object and gameValues. All of them are checked first: if one is wrong, none changes. Needs the setting mcp.writeTools; undo_last_edit takes it back.","inputSchema":{"type":"object","required":["kind","id","changes"],"properties":{"kind":{"type":"string","enum":["units","items","abilities","buffs","destructables","doodads","upgrades"]},"id":{"type":"string"},"changes":{"type":"array","items":{"type":"object","required":["field","value"],"properties":{"field":{"type":"string","description":"Four letters, like uhpm."},"level":{"type":"integer","description":"For fields with levels, from 1."},"value":{"description":"The new value. null takes it back to the game's."}}}}}}},
-      {"name":"create_object","description":"Adds a custom object based on a game object, to the map (in a campaign project: to the campaign's object data). Needs the setting mcp.writeTools; undo_last_edit takes it back.","inputSchema":{"type":"object","required":["kind","base"],"properties":{"kind":{"type":"string","enum":["units","items","abilities","buffs","destructables","doodads","upgrades"]},"base":{"type":"string","description":"The game object to start from, like hfoo."},"name":{"type":"string"},"preset":{"type":"string","enum":["dummy"],"description":"units only: \"dummy\" makes a unit that carries a missile or casts for a trigger, as the game's own dummy units are made: empty model, Locust, flying, invulnerable, no food, collision, shadow, attack or cast delay. The reply lists the fields it set."}}}},
-      {"name":"delete_object","description":"Removes a custom object, or what the map changes in a game object. Anything placed or using it stays and must be fixed too: the answer names what still does (the map script, custom script and GUI triggers, other objects, placed ones). Needs the setting mcp.writeTools; undo_last_edit takes it back.","inputSchema":{"type":"object","required":["kind","id"],"properties":{"kind":{"type":"string","enum":["units","items","abilities","buffs","destructables","doodads","upgrades"]},"id":{"type":"string"}}}},
+      {"name":"set_object_fields","when":"map","description":"Changes fields of an object in the object data of the map (in a campaign project: the campaign's, which every chapter has), as one edit. In a chapter map, the campaign's custom objects are changed in the campaign project. Find fields with get_object and gameValues. All of them are checked first: if one is wrong, none changes. Needs the setting mcp.writeTools; undo_last_edit takes it back.","inputSchema":{"type":"object","required":["kind","id","changes"],"properties":{"kind":{"type":"string","enum":["units","items","abilities","buffs","destructables","doodads","upgrades"]},"id":{"type":"string"},"changes":{"type":"array","items":{"type":"object","required":["field","value"],"properties":{"field":{"type":"string","description":"Four letters, like uhpm."},"level":{"type":"integer","description":"For fields with levels, from 1."},"value":{"description":"The new value. null takes it back to the game's."}}}}}}},
+      {"name":"create_object","when":"map","description":"Adds a custom object based on a game object, to the map (in a campaign project: to the campaign's object data). Needs the setting mcp.writeTools; undo_last_edit takes it back.","inputSchema":{"type":"object","required":["kind","base"],"properties":{"kind":{"type":"string","enum":["units","items","abilities","buffs","destructables","doodads","upgrades"]},"base":{"type":"string","description":"The game object to start from, like hfoo."},"name":{"type":"string"},"preset":{"type":"string","enum":["dummy"],"description":"units only: \"dummy\" makes a unit that carries a missile or casts for a trigger, as the game's own dummy units are made: empty model, Locust, flying, invulnerable, no food, collision, shadow, attack or cast delay. The reply lists the fields it set."}}}},
+      {"name":"delete_object","when":"map","description":"Removes a custom object, or what the map changes in a game object. Anything placed or using it stays and must be fixed too: the answer names what still does (the map script, custom script and GUI triggers, other objects, placed ones). Needs the setting mcp.writeTools; undo_last_edit takes it back.","inputSchema":{"type":"object","required":["kind","id"],"properties":{"kind":{"type":"string","enum":["units","items","abilities","buffs","destructables","doodads","upgrades"]},"id":{"type":"string"}}}},
       {
-        "name": "list_objects",
+        "name": "list_objects","when": "map",
         "description": "Object data of the open map: the objects it adds or changes (a chapter map: also its campaign's, marked campaign; a campaign project: the campaign's own), or with scope \"game\" the game's own. Gives ids for get_object. Game objects say when they have no model, or one only in some graphics modes (they'd be invisible otherwise), their size range, and whether they take up ground; creeps their level (creepLevel).",
         "readOnly": true,
         "inputSchema": { "type": "object", "required": ["kind"], "properties": {
@@ -25,7 +25,7 @@
         } }
       },
       {
-        "name": "get_object",
+        "name": "get_object","when": "map",
         "description": "One object: what the map changes in it (or, marked campaign, what a chapter map's campaign does), with field names, and with gameValues its values as the game defines them.",
         "readOnly": true,
         "inputSchema": { "type": "object", "required": ["kind", "id"], "properties": {
@@ -37,7 +37,7 @@
     ],
     "editors": [
       {
-        "id": "w3.objectEditor",
+        "id": "w3.objectEditor", "when": "map",
         "title": "Object Editor",
         "graphicsMode": "reopen",
         "patterns": [
@@ -58,25 +58,25 @@
       { "key": "ctrl+v", "command": "w3.objects.list.paste", "when": "objectList && !inputFocus" }
     ],
     "commands": [
-      { "id": "w3.objects.list.remove", "title": "Object Editor: Remove Selected Objects", "category": "Object Editor" },
-      { "id": "w3.objects.list.selectAll", "title": "Object Editor: Select All Objects", "category": "Object Editor" },
-      { "id": "w3.objects.list.copy", "title": "Object Editor: Copy Selected Objects", "category": "Object Editor" },
-      { "id": "w3.objects.list.paste", "title": "Object Editor: Paste Objects", "category": "Object Editor" },
-      { "id": "w3.objects.exportAll", "when": "project", "menu": "File:3:1", "title": "Export All Object Data…", "category": "Object Editor" },
-      { "id": "w3.objects.importAll", "when": "project", "menu": "File:3:2", "title": "Import Object Data (.w3o)…", "category": "Object Editor" },
+      { "id": "w3.objects.list.remove", "when": "map", "title": "Object Editor: Remove Selected Objects", "category": "Object Editor" },
+      { "id": "w3.objects.list.selectAll", "when": "map", "title": "Object Editor: Select All Objects", "category": "Object Editor" },
+      { "id": "w3.objects.list.copy", "when": "map", "title": "Object Editor: Copy Selected Objects", "category": "Object Editor" },
+      { "id": "w3.objects.list.paste", "when": "map", "title": "Object Editor: Paste Objects", "category": "Object Editor" },
+      { "id": "w3.objects.exportAll", "when": "map", "menu": "File:3:1", "title": "Export All Object Data…", "category": "Object Editor" },
+      { "id": "w3.objects.importAll", "when": "map", "menu": "File:3:2", "title": "Import Object Data (.w3o)…", "category": "Object Editor" },
       {
-        "id": "w3.objectEditor.open", "when": "project", "menu": "Module:1:2",
+        "id": "w3.objectEditor.open", "when": "map", "menu": "Module:1:2",
         "title": "Open Object Editor…",
         "category": "Object Editor",
         "keybinding": "f6"
       },
-      { "id": "w3.objectEditor.resetAllStandard", "when": "project", "menu": "File:3:3", "title": "Reset Standard Objects to Defaults…", "category": "Object Editor" },
-      { "id": "w3.objectEditor.objectAction", "title": "Object Editor: Rename or Delete an Object", "category": "Object Editor", "hidden": true },
-      { "id": "w3.objectEditor.openInCampaign", "title": "Object Editor: Edit a Campaign Object in the Campaign", "category": "Object Editor", "hidden": true }
+      { "id": "w3.objectEditor.resetAllStandard", "when": "map", "menu": "File:3:3", "title": "Reset Standard Objects to Defaults…", "category": "Object Editor" },
+      { "id": "w3.objectEditor.objectAction", "when": "map", "title": "Object Editor: Rename or Delete an Object", "category": "Object Editor", "hidden": true },
+      { "id": "w3.objectEditor.openInCampaign", "when": "map", "title": "Object Editor: Edit a Campaign Object in the Campaign", "category": "Object Editor", "hidden": true }
     ],
     "viewContainers": [
       {
-        "id": "objects",
+        "id": "objects", "when": "map",
         "title": "Object Editor",
         "icon": "♞",
         "order": 5

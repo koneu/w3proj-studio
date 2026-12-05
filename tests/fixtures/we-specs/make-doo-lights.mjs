@@ -21,6 +21,11 @@
 //                       TorchHuman.mdx (version 1800) with every fixed value of its light changed to another number
 //    15  D001           the same based model war3mapImported\LightB.mdl: a version-800 text model of one light only
 //    16  LOth var 0     torch, white, intensity 4 (LightA's original)
+//   doo-light-types.w3x  flat.w3x with seven custom doodads on LOth (TYPE_MODELS), in a row from the west, extras []:
+//     D000 LightOmni.mdl  a text model's omni light (the control)    D001 LightDir.mdl   the same, directional
+//     D002 LightAmb.mdl   the same, ambient                          D003 LightKlac.mdl  omni, its colour animated
+//     D004 TorchDir.mdx   TorchHuman.mdx's light made directional    D005 TorchAmb.mdx   the same, ambient
+//     D006 TorchKlac.mdx  TorchHuman.mdx with a colour track (KLAC) after its fixed colour
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,6 +76,78 @@ function lightA(mdx) {
   }
   throw new Error("TorchHuman.mdx has no light");
 }
+/** TorchHuman.mdx (version 1800) with its one light's type set to `type` (0 omni, 1 directional, 2 ambient) and, with
+ *  `klac`, a colour track (KLAC: linear, no global sequence, two keys) put after its fixed values; the LITE chunk's and
+ *  the light's sizes grow by the track's. */
+function torchLight(mdx, { type = 0, klac = false } = {}) {
+  const v = new DataView(mdx.buffer, mdx.byteOffset, mdx.byteLength);
+  for (let p = 4; p + 8 <= mdx.length;) {
+    const tag = mdx.toString("latin1", p, p + 4), size = v.getUint32(p + 4, true);
+    if (tag === "VERS" && v.getUint32(p + 8, true) !== 1800) throw new Error("TorchHuman.mdx isn't of version 1800");
+    if (tag === "LITE") {
+      const light = p + 8, nodeSize = v.getUint32(light + 4, true);
+      const at = light + 4 + nodeSize;
+      v.setUint32(at, type, true);
+      if (!klac) return mdx;
+      const track = Buffer.alloc(16 + 2 * 16);
+      track.write("KLAC", 0, "latin1");
+      track.writeUInt32LE(2, 4); // keys
+      track.writeUInt32LE(1, 8); // linear
+      track.writeInt32LE(-1, 12); // no global sequence
+      [[0, 0.25, 0.5, 0.75], [1000, 0.75, 0.5, 0.25]].forEach(([frame, ...rgb], k) => {
+        track.writeUInt32LE(frame, 16 + 16 * k);
+        rgb.forEach((c, i) => track.writeFloatLE(c, 20 + 16 * k + 4 * i));
+      });
+      const insert = at + 72;
+      const outBuf = Buffer.concat([mdx.subarray(0, insert), track, mdx.subarray(insert)]);
+      outBuf.writeUInt32LE(size + track.length, p + 4);
+      outBuf.writeUInt32LE(outBuf.readUInt32LE(light) + track.length, light);
+      return outBuf;
+    }
+    p += 8 + size;
+  }
+  throw new Error("TorchHuman.mdx has no light");
+}
+/** A version-800 text model of one light of `type` (Omnidirectional, Directional, Ambient) whose colour is `color` (a
+ *  static one, or the text of an animated one). */
+const lightText = (name, type, color) => `Version {
+\tFormatVersion 800,
+}
+Model "${name}" {
+\tNumLights 1,
+\tBlendTime 150,
+}
+Sequences 1 {
+\tAnim "Stand" {
+\t\tInterval { 0, 1000 },
+\t}
+}
+Light "Omni01" {
+\tObjectId 0,
+\t${type},
+\tstatic AttenuationStart 60,
+\tstatic AttenuationEnd 250,
+\tstatic Intensity 7.5,
+\t${color}
+\tstatic AmbIntensity 0,
+\tstatic AmbColor { 1, 1, 1 },
+}
+PivotPoints 1 {
+\t{ 0, 0, 100 },
+}
+`;
+const STATIC_COLOR = "static Color { 0.2, 0.4, 0.8 },";
+const ANIMATED_COLOR = "Color 2 {\n\t\tLinear,\n\t\t0: { 0.2, 0.4, 0.8 },\n\t\t1000: { 0.8, 0.4, 0.2 },\n\t}";
+/** doo-light-types.w3x's custom doodads (on LOth), in a row from the west: the light types and an animated colour. */
+const TYPE_MODELS = [
+  ["D000", "LightOmni.mdl", () => lightText("LightOmni", "Omnidirectional", STATIC_COLOR)],
+  ["D001", "LightDir.mdl", () => lightText("LightDir", "Directional", STATIC_COLOR)],
+  ["D002", "LightAmb.mdl", () => lightText("LightAmb", "Ambient", STATIC_COLOR)],
+  ["D003", "LightKlac.mdl", () => lightText("LightKlac", "Omnidirectional", ANIMATED_COLOR)],
+  ["D004", "TorchDir.mdx", (torch) => torchLight(torch, { type: 1 })],
+  ["D005", "TorchAmb.mdx", (torch) => torchLight(torch, { type: 2 })],
+  ["D006", "TorchKlac.mdx", (torch) => torchLight(torch, { klac: true })],
+];
 /** A version-800 text model of one light and nothing else (MDL colours are stored b, g, r). */
 const LIGHT_B = `Version {
 \tFormatVersion 800,
@@ -126,9 +203,28 @@ try {
   writeFileSync(dooFile, JSON.stringify(doo, null, 1));
   run("rebuild", dir, "--only", "wpm,shd,minimap", "--game", game);
   run("pack", "--keep-objects", dir, "-o", join(out, "doo-lights.w3x"), "--force-stale");
+
+  // doo-light-types.w3x: flat.w3x with the custom doodads of TYPE_MODELS in a row (four tiles apart), extras [].
+  const tdir = join(scratch, "types");
+  run("unpack", join(here, "flat.w3x"), tdir, "--game", game);
+  if (existsSync(join(tdir, "map", "terrain", "terrain.json"))) run("terrain", "merge", tdir);
+  const tmap = join(tdir, "map");
+  mkdirSync(join(tmap, "war3mapImported"), { recursive: true });
+  const torch = run("game", "cat", "--mode", "sd", "Doodads/LordaeronSummer/Props/TorchHuman/TorchHuman.mdx");
+  for (const [, file, make] of TYPE_MODELS) writeFileSync(join(tmap, "war3mapImported", file), make(Buffer.from(torch)));
+  writeFileSync(join(tmap, "war3map.imp.json"), JSON.stringify({ format: "w3proj.imports/1", version: 1,
+    files: TYPE_MODELS.map(([, file]) => ({ flags: 13, path: `war3mapImported\\${file}` })) }, null, 2));
+  writeFileSync(join(tmap, "war3map.w3d.json"), JSON.stringify({ format: "w3proj.objects/1", version: 3, original: [],
+    custom: TYPE_MODELS.map(([id, file]) => ({ base: "LOth", id, mods: model(`war3mapImported\\${file}`) })) }, null, 2));
+  const tdooFile = join(tmap, "war3map.doo.json");
+  const tdoo = JSON.parse(readFileSync(tdooFile, "utf8"));
+  tdoo.doodads = TYPE_MODELS.map(([id], k) => doodad(k, id, 0, X(8 + 3 * k) + 32, 32));
+  writeFileSync(tdooFile, JSON.stringify(tdoo, null, 1));
+  run("rebuild", tdir, "--only", "wpm,shd,minimap", "--game", game);
+  run("pack", "--keep-objects", tdir, "-o", join(out, "doo-light-types.w3x"), "--force-stale");
   rmSync(final, { recursive: true, force: true });
   renameSync(out, final);
-  console.log(`made ${join(final, "doo-lights.w3x")}`);
+  console.log(`made ${join(final, "doo-lights.w3x")} and doo-light-types.w3x`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

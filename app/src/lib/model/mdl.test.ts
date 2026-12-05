@@ -485,6 +485,13 @@ test("a text model's light: the fixed values for the World Editor's light block,
   // A text of version 1600 on with the casting range, falloffs and damping.
   const [hd] = parseMdl(text("static ShadowCastingStart 30, static ShadowCastingEnd 90, static QuadraticFalloff 0.002, static LinearFalloff 0.03, static Damping 0.0004,")).lights ?? [];
   assert.deepEqual(hd.fixed, { color: [f(0.8), f(0.4), f(0.2)], intensity: 7.5, shadowStart: 30, shadowEnd: 90, quadratic: f(0.002), linear: f(0.03), damping: f(0.0004) });
+  // An animated colour has no fixed one in the text: the editor's block is white (make-doo-lights.mjs LightKlac.mdl,
+  // tests/we-compare/doo-light-types.json: 0xFFFFFFFF, not the first key's 0xFFCC6633). The drawn colour is the first key.
+  const animated = text("").replace("static Color { 0.2, 0.4, 0.8 },", "Color 2 { Linear, 0: { 0.2, 0.4, 0.8 }, 1000: { 0.8, 0.4, 0.2 }, }");
+  const [klac] = parseMdl(animated).lights ?? [];
+  assert.ok(klac.colorTrack, "control: the colour is animated");
+  assert.deepEqual(klac.fixed?.color, [1, 1, 1]);
+  assert.deepEqual(klac.color, [f(0.2), f(0.4), f(0.8)]);
 });
 
 test("parseModel tells MDX from MDL by content", () => {

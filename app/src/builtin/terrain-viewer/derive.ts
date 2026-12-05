@@ -18,14 +18,14 @@ import { loadOpenState, mergeOpenPathing, partialMask, type PartialMask } from "
 import type { Placed, loadSkins } from "./objects";
 import { Facts, INPUTS_FILE, isSplit, notRecordedText, saveInputs, type Section } from "./derivedinputs";
 import { factSkins } from "./projectfiles";
-import { requireProject } from "../../lib/formats/mapdoc";
+import { requireMap } from "../../lib/formats/mapdoc";
 
 export type Skins = Awaited<ReturnType<typeof loadSkins>>;
 
 /** Edits a JSON-backed map file in either project form; `change` returning false skips the write. A file the project
  *  doesn't list is skipped; one that is listed but can't be read, parsed or decoded throws, before anything is written. */
 export async function editMapDoc(w3: W3Api, name: string, change: (d: Record<string, unknown>) => void | boolean) {
-  const root = requireProject(w3).root, path = `map/${name}`;
+  const root = requireMap(w3).root, path = `map/${name}`;
   const files = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
   const hasJson = files.has(`${path}.json`.toLowerCase());
   if (!hasJson && !files.has(path.toLowerCase())) return;
@@ -96,7 +96,7 @@ export async function updateMinimapIcons(w3: W3Api, t: Terrain, units: Placed[],
     const icons = await build(w3, t, units);
     if (!stored) {
       const text = JSON.stringify({ format: "w3proj.minimap/1", version: 0, icons });
-      const root = requireProject(w3).root;
+      const root = requireMap(w3).root;
       await w3.workspace.writeText("map/war3map.mmp.json", await w3.backend.invoke<string>("codec_canonicalize", { root, path: "map/war3map.mmp.json", text }));
     } else if (!sameIcons(icons, stored.icons ?? [])) {
       await editMapDoc(w3, "war3map.mmp", (d) => { d.icons = icons; });

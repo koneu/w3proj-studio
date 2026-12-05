@@ -18,12 +18,13 @@ import { gamePath } from "../gamepath.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "..", "..");
 
-// map -> [verdict, the dialog a refusal stops at, text the saved war3map.j has to hold]
+// map -> [verdict, the dialog a refusal stops at ("A|B": either; the editor's "Trigger 'UseExtra' has been disabled"
+// message box, titled Error, can be the one on top of Script Errors: 2026-12-05), text the saved war3map.j has to hold]
 export const EXPECT = {
   "cj-control": ["saved", null, "BlzGetUnitArmor( null )"],
   "cj-own": ["saved", null, "GetUnitGoldCost( 'hfoo' ) + W3PROJ_MAP_ONLY"],
-  "cj-none": ["refused", "Script Errors"],
-  "cj-subset": ["refused", "Script Errors"],
+  "cj-none": ["refused", "Script Errors|Error"],
+  "cj-subset": ["refused", "Script Errors|Error"],
   "cj-vjass-own": ["saved", null, "GetUnitGoldCost('hfoo') + W3PROJ_MAP_ONLY"],
   "cj-vjass-none": ["refused", "Syntax Errors"],
   "cj-vjass-subset": ["refused", "Syntax Errors"],
@@ -64,7 +65,7 @@ for (const name of only) {
     got = "refused";
     const titles = save.dialogs.map((d) => d.title);
     if (save.screen) copyFileSync(save.screen, join(saved, `${name}-dialog.png`));
-    if (dialog && !titles.includes(dialog)) why = `stopped at ${titles.join(", ")}, not ${dialog}`;
+    if (dialog && !dialog.split("|").some((t) => titles.includes(t))) why = `stopped at ${titles.join(", ")}, not ${dialog}`;
   } else {
     got = "error";
     why = JSON.stringify(save ?? { status: r.status, stderr: r.stderr?.slice(-400) });

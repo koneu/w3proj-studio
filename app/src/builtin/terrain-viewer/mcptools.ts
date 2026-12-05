@@ -30,7 +30,7 @@ import { placedText, splitOwners } from "../../lib/terrain/owner";
 import { savedUnitsLayout } from "../../lib/terrain/tftflag";
 import { doodadLightsOf, settlePlacedEdit, startsAddedText, startsNotOpenText, storedFlags, type ModelOf, type SaveRulesIo } from "./placedsave";
 import { meleeFiles, savedMelee, startSurroundings } from "../../lib/terrain/meleesave";
-import { jsonPathOf, mapStrings, projectOpening, readMapDoc, readMapDocStrict, requireProject, terrainFacts } from "../../lib/formats/mapdoc";
+import { jsonPathOf, mapStrings, projectOpening, readMapDoc, readMapDocStrict, requireMap, terrainFacts } from "../../lib/formats/mapdoc";
 import { beyondPlayable, inArea, isBackdrop, isKeptClear, playableArea, readArea, type Area, type KeepClear } from "../../lib/terrain/area";
 import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, nearestObject, type Grid } from "./pathcheck";
 import { CAMP_SIGHT, campsOf } from "./meleecheck";
@@ -157,7 +157,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
    *  one again when Studio can tell the editor's save would make it one. The map
    *  script's run after the save would do it too, but a moment later and lost when the project closes first. */
   const editPlaced = async (title: string, key: "doodads" | "units", change: (f: PlacedFile) => void | Promise<void>) => {
-    const project = requireProject(w3), { root } = project;
+    const project = requireMap(w3), { root } = project;
     // What's worked out from here on is this project's: the edit writes nothing once another is open.
     const startedIn = projectOpening(project);
     // Every object tool comes through here (remove_objects without liveEditor too).
@@ -231,7 +231,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   /** One edit of the ground, as the terrain editor would make it: objects follow, derived files
    *  are rebuilt. `change` works on the terrain as it's saved, and gives the corners it changed. */
   const editGround = async (title: string, change: (t: Terrain) => number[], cliffs = false) => {
-    const project = requireProject(w3), { root } = project;
+    const project = requireMap(w3), { root } = project;
     // The live editor and the ground lists below are this project's: the edit writes nothing once another is open.
     const startedIn = projectOpening(project);
     const path = projectTerrain(w3);
@@ -405,7 +405,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   const readReserved = async () => JSON.parse(await w3.workspace.readText(RESERVED).catch(() => "[]")) as Reserved[];
   /** One change of the reserved areas, as an edit of the AI edit list: undo_last_edit takes it back. Whether it changed. */
   const editReserved = async (title: string, change: (all: Reserved[]) => Reserved[]) => {
-    requireProject(w3);
+    requireMap(w3);
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     return edits.edit(title, async (read) => {
       const text = await read(RESERVED);
@@ -532,7 +532,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     }),
     w3.mcp.registerTool("set_tileset", async ({ tileset, replaceTiles, dryRun }) => {
       if (typeof tileset !== "string") throw new Error("tileset must be a letter; terrain_info lists them.");
-      requireProject(w3);
+      requireMap(w3);
       // A dry run only reads; the change itself is refused on a lost view (before and after the question).
       const doc = await terrainDoc("read");
       const sets = await doc.tilesets();
@@ -565,7 +565,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (replace !== undefined && (typeof replace !== "object" || replace === null || Array.isArray(replace) || !Object.values(replace).every((v) => typeof v === "string"))) {
         throw new Error("replace must name ground tiles, like {\"Lgrs\": \"Ldrt\"}: Lgrs goes, its corners and cliffs get Ldrt.");
       }
-      requireProject(w3);
+      requireMap(w3);
       const path = projectTerrain(w3);
       if (!path) throw new Error("This project has no war3map.w3e.");
       if (!isTerrainText(path)) throw new Error("This project keeps its terrain raw, so it can't be edited here.");
@@ -605,7 +605,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const asked = [left, right, bottom, top].map(side) as Sides;
       if (!asked.every((n) => Number.isInteger(n))) throw new Error("left, right, bottom and top must be whole numbers of tiles.");
       if (border !== undefined && !(Array.isArray(border) && border.length === 4 && border.every((n) => Number.isInteger(n) && n >= 0))) throw new Error("border must be [left, right, bottom, top].");
-      requireProject(w3);
+      requireMap(w3);
       // A dry run only reads; the resize itself is refused on a lost view (before and after the question).
       const { handle, locked } = await liveEditor("read");
       const t = handle.terrain;
@@ -1040,7 +1040,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     w3.mcp.registerTool("place_objects", placeObjects = async ({ kind, objects, ignoreRoom, ignoreReserved, nearest, dryRun, seed, ownPieces, mirror }, call) => {
       if (!Array.isArray(objects) || !objects.length || objects.length > 3000) throw new Error("objects must list 1 to 3000 things to place.");
       const wanted = objects as ({ id: unknown; x: unknown; y: unknown; player?: unknown; facing?: number; scale?: number; variation?: number; properties?: unknown } & UnitChoices)[];
-      const { root } = requireProject(w3);
+      const { root } = requireMap(w3);
       const handle = await terrainDoc();
       const files = new Set(wanted.map((o) => (typeof o.id === "string" ? fileOfType(handle, o.id, kind) : null)).filter(Boolean));
       if (files.size > 1) throw new Error("objects mixes units and doodads: place each in its own call.");
@@ -1388,7 +1388,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const listed = items as { index: unknown; id: unknown }[];
       for (const [i, it] of listed.entries()) if (!Number.isInteger(it?.index) || typeof it?.id !== "string") throw new Error(`items[${i}] needs an index and an id.`);
       const key = fileKey(kind);
-      const { root } = requireProject(w3);
+      const { root } = requireMap(w3);
       const handle = await terrainDoc();
       const { lists, ctx } = await propLists();
       const changes = propChangesOf(properties as Record<string, unknown>, lists.regions, lists.groups);

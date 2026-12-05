@@ -1,0 +1,124 @@
+[
+  {
+    "name": "drop-chance-scale",
+    "description": "test.md 'A placed unit's own Item Drops sets ... drop chance boxes scale like item tables' (branch we-saved-checks, 2026-12-05): drop-chance.w3x (make-drop-random.mjs: a footman at 0,0 whose one set is Potion of Healing 60 % and Potion of Mana 40 %; the opening view shows it at 745,390), u, Escape, a double-click on it, Unit Properties' Items Dropped tab (785,414), the second item (610,496), Edit Item (807,555), Choose Item's Chance box (924,265) typed 70, OK (993,737), OK (733,630): the set reads 30 % and 70 %, the healing potion scaled down to the rest as in the item tables (lib/chances.ts). Studio: the Item Drops tab's chance box of the second item set to 70 (dropsedit.ts, setItemChance), saved; it kept 60 and 70 before. Measured 2026-12-05: the chances MATCH (30, 70); ignored: the editor's save writes this map's units file as subversion 9 (no item table or hero attributes, as in drop-random-filter), Studio keeps the input's 11",
+    "input": {
+      "map": "${REPO}/target/drop-random/drop-chance.w3x",
+      "make": "make-drop-random.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "steps": [
+        [
+          "--key",
+          "u"
+        ],
+        [
+          "--key",
+          "Escape"
+        ],
+        [
+          "--double-click",
+          "745,390"
+        ],
+        [
+          "--wait-window",
+          "Unit Properties"
+        ],
+        [
+          "--click",
+          "785,414"
+        ],
+        [
+          "--sleep",
+          "1500"
+        ],
+        [
+          "--click",
+          "610,496"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--click",
+          "807,555"
+        ],
+        [
+          "--wait-window",
+          "Choose Item"
+        ],
+        [
+          "--sleep",
+          "6000"
+        ],
+        [
+          "--click",
+          "924,265"
+        ],
+        [
+          "--key",
+          "ctrl+a"
+        ],
+        [
+          "--type",
+          "70"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--click",
+          "993,737"
+        ],
+        [
+          "--sleep",
+          "1500"
+        ],
+        [
+          "--click",
+          "733,630"
+        ],
+        [
+          "--sleep",
+          "1500"
+        ]
+      ]
+    },
+    "studio": {
+      "steps": [
+        {
+          "terrain": true
+        },
+        {
+          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.units?.length; i++) await new Promise((r) => setTimeout(r, 500)); await new Promise((r) => setTimeout(r, 1000));"
+        },
+        {
+          "eval": "[...document.querySelectorAll('.terrain-tab')].find((b) => b.textContent === 'Select')?.click(); await w3Workbench.settled(); await (await w3.services.get('w3.terrain')).editors.get('map/war3map.w3e.txt').look(0, 0, { id: 'hfoo', x: 0, y: 0 }); await w3Workbench.settled();"
+        },
+        {
+          "eval": "const wait = async (what, f) => { for (let i = 0; i < 100; i++) { const v = f(); if (v) return v; await new Promise((r) => setTimeout(r, 200)); } throw new Error('no ' + what); }; (await wait('Edit drops', () => document.querySelector('.terrain-drops [data-prop=\"edit-drops\"]'))).click(); const box = await wait('the second chance box', () => document.querySelector('.drops-tab [data-prop=\"chance-0-1\"]')); box.value = '70'; box.dispatchEvent(new Event('change', { bubbles: true })); await w3Workbench.settled(); await w3.commands.execute('workbench.save'); await w3Workbench.settled(); const doc = JSON.parse(await w3.workspace.readText('map/terrain/main/units.json').catch(() => w3.workspace.readText('map/war3mapUnits.doo.json'))); const foot = doc.units.find((u) => u.id === 'hfoo'); if (JSON.stringify(foot?.itemSets?.[0]?.map((it) => it.chance)) !== '[30,70]') throw new Error('the footman drops ' + JSON.stringify(foot?.itemSets));"
+        },
+        {
+          "sleep": 1000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3mapUnits.doo",
+        "as": "parsed",
+        "tolerance": 0.01,
+        "ignore": [
+          "subversion",
+          "units[].itemTable",
+          "units[].strength",
+          "units[].agility",
+          "units[].intelligence"
+        ]
+      }
+    ]
+  }
+]

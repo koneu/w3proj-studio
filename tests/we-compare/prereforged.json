@@ -1,0 +1,142 @@
+[
+  {
+    "name": "prereforged-v8",
+    "description": "test.md 'A pre-Reforged map (war3map.w3i editorVersion below 6089) from outside the corpus' (branch we-saved-checks, 2026-12-05): prereforged-v8.w3x (make-we-saved-checks.mjs: flat.w3x, a self-made map, with editorVersion 6059, three trees, a lamp post and a footman, war3map.doo version 8 and war3mapUnits.doo version 8 / subversion 11, neither with skin ids) saved through Studio's terrain view after an empty edit (the doodads and units written as version 13, editorVersion raised to 6089); the World Editor opens Studio's map (from: studio) and saves it: the editor reading it whole is the check (a version-13 file under editorVersion 6059 crashed it on open), and its save keeps the objects as Studio wrote them. Measured 2026-12-05 (slot 1, SD): the editor opens Studio's map and saves it; the doodads MATCH. Ignored: the editor's save writes the w3i as its own version 39 / editorVersion 7003 with the fields that version adds (as v8-empty-skinids-matrix), and the units file as subversion 9 (no item tables or hero attributes; Studio keeps 11). The input itself is a pre-Reforged w3i of version 25: flat.w3x's version 39 under editorVersion 6059 grew the editor's open past its 20 GB memory cap, Studio's save or not",
+    "input": {
+      "map": "${REPO}/target/we-saved-checks/prereforged-v8.w3x",
+      "make": "make-we-saved-checks.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "from": "studio",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": []
+    },
+    "studio": {
+      "steps": [
+        {
+          "terrain": true
+        },
+        {
+          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !(s.placedObjects()?.doodads?.length && s.placedObjects()?.units?.length); i++) await new Promise((r) => setTimeout(r, 500)); await new Promise((r) => setTimeout(r, 1500)); window.__driveEd.pushEdit({ undo() {}, redo() {}, terrain: false, objects: true }); await w3.commands.execute('workbench.save'); await w3Workbench.settled(); const doo = JSON.parse(await w3.workspace.readText('map/terrain/main/doodads.json').catch(() => w3.workspace.readText('map/war3map.doo.json'))); if (doo.version !== undefined && doo.version !== 13) throw new Error('doodads saved as version ' + doo.version);"
+        },
+        {
+          "sleep": 1000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.w3i",
+        "as": "parsed",
+        "ignore": [
+          "saves",
+          "version",
+          "editorVersion",
+          "gameVersion",
+          "loadingScreen.crestRace",
+          "terrainFog",
+          "cameraZoom",
+          "water",
+          "playerHudSkins",
+          "players[].hudSkin",
+          "scriptType",
+          "supportedModes",
+          "gameDataVersion",
+          "players[].enemyLow",
+          "players[].enemyHigh"
+        ]
+      },
+      {
+        "file": "war3map.doo",
+        "as": "parsed",
+        "tolerance": 0.01
+      },
+      {
+        "file": "war3mapUnits.doo",
+        "as": "parsed",
+        "tolerance": 0.01,
+        "ignore": [
+          "subversion",
+          "units[].itemTable",
+          "units[].strength",
+          "units[].agility",
+          "units[].intelligence"
+        ]
+      }
+    ],
+    "limit": 30
+  },
+  {
+    "name": "prereforged-v7",
+    "description": "prereforged-v8 with war3map.doo of version 7 (no item tables, item sets or skin ids; make-we-saved-checks.mjs prereforged-v7.w3x): Studio's terrain-view save, then the World Editor opens it (from: studio) and saves it. Measured 2026-12-05: as prereforged-v8 (doodads MATCH, the same ignores)",
+    "input": {
+      "map": "${REPO}/target/we-saved-checks/prereforged-v7.w3x",
+      "make": "make-we-saved-checks.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "from": "studio",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": []
+    },
+    "studio": {
+      "steps": [
+        {
+          "terrain": true
+        },
+        {
+          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !(s.placedObjects()?.doodads?.length && s.placedObjects()?.units?.length); i++) await new Promise((r) => setTimeout(r, 500)); await new Promise((r) => setTimeout(r, 1500)); window.__driveEd.pushEdit({ undo() {}, redo() {}, terrain: false, objects: true }); await w3.commands.execute('workbench.save'); await w3Workbench.settled();"
+        },
+        {
+          "sleep": 1000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.w3i",
+        "as": "parsed",
+        "ignore": [
+          "saves",
+          "version",
+          "editorVersion",
+          "gameVersion",
+          "loadingScreen.crestRace",
+          "terrainFog",
+          "cameraZoom",
+          "water",
+          "playerHudSkins",
+          "players[].hudSkin",
+          "scriptType",
+          "supportedModes",
+          "gameDataVersion",
+          "players[].enemyLow",
+          "players[].enemyHigh"
+        ]
+      },
+      {
+        "file": "war3map.doo",
+        "as": "parsed",
+        "tolerance": 0.01
+      },
+      {
+        "file": "war3mapUnits.doo",
+        "as": "parsed",
+        "tolerance": 0.01,
+        "ignore": [
+          "subversion",
+          "units[].itemTable",
+          "units[].strength",
+          "units[].agility",
+          "units[].intelligence"
+        ]
+      }
+    ],
+    "limit": 30
+  }
+]

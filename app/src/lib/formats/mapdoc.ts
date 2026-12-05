@@ -2,6 +2,7 @@
 
 import type { W3Api } from "../../extensions/api";
 import { readWts, StringTable } from "./wts";
+import { isFilesProject, noMapSentence } from "../projectkind";
 import { refsIn } from "./movetexts";
 import { prunedTextsOf, readPrunedStrings, resolveWithPruned } from "./prunedstrings";
 import { localeNumbers, localeTablesOf } from "./localewts";
@@ -135,6 +136,14 @@ export async function terrainFacts(w3: W3Api): Promise<{ tileset: string; offset
 export function requireProject(w3: W3Api) {
   const project = w3.workspace.project();
   if (!project) throw new Error("No project is open in W3Proj Studio.");
+  return project;
+}
+
+/** For tools that work on the map: the open project, or a clear failure: none is open, or it is a files project (a folder
+ *  opened for its files, w3proj.toml `[project] kind = "files"`), which has no map. */
+export function requireMap(w3: W3Api, what = "work on") {
+  const project = requireProject(w3);
+  if (isFilesProject(project)) throw new Error(noMapSentence(project.root, what));
   return project;
 }
 

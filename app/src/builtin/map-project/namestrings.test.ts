@@ -131,6 +131,21 @@ test("no war3map.wts: one is made with the new strings", async () => {
   assert.equal(new StringTable(files["map/war3map.wts"]).get(1), "Plain player 1");
 });
 
+// wts-missing-trigstr (we-compare, 2026-12-05): a plain save without war3map.wts keeps the map's own stringless texts.
+test("no war3map.wts: the map's name, author, description, suggested players and loading screen keep their stringless TRIGSTR_", async () => {
+  const screen = { text: "TRIGSTR_007", title: "TRIGSTR_008", subtitle: "TRIGSTR_009" };
+  const files: Record<string, string> = {
+    [INFO]: JSON.stringify({ name: "TRIGSTR_003", author: "TRIGSTR_004", description: "TRIGSTR_005", suggestedPlayers: "TRIGSTR_006", loadingScreen: screen,
+      players: [{ id: 0, name: "TRIGSTR_001" }], forces: [{ flags: 0, name: "TRIGSTR_002" }] }),
+  };
+  const { w3 } = fakeW3(files);
+  assert.deepEqual((await namesToStringTable(w3)).blanked, [1, 2], "the names only");
+  const after = JSON.parse(files[INFO]);
+  assert.deepEqual([after.name, after.author, after.description, after.suggestedPlayers], ["TRIGSTR_003", "TRIGSTR_004", "TRIGSTR_005", "TRIGSTR_006"]);
+  assert.deepEqual(after.loadingScreen, screen);
+  assert.deepEqual([after.players[0].name, after.forces[0].name], ["", ""]);
+});
+
 // studio-paths-nowts: the editor reads a reference with no string as no text and its save writes "".
 test("no war3map.wts: stringless TRIGSTR_ names become \"\" in one edit, no table made; with a table they stay", async () => {
   const stringless = () => ({

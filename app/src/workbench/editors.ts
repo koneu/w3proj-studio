@@ -27,6 +27,8 @@ interface Tab {
   provider?: EditorProvider;
   /** Restored but not opened yet: the editor is created when the tab is first shown. */
   pending?: boolean;
+  /** The view state the tab gave as it went to the background (hidden elements read as unscrolled). */
+  viewAtHide?: { view: unknown };
   /** Writes of its own in progress (its document's writes, its save): those aren't "someone else". */
   writing: number;
   /** The bar saying another writer saved the file while it had unsaved changes. */
@@ -213,10 +215,13 @@ export class EditorService {
     return closeInOrder(this.tabs.filter((t) => editorIds.has(t.providerId)), (t) => this.close(t));
   }
 
+  /** Set by the workbench: whether an editor isn't offered now (one that needs a map, in a files project). */
+  notOffered: (c: EditorContribution) => boolean = () => false;
+
   /** Editors that can open a path, default ones first. */
   candidates(path: string) {
     return this.contributions
-      .filter((c) => c.patterns.some((p) => globMatch(p, path)))
+      .filter((c) => c.patterns.some((p) => globMatch(p, path)) && !this.notOffered(c))
       // Defaults first; among them an exact file name ("war3mapMisc.txt") before a wildcard ("*.txt").
       .sort((a, b) => (a.priority === "option" ? 1 : 0) - (b.priority === "option" ? 1 : 0)
         || Number(!a.patterns.some((p) => !p.includes("*") && globMatch(p, path))) - Number(!b.patterns.some((p) => !p.includes("*") && globMatch(p, path))));
@@ -511,6 +516,9 @@ export class EditorService {
 
   /** What a tab's editor gives as its view state now; a tab not opened yet keeps the one it came back with. */
   private viewOf(t: Tab): unknown {
+    // A tab in the background: its elements are hidden and a browser reads their scroll as 0, so the state taken when it
+    // went to the background (show) stands.
+    if (t.instance?.viewState && t.el.hidden && t.viewAtHide !== undefined) return t.viewAtHide.view;
     if (!t.instance?.viewState) return t.instance ? undefined : t.view;
     try { return keptView(t.instance.viewState()); } catch { return undefined; }
   }
@@ -1006,6 +1014,10 @@ export class EditorService {
   }
 
   private show(tab: Tab) {
+    // The tab going to the background gives its view state while it is still in front.
+    const leaving = this.active;
+    if (leaving && leaving !== tab && leaving.instance?.viewState && !leaving.el.hidden) leaving.viewAtHide = { view: this.viewOf(leaving) };
+    if (tab.viewAtHide) tab.viewAtHide = undefined;
     this.active = tab;
     this.empty.hidden = true;
     for (const t of this.tabs) {

@@ -25,10 +25,13 @@ pub(crate) async fn project_open(path: String) -> CmdResult<ProjectInfo> {
         let info = backend::open_project(&path)?;
         // A project from before the local files (derived files, their record, the script stamp, the open subterrains) were
         // in build/: moved there. What can't move stays where it was; the next open tries again.
-        let _ = w3proj::derived::move_local(Path::new(&info.root));
-        // A project split before derived files and pathing overrides moved out of git: moved now. One that can't move
-        // (two copies that differ, overrides that don't fit) stays, and reading those files says why.
-        let _ = w3proj::terrain_layout::migrate_split(Path::new(&info.root));
+        // A files project has no map, so none of its files are looked at or moved.
+        if info.manifest["project"]["kind"] != "files" {
+            let _ = w3proj::derived::move_local(Path::new(&info.root));
+            // A project split before derived files and pathing overrides moved out of git: moved now. One that can't move
+            // (two copies that differ, overrides that don't fit) stays, and reading those files says why.
+            let _ = w3proj::terrain_layout::migrate_split(Path::new(&info.root));
+        }
         Ok(info)
     })
     .await
@@ -117,6 +120,11 @@ pub(crate) fn project_create(dir: String, name: String, flags: u32, max_players:
     let with_header = !campaign.unwrap_or(false) && header.unwrap_or(true);
     let header = with_header.then_some(w3proj::header::MapHeader { name, flags, max_players, unknown: 0 });
     w3proj::project::create_as(Path::new(&dir), header, campaign.unwrap_or(false)).map_err(err)
+}
+
+/// Makes the folder `dir` a files project: a `w3proj.toml` with `[project] kind = "files"`, nothing else written.
+pub(crate) fn project_create_files(dir: String) -> CmdResult<()> {
+    w3proj::project::create_files(Path::new(&dir)).map_err(err)
 }
 
 /// Packs the project (`w3proj::pack`). `attributes`: the map (and its chapter maps) gets an (attributes) as

@@ -24,7 +24,7 @@ import { smallestMipColor } from "../../lib/image/mipcolor";
 import { h } from "../../workbench/dom";
 import { isOverview, loadOverviews, type OverviewResult } from "./overview";
 import { LAYOUT_DOC, layoutEditor, type LayoutEditorState, type LayoutOps, type LayoutPicture, type LayoutPreview, type LayoutState } from "./editor";
-import { requireProject } from "../../lib/formats/mapdoc";
+import { requireMap } from "../../lib/formats/mapdoc";
 
 /** The project's layout file when its terrain is split. */
 export { LAYOUT_FILE };
@@ -715,7 +715,7 @@ function renderView(w3: W3Api, el: HTMLElement) {
   }
   // The last state read paints at once: the view is cleared at every refresh (and a toggle refreshes it more than once),
   // and an empty "Reading…" in between made the list collapse and pop back.
-  const root = requireProject(w3).root;
+  const root = requireMap(w3).root;
   const cached = viewState?.root === root ? viewState.state : undefined;
   const body = h("div.tree", {}, ...(cached ? [] : [h("div.muted", {}, "Reading the subterrains…")]));
   el.append(body);

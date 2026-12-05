@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gamePartOf, isMachinePath, neverStoredLast, textureCandidates } from "./texpath";
+import { gamePartOf, isMachinePath, neverStoredLast, projectTextureFile, textureCandidates } from "./texpath";
+
+test("files project: a texture is found relative to the project root first, then to the model's folder, then not at all", () => {
+  const files = ["models/orc/orc.mdx", "models/orc/Skin.blp", "Textures/Skin.blp", "tex/wood.DDS", "models/orc/sub/rock.tga"];
+  // Relative to the root wins over the model's folder.
+  assert.equal(projectTextureFile("Textures\\Skin.blp", "models/orc/orc.mdx", files), "Textures/Skin.blp");
+  // Not under the root: beside the model.
+  assert.equal(projectTextureFile("Skin.blp", "models/orc/orc.mdx", files), "models/orc/Skin.blp");
+  assert.equal(projectTextureFile("sub\\rock.tga", "models/orc/orc.mdx", files), "models/orc/sub/rock.tga");
+  // Whatever the case, and under the name the game stores it as (.dds for a .blp).
+  assert.equal(projectTextureFile("TEX/WOOD.blp", "models/orc/orc.mdx", files), "tex/wood.DDS");
+  // A path on the artist's machine: the game part is tried, then the file beside the model.
+  assert.equal(projectTextureFile("C:/Users/a/Art/HD/Textures/Skin.blp", "models/orc/orc.mdx", files), "Textures/Skin.blp");
+  // Control: a texture that is nowhere in the folder is left to the game's files.
+  assert.equal(projectTextureFile("Textures/Nowhere.blp", "models/orc/orc.mdx", files), null);
+});
 
 test("the build machine's folder in front of the art folder is dropped", () => {
   assert.equal(gamePartOf("C:/Users/ksizemore/Box/Classic Games/Warcraft3/assets/Art/HD//Doodads/Terrain/CityBridgeExtraLarge0/StoneBridgeWide_Diffuse.tif"),

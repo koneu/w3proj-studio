@@ -12,6 +12,7 @@ pub(crate) const OWNED: &[(&str, &[&str])] = &[
     ("map", &["name", "flags", "max_players", "unknown"]),
     ("archive", &["sector_size_shift", "hash_table_size"]),
     ("pack", &["output", "raw", "list_locale_tables"]),
+    ("project", &["kind"]),
 ];
 
 /// The manifest text `old` with the owned keys set as in `new` (the manifest written from the
@@ -105,7 +106,7 @@ fn same(a: &Value, b: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::header::MapHeader;
-    use crate::project::{ArchiveSettings, Manifest, PackSettings};
+    use crate::project::{ArchiveSettings, Manifest, PackSettings, ProjectKind, ProjectSettings};
 
     fn full() -> String {
         let m = Manifest {
@@ -113,6 +114,7 @@ mod tests {
             map: Some(MapHeader { name: "n".into(), flags: 1, max_players: 2, unknown: 3 }),
             archive: ArchiveSettings { sector_size_shift: 3, hash_table_size: None },
             pack: PackSettings { output: Some("o.w3x".into()), raw: vec!["r".into()], list_locale_tables: true },
+            project: ProjectSettings { kind: ProjectKind::Files },
         };
         toml::to_string_pretty(&m).unwrap()
     }
@@ -135,8 +137,25 @@ mod tests {
 
     #[test]
     fn the_same_values_written_differently_are_no_change() {
-        let old = "format = 0x1 # hex\n[map]\nname = 'n'\nflags = 1\nmax_players = 2\nunknown = 3\n[archive]\nsector_size_shift = 3\n[pack]\noutput = \"o.w3x\"\nraw = [ 'r', ]\nlist_locale_tables = true\n";
+        let old = "format = 0x1 # hex\n[map]\nname = 'n'\nflags = 1\nmax_players = 2\nunknown = 3\n[archive]\nsector_size_shift = 3\n[pack]\noutput = \"o.w3x\"\nraw = [ 'r', ]\nlist_locale_tables = true\n[project]\nkind = 'files'\n";
         assert_eq!(merge(old, &full()).unwrap(), None);
+    }
+
+    /// A map project's manifest has no `[project]`: a sync that saves its struct neither adds one nor changes the text.
+    #[test]
+    fn a_map_manifest_gets_no_project_section_and_a_files_one_keeps_its_kind() {
+        let map = Manifest { project: ProjectSettings::default(), ..toml::from_str(&full()).unwrap() };
+        let fresh = toml::to_string_pretty(&map).unwrap();
+        assert!(!fresh.contains("[project]"), "{fresh}");
+        let old = "format = 1\n# mine\n[archive]\nsector_size_shift = 3\n";
+        let out = merge(old, &fresh).unwrap().unwrap();
+        assert!(!out.contains("[project]") && out.contains("# mine"), "{out}");
+        // Control: a files manifest read, saved from its struct, keeps the kind.
+        let files = merge("format = 1\n[project]\nkind = \"files\"\n", &full()).unwrap().unwrap();
+        assert!(files.contains("kind = \"files\""), "{files}");
+        // And a section the user gave other keys stays when the kind goes (map manifest over such a file).
+        let out = merge("format = 1\n[project]\nkind = \"files\"\nnote = 1\n", &fresh).unwrap().unwrap();
+        assert!(out.contains("note = 1") && !out.contains("kind"), "{out}");
     }
 
     #[test]

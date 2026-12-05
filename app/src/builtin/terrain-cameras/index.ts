@@ -15,7 +15,7 @@ import { cameraMarkerMesh } from "../../lib/terrain/cameramodel";
 import { moveInList, stepInList, type ListCommand } from "../../lib/terrain/objectlist";
 import { horizontalFov, verticalFov } from "../../lib/terrain/camerafov";
 import { CAMERA_FIELDS, cameraMarkers, markerHandles, nameDepthOfField, segmentDistance, targetInCameraBounds, typedCameraValue, VIEW_OUTSIDE_BOUNDS, viewInCameraBounds, type CameraField, type MarkerMesh, isFreeCamera, freeCameraAt, lookCamera, markerCamera, sightPoint } from "../../lib/terrain/cameras";
-import { readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
+import { readMapDoc, readMapDocStrict, requireMap } from "../../lib/formats/mapdoc";
 import { storableFloat32 } from "../../lib/formats/float32";
 import { renameInTriggers, SavedNames } from "../../lib/triggers/renamed";
 import { h } from "../../workbench/dom";
@@ -76,13 +76,13 @@ const wrap = (a: number) => ((a % 360) + 360) % 360;
 
 export function activate(w3: W3Api, ctx: ExtensionContext) {
   ctx.subscriptions.push(w3.mcp.registerTool("list_cameras", async () => {
-    requireProject(w3);
+    requireMap(w3);
     const file = await readMapDoc<{ cameras: Camera[] }>(w3, "map/war3map.w3c.json");
     return (file?.cameras ?? []).map(describeCamera);
   }));
   ctx.subscriptions.push(
     w3.mcp.registerTool("set_camera", async (args) => {
-      requireProject(w3);
+      requireMap(w3);
       // Enforce Camera Bounds, as for a target typed in the Cameras tab; a map info that can't be read holds nothing back.
       const enforced = w3.settings.get<boolean>("terrain.enforceCameraBounds", true) !== false;
       const bounds = enforced ? await readMapDocStrict<{ cameraBounds?: number[] }>(w3, "map/war3map.w3i.json").then((i) => i?.cameraBounds ?? null, () => null) : null;
@@ -98,7 +98,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       };
     }),
     w3.mcp.registerTool("remove_camera", async ({ name }) => {
-      requireProject(w3);
+      requireMap(w3);
       let gone = "";
       await editMapDoc<ToolCamerasDoc>(w3, "war3map.w3c", `Remove camera ${String(name)}`, (doc) => { gone = removeCamera(doc, name).name; });
       return `Removed the camera ${gone}. list_problems shows triggers still using it.`;
@@ -618,7 +618,7 @@ function cameraEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
           nameDepthOfField(c, true);
         }
       }
-      const root = requireProject(w3).root;
+      const root = requireMap(w3).root;
       const text = JSON.stringify({ format: "w3proj.cameras/1", ...doc });
       // The renames this save makes, taken with the text it writes.
       const saved = doc.cameras, renamed = names.renamedAtSave(saved);

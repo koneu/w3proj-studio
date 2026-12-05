@@ -199,7 +199,11 @@ app/scripts/headless.mjs --out app/src-tauri/binaries/w3proj-headless.mjs`), `np
 deb --config src-tauri/tauri.release.conf.json` (about 15 minutes here) gives usr/bin/w3proj-studio, usr/bin/w3proj and
 `usr/lib/W3Proj Studio/w3proj-headless.mjs`; the extracted usr/bin/w3proj's `rebuild --only script` on a copy of the
 mini map ran node on `usr/bin/../lib/W3Proj Studio/w3proj-headless.mjs` (a W3PROJ_NODE wrapper logged it). The
-AppImage wasn't built.
+AppImage (branch fix-history-flake, 2026-12-05): the same steps with the release profile, `npx tauri build --ci
+--bundles appimage --config src-tauri/tauri.release.conf.json` (2 minutes here; linuxdeploy from ~/.cache/tauri), give
+usr/bin/w3proj and `usr/lib/W3Proj Studio/w3proj-headless.mjs` in `--appimage-extract`'s squashfs-root; its
+usr/bin/w3proj's `rebuild --only script --force` on a copy of the mini map (W3PROJ_GAME set) exited 0, wrote the script,
+and ran node on `usr/bin/../lib/W3Proj Studio/w3proj-headless.mjs` (W3PROJ_NODE wrapper). No change was needed.
 **Branch we-batch-5** (2026-11-20, slot 1, software renderer; SD unless said). (1) **Skin fields**
 (`tests/we-compare/skin-fields.json`, inputs `make-skin-fields.mjs`: H001 on Hpal with unam and upro in war3mapSkin.w3u
 and hit points in war3map.w3u, A001 on AHhb with anam, B001 on BHab with fnam and ftip in their Skin files; three specs,

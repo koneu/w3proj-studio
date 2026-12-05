@@ -16,7 +16,7 @@ import {
 } from "../../extensions/services";
 import { TEAM_COLORS } from "../../lib/model/renderer";
 import { heightAt } from "../../lib/terrain/w3e";
-import { capped, mapStrings, readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
+import { capped, mapStrings, readMapDoc, readMapDocStrict, requireMap } from "../../lib/formats/mapdoc";
 import { applyRandom, placeAngle, DEFAULT_FACING, RANDOM_IDS, RANDOM_SCALES, randomName, rollLook, rotatesRandomly, type Look, type LookOptions, type RandomGroup, type RandomScale, type RandomSpec } from "../../lib/terrain/randomplace";
 import { forestLayout, FOREST_SIZES, forestCentre, forestOverlaps, forestPoints, forestReach, type ForestShape } from "../../lib/terrain/forest";
 import { askRandom } from "./randomdialog";
@@ -32,7 +32,7 @@ const ownerName = (n: number) => (n < 24 ? `Player ${n + 1} (${TEAM_COLORS[n]?.[
 export function activate(w3: W3Api, ctx: ExtensionContext) {
   ctx.subscriptions.push(w3.mcp.registerTool("list_placed", async (args) => {
     const { kind, id, player, limit, all: everything } = args;
-    requireProject(w3);
+    requireMap(w3);
     const key = kind === "doodads" ? "doodads" : "units";
     const file = await readMapDoc<Record<string, PlacedThing[]>>(w3, key === "units" ? "map/war3mapUnits.doo.json" : "map/war3map.doo.json");
     const all = file?.[key] ?? [];

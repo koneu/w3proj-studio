@@ -242,3 +242,20 @@ test("only a call with a progress token reports, and a handler gets the call to 
   // Without a listener (the headless host, an older app side) a token changes nothing.
   assert.equal(JSON.parse(await t.handle(JSON.stringify({ id: 2, method: "tools/call", params: { name: "slow", _meta: { progressToken: 1 } } }))).result.content[0].text, "ok");
 });
+
+test("a tool of the map isn't listed in a files project, and a call is answered with why; the others work", async () => {
+  let why: string | undefined = "/f is a files project (w3proj.toml [project] kind = \"files\"): it has no map to work on";
+  const { t } = tools({ noMap: () => why });
+  t.declare("x", "builtin", [{ name: "terrain_info", description: "T", readOnly: true, when: "map" }, { name: "read_file", description: "R", readOnly: true }]);
+  t.registerTool("terrain_info", () => "terrain");
+  t.registerTool("read_file", () => "file");
+  assert.deepEqual(t.list().map((x) => x.name), ["read_file"]);
+  const refused = await t.call("terrain_info", {});
+  assert.equal(refused.isError, true);
+  assert.equal(JSON.stringify(refused.content), JSON.stringify([{ type: "text", text: why }]));
+  assert.deepEqual(await t.call("read_file", {}), { content: [{ type: "text", text: "file" }] });
+  // Control: with a map the same tool is listed and answers.
+  why = undefined;
+  assert.deepEqual(t.list().map((x) => x.name), ["terrain_info", "read_file"]);
+  assert.deepEqual(await t.call("terrain_info", {}), { content: [{ type: "text", text: "terrain" }] });
+});

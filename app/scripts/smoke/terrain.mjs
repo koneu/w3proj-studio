@@ -3562,7 +3562,38 @@ async function cliffTypeList(page, found) {
   }
 }
 
-export { areaLevels, areaReplaceCt0, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
+/** An Ashenvale map's cliffs: the list is CAgr CAdi, and a dirt plateau and a grass plateau (cliffTile Adrt, Agrs) put both
+ *  cliff types (0 and 1) on corners of the saved war3map.w3e. */
+async function ashenvaleCliffs(page, found) {
+  const fail = (what) => found.push(`Ashenvale cliffs: ${what}`);
+  await page.evaluate(`(() => { window.__ashKept = { confirm: w3.window.confirm }; w3.window.confirm = async () => true; })()`);
+  try {
+    const tool = mcpTool(page);
+    const folder = join(work, "ashenvale-cliffs");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    await tool("new_map", { name: "AshCliffs", width: 64, height: 64, tileset: "A", folder });
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt" && !!document.querySelector(".model-stage canvas")`), 30000);
+    await tool("set_cliff_level", { level: 3, left: -1400, right: -600, bottom: -400, top: 400, shape: "ellipse", cliffTile: "Adrt" });
+    await tool("set_cliff_level", { level: 3, left: 600, right: 1400, bottom: -400, top: 400, shape: "ellipse", cliffTile: "Agrs" });
+    await tool("save_project");
+    await settled(page);
+    const root = await page.evaluate(`w3.workspace.project()?.root`);
+    const w3e = w3eSections(readMapFile(join(root, "map", "war3map.w3e.txt"), "utf8"));
+    const list = w3e.head.find((l) => l.startsWith("cliffs ")) ?? "";
+    if (list !== "cliffs CAgr CAdi") fail(`an Ashenvale map's cliff list is ${lit(list)}, not CAgr CAdi`);
+    const used = (n) => w3e["cliff-texture"].filter((v) => parseInt(v, 36) === n).length;
+    if (used(0) < 5 || used(1) < 5) fail(`corners with cliff type 0 (CAgr): ${used(0)}, type 1 (CAdi): ${used(1)}; each plateau should use its own`);
+    // The view still makes a picture of it.
+    await tool("terrain_screenshot", { maxSize: 64 }).catch((e) => fail(`terrain_screenshot: ${e.message}`));
+  } finally {
+    await page.evaluate(`(() => { if (window.__ashKept) w3.window.confirm = window.__ashKept.confirm; window.__ashKept = null; })()`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+export { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,

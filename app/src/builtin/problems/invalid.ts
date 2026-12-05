@@ -5,7 +5,7 @@
 import type { W3Api } from "../../extensions/api";
 import { loadKind } from "../../lib/objects/metadata";
 import { parseRandomId } from "../../lib/objects/randomids";
-import { projectWithFiles, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
+import { projectWithFiles, readMapDocStrict, requireMap } from "../../lib/formats/mapdoc";
 import { checkpointIfOn } from "../../lib/checkpoint";
 import { commandNotFound } from "../../lib/commanderror";
 
@@ -108,7 +108,7 @@ export async function planInvalid(w3: W3Api, load: KindLoader = loadKind): Promi
 
 /** Changes one placement document and writes it back in the form the project keeps it in. */
 export async function editPlacedFile(w3: W3Api, file: string, change: (doc: Record<string, PlacedEntry[]>) => void) {
-  const root = requireProject(w3).root;
+  const root = requireMap(w3).root;
   const raw = file.replace(/\.json$/, "");
   const json = await w3.workspace.readText(file).catch(() => null);
   const text = json ?? await w3.backend.invoke<string>("codec_decode", { root, path: raw });
@@ -156,7 +156,7 @@ export async function deleteInvalid(w3: W3Api, load: KindLoader = loadKind): Pro
   const checkpointed = await checkpointIfOn(w3, "Delete Invalid Objects");
   let removed = 0;
   let doodadsBefore: unknown[] | null = null;
-  const root = requireProject(w3).root;
+  const root = requireMap(w3).root;
   try {
     for (const { file, key } of plan.files) {
       await editPlacedFile(w3, file, (doc) => {

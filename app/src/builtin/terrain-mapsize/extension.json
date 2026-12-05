@@ -8,9 +8,9 @@
   "contributes": {
     "editors": [{ "id": "w3.terrainMapSize", "title": "Map Size", "patterns": ["w3:terrain-mapsize"] }],
     "commands": [
-      { "id": "w3.terrainMapSize.edit", "when": "project", "title": "Map Size and Camera Bounds", "category": "Terrain" },
-      { "id": "w3.terrainMapSize.undo", "when": "project", "title": "Undo Resize", "category": "Terrain" },
-      { "id": "w3.terrainMapSize.redo", "when": "project", "title": "Redo Resize", "category": "Terrain" }
+      { "id": "w3.terrainMapSize.edit", "when": "map", "title": "Map Size and Camera Bounds", "category": "Terrain" },
+      { "id": "w3.terrainMapSize.undo", "when": "map", "title": "Undo Resize", "category": "Terrain" },
+      { "id": "w3.terrainMapSize.redo", "when": "map", "title": "Redo Resize", "category": "Terrain" }
     ]
   }
 }

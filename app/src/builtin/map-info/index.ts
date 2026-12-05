@@ -9,7 +9,7 @@ import { importStrings, readWts, StringTable, writeWts, wtsBytes, WtsCutError, w
 import { bindUndoKeys, History } from "../../lib/undo";
 import { MAP_INFO_SERVICE, OBJECTS_SERVICE, type LiveItemTable, type MapInfoService, type ObjectsService } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
-import { jsonPathOf, mapStrings, projectWithFiles, readMapDoc, requireProject, stringNumbersTaken, stringRefsInMap, terrainFacts } from "../../lib/formats/mapdoc";
+import { jsonPathOf, mapStrings, projectWithFiles, readMapDoc, requireMap, stringNumbersTaken, stringRefsInMap, terrainFacts } from "../../lib/formats/mapdoc";
 import { addLocaleStrings, isLocaleWts } from "../../lib/formats/localewts";
 import { SCRIPT_FILES } from "../../lib/script/guard";
 import { playableArea } from "../../lib/terrain/area";
@@ -20,14 +20,16 @@ import { applyPlayer } from "./playerprops";
 import { applySky, FOG_STYLE_LABELS, fogViewNote, resolveChoice, type SkyArgs } from "../../lib/terrain/atmosphere";
 import { namedTerrainFog, type TerrainFog } from "../../lib/formats/terrainfog";
 import { skyList, type SkyChoice } from "../../lib/terrain/skies";
+import { keyOf } from "../../lib/keys";
 import { moveTextsToStringTable } from "./movetexts";
 import { LOADING_TEXTS_UNUSED, loadingTextsUnused, mapSummary, setW3iColorHex, w3iColorHex } from "./summary";
-import { filterInfoTyping, INFO_NUMBERS, infoNumber, infoTypingDecimal, infoTypingFiltered, infoTypingLimit, setInfoNumber, WATER_NUMBERS, type InfoNumberKey } from "./numbers";
+import { filterInfoTyping, INFO_NUMBERS, infoNumber, infoTypingDecimal, infoTypingFiltered, setInfoNumber, WATER_NUMBERS, type InfoNumberKey } from "./numbers";
 import { addItemTable, ITEM_TABLES_ANCHOR, itemTableAnchor, itemTablesShown, renderTechtree, type TechInfo } from "./techtree";
 import {
   addPlayer, applyAllyPriorities, autoAllyPriorities, editorAllyPriorities, maxPlayers, MODIFY_ALLY_PRIORITIES, removePlayer, startLocations, type PlayerInfo,
 } from "../../lib/terrain/startlocations";
 import { parseW3e } from "../../lib/terrain/w3e";
+import { meleeFiles, savedMelee } from "../../lib/terrain/meleesave";
 import { weatherName } from "../../lib/terrain/weather";
 import { readTerrainBytes, terrainPath } from "../../lib/terrain/w3etext";
 import { FIXED_START, fixedStartForRace, HUD_SKINS, priorityOf, RACE_SELECTABLE, withPriority, type Priority } from "./priorities";
@@ -192,7 +194,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   };
   ctx.subscriptions.push(w3.services.provide(MAP_INFO_SERVICE, service));
   ctx.subscriptions.push(w3.mcp.registerTool("map_info", async () => {
-    requireProject(w3);
+    requireMap(w3);
     const info = await readMapDoc<Parameters<typeof mapSummary>[0]>(w3, PATH);
     if (!info) throw new Error("This map's war3map.w3i can't be read (missing, or damaged by a map protector).");
     const facts = await terrainFacts(w3).catch(() => null);
@@ -203,7 +205,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     };
   }));
   ctx.subscriptions.push(w3.mcp.registerTool("set_map_text", async ({ field, text }) => {
-    const { root } = requireProject(w3);
+    const { root } = requireMap(w3);
     if (typeof text !== "string") throw new Error("text must be text.");
     const path = jsonPathOf(w3, "war3map.w3i");
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
@@ -241,7 +243,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     return changed ? `Changed ${String(field)}.` : "It already said that.";
   }));
   ctx.subscriptions.push(w3.mcp.registerTool("set_player", async ({ player, race, force, fixedStart }) => {
-    const { root } = requireProject(w3);
+    const { root } = requireMap(w3);
     const path = jsonPathOf(w3, "war3map.w3i");
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     let changes: string[] = [];
@@ -253,12 +255,17 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const doc = JSON.parse(text);
       changes = applyPlayer(doc, player, { race, force, fixedStart });
       if (!changes.length) return [];
+      // The Melee flag as the World Editor's save leaves it for these players, in this edit: left to the map script's
+      // follow-up after the write, it changed war3map.w3i again and the edit's undo was refused ("changed after").
+      const unitsText = await read(jsonPathOf(w3, "war3mapUnits.doo")).catch(() => null);
+      const placed = unitsText === null ? [] : (JSON.parse(unitsText) as { units?: { id: string; player?: number; position?: number[] }[] }).units ?? [];
+      if (typeof doc.flags === "number") doc.flags = (await savedMelee(meleeFiles(w3), doc, placed)).flags;
       return [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(doc) }) }];
     });
     return changes.length ? `Changed:\n- ${changes.join("\n- ")}` : "Nothing changed: the player already had these settings.";
   }));
   ctx.subscriptions.push(w3.mcp.registerTool("set_sky", async (args) => {
-    const { root } = requireProject(w3);
+    const { root } = requireMap(w3);
     if (!Object.keys(args).length) throw new Error("set_sky needs at least one setting: sky, lightEnvironment, fogStyle, fogStart, fogEnd, fogDensity, fogColor, useFog, overSky, waterTint, tintWater.");
     const { sky, ...rest } = args as SkyArgs & { sky?: unknown };
     const lists = await loadGameLists(w3);
@@ -415,7 +422,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const codec = textCodec((k) => w3.settings.get(k));
         const v = info.version;
         // Start locations (war3mapUnits.doo, either project form): players without one can't be added.
-        const root = requireProject(w3).root;
+        const root = requireMap(w3).root;
         const readStarts = async () => {
           const unitsText = await w3.workspace.readText("map/war3mapUnits.doo.json")
             .catch(() => w3.backend.invoke<string>("codec_decode", { root, path: "map/war3mapUnits.doo" })).catch(() => null);
@@ -516,19 +523,29 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const num = (key: InfoNumberKey, opts: { player?: number; then?: () => void } = {}) => {
           const kind = INFO_NUMBERS[key].kind;
           const shown = () => String(infoNumber(info, key, opts.player) ?? "");
-          // A box that drops characters as they are typed (digits only) or holds only a few is a text one (a number box
-          // keeps what is typed until it changes); the others are number boxes.
+          // A box that drops characters as they are typed (digits only, at most a few: the filter cuts those, not maxlength, so a
+          // dropped "-" doesn't use up a place) is a text one (a number box keeps what is typed until it changes); the others
+          // are number boxes.
           const filtered = infoTypingFiltered(key);
           const input = h("input.form-input.form-num", filtered
-            ? { type: "text", inputMode: infoTypingDecimal(key) ? "decimal" : "numeric", value: shown(), maxLength: infoTypingLimit(key) }
+            ? { type: "text", inputMode: infoTypingDecimal(key) ? "decimal" : "numeric", value: shown() }
             : { type: "number", value: shown(), step: kind === "f32" ? "any" : "1" });
           input.dataset.field = key;
           if (opts.player === undefined) numInputs.set(key, input);
-          if (filtered) input.addEventListener("input", () => {
-            const f = filterInfoTyping(key, input.value);
-            if (f !== input.value) input.value = f;
-          });
+          // Setting the value from the filter makes the webview forget that the box was edited: no `change` comes when the
+          // last key typed (or the whole paste) was one the filter dropped ("abc" in a zoom box, "2000x"). `typed` is that
+          // case; leaving the box (or Enter) then takes what it shows as the change would have.
+          let typed = false;
+          if (filtered) {
+            input.addEventListener("input", () => {
+              const f = filterInfoTyping(key, input.value);
+              if (f !== input.value) { input.value = f; typed = true; }
+            });
+            input.addEventListener("blur", () => { if (typed) input.dispatchEvent(new Event("change", { bubbles: true })); });
+            input.addEventListener("keydown", (e) => { if (typed && keyOf(e) === "Enter") input.dispatchEvent(new Event("change", { bubbles: true })); });
+          }
           input.addEventListener("change", () => {
+            typed = false;
             const r = setInfoNumber(info, key, input.value, opts.player);
             if ("refused" in r) {
               void w3.window.showError(r.refused);
@@ -924,7 +941,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               if (next !== base && !(now.text === null && next === "")) extraWrite = next;
             }
             infoAsSaved(saved);
-            const text = await w3.backend.invoke<string>("codec_canonicalize", { root: requireProject(w3).root, path: doc.path, text: JSON.stringify(saved) });
+            const text = await w3.backend.invoke<string>("codec_canonicalize", { root: requireMap(w3).root, path: doc.path, text: JSON.stringify(saved) });
             await doc.writeText(text);
             if (extraWrite !== null) await w3.workspace.writeText(MAP_EXTRA_PATH, extraWrite);
             extraSaved = extraNow;

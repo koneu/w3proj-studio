@@ -8,7 +8,7 @@
   "contributes": {
     "mcpTools": [
       {
-        "name": "list_placed",
+        "name": "list_placed","when": "map",
         "description": "What's placed on the open map. Without id, player or an area: how many of each type. With one of them: each object with its number (for move_object and remove_objects) and position. Start locations are the id sloc.",
         "readOnly": true,
         "inputSchema": { "type": "object", "properties": {"all":{"type":"boolean","description":"List every object of the kind one by one, for whole-map checks, up to 20000. Without a filter you get a count per type."},
@@ -25,7 +25,7 @@
       }
     ],
     "commands": [
-      { "id": "w3.terrainObjects.toggleAutoCycleRandomGroups", "when": "project", "title": "Toggle Auto Cycle Random Groups (placer)", "category": "Terrain" }
+      { "id": "w3.terrainObjects.toggleAutoCycleRandomGroups", "when": "map", "title": "Toggle Auto Cycle Random Groups (placer)", "category": "Terrain" }
     ],
     "configuration": {
       "title": "Object Placer",

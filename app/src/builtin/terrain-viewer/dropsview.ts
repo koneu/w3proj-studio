@@ -4,6 +4,7 @@
 // and the edits that go over several objects at once (the same drops for all, a set added to each, drops copied).
 // The changes themselves are unitprops.ts's: checked first, all or none.
 
+import { scaleChances } from "../../lib/chances";
 import { campGroups } from "./clusters";
 import type { Placed } from "./objects";
 import { dropsOf, randomItemLabel, setTotal, type DropItem, type Drops } from "./unitprops";
@@ -256,4 +257,13 @@ export function bulkDrops(entries: readonly Placed[], edit: BulkDrops): { error:
 export function dropChance(typed: string): { value: number } | { refused: string } {
   if (!/^-?\d+$/.test(typed)) return { refused: "A chance must be a whole number from 1 to 100." };
   return { value: Math.min(100, Math.max(1, Number(typed))) };
+}
+
+/** A placed object's own item set after item `index`'s chance is set to `value`: a chance that takes the set past 100
+ *  scales the set's other items down to the rest, a lower one leaves them, as the World Editor's Unit Properties > Items
+ *  Dropped > Edit Item does (we-drive 2026-12-05: 60 and 40, the second set to 70, saved 30 and 70; tests/we-compare/
+ *  drop-chance.json), the same rule as its item tables (lib/chances.ts). The input is not changed. */
+export function setItemChance<T extends { chance: number }>(set: readonly T[], index: number, value: number): T[] {
+  const chances = scaleChances(set.map((it) => it.chance), index, value, "cap");
+  return set.map((it, i) => ({ ...it, chance: chances[i] }));
 }

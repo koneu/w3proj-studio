@@ -149,6 +149,139 @@ async function problemsLive(page, found) {
   }
 }
 
+/** What the Object Editor, the Import Manager and the model viewer remember of their view when the tabs close (the tab's
+ *  viewState, kept in the webview's storage) comes back when the project's tabs are restored: the lists' scroll
+ *  places, and the model viewer's camera (stored one put in, as a last session would have left it). Needs the game
+ *  (a model of its own to open). */
+async function viewStateReopen(page, found) {
+  try {
+  const fail = (what) => found.push(`view state reopen: ${what}`);
+  if (!game) { console.log("view state reopen: skipped, needs W3PROJ_GAME"); return; }
+  const k = await heightKit(page, "ViewStateReopen");
+  const tabOf = (p) => `w3Workbench.editors.tabs.find((t) => t.path === ${lit(p)})`;
+  const storeKey = `(() => { const r = w3.workspace.project().root.replace(/[\\\\/]+$/, ""); return "w3.openEditors:" + (/^[A-Za-z]:/.test(r) ? r.toLowerCase() : r); })()`;
+  const stored = (path) => page.evaluate(`JSON.parse(localStorage.getItem(${storeKey}) ?? "null")?.tabs?.find((t) => t.path === ${lit(path)})?.view ?? null`);
+  // Many entries to scroll in: 70 original units for the Object Editor, 70 imported files for the Import Manager, a model.
+  const bases = "hpea hfoo hrif hkni hmpr hsor hmtm hgyr hgry hspt hdhw hdrg hphx hcth hmil hbot hdes hbsh hwat hmtt opeo ogru ohun ocat otau ospw orai oshm okod ohun owyv odoc ogre oshm otbr uaco ugho ucry uobs ushd ufro ubsp unec uban uabo uske ugar uloc umtw ucrm udes ufrm ewsp earc esen edry ebal edoc ehip echm emtg efdr ewar edot nspd nskm nspp nzom nfro ngnw".split(" ");
+  const w3u = "map/war3map.w3u.json", MODEL = "map/war3mapImported/waterfall.mdx";
+  const units = { format: "w3proj.objects/1", version: 3, original: [...new Set(bases)].map((base) => ({ base, end: base, mods: [{ field: "uhpm", type: "int", value: 100 }] })), custom: [] };
+  await page.evaluate(`(async () => {
+    await w3.workspace.writeText(${lit(w3u)}, ${lit(JSON.stringify(units, null, 2))});
+    const files = [];
+    for (let i = 0; i < 70; i++) { const name = "note" + String(i).padStart(2, "0") + ".txt"; await w3.workspace.writeText("map/war3mapImported/" + name, "x" + i); files.push({ flags: 13, path: "war3mapImported\\\\" + name }); }
+    await w3.workspace.writeText("map/war3map.imp.json", JSON.stringify({ format: "w3proj.imports/1", version: 1, files }, null, 2));
+    const b = await w3Workbench.game.read("Doodads/Terrain/CliffDoodad/Waterfall/Waterfall.mdx"); await w3.workspace.writeBytes(${lit(MODEL)}, b);
+    await w3.workspace.refresh();
+  })()`);
+  await settled(page);
+  const impScroll = () => page.evaluate(`document.querySelector(".editor-pane:not([hidden]) .imp-main")?.scrollTop ?? -1`);
+  const close = async () => { await page.evaluate(`w3.editors.closeAll()`); await settled(page); };
+  const objScroll = () => page.evaluate(`document.querySelector(".editor-pane:not([hidden]) .obj-list")?.scrollTop ?? -1`);
+  const scrollTo = (selector, top) => page.evaluate(`(() => { const e = document.querySelector(".editor-pane:not([hidden]) ${selector}"); e.scrollTop = ${top}; return e.scrollTop; })()`);
+
+  // One tab at a time: a tab that isn't in front has its scroll reset by the browser, so only the front one is remembered.
+  /** Opens a tab by `open` (page expression), scrolls `selector` there, closes everything, restores, and says where the
+   *  scrolled thing is then. `path`: the tab's path (a command's tab: found by `providerId`). */
+  const round = async (what, open, ready, selector, top) => {
+    await page.evaluate(open);
+    await until(`${what} ready`, () => page.evaluate(ready), 30000).catch(() => fail(`${what} didn't open (control)`));
+    await settled(page);
+    const at = await scrollTo(selector, top);
+    if (at < 100) fail(`${what} scrolled to ${at}, not ${top} (control)`);
+    const path = await page.evaluate(`w3.editors.activePath() ?? null`);
+    await close();
+    const kept = await stored(path);
+    if (!(kept?.scroll > 100)) fail(`closing the tabs kept ${what}'s place as ${lit(kept)}`);
+    await page.evaluate(`w3.editors.restore()`);
+    await until(`${what} back`, () => page.evaluate(`w3.editors.activePath() === ${lit(path)} && !!document.querySelector(".editor-pane:not([hidden]) ${selector}")`), 30000)
+      .catch(async () => fail(`${what} didn't come back: tabs ${lit(await page.evaluate(`w3Workbench.editors.tabs.map((t) => t.path)`))}, stored ${lit(await stored(path))}`));
+    await until(`${what} scrolled back`, async () => Math.abs((await page.evaluate(`document.querySelector(".editor-pane:not([hidden]) ${selector}")?.scrollTop ?? -1`)) - at) <= 2, 15000)
+      .catch(async () => fail(`${what} came back at ${await page.evaluate(`document.querySelector(".editor-pane:not([hidden]) ${selector}")?.scrollTop ?? -1`)}, not ${at}`));
+    await close();
+  };
+  await round("the Object Editor's list", `w3.editors.open(${lit(w3u)})`, `document.querySelectorAll(".editor-pane:not([hidden]) .obj-list > *").length > 20`, ".obj-list", 400);
+  await round("the Import Manager's list", `w3.commands.execute("w3.imports.open")`,
+    `(document.querySelector(".editor-pane:not([hidden]) .imp-main")?.scrollHeight ?? 0) > (document.querySelector(".editor-pane:not([hidden]) .imp-main")?.clientHeight ?? 0) + 200`, ".imp-main", 300);
+
+  // ---- A tab in the background when the tabs close: its list's place is the one it had when it went back ----
+  await page.evaluate(`w3.editors.open(${lit(w3u)})`);
+  await until("the object list", () => page.evaluate(`document.querySelectorAll(".editor-pane:not([hidden]) .obj-list > *").length > 20`), 30000);
+  await settled(page);
+  const bgAt = await scrollTo(".obj-list", 350);
+  if (bgAt < 100) fail(`the Object Editor's list scrolled to ${bgAt} (control)`);
+  await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+  await until("the Import Manager in front", () => page.evaluate(`!!document.querySelector(".editor-pane:not([hidden]) .imp-main")`), 30000);
+  await settled(page);
+  await close();
+  const keptBg = await stored(w3u);
+  if (!(keptBg?.scroll >= bgAt - 2 && keptBg?.scroll <= bgAt + 2)) fail(`the Object Editor's tab in the background kept its place as ${lit(keptBg)}, not ${bgAt}`);
+  await page.evaluate(`w3.editors.restore()`);
+  await until("the active tab back", () => page.evaluate(`!!document.querySelector(".editor-pane:not([hidden]) .imp-main")`), 30000).catch(() => fail("the Import Manager didn't come back in front"));
+  await page.evaluate(`w3.editors.open(${lit(w3u)})`);
+  await until("the background tab's list scrolled back", async () => Math.abs((await objScroll()) - bgAt) <= 2, 15000)
+    .catch(async () => fail(`the Object Editor's list, a background tab at the close, came back at ${await objScroll()}, not ${bgAt}`));
+  await close();
+
+  // ---- The model viewer's camera: what the tab keeps on closing, and a stored one (as an earlier session left it) back ----
+  await page.evaluate(`w3.editors.open(${lit(MODEL)}, "w3.modelViewer")`);
+  await until("the model viewer", () => page.evaluate(`!!${tabOf(MODEL)}?.instance?.viewState`), 30000);
+  await settled(page);
+  await close();
+  const keptModel = await stored(MODEL);
+  if (!keptModel?.camera || typeof keptModel.camera.distance !== "number") fail(`closing the tabs kept the model viewer's camera as ${lit(keptModel)}`);
+  const camera = { target: [11, -7, 50], distance: 777, yaw: 1.3, pitch: 0.4 };
+  await page.evaluate(`(() => { const key = ${storeKey}, s = JSON.parse(localStorage.getItem(key)); s.tabs = s.tabs.map((t) => t.path === ${lit(MODEL)} ? { ...t, view: { camera: ${lit(camera)} } } : t); localStorage.setItem(key, JSON.stringify(s)); })()`);
+  await page.evaluate(`w3.editors.restore()`);
+  await until("the model viewer back", () => page.evaluate(`!!${tabOf(MODEL)}?.instance?.viewState`), 30000).catch(() => fail("the model viewer's tab didn't come back"));
+  const modelBack = await page.evaluate(`${tabOf(MODEL)}?.instance?.viewState?.().camera ?? null`);
+  const near = (a, b) => a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 0.01);
+  if (!modelBack || !near([...modelBack.target, modelBack.distance, modelBack.yaw, modelBack.pitch], [...camera.target, camera.distance, camera.yaw, camera.pitch])) fail(`the model viewer's camera came back as ${lit(modelBack)}, not ${lit(camera)}`);
+  await close();
+  } finally {
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
+/** The Problems view's "Melee checks" row (Auto / Always / Never) after a run: a click rewrites `melee` in w3proj.toml, and
+ *  with "Never" the AI tool check_melee refuses, naming the setting; Auto and Always make it run again. */
+async function problemsMeleeSetting(page, found) {
+  try {
+  const fail = (what) => found.push(`problems melee setting: ${what}`);
+  const k = await heightKit(page, "MeleeSetting");
+  const { hands, root } = k;
+  const toml = () => (existsSync(join(root, "w3proj.toml")) ? readFileSync(join(root, "w3proj.toml"), "utf8") : "");
+  const melee = () => /^melee\s*=\s*"(\w+)"/m.exec(toml())?.[1] ?? null;
+  const row = () => page.evaluate(`[...document.querySelectorAll(".problems-melee button")].map((b) => b.textContent + (b.disabled ? "*" : ""))`);
+  const refusal = async () => k.tool("check_melee", {}).then(() => null, (e) => e.message);
+  await page.evaluate(`w3.views.show("problems")`);
+  if ((await page.evaluate(`document.querySelector(".problems-melee")`)) !== null) fail("the Melee checks row is there before the checks ran");
+  await page.evaluate(`w3.commands.execute("w3.problems.run")`);
+  await until("the Melee checks row after a run", async () => (await row()).length === 3, 60000).catch(async () => fail(`no Melee checks row after a run: ${lit(await row())}`));
+  if (lit(await row()) !== lit(["Auto (Melee flag)*", "Always", "Never"])) fail(`the row is ${lit(await row())}, not Auto chosen of Auto / Always / Never`);
+  const choose = async (label, want) => {
+    await hands.click(".problems-melee button", label);
+    await until(`${want ?? "no melee line"} in w3proj.toml`, () => melee() === want, 15000).catch(() => fail(`${label} wrote ${lit(toml())}, not ${want === null ? "no melee line" : `melee = "${want}"`}`));
+    await until(`${label} chosen in the row`, async () => (await row()).some((b) => b.startsWith(label) && b.endsWith("*")), 15000).catch(async () => fail(`after ${label} the row is ${lit(await row())}`));
+  };
+  // Control: with the setting off its way (Auto) the tool runs.
+  const before = await refusal();
+  if (before) fail(`check_melee under Auto refused: ${before}`);
+  await choose("Never", "off");
+  const off = await refusal();
+  if (!off || !/melee/.test(off) || !/\[checks\] melee/.test(off)) fail(`check_melee under Never answered ${lit(off)}, not the refusal naming the setting`);
+  await choose("Always", "on");
+  const on = await refusal();
+  if (on) fail(`check_melee under Always refused: ${on}`);
+  await choose("Never", "off");
+  await choose("Auto (Melee flag)", null); // the default: the line goes
+  const auto = await refusal();
+  if (auto) fail(`check_melee under Auto again refused: ${auto}`);
+  await settled(page);
+  } finally {
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
 /** The minimap panel's three toggles: Show Neutral Buildings (a gold mine's icon), Show Creep Camp icons (a camp of two
  *  creeps) and View Game Minimap (the stored picture, which has no units: a footman's dot goes). Each changes the picture,
  *  and switched back it is the same picture again (the control); the commands switch the settings. */
@@ -3509,5 +3642,5 @@ async function editorUndoStacks(page, found) {
 
 export { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
-  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, shouldHaves, staleEditors,
+  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
   syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust };

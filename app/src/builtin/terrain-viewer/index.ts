@@ -43,7 +43,7 @@ import { doodadLightsOf, groundUnits, lightless } from "./placedsave";
 import { editorUnitsVersion, UPGRADED_UNITS_VERSIONS } from "../../lib/terrain/unitsversion";
 import { editorDooVersion, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../../lib/terrain/dooversion";
 import { MINES, surroundingsFrom } from "../../lib/terrain/meleesave";
-import { readMapDoc, readMapDocStrict, requireProject } from "../../lib/formats/mapdoc";
+import { readMapDoc, readMapDocStrict, requireMap } from "../../lib/formats/mapdoc";
 import { SELECT_TOGGLE_COMMAND, TAB_COMMANDS } from "./tabkeys";
 import { AREA_COMMAND, FACE_COMMAND, HELD_COMMANDS, KEY_COMMANDS, MOUSE_CONTROLS } from "./selectionkeys";
 import { resetVariations } from "../../lib/terrain/variation";
@@ -233,7 +233,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // Like the editor's it's saved, not an undo step: a checkpoint of the map before keeps the old file. In turn with
     // the rebuilds, which write the same file. How many cells changed.
     w3.commands.register("w3.terrain.calculateShadows", async () => {
-      const { root } = requireProject(w3);
+      const { root } = requireMap(w3);
       const path = projectTerrain(w3);
       if (!path) throw new Error("This project has no terrain (war3map.w3e).");
       await w3.editors.saveAll();
@@ -811,7 +811,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         let openState: OpenState | null = null, partial: PartialMask | null = null;
         if (doc.path === projectTerrain(w3) && w3.workspace.files().some((f) => f.path.toLowerCase() === "map/terrain/terrain.json")) {
           try {
-            openState = await loadOpenState((cmd, args) => w3.backend.invoke(cmd, args), requireProject(w3).root);
+            openState = await loadOpenState((cmd, args) => w3.backend.invoke(cmd, args), requireMap(w3).root);
             if (openState?.error) throw new Error(openState.error);
             partial = partialMask(openState, terrain.width, terrain.height);
           } catch (e) {

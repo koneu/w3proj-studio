@@ -303,12 +303,15 @@ pub(super) fn old_manifest(project: &Path) -> Result<Option<Manifest>> {
     if !there(&project.join(MANIFEST))? {
         return Ok(None);
     }
-    Manifest::load(project).map(Some).map_err(|e| {
+    let manifest = Manifest::load(project).map_err(|e| {
         Error::Project(format!(
             "{e}. Nothing was written: {} is kept as it is; fix it (or move it away) and sync again",
             project.join(MANIFEST).display()
         ))
-    })
+    })?;
+    // A map unpacked into a files project would turn it into a map project (its kind is not the map's to keep).
+    manifest.require_map(project, "sync into")?;
+    Ok(Some(manifest))
 }
 
 /// The graphics mode folder whose version of a file the World Editor in HD mode saves under the plain name.
@@ -648,6 +651,18 @@ pub fn create(project: &Path, header: Option<MapHeader>) -> Result<()> {
     create_as(project, header, campaign)
 }
 
+/// Makes `project` (an existing folder, whatever it holds) a files project: writes `w3proj.toml` with
+/// `[project] kind = "files"` and nothing else. A folder that has a manifest already is refused, whatever it says.
+pub fn create_files(project: &Path) -> Result<()> {
+    if !is_folder(project)? {
+        return Err(Error::Project(format!("{} is not a folder", project.display())));
+    }
+    if there(&project.join(MANIFEST))? {
+        return Err(Error::Project(format!("{} has a {MANIFEST} already", project.display())));
+    }
+    Manifest::files().save(project)
+}
+
 /// `create`, with `campaign` said outright: a map saved by World Editor 3.0.1 has no header either, but is no
 /// campaign (the agent file describes the layout of the kind).
 pub fn create_as(project: &Path, header: Option<MapHeader>, campaign: bool) -> Result<()> {
@@ -661,6 +676,7 @@ pub fn create_as(project: &Path, header: Option<MapHeader>, campaign: bool) -> R
         map: header,
         archive: ArchiveSettings::default(),
         pack: PackSettings::default(),
+        project: ProjectSettings::default(),
     };
     manifest.save(project)?;
     for (name, text) in [(".gitattributes", GITATTRIBUTES), (".gitignore", GITIGNORE)] {

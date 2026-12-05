@@ -718,6 +718,10 @@ pub fn convert_on_open(path: &str) -> CmdResult<OpenConversion> {
     if !exists_checked(&root.join(w3proj::project::MANIFEST))? {
         return Ok(done);
     }
+    // A files project has no map: nothing of it is converted, whatever its folders are called.
+    if w3proj::project::Manifest::load(&root).is_ok_and(|m| m.is_files()) {
+        return Ok(done);
+    }
     let mut projects = vec![(String::new(), root.clone())];
     let maps = root.join(w3proj::project::MAPS_DIR);
     if maps.is_dir() {

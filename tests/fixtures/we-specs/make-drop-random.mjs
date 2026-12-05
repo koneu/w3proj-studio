@@ -2,7 +2,8 @@
 // item's equipment type and tag (test.md "A drop table's random item (Y?I?)"; docs/testing/branch-rounds.md "Branch
 // we-batch-5"): flat.w3x with a footman of player 1 at 0,0 whose own item drops hold two sets: a random permanent item
 // of level 2 (YiI2) at 50 %, and a random item of any class and level (YYI/) at 100 %; drop-random-4.w3x the same
-// footman with four sets: YiI2, YiI2, YiI2 and YjI3, each alone at 100 %.
+// footman with four sets: YiI2, YiI2, YiI2 and YjI3, each alone at 100 %; drop-chance.w3x the footman with one set of
+// phea 60 % and pman 40 %.
 //
 //   node tests/fixtures/we-specs/make-drop-random.mjs <w3proj cli> <game folder> [--out DIR] [--allow-stale]
 import { spawnSync } from "node:child_process";
@@ -47,6 +48,9 @@ try {
   for (const [name, sets] of [
     ["drop-random.w3x", [[{ id: "YiI2", chance: 50 }], [{ id: "YYI/", chance: 100 }]]],
     ["drop-random-4.w3x", ["YiI2", "YiI2", "YiI2", "YjI3"].map((id) => [{ id, chance: 100 }])],
+    // drop-chance.w3x: one set of two items, Potion of Healing 60 % and Potion of Mana 40 % (we-saved-checks.json
+    // drop-chance-scale: whether a chance typed in Edit Item scales the set's other items, as the item tables do).
+    ["drop-chance.w3x", [[{ id: "phea", chance: 60 }, { id: "pman", chance: 40 }]]],
   ]) {
     doo.units = [
       unit("sloc", 0, -256, { targetAcquisition: 0, level: 0, editorId: 0 }),

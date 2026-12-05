@@ -365,6 +365,7 @@ pub(super) fn finish(
         map: header,
         archive,
         pack: PackSettings { output: None, raw, list_locale_tables: false },
+        project: ProjectSettings::default(),
     };
     Extracted {
         manifest,

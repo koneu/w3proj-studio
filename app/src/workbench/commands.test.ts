@@ -68,3 +68,47 @@ test("in the terrain view Ctrl+Shift+B, Y, F1, Ctrl+F1 and Ctrl+P resolve to the
   assert.equal(command("ctrl+p", inView), "w3.terrain.selectInPalette");
   assert.equal(command("ctrl+p", outside), "workbench.quickOpen", "outside the terrain view it opens a file");
 });
+
+test("a command that needs a map is refused in a files project, by every way to run it", async () => {
+  const svc = new CommandService();
+  const ran: string[] = [];
+  svc.contribute("x", { id: "w3.project.pack", title: "Pack", when: "map" });
+  svc.contribute("x", { id: "w3.explorer.refresh", title: "Refresh", when: "project" });
+  svc.contribute("x", { id: "w3.free", title: "Free" });
+  for (const id of ["w3.project.pack", "w3.explorer.refresh", "w3.free"]) svc.register(id, () => { ran.push(id); });
+  let files = true;
+  svc.refuse = (info) => (info.when === "map" && files ? "no map here" : undefined);
+  await assert.rejects(svc.execute("w3.project.pack"), /no map here/);
+  await svc.execute("w3.explorer.refresh");
+  await svc.execute("w3.free");
+  assert.deepEqual(ran, ["w3.explorer.refresh", "w3.free"], "the refused one never started");
+  // Control: with a map the same command runs.
+  files = false;
+  await svc.execute("w3.project.pack");
+  assert.deepEqual(ran, ["w3.explorer.refresh", "w3.free", "w3.project.pack"]);
+});
+
+test("the built-in map extensions mark what needs a map: pack, the map's editors, views and tools", () => {
+  const manifest = (dir: string) => JSON.parse(readFileSync(join(appSrc, "builtin", dir, "extension.json"), "utf8")) as {
+    contributes: { commands?: { id: string; when?: string }[]; viewContainers?: { id: string; when?: string }[]; editors?: { id: string; when?: string }[]; mcpTools?: { name: string; when?: string }[] };
+  };
+  const project = manifest("map-project").contributes.commands!;
+  for (const id of ["w3.project.pack", "w3.project.packAs", "w3.project.packToGame", "w3.project.testMap", "w3.project.syncFromMap", "w3.project.openInWorldEditor"]) {
+    assert.equal(project.find((c) => c.id === id)?.when, "map", id);
+  }
+  // What stays: opening, importing, closing, revealing.
+  for (const id of ["w3.project.open", "w3.project.openRecent", "w3.project.importMap", "w3.project.close", "w3.project.reveal"]) assert.notEqual(project.find((c) => c.id === id)?.when, "map", id);
+  for (const dir of ["terrain-viewer", "trigger-editor", "object-editor", "import-manager", "sound-editor", "map-info", "problems", "checkpoints"]) {
+    const c = manifest(dir).contributes;
+    for (const cmd of c.commands ?? []) if (cmd.id !== "w3.map.new") assert.ok(cmd.when === "map" || cmd.when === "terrain", `${dir}: ${cmd.id} is ${cmd.when}`);
+    for (const vc of c.viewContainers ?? []) assert.equal(vc.when, "map", `${dir}: container ${vc.id}`);
+    for (const t of c.mcpTools ?? []) if (t.name !== "new_map") assert.equal(t.when, "map", `${dir}: tool ${t.name}`);
+  }
+  // The viewers of single files stay, and so do Source Control and the explorer.
+  for (const dir of ["model-viewer", "image-viewer", "hex-viewer", "text-editor", "source-control", "explorer"]) {
+    const c = manifest(dir).contributes;
+    for (const e of c.editors ?? []) assert.notEqual(e.when, "map", `${dir}: ${e.id}`);
+    for (const cmd of c.commands ?? []) assert.notEqual(cmd.when, "map", `${dir}: ${cmd.id}`);
+  }
+  assert.equal(manifest("terrain-viewer").contributes.editors!.find((e) => e.id === "w3.terrainViewer")?.when, "map");
+});

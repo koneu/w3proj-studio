@@ -29,13 +29,13 @@ import { Listeners } from "../../lib/listeners";
 import { SOUNDS_SERVICE, type SoundsService } from "../../extensions/services";
 import { editMapDoc } from "../../extensions/mcpdocs";
 import { importedPath } from "../../lib/imports";
-import { readMapDoc, requireProject } from "../../lib/formats/mapdoc";
+import { readMapDoc, requireMap } from "../../lib/formats/mapdoc";
 import { describeSound, emptySounds, removeSound, setSound, type SoundFacts, type ToolSoundsDoc } from "./tools";
 import {
   findLabel, isUnset, labelNamed, labelValue, type LabelSetting, labelIndex, logicalPath, newSound, soundName, IMPORTED, LOOPING, MUSIC, SOUND_EXTENSIONS, STOP_OUT_OF_RANGE, THREE_D, UNSET,
   sortSounds, stepVolume, type Sound, type SoundLabel,
 } from "./sounds";
-import { audioType, PreviewPlayer, soundFromBytes } from "../../lib/audio/preview";
+import { audioType, PreviewPlayer, previewVolume, soundFromBytes, soundPreview } from "../../lib/audio/preview";
 import { keptUntilGameReload } from "../../lib/modecache";
 
 const RAW = "map/war3map.w3s", FILE = `${RAW}.json`, WTS = "map/war3map.wts";
@@ -72,10 +72,6 @@ const loadGameSounds = keptUntilGameReload((w3: W3Api): Promise<GameSounds> => (
     return { files, labels, channels, effects };
   })());
 
-/** The preview volumes (Increase/Decrease Sound/Music Volume): what the editor's own playback is scaled by, 0 to 1. They
- *  belong to this session, not to the map (nothing of them is saved in war3map.w3s). */
-const previewVolume = { sound: 1, music: 1 };
-
 /** Plays a sound file: imported ones from the project, game ones from storage (other extensions tried). The audio
  *  and its object URL (to stop it and free the URL), or null (said why) when there's nothing to play. */
 async function playSoundFile(w3: W3Api, path: string, game: GameSounds | null, music = false): Promise<{ audio: HTMLAudioElement; url: string } | null> {
@@ -108,7 +104,7 @@ export function soundNameProblem(sounds: readonly Sound[], s: Sound, name: strin
 }
 
 /** The sound played by w3.sounds.play (one at a time). */
-const playing = new PreviewPlayer();
+const playing = soundPreview;
 const stopPlaying = () => playing.stop();
 
 /** The Sound Editor shown (the active tab; the one opened last until a tab is switched), for the commands of the palette. */
@@ -141,11 +137,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   };
   ctx.subscriptions.push(
     w3.mcp.registerTool("list_sounds", async () => {
-      requireProject(w3);
+      requireMap(w3);
       return ((await readMapDoc<ToolSoundsDoc>(w3, FILE))?.sounds ?? []).map(describeSound);
     }),
     w3.mcp.registerTool("set_sound", async (args) => {
-      requireProject(w3);
+      requireMap(w3);
       const facts = await soundFacts();
       let done: ReturnType<typeof setSound> | null = null;
       await editMapDoc<ToolSoundsDoc>(w3, "war3map.w3s", `Set sound ${typeof args.name === "string" && args.name.trim() ? args.name.trim() : String(args.file ?? "")}`,
@@ -155,7 +151,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       return { ...(r.created ? { created: true } : r.changed ? { changed: true } : { changed: false, note: "It had these values already." }), sound: describeSound(r.sound) };
     }),
     w3.mcp.registerTool("remove_sound", async ({ name }) => {
-      requireProject(w3);
+      requireMap(w3);
       let gone = "";
       await editMapDoc<ToolSoundsDoc>(w3, "war3map.w3s", `Remove sound ${String(name)}`, (doc) => { gone = removeSound(doc, name).name; });
       return `Removed the sound ${gone}. list_problems shows triggers still using it.`;
@@ -224,7 +220,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       async resolve(el, doc) {
         // The raw file goes through the format engine both ways.
         const raw = !doc.path.toLowerCase().endsWith(".json");
-        const root = requireProject(w3).root;
+        const root = requireMap(w3).root;
         const isNew = !raw && !w3.workspace.files().some((f) => f.path.toLowerCase() === doc.path.toLowerCase());
         const sounds: SoundsDoc = isNew ? { format: "w3proj.sounds/1", version: 3, sounds: [] }
           : JSON.parse(raw ? await w3.backend.invoke<string>("codec_decode", { root, path: doc.path }) : await doc.readText());
@@ -376,7 +372,7 @@ async function saveDialogueStrings(w3: W3Api, strings: DialogueStrings) {
  *  open Trigger Editor or the files, GUI parameters and, after a question, script text). */
 async function renameReferences(w3: W3Api, renames: Map<string, string>) {
   const out = w3.output.channel("Sound Editor");
-  const root = requireProject(w3).root;
+  const root = requireMap(w3).root;
   const regions = await w3.workspace.readText("map/war3map.w3r.json").catch(() => null);
   if (regions) {
     const doc = JSON.parse(regions) as { regions: { sound?: string }[] };
