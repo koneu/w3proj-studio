@@ -23,6 +23,8 @@
 //   minimapimp the same with war3mapMap.blp listed in war3map.imp (a custom minimap as the Import Manager lists it)
 //   defend a custom doodad D000 (a hay cart with the model DefendCaster.mdl) three times on y 0, the middle one scale 2
 //   cliffs3 three plateaus, each of another of the map's three cliff types (CLdi CLgr CFgr)
+//   stepx / stepy one straight cliff (128) across the whole map: high where corner x (stepx) or y (stepy) <= 31, so
+//          world x or y <= -128, the cliff's middle at -64 (for the camera ground's profile across a cliff)
 //   time<T> (T 1..4) war3mapExtra.txt TimeOfDay T on the tilt map
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -33,10 +35,10 @@ import { requireFresh } from "../../binfresh.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [cli, game, outDir] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
-const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|minimapimp|defend|cliffs3|fog0..fog5[m][h][d][z|s]|time1..time4…]";
+const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|fog0..fog5[m][h][d][z|s]|time1..time4…]";
 if (!outDir) { console.error(usage); process.exit(2); }
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
-const KNOWN = /^(tilt|dead|water|minimap|minimapimp|defend|cliffs3|fog[0-5]m?h?d?[zs]?|time[1-4])$/;
+const KNOWN = /^(tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|fog[0-5]m?h?d?[zs]?|time[1-4])$/;
 const asked = process.argv.slice(5).filter((a) => !a.startsWith("--"));
 const bad = asked.filter((a) => !KNOWN.test(a));
 if (bad.length) { console.error(`unknown variant ${bad.join(", ")}\n${usage}`); process.exit(2); }
@@ -115,6 +117,8 @@ const MAKE = {
       u.units.push(unit(u.units[0], "hbar", -832, -384, 0, 1));
     });
   },
+  stepx(dir) { terrain(dir, { layer: [(x) => (x <= 31 ? "3" : "2"), ""], "cliff-texture": [() => "0", ""] }); },
+  stepy(dir) { terrain(dir, { layer: [(x, y) => (y <= 31 ? "3" : "2"), ""], "cliff-texture": [() => "0", ""] }); },
   fog(dir, style, letters) {
     const capped = letters.includes("m"), half = letters.includes("h"), dense = letters.includes("d");
     const start = letters.includes("z") ? 0 : letters.includes("s") ? 1000 : 500;
