@@ -1,7 +1,7 @@
 # Checks on every push and pull request: the same steps as `node tests/gate.mjs` (TESTING.md):
 # types, module boundaries, unit and system tests, clippy, and the app starting in headless Edge.
 # Windows runs the steps one by one; Linux runs the gate itself.
-# Nothing here needs the game: tests that read game files or the map corpus stay local.
+# The hosted jobs need no game; the corpus tier runs in the self-hosted-gate job (docs/ci-self-hosted.md), off by default.
 name: CI
 
 permissions:
@@ -95,5 +95,50 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate-logs-linux
+          path: target/gate-logs/
+          if-no-files-found: ignore
+
+  # What the hosted runners can't do: the corpus tier of the gate (real maps, the installed game, the app smoke test in
+  # Xvfb, JassHelper through Proton), on the maintainer's own machine. Off until the repository variable SELF_HOSTED_GATE
+  # is 'on'; docs/ci-self-hosted.md says what that costs and how it is gated (never on pull requests, environment,
+  # only dev and master, forks never).
+  self-hosted-gate:
+    needs: [windows, linux]
+    if: >-
+      github.repository == 'koneu/w3proj-studio' &&
+      vars.SELF_HOSTED_GATE == 'on' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master')
+    runs-on: [self-hosted, linux, w3proj-gate]
+    environment: self-hosted-gate
+    permissions:
+      contents: read
+    concurrency:
+      group: self-hosted-gate
+      cancel-in-progress: true
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: false
+          persist-credentials: false
+      # The runner isn't a fresh machine: nothing of an earlier run stays but target/ (cargo's build, ~20 min cold).
+      - name: Clean workspace
+        run: |
+          git reset --hard
+          git clean -ffdx --exclude=/target
+      # The game and the map corpus are not in the checkout: DIR/.env of the runner sets W3PROJ_GAME and W3PROJ_CORPUS
+      # (scripts/setup-runner.sh --game --corpus). Node 26 and Rust come from nvm and rustup of the runner's user.
+      - name: Corpus tier (what the hosted jobs skip)
+        run: |
+          . "$HOME/.nvm/nvm.sh"
+          nvm use 26
+          (cd app && npm ci)
+          node tests/gate.mjs corpus
+      - name: Gate logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-logs-self-hosted
           path: target/gate-logs/
           if-no-files-found: ignore

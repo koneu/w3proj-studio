@@ -584,6 +584,9 @@ It sets up:
   folder (by default `C:\Program Files (x86)\Warcraft III`) doesn't open, it offers the installs it finds in the
   same places at start, newest first. "Game Data: Choose Warcraft III Folder…" changes it later.
 
+The corpus tier and the app smoke test can also run in CI on your own Linux machine, behind an environment and a variable:
+`docs/ci-self-hosted.md` (setup script `scripts/setup-runner.sh`, and how unsafe it is to run it ungated).
+
 Use an up-to-date game: Studio's generated map scripts call natives of the current build, and an older one
 (e.g. 2.0.x) rejects them.
 
