@@ -406,6 +406,12 @@ export function gamePrefixBusy(lines) {
   return lines.find((l) => name.test(l)) ?? null;
 }
 
+/** The ` --skip=<checks>` argument of the app smoke test when W3_GATE_SKIP_PREFIX=1 (the runner's user can't write in the
+ *  game's Proton prefix), else "". */
+export function prefixSkipArg(env, checks) {
+  return env.W3_GATE_SKIP_PREFIX === "1" && checks.length ? ` --skip=${checks.join(",")}` : "";
+}
+
 /** The command lines of all processes (Linux; elsewhere, or when `ps` fails, none), except this process's. */
 export function processLines(run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 << 20 }), platform = process.platform, self = process.pid) {
   if (platform !== "linux") return [];
