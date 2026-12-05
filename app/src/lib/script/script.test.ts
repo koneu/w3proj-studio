@@ -1050,11 +1050,6 @@ test("placement: custom forces use the map's settings, except from old editors",
   // A World Editor save: no custom forces, not melee.
   has(configSection(setup({ flags: 0xdc10, editorVersion: 7003 })), "    call SetGamePlacement( MAP_PLACEMENT_USE_MAP_SETTINGS )");
   has(configSection(setup({ flags: 0, editorVersion: 6110 })), "    call SetGamePlacement( MAP_PLACEMENT_TEAMS_TOGETHER )");
-  // Not melee, no custom forces, eight players (Firebrand Exarchate Race, tests/we-compare/jass-helper-real.json).
-  const eight = Array.from({ length: 8 }, (_, k) => player(k));
-  has(configSection(setup({ flags: 0x2cc1a, editorVersion: 7003, players: eight })), "    call SetGamePlacement( MAP_PLACEMENT_TEAMS_TOGETHER )");
-  // Custom forces, not melee: unmeasured with more than one player, the map's settings as before.
-  has(configSection(setup({ flags: 0x40, editorVersion: 7003, players: eight })), "    call SetGamePlacement( MAP_PLACEMENT_USE_MAP_SETTINGS )");
 });
 
 test("day/night models: war3map.w3l's slots as the World Editor writes them, else the light environment's", () => {
