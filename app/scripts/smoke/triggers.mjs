@@ -1,10 +1,11 @@
 // The app smoke test's checks of triggers and scripts: the trigger tree, JASS, Lua, vJass and the generated script.
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
+import { pathToFileURL } from "node:url";
 import { build, cli, cpSync, editTriggerTree, existsSync, FIXTURE, game, Hands, heightKit, join, limits, lit,
-  mcpTool, mkdirSync, readdirSync, readDiskFile, readFileSync, relative, repo, restoreWindow, rmSync, run,
+  mcpTool, mkdirSync, readdirSync, readDiskFile, readFileSync, readTriggerTree, relative, repo, restoreWindow, rmSync, run,
   scriptOnDisk, setScriptMode, settled, soon, spawnSync, statSync, triggersOnDisk, until, walk, work, writeFileSync,
-  writeMapFile } from "../app-smoke.mjs";
+  writeMapFile, writeTriggerTree } from "../app-smoke.mjs";
 
 /** The parameter dialog of the trigger editor: a StringExt (message) parameter's Value tab has the colour tools and a
  *  preview, a plain string's doesn't; the toolbar's colour lands in the value the dialog returns. */
@@ -428,6 +429,138 @@ async function triggerTree(page, found) {
       if (!(await page.evaluate(`!${row("isn't listed")}`))) fail("after Fix order.txt the Problems view still lists the file");
     }
   } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** GUI triggers in a Lua map on a real tree (trigger-folders-spec.md section 5): a new Lua map gets the 32 triggers of
+ *  tests/fixtures/lua-gui-triggers/make.mjs in nested folders (events, conditions, actions, variables and arrays, blocks,
+ *  custom script lines, a disabled trigger, comments, script items, hand written custom text), two of them converted to
+ *  custom text through the app. Held against the spec: the folder layout on disk, the tree read back after a save and
+ *  after opening the project again (the app's and the CLI's reading), pack, unpack and pack giving the same
+ *  war3map.wtg and war3map.wct, a war3map.lua with every trigger and no JASS in it that the app's Lua check takes, and
+ *  Problems showing only what a made-up tree is known to show. Leaves the map saved. */
+async function luaGuiTriggers(page, found) {
+  const fail = (what) => found.push(`Lua GUI triggers: ${what}`);
+  const tool = mcpTool(page);
+  const folder = join(work, "lua-gui");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  const { luaGuiTriggers: make } = await import(pathToFileURL(join(repo, "tests", "fixtures", "lua-gui-triggers", "make.mjs")).href);
+  const { file, texts, convert, counts } = make();
+  // lib/script/names.ts ident(): every UTF-8 byte that isn't a letter, digit or _ becomes _; a "u" after a trailing _.
+  const ident = (n) => { const s = [...new TextEncoder().encode(n.trimEnd())].map((b) => (/[A-Za-z0-9_]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : "_")).join(""); return s.endsWith("_") ? `${s}u` : s; };
+  const confirm = await page.evaluate(`(() => { window.__luaGuiConfirm = w3.window.confirm; w3.window.confirm = async () => true; return true; })()`);
+  try {
+    await page.evaluate(`w3.editors.closeAll()`);
+    await tool("new_map", { name: "Lua Gui", script: "lua", width: 32, height: 32, folder });
+    const root = await page.evaluate(`w3.workspace.project()?.root`);
+    await page.evaluate(`w3.commands.execute("w3.script.settle")`);
+    await writeTriggerTree(page, file, texts);
+    await page.evaluate(`w3.commands.execute("w3.script.settle")`);
+    const trig = join(root, "map", "triggers");
+
+    // ---- The folder layout on disk ----
+    const onDisk = () => walk(trig).map((p) => relative(trig, p).replaceAll("\\", "/")).sort();
+    let files = onDisk();
+    const count = (re) => files.filter((f) => re.test(f)).length;
+    for (const dir of ["Setup/Players", "Setup/Regions", "Game/Waves/Boss", "Utility", "Notes"]) if (!files.some((f) => f.startsWith(`${dir}/`))) fail(`no folder ${dir}/ in map/triggers/ (${lit(files.slice(0, 12))})`);
+    if (count(/\.gui\.json$/) !== counts.gui) fail(`${count(/\.gui\.json$/)} .gui.json files, not ${counts.gui}`);
+    if (count(/\.comment\.json$/) !== file.items.filter((i) => i.type === 16).length) fail(`${count(/\.comment\.json$/)} .comment.json files`);
+    if (count(/\.lua$/) !== 4) fail(`${count(/\.lua$/)} .lua files, not 4 (2 script items, a custom text, the header): ${lit(files.filter((f) => /\.lua$/.test(f)))}`);
+    if (count(/\.(j|vjass)$/)) fail(`JASS files in a Lua map: ${lit(files.filter((f) => /\.(j|vjass)$/.test(f)))}`);
+    if (!files.includes("header.lua")) fail("no header.lua");
+    if (files.includes("Game/Waves/Boss/_category.json") === false) fail("the nested category Boss has no _category.json");
+    if (!files.includes("Setup/Players/variables.json") || !files.includes("Setup/variables.json") || !files.includes("variables.json")) fail(`variables.json isn't in each folder that has variables: ${lit(files.filter((f) => /variables/.test(f)))}`);
+    if (files.some((f) => /war3map\.w3[a-z]|war3map\.wtg|war3map\.wct/.test(f))) fail("a raw war3map.wtg / .wct beside the folders");
+    if (JSON.parse(readFileSync(join(trig, "triggers.json"), "utf8")).script !== "generated") fail("the script isn't \"generated\"");
+    const order = readFileSync(join(trig, "Game", "Waves", "order.txt"), "utf8").split("\n").filter(Boolean);
+    if (!order.includes("Boss") || order.indexOf("Boss") < order.indexOf("Wave_One")) fail(`Waves/order.txt: ${lit(order)}`);
+    const disabled = JSON.parse(readFileSync(join(trig, "Setup", "Regions", "Region_Disabled.gui.json"), "utf8"));
+    if (disabled.enabled !== false) fail("the disabled trigger's file doesn't say it is disabled");
+    const lua = readFileSync(join(trig, "Utility", "Hand_Written.lua"), "utf8");
+    if (!lua.startsWith("-- @w3proj {") || !lua.includes("InitTrig_Hand_Written")) fail(`Hand_Written.lua starts ${lit(lua.slice(0, 80))}`);
+
+    // ---- Two triggers converted to custom text, as a user does ----
+    await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+    for (const name of convert) {
+      await page.evaluate(`(async () => { await w3.commands.execute("w3.triggers.reveal", ${lit(name)}); await w3.commands.execute("w3.triggers.convertToCustomText"); })()`);
+    }
+    await page.evaluate(`w3.editors.saveAll()`);
+    await settled(page);
+    await page.evaluate(`w3.commands.execute("w3.script.settle")`);
+    files = onDisk();
+    for (const name of convert) {
+      const stem = ident(name);
+      if (files.includes(`${/Wave/.test(name) ? "Game/Waves" : "Game/Waves/Boss"}/${stem}.gui.json`)) fail(`${name} is still a .gui.json after the conversion`);
+      const at = files.find((f) => f.endsWith(`/${stem}.lua`));
+      if (!at) { fail(`no ${stem}.lua after converting ${name}`); continue; }
+      const body = readFileSync(join(trig, at), "utf8");
+      if (!body.includes(`function InitTrig_${stem}()`) || /\btakes nothing\b|\bendfunction\b|^\s*call /m.test(body)) fail(`${at} isn't Lua: ${lit(body.slice(0, 200))}`);
+    }
+
+    // ---- Saved and opened again: the same tree, read by the app and by the CLI ----
+    const keep = await readTriggerTree(page);
+    const cliRead = () => { const r = spawnSync(cli, ["triggers", root], { encoding: "utf8", maxBuffer: 1 << 28 }); if (r.status !== 0) throw new Error(`w3proj triggers: ${r.stderr}`); return JSON.parse(r.stdout); };
+    const same = (a, b) => JSON.stringify({ file: a.file, custom: a.custom }) === JSON.stringify({ file: b.file, custom: b.custom });
+    if (keep.file.items.filter((i) => i.type === 8 && i.isCustom).length !== 3) fail(`${keep.file.items.filter((i) => i.type === 8 && i.isCustom).length} custom-text triggers, not 3`);
+    if (keep.file.items.length !== file.items.length || keep.file.variables.length !== file.variables.length) fail(`the tree read back has ${keep.file.items.length} items and ${keep.file.variables.length} variables, not ${file.items.length} and ${file.variables.length}`);
+    // What was written and not converted comes back as written.
+    const was = new Map(file.items.map((i) => [i.type + ":" + i.name, i]));
+    for (const i of keep.file.items) {
+      if (convert.includes(i.name)) continue;
+      const w = was.get(i.type + ":" + i.name);
+      if (!w) { fail(`${i.name} was not written`); continue; }
+      const { id: _a, parent: _b, ...a } = i, { id: _c, parent: _d, ...b } = w;
+      const sa = JSON.stringify(a), sb = JSON.stringify(b);
+      if (sa !== sb) { const at = [...sa].findIndex((c, k) => c !== sb[k]); fail(`${i.name} changed in the round trip, from character ${at}: ${lit(sa.slice(Math.max(0, at - 60), at + 80))} against ${lit(sb.slice(Math.max(0, at - 60), at + 80))}`); }
+    }
+    if (!same(keep, cliRead())) fail("the CLI reads another tree from the folders than the app does");
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(root)}); })()`);
+    await settled(page);
+    const reopened = await readTriggerTree(page);
+    if (!same(keep, reopened)) fail("the tree after opening the project again differs from the one saved");
+    if (JSON.stringify(onDisk()) !== JSON.stringify(files)) fail("opening the project again changed the files in map/triggers/");
+
+    // ---- Pack, unpack, pack: the same war3map.wtg and war3map.wct ----
+    const packed = join(folder, "first.w3x");
+    const p1 = spawnSync(cli, ["pack", root, "-o", packed], { encoding: "utf8" });
+    if (p1.status !== 0) fail(`pack: ${(p1.stdout + p1.stderr).trim().slice(-300)}`);
+    else {
+      const cat = (map, name) => { const r = spawnSync(cli, ["cat", map, name], { maxBuffer: 1 << 28 }); return r.status === 0 ? r.stdout : null; };
+      const back = join(folder, "back"), again = join(folder, "again.w3x");
+      const u = spawnSync(cli, ["unpack", packed, back, ...(game ? ["--game", game] : [])], { encoding: "utf8" });
+      const p2 = u.status === 0 ? spawnSync(cli, ["pack", back, "-o", again], { encoding: "utf8" }) : null;
+      if (u.status !== 0 || p2?.status !== 0) fail(`round trip: ${(u.stderr + (p2?.stderr ?? "")).trim().slice(-300)}`);
+      for (const name of ["war3map.wtg", "war3map.wct", "war3map.lua"]) {
+        const a = cat(packed, name), b = p2?.status === 0 ? cat(again, name) : null;
+        if (!a) fail(`no ${name} in the packed map`);
+        else if (!b || !a.equals(b)) fail(`${name} differs after unpack and pack (${a.length} against ${b?.length} bytes)`);
+      }
+      const script = cat(packed, "war3map.lua")?.toString("utf8") ?? "";
+      for (const t of file.items.filter((i) => i.type === 8 && i.enabled)) {
+        if (!script.includes(`InitTrig_${ident(t.name)}`)) fail(`war3map.lua has no InitTrig_${ident(t.name)}`);
+      }
+      if (!script.includes("LuaGuiHeaderValue") || !script.includes("LuaGuiHelpers")) fail("the header or a script item isn't in war3map.lua");
+      if (/\btakes nothing returns\b|^\s*endfunction\b|^\s*call /m.test(script)) fail("war3map.lua has JASS in it");
+      // A disabled trigger has its gg_trg_ global and nothing else in the script (as in the World Editor).
+      if (/Trig_Region_Disabled/.test(script)) fail("the disabled trigger's functions are in war3map.lua");
+    }
+
+    // ---- The app's Lua check of war3map.lua, and Problems ----
+    const built = JSON.parse(await tool("build_script"));
+    if (built?.language !== "lua") fail(`build_script checked ${lit(built?.language)}, not lua`);
+    if (!built?.lines || built.lines < 100) fail(`build_script saw ${built?.lines} lines`);
+    if (built?.errors) fail(`the Lua check of war3map.lua finds ${built.errors} errors: ${lit(JSON.stringify(built.problems).slice(0, 400))}`);
+    const run = await page.evaluate(`(async () => (await w3.services.get("w3.problems")).runChecked())()`);
+    const reports = (run?.problems ?? []).map((p) => `${p.severity} ${p.location ?? ""}: ${p.message}`);
+    // The tree is made to be clean: Problems has nothing to say about it (a report here is a wrong check or a wrong map).
+    if (reports.length) fail(`Problems reports ${reports.length}: ${lit(reports.slice(0, 8))}`);
+    if (await page.evaluate(`w3.editors.isDirty("map/triggers")`)) fail("the map is left unsaved");
+    if (await page.evaluate(`!!document.querySelector(".modal, .dialog-backdrop, .confirm")`)) fail("a question is left on the screen");
+  } finally {
+    if (confirm) await page.evaluate(`(() => { w3.window.confirm = window.__luaGuiConfirm; delete window.__luaGuiConfirm; })()`).catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
@@ -1769,6 +1902,6 @@ async function keptScriptStarts(page, found) {
   }
 }
 
-export { jassLiveNames, keptScriptStarts, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
+export { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck };
