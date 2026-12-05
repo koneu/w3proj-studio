@@ -17,9 +17,10 @@
 //          war3map.shd is rebuilt (w3proj rebuild --only=shd,wpm)
 //   fog<S> (S 0..5) the w3i's terrain fog of style S (0 Linear, 1 Exponential, 2 Exponential 2, 3 Height, 4 New
 //          Exponential 1, 5 New Exponential 2) from 500 to 3000, density 0.0005, colour (255, 128, 64), the terrain
-//          fog block's Height Start 300, Height End 0; the tilt map's objects as things to see. "fog<S>m": its Max
-//          Opacity 0.5 (1 otherwise)
+//          fog block's Height Start 300, Height End 0; the tilt map's objects as things to see. Letters after S: "m"
+//          its Max Opacity 0.5 (1 otherwise), "h" Height Start 100, End -100 (the ground halfway), "d" density 0.002, "z" start 0 and "s" start 1000 (500 otherwise)
 //   minimap the tilt map with a war3mapMap.blp of its own: quarters red, green, blue, white and a black diagonal
+//   minimapimp the same with war3mapMap.blp listed in war3map.imp (a custom minimap as the Import Manager lists it)
 //   defend a custom doodad D000 (a hay cart with the model DefendCaster.mdl) three times on y 0, the middle one scale 2
 //   cliffs3 three plateaus, each of another of the map's three cliff types (CLdi CLgr CFgr)
 //   time<T> (T 1..4) war3mapExtra.txt TimeOfDay T on the tilt map
@@ -32,10 +33,10 @@ import { requireFresh } from "../../binfresh.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [cli, game, outDir] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
-const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|defend|cliffs3|fog0..fog5[m]|time1..time4…]";
+const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|minimapimp|defend|cliffs3|fog0..fog5[m][h][d][z|s]|time1..time4…]";
 if (!outDir) { console.error(usage); process.exit(2); }
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
-const KNOWN = /^(tilt|dead|water|minimap|defend|cliffs3|fog[0-5]m?|time[1-4])$/;
+const KNOWN = /^(tilt|dead|water|minimap|minimapimp|defend|cliffs3|fog[0-5]m?h?d?[zs]?|time[1-4])$/;
 const asked = process.argv.slice(5).filter((a) => !a.startsWith("--"));
 const bad = asked.filter((a) => !KNOWN.test(a));
 if (bad.length) { console.error(`unknown variant ${bad.join(", ")}\n${usage}`); process.exit(2); }
@@ -114,13 +115,15 @@ const MAKE = {
       u.units.push(unit(u.units[0], "hbar", -832, -384, 0, 1));
     });
   },
-  fog(dir, style, capped) {
+  fog(dir, style, letters) {
+    const capped = letters.includes("m"), half = letters.includes("h"), dense = letters.includes("d");
+    const start = letters.includes("z") ? 0 : letters.includes("s") ? 1000 : 500;
     MAKE.tilt(dir);
     edit(dir, "war3map.w3i.json", (w3i) => {
       w3i.flags |= 0x2000; // Fog on
       // stored blue first: the colour (255, 128, 64)
-      w3i.fog = { ...(w3i.fog ?? {}), style, start: 500, end: 3000, density: 0.0005, color: [64, 128, 255, 255] };
-      w3i.terrainFog = { ...(w3i.terrainFog ?? {}), heightStart: 300, heightEnd: 0, linearStart: 500, linearEnd: 3000, maxOpacity: capped ? 0.5 : 1 };
+      w3i.fog = { ...(w3i.fog ?? {}), style, start, end: 3000, density: dense ? 0.002 : 0.0005, color: [64, 128, 255, 255] };
+      w3i.terrainFog = { ...(w3i.terrainFog ?? {}), heightStart: half ? 100 : 300, heightEnd: half ? -100 : 0, linearStart: start, linearEnd: 3000, maxOpacity: capped ? 0.5 : 1 };
     });
   },
   async minimap(dir) {
@@ -135,6 +138,11 @@ const MAKE = {
       px.set([...c, 255], (y * S + x) * 4);
     }
     writeFileSync(join(dir, "map", "war3mapMap.blp"), encodeBlp1Jpeg(S, S, px, 90));
+  },
+  async minimapimp(dir) {
+    // The same picture listed as an import (war3map.imp), as the Import Manager lists a custom minimap.
+    await MAKE.minimap(dir);
+    writeFileSync(join(dir, "map", "war3map.imp.json"), JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 13, path: "war3mapMap.blp" }] }, null, 2));
   },
   defend(dir) {
     // D000: a hay cart whose model is the Defend ability's caster effect (classic: no Stand, its first animation
@@ -169,8 +177,8 @@ try {
     const dir = join(scratch, v);
     cpSync(base, dir, { recursive: true });
     k = 0;
-    const fog = /^fog([0-5])(m?)$/.exec(v), time = /^time([1-4])$/.exec(v);
-    if (fog) MAKE.fog(dir, Number(fog[1]), fog[2] === "m");
+    const fog = /^fog([0-5])(m?h?d?[zs]?)$/.exec(v), time = /^time([1-4])$/.exec(v);
+    if (fog) MAKE.fog(dir, Number(fog[1]), fog[2]);
     else if (time) MAKE.time(dir, Number(time[1]));
     else await MAKE[v](dir);
     if (v === "water") run("rebuild", dir, "--only=shd,wpm", "--force");
