@@ -174,9 +174,9 @@ async function viewStateReopen(page, found) {
     await w3.workspace.refresh();
   })()`);
   await settled(page);
-  const objScroll = () => page.evaluate(`document.querySelector(".editor-pane:not([hidden]) .obj-list")?.scrollTop ?? -1`);
   const impScroll = () => page.evaluate(`document.querySelector(".editor-pane:not([hidden]) .imp-main")?.scrollTop ?? -1`);
   const close = async () => { await page.evaluate(`w3.editors.closeAll()`); await settled(page); };
+  const objScroll = () => page.evaluate(`document.querySelector(".editor-pane:not([hidden]) .obj-list")?.scrollTop ?? -1`);
   const scrollTo = (selector, top) => page.evaluate(`(() => { const e = document.querySelector(".editor-pane:not([hidden]) ${selector}"); e.scrollTop = ${top}; return e.scrollTop; })()`);
 
   // One tab at a time: a tab that isn't in front has its scroll reset by the browser, so only the front one is remembered.
@@ -202,6 +202,25 @@ async function viewStateReopen(page, found) {
   await round("the Object Editor's list", `w3.editors.open(${lit(w3u)})`, `document.querySelectorAll(".editor-pane:not([hidden]) .obj-list > *").length > 20`, ".obj-list", 400);
   await round("the Import Manager's list", `w3.commands.execute("w3.imports.open")`,
     `(document.querySelector(".editor-pane:not([hidden]) .imp-main")?.scrollHeight ?? 0) > (document.querySelector(".editor-pane:not([hidden]) .imp-main")?.clientHeight ?? 0) + 200`, ".imp-main", 300);
+
+  // ---- A tab in the background when the tabs close: its list's place is the one it had when it went back ----
+  await page.evaluate(`w3.editors.open(${lit(w3u)})`);
+  await until("the object list", () => page.evaluate(`document.querySelectorAll(".editor-pane:not([hidden]) .obj-list > *").length > 20`), 30000);
+  await settled(page);
+  const bgAt = await scrollTo(".obj-list", 350);
+  if (bgAt < 100) fail(`the Object Editor's list scrolled to ${bgAt} (control)`);
+  await page.evaluate(`w3.commands.execute("w3.imports.open")`);
+  await until("the Import Manager in front", () => page.evaluate(`!!document.querySelector(".editor-pane:not([hidden]) .imp-main")`), 30000);
+  await settled(page);
+  await close();
+  const keptBg = await stored(w3u);
+  if (!(keptBg?.scroll >= bgAt - 2 && keptBg?.scroll <= bgAt + 2)) fail(`the Object Editor's tab in the background kept its place as ${lit(keptBg)}, not ${bgAt}`);
+  await page.evaluate(`w3.editors.restore()`);
+  await until("the active tab back", () => page.evaluate(`!!document.querySelector(".editor-pane:not([hidden]) .imp-main")`), 30000).catch(() => fail("the Import Manager didn't come back in front"));
+  await page.evaluate(`w3.editors.open(${lit(w3u)})`);
+  await until("the background tab's list scrolled back", async () => Math.abs((await objScroll()) - bgAt) <= 2, 15000)
+    .catch(async () => fail(`the Object Editor's list, a background tab at the close, came back at ${await objScroll()}, not ${bgAt}`));
+  await close();
 
   // ---- The model viewer's camera: what the tab keeps on closing, and a stored one (as an earlier session left it) back ----
   await page.evaluate(`w3.editors.open(${lit(MODEL)}, "w3.modelViewer")`);

@@ -79,11 +79,11 @@ import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, obj
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   objectManagerSkin, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
   techtreeRandomLevels, unitEditRederives, unitProperties } from "./smoke/objects.mjs";
-import { campTint, cliffLevelSpecials, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
+import { campTint, cliffLevelSpecials, unitAnimVariety, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
 import { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge } from "./smoke/source-control.mjs";
-import { areaLevels, areaReplaceCt0, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
+import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
@@ -940,6 +940,7 @@ async function run() {
         areaLevels,
         areaReplaceCt0,
         artModeReload,
+        ashenvaleCliffs,
         atmosphereTools,
         byHand,
         cameraEditing,
@@ -1136,6 +1137,7 @@ async function run() {
         truncatedChapter,
         turtleCliffSave,
         typedFieldSave,
+        unitAnimVariety,
         unitEditRederives,
         unitProperties,
         unreadableChapter,
@@ -1373,6 +1375,8 @@ const CHECKS = [
   [itemDrops, "item drops"],
   [campTint, "camp tint"],
   [cliffLevelSpecials, "cliff level specials"],
+  [ashenvaleCliffs, "Ashenvale cliffs"],
+  [unitAnimVariety, "unit animation variety"],
   [techtreeRandomLevels, "techtree random levels"],
   [triggersAndAi, "triggers and AI"],
   [problemsIgnore, "problems ignore"],

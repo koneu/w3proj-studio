@@ -624,6 +624,34 @@ async function specialDoodads(page, found) {
   }
 }
 
+/** Units of one type stand out of step in the terrain view (animvariety): twelve footmen and peasants placed, the view's
+ *  state gives the Stand each plays (variant) and its start moment (phase): not all alike within a type. */
+async function unitAnimVariety(page, found) {
+  try {
+  const fail = (what) => found.push(`unit animation variety: ${what}`);
+  const k = await heightKit(page, "AnimVariety");
+  const objects = [];
+  for (let i = 0; i < 6; i++) objects.push({ id: "hfoo", x: -600 + i * 200, y: 200 }, { id: "hpea", x: -600 + i * 200, y: -200 });
+  await k.tool("place_objects", { kind: "units", objects, ignoreRoom: true });
+  await settled(page);
+  const models = () => page.evaluate(`(async () => ((await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state().unitModels ?? []).filter((m) => Math.abs(m.y) === 200))()`);
+  await until("the twelve units drawn", async () => (await models()).length === 12, 30000).catch(async () => fail(`${(await models()).length} of 12 units are in the view`));
+  const list = await models();
+  for (const [what, y] of [["footmen", 200], ["peasants", -200]]) {
+    const of = list.filter((m) => m.y === y);
+    const slots = new Set(of.map((m) => `${m.variant}/${m.phase}`));
+    if (of.length !== 6) fail(`${of.length} ${what} in the view, not 6 (control)`);
+    else if (slots.size < 2) fail(`all ${what} play the same Stand at the same moment: ${lit([...slots])}`);
+    // Control for the numbers: they are what the view says, which are numbers.
+    if (of.some((m) => typeof m.variant !== "number" || typeof m.phase !== "number")) fail(`${what}' state has no variant or phase: ${lit(of[0])}`);
+  }
+  await k.save();
+  await page.evaluate(`w3.editors.closeAll()`);
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
 /** set_cliff_level takes the special doodads that no longer fit their cliff out of war3map.doo in the same step (as a cliff
  *  brush does; the World Editor takes made-up ones on flat ground out too): the tool says how many, the file loses them, an
  *  id nothing is known about stays, and Undo Last AI Edit brings them back. */
@@ -1560,6 +1588,6 @@ async function startDeleteUndoRound(page, map, stray, found) {
   }
 }
 
-export { campTint, cliffLevelSpecials, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
+export { campTint, cliffLevelSpecials, unitAnimVariety, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow };

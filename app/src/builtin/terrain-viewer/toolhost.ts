@@ -60,7 +60,8 @@ export interface ViewCommands {
     /** The minimap panel: shown, its picture in, the view's outline on it (picture pixels). */
     minimap: ReturnType<MinimapPanel["state"]>;
     /** Corners of the solid marks drawn per set (the Camera Objects layer's "cameras", the open tab's "tab"). */
-    unitModels: { model: string; picked: boolean; x: number; y: number; z: number }[];
+    /** `variant`: which Stand its model plays (animvariety), `phase`: its start moment. */
+    unitModels: { model: string; picked: boolean; x: number; y: number; z: number; variant: number; phase: number }[];
     shapes: Record<string, number>;
     /** Rings drawn per named set (the light ranges' "lights", the open tab's "tab": the selected cameras' circles). */
     rings: Record<string, number>;
