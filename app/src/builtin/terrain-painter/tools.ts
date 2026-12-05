@@ -363,6 +363,14 @@ export function applyLayer(t: Terrain, b: Brush, tool: LayerTool, target: LayerT
   /** Corner to its cliff level before this stamp moved it (the water brush's ramps: dropBrokenRamps). */
   const moved = new Map<number, number>();
   if (water && !wetOnly && inside.length) {
+    // The water brushes check the same blocks as the cliff brushes, before their water goes in: Shallow and Deep Water
+    // size 2 on level-wet-low.w3x dried the blocks round the stamp as Increase One does, the stamp's corners wet
+    // (we-compare wet-blocks-shallow, -deep; branch we-behaviour-checks); the corners a stamp makes wet stay wet even
+    // with their surface below the ground (water-limit-low-*, water-limit-square-deep: 25 round a square size 3).
+    const cx = Math.round((b.x - t.offsetX) / 128), cy = Math.round((b.y - t.offsetY) / 128);
+    if (dryAboveWater(t, cx, cy, b.radius, !!b.square, (i) => stroke.touch(t, i)).length) changed = true;
+  }
+  if (water && !wetOnly && inside.length) {
     // As the World Editor does, the ground and the cliff levels round the new water are made ready first (waterBasin).
     const cx = Math.round((b.x - t.offsetX) / 128), cy = Math.round((b.y - t.offsetY) / 128);
     if (cx >= 0 && cy >= 0 && cx < t.width && cy < t.height) {

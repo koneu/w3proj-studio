@@ -727,6 +727,23 @@ test("a cliff stroke dries the wet corners above their surface in the 4 x 4 bloc
   assert.deepEqual(driedOf(t), blockCorners(t, ["7,7", "8,7"]));
 });
 
+test("Increase Two, the Decreases and the water brushes dry the same blocks; ground they lower under the surface stays wet", () => {
+  // we-compare wet-blocks-* (branch we-behaviour-checks, 2026-12-05): size 2 on corner 32,30 of level-wet-low.w3x.
+  // Increase Two dried all of blocks 7,7 and 8,7; Decrease One/Two, Shallow and Deep Water the same blocks but the
+  // cross they lowered (or flooded), now under the surface. The water brushes kept every block wet before.
+  for (const tool of ["cliffUp2", "cliffDown", "cliffDown2", "shallow", "deep"] as painterTools.LayerTool[]) {
+    const t = wet64();
+    const s = level(t, 32, 30, 2, tool);
+    const blocks = blockCorners(t, ["7,7", "8,7"]);
+    const lowered = blocks.filter((i) => t.corners[i].layer < 2);
+    assert.equal(lowered.length, tool === "cliffUp2" ? 0 : 5, `${tool}: the cross`);
+    assert.deepEqual(driedOf(t), blocks.filter((i) => !lowered.includes(i)), tool);
+    assert.equal(s.finish(t), true);
+    s.undo(t);
+    assert.equal(driedOf(t).length, 0, `${tool}: undo wets them again`);
+  }
+});
+
 test("a cliff stroke keeps the corners under their surface wet and the dry ones dry", () => {
   // level-wet-steps: the surface at 38.4, the ground just under it stays wet, just over it turns dry.
   const t = wet64(38.4);

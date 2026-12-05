@@ -129,8 +129,9 @@ export function dryIfAbove(t: Terrain, i: number, touch: (i: number) => void): b
  *  clicks at size 1 and 2 on each corner residue of the grid, 3 and 5 elsewhere; with the surface 38.4 up and the ground
  *  in columns round it, the corners 0.1 and more above it dried and those 0.15 and more below stayed wet; on
  *  (2)AutumnLeaves a Level at size 2 dried the 8 corners above its lake in the blocks round it. With the surface above
- *  dry ground nothing turned wet. Increase Two and the Decreases weren't measured: the painter's cliff brushes all call
- *  this, as they share the stencil; its water brushes (not measured either) don't. `touch`
+ *  dry ground nothing turned wet. Increase Two, Decrease One and Two, Shallow and Deep Water at size 2 dried the same
+ *  blocks, the corners they lowered under the surface kept wet (wet-blocks.json, branch we-behaviour-checks,
+ *  2026-12-05): every cliff and water brush of the painter calls this. `touch`
  *  sees each corner before it changes; returns the corners it dried. */
 export function dryAboveWater(t: Terrain, cx: number, cy: number, radius: number, square: boolean, touch: (i: number) => void): number[] {
   const B = WATER_CHECK_BLOCK;
