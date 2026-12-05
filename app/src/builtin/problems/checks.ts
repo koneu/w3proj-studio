@@ -11,7 +11,8 @@ import { parseSlk } from "../../lib/formats/text";
 import { encodeBlp1Jpeg } from "../../lib/image/encode";
 import { decodeImage } from "../../lib/image/index.ts";
 import { toClassicMdx } from "../../lib/model/classic";
-import { checkJass, envFrom } from "../../lib/jass/check";
+import { checkJassSliced, envFromSliced } from "../../lib/jass/check";
+import { sliceTurn } from "../../lib/slice";
 import { checkLua, luaKnownNames } from "../../lib/lua/check";
 import { gameLuaApi } from "../../lib/lua/env";
 import { ident } from "../../lib/script/names";
@@ -179,9 +180,13 @@ export function builtinChecks(w3: W3Api, scope: () => RunScope = () => new RunSc
         // A file's text is checked against the map script's declarations and the other files'. Its udg_ and gg_ names
         // are the whole script's to judge (a kept script may not follow the triggers): what that check finds in the
         // file's text is moved to the file's line below.
-        const declared = envFrom([...(src !== null ? [src] : []), ...texts.map((t) => t.text)], env, ["map"]);
+        // The script is megabytes on a big map: read in pieces that let the page go on (a save starts this run by itself).
+        const turn = sliceTurn();
+        const declared = await envFromSliced([...(src !== null ? [src] : []), ...texts.map((t) => t.text)], env, ["map"], turn);
         const perFile = lintTexts(texts, "jass", declared, false);
-        return [...commonWarnings, ...capped(told(src ?? "", JASS_SCRIPT, src === null ? [] : checkJass(src, env), perFile), "script problems")];
+        await turn();
+        const diags = src === null ? [] : await checkJassSliced(src, env, turn);
+        return [...commonWarnings, ...capped(told(src ?? "", JASS_SCRIPT, diags, perFile), "script problems")];
       },
     },
     {

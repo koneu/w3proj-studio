@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkJass, declarations, emptyEnv, envFrom, envWithout, sigText } from "./check";
+import { checkJass, checkJassSliced, declarations, emptyEnv, envFrom, envFromSliced, envWithout, sigText } from "./check";
 import { codeSpot, paramOf } from "./callsite";
 import { jassSymbols, triggerOfFunctions } from "./env";
 import { miniGameEnv } from "./mini-game.fixture";
@@ -269,4 +269,26 @@ test("triggerOfFunctions finds the trigger a function belongs to", () => {
 test("jassSymbols lists the script's functions, not the game's natives", () => {
   const names = jassSymbols(env, fn("    call DoNothing()")).map((s) => s.name);
   assert.ok(names.includes("T"), names.slice(0, 10).join());
+});
+
+test("the sliced checker gives what the plain one gives, and hands the page a turn all along a long script", async () => {
+  // A script of 400 functions with a mistake in every tenth and a stray character at the start and in the middle.
+  const parts = ["#\n"];
+  for (let i = 0; i < 400; i++) parts.push(fn(i % 10 === 0 ? "    call KilUnit(null)" : "    call KillUnit(null)", `function F${i} takes nothing returns nothing`));
+  parts.splice(200, 0, "?\n");
+  const src = parts.join("");
+  let turns = 0;
+  const turn = async () => { turns++; };
+  const plain = checkJass(src, env), sliced = await checkJassSliced(src, env, turn);
+  assert.ok(plain.length > 40, `the control found ${plain.length}`);
+  assert.deepEqual(sliced, plain);
+  assert.ok(turns >= 400, `${turns} turns for 400 functions`);
+  const a = envFrom([src, fn("")], env, ["map", "other"]), b = await envFromSliced([src, fn("")], env, ["map", "other"], turn);
+  assert.deepEqual([...b.functions.entries()], [...a.functions.entries()]);
+  assert.deepEqual([...b.globals.entries()], [...a.globals.entries()]);
+  // A long single statement is cut too (the lexer's turns), not only at declarations.
+  const long = `function Big takes nothing returns nothing\n    set i = ${"1+".repeat(250_000)}1\nendfunction\n`;
+  turns = 0;
+  await checkJassSliced(long, env, turn);
+  assert.ok(turns >= 4, `${turns} turns for 450 KB`);
 });
