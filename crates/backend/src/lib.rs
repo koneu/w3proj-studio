@@ -135,6 +135,8 @@ pub fn walk_project(root: &Path, skip_unreadable: bool) -> CmdResult<(Vec<FileIn
         let rel = path.strip_prefix(root).unwrap();
         rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
     };
+    // `build/` is Studio's local folder in a map project; in a files project it is the user's own folder.
+    let files_project = project::Manifest::load(root).is_ok_and(|m| m.is_files());
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         // Fails the walk, or (when skipping, below the root) notes what was skipped.
@@ -181,7 +183,7 @@ pub fn walk_project(root: &Path, skip_unreadable: bool) -> CmdResult<(Vec<FileIn
                 }
             };
             if is_dir {
-                if !matches!(rel.as_str(), "build" | ".git" | "node_modules") {
+                if !matches!(rel.as_str(), ".git" | "node_modules") && !(rel == "build" && !files_project) {
                     stack.push(path);
                 }
             } else if !temp() {
@@ -681,10 +683,22 @@ mod files_project_tests {
         assert_eq!(info.manifest["project"]["kind"], "files");
         assert_eq!(info.name, dir.file_name().unwrap().to_string_lossy());
         assert_eq!(normal_path(&info.root), normal_path(&dir.to_string_lossy()));
+        // A top-level build/ is the user's own in a files project; .git and node_modules stay out.
+        for d in ["build", ".git", "node_modules"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("x.txt"), b"x").unwrap();
+        }
+        let listed: Vec<String> = walk_project(&dir, false).unwrap().0.into_iter().map(|f| f.path).collect();
+        assert!(listed.contains(&"build/x.txt".to_string()), "{listed:?}");
+        assert!(!listed.iter().any(|p| p.starts_with(".git/") || p.starts_with("node_modules/")), "{listed:?}");
         // Control: a map project's manifest has no `project` key.
         let map = dir.join("map-project");
         w3proj::project::create(&map, None).unwrap();
         assert!(open_project(&map.to_string_lossy()).unwrap().manifest.get("project").is_none());
+        // Control: a map project still leaves build/ out.
+        std::fs::create_dir_all(map.join("build")).unwrap();
+        std::fs::write(map.join("build").join("x.txt"), b"x").unwrap();
+        assert!(!walk_project(&map, false).unwrap().0.iter().any(|f| f.path.starts_with("build/")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
