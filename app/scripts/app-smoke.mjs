@@ -88,7 +88,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, wholeMapGround } from "./smoke/terrain.mjs";
-import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, gridDefault, hdWeather, heightsLimits,
+import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
@@ -989,6 +989,7 @@ async function run() {
         flatProjectOpens,
         floatingDoodads,
         flyingHeights,
+        fogOverSkyAndParticles,
         foliage,
         gameReadsOnce,
         glContextRestore,
@@ -1510,6 +1511,7 @@ const CHECKS = [
   [foliage, "foliage"],
   [popcornFx, "PopcornFX effects"],
   [hdWeather, "HD weather"],
+  [fogOverSkyAndParticles, "fog over sky and particles"],
   [mapSizeUi, "map size by the UI"],
   [mapNumberTyping, "map number typing"],
   [keptScriptStarts, "kept script starts"],

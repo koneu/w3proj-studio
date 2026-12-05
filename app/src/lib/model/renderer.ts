@@ -1020,6 +1020,9 @@ export interface DrawOptions {
   /** Player colour index (TEAM_COLORS). */
   team?: number;
   fog?: Fog | null;
+  /** Fog the layers too that are flagged Unfogged (shading flag 0x20): a sky under the map's Draw Fog Over Sky, whose
+   *  own layers all carry the flag. */
+  fogUnfogged?: boolean;
   wireframe?: boolean;
   /** Opaque layers, blended layers, or both (opaque first). */
   pass?: DrawPass;
@@ -1707,7 +1710,7 @@ export class ModelGpu {
       }
       if (lp === "keep") { gl.enable(gl.BLEND); gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
       // Shading flag 0x20: the layer isn't fogged.
-      if (opts.fog) { const fc = fogColorForBlend(mode, opts.fog.color); gl.uniform4f(u.uFogColor, fc[0], fc[1], fc[2], sf & 0x20 ? 0 : opts.fog.maxOpacity ?? 1); }
+      if (opts.fog) { const fc = fogColorForBlend(mode, opts.fog.color); gl.uniform4f(u.uFogColor, fc[0], fc[1], fc[2], sf & 0x20 && !opts.fogUnfogged ? 0 : opts.fog.maxOpacity ?? 1); }
       if (opts.edge && !shadow) { const ec = edgeColorForBlend(mode); gl.uniform3f(u.uEdgeColor, ec[0], ec[1], ec[2]); }
       if (sf & 0x80) gl.depthMask(false);
       if (opts.onTop) gl.disable(gl.DEPTH_TEST);
