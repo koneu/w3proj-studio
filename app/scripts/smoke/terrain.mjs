@@ -3593,8 +3593,77 @@ async function ashenvaleCliffs(page, found) {
   }
 }
 
+/** The painter's Water tools on water without a cliff: a pit lowered by the height tools (sculpt_terrain lower), the Fill
+ *  tool picked in the Water section, its area shown on hover and the terrain left as it was, a click filling the pit
+ *  (water corners, no cliff level moved), the pathing map showing water (deep in the middle), undo and redo as one step,
+ *  then saved: war3map.wpm on disk has the water, and the terrain opened again keeps the corners' water. */
+async function waterTools(page, found) {
+  const fail = (what) => found.push(`water tools: ${what}`);
+  let k;
+  try {
+    rmSync(join(work, "WaterTools"), { recursive: true, force: true });
+    k = await terrainMap(page, "WaterTools");
+    const hands = new Hands(page);
+    await k.tool("sculpt_terrain", { mode: "lower", amount: 150, left: -640, bottom: -640, right: 640, top: 640 });
+    await k.save();
+    const wet = () => page.evaluate(`window.__smokeEd.terrain.corners.filter((c) => c.hasWater).length`);
+    const layers = () => page.evaluate(`window.__smokeEd.terrain.corners.map((c) => c.layer).join("")`);
+    if (await wet()) return fail(`the new map has ${await wet()} water corners before the fill (control)`);
+    const layersBefore = await layers();
+    await k.tab("Terrain");
+    await page.evaluate(`[...document.querySelectorAll(".painter-section")].find((s) => s.querySelector(".painter-section-title")?.textContent === "Water")
+      ?.querySelectorAll(".tool-button").forEach((b) => { if (b.querySelector(".tool-label")?.textContent === "Fill") b.click(); })`);
+    const picked = await page.evaluate(`[...document.querySelectorAll(".tool-button.active .tool-label")].map((e) => e.textContent).join()`);
+    if (picked !== "Fill") return fail(`the Water section's Fill button isn't the active tool: ${lit(picked)}`);
+    await page.evaluate(`(() => { const i = [...document.querySelectorAll(".painter-water-num")].find((e) => e.title.startsWith("How deep")); i.value = "100"; i.dispatchEvent(new Event("change")); })()`);
+    await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get("map/war3map.w3e.txt")?.look(0, 0))()`);
+    await settled(page);
+    const c = await hands.where(".model-stage canvas");
+    await hands.mouse("mouseMoved", c.x, c.y);
+    const info = () => page.evaluate(`document.querySelector(".painter-water-info")?.textContent ?? ""`);
+    await until("Fill's area shown before the click", async () => /^\d+ corners to /.test(await info()), 10000).catch(async () => fail(`Fill's area wasn't shown on hover: ${lit(await info())}`));
+    const shown = Number(/^(\d+)/.exec(await info())?.[1] ?? NaN);
+    if (await wet()) fail("showing Fill's area changed the terrain");
+    await hands.click(".model-stage canvas");
+    await settled(page);
+    const n = await wet();
+    if (n < 9) return fail(`Fill on the lowered pit made ${n} water corners`);
+    if (n !== shown) fail(`Fill made ${n} water corners, its preview said ${shown}`);
+    if (await layers() !== layersBefore) fail("Fill moved a cliff level");
+    const under = await page.evaluate(`window.__smokeEd.terrain.corners.every((c) => !c.hasWater || c.water > c.height)`);
+    if (!under) fail("Fill flagged a corner whose ground is above its surface");
+    // The middle cell of the pathing map (64 × 64 tiles: cell 128, 128 is world 0, 0): water, too deep to walk.
+    const middle = () => page.evaluate(`window.__smokeEd.pathing().then((p) => p.cells[(p.height / 2) * p.width + p.width / 2])`);
+    const cellNow = await middle();
+    if (cellNow & 0x40) fail(`the pathing map shows no water in the filled pit (cell ${cellNow.toString(16)})`);
+    if (!(cellNow & 0x02)) fail(`the pit's middle, 100 deep, can be walked (cell ${cellNow.toString(16)})`);
+    await k.undo();
+    if (await wet()) fail(`undo left ${await wet()} water corners`);
+    if (!((await middle()) & 0x40)) fail("after undo the pathing map still shows water");
+    await page.evaluate(`w3.commands.execute("workbench.redo")`);
+    await settled(page);
+    if (await wet() !== n) fail(`redo gave ${await wet()} water corners, not ${n}`);
+    await k.save();
+    if (await page.evaluate(`w3.editors.isDirty("map/war3map.w3e.txt")`)) fail("the terrain is still marked as changed after the save");
+    const wpm = readFileSync(join(k.root, "map", "war3map.wpm"));
+    const saved = wpm[16 + 128 * wpm.readUInt32LE(8) + 128];
+    if (saved & 0x40 || !(saved & 0x02)) fail(`the saved war3map.wpm's middle cell is ${saved?.toString(16)}: not deep water`);
+    // Opened again: the corners keep their water.
+    await page.evaluate(`window.__smokeEd = null; w3.editors.closeAll()`);
+    await settled(page);
+    await page.evaluate(`w3.commands.execute("w3.terrain.open")`);
+    await until("the terrain editor again", () => page.evaluate(`!!window.__smokeEd && !!document.querySelector(".model-stage canvas")`), 30000);
+    await settled(page);
+    if (await wet() !== n) fail(`the terrain opened again has ${await wet()} water corners, ${n} were saved`);
+  } finally {
+    await k?.done().catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 export { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
-  waterPathing, wholeMapGround };
+  waterPathing, waterTools, wholeMapGround };
