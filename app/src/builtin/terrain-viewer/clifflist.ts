@@ -11,15 +11,19 @@ import { cliffTypeUse } from "./tilecleanup";
 export { MAX_CLIFF_TYPES };
 
 /** Per entry of the cliff list: corners whose cliff type number is the entry's, and cliff tiles drawn with it (as
- *  tilecleanup.ts cliffTypeUse counts them: entry 0 also draws a 15 or a number past the list). */
-export interface CliffEntryUse { corners: number[]; tiles: number[] }
+ *  tilecleanup.ts cliffTypeUse counts them: by cliffTileType), and cliff tiles the bottom-left rule gave it
+ *  (`bottomLeft`: Studio drew by it before cliffTileType, a corner's 15 or a number past the list being entry 0). An
+ *  entry is in use when any of the three counts it: the World Editor draws a tile whose bottom-left corner holds 15 by
+ *  cliffTileType (Hammerfall, branch fix-cliff-type-rules: such tiles take entry 1's type), but whether its own
+ *  cleanup would drop an entry only that old rule counts isn't known, so it stays. */
+export interface CliffEntryUse { corners: number[]; tiles: number[]; bottomLeft?: number[] }
 
 export function cliffEntryUse(t: Terrain, types: ReadonlyMap<string, CliffType>): CliffEntryUse {
   const corners = t.cliffTiles.map(() => 0);
   // 15 is the reserved "none", not the 16th entry of a longer list.
   for (const c of t.corners) if (c.cliffTexture < corners.length && c.cliffTexture < MAX_CLIFF_TYPES) corners[c.cliffTexture]++;
-  const drawn = cliffTypeUse(t, types);
-  return { corners, tiles: t.cliffTiles.map((_, i) => drawn[i] ?? 0) };
+  const drawn = cliffTypeUse(t, types), old = cliffTypeUse(t, types, true);
+  return { corners, tiles: t.cliffTiles.map((_, i) => drawn[i] ?? 0), bottomLeft: t.cliffTiles.map((_, i) => old[i] ?? 0) };
 }
 
 /** The cliff list with the game's cliff type `id` added at the end. Throws, changing nothing, when the game doesn't
@@ -41,9 +45,10 @@ export interface CliffRemovalPlan { list: string[]; map: (old: number) => number
 export function planCliffRemoval(list: readonly string[], index: number, replacement: number | undefined, use: CliffEntryUse): CliffRemovalPlan {
   if (!Number.isInteger(index) || index < 0 || index >= list.length) throw new Error(`There is no cliff type ${index} in the map's cliff list (0 to ${list.length - 1}).`);
   if (list.length < 2) throw new Error("A map's cliff list needs at least one cliff type: keep one.");
-  const corners = use.corners[index] ?? 0, tiles = use.tiles[index] ?? 0;
+  const corners = use.corners[index] ?? 0, tiles = use.tiles[index] ?? 0, old = use.bottomLeft?.[index] ?? 0;
   if (replacement === undefined) {
     if (corners + tiles > 0) throw new Error(`${list[index]} is in use (${corners} corners, ${tiles} cliff tiles): say which cliff type its corners get.`);
+    if (old > 0) throw new Error(`${list[index]} is kept: ${old} cliff tiles have a bottom-left corner that names it or none (15), which earlier versions drew with it. Say which cliff type replaces it to remove it anyway.`);
   } else if (!Number.isInteger(replacement) || replacement === index || replacement < 0 || replacement >= list.length || replacement >= MAX_CLIFF_TYPES) {
     throw new Error(`${list[index]}'s corners can't get cliff type ${replacement}: choose another entry of the list, 0 to ${Math.min(list.length, MAX_CLIFF_TYPES) - 1}.`);
   }
