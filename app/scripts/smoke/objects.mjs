@@ -1804,7 +1804,7 @@ async function objectChoiceLists(page, found, root) {
     const categories = await page.evaluate(`[...${row("/^Category/")}.querySelectorAll("option")].map((o) => o.textContent)`);
     if (!categories.includes("Props") || !categories.includes("Environment")) fail(`a doodad's Category offers ${categories.join(", ")}`);
     const sets = await page.evaluate(`[...(${row("/^Tilesets/")}?.querySelectorAll(".obj-check") ?? [])].map((l) => l.textContent.trim() + (l.querySelector("input").checked ? "*" : ""))`);
-    if (sets[0]?.replace("*", "") !== "All tilesets" || sets.length < 10) fail(`a doodad's Tilesets are ${sets.slice(0, 4).join(", ")}… (${sets.length})`);
+    if (sets[0]?.replace(/\*$/, "") !== "All tilesets" || sets.length < 10) fail(`a doodad's Tilesets are ${sets.slice(0, 4).join(", ")}… (${sets.length})`);
     if (!sets.includes("Ashenvale*")) fail(`the Ashenvale mushrooms' tilesets are ${sets.filter((x) => x.endsWith("*")).join(", ") || "none"}`);
     // A building's ground texture: the game's splats by name, the code stored.
     await openObject("w3u", "hbar", "/Ground Texture/");

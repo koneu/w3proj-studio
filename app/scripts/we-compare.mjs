@@ -362,7 +362,7 @@ export async function runStudio(specs, opts, game, { start = startApp, build = b
         // Export Minimap's pictures: the dialog's file choice answered with the picture's place, put back by isolateRestore.
         for (const x of spec.exports ?? []) {
           const file = join(dir, exportFile(spec.name, x, "studio"));
-          await page.evaluate(`(async () => { w3.window.pickSaveFile = async () => ${JSON.stringify(file)}; await w3.commands.execute("w3.terrain.exportMinimap", ${JSON.stringify(x.studio)}); })()`, { timeout: 300000 });
+          await page.evaluate(`(async () => { w3.window.pickSaveFile = async () => ${lit(file)}; await w3.commands.execute("w3.terrain.exportMinimap", ${lit(x.studio)}); })()`, { timeout: 300000 });
         }
         await packProject(page, join(dir, "studio.w3x"));
         say(`${spec.name}: Studio done in ${Math.round((Date.now() - t0) / 1000)} s`);

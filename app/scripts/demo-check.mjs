@@ -107,7 +107,7 @@ try {
   const errRe = /needs the desktop app|Could not open|Can't read/;
   try {
     await page.evaluate(`w3Workbench.editors.open("map/triggers")`);
-    const click = (label) => page.evaluate(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(`${trigPane} *`)})].find((e) => e.children.length === 0 && e.textContent.trim() === ${lit(label)}); if (el) el.click(); return !!el; })()`);
+    const click = (label) => page.evaluate(`(() => { const el = [...document.querySelectorAll(${lit(`${trigPane} *`)})].find((e) => e.children.length === 0 && e.textContent.trim() === ${lit(label)}); if (el) el.click(); return !!el; })()`);
     await until("the trigger tree", () => page.evaluate(`(() => {
       const p = document.querySelector(${JSON.stringify(trigPane)});
       if (!p || p.querySelector(".trig-loading")) return false;
@@ -127,7 +127,7 @@ try {
     for (const want of ["score becomes", "If - Conditions", "Then - Actions", "Else - Actions", "Add "]) if (!parts.includes(want)) found.push(`Demo Score lacks "${want}"`);
     await shot("trigger-score");
     // The ▾ in front of the category folds it.
-    await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${trigPane} *`)})].find((e) => e.children.length === 0 && e.textContent.trim() === "\u25be")?.click()`);
+    await page.evaluate(`[...document.querySelectorAll(${lit(`${trigPane} *`)})].find((e) => e.children.length === 0 && e.textContent.trim() === "\u25be")?.click()`);
     const folded = await until("category folded", () => page.evaluate(`!(document.querySelector(${JSON.stringify(trigPane)})?.innerText ?? "").includes("Demo Init")`), 5_000).then(() => false, () => true);
     if (folded) found.push("a category does not fold");
     await flushPaint();
