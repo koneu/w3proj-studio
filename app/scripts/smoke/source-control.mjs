@@ -93,7 +93,7 @@ async function sourceControlMerge(page, found) {
 }
 
 /** Source Control's history and branches in a scratch repository of 260 tiny commits (made with git fast-import in the
- *  project folder): the first page is 200, Load more adds the rest, the search finds by message, author and path (and says
+ *  project folder): the first page is 200, Load more adds the rest (also with a refresh overtaking it), the search finds by message, author and path (and says
  *  "No matches."), and branches are renamed and deleted: the current one and an unmerged one only after a question. */
 async function sourceControlHistory(page, found) {
   try {
@@ -132,9 +132,29 @@ async function sourceControlHistory(page, found) {
   await until("the first page", async () => (await rows()) === 200, 20000)
     .catch(async () => fail(`the first page has ${await rows()} commits, not 200`));
   if (!(await hasMore())) fail("no Load more after the first page of a 260 commit history");
-  await page.evaluate(`document.querySelector(".scm-log-more").click()`);
+  // A refresh overtakes the Load more every time (it came by chance before, from the watcher or a save, and the click
+  // was lost: 200 commits): the second page's git log is held until a refresh has run, then let go (it is dropped).
+  // (Extensions read w3.backend through a proxy of the page's w3 at each call; Tauri's own invoke can't be replaced.)
+  await page.evaluate(`(() => {
+    const b = w3.backend, invoke = (b.__scmInvoke ??= b.invoke);
+    const g = window.__pageGate = { held: 0, release: null };
+    const hold = new Promise((r) => { g.release = r; });
+    b.invoke = (cmd, args) => {
+      if (cmd === "tool_run" && Array.isArray(args?.args) && args.args.includes("--skip=200")) { g.held++; return hold.then(() => invoke(cmd, args)); }
+      return invoke(cmd, args);
+    };
+  })()`);
+  const unhook = () => page.evaluate(`(() => { const b = w3.backend; if (b.__scmInvoke) b.invoke = b.__scmInvoke; window.__pageGate?.release?.(); })()`);
+  try {
+    await page.evaluate(`document.querySelector(".scm-log-more").click()`);
+    await until("the second page's read held", () => page.evaluate(`window.__pageGate.held > 0`), 20000)
+      .catch(() => fail("Load more read no second page (git log --skip=200)"));
+    await page.evaluate(`w3.commands.execute("w3.scm.refresh")`);
+  } finally {
+    await unhook();
+  }
   await until("all commits", async () => (await rows()) === 260, 20000)
-    .catch(async () => fail(`Load more: ${await rows()} commits, not 260`));
+    .catch(async () => fail(`Load more overtaken by a refresh: ${await rows()} commits, not 260`));
   if (await hasMore()) fail("Load more is still there after the last commit");
   if (new Set(await subjects()).size !== 260) fail("a commit is listed twice or not at all after Load more");
   // The search: by message, by author, by path; none; and cleared it is the first page again.
