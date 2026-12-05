@@ -2,7 +2,7 @@
   "id": "w3.terrainPainter",
   "name": "Terrain Painter",
   "version": "0.1.0",
-  "description": "Terrain tools in the terrain editor: raise, lower, plateau, smooth, ground textures, cliffs, water, blight and ramps. Edit Tileset / Terrain Settings: the tileset, the map's ground tiles and cliff types (order, adding, removing) and the terrain's facts, in a tab of their own.",
+  "description": "Terrain tools in the terrain editor: raise, lower, plateau, smooth, ground textures, cliffs, the water brushes and the Water tools (spread, fill a basin, raise or lower a lake, dry: water without cliffs), blight and ramps. Edit Tileset / Terrain Settings: the tileset, the map's ground tiles and cliff types (order, adding, removing) and the terrain's facts, in a tab of their own.",
   "activationEvents": ["onEditor:w3.terrainViewer", "onCommand:w3.terrain.settings", "onEditor:w3.terrainSettings"],
   "extensionDependencies": ["w3.terrainViewer"],
   "contributes": {
