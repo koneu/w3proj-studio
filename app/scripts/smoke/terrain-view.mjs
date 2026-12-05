@@ -2588,7 +2588,8 @@ async function groundLights(page, found) {
     };
     const before = await ratio();
     if (!(before < 1.15)) fail(`without a lamp the ground near the view's middle is ${before.toFixed(2)} times as bright as far off`);
-    // Variation 0: the SD art has only LanternPost0 and 1 (the others are HD's), and a model not found is a cube, unlit.
+    // Variation 0: the SD art has only LanternPost0 and 1 (2 to 5 are HD's), and a model not found is a cube, unlit; the
+    // World Editor places and draws them alike (make-lamp-variation-input.mjs), so a random variation would flake here.
     await k.tool("place_objects", { objects: [{ id: "LOlp", x: 0, y: 0, variation: 0 }], ignoreRoom: true });
     let lights = null;
     await until("the lamp post's light collected", async () => { await settled(page); lights = await state(); return lights?.placed === 1 && lights.used === 1; }, 60000)
