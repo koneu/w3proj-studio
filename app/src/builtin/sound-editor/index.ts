@@ -35,7 +35,7 @@ import {
   findLabel, isUnset, labelNamed, labelValue, type LabelSetting, labelIndex, logicalPath, newSound, soundName, IMPORTED, LOOPING, MUSIC, SOUND_EXTENSIONS, STOP_OUT_OF_RANGE, THREE_D, UNSET,
   sortSounds, stepVolume, type Sound, type SoundLabel,
 } from "./sounds";
-import { audioType, PreviewPlayer, soundFromBytes } from "../../lib/audio/preview";
+import { audioType, PreviewPlayer, previewVolume, soundFromBytes, soundPreview } from "../../lib/audio/preview";
 import { keptUntilGameReload } from "../../lib/modecache";
 
 const RAW = "map/war3map.w3s", FILE = `${RAW}.json`, WTS = "map/war3map.wts";
@@ -72,10 +72,6 @@ const loadGameSounds = keptUntilGameReload((w3: W3Api): Promise<GameSounds> => (
     return { files, labels, channels, effects };
   })());
 
-/** The preview volumes (Increase/Decrease Sound/Music Volume): what the editor's own playback is scaled by, 0 to 1. They
- *  belong to this session, not to the map (nothing of them is saved in war3map.w3s). */
-const previewVolume = { sound: 1, music: 1 };
-
 /** Plays a sound file: imported ones from the project, game ones from storage (other extensions tried). The audio
  *  and its object URL (to stop it and free the URL), or null (said why) when there's nothing to play. */
 async function playSoundFile(w3: W3Api, path: string, game: GameSounds | null, music = false): Promise<{ audio: HTMLAudioElement; url: string } | null> {
@@ -108,7 +104,7 @@ export function soundNameProblem(sounds: readonly Sound[], s: Sound, name: strin
 }
 
 /** The sound played by w3.sounds.play (one at a time). */
-const playing = new PreviewPlayer();
+const playing = soundPreview;
 const stopPlaying = () => playing.stop();
 
 /** The Sound Editor shown (the active tab; the one opened last until a tab is switched), for the commands of the palette. */

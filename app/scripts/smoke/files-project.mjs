@@ -153,8 +153,8 @@ async function filesProject(page, found) {
     await until("the folder model's texture", async () => (await page.evaluate(`document.querySelectorAll(".model-list .model-dot").length`)) > 0 && (await page.evaluate(`document.querySelectorAll(".model-list .model-dot.pending").length`)) === 0, 30000).catch(() => fail("the folder model's texture never finished loading"));
     if ((await page.evaluate(`document.querySelectorAll(".model-list .model-dot.missing").length`)) !== 0) fail(`the texture beside the model wasn't found: ${await page.evaluate(`document.querySelector(".model-list")?.innerText`)}`);
 
-    // 4b. A plain open: a texture shows in the texture viewer; a sound file has no player of its own (a binary file is
-    // shown in the binary viewer, what the open of any binary file does).
+    // 4b. A plain open: a texture shows in the texture viewer; a sound file in the Sound Player (a binary file is
+    // shown in the Sound Player).
     const plain = async (path) => {
       await page.evaluate(`void w3.editors.open(${lit(path)})`);
       await until(`a tab for ${path}`, () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.path === ${lit(path)})`), 20000);
@@ -164,7 +164,10 @@ async function filesProject(page, found) {
     if (image !== "w3.imageViewer") fail(`a .tga opened in ${image}, not the texture viewer`);
     await page.evaluate(`w3.workspace.writeBytes("sound.flac", new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0, 0, 0, 0]))`);
     const flac = await plain("sound.flac");
-    if (flac !== "w3.hexViewer") fail(`a .flac opened in ${flac}`);
+    if (flac !== "w3.soundPlayer") fail(`a .flac opened in ${flac}, not the Sound Player`);
+    // Eight bytes of "flac" can't be decoded: one sentence and the way to the binary viewer, not a player.
+    await until("the sentence for a sound that can't be decoded", () => page.evaluate(`/can't be played/.test(document.querySelector(".editor-error")?.textContent ?? "") && [...document.querySelectorAll(".editor-error button")].some((b) => b.textContent === "Open in Binary Viewer")`), 20000)
+      .catch(async () => fail(`an undecodable .flac shows ${lit(await page.evaluate(`document.querySelector(".editor-area")?.innerText?.slice(0, 200) ?? document.body.innerText.slice(0, 200)`))}`));
 
     // 4c. A real .mdx copied out of the game: opened by a plain open, it goes to the model viewer, draws geometry, and its
     // texture is found in the game's files (nothing of it is in the repo).
@@ -229,4 +232,60 @@ async function filesProject(page, found) {
   }
 }
 
-export { filesProject };
+/** A sound file of a files project opens in the Sound Player: its facts, Play moving the position, the tab's close
+ *  stopping it, "Open With" still offering the binary viewer. The wav is made here (3 s of a quiet tone, 8000 Hz, mono). */
+async function soundFilePlayer(page, found) {
+  const fail = (what) => found.push(`sound file player: ${what}`);
+  const dir = join(work, "sound-file-player");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const frames = 24000, data = Buffer.alloc(frames * 2);
+  for (let i = 0; i < frames; i++) data.writeInt16LE(Math.round(Math.sin(i / 6) * 3000), i * 2);
+  const head = Buffer.alloc(44);
+  head.write("RIFF", 0); head.writeUInt32LE(36 + data.length, 4); head.write("WAVEfmt ", 8); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22); head.writeUInt32LE(8000, 24); head.writeUInt32LE(16000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write("data", 36); head.writeUInt32LE(data.length, 40);
+  writeFileSync(join(dir, "tone.wav"), Buffer.concat([head, data]));
+  try {
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`void (window.__sfp = w3.commands.execute("w3.project.open", ${lit(dir)}).then(() => "done", (e) => String(e)))`);
+    // The folder has no w3proj.toml: the question, answered as a user does.
+    await until("the question", () => page.evaluate(`[...document.querySelectorAll(".toast button")].some((b) => b.textContent === "Create and Open")`), 15000);
+    await page.evaluate(`[...document.querySelectorAll(".toast button")].find((b) => b.textContent === "Create and Open").click()`);
+    const opened = await until("the project open", () => page.evaluate(`window.__sfp`), 30000);
+    if (opened !== "done") return fail(`opening the folder failed: ${opened}`);
+    await page.evaluate(`void w3.editors.open("tone.wav")`);
+    await until("the tab", () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.path === "tone.wav")`), 20000);
+    const provider = await page.evaluate(`w3Workbench.editors.tabs.find((t) => t.path === "tone.wav").providerId`);
+    if (provider !== "w3.soundPlayer") return fail(`a plain open of a .wav went to ${provider}`);
+    await until("the player", () => page.evaluate(`!!document.querySelector(".snd-player .snd-facts")`), 20000);
+    const facts = await page.evaluate(`document.querySelector(".snd-player .snd-facts").textContent`);
+    for (const want of ["WAV", "0:03.0", "8000 Hz", "1 (mono)"]) if (!facts.includes(want)) fail(`the facts lack ${want}: ${lit(facts)}`);
+    const position = () => page.evaluate(`document.querySelector(".snd-pos")?.textContent ?? ""`);
+    if (!(await position()).startsWith("0:00.0 / 0:03.0")) fail(`the position reads ${lit(await position())} before Play`);
+    const live = () => page.evaluate(`w3Audio.live().filter((a) => a.src.startsWith("blob:") && !a.paused).length`);
+    await page.evaluate(`[...document.querySelectorAll(".snd-controls button")].find((b) => b.textContent.includes("Play")).click()`);
+    await until("the position to move", async () => !(await position()).startsWith("0:00.0 /"), 20000)
+      .catch(async () => fail(`Play didn't move the position: ${lit(await position())}`));
+    if ((await live()) < 1) fail("nothing is playing after Play");
+    if (!(await page.evaluate(`w3Audio.live().filter((a) => a.src.startsWith("blob:")).every((a) => a.muted)`))) fail("a sound of the run isn't muted");
+    // Pause holds the position; Stop returns to the start.
+    await page.evaluate(`[...document.querySelectorAll(".snd-controls button")].find((b) => b.textContent.includes("Pause")).click()`);
+    await until("paused", async () => (await live()) === 0, 10000).catch(() => fail("Pause left the sound playing"));
+    await page.evaluate(`[...document.querySelectorAll(".snd-controls button")].find((b) => b.textContent.includes("Stop")).click()`);
+    if (!(await position()).startsWith("0:00.0 /")) fail(`after Stop the position reads ${lit(await position())}`);
+    // Play again, then close the tab: it stops.
+    await page.evaluate(`[...document.querySelectorAll(".snd-controls button")].find((b) => b.textContent.includes("Play")).click()`);
+    await until("playing again", async () => (await live()) >= 1, 20000).catch(() => fail("Play after Stop didn't play"));
+    await page.evaluate(`w3.editors.closeAll()`);
+    await until("the sound to stop", async () => (await live()) === 0, 10000).catch(() => fail("closing the tab left the sound playing"));
+    // "Open With" still offers the binary viewer.
+    const options = await page.evaluate(`w3Workbench.editors.candidates("tone.wav").map((c) => c.id)`);
+    if (!options.includes("w3.hexViewer") || !options.includes("w3.soundPlayer")) fail(`the editors offered for a .wav are ${lit(options)}`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+export { filesProject, soundFilePlayer };
