@@ -63,6 +63,26 @@ test("an opaque layer is drawn whatever its layer alpha says; a transparent one 
   assert.deepEqual(hidden(1), [], "control: a transparent layer at alpha 0 draws nothing");
 });
 
+test("a layer whose alpha keys all lie after the sequence shows at its static alpha; one with a key before it holds that", () => {
+  // DefendCaster.mdx (classic), geoset 3, the shockwave: an additive layer, static alpha 1, keys only in "Birth" (18833 0,
+  // 18866 1, 18966 0, 19033 0.74, 19333 0); a doodad of the model stands in its first animation, "Nothing" (900 to 1366),
+  // and the World Editor shows the shockwave there (we-drive SD, pc-defend.w3x, branch we-picture-checks).
+  const drawnAt = (times: number[], values: number[]) => {
+    const m = model(3);
+    m.materials[0].layers[0] = { ...m.materials[0].layers[0], alpha: 1, alphaTrack: { interp: 1, globalSeq: -1, times: new Uint32Array(times), values: new Float32Array(values), size: 1 } };
+    const { gl, floats } = recordingGl();
+    const gpu = new ModelGpu(gl, m);
+    gpu.pose({ frame: 900, seqStart: 900, seqEnd: 1366, time: 0 });
+    floats.length = 0;
+    gpu.drawInstances(new Float32Array(16), { buffer: {} as WebGLBuffer, runs: [{ team: 0, first: 0, count: 1 }] }, {});
+    return floats.filter(([n]) => n === "uOpaque").length;
+  };
+  assert.equal(drawnAt([18833, 18866, 18966, 19033, 19333], [0, 1, 0, 0.74, 0]), 1, "the shockwave is drawn");
+  // Control: a key of 0 before the sequence is held (the Necropolis rule), and a key of 0 inside it hides the layer.
+  assert.equal(drawnAt([100, 18866], [0, 1]), 0, "held at the 0 before");
+  assert.equal(drawnAt([1000, 18866], [0, 1]), 0, "0 inside");
+});
+
 test("transparent and blended layers keep using the texture's alpha", () => {
   assert.deepEqual(drawn(1, "uOpaque"), [0]);
   assert.deepEqual(drawn(1, "uAlphaTest"), [0.75]);
