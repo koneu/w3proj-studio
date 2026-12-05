@@ -42,7 +42,7 @@ in vec2 vUV; in vec3 vNormal; in float vShade; in highp vec3 vWorld;
 uniform sampler2D uTex;
 uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
 // The ground's shadow map (one texel per 32 × 32 cell over uShadowRect: x, y, width, height): red the baked
-// shadows, green the objects' shadow images, which lie half a cell to the north-east (uStampShift, in texels), blue those of them
+// shadows, green the objects' shadow images (uStampShift, in texels: none since 2026-12-05, SHADOW_LOOK), blue those of them
 // that lie on water too (the water shader reads red and blue).
 // uShadowDark: how much of the picture a cell in full shadow of each takes away (0 without shadows).
 uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampShift; uniform vec2 uShadowDark;

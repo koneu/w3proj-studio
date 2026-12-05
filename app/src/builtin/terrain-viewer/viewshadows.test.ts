@@ -8,7 +8,7 @@ import { terrainShadows, terrainShadowsInSteps } from "./shadows";
 import { rectHasWater } from "./renderer";
 import type { ShadowMemo } from "./shadowmap";
 import { BAKED_SHADOW } from "../../lib/model/tone";
-import { groundShadows, shadowLookFor, shadowImage, shadowImagePath, shadowStamps, stampShadow, unitShadows, ViewShadows, type Baked, type ShadowImage } from "./viewshadows";
+import { SHADOW_LOOK, groundShadows, shadowLookFor, shadowImage, shadowImagePath, shadowStamps, stampShadow, unitShadows, ViewShadows, type Baked, type ShadowImage } from "./viewshadows";
 
 /** A 3 × 3 tile terrain (12 × 12 shadow cells) from (0, 0). */
 const T = { width: 4, height: 4, offsetX: 0, offsetY: 0 };
@@ -52,10 +52,26 @@ test("a shadow image goes into the grid with its anchor on the object's cell and
   assert.deepEqual(set.sort(), [[5, 4], [6, 4], [6, 5]].sort());
 });
 
+test("a shadow image's anchor goes on the cell north-east of the grid corner nearest the object, unshifted (we-drive 2026-12-05)", () => {
+  // Crates and barrels on cell corners: the World Editor's images lay 25 and 24 units south-west of Studio's, which were
+  // drawn half a cell north-east (stampShift 30, 22) of the cell the object stands in; the earlier barrel, 29 and 39 east
+  // and north of its cell's middle, stood past that cell's middle: the corner nearest it is the cell's north-east one.
+  assert.deepEqual(SHADOW_LOOK.stampShift, [0, 0]);
+  const at = (x: number, y: number) => {
+    const grid = new Uint8Array(W * W);
+    stampShadow(grid, T, x, y, img(["A"]));
+    const i = grid.findIndex((v) => v > 0);
+    return [i % W, Math.floor(i / W)];
+  };
+  assert.deepEqual(at(5 * 32, 4 * 32), [5, 4], "on a corner: the cell north-east of it");
+  assert.deepEqual(at(5 * 32 + 15, 4 * 32 + 15), [5, 4]);
+  assert.deepEqual(at(5 * 32 + 17, 4 * 32 + 20), [6, 5], "past the middle: the next corner's");
+});
+
 test("shadow images at the map's edge are cut off, not wrapped", () => {
   const grid = new Uint8Array(W * W);
   stampShadow(grid, T, 0, 0, img(["###", "#A#", "###"]));
-  stampShadow(grid, T, 383, 383, img(["###", "#A#", "###"]));
+  stampShadow(grid, T, 360, 360, img(["###", "#A#", "###"]));
   stampShadow(grid, T, -5000, 5000, img(["A"]));
   assert.equal(grid.filter((v) => v).length, 8, "4 cells at each corner");
   assert.equal(grid[0], 255);

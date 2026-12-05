@@ -25,13 +25,16 @@ import { updateShadows } from "./shadows";
  *   2026-12-03: tone.ts BAKED_SHADOW, whose `mean` is this `baked`; cliff.w3m's own cells; TwistedMeadows'
  *   0.63), in the same place and with the same soft edge as Studio's cells filtered between texels (cliff.w3m's
  *   profile across the edge within 0.03);
- * - the objects' shadow images keep 0.59 (the barrel ShadowCrates and four trees' BuildingShadowSmall on a test map)
- *   and lie north-east of their cells: the barrel's 29 and 39 units east and north of the anchor cell's middle, the
- *   trees' 31 and 6 (`stampShift` is their mean);
+ * - the objects' shadow images keep 0.59 (the barrel ShadowCrates and four trees' BuildingShadowSmall on a test map),
+ *   their anchor texel on the cell north-east of the grid corner nearest the object (stampShadow rounds; the barrel's 29 and 39 units east
+ *   and north of the cell it stands in had been read as a shift, `stampShift`, which is none): seen straight down
+ *   (we-drive 2026-12-05, pc-shadowimg of make-picture-checks.mjs, Shadows on over off), a barricade's, crates' and
+ *   barrels' images on cell corners lay 25 and 24 units south-west of Studio's shifted ones, where the rounded cell puts
+ *   them;
  * - a footman's Shadow.blp, alpha 0.75 in the middle, keeps 0.51 there (map 03, the same by channel): its alpha
  *   darkens by 0.57 with the soft edge counted (fitted scale over the whole shadow: footmen 1.07, a gryphon 0.90).
  */
-export const SHADOW_LOOK = { baked: 0.35, stamp: 0.41, unit: 0.57, stampShift: [30, 22] as [number, number] };
+export const SHADOW_LOOK = { baked: 0.35, stamp: 0.41, unit: 0.57, stampShift: [0, 0] as [number, number] };
 
 /**
  * The shadows of a graphics mode (tone.ts: 1 classic, 2 HD). The World Editor's HD view casts real shadows of the
@@ -74,11 +77,11 @@ export function shadowGridSize(t: Pick<Terrain, "width" | "height">): [number, n
   return [(t.width - 1) * 4, (t.height - 1) * 4];
 }
 
-/** A shadow image put into the grid where an object stands: its anchor texel on the cell holding (x, y), each
- *  texel taking the darker of the two. */
+/** A shadow image put into the grid where an object stands: its anchor texel on the cell north-east of the grid corner
+ *  nearest (x, y) (SHADOW_LOOK), each texel taking the darker of the two. */
 export function stampShadow(grid: Uint8Array, t: Pick<Terrain, "width" | "height" | "offsetX" | "offsetY">, x: number, y: number, img: ShadowImage) {
   const [w, h] = shadowGridSize(t);
-  const ax = Math.floor((x - t.offsetX) / 32), ay = Math.floor((y - t.offsetY) / 32);
+  const ax = Math.floor((x - t.offsetX) / 32 + 0.5), ay = Math.floor((y - t.offsetY) / 32 + 0.5);
   for (let j = 0; j < img.height; j++) {
     const cy = ay + (img.anchor[1] - j);
     if (cy < 0 || cy >= h) continue;

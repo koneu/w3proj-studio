@@ -23,6 +23,8 @@
 //   minimapimp the same with war3mapMap.blp listed in war3map.imp (a custom minimap as the Import Manager lists it)
 //   defend a custom doodad D000 (a hay cart with the model DefendCaster.mdl) three times on y 0, the middle one scale 2
 //   cliffs3 three plateaus, each of another of the map's three cliff types (CLdi CLgr CFgr)
+//   shadowimg  shadow images: a barricade LTba, crates LTcr, barrels LTbs and a tree LTlt on y 128 (x -768, -256, 256,
+//          768) and a barracks hbar at (0, -512)
 //   stepx / stepy one straight cliff (128) across the whole map: high where corner x (stepx) or y (stepy) <= 31, so
 //          world x or y <= -128, the cliff's middle at -64 (for the camera ground's profile across a cliff)
 //   time<T> (T 1..4) war3mapExtra.txt TimeOfDay T on the tilt map
@@ -35,10 +37,10 @@ import { requireFresh } from "../../binfresh.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [cli, game, outDir] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
-const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|fog0..fog5[m][h][d][z|s]|time1..time4…]";
+const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|shadowimg|fog0..fog5[m][h][d][z|s]|time1..time4…]";
 if (!outDir) { console.error(usage); process.exit(2); }
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
-const KNOWN = /^(tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|fog[0-5]m?h?d?[zs]?|time[1-4])$/;
+const KNOWN = /^(tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|shadowimg|fog[0-5]m?h?d?[zs]?|time[1-4])$/;
 const asked = process.argv.slice(5).filter((a) => !a.startsWith("--"));
 const bad = asked.filter((a) => !KNOWN.test(a));
 if (bad.length) { console.error(`unknown variant ${bad.join(", ")}\n${usage}`); process.exit(2); }
@@ -100,6 +102,12 @@ const MAKE = {
       doo.doodads.push(doodad("LTlt", -768, 256), doodad("LTlt", -256, 256, { life: 0 }), doodad("LTba", 256, 256), doodad("LTba", 768, 256, { life: 0 }));
     });
     edit(dir, "war3mapUnits.doo.json", (u) => { u.units.push(unit(u.units[0], "eaom", -640, -768, 0, 1), unit(u.units[0], "eaom", 640, -768, 0x10000, 2)); });
+  },
+  shadowimg(dir) {
+    edit(dir, "war3map.doo.json", (doo) => {
+      doo.doodads.push(doodad("LTba", -768, 128), doodad("LTcr", -256, 128), doodad("LTbs", 256, 128), doodad("LTlt", 768, 128));
+    });
+    edit(dir, "war3mapUnits.doo.json", (u) => { u.units.push(unit(u.units[0], "hbar", 0, -512, 0, 1)); });
   },
   water(dir) {
     const lake = (x, y) => x >= 23 && x <= 41 && y >= 27 && y <= 41;
