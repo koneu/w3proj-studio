@@ -10,6 +10,7 @@
 #   --repo         OWNER/NAME of the GitHub repository (default: from `git remote get-url origin`).
 #   --game PATH    Warcraft III folder the gate reads (written to DIR/.env as W3PROJ_GAME).
 #   --corpus PATH  map corpus (smoketest_maps) the gate reads (DIR/.env, W3PROJ_CORPUS). The job's checkout has none.
+#   --env N=V      one more line for DIR/.env (repeatable).
 #   --name NAME    the runner's name on GitHub (default: w3proj-gate-<host>).
 #   --no-service   don't install the systemd user service; print the command that starts the runner instead.
 #   --uninstall    stop and remove the service, unregister the runner (needs a removal token, below) and delete DIR
@@ -31,18 +32,19 @@ LABEL="w3proj-gate"
 UNIT="w3proj-gate-runner.service"
 MARKER=".w3proj-runner"
 
-DIR=""; REPO=""; GAME=""; CORPUS=""; NAME=""; SERVICE=1; UNINSTALL=0; DRY=0
+EXTRA_ENV=""; DIR=""; REPO=""; GAME=""; CORPUS=""; NAME=""; SERVICE=1; UNINSTALL=0; DRY=0
 while (( $# )); do
   case "$1" in
     --dir) DIR="${2:?--dir needs a folder}"; shift ;;
     --repo) REPO="${2:?--repo needs OWNER/NAME}"; shift ;;
     --game) GAME="${2:?--game needs a folder}"; shift ;;
     --corpus) CORPUS="${2:?--corpus needs a folder}"; shift ;;
+    --env) EXTRA_ENV+="${2:?--env needs NAME=VALUE}"$'\n'; shift ;;
     --name) NAME="${2:?--name needs a name}"; shift ;;
     --no-service) SERVICE=0 ;;
     --uninstall) UNINSTALL=1 ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -132,8 +134,8 @@ else
 fi
 
 # 2. what the gate reads on this machine (the runner loads DIR/.env into every job)
-if [[ -n "$GAME" || -n "$CORPUS" ]]; then
-  env_text=""
+if [[ -n "$GAME" || -n "$CORPUS" || -n "$EXTRA_ENV" ]]; then
+  env_text="$EXTRA_ENV"
   [[ -n "$GAME" ]] && env_text+="W3PROJ_GAME=$(realpath -m -- "$GAME")"$'\n'
   [[ -n "$CORPUS" ]] && env_text+="W3PROJ_CORPUS=$(realpath -m -- "$CORPUS")"$'\n'
   if (( DRY )); then printf 'would write %s/.env:\n%s' "$dir" "$env_text"; else printf '%s' "$env_text" > "$dir/.env"; fi

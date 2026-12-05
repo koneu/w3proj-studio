@@ -107,6 +107,8 @@ jobs:
     if: >-
       github.repository == 'koneu/w3proj-studio' &&
       vars.SELF_HOSTED_GATE == 'on' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master')
     runs-on: [self-hosted, linux, w3proj-gate]
@@ -129,10 +131,12 @@ jobs:
           git clean -ffdx --exclude=/target
       # The game and the map corpus are not in the checkout: DIR/.env of the runner sets W3PROJ_GAME and W3PROJ_CORPUS
       # (scripts/setup-runner.sh --game --corpus). Node 26 and Rust come from nvm and rustup of the runner's user.
+      # A runner of another Unix user also sets W3_GATE_SKIP_PREFIX=1 there: the Proton checks are left out, loudly.
       - name: Corpus tier (what the hosted jobs skip)
         run: |
           . "$HOME/.nvm/nvm.sh"
           nvm use 26
+          [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
           (cd app && npm ci)
           node tests/gate.mjs corpus
       - name: Gate logs

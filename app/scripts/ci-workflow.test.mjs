@@ -25,7 +25,7 @@ test("the self-hosted job is gated: needs, event, branch, repository, variable, 
   assert.match(j, /cancel-in-progress: true/);
   assert.match(j, /^ {4}timeout-minutes: \d+$/m);
   const cond = j.slice(j.indexOf("if:"), j.indexOf("runs-on:"));
-  for (const part of ["github.repository == 'koneu/w3proj-studio'", "vars.SELF_HOSTED_GATE == 'on'", "github.ref == 'refs/heads/dev'", "github.ref == 'refs/heads/master'"]) {
+  for (const part of ["github.repository == 'koneu/w3proj-studio'", "vars.SELF_HOSTED_GATE == 'on'", "github.actor == github.repository_owner", "github.triggering_actor == github.repository_owner", "github.ref == 'refs/heads/dev'", "github.ref == 'refs/heads/master'"]) {
     assert.ok(cond.includes(part), `the if: has ${part}`);
   }
   assert.ok(!/pull_request/.test(cond), "pull requests are not in the if:");
@@ -76,4 +76,25 @@ test("setup-runner.sh refuses a runner folder inside the repository, and --dry-r
   assert.match(outside.stdout, /would download .*actions-runner-linux-.*sha256/);
   assert.match(outside.stdout, /--labels w3proj-gate/);
   assert.ok(!outside.stdout.includes("RUNNER_TOKEN=t") && !/ t( |$)/m.test(outside.stdout.replace("<RUNNER_TOKEN>", "")), "the token is not printed");
+});
+
+test("setup-runner-user.sh and approve-gate.sh only print with --dry-run, and the user script keeps its guards", { skip: process.platform === "win32" }, () => {
+  const user = join(repo, "scripts", "setup-runner-user.sh");
+  const dry = spawnSync("bash", [user, "--user", "w3runner", "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--close-home", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "secret-token" } });
+  assert.equal(dry.status, 0, dry.stderr);
+  for (const part of ["useradd --system", "--home-dir /var/lib/w3runner", "--shell /usr/sbin/nologin", "chmod o-rwx", "User=w3runner", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "W3_GATE_SKIP_PREFIX=1", "systemctl enable --now"]) {
+    assert.ok(dry.stdout.includes(part), `the dry run shows ${part}`);
+  }
+  assert.ok(!dry.stdout.includes("secret-token"), "the token is not printed");
+  // Control: without --close-home the home folder is left alone; inside the repository it refuses; --user can't be root.
+  const open = spawnSync("bash", [user, "--user", "w3runner", "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "t" } });
+  assert.ok(!open.stdout.includes("chmod o-rwx"));
+  const inside = spawnSync("bash", [user, "--user", "w3runner", "--dir", join(repo, "r"), "--owner", "root", "--dry-run"], { encoding: "utf8" });
+  assert.equal(inside.status, 1);
+  assert.match(inside.stderr, /inside the repository/);
+  const asRoot = spawnSync("bash", [user, "--user", "root", "--dir", join("/", "tmp", "x"), "--owner", "root", "--dry-run"], { encoding: "utf8" });
+  assert.equal(asRoot.status, 1);
+  const approve = spawnSync("bash", [join(repo, "scripts", "approve-gate.sh"), "--run", "123", "--repo", "o/r", "--dry-run"], { encoding: "utf8" });
+  assert.equal(approve.status, 0, approve.stderr);
+  assert.match(approve.stdout, /actions\/runs\/123\/pending_deployments/);
 });

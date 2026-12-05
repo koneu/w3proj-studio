@@ -5,7 +5,7 @@ GitHub's hosted runners have no Warcraft III, no map corpus and no Proton. So `.
 | Job | Runs on | What |
 |---|---|---|
 | `windows`, `linux` | GitHub's machines, every push and pull request | the commit gate: types, unit tests, clippy, UI smoke, demo |
-| `self-hosted-gate` | your Linux machine, label `w3proj-gate` | `node tests/gate.mjs corpus`: corpus round trip, hostile input, scripts against the World Editor's, `.wts` check, Rust and TS tests with nothing skipped, the app smoke test in Xvfb (incl. JassHelper through Proton) |
+| `self-hosted-gate` | your Linux machine, label `w3proj-gate` | `node tests/gate.mjs corpus`: corpus round trip, hostile input, scripts against the World Editor's, `.wts` check, Rust and TS tests with nothing skipped, the app smoke test in Xvfb |
 
 The self-hosted job is only the corpus tier, so nothing the hosted jobs do is repeated (the commit tier stays hosted).
 
@@ -15,51 +15,113 @@ All of these must hold, or the job doesn't run:
 
 - `needs: [windows, linux]`: the hosted jobs have to pass first. This protects nothing; it only saves your machine's time.
 - Event `push` or `workflow_dispatch`, never `pull_request` / `pull_request_target`. Code from a pull request never reaches the machine.
+- Started by the repository owner (`github.actor` and, for re-runs, `github.triggering_actor`): a collaborator's push or a re-run by someone else never queues it.
 - Branch `dev` or `master` only (only people with write access can push there).
 - `github.repository == 'koneu/w3proj-studio'`: forks (which copy the workflow) never queue it.
-- Repository variable `SELF_HOSTED_GATE == 'on'`: off until you switch it on (see below).
-- `environment: self-hosted-gate`: with a required reviewer, a run waits for your click.
+- Repository variable `SELF_HOSTED_GATE == 'on'`: off until you switch it on.
+- `environment: self-hosted-gate`: with a required reviewer, a run waits for an approval (see "Approving").
 - `permissions: contents: read`, no secrets, `persist-credentials: false` (the checkout leaves no token on the machine), a 120-minute timeout, `concurrency` (a newer push cancels the older run), and the workspace is reset at the start (`git clean`, only `target/` stays so cargo doesn't rebuild everything).
 
-`app/scripts/ci-workflow.test.mjs` checks the gating text of the workflow.
+`app/scripts/ci-workflow.test.mjs` checks the gating text of the workflow and the scripts' `--dry-run`.
+
+## Dedicated user (what the setup does)
+
+The runner runs as its own Unix user (below: `w3runner`), as a systemd system service: it starts at boot, needs no login and no linger, and `systemctl status w3proj-gate-runner` works for the admin. `scripts/setup-runner-user.sh` does all of it in one root run (`--dry-run` prints every command first):
+
+| Part | What changes on the machine |
+|---|---|
+| user | `useradd --system`, home `/var/lib/w3runner`, shell `nologin` (`sudo -u` still works) |
+| runner folder | made for `--owner` (you), owned by `w3runner`; you keep read/write by ACL. Outside the repository: the script refuses otherwise |
+| ACLs, traverse | `setfacl -m u:w3runner:x` on every parent folder of the runner, game and corpus folders that everybody can't enter already: the user can walk through, not list or read. For the example path below that is `/home/koneu`, `/home/koneu/Dokumente`, `/home/koneu/Dokumente/self-hosted-runners`; for the game, each folder of its path (under Steam: `…/steamapps/compatdata/<id>/pfx/drive_c/…`) |
+| ACLs, read | `setfacl -R -m u:w3runner:rX` plus a default ACL (new files stay readable) on the game folder and the corpus. If the game is in a Steam prefix: also the Proton build named in `compatdata/<id>/config_info`, and that file. Read only: the user can't change your game or Steam |
+| toolchain | Node 26 (nvm), Rust (rustup, the version of `rust-toolchain.toml`) and `tauri-driver`, all in `/var/lib/w3runner`, downloaded as that user; nvm's installer and rustup-init checksum-checked, the pins read from `scripts/setup-linux.sh`. No shell profile is edited; the job loads them itself. System packages (WebKitGTK, Xvfb, build tools) are only checked and listed (`scripts/setup-linux.sh` installs them) |
+| runner | `scripts/setup-runner.sh` as that user: download (checksum), registration with label `w3proj-gate`, `.env` with `W3PROJ_GAME`, `W3PROJ_CORPUS`, `W3_GATE_SKIP_PREFIX=1` |
+| service | `/etc/systemd/system/w3proj-gate-runner.service`: `User=w3runner`, `NoNewPrivileges=yes`, `ProtectSystem=strict` with `ReadWritePaths=` the runner folder and the user's home, `PrivateTmp=yes`, its own `XDG_RUNTIME_DIR`. `ProtectHome` is off: the runner folder and the game are under `/home`, and `read-only`/`tmpfs` would freeze or hide them |
+
+What it opened is recorded in `/var/lib/w3runner/.w3proj-runner-acl`; `--uninstall` takes it all off again (service, ACL entries, your home's old mode, the runner folder; the user itself only with `--remove-user`).
+
+### Your home folder is probably open
+
+On most systems `/home/<you>` is `drwxr-xr-x`: every local user, `w3runner` too, can already read your home. Without closing it a dedicated user **only protects against writes** to your files, not against reading your SSH keys, browser profiles and the like. `--close-home` runs `chmod o-rwx` on your home (the old mode is recorded and restored by `--uninstall`); `w3runner` then gets in only through the ACLs above. It is off by default because it can break other things: other local users and services that read your home (a web server serving from it, another account's backup, a file share) lose access. It uses `o-rwx`, not mode 700: `chmod 700` would also zero the ACL mask and with it the entries above.
+
+### What the corpus tier needs of your session, and what the dedicated user gets
+
+| Needs | How `w3runner` gets it |
+|---|---|
+| the game folder | `W3PROJ_GAME` in the runner's `.env` (`tests/gamepath.mjs` honours the variable before `.game-path`, so the job needs no file in the workspace); read access by ACL |
+| the map corpus | `W3PROJ_CORPUS` in `.env` (the gate and `app-smoke` honour it; the default, `smoketest_maps` of the main checkout, isn't in the job's checkout); read access by ACL |
+| Proton build and prefix | `crates/backend/src/proton.rs` takes the prefix from the game's path (`compatdata/<id>/pfx`, Steam's, yours) and starts programs with `runinprefix` in it, which writes there (registry, Wine server). **`w3runner` can't write there, and there is no variable for an own prefix.** So the two smoke checks that run JassHelper through Proton, `vjassCheck` and `scriptGenerated`, can't run as another user. `W3_GATE_SKIP_PREFIX=1` (set by the setup) makes the gate leave exactly those two out and print a line saying so; run them by hand as yourself. Not changed in `proton.rs`: whether a fresh own prefix works without Steam was not verified |
+| World Editor (we-drive) | not part of the corpus tier (`worldEditorReal` runs only with `--only`); it hardlinks the install, which needs write access, so it can't run as `w3runner` either |
+| `script` step (generated scripts against the World Editor's) | reads the game's files through the CLI, no Proton: works with read access |
+| Steam running | not needed |
+| sccache | its `.cargo/config.toml` is local and git-ignored, so the job's checkout builds with plain rustc; `target/` stays between runs, so only the first run is slow |
+| Xvfb and the GPU | the smoke test starts its own Xvfb and WebKitGTK renders in software there: no `video`/`render` group expected. Not verified until the first run |
 
 ## One-time steps
 
-1. On GitHub: Settings > Environments > New environment `self-hosted-gate`. Optional: "Required reviewers" = you (every run then waits for an approval; without it the job starts by itself once the variable is on), and "Deployment branches" = `dev`, `master`.
-2. Settings > Actions > General: "Approval for running fork pull request workflows" = require approval for all outside collaborators (useful anyway).
-3. On the machine (as the user the runner should run as): `scripts/setup-linux.sh` (Node 26 via nvm, Rust, apt packages, game folder), and the game started once from Steam so the Proton prefix exists.
-4. Make a registration token (it expires in an hour): `RUNNER_TOKEN=$(gh api -X POST repos/koneu/w3proj-studio/actions/runners/registration-token --jq .token)`
-5. `scripts/setup-runner.sh --dir ~/w3proj-gate-runner --game /path/to/Warcraft\ III --corpus /path/to/smoketest_maps` (try `--dry-run` first). It refuses a folder inside the repository. It downloads the pinned runner (checksum checked), registers it with the label `w3proj-gate`, and installs a systemd user service. For it to run while you are logged out: `loginctl enable-linger $USER`.
-6. Switch the job on: Settings > Secrets and variables > Actions > Variables > `SELF_HOSTED_GATE` = `on`. Or `gh variable set SELF_HOSTED_GATE --body on`.
+1. GitHub: the environment `self-hosted-gate` exists (see "Approving" for the reviewer). Settings > Actions: require approval for fork pull request workflows.
+2. Machine: `scripts/setup-linux.sh` once as yourself (apt packages; the game started once from Steam). Then a registration token (valid an hour):
+
+   ```sh
+   export RUNNER_TOKEN=$(gh api -X POST repos/koneu/w3proj-studio/actions/runners/registration-token --jq .token)
+   ```
+3. One root command. Look first with `--dry-run`, then run it without:
+
+   ```sh
+   sudo --preserve-env=RUNNER_TOKEN scripts/setup-runner-user.sh --user w3runner \
+     --dir /home/koneu/Dokumente/self-hosted-runners/w3-proj --owner koneu \
+     --game "<the Warcraft III folder>" --corpus "<smoketest_maps>" --dry-run
+   ```
+
+   Add `--close-home` to close your home (see above).
+4. Switch the job on: `gh variable set SELF_HOSTED_GATE --body on`.
+
+Without a dedicated user (not recommended): `scripts/setup-runner.sh --dir <folder outside the repository> --game … --corpus …` installs a systemd user service as yourself; `loginctl enable-linger $USER` keeps it running logged out. The Proton checks then run in your own prefix (leave `W3_GATE_SKIP_PREFIX` unset), but the job runs as you.
+
+## Approving
+
+The job's `if:` requires that the repository owner pushed and started the run. With a required reviewer every run still waits for a click; GitHub has no setting that approves your own pushes. Two ways:
+
+- **(a) No reviewer** (recommended for a one-maintainer repository): take the reviewer off the environment and keep "Deployment branches" = `dev`, `master`. What protects then: owner-only, no `pull_request`, only those branches, forks excluded, the variable. What doesn't: someone with your token or session can push and, with a reviewer, also approve, so the reviewer protects against your mistakes, not against someone using your account.
+- **(b) Keep the reviewer and approve from the shell**: after a push, read the commit, then `scripts/approve-gate.sh` (the newest waiting run of `ci.yml`; `--run <id>`, `--reject`, `--dry-run`). It calls `gh api repos/<owner>/<repo>/actions/runs/<id>/pending_deployments`.
 
 ## Stop and remove
 
-- Pause: set `SELF_HOSTED_GATE` to anything else (`gh variable delete SELF_HOSTED_GATE`), or `systemctl --user stop w3proj-gate-runner`.
-- Remove: `RUNNER_TOKEN=$(gh api -X POST repos/koneu/w3proj-studio/actions/runners/remove-token --jq .token) scripts/setup-runner.sh --dir ~/w3proj-gate-runner --uninstall`. It stops and deletes the service, unregisters the runner and deletes the folder (only one the script made).
+- Pause: `gh variable delete SELF_HOSTED_GATE`, or `sudo systemctl stop w3proj-gate-runner`.
+- Remove:
+
+  ```sh
+  export RUNNER_TOKEN=$(gh api -X POST repos/koneu/w3proj-studio/actions/runners/remove-token --jq .token)
+  sudo --preserve-env=RUNNER_TOKEN scripts/setup-runner-user.sh --user w3runner \
+    --dir /home/koneu/Dokumente/self-hosted-runners/w3-proj --owner koneu --uninstall
+  ```
+
+  `--remove-user` also deletes the user and its home (Node, Rust, caches).
 
 ## No runner online
 
-A queued job with no matching runner waits up to 24 hours, then fails; the run stays "in progress" meanwhile. Because the hosted jobs are separate jobs, they stay green, but the workflow run as a whole isn't finished. That's why the job is off until `SELF_HOSTED_GATE` is `on`: a skipped job counts as passing. Switch it off when the machine is away.
+A queued job with no matching runner waits up to 24 hours, then fails; the workflow run stays "in progress" meanwhile. The hosted jobs stay green, but the run isn't finished. That's why the job is off until `SELF_HOSTED_GATE` is `on`: a skipped job counts as passing. Switch it off when the machine is away.
 
 ## How unsafe is it ungated
 
-Ungated means: a self-hosted job that also runs for pull requests, or without a reviewer.
+Ungated means: a self-hosted job that also runs for pull requests, or without these checks.
 
-On a public repository anyone can open a pull request. A self-hosted job that runs for pull requests executes their code (their workflow file, their `npm` scripts, their build scripts, their tests) on your machine, as the runner's user. That user's files are theirs for the taking: your home folder, SSH keys, browser sessions, the game account's files, the local network (router, printers, other machines). The runner isn't a fresh VM: what a job leaves behind (a planted file in `~/.bashrc`, a started background process, a changed `target/`) is still there for the next run, and the next legitimate run executes with it. GitHub's own advice is not to use self-hosted runners with public repositories for this reason.
+On a public repository anyone can open a pull request. A self-hosted job that runs for pull requests executes their code (their workflow file, their `npm` scripts, their build scripts, their tests) on your machine, as the runner's user. That user's files are theirs for the taking: your home folder, SSH keys, browser sessions, the game account's files, the local network (router, printers, other machines). The runner isn't a fresh VM: what a job leaves behind (a planted line in `~/.bashrc`, a background process, a changed `target/`) is still there for the next run, and the next legitimate run executes with it. GitHub's own advice is not to use self-hosted runners with public repositories for this reason.
 
 What each gate closes:
 
 - **No `pull_request` trigger:** strangers' code never reaches the machine. Only people with write access can push to `dev` or `master`. This is the one that matters.
-- **Environment with a required reviewer:** even a pushed commit waits for your click, so a compromised collaborator account or a stolen token can't start it unseen.
+- **Owner-only (`github.actor`):** a collaborator's push doesn't start it.
+- **Environment with a required reviewer:** even a pushed commit waits for a click, so a pushed commit from a stolen token can't start it unseen (unless that token can also approve).
 - **`needs:`:** no protection by itself (a pull request can change the hosted jobs too); it only saves time.
 - **"Require approval for fork pull request workflows":** irrelevant once `pull_request` isn't a trigger of the self-hosted job, but still worth setting for the hosted jobs.
-- **`github.repository` check:** keeps forks from queueing the job on your runner (they can't use it anyway, as runners belong to one repository; it is a second lock).
-- **A dedicated Unix user** (e.g. `w3gate`, no sudo, home folder not readable by your own user): limits the damage if something does run. The cost: that user needs read access to the game folder and the corpus, its own Proton prefix (the game started once from Steam as that user) and its own nvm/Rust. A different machine or a VM is stronger still.
+- **`github.repository` check:** keeps forks from queueing the job (they can't use your runner anyway; a second lock).
+- **A dedicated Unix user** (see above): limits the damage if something does run, to writes (always) and to reads (only with your home closed, `--close-home`). The cost: the ACLs, its own Node and Rust, and no JassHelper checks. A different machine or a VM is stronger still.
 
 What stays open whatever you do:
 
-- **Anyone with push rights** to `dev`/`master` (or who can merge a pull request) runs code on the machine: a merged pull request's code runs on the next push. Review before merging.
+- **Anyone with push rights** to `dev`/`master` (or who can merge a pull request) runs code on the machine: a merged pull request's code runs on the next owner push. Review before merging.
 - **A compromised dependency** in `npm ci` or cargo runs on the machine in the job. This is the same as running the gate by hand today, only automatic.
 - With a required reviewer, you are the last gate: the click approves the commit's code, so read the diff first.
 
-Recommendation: environment with yourself as reviewer, the variable off whenever you don't expect the gate, and a dedicated user if the machine holds anything you'd miss.
+Recommendation: owner-only job on `dev`/`master`, a dedicated user with your home closed, the variable off whenever you don't expect the gate.

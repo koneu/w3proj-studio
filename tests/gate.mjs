@@ -57,7 +57,7 @@ import { availableParallelism, freemem } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Locks, schedule } from "./gate-scheduler.mjs";
-import { assertInTable, checkFloors, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, gamePrefixBusy, installSignalHandlers, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "./gate-lib.mjs";
+import { assertInTable, checkFloors, FAILED_CHECKS_STEP, mergeResults, recordVerdict, rerunPlan, gamePrefixBusy, prefixSkipArg, installSignalHandlers, memoryBudget, missingDeps, processLines, runShell, sharedBudget, withFileLock, withGateQueue, withPrerequisites } from "./gate-lib.mjs";
 import { completedState, CORPUS_STEPS, diffSince, fullDue, nextState, plan as planBatch, readState, smokeChoice, writeState } from "./gate-diff.mjs";
 import { isSmokeFile, pickInCheckout, smokeLinesSince, uncoveredSmokeLines } from "../app/scripts/smoke-pick.mjs";
 import { splitParts } from "../app/scripts/smoke-parts.mjs";
@@ -228,13 +228,17 @@ const SMOKE_PART_MEM = 6500;
 // all the same, and a failed smoke part gets a line saying what may be behind it. The we-drive steps are not among
 // them: the World Editor has its own prefix under target/we.
 const PREFIX_CHECKS = ["vjassCheck", "scriptGenerated"];
+// W3_GATE_SKIP_PREFIX=1 (a runner of another Unix user, docs/ci-self-hosted.md): that user can't write in the game's prefix,
+// which JassHelper's Proton start needs, so those checks are left out, and the gate says so.
+const skipPrefix = prefixSkipArg(process.env, PREFIX_CHECKS);
+if (skipPrefix) console.log(`gate: W3_GATE_SKIP_PREFIX=1: ${PREFIX_CHECKS.join(", ")} of the app smoke test are NOT run (they need a writable Proton prefix)`);
 /** Set when the steps start (runSteps): the process line that shows the game running, else null. */
 let gameBusy = null;
 /** The app smoke test's parts, on the build of `appbuild`: the gate's longest chain, so `priority`. */
 const smokeParts = Array.from({ length: SMOKE_PARTS }, (_, i) => ({
   id: `appsmoke${i + 1}`, name: `the real app on a scratch project (part ${i + 1}/${SMOKE_PARTS})`, tier: "corpus", weight: 2, mem: SMOKE_PART_MEM, priority: 1, after: ["cli", "appbuild"],
   // The command is made when the step starts: whether the game runs is known by then.
-  run: (ctx) => shell(`node scripts/app-smoke.mjs --part=${i + 1}/${SMOKE_PARTS} --no-build`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_RESULT: smokeResultFile(`appsmoke${i + 1}`) } })(ctx),
+  run: (ctx) => shell(`node scripts/app-smoke.mjs --part=${i + 1}/${SMOKE_PARTS} --no-build${skipPrefix}`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_RESULT: smokeResultFile(`appsmoke${i + 1}`) } })(ctx),
 }));
 /** Where a smoke step writes which of its checks failed (app-smoke.mjs W3_SMOKE_RESULT); set once the log folder is known. */
 const smokeResultFile = (id) => join(logDir, `${id}.result.json`);
@@ -320,7 +324,7 @@ if (failedMode) {
 if (rerunChecks.length) {
   steps.push({
     id: FAILED_CHECKS_STEP, name: `the app smoke test's failed checks (${rerunChecks.join(", ")})`, tier: "corpus", weight: 2, mem: SMOKE_PART_MEM, priority: 1, after: ["cli", "appbuild"],
-    run: (ctx) => shell(`node scripts/app-smoke.mjs --only=${rerunChecks.join(",")} --no-build`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_RESULT: smokeResultFile(FAILED_CHECKS_STEP) } })(ctx),
+    run: (ctx) => shell(`node scripts/app-smoke.mjs --only=${rerunChecks.join(",")} --no-build${skipPrefix}`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_RESULT: smokeResultFile(FAILED_CHECKS_STEP) } })(ctx),
   });
   table.push(FAILED_CHECKS_STEP);
 }
@@ -353,7 +357,7 @@ function applySmokeGroups(groups) {
     if (i >= groups.length) return;
     s.name = `the real app on the checks the diff touches (part ${i + 1}/${groups.length}: ${groups[i].length} checks)`;
     const W3_SMOKE_DIR = join(repo, "target", `app-smoke-part${i + 1}`);
-    s.run = (ctx) => shell(`node scripts/app-smoke.mjs --only=${groups[i].join(",")} --no-build`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_DIR, W3_SMOKE_RESULT: smokeResultFile(s.id) } })(ctx);
+    s.run = (ctx) => shell(`node scripts/app-smoke.mjs --only=${groups[i].join(",")} --no-build${skipPrefix}`, { cwd: app, env: { ...smokeEnv, W3_SMOKE_DIR, W3_SMOKE_RESULT: smokeResultFile(s.id) } })(ctx);
   });
 }
 /** The steps a batch run leaves out, and why: { plan, smoke, skipped: {id: reason}, groups, kind, diff }. */
