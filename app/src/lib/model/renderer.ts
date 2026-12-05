@@ -15,6 +15,7 @@ import type { PopcornEffect } from "./popcorn/effect";
 import type { SceneLight } from "./dnclight";
 import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundModelFloor, groundPow, HD_CURVE_GLSL, HD_EXPOSURE, HD_METAL_AMBIENT, setTone, TONE_FS, type Tone } from "./tone";
 import { depthTexture, setSunShadow, SUN_FS, SUN_UNIT, type SunShadow } from "./sunshadow";
+import { POINT_LIGHTS_GLSL, setPointLights, type PointLightArrays } from "./pointlights";
 import { fitCanvas } from "./canvassize";
 
 /** Shading without a scene light (model viewer): soft ambient plus a light from the front left. */
@@ -575,6 +576,7 @@ ${SUN_FS}
 ${REACHED_ALPHA_GLSL}
 ${BORDER_ALPHA_GLSL}
 ${HD_BORDER_KNEE_GLSL}
+${POINT_LIGHTS_GLSL}
 float edgeShade() {
   if (uEdgeMode < 0.5) return 0.0;
   return uEdgeMode < 1.5 ? borderAlpha(uEdge, (vWorldPos.xy - uEdgeRect.xy) / uEdgeRect.zw, uEdgeReach, uEdgeStretch) : vEdge;
@@ -621,6 +623,8 @@ void main() {
   } else {
     light = objectLight(amb, uDiffuse, vNormal, uLightDir, lit);
   }
+  // The placed models' lights (POINT_LIGHTS_GLSL; DrawOptions.points), on all but the unshaded.
+  if (uPointCount > 0 && uUnshaded < 0.5) light += pointLights(vWorldPos, normalize(vNormal));
   vec3 glow = uGlow > 0.5 ? texture(uEmissive, vUV).rgb * uColor.rgb : vec3(0.0);
   // The ground's baked shadow goes on the texture, before the light (tone.ts BAKED_SHADOW); an object's shadow image after it.
   float bakedShare = 0.0, stampLeft = 1.0;
@@ -810,7 +814,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uLinearPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uLinearPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards", "uPointCount", "uPointPos", "uPointColor", "uPointFall"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the sun's map (5) and the ground's shadows (6). */
 const EDGE_UNIT = 7;
@@ -1051,6 +1055,8 @@ export interface DrawOptions {
   unshaded?: boolean;
   /** Scene light (default: DEFAULT_LIGHT). */
   light?: SceneLight;
+  /** The placed models' omni lights (pointlights.ts) added to the scene light; none: only the scene light. */
+  points?: PointLightArrays | null;
   /** How the lit colour becomes a pixel (tone.ts; default 0, colour × light). */
   tone?: Tone;
   /** The sun's shadow map the model is shaded with (HD; sunshadow.ts); none: all lit. */
@@ -1626,6 +1632,7 @@ export class ModelGpu {
       gl.uniform3f(u.uLightDir, light.dir[0], light.dir[1], light.dir[2]);
       gl.uniform3f(u.uDiffuse, light.diffuse[0], light.diffuse[1], light.diffuse[2]);
       gl.uniform3f(u.uAmbient, light.ambient[0], light.ambient[1], light.ambient[2]);
+      setPointLights(gl, (name) => (u as Record<string, WebGLUniformLocation | null>)[name], opts.points ?? null);
       const under = opts.groundShadow;
       gl.uniform1f(u.uGroundLit, under ? 1 : 0);
       // The models lit as the ground keep a floor of the sun turned from it (tone.ts HD_GROUND_MODEL_FLOOR), not the

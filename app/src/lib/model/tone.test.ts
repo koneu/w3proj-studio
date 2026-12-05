@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAKED_SHADOW, bakedShadow, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, GROUND_LIGHT_FS, groundFloor, groundLight, groundModelFloor, groundNormal, groundPow, HD_GROUND, HD_MODEL, HD_MODEL_LIFT, hdKeep, hdTilt, HD_EXPOSURE, HD_SATURATION, HD_CURVE_GLSL, hdLight, hdMarkerLight, hdModelLight, hdPixel, hdTone, hdUntone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
+import { BAKED_SHADOW, bakedShadow, classicGroundLight, BAKED_SHADOW_GLSL, stampOver, facing, GAME_LIGHT_FILL, GROUND_LIGHT_FS, groundFloor, groundLight, groundModelFloor, groundNormal, groundPow, HD_GROUND, HD_MODEL, HD_MODEL_LIFT, hdKeep, hdTilt, HD_EXPOSURE, HD_SATURATION, HD_CURVE_GLSL, hdLight, hdMarkerLight, hdModelLight, hdPixel, hdTone, hdUntone, objectLight, shadeWrap, SUN_SHADE, sunAmbient, sunFacing, sunLight, toneOf } from "./tone";
 import type { SceneLight } from "./dnclight";
 import { cornerNormal, type Corner, type Terrain } from "../terrain/w3e";
 
@@ -486,4 +486,23 @@ test("classic ground: the plain cosine to the corner normals (the editor's SD pl
   for (const [tilt, s, want] of editor) near(planeLight(westSun(tilt), s, 1), want, 0.012, `sun ${tilt}° from the west, plane falling ${s}`);
   assert.deepEqual(groundNormal(1, planeNormal(0.75)), planeNormal(0.75));
   assert.equal(groundFloor(1, { ...westSun(45), shadow: 5 }), 0);
+});
+
+test("the classic view lights its terrain with a white ambient light at the light's ambient intensity", () => {
+  // Lordaeron's terrain light at noon and at 18:00 (TimeOfDay 3): the same sun and intensities, a darker ambient colour
+  // at dusk. The editor's SD ground was the same to the pixel at both (we-drive, feat-night-ground-lights).
+  const sun: [number, number, number] = [-0.675, -0.406, 0.616];
+  const noon: SceneLight = { dir: sun, diffuse: [1.295, 1.295, 1.295], ambient: [0.168, 0.168, 0.196], levels: [0.2, 1.3] };
+  const dusk: SceneLight = { ...noon, ambient: [0.13, 0.108, 0.181] };
+  assert.deepEqual(classicGroundLight(noon).ambient, [0.2, 0.2, 0.2]);
+  assert.deepEqual(classicGroundLight(dusk), classicGroundLight(noon));
+  // An ambient light of 0.8 coloured 1, 0.5, 0 lit the editor's SD ground 0.80, 0.80, 0.79 of noon's.
+  assert.deepEqual(classicGroundLight({ ...noon, diffuse: [0, 0, 0], ambient: [0.8, 0.4, 0], levels: [0.8, 0] }).ambient, [0.8, 0.8, 0.8]);
+  // Its night (the night's sun colour, ambient intensity 0.2): 0.46, 0.64, 0.84 of the noon ground, whose light is full.
+  const night = classicGroundLight({ ...noon, diffuse: [0.407, 0.693, 1.039], ambient: [0.063, 0.107, 0.16] });
+  const lit = (l: SceneLight, k: number) => Math.min(1, groundLight(l.ambient[k], l.diffuse[k], [0, 0, 1], l.dir, shadeWrap(1, l), 0, 1, groundFloor(1, l), groundPow(1)));
+  [0.46, 0.64, 0.84].forEach((want, k) => near(lit(night, k) / lit(classicGroundLight(noon), k), want, 0.03, `channel ${k}`));
+  // A light that isn't a lighting model's (no levels) is left as it is.
+  const plain: SceneLight = { dir: sun, diffuse: [1, 1, 1], ambient: [0.3, 0.2, 0.1] };
+  assert.equal(classicGroundLight(plain), plain);
 });

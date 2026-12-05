@@ -5,7 +5,8 @@ import type { MapExtra } from "../../lib/formats/mapextra";
 import type { SkyChoice } from "../../lib/terrain/skies";
 
 /** The hour the view is lit at for Time of Day's fixed choices (1 dawn, 2 noon, 3 dusk, 4 midnight): the game day's
- *  own times, dawn at 6, dusk at 18. 0 (not fixed) and numbers the editor doesn't offer have none. */
+ *  own times, dawn at 6, dusk at 18 (read back from a lighting model whose colour runs with the hour: mapprefs.test.ts).
+ *  0 (not fixed) and numbers the editor doesn't offer have none. */
 const FIXED_HOURS: Readonly<Record<number, number>> = { 1: 6, 2: 12, 3: 18, 4: 0 };
 
 /** The hour the map fixes, or null when it leaves the time of day to the view. */

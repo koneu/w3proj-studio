@@ -28,6 +28,23 @@
 //   stepx / stepy one straight cliff (128) across the whole map: high where corner x (stepx) or y (stepy) <= 31, so
 //          world x or y <= -128, the cliff's middle at -64 (for the camera ground's profile across a cliff)
 //   time<T> (T 1..4) war3mapExtra.txt TimeOfDay T on the tilt map
+//   hour<T> (T 0..4) TimeOfDay T (0: left to the editor) on the bare map lit by a lighting model of its own (war3map.w3l,
+//          both slots) whose sun shines straight down, no ambient light, its colour running linearly over the day: red
+//          hour / 24, green 0.5, blue 1 - hour / 24 (ground light-hour; the hour the view stands at from the colour)
+//   night  TimeOfDay 4 on the bare map (the night's ground without model lights)
+//   nlamp1 TimeOfDay 4, one lamp post LOlp at (0, 0); dlamp1 the same at TimeOfDay 2 (noon)
+//   nlamp2 TimeOfDay 4, two lamp posts at (-128, 0) and (128, 0) (their lights overlap)
+//   nlampcliff TimeOfDay 4, a plateau one level up east of corner x 33 (world x 64), a lamp post at (-64, 0), a hay cart
+//          LOch at (-64, -192) and a footman hfoo of player 1 at (-192, 0)
+//   nbrazier TimeOfDay 4, a glowing brazier LObz (an animated light) at (0, 0) and a glowing torch LOtz at (0, -512)
+//   nlamps200 TimeOfDay 4, 200 lamp posts on a 20 x 10 grid 192 apart round the centre (frame time)
+//   hourh<T> (T 1..4) as hour<T>, the colour's track Hermite with flat tangents instead of linear
+//   ambcolor a lighting model of its own (both slots) with no sun (intensity 0) and an ambient light of intensity 0.8,
+//          its colour red 1, green 0.5, blue 0, and a hay cart LOch at (0, 0): whether the ground takes the ambient colour
+//   plamp<V> TimeOfDay 4, one custom lamp post at (0, 0) whose model is the game's classic lamp post with its light
+//          changed (imported as war3mapImported\lamp<V>.mdx; the game's model is read through the CLI, not kept): V
+//          "e400" attenuation end 400 (200), "s0" start 0 (80), "i2" intensity 2 (11), "red" colour 1, 0, 0 as stored
+//          (1, 1, 1)
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,10 +54,10 @@ import { requireFresh } from "../../binfresh.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [cli, game, outDir] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
-const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|shadowimg|fog0..fog5[m][h][d][z|s]|time1..time4…]";
+const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|shadowimg|fog0..fog5[m][h][d][z|s]|time1..time4|hour0..hour4|night|nlamp1|dlamp1|nlamp2|nlampcliff|nbrazier|nlamps200…]";
 if (!outDir) { console.error(usage); process.exit(2); }
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
-const KNOWN = /^(tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|shadowimg|fog[0-5]m?h?d?[zs]?|time[1-4])$/;
+const KNOWN = /^(tilt|dead|water|minimap|minimapimp|defend|cliffs3|stepx|stepy|shadowimg|fog[0-5]m?h?d?[zs]?|time[1-4]|hour[0-4]|hourh[1-4]|ambcolor|night|nlamp1|dlamp1|nlamp2|nlampcliff|nbrazier|nlamps200|plamp(e400|s0|i2|red))$/;
 const asked = process.argv.slice(5).filter((a) => !a.startsWith("--"));
 const bad = asked.filter((a) => !KNOWN.test(a));
 if (bad.length) { console.error(`unknown variant ${bad.join(", ")}\n${usage}`); process.exit(2); }
@@ -176,7 +193,116 @@ const MAKE = {
     writeFileSync(w3e, readFileSync(w3e, "utf8").replace(/^cliffs .*$/m, "cliffs CLdi CLgr CFgr"));
   },
   time(dir, t) { MAKE.tilt(dir); writeFileSync(join(dir, "map", "war3mapExtra.txt"), `[MapExtraInfo]\nTimeOfDay=${t}\n\n`); },
+  hour(dir, t, hermite = false) {
+    if (t > 0) timeOfDay(dir, t);
+    const file = hermite ? "44444444-4444-4444-8444-444444444444.mdl" : "33333333-3333-4333-8333-333333333333.mdl";
+    writeFileSync(join(dir, "map", file), hourRampMdl(hermite));
+    writeFileSync(join(dir, "map", "war3map.imp.json"), JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 29, path: file }] }, null, 2));
+    edit(dir, "war3map.w3l.json", (w3l) => { Object.assign(w3l, { terrainModel: file, unitModel: file, terrainEnabled: 1, unitEnabled: 1 }); });
+  },
+  ambcolor(dir) {
+    const file = "55555555-5555-4555-8555-555555555555.mdl";
+    // the light model's text with the sun off and an orange ambient light (MDL colours stored b, g, r)
+    const text = hourRampMdl(false).replace("Model \"HourRamp\"", "Model \"AmbColor\"").replace("static Intensity 1,", "static Intensity 0,")
+      .replace("static AmbIntensity 0,", "static AmbIntensity 0.8,").replace("static AmbColor { 0, 0, 0 },", "static AmbColor { 0, 0.5, 1 },");
+    writeFileSync(join(dir, "map", file), text);
+    writeFileSync(join(dir, "map", "war3map.imp.json"), JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 29, path: file }] }, null, 2));
+    edit(dir, "war3map.w3l.json", (w3l) => { Object.assign(w3l, { terrainModel: file, unitModel: file, terrainEnabled: 1, unitEnabled: 1 }); });
+    edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("LOch", 0, 0)); });
+  },
+  night(dir) { timeOfDay(dir, 4); },
+  nlamp1(dir) { timeOfDay(dir, 4); edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("LOlp", 0, 0)); }); },
+  dlamp1(dir) { timeOfDay(dir, 2); edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("LOlp", 0, 0)); }); },
+  nlamp2(dir) { timeOfDay(dir, 4); edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("LOlp", -128, 0), doodad("LOlp", 128, 0)); }); },
+  nlampcliff(dir) {
+    timeOfDay(dir, 4);
+    terrain(dir, { layer: [(x) => (x >= 33 ? "3" : "2"), ""], "cliff-texture": [() => "0", ""] });
+    edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("LOlp", -64, 0), doodad("LOch", -64, -192)); });
+    edit(dir, "war3mapUnits.doo.json", (u) => { u.units.push(unit(u.units[0], "hfoo", -192, 0, 0, 1)); });
+  },
+  nbrazier(dir) { timeOfDay(dir, 4); edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("LObz", 0, 0), doodad("LOtz", 0, -512)); }); },
+  nlamps200(dir) {
+    timeOfDay(dir, 4);
+    edit(dir, "war3map.doo.json", (doo) => {
+      for (let i = 0; i < 20; i++) for (let j = 0; j < 10; j++) doo.doodads.push(doodad("LOlp", (i - 9.5) * 192, (j - 4.5) * 192));
+    });
+  },
 };
+
+/** The game's classic lamp post model with its light's values changed (`change` gets and edits them as numbers), put
+ *  into the map as war3mapImported\lamp<V>.mdx and used by a custom lamp post D001 at (0, 0). */
+function patchedLamp(dir, v, change) {
+  const r = spawnSync(cli, ["game", "cat", "War3.w3mod:Doodads/LordaeronSummer/Props/LanternPost/LanternPost0.mdx"], { env, maxBuffer: 1 << 26 });
+  if (r.status !== 0) throw new Error(`w3proj game cat: ${r.stderr}`);
+  const buf = Buffer.from(r.stdout);
+  // The light's values after its type word and the version 1600 word: attenuation start 80, end 200, colour 1, 1, 1,
+  // intensity 11 (lib/model/mdx.ts readLight).
+  const at = buf.indexOf(Buffer.from(new Float32Array([80, 200, 1, 1, 1, 11]).buffer));
+  if (at < 0) throw new Error("the lamp post's light wasn't found");
+  const vals = { start: 80, end: 200, color: [1, 1, 1], intensity: 11 };
+  change(vals);
+  Buffer.from(new Float32Array([vals.start, vals.end, ...vals.color, vals.intensity]).buffer).copy(buf, at);
+  const path = `war3mapImported\\lamp${v}.mdx`;
+  mkdirSync(join(dir, "map", "war3mapImported"), { recursive: true });
+  writeFileSync(join(dir, "map", "war3mapImported", `lamp${v}.mdx`), buf);
+  writeFileSync(join(dir, "map", "war3map.imp.json"), JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 13, path }] }, null, 2));
+  const mods = [{ field: "dfil", type: "string", value: path, level: 0, data: 0 }, { field: "dvar", type: "int", value: 1, level: 0, data: 0 }];
+  writeFileSync(join(dir, "map", "war3map.w3d.json"), JSON.stringify({ format: "w3proj.objects/1", version: 3, original: [], custom: [{ base: "LOlp", id: "D001", mods }] }, null, 2));
+  timeOfDay(dir, 4);
+  edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("D001", 0, 0)); });
+}
+const LAMP_CHANGES = {
+  e400: (l) => { l.end = 400; },
+  s0: (l) => { l.start = 0; },
+  i2: (l) => { l.intensity = 2; },
+  red: (l) => { l.color = [1, 0, 0]; },
+};
+
+function timeOfDay(dir, t) { writeFileSync(join(dir, "map", "war3mapExtra.txt"), `[MapExtraInfo]\nTimeOfDay=${t}\n\n`); }
+
+/** A lighting model whose sun shines straight down with no ambient light, its colour linear over the day (the sequence
+ *  333..60333 is 0..24 h): red hour / 24, green 0.5, blue 1 - hour / 24 (MDL colours are stored b, g, r). */
+function hourRampMdl(hermite) {
+  const keys = hermite
+    ? "\t\tHermite,\n\t\t333: { 1, 0.5, 0 },\n\t\t\tInTan { 0, 0, 0 },\n\t\t\tOutTan { 0, 0, 0 },\n\t\t60333: { 0, 0.5, 1 },\n\t\t\tInTan { 0, 0, 0 },\n\t\t\tOutTan { 0, 0, 0 },\n"
+    : "\t\tLinear,\n\t\t333: { 1, 0.5, 0 },\n\t\t60333: { 0, 0.5, 1 },\n";
+  return `Version {
+\tFormatVersion 800,
+}
+Model "HourRamp" {
+\tNumLights 1,
+\tBlendTime 150,
+}
+Sequences 1 {
+\tAnim "Stand" {
+\t\tInterval { 333, 60333 },
+\t}
+}
+GlobalSequences 1 {
+\tDuration 0,
+}
+Light "FDirectSun" {
+\tDirectional,
+\tstatic AttenuationStart 80,
+\tstatic AttenuationEnd 200,
+\tstatic Intensity 1,
+\tColor 2 {
+${keys}\t}
+\tstatic AmbIntensity 0,
+\tstatic AmbColor { 0, 0, 0 },
+\tstatic ShadowIntensity 0,
+\tRotation 2 {
+\t\tDontInterp,
+\t\tGlobalSeqId 0,
+\t\t333: { 0, 0, 0, 1 },
+\t\t17235: { 0, 0, 0, 1 },
+\t}
+}
+PivotPoints 1 {
+\t{ 0, 0, 400 },
+}
+`;
+}
 
 const scratch = mkdtempSync(join(tmpdir(), "we-picture-checks-"));
 try {
@@ -189,9 +315,12 @@ try {
     const dir = join(scratch, v);
     cpSync(base, dir, { recursive: true });
     k = 0;
-    const fog = /^fog([0-5])(m?h?d?[zs]?)$/.exec(v), time = /^time([1-4])$/.exec(v);
+    const fog = /^fog([0-5])(m?h?d?[zs]?)$/.exec(v), time = /^time([1-4])$/.exec(v), hour = /^hour(h?)([0-4])$/.exec(v);
+    const lamp = /^plamp(\w+)$/.exec(v);
     if (fog) MAKE.fog(dir, Number(fog[1]), fog[2]);
     else if (time) MAKE.time(dir, Number(time[1]));
+    else if (hour) MAKE.hour(dir, Number(hour[2]), hour[1] === "h");
+    else if (lamp) patchedLamp(dir, lamp[1], LAMP_CHANGES[lamp[1]]);
     else await MAKE[v](dir);
     if (v === "water") run("rebuild", dir, "--only=shd,wpm", "--force");
     run("pack", "--keep-objects", dir, "-o", join(outDir, `pc-${v}.w3x`), "--force-stale");

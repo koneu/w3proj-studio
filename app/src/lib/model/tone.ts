@@ -480,6 +480,20 @@ vec3 groundLight(vec3 ambient, vec3 diffuse, vec3 n, vec3 l, float lit) {
   return groundLightWith(ambient, diffuse, n, l, lit, uGroundHd, uGroundPow, uGroundFloor);
 }`;
 
+/**
+ * A map light as the classic (SD) view lights its terrain with it: the ambient light white at the light's ambient
+ * intensity, its colour left out (the sun's colour stays). Measured with we-drive (branch feat-night-ground-lights,
+ * 2026-12-05, SD game view, flat ground; make-picture-checks.mjs ambcolor, time1..4, night): a lighting model of the
+ * map's own with no sun and an ambient light of intensity 0.8 coloured 1, 0.5, 0 gave 0.80, 0.80, 0.79 of the noon
+ * ground (HD: orange, the colour taken); Lordaeron's ground at 18:00 (TimeOfDay 3, whose ambient colour is darker than
+ * noon's while its intensity and sun stay) was noon's to the pixel, and its night 0.46, 0.64, 0.84 of the noon ground,
+ * where the night's ambient colour would give 0.33, 0.55, 0.81. Unchanged without its levels (not a lighting model's).
+ */
+export function classicGroundLight(l: SceneLight): SceneLight {
+  const a = l.levels?.[0];
+  return typeof a === "number" && Number.isFinite(a) ? { ...l, ambient: [a, a, a] } : l;
+}
+
 /** Sets the ground shader's GROUND_LIGHT_FS uniforms for tone `tone` and `light`. */
 export function setGroundLight(gl: WebGL2RenderingContext, where: (name: string) => WebGLUniformLocation | null, tone: Tone | undefined, light?: SceneLight | null) {
   gl.uniform1f(where("uGroundHd"), tone === 2 ? 1 : 0);

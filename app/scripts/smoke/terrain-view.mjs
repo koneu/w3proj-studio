@@ -2653,5 +2653,51 @@ async function triggerByHand(page, hands, root, fail) {
   if (back?.isCustom !== false || !back?.ecas.length) fail("one undo didn't turn the converted trigger back into a GUI trigger");
 }
 
-export { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, hdWeather, heightsLimits,
+/** The lights of placed models light the ground (groundlights.ts, lib/model/pointlights.ts): at night in game view, SD,
+ *  a lamp post's light is collected and the ground beside it is brighter than ground far off; before it was placed the
+ *  two were alike (the control), and with the lighting off no light is collected. */
+async function groundLights(page, found) {
+  const fail = (what) => found.push(`ground lights: ${what}`);
+  const userMode = await page.evaluate(`w3.settings.get("game.graphicsMode") ?? null`);
+  // SD (the HD view draws no model's light on the ground, as the World Editor's), before the map opens.
+  await page.evaluate(`w3.settings.set("game.graphicsMode", "sd")`);
+  const k = await heightKit(page, "GroundLights");
+  try {
+    await page.evaluate(`Promise.all([w3.settings.set("terrain.gameView", true), w3.settings.set("terrain.lighting.enabled", true), w3.settings.set("terrain.lighting.hour", 0)])`);
+    const view = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`);
+    const state = async () => (await view())?.groundLights ?? null;
+    // In to about 2500 away (the picture's left edge then lies some 1000 units from the lamp, its light about 570 long),
+    // then at the lamp's place.
+    for (let i = 0; i < 60 && ((await view())?.camera.distance ?? 0) > 2500; i++) await k.run("w3.terrain.camera.zoomIn");
+    await k.look(0, 0);
+    // Beside the lamp (round the view's target, where its post stands) and far off on the same rows (the picture's left).
+    const NEAR = [0.44, 0.48, 0.56, 0.58], FAR = [0.02, 0.48, 0.12, 0.58];
+    const ratio = async () => {
+      const shot = await mapPicture(page);
+      const [n, f] = [await meanColour(page, shot, NEAR), await meanColour(page, shot, FAR)];
+      return n[0] / Math.max(1, f[0]);
+    };
+    const before = await ratio();
+    if (!(before < 1.15)) fail(`without a lamp the ground near the view's middle is ${before.toFixed(2)} times as bright as far off`);
+    // Variation 0: the SD art has only LanternPost0 and 1 (2 to 5 are HD's), and a model not found is a cube, unlit; the
+    // World Editor places and draws them alike (make-lamp-variation-input.mjs), so a random variation would flake here.
+    await k.tool("place_objects", { objects: [{ id: "LOlp", x: 0, y: 0, variation: 0 }], ignoreRoom: true });
+    let lights = null;
+    await until("the lamp post's light collected", async () => { await settled(page); lights = await state(); return lights?.placed === 1 && lights.used === 1; }, 60000)
+      .catch(async () => fail(`a lamp post at night: ${lit(lights)} lights (${lit(await page.evaluate(`[...document.querySelectorAll(".model-warn")].map((e) => e.textContent)`))})`));
+    const after = await ratio();
+    if (!(after > before * 1.3)) fail(`at night the ground beside a lamp post is ${after.toFixed(2)} times as bright as far off (${before.toFixed(2)} before it was placed)`);
+    console.log(`  ground lights: beside the lamp ${after.toFixed(2)} times as bright as far off at night (${before.toFixed(2)} before)`);
+    await page.evaluate(`Promise.all([w3.settings.set("terrain.gameView", false), w3.settings.set("terrain.lighting.enabled", false)])`);
+    await until("no lights with the lighting off", async () => { await settled(page); lights = await state(); return lights?.placed === 0; }, 30000)
+      .catch(() => fail(`with the lighting off: ${lit(lights)} lights`));
+  } finally {
+    await resetViewSettings(page).catch(() => {});
+    await page.evaluate(`w3.settings.set("game.graphicsMode", ${userMode === null ? "undefined" : lit(userMode)})`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+export { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, groundLights, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes };
