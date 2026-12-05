@@ -35,20 +35,21 @@ numbers: [tests/we-compare/foliage-counts.md](../../tests/we-compare/foliage-cou
   pixels changed by more than 30, mean 7,500, the same past 1.2 s). The changed pixels are single pixels at the tips
   (none with 4 changed neighbours): a tremble of about a pixel, 1 to 2 world units there, with no lean. Turtle Rock's
   frame pairs (122,972 pixels) were mostly its doodads' animation and drifting haze, not the grass.
-- **Amount at Low, Lgrs** (same field, on against off, pixels changed by more than 60): 700 away the editor's four views
-  5.9 to 6.5 %, Studio's 5.3 to 8.2 %; 1400 away 6.3 against 5.3 and 6.2 %. HillsbradCreek at Low, 1600 away: 4.4 %
-  against 3.1 % (open grass, -29 %) and -9 % (another view); 3000 away -71 %. The editor's tufts are about twice as many
-  (35 to 44 blobs 700 away against Studio's 21 to 25), smaller, of thin dark-edged blades; Studio's are fewer, bigger, of
-  fat light blades that keep the near amount alike but thin out with distance. FOLIAGE_PER_TILE 0.2 doubled Studio's
-  near amount (11 % at 700) and merged its blobs further: the density rule alone isn't the gap.
+- **Amount and tufts at Low** (the Lgrs field and HillsbradCreek, 700, 1600 and 3000 away; Foliage on against off
+  outside game view, where Ctrl+F does nothing): the editor's blades are thin, crisp and olive at every distance, its
+  tufts evenly spread, and its foliage darkens no ground (no shadow). Numbers: foliage.ts `FOLIAGE_MATCH`; Studio within
+  15 % of the editor's amount and 20 % of its tuft count everywhere but one count (HillsbradCreek 3000 away, 207 tufts
+  against 146). Before: tufts -43 % at 700, amount -63 % (field) and -68 % (HillsbradCreek) at 3000.
 
 ## What Studio does, and what differs
 
 - View > Foliage (Ctrl+F, `w3.terrain.toggleFoliage`), on by default and in game view; `terrain.foliage.density` low
-  (default), medium, high; HD and the 3.0 art only. A jittered grid per tile type (`FOLIAGE_JITTER` 0.6), one clump a
-  cell at High, `FOLIAGE_PER_TILE` 0.14; nearest corner's tile; cliff tiles bare; drawn without player colour (the
-  ORM textures' alpha is 1 everywhere: as a team mask it painted the grass red) and with `alphaMip` 0.35 (the blades
-  are a few texels wide: the averaged mips fell under the alpha cut and left thin strokes at the editor's distance).
+  (default), medium, high; HD and the 3.0 art only. A jittered grid per tile type (`FOLIAGE_JITTER` 0.9), one clump a
+  cell at High, `FOLIAGE_PER_TILE` 0.16, Low and Medium keeping cells by a 4x4 ordered dither (Low a checkerboard);
+  nearest corner's tile; cliff tiles bare; drawn without player colour (the ORM textures' alpha is 1 everywhere: as a
+  team mask it painted the grass red), from the full-size texture at every distance (`FOLIAGE_MIP_CAP` 0), casting no
+  shadow. The Ldrg field at High (fol-big, six views, whole pictures): 286 blobs against the editor's 298. Turtle Rock
+  High, opening view, `--frame-cost`: 11.4 to 12.3 ms a frame against 10.7 before (+10 %).
 - On the same views at High (blobs inside the patches): the grass patches and field 195 clumps against the editor's
   216, all blobs of the field's six pictures 288 against 298; a dense Lgrs patch covers 13.3 % of the pixels against
   12.6 % (the 12 grid cells 9.8 to 16.4 against 10.1 to 14.4). Blobs are smaller (median 1805 px against 2121 at

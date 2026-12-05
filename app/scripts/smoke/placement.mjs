@@ -241,8 +241,8 @@ async function foliage(page, found) {
         .catch(() => fail(`${what}: ${lit(last)}`));
       return last;
     };
-    // Lgrs: 7, 7, 7, 0.5 and 0.8, 0.14 clumps per tile per unit at High (FOLIAGE_PER_TILE), 1024 tiles.
-    const high = 22.3 * 0.14 * 32 * 32;
+    // Lgrs: 7, 7, 7, 0.5 and 0.8, 0.16 clumps per tile per unit at High (FOLIAGE_PER_TILE), 1024 tiles.
+    const high = 22.3 * 0.16 * 32 * 32;
     const low = await planted("Low's foliage", (s) => s.level === "low" && s.clumps > 0);
     if (!low) return;
     if (low.models !== 5) fail(`Lgrs's five models were drawn as ${low.models} batches`);

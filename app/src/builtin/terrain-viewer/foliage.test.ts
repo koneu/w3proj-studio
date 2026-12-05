@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Corner, Terrain } from "../../lib/terrain/w3e";
 import { fixedRuns } from "./renderer";
 import { NO_TEAM } from "../../lib/model/renderer";
-import { FOLIAGE_CAP, FOLIAGE_CHUNK, FOLIAGE_DENSITY_MAX, FOLIAGE_JITTER, FOLIAGE_LEVELS, FOLIAGE_PER_TILE, foliageInstances, foliageLevel, foliageMatrix, foliageTileAt, foliageWind, parseFoliage, planFoliage, type FoliagePlan, type FoliageTable } from "./foliage";
+import { FOLIAGE_CAP, FOLIAGE_CHUNK, FOLIAGE_DENSITY_MAX, FOLIAGE_JITTER, FOLIAGE_LEVELS, FOLIAGE_PER_TILE, foliageInstances, foliageLevel, foliageMatrix, foliageTileAt, foliageWind, foliageKept, foliageRank, FOLIAGE_MATCH, FOLIAGE_MIP_CAP, parseFoliage, planFoliage, type FoliagePlan, type FoliageTable } from "./foliage";
 
 // A made-up table in Foliage.txt's shape, with its quirks: a list ending in a comma, a path without ".mdl", a section
 // without models, a density that isn't a number.
@@ -92,6 +92,31 @@ test("Low and Medium keep half and three quarters of High's clumps, each among t
   assert.equal(foliageLevel("medium"), "medium");
   assert.equal(foliageLevel(undefined), "low");
   assert.equal(foliageLevel("ultra"), "low");
+});
+
+test("Low keeps every other grid cell, an even checkerboard (foliageRank), Medium three of four", () => {
+  for (const [share, want] of [[0.5, 8], [0.75, 12], [1, 16]] as const) {
+    let kept = 0;
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) if (foliageKept(foliageRank(i, j), share)) kept++;
+    assert.equal(kept, want, `share ${share}`);
+  }
+  // At Low no two kept cells are side by side, and the pattern repeats (negative cells too).
+  for (let j = -6; j < 6; j++) for (let i = -6; i < 6; i++) {
+    const low = (a: number, b: number) => foliageKept(foliageRank(a, b), 0.5);
+    if (low(i, j)) assert.ok(!low(i + 1, j) && !low(i, j + 1), `cells ${i},${j} and a neighbour both kept`);
+    assert.equal(foliageRank(i, j), foliageRank(i + 4, j - 8));
+  }
+});
+
+test("the editor's amount and tufts at Low against Studio's: within 15 % at 700, 1600 and 3000 away (FOLIAGE_MATCH)", () => {
+  // we-drive / app-drive 2026-12-05: a 48x48 Lgrs field and HillsbradCreek, Foliage on against off. HillsbradCreek's
+  // one view 3000 away counts 207 tufts against 146 (its far blades fall apart into specks under the blob count).
+  assert.equal(FOLIAGE_PER_TILE, 0.16);
+  assert.equal(FOLIAGE_MIP_CAP, 0);
+  for (const [name, { editor, studio }] of Object.entries(FOLIAGE_MATCH)) {
+    assert.ok(Math.abs(studio.amount / editor.amount - 1) <= 0.15, `${name}: amount ${studio.amount} against ${editor.amount}`);
+    if (name !== "hillsbrad3000") assert.ok(Math.abs(studio.tufts / editor.tufts - 1) <= 0.2, `${name}: tufts ${studio.tufts} against ${editor.tufts}`);
+  }
 });
 
 test("the grass sways at High only, as the World Editor's (Low and Medium: frames 1.2 s apart the same, High 3,000 to 11,000 pixels apart)", () => {

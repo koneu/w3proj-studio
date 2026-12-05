@@ -547,6 +547,8 @@ in vec3 vNormal; in vec2 vUV; in highp vec3 vWorldPos; in float vFlat;
 uniform sampler2D uTex; uniform vec4 uColor; uniform float uAlphaTest; uniform float uUnshaded; uniform float uAlphaMip;
 // uShadowPass 1: drawing the sun's shadow map (depth only): what the alpha test keeps casts.
 uniform float uShadowPass;
+// uMipCap (DrawOptions.mipCap): the diffuse texture read at most at this mip level; below 0: the hardware's choice.
+uniform float uMipCap;
 // uLinearPass 0: normal draw; 1: pre-curve linear HDR colour scaled by MODEL_LINEAR_SCALE; 2: keep pass (1, 0, 0, c.a).
 uniform float uLinearPass;
 // uOpaque 1: an opaque layer (filter mode None), whose texture's alpha doesn't count (layerAlpha).
@@ -591,6 +593,11 @@ vec3 edged(vec3 c, float s) {
 }
 void main() {
   vec4 c = texture(uTex, vUV);
+  if (uMipCap >= 0.0) {
+    highp vec2 texel = vUV * vec2(textureSize(uTex, 0));
+    highp vec2 d = max(abs(dFdx(texel)), abs(dFdy(texel)));
+    c = textureLod(uTex, vUV, min(max(0.0, log2(max(max(d.x, d.y), 1e-6))), uMipCap));
+  }
   // uAlphaMip (DrawOptions.alphaMip): the alpha grows with the mip level read, so thin cut-out shapes (grass blades),
   // whose alpha the smaller mips average away, stay as thick from afar as up close.
   if (uAlphaMip > 0.0) {
@@ -814,7 +821,7 @@ export interface InstanceRuns {
   runs: { team: number; first: number; count: number }[];
 }
 
-const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uLinearPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards", "uPointCount", "uPointPos", "uPointColor", "uPointFall"] as const;
+const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uMipCap", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uLinearPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards", "uPointCount", "uPointPos", "uPointColor", "uPointFall"] as const;
 
 /** Texture unit of the border shade (EdgeShade): past the sun's map (5) and the ground's shadows (6). */
 const EDGE_UNIT = 7;
@@ -1069,6 +1076,10 @@ export interface DrawOptions {
   /** How much a cut-out layer's alpha grows per mip level read (0 or none: not at all): thin shapes such as the
    *  ground foliage's grass blades, whose alpha the smaller mips average under the cut, keep their size afar. */
   alphaMip?: number;
+  /** The finest-detail cap on the diffuse texture's mip level (none: the hardware's choice): the World Editor draws the
+   *  ground foliage's blades from the full-size texture at every distance, thin and crisp, where the small mips blur
+   *  them into the ground. */
+  mipCap?: number;
   /** The wind that sways the instances (sway.ts): the time in seconds and the strength (Foliage.txt's WindStrength). */
   sway?: { time: number; strength: number };
 }
@@ -1708,6 +1719,7 @@ export class ModelGpu {
       gl.uniform1f(u.uOpaque, rule.textureAlpha ? 0 : 1);
       gl.uniform1f(u.uAlphaTest, rule.test * (opts.tint?.[3] ?? 1));
       gl.uniform1f(u.uAlphaMip, opts.alphaMip ?? 0);
+      gl.uniform1f(u.uMipCap, opts.mipCap ?? -1);
       switch (mode) {
         case 0: case 1: gl.disable(gl.BLEND); gl.depthMask(true); break;
         case 2: gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); break;

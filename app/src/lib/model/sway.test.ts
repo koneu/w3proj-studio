@@ -14,16 +14,17 @@ test("sway: the root stands, the tip moves", () => {
 
 test("sway: the tips tremble by a couple of units about where they stand, as the World Editor's (no lean)", () => {
   // we-drive 2026-12-05, a 48x48 Lgrs field at High, 1400 away: the editor's frames 1.2 to 16 s apart differ in 3,000
-  // to 11,000 pixels (mean 7,500), single pixels at the tips. Studio at SWAY_PER_STRENGTH 0.06: 5,966 to 8,857 (mean
-  // 7,673) for 1.4 to 12 s, 5,707 for 0.7 s; at 0.04 4,092 to 6,129; before (a lean of up to 65 units) 31,940 in 0.7 s.
-  assert.equal(SWAY_PER_STRENGTH, 0.06);
+  // to 11,000 pixels (mean 7,500), single pixels at the tips. Studio at SWAY_PER_STRENGTH 0.03 (blades from the
+  // full-size texture): 6,538 to 9,780 (mean 8,471) for 1.4 to 12 s, 6,264 for 0.7 s; at 0.06 12,268 to 18,902; before
+  // (a lean of up to 65 units, blurred blades) 31,940 in 0.7 s.
+  assert.equal(SWAY_PER_STRENGTH, 0.03);
   let most = 0, sum = 0, n = 0;
   for (let t = 0; t < 60; t += 0.01, n++) {
     const [dx, dy] = swayOffset(t, 50, SWAY_REACH, 100, 200);
     most = Math.max(most, Math.hypot(dx, dy));
     sum += dx;
   }
-  assert.ok(most > 2 && most <= 3, `a WindStrength-50 tip (Lgrs's first grass) travels ${most.toFixed(2)} units each way`);
+  assert.ok(most > 1 && most <= 1.5 + 1e-9, `a WindStrength-50 tip (Lgrs's first grass) travels ${most.toFixed(2)} units each way`);
   assert.ok(Math.abs(sum / n) < 0.1, `about its rest: the mean offset ${(sum / n).toFixed(3)}`);
 });
 

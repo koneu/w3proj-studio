@@ -1780,10 +1780,9 @@ export class TerrainRenderer {
       const sunPlanes = frustumPlanes(sunFit.viewProj);
       for (const b of this.batches) {
         if (b.fixed) {
-          // The ground's foliage casts too, culled by chunk as it is drawn.
-          if (!this.batchShown(b) || b.tint) continue;
-          const own = this.gatherFixed(b, b.fixed, sunPlanes);
-          if (own.runs.length) casting.push([b, own]);
+          // The ground's foliage casts nothing: the World Editor's darkens no ground (we-drive 2026-12-05, a Lgrs field at
+          // Low, Foliage on against off: 0.4 % of the pixels changed by 10 to 60, Studio's casting 11 %, darker by 27 in
+          // green, which merged its tufts into a carpet).
           continue;
         }
         if (!this.casts(b)) continue;
@@ -1983,7 +1982,7 @@ export class TerrainRenderer {
       // What is part of the ground (cliffs, special doodads) is lit and shadowed as the ground, a cliff's foot too.
       b.gpu.drawInstances(viewProj, list, {
         pass, linearPass, heightMap: b.followGround ? this.heightMap : undefined, light, fog, tint: b.tint,
-        paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade, alphaMip: b.alphaMip,
+        paint: flat ? campPaint(b.paint) : b.paint, tone: this.tone, sun, edge: shade, alphaMip: b.alphaMip, mipCap: b.mipCap,
         sway: this.swayOf(b), groundShadow: b.followGround && textured ? under : null,
         cliffFoot: b.group === "cliffs" ? CLIFF_FOOT[this.tone === 2 ? "hd" : "classic"] : 0, points,
       });
@@ -2331,7 +2330,7 @@ export class TerrainRenderer {
     gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.5, 3);
-    for (const [b, list] of casting) b.gpu.drawInstances(fit.viewProj, list, { shadowPass: true, heightMap: b.followGround ? this.heightMap : undefined, alphaMip: b.alphaMip, sway: this.swayOf(b) });
+    for (const [b, list] of casting) b.gpu.drawInstances(fit.viewProj, list, { shadowPass: true, heightMap: b.followGround ? this.heightMap : undefined, alphaMip: b.alphaMip, mipCap: b.mipCap, sway: this.swayOf(b) });
     gl.disable(gl.POLYGON_OFFSET_FILL);
     return this.sunMap.end(fit.lookup, fit.texel);
   }
@@ -2391,7 +2390,7 @@ export class TerrainRenderer {
     }
     for (const [b, list] of gathered) {
       if (b.tint) continue;
-      b.gpu.drawInstances(viewProj, list, { shadowPass: true, heightMap: b.followGround ? this.heightMap : undefined, alphaMip: b.alphaMip, sway: this.swayOf(b) });
+      b.gpu.drawInstances(viewProj, list, { shadowPass: true, heightMap: b.followGround ? this.heightMap : undefined, alphaMip: b.alphaMip, mipCap: b.mipCap, sway: this.swayOf(b) });
     }
     const tex = this.softDepth.end();
     gl.viewport(0, 0, w, h);
@@ -2430,7 +2429,7 @@ export class TerrainRenderer {
         const list = this.gatherInstances(b, null, this.wetInstanceBuffers, { from });
         const light = (lightSlotOf(b.group) === "unit" ? lit.unit : lit.terrain) ?? undefined;
         // The opaque layers only (cut-out leaves among them): the blended ones' glow is lost in the faint mirror.
-        b.gpu.drawInstances(mirrored, list, { pass: "opaque", light, tone: this.tone, sun: lit.sun, paint: b.paint, alphaMip: b.alphaMip, sway: this.swayOf(b) });
+        b.gpu.drawInstances(mirrored, list, { pass: "opaque", light, tone: this.tone, sun: lit.sun, paint: b.paint, alphaMip: b.alphaMip, mipCap: b.mipCap, sway: this.swayOf(b) });
         models += from.length;
       }
     }

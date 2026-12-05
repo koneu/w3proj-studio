@@ -13,8 +13,11 @@
 /** The wind's direction in the ground plane (radians). */
 export const SWAY_DIRECTION = 0.6;
 /** Sideways travel of a tip per unit of strength, at SWAY_REACH high (world units, each way about its rest). Fitted to
- *  the editor's frame pairs (see the top): at WindStrength 50 (Lgrs's first grass) a tip travels about 2 units. */
-export const SWAY_PER_STRENGTH = 0.06;
+ *  the editor's frame pairs (see the top): at WindStrength 50 (Lgrs's first grass) a tip travels about 1.5 units. With
+ *  the blades drawn from the full-size texture (foliage.ts FOLIAGE_MIP_CAP) and the clumps of FOLIAGE_PER_TILE 0.16,
+ *  Studio's held frames change 6,538 to 9,780 pixels for 1.4 to 12 s (mean 8,471), 6,264 for 0.7 s; 0.06 gave 12,268
+ *  to 18,902. */
+export const SWAY_PER_STRENGTH = 0.03;
 /** The height (world units) at which a blade bends its full share; lower parts bend by the square of their share. */
 export const SWAY_REACH = 48;
 /** Radians per second of the main wave and the second one riding it. */
