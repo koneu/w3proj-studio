@@ -22,6 +22,14 @@ pub const FILES: [&str; 5] = ["war3map.wpm", "war3map.shd", "war3mapMap.blp", "w
 /// What a pack of a split project needs, one entry per file (any of its names).
 pub(super) const REQUIRED: [&[&str]; 4] = [&["war3map.wpm"], &["war3map.shd"], &["war3mapMap.blp"], &["war3map.mmp", "war3map.mmp.json"]];
 
+/// The minimap a pack writes when the real one can't be made (`fill_blank_minimap`): the app's minimap encoding (BLP1
+/// JPEG, 256 × 256, quality 40) of an all-black picture, checked against the app's encoder by
+/// app/src/builtin/terrain-viewer/blankminimap.test.ts.
+pub const BLANK_MINIMAP: &[u8] = include_bytes!("blank-minimap.blp");
+
+/// The minimap icons (war3map.mmp) written beside `BLANK_MINIMAP`: version 0, no icons.
+pub const BLANK_MINIMAP_ICONS: [u8; 8] = [0; 8];
+
 /// The `.gitignore` line the local files need (`build/`: pack output, the derived files' store and record, the script
 /// stamp, the choice of open subterrains, backups). Without a leading `/`, it covers a campaign's chapter maps
 /// (`maps/<chapter>/build/`), which are projects of their own with no `.gitignore`.

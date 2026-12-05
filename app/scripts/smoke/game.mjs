@@ -455,8 +455,13 @@ async function worldEditorSync(page, found) {
       fail("Open in World Editor packed the edit build without Snap and Fix Doodads on Load (war3map.doo.json as the fixture has it)");
     }
     // A save there: the map rewritten as the editor writes it (the project as the edit build has it, which the editor
-    // opened), with a file the project hadn't.
-    cpSync(proj, changed, { recursive: true, filter: (p) => resolve(p) !== resolve(join(proj, "build")) });
+    // opened), with a file the project hadn't. Of build/ only the derived files and their record: a split project
+    // without them is never packed (the game crashes on such a map).
+    const copied = (p) => {
+      const [top, next] = relative(proj, p).split(/[\\/]/);
+      return top !== "build" || next === undefined || next === "derived" || next === "derived-from.json";
+    };
+    cpSync(proj, changed, { recursive: true, filter: copied });
     mkdirSync(join(changed, "map", "war3mapImported"), { recursive: true });
     writeFileSync(join(changed, "map", "war3mapImported", "we-saved.txt"), "saved in the World Editor\n");
     const packed = await page.evaluate(`w3.backend.invoke("project_pack", { root: ${lit(changed)}, output: ${lit(saved)} }).then(() => null, (e) => String(e))`);
