@@ -1,0 +1,127 @@
+[
+  {
+    "name": "doo-v8-snap-open",
+    "description": "The control for doo-v8-snap-resize (test.md 'A Map Size on a version-8 doo with the open-rules active moved a doodad from 256,256 to 288,288'; branch we-saved-checks, 2026-12-05): doo-v8-snap.w3x (make-we-saved-checks.mjs: flat.w3x, war3map.doo version 8 with skin ids, one LTbr at 256,256, scale 1, angle 0) opened and saved with no Map Size; Studio's terrain-view save after an empty edit. Whether the open alone (Snap and Fix Doodads on Load) moves and scales the doodad. Measured 2026-12-05 (slot 1, SD): the open alone moves it to 288,288 and scale 1.1, version 13 with trailer [7, 0, 0] (Snap and Fix Doodads on Load, doodadgrid.ts), Studio's the same: MATCH",
+    "input": {
+      "map": "${REPO}/target/we-saved-checks/doo-v8-snap.w3x",
+      "make": "make-we-saved-checks.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": []
+    },
+    "studio": {
+      "steps": [
+        {
+          "terrain": true
+        },
+        {
+          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.doodads?.length; i++) await new Promise((r) => setTimeout(r, 500)); await new Promise((r) => setTimeout(r, 1500)); window.__driveEd.pushEdit({ undo() {}, redo() {}, terrain: false, objects: true });"
+        },
+        {
+          "sleep": 2000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.doo",
+        "as": "parsed",
+        "tolerance": 0.01
+      }
+    ]
+  },
+  {
+    "name": "doo-v8-snap-resize",
+    "description": "doo-v8-snap.w3x, Scenario > Map Size, the left grown by 4 tiles (one click on its outward arrow), OK, saved; Studio's resize_map left 4 (Map Size writes war3map.doo as version 13, app-smoke resizeDooV13). Where the LTbr stands afterwards and its scale. Measured 2026-12-05: 288,288 and scale 1.1 in both, the terrain grown alike (MATCH): the move is the open's rule, which the editor's Map Size applies too",
+    "input": {
+      "map": "${REPO}/target/we-saved-checks/doo-v8-snap.w3x",
+      "make": "make-we-saved-checks.mjs"
+    },
+    "we": {
+      "mode": "sd",
+      "saveAccept": [
+        "Warning"
+      ],
+      "steps": [
+        [
+          "--click",
+          "165,41"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--click",
+          "210,112"
+        ],
+        [
+          "--sleep",
+          "1500"
+        ],
+        [
+          "--click",
+          "444,536"
+        ],
+        [
+          "--sleep",
+          "300"
+        ],
+        [
+          "--click",
+          "463,333"
+        ],
+        [
+          "--sleep",
+          "500"
+        ],
+        [
+          "--click",
+          "819,831"
+        ],
+        [
+          "--sleep",
+          "1500"
+        ]
+      ]
+    },
+    "studio": {
+      "settings": {
+        "mcp.writeTools": true,
+        "mcp.confirmResize": false
+      },
+      "steps": [
+        {
+          "terrain": true
+        },
+        {
+          "eval": "const s = await w3.services.get('w3.terrain'); for (let i = 0; i < 60 && !s.placedObjects()?.doodads?.length; i++) await new Promise((r) => setTimeout(r, 500)); await new Promise((r) => setTimeout(r, 1500));"
+        },
+        {
+          "mcp": "resize_map",
+          "args": {
+            "left": 4
+          }
+        },
+        {
+          "sleep": 2000
+        }
+      ]
+    },
+    "compare": [
+      {
+        "file": "war3map.doo",
+        "as": "parsed",
+        "tolerance": 0.01
+      },
+      {
+        "file": "war3map.w3e",
+        "as": "w3e"
+      }
+    ]
+  }
+]
