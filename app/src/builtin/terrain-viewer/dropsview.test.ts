@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  bulkDrops, campLevel, dropChance, campLevelText, creepLevel, dropsAnything, dropsText, dropsVariants, groupDroppers, itemLabel, itemTablesDiffer, setHeading, setShares, tableUse, type DropperRow,
+  bulkDrops, campLevel, dropChance, campLevelText, creepLevel, dropsAnything, dropsText, dropsVariants, groupDroppers, itemLabel, itemTablesDiffer, setHeading, setItemChance, setShares, tableUse, type DropperRow,
 } from "./dropsview";
 import type { Placed } from "./objects";
 import { changeEach, dropsOf, type TypeFacts } from "./unitprops";
@@ -209,4 +209,15 @@ test("the drops editor pulls a chance into 1..100 as the World Editor does, and 
   for (const [typed, want] of [["0", 1], ["1", 1], ["33", 33], ["100", 100], ["101", 100], ["99999999", 100], ["-5", 1]] as const) assert.deepEqual(dropChance(typed), { value: want }, typed);
   for (const bad of [" 33 ", "+5", "0x10", "1e1", "5.", "33.5", "", " ", "abc", "NaN"]) assert.ok("refused" in dropChance(bad), `"${bad}" must be refused`);
   assert.match((dropChance("abc") as { refused: string }).refused, /from 1 to 100/);
+});
+
+test("a dropped item's chance past the set's 100 scales the other items down, as the World Editor's Edit Item does", () => {
+  const set = [{ id: "phea", chance: 60 }, { id: "pman", chance: 40 }];
+  // Measured (tests/we-compare/drop-chance.json): the second set to 70 saved 30 and 70.
+  assert.deepEqual(setItemChance(set, 1, 70), [{ id: "phea", chance: 30 }, { id: "pman", chance: 70 }]);
+  assert.deepEqual(set, [{ id: "phea", chance: 60 }, { id: "pman", chance: 40 }], "the input stays");
+  // A lower chance leaves the others: the set then drops nothing for the rest.
+  assert.deepEqual(setItemChance(set, 1, 20).map((it) => it.chance), [60, 20]);
+  // The item tables' rounding (lib/chances.ts): 10, 20, 30, 40 with the first set to 25.
+  assert.deepEqual(setItemChance([10, 20, 30, 40].map((chance) => ({ id: "ratc", chance })), 0, 25).map((it) => it.chance), [25, 17, 25, 33]);
 });
