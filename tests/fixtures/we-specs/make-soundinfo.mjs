@@ -3,6 +3,12 @@
 // (its file the game's Blizzard loop). Whether the editor's sound label lists (an ability's Effect Sound in the Object
 // Editor) show W3ProjZap, the game's labels or both says whether it reads the map's table.
 //
+// Not answered yet (we-drive, 2026-12-05): F6 opens on Abilities > Aerial Shackles; a double click on "Sound - Effect
+// Sound" (367,677) opens "Edit Ability Value - Sound Set": a category list (Units, focused), a filter box (Tab) and the
+// label list (Shift+Tab from the box). Its drop-down lists don't show in screen pictures; "a" left the category at
+// Units; with "W3ProjZap" in the filter the label list held only NONE under Units (Down changed nothing), so the
+// label's own category has to be chosen first (its name and place in the list are unknown).
+//
 //   node tests/fixtures/we-specs/make-soundinfo.mjs <w3proj cli> <game folder> [--out DIR] [--allow-stale]
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
