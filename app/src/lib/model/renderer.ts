@@ -513,7 +513,7 @@ void main() {
     world = vec4(p, 1.0);
     vNormal = n;
   }
-  if (uSway.y > 0.0) world.xy += swayOffset(uSway.x, uSway.y, world.z - placed[3].z, placed[3].xy);
+  if (uSway.y > 0.0) world.xy += swayOffset(uSway.x, uSway.y, world.z - placed[3].z, placed[3].xy, world.xy);
   vFlat = 0.0;
   if (uUseHeight > 0.5) {
     vec4 g = groundAt(world.xy);
