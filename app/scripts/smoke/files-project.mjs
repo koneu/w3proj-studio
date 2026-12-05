@@ -107,7 +107,7 @@ async function filesProject(page, found) {
 
     // 1. The question, then Cancel: nothing written, the project open before stays.
     const before = await page.evaluate(`w3.workspace.project()?.root ?? null`);
-    await page.evaluate(`window.__filesOpen = w3.commands.execute("w3.project.open", ${lit(other)}).then(() => "done", (e) => String(e))`);
+    await page.evaluate(`void (window.__filesOpen = w3.commands.execute("w3.project.open", ${lit(other)}).then(() => "done", (e) => String(e)))`);
     await until("the question", async () => (await toast()).some((t) => t.text.includes("has no w3proj.toml")), 15000).catch(() => fail("a folder without w3proj.toml asked nothing"));
     const asked = (await toast()).find((t) => t.text.includes("has no w3proj.toml"));
     if (asked) {
@@ -122,7 +122,7 @@ async function filesProject(page, found) {
     if ((await toast()).some((t) => t.text.includes("has no w3proj.toml"))) fail("the question stayed on screen after Cancel");
 
     // 2. Create and Open.
-    await page.evaluate(`window.__filesOpen = w3.commands.execute("w3.project.open", ${lit(dir)}).then(() => "done", (e) => String(e))`);
+    await page.evaluate(`void (window.__filesOpen = w3.commands.execute("w3.project.open", ${lit(dir)}).then(() => "done", (e) => String(e)))`);
     await until("the question", async () => (await toast()).some((t) => t.text.includes("has no w3proj.toml")), 15000).catch(() => fail("the question didn't come for the second folder"));
     if (existsSync(manifest)) fail("a w3proj.toml was written before the user answered");
     await press("Create and Open");
@@ -142,7 +142,7 @@ async function filesProject(page, found) {
     for (const name of ["Models", "Textures", "notes.txt"]) if (!shown.includes(name)) fail(`the Explorer doesn't show ${name}`);
 
     // 4. The model viewer opens the model; a text file opens in the text editor.
-    await page.evaluate(`void w3.editors.open("Models/tiny.mdl")`);
+    await page.evaluate(`void w3.editors.open("Models/tiny.mdl", "w3.modelViewer")`);
     await until("the model viewer", () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.path === "Models/tiny.mdl" && t.providerId === "w3.modelViewer")`), 20000)
       .catch(async () => fail(`the model didn't open in the model viewer: ${lit(await page.evaluate(`w3Workbench.editors.tabs.map((t) => [t.path, t.providerId])`))}`));
     await page.evaluate(`void w3.editors.open("notes.txt")`);
@@ -179,7 +179,7 @@ async function filesProject(page, found) {
 
     // 6. The same folder opened again asks nothing.
     await page.evaluate(`w3.editors.closeAll()`);
-    await page.evaluate(`window.__filesOpen = w3.commands.execute("w3.project.open", ${lit(dir)}).then(() => "done", (e) => String(e))`);
+    await page.evaluate(`void (window.__filesOpen = w3.commands.execute("w3.project.open", ${lit(dir)}).then(() => "done", (e) => String(e)))`);
     const again = await until("the second open to end", () => page.evaluate(`window.__filesOpen`), 20000);
     if (again !== "done") fail(`opening the folder again failed: ${again}`);
     if ((await toast()).some((t) => t.text.includes("has no w3proj.toml"))) fail("opening a files project again asked the question");

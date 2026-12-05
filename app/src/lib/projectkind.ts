@@ -1,5 +1,5 @@
 // What kind of project is open: a map or campaign (the default), or a folder opened only for its files
-// (w3proj.toml `[project] kind = "files"`, crates/w3proj/src/project/manifest.rs). Everything that needs a map asks here.
+// (w3proj.toml `[project] kind = "files"`, written by the Rust side). Everything that needs a map asks here.
 
 /** The part of the project's facts these read (ProjectInfo, or a manifest alone). */
 interface HasManifest { manifest?: { project?: { kind?: unknown } } | null }

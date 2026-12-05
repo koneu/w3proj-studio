@@ -200,7 +200,10 @@ export class Workbench {
     this.editors.activate = fire;
     this.views.run = (c) => this.run(c);
     // A files project has no map: the commands and side-bar views that need one are held back (api.ts `when: "map"`).
-    this.commands.refuse = (info) => (info.when === "map" && isFilesProject(this.workspace.project()) ? this.blockedNow("map") : undefined);
+    this.commands.refuse = (info) => {
+      const p = this.workspace.project();
+      return info.when === "map" && p && isFilesProject(p) ? noMapSentence(p.root, `work on (${info.title})`) : undefined;
+    };
     this.editors.notOffered = (c) => c.when === "map" && isFilesProject(this.workspace.project());
     this.views.hidden = (c) => c.when === "map" && isFilesProject(this.workspace.project());
     this.workspace.onDidChange.on(() => this.views.refreshContainers());
