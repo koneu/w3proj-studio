@@ -42,7 +42,7 @@ in vec2 vUV; in vec3 vNormal; in float vShade; in highp vec3 vWorld;
 uniform sampler2D uTex;
 uniform vec3 uLightDir; uniform vec3 uDiffuse; uniform vec3 uAmbient;
 // The ground's shadow map (one texel per 32 × 32 cell over uShadowRect: x, y, width, height): red the baked
-// shadows, green the objects' shadow images, which lie half a cell to the north-east (uStampShift, in texels), blue those of them
+// shadows, green the objects' shadow images (uStampShift, in texels: none since 2026-12-05, SHADOW_LOOK), blue those of them
 // that lie on water too (the water shader reads red and blue).
 // uShadowDark: how much of the picture a cell in full shadow of each takes away (0 without shadows).
 uniform sampler2D uShadow; uniform highp vec4 uShadowRect; uniform vec2 uStampShift; uniform vec2 uShadowDark;
@@ -111,8 +111,7 @@ uniform float uShapePass;
 void main() {
   vec3 light = objectLight(uAmbient, uDiffuse, vNormal, uLightDir, 1.0);
   if (uShapePass > 1.5) {
-    float f0 = fogged(vec3(0.0)).r;
-    outColor = vec4(vec3(clamp(1.0 - (fogged(vec3(1.0)).r - f0), 0.0, 1.0)), vColor.a);
+    outColor = vec4(vec3(clamp(1.0 - fogFactor(), 0.0, 1.0)), vColor.a);
   } else if (uShapePass > 0.5) {
     outColor = vec4(clamp(max(light, vec3(0.0)) / ${SHAPE_LIGHT_SCALE.toFixed(1)}, 0.0, 1.0), vColor.a);
   } else {

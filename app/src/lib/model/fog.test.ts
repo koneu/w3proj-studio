@@ -25,10 +25,10 @@ test("the far fog is the colour the World Editor draws for the w3i's bytes (we-d
   assert.deepEqual(drawn([220, 200, 190]), [190, 200, 220]);
 });
 
-test("linear fog runs from start to end", () => {
+test("linear fog runs from start to end, squared", () => {
   assert.equal(fogAmount(fog, 1000), 0);
   assert.equal(fogAmount(fog, 3000), 0);
-  assert.equal(fogAmount(fog, 4000), 0.5);
+  assert.equal(fogAmount(fog, 4000), 0.25);
   assert.equal(fogAmount(fog, 5000), 1);
   assert.equal(fogAmount(fog, 9000), 1);
 });
@@ -50,12 +50,12 @@ test("exponential fog grows with distance and density, and stays in range", () =
 
 const close = (actual: number, expected: number, what?: string) => assert.ok(Math.abs(actual - expected) < 1e-9, `${what ?? ""} ${actual} is not ${expected}`);
 
-test("the exponential styles are Direct3D's, the density per world unit as the map stores it", () => {
-  // exp: 1/e^(d·density) is left of the colour; exp2: 1/e^((d·density)²).
-  close(fogAmount({ ...fog, style: 1, density: 0.001 }, 1000), 1 - Math.exp(-1));
-  close(fogAmount({ ...fog, style: 1, density: 0.002 }, 1000), 1 - Math.exp(-2));
-  close(fogAmount({ ...fog, style: 2, density: 0.001 }, 1000), 1 - Math.exp(-1));
-  close(fogAmount({ ...fog, style: 2, density: 0.001 }, 2000), 1 - Math.exp(-4));
+test("the exponential styles are Direct3D's squared, the density per world unit as the map stores it", () => {
+  // exp: 1/e^(d·density) is left of the colour; exp2: 1/e^((d·density)²); the amount squared.
+  close(fogAmount({ ...fog, style: 1, density: 0.001 }, 1000), (1 - Math.exp(-1)) ** 2);
+  close(fogAmount({ ...fog, style: 1, density: 0.002 }, 1000), (1 - Math.exp(-2)) ** 2);
+  close(fogAmount({ ...fog, style: 2, density: 0.001 }, 1000), (1 - Math.exp(-1)) ** 2);
+  close(fogAmount({ ...fog, style: 2, density: 0.001 }, 2000), (1 - Math.exp(-4)) ** 2);
   close(fogAmount({ ...fog, style: 1, density: 0.0003 }, 0), 0, "nothing at the eye");
 });
 
@@ -70,8 +70,8 @@ test("density 0.5 is fog all over from the game's camera, as the game shows (02e
 
 test("a near linear fog (02c, 500 to 2200) covers the far rows from the game's camera", () => {
   const map = fogOf({ flags: 0x2000, fog: { ...fog, style: 0, start: 500, end: 2200 } })!;
-  // What the camera looks at is 1650 from the eye: two thirds fog. Rows further north are deeper still.
-  close(fogAmount(map, 1650), 1150 / 1700);
+  // What the camera looks at is 1650 from the eye: two thirds of the way, (2/3)² fog. Rows further north are deeper still.
+  close(fogAmount(map, 1650), (1150 / 1700) ** 2);
   assert.equal(fogAmount(map, 2200), 1);
 });
 
@@ -104,10 +104,10 @@ test("the 3.0 terrain fog block brings its Max Opacity and Draw Fog Over Sky; a 
   assert.equal(fogOf({ flags: 0, fog, terrainFog: block }), null);
 });
 
-test("Max Opacity is the most fog there is, at any depth and style", () => {
-  assert.equal(fogAmount({ ...fog, maxOpacity: 0.5 }, 9000), 0.5);
-  assert.equal(fogAmount({ ...fog, maxOpacity: 0.5 }, 4000), 0.25);
-  assert.equal(fogAmount({ ...fog, style: 1, maxOpacity: 0.5 }, 1e9), 0.5);
+test("Max Opacity scales the fog before the square, at any depth and style", () => {
+  assert.equal(fogAmount({ ...fog, maxOpacity: 0.5 }, 9000), 0.25);
+  assert.equal(fogAmount({ ...fog, maxOpacity: 0.5 }, 4000), 0.0625);
+  assert.equal(fogAmount({ ...fog, style: 1, maxOpacity: 0.5 }, 1e9), 0.25);
   assert.equal(fogAmount({ ...fog, maxOpacity: undefined }, 9000), 1);
 });
 
@@ -128,13 +128,13 @@ test("particles and weather are fogged like models: the map's fog, in the colour
 test("fog styles 3 to 5 are not exponential 2: height by height, new exponentials from the start", () => {
   const height = { style: 3, start: 0, end: 1000, density: 0.5, heightStart: 100, heightEnd: 0 };
   assert.equal(fogAmount(height, 1000, 200), 0, "above the height start: none");
-  assert.equal(fogAmount(height, 1000, 50), 0.5);
+  assert.equal(fogAmount(height, 1000, 50), 0.25);
   assert.equal(fogAmount(height, 1000, -10), 1);
-  assert.equal(fogAmount(height, 500, -10), 0.5, "and by distance");
+  assert.equal(fogAmount(height, 500, -10), 0.25, "and by distance");
   const e1 = { style: 4, start: 100, end: 5000, density: 0.001 };
   assert.equal(fogAmount(e1, 100), 0);
-  assert.ok(Math.abs(fogAmount(e1, 1100) - (1 - Math.exp(-1))) < 1e-9);
-  assert.ok(Math.abs(fogAmount({ ...e1, style: 5 }, 600) - (1 - Math.exp(-0.25))) < 1e-9);
+  assert.ok(Math.abs(fogAmount(e1, 1100) - (1 - Math.exp(-1)) ** 2) < 1e-9);
+  assert.ok(Math.abs(fogAmount({ ...e1, style: 5 }, 600) - (1 - Math.exp(-0.25)) ** 2) < 1e-9);
   assert.equal(fogAmount({ ...e1, style: 5 }, 5000), 1);
   assert.notEqual(fogAmount(e1, 1100), fogAmount({ ...e1, style: 2 }, 1100));
 });
@@ -146,12 +146,26 @@ test("the terrain view draws the fog as the World Editor's view does: no New Exp
   const map = (style: number) => fogOf({ flags: 0x2000, fog: { ...fog, style, start: 500, end: 3000, density: 0.0005 }, terrainFog: block })!;
   for (const style of [4, 5]) for (const classic of [true, false]) assert.equal(viewFog(map(style), classic), null, `style ${style}, ${classic ? "SD" : "HD"}`);
   const linear = viewFog(map(0), true)!;
-  close(fogAmount(linear, 1650), 1150 / 2500, "Classic: no cap");
+  close(fogAmount(linear, 1650), (1150 / 2500) ** 2, "Classic: no cap");
   const height = viewFog(map(3), true)!;
   assert.equal(height.style, 0, "Classic: Height is Linear");
   close(fogAmount(height, 1650, 0), fogAmount(linear, 1650), "whatever the height range");
   close(fogAmount(viewFog(map(1), true)!, 1650), fogAmount({ ...map(1), maxOpacity: 1 }, 1650), "Exponential: no cap either");
-  // Reforged keeps the map's fog as it is; no fog stays none.
-  assert.deepEqual(viewFog(map(3), false), map(3));
+  // Reforged keeps the map's fog as it is, mixed in linear light; no fog stays none.
+  assert.deepEqual(viewFog(map(3), false), { ...map(3), linear: true });
   assert.equal(viewFog(null, true), null);
+});
+
+test("the fog amounts are the World Editor's (we-drive 2026-12-05): Direct3D's fog squared", () => {
+  // Bands of the editor's pictures (SD, sRGB), the depth from Studio's own Linear picture of the same view.
+  const lin = { style: 0, start: 500, end: 3000, density: 0.0005 };
+  for (const [depth, measured] of [[935, 0.030], [1208, 0.080], [1739, 0.246], [2446, 0.607], [2997, 0.998]]) {
+    assert.ok(Math.abs(fogAmount(lin, depth) - measured) < 0.01, `Linear at ${depth}: ${fogAmount(lin, depth)} against ${measured}`);
+  }
+  assert.ok(Math.abs(fogAmount({ ...lin, start: 0 }, 1552) - 0.268) < 0.01, "start 0");
+  assert.ok(Math.abs(fogAmount({ ...lin, start: 1000 }, 1552) - 0.076) < 0.01, "start 1000");
+  assert.ok(Math.abs(fogAmount({ ...lin, style: 1 }, 1552) - 0.291) < 0.01, "Exponential");
+  assert.ok(Math.abs(fogAmount({ ...lin, style: 2 }, 1552) - 0.205) < 0.01, "Exponential 2");
+  // HD, in linear light: Max Opacity 0.5 kept 0.243 of the fog.
+  assert.ok(Math.abs(fogAmount({ ...lin, maxOpacity: 0.5 }, 1739) / fogAmount(lin, 1739) - 0.243) < 0.01);
 });
