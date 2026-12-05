@@ -185,6 +185,12 @@ jobs:
       # (scripts/setup-runner.sh --game --corpus). Node 26 and Rust come from nvm and rustup of the runner's user.
       # A runner of another Unix user also sets W3_GATE_SKIP_PREFIX=1 there: the Proton checks are left out, loudly.
       - name: Corpus tier (what the hosted jobs skip)
+        # The app smoke test commits in scratch projects: the runner's user has no git identity of its own.
+        env:
+          GIT_AUTHOR_NAME: w3proj gate
+          GIT_AUTHOR_EMAIL: gate@invalid
+          GIT_COMMITTER_NAME: w3proj gate
+          GIT_COMMITTER_EMAIL: gate@invalid
         run: |
           . "$HOME/.nvm/nvm.sh"
           nvm use 26

@@ -22,9 +22,12 @@ function tools() {
   if (!g) return { why: "no release CLI (target/release/w3proj)" };
   // [Refactored] Verify the game install folder is actually readable (e.g. when running inside a sandbox without external paths).
   if (!g.install[1] || !existsSync(join(g.install[1], ".build.info"))) return { why: "no game install (.build.info not readable)" };
+  // The corpus as the gate finds it (tests/gate.mjs): W3PROJ_CORPUS, else smoketest_maps of the main checkout. A CI
+  // runner's checkout has no smoketest_maps of its own.
   const main = mainCheckout()?.main;
-  const empty = main && join(main, "smoketest_maps", "empty_map_on_newest_world_editor.w3m");
-  if (!empty || !existsSync(empty)) return { why: "no smoketest_maps/empty_map_on_newest_world_editor.w3m in the main checkout" };
+  const corpus = process.env.W3PROJ_CORPUS || (main && join(main, "smoketest_maps"));
+  const empty = corpus && join(corpus, "empty_map_on_newest_world_editor.w3m");
+  if (!empty || !existsSync(empty)) return { why: "no empty_map_on_newest_world_editor.w3m in the corpus (W3PROJ_CORPUS, else smoketest_maps of the main checkout)" };
   return { cli: g.bin, empty, game: g.install[1] };
 }
 

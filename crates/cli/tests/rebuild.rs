@@ -621,6 +621,9 @@ fn vjass_project(dir: &Path) -> PathBuf {
 /// unit test lists the same names). Control: the game's folder missing makes the part fail and says so, the script stays.
 #[test]
 fn rebuild_compiles_a_vjass_map_with_jasshelper() {
+    if no_writable_prefix() {
+        return;
+    }
     let Some(game) = game() else {
         common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
         return;
@@ -654,6 +657,9 @@ fn rebuild_compiles_a_vjass_map_with_jasshelper() {
 /// --replace-script of a vJASS map: the script that isn't Studio's is kept aside byte for byte, then compiled.
 #[test]
 fn rebuild_replace_script_of_a_vjass_map_compiles_it_and_backs_up_the_old_one() {
+    if no_writable_prefix() {
+        return;
+    }
     let Some(game) = game() else {
         common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
         return;
@@ -919,3 +925,13 @@ fn a_split_project_packs_pathing_and_shadows_without_the_game_from_its_record() 
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// W3_GATE_SKIP_PREFIX=1 (a CI runner of another Unix user, docs/ci-self-hosted.md): JassHelper runs through Proton in
+/// the game's prefix, which that user can't write in. The tests that start it say so and are left out, as the app smoke
+/// test's vjassCheck and scriptGenerated are (tests/gate.mjs).
+fn no_writable_prefix() -> bool {
+    let skip = std::env::var("W3_GATE_SKIP_PREFIX").is_ok_and(|v| v == "1");
+    if skip {
+        eprintln!("skipped: W3_GATE_SKIP_PREFIX=1 (JassHelper needs a writable Proton prefix)");
+    }
+    skip
+}
