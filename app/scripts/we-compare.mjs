@@ -305,7 +305,8 @@ export async function runStudio(specs, opts, game, { start = startApp, build = b
   build(id, work);
   let page, stop;
   const begin = async () => {
-    ({ page, stop } = await start({ id, work, game }));
+    // The whole work folder is let in (scope.rs, test builds): the specs' input copies and projects lie beside studio-app.
+    ({ page, stop } = await start({ id, work, game, env: { W3PROJ_SCOPE_EXTRA: opts.work } }));
     await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
     await page.evaluate(`(async () => { const h = w3Workbench.host; await Promise.all(h.extensions.filter((e) => !e.disabled).map((e) => h.activate(e))); })()`);
   };
@@ -336,7 +337,8 @@ export async function runStudio(specs, opts, game, { start = startApp, build = b
         if (spec.input.map) {
           const project = join(dir, "project");
           cpSync(spec.input.map, join(dir, "input.w3x"));
-          await page.evaluate(`w3.backend.invoke("project_unpack", { map: ${JSON.stringify(spec.input.map)}, dir: ${JSON.stringify(project)}, allowIncomplete: false, install: ${JSON.stringify(game)} })`, { timeout: 300000 });
+          // The copy in the work folder (let in by W3PROJ_SCOPE_EXTRA): the app reads no file outside its scope (scope.rs).
+          await page.evaluate(`w3.backend.invoke("project_unpack", { map: ${JSON.stringify(join(dir, "input.w3x"))}, dir: ${JSON.stringify(project)}, allowIncomplete: false, install: ${JSON.stringify(game)} })`, { timeout: 300000 });
           await page.evaluate(`w3.workspace.open(${JSON.stringify(project)})`);
           await until("the project", () => page.evaluate(`w3.workspace.project()?.root === ${JSON.stringify(project)}`));
         } else {
