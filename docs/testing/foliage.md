@@ -29,7 +29,18 @@ numbers: [tests/we-compare/foliage-counts.md](../../tests/we-compare/foliage-cou
   bones; the ground round a cliff, which shows the cliff type's ground tile (Ldrt for CLdi), has none.
 - **Distance**: from a camera at 4000 the clumps reach the far edge of the view.
 - **Wind**: the blades move between two pictures of one view (WindStrength); the models have no animation (one
-  `Stand`, no node tracks), so it is the editor's shader.
+  `Stand`, no node tracks), so it is the editor's shader. At High only: Low and Medium stand still (branch
+  we-foliage-checks, 2026-12-05, a 48x48 Lgrs field of make-foliage.mjs `--tile 4:8,8,56,56`, no haze, fog or weather,
+  `--look -1500,-1500,1400`, `--alone`: frames 1.2 to 16 s apart the same at Low and Medium; at High 3,000 to 11,000
+  pixels changed by more than 30, mean 7,500, the same past 1.2 s). The changed pixels are single pixels at the tips
+  (none with 4 changed neighbours): a tremble of about a pixel, 1 to 2 world units there, with no lean. Turtle Rock's
+  frame pairs (122,972 pixels) were mostly its doodads' animation and drifting haze, not the grass.
+- **Amount at Low, Lgrs** (same field, on against off, pixels changed by more than 60): 700 away the editor's four views
+  5.9 to 6.5 %, Studio's 5.3 to 8.2 %; 1400 away 6.3 against 5.3 and 6.2 %. HillsbradCreek at Low, 1600 away: 4.4 %
+  against 3.1 % (open grass, -29 %) and -9 % (another view); 3000 away -71 %. The editor's tufts are about twice as many
+  (35 to 44 blobs 700 away against Studio's 21 to 25), smaller, of thin dark-edged blades; Studio's are fewer, bigger, of
+  fat light blades that keep the near amount alike but thin out with distance. FOLIAGE_PER_TILE 0.2 doubled Studio's
+  near amount (11 % at 700) and merged its blobs further: the density rule alone isn't the gap.
 
 ## What Studio does, and what differs
 
@@ -46,7 +57,7 @@ numbers: [tests/we-compare/foliage-counts.md](../../tests/we-compare/foliage-cou
   pixels against 4.9 %; alike on the dry grass of the top row (1.0 to 6.0 against 0.2 to 4.3 by cell), less under its
   shallow water and near the camera (0.8 to 4.3 against 3.8 to 7.8: Studio's HD water hides more of the bed).
 - Not matched: the places themselves (unknown generator), FoliageSnap (read as the largest tilt toward the slope in
-  degrees; not measured), wind (none), shadows (foliage casts none),
+  degrees; not measured), shadows (Studio's foliage casts into the sun's shadow map),
   a cliff type whose ground tile has foliage (CLgr: none on its cliff tiles, not measured).
 - **The border** (branch fix-rain-grass, 2026-12-02, checker map, `--look -3600,0,1200,270,70,90`, editor
   `--pref Video/Foliage=1` against its picture with Foliage Off; Studio's lit pictures with View > Foliage on and
