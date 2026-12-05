@@ -4,7 +4,7 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** The pids below `root` (POSIX, from `ps`); empty when `ps` is unavailable. */
 function descendants(root) {
@@ -193,6 +193,8 @@ export async function withFileLock(dir, repo, say, body, { pollMs = 1000 } = {})
  */
 export function holdFolder(dir, repo) {
   const file = `${dir}.held`;
+  // A fresh worktree has no target/ yet.
+  mkdirSync(dirname(file), { recursive: true });
   for (let tries = 0; tries < 5; tries++) {
     try {
       writeFileSync(file, JSON.stringify({ pid: process.pid, started: startedAt(process.pid), repo, since: new Date().toISOString() }), { flag: "wx" });
