@@ -53,11 +53,11 @@ export function panelExport(shows: { neutralBuildings: boolean; creepCamps: bool
   return { ...PANEL_EXPORT, neutralBuildings: shows.neutralBuildings, camps: shows.creepCamps, units: !shows.game };
 }
 
-/** View Game Minimap: the source drawn as the game draws the minimap, from the map's stored picture (war3mapMap.blp)
- *  and its icons (war3map.mmp) everywhere, not from the editor's state. `stored` is a partialPicture; with no stored
- *  picture to go by (absent or unreadable) the source stays as it is, the editor's picture. */
-export function gameMinimapSource(src: ExportSource, stored: PartialPicture): ExportSource {
-  return stored.picture ? { ...src, partial: { ...stored, open: () => false } } : src;
+/** The minimap panel's picture with its three toggles. View Game Minimap draws the editor's own picture too, without
+ *  the units, not the map's stored war3mapMap.blp: the World Editor (2026-12-05, a map whose imported war3mapMap.blp
+ *  is red, green, blue and white quarters) shows its terrain picture with the box ticked as well. */
+export function panelPicture(src: ExportSource, shows: { neutralBuildings: boolean; creepCamps: boolean; game: boolean }, size: number): Promise<Uint8ClampedArray> {
+  return exportPicture(src, { ...panelExport(shows), size });
 }
 
 /** What the picture is made of, from the open terrain editor. */

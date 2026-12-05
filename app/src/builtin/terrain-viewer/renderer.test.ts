@@ -9,7 +9,7 @@ import type { Model, ParticleEmitter2 } from "../../lib/model/mdx";
 import { mat4, MODEL_TEXTURE_UNITS, poseNodes, type Vec3 } from "../../lib/model/renderer";
 import * as R from "./renderer";
 import { castsSunShadow, edgeMode, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, playRect, TerrainRenderer, waterTile, wetLevels, withGroup } from "./renderer";
-import { HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, meanRedGreen, mirrorGroups, waterLight, waterRamp, waterShadowKeep } from "./waterlook";
+import { HD_WATER_EDGE, HD_WATER_EDGE_KEEP, hdWaterEdgeLit, meanRedGreen, mirrorGroups, waterLight, waterRamp, waterShadowDark, waterShadowKeep } from "./waterlook";
 
 test("HD's real shadows are cast by units and doodads, not by cliffs, shoreline waves or see-through previews", () => {
   const one = [{ world: new Float32Array(16), team: 0 }];
@@ -392,6 +392,13 @@ test("classic water is lit by the unit light's intensities alone, as the World E
   // View > Lighting off: as it is. A light that isn't a lighting model's goes by its brightest channels.
   assert.equal(waterLight(null), 1);
   assert.ok(Math.abs(waterLight({ dir: [0, 0, 2], diffuse: [0.2, 0.6, 0.4], ambient: [0.1, 0.3, 0.2] }) - 0.9) < 1e-9);
+});
+
+test("classic water takes the objects' shadow images off its surface, not the baked map (war3map.shd)", () => {
+  // we-drive SD, pc-water.w3x (branch we-picture-checks): in the cliff's shd cells the editor's lake (60 deep) keeps 0.69,
+  // 0.82, 0.96 of its open colour (the bed's shadow seen through), under a barracks' image what Studio's keeps.
+  assert.deepEqual(waterShadowDark([0.35, 0.41]), [0, 0.41]);
+  assert.deepEqual(waterShadowDark([0.35, 0]), [0, 0], "no images (real shadows stand in): nothing");
 });
 
 test("a real shadow on HD water darkens its own colour and reflection by depth, as the editor's", () => {

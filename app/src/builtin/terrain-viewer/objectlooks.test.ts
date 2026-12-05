@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { drawsParticles, ObjectLoader, type Placed, QUESTION_LIFT, type Skin } from "./objects";
 import { TEAM_COLORS } from "../../lib/model/renderer";
 import type { ParticleEmitter2, RibbonEmitter } from "../../lib/model/mdx";
-import { unitLooks, unitSwims } from "./objheights";
+import { doodadLooks, unitLooks, unitSwims } from "./objheights";
 import { standClock } from "../../lib/model/renderer";
 
 /** A WebGL context that accepts every call (nothing is drawn): enough to make models and textures. */
@@ -116,6 +116,27 @@ test("a Reforged model's empty placeholder emitters count as no effects, so the 
   assert.equal(drawsParticles({ particleEmitters2: [emitter([0, 0, 0]), emitter([21, 78, 0])], ribbons: [] }), true);
   assert.equal(drawsParticles({ particleEmitters2: [], ribbons: [{} as RibbonEmitter] }), true);
   assert.equal(drawsParticles({ particleEmitters2: [], ribbons: [] }), false);
+});
+
+test("a destructable placed dead stands still at the end of its Death animation, a living one and a doodad in their Stand", async () => {
+  // The World Editor (we-drive SD, pc-dead.w3x, branch we-picture-checks): a summer tree LTlt placed with life 0 is its
+  // stump, a barricade LTba with life 0 isn't seen; both with life 100 stand. The classic tree's animations:
+  const model = mdxOfSequences([["stand", 167, 1167], ["stand hit", 1300, 1600], ["death", 1833, 3333], ["Birth", 6667, 9667]]);
+  const tree: Skin = { ...nagaSkin, kind: "w3b", file: "Doodads\\Terrain\\LordaeronTree\\LordaeronTree", moveType: undefined };
+  const loader = new ObjectLoader(fakeGl(), () => Promise.resolve(model), () => {});
+  const alive = { ...placed(0), id: "LTlt", life: 100 }, dead = { ...placed(500), id: "LTlt", life: 0 }, rock = { ...placed(900), id: "LTlt", life: 0 };
+  const skins = new Map([["LTlt", tree]]);
+  const out = await loader.load("doodads", [alive, dead], skins, () => 0, { looksOf: (p, skin) => doodadLooks(skin.kind, (p as { life?: number }).life) });
+  assert.equal(out.batches.length, 2, "one model per look");
+  const clockOf = (p: Placed) => { const b = out.batches.find((x) => x.instances.some((i) => i.pick?.placed === p))!; return standClock(b.gpu.model, b.gpu.props); };
+  assert.deepEqual(clockOf(dead), { frame: 3333, seqStart: 1833, seqEnd: 3333, time: 0, hold: true }, "held at the Death's last frame");
+  assert.deepEqual(clockOf(alive), { frame: 167, seqStart: 167, seqEnd: 1167, time: 0 }, "control: the living tree stands, played");
+  // Only destructables die: a doodad (no life of its own to fall by) placed with 0 stands, and so does a model without a Death.
+  assert.deepEqual(doodadLooks("w3d", 0), []);
+  assert.deepEqual(doodadLooks("w3b", 1), []);
+  const still = await new ObjectLoader(fakeGl(), () => Promise.resolve(mdxOfSequences([["Stand", 0, 1000]])), () => {})
+    .load("doodads", [rock], skins, () => 0, { looksOf: (p, skin) => doodadLooks(skin.kind, (p as { life?: number }).life) });
+  assert.equal(standClock(still.batches[0].gpu.model, still.batches[0].gpu.props).seqEnd, 1000);
 });
 
 test("an uprooted Ancient stands in its Alternate look, a swimming unit in its Swim one", () => {

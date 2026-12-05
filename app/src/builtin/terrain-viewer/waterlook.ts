@@ -50,6 +50,19 @@ export function waterShadowKeep(depth: number, lit: number): [number, number, nu
   return full.map((k) => 1 - (1 - k) * (1 - l)) as [number, number, number];
 }
 
+/**
+ * How much the ground's shadow map takes from the water's surface (the water shader's uShadowDark), from the ground's
+ * [baked, images]: the images of objects whose shadow lies on water as on the ground, the baked map (war3map.shd: cliffs,
+ * trees, doodads) nothing. The World Editor's classic view (we-drive SD, pc-water.w3x of make-picture-checks.mjs: a lake
+ * 60 deep up to a cliff's foot, branch we-picture-checks): under a barracks' image the water is as dark as Studio's
+ * (region mean 64.8, 64.6, 135.6 against 65.0, 65.0, 136.1), but in the cliff's shd cells it keeps 0.69, 0.82, 0.96 of
+ * the open water's colour (the shadowed bed showing through; the surface isn't darkened), where Studio's surface took the
+ * baked 0.35 off: 0.59, 0.61, 0.64.
+ */
+export function waterShadowDark(groundDark: readonly [number, number]): [number, number] {
+  return [0, groundDark[1]];
+}
+
 /** GLSL of waterShadowKeep's table: `vec3 waterShadeKeep(float depth)`, the keep in full shadow. */
 export const WATER_SHADE_GLSL = `
 const float WS_D[${WATER_SHADE_DEPTHS.length}] = float[${WATER_SHADE_DEPTHS.length}](${WATER_SHADE_DEPTHS.map((v) => v.toFixed(1)).join(", ")});

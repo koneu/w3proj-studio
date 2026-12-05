@@ -26,6 +26,16 @@ export function standSequences<S extends { name: string }>(sequences: readonly S
   return [first, ...pool.filter((s) => s !== first && shape(s) === shape(first))];
 }
 
+/** The look of a destructable placed dead (life 0). */
+export const DEAD_LOOK = "death";
+
+/** How a destructable placed dead stands: still at the last frame of its Death animation (the first whose name has the
+ *  word, e.g. "death" or "Death 1"), as the World Editor draws it: a tree as its stump, a barricade (whose death hides
+ *  it) not at all (we-drive SD, branch we-picture-checks). Undefined for a model without one. */
+export function deadSequence<S extends { name: string }>(sequences: readonly S[]): S | undefined {
+  return sequences.find((s) => wordsOf(s.name).includes("death"));
+}
+
 /** The first of the Stand animations of a look: how a placed object stands without a variant of its own. */
 export function standSequence<S extends { name: string }>(sequences: readonly S[], props: readonly string[] = []): S | undefined {
   return standSequences(sequences, props)[0];

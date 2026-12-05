@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SWAY_GLSL, SWAY_PER_STRENGTH, SWAY_REACH, swayOffset, swayPhase } from "./sway";
+import { SWAY_BLADE, SWAY_GLSL, SWAY_PER_STRENGTH, SWAY_REACH, swayOffset, swayPhase } from "./sway";
 
 const len = (v: [number, number]) => Math.hypot(v[0], v[1]);
 
@@ -32,6 +32,17 @@ test("sway: it moves in time, and clumps don't move in lockstep", () => {
   assert.ok(phases.size > 15, "phases differ between clumps");
   assert.notDeepEqual(swayOffset(2, 25, 40, 10, 10), swayOffset(2, 25, 40, 300, 700));
   assert.deepEqual(swayOffset(2, 25, 40, 10, 10), swayOffset(2, 25, 40, 10, 10), "one clump's phase is stable");
+});
+
+test("sway: blades of one clump sway out of step, by where each vertex is (the World Editor's blade-fine motion)", () => {
+  // we-drive 2026-12-05, Turtle Rock at High, frames 0.7 s apart: the editor's changed pixels were a fine pattern of
+  // blades (4-neighbour share 0.18), Studio's whole clumps moving as one changed in blobs.
+  const clump = [100, 200] as const;
+  const tips = [0, 15, 30].map((dx) => swayOffset(1.1, 25, SWAY_REACH, clump[0], clump[1], clump[0] + dx, clump[1]));
+  assert.notDeepEqual(tips[0], tips[1]);
+  assert.notDeepEqual(tips[1], tips[2]);
+  assert.deepEqual(swayOffset(1.1, 25, SWAY_REACH, 100, 200), swayOffset(1.1, 25, SWAY_REACH, 100, 200, 100, 200), "the clump's own place by default");
+  assert.match(SWAY_GLSL, new RegExp(`vec2\\(${SWAY_BLADE[0]}, ${SWAY_BLADE[1]}\\)`), "the shader phases by the vertex too");
 });
 
 test("sway: the shader carries the same constants", () => {

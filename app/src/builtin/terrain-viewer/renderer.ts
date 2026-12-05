@@ -4,7 +4,7 @@
 
 import { crispPixels, widenPixels } from "./crispline";
 import type { DecodedImage } from "../../lib/image/index";
-import { setFog, type Fog } from "../../lib/model/fog";
+import { setFog, viewFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
@@ -51,7 +51,7 @@ import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type MeshChanges, type Mesh
 import { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type Ring } from "./batches";
 export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
 import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_DEPTH_FS, GROUND_DEPTH_VS, GROUND_FS, GROUND_VS, LINEAR_MODEL_FS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
-import { hdWaterColor, hdWaterShallow, meanRedGreen, mirrorGroups, WATER_DEFAULT, waterLight, waterRamp, type WaterLook } from "./waterlook";
+import { hdWaterColor, hdWaterShallow, meanRedGreen, mirrorGroups, WATER_DEFAULT, waterLight, waterRamp, waterShadowDark, type WaterLook } from "./waterlook";
 
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
@@ -1510,7 +1510,7 @@ export class TerrainRenderer {
    *  sequence lengths. The start of the sequence while objects stand still. */
   standMoment(gpu: ModelGpu): { clock: Clock; globalSeqs: number[] } {
     const base = standClock(gpu.model, gpu.props), t = this.animate ? this.animTime() : 0;
-    const clock: Clock = { ...base, frame: base.seqStart + (t % Math.max(1, base.seqEnd - base.seqStart)), time: t };
+    const clock: Clock = base.hold ? { ...base, time: t } : { ...base, frame: base.seqStart + (t % Math.max(1, base.seqEnd - base.seqStart)), time: t };
     return { clock, globalSeqs: gpu.model.globalSequences };
   }
 
@@ -1528,6 +1528,7 @@ export class TerrainRenderer {
   private poseAnimated(inView: ReadonlySet<ObjectBatch>) {
     const t = this.animTime();
     const at =(c: Clock, phase = 0): Clock => {
+      if (c.hold) return c;
       const span = Math.max(1, c.seqEnd - c.seqStart), moment = t + phase * span;
       return { ...c, frame: c.seqStart + (moment % span), time: moment };
     };
@@ -1539,7 +1540,8 @@ export class TerrainRenderer {
       if (!posed.has(b.gpu) && b.gpu.model.sequences.length) {
         posed.add(b.gpu);
         const stand = standClock(b.gpu.model, b.gpu.props, b.gpu.variant), mask = named.get(b.gpu) ?? 1;
-        const top = 32 - Math.clz32(mask);
+        // A held pose is one for every instance: one phase (an instance naming another stands in the first).
+        const top = stand.hold ? 1 : 32 - Math.clz32(mask);
         b.gpu.posePhases(Array.from({ length: top }, (_, k) => (k === 0 || mask & (1 << k) ? at(stand, b.gpu.phase + k / PHASES) : null)));
       }
       const fx = b.effects;
@@ -1800,8 +1802,9 @@ export class TerrainRenderer {
     gl.viewport(0, 0, w, h);
     // Past the end of the fog there's nothing to see, so the background is the fog too. The fog counts from
     // the eye as in the game, also from further out than the game's camera: zoomed out, a near fog covers
-    // everything, as it does there (the view's Fog box turns it off).
-    const fog = this.showFog && this.fog ? this.fog : null;
+    // everything, as it does there (the view's Fog box turns it off). What the World Editor's view draws of it in the
+    // graphics mode (viewFog).
+    const fog = this.showFog ? viewFog(this.fog, this.tone === 1) : null;
     // With the terrain as a wireframe or hidden, the World Editor shows black behind it, and past the map's edge too
     // (we-drive, map 03 and HillsbradCreek, 2026-11-12: 0, 0, 0 there; Studio's was 28, 31, 36).
     const textured = this.groundLook === "textured";
@@ -2085,7 +2088,7 @@ export class TerrainRenderer {
       gl.uniform1i(waterU("uShadow"), 1);
       gl.uniform4f(waterU("uShadowRect"), ...groundShadow.rect);
       gl.uniform2f(waterU("uStampShift"), ...groundShadow.shift);
-      gl.uniform2f(waterU("uShadowDark"), ...groundShadow.dark);
+      gl.uniform2f(waterU("uShadowDark"), ...waterShadowDark(groundShadow.dark));
       gl.activeTexture(gl.TEXTURE0);
       const ramp = waterRamp(look, this.waterTint);
       for (const [name, v] of [["uShallowMin", ramp.shallowMin], ["uShallowMax", ramp.shallowMax], ["uDeepMin", ramp.deepMin], ["uDeepMax", ramp.deepMax]] as const) {

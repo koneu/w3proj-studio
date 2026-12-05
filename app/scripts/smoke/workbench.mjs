@@ -295,14 +295,14 @@ async function minimapPanelToggles(page, found) {
     const set = async (key, value) => { await page.evaluate(`w3.settings.set(${lit(key)}, ${lit(value)}, "user")`); await settled(page); await sleep(1800); await settled(page); };
     await k.tool("place_objects", { objects: [{ id: "ngol", x: 1024, y: 1024, player: 28 }, { id: "ngrk", x: -1024, y: -1024, player: 25 }, { id: "ngrk", x: -1000, y: -1000, player: 25 }], ignoreRoom: true });
     await k.save();
-    // The footman after the save: the stored picture (the game's) has no units.
+    // A footman: View Game Minimap leaves out the units.
     await k.tool("place_objects", { objects: [{ id: "hfoo", x: 0, y: 1500, player: 1 }], ignoreRoom: true });
     await settled(page);
     await sleep(1800);
     await settled(page);
     const base = await panel();
     if (!base) return fail("no minimap panel is shown");
-    for (const [key, dflt, what, least] of [["terrain.minimap.showNeutralBuildings", true, "Show Neutral Buildings (the gold mine's icon)", 20], ["terrain.minimap.showCreepCamps", false, "Show Creep Camp icons (the camp's icon)", 20], ["terrain.minimap.gameMinimap", false, "View Game Minimap (the footman's dot, the stored picture)", 3]]) {
+    for (const [key, dflt, what, least] of [["terrain.minimap.showNeutralBuildings", true, "Show Neutral Buildings (the gold mine's icon)", 20], ["terrain.minimap.showCreepCamps", false, "Show Creep Camp icons (the camp's icon)", 20], ["terrain.minimap.gameMinimap", false, "View Game Minimap (the footman's dot)", 3]]) {
       if (await k.setting(key) !== dflt && await k.setting(key) !== undefined) fail(`${key} starts as ${await k.setting(key)}, not ${dflt}`);
       await set(key, !dflt);
       const changed = apart(base, await panel());
