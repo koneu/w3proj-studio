@@ -241,13 +241,15 @@ async function foliage(page, found) {
         .catch(() => fail(`${what}: ${lit(last)}`));
       return last;
     };
-    // Lgrs: 7, 7, 7, 0.5 and 0.8, 0.14 clumps per tile per unit at High (FOLIAGE_PER_TILE), 1024 tiles.
-    const high = 22.3 * 0.14 * 32 * 32;
+    // Lgrs: 7, 7, 7, 0.5 and 0.8, 0.16 clumps per tile per unit at High (FOLIAGE_PER_TILE), 1024 tiles.
+    const high = 22.3 * 0.16 * 32 * 32;
     const low = await planted("Low's foliage", (s) => s.level === "low" && s.clumps > 0);
     if (!low) return;
     if (low.models !== 5) fail(`Lgrs's five models were drawn as ${low.models} batches`);
     if (Math.abs(low.clumps - high / 2) > high * 0.08) fail(`Low planted ${low.clumps} clumps, about ${Math.round(high / 2)} wanted`);
     if (!low.shown || low.drawn.instances <= 0 || low.drawn.batches !== low.models) fail(`the view drew ${lit(low.drawn)} of Low's foliage`);
+    // The World Editor sways the grass at High only (foliage.ts foliageWind): Low and Medium stand still.
+    if (low.swaying !== 0) fail(`${low.swaying} of Low's models sway (the editor's Low stands still)`);
     // Medium: 0.75 of High's clumps, in between (FOLIAGE_LEVELS), also in what is drawn.
     await page.evaluate(`w3.settings.set("terrain.foliage.density", "medium", "user")`);
     const mid = await planted("Medium's foliage", (s) => s.level === "medium");
@@ -256,6 +258,8 @@ async function foliage(page, found) {
     const more = await planted("High's foliage", (s) => s.level === "high");
     if (mid && more && more.drawn.instances <= mid.drawn.instances) fail(`High draws ${more.drawn.instances} instances, Medium ${mid.drawn.instances}`);
     if (more && Math.abs(more.clumps / low.clumps - 2) > 0.2) fail(`High planted ${more.clumps} clumps, Low ${low.clumps}: not twice as many`);
+    if (mid && mid.swaying !== 0) fail(`${mid.swaying} of Medium's models sway (the editor's Medium stands still)`);
+    if (more && more.swaying !== more.models) fail(`${more?.swaying} of High's ${more?.models} models sway, all of Lgrs's have a WindStrength`);
     console.log(`  foliage: Low ${low.clumps} clumps (${low.drawn.instances} in view), High ${more?.clumps} (${more?.drawn.instances} in view); ${Math.round(high)} wanted at High`);
     // View > Foliage off: none drawn (the control: some were drawn above).
     const err = await run("w3.terrain.toggleFoliage");

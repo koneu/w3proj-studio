@@ -13,7 +13,7 @@ import { specialCliffTiles, type TileRect } from "./specials";
 import { planCliffs, type CliffType } from "./cliffs";
 import { CLIFF_SHORE_WAVES, ROLLING_SHORE_WAVES } from "./lighting";
 import { planShoreline, type ShoreModels } from "./shoreline";
-import { FOLIAGE_ALPHA_MIP, FOLIAGE_DELAY_MS, foliageInstances, foliageLevel, foliageTileAt, parseFoliage, planFoliage, type FoliageLevel, type FoliageTable } from "./foliage";
+import { FOLIAGE_DELAY_MS, FOLIAGE_MIP_CAP, foliageInstances, foliageLevel, foliageWind, foliageTileAt, parseFoliage, planFoliage, type FoliageLevel, type FoliageTable } from "./foliage";
 import type { ObjectLoader } from "./objects";
 import type { TerrainRenderer } from "./renderer";
 
@@ -145,7 +145,7 @@ export class TerrainModels {
     // The batches come in the plan's order, without the models that failed.
     const broken = new Set(failed.map((f) => f.index));
     const loaded = plan.models.filter((_, i) => !broken.has(i));
-    renderer.setGroup("foliage", batches.map((b, i) => ({ ...b, fixed: foliageInstances(loaded[i], bounds(b.gpu.model)), alphaMip: FOLIAGE_ALPHA_MIP, wind: loaded[i].wind })));
+    renderer.setGroup("foliage", batches.map((b, i) => ({ ...b, fixed: foliageInstances(loaded[i], bounds(b.gpu.model)), mipCap: FOLIAGE_MIP_CAP, wind: foliageWind(level, loaded[i].wind) })));
     this.foliagePlanned = { version, level };
     this.foliageInfo.textContent = plan.count ? `Foliage: ${plan.count.toLocaleString()} clumps of ${loaded.length} models${plan.kept < 1 ? ` (${Math.round(plan.kept * 100)} % of the level's: the most a map gets)` : ""}${failed.length ? ` · ${failed.length} failed` : ""}` : "";
     this.foliageInfo.title = failed.map((f) => f.error).join("\n");
@@ -159,6 +159,8 @@ export class TerrainModels {
     return {
       level: this.foliagePlanned?.level ?? null, models: batches.length,
       clumps: batches.reduce((n, b) => n + (b.fixed ? b.fixed.data.length / 16 : 0), 0),
+      /** Models whose clumps sway (a WindStrength above 0 at this level: High only). */
+      swaying: batches.filter((b) => (b.wind ?? 0) > 0).length,
       drawn: { ...renderer.fixedDrawn }, shown: renderer.groupShown("foliage"),
     };
   };

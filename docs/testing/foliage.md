@@ -29,15 +29,27 @@ numbers: [tests/we-compare/foliage-counts.md](../../tests/we-compare/foliage-cou
   bones; the ground round a cliff, which shows the cliff type's ground tile (Ldrt for CLdi), has none.
 - **Distance**: from a camera at 4000 the clumps reach the far edge of the view.
 - **Wind**: the blades move between two pictures of one view (WindStrength); the models have no animation (one
-  `Stand`, no node tracks), so it is the editor's shader.
+  `Stand`, no node tracks), so it is the editor's shader. At High only: Low and Medium stand still (branch
+  we-foliage-checks, 2026-12-05, a 48x48 Lgrs field of make-foliage.mjs `--tile 4:8,8,56,56`, no haze, fog or weather,
+  `--look -1500,-1500,1400`, `--alone`: frames 1.2 to 16 s apart the same at Low and Medium; at High 3,000 to 11,000
+  pixels changed by more than 30, mean 7,500, the same past 1.2 s). The changed pixels are single pixels at the tips
+  (none with 4 changed neighbours): a tremble of about a pixel, 1 to 2 world units there, with no lean. Turtle Rock's
+  frame pairs (122,972 pixels) were mostly its doodads' animation and drifting haze, not the grass.
+- **Amount and tufts at Low** (the Lgrs field and HillsbradCreek, 700, 1600 and 3000 away; Foliage on against off
+  outside game view, where Ctrl+F does nothing): the editor's blades are thin, crisp and olive at every distance, its
+  tufts evenly spread, and its foliage darkens no ground (no shadow). Numbers: foliage.ts `FOLIAGE_MATCH`; Studio within
+  15 % of the editor's amount and 20 % of its tuft count everywhere but one count (HillsbradCreek 3000 away, 207 tufts
+  against 146). Before: tufts -43 % at 700, amount -63 % (field) and -68 % (HillsbradCreek) at 3000.
 
 ## What Studio does, and what differs
 
 - View > Foliage (Ctrl+F, `w3.terrain.toggleFoliage`), on by default and in game view; `terrain.foliage.density` low
-  (default), medium, high; HD and the 3.0 art only. A jittered grid per tile type (`FOLIAGE_JITTER` 0.6), one clump a
-  cell at High, `FOLIAGE_PER_TILE` 0.14; nearest corner's tile; cliff tiles bare; drawn without player colour (the
-  ORM textures' alpha is 1 everywhere: as a team mask it painted the grass red) and with `alphaMip` 0.35 (the blades
-  are a few texels wide: the averaged mips fell under the alpha cut and left thin strokes at the editor's distance).
+  (default), medium, high; HD and the 3.0 art only. A jittered grid per tile type (`FOLIAGE_JITTER` 0.9), one clump a
+  cell at High, `FOLIAGE_PER_TILE` 0.16, Low and Medium keeping cells by a 4x4 ordered dither (Low a checkerboard);
+  nearest corner's tile; cliff tiles bare; drawn without player colour (the ORM textures' alpha is 1 everywhere: as a
+  team mask it painted the grass red), from the full-size texture at every distance (`FOLIAGE_MIP_CAP` 0), casting no
+  shadow. The Ldrg field at High (fol-big, six views, whole pictures): 286 blobs against the editor's 298. Turtle Rock
+  High, opening view, `--frame-cost`: 11.4 to 12.3 ms a frame against 10.7 before (+10 %).
 - On the same views at High (blobs inside the patches): the grass patches and field 195 clumps against the editor's
   216, all blobs of the field's six pictures 288 against 298; a dense Lgrs patch covers 13.3 % of the pixels against
   12.6 % (the 12 grid cells 9.8 to 16.4 against 10.1 to 14.4). Blobs are smaller (median 1805 px against 2121 at
@@ -46,7 +58,7 @@ numbers: [tests/we-compare/foliage-counts.md](../../tests/we-compare/foliage-cou
   pixels against 4.9 %; alike on the dry grass of the top row (1.0 to 6.0 against 0.2 to 4.3 by cell), less under its
   shallow water and near the camera (0.8 to 4.3 against 3.8 to 7.8: Studio's HD water hides more of the bed).
 - Not matched: the places themselves (unknown generator), FoliageSnap (read as the largest tilt toward the slope in
-  degrees; not measured), wind (none), shadows (foliage casts none),
+  degrees; not measured), shadows (Studio's foliage casts into the sun's shadow map),
   a cliff type whose ground tile has foliage (CLgr: none on its cliff tiles, not measured).
 - **The border** (branch fix-rain-grass, 2026-12-02, checker map, `--look -3600,0,1200,270,70,90`, editor
   `--pref Video/Foliage=1` against its picture with Foliage Off; Studio's lit pictures with View > Foliage on and

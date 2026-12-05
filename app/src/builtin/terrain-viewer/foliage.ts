@@ -20,7 +20,8 @@
 // Not measured, chosen here: where exactly the clumps go (a jittered grid per tile type, FOLIAGE_JITTER: the editor's
 // are as even, its places can't be matched), their turn (random), FoliageSnap read as the
 // largest tilt toward the ground's slope in degrees (100: always along the slope), no foliage on the cliff tiles
-// themselves, and no wind (the editor sways the grass by WindStrength; its models have no animation of their own).
+// themselves. The wind (the editor sways the grass by WindStrength at High only; its models have no animation of their
+// own) is the model shader's (lib/model/sway.ts, foliageWind).
 
 import { heightAt, type Terrain } from "../../lib/terrain/w3e";
 import { parseIni } from "../../lib/formats/text";
@@ -47,11 +48,31 @@ export type FoliageLevel = keyof typeof FOLIAGE_LEVELS;
 /** The level a setting's value names (anything else: low, the level the World Editor this was measured beside uses). */
 export const foliageLevel = (v: unknown): FoliageLevel => (v === "medium" || v === "high" || v === "low" ? v : "low");
 
+/** The WindStrength a model's clumps sway by at a level: the World Editor sways the grass at High only (we-drive
+ *  2026-12-05, a 48x48 Lgrs field, frames 1.2 to 16 s apart: High changed 3,000 to 11,000 pixels a pair, Medium and Low
+ *  none at all), so Low and Medium stand still. */
+export const foliageWind = (level: FoliageLevel, wind: number): number => (level === "high" && wind > 0 ? wind : 0);
+
 /** Clumps per tile per unit of Density at High. The editor showed 216 grass clumps (blobs of the foliage's difference)
  *  on 1396.5 tiles × density (Adrg, Bdrg and Ldrg patches and six views of a 48x48 Ldrg field), 0.155 ± 0.011 if every
  *  blob is one clump; Studio's grid at 0.155 gave 247 blobs on the same views (321 against the editor's 298 over the
- *  whole pictures), so 0.14 (tests/we-compare/foliage-counts.md). */
-export const FOLIAGE_PER_TILE = 0.14;
+ *  whole pictures), so 0.14 (tests/we-compare/foliage-counts.md). With the full-size texture (FOLIAGE_MIP_CAP), even
+ *  levels (foliageRank) and no shadow, 0.16 matched the editor at Low on a Lgrs field and HillsbradCreek, 700, 1600 and
+ *  3000 away (we-drive 2026-12-05, FOLIAGE_MATCH). */
+export const FOLIAGE_PER_TILE = 0.16;
+
+/** The editor against Studio at Low, Foliage on against off (we-drive / app-drive 2026-12-05, branch we-foliage-checks):
+ *  tufts (blobs of the pixels changed by more than 30, grown by 9 pixels, of 300 pixels or more, 120 at 3000) and
+ *  amount (% of the pixels changed by more than 60), summed over each group's views. Before: tufts -43, -22, +100 %
+ *  and amount +12, -12, -63 % on the field, amount -11, -19, -68 % on HillsbradCreek. */
+export const FOLIAGE_MATCH = {
+  field700: { editor: { tufts: 157, amount: 24.65 }, studio: { tufts: 157, amount: 25.43 } },
+  field1600: { editor: { tufts: 218, amount: 12.39 }, studio: { tufts: 223, amount: 12.52 } },
+  field3000: { editor: { tufts: 287, amount: 12.27 }, studio: { tufts: 233, amount: 12.0 } },
+  hillsbrad700: { editor: { tufts: 117, amount: 15.26 }, studio: { tufts: 115, amount: 14.99 } },
+  hillsbrad1600: { editor: { tufts: 180, amount: 9.1 }, studio: { tufts: 163, amount: 9.24 } },
+  hillsbrad3000: { editor: { tufts: 146, amount: 3.58 }, studio: { tufts: 207, amount: 3.16 } },
+} as const;
 
 /** The most a tile type's densities count for, summed (planFoliage's cell size). */
 export const FOLIAGE_DENSITY_MAX = 120;
@@ -96,9 +117,12 @@ export interface FoliageBatchPlan {
   chunks: { first: number; count: number; min: [number, number, number]; max: [number, number, number] }[];
 }
 
-/** How much the grass's alpha grows per mip level (DrawOptions.alphaMip): its blades are a few texels wide, and from
- *  the editor's camera the averaged mips fell under the cut, leaving thin strokes where the editor shows full tufts. */
-export const FOLIAGE_ALPHA_MIP = 0.35;
+/** The finest mip level the grass's texture is read at (DrawOptions.mipCap): the full-size one at every distance. The
+ *  World Editor's blades stay thin, crisp and olive against the ground from 700 to 3000 away; Studio's read from the
+ *  hardware's mips (with their alpha grown by 0.35 a level, so they wouldn't fall under the cut) blurred into fat,
+ *  ground-coloured blobs: on a Lgrs field at Low the amount (pixels changed by more than 60 by Foliage on against off)
+ *  fell from the editor's +12 % at 700 to -63 % at 3000 (we-drive 2026-12-05). */
+export const FOLIAGE_MIP_CAP = 0;
 
 /** How long the view waits after a change of the ground before it plans the foliage again (a stroke's steps come
  *  quicker, so a stroke plans it once, at its end). */
@@ -167,6 +191,12 @@ function randoms(seed: number, x: number, y: number, k: number): () => number {
  *  clumps are among the next one's, as the editor's are). */
 export const foliageKept = (r: number, share: number) => r < share;
 
+/** A grid cell's rank for foliageKept, by its place in a 4x4 ordered dither: a level keeps an even share of the cells
+ *  (Low every other one, as a checkerboard), where a random number per cell left pairs of neighbours and bare patches
+ *  that merged into a carpet against the editor's evenly spread tufts at Low (we-drive 2026-12-05). */
+const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+export const foliageRank = (i: number, j: number) => (DITHER[(j & 3) * 4 + (i & 3)] + 0.5) / 16;
+
 /** The world matrix of a clump at (x, y) turned by `yaw` and tilted toward the ground's slope by at most `snap`
  *  degrees. */
 export function foliageMatrix(t: Terrain, x: number, y: number, yaw: number, snap: number): Float32Array {
@@ -192,10 +222,12 @@ export function foliageMatrix(t: Terrain, x: number, y: number, yaw: number, sna
   return new Float32Array([m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8], 0, x, y, z, 1]);
 }
 
-/** How far from its grid cell's middle a clump may stand, as a share of the cell (planFoliage): at 0.6 two clumps
- *  stand at least 0.4 cell apart. The editor's clumps stood no closer than about 100 where, by their count, its cells
- *  would be 187 wide (Ldrg), and looked even (no bare patches, no heaps), where clumps placed at random don't. */
-export const FOLIAGE_JITTER = 0.6;
+/** How far from its grid cell's middle a clump may stand, as a share of the cell (planFoliage): at 0.9 two clumps
+ *  stand at least 0.1 cell apart. The editor's clumps stood no closer than about 100 where, by their count, its cells
+ *  would be 187 wide (Ldrg), and looked even (no bare patches, no heaps), where clumps placed at random don't. Low keeps
+ *  every other cell (foliageRank), so its clumps stand at least about a cell apart; at 0.6 that showed as a lattice,
+ *  at 0.3 its rows merged into lines (blob counts of a Lgrs field at Low 3000 away -74 % against the editor's). */
+export const FOLIAGE_JITTER = 0.9;
 
 /** A stable number of a tile id, for its grid's seed. */
 const idSeed = (id: string) => { let h = 2166136261; for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619); return h >>> 0; };
@@ -253,8 +285,8 @@ export function planFoliage(t: Terrain, table: FoliageTable, opts: FoliageOption
       const px = ox + (i + 0.5 + (random() - 0.5) * FOLIAGE_JITTER) * s, py = oy + (j + 0.5 + (random() - 0.5) * FOLIAGE_JITTER) * s;
       let pick = random() * total, mi = 0;
       while (mi < models.length - 1 && pick >= models[mi].density) pick -= models[mi++].density;
-      const yaw = random() * Math.PI * 2, r = random();
-      if (!foliageKept(r, share) || typeAt(px, py) !== id || bare(px, py) || (opts.keep && !opts.keep(px, py))) continue;
+      const yaw = random() * Math.PI * 2;
+      if (!foliageKept(foliageRank(i, j), share) || typeAt(px, py) !== id || bare(px, py) || (opts.keep && !opts.keep(px, py))) continue;
       const m = models[mi], key = m.path.toLowerCase();
       let entry = byPath.get(key);
       if (!entry) byPath.set(key, (entry = { path: m.path, wind: m.wind, data: new Float32Array(16 * 64), chunk: new Int32Array(64), n: 0 }));

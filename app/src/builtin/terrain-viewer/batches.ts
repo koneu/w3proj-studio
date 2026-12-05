@@ -138,6 +138,8 @@ export interface ObjectBatch {
   fixed?: FixedInstances;
   /** DrawOptions.alphaMip of its cut-out layers (the foliage's grass). */
   alphaMip?: number;
+  /** DrawOptions.mipCap of its layers (the foliage's grass: the full-size texture at every distance). */
+  mipCap?: number;
   /** Foliage.txt's WindStrength: the clumps sway by it (sway.ts); 0 or none: still. */
   wind?: number;
 }
