@@ -81,7 +81,7 @@ import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, obj
 import { campTint, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
-import { checkpointsView, sourceControlHistory, sourceControlMerge } from "./smoke/source-control.mjs";
+import { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge } from "./smoke/source-control.mjs";
 import { areaLevels, areaReplaceCt0, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
@@ -1030,6 +1030,7 @@ async function run() {
         mcpReplaceUnitsRoom,
         mcpStartMove,
         meleeByHand,
+        mergeHookPalette,
         mineStartGrid,
         minimapPanelToggles,
         modelViewerTextures,
@@ -1309,6 +1310,7 @@ const CHECKS = [
   [tileCleanup, "tile cleanup"],
   [sourceControlHistory, "source control history"],
   [sourceControlMerge, "source control merge"],
+  [mergeHookPalette, "merge hook palette"],
   [objectsWhileOpening, "objects while opening"],
   [testMapWithoutGame, "test map"],
   [heightsPreserve, "height tools (heightsPreserve)"],
