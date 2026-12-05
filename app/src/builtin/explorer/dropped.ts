@@ -1,13 +1,52 @@
 // What a drop from the operating system's file manager holds: files and folders as the webview hands them over (File
 // objects and, for folders, file system entries), flattened to paths below the drop target. The webview gives no
 // disk path (Tauri's drag-drop events would, but they switch off the page's own drag and drop on Windows, which the
-// Explorer's rows use), so the bytes are read from the File.
+// Explorer's rows use), so the bytes are read from the File. Where the window takes drops itself (Linux), the paths
+// come as `DropItem`s instead.
+
+import { joinPath } from "../../lib/paths";
 
 export interface Dropped {
   /** The path below the target, `/`-separated; a folder's files start with its name. */
   rel: string;
   /** Null for a folder (empty ones are kept). */
   file: File | null;
+  /** The file's full path on disk, when the drop came as paths (Tauri's drag-drop event): copied by the backend. */
+  from?: string;
+}
+
+/** What `drop_expand` answers for one dropped path (scoped.rs DropItem). */
+export interface DropItem {
+  path: string;
+  name: string;
+  dir: boolean;
+  /** Below the path, `/`-separated; a folder ends in `/`. */
+  entries: string[];
+}
+
+/** The drop given as paths flattened like `takeDropped`'s: a folder's own name first, then what is in it. */
+export function droppedFromPaths(items: DropItem[]): Dropped[] {
+  const out: Dropped[] = [];
+  for (const item of items) {
+    if (!item.name || /[\\/]/.test(item.name) || item.name === "." || item.name === "..") throw new Error(`"${item.name}" isn't a name that can be copied.`);
+    if (!item.dir) { out.push({ rel: item.name, file: null, from: item.path }); continue; }
+    out.push({ rel: item.name, file: null });
+    for (const e of item.entries) {
+      const folder = e.endsWith("/");
+      const rel = folder ? e.slice(0, -1) : e;
+      out.push({ rel: `${item.name}/${rel}`, file: null, ...(folder ? {} : { from: joinPath(item.path, rel) }) });
+    }
+  }
+  return out;
+}
+
+/** A point of Tauri's drag-drop event (physical pixels) as the page's (CSS pixels). */
+export const cssPoint = (p: { x: number; y: number }, dpr: number) => ({ x: p.x / (dpr || 1), y: p.y / (dpr || 1) });
+
+/** Whether a drag of the Explorer's own rows copies: Ctrl (Alt on a Mac) held, or the drop effect the system chose is
+ *  "copy". WebKitGTK gives a drag event no modifier keys but the drop effect follows them, when the page didn't set it. */
+export function copyingDrag(e: { ctrlKey: boolean; altKey: boolean; dataTransfer?: { dropEffect?: string } | null }, mac: boolean): boolean {
+  return (mac ? e.altKey : e.ctrlKey) || e.dataTransfer?.dropEffect === "copy";
 }
 
 /** The slice of the file system entry API used here (lib.dom's types are deprecated and partial). */

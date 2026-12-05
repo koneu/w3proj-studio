@@ -35,7 +35,7 @@ import {
   findLabel, isUnset, labelNamed, labelValue, type LabelSetting, labelIndex, logicalPath, newSound, soundName, IMPORTED, LOOPING, MUSIC, SOUND_EXTENSIONS, STOP_OUT_OF_RANGE, THREE_D, UNSET,
   sortSounds, stepVolume, type Sound, type SoundLabel,
 } from "./sounds";
-import { audioType, PreviewPlayer, previewVolume, soundFromBytes, soundPreview } from "../../lib/audio/preview";
+import { audioType, PreviewPlayer, previewVolume, setPlaybackVolume, setPreviewVolume, soundFromBytes, soundPreview } from "../../lib/audio/preview";
 import { keptUntilGameReload } from "../../lib/modecache";
 
 const RAW = "map/war3map.w3s", FILE = `${RAW}.json`, WTS = "map/war3map.wts";
@@ -86,7 +86,7 @@ async function playSoundFile(w3: W3Api, path: string, game: GameSounds | null, m
   }
   if (!bytes) { void w3.window.showWarning(`Can't find ${path}.`); return null; }
   const { audio, url } = soundFromBytes(bytes, audioType(path));
-  audio.volume = previewVolume[music ? "music" : "sound"];
+  setPlaybackVolume(audio, previewVolume[music ? "music" : "sound"]);
   // Stopped before it began (Stop, another Play, the editor closed): no warning for that.
   void audio.play().catch((e) => { if ((e as Error)?.name !== "AbortError") void w3.window.showWarning(`Can't play ${path}: ${errorText(e)}`); });
   return { audio, url };
@@ -471,12 +471,16 @@ class SoundEditor {
       return p && { ...p, music };
     });
   }
+  /** Whether the map files this file as music (its entry's kind decides, not the file's type). */
+  private isMusicFile(path: string): boolean {
+    const key = path.replace(/\//g, "\\").toLowerCase();
+    return this.doc.sounds.some((s) => !!(s.flags & MUSIC) && s.file.replace(/\//g, "\\").toLowerCase() === key);
+  }
   /** Increase/Decrease Sound or Music Volume: the preview volume moves one step (VOLUME_STEP) within 0 to 1, a sound
    *  playing now follows. Returns the new volume. */
   stepVolume(kind: "sound" | "music", dir: -1 | 1): number {
-    const v = (previewVolume[kind] = stepVolume(previewVolume[kind], dir));
-    const now = this.player.current;
-    if (now && now.music === (kind === "music")) now.audio.volume = v;
+    const v = stepVolume(previewVolume[kind], dir);
+    setPreviewVolume(this.player, kind, v);
     void this.w3.window.showInfo(`${kind === "music" ? "Music" : "Sound"} volume ${Math.round(v * 100)}%`);
     return v;
   }
@@ -490,7 +494,7 @@ class SoundEditor {
       oninput: () => { this.query = search.value; clearTimeout(this.timer); this.timer = setTimeout(() => this.renderFiles(files), 150); } });
     const files = h("div.snd-files");
     const actions = h("div.snd-actions", {},
-      h("button", { title: "Play the selected file", onclick: () => this.selectedFile && void this.play(this.selectedFile.path) }, "▶ Play"),
+      h("button", { title: "Play the selected file", onclick: () => this.selectedFile && void this.play(this.selectedFile.path, this.isMusicFile(this.selectedFile.path)) }, "▶ Play"),
       h("button", { title: "Stop playback", onclick: () => this.stop() }, "■ Stop"),
       h("button", { title: "Save the selected file to a file of your own", onclick: () => this.selectedFile ? void exportSound(this.w3, this.selectedFile.path, this.game?.files ?? null).catch(this.failed) : this.failed(new Error("Select a sound file first.")) }, "Export…"),
       ...(this.editable ? [
@@ -511,7 +515,7 @@ class SoundEditor {
       return h(`div.snd-file${active ? ".active" : ""}`, {
         style: { paddingLeft: `${8 + depth * 14}px` }, title: path,
         onclick: () => { this.selectedFile = { path, source: this.tab }; this.renderFiles(box); },
-        ondblclick: () => void this.play(path),
+        ondblclick: () => void this.play(path, this.isMusicFile(path)),
       }, label);
     };
     // Searching: a flat list of matches (first 500).

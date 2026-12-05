@@ -4,7 +4,7 @@
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { errorView, formatBytes, h } from "../../workbench/dom";
-import { audioType, previewVolume, soundFromBytes, soundPreview, type Started } from "../../lib/audio/preview";
+import { audioType, previewVolume, setPlaybackVolume, soundFromBytes, soundPreview, type Started } from "../../lib/audio/preview";
 import { formatTime, soundFacts } from "./facts";
 
 const SEEK_STEPS = 1000;
@@ -46,7 +46,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const begin = async () => {
           const s = await soundPreview.play(async () => {
             const made = soundFromBytes(bytes, type);
-            made.audio.volume = previewVolume.sound;
+            setPlaybackVolume(made.audio, previewVolume.sound);
             made.audio.loop = loop.checked;
             for (const ev of ["timeupdate", "pause", "play", "ended", "durationchange"]) made.audio.addEventListener(ev, () => { if (!disposed) show(); });
             made.audio.addEventListener("pause", () => { if (started && started.audio === made.audio && soundPreview.current !== started) started = null; });

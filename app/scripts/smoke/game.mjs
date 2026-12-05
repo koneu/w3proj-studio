@@ -121,7 +121,10 @@ async function aiClientSetup(page, found) {
  *  the batch 11 gate 2026-12-02: 127, 152, 143. */
 // Two more asked since about batch 28 (2026-12-03), both served from the read cache (reads and textures unchanged);
 // re-recorded in batch 32 after its gate showed 154 on dev too.
-const GAME_READS_RECORDED = { reads: 127, asked: 154, textures: 143 };
+// One more read and asked since we-foliage-checks (5e7ec757: FOLIAGE_PER_TILE 0.16, foliageRank's even 4x4 dither,
+// FOLIAGE_JITTER 0.9): the scene's Lgrs corners now get a third grass model at Low, Foliage_LS_Grass_02.mdl, asked
+// and read once; it shares the other two's Diffuse and ORM, so no more textures (measured 2026-12-06: 128, 155, 143).
+const GAME_READS_RECORDED = { reads: 128, asked: 155, textures: 143 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {

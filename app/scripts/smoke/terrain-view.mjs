@@ -1628,6 +1628,36 @@ async function gridDefault(page, found) {
   }
 }
 
+/** The "Show FPS" setting (terrain.showFps) puts frames per second and frame time in a corner of the terrain view;
+ *  off, the overlay is gone. The command Toggle Show FPS flips the setting. */
+async function fpsOverlay(page, found) {
+  const fail = (what) => found.push(`fpsOverlay: ${what}`);
+  await heightKit(page, "FpsOverlay");
+  const TXT = "map/war3map.w3e.txt";
+  await page.evaluate(`w3.editors.open(${lit(TXT)}, "w3.terrainViewer")`);
+  await until("the terrain view", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)}`), 30000);
+  await settled(page);
+  const badge = () => page.evaluate(`(() => { const e = document.querySelector(".terrain-fps-badge"); return e ? { hidden: e.hidden, shown: e.offsetParent !== null, text: e.textContent } : null; })()`);
+  try {
+    await page.evaluate(`w3.settings.set("terrain.showFps", undefined, "user")`);
+    if ((await badge())?.shown) fail("the overlay shows with the setting at its default (control)");
+    await page.evaluate(`w3.commands.execute("w3.terrain.toggleFps")`);
+    await until("the overlay", async () => (await badge())?.shown === true, 5000).catch(() => {});
+    let b = await badge();
+    if (!b?.shown) fail(`no overlay after Toggle Show FPS: ${JSON.stringify(b)}`);
+    // A still view shows idle; drawing frames (the camera moves) shows a number.
+    await page.evaluate(`(async () => { const v = (await w3.services.get("w3.terrain")).editors.get(${lit(TXT)}); for (let i = 0; i < 40; i++) { v.viewCommands?.redraw?.(); await new Promise((r) => requestAnimationFrame(r)); } })()`);
+    b = await badge();
+    if (!/idle|fps/.test(b?.text ?? "")) fail(`the overlay says neither idle nor fps: ${b?.text}`);
+    await page.evaluate(`w3.commands.execute("w3.terrain.toggleFps")`);
+    await until("the overlay gone", async () => (await badge())?.shown === false, 5000).catch(() => {});
+    if ((await badge())?.shown) fail("the overlay stays with the setting off");
+  } finally {
+    await page.evaluate(`w3.settings.set("terrain.showFps", undefined, "user")`);
+    await restoreWindow(page);
+  }
+}
+
 /** The World Editor's camera mouse drags (we-drive 2026-11-29, spec camera-mouse): the right button pans, with Ctrl it
  *  turns and tilts, with Shift it zooms, with Ctrl+Shift it moves the far clipping (a drag down: farther); the middle
  *  and left buttons leave the camera. Each is a binding of the Keyboard Shortcuts editor, so one rebound there moves it. */
@@ -1976,12 +2006,19 @@ async function viewCommandsOn(page, fail, shots, size) {
   const far = await settle("plain");
   await trial(far.plain, far.noise, "w3.terrain.toggleNavalPathing", "naval", "naval", 2000);
   // As the World Editor's: the map's edge (the west one, inside the view's left side) flat brown over its dark,
-  // and the sailable water left as it is.
+  // and the sailable water left as it is. Its colours were measured with the editor's Foliage off (the farm's default,
+  // docs/testing/foliage.md "The border"; branch-rounds.md we-compare-13 (4)), so they are held with View > Foliage off:
+  // HD's grass on this Lgrs map stands over the View layers, and its blades (full-size at every distance since
+  // we-foliage-checks, FOLIAGE_MIP_CAP) darkened the border's brown by 7 levels.
+  const foliageOff = await run("w3.terrain.toggleFoliage");
+  if (foliageOff) bad(`w3.terrain.toggleFoliage: ${foliageOff}`);
+  const bare = await picture("naval-plain");
   await run("w3.terrain.toggleNavalPathing");
   const naval = await picture("naval-colours");
   await run("w3.terrain.toggleNavalPathing");
+  await run("w3.terrain.toggleFoliage");
   const edgeBox = [weMap.left + weMap.edge * 0.2, 0.4, weMap.left + weMap.edge * 0.8, 0.6], waterBox = [0.25, 0.4, 0.35, 0.6];
-  const [edge0, edge1] = [await meanColour(page, far.plain, edgeBox), await meanColour(page, naval, edgeBox)];
+  const [edge0, edge1] = [await meanColour(page, bare, edgeBox), await meanColour(page, naval, edgeBox)];
   const [water0, water1] = [await meanColour(page, far.plain, waterBox), await meanColour(page, naval, waterBox)];
   const round = (c) => c.map(Math.round).join(",");
   // The editor's half of the edge's dark and half of 211.5, 93.5, 25.5 (viewcmds.ts NAVAL_EDGE), drawn over the dark, not
@@ -2699,5 +2736,5 @@ async function groundLights(page, found) {
   }
 }
 
-export { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, groundLights, hdWeather, heightsLimits,
+export { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes };

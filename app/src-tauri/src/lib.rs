@@ -150,6 +150,8 @@ pub fn run() {
             scoped::fs_list_held,
             scoped::fs_rename,
             scoped::fs_copy,
+            scoped::drop_expand,
+            scoped::drop_copy,
             scoped::fs_list_tree,
             scoped::fs_read_bytes,
             commands::fs::fs_exists,
@@ -197,6 +199,14 @@ pub fn run() {
         .manage(FastGame::default())
         .manage(mcp::Mcp::default())
         .manage(scope::Scope::default())
+        // Files dragged from the file manager: the paths the system names (not the page's word) may be copied into the
+        // project (scoped::drop_copy). Where the window takes drops (Linux: tauri.linux.conf.json), the page gets the
+        // event too.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                window.app_handle().state::<scope::Scope>().set_dropped(paths);
+            }
+        })
         // What the page reaches on disk from the start (scope.rs): the settings folder and the app's temp folder (a tool
         // run's files); in a test build also the folders W3PROJ_SCOPE_EXTRA names.
         .setup(|app| {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { takeDropped, walkEntry, type DropEntry } from "./dropped";
+import { copyingDrag, cssPoint, droppedFromPaths, takeDropped, walkEntry, type DropEntry, type DropItem } from "./dropped";
 
 const file = (name: string): DropEntry => ({ isFile: true, isDirectory: false, name, file: (ok) => ok({ name } as File) });
 const dir = (name: string, kids: DropEntry[], batch = 2): DropEntry => ({
@@ -31,4 +31,32 @@ test("a file whose entry can't be read falls back to the item's File", async () 
   assert.deepEqual((await takeDropped(dt)).map((d) => d.rel), ["x.txt"]);
   const none = { items: [{ kind: "file", webkitGetAsEntry: () => broken, getAsFile: () => null }], files: [] } as unknown as DataTransfer;
   await assert.rejects(takeDropped(none), /Path does not exist/);
+});
+
+test("a drop given as paths is flattened below its folder's name, empty folders kept", () => {
+  const items: DropItem[] = [
+    { path: "/home/u/pack", name: "pack", dir: true, entries: ["a.blp", "sub/", "sub/c.mdx", "empty/"] },
+    { path: "/home/u/x.txt", name: "x.txt", dir: false, entries: [] },
+  ];
+  assert.deepEqual(droppedFromPaths(items).map((d) => [d.rel, d.from ?? null]),
+    [["pack", null], ["pack/a.blp", "/home/u/pack/a.blp"], ["pack/sub", null], ["pack/sub/c.mdx", "/home/u/pack/sub/c.mdx"], ["pack/empty", null], ["x.txt", "/home/u/x.txt"]]);
+  assert.throws(() => droppedFromPaths([{ path: "/x", name: "..", dir: false, entries: [] }]), /that can be copied/);
+});
+
+test("Windows paths are joined with their own separator", () => {
+  assert.equal(droppedFromPaths([{ path: "C:\\Users\\u\\pack", name: "pack", dir: true, entries: ["sub/c.mdx"] }])[1].from, "C:\\Users\\u\\pack\\sub\\c.mdx");
+});
+
+test("the pointer of a drag-drop event is scaled to CSS pixels", () => {
+  assert.deepEqual(cssPoint({ x: 300, y: 150 }, 1.5), { x: 200, y: 100 });
+  assert.deepEqual(cssPoint({ x: 3, y: 4 }, 0), { x: 3, y: 4 });
+});
+
+test("a drag of rows copies with Ctrl (Alt on a Mac) or when the system chose the copy effect", () => {
+  const e = (ctrlKey: boolean, altKey: boolean, dropEffect: string) => ({ ctrlKey, altKey, dataTransfer: { dropEffect } });
+  assert.equal(copyingDrag(e(true, false, "move"), false), true);
+  assert.equal(copyingDrag(e(false, false, "copy"), false), true, "WebKitGTK: no key state, the effect says it");
+  assert.equal(copyingDrag(e(false, false, "move"), false), false);
+  assert.equal(copyingDrag(e(true, false, "move"), true), false, "Ctrl on a Mac isn't copy");
+  assert.equal(copyingDrag(e(false, true, "none"), true), true);
 });
