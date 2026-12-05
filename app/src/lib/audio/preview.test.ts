@@ -85,3 +85,22 @@ test("soundFromBytes plays the bytes from an object URL of the type given, or no
   const plain = soundFromBytes(new Uint8Array([4]), undefined, make);
   assert.equal(resolveObjectURL(plain.url)?.type, "", "no type: the engine sniffs it");
 });
+
+test("playback volume goes through a GainNode when there is a Web Audio context, and live", async () => {
+  const { setAudioContextForTests, setPlaybackVolume } = await import("./preview");
+  const gain = { value: 1 };
+  setAudioContextForTests({
+    createMediaElementSource: () => ({ connect() {} }),
+    createGain: () => ({ gain, connect() {} }),
+    destination: {},
+  });
+  const audio = { volume: 1 } as unknown as HTMLAudioElement;
+  setPlaybackVolume(audio, 0.8);
+  setPlaybackVolume(audio, 0.4);
+  assert.equal(gain.value, 0.4, "the gain follows");
+  assert.equal(audio.volume, 1, "the element is not scaled twice");
+  setAudioContextForTests(null);
+  const plain = { volume: 1 } as unknown as HTMLAudioElement;
+  setPlaybackVolume(plain, 0.3);
+  assert.equal(plain.volume, 0.3, "without a context the element's own volume is used");
+});

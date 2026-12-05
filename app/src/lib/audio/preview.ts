@@ -47,6 +47,32 @@ export function soundFromBytes(bytes: Uint8Array, type?: string, make?: (url: st
   return { audio: newAudio(url, make), url };
 }
 
+/** Where an element's volume is applied: a Web Audio GainNode when the engine has one (WebKitGTK ignores
+ *  `HTMLMediaElement.volume` for some sources, so the element is routed through a gain), else the element's own volume. */
+export interface GainRoute { gain: { value: number } }
+let context: { createMediaElementSource(a: HTMLAudioElement): { connect(n: unknown): void }; createGain(): { gain: { value: number }; connect(n: unknown): void }; destination: unknown } | null | undefined;
+const routes = new WeakMap<object, GainRoute | null>();
+/** Test hook: the Web Audio context to use (null: none, elements keep their own volume). */
+export function setAudioContextForTests(c: typeof context) { context = c; }
+
+/** Sets how loud `audio` plays, 0 to 1, now and while it plays: through a GainNode when possible. */
+export function setPlaybackVolume(audio: HTMLAudioElement, v: number) {
+  let route = routes.get(audio);
+  if (route === undefined) {
+    route = null;
+    try {
+      if (context === undefined) context = typeof AudioContext === "function" ? new AudioContext() as unknown as NonNullable<typeof context> : null;
+      if (context) {
+        const src = context.createMediaElementSource(audio), g = context.createGain();
+        src.connect(g); g.connect(context.destination);
+        route = { gain: g.gain };
+      }
+    } catch { route = null; }
+    routes.set(audio, route);
+  }
+  if (route) { route.gain.value = v; audio.volume = 1; } else audio.volume = v;
+}
+
 /** The preview volumes (Increase/Decrease Sound/Music Volume): what a preview's playback is scaled by, 0 to 1. They
  *  belong to this session, not to the map (nothing of them is saved in war3map.w3s). The Sound Editor moves them,
  *  the Sound Player plays at the sound one. */
