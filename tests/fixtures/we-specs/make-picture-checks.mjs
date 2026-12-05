@@ -9,28 +9,33 @@
 //   dead   trees LTlt and barricades LTba alive (life 100) and placed dead (life 0): LTlt at x -768 (alive), -256
 //          (dead), LTba at 256 (alive), 768 (dead), y 256; an Ancient of War eaom of player 1 rooted at (-640, -768) and
 //          uprooted (the player field's 0x10000) at (640, -768)
-//   water  a lake 60 deep (corners x 24..40, y 28..40: world x -1024..1024, y -512..1024) with a tree LTlt at (-512, 256)
-//          and a hay cart LOch at (512, 256) in it, a barracks hbar of player 1 on the south shore at (0, -832), and a
-//          plateau one level up north of it (corners y 44..64) and east of it (corners x 44..64), so cliffs cast
-//          shadows near the water; war3map.shd is rebuilt (w3proj rebuild --only=shd,wpm)
+//   water  a lake 60 deep (corners x 23..41, y 27..41: world x -1152..1152, y -640..1152, up to the cliffs' feet, so the
+//          cliffs' baked shadows in war3map.shd lie on its west and south rims) with a tree LTlt at (-512, 256)
+//          and a hay cart LOch at (512, 256) in it, a barracks hbar of player 1 in its south-west corner at (-832,
+//          -384), whose shadow image lies on the water, the start location at (0, -128), and a plateau one level up
+//          round it (corners x <= 22 or >= 42, y <= 26 or >= 42), so cliffs cast shadows near the water;
+//          war3map.shd is rebuilt (w3proj rebuild --only=shd,wpm)
 //   fog<S> (S 0..5) the w3i's terrain fog of style S (0 Linear, 1 Exponential, 2 Exponential 2, 3 Height, 4 New
 //          Exponential 1, 5 New Exponential 2) from 500 to 3000, density 0.0005, colour (255, 128, 64), the terrain
 //          fog block's Height Start 300, Height End 0; the tilt map's objects as things to see. "fog<S>m": its Max
 //          Opacity 0.5 (1 otherwise)
+//   minimap the tilt map with a war3mapMap.blp of its own: quarters red, green, blue, white and a black diagonal
+//   defend a custom doodad D000 (a hay cart with the model DefendCaster.mdl) three times on y 0, the middle one scale 2
+//   cliffs3 three plateaus, each of another of the map's three cliff types (CLdi CLgr CFgr)
 //   time<T> (T 1..4) war3mapExtra.txt TimeOfDay T on the tilt map
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { requireFresh } from "../../binfresh.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [cli, game, outDir] = process.argv.slice(2, 5).map((p) => (p ? resolve(p) : p));
-const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|fog0..fog5[m]|time1..time4…]";
+const usage = "usage: make-picture-checks.mjs <w3proj cli> <game folder> <out folder> [tilt|dead|water|minimap|defend|cliffs3|fog0..fog5[m]|time1..time4…]";
 if (!outDir) { console.error(usage); process.exit(2); }
 requireFresh(cli, "cli"); // refuses a stale binary (--allow-stale / W3_ALLOW_STALE=1 overrides)
-const KNOWN = /^(tilt|dead|water|fog[0-5]m?|time[1-4])$/;
+const KNOWN = /^(tilt|dead|water|minimap|defend|cliffs3|fog[0-5]m?|time[1-4])$/;
 const asked = process.argv.slice(5).filter((a) => !a.startsWith("--"));
 const bad = asked.filter((a) => !KNOWN.test(a));
 if (bad.length) { console.error(`unknown variant ${bad.join(", ")}\n${usage}`); process.exit(2); }
@@ -94,8 +99,8 @@ const MAKE = {
     edit(dir, "war3mapUnits.doo.json", (u) => { u.units.push(unit(u.units[0], "eaom", -640, -768, 0, 1), unit(u.units[0], "eaom", 640, -768, 0x10000, 2)); });
   },
   water(dir) {
-    const lake = (x, y) => x >= 24 && x <= 40 && y >= 28 && y <= 40;
-    const high = (x, y) => y >= 44 || x >= 44;
+    const lake = (x, y) => x >= 23 && x <= 41 && y >= 27 && y <= 41;
+    const high = (x, y) => y >= 42 || x >= 42 || x <= 22 || y <= 26;
     // the surface is the stored level less 89.6: 60 deep over ground 0; the text keeps the level x 4
     terrain(dir, {
       water: [(x, y) => (lake(x, y) ? Math.round((89.6 + 60) * 4) : 0), " "],
@@ -104,7 +109,10 @@ const MAKE = {
       "cliff-texture": [() => "0", ""],
     });
     edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("LTlt", -512, 256), doodad("LOch", 512, 256)); });
-    edit(dir, "war3mapUnits.doo.json", (u) => { u.units.push(unit(u.units[0], "hbar", 0, -832, 0, 1)); });
+    edit(dir, "war3mapUnits.doo.json", (u) => {
+      u.units[0].position = [0, -128, 0]; // the start location in the lake, off the plateau
+      u.units.push(unit(u.units[0], "hbar", -832, -384, 0, 1));
+    });
   },
   fog(dir, style, capped) {
     MAKE.tilt(dir);
@@ -114,6 +122,38 @@ const MAKE = {
       w3i.fog = { ...(w3i.fog ?? {}), style, start: 500, end: 3000, density: 0.0005, color: [64, 128, 255, 255] };
       w3i.terrainFog = { ...(w3i.terrainFog ?? {}), heightStart: 300, heightEnd: 0, linearStart: 500, linearEnd: 3000, maxOpacity: capped ? 0.5 : 1 };
     });
+  },
+  async minimap(dir) {
+    MAKE.tilt(dir);
+    // A war3mapMap.blp of its own (JPEG BLP, 256 x 256): quarters red (north-west), green (north-east), blue
+    // (south-west) and white (south-east) with a black diagonal from the north-west corner, nothing like the ground.
+    const { encodeBlp1Jpeg } = await import(pathToFileURL(join(here, "..", "..", "..", "app", "src", "lib", "image", "encode.ts")).href);
+    const S = 256, px = new Uint8Array(S * S * 4);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const q = (y < S / 2 ? 0 : 2) + (x < S / 2 ? 0 : 1);
+      const c = Math.abs(x - y) < 4 ? [0, 0, 0] : [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]][q];
+      px.set([...c, 255], (y * S + x) * 4);
+    }
+    writeFileSync(join(dir, "map", "war3mapMap.blp"), encodeBlp1Jpeg(S, S, px, 90));
+  },
+  defend(dir) {
+    // D000: a hay cart whose model is the Defend ability's caster effect (classic: no Stand, its first animation
+    // "Nothing" holds the shockwave's layer and texture animations without keys), at (-512, 0), (0, 0) scale 2, (512, 0)
+    const mods = [{ field: "dfil", type: "string", value: "Abilities\\Spells\\Human\\Defend\\DefendCaster.mdl", level: 0, data: 0 }, { field: "dvar", type: "int", value: 1, level: 0, data: 0 }];
+    writeFileSync(join(dir, "map", "war3map.w3d.json"), JSON.stringify({ format: "w3proj.objects/1", version: 3, original: [], custom: [{ base: "LOch", id: "D000", mods }] }, null, 2));
+    edit(dir, "war3map.doo.json", (doo) => { doo.doodads.push(doodad("D000", -512, 0), doodad("D000", 0, 0, { scale: [2, 2, 2] }), doodad("D000", 512, 0)); });
+  },
+  cliffs3(dir) {
+    // Three plateaus one level up (corners y 28..36; x 16..24, 28..36, 40..48), each of one of three cliff types:
+    // Lordaeron's dirt and grass cliffs and the Felwood grass cliff (CFgr)
+    const box = (x) => (x >= 16 && x <= 24 ? 0 : x >= 28 && x <= 36 ? 1 : x >= 40 && x <= 48 ? 2 : -1);
+    const up = (x, y) => y >= 28 && y <= 36 && box(x) >= 0;
+    terrain(dir, {
+      layer: [(x, y) => (up(x, y) ? "3" : "2"), ""],
+      "cliff-texture": [(x, y) => (up(x, y) ? String(box(x)) : "0"), ""],
+    });
+    const w3e = join(dir, "map", "war3map.w3e.txt");
+    writeFileSync(w3e, readFileSync(w3e, "utf8").replace(/^cliffs .*$/m, "cliffs CLdi CLgr CFgr"));
   },
   time(dir, t) { MAKE.tilt(dir); writeFileSync(join(dir, "map", "war3mapExtra.txt"), `[MapExtraInfo]\nTimeOfDay=${t}\n\n`); },
 };
@@ -132,7 +172,7 @@ try {
     const fog = /^fog([0-5])(m?)$/.exec(v), time = /^time([1-4])$/.exec(v);
     if (fog) MAKE.fog(dir, Number(fog[1]), fog[2] === "m");
     else if (time) MAKE.time(dir, Number(time[1]));
-    else MAKE[v](dir);
+    else await MAKE[v](dir);
     if (v === "water") run("rebuild", dir, "--only=shd,wpm", "--force");
     run("pack", "--keep-objects", dir, "-o", join(outDir, `pc-${v}.w3x`), "--force-stale");
     console.log(`made ${join(outDir, `pc-${v}.w3x`)}`);
