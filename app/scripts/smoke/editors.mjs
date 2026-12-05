@@ -42,6 +42,46 @@ async function soundEditorKeys(page, found) {
   await press("Ctrl+Shift+PageDown");
   if (!/Music volume \d+%/.test(await toasts())) fail("Ctrl+Shift+PageDown gave no music volume message");
 
+  // The playing sound follows the volume keys: music the music ones, a sound the sound ones (the gain of the element's
+  // route, or its volume where there is none), and the audio context runs (a suspended one plays silence).
+  await page.evaluate(`w3.editors.closeAll()`);
+  const wavDir = join(k.root, "map", "war3mapImported");
+  mkdirSync(wavDir, { recursive: true });
+  const wav = Buffer.alloc(44 + 16000 * 2 * 3);
+  wav.write("RIFF", 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+  writeFileSync(join(wavDir, "SmokeTone.wav"), wav);
+  const tone = (name, flags) => ({ ...sound(name), file: "war3mapImported\\SmokeTone.wav", flags });
+  const playBody = { ...body, sounds: [tone("gg_snd_Music", 8), tone("gg_snd_Plain", 0)] };
+  await page.evaluate(`(async () => { await w3.workspace.writeText(${lit(w3s)}, ${lit(JSON.stringify(playBody))}); await w3.workspace.refresh(); })()`);
+  await page.evaluate(`w3.editors.open(${lit(w3s)})`);
+  await until("the two playable sounds", () => page.evaluate(`document.querySelectorAll("tr.snd-row").length === 2`), 20000);
+  const levels = () => page.evaluate(`w3Audio.levels().filter((l) => l.src.startsWith("blob:"))`);
+  const level = (l) => l.gain ?? l.volume;
+  const playing = async (what) => {
+    await until(`${what} to start`, async () => (await levels()).length > 0 && await page.evaluate(`w3Audio.live().some((a) => !a.paused)`), 15000);
+    const ls = await levels();
+    return ls[ls.length - 1];
+  };
+  for (const [row, keys, word] of [[1, ["Ctrl+Shift+PageDown", "Ctrl+Shift+PageDown"], "Music"], [2, ["Ctrl+PageDown", "Ctrl+PageDown"], "Sound"]]) {
+    await hands.click(`tr.snd-row:nth-child(${row})`);
+    await until("the Play button", () => page.evaluate(`!!document.querySelector(".snd-head button")`), 10000);
+    await page.evaluate(`document.querySelector(".snd-head button").click()`);
+    const before = await playing(`the ${word.toLowerCase()} entry`);
+    if (before.gain === null) fail(`${word} plays on the element's own volume (WebKitGTK ignores it: measured, 0.2 played as loud as 1), not through a gain`);
+    else if (before.state !== "running") fail(`${word} plays through an audio context that is ${before.state}, not running (silence)`);
+    for (const key of keys) await press(key);
+    const after = await playing(`the ${word.toLowerCase()} entry`);
+    if (!(level(after) < level(before))) fail(`${word} entry: the volume keys left the playing level at ${level(before)} -> ${level(after)}`);
+    // The other kind's keys leave it alone.
+    const other = word === "Music" ? "Ctrl+PageDown" : "Ctrl+Shift+PageDown";
+    await press(other);
+    const last = await playing(`the ${word.toLowerCase()} entry`);
+    if (level(last) !== level(after)) fail(`${word} entry moved with the other kind's key: ${level(after)} -> ${level(last)}`);
+    await page.evaluate(`document.querySelector("button[title='Stop playback']")?.click()`);
+  }
+
   // The same dialogue text typed into a keyless sound makes no keys; another text does (control).
   await page.evaluate(`w3.editors.closeAll()`);
   const spoken = (name) => ({ ...sound(name), speakerUnitType: "hfoo", dialogueText: "For the king", speakerName: "Arthas" });

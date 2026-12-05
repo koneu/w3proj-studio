@@ -35,7 +35,7 @@ import {
   findLabel, isUnset, labelNamed, labelValue, type LabelSetting, labelIndex, logicalPath, newSound, soundName, IMPORTED, LOOPING, MUSIC, SOUND_EXTENSIONS, STOP_OUT_OF_RANGE, THREE_D, UNSET,
   sortSounds, stepVolume, type Sound, type SoundLabel,
 } from "./sounds";
-import { audioType, PreviewPlayer, previewVolume, setPlaybackVolume, soundFromBytes, soundPreview } from "../../lib/audio/preview";
+import { audioType, PreviewPlayer, previewVolume, setPlaybackVolume, setPreviewVolume, soundFromBytes, soundPreview } from "../../lib/audio/preview";
 import { keptUntilGameReload } from "../../lib/modecache";
 
 const RAW = "map/war3map.w3s", FILE = `${RAW}.json`, WTS = "map/war3map.wts";
@@ -479,9 +479,8 @@ class SoundEditor {
   /** Increase/Decrease Sound or Music Volume: the preview volume moves one step (VOLUME_STEP) within 0 to 1, a sound
    *  playing now follows. Returns the new volume. */
   stepVolume(kind: "sound" | "music", dir: -1 | 1): number {
-    const v = (previewVolume[kind] = stepVolume(previewVolume[kind], dir));
-    const now = this.player.current;
-    if (now && now.music === (kind === "music")) setPlaybackVolume(now.audio, v);
+    const v = stepVolume(previewVolume[kind], dir);
+    setPreviewVolume(this.player, kind, v);
     void this.w3.window.showInfo(`${kind === "music" ? "Music" : "Sound"} volume ${Math.round(v * 100)}%`);
     return v;
   }

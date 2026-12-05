@@ -104,3 +104,25 @@ test("playback volume goes through a GainNode when there is a Web Audio context,
   setPlaybackVolume(plain, 0.3);
   assert.equal(plain.volume, 0.3, "without a context the element's own volume is used");
 });
+
+test("the volume keys move the gain of the playing sound of their kind only", async () => {
+  const { setAudioContextForTests, setPlaybackVolume, setPreviewVolume, previewVolume } = await import("./preview");
+  const gains: { value: number }[] = [];
+  setAudioContextForTests({
+    createMediaElementSource: () => ({ connect() {} }),
+    createGain: () => { const g = { value: 1 }; gains.push(g); return { gain: g, connect() {} }; },
+    destination: {},
+  });
+  const music = { volume: 1 } as unknown as HTMLAudioElement;
+  setPlaybackVolume(music, previewVolume.music);
+  const player = { current: { audio: music, music: true } };
+  setPreviewVolume(player, "music", 0.5);
+  assert.equal(gains[0].value, 0.5, "the playing music got quieter");
+  setPreviewVolume(player, "sound", 0.1);
+  assert.equal(gains[0].value, 0.5, "the sound volume leaves music alone");
+  player.current.music = false;
+  setPreviewVolume(player, "sound", 0.2);
+  assert.equal(gains[0].value, 0.2, "a sound follows the sound volume");
+  setPreviewVolume(player, "music", 1); setPreviewVolume(player, "sound", 1);
+  setAudioContextForTests(null);
+});
