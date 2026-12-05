@@ -107,6 +107,12 @@ test("a model's light as the World Editor's save writes it into a doodad's extra
   // make-doo-lights.mjs LightA: every value its own.
   const a = light({ color: [0.25, 0.5, 0.75].map(Math.fround) as [number, number, number], intensity: 6.5, shadowStart: 30, shadowEnd: 90, quadratic: Math.fround(0.002), linear: Math.fround(0.03), damping: Math.fround(0.0004) });
   assert.deepEqual(lightBlocks([a]), [[0, 0, 0xff3f7fbf, bits(6.5), bits(30), bits(90), bits(0.002), bits(0.03), bits(0.0004)]]);
+  // A directional or ambient light gets no block (we-drive 2026-12-05, tests/we-compare/doo-light-types.json: text and
+  // binary models alike); the omni one beside it keeps its index in the model.
+  const typed = (type: number) => ({ ...lamp(4), type });
+  assert.deepEqual(lightBlocks([typed(1)]), []);
+  assert.deepEqual(lightBlocks([typed(2)]), []);
+  assert.deepEqual(lightBlocks([typed(1), lamp(4)])?.map((b) => b[0]), [1]);
   // Out of range and unreadable colours stay within a byte.
   assert.equal(lightBlock(0, { color: [2, -1, NaN], intensity: 0, ...SD_REST })[2], 0xffff0000);
   assert.deepEqual(lightBlocks(undefined), [], "a model without lights");
