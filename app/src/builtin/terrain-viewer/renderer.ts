@@ -1820,7 +1820,7 @@ export class TerrainRenderer {
       const s = (far * 0.7) / Math.max(1, this.sky.radius), [x, y, z] = this.eye();
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
-      this.sky.gpu.draw(viewProj, new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z - SKY_DROP * far * 0.7, 1]), { onTop: true, unshaded: true, pass: "all", fog: fog?.overSky ? fog : null });
+      this.sky.gpu.draw(viewProj, new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z - SKY_DROP * far * 0.7, 1]), { onTop: true, unshaded: true, pass: "all", fog: fog?.overSky ? fog : null, fogUnfogged: true });
       gl.depthMask(true);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);

@@ -169,6 +169,97 @@ async function hdWeather(page, found) {
   }
 }
 
+/** The map's fog over what the terrain view draws, on a new HD map of Lordaeron grass with a magenta Linear fog (500 to
+ *  3000), the Lordaeron Summer Sky, Lordaeron Rain and torches a near and a far one: Draw Fog Over Sky turns the sky
+ *  to the fog's colour (off: the sky's own, the control; the sky's layers are all flagged Unfogged, which the fog
+ *  over the sky overrides), the terrain fog block's Max Opacity 0.5 lets 0.243 of that fog over it (HD mixes in linear
+ *  light), and the torches' fire and the rain, taken away by the Effects and Weather boxes, change a window around the
+ *  far torch far less with the fog than without it, around the near one hardly less. */
+async function fogOverSkyAndParticles(page, found) {
+  const fail = (what) => found.push(`fog over sky and particles: ${what}`);
+  if (!game) return fail("needs W3PROJ_GAME");
+  const userMode = await page.evaluate(`w3.settings.inspect("game.graphicsMode").user ?? null`);
+  const userFog = await page.evaluate(`w3.settings.inspect("terrain.fog").user ?? null`);
+  try {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "hd")`);
+    await page.evaluate(`w3.settings.set("terrain.fog", true, "user")`);
+    const tool = mcpTool(page);
+    const folder = join(work, "fogsky");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+    await tool("new_map", { name: "FogSky", width: 32, height: 32, folder, baseTile: "Lgrs" });
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 20000);
+    await tool("set_weather", { effect: "RLls" });
+    await tool("place_objects", { objects: [{ id: "LOth", x: 0, y: -200 }, { id: "LOth", x: 0, y: 1500 }], ignoreRoom: true });
+    await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__fogEd = null; s.registerToolGroup({ id: "smoke-fog", title: "SmokeFog", order: 996, create: (ed) => { window.__fogEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
+    /** The view opened again (it reads the map's fog and sky then), looking along y at the torches from low down. */
+    const reopen = async () => {
+      await page.evaluate(`window.__fogEd = null; w3.editors.closeAll().then(() => w3.editors.open("map/war3map.w3e.txt"))`);
+      await until("the terrain view", () => page.evaluate(`!!window.__fogEd && !!document.querySelector(".model-stage canvas")`), 60000);
+      await page.evaluate(`(() => { const ed = window.__fogEd; ed.lookAt(0, 650); ed.setView({ target: ed.view().target, yaw: -Math.PI / 2, pitch: 0.38, distance: 1800 }); })()`);
+      await settled(page);
+    };
+    const shot = () => settledMapPicture(page);
+    const set = (args) => tool("set_sky", args);
+    await set({ sky: "Lordaeron Summer Sky", fogStyle: "Linear", fogStart: 500, fogEnd: 3000, fogColor: "#ff00ff", useFog: true, overSky: 1 });
+    await reopen();
+    const top = [0, 0, 1, 0.08], skyBox = [0.1, 0.12, 0.9, 0.2];
+    const over = await meanColour(page, await shot(), top);
+    if (over[0] < 245 || over[1] > 10 || over[2] < 245) fail(`with Draw Fog Over Sky on the sky is ${lit(over)}, not the fog's 255, 0, 255`);
+    await set({ overSky: 0 });
+    await reopen();
+    const clear = await meanColour(page, await shot(), top);
+    if (clear[1] < 100 || Math.hypot(clear[0] - 255, clear[1], clear[2] - 255) < 100) fail(`with Draw Fog Over Sky off the sky is ${lit(clear)}: fogged all the same`);
+    // Max Opacity 0.5 (the terrain fog block of the 3.0 map format) over the sky: the sky's colour and 0.243 of the way to the fog's.
+    await set({ overSky: 1 });
+    await page.evaluate(`(async () => { const t = JSON.parse(await w3.workspace.readText("map/war3map.w3i.json")); t.terrainFog = { ...(t.terrainFog ?? {}), maxOpacity: 0.5 }; await w3.workspace.writeText("map/war3map.w3i.json", JSON.stringify(t, null, 2)); })()`);
+    await reopen();
+    const capped = await meanColour(page, await shot(), top);
+    const share = (capped[0] - clear[0]) / (255 - clear[0]);
+    if (Math.abs(share - 0.243) > 0.08 || capped[0] > 230) fail(`Max Opacity 0.5 over the sky mixes ${share.toFixed(3)} of the fog in (${lit(capped)} from ${lit(clear)}), not about 0.243`);
+    console.log(`  fog over sky: ${lit(over.map(Math.round))} on, ${lit(clear.map(Math.round))} off, ${lit(capped.map(Math.round))} at Max Opacity 0.5 (${share.toFixed(3)} of the fog)`);
+
+    // The fire and the rain: a window around each torch's flame, with and without the Effects and Weather boxes.
+    await set({ overSky: 1 });
+    await page.evaluate(`(async () => { const t = JSON.parse(await w3.workspace.readText("map/war3map.w3i.json")); t.terrainFog = { ...(t.terrainFog ?? {}), maxOpacity: 1 }; await w3.workspace.writeText("map/war3map.w3i.json", JSON.stringify(t, null, 2)); })()`);
+    await reopen();
+    const windows = await page.evaluate(`(() => { const ed = window.__fogEd, r = document.querySelector(".model-stage canvas").getBoundingClientRect();
+      return [-200, 1500].map((y) => { const p = ed.project([0, y, 90]); return p && [(p[0] - r.left) / r.width, (p[1] - r.top) / r.height]; }); })()`);
+    if (windows.some((w) => !w || w[0] < 0 || w[0] > 1 || w[1] < 0 || w[1] > 1)) return fail(`a torch is out of the picture: ${lit(windows)}`);
+    const around = ([x, y]) => [x - 0.03, y - 0.05, x + 0.03, y + 0.05];
+    const run = (id) => page.evaluate(`w3.commands.execute(${lit(id)}).then(() => null, (e) => String(e))`);
+    const turn = async (command) => { const err = await run(command); if (err) fail(`${command}: ${err}`); await settled(page); };
+    const pair = async (fogOn) => {
+      await page.evaluate(`w3.settings.set("terrain.fog", ${fogOn}, "user")`);
+      await settled(page);
+      const withFx = await shot();
+      await turn("w3.terrain.toggleEffects");
+      await turn("w3.terrain.toggleWeather");
+      const without = await shot();
+      await turn("w3.terrain.toggleEffects");
+      await turn("w3.terrain.toggleWeather");
+      const out = [];
+      for (const w of windows) {
+        const [a, b] = [await meanColour(page, withFx, around(w)), await meanColour(page, without, around(w))];
+        out.push(Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]));
+      }
+      return out;
+    };
+    const clearFx = await pair(false);
+    const fogFx = await pair(true);
+    console.log(`  fog over particles: near torch ${clearFx[0].toFixed(1)} → ${fogFx[0].toFixed(1)}, far torch ${clearFx[1].toFixed(1)} → ${fogFx[1].toFixed(1)} (effects on against off, fog off → on)`);
+    if (clearFx[0] < 6 || clearFx[1] < 3) fail(`the torches' fire changes the windows by only ${lit(clearFx)} without fog (control)`);
+    if (fogFx[1] > clearFx[1] * 0.4) fail(`the far torch's fire keeps ${fogFx[1].toFixed(1)} of ${clearFx[1].toFixed(1)} inside the fog`);
+    if (fogFx[0] < clearFx[0] * 0.4) fail(`the near torch's fire keeps only ${fogFx[0].toFixed(1)} of ${clearFx[0].toFixed(1)} in the fog`);
+  } finally {
+    await page.evaluate(`w3.settings.set("game.graphicsMode", ${userMode === null ? "undefined" : lit(userMode)})`).catch(() => {});
+    await page.evaluate(`w3.settings.set("terrain.fog", ${userFog === null ? "undefined" : lit(userFog)}, "user")`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** Three things of the terrain viewer that only the real app shows:
  *  - the Camera Objects layer draws a camera made in the Cameras tab before it is saved (the layer against itself off,
  *    and the file on disk still without it, show it's the unsaved one);
@@ -2562,5 +2653,5 @@ async function triggerByHand(page, hands, root, fail) {
   if (back?.isCustom !== false || !back?.ecas.length) fail("one undo didn't turn the converted trigger back into a GUI trigger");
 }
 
-export { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, gridDefault, hdWeather, heightsLimits,
+export { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes };

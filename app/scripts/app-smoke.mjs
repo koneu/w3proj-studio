@@ -82,13 +82,13 @@ import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, obj
 import { campTint, cliffLevelSpecials, unitAnimVariety, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
-import { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge } from "./smoke/source-control.mjs";
+import { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge, sourceControlMergeProject } from "./smoke/source-control.mjs";
 import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, wholeMapGround } from "./smoke/terrain.mjs";
-import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, gridDefault, hdWeather, heightsLimits,
+import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, gridDefault, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
@@ -989,6 +989,7 @@ async function run() {
         flatProjectOpens,
         floatingDoodads,
         flyingHeights,
+        fogOverSkyAndParticles,
         foliage,
         gameReadsOnce,
         glContextRestore,
@@ -1101,6 +1102,7 @@ async function run() {
         soundNumbersRefused,
         sourceControlHistory,
         sourceControlMerge,
+        sourceControlMergeProject,
         specialDoodads,
         staleEditors,
         startDeleteUndo,
@@ -1319,6 +1321,7 @@ const CHECKS = [
   [tileCleanup, "tile cleanup"],
   [sourceControlHistory, "source control history"],
   [sourceControlMerge, "source control merge"],
+  [sourceControlMergeProject, "source control merge of a map"],
   [mergeHookPalette, "merge hook palette"],
   [objectsWhileOpening, "objects while opening"],
   [testMapWithoutGame, "test map"],
@@ -1508,6 +1511,7 @@ const CHECKS = [
   [foliage, "foliage"],
   [popcornFx, "PopcornFX effects"],
   [hdWeather, "HD weather"],
+  [fogOverSkyAndParticles, "fog over sky and particles"],
   [mapSizeUi, "map size by the UI"],
   [mapNumberTyping, "map number typing"],
   [keptScriptStarts, "kept script starts"],

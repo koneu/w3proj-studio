@@ -4,6 +4,8 @@
 // functions declared before use). Declarations come from an environment built
 // from other sources (common.j, Blizzard.j, the map script) with `envFrom`.
 
+import { drive, finish } from "../slice";
+
 export interface Diagnostic { from: number; to: number; message: string; severity: "error" | "warning" }
 
 /** A declaration with its place in the source (for completion, hover and go to definition). */
@@ -42,11 +44,22 @@ const KEYWORDS = new Set(["globals", "endglobals", "type", "extends", "constant"
   "endfunction", "local", "array", "set", "call", "if", "then", "elseif", "else", "endif", "loop", "exitwhen", "endloop", "return",
   "and", "or", "not", "true", "false", "null", "debug"]);
 
+/** How a long job is cut up for a caller that must not hold the page: the work is a generator that yields now and then
+ *  (about every 100 KB of text, at each top-level declaration), `drive` awaits `turn` between the pieces. */
+export type Turn = () => Promise<void>;
+
+const SLICE_CHARS = 100_000;
+
 function lex(src: string, diags: Diagnostic[]): Tok[] {
+  return finish(lexSteps(src, diags));
+}
+
+function* lexSteps(src: string, diags: Diagnostic[]): Generator<void, Tok[]> {
   const toks: Tok[] = [];
-  let i = 0;
+  let i = 0, sliced = 0;
   const push = (kind: TokKind, from: number, to: number) => toks.push({ kind, text: src.slice(from, to), from, to });
   while (i < src.length) {
+    if (i - sliced >= SLICE_CHARS) { sliced = i; yield; }
     const c = src[i];
     if (c === "\n") { push("nl", i, i + 1); i++; continue; }
     if (c === " " || c === "\t" || c === "\r") { i++; continue; }
@@ -102,7 +115,7 @@ interface Local { type: string; array: boolean }
 class Checker {
   private toks: Tok[];
   private p = 0;
-  readonly diags: Diagnostic[] = [];
+  readonly diags: Diagnostic[];
   /** What this source declares (merged into an environment by envFrom). */
   readonly declared: JassEnv = emptyEnv();
   /** Declarations with positions, in source order. */
@@ -116,8 +129,9 @@ class Checker {
   /** Functions this source defines, by name → position, for "declared later" checks. */
   private defined = new Map<string, number>();
 
-  constructor(src: string, private env: JassEnv, private opts: { semantic: boolean; ordered: boolean }) {
-    this.toks = lex(src, this.diags);
+  constructor(src: string, private env: JassEnv, private opts: { semantic: boolean; ordered: boolean }, lexed?: { toks: Tok[]; diags: Diagnostic[] }) {
+    this.diags = lexed?.diags ?? [];
+    this.toks = lexed?.toks ?? lex(src, this.diags);
     if (opts.ordered) this.prescan();
   }
 
@@ -177,6 +191,10 @@ class Checker {
   }
 
   run() {
+    finish(this.runSteps(false));
+  }
+  /** Yields after each top-level declaration (when `slice`; else never, run() above). */
+  *runSteps(slice: boolean): Generator<void, void> {
     while (this.t.kind === "nl") this.p++;
     while (this.t.kind !== "eof") {
       try {
@@ -186,6 +204,7 @@ class Checker {
         this.diags.push({ from: e.tok.from, to: Math.max(e.tok.to, e.tok.from + 1), message: e.message, severity: "error" });
         this.recoverTop();
       }
+      if (slice) yield;
     }
   }
   /** After a syntax error: continue at the next line, or after the function if inside one. */
@@ -605,6 +624,31 @@ export function envFrom(sources: string[], base: JassEnv = emptyEnv(), labels: s
     for (const [n, v] of c.declared.functions) env.functions.set(n, source ? { ...v, source } : v);
   });
   return env;
+}
+
+/** envFrom for a page that must stay usable: `turn` is awaited every few milliseconds of work. */
+export async function envFromSliced(sources: string[], base: JassEnv, labels: string[], turn: Turn): Promise<JassEnv> {
+  const env: JassEnv = { types: new Map(base.types), globals: new Map(base.globals), functions: new Map(base.functions) };
+  for (let k = 0; k < sources.length; k++) {
+    const diags: Diagnostic[] = [];
+    const toks = await drive(lexSteps(sources[k], diags), turn);
+    const c = new Checker(sources[k], env, { semantic: false, ordered: false }, { toks, diags });
+    await drive(c.runSteps(true), turn);
+    const source = labels[k];
+    for (const [n, v] of c.declared.types) env.types.set(n, v);
+    for (const [n, v] of c.declared.globals) env.globals.set(n, source ? { ...v, source } : v);
+    for (const [n, v] of c.declared.functions) env.functions.set(n, source ? { ...v, source } : v);
+  }
+  return env;
+}
+
+/** checkJass for a page that must stay usable: `turn` is awaited every few milliseconds of work. */
+export async function checkJassSliced(src: string, env: JassEnv, turn: Turn, opts: { ordered?: boolean } = {}): Promise<Diagnostic[]> {
+  const diags: Diagnostic[] = [];
+  const toks = await drive(lexSteps(src, diags), turn);
+  const c = new Checker(src, env, { semantic: true, ordered: opts.ordered ?? true }, { toks, diags });
+  await drive(c.runSteps(true), turn);
+  return c.diags;
 }
 
 /** Checks `src` against `env`. `ordered`: the source is a whole script, whose own functions must

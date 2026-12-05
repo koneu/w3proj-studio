@@ -12,6 +12,7 @@
 
 import { checkJass, envWithout, type JassEnv } from "../jass/check";
 import { checkLua } from "../lua/check";
+import { drive, finish } from "../slice";
 
 /** vJASS source: libraries, scopes, structs, … (as the vJASS extension tells it, builtin/vjass/index.ts SOURCE). */
 const VJASS = /^\s*(?:(?:private|public)\s+)?(?:library|scope|struct|module|interface|textmacro|endlibrary|endscope|endstruct)\b|^(?:(?!\/\/).)*\/\*|^\s*\/\/!/m;
@@ -108,10 +109,11 @@ export function lintTexts(texts: TriggerText[], language: "jass" | "lua", env: J
 interface Region { path: string; start: number; end: number; /** Lines before the body in the file. */ before: number; /** Editor offset of the body in the file. */ bodyOffset: number }
 
 /** Where the files' texts are in the map script, each found once (a text that isn't in it as it is has no place). */
-function regions(script: string, texts: TriggerText[], language: "jass" | "lua"): Region[] {
+function* regions(script: string, texts: TriggerText[], language: "jass" | "lua"): Generator<void, Region[]> {
   const s = script.replace(/\r\n/g, "\n");
   const out: Region[] = [];
   for (const t of texts) {
+    yield;
     const file = sane(t.text).replace(/\r\n/g, "\n");
     const front = hasFrontmatter(file, language === "lua" || /\.lua$/i.test(t.path));
     const cut = front ? file.indexOf("\n") + 1 : 0;
@@ -133,12 +135,23 @@ function regions(script: string, texts: TriggerText[], language: "jass" | "lua")
 /** The map script's findings (`from`: offsets into `script`) split: those in a text it copied as it is go to the file
  *  and line (`moved`; dropped where `perFile` already has that line of that file), the rest stay the script's. */
 export function placeScriptDiagnostics<D extends { from: number; message: string; severity: "error" | "warning" }>(script: string, texts: TriggerText[], language: "jass" | "lua", diags: D[], perFile: TextDiagnostic[]): { kept: D[]; moved: TextDiagnostic[] } {
-  const rs = regions(script, texts, language);
+  return finish(placeSteps(script, texts, language, diags, perFile));
+}
+
+/** placeScriptDiagnostics for a page that must stay usable: `turn` is awaited between the texts and every thousand findings. */
+export function placeScriptDiagnosticsSliced<D extends { from: number; message: string; severity: "error" | "warning" }>(script: string, texts: TriggerText[], language: "jass" | "lua", diags: D[], perFile: TextDiagnostic[], turn: () => Promise<void>): Promise<{ kept: D[]; moved: TextDiagnostic[] }> {
+  return drive(placeSteps(script, texts, language, diags, perFile), turn);
+}
+
+function* placeSteps<D extends { from: number; message: string; severity: "error" | "warning" }>(script: string, texts: TriggerText[], language: "jass" | "lua", diags: D[], perFile: TextDiagnostic[]): Generator<void, { kept: D[]; moved: TextDiagnostic[] }> {
+  const rs = yield* regions(script, texts, language);
   if (!rs.length) return { kept: diags, moved: [] };
   const had = new Set(perFile.map((d) => `${d.path}\n${d.line}`));
   const inScript = textPositions(script), inEditor = textPositions(script.replace(/\r\n/g, "\n"));
   const kept: D[] = [], moved: TextDiagnostic[] = [];
+  let n = 0;
   for (const d of diags) {
+    if (++n % 1000 === 0) yield;
     const at = inScript.editorOffset(d.from);
     const r = rs.find((x) => at >= x.start && at < x.end);
     if (!r) { kept.push(d); continue; }
