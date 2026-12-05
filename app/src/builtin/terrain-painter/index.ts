@@ -12,9 +12,14 @@ import { HEIGHT_TICK, strokePoints } from "../../lib/terrain/strokepath";
 import { h } from "../../workbench/dom";
 import { SETTINGS_DOC, settingsEditor } from "./settings";
 import { toolIcon } from "./toolicons";
-import { applyHeight, applyLayer, paintBlight, paintBoundary, paintTexture, retypeCliffs, Stroke, layerTarget, rampClick, brushOf, brushReach, takesShape, topRefusal, type HeightTool, type LayerTarget, type LayerTool } from "./tools";
+import { applyHeight, applyLayer, paintBlight, paintBoundary, paintTexture, retypeCliffs, Stroke, layerTarget, rampClick, brushCorners, brushOf, brushReach, takesShape, topRefusal, type Brush, type HeightTool, type LayerTarget, type LayerTool } from "./tools";
+import { basin, FILL_LIMIT, fillBasin, fillSurface, groundOf, levelFor, levelOf, nearestWaterLevel, shiftBody, spreadWater, surfaceOf, waterBody, type WaterResult } from "../../lib/terrain/watertools";
 
-type Tool = HeightTool | LayerTool | "paint" | "ramp" | "blight" | "unblight" | "boundary" | "unboundary";
+/** The Water tools (water without cliffs, lib/terrain/watertools.ts); Dry is a layer tool and sits with them. */
+type WaterTool = "spread" | "fill" | "waterUp" | "waterDown";
+const WATER_TOOLS: readonly string[] = ["spread", "fill", "waterUp", "waterDown"];
+const isWaterTool = (t: string): t is WaterTool => WATER_TOOLS.includes(t);
+type Tool = HeightTool | LayerTool | WaterTool | "paint" | "ramp" | "blight" | "unblight" | "boundary" | "unboundary";
 const LAYER_TOOLS: Tool[] = ["cliffUp", "cliffUp2", "cliffLevel", "cliffDown", "cliffDown2", "shallow", "deep", "dry"];
 const isLayerTool = (t: Tool): t is LayerTool => LAYER_TOOLS.includes(t);
 
@@ -40,7 +45,13 @@ const SECTIONS: [string, [Tool, string, string][]][] = [
     ["ramp", "Ramp", "Click the edge of a one-level cliff: the corner nearest the pointer and the two below it become ramp, as in the World Editor (Size doesn't matter); click or drag along the edge for a wider ramp; hold Shift to take off what a click there would build"],
     ["shallow", "Shallow", "Shallow water: one level below where the stroke starts"],
     ["deep", "Deep", "Deep water: two levels below where the stroke starts"],
-    ["dry", "Dry", "Remove water (use Cliffs +1 to raise the ground again)"],
+  ]],
+  ["Water", [
+    ["spread", "Spread", "Spread water: the brush's corners take the water of the water nearest where the stroke starts (no water on the map: the Surface field, else the ground there plus Depth); cliff levels and ground stay, and corners above the surface stay dry"],
+    ["fill", "Fill", "Fill basin: click a low spot; water fills every corner joined to it whose ground lies below the surface (the Surface field, the water there, or the ground there plus Depth), up to the ground above it and the map's edge. The area is shown before the click"],
+    ["waterUp", "Water +", "Raise the water level of the body of water clicked by Step: corners the new surface covers turn wet (Brush area: only under the brush)"],
+    ["waterDown", "Water −", "Lower the water level of the body of water clicked by Step: corners above the new surface turn dry (Brush area: only under the brush)"],
+    ["dry", "Dry", "Remove water: the brush's corners lose their water flag, the ground stays"],
   ]],
   ["Terrain", [
     ["raise", "Raise", "Raise the ground: a step per click, as the World Editor's (6.4 a Size at the centre), and more while the pointer moves; holding still adds nothing"], ["lower", "Lower", "Lower the ground: a step per click, as the World Editor's, and more while the pointer moves"],
@@ -52,6 +63,7 @@ const SECTIONS: [string, [Tool, string, string][]][] = [
 const BRUSH_COLORS: Record<Tool, [number, number, number]> = {
   raise: [120, 220, 255], lower: [255, 150, 90], plateau: [255, 230, 120], smooth: [190, 160, 255], noise: [160, 230, 190], paint: [140, 255, 140],
   cliffUp: [255, 200, 120], cliffUp2: [255, 180, 90], cliffLevel: [240, 220, 160], cliffDown: [220, 140, 80], cliffDown2: [200, 110, 60], shallow: [110, 190, 255], deep: [60, 120, 255], dry: [210, 190, 150],
+  spread: [90, 200, 255], fill: [70, 160, 255], waterUp: [130, 210, 255], waterDown: [60, 110, 200],
   ramp: [255, 170, 220], blight: [170, 120, 200], unblight: [200, 220, 160], boundary: [120, 120, 130], unboundary: [220, 220, 230],
 };
 
@@ -123,6 +135,9 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     paints?: boolean;
     /** The cliff brush can do nothing here (a Decrease from the floor): the stroke only paints. */
     paintOnly?: boolean;
+    /** A Water tool's stroke: the stored water level its brush sets (Spread, Raise and Lower over the brush), decided
+     *  where it starts; or the click a click tool (Fill, Raise and Lower on a body) acts on, done once. */
+    water?: { level?: number; click?: number; done?: boolean };
   } | null = null;
 
   /** The World Editor's Enforce Water Height Limits (the terrain editor's switch, on unless set off). */
@@ -158,6 +173,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     const brush = brushOf(tool, terrain, x, y, size, square);
     // Both at once: the tile first, then the cliff, as the two strokes after each other give the Editor's file.
     const painted = !!stroke.paints && paintTexture(terrain, brushOf("paint", terrain, x, y, size, square), paintTex, stroke.s, false);
+    if (isWaterTool(tool)) return waterStamp(brush);
     const done = stroke.paintOnly ? false : tool === "paint"
       ? paintTexture(terrain, brush, paintTex, stroke.s)
       : tool === "blight" || tool === "unblight"
@@ -168,6 +184,46 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       ? applyLayer(terrain, brush, tool, stroke.layer, stroke.s, enforceWater())
       : applyHeight(terrain, brush, tool as HeightTool, tool === "plateau" ? stroke.target : 0, stroke.s, Math.random, strength / 100);
     return done || painted;
+  };
+  /** A Water tool's stamp (lib/terrain/watertools.ts): a click tool acts once per stroke, the brush tools on each stamp. */
+  const waterStamp = (brush: Brush): boolean => {
+    const w = stroke?.water, s = stroke?.s;
+    if (!w || !s) return false;
+    const touch = (i: number) => s.touch(terrain, i);
+    if (w.click !== undefined) {
+      if (w.done) return false;
+      w.done = true;
+      const r: WaterResult = tool === "fill" && w.level !== undefined
+        ? fillBasin(terrain, w.click, w.level, touch, waterLimit())
+        : shiftBody(terrain, waterBody(terrain, w.click), stepWords(), touch, waterLimit());
+      if ("refused" in r) { void w3.window.showWarning(r.refused); return false; }
+      return r.changed.length > 0;
+    }
+    if (w.level === undefined) return false;
+    return spreadWater(terrain, brushCorners(terrain, brush), w.level, touch, tool === "spread" ? { aboveGround: aboveBox.checked } : { dryAbove: true }).length > 0;
+  };
+  /** What a Water tool's stroke started on corner `i` does (its level, or the corner a click tool acts on), or null
+   *  when it can do nothing there (said in a warning; no stroke, no undo step). */
+  const waterStart = (i: number): { level?: number; click?: number } | null => {
+    const refuse = (why: string) => { void w3.window.showWarning(why); return null; };
+    const given = surfaceValue();
+    if (tool === "fill") {
+      const l = levelFor(terrain, fillSurface(terrain, i, depthValue(), given));
+      return typeof l === "string" ? refuse(l) : { level: l, click: i };
+    }
+    if ((tool === "waterUp" || tool === "waterDown") && !brushAreaBox.checked) return { click: i };
+    if (tool === "spread") {
+      // The water the stroke starts on, or the nearest; none on the map: the Surface field, else the ground plus Depth.
+      const near = given === undefined ? nearestWaterLevel(terrain, i % terrain.width, Math.floor(i / terrain.width)) : null;
+      if (near !== null) return { level: near };
+      const l = levelFor(terrain, given ?? groundOf(terrain, i) + depthValue());
+      return typeof l === "string" ? refuse(l) : { level: l };
+    }
+    // Raise or Lower over the brush: the level of the water there, moved by Step.
+    const body = waterBody(terrain, i);
+    if (!body.length) return refuse("There is no water there to raise or lower.");
+    const l = levelFor(terrain, surfaceOf(terrain, levelOf(terrain, body[0]) + stepWords()));
+    return typeof l === "string" ? refuse(l) : { level: l };
   };
   /** The brush at a ground point, and along the way from the last one. */
   const applyAt = (p: [number, number, number]) => {
@@ -213,6 +269,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
   const endStroke = () => {
     heightTick();
     clearInterval(holding);
+    if (previewAt >= 0) previewAt = -2;
     if (!stroke) return;
     const s = stroke.s, takeBack = stroke.takeBack;
     stroke = null;
@@ -303,8 +360,67 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     onchange: () => { void w3.settings.set("terrain.brush.strength", strength); ed.focus(); } }) as HTMLInputElement;
   const strengthWrap = h("label.terrain-tool-opt.painter-strength", { title: "How strong a stamp is. 100%: the World Editor's. Raise, Lower and Noise move up to twice as far; Plateau and Smooth go this part of the way (100% and more: all of it)" },
     "Strength ", strengthSlider, " ", strengthValue);
+  // The Water tools' options. A changed value shows Fill's area again where the pointer is.
+  const waterNum = (value: string, title: string, step = "any") => h("input.painter-water-num", { type: "number", step, value, title, style: { width: "5.5em", font: "inherit" },
+    onchange: () => { if (previewAt >= 0) previewAt = -2; ed.focus(); } }) as HTMLInputElement;
+  const surfaceInput = waterNum("", "World height of the water surface. Blank: Spread takes the nearest water's, Fill the water where it is clicked, else the ground there plus Depth");
+  surfaceInput.placeholder = "auto";
+  const depthInput = waterNum("64", "How deep new water is where it starts, when no Surface is given and there is no water there (world units; deeper than 52 can't be walked)");
+  const stepInput = waterNum("16", "How far Water + and Water − move the surface per click (world units)");
+  const limitInput = waterNum(String(FILL_LIMIT), "The most corners Fill and Water + may flood; more is refused with a warning instead of flooding the map", "1");
+  const aboveBox = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const brushAreaBox = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const waterInfo = h("span.terrain-tool-opt.painter-water-info");
+  const surfaceWrap = h("label.terrain-tool-opt", { title: surfaceInput.title }, "Surface ", surfaceInput);
+  const depthWrap = h("label.terrain-tool-opt", { title: depthInput.title }, "Depth ", depthInput);
+  const stepWrap = h("label.terrain-tool-opt", { title: stepInput.title }, "Step ", stepInput);
+  const limitWrap = h("label.terrain-tool-opt", { title: limitInput.title }, "Limit ", limitInput);
+  const aboveWrap = h("label.terrain-tool-opt", { title: "Also flag the corners whose ground is above the surface (they hold no water, but keep the flag)" }, aboveBox, "Also above ground");
+  const brushAreaWrap = h("label.terrain-tool-opt", { title: "Change the water level under the brush only, not the whole body of water clicked" }, brushAreaBox, "Brush area");
+  const finite = (input: HTMLInputElement) => { const v = input.value.trim() === "" ? NaN : Number(input.value); return Number.isFinite(v) ? v : undefined; };
+  const surfaceValue = () => finite(surfaceInput);
+  const depthValue = () => finite(depthInput) ?? 64;
+  const stepWords = () => Math.round(Math.abs(finite(stepInput) ?? 16) * 4) * (tool === "waterDown" ? -1 : 1);
+  const waterLimit = () => { const v = finite(limitInput); return v !== undefined && v >= 1 ? Math.floor(v) : FILL_LIMIT; };
+  /** The corner Fill's area is shown for (-1: none; -2: what is shown is out of date). */
+  let previewAt = -1, overlayOn = false;
+  /** Fill's area from corner `i` in the view (blue; over the limit the corner red) and its size in the toolbar; -1 hides it. */
+  const showFill = (i: number) => {
+    if (i === previewAt) return;
+    previewAt = i;
+    const W = (terrain.width - 1) * 2, H = (terrain.height - 1) * 2;
+    if (i < 0 || W <= 0 || H <= 0) {
+      if (overlayOn) ed.setGroundOverlay(null);
+      overlayOn = false;
+      waterInfo.textContent = "";
+      return;
+    }
+    overlayOn = true;
+    const l = levelFor(terrain, fillSurface(terrain, i, depthValue(), surfaceValue()));
+    const z = typeof l === "number" ? surfaceOf(terrain, l) : NaN;
+    const area = typeof l === "number" ? basin(terrain, [i], z, waterLimit()) : null;
+    const rgba = new Uint8Array(W * H * 4);
+    const mark = (k: number, rgba_: [number, number, number, number]) => {
+      const x = k % terrain.width, y = Math.floor(k / terrain.width);
+      for (let cy = 2 * y - 1; cy <= 2 * y; cy++) for (let cx = 2 * x - 1; cx <= 2 * x; cx++) {
+        if (cx >= 0 && cy >= 0 && cx < W && cy < H) rgba.set(rgba_, (cy * W + cx) * 4);
+      }
+    };
+    if (area?.length) for (const k of area) mark(k, [60, 150, 255, 130]);
+    else mark(i, [255, 80, 60, 200]);
+    ed.setGroundOverlay(rgba, W, H);
+    waterInfo.textContent = typeof l === "string" ? "Surface out of range"
+      : area === null ? `Over the limit of ${waterLimit()} corners`
+      : area.length ? `${area.length} corners to ${Math.round(z * 10) / 10}` : "Ground above the surface: nothing to fill";
+  };
   const setTool = (t: Tool) => {
     tool = t;
+    surfaceWrap.hidden = depthWrap.hidden = !(t === "spread" || t === "fill");
+    stepWrap.hidden = brushAreaWrap.hidden = !(t === "waterUp" || t === "waterDown");
+    limitWrap.hidden = !(t === "fill" || t === "waterUp" || t === "waterDown");
+    aboveWrap.hidden = t !== "spread";
+    waterInfo.hidden = t !== "fill";
+    showFill(-1);
     strengthWrap.hidden = !isHeightTool(t);
     for (const [k, b] of buttons) b.classList.toggle("active", k === t);
     paintTooWrap.hidden = !cliffPaints(t);
@@ -332,20 +448,20 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       sizeInput),
     h("label.terrain-tool-opt", { title: "Brush shape (not for Raise, Lower and ramps: they stay round, as the World Editor's)" }, "Shape ",
       shapeSelect),
-    strengthWrap, cliffWrap, paintTooWrap, texWrap),
+    strengthWrap, cliffWrap, paintTooWrap, texWrap, surfaceWrap, depthWrap, stepWrap, limitWrap, aboveWrap, brushAreaWrap, waterInfo),
   );
   setTool("paint");
   editorsSet.add(ed);
 
   return {
     toolbar,
-    deactivate() { endStroke(); ed.setBrush(null); },
+    deactivate() { endStroke(); ed.setBrush(null); showFill(-1); },
     paletteCommand(c) {
       if ("size" in c) { size = Math.min(10, Math.max(1, c.size)); sizeInput.value = String(size); return true; }
       if ("shape" in c) { square = c.shape === "toggle" ? !square : c.shape === "square"; shapeSelect.value = square ? "square" : "round"; return true; }
       return false;
     },
-    dispose() { stopLimitsWatch.dispose(); editorsSet.delete(ed); },
+    dispose() { stopLimitsWatch.dispose(); editorsSet.delete(ed); showFill(-1); },
     pointerDown(p) {
       if (!ed.editable || !p.ground) return false;
       const g = p.ground;
@@ -357,6 +473,16 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
         rampProblem = r.problem ?? null;
         stroke = { s, target: 0, layer: { layer: 2 }, last: performance.now() };
         if (r.done !== "none") ed.terrainChanged(true);
+        return true;
+      }
+      if (isWaterTool(tool)) {
+        // Water tools need nothing read first: the stroke starts at once.
+        const cx = Math.round((g[0] - terrain.offsetX) / 128), cy = Math.round((g[1] - terrain.offsetY) / 128);
+        if (cx < 0 || cy < 0 || cx >= terrain.width || cy >= terrain.height) return true;
+        const water = waterStart(cy * terrain.width + cx);
+        if (!water) return true;
+        stroke = { s: new Stroke(tool), target: 0, layer: { layer: terrain.corners[cy * terrain.width + cx].layer }, last: performance.now(), px: [p.event.clientX, p.event.clientY], water };
+        applyAt(g);
         return true;
       }
       const start = async () => {
@@ -394,7 +520,13 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     },
     pointerMove(p) {
       // The corner brush shows where it acts: round the nearest corner, half a tile past the corners it takes.
-      const shown = p.ground && tool !== "ramp" ? brushOf(tool, terrain, p.ground[0], p.ground[1], size, square) : null;
+      // Fill and Raise / Lower on a whole body act on the corner clicked: a ring of size 1, and Fill shows its area.
+      const oneCorner = tool === "fill" || ((tool === "waterUp" || tool === "waterDown") && !brushAreaBox.checked);
+      if (tool === "fill" && !p.down) {
+        const cx = p.ground ? Math.round((p.ground[0] - terrain.offsetX) / 128) : -1, cy = p.ground ? Math.round((p.ground[1] - terrain.offsetY) / 128) : -1;
+        showFill(cx >= 0 && cy >= 0 && cx < terrain.width && cy < terrain.height ? cy * terrain.width + cx : -1);
+      }
+      const shown = p.ground && tool !== "ramp" ? brushOf(tool, terrain, p.ground[0], p.ground[1], oneCorner ? 1 : size, square) : null;
       ed.setBrush(p.ground ? { x: shown?.x ?? p.ground[0], y: shown?.y ?? p.ground[1], r: shown ? brushReach(shown) : 128, rgb: BRUSH_COLORS[tool], square: square && takesShape(tool) } : null);
       if (tool === "ramp") {
         if (p.down && stroke && p.ground && performance.now() - stroke.last > HEIGHT_TICK) {
@@ -422,8 +554,10 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       if (rampProblem) void w3.window.showWarning(rampProblem);
       rampProblem = null;
     },
-    pointerLeave() { if (!stroke) ed.setBrush(null); },
+    pointerLeave() { if (!stroke) { ed.setBrush(null); showFill(-1); } },
     changed(what) {
+      // An undo or another tool's edit: Fill's area is worked out again at the next move.
+      if (previewAt >= 0) previewAt = -2;
       // Tile list edits (the Terrain Settings tab's, and their undo) change the picker and the cliff types.
       if (!what.terrain) return;
       if (paintTex >= terrain.groundTiles.length) paintTex = 0;
