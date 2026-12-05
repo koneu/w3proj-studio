@@ -1,10 +1,10 @@
 // The app smoke test's check of a files project: a folder with no w3proj.toml opened for its files.
 // app-smoke.mjs runs it: its runner, shared helpers, --only map and CHECKS table are there.
 
-import { cli, copyFileSync, existsSync, join, lit, mkdirSync, readFileSync, repo, resolve, restoreWindow, rmSync, settled,
+import { cli, existsSync, game, join, lit, mkdirSync, readFileSync, resolve, restoreWindow, rmSync, settled,
   spawnSync, until, work, writeFileSync } from "../app-smoke.mjs";
 
-/** A tiny model written as text (parsed by the model viewer), naming Textures/Tiny.blp. */
+/** A tiny model written as text (parsed by the model viewer), naming Textures/Tiny.tga. */
 const TINY_MDL = `Version {
 \tFormatVersion 800,
 }
@@ -25,7 +25,7 @@ Sequences 1 {
 }
 Textures 1 {
 \tBitmap {
-\t\tImage "Textures/Tiny.blp",
+\t\tImage "Textures/Tiny.tga",
 \t\tWrapWidth,
 \t\tWrapHeight,
 \t}
@@ -94,7 +94,8 @@ async function filesProject(page, found) {
   rmSync(join(work, "files-project"), { recursive: true, force: true });
   for (const d of [join(dir, "Models"), join(dir, "Textures"), other]) mkdirSync(d, { recursive: true });
   writeFileSync(join(dir, "Models", "tiny.mdl"), TINY_MDL);
-  copyFileSync(join(repo, "tests", "fixtures", "wts-prune", "map", "war3mapImported", "pic.blp"), join(dir, "Textures", "Tiny.blp"));
+  // A 2x2 uncompressed 32-bit TGA, made here.
+  writeFileSync(join(dir, "Textures", "Tiny.tga"), Buffer.concat([Buffer.from([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 8]), Buffer.from([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])]));
   writeFileSync(join(dir, "notes.txt"), "just a note\n");
   writeFileSync(join(other, "a.txt"), "a\n");
   const manifest = join(dir, "w3proj.toml");
@@ -136,7 +137,7 @@ async function filesProject(page, found) {
 
     // 3. The Explorer lists the whole folder, not only map/.
     await page.evaluate(`w3.views.show("explorer")`);
-    await until("the folder's files listed", () => page.evaluate(`(() => { const f = w3.workspace.files().map((x) => x.path); return ["Models/tiny.mdl", "Textures/Tiny.blp", "notes.txt", "w3proj.toml"].every((p) => f.includes(p)); })()`), 15000)
+    await until("the folder's files listed", () => page.evaluate(`(() => { const f = w3.workspace.files().map((x) => x.path); return ["Models/tiny.mdl", "Textures/Tiny.tga", "notes.txt", "w3proj.toml"].every((p) => f.includes(p)); })()`), 15000)
       .catch(async () => fail(`the file list is ${lit(await page.evaluate(`w3.workspace.files().map((x) => x.path)`))}`));
     const shown = await page.evaluate(`document.querySelector(".sidebar")?.textContent ?? ""`);
     for (const name of ["Models", "Textures", "notes.txt"]) if (!shown.includes(name)) fail(`the Explorer doesn't show ${name}`);
@@ -147,6 +148,42 @@ async function filesProject(page, found) {
       .catch(async () => fail(`the model didn't open in the model viewer: ${lit(await page.evaluate(`w3Workbench.editors.tabs.map((t) => [t.path, t.providerId])`))}`));
     await page.evaluate(`void w3.editors.open("notes.txt")`);
     await until("the text editor", () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.path === "notes.txt" && t.providerId === "w3.textEditor")`), 20000).catch(() => fail("notes.txt didn't open in the text editor"));
+
+    // The texture beside the model, found in the folder (it is no game file): not missing.
+    await until("the folder model's texture", async () => (await page.evaluate(`document.querySelectorAll(".model-list .model-dot").length`)) > 0 && (await page.evaluate(`document.querySelectorAll(".model-list .model-dot.pending").length`)) === 0, 30000).catch(() => fail("the folder model's texture never finished loading"));
+    if ((await page.evaluate(`document.querySelectorAll(".model-list .model-dot.missing").length`)) !== 0) fail(`the texture beside the model wasn't found: ${await page.evaluate(`document.querySelector(".model-list")?.innerText`)}`);
+
+    // 4b. A plain open: a texture shows in the texture viewer; a sound file has no player of its own (a binary file is
+    // shown in the binary viewer, what the open of any binary file does).
+    const plain = async (path) => {
+      await page.evaluate(`void w3.editors.open(${lit(path)})`);
+      await until(`a tab for ${path}`, () => page.evaluate(`w3Workbench.editors.tabs.some((t) => t.path === ${lit(path)})`), 20000);
+      return page.evaluate(`w3Workbench.editors.tabs.find((t) => t.path === ${lit(path)}).providerId`);
+    };
+    const image = await plain("Textures/Tiny.tga");
+    if (image !== "w3.imageViewer") fail(`a .tga opened in ${image}, not the texture viewer`);
+    await page.evaluate(`w3.workspace.writeBytes("sound.flac", new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0, 0, 0, 0]))`);
+    const flac = await plain("sound.flac");
+    if (flac !== "w3.hexViewer") fail(`a .flac opened in ${flac}`);
+
+    // 4c. A real .mdx copied out of the game: opened by a plain open, it goes to the model viewer, draws geometry, and its
+    // texture is found in the game's files (nothing of it is in the repo).
+    if (!game) console.log("  files project: no game here, the .mdx step is skipped");
+    else {
+      await page.evaluate(`w3.editors.closeAll()`);
+      const mdx = "Models/Footman.mdx";
+      const copied = await page.evaluate(`(async () => { try { await w3.workspace.writeBytes(${lit(mdx)}, await w3Workbench.game.read("Units/Human/Footman/Footman.mdx")); return true; } catch (e) { return String(e); } })()`);
+      if (copied !== true) fail(`the game's Footman.mdx couldn't be copied: ${copied}`);
+      else {
+        const provider = await plain(mdx);
+        if (provider !== "w3.modelViewer") fail(`an .mdx opened in ${provider}, not the model viewer`);
+        const dots = (c) => page.evaluate(`document.querySelectorAll(".model-list .model-dot${c}").length`);
+        await until("the model's textures", async () => (await dots("")) > 0 && (await dots(".pending")) === 0, 30000).catch(() => fail("the model viewer's textures didn't finish loading"));
+        if ((await dots(".missing")) !== 0) fail(`${await dots(".missing")} textures of the model are missing: they weren't found in the game's files: ${await page.evaluate(`document.querySelector(".model-list")?.innerText`)}`);
+        const stats = await page.evaluate(`(document.querySelector(".model-facts")?.textContent ?? "").match(/([\\d,.]+) vertices/)?.[1] ?? null`);
+        if (!stats || Number(stats.replace(/\D/g, "")) <= 0) fail(`the model viewer drew no geometry: ${stats}: ${await page.evaluate(`document.querySelector(".model-side")?.innerText?.slice(0, 300)`)}`);
+      }
+    }
 
     // 5. What needs a map refuses with one sentence; its commands, views and menus are held back.
     for (const id of ["w3.project.pack", "w3.project.testMap", "w3.project.syncFromMap", "w3.problems.run", "w3.terrain.open", "w3.triggers.open"]) {
