@@ -7,15 +7,63 @@ export interface CornerLog {
   touch(t: Terrain, i: number): void;
 }
 
+/** Corners kept as typed arrays: the index, two floats (height, water) and ten ints (the stored words, the small
+ *  fields, the four flags) per corner, 56 bytes instead of a corner object. */
+class CornerPack {
+  private idx = new Int32Array(64);
+  private fl = new Float64Array(128);
+  private ints = new Int32Array(640);
+  n = 0;
+  private grow() {
+    const cap = this.idx.length * 2;
+    const idx = new Int32Array(cap); idx.set(this.idx); this.idx = idx;
+    const fl = new Float64Array(cap * 2); fl.set(this.fl); this.fl = fl;
+    const ints = new Int32Array(cap * INTS); ints.set(this.ints); this.ints = ints;
+  }
+  add(i: number, c: Corner) {
+    if (this.n === this.idx.length) this.grow();
+    const k = this.n++;
+    this.idx[k] = i;
+    this.fl[2 * k] = c.height; this.fl[2 * k + 1] = c.water;
+    const o = k * INTS, a = this.ints;
+    a[o] = c.rawHeight; a[o + 1] = c.rawWater; a[o + 2] = c.texture; a[o + 3] = c.variation; a[o + 4] = c.cliffVariation;
+    a[o + 5] = c.cliffTexture; a[o + 6] = c.layer; a[o + 7] = c.texExtra;
+    a[o + 8] = (c.ramp ? 1 : 0) | (c.blight ? 2 : 0) | (c.hasWater ? 4 : 0) | (c.boundary ? 8 : 0);
+  }
+  /** Same content, no spare room. */
+  trimmed(): CornerPack {
+    const p = new CornerPack();
+    p.idx = this.idx.slice(0, this.n); p.fl = this.fl.slice(0, 2 * this.n); p.ints = this.ints.slice(0, INTS * this.n); p.n = this.n;
+    return p;
+  }
+  get bytes() { return this.n * (4 + 16 + 4 * INTS); }
+  indices(): number[] { return Array.from(this.idx.subarray(0, this.n)); }
+  restore(t: Terrain) {
+    const a = this.ints;
+    for (let k = 0; k < this.n; k++) {
+      const o = k * INTS, f = a[o + 8];
+      t.corners[this.idx[k]] = {
+        height: this.fl[2 * k], water: this.fl[2 * k + 1], texture: a[o + 2], variation: a[o + 3], cliffVariation: a[o + 4],
+        cliffTexture: a[o + 5], layer: a[o + 6], ramp: (f & 1) !== 0, blight: (f & 2) !== 0, hasWater: (f & 4) !== 0, boundary: (f & 8) !== 0,
+        rawHeight: a[o], rawWater: a[o + 1], texExtra: a[o + 7],
+      };
+    }
+  }
+}
+const INTS = 9;
+
 /** A log that makes one undo step of the corners it saw. */
 export class CornerUndo implements CornerLog {
-  private readonly before = new Map<number, Corner>();
-  touch(t: Terrain, i: number) { if (!this.before.has(i)) this.before.set(i, { ...t.corners[i] }); }
-  /** The step, once the changes are made. */
+  private before = new CornerPack();
+  private seen = new Set<number>();
+  touch(t: Terrain, i: number) { if (!this.seen.has(i)) { this.seen.add(i); this.before.add(i, t.corners[i]); } }
+  /** The step, once the changes are made. `bytes`: what it holds, for capping the history. */
   step(t: Terrain) {
-    const before = this.before, after = new Map([...before.keys()].map((i) => [i, { ...t.corners[i] }]));
-    const restore = (saved: Map<number, Corner>) => { for (const [i, c] of saved) t.corners[i] = { ...c }; };
-    return { corners: [...before.keys()], undo: () => restore(before), redo: () => restore(after) };
+    const before = this.before.trimmed(), after = new CornerPack();
+    const corners = before.indices();
+    for (const i of corners) after.add(i, t.corners[i]);
+    const kept = after.trimmed();
+    return { corners, bytes: before.bytes + kept.bytes, undo: () => before.restore(t), redo: () => kept.restore(t) };
   }
 }
 

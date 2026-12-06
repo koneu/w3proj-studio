@@ -40,6 +40,23 @@ export interface EditHistoryHost {
   readonly refreshLayersSoon: () => void;
 }
 
+/** How many undo steps are kept, and how many bytes of saved corners they may hold together. */
+export const HISTORY_STEPS = 200;
+export const HISTORY_BYTES = 256 * 1024 * 1024;
+
+/** The oldest steps go once the history is past its caps (steps, or the corners the steps hold): they can't be undone
+ *  any more. The newest step stays whatever its size. Returns how many went. */
+export function capHistory(history: { bytes?: number }[], mark: SaveMark, steps = HISTORY_STEPS, limit = HISTORY_BYTES): number {
+  let bytes = 0, keep = history.length;
+  for (let i = history.length - 1; i > 0; i--) {
+    bytes += history[i].bytes ?? 0;
+    if (i < history.length - 1 && (history.length - i > steps || bytes > limit)) { keep = history.length - 1 - i; break; }
+  }
+  const n = history.length - keep;
+  if (n > 0) { history.splice(0, n); mark.dropped(n); }
+  return n;
+}
+
 export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
   const { renderer, doc, redraw, w3, lockedText, terrain, partial } = sess;
   const { groupInsts, toolGroups, minimapStale, refloat, VIEW_LOST, enforceWater } = d;
@@ -108,6 +125,7 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
     mark.truncated(at);
     history.length = at;
     history.push(e);
+    capHistory(history, mark);
     at = history.length;
     keyStep = keyPress ? e : null;
     doc.setDirty(mark.isDirty(at));
@@ -130,7 +148,7 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
   /** A finished terrain stroke as one undo step; objects on the edited ground follow it (doodads with a fixed
    *  height, flag 4, keep theirs). `specials`: a cliff brush stroke, after which the special doodads that no longer
    *  fit their cliff leave war3map.doo in the same undo step (lib/terrain/specialfit.ts), as in the World Editor. */
-  const commitTerrain = (st: { corners: number[]; undo(): void; redo(): void; cliffs?: boolean; specials?: boolean }, pasted = false): boolean => {
+  const commitTerrain = (st: { corners: number[]; bytes?: number; undo(): void; redo(): void; cliffs?: boolean; specials?: boolean }, pasted = false): boolean => {
     if (enforceWater()) {
       // Enforce Water Height Limits: water pushed against the limit of the stored level is cut off
       // there and loses its shape, so the whole edit is refused instead.
@@ -173,7 +191,7 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
     pushEdit({
       undo: () => { st.undo(); putTiles(tilesBefore); if (moved) setZ(zBefore); putSpecials(specialsAfter && specialsBefore); },
       redo: () => { putTiles(tilesAfter); st.redo(); if (moved) setZ(zAfter); putSpecials(specialsAfter); },
-      terrain: true, objects: moved || !!specialsAfter,
+      terrain: true, objects: moved || !!specialsAfter, bytes: st.bytes,
     });
     if (moved || specialsAfter) { if (moved) setZ(zAfter); d.objectsTouched = true; void d.rebuildObjects(); } else refloat();
     if (st.cliffs) d.replanCliffs(); else void d.replanShore();
