@@ -14,22 +14,27 @@ const commands: string[] = [];
 const g = globalThis as unknown as Record<string, unknown>;
 g.window = globalThis;
 g.__TAURI_INTERNALS__ = {
-  async invoke(command: string, args: Record<string, unknown>) {
-    const path = String(args.path);
+  async invoke(command: string, args: Record<string, unknown>, options?: { headers?: Record<string, string> }) {
+    // A raw body (fs_write_bytes): the path comes as a header, the text as its bytes.
+    const raw = args instanceof Uint8Array;
+    const path = raw ? decodeURIComponent(options!.headers!.path) : String(args.path);
+    const text = raw ? new TextDecoder().decode(args) : String(args.text);
     switch (command) {
       case "fs_read_text":
         if (locked.has(path) || unknown.has(path)) throw `${path}: Permission denied (os error 13)`;
         if (!disk.has(path)) throw `${path}: No such file or directory (os error 2)`;
-        return disk.get(path);
+        // As the backend sends text: its bytes.
+        return new TextEncoder().encode(disk.get(path)).buffer;
       case "fs_exists":
         if (unknown.has(path)) throw `${path} can't be checked: Permission denied (os error 13)`;
         return disk.has(path) || locked.has(path);
       case "fs_write_text":
+      case "fs_write_bytes":
         // The backend refuses the user's settings.json as a file (scope.rs check_write).
         if (path === USER) throw `${path} is written only through Studio's settings and Workspace Trust, not as a file`;
         writes.push(path);
-        disk.set(path, String(args.text));
-        return { size: String(args.text).length, modified: 1 };
+        disk.set(path, text);
+        return { size: text.length, modified: 1 };
       case "settings_write":
         commands.push(command);
         writes.push(USER);

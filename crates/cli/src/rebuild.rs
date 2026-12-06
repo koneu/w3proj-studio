@@ -834,7 +834,8 @@ impl Server {
             "fs_stat" => to_json(backend::stat(Path::new(path()?))),
             "fs_stat_hashed" => to_json(backend::stat_hashed(Path::new(path()?))),
             "fs_exists" => to_json(backend::exists(Path::new(path()?))?),
-            "fs_read_text" => to_json(backend::read_text(Path::new(path()?))?),
+            // Text answers go as their bytes, as the app sends them (app/src-tauri/src/commands/fs.rs).
+            "fs_read_text" => Ok(Answer::Bytes(backend::read_text(Path::new(path()?))?.into_bytes())),
             "fs_read_bytes" => Ok(Answer::Bytes(backend::read_bytes(Path::new(path()?))?)),
             "fs_list_tree" => to_json(backend::list_tree(Path::new(path()?))?),
             "fs_write_text" => {
@@ -903,7 +904,7 @@ impl Server {
                     to_json(backend::triggers::write(root()?, &self.formats, &save, create)?)
                 }
             }
-            "codec_decode" => to_json(backend::codec_decode(root()?, path()?, &self.formats)?),
+            "codec_decode" => Ok(Answer::Bytes(backend::codec_decode(root()?, path()?, &self.formats)?.into_bytes())),
             "codec_canonicalize" => to_json(backend::codec_canonicalize(root()?, path()?, arg(args, "text")?, &self.formats)?),
             "codec_write" => {
                 self.writable(&Path::new(root()?).join(path()?).to_string_lossy())?;
@@ -1040,6 +1041,29 @@ mod tests {
         assert_eq!(three["id"], 3);
         assert!(three["err"].as_str().unwrap().contains("no_such_command"), "{three}");
         assert!(r.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Text answers (a file's text, a decoded file's JSON) go as their bytes, as the app sends them (commands/fs.rs,
+    /// commands/codecs.rs): not as a JSON string the host would parse before parsing the JSON inside.
+    #[test]
+    fn text_answers_go_as_bytes() {
+        let dir = scratch("text-bytes");
+        let s = server(&dir);
+        let text = "a \"quoted\" é\n";
+        let p = dir.join("map").join("a.txt");
+        std::fs::write(&p, text).unwrap();
+        let Ok(Answer::Bytes(b)) = s.answer("fs_read_text", &json!({ "path": p.to_string_lossy() }), None) else { panic!("fs_read_text: not bytes") };
+        assert_eq!(b, text.as_bytes());
+        // Regions: format 5, none.
+        std::fs::write(dir.join("map").join("war3map.w3r"), [5u8, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        let args = json!({ "root": dir.to_string_lossy(), "path": "map/war3map.w3r" });
+        let Ok(Answer::Bytes(b)) = s.answer("codec_decode", &args, None) else { panic!("codec_decode: not bytes") };
+        let doc: Value = serde_json::from_slice(&b).unwrap();
+        assert!(doc.is_object(), "{doc}");
+        // A file that isn't UTF-8 is still refused as such.
+        std::fs::write(&p, [0xffu8, 0xfe]).unwrap();
+        assert!(s.answer("fs_read_text", &json!({ "path": p.to_string_lossy() }), None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

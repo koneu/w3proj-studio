@@ -17,9 +17,11 @@ pub(crate) fn codec_canonicalize(app: AppHandle, root: String, path: String, tex
 
 /// Decodes a raw project file (e.g. `map/war3map.doo`) to JSON with the
 /// format definitions in effect, for viewers that read either form. Off the UI thread: a big file
-/// takes a while to read and decode.
-pub(crate) async fn codec_decode(app: AppHandle, root: String, path: String) -> CmdResult<String> {
-    tauri::async_runtime::spawn_blocking(move || backend::codec_decode(&root, &path, &user_format_dirs(&app)?)).await.map_err(err)?
+/// takes a while to read and decode. The JSON goes to the page as its UTF-8 bytes (an ArrayBuffer there, made a string
+/// by `invoke` in app/src/workbench/backend.ts), not as a JSON string: no escaping here, one parse there.
+pub(crate) async fn codec_decode(app: AppHandle, root: String, path: String) -> CmdResult<tauri::ipc::Response> {
+    let json = tauri::async_runtime::spawn_blocking(move || backend::codec_decode(&root, &path, &user_format_dirs(&app)?)).await.map_err(err)??;
+    Ok(tauri::ipc::Response::new(json.into_bytes()))
 }
 
 /// Encodes JSON (as produced by `codec_decode`) back to the archive format

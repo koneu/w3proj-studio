@@ -527,7 +527,7 @@ pub async fn game_find(scope: State<'_, Scope>) -> CmdResult<Vec<crate::gamefind
 }
 
 #[tauri::command]
-pub fn fs_read_text(scope: State<'_, Scope>, path: String) -> CmdResult<String> {
+pub fn fs_read_text(scope: State<'_, Scope>, path: String) -> CmdResult<tauri::ipc::Response> {
     let path = scope.check(&path)?;
     super::fs_read_text(path)
 }
@@ -724,7 +724,7 @@ pub fn codec_canonicalize(app: AppHandle, scope: State<'_, Scope>, root: String,
 }
 
 #[tauri::command]
-pub async fn codec_decode(app: AppHandle, scope: State<'_, Scope>, root: String, path: String) -> CmdResult<String> {
+pub async fn codec_decode(app: AppHandle, scope: State<'_, Scope>, root: String, path: String) -> CmdResult<tauri::ipc::Response> {
     check_project_file(&scope, &root, &path)?;
     super::codec_decode(app, root, path).await
 }

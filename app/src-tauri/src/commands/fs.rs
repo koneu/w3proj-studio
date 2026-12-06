@@ -47,8 +47,10 @@ pub(crate) fn project_files_partial(root: String) -> CmdResult<PartialFiles> {
     backend::walk_project(Path::new(&root), true).map(|(files, unreadable)| PartialFiles { files, unreadable })
 }
 
-pub(crate) fn fs_read_text(path: String) -> CmdResult<String> {
-    backend::read_text(Path::new(&path))
+/// The text as its UTF-8 bytes (checked to be UTF-8 here: `NOT_UTF8` otherwise), not as a JSON string: no escaping
+/// here, no parse on the page (`invoke` in app/src/workbench/backend.ts makes the ArrayBuffer a string).
+pub(crate) fn fs_read_text(path: String) -> CmdResult<tauri::ipc::Response> {
+    Ok(tauri::ipc::Response::new(backend::read_text(Path::new(&path))?.into_bytes()))
 }
 
 /// A split terrain's flat file (`backend::flatview`) is written into its subterrains.

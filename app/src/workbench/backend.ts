@@ -2,8 +2,15 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { Disposable } from "../extensions/api";
 
+/** Commands whose answer is text, sent by the backend as its UTF-8 bytes (an ArrayBuffer here) rather than as a JSON
+ *  string, which it would escape and the IPC parse once more before the caller parses the JSON inside. `invoke` gives
+ *  their callers the string as before. A host that answers with a string (the web demo's) is passed through. */
+const TEXT_ANSWERS = new Set(["fs_read_text", "codec_decode"]);
+const utf8 = new TextDecoder();
+
 export function invoke<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return tauriInvoke<T>(command, args);
+  if (!TEXT_ANSWERS.has(command)) return tauriInvoke<T>(command, args);
+  return tauriInvoke<unknown>(command, args).then((v) => (v instanceof ArrayBuffer || ArrayBuffer.isView(v) ? utf8.decode(v) : v) as T);
 }
 
 export async function listen<T>(event: string, handler: (payload: T) => void): Promise<Disposable> {
@@ -39,9 +46,10 @@ export function setSettingsFile(path: string | null) {
   settingsFile = path;
 }
 
+/** Text goes as its UTF-8 bytes in the raw request body (`writeBytes`), not as an escaped JSON argument. */
 export function writeText(path: string, text: string): Promise<{ size: number; modified: number }> {
   if (settingsFile !== null && path === settingsFile) return invoke("settings_write", { text });
-  return invoke("fs_write_text", { path, text });
+  return writeBytes(path, new TextEncoder().encode(text));
 }
 
 /** Binary files go as the raw request body (no JSON number arrays). */

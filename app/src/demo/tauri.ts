@@ -90,7 +90,8 @@ const handlers: Record<string, Handler> = {
   fs_exists: ({ path }) => files.has(norm(path)) || folders.has(norm(path)),
   fs_stat: ({ path }) => { const e = files.get(norm(path)); return e ? stamp(e) : null; },
   fs_stat_hashed: ({ path }) => { const e = files.get(norm(path)); return e ? { ...stamp(e), hash: `${e.text.length}:${e.text.slice(0, 16)}` } : null; },
-  fs_read_text: ({ path }) => { const e = files.get(norm(path)); if (!e) throw `${path}: no such file`; return e.text; },
+  // Text as its bytes, as the app's backend sends it (workbench/backend.ts `invoke` makes it a string).
+  fs_read_text: ({ path }) => { const e = files.get(norm(path)); if (!e) throw `${path}: no such file`; return enc.encode(e.text).buffer; },
   fs_read_bytes: ({ path }) => { const e = files.get(norm(path)); if (!e) throw `${path}: no such file`; return enc.encode(e.text).buffer; },
   fs_write_text: ({ path, text }) => { put(norm(path), String(text)); return stamp(files.get(norm(path))!); },
   settings_write: ({ text }) => { put(norm(SETTINGS), String(text)); return stamp(files.get(norm(SETTINGS))!); },
