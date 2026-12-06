@@ -239,7 +239,8 @@ export interface TerrainDocumentHandle {
   undo(): void;
   redo(): void;
   /** Adds an undo step (and marks the document modified). */
-  pushEdit(e: { undo(): void; redo(): void; terrain: boolean; objects: boolean }): void;
+  /** `listOps`: undo and redo only use `objects.insert` and `objects.remove`, which draw the change themselves. */
+  pushEdit(e: { undo(): void; redo(): void; terrain: boolean; objects: boolean; listOps?: boolean }): void;
   /** The pathing map as generated from terrain and doodads; `filtered` applies the groups' filterPathing. */
   pathing(opts?: { filtered?: boolean }): Promise<{ cells: Uint8Array; width: number; height: number }>;
   /** Redraws the ground after corners of `terrain` were changed in place (during a stroke). */

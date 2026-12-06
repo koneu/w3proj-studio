@@ -32,6 +32,12 @@ export class SaveMark {
     if (this.flight !== null && at < this.flight) this.flight = -1;
   }
 
+  /** The `n` oldest steps were dropped from the history: positions move down by n; a saved one that went is gone. */
+  dropped(n: number): void {
+    if (this.saved >= 0) this.saved = this.saved >= n ? this.saved - n : -1;
+    if (this.flight !== null && this.flight >= 0) this.flight = this.flight >= n ? this.flight - n : -1;
+  }
+
   isDirty(at: number): boolean {
     return at !== this.saved;
   }

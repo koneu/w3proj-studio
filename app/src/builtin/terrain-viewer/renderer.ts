@@ -98,9 +98,30 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.e
 /** A copy of the picture so far in a texture (TerrainRenderer.copyPicture). */
 interface PictureCopy { tex: WebGLTexture; width: number; height: number }
 
+/** Matches every view (a chunk whose sphere isn't known). */
+const NO_SPHERE: readonly number[] = [0, 0, 0, 1e9];
+
+/** The sphere round a chunk's vertices (x, y, z first in each `stride` floats): the middle of their box, half its
+ *  diagonal as radius; null without vertices. */
+function meshSphere(data: Float32Array, stride: number): [number, number, number, number] | null {
+  if (data.length < stride) return null;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i + 2 < data.length; i += stride) {
+    const x = data[i], y = data[i + 1], z = data[i + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  return [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2];
+}
+
 interface Mesh {
   vao: WebGLVertexArrayObject;
   count: number;
+  /** Floats the vertex buffer holds (colorMesh): a mesh made again with no more can reuse it. */
+  cap?: number;
+  /** A water chunk's bounding sphere [x, y, z, r], for the frustum test (see meshSphere). */
+  sphere?: [number, number, number, number];
   /** A closed line drawn one pixel wide without smoothing (`Ring.crisp`): its corners (x, y, z, ...) and colour. */
   crisp?: { points: number[]; rgb: Vec3; wide?: boolean };
   /** Triangles of a disc (`Ring.filled`) instead of a closed line. */
@@ -164,7 +185,9 @@ export class TerrainRenderer {
   /** The quads' triangles (0 1 2, 0 2 3 per four vertices), as many as a chunk can hold, shared by every ground chunk. */
   private quadIndex!: WebGLBuffer;
   /** The ground's draws in order: by texture (rising), then by chunk; index offsets in bytes. */
-  private ranges: { texture: number; vao: WebGLVertexArrayObject; offset: number; count: number }[] = [];
+  private ranges: { texture: number; vao: WebGLVertexArrayObject; offset: number; count: number; sphere: readonly number[] }[] = [];
+  /** Each ground chunk's bounding sphere (made when its vertices are uploaded), for the frustum test. */
+  private groundSpheres: ([number, number, number, number] | null)[] = [];
   private textures: ({ tex: WebGLTexture; extended: boolean } | null)[];
   private placeholder!: WebGLTexture;
   /** The water's triangles, all chunks together, and the chunks to draw. */
@@ -548,7 +571,7 @@ export class TerrainRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([110, 110, 100, 255]));
     // A new context has none of the old vertex arrays: every chunk is made and uploaded again.
     this.quadIndex = this.makeQuadIndex();
-    this.groundVaos = [];
+    this.groundVaos = []; this.groundSpheres = [];
     this.waterVaos = [];
     this.uploadMeshes(this.meshes.build(this.meshInputs()));
     this.heightMap = this.buildHeightMap();
@@ -670,10 +693,13 @@ export class TerrainRenderer {
     return changed;
   }
 
+  /** Counts terrainChanged calls: what depends on the ground (the start previews' water test) compares it. */
+  terrainRevision = 0;
   /** Makes again what is derived from the corners after an edit: of the ground and the water the chunks the changed
    *  corners (and the cliffs' tiles, the blight shown, a partial load) touch (groundmesh.ts), of the overlays' positions
    *  and the height map the rows and the box of the changed corners. */
   terrainChanged() {
+    this.terrainRevision++;
     const gl = this.gl;
     this.restoreLocked();
     const changes = this.meshes.update(this.meshInputs());
@@ -727,6 +753,7 @@ export class TerrainRenderer {
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, this.vaoBuffers.get(vao)![0]);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      this.groundSpheres[k] = meshSphere(data, GROUND_FLOATS);
     }
     for (const k of changes.water) {
       const data = this.meshes.water[k];
@@ -749,12 +776,13 @@ export class TerrainRenderer {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.vaoBuffers.get(mesh.vao)![0]);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       mesh.count = data.length / WATER_FLOATS;
+      mesh.sphere = meshSphere(data, WATER_FLOATS) ?? undefined;
     }
     if (changes.ground.length) {
       const draws: TerrainRenderer["ranges"] = [];
       this.meshes.ground.forEach((chunk, k) => {
         const vao = this.groundVaos[k];
-        if (vao) for (const r of chunk.ranges) draws.push({ texture: r.texture, vao, offset: r.first * 6 * 2, count: r.quads * 6 });
+        if (vao) for (const r of chunk.ranges) draws.push({ texture: r.texture, vao, offset: r.first * 6 * 2, count: r.quads * 6, sphere: this.groundSpheres[k] ?? NO_SPHERE });
       });
       // Stable: within a texture the chunks stay in their order.
       this.ranges = draws.sort((a, b) => a.texture - b.texture);
@@ -803,8 +831,15 @@ export class TerrainRenderer {
     return { texture, x: t.offsetX, y: t.offsetY, width: t.width, height: t.height };
   }
 
-  private colorMesh(data: number[]): Mesh {
-    const gl = this.gl, vao = gl.createVertexArray()!;
+  private colorMesh(data: number[], reuse?: Mesh): Mesh {
+    const gl = this.gl;
+    // Same buffer, new vertices (the brush ring follows the mouse): no new vertex array, no new buffer.
+    if (reuse?.cap !== undefined && data.length <= reuse.cap && this.vaoBuffers.has(reuse.vao)) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vaoBuffers.get(reuse.vao)![0]);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(data));
+      return { vao: reuse.vao, count: data.length / 7, cap: reuse.cap };
+    }
+    const vao = gl.createVertexArray()!;
     gl.bindVertexArray(vao);
     const b = this.buf(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, b);
@@ -815,7 +850,7 @@ export class TerrainRenderer {
     gl.enableVertexAttribArray(col);
     gl.vertexAttribPointer(col, 4, gl.FLOAT, false, 28, 12);
     gl.bindVertexArray(null);
-    return { vao, count: data.length / 7 };
+    return { vao, count: data.length / 7, cap: data.length };
   }
 
   /** Whether a placed model stands in the water near it, so that parts of it may show through: its origin (where it's
@@ -1473,8 +1508,9 @@ export class TerrainRenderer {
   /** The brush outline (editing tools); null hides it. */
   setBrush(b: Ring | null) {
     this.replay("brush", b && (() => this.setBrush(b)));
-    if (this.brush) this.freeVao(this.brush.vao);
-    this.brush = b ? this.ring(b) : null;
+    const old = this.brush;
+    this.brush = b ? this.ring(b, 64, old ?? undefined) : null;
+    if (old && old.vao !== this.brush?.vao) this.freeVao(old.vao);
   }
 
   /** Keeps `again` as what contextRestored makes again under `key`; null takes the entry out. */
@@ -1482,12 +1518,12 @@ export class TerrainRenderer {
     if (again) this.replays.set(key, again); else this.replays.delete(key);
   }
 
-  private ring(r: Ring, segments = 64): Mesh {
+  private ring(r: Ring, segments = 64, reuse?: Mesh): Mesh {
     const data: number[] = [];
     const [cr, cg, cb] = [r.rgb[0] / 255, r.rgb[1] / 255, r.rgb[2] / 255];
     if (r.outline) {
       for (const [x, y] of r.outline) data.push(x, y, (r.z ?? this.groundHeight(x, y)) + 4, cr, cg, cb, 1);
-      const mesh = this.colorMesh(data);
+      const mesh = this.colorMesh(data, reuse);
       if (r.crisp) mesh.crisp = { points: r.outline.flatMap(([x, y]) => [x, y, (r.z ?? this.groundHeight(x, y)) + 4]), rgb: r.rgb, wide: r.wide };
       return mesh;
     }
@@ -1499,7 +1535,7 @@ export class TerrainRenderer {
         const [ax, ay] = rim(i), [bx, by] = rim(i + 1);
         data.push(r.x, r.y, z, cr, cg, cb, 0.5, ax, ay, z, cr, cg, cb, 0.5, bx, by, z, cr, cg, cb, 0.5);
       }
-      return { ...this.colorMesh(data), filled: true };
+      return { ...this.colorMesh(data, reuse), filled: true };
     }
     for (let i = 0; i < segments; i++) {
       const a = (i / segments) * Math.PI * 2;
@@ -1509,7 +1545,7 @@ export class TerrainRenderer {
       const x = r.x + dx * r.r, y = r.y + dy * r.r;
       data.push(x, y, (r.z ?? this.groundHeight(x, y)) + 4, r.rgb[0] / 255, r.rgb[1] / 255, r.rgb[2] / 255, 1);
     }
-    return this.colorMesh(data);
+    return this.colorMesh(data, reuse);
   }
 
   /** Placed objects play their Stand animation (see setAnimate). */
@@ -1882,9 +1918,9 @@ export class TerrainRenderer {
       if (!this.batchShown(b) || !b.instances.length) continue;
       const found: ObjectInstance[] | undefined = wetWanted && inWaterDepth(b) ? [] : undefined;
       // Info Display's tint: the camp units of a units batch are gathered apart and drawn flat (campTint).
-      const camp = this.campTint && b.group === "units" ? b.instances.filter((i) => isCampUnit(i.pick?.placed)) : [];
+      const camp: ObjectInstance[] = [], rest: ObjectInstance[] = [];
+      if (this.campTint && b.group === "units") for (const i of b.instances) (isCampUnit(i.pick?.placed) ? camp : rest).push(i);
       if (camp.length) {
-        const rest = b.instances.filter((i) => !camp.includes(i));
         const own = this.gatherInstances(b, planes, this.instanceBuffers, { from: rest, wet: found, sizes });
         if (own.runs.length) gathered.push([b, own]);
         const tinted = this.gatherInstances(b, planes, this.campBuffers, { from: camp, wet: found, sizes });
@@ -2046,6 +2082,7 @@ export class TerrainRenderer {
     const extended = groundU("uExtended");
     let bound = -1;
     for (const r of textured ? this.ranges : []) {
+      if (!sphereInView(planes, r.sphere)) continue;
       if (r.texture !== bound) {
         bound = r.texture;
         const t = this.textures[r.texture];
@@ -2342,6 +2379,7 @@ export class TerrainRenderer {
       gl.depthMask(false);
       gl.disable(gl.CULL_FACE);
       for (const m of this.water.chunks) {
+        if (m.sphere && !sphereInView(planes, m.sphere)) continue;
         gl.bindVertexArray(m.vao);
         gl.drawArrays(gl.TRIANGLES, 0, m.count);
       }
@@ -2550,7 +2588,9 @@ export class TerrainRenderer {
       const prog = (this.groundDepthProg ??= compile(gl, GROUND_DEPTH_VS, GROUND_DEPTH_FS));
       gl.useProgram(prog);
       gl.uniformMatrix4fv(this.uniforms(prog)("uViewProj"), false, viewProj);
+      const planes = frustumPlanes(viewProj);
       for (const r of this.ranges) {
+        if (!sphereInView(planes, r.sphere)) continue;
         gl.bindVertexArray(r.vao);
         gl.drawElements(gl.TRIANGLES, r.count, gl.UNSIGNED_SHORT, r.offset);
       }
