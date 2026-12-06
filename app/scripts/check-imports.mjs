@@ -3,6 +3,8 @@
 // workbench/dom — never another extension's files (use w3.services instead),
 // lib may not import extensions or the workbench, the workbench itself (tests aside) knows no built-in extension,
 // and the extension API files import only lib, each other and workbench/dom.
+// headless (the CLI's backend-less host) imports lib, extensions, itself, the workbench services it hosts and an
+// explicit list of built-in modules, the "headless API" (HEADLESS_API below); a new one needs a reason here.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +16,34 @@ const area = (file) => {
   return top === "builtin" ? `builtin/${name}` : top;
 };
 
+// Built-in modules the headless host may import. Each is the headless API of its extension: the check, rebuild and
+// pack-prepare paths run them without a window. (They still pull DOM types in through the extension index files;
+// tsconfig.headless.json keeps the DOM lib for that reason, see the review note M-P8-2.)
+const HEADLESS_API = new Map([
+  ["builtin/problems/checkconfig", "check config (severity, melee settings) shared with the Problems view"],
+  ["builtin/problems/mode", "graphics mode of a map"],
+  ["builtin/problems/index", "the Problems extension, activated by `w3proj check`"],
+  ["builtin/problems/extension.json", "its manifest"],
+  ["builtin/terrain-pathing/index", "the pathing extension (check and rebuild)"],
+  ["builtin/terrain-pathing/extension.json", "its manifest"],
+  ["builtin/map-script/index", "the script extension (pack prepare and rebuild)"],
+  ["builtin/map-script/extension.json", "its manifest"],
+  ["builtin/vjass/index", "the vJass extension (rebuild)"],
+  ["builtin/vjass/extension.json", "its manifest"],
+  ["builtin/terrain-viewer/extension.json", "its manifest"],
+  ["builtin/terrain-viewer/derive", "derived terrain files (rebuild, pack prepare)"],
+  ["builtin/terrain-viewer/derivedinputs", "derive inputs record (rebuild)"],
+  ["builtin/terrain-viewer/projectfiles", "reading project files and saved objects"],
+  ["builtin/terrain-viewer/switches", "check/derive switches"],
+  ["builtin/terrain-viewer/meleefacts", "melee facts for the check"],
+  ["builtin/terrain-viewer/halosnap", "halo snaps for the check"],
+  ["builtin/terrain-viewer/openrules", "open rules applied before a pack"],
+  ["builtin/terrain-viewer/pathcheck", "unit size default for the path check"],
+]);
+const HEADLESS_WORKBENCH = new Set(["workbench/game", "workbench/backend", "workbench/trackedinvoke", "workbench/workspace"]);
+
 const problems = [];
+
 for (const file of walk(src).filter((f) => /\.ts$/.test(f))) {
   const from = area(file);
   const text = readFileSync(file, "utf8");
@@ -32,7 +61,9 @@ for (const file of walk(src).filter((f) => /\.ts$/.test(f))) {
           ? (to === "lib" || to === "extensions" || to === "workbench") || /\.test\.ts$/.test(file)
           : from === "extensions"
             ? to === "lib" || to === "extensions" || rel === "workbench/dom"
-            : true;
+            : from === "headless"
+              ? to === "lib" || to === "extensions" || to === "headless" || /\.test\.ts$/.test(file) || HEADLESS_WORKBENCH.has(rel) || (HEADLESS_API.has(rel))
+              : true;
     if (!ok) problems.push(`${relative(src, file).split(sep).join("/")}: imports ${rel} (${from} → ${to})`);
   }
 }

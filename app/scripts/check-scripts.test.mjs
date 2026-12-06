@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { scratchDir } from "../../tests/scratch.mjs";
 import { repoPath } from "../src/lib/testhelpers/testutil";
-import { checkScripts, generatorProblems, readmeProblems, scriptFiles, smokeChecks, smokeListProblems, smokeModules, smokeRunProblems, syntaxProblems } from "./check-scripts.mjs";
+import { checkScripts, generatorProblems, readmeProblems, scriptFiles, smokeChecks, smokeListProblems, smokeModules, smokeRunProblems, swallowedReadProblems, syntaxProblems } from "./check-scripts.mjs";
 
 // The repository's root, found from the working directory up.
 const repo = dirname(dirname(repoPath("tests", "gate.mjs")));
@@ -125,4 +125,14 @@ test("a built-in extension folder without a README.md is a problem", () => {
   writeFileSync(join(dir, "has", "README.md"), "x");
   assert.deepEqual(readmeProblems(fake).map((p) => p.split(":")[0]), ["app/src/builtin/lacks"]);
   rmSync(fake, { recursive: true, force: true });
+});
+
+test("a read that turns an unreadable file into 'none' is flagged, a missing-only one and a listed one are not", () => {
+  const bad = { "builtin/x/index.ts": 'const t = await w3.workspace.readText(`map/${f}`).catch(() => null);' };
+  assert.equal(swallowedReadProblems(bad).length, 1);
+  assert.equal(swallowedReadProblems({ "builtin/x/index.ts": 'const t = await ws.readBytes(p).catch(() => "");' }).length, 1);
+  assert.deepEqual(swallowedReadProblems({ "builtin/x/index.ts": "const t = await orNullIfMissing(w3.workspace.readText(p));" }), []);
+  assert.deepEqual(swallowedReadProblems({ "builtin/x/index.ts": "const t = await w3.game.readText(p).catch(() => null);" }), [], "game files are display data");
+  assert.deepEqual(swallowedReadProblems({ "builtin/x/index.test.ts": bad["builtin/x/index.ts"] }), [], "tests are not looked at");
+  assert.deepEqual(swallowedReadProblems({ "builtin/vjass/run.ts": 'await io.readText(joinPath(dir, "logs/currentmapscript.j")).catch(() => null)' }), [], "a listed site");
 });

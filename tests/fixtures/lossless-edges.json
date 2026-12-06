@@ -1,0 +1,301 @@
+{
+  "about": "Byte strings edge cases of the lossless text (invalid UTF-8, the private-use escapes themselves, zero bytes): bytes (hex), the decoded text as code points, whether it encodes a zero byte, and the bytes encode gives back. Read by app/src/lib/formats/losslesscross.test.ts and crates/w3proj/src/lossless.rs; written once by the TS side, so a change on either side that moves an answer fails the other.",
+  "cases": [
+    {
+      "bytes": "",
+      "codePoints": [],
+      "zero": false,
+      "back": ""
+    },
+    {
+      "bytes": "00",
+      "codePoints": [
+        0
+      ],
+      "zero": true,
+      "back": "00"
+    },
+    {
+      "bytes": "41",
+      "codePoints": [
+        65
+      ],
+      "zero": false,
+      "back": "41"
+    },
+    {
+      "bytes": "ff",
+      "codePoints": [
+        1114111
+      ],
+      "zero": false,
+      "back": "ff"
+    },
+    {
+      "bytes": "fe",
+      "codePoints": [
+        1114110
+      ],
+      "zero": false,
+      "back": "fe"
+    },
+    {
+      "bytes": "e4b8",
+      "codePoints": [
+        1114084,
+        1114040
+      ],
+      "zero": false,
+      "back": "e4b8"
+    },
+    {
+      "bytes": "e4b8ad",
+      "codePoints": [
+        20013
+      ],
+      "zero": false,
+      "back": "e4b8ad"
+    },
+    {
+      "bytes": "c0af",
+      "codePoints": [
+        1114048,
+        1114031
+      ],
+      "zero": false,
+      "back": "c0af"
+    },
+    {
+      "bytes": "c1bf",
+      "codePoints": [
+        1114049,
+        1114047
+      ],
+      "zero": false,
+      "back": "c1bf"
+    },
+    {
+      "bytes": "eda080",
+      "codePoints": [
+        1114093,
+        1114016,
+        1113984
+      ],
+      "zero": false,
+      "back": "eda080"
+    },
+    {
+      "bytes": "edbfbf",
+      "codePoints": [
+        1114093,
+        1114047,
+        1114047
+      ],
+      "zero": false,
+      "back": "edbfbf"
+    },
+    {
+      "bytes": "f48fbfbf",
+      "codePoints": [
+        1114100,
+        1113999,
+        1114047,
+        1114047
+      ],
+      "zero": false,
+      "back": "f48fbfbf"
+    },
+    {
+      "bytes": "f48fbf80",
+      "codePoints": [
+        1114100,
+        1113999,
+        1114047,
+        1113984
+      ],
+      "zero": false,
+      "back": "f48fbf80"
+    },
+    {
+      "bytes": "f48fbf7f",
+      "codePoints": [
+        1114100,
+        1113999,
+        1114047,
+        127
+      ],
+      "zero": false,
+      "back": "f48fbf7f"
+    },
+    {
+      "bytes": "f4908080",
+      "codePoints": [
+        1114100,
+        1114000,
+        1113984,
+        1113984
+      ],
+      "zero": false,
+      "back": "f4908080"
+    },
+    {
+      "bytes": "f0908080",
+      "codePoints": [
+        65536
+      ],
+      "zero": false,
+      "back": "f0908080"
+    },
+    {
+      "bytes": "f0808080",
+      "codePoints": [
+        1114096,
+        1113984,
+        1113984,
+        1113984
+      ],
+      "zero": false,
+      "back": "f0808080"
+    },
+    {
+      "bytes": "e282ac",
+      "codePoints": [
+        8364
+      ],
+      "zero": false,
+      "back": "e282ac"
+    },
+    {
+      "bytes": "41c3",
+      "codePoints": [
+        65,
+        1114051
+      ],
+      "zero": false,
+      "back": "41c3"
+    },
+    {
+      "bytes": "c3a9c3",
+      "codePoints": [
+        233,
+        1114051
+      ],
+      "zero": false,
+      "back": "c3a9c3"
+    },
+    {
+      "bytes": "c3a9c3a9",
+      "codePoints": [
+        233,
+        233
+      ],
+      "zero": false,
+      "back": "c3a9c3a9"
+    },
+    {
+      "bytes": "f8888080",
+      "codePoints": [
+        1114104,
+        1113992,
+        1113984,
+        1113984
+      ],
+      "zero": false,
+      "back": "f8888080"
+    },
+    {
+      "bytes": "80",
+      "codePoints": [
+        1113984
+      ],
+      "zero": false,
+      "back": "80"
+    },
+    {
+      "bytes": "bf41",
+      "codePoints": [
+        1114047,
+        65
+      ],
+      "zero": false,
+      "back": "bf41"
+    },
+    {
+      "bytes": "c328",
+      "codePoints": [
+        1114051,
+        40
+      ],
+      "zero": false,
+      "back": "c328"
+    },
+    {
+      "bytes": "e28228",
+      "codePoints": [
+        1114082,
+        1113986,
+        40
+      ],
+      "zero": false,
+      "back": "e28228"
+    },
+    {
+      "bytes": "f09f98",
+      "codePoints": [
+        1114096,
+        1114015,
+        1114008
+      ],
+      "zero": false,
+      "back": "f09f98"
+    },
+    {
+      "bytes": "f09f9880",
+      "codePoints": [
+        128512
+      ],
+      "zero": false,
+      "back": "f09f9880"
+    },
+    {
+      "bytes": "efbbbf",
+      "codePoints": [
+        65279
+      ],
+      "zero": false,
+      "back": "efbbbf"
+    },
+    {
+      "bytes": "410042",
+      "codePoints": [
+        65,
+        0,
+        66
+      ],
+      "zero": true,
+      "back": "410042"
+    },
+    {
+      "bytes": "f48fbc00",
+      "codePoints": [
+        1114100,
+        1113999,
+        1114044,
+        0
+      ],
+      "zero": true,
+      "back": "f48fbc00"
+    },
+    {
+      "bytes": "f48f8000",
+      "codePoints": [
+        1114100,
+        1113999,
+        1113984,
+        0
+      ],
+      "zero": true,
+      "back": "f48f8000"
+    }
+  ]
+}

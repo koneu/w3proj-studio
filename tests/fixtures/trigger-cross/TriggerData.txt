@@ -1,0 +1,10 @@
+[TriggerEvents]
+MapInitializationEvent=0,nothing
+[TriggerConditions]
+OperatorCompareInteger=0,integer,ComparisonOperator,integer
+[TriggerActions]
+IfThenElseMultiple=0,nothing
+SetVariable=0,AnyGlobal,Null
+DoIt=0,string
+[TriggerCalls]
+OperatorInt=0,0,integer,integer,ArithmeticOperator,integer

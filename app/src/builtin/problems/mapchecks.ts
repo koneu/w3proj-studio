@@ -331,7 +331,7 @@ export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(
         const info = await shared.doc<{ loadingScreen?: { model?: string }; prologue?: { path?: string } }>("map/war3map.w3i.json");
         if (info?.loadingScreen?.model) values.push([info.loadingScreen.model, "Map Properties › Loading screen", "w3.mapInfo.open", ["loading"]]);
         if (info?.prologue?.path) values.push([info.prologue.path, "Map Properties › Prologue", "w3.mapInfo.open", ["prologue"]]);
-        const skin = await w3.workspace.readText("map/war3mapSkin.txt").catch(() => null);
+        const skin = await orNullIfMissing(w3.workspace.readText("map/war3mapSkin.txt"));
         // Which keys are files: the game's own table says (SkinMetaData.slk: icon is an image, model a model; the rest is
         // text, a tile list of an extended editor among it). Without the table (no game folder) a value counts when it
         // ends in an image or model extension.

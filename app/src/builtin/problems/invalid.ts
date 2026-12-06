@@ -28,6 +28,7 @@ export interface KnownTypes { known: Set<string>; inUnits: Set<string>; inDoodad
 
 export { campaignOf, findCampaign } from "../../lib/objects/campaign";
 import { findCampaign } from "../../lib/objects/campaign";
+import { orNullIfMissing } from "../../lib/oserror";
 
 /** The files that can hold a kind's custom objects: the map's, and its campaign's (`campaign`: the campaign project's
  *  folder, where this is a chapter). */
@@ -110,7 +111,7 @@ export async function planInvalid(w3: W3Api, load: KindLoader = loadKind): Promi
 export async function editPlacedFile(w3: W3Api, file: string, change: (doc: Record<string, PlacedEntry[]>) => void) {
   const root = requireMap(w3).root;
   const raw = file.replace(/\.json$/, "");
-  const json = await w3.workspace.readText(file).catch(() => null);
+  const json = await orNullIfMissing(w3.workspace.readText(file));
   const text = json ?? await w3.backend.invoke<string>("codec_decode", { root, path: raw });
   const doc = JSON.parse(text) as Record<string, PlacedEntry[]>;
   change(doc);

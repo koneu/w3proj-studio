@@ -252,6 +252,12 @@ export class EditorService {
     try { t.instance?.flush?.(); } catch (e) { console.error(`flushing ${t.path}:`, e); }
   }
 
+  /** The `catch` of an editor's reload or merge that failed: logged with the tab's path, and the answer is "not taken"
+   *  (false), so the tab is reloaded or kept dirty the usual way. */
+  private notTaken(what: string, t: Tab): (e: unknown) => false {
+    return (e) => { console.error(`${what} ${t.path}:`, e); return false; };
+  }
+
   /** The question about work a close would lose that no save writes (EditorInstance.discardQuestion); null: none. */
   private draftOf(t: Tab): string | null {
     try { return t.instance?.discardQuestion?.() ?? null; } catch (e) { console.error(`asking ${t.path} about its draft:`, e); return null; }
@@ -586,7 +592,7 @@ export class EditorService {
         if (await this.mergeIn(t)) continue;
         // Unsaved changes stay. Only files the editor takes without touching them (imported art) are reloaded; its own file isn't.
         const safe = [...paths].filter((k) => this.key(t.path) !== k && this.shows(t, k) && t.instance?.reloadsWithEdits?.(k.toLowerCase()));
-        const taken = t.instance?.reloadFile && safe.length ? (await Promise.all(safe.map((k) => t.instance!.reloadFile!(k.toLowerCase()).catch(() => false)))).every(Boolean) : false;
+        const taken = t.instance?.reloadFile && safe.length ? (await Promise.all(safe.map((k) => t.instance!.reloadFile!(k.toLowerCase()).catch(this.notTaken(`reloading ${k} in`, t))))).every(Boolean) : false;
         // All taken in place (the trigger folders, merged with the unsaved changes): what the editor read is what is
         // on disk now, so its next save doesn't ask about them again.
         if (taken && t.stamp !== undefined) t.stamp = await this.stampOf(t.path);
@@ -595,7 +601,7 @@ export class EditorService {
       }
       const own = paths.has(this.key(t.path));
       const inPlace = !own && t.instance?.reloadFile
-        ? (await Promise.all([...paths].filter((k) => this.shows(t, k)).map((k) => t.instance!.reloadFile!(k.toLowerCase()).catch(() => false)))).every(Boolean)
+        ? (await Promise.all([...paths].filter((k) => this.shows(t, k)).map((k) => t.instance!.reloadFile!(k.toLowerCase()).catch(this.notTaken(`reloading ${k} in`, t))))).every(Boolean)
         : false;
       if (inPlace) t.stamp = await this.stampOf(t.path);
       else if (!this.tabs.includes(t)) continue;
@@ -736,7 +742,7 @@ export class EditorService {
       if (!t.instance) { if (own && t.failed) await this.reopen(t); continue; }
       if (!this.shows(t, key)) continue;
       if (!this.unsaved(t)) {
-        const inPlace = await t.instance!.reloadFile?.(key.toLowerCase()).catch(() => false);
+        const inPlace = await t.instance!.reloadFile?.(key.toLowerCase()).catch(this.notTaken(`reloading ${key} in`, t));
         if (inPlace) t.stamp = await this.stampOf(t.path);
         else if (!this.tabs.includes(t) || !t.instance) continue;
         // Edited while the editor tried the file in place: the edit stays, as for a tab that had it before.
@@ -747,7 +753,7 @@ export class EditorService {
       if (await this.mergeIn(t)) continue;
       // A watched file the editor takes with unsaved changes too (the trigger folders' files, saved in the text editor).
       if (!own && t.instance?.reloadsWithEdits?.(key.toLowerCase()) && t.instance.reloadFile) {
-        if (await t.instance.reloadFile(key.toLowerCase()).catch(() => false)) t.stamp = await this.stampOf(t.path);
+        if (await t.instance.reloadFile(key.toLowerCase()).catch(this.notTaken(`reloading ${key} in`, t))) t.stamp = await this.stampOf(t.path);
         continue;
       }
       if (own) this.flagConflict(t);
@@ -763,7 +769,7 @@ export class EditorService {
     this.flush(t);
     // Taken before the editor reads: a write after this one is seen as another change.
     const stamp = await this.stampOf(t.path);
-    if (!(await t.instance?.mergeOutside?.().catch(() => false))) return false;
+    if (!(await t.instance?.mergeOutside?.().catch(this.notTaken("merging the outside change into", t)))) return false;
     if (t.stamp !== undefined) t.stamp = stamp;
     this.resolved(t);
     return true;

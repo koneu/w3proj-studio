@@ -25,7 +25,7 @@ function setup(files: Record<string, string>, opts: { answer?: boolean; unsaved?
       project: () => ({ root: opts.root ?? "C:\\p" }),
       filesReady: async () => {},
       resolve: (p: string) => p,
-      readText: async (p: string) => { if (raw.has(p) || !fs.has(p)) throw new Error("no such file"); return fs.get(p)!; },
+      readText: async (p: string) => { if (raw.has(p) || !fs.has(p)) throw new Error("no such file (os error 2)"); return fs.get(p)!; },
       writeText: async (p: string, t: string) => { log.push(`write ${p}`); fs.set(p, t); },
     },
     backend: {

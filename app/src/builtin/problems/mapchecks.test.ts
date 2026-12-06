@@ -35,8 +35,8 @@ function app(files: Record<string, string>): W3Api {
     workspace: {
       project: () => ({ root: "/p", name: "p" }),
       files: () => Object.keys(files).map((path) => ({ path, size: 1, modified: 1 })),
-      readText: async (p: string) => { if (p in files) return files[p]; throw new Error(`no ${p}`); },
-      readBytes: async (p: string) => { if (p in files) return new TextEncoder().encode(files[p]); throw new Error(`no ${p}`); },
+      readText: async (p: string) => { if (p in files) return files[p]; throw new Error(`no ${p} (os error 2)`); },
+      readBytes: async (p: string) => { if (p in files) return new TextEncoder().encode(files[p]); throw new Error(`no ${p} (os error 2)`); },
       readTriggers: fakeReadTriggers((p) => files[p]),
       exists: async (p: string) => p in files,
     },

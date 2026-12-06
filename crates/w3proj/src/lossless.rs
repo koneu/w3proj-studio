@@ -116,6 +116,25 @@ mod tests {
         }
     }
 
+    /// tests/fixtures/lossless-edges.json: edge cases (invalid UTF-8, the escapes themselves, zero bytes) that
+    /// app/src/lib/formats/lossless.ts (losslesscross.test.ts) answers the same.
+    #[test]
+    fn edge_cases_agree_with_the_editor() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/lossless-edges.json")).unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() >= 30, "control: the cases are there");
+        for c in cases {
+            let bytes = unhex(c["bytes"].as_str().unwrap());
+            let text = decode(&bytes);
+            let points: Vec<u32> = text.chars().map(|ch| ch as u32).collect();
+            let want: Vec<u32> = c["codePoints"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+            assert_eq!(points, want, "{c}: text");
+            assert_eq!(encodes_zero(&text), c["zero"].as_bool().unwrap(), "{c}: zero");
+            assert_eq!(encode(&text), unhex(c["back"].as_str().unwrap()), "{c}: back");
+        }
+    }
+
     fn unhex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
