@@ -6,7 +6,7 @@ import type { W3Api } from "../../extensions/api";
 import { decodeImage } from "../../lib/image/index.ts";
 import { parseSlk } from "../../lib/formats/text";
 import { generatePathing, type PathingStamp, type TileRule } from "../../lib/terrain/pathing";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { parseWaterOffsets, type Terrain } from "../../lib/terrain/w3e";
 import { ownGroundTiles } from "../../lib/terrain/tilesets";
 import { image, json, nullable, type Codec, type Facts } from "./derivedinputs";

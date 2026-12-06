@@ -7,7 +7,7 @@ import { h } from "../../workbench/dom";
 import { ITEM_CLASSES, MAX_ITEM_LEVEL, randomIdLabel, randomObjectId, withItemFilter } from "../../lib/objects/randomids";
 import { itemFilterSelects } from "../../lib/objects/itemfilterui";
 import { dropChance, dropsText, dropsVariants, isEmptyItem, itemLabel, setHeading, setItemChance, setShares, type BulkDrops } from "./dropsview";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { dropsOf, ownSetsOnly, redistribute, sameValue, setTotal, tableChoice, type DropItem } from "./unitprops";
 
 /** A map item table (war3map.w3i) with what it drops. */

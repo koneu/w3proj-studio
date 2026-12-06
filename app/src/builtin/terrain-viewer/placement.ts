@@ -9,7 +9,7 @@ import { NEUTRAL_PASSIVE } from "../../lib/terrain/owner";
 import { placedText, splitOwners } from "../../lib/terrain/owner";
 import { allocateNumber, loadIdLayout, type IdLayout, type IssuedNumbers } from "../../lib/terrain/creationids";
 import { doodadNumber } from "../../lib/terrain/dooversion";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { requireMap } from "../../lib/formats/mapdoc";
 
 /** First World Editor build whose version-8 placement files (war3map.doo, war3mapUnits.doo)

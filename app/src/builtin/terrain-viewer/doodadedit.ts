@@ -6,7 +6,7 @@
 
 import { doodadOnGrid, doodadSnaps, openedUnitAngle, type PathSize } from "./doodadgrid";
 import { doodadFixes, savedScale, type ScaleRule } from "./doodadrules";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 
 /** What the rules know of the map: each switch, a type's pathing size (null: none; undefined: not read yet, so it
  *  stays where it is) and its scale rule (null: none, the scale stays). */

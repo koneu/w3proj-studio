@@ -6,7 +6,7 @@
 import type { W3Api } from "../../extensions/api";
 import { parseSlk } from "../../lib/formats/text";
 import { isUprooted } from "../../lib/terrain/owner";
-import type { Placed, Skin } from "./objects";
+import type { Placed, Skin } from "./objectskins";
 
 export interface SplatDef {
   /** Texture path (.blp; the game may ship .dds). */

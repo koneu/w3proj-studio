@@ -3,7 +3,7 @@
 
 import type { W3Api } from "../../extensions/api";
 import { type TerrainEditorHandle } from "../../extensions/services";
-import { type Placed } from "./objects";
+import { type Placed } from "./objectskins";
 import { type ExportSource } from "./minimapexport";
 import type { FollowFlags } from "../../lib/script/destructables";
 import { type Area } from "../../lib/terrain/area";

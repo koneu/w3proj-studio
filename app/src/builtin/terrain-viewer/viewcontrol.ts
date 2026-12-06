@@ -9,7 +9,7 @@ import { type ViewSet, shownView, anyGroundLayer, groundLayersDrawn, type RangeR
 import { heightAt } from "../../lib/terrain/w3e";
 import { flyStep } from "./freelook";
 import { zoomStep } from "./wheelzoom";
-import { type Placed, unitsEntryKind } from "./objects";
+import { type Placed, unitsEntryKind } from "./objectskins";
 import { cameraGroundAt, markerGroundAt } from "../../lib/terrain/cameraground";
 import { h } from "../../workbench/dom";
 import { runLayerJobs } from "./layerjobs";

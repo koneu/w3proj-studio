@@ -5,7 +5,7 @@
 // view doesn't change from one opening to the next. The previews are only drawn: not placed,
 // not saved, not selectable.
 
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { MINE_CLEARANCE, MINES, START_SQUARE, startVerdicts, type StartSurroundings } from "../../lib/terrain/meleesave";
 import { waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
 import type { TileRect } from "./specials";

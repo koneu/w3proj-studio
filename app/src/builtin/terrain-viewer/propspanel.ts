@@ -9,7 +9,7 @@ import {
   ACQUIRE_CAMP, ACQUIRE_NORMAL, CAMP_RANGE, COLORS, DEFAULT, activeOthers, attributesAt, commonFields, isActive, maxSkillLevel, pointsSpent,
   heroPools, randomItemLabel, sameValue, setTotal, skinOfEntry, type PropChange, type TypeFacts,
 } from "./unitprops";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { lightValue, tiltOf, toDegrees, type LightKey } from "./doodadtilt";
 import {
   ITEM_CLASSES, MAX_RANDOM_LEVEL, positionsFor, randomOf, randomWhatOf, type RandomChoice, type RandomGroup, type RandomUnit,

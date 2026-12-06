@@ -15,7 +15,7 @@
 // and the river's −X and −Y sides: a tile gets a model only when its +X +Y corner is under water.
 
 import type { Terrain } from "../../lib/terrain/w3e";
-import type { ModelRequest } from "./objects";
+import type { ModelRequest } from "./objectskins";
 
 export interface ShoreModels { straight: string; outside: string; inside: string }
 

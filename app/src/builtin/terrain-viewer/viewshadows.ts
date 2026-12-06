@@ -12,7 +12,7 @@
 
 import type { DecodedImage } from "../../lib/image/index";
 import type { Terrain } from "../../lib/terrain/w3e";
-import type { Placed, Skin } from "./objects";
+import type { Placed, Skin } from "./objectskins";
 import { isUprooted } from "../../lib/terrain/owner";
 import { goesOnWater } from "./objheights";
 import { ShadowMemo } from "./shadowmap";

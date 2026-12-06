@@ -4,7 +4,7 @@
 // outside (an AI tool, a resize's undo) taken in place, one at a time. Taken out of the terrain editor (index.ts): its
 // state and the rules it applies come through the session and the host.
 
-import { type Placed, loadSkins } from "./objects";
+import { type Placed, loadSkins } from "./objectskins";
 import { specialsOf } from "./pathmap";
 import { type Terrain, parseW3e, markMapEdge, writeW3e, savedTerrain } from "../../lib/terrain/w3e";
 import { writeDerived, mapDocProblem } from "./derive";

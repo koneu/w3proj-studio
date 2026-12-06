@@ -8,7 +8,7 @@ import { replaceSlots, replaceTileNames } from "../../lib/terrain/w3e";
 import { adjustCliffLevels, cliffShiftRange, randomizeHeightField, resetHeightField } from "../../lib/terrain/wholemap";
 import { replaceableBy, replaceableKinds } from "./aitools";
 import { VIEW_LOST } from "./host";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { replaceCorners, swapsOf, type ReplaceTypes } from "./replace";
 import type { TerrainSession } from "./session";
 import { cliffTypeUse } from "./tilecleanup";

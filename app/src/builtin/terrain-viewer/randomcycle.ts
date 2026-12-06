@@ -5,7 +5,7 @@
 import { readMapDocStrict } from "../../lib/formats/mapdoc";
 import { isRandomLine, pickFromPool, randomPool, type RandomPools } from "../../lib/terrain/randompool";
 import { autoCycleLine, cycledId, cycledRandomLabel, startAutoCycle, type RandomGroup } from "../../lib/terrain/randomplace";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { loadGamePools, loadRandomPools } from "./randompools";
 import type { TerrainSession } from "./session";
 

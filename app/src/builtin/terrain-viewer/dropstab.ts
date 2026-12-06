@@ -13,7 +13,7 @@ import { dropsEditor, randomItemEntries, tableView, type DropsUiHost, type ItemT
 import {
   MIDDLE_CAMP, TOUGH_CAMP, bulkDrops, campLevelText, creepLevel, dropsAnything, dropsText, groupDroppers, tableUse, type DropGroup, type DropperRow, type GroupBy,
 } from "./dropsview";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import type { TerrainToolRegistry } from "./toolhost";
 import { dropsOf, type Drops, type TypeFacts } from "./unitprops";
 

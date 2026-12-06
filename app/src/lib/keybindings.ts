@@ -373,7 +373,7 @@ export function undoStepOf(commands: readonly string[]): "undo" | "redo" | null 
 }
 
 /** Adds a context key to an element's data-key-context (keeping the ones it has). */
-export function addKeyContext(el: { dataset: DOMStringMap }, key: string) {
+export function addKeyContext(el: { dataset: Record<string, string | undefined> }, key: string) {
   const keys = (el.dataset.keyContext ?? "").split(/\s+/).filter(Boolean);
   if (!keys.includes(key)) el.dataset.keyContext = [...keys, key].join(" ");
 }

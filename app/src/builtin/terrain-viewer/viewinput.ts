@@ -8,7 +8,7 @@ import { type Vec3 } from "../../lib/model/renderer";
 import { wheelPivot, zoomPivotRow, heldPan, zoomBy as zoomByFactor } from "./wheelzoom";
 import { wholeMap } from "./mcptools";
 import { panReach, lookAround } from "./freelook";
-import { type Placed } from "./objects";
+import { type Placed } from "./objectskins";
 import { type Pose, refuseShift } from "./moveedit";
 import { h } from "../../workbench/dom";
 import { tileOf, areaBetween, type Fragment, type CornerArea } from "../../lib/terrain/fragment";

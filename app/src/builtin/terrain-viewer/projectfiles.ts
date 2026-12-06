@@ -7,7 +7,7 @@ import { joinPath } from "../../lib/paths";
 import { importedPath, modeNames } from "../../lib/imports";
 import { markImport } from "../../lib/modecache";
 import { campaignCandidates } from "./chapterimports";
-import { loadSkins, plainSkin, withObjectArt, type ObjectArt, type Skin } from "./objects";
+import { loadSkins, plainSkin, withObjectArt, type ObjectArt, type Skin } from "./objectskins";
 import { json, nullable, num, type Facts } from "./derivedinputs";
 import { doodadTypes } from "./shadowmap";
 

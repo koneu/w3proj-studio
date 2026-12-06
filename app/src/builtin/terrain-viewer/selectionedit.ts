@@ -9,7 +9,7 @@ import { type MapInfoService, MAP_INFO_SERVICE, type ObjectsService, OBJECTS_SER
 import { mapStrings, readMapDocStrict, readMapDoc } from "../../lib/formats/mapdoc";
 import { type ItemTableInfo, type DropsUiHost, randomItemEntries, dropsBlock } from "./dropsedit";
 import { type RandomGroup } from "../../lib/terrain/randomplace";
-import { type Placed, unitsEntryKind, selectableObjects, type Skin } from "./objects";
+import { type Placed, unitsEntryKind, selectableObjects, type Skin } from "./objectskins";
 import { type TypeFacts, type PropChange, type PropContext, propSnapshot, changeEach, restoreProps, commonFields } from "./unitprops";
 import { loadFactsData, typeFacts, type FactsData } from "./typefacts";
 import { h } from "../../workbench/dom";

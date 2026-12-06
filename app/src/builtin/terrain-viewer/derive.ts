@@ -15,7 +15,7 @@ import { doodadTypes, predictShadows, readSpecialShadows, shadowVerdict, type Sh
 import { updateShadows } from "./shadows";
 import { loadPlacedFile } from "./placement";
 import { loadOpenState, mergeOpenPathing, partialMask, type PartialMask } from "../../lib/terrain/openset";
-import type { Placed, loadSkins } from "./objects";
+import type { Placed, loadSkins } from "./objectskins";
 import { Facts, INPUTS_FILE, isSplit, notRecordedText, saveInputs, type Section } from "./derivedinputs";
 import { factSkins } from "./projectfiles";
 import { requireMap } from "../../lib/formats/mapdoc";

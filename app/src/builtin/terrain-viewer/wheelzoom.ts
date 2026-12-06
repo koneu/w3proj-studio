@@ -1,4 +1,4 @@
-import type { Vec3 } from "../../lib/model/renderer";
+import type { Vec3 } from "../../lib/model/vec3";
 
 /**
  * How much one notch of the mouse wheel, or one press of Ctrl+Up or Ctrl+Down, changes the camera distance (the World

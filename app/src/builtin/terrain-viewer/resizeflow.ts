@@ -6,7 +6,7 @@
 import { mapDocProblem, shadowFileProblem, updateMinimapIcons as writeMinimapIcons } from "./derive";
 import { readFile } from "./projectfiles";
 import { errorText, isNotFoundError } from "../../lib/oserror";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { buildMinimap, minimapSettings } from "./minimapgen";
 import { buildPathingMap, specialsOf, type PathingData } from "./pathmap";
 import { savePlacedFile, type PlacedFile } from "./placement";
