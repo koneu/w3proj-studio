@@ -1,5 +1,6 @@
 //! Warcraft III installs in the usual places, for the first start (and whenever the configured folder
-//! doesn't open): on Windows where Battle.net registered it and the usual folders of every fixed drive, on
+//! doesn't open): on Windows where Battle.net registered it and the usual folders of every fixed drive (those on a
+//! drive root only when no other user can have put them there: `folder_is_trusted`), on
 //! Linux the Wine prefixes of Steam (Proton), Lutris and plain Wine. Only each install's `.build.info` is
 //! read, for its build; the storage isn't opened.
 
@@ -38,20 +39,138 @@ const WC3: &str = "Warcraft III";
 #[cfg_attr(not(windows), allow(dead_code))]
 const WINDOWS_NAMES: [&str; 2] = [WC3, "Warcraft III Public Test"];
 
-/// The folders that may hold the game on Windows, in this order: where Battle.net says it installed it (`registered`,
-/// from its entry among the installed programs, wherever that is), the Program Files folders (`program_files`), then
-/// the usual places on each fixed drive (`drives`, their roots): Program Files (x86), Program Files, the root, Games.
+/// The folders that may hold the game on Windows, as two lists. First the places only an administrator (or the
+/// installer Battle.net runs) puts it: where Battle.net says it installed it (`registered`, from its entry among the
+/// installed programs, wherever that is), then the Program Files folders (`program_files`). Second the usual places on
+/// each fixed drive (`drives`, their roots): Program Files (x86), Program Files, the root, Games. Any local user may
+/// create such a folder on a drive root, so those are offered only after [`folder_is_trusted`].
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn windows_candidates(registered: &[PathBuf], program_files: &[PathBuf], drives: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = registered.to_vec();
+pub fn windows_candidates(registered: &[PathBuf], program_files: &[PathBuf], drives: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut sure: Vec<PathBuf> = registered.to_vec();
+    let mut on_drives = Vec::new();
     for name in WINDOWS_NAMES {
-        out.extend(program_files.iter().map(|p| p.join(name)));
+        sure.extend(program_files.iter().map(|p| p.join(name)));
         for d in drives {
             for parent in [d.join("Program Files (x86)"), d.join("Program Files"), d.clone(), d.join("Games")] {
-                out.push(parent.join(name));
+                on_drives.push(parent.join(name));
             }
         }
     }
+    (sure, on_drives)
+}
+
+/// One entry of a folder's access list (DACL), as read on Windows: its SID as a string (`S-1-5-32-544`).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ace {
+    pub kind: AceKind,
+    /// Only handed down to what is created inside; doesn't apply to the folder itself.
+    pub inherit_only: bool,
+    pub mask: u32,
+    pub sid: String,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AceKind {
+    Allow,
+    Deny,
+    /// Any other kind (object, callback, conditional): not judged, so not trusted.
+    Other,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+#[cfg_attr(not(windows), allow(dead_code))]
+const LOCAL_SYSTEM: &str = "S-1-5-18";
+#[cfg_attr(not(windows), allow(dead_code))]
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+#[cfg_attr(not(windows), allow(dead_code))]
+const CREATOR_OWNER: &str = "S-1-3-0";
+
+/// The rights that let someone change what is in a folder or who may: add or delete files and folders, change its
+/// attributes or access list, take it over (GENERIC_ALL, GENERIC_WRITE and MAXIMUM_ALLOWED included).
+#[cfg_attr(not(windows), allow(dead_code))]
+const WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x200_0000 | 0x1000_0000 | 0x4000_0000;
+
+/// Whether a folder found on a drive root may be offered as the game: its owner is Administrators, TrustedInstaller,
+/// SYSTEM or this user (`me`), and no one else may write to it (an allowing entry with a write right for another SID;
+/// deny entries aren't counted, an entry of another kind or no access list at all fails). Otherwise another local user
+/// may have put programs there, which Studio would then start as the World Editor, the game or JassHelper.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn folder_is_trusted(owner: &str, dacl: Option<&[Ace]>, me: &str) -> bool {
+    let trusted = |sid: &str| [ADMINISTRATORS, LOCAL_SYSTEM, TRUSTED_INSTALLER].contains(&sid) || (!me.is_empty() && sid == me);
+    let Some(dacl) = dacl else { return false };
+    trusted(owner)
+        && dacl.iter().filter(|a| !a.inherit_only).all(|a| match a.kind {
+            AceKind::Deny => true,
+            AceKind::Other => false,
+            AceKind::Allow => trusted(&a.sid) || a.sid == CREATOR_OWNER || a.mask & WRITE_RIGHTS == 0,
+        })
+}
+
+/// [`folder_is_trusted`] for a folder on disk and each folder above it up to the drive's root (the owner of a parent
+/// could swap the folder); false when its security can't be read.
+#[cfg(windows)]
+fn trusted_on_disk(dir: &Path) -> bool {
+    let Some(me) = w3proj::winsec::own_sid() else { return false };
+    dir.ancestors().take_while(|a| a.parent().is_some()).all(|a| match folder_security(a) {
+        Some((owner, dacl)) => folder_is_trusted(&owner, dacl.as_deref(), &me),
+        None => false,
+    })
+}
+
+/// A folder's owner and access list (None inside: a NULL DACL, open to everyone).
+#[cfg(windows)]
+fn folder_security(dir: &Path) -> Option<(String, Option<Vec<Ace>>)> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{AclSizeInformation, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+    let wide: Vec<u16> = dir.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let (mut owner, mut dacl, mut sd): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: a NUL-terminated path; the owner and DACL point into `sd`, which is freed below.
+    let r = unsafe { GetNamedSecurityInfoW(wide.as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd) };
+    if r != 0 {
+        return None;
+    }
+    let read = || -> Option<(String, Option<Vec<Ace>>)> {
+        // SAFETY: `owner` points at the descriptor's owner SID.
+        let owner = if owner.is_null() { String::new() } else { unsafe { w3proj::winsec::sid_string(owner) }? };
+        if dacl.is_null() {
+            return Some((owner, None));
+        }
+        let mut size = ACL_SIZE_INFORMATION::default();
+        // SAFETY: `dacl` is the descriptor's DACL; the size is the struct's.
+        if unsafe { GetAclInformation(dacl, (&mut size as *mut ACL_SIZE_INFORMATION).cast(), std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) } == 0 {
+            return None;
+        }
+        let mut aces = Vec::new();
+        for i in 0..size.AceCount {
+            let mut ace: *mut std::ffi::c_void = std::ptr::null_mut();
+            // SAFETY: `i` is below the ACE count.
+            if unsafe { GetAce(dacl, i, &mut ace) } == 0 {
+                return None;
+            }
+            // SAFETY: every ACE starts with an ACE_HEADER; for the allowed and denied kinds (0, 1) the mask and the
+            // SID follow as in ACCESS_ALLOWED_ACE.
+            let a = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+            let kind = match a.Header.AceType {
+                0 => AceKind::Allow,
+                1 => AceKind::Deny,
+                _ => AceKind::Other,
+            };
+            let sid = match kind {
+                // SAFETY: the SID starts at SidStart inside the ACE.
+                AceKind::Allow | AceKind::Deny => unsafe { w3proj::winsec::sid_string((&a.SidStart as *const u32).cast_mut().cast()) }?,
+                AceKind::Other => String::new(),
+            };
+            aces.push(Ace { kind, inherit_only: u32::from(a.Header.AceFlags) & INHERIT_ONLY_ACE != 0, mask: a.Mask, sid });
+        }
+        Some((owner, Some(aces)))
+    };
+    let out = read();
+    // SAFETY: from GetNamedSecurityInfoW (LocalAlloc).
+    unsafe { LocalFree(sd) };
     out
 }
 
@@ -108,7 +227,9 @@ fn fixed_drives() -> Vec<PathBuf> {
 #[cfg(windows)]
 fn candidates(_home: Option<&Path>) -> Vec<PathBuf> {
     let program_files: Vec<PathBuf> = ["ProgramFiles(x86)", "ProgramFiles"].iter().filter_map(|v| std::env::var(v).ok()).map(PathBuf::from).collect();
-    windows_candidates(&registered_installs(), &program_files, &fixed_drives())
+    let (sure, on_drives) = windows_candidates(&registered_installs(), &program_files, &fixed_drives());
+    // A drive-root folder only when it holds an install and no other user can have put it there (or changed it).
+    sure.into_iter().chain(on_drives.into_iter().filter(|d| d.join(".build.info").is_file() && trusted_on_disk(d))).collect()
 }
 
 #[cfg(not(windows))]
@@ -242,9 +363,11 @@ mod tests {
         let registered = [PathBuf::from(r"E:\Blizzard\Warcraft III")];
         let program_files = [PathBuf::from(r"C:\Program Files (x86)")];
         let (c, d) = (PathBuf::from(r"C:\"), PathBuf::from(r"D:\"));
-        let got = windows_candidates(&registered, &program_files, &[c, d.clone()]);
-        assert_eq!(got[0], registered[0], "the registered folder comes first");
-        assert_eq!(got[1], program_files[0].join("Warcraft III"));
+        let (sure, got) = windows_candidates(&registered, &program_files, &[c.clone(), d.clone()]);
+        assert_eq!(sure[0], registered[0], "the registered folder comes first");
+        assert_eq!(sure[1], program_files[0].join("Warcraft III"));
+        // The folders any local user may create on a drive root are the second list, checked before they're offered.
+        assert!(!sure.contains(&c.join("Warcraft III")) && !sure.contains(&c.join("Games").join("Warcraft III")), "{sure:?}");
         for want in [
             d.join("Program Files (x86)").join("Warcraft III"),
             d.join("Program Files").join("Warcraft III"),
@@ -255,7 +378,40 @@ mod tests {
             assert!(got.contains(&want), "{} isn't looked at: {got:?}", want.display());
         }
         // Nothing registered, no drives: the Program Files folders alone (as before).
-        assert_eq!(windows_candidates(&[], &program_files, &[]).len(), 2);
+        let (sure, on_drives) = windows_candidates(&[], &program_files, &[]);
+        assert_eq!((sure.len(), on_drives.len()), (2, 0));
+    }
+
+    #[test]
+    fn a_drive_root_folder_is_trusted_only_when_owned_by_admins_or_this_user_and_no_one_else_may_write() {
+        let me = "S-1-5-21-1-2-3-1001";
+        let ace = |kind, inherit_only, mask, sid: &str| Ace { kind, inherit_only, mask, sid: sid.into() };
+        // As Battle.net or an administrator leaves it: full access for admins, SYSTEM, the owner; others read.
+        let installed = [
+            ace(AceKind::Allow, false, 0x1F_01FF, ADMINISTRATORS),
+            ace(AceKind::Allow, false, 0x1F_01FF, LOCAL_SYSTEM),
+            ace(AceKind::Allow, false, 0x12_00A9, "S-1-5-32-545"),
+            ace(AceKind::Allow, true, 0x1000_0000, CREATOR_OWNER),
+        ];
+        for owner in [ADMINISTRATORS, TRUSTED_INSTALLER, LOCAL_SYSTEM, me] {
+            assert!(folder_is_trusted(owner, Some(&installed), me), "owner {owner}");
+        }
+        // Another user made it: refused, whatever the list says.
+        assert!(!folder_is_trusted("S-1-5-21-1-2-3-1002", Some(&installed), me));
+        assert!(!folder_is_trusted("", Some(&installed), ""), "an unknown user isn't this user");
+        // Others may write (what a folder made on C:\ inherits: Authenticated Users modify; or Users add files).
+        for (mask, sid) in [(0x1_301BF, "S-1-5-11"), (0x2, "S-1-5-32-545"), (0x4000_0000, "S-1-1-0"), (0x4_0000, "S-1-5-21-1-2-3-1002")] {
+            let mut open = installed.to_vec();
+            open.push(ace(AceKind::Allow, false, mask, sid));
+            assert!(!folder_is_trusted(ADMINISTRATORS, Some(&open), me), "{sid} {mask:#x}");
+            // The same right only handed down to new files (inherit-only) doesn't apply to the folder.
+            let open = [installed.to_vec(), vec![ace(AceKind::Allow, true, mask, sid)]].concat();
+            assert!(folder_is_trusted(ADMINISTRATORS, Some(&open), me), "{sid} {mask:#x} inherit-only");
+        }
+        // No access list is open to everyone; an entry kind not judged isn't trusted; a deny entry takes nothing away.
+        assert!(!folder_is_trusted(ADMINISTRATORS, None, me));
+        assert!(!folder_is_trusted(ADMINISTRATORS, Some(&[ace(AceKind::Other, false, 0x1F_01FF, "")]), me));
+        assert!(folder_is_trusted(ADMINISTRATORS, Some(&[ace(AceKind::Deny, false, 0x1F_01FF, "S-1-1-0")]), me));
     }
 
     #[test]
