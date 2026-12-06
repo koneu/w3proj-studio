@@ -8,6 +8,8 @@ const backend = new Map<string, F[]>();
 const calls = { projectFiles: 0 };
 let gate: Promise<void> | null = null;
 let filesGate: Promise<void> | null = null;
+/** While set, a stat waits for it, and answers with what the disk holds then. */
+let statGate: Promise<void> | null = null;
 /** The directory reads fail. */
 let failFiles = false;
 /** Folders the listing can't read (project paths): their files are left out of what the disk answers. */
@@ -71,6 +73,7 @@ g.__TAURI_INTERNALS__ = {
       }
       case "project_folders": return [];
       case "fs_stat": {
+        if (statGate) await statGate;
         const path = String(args.path);
         for (const [root, list] of backend) {
           if (!path.toLowerCase().startsWith(root.toLowerCase() + "\\")) continue;
@@ -751,6 +754,44 @@ test("externalChanges with paths: the app's own write is not a change, another p
   land(at("map/own2.txt"), 77); // somebody else writes it
   assert.deepEqual([...(await ws.externalChanges([at("map/own2.txt")]))], ["map/own2.txt"]);
   assert.equal(calls.projectFiles, reads);
+});
+
+test("externalChanges with paths: a second own write that lands while the first one is looked at isn't a change", async () => {
+  reset();
+  const { ws } = make();
+  await ws.open(A);
+  await ws.writeText("map/own.txt", "abc");
+  let go!: () => void;
+  statGate = new Promise<void>((r) => { go = r; });
+  try {
+    const check = ws.externalChanges([at("map/own.txt")]); // the first write's report, its stat under way
+    await ws.writeText("map/own.txt", "abcdef"); // saved again, done before the stat answers
+    go();
+    assert.deepEqual([...(await check)], [], "the stat shows the second write, which is ours too");
+  } finally { go(); statGate = null; }
+  land(at("map/own.txt"), 77); // control: another program's write afterwards
+  assert.deepEqual([...(await ws.externalChanges([at("map/own.txt")]))], ["map/own.txt"]);
+});
+
+test("externalChanges: another program's write right after our second one, read by the check of the first, is told by the next check", async () => {
+  for (const named of [true, false]) {
+    reset();
+    const { ws } = make();
+    await ws.open(A);
+    await ws.writeText("map/own.txt", "abc");
+    const paths = named ? [at("map/own.txt")] : undefined;
+    let go!: () => void;
+    statGate = new Promise<void>((r) => { go = r; });
+    filesGate = statGate;
+    try {
+      const check = ws.externalChanges(paths);
+      await ws.writeText("map/own.txt", "abcdef");
+      land(at("map/own.txt"), 77);
+      go();
+      await check;
+    } finally { go(); statGate = null; filesGate = null; }
+    assert.deepEqual([...(await ws.externalChanges(paths))], ["map/own.txt"], named ? "named" : "the whole list");
+  }
 });
 
 test("externalChanges with paths: a folder named alone that is gone takes the files listed below it", async () => {

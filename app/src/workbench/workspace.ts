@@ -282,7 +282,7 @@ export class WorkspaceService {
     const isOwn = (k: string, f?: FileInfo) => {
       if (this.writing.get(k) || (this.writingTriggers && isTriggerLayoutPath(k))) return true;
       if (!this.ownWrites.has(k)) return false;
-      if (!ownBefore.has(k)) return true;
+      if (this.ownWrites.get(k) !== ownBefore.get(k)) return true;
       const stamp = ownBefore.get(k)!.stamp;
       return !stamp || (!!f && f.size === stamp.size && f.modified === stamp.modified);
     };
@@ -297,6 +297,7 @@ export class WorkspaceService {
       if (truth && truth.size === own.stamp!.size && truth.modified === own.stamp!.modified) after[i] = { ...after[i], ...truth };
     }
     if (this.info?.root !== root) return new Set();
+    for (const [k, f] of this.rewritten(ownBefore, root)) { const i = at.get(k); if (f && i !== undefined) after[i] = f; }
     const changed = new Set<string>();
     for (const f of after) {
       const k = this.key(f.path, root), b = before.get(k);
@@ -319,6 +320,15 @@ export class WorkspaceService {
     return changed;
   }
 
+  /** The files we wrote again since `ownBefore` was taken, with their entries in the list now (undefined: removed). What
+   *  a read under way says of them may be any of the writes: the list keeps what our last one left, so another
+   *  program's change after it still differs from the list at the next check. */
+  private rewritten(ownBefore: ReadonlyMap<string, unknown>, root: string): Map<string, FileInfo | undefined> {
+    const out = new Map<string, FileInfo | undefined>();
+    for (const [k, own] of ownBefore) if (this.ownWrites.has(k) && this.ownWrites.get(k) !== own) out.set(k, undefined);
+    if (out.size) for (const f of this.fileList) { const k = this.key(f.path, root); if (out.has(k)) out.set(k, f); }
+    return out;
+  }
   /** `externalChanges` for the files the watcher named. Null: this needs the whole list (a name that is a folder). */
   private async changesAmong(root: string, named: readonly string[]): Promise<Set<string> | null> {
     const rels = new Map<string, string>();
@@ -351,10 +361,11 @@ export class WorkspaceService {
       if (st) after.set(k, { ...(b ?? { path: rels.get(k)! }), size: st.size, modified: st.modified });
       else if (!b?.virtual) after.delete(k);
     }
+    for (const [k, f] of this.rewritten(ownBefore, root)) if (got.has(k)) { if (f) after.set(k, f); else after.delete(k); }
     const isOwn = (k: string, f?: FileInfo) => {
       if (this.writing.get(k) || (this.writingTriggers && isTriggerLayoutPath(k))) return true;
       if (!this.ownWrites.has(k)) return false;
-      if (!ownBefore.has(k)) return true;
+      if (this.ownWrites.get(k) !== ownBefore.get(k)) return true;
       const stamp = ownBefore.get(k)!.stamp;
       return !stamp || (!!f && f.size === stamp.size && f.modified === stamp.modified);
     };
