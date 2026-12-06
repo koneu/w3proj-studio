@@ -3,9 +3,9 @@
 // skin tables, models and textures are loaded once and shared.
 
 import type { W3Api } from "../../extensions/api";
-import { decodeImage } from "../../lib/image/index.ts";
+import { decodeImageAsync, parseModelAsync } from "../../lib/work/decodepool";
 import { readModel } from "../../lib/model/mdl";
-import { parseMdx, type Model, type PopcornEmitter } from "../../lib/model/mdx";
+import { type Model, type PopcornEmitter } from "../../lib/model/mdx";
 import { drawable, effectTextures, parseEffect, type PopcornEffect } from "../../lib/model/popcorn/effect";
 import { effectFile, guideAllows } from "../../lib/model/popcorn/instance";
 import { parseAnimProps } from "../../lib/model/stand";
@@ -762,7 +762,7 @@ export class ObjectLoader {
         for (const v of variants) {
           try {
             const bytes = await this.readFile(v).catch((e: unknown) => { again ||= !isMissing(e); throw e; });
-            const tex = createTexture(this.gl, decodeImage(bytes, v), { repeat: [(flags & 1) !== 0, (flags & 2) !== 0] });
+            const tex = createTexture(this.gl, await decodeImageAsync(bytes, v), { repeat: [(flags & 1) !== 0, (flags & 2) !== 0] });
             if (this.missing.delete(path)) this.missingVersion++;
             this.onTexture();
             return tex;
@@ -809,8 +809,8 @@ export class ObjectLoader {
     const key = `popcorn|${path.toLowerCase()}`;
     let t = this.textures.get(key);
     if (!t) {
-      t = this.track(this.readFile(path).then((bytes) => {
-        const tex = createTexture(this.gl, decodeImage(bytes, path), { repeat: [false, false] });
+      t = this.track(this.readFile(path).then(async (bytes) => {
+        const tex = createTexture(this.gl, await decodeImageAsync(bytes, path), { repeat: [false, false] });
         this.onTexture();
         return tex;
       }).catch(() => null));
@@ -852,7 +852,7 @@ export class ObjectLoader {
           if (drawsParticles(m)) return own();
         }
         let sd;
-        try { sd = parseMdx(await this.readFile(`War3.w3mod:${req.path.replace(/\\/g, "/")}`)); } catch { return null; }
+        try { sd = await parseModelAsync(await this.readFile(`War3.w3mod:${req.path.replace(/\\/g, "/")}`), undefined, "mdx"); } catch { return null; }
         if (!sd.particleEmitters2.length && !sd.ribbons.length) return null;
         const clock = standClock(sd, req.props);
         const textures: (WebGLTexture | null)[] = sd.textures.map(() => null);
@@ -877,7 +877,7 @@ export class ObjectLoader {
       const read = (p: string) => this.readFile(p).catch((e: unknown) => { again ||= !isMissing(e); throw e; });
       const load = m = this.track((async () => {
         // The .mdx names first, then a model the map only has as MDL text (imported next to its object data).
-        const model = await readModel([req.path, req.plain, req.reforged], read);
+        const model = await readModel([req.path, req.plain, req.reforged], read, (b) => parseModelAsync(b));
         const gpu = new ModelGpu(this.gl, model);
         // Stand still at the start of its "Stand" animation.
         gpu.props = req.props ?? [];
