@@ -74,6 +74,22 @@ export function keepPicture(frame: number, drawnAt: number, phase: number, timeO
  *  batch the batch, its instances' array and how many it holds, whether it is shown and whether it casts; and the
  *  switches that sort them. At any zoom, a frame drawn because time moved on, from the last frame's camera, over a scene
  *  that is the same (sameGather) takes the last frame's lists and instance buffers. */
+/** Whether a placed object lies beyond the render distance (terrain.renderDistance, in map units; 0 is off): the
+ *  nearest point of its bounding sphere (`sphere`: x, y, z, radius; without one, its origin `world[12..14]`) is further
+ *  from the eye than `limit`. Squared, as this runs for every placed object of a frame. */
+export function beyondDistance(eye: ArrayLike<number>, sphere: ArrayLike<number> | undefined, world: ArrayLike<number>, limit: number): boolean {
+  if (!(limit > 0)) return false;
+  const x = sphere ? sphere[0] : world[12], y = sphere ? sphere[1] : world[13], z = sphere ? sphere[2] : world[14];
+  const reach = limit + (sphere ? Math.max(0, sphere[3]) : 0);
+  const dx = x - eye[0], dy = y - eye[1], dz = z - eye[2];
+  return dx * dx + dy * dy + dz * dz > reach * reach;
+}
+
+/** The setting terrain.renderDistance as a distance: a finite number above 0, else 0 (off). */
+export function renderDistanceSetting(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 export interface GatherScene {
   batches: { b: object; instances: readonly object[]; count: number; shown: boolean; casts: boolean }[];
   flags: string;

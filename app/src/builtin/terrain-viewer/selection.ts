@@ -371,8 +371,12 @@ export function createSelection(sess: TerrainSession, d: SelectionHost) {
   };
 
   /** Objects whose position projects into the canvas rectangle (CSS pixels). */
-  const objectsInBox = (x0: number, y0: number, x1: number, y1: number): Placed[] =>
-    objectsInRect(shownInstances(), (pos) => renderer.project(pos), renderer.hiddenGroups, boxKinds, x0, y0, x1, y1);
+  const objectsInBox = (x0: number, y0: number, x1: number, y1: number): Placed[] => {
+    // What the render distance doesn't draw isn't boxed either, as a hidden group's isn't (markers' stand-ins are drawn).
+    const markers = renderer.renderDistance > 0 ? new Set(sess.objects.strays.map((s) => s.inst)) : null, eye = markers ? renderer.eye() : null;
+    const seen = markers ? shownInstances().filter((s) => markers.has(s.inst) || !renderer.beyondRenderDistance(s.inst, eye!)) : shownInstances();
+    return objectsInRect(seen, (pos) => renderer.project(pos), renderer.hiddenGroups, boxKinds, x0, y0, x1, y1);
+  };
 
   const pickAt = (e: MouseEvent) => {
     const rect = canvas.getBoundingClientRect();

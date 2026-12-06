@@ -195,6 +195,9 @@ export abstract class TerrainRendererResources {
 
   /** Particle effects (fires, glows, …) of placed objects. */
   showEffects = true;
+  /** The render distance (terrain.renderDistance, map units from the eye; 0: off): placed doodads, destructables, units
+   *  and items further away are neither drawn, cast, posed nor stepped, nor picked (farview.ts beyondDistance). */
+  renderDistance = 0;
   /** How many particles placed objects emit: terrain.particles.detail ("low", "medium", "high"; placedParticles). */
   particleDetail: unknown = "medium";
   /** Info Display's tint: the units placed with the target acquisition "camp" (-2) are drawn in CAMP_TINT (viewmodes.ts). */
@@ -837,7 +840,7 @@ export abstract class TerrainRendererResources {
   /** Everything shown, whatever the user switched off, apart from what the tool asks to `hide`,
    *  until the function it returns runs: a tool sees the map, not this person's way of looking at it. */
   showEverything(hide: { groups: string[]; water: boolean } = { groups: [], water: false }) {
-    const { hiddenGroups, showWater, showEffects, overlay, showBorder, showFog, showSky, showWeather, viewLayer, gridStep, groundLook, showEditorOnly, ringSets } = this;
+    const { hiddenGroups, showWater, showEffects, renderDistance, overlay, showBorder, showFog, showSky, showWeather, viewLayer, gridStep, groundLook, showEditorOnly, ringSets } = this;
     // The view layer is put aside, not dropped: a layer set while this lasts goes there, and is what comes back.
     this.held = { viewLayer };
     this.groundLook = "textured";
@@ -846,6 +849,7 @@ export abstract class TerrainRendererResources {
     this.hiddenGroups = new Set(hide.groups);
     this.showWater = !hide.water;
     this.showEffects = true;
+    this.renderDistance = 0;
     this.overlay = null;
     this.viewLayer = null;
     this.gridStep = 0;
@@ -862,7 +866,7 @@ export abstract class TerrainRendererResources {
       this.held = null;
       // Rings set while this lasted (none: the picture is taken in one go) replace the ones put aside.
       for (const [name, rings] of this.ringSets) { ringSets.get(name)?.forEach((r) => this.freeVao(r.vao)); ringSets.set(name, rings); }
-      Object.assign(this, { hiddenGroups, showWater, showEffects, overlay, showBorder, showFog, showSky, showWeather, viewLayer: held?.viewLayer ?? null, gridStep, groundLook, showEditorOnly, ringSets });
+      Object.assign(this, { hiddenGroups, showWater, showEffects, renderDistance, overlay, showBorder, showFog, showSky, showWeather, viewLayer: held?.viewLayer ?? null, gridStep, groundLook, showEditorOnly, ringSets });
     };
   }
 

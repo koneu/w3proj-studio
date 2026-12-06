@@ -3,6 +3,7 @@
 // the others), with the tab's editor instance it hands to the workbench. index.ts makes one per tab through the
 // terrain viewer's provider; what all editors share is the host's (host.ts).
 
+import { renderDistanceSetting } from "./farview";
 import { toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
 import { editMapDoc } from "./derive";
@@ -204,6 +205,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   renderer.showBorder = showBoundary();
   renderer.showFog = w3.settings.get<boolean>("terrain.fog", false) === true;
   renderer.particleDetail = w3.settings.get("terrain.particles.detail");
+  renderer.renderDistance = renderDistanceSetting(w3.settings.get("terrain.renderDistance"));
   light.loadSkies();
   // The map's preferences: read now and again when war3mapExtra.txt is saved (Map Properties, the AI tools).
   void loadMapExtra();
@@ -232,6 +234,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     if (key === "terrain.showFps") { frameMeter.reset(); updateFps(); }
     if (key === "terrain.animate") { renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false); redraw(); }
     if (key === "terrain.particles.detail") renderer.particleDetail = w3.settings.get("terrain.particles.detail");
+    if (key === "terrain.renderDistance") { renderer.renderDistance = renderDistanceSetting(w3.settings.get("terrain.renderDistance")); redraw(); }
   });
   renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false);
   // Saved lighting, map properties (light environment) or lighting models change the light.

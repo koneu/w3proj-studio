@@ -8,7 +8,7 @@ import { crispPixels, widenPixels } from "./crispline";
 import { setFog, viewFog, type Fog } from "../../lib/model/fog";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { isFarView, keepPicture, PARTICLES_EVERY, pixelsPerUnit, POPCORN_EVERY, poseDue, poseEvery, sameGather, sameMatrix, sizeOnScreen, type GatherScene, type ViewSizes } from "./farview";
+import { beyondDistance, isFarView, keepPicture, PARTICLES_EVERY, pixelsPerUnit, POPCORN_EVERY, poseDue, poseEvery, sameGather, sameMatrix, sizeOnScreen, type GatherScene, type ViewSizes } from "./farview";
 import { bounds, compile, INSTANCE_BYTES, mat4, flushBones, noSunTexture, poseCost, poseNodes, standClock, type Clock, type EdgeShade, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { classicGroundLight, groundFloor, groundLight, groundPow, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap } from "../../lib/model/tone";
@@ -38,6 +38,9 @@ import { TerrainRendererResources, type Mesh, type PictureCopy } from "./renderr
  *  two frames of a 60 Hz display (33.3 ms) less the frame's own lateness (drawn a little after the display's beat, a
  *  bound of 33 waited three beats every so often: 25 a second). */
 export const ANIM_FRAME_MS = 28;
+
+/** Whether the render distance concerns a batch: placed doodads, destructables, units and items. */
+const distanceGroup = (b: { group: string; fixed?: unknown }): boolean => !b.fixed && (b.group === "doodads" || b.group === "units");
 
 export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
 export { wetLevels } from "./groundmesh";
@@ -170,6 +173,8 @@ export class TerrainRenderer extends TerrainRendererResources {
     // `lift`: the lowest and highest height the model is lifted by (the ground's, for one that follows it).
     const { from = b.instances, wet, sizes, lift } = opts;
     const widened = [0, 0, 0, 0];
+    // The render distance applies to the placed objects (not the cliffs, the shoreline or the specials).
+    const limit = this.culledGroup(b) ? this.renderDistance : 0, eye = limit ? this.eye() : null;
     let px = sizes ? sizes.px.get(b.gpu) ?? 0 : 0;
     for (const inst of from) {
       if (inst.follows) {
@@ -184,6 +189,7 @@ export class TerrainRenderer extends TerrainRendererResources {
         }
         if (!sphereInView(planes, sphere)) continue;
       }
+      if (eye && beyondDistance(eye, inst.sphere, inst.world, limit)) continue;
       if (wet && this.underWater(inst.world)) wet.push(inst);
       if (sizes) px = Math.max(px, sizeOnScreen(inst.sphere, sizes));
       let list = byTeam.get(inst.team);
@@ -215,6 +221,14 @@ export class TerrainRenderer extends TerrainRendererResources {
     }
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * 16);
     return { buffer: entry.buffer, runs };
+  }
+  /** Whether the render distance applies to a batch: placed doodads, destructables, units and items. */
+  private culledGroup(b: ObjectBatch): boolean {
+    return this.renderDistance > 0 && distanceGroup(b);
+  }
+  /** Whether a placed instance (of a batch of the model's own, not a marker's stand-in) is beyond the render distance. */
+  beyondRenderDistance(inst: ObjectInstance, eye: Vec3 = this.eye()): boolean {
+    return beyondDistance(eye, inst.sphere, inst.world, this.renderDistance);
   }
   /** Whether a placed model stands in the water near it, so that parts of it may show through: its origin (where it's
    *  drawn: a swimming unit's or a ship's on the surface, a unit wading through a ford on the bed) at most a little
@@ -311,15 +325,17 @@ export class TerrainRenderer extends TerrainRendererResources {
    *  objects shown as markers), picked the same way; a hidden group's are left out too. */
   pickObject(ray: { origin: Vec3; dir: Vec3 }, radiusOf?: (inst: ObjectInstance) => number | undefined,
     extra: readonly { group: string; inst: ObjectInstance }[] = []): ObjectInstance | null {
-    const { origin: o, dir: d } = ray;
+    const { origin: o, dir: d } = ray, limit = this.renderDistance, eye = limit > 0 ? this.eye() : null;
     let best: ObjectInstance | null = null, bestT = Infinity;
-    const sources = [...this.batches.map((b) => ({ group: b.group, instances: b.instances, editorOnly: b.editorOnly, box: b.gpu?.model ? bounds(b.gpu.model) : undefined, geosets: b.gpu?.model?.geosets, gpu: b.gpu as ModelGpu | undefined })),
-      ...extra.map((s) => ({ group: s.group, instances: [s.inst], editorOnly: s.inst.pick?.id === "sloc", box: undefined, geosets: undefined, gpu: undefined }))];
+    const sources = [...this.batches.map((b) => ({ group: b.group, instances: b.instances, editorOnly: b.editorOnly, culled: limit > 0 && distanceGroup(b), box: b.gpu?.model ? bounds(b.gpu.model) : undefined, geosets: b.gpu?.model?.geosets, gpu: b.gpu as ModelGpu | undefined })),
+      ...extra.map((s) => ({ group: s.group, instances: [s.inst], editorOnly: s.inst.pick?.id === "sloc", culled: false, box: undefined, geosets: undefined, gpu: undefined }))];
     for (const b of sources) {
       // By the toggles alone: what's left out otherwise (the shoreline) has nothing to pick. Nor have the start
       // locations in game view.
       if (this.hiddenGroups.has(b.group) || (b.editorOnly && !this.showEditorOnly)) continue;
       for (const inst of b.instances) {
+        // Not drawn beyond the render distance, so not picked (a marker's stand-in is drawn always).
+        if (b.culled && beyondDistance(eye!, inst.sphere, inst.world, limit)) continue;
         // A doodad's click helper picks its doodad, by the helper's own sphere.
         const target = inst.follows?.owner ?? inst, pick = target.pick;
         if (!pick || !inst.sphere) continue;
@@ -442,6 +458,12 @@ export class TerrainRenderer extends TerrainRendererResources {
    *  radius in pixels; one a few pixels across is posed only every few frames (farview.ts poseEvery), unless the
    *  animation is held (a picture's moment is every model's).
    */
+  /** Whether a batch has an instance within the render distance (all do while it is off): its particles need its pose. */
+  private anyWithinDistance(b: ObjectBatch): boolean {
+    if (!this.culledGroup(b)) return true;
+    const eye = this.eye();
+    return b.instances.some((i) => !this.beyondRenderDistance(i, eye));
+  }
   private poseAnimated(inView: ReadonlySet<ObjectBatch>, sizes?: ReadonlyMap<ModelGpu, number>): { posed: number; thinned: number } {
     let thinnedOut = 0;
     const t = this.animTime();
@@ -452,7 +474,7 @@ export class TerrainRenderer extends TerrainRendererResources {
       return { ...c, frame: c.seqStart + (moment % span), time: moment };
     };
     const previewed = new Set(this.previews().map((g) => g.gpu));
-    const shown = this.batches.filter((b) => this.groupShown(b.group) && (inView.has(b) || b.effects || previewed.has(b.gpu)));
+    const shown = this.batches.filter((b) => this.groupShown(b.group) && (inView.has(b) || (b.effects && this.anyWithinDistance(b)) || previewed.has(b.gpu)));
     const named = phasesNamed(shown);
     const posed = new Set<ModelGpu>();
     // A preview's model is posed every frame. One posed for its particles alone, with no instance in view, counts as
@@ -533,7 +555,9 @@ export class TerrainRenderer extends TerrainRendererResources {
     for (const b of this.showEffects ? this.batches : []) {
       const fx = b.effects;
       if (!fx || !this.groupShown(b.group) || particlesAfterWater(b.group) !== afterWater) continue;
+      const culls = this.renderDistance > 0 && distanceGroup(b);
       for (const inst of b.instances) {
+        if (culls && this.beyondRenderDistance(inst, eye)) continue;
         const away = Math.hypot(inst.world[12] - this.target[0], inst.world[13] - this.target[1]);
         if (away > reach) continue;
         if (fx.popcorn) {
@@ -629,7 +653,7 @@ export class TerrainRenderer extends TerrainRendererResources {
   private gatherScene(wetWanted: boolean): GatherScene {
     return {
       batches: this.batches.map((b) => ({ b, instances: b.instances, count: b.instances.length, shown: this.batchShown(b), casts: this.casts(b) })),
-      flags: `${wetWanted}|${this.campTint}`,
+      flags: `${wetWanted}|${this.campTint}|${this.renderDistance}`,
     };
   }
 
