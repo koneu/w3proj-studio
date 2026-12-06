@@ -582,13 +582,9 @@ pub struct UnpackOptions {
     pub overwrite_mdl_headers: bool,
 }
 
-/// Extracts, asking `more_names` for candidates if files are left unnamed.
+/// Extracts, asking `more_names` for candidates if files are left unnamed (`extract_more`).
 pub(super) fn extract_named(archive: &Archive, codecs: &Registry, more_names: Option<&NameSource>) -> Extracted {
-    let ex = extract(archive, codecs);
-    match more_names {
-        Some(names) if !ex.report.unnamed.is_empty() => extract_with(archive, codecs, &names()),
-        _ => ex,
-    }
+    extract_more(archive, codecs, more_names)
 }
 
 /// Imports a map into a (new or existing) project directory.
