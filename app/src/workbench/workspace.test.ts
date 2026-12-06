@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 // The backend is the Tauri IPC: a stand-in with one file list per project that answers what workspace.ts asks.
-type F = { path: string; size: number; modified: number };
+type F = { path: string; size: number; modified: number; virtual?: boolean };
 const A = "C:\\Users\\Tester\\a", B = "C:\\Users\\Tester\\b";
 const backend = new Map<string, F[]>();
 const calls = { projectFiles: 0 };
@@ -103,7 +103,11 @@ g.__TAURI_INTERNALS__ = {
         return { also, written: files.map(([p]) => p), deleted: [], files: [], headerFile: null };
       }
       case "codec_write": return land(`${String(args.root)}/${String(args.path)}`, String(args.text).length);
-      case "fs_write_bytes": return land(decodeURIComponent(options!.headers!.path), (args as unknown as Uint8Array).length);
+      case "fs_write_bytes": {
+        const bytes = args as unknown as Uint8Array, landed = land(decodeURIComponent(options!.headers!.path), bytes.length);
+        const also = (alsoWrites.get(new TextDecoder().decode(bytes)) ?? []).map((a) => ({ path: a.path, ...land(a.path, a.size) }));
+        return also.length ? { ...landed, also } : landed;
+      }
       default: throw `unexpected ${command}`;
     }
   },
@@ -774,6 +778,27 @@ test("externalChanges with paths while the first list is not read yet: it waits,
   await opening;
   backend.get(A)!.push({ path: "by-git.txt", size: 5, modified: 3 });
   assert.deepEqual([...(await ws.externalChanges([at("by-git.txt")]))], ["by-git.txt"]);
+});
+
+// app-smoke niceToHaves (CI, 2026-12-06): set_object_fields wrote war3mapSkin.w3u.json, which the backend writes into
+// map/objects/units/custom/h001.json; war3map.w3u.json is made of that file too, so its stamp moved with it. The watcher
+// named h001.json a second later and the sibling counted as another program's change: the Object Editor opened just
+// before on war3map.w3u.json opened again (its field filter gone).
+test("externalChanges with paths: a virtual file that changed with the parts of the app's own write is no change; with another program's write to them it is", async () => {
+  reset();
+  const { ws } = make();
+  const PART = "map/objects/units/custom/h001.json";
+  backend.get(A)!.push({ path: "map/war3map.w3u.json", size: 5, modified: 5, virtual: true }, { path: "map/war3mapSkin.w3u.json", size: 5, modified: 5, virtual: true },
+    { path: PART, size: 5, modified: 5 });
+  await ws.open(A);
+  alsoWrites.set("skin", [{ path: at(PART), size: 7 }]);
+  await ws.writeText("map/war3mapSkin.w3u.json", "skin");
+  land(at("map/war3map.w3u.json"), 6); // made of the part just written
+  assert.deepEqual([...(await ws.externalChanges([at(PART)]))], [], "all of it the app's own write");
+  // Control: another program writes the part, and the virtual file changes with it.
+  land(at(PART), 11);
+  land(at("map/war3map.w3u.json"), 12);
+  assert.deepEqual([...(await ws.externalChanges([at(PART)]))].sort(), [PART, "map/war3map.w3u.json"]);
 });
 
 test("a trigger save lists its new files at once, sorted, with one change event", async () => {

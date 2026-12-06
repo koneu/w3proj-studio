@@ -1339,6 +1339,9 @@ async function areaReplaceCt0Steps(page, found) {
   // The file's list: 2 of the own tiles from the second on; the flag stays 0, so slot 0 is drawn as own[0].
   await page.evaluate(`w3.editors.closeAll()`);
   await writeMapFile(page, file, text().replace(/^ground .*$/m, `ground ${own.slice(1, 3).join(" ")}`));
+  // An outside write: the file list takes it now. Else the watcher reports it a second later (watcher.rs), after the
+  // editor opened on it, and the editor opens again under the drag below (its tab bar and the Area mode gone).
+  await page.evaluate(`w3.workspace.refresh()`);
   await page.evaluate(`w3.editors.open(${lit(TXT)})`);
   await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)}`), 20000);
   const listed = () => page.evaluate(`Number(/^Ground textures \\((\\d+)\\)/.exec([...document.querySelectorAll("h4")].map((e) => e.textContent).find((t) => t.startsWith("Ground textures")) ?? "")?.[1] ?? -1)`);

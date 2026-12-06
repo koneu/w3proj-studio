@@ -370,6 +370,9 @@ async function mcpReplaceSnap(page, found) {
     await page.evaluate(`w3.editors.open(${lit(TXT)})`);
     await until("the doodads loaded", async () => (await live()) !== null, 30000);
     await settled(page);
+    // The terrain editor opens again as the tool starts, as when the watcher reports the doodad file written above a
+    // second late (CI, 2026-12-06): the tool's Snap and Fix Doodads on Load go through the editor that comes back.
+    await page.evaluate(`void w3Workbench.editors.reopenClean(${lit(TXT)})`);
     const reply = await tool("replace_objects", { swaps: { LTbr: "LOch" }, left: 980, bottom: 980, right: 1004, top: 1004 }).catch((e) => e.message);
     if (!/changed/.test(reply)) fail(`replace_objects in an area round the snapped barrel (992, 992) gave ${reply}`);
     await settled(page);

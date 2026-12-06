@@ -96,7 +96,7 @@ import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenera
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
   minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
-  syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
+  syncSafety, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
 
 const LINUX = process.platform === "linux";
 
@@ -1129,6 +1129,7 @@ async function run() {
         terrainTabKeys,
         terrainWiring,
         testMapWithoutGame,
+        textEditorCrlfReload,
         textEditorOwnCommon,
         textEditorTabs,
         tileCleanup,
@@ -1541,6 +1542,7 @@ const CHECKS = [
   [jassLiveNames, "jass live names"],
   [textEditorOwnCommon, "text editor own common.j"],
   [textEditorTabs, "text editor Tab keys"],
+  [textEditorCrlfReload, "text editor CRLF reload"],
   [playerSyncRefused, "player sync refused"],
   [inOrderOffMain, "in order off main"],
   [fileCommandsOffMain, "file commands off main"],

@@ -16,7 +16,7 @@ function slk(rows: string[][]) {
   return [...out, "E"].join("\r\n");
 }
 
-function makeFixture(w3iText?: string) {
+function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPaths?: () => string[] } = {}) {
   const terrain = newTerrain({
     width: 32,
     height: 32,
@@ -114,7 +114,7 @@ function makeFixture(w3iText?: string) {
     },
     editors: {
       activePath: () => null,
-      openPaths: () => [],
+      openPaths: () => opts.openPaths?.() ?? [],
       unsavedPaths: () => [],
       open: async () => undefined,
       saveAll: async () => undefined,
@@ -156,7 +156,7 @@ function makeFixture(w3iText?: string) {
       if (use === "edit" && doc.locked) throw new Error(doc.locked);
       return doc;
     },
-    ownEditor: () => null,
+    ownEditor: () => (opts.ownEditor?.() ?? null) as ReturnType<Parameters<typeof registerMcpTools>[1]["ownEditor"]>,
     editorOf: () => null,
     refuseLostView: () => {},
     rebuildSoon: () => { rebuildSoonCalls++; },
@@ -227,4 +227,31 @@ test("headless terrain document allows reads and blocks edits when war3map.w3i i
     /war3map\.w3i/,
   );
   assert.equal(f.liveEditorCalls, 0);
+});
+
+// app-smoke mcpReplaceSnap (CI, 2026-12-06): the terrain editor opened again (an outside change reported late) while an
+// object tool applied Snap and Fix Doodads on Load through it; its session had ended, the rules did nothing, and the
+// tool wrote the doodads as stored. The rules go through the editor that is there once it's done.
+test("an object tool's open rules go through the terrain editor that replaced one closing under them", async () => {
+  type Entry = { id: string; position: number[] };
+  const ruled: string[] = [];
+  let current: unknown = null;
+  const editor = (name: string, rules: (list: Entry[]) => Promise<void>) => ({
+    root: "/proj", ready: async () => {},
+    handle: { objects: {
+      openRules: async (list: Entry[]) => { ruled.push(name); await rules(list); },
+      doodadLights: async () => () => null,
+    } },
+  });
+  const second = editor("second", async (list) => { for (const e of list) e.position = [64, 64, 0]; });
+  // The first one closes while it works (its session ends: nothing done) and the second comes a moment later.
+  const first = editor("first", async () => { current = null; setTimeout(() => { current = second; }, 30); });
+  current = first;
+  const f = makeFixture(undefined, { ownEditor: () => current, openPaths: () => ["map/war3map.w3e.txt"] });
+  f.projectFiles.set("map/war3map.doo.json", JSON.stringify({ version: 8, subversion: 11, skinIds: true, specials: [],
+    doodads: [{ id: "LD00", skinId: "LD00", variation: 0, position: [10, 10, 0], angle: 0, scale: [1, 1, 1], flags: 2, life: 100, editorId: 0 }] }));
+  await f.call("place_objects", { kind: "doodads", objects: [{ id: "LD00", x: 512, y: 512 }] });
+  const doo = JSON.parse(f.projectFiles.get("map/war3map.doo.json")!) as { doodads: Entry[] };
+  assert.deepEqual(doo.doodads[0].position.slice(0, 2), [64, 64], `the stored doodad as the second editor's rules put it (rules by ${ruled.join(", ")})`);
+  assert.deepEqual(ruled.slice(0, 2), ["first", "second"]);
 });
