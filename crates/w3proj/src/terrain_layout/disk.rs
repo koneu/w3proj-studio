@@ -123,7 +123,8 @@ pub(super) fn flatten_with(files: &mut BTreeMap<String, Vec<u8>>, check_pathing:
 }
 
 /// Cuts the flat project files' terrain (`war3map.w3e.txt`) into a new split layout: `rects`, or one
-/// subterrain `main` over the whole canvas. The files of the layout replace the flat file.
+/// subterrain `main` over the whole canvas. The files of the layout replace the flat file. An error leaves `files` as
+/// they were (`split_incoming` counts on it).
 pub fn split(files: &mut BTreeMap<String, Vec<u8>>, rects: &[Rect]) -> Result<()> {
     if is_split(files)? {
         return Err(Error::Project("the terrain is split already".into()));
@@ -205,15 +206,25 @@ pub fn prepare_sync(map_dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) -> Re
 /// project. The split layout is the only one a sync writes. The files stay flat, and nothing is returned, where there
 /// is nothing to split or it can't be: a flat terrain file still on disk (a project `flat_on_disk` couldn't convert),
 /// a map without terrain (a campaign), a terrain kept raw, files of the map's own under `terrain/`.
+/// Whether `prepare_sync` and `split` read the bytes of the file at `path` (relative to `map/`): the flat terrain, the
+/// flat placed objects files and the layout's own files. Of every other file they only look at the name, so a caller
+/// that only wants the names they leave can pass those files without their bytes.
+pub fn sync_reads(path: &str) -> bool {
+    path.eq_ignore_ascii_case(FLAT_FILE)
+        || path.eq_ignore_ascii_case(FLAT_RAW)
+        || KINDS.iter().any(|k| path.eq_ignore_ascii_case(k.flat()))
+        || under_dir(path)
+}
+
 pub(super) fn split_incoming(map_dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, Vec<u8>>> {
     if flat_on_disk(map_dir)? || key(files, FLAT_FILE).is_none() {
         return Ok(BTreeMap::new());
     }
-    let mut cut = files.clone();
-    if split(&mut cut, &[]).is_err() {
+    // `split` changes nothing when it fails (it checks everything before it takes a file out): no copy of the map's
+    // files (its assets) to try it on.
+    if split(files, &[]).is_err() {
         return Ok(BTreeMap::new());
     }
-    *files = cut;
     Ok(crate::derived::take(files))
 }
 

@@ -154,13 +154,20 @@ pub fn would_delete(project: &Path, ex: &Extracted, codecs: &Registry) -> Result
     // Raw files as the project on disk has them; a manifest that can't be read stops the sync anyway.
     let old_raw = Manifest::load(project).map(|m| m.pack.raw).unwrap_or_default();
     let on_disk = there(&project.join(MAP_DIR).join(crate::trigger_layout::ROOT_FILE))? && !old_raw.iter().any(|r| r == crate::trigger_layout::ROOT_FILE);
-    // The files as the sync writes them (a split terrain layout kept: `terrain_layout::prepare_sync`).
-    let mut files = ex.files.clone();
+    // The files as the sync writes them (a split terrain layout kept: `terrain_layout::prepare_sync`). Only their names
+    // are compared: a file's bytes are copied only when the terrain layout reads them (`sync_reads`), not the assets.
+    let names_only = || -> BTreeMap<String, Vec<u8>> {
+        ex.files
+            .iter()
+            .map(|(k, v)| (k.clone(), if crate::terrain_layout::sync_reads(k) { v.clone() } else { Vec::new() }))
+            .collect()
+    };
+    let mut files = names_only();
     // A split project's derived files go into the store, not map/. A map that doesn't fit the project's subterrains (a
     // canvas of another size) can't be synced into it (the write says why), but it can replace it (`replaces`: Replace
     // Map unpacks it into a new folder, one subterrain main over its canvas): its files are then compared as that cut.
     if crate::terrain_layout::prepare_sync(&project.join(MAP_DIR), &mut files).is_err() {
-        files = ex.files.clone();
+        files = names_only();
         if crate::terrain_layout::split(&mut files, &[]).is_ok() {
             let _derived = crate::derived::take(&mut files);
         }
