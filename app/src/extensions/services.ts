@@ -244,7 +244,8 @@ export interface TerrainDocumentHandle {
   /** The pathing map as generated from terrain and doodads; `filtered` applies the groups' filterPathing. */
   pathing(opts?: { filtered?: boolean }): Promise<{ cells: Uint8Array; width: number; height: number }>;
   /** Redraws the ground after corners of `terrain` were changed in place (during a stroke). */
-  terrainChanged(cliffs?: boolean): void;
+  /** `corners`: the box of corners (x0, y0, x1, y1, inclusive) that are the only ones changed since the last call, if the caller knows. */
+  terrainChanged(cliffs?: boolean, corners?: readonly [number, number, number, number] | null): void;
   /** Commits a finished terrain stroke as one undo step: `undo`/`redo` restore
    *  the corners; objects standing on the changed `corners` (indices) follow the
    *  ground; `cliffs` re-plans cliff and ramp models; `specials` (a cliff brush stroke) takes the special doodads

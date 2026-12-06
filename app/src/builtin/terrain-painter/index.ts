@@ -233,7 +233,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     for (const [x, y] of points) did = stamp(x, y) || did;
     stroke.at = [p[0], p[1]];
     stroke.last = performance.now();
-    if (did) ed.terrainChanged(isLayerTool(tool));
+    if (did) ed.terrainChanged(isLayerTool(tool), stroke.s.takeBox());
   };
   /** Raise, Lower, Smooth and Noise stamp as the World Editor's do (steppedTick): once at the press, then at each tick
    *  the pointer has moved on since the last stamp. */
@@ -253,12 +253,12 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     if (Math.hypot(g[0] - s.at[0], g[1] - s.at[1]) < STEP_MOVE) return;
     s.at = g;
     s.px = px;
-    if (stamp(g[0], g[1])) ed.terrainChanged();
+    if (stamp(g[0], g[1])) ed.terrainChanged(false, stroke?.s.takeBox());
   };
   const startHeight = (g: [number, number, number], px: [number, number]) => {
     if (!stroke) return;
     stroke.stepped = { at: [g[0], g[1]], px };
-    if (stamp(g[0], g[1])) ed.terrainChanged();
+    if (stamp(g[0], g[1])) ed.terrainChanged(false, stroke?.s.takeBox());
     holding = setInterval(heightTick, HEIGHT_TICK);
   };
   /** The palette's cliff type as a number, or undefined for the ground tile's. */

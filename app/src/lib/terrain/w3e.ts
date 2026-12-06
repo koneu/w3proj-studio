@@ -315,7 +315,7 @@ export function onBoundary(t: Terrain, x: number, y: number): boolean {
  *  14 maps carry it, saved by the World Editor among them. Bit 15 above it is set in none of 493 maps (the game's and
  *  smoketest_maps), and a World Editor open and save clears it, keeping this one also where the w3i doesn't put it
  *  (we-compare format-fields, 2026-11-17); Studio keeps the word as it is. */
-const MAP_EDGE = 0x4000;
+export const MAP_EDGE = 0x4000;
 
 /** Per tile (`width - 1` by `height - 1`, row 0 in the south), 1 where the tile lies past the playable map by the
  *  MAP_EDGE bit of its lower left corner, else 0. The border's shade goes by the w3i (playableEdgeTiles); these

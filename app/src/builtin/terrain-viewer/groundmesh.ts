@@ -3,7 +3,10 @@
 // about 440 ms a stamp). Plain data, no WebGL: the renderer uploads the chunks it is told changed.
 
 import { darkWaterCorners } from "../../lib/terrain/area";
-import { cornerNormal, rampLift, type Corner, type Terrain } from "../../lib/terrain/w3e";
+import { MAP_EDGE, cornerNormal, rampLift, type Corner, type Terrain } from "../../lib/terrain/w3e";
+
+/** A box of corners (x0, y0, x1, y1, inclusive). */
+export type CornerBox = readonly [number, number, number, number];
 
 /** Tiles along a chunk's side. 32: a chunk's whole rebuild is a few ms, and a 360x360 map draws 144 of them. */
 export const CHUNK = 32;
@@ -134,6 +137,8 @@ export class TerrainMeshes {
   /** Everything made anew. */
   build(inputs: MeshInputs): MeshChanges {
     this.inputs = { ...inputs };
+    this.darkCache = null;
+    this.edgeMoved = false;
     const n = this.terrain.corners.length;
     for (let i = 0; i < n; i++) this.snapCorner(i);
     const all = Array.from({ length: this.chunksX * this.chunksY }, (_, k) => k);
@@ -147,13 +152,16 @@ export class TerrainMeshes {
   rebuildWater(inputs: MeshInputs): number[] {
     if (!this.inputs) return this.build(inputs).water;
     this.inputs.edge = inputs.edge;
+    this.darkCache = null;
     const all = Array.from({ length: this.chunksX * this.chunksY }, (_, k) => k);
     this.makeWater(all, inputs);
     return all;
   }
 
-  /** Makes again the chunks that the corners changed since the last build or update, and the inputs, touch. */
-  update(inputs: MeshInputs): MeshChanges {
+  /** Makes again the chunks that the corners changed since the last build or update, and the inputs, touch. `hint`: the
+   *  box of corners (inclusive; x0 > x1 for none) the caller says are the only ones changed, so that the others aren't
+   *  looked at (a brush stamp); without it every corner is compared with its snapshot. */
+  update(inputs: MeshInputs, hint?: CornerBox | null): MeshChanges {
     const was = this.inputs;
     if (!was || was.hidden !== inputs.hidden || was.halo !== inputs.halo || was.showBlight !== inputs.showBlight) return this.build(inputs);
     const t = this.terrain, W = t.width, tw = W - 1, th = t.height - 1;
@@ -167,10 +175,13 @@ export class TerrainMeshes {
       }
     };
     let box: [number, number, number, number] | null = null;
-    const n = t.corners.length;
-    for (let i = 0; i < n; i++) {
+    const H = t.height;
+    const sx0 = hint ? Math.max(0, hint[0]) : 0, sy0 = hint ? Math.max(0, hint[1]) : 0;
+    const sx1 = hint ? Math.min(W - 1, hint[2]) : W - 1, sy1 = hint ? Math.min(H - 1, hint[3]) : H - 1;
+    for (let sy = sy0; sy <= sy1; sy++) for (let sx = sx0; sx <= sx1; sx++) {
+      const i = sy * W + sx;
       if (!this.snapCorner(i)) continue;
-      const x = i % W, y = (i - x) / W;
+      const x = sx, y = sy;
       // The tiles whose vertices read this corner: those with a corner within REACH of it.
       mark(groundDirty, x - REACH - 1, y - REACH - 1, x + REACH, y + REACH);
       mark(waterDirty, x - REACH - 1, y - REACH - 1, x + REACH, y + REACH);
@@ -194,6 +205,8 @@ export class TerrainMeshes {
       if (groundDirty[k]) { this.ground[k] = this.buildGround(k, inputs); ground.push(k); }
       if (waterDirty[k]) water.push(k);
     }
+    if (this.edgeMoved) this.darkCache = null;
+    this.edgeMoved = false;
     this.makeWater(water, inputs);
     return { ground, water, corners: box };
   }
@@ -232,13 +245,18 @@ export class TerrainMeshes {
   private snapCorner(i: number): boolean {
     const c = this.terrain.corners[i], s = this.snap, o = i * SNAP;
     const flags = (c.ramp ? 1 : 0) | (c.blight ? 2 : 0) | (c.hasWater ? 4 : 0) | (c.boundary ? 8 : 0);
+    if (((s[o + 2] ^ c.rawWater) & MAP_EDGE) !== 0) this.edgeMoved = true;
     if (s[o] === c.height && s[o + 1] === c.water && s[o + 2] === c.rawWater && s[o + 3] === c.texture && s[o + 4] === c.variation && s[o + 5] === c.layer && s[o + 6] === flags) return false;
     s[o] = c.height; s[o + 1] = c.water; s[o + 2] = c.rawWater; s[o + 3] = c.texture; s[o + 4] = c.variation; s[o + 5] = c.layer; s[o + 6] = flags;
     return true;
   }
 
+  /** The dark water corners, kept until the playable map's edge can have moved (a corner's MAP_EDGE bit changed, the
+   *  inputs' edge was replaced): a stamp made the two whole-map arrays again for every changed chunk. */
+  private darkCache: Uint8Array | null = null;
+  private edgeMoved = false;
   private dark(inputs: MeshInputs): Uint8Array {
-    return darkWaterCorners(this.terrain, inputs.edge());
+    return this.darkCache ??= darkWaterCorners(this.terrain, inputs.edge());
   }
 
   private buildGround(k: number, inputs: MeshInputs): GroundChunk {

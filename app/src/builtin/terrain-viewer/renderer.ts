@@ -50,7 +50,8 @@ import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect,
 import { lensMatrix, lensPoint, levelAxes, rollMatrix, rollPoint, unlensPoint, unrollPoint, viewDepthRange, type ViewLens } from "../../lib/terrain/cameras";
 import { zoomPivotRow } from "./wheelzoom";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
-import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type MeshChanges, type MeshInputs } from "./groundmesh";
+import { BORDER_BAND_MARGIN, borderBandOf, screenBox, type BorderChunk } from "./borderband";
+import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type CornerBox, type MeshChanges, type MeshInputs } from "./groundmesh";
 import { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type Ring } from "./batches";
 export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
 import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_DEPTH_FS, GROUND_DEPTH_VS, GROUND_FS, GROUND_VS, LINEAR_MODEL_FS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
@@ -99,6 +100,7 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.e
 interface PictureCopy { tex: WebGLTexture; width: number; height: number }
 
 /** Matches every view (a chunk whose sphere isn't known). */
+const NO_CORNERS: CornerBox = [1, 1, 0, 0];
 const NO_SPHERE: readonly number[] = [0, 0, 0, 1e9];
 
 /** The sphere round a chunk's vertices (x, y, z first in each `stride` floats): the middle of their box, half its
@@ -382,6 +384,18 @@ export class TerrainRenderer {
    *  drawn over what (see-through layers blend in drawing order) doesn't follow which group
    *  finished loading first. */
   setGroup(group: string, batches: ObjectBatch[]) {
+    // A model that stays in the group (the cliffs, planned again after each stamp of a layer tool, with new batch
+    // objects) keeps its instance buffers: they're filled again at the next draw, but not made again.
+    const taken = new Set<ObjectBatch>();
+    for (const nb of batches) {
+      const old = this.batches.find((o) => o.group === group && o.gpu === nb.gpu && !taken.has(o));
+      if (!old || old === nb) continue;
+      taken.add(old);
+      for (const store of [this.instanceBuffers, this.campBuffers, this.sunInstanceBuffers, this.wetInstanceBuffers]) {
+        const buf = store.get(old);
+        if (buf && !store.has(nb)) { store.set(nb, buf); store.delete(old); }
+      }
+    }
     const next = withGroup(this.batches, group, batches);
     this.batches.length = 0;
     this.batches.push(...next);
@@ -441,20 +455,29 @@ export class TerrainRenderer {
   /** Fills a batch's instance buffer with its instances in view (all of them without `planes`), in runs
    *  of one player colour, and says what's where. */
   private gatherInstances(b: ObjectBatch, planes: Float32Array | null, store = this.instanceBuffers,
-    opts: { from?: readonly ObjectInstance[]; wet?: ObjectInstance[]; sizes?: ViewSizes } = {}): InstanceRuns {
+    opts: { from?: readonly ObjectInstance[]; wet?: ObjectInstance[]; sizes?: ViewSizes; lift?: readonly [number, number] } = {}): InstanceRuns {
     const gl = this.gl;
     const byTeam = new Map<number, ObjectInstance[]>();
     let n = 0;
     // `from`: these instead of the batch's; `wet`: collects those in view that stand in the water (underWater);
     // `sizes`: notes the model's largest instance in view, in pixels (ViewSizes).
-    const { from = b.instances, wet, sizes } = opts;
+    // `lift`: the lowest and highest height the model is lifted by (the ground's, for one that follows it).
+    const { from = b.instances, wet, sizes, lift } = opts;
+    const widened = [0, 0, 0, 0];
     let px = sizes ? sizes.px.get(b.gpu) ?? 0 : 0;
     for (const inst of from) {
       if (inst.follows) {
         inst.world = mat4.mul(inst.follows.owner.world, inst.follows.local);
         if (inst.bounds) inst.sphere = worldSphere(inst.world, inst.bounds);
       }
-      if (planes && inst.sphere && !sphereInView(planes, inst.sphere)) continue;
+      if (planes && inst.sphere) {
+        let sphere: readonly number[] = inst.sphere;
+        if (lift) {
+          widened[0] = sphere[0]; widened[1] = sphere[1]; widened[2] = sphere[2] + (lift[0] + lift[1]) / 2; widened[3] = sphere[3] + (lift[1] - lift[0]) / 2;
+          sphere = widened;
+        }
+        if (!sphereInView(planes, sphere)) continue;
+      }
       if (wet && this.underWater(inst.world)) wet.push(inst);
       if (sizes) px = Math.max(px, sizeOnScreen(inst.sphere, sizes));
       let list = byTeam.get(inst.team);
@@ -595,6 +618,7 @@ export class TerrainRenderer {
    */
   contextRestored() {
     this.vaoBuffers.clear();
+    this.sharedOverlay = null;
     for (const store of [this.instanceBuffers, this.campBuffers, this.sunInstanceBuffers, this.wetInstanceBuffers, this.fixedBuffers]) store.clear();
     this.batches.length = 0;
     this.sky = null;
@@ -658,10 +682,11 @@ export class TerrainRenderer {
 
   /** Draws the ground without the tiles that cliff models cover, with ground textures replaced at some corners (corner
    *  index → texture): the chunks whose tiles that changes are made again. */
-  setCliffTiles(tiles: Set<number>, overrides = new Map<number, number>()) {
+  setCliffTiles(tiles: Set<number>, overrides = new Map<number, number>(), cornersSame = false) {
     this.cliffTiles = tiles;
     this.groundOverrides = overrides;
-    this.terrainChanged();
+    // `cornersSame`: a plan made during a stroke, whose stamps each told the corners they changed: none is compared again.
+    this.terrainChanged(cornersSame ? NO_CORNERS : undefined);
   }
 
   /** A partial load (lib/terrain/openset.ts): tiles not drawn (a corner of them in a closed subterrain), tiles drawn
@@ -697,12 +722,13 @@ export class TerrainRenderer {
   terrainRevision = 0;
   /** Makes again what is derived from the corners after an edit: of the ground and the water the chunks the changed
    *  corners (and the cliffs' tiles, the blight shown, a partial load) touch (groundmesh.ts), of the overlays' positions
-   *  and the height map the rows and the box of the changed corners. */
-  terrainChanged() {
+   *  and the height map the rows and the box of the changed corners. `hint`: the box of corners (inclusive) that are the
+   *  only ones changed since the last call, as a stroke's stamp knows it; without it every corner is looked at. */
+  terrainChanged(hint?: CornerBox | null) {
     this.terrainRevision++;
     const gl = this.gl;
     this.restoreLocked();
-    const changes = this.meshes.update(this.meshInputs());
+    const changes = this.meshes.update(this.meshInputs(), hint);
     this.uploadMeshes(changes);
     const box = changes.corners;
     if (box) {
@@ -712,7 +738,7 @@ export class TerrainRenderer {
       const [x0, y0, x1, y1] = box, W = this.terrain.width;
       const pos = this.overlayPositions(), first = y0 * W * 3, rows = pos.subarray(first, (y1 + 1) * W * 3);
       this.placeOverlayCorners(pos, x0, y0, x1, y1);
-      for (const layer of [this.overlay, this.border, this.viewLayer, this.held?.viewLayer, this.gridMesh]) if (layer) this.reshapeOverlay(layer.pos, first * 4, rows);
+      if (this.sharedOverlay) this.reshapeOverlay(this.sharedOverlay.pos, first * 4, rows);
       const rx0 = Math.max(0, x0 - 2), ry0 = Math.max(0, y0 - 2);
       const rx1 = Math.min(W - 1, x1 + 2), ry1 = Math.min(this.terrain.height - 1, y1 + 2);
       gl.bindTexture(gl.TEXTURE_2D, this.heightMap.texture);
@@ -1156,9 +1182,15 @@ export class TerrainRenderer {
     this.borderSpread = spread;
     this.playRect = playRect(this.terrain, marks);
     const { rgba, width, height } = borderShade(this.terrain, marks, spread);
-    this.border ??= { ...this.overlayMesh(), tex: this.gl.createTexture()! };
+    // The mesh is the band the shade can reach (borderBandOf), not the whole map.
+    const { indices, chunks } = borderBandOf(this.terrain, marks, BORDER_BAND_MARGIN);
+    this.borderChunks = chunks;
+    if (this.border) { this.freeVao(this.border.vao); Object.assign(this.border, this.overlayMesh(this.overlayProg!, indices)); }
+    else this.border = { ...this.overlayMesh(this.overlayProg!, indices), tex: this.gl.createTexture()! };
     this.uploadOverlay(this.border.tex, rgba, width, height, true);
   }
+  /** The border mesh's chunks of tiles (borderBandOf), for the frustum test and the scissor of drawHdBorder. */
+  private borderChunks: BorderChunk[] = [];
   /** The marks the border's shade was made from. */
   private borderMarks: Uint8Array | null = null;
   /** How far in it reaches (area.ts BORDER_SPREAD, by the graphics mode it was made in): made again when that changes. */
@@ -1254,27 +1286,48 @@ export class TerrainRenderer {
     gl.bufferSubData(gl.ARRAY_BUFFER, offset, data);
   }
 
-  /** Ground-hugging tile quads for the overlay (positions only). */
-  private overlayMesh(prog = this.overlayProg!): { vao: WebGLVertexArrayObject; count: number; pos: WebGLBuffer } {
+  /** The overlays' one position buffer and one full-map index buffer, shared by every overlay's vertex array (the
+   *  view layer, the grid, the tools' layer, the border's positions): each had its own 8 MB copy on a 480×480 map.
+   *  Made when the first is wanted; the vertex arrays don't own them (vaoBuffers), so dropping one frees neither. */
+  private sharedOverlay: { pos: WebGLBuffer; idx: WebGLBuffer; count: number } | null = null;
+  private overlayShared() {
+    if (this.sharedOverlay) return this.sharedOverlay;
     const t = this.terrain, gl = this.gl;
-    const idx = new Uint32Array((t.width - 1) * (t.height - 1) * 6);
+    const idx = new Uint32Array(Math.max(0, t.width - 1) * Math.max(0, t.height - 1) * 6);
     let k = 0;
     for (let y = 0; y < t.height - 1; y++) for (let x = 0; x < t.width - 1; x++) {
       const a = y * t.width + x, b = a + 1, c = a + t.width, d = c + 1;
-      idx.set([a, b, d, a, d, c], k); k += 6;
+      idx[k++] = a; idx[k++] = b; idx[k++] = d; idx[k++] = a; idx[k++] = d; idx[k++] = c;
     }
-    const vao = gl.createVertexArray()!;
-    gl.bindVertexArray(vao);
-    const pos = this.buf(vao);
+    const pos = gl.createBuffer()!, ibo = gl.createBuffer()!;
+    // Bound to a vertex array of its own: the element binding belongs to the array bound at the time.
+    const holder = gl.createVertexArray()!;
+    gl.bindVertexArray(holder);
     gl.bindBuffer(gl.ARRAY_BUFFER, pos);
     gl.bufferData(gl.ARRAY_BUFFER, this.overlayPositions(), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    gl.deleteVertexArray(holder);
+    return this.sharedOverlay = { pos, idx: ibo, count: idx.length };
+  }
+
+  /** Ground-hugging tile quads for the overlay (positions only), on the shared buffers; `band`: indices of its own
+   *  (the border's few tiles) instead of the whole map's. */
+  private overlayMesh(prog = this.overlayProg!, band?: Uint32Array): { vao: WebGLVertexArrayObject; count: number; pos: WebGLBuffer } {
+    const gl = this.gl, shared = this.overlayShared();
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, shared.pos);
     const loc = gl.getAttribLocation(prog, "aPos");
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 12, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.buf(vao));
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+    if (band) {
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.buf(vao));
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, band, gl.STATIC_DRAW);
+    } else gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, shared.idx);
     gl.bindVertexArray(null);
-    return { vao, count: idx.length, pos };
+    return { vao, count: band ? band.length : shared.count, pos: shared.pos };
   }
 
   /** Replaces a named group of point markers (e.g. "doodads", "units"). */
@@ -1928,7 +1981,9 @@ export class TerrainRenderer {
         if (found?.length) wet.set(b, found);
         continue;
       }
-      const list = this.gatherInstances(b, b.followGround ? null : planes, this.instanceBuffers, { wet: found, sizes });
+      // A model that follows the ground (the cliffs) gets the ground's height added per vertex: culled by its sphere
+      // widened over the ground's height range.
+      const list = this.gatherInstances(b, planes, this.instanceBuffers, { wet: found, sizes, lift: b.followGround ? (this.heightRange ??= this.groundRange()) : undefined });
       if (list.runs.length) gathered.push([b, list]);
       if (found?.length) wet.set(b, found);
     }
@@ -2687,7 +2742,7 @@ export class TerrainRenderer {
 
   /** The picture so far copied into `old` (made again at another size, or made when null), bound to the active
    *  texture unit. */
-  private copyPicture(old: PictureCopy | null): PictureCopy {
+  private copyPicture(old: PictureCopy | null, rect?: readonly [number, number, number, number]): PictureCopy {
     const gl = this.gl;
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
     let copy = old;
@@ -2703,7 +2758,9 @@ export class TerrainRenderer {
       copy = { tex, width: w, height: h };
     }
     gl.bindTexture(gl.TEXTURE_2D, copy.tex);
-    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    // `rect` (x, y, width, height in pixels): only that part, for a draw that reads nothing else.
+    if (rect) gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, rect[0], rect[1], rect[0], rect[1], rect[2], rect[3]);
+    else gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
     return copy;
   }
 
@@ -2813,16 +2870,23 @@ export class TerrainRenderer {
   /** The border's shade in HD, over the picture so far in linear light (BORDER_HD_FS, area.ts hdBorderKeep). */
   private drawHdBorder(viewProj: Mat4, fog: Fog | null) {
     const gl = this.gl, layer = this.border;
-    if (!layer || gl.isContextLost()) return;
+    if (!layer || gl.isContextLost() || !this.borderChunks.length) return;
+    // Only the chunks of the band in view are drawn, and the picture is copied only where they land.
+    const planes = frustumPlanes(viewProj), [zMin, zMax] = (this.heightRange ??= this.groundRange());
+    const seen = this.borderChunks.filter((c) => sphereInView(planes, [(c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2, (zMin + zMax) / 2, Math.hypot((c.x1 - c.x0) / 2, (c.y1 - c.y0) / 2, (zMax - zMin) / 2 + 256)]));
+    if (!seen.length) return;
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    const rect = screenBox(viewProj, seen, zMin - 256, zMax + 256, w, h);
     const prog = (this.borderHdProg ??= compile(gl, OVERLAY_VS, BORDER_HD_FS));
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.copyScene());
+    this.sceneCopy = this.copyPicture(this.sceneCopy, rect);
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneCopy.tex);
     const u = this.uniforms(prog);
     gl.useProgram(prog);
     setFog(gl, u, fog);
     gl.uniformMatrix4fv(u("uViewProj"), false, viewProj);
-    const rect = this.borderRect(), reach = borderReach(this.terrain, this.borderSpread);
-    gl.uniform4f(u("uRect"), rect[0], rect[1], rect[2], rect[3]);
+    const shade = this.borderRect(), reach = borderReach(this.terrain, this.borderSpread);
+    gl.uniform4f(u("uRect"), shade[0], shade[1], shade[2], shade[3]);
     gl.uniform2f(u("uReach"), reach[0], reach[1]);
     gl.uniform1f(u("uKnee"), this.borderKnee());
     gl.uniform1i(u("uDst"), 1);
@@ -2831,8 +2895,11 @@ export class TerrainRenderer {
     gl.uniform1i(u("uTex"), 0);
     gl.disable(gl.BLEND);
     gl.depthMask(false);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(rect[0], rect[1], rect[2], rect[3]);
     gl.bindVertexArray(layer.vao);
-    gl.drawElements(gl.TRIANGLES, layer.count, gl.UNSIGNED_INT, 0);
+    for (const c of seen) gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, c.first * 4);
+    gl.disable(gl.SCISSOR_TEST);
     gl.depthMask(true);
     gl.enable(gl.BLEND);
   }
