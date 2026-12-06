@@ -223,7 +223,7 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     const old = ed.objects.list().find((o) => o.id === START.id && o.player === owner);
     if (old) {
       const before = [...old.position] as [number, number, number], after: [number, number, number] = [x, y, heightAt(ed.terrain, x, y)];
-      const set = (p: [number, number, number]) => { old.position = [...p]; ed.objects.update([old]); };
+      const set = (p: [number, number, number]) => { const was = structuredClone(old); old.position = [...p]; ed.objects.update([old], [was]); };
       set(after);
       ed.pushEdit({ undo: () => set(before), redo: () => set(after), terrain: false, objects: true });
       return;

@@ -106,7 +106,7 @@ export interface EditorHandleHost {
 
 export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
   const { w3, lockedText, partial, terrain, redraw, el, doc, renderer, canvas } = sess;
-  const { LAYOUT_JSON, resizeMap, resizeRemovals, viewClipping, clipChanged, undo, redo, liveCliffs, commitTerrain, tilesetList, reloadLighting, pushEdit, changeTileList, editDoc, cliffGroundOf, replanCliffs, refloat, ownReady, ensureTile, removeTiles, removeUnusedTiles, tileThumbById, tileThumb, doodadCells, elevRadiusOf, isDoodadType, loadDoodadCells, inOpenArea, groundFor, repositioned, entryFile, loadCells, onGrid, loadRoomShapes, unitRoomKind, crowdedReplacements, ruledPose, doodadRules, openRules, doodadLightsIn, rebuildObjects, settleDoodads, fileOf, drawnZ, pathing, claimDefaultCliffType, addCliffType, removeCliffType, labelLayer, closedLabels, filterPathing, keysToMap, cycleRandomGroups } = dd;
+  const { LAYOUT_JSON, resizeMap, resizeRemovals, viewClipping, clipChanged, undo, redo, liveCliffs, commitTerrain, tilesetList, reloadLighting, pushEdit, changeTileList, editDoc, cliffGroundOf, replanCliffs, refloat, ownReady, ensureTile, removeTiles, removeUnusedTiles, tileThumbById, tileThumb, doodadCells, elevRadiusOf, isDoodadType, loadDoodadCells, inOpenArea, groundFor, repositioned, entryFile, loadCells, onGrid, loadRoomShapes, unitRoomKind, crowdedReplacements, ruledPose, doodadRules, openRules, doodadLightsIn, settleDoodads, fileOf, drawnZ, pathing, claimDefaultCliffType, addCliffType, removeCliffType, labelLayer, closedLabels, filterPathing, keysToMap, cycleRandomGroups } = dd;
   /** Blocked ground and object footprints, built when placing needs it and dropped after any edit. */
   let occupancyPromise: Promise<Occupancy> | null = null;
   /** What stops a walking unit; dropped with the above. */
@@ -347,9 +347,10 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
       openRules: (entries) => openRules(entries as Placed[]),
       doodadLights: async (entries) => { await sess.objects.objectsPlaced.catch(() => {}); return doodadLightsIn(entries as Placed[]); },
       backdrop: (kind, x, y) => isBackdrop(kind, x, y, sess.light.playableEdge, wholeMap(handle)),
-      update: () => {
+      update: (entries, before) => {
         dd.objectsTouched = true;
-        void rebuildObjects();
+        // Only what changed is drawn again when the caller says what the entries were (viewobjects.ts changed).
+        void sess.objects.changed(entries as Placed[], before);
       },
       insert: (entries) => {
         // A new doodad on its grid and within its scale range, as the World Editor places it (doodadedit.ts). One put

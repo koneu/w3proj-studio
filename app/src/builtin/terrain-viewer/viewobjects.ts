@@ -380,6 +380,27 @@ export class ViewObjects {
     if (!this.tryMoved(entries)) await this.rebuild();
   };
 
+  /**
+   * Entries whose fields were changed in place (`before`: each one's fields as they were). Only the pose changed: drawn
+   * in place (moved). Other fields with the same type: that entry is taken off and put on again as a patch. Another
+   * type, no snapshot, or an entry on neither list: the full rebuild.
+   */
+  readonly changed = async (entries: readonly Placed[], before?: readonly object[]): Promise<void> => {
+    if (!before || before.length !== entries.length) { await this.rebuild(); return; }
+    if (entries.every((e, i) => onlyPoseChanged(before[i], e))) { await this.moved(entries); return; }
+    const { host } = this;
+    const dooList = host.doodads()?.list ?? [], unitList = host.units()?.list ?? [];
+    const change: { doodads: { add: Placed[]; remove: Placed[] }; units: { add: Placed[]; remove: Placed[] } } = { doodads: { add: [], remove: [] }, units: { add: [], remove: [] } };
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const group = dooList.includes(e) ? "doodads" : unitList.includes(e) ? "units" : null;
+      if (!group || (before[i] as Placed).id !== e.id) { await this.rebuild(); return; }
+      change[group].add.push(e);
+      change[group].remove.push(e);
+    }
+    await this.patch(change);
+  };
+
   private tryMoved(entries: readonly Placed[]): boolean {
     const { host } = this;
     if (!this.settled()) return false;

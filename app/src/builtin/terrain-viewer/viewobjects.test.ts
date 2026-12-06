@@ -286,6 +286,39 @@ test("a moved, turned and sized doodad is placed again in place: nothing loads, 
   assert.deepEqual((f.loads as { group: string; count: number }[]).filter((l) => l.group === "doodads").map((l) => l.count), [3]);
 });
 
+test("update() with the entry's earlier fields: a move draws in place, another owner is patched, another type is the full rebuild", async () => {
+  const f = patchFixture();
+  fullDoodads(f);
+  await f.objects.rebuild();
+  f.loads.length = 0;
+  f.log.length = 0;
+  const p = f.doodads.list[1] as Placed;
+  const was = structuredClone(p);
+  p.position = [512, -256, 0];
+  await f.objects.changed([p], [was]);
+  assert.deepEqual(f.loads, [], "a move loads nothing");
+  assert.ok(!f.log.some((l) => l.startsWith("setGroup")), "no batch made again");
+  const patched = drawnOf(f);
+  await f.objects.rebuild();
+  assert.deepEqual(patched, drawnOf(f), "drawn as the full rebuild draws it");
+  // Another owner: that entry alone is loaded again.
+  f.loads.length = 0;
+  const was2 = structuredClone(p);
+  (p as { player?: number }).player = 3;
+  await f.objects.changed([p], [was2]);
+  assert.deepEqual(f.loads, [{ group: "doodads", count: 1 }]);
+  const again = drawnOf(f);
+  await f.objects.rebuild();
+  assert.deepEqual(again, drawnOf(f));
+  // Control: no earlier fields, or another type, is the full rebuild.
+  f.loads.length = 0;
+  await f.objects.changed([p]);
+  assert.deepEqual((f.loads as { group: string; count: number }[]).filter((l) => l.group === "doodads").map((l) => l.count), [3]);
+  f.loads.length = 0;
+  await f.objects.changed([p], [{ ...structuredClone(p), id: "Q" }]);
+  assert.deepEqual((f.loads as { group: string; count: number }[]).filter((l) => l.group === "doodads").map((l) => l.count), [3]);
+});
+
 test("a file read again (an AI tool's edit) keeps the drawn entries it has the same, loads only the new ones and drops the gone", async () => {
   const f = patchFixture();
   fullDoodads(f);

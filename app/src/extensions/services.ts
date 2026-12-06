@@ -455,8 +455,9 @@ export interface TerrainObjects {
   create(kind: string, id: string, at: { x: number; y: number; angle: number; player?: number }): PlacedEntry | string;
   /** Units and items, then doodads and destructables, as placed now. */
   list(): PlacedEntry[];
-  /** Redraws and marks for saving entries whose fields (position, …) were changed in place. */
-  update(entries: PlacedEntry[]): void;
+  /** Redraws and marks for saving entries whose fields (position, …) were changed in place. With `before` (each entry's
+   *  fields as they were, same order) only what changed is drawn again; without it every object is. */
+  update(entries: PlacedEntry[], before?: readonly object[]): void;
   /** Puts created entries on the map / takes them off (no undo step; pair them in pushEdit). */
   insert(entries: PlacedEntry[]): void;
   remove(entries: PlacedEntry[]): void;
