@@ -14,7 +14,7 @@ import { h } from "../../workbench/dom";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { createRegen } from "./regen";
 import { changesToA, eachChangeLastFirst } from "./linediff";
-import { getChunks, goToNextChunk, goToPreviousChunk, MergeView } from "@codemirror/merge";
+import type { MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView, lineNumbers } from "@codemirror/view";
@@ -880,7 +880,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const render = rerunning(async () => {
           const root = w3.workspace.project()?.root;
           if (!root) throw new Error("No project is open.");
+          // Loaded when this view opens (a chunk of its own), not at the start.
+          const merge = import("@codemirror/merge");
           const [current, made] = await Promise.all([readScript(path), generate(true)]);
+          const { MergeView, getChunks, goToNextChunk, goToPreviousChunk } = await merge;
           if (disposed) return;
           view?.destroy();
           view = null;

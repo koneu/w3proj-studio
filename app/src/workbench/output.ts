@@ -10,6 +10,8 @@ export class OutputPanel {
   private current = "";
   /** How many lines the page shows of the current channel. */
   private shown = 0;
+  /** A scroll to the bottom is queued for the next frame (one per frame, however many lines come). */
+  private scrollQueued = false;
 
   constructor() {
     this.select.addEventListener("change", () => this.showChannel(this.select.value));
@@ -52,8 +54,13 @@ export class OutputPanel {
       // The page keeps to the lines kept too: once 500 past them it shows the kept ones again (one text node).
       if (++this.shown > 5500) this.showChannel(name);
       else {
+        // Follow the end only if the reader is there (decided before the first line of a frame), once per frame.
+        const stick = this.scrollQueued || this.body.scrollHeight - this.body.scrollTop - this.body.clientHeight < 8;
         this.body.append(`[${time}] ${line}\n`);
-        this.body.scrollTop = this.body.scrollHeight;
+        if (stick && !this.scrollQueued) {
+          this.scrollQueued = true;
+          requestAnimationFrame(() => { this.scrollQueued = false; this.body.scrollTop = this.body.scrollHeight; });
+        }
       }
     }
   }

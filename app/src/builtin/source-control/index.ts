@@ -4,7 +4,8 @@
 // (w3:diff:<path>); "Commit" stages and commits the project's changes. git itself runs in the
 // backend (git_status, git_show, git_size; tool_run for init/add/commit).
 
-import { goToNextChunk, goToPreviousChunk, MergeView, getChunks } from "@codemirror/merge";
+// The merge view is loaded when a diff opens (a chunk of its own), not at the start.
+import type { MergeView } from "@codemirror/merge";
 import { addPage, addRemoteArgs, isMergeLine, mergeArgs, pushArgs, revertArgs, switchArgs,takeVersionArgs, BRANCH_FORMAT, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, noFilter, notFullyMerged, PAGE, readSize, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Branch, type Side, type Change, type Commit, type CommitFile } from "./git";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { OBJECTS_SERVICE, type ObjectsService } from "../../extensions/services";
@@ -603,6 +604,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const render = rerunning(async () => {
           const r = root();
           if (!r) throw new Error("No project is open.");
+          const merge = import("@codemirror/merge");
           // A string table or map script in an old code page as lossless text, as the editors read it (lib/formats/wts
           // readTextFile); the backend does the same for a commit's copy.
           const lossless = isLosslessPath(path);
@@ -618,6 +620,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             dir ? ofFolder(`${dir}/${path}`) : shown(rev ? `${rev}^` : undefined),
             rev ? shown(rev) : dir ? ofFolder(other ? `${other}/${path}` : path) : readTextFile(w3.workspace, path).then((t) => ({ text: t as string | null }), (e) => ({ text: null, error: (e as Error).name === "NotUtf8Error" ? "binary file" : String(e) })),
           ]);
+          const { MergeView, getChunks, goToNextChunk, goToPreviousChunk } = await merge;
           if (disposed) return;
           const missing = (x: { text: string | null; error?: string }) => x.text === null && !x.error;
           view?.destroy();

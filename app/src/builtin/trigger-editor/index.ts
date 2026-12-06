@@ -1763,13 +1763,15 @@ class TriggerView {
   private searchMatches(q: string, children: Map<Item | null, Item[]>): Set<Item> {
     const display = this.handle.display;
     const hit = (s: string | null | undefined) => !!s && s.toLowerCase().includes(q);
+    const varById = new Map<number, (typeof this.file.variables)[number]>();
+    for (const x of this.file.variables) if (!varById.has(x.id)) varById.set(x.id, x);
     const ecaHit = (es: Eca[]): boolean => es.some((e) => {
       try { if (hit(ecaText(e, display)) || hit(e.name)) return true; } catch { /* unknown function */ }
       return ecaHit(e.children);
     });
     const matches = (it: Item): boolean => {
       if (it.type === 64) {
-        const v = this.file.variables.find((x) => x.id === it.id);
+        const v = varById.get(it.id);
         return this.mode !== "triggers" && (hit(it.name) || hit(v?.type) || hit(v ? this.handle.data.types.get(v.type)?.name : ""));
       }
       if (!("ecas" in it) || this.mode === "variables") return false;

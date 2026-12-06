@@ -170,7 +170,23 @@ class GuiView {
   }
 
   private get sel(): Sel | undefined { return selection.get(this.t.id); }
-  private select(s: Sel) { selection.set(this.t.id, s); multi.delete(this.t.id); flagged.delete(this.t.id); this.render(); }
+  private select(s: Sel) { selection.set(this.t.id, s); multi.delete(this.t.id); this.reselect(flagged.delete(this.t.id)); }
+  /** After a change of the selection alone: the lines' "active" marks and the toolbar are brought up to date, the body
+   *  isn't built again (`full`: a problem's mark went with the change, which is part of the lines). */
+  private reselect(full: boolean) {
+    if (full || !this.el.firstChild) { this.render(); return; }
+    const chosen = new Set(this.chosen().map((c) => c.path.join()));
+    const s = this.sel;
+    for (const el of this.el.querySelectorAll<HTMLElement>("[data-sel]")) {
+      const [kind, a, b] = el.dataset.sel!.split("|");
+      const active = kind === "s" ? !!s && "section" in s && String(s.section) === a
+        : kind === "b" ? !!s && "path" in s && s.branch !== undefined && String(s.branch) === b && s.path.join() === a
+        : !!s && "path" in s && s.branch === undefined && (s.path.join() === a || chosen.has(a));
+      el.classList.toggle("active", active);
+    }
+    const bar = this.el.querySelector(".trig-gui-toolbar");
+    if (bar) bar.replaceWith(this.toolbar());
+  }
   /** The selected lines (see chosenIn). */
   private chosen(): Chosen[] { return chosenIn(this.t); }
   /** A click on a line: Ctrl toggles it in the selection, Shift selects the lines between the selected one and it (of
@@ -183,8 +199,7 @@ class GuiView {
     if (!got) { this.select({ path }); return; }
     selection.set(this.t.id, { path: got.lead });
     setMulti(this.t, got.paths);
-    flagged.delete(this.t.id);
-    this.render();
+    this.reselect(flagged.delete(this.t.id));
   }
   /** Select All (the lines of the selected line's list and kind, or of the selected section or branch), Clear, and
    *  Toggle Function Enabled, as the editor's commands. False when there's nothing to act on. */
@@ -194,7 +209,7 @@ class GuiView {
       if (!this.sel) return false;
       selection.delete(this.t.id);
       multi.delete(this.t.id);
-      this.render();
+      this.reselect(false);
       return true;
     }
     const s = this.sel;
@@ -207,8 +222,7 @@ class GuiView {
     if (!paths.length) return false;
     selection.set(this.t.id, { path: paths[0] });
     setMulti(this.t, paths);
-    flagged.delete(this.t.id);
-    this.render();
+    this.reselect(flagged.delete(this.t.id));
     return true;
   }
   /** An edit of the trigger: a problem's mark goes (its place may have moved), and so does a multi-selection. */
@@ -238,7 +252,7 @@ class GuiView {
     for (const [kind, label] of SECTIONS) {
       const active = this.sel && "section" in this.sel && this.sel.section === kind;
       parts.push(h(`div.trig-section.trig-pick${active ? ".active" : ""}`, {
-        onclick: () => this.select({ section: kind }), oncontextmenu: (e: MouseEvent) => this.menu(e, { section: kind }),
+        "data-sel": `s|${kind}`, onclick: () => this.select({ section: kind }), oncontextmenu: (e: MouseEvent) => this.menu(e, { section: kind }),
         ...this.dnd({ section: kind }),
       }, label));
       parts.push(h("div.trig-ecas", {}, ...this.t.ecas.map((e, i) => (e.kind === kind ? this.node(e, [i]) : null)).filter((x): x is HTMLElement => !!x)));
@@ -538,7 +552,7 @@ class GuiView {
     const flag = flagged.get(this.t.id), onFlag = !!flag && flag.path.join() === path.join();
     const clash = clashWarnings.get(e);
     const line = h(`div.trig-eca.trig-pick${e.enabled ? "" : ".off"}${active ? ".active" : ""}${onFlag && !flag?.param ? ".trig-flagged" : ""}${clash ? ".trig-warn" : ""}`, {
-      title: clash ? `${e.name}: ${clash}` : e.name, onclick: (ev: MouseEvent) => this.click(ev, path), oncontextmenu: (ev: MouseEvent) => this.menu(ev, { path }),
+      "data-sel": `e|${path.join()}`, title: clash ? `${e.name}: ${clash}` : e.name, onclick: (ev: MouseEvent) => this.click(ev, path), oncontextmenu: (ev: MouseEvent) => this.menu(ev, { path }),
       ...this.dnd({ path }, path),
     }, img, h("span", {}, ...(cat && !cat.hideName ? [`${cat.name} - `] : []), ...this.sentence(e.kind, e.name, e.params, onFlag ? [] : null)));
     if (!isBlock(e) && !e.children.length) return line;
@@ -548,7 +562,7 @@ class GuiView {
       const bActive = !!s && "path" in s && s.branch === g && s.path.join() === path.join();
       return h("div.trig-branch", {},
         h(`div.trig-branch-label.trig-pick${bActive ? ".active" : ""}`, {
-          onclick: () => this.select({ path, branch: g }), oncontextmenu: (ev: MouseEvent) => this.menu(ev, { path, branch: g }),
+          "data-sel": `b|${path.join()}|${g}`, onclick: () => this.select({ path, branch: g }), oncontextmenu: (ev: MouseEvent) => this.menu(ev, { path, branch: g }),
           ...this.dnd({ path, branch: g }),
         }, labels[g] ?? "Actions"),
         ...e.children.map((c, i) => ((c.group ?? 0) === g ? this.node(c, [...path, i]) : null)).filter((x): x is HTMLElement => !!x));

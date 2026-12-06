@@ -177,3 +177,12 @@ test("the corpus maps' own texts give no errors (wowr4.6, Frostwolf Clan)", (ctx
     ctx.diagnostic(corpus(join(dir, "map", "triggers"), "Frostwolf Clan"));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("lineAtOffset finds the line like counting newlines", async () => {
+  const { lineAtOffset } = await import("./syntax");
+  const text = "ab\n\ncde\nf\n";
+  const lines = text.split("\n");
+  const starts: number[] = [];
+  for (let i = 0, at = 0; i < lines.length; i++) { starts.push(at); at += lines[i].length + 1; }
+  for (let o = 0; o < text.length; o++) assert.equal(lineAtOffset(starts, o), text.slice(0, o).split("\n").length - 1, `offset ${o}`);
+});

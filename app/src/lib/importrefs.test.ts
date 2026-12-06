@@ -39,3 +39,12 @@ test("usedImports: thousands of imports and files don't cost a lookup of every i
   assert.equal(used.size, 0);
   assert.ok(reads < 10 * n, `${reads} reads of the import list for ${n} imports and files`);
 });
+
+test("usedImports: raw binary data is searched like before (case, non-ASCII bytes, extension dropped)", async () => {
+  const bytes = new Uint8Array([0xff, 0x00, ...new TextEncoder().encode("Textures\\Rock.BLP"), 0x80, ...new TextEncoder().encode("units\\Orc.MDX")]);
+  const w3 = {
+    workspace: { files: () => [{ path: "map/war3map.w3u" }], readText: async () => "", readBytes: async () => bytes },
+  } as unknown as W3Api;
+  const used = await usedImports(w3, ["Textures\\rock.blp", "units\\orc.mdl", "units\\other.mdx"]);
+  assert.deepEqual([...used].sort(), ["Textures\\rock.blp", "units\\orc.mdl"]);
+});

@@ -273,6 +273,12 @@ export class Workbench {
   outsideCheck: (() => Promise<void>) | null = null;
 
   async start() {
+    // A promise nobody awaited that failed: into the Output panel (the console still gets it too).
+    const errors = this.output.channel("Errors");
+    window.addEventListener("unhandledrejection", (e) => {
+      const r = e.reason;
+      errors.append(`Unhandled rejection: ${r instanceof Error ? r.stack ?? r.message : String(r)}`);
+    });
     const paths = await invoke<{ settings: string; user_extensions: string }>("app_paths");
     await this.settings.load(paths.settings);
     // keybindings.json lives next to settings.json.
@@ -285,9 +291,15 @@ export class Workbench {
       this.log.append(`could not scan user extensions: ${e}`);
     }
     this.settings.warnIssues("user");
+    // The side bar shows the explorer as soon as the explorer extension is up, not after the other eleven that start
+    // with the app (each is loaded in parallel; the slowest took longest). Shown once: the late call below is the same one.
+    let explorerShown: Promise<void> | undefined;
+    const showExplorer = () => (explorerShown ??= this.views.showContainer("explorer"));
+    const explorer = this.host.extensions.find((e) => e.manifest.id === "w3.explorer" && !e.disabled);
+    if (explorer) void this.host.activate(explorer).then(showExplorer).catch((e) => this.log.append(`the side bar could not be shown early: ${e}`));
     await this.host.fire("onStartup");
     await this.host.fire("*");
-    await this.views.showContainer("explorer");
+    await showExplorer();
 
     // A file saved inside the app reopens (or flags) other editors showing it.
     this.workspace.onDidSave.on((p) => void this.workspace.pending.track(this.editors.fileSaved(p)).catch(() => {}));
