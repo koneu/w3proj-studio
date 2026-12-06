@@ -149,7 +149,8 @@ fn inside_repository(hook: &Path, common: &Path) -> Result<(), String> {
 /// What a `post-merge` hook on disk is, to this command.
 #[derive(Debug, PartialEq)]
 enum Found {
-    /// This hook as written before the block existed: [`MARK`] in a file of its own. All of it is this hook's.
+    /// This hook as written before the block existed: [`MARK`] in a file of its own. Its lines are this hook's
+    /// ([`OLD_HOOK`]); lines someone added to the file aren't.
     Whole,
     /// This hook's block at these byte offsets (from the start of [`BEGIN`]'s line to past [`END`]'s line ending).
     Block(usize, usize),
@@ -201,13 +202,64 @@ fn classify(text: &str) -> Found {
     }
 }
 
+/// The lines of the hook as written before the block existed (2026-11-22 to 11-25), after its `#!/bin/sh` line, as
+/// that version wrote them. `true`: the line held the project's folder or the program and starts with this text.
+const OLD_HOOK: [(&str, bool); 19] = [
+    (MARK, false),
+    ("# Checks the terrain seams of a split W3Proj project after a merge that touched two of its subterrains (or", false),
+    ("# map/terrain/terrain.json): `w3proj terrain seams`. It only reports. Remove this file, or run", false),
+    ("# `w3proj terrain merge-hook --remove`, to stop it.", false),
+    ("project=", true),
+    (r#"w3proj="${W3PROJ_BIN:-"#, true),
+    ("top=$(git rev-parse --show-toplevel) || exit 0", false),
+    ("# What both sides changed since they parted: the merged branch (HEAD's second parent; a fast-forward: HEAD).", false),
+    ("theirs=$(git rev-parse -q --verify HEAD^2 2>/dev/null || git rev-parse HEAD)", false),
+    (r#"base=$(git merge-base ORIG_HEAD "$theirs" 2>/dev/null) || exit 0"#, false),
+    (r#"changed=$(git diff --name-only "$base" HEAD -- "$top/${project}map/terrain" 2>/dev/null) || exit 0"#, false),
+    (r#"[ -n "$changed" ] || exit 0"#, false),
+    ("# Which subterrain folders the two sides changed; terrain.json counts as all of them.", false),
+    (r##"count=$(printf '%s\n' "$changed" | sed -n "s#^${project}map/terrain/\([^/]*\)/.*#\1#p" | sort -u | wc -l)"##, false),
+    ("count=$((count))", false),
+    (r#"if [ "$count" -lt 2 ] && ! printf '%s\n' "$changed" | grep -q "^${project}map/terrain/terrain.json$"; then exit 0; fi"#, false),
+    (r#"echo "w3proj: the merged branches changed $count subterrain(s) of ${project:-.}; checking the seams""#, false),
+    (r#""$w3proj" terrain seams "$top/${project}." || echo "w3proj: the merge left terrain seam issues (above): fix them before packing (w3proj pack refuses errors)""#, false),
+    ("exit 0", false),
+];
+
+/// `text` (a hook written before the block existed) without that hook's own lines: the template's lines, in their
+/// order, each taken out once where it comes next. Lines someone added (before, between or after) stay, and so does
+/// the `#!` line.
+fn without_old_hook(text: &str) -> String {
+    let mut next = 0;
+    let mut out = String::new();
+    for (i, (start, end, line)) in lines_at(text).enumerate() {
+        let ours = i > 0
+            && OLD_HOOK.get(next).is_some_and(|(want, starts)| if *starts { line.starts_with(want) } else { line == *want });
+        if ours {
+            next += 1;
+        } else {
+            out.push_str(&text[start..end]);
+        }
+    }
+    out
+}
+
+/// A hook's mode with execute bits added where it may be read (0o644 → 0o755, 0o600 → 0o700), nothing taken away.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn runnable_mode(mode: u32) -> u32 {
+    mode | ((mode & 0o444) >> 2)
+}
+
 /// Installs (or with `remove`, removes) the hook for `project`; `program` is the w3proj the hook runs. Someone else's
 /// sh-like `post-merge` hook gets this hook's block after its `#!` line, its own text kept (action "installed"); one
 /// that isn't sh-like is left as it is (action "foreign", the line to add to it in `message`). `remove` takes out only
-/// the block, and removes the file only when nothing but its `#!` line is left.
+/// the block (or an old hook's own lines), and removes the file only when nothing but its `#!` line is left.
 pub fn run(project: &Path, remove: bool, program: &str) -> Result<Outcome, String> {
-    if !project.join("map").join("terrain").join("terrain.json").is_file() && !remove {
-        return Err(format!("{} has no split terrain (map/terrain/terrain.json): there are no seams to check", project.display()));
+    // The block checks both: a project with a trigger tree gets it without split terrain too.
+    let split = project.join("map").join("terrain").join("terrain.json").is_file();
+    let triggers = project.join("map").join("triggers").is_dir();
+    if !split && !triggers && !remove {
+        return Err(format!("{} has no split terrain (map/terrain/terrain.json) and no trigger tree (map/triggers/): there is nothing to check after a merge", project.display()));
     }
     let Some((prefix, hook)) = locate(project)? else {
         return Ok(Outcome { action: "noGit", git: false, hook: String::new(), message: "git wasn't found (is it installed?)".into() });
@@ -224,8 +276,13 @@ pub fn run(project: &Path, remove: bool, program: &str) -> Result<Outcome, Strin
         w3proj::atomic::write(&hook, text.as_bytes()).map_err(|e| format!("writing {shown}: {e}"))?;
         #[cfg(unix)]
         {
+            // The file's own mode stays (atomic::write keeps it); only execute bits are added, where it is readable.
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("making {shown} runnable: {e}"))?;
+            let mode = std::fs::metadata(&hook).map_err(|e| format!("reading {shown}: {e}"))?.permissions().mode() & 0o7777;
+            let runnable = runnable_mode(mode);
+            if runnable != mode {
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(runnable)).map_err(|e| format!("making {shown} runnable: {e}"))?;
+            }
         }
         Ok(())
     };
@@ -235,8 +292,15 @@ pub fn run(project: &Path, remove: bool, program: &str) -> Result<Outcome, Strin
             None => Ok(out("none", format!("there is no post-merge hook ({shown})"))),
             Some(Found::Shell(_)) | Some(Found::Other(_)) => Err(format!("{shown} isn't the one `w3proj terrain merge-hook` installs and has no block of it: left as it is")),
             Some(Found::Whole) => {
-                std::fs::remove_file(&hook).map_err(|e| format!("removing {shown}: {e}"))?;
-                Ok(out("removed", format!("removed {shown}")))
+                // Only the old template's lines: what someone added to the file stays.
+                let rest = without_old_hook(text);
+                if rest.trim().is_empty() || rest.trim().lines().count() <= 1 && rest.trim_start().starts_with("#!") {
+                    std::fs::remove_file(&hook).map_err(|e| format!("removing {shown}: {e}"))?;
+                    Ok(out("removed", format!("removed {shown}")))
+                } else {
+                    write(&rest)?;
+                    Ok(out("removed", format!("removed this hook's lines from {shown}; the rest of it is left as it was")))
+                }
             }
             Some(Found::Block(start, end)) => {
                 let rest = format!("{}{}", &text[..start], &text[end..]);
@@ -255,7 +319,15 @@ pub fn run(project: &Path, remove: bool, program: &str) -> Result<Outcome, Strin
     let block = hook_block(&prefix, program);
     let (text, action, said) = match found {
         None => (hook_text(&prefix, program), "installed", format!("installed {shown}")),
-        Some(Found::Whole) => (hook_text(&prefix, program), "updated", format!("updated {shown}")),
+        Some(Found::Whole) => {
+            // The old hook's own lines go; what someone added stays, after the block (as with any sh hook).
+            let rest = without_old_hook(existing.as_deref().unwrap_or_default());
+            let text = match lines_at(&rest).next() {
+                Some((_, at, first)) if sh_like(first) && !rest[at..].trim().is_empty() => format!("{}{}{block}{}", &rest[..at], if rest[..at].ends_with('\n') { "" } else { "\n" }, &rest[at..]),
+                _ => hook_text(&prefix, program),
+            };
+            (text, "updated", format!("updated {shown}"))
+        }
         Some(Found::Block(start, end)) => {
             let t = existing.as_deref().unwrap_or_default();
             (format!("{}{block}{}", &t[..start], &t[end..]), "updated", format!("updated {shown}"))
@@ -329,6 +401,96 @@ mod tests {
         let text = format!("#!/bin/sh\n{block}git lfs post-merge \"$@\"\n");
         assert_eq!(classify(&text), Found::Block(10, 10 + block.len()));
         assert!(matches!(classify(&format!("#!/bin/sh\n{BEGIN}\necho cut\n")), Found::Other(w) if w.contains("not its end")));
+    }
+
+    /// The hook as `w3proj terrain merge-hook` wrote it before the block existed (hook_text of 2f74364e to 1a39bae9^,
+    /// kept as it was): the fixture for removing such a hook.
+    fn old_hook_text(prefix: &str, w3proj: &str) -> String {
+        let slash = |s: &str| s.replace('\\', "/");
+        let prefix = slash(prefix);
+        let prefix = if prefix.is_empty() || prefix.ends_with('/') { prefix } else { format!("{prefix}/") };
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        format!(
+            "#!/bin/sh\n\
+             {MARK}\n\
+             # Checks the terrain seams of a split W3Proj project after a merge that touched two of its subterrains (or\n\
+             # map/terrain/terrain.json): `w3proj terrain seams`. It only reports. Remove this file, or run\n\
+             # `w3proj terrain merge-hook --remove`, to stop it.\n\
+             project={project}\n\
+             w3proj=\"${{W3PROJ_BIN:-{program}}}\"\n\
+             top=$(git rev-parse --show-toplevel) || exit 0\n\
+             # What both sides changed since they parted: the merged branch (HEAD's second parent; a fast-forward: HEAD).\n\
+             theirs=$(git rev-parse -q --verify HEAD^2 2>/dev/null || git rev-parse HEAD)\n\
+             base=$(git merge-base ORIG_HEAD \"$theirs\" 2>/dev/null) || exit 0\n\
+             changed=$(git diff --name-only \"$base\" HEAD -- \"$top/${{project}}map/terrain\" 2>/dev/null) || exit 0\n\
+             [ -n \"$changed\" ] || exit 0\n\
+             # Which subterrain folders the two sides changed; terrain.json counts as all of them.\n\
+             count=$(printf '%s\\n' \"$changed\" | sed -n \"s#^${{project}}map/terrain/\\([^/]*\\)/.*#\\1#p\" | sort -u | wc -l)\n\
+             count=$((count))\n\
+             if [ \"$count\" -lt 2 ] && ! printf '%s\\n' \"$changed\" | grep -q \"^${{project}}map/terrain/terrain.json$\"; then exit 0; fi\n\
+             echo \"w3proj: the merged branches changed $count subterrain(s) of ${{project:-.}}; checking the seams\"\n\
+             \"$w3proj\" terrain seams \"$top/${{project}}.\" || echo \"w3proj: the merge left terrain seam issues (above): fix them before packing (w3proj pack refuses errors)\"\n\
+             exit 0\n",
+            project = quote(&prefix),
+            program = slash(w3proj),
+        )
+    }
+
+    /// P7 #10: removing an old hook takes out its own lines only; what someone added (before, inside, after) stays.
+    #[test]
+    fn removing_an_old_hook_keeps_the_lines_someone_added() {
+        let old = old_hook_text("maps/it's here/", "C:\\Tools\\w3proj.exe");
+        assert_eq!(without_old_hook(&old), "#!/bin/sh\n", "the whole old hook is ours");
+        let (first, rest) = old.split_once("top=").unwrap();
+        let edited = format!("{first}echo before\ntop={rest}git lfs post-merge \"$@\"\nexit 0\n");
+        assert_eq!(classify(&edited), Found::Whole);
+        assert_eq!(without_old_hook(&edited), "#!/bin/sh\necho before\ngit lfs post-merge \"$@\"\nexit 0\n");
+        // Control: a file that only has the mark keeps everything else.
+        assert_eq!(without_old_hook(&format!("#!/bin/sh\n{MARK}\necho old\n")), "#!/bin/sh\necho old\n");
+    }
+
+    #[test]
+    fn a_hook_keeps_its_mode_and_only_gains_execute_bits() {
+        assert_eq!(runnable_mode(0o644), 0o755);
+        assert_eq!(runnable_mode(0o600), 0o700);
+        assert_eq!(runnable_mode(0o750), 0o750);
+        assert_eq!(runnable_mode(0o4700), 0o4700);
+    }
+
+    /// P7 #10: the block checks the trigger tree too, so a project with map/triggers/ and no split terrain gets the hook;
+    /// one with neither is refused. An old hook's `--remove` keeps what someone added; the file's mode stays.
+    #[test]
+    fn a_project_with_triggers_alone_gets_the_hook_and_remove_keeps_foreign_lines() {
+        use std::process::Command;
+        if crate::tools::git_exe().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("w3proj-mergehook-triggers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).output().unwrap().status.success());
+        let err = run(&repo, false, "w3proj").unwrap_err();
+        assert!(err.contains("no split terrain") && err.contains("no trigger tree"), "{err}");
+        std::fs::create_dir_all(repo.join("map/triggers")).unwrap();
+        let done = run(&repo, false, "w3proj").unwrap();
+        assert_eq!(done.action, "installed", "{}", done.message);
+        let hook = repo.join(".git/hooks/post-merge");
+        std::fs::write(&hook, format!("{}echo mine\n", old_hook_text("", "w3proj"))).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let done = run(&repo, true, "w3proj").unwrap();
+        assert_eq!(done.action, "removed", "{}", done.message);
+        assert_eq!(std::fs::read_to_string(&hook).unwrap(), "#!/bin/sh\necho mine\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o777, 0o700, "the hook's own mode stays");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// P5 #7: the install writes only into the repository's own folder: a core.hooksPath (or a hook that is a link)

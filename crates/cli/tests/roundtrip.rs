@@ -1600,10 +1600,12 @@ fn the_merge_hook_checks_the_seams_after_a_merge() {
     assert_eq!(fs::read_to_string(&hook).unwrap(), python);
     assert!(!w3proj(&["terrain", "merge-hook", s(&project), "--remove"]).status.success(), "someone else's isn't removed");
     assert_eq!(fs::read_to_string(&hook).unwrap(), python);
-    // A hook written before the block existed (MARK alone) is all ours: replaced, then removed with its file.
+    // A hook written before the block existed: its own lines (here the mark) are replaced by the block, a line someone
+    // added stays.
     fs::write(&hook, "#!/bin/sh\n# w3proj terrain merge-hook\necho old\n").unwrap();
     assert!(ok(&["terrain", "merge-hook", s(&project)]).contains("updated"));
-    assert!(!fs::read_to_string(&hook).unwrap().contains("echo old"));
+    let updated = fs::read_to_string(&hook).unwrap();
+    assert!(updated.starts_with("#!/bin/sh\n# >>> w3proj terrain merge-hook: begin >>>\n") && updated.ends_with("<<<\necho old\n"), "{updated}");
     fs::remove_file(&hook).unwrap();
     ok(&["terrain", "merge-hook", s(&project)]);
     assert!(ok(&["terrain", "merge-hook", s(&project), "--remove"]).contains("removed") && !hook.exists());
