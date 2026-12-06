@@ -1,0 +1,60 @@
+// What a decode worker does with one job, as plain functions: the worker (decode.worker.ts) and the synchronous
+// fallback (decodepool.ts) both run these, so they can't differ. Plain data in, plain data (typed arrays) out.
+
+import { decodeImage, type BlockImage, type DecodedImage, type Mip } from "../image/index.ts";
+import { parseModel } from "../model/mdl";
+import { parseMdx, type Model } from "../model/mdx";
+
+export type DecodeJob =
+  | { kind: "image"; bytes: Uint8Array; name: string }
+  | { kind: "model" | "mdx"; bytes: Uint8Array };
+
+/** A decoded image as plain data. Level 0 is decoded when the file has no blocks a GPU reads as they are (otherwise
+ *  only when a graphics card refuses them: then it is decoded on the calling side, from the file's bytes). */
+export interface ImageSnapshot {
+  format: string;
+  width: number;
+  height: number;
+  hasAlpha: boolean;
+  mipCount: number;
+  mip0?: Mip;
+  blocks?: BlockImage;
+}
+
+export type DecodeResult =
+  | { ok: true; image: ImageSnapshot }
+  | { ok: true; model: Model }
+  | { ok: false; message: string };
+
+export function snapshotImage(image: DecodedImage): ImageSnapshot {
+  const { format, width, height, hasAlpha, mipCount, blocks } = image;
+  return { format, width, height, hasAlpha, mipCount, blocks, ...(blocks ? {} : { mip0: image.mip(0) }) };
+}
+
+/** The image the calling side uses: the snapshot, with the levels it didn't get decoded from the bytes on demand. */
+export function imageOf(s: ImageSnapshot, bytes: Uint8Array, name: string): DecodedImage {
+  let full: DecodedImage | undefined;
+  return {
+    format: s.format, width: s.width, height: s.height, hasAlpha: s.hasAlpha, mipCount: s.mipCount, blocks: s.blocks,
+    mip: (level) => (level === 0 && s.mip0) || (full ??= decodeImage(bytes, name)).mip(level),
+  };
+}
+
+export function runJob(job: DecodeJob): DecodeResult {
+  try {
+    return job.kind === "image" ? { ok: true, image: snapshotImage(decodeImage(job.bytes, job.name)) } : { ok: true, model: job.kind === "mdx" ? parseMdx(job.bytes) : parseModel(job.bytes) };
+  } catch (e) {
+    return { ok: false, message: (e as Error)?.message ?? String(e) };
+  }
+}
+
+/** The buffers of a result a message can hand over instead of copying (each once). Models are copied: a graph of
+ *  small arrays, mostly views of one buffer, which the copy keeps as it is. */
+export function transferables(r: DecodeResult): ArrayBuffer[] {
+  if (!r.ok || !("image" in r)) return [];
+  const out = new Set<ArrayBuffer>();
+  const add = (a: ArrayBufferView | undefined) => { if (a && a.buffer instanceof ArrayBuffer) out.add(a.buffer); };
+  add(r.image.mip0?.rgba);
+  r.image.blocks?.levels.forEach((l) => add(l.data));
+  return [...out];
+}
