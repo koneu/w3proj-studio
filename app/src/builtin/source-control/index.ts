@@ -54,8 +54,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   ctx.subscriptions.push(item);
 
   const root = () => w3.workspace.project()?.root ?? null;
+  /** What git ended for: the user cancelled the push, pull or merge (no error to show). */
+  class Cancelled extends Error {}
+  /** The title of the push, pull or merge that runs, for the Cancel button; null when none does. */
+  let transfer: string | null = null;
   const git = async (...args: string[]) => {
-    const r = await w3.backend.invoke<{ code: number; stdout: string; stderr: string }>("tool_run", { exe: "git", args, cwd: root() });
+    const r = await w3.backend.invoke<{ code: number; stdout: string; stderr: string; killed?: string }>("tool_run", { exe: "git", args, cwd: root() });
+    if (r.killed === "cancelled") throw new Cancelled(`git ${args[0]} was cancelled`);
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `git ${args[0]} failed (${r.code})`);
     return r.stdout;
   };
@@ -283,15 +288,30 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   };
   const headNow = () => git("rev-parse", "-q", "--verify", "HEAD").then((s) => s.trim(), () => "");
 
+  /** Runs a push, pull or merge the Cancel button and command can end: `Cancelled` is thrown for a cancel. */
+  const transferring = async <T>(title: string, task: () => Promise<T>): Promise<T> => {
+    const mine = (transfer = title);
+    w3.views.refresh("w3.scm.changes");
+    try { return await w3.window.withProgress(title, task); }
+    finally { if (transfer === mine) { transfer = null; w3.views.refresh("w3.scm.changes"); } }
+  };
+  /** Cancels the running push, pull or merge: git and what it started are ended, and the transfer says so. */
+  const cancelTransfer = async () => {
+    const r = root();
+    if (!transfer || !r) { void w3.window.showInfo("No push, pull or merge is running."); return; }
+    await w3.backend.invoke("tool_cancel", { cwd: r });
+  };
+
   const mergeRef = (ref: string) => withClosedEditors(async () => {
     const before = await headNow();
     try {
-      await git(...mergeArgs(ref));
+      await transferring(`Merging ${ref}`, () => git(...mergeArgs(ref)));
       void w3.window.showInfo(`Merged ${ref}.`);
       // The files are as merged now: the check reads them from disk.
       await checkTriggersAfter(before);
     } catch (e) {
       await refresh();
+      if (e instanceof Cancelled) { void w3.window.showInfo(`Merge of ${ref} cancelled.${merging ? " Abort Merge goes back if it left a merge half done." : ""}`); return; }
       // Conflicts are left for the user: the files show them, Abort Merge goes back.
       if (merging) void w3.window.showWarning(`Merging ${ref} needs your decision: files marked C have conflicts. Fix and commit them, or use Abort Merge.`);
       else throw e;
@@ -311,9 +331,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!current) throw new Error("There's nothing to push yet: make a first commit.");
     if (!remotes.length) throw new Error("This repository has no remote: use Add Remote.");
     const remote = remotes.includes("origin") ? "origin" : remotes[0];
-    await w3.window.withProgress(`Pushing ${current.name}`, () => (current.upstream ? git("push") : git(...pushArgs(remote, current.name)))).catch((e) => {
+    try {
+      await transferring(`Pushing ${current.name}`, () => (current.upstream ? git("push") : git(...pushArgs(remote, current.name))));
+    } catch (e) {
+      if (e instanceof Cancelled) { await refresh(); void w3.window.showInfo(`Push of ${current.name} cancelled.`); return; }
       throw /rejected|fetch first|non-fast-forward/.test(String(e)) ? new Error(`${remote} has commits this branch doesn't have: Pull first, then Push.`) : e;
-    });
+    }
     await refresh();
     void w3.window.showInfo(`Pushed ${current.name}.`);
   };
@@ -325,9 +348,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     let diverged = false;
     await withClosedEditors(async () => {
       const before = await headNow();
-      await w3.window.withProgress(`Pulling ${current.name}`, () => git("pull", "--ff-only")).then(
+      let cancelled = false;
+      await transferring(`Pulling ${current.name}`, () => git("pull", "--ff-only")).then(
         () => void w3.window.showInfo(`Pulled ${current.name}.`),
-        (e) => { if (/fast-forward|divergent/i.test(String(e))) diverged = true; else throw e; });
+        (e) => {
+          if (e instanceof Cancelled) { cancelled = true; void w3.window.showInfo(`Pull of ${current.name} cancelled.`); }
+          else if (/fast-forward|divergent/i.test(String(e))) diverged = true;
+          else throw e;
+        });
+      if (cancelled) { await refresh(); return; }
       if (!diverged) await checkTriggersAfter(before);
     });
     if (!diverged) return;
@@ -485,6 +514,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.scm.addRemote", () => addRemote()),
     w3.commands.register("w3.scm.push", async () => { await refresh(); await push(); }),
     w3.commands.register("w3.scm.pull", async () => { await refresh(); await pull(); }),
+    w3.commands.register("w3.scm.cancelTransfer", () => cancelTransfer()),
 
     w3.views.register("w3.scm.changes", {
       actions: [{ icon: "↻", title: "Refresh", command: "w3.scm.refresh" }],
@@ -515,6 +545,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           ...(remotes.length
             ? [h("button", { title: "Push this branch", disabled: !current, onclick: run("w3.scm.push") }, "Push"), h("button", { title: "Pull (fast-forward only)", disabled: !current?.upstream, onclick: run("w3.scm.pull") }, "Pull")]
             : [h("button", { title: "Add a remote to push to", onclick: run("w3.scm.addRemote") }, "Add remote…")])));
+        if (transfer) el.append(h("div.scm-merging", {}, `${transfer}… `, h("button.link-inline", { title: "Ends git; nothing is changed on the remote if it hadn't finished", onclick: run("w3.scm.cancelTransfer") }, "Cancel")));
         if (merging) el.append(h("div.scm-merging", {}, "A merge is in progress. ", h("button.link-inline", { onclick: run("w3.scm.mergeAbort") }, "Abort it")));
         const input = h("textarea.scm-message", {
           rows: 2, placeholder: `Message (commit on ${status.branch || "a new branch"})`, value: message, disabled: busy,

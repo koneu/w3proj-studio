@@ -168,6 +168,7 @@ pub fn run() {
             scoped::world_editor_open,
             scoped::game_test_map,
             scoped::tool_run,
+            scoped::tool_cancel,
             scoped::git_status,
             scoped::git_show,
             scoped::git_size,

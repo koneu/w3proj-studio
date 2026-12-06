@@ -48,8 +48,8 @@ const CUT_OFF: &str = "The connection to W3Proj Studio ended after the request w
 
 /// The longest the bridge waits for the app's next line (an answer or a progress note) once the request is sent: an app
 /// that hangs mustn't hold the client's call for good. Generous, as a call without a progress token gets no notes on
-/// the way. (Unix only: the Windows pipe is opened as a file, which has no read timeout.)
-#[cfg_attr(not(unix), allow(dead_code))]
+/// the way. (A Unix socket times out by itself; the Windows pipe is opened as a file, which has no read timeout, so
+/// [`ask_within`] reads on a thread of its own there.)
 const READ_IDLE: Duration = Duration::from_secs(30 * 60);
 
 /// A failure after the request was written to the app: it may have acted on it, so it isn't "not reachable".
@@ -81,6 +81,37 @@ where
     let mut w = conn;
     w.write_all(format!("{line}\n").as_bytes())?;
     read_reply(io::BufReader::new(conn), note).map_err(after_send)
+}
+
+/// [`ask`] on a connection without a read timeout (a Windows pipe opened as a file): the request goes out and the answer
+/// is read on a thread of its own, so a silence of `idle` after the request ends the call as a failure after the send
+/// (the thread, held in its read, ends with the connection or the process). Notes are passed on as they come.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn ask_within<C>(conn: Arc<C>, line: &str, idle: Duration, note: &mut dyn FnMut(&str)) -> io::Result<String>
+where
+    C: std::marker::Send + Sync + 'static,
+    for<'a> &'a C: io::Read + io::Write,
+{
+    enum Heard {
+        Note(String),
+        Done(io::Result<String>),
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let line = line.to_owned();
+    std::thread::spawn(move || {
+        let notes = tx.clone();
+        let done = ask(&*conn, &line, &mut |n| {
+            let _ = notes.send(Heard::Note(n.to_owned()));
+        });
+        let _ = tx.send(Heard::Done(done));
+    });
+    loop {
+        match rx.recv_timeout(idle) {
+            Ok(Heard::Note(n)) => note(&n),
+            Ok(Heard::Done(done)) => return done,
+            Err(_) => return Err(after_send(io::Error::new(io::ErrorKind::TimedOut, format!("no answer for {} s", idle.as_secs())))),
+        }
+    }
 }
 
 fn failure(id: &Value, code: i32, message: &str) -> String {
@@ -185,7 +216,8 @@ fn studio(line: &str, note: &mut dyn FnMut(&str)) -> io::Result<String> {
     if me.is_none() || w3proj::winsec::pipe_server_sid(pipe.as_raw_handle()) != me {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the MCP pipe's server runs as another user"));
     }
-    ask(&pipe, line, note)
+    // A pipe has no read timeout: the answer is waited for on a thread, up to READ_IDLE between its lines.
+    ask_within(Arc::new(pipe), line, READ_IDLE, note)
 }
 
 /// The app's Unix socket (w3proj::mcp_pipe_name): one connection per request, as with the pipe. Only in a
@@ -366,6 +398,34 @@ mod tests {
         // Control: not connected at all.
         let call = parsed(respond(r#"{"id":2,"method":"tools/call","params":{"name":"delete_object"}}"#, &down, &mut |_| {}));
         assert!(call["result"]["content"][0]["text"].as_str().unwrap().contains("isn't reachable"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_connection_without_a_read_timeout_gives_up_after_its_idle_time_and_passes_notes_on() {
+        use std::os::unix::net::UnixStream;
+        // Silence: ends within the idle time, as a failure after the send.
+        let (ours, app) = UnixStream::pair().unwrap();
+        let started = std::time::Instant::now();
+        let e = ask_within(Arc::new(ours), r#"{"id":1}"#, Duration::from_millis(300), &mut |_| {}).unwrap_err();
+        assert!(was_sent(&e) && e.to_string().contains("no answer"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        drop(app);
+        // A note, then the answer: both arrive, and a note restarts the idle time (the answer comes 400 ms after the first, past 300).
+        let (ours, app) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut line = String::new();
+            io::BufReader::new(&app).read_line(&mut line).unwrap();
+            let mut w = &app;
+            for (wait, text) in [(200, r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#), (200, r#"{"jsonrpc":"2.0","id":2,"result":{}}"#)] {
+                std::thread::sleep(Duration::from_millis(wait));
+                writeln!(w, "{text}").unwrap();
+            }
+        });
+        let mut notes = 0;
+        let reply = ask_within(Arc::new(ours), r#"{"id":2}"#, Duration::from_millis(300), &mut |_| notes += 1).unwrap();
+        t.join().unwrap();
+        assert!(reply.contains(r#""id":2"#) && notes == 1, "{reply} {notes}");
     }
 
     #[cfg(unix)]

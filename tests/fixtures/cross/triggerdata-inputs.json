@@ -1,0 +1,3 @@
+{
+ "text": "[TriggerEvents]\n_MapInit_Category=TC_MAP\nMapInitialization=0,nothing\nUnitEvent=1,unit,\"a,b\",nothing,real\n// comment\nBadLine\n=novalue\n﻿NoSection=1,x\n[TriggerConditions]\nCmp=0,integer,integer\nDup=0,a\nDup=0,a,b\n[TriggerActions]\nWait=0,real\n Spaced = 0 , a , b \nQ=0,\"x,y,z\",w\nEmpty=\nOnlyNothing=0,nothing,nothing\n[TriggerCalls]\nGetX=0,1,real,location\nConst=0,0,integer\nTwo=1,1,unit,a,\"b,c\"\nNoClose=1\n[TriggerActions\nZ=1,2,3\n[TriggerCalls]\nUnitEvent=0,1,real,u\n"
+}

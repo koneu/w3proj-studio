@@ -565,4 +565,58 @@ async function checkpointsView(page, found) {
   }
 }
 
-export { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge, sourceControlMergeProject };
+/** Cancel on a pull that waits for its server: the remote is a socket that accepts and never answers. The pull shows
+ *  the Cancel button next to its progress; the Cancel Push, Pull or Merge command ends it at once, with the "cancelled"
+ *  note and no error, the button goes, and no git process of the project's remote is left behind. */
+async function sourceControlCancel(page, found) {
+  const net = await import("node:net");
+  const silent = net.createServer((c) => c.on("error", () => {}));
+  await new Promise((r) => silent.listen(0, "127.0.0.1", r));
+  try {
+  const fail = (what) => found.push(`source control cancel: ${what}`);
+  const folder = join(work, "scm-cancel");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  await page.evaluate(`(() => { w3.window.confirm = async () => true; })()`);
+  await mcpTool(page)("new_map", { name: "ScmCancel", width: 64, height: 64, folder });
+  const root = await page.evaluate(`w3.workspace.project().root`);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], { cwd: root, encoding: "utf8", env });
+  if (git("init", "-q", "-b", "main").status !== 0) return fail("git init failed");
+  git("add", "-A");
+  git("commit", "-q", "-m", "first");
+  const url = `http://127.0.0.1:${silent.address().port}/repo.git`;
+  git("remote", "add", "origin", url);
+  git("config", "branch.main.remote", "origin");
+  git("config", "branch.main.merge", "refs/heads/main");
+  await page.evaluate(`(() => { window.__notes = []; w3.window.showInfo = async (m) => { window.__notes.push(m); }; w3.window.showError = async (m) => { window.__notes.push("ERROR " + m); }; })()`);
+  await page.evaluate(`w3.commands.execute("w3.scm.show")`);
+  await page.evaluate(`w3.commands.execute("w3.scm.refresh")`);
+  await until("the branch row's Pull", () => page.evaluate(`[...document.querySelectorAll(".scm-branch button")].some((b) => b.textContent === "Pull" && !b.disabled)`), 15000)
+    .catch(() => fail("the branch row has no enabled Pull button for a branch with an upstream"));
+  await page.evaluate(`window.__pull = w3.commands.execute("w3.scm.pull").then(() => null, (e) => String(e && e.message || e)); 0`);
+  const cancelButton = `[...document.querySelectorAll(".scm-merging button")].find((b) => b.textContent === "Cancel")`;
+  const shown = await until("the Cancel button", () => page.evaluate(`!!(${cancelButton})`), 15000).then(() => true, () => false);
+  if (!shown) {
+    // A git without its http transport fails at once: nothing to cancel.
+    const early = await page.evaluate(`window.__pull`);
+    return early && /remote-http|not supported|unable to|Could not/i.test(early) ? undefined : fail(`the pull shows no Cancel button: ${early}`);
+  }
+  await page.evaluate(`(${cancelButton}).click()`);
+  const answer = await Promise.race([page.evaluate(`window.__pull`), sleep(15000).then(() => "still running 15 s after Cancel")]);
+  if (answer !== null) fail(`the cancelled pull ended with ${lit(answer)}`);
+  const notes = await page.evaluate(`window.__notes.join(" | ")`);
+  if (!/Pull of main cancelled/.test(notes) || /ERROR/.test(notes)) fail(`the notes after Cancel are ${lit(notes)}`);
+  if (await page.evaluate(`!!(${cancelButton})`)) fail("the Cancel button stays after the pull ended");
+  // The command with nothing running says so.
+  await page.evaluate(`w3.commands.execute("w3.scm.cancelTransfer")`);
+  if (!/No push, pull or merge is running/.test(await page.evaluate(`window.__notes.join(" | ")`))) fail("Cancel with nothing running says nothing");
+  const left = spawnSync("pgrep", ["-f", url], { encoding: "utf8" }).stdout.trim();
+  if (process.platform !== "win32" && left) fail(`a git process of the remote is still running: ${left}`);
+  } finally {
+    silent.close();
+    await restoreWindow(page);
+  }
+}
+
+export { checkpointsView, mergeHookPalette, sourceControlCancel, sourceControlHistory, sourceControlMerge, sourceControlMergeProject };

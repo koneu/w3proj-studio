@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 #[cfg(not(windows))]
@@ -370,7 +371,34 @@ const GIT_IDLE_MS: u64 = 120_000;
 /// The guard Studio gives a git command the caller left unguarded: an idle limit for [`GIT_GUARDED`], none otherwise.
 fn git_guard(args: &[String], idle_ms: u64) -> Option<toolrun::Guard> {
     let sub = args.first()?;
-    GIT_GUARDED.contains(&sub.as_str()).then(|| toolrun::Guard { idle_ms, result_files: Vec::new(), settle_ms: 0 })
+    GIT_GUARDED.contains(&sub.as_str()).then(|| toolrun::Guard { idle_ms, result_files: Vec::new(), settle_ms: 0, cancel: None })
+}
+
+/// The guarded git commands running, by folder: the flag that ends each one.
+static RUNNING_GIT: Mutex<Vec<(PathBuf, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// An entry of [`RUNNING_GIT`] for as long as it lives.
+struct Listed(Arc<AtomicBool>);
+
+impl Listed {
+    fn new(cwd: &Path, flag: Arc<AtomicBool>) -> Listed {
+        RUNNING_GIT.lock().unwrap_or_else(|e| e.into_inner()).push((cwd.to_path_buf(), flag.clone()));
+        Listed(flag)
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        RUNNING_GIT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, f)| !Arc::ptr_eq(f, &self.0));
+    }
+}
+
+/// Ends the push, pull or merge Studio runs in `cwd` (the run reports `killed: "cancelled"`, not an error); how many
+/// it asked. A git command that isn't one of those isn't listed: it ends by itself.
+pub fn cancel_git(cwd: &str) -> usize {
+    let list = RUNNING_GIT.lock().unwrap_or_else(|e| e.into_inner());
+    let mine = list.iter().filter(|(p, _)| p == Path::new(cwd));
+    mine.map(|(_, f)| f.store(true, Ordering::SeqCst)).count()
 }
 
 /// What a terminal shows of git's progress output: each line as its last `\r` part.
@@ -388,7 +416,13 @@ fn terminal_text(s: &str) -> String {
 /// ([`git_guard`]): push and pull report their progress (`--progress`, so a long transfer counts as progress) and are
 /// ended after `idle_ms` without any, which is an error saying so.
 fn run_git(mut cmd: Command, mut args: Vec<String>, cwd: &Path, guard: Option<&toolrun::Guard>, idle_ms: u64) -> CmdResult<toolrun::ToolResult> {
-    let own = if guard.is_some() { None } else { git_guard(&args, idle_ms) };
+    let mut own = if guard.is_some() { None } else { git_guard(&args, idle_ms) };
+    // A transfer Studio guards can be cancelled (`cancel_git`): its flag is listed under its folder while it runs.
+    let _listed = own.as_mut().map(|g| {
+        let flag = Arc::new(AtomicBool::new(false));
+        g.cancel = Some(flag.clone());
+        Listed::new(cwd, flag)
+    });
     let sub = args.first().cloned().unwrap_or_default();
     if own.is_some() && (sub == "push" || sub == "pull") {
         args.insert(1, "--progress".into());
@@ -397,7 +431,7 @@ fn run_git(mut cmd: Command, mut args: Vec<String>, cwd: &Path, guard: Option<&t
     let mut result = toolrun::run(cmd, "git", cwd, None, guard.or(own.as_ref()))?;
     if own.is_some() {
         result.stderr = terminal_text(&result.stderr);
-        if let Some(why) = &result.killed {
+        if let Some(why) = result.killed.as_ref().filter(|w| *w != toolrun::CANCELLED) {
             return Err(format!("git {sub}: no answer, stopped ({why})"));
         }
     }
@@ -448,6 +482,46 @@ mod git_guard_tests {
         assert!(started.elapsed() < Duration::from_secs(30), "ended near its idle limit");
         let log = run_git(git_command(&dir).unwrap(), args(&["rev-parse", "--git-dir"]), &dir, None, 1500).unwrap();
         assert_eq!((log.code, log.killed.is_none()), (0, true));
+        drop(silent);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cancel ends a pull that waits on the server at once (not after the idle limit), as `killed: "cancelled"` and not
+    /// as an error, and takes git's children with it; cancelling where nothing runs asks nobody.
+    #[test]
+    fn a_running_pull_can_be_cancelled() {
+        let Ok(git) = git_exe() else { return };
+        let dir = std::env::temp_dir().join(format!("w3proj-git-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Command::new(&git).args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/repo.git", silent.local_addr().unwrap().port());
+        assert_eq!(cancel_git(dir.to_str().unwrap()), 0, "nothing runs yet");
+        let path = dir.to_str().unwrap().to_string();
+        let canceller = std::thread::spawn(move || {
+            // The pull is listed once it has started; ask until somebody was.
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(50));
+                if cancel_git(&path) > 0 {
+                    return true;
+                }
+            }
+            false
+        });
+        let started = std::time::Instant::now();
+        let r = run_git(git_command(&dir).unwrap(), args(&["pull", "--ff-only", &url]), &dir, None, 600_000);
+        let asked = canceller.join().unwrap();
+        match r {
+            Ok(r) => {
+                assert!(asked, "the pull ended by itself: {r:?}");
+                assert_eq!(r.killed.as_deref(), Some("cancelled"));
+            }
+            // A git without its http transport fails at once: nothing to cancel.
+            Err(e) => assert!(!asked && (e.contains("remote-http") || e.contains("not supported")), "{e}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "ended at the cancel, not the idle limit");
+        assert_eq!(cancel_git(dir.to_str().unwrap()), 0, "the run is no longer listed");
         drop(silent);
         let _ = std::fs::remove_dir_all(&dir);
     }
