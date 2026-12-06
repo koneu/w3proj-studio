@@ -806,7 +806,8 @@ async function earlyPageErrors(_page, found) {
  *  in: W3PROJ_PAGE_CRASH), loads the page again when told to, the project is open again and the line is offered back and
  *  restored; the new page saves, packs and hears of outside changes, and closing the window is the page's question again.
  *  Killed again at once, the app says so, loads nothing by itself, and "quit" ends it.
- *  Second app: the real dialog stands over the window, and closing the window under it ends the app.
+ *  Second app: the real dialog stands over the window, Enter in it loads the page again; crashed once more while loading,
+ *  closing the window under the dialog ends the app.
  *  The page calls after a crash go through page-link.mjs: WebDriver's session ends with the first one. */
 async function pageCrash(_page, found) {
   const fail = (what) => found.push(`page crash: ${what}`);
@@ -907,6 +908,13 @@ async function pageCrash(_page, found) {
     if (!(await soon(() => !!dialog(), 10000))) return fail(`no dialog: ${lit(windows(second))}`);
     const main = windows(second).find((w) => w.pid === second.appPid && w.transientFor === null);
     if (!main || dialog().transientFor !== main.id) fail(`the dialog doesn't belong to the window: ${lit(windows(second))}`);
+    // Enter is Load Again after a first crash.
+    x11(second, "key", "Return", "--window", String(dialog().id));
+    if (!(await soon(() => webProcesses(second.appPid).length === 1, 10000))) return fail(`Enter in the dialog didn't load the page again (the app: ${second.exited() ?? "running"})`);
+    if (dialog()) fail("the dialog stayed after its answer");
+    // Killed while it loads: asked again, and the window closes with the question open.
+    kill(second);
+    if (!(await soon(() => !!dialog(), 10000))) return fail("no dialog after a crash while the page was loading again");
     closeWindow(second);
     if (!(await soon(() => second.exited() !== null, 15000))) fail("closing the window of a crashed page didn't end the app");
   } finally {
