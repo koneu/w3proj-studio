@@ -14,17 +14,27 @@ interface DragLike {
   dataTransfer?: { dropEffect: string; types?: ArrayLike<string> } | null;
 }
 
-const carriesFiles = (e: DragLike) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
-
 /** Returns what takes the listeners off again. */
 export function refuseStrayDrops(target: Target = document as unknown as Target): () => void {
+  // A drag that started in this page (dragstart seen, no dragend yet) is never one from outside, whatever it carries
+  // (a dragged link has text/uri-list too).
+  let inside = false;
+  // Files from the file manager: "Files" (WebView2); WebKitGTK shows them only as text/uri-list.
+  const carriesFiles = (e: DragLike) => {
+    if (inside) return false;
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    return types.includes("Files") || types.includes("text/uri-list");
+  };
+  const start = () => { inside = true; };
+  const end = () => { inside = false; };
   const over = (e: DragLike) => {
     if (e.defaultPrevented || !carriesFiles(e)) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
   };
-  const drop = (e: DragLike) => { if (!e.defaultPrevented && carriesFiles(e)) e.preventDefault(); };
-  target.addEventListener("dragover", over);
-  target.addEventListener("drop", drop);
-  return () => { target.removeEventListener("dragover", over); target.removeEventListener("drop", drop); };
+  const drop = (e: DragLike) => { if (!e.defaultPrevented && carriesFiles(e)) e.preventDefault(); inside = false; };
+  // A dragend of a source taken out of the page never reaches the document: every drag in the page starts with a press.
+  const listeners: [string, (e: DragLike) => void][] = [["dragover", over], ["drop", drop], ["dragstart", start], ["dragend", end], ["mousedown", end]];
+  for (const [type, fn] of listeners) target.addEventListener(type, fn);
+  return () => { for (const [type, fn] of listeners) target.removeEventListener(type, fn); };
 }

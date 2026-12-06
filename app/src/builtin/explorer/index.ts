@@ -6,7 +6,7 @@ import { projectWithFiles, requireProject } from "../../lib/formats/mapdoc";
 import { openTarget, realFiles, virtualOver } from "../../lib/projectview";
 import { formatBytes, h } from "../../workbench/dom";
 import { IMPORT_FOLDER, archivePath, unlistedFiles } from "../../lib/imports";
-import { copyingDrag, cssPoint, droppedFromPaths, takeDropped, type DropItem, type Dropped } from "./dropped";
+import { copyingDrag, cssPoint, diskPaths, droppedFromPaths, osDragTypes, takeDropped, type DropItem, type Dropped } from "./dropped";
 import { expandMoves, planCopies, planDrops, planMoves, takenOnDisk } from "./moves";
 
 interface Node {
@@ -406,7 +406,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const clearDrop = () => { for (const x of list.querySelectorAll(".drop-target")) x.classList.remove("drop-target"); list.classList.remove("drop-target"); };
     // Ctrl while dragging copies (Alt on a Mac), as in VS Code.
     const copying = (e: DragEvent) => copyingDrag(e, /Mac/i.test(navigator.platform));
-    const fromOs = (e: DragEvent) => !dragging.length && !!e.dataTransfer && Array.from(e.dataTransfer.types ?? []).includes("Files");
+    const fromOs = (e: DragEvent) => !dragging.length && !!e.dataTransfer && osDragTypes(Array.from(e.dataTransfer.types ?? []));
     const drop = (e: DragEvent, folder: string) => {
       e.preventDefault();
       e.stopPropagation();
@@ -491,7 +491,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   // Where the window takes drops itself (Linux), files from the file manager arrive as this event with their paths and
   // the pointer's place (physical pixels), not as the page's drop event.
-  void w3.backend.listen<{ paths: string[]; position: { x: number; y: number } }>("tauri://drag-drop", ({ paths, position }) => {
+  void w3.backend.listen<{ paths: string[]; position: { x: number; y: number } }>("tauri://drag-drop", ({ paths: given, position }) => {
+    const paths = diskPaths(given);
     const at = cssPoint(position, window.devicePixelRatio);
     const folder = document.elementFromPoint(at.x, at.y)?.closest("[data-drop-folder]")?.getAttribute("data-drop-folder");
     if (folder === null || folder === undefined || !paths.length || !w3.workspace.project()) return;

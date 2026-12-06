@@ -37,11 +37,12 @@ NVM_INSTALL_SHA256=2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f3152
 ACTIONLINT_VERSION=1.7.7
 
 # Tauri's build dependencies on Linux, plus what the app smoke test needs:
-# webkit2gtk-driver (WebKitWebDriver, driven by tauri-driver) and xvfb (an invisible display).
+# webkit2gtk-driver (WebKitWebDriver, driven by tauri-driver) and xvfb (an invisible display); python3-gi and GTK 3's
+# introspection data for app/scripts/xdrag.py (a real drag from another window, app-smoke "explorer native drag").
 APT_PACKAGES=(
   build-essential curl wget file pkg-config
   libwebkit2gtk-4.1-dev libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
-  webkit2gtk-driver xvfb
+  webkit2gtk-driver xvfb python3-gi gir1.2-gtk-3.0
 )
 # The CI workflows (.github/workflows) install the same list through this, so it's kept in one place.
 if (( PRINT_APT )); then echo "${APT_PACKAGES[*]}"; exit 0; fi

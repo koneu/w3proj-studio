@@ -93,7 +93,7 @@ import { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAnd
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
-import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag,
+import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
   minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
   syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
@@ -980,6 +980,7 @@ async function run() {
         editorTabRaces: (p, f) => editorTabRaces(p, f, project),
         editorUndoStacks,
         explorerDrag,
+        explorerNativeDrag,
         explorerRealFiles,
         extensionsLive,
         fastGameTransfer,
@@ -1370,6 +1371,7 @@ const CHECKS = [
   [objectPickerSuffix, "object picker suffix"],
   [triggerParamColorTools, "trigger parameter colour tools"],
   [explorerDrag, "explorer drag"],
+  [explorerNativeDrag, "explorer native drag"],
   [explorerRealFiles, "explorer real files"],
   [objectEditorMerge, "object editor merge"],
   [objectEditorMultiLists, "object editor multi lists"],
