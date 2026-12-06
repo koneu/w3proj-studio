@@ -221,7 +221,13 @@ pub(crate) async fn project_strays(root: String) -> CmdResult<Vec<strays::Stray>
 
 /// Moves one stray file of the project where it belongs, or deletes it when it is a copy of the file there.
 pub(crate) async fn project_fix_stray(root: String, path: String) -> CmdResult<strays::Fixed> {
-    tauri::async_runtime::spawn_blocking(move || strays::fix(Path::new(&root), Path::new(&path))).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        // Not while a pack reads the project (as fs_rename and fs_delete).
+        let _writes = backend::triggers::hold_writes();
+        strays::fix(Path::new(&root), Path::new(&path))
+    })
+    .await
+    .map_err(err)?
 }
 
 #[cfg(test)]
@@ -258,6 +264,18 @@ mod pack_tests {
             let _ = tx.send(());
         });
         rx.recv_timeout(wait).is_ok()
+    }
+
+    /// Moving or deleting a stray file waits while a pack reads the project, whatever it then answers (here a refusal:
+    /// no such project); looking for them doesn't (control).
+    #[test]
+    fn fixing_a_stray_waits_while_a_pack_reads_the_project() {
+        use crate::commands::waits_while_a_pack_reads;
+        use tauri::async_runtime::block_on;
+        let root = std::env::temp_dir().join("w3proj-stray-lock-test-none").to_string_lossy().into_owned();
+        let (r, p) = (root.clone(), format!("{root}/a.txt"));
+        assert!(waits_while_a_pack_reads(move || drop(block_on(project_fix_stray(r, p)))), "project_fix_stray");
+        assert!(!waits_while_a_pack_reads(move || drop(block_on(project_strays(root)))), "project_strays only reads");
     }
 
     static SAVE_STARTED_DURING_PACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);

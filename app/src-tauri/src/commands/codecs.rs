@@ -27,7 +27,13 @@ pub(crate) async fn codec_decode(app: AppHandle, root: String, path: String) -> 
 /// Encodes JSON (as produced by `codec_decode`) back to the archive format
 /// and writes it to a raw project file (e.g. `map/war3map.doo`). Runs on the `IN_ORDER` thread (`run`).
 pub(crate) fn codec_write(app: AppHandle, root: String, path: String, text: String) -> CmdResult<Stamp> {
-    backend::codec_write(&root, &path, &text, &user_format_dirs(&app)?)
+    codec_write_held(&root, &path, &text, &user_format_dirs(&app)?)
+}
+
+/// Not while a pack reads the project (`backend::triggers::hold_writes`, as the page's other writes, commands/fs.rs).
+fn codec_write_held(root: &str, path: &str, text: &str, formats: &[PathBuf]) -> CmdResult<Stamp> {
+    let _writes = backend::triggers::hold_writes();
+    backend::codec_write(root, path, text, formats)
 }
 
 /// The app's user format folder: `<config>/formats`.
@@ -78,5 +84,21 @@ pub(crate) fn format_customize(root: String, name: String) -> CmdResult<String> 
         w3proj::atomic::write(&path, text.as_bytes()).map_err(err)?;
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::commands::waits_while_a_pack_reads;
+
+    /// `codec_write` waits while a pack reads the project, whatever it then answers (here a refusal: no such project);
+    /// decoding a file doesn't (control).
+    #[test]
+    fn a_codec_write_waits_while_a_pack_reads_the_project() {
+        let root = std::env::temp_dir().join("w3proj-codec-lock-test-none").to_string_lossy().into_owned();
+        let r = root.clone();
+        assert!(waits_while_a_pack_reads(move || drop(codec_write_held(&r, "map/war3map.doo", "{}", &[]))), "codec_write");
+        assert!(!waits_while_a_pack_reads(move || drop(backend::codec_decode(&root, "map/war3map.doo", &[]))), "codec_decode only reads");
+    }
 }
 

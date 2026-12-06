@@ -55,7 +55,16 @@ pub(crate) fn fs_read_text(path: String) -> CmdResult<tauri::ipc::Response> {
 
 /// A split terrain's flat file (`backend::flatview`) is written into its subterrains.
 pub(crate) fn fs_write_text(path: String, text: String) -> CmdResult<Stamp> {
-    backend::write_bytes(Path::new(&path), text.as_bytes())
+    write_held(Path::new(&path), text.as_bytes())
+}
+
+/// The page's file writes (`fs_write_text`, `fs_write_bytes`): not while a pack reads the project
+/// (`backend::triggers::hold_writes`, as `fs_copy`), so it never takes the file half written. Taken before
+/// `backend::write_bytes` takes the script lock (`flatview::hold_script_files`), never after. Nothing that holds
+/// `hold_writes` calls this (the lock isn't reentrant).
+fn write_held(path: &Path, bytes: &[u8]) -> CmdResult<Stamp> {
+    let _writes = backend::triggers::hold_writes();
+    backend::write_bytes(path, bytes)
 }
 
 /// Writes the raw request body to the file named by the (URI-encoded) `path`
@@ -71,7 +80,7 @@ pub(crate) fn fs_write_bytes(request: tauri::ipc::Request<'_>, check: impl FnOnc
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("expected a raw byte body".into());
     };
-    backend::write_bytes(Path::new(&path), bytes)
+    write_held(Path::new(&path), bytes)
 }
 
 /// Decodes `%XX` escapes (as produced by encodeURIComponent).
@@ -115,6 +124,7 @@ pub(crate) fn fs_mkdir(root: String, path: String) -> CmdResult<()> {
 
 /// Removes an empty folder of the project (a folder with anything in it stays: it fails).
 pub(crate) fn fs_rmdir(root: String, path: String) -> CmdResult<()> {
+    let _writes = backend::triggers::hold_writes();
     let p = inside(&root, &path)?;
     std::fs::remove_dir(&p).map_err(|e| format!("{}: {e}", p.display()))
 }
@@ -133,6 +143,7 @@ pub(crate) fn fs_list_held(root: String) -> CmdResult<Vec<String>> {
 /// chapter's project has files `fs_delete` refuses). Nothing else goes: the folder itself stays, and so does anything
 /// outside it.
 pub(crate) fn fs_remove_held(root: String, path: String) -> CmdResult<()> {
+    let _writes = backend::triggers::hold_writes();
     let p = inside(&root, &path)?;
     let held = std::fs::canonicalize(&root).map_err(|e| format!("{root}: {e}"))?.join("build").join("campaign-maps");
     if p == held || !p.starts_with(&held) {
@@ -146,6 +157,9 @@ pub(crate) fn fs_remove_held(root: String, path: String) -> CmdResult<()> {
 
 /// Deletes a file of the project; empty folders it leaves behind go too (up to the root).
 pub(crate) fn fs_delete(root: String, path: String) -> CmdResult<()> {
+    // Not while a pack reads the project (as `write_held`): it never finds a file listed and then gone. Taken before the
+    // checks, so they hold for what is there after the wait.
+    let _writes = backend::triggers::hold_writes();
     // A split project's flat files can't be deleted; its derived files go from the store, the Pathing tool's file from
     // the subterrains (backend::flatview).
     // Checked first: a split project's file outside this project isn't deleted either.
@@ -175,6 +189,8 @@ fn remove_empty_parents(root: &str, file: &Path) -> CmdResult<()> {
 /// Renames (moves) a file or folder within the project, creating folders as needed. A folder
 /// it leaves empty stays, as in VS Code (a delete removes them, `fs_delete`).
 pub(crate) fn fs_rename(root: String, from: String, to: String) -> CmdResult<()> {
+    // Not while a pack reads the project (as `fs_delete`).
+    let _writes = backend::triggers::hold_writes();
     backend::flatview::refuse_moving(Path::new(&from))?;
     let src = inside(&root, &from)?;
     // Checked through any link on the way before any folder is created, then again resolved.
@@ -311,6 +327,73 @@ mod fs_tests {
         let waited = crate::commands::waits_while_a_pack_reads(move || tauri::async_runtime::block_on(fs_copy(f, t)).unwrap());
         assert!(waited, "the copy ran while the pack held the project");
         assert_eq!(std::fs::read(&to).unwrap(), b"a");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The page's plain writes (fs_write_text, fs_write_bytes through `write_held`, delete, rename, the held chapter
+    /// maps' removal) wait while a pack reads the project and land afterwards; a map script's write too, which takes the
+    /// script lock after this one. A read doesn't wait (control).
+    #[test]
+    fn the_page_writes_wait_while_a_pack_reads_the_project() {
+        use crate::commands::waits_while_a_pack_reads;
+        let (dir, root) = project();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let (text, script, bytes) = (dir.join("map/sub/t.txt"), dir.join("map/war3map.j"), dir.join("map/sub/b.bin"));
+        let p = s(text.clone());
+        assert!(waits_while_a_pack_reads(move || drop(fs_write_text(p, "t".into()).unwrap())), "fs_write_text");
+        assert_eq!(std::fs::read(&text).unwrap(), b"t");
+        let p = s(script.clone());
+        assert!(waits_while_a_pack_reads(move || drop(fs_write_text(p, "j".into()).unwrap())), "fs_write_text of the map script");
+        assert_eq!(std::fs::read(&script).unwrap(), b"j");
+        let p = bytes.clone();
+        assert!(waits_while_a_pack_reads(move || drop(write_held(&p, &[1, 2]).unwrap())), "fs_write_bytes");
+        assert_eq!(std::fs::read(&bytes).unwrap(), [1, 2]);
+        let (r, from, to) = (root.clone(), s(text.clone()), s(dir.join("map/moved/t.txt")));
+        assert!(waits_while_a_pack_reads(move || fs_rename(r, from, to).unwrap()), "fs_rename");
+        assert!(dir.join("map/moved/t.txt").is_file());
+        let (r, p) = (root.clone(), s(dir.join("map/moved/t.txt")));
+        assert!(waits_while_a_pack_reads(move || fs_delete(r, p).unwrap()), "fs_delete");
+        assert!(!dir.join("map/moved").exists());
+        std::fs::create_dir_all(dir.join("map/empty")).unwrap();
+        let (r, p) = (root.clone(), s(dir.join("map/empty")));
+        assert!(waits_while_a_pack_reads(move || fs_rmdir(r, p).unwrap()), "fs_rmdir");
+        assert!(!dir.join("map/empty").exists());
+        std::fs::create_dir_all(dir.join("build/campaign-maps/1-1")).unwrap();
+        let (r, p) = (root.clone(), s(dir.join("build/campaign-maps/1-1")));
+        assert!(waits_while_a_pack_reads(move || fs_remove_held(r, p).unwrap()), "fs_remove_held");
+        assert!(!dir.join("build/campaign-maps/1-1").exists());
+        let p = s(script.clone());
+        assert!(!waits_while_a_pack_reads(move || drop(fs_read_text(p).unwrap())), "fs_read_text only reads");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The map script's write and a script mode change (`script_set_mode`: `hold_writes`, then the script lock) take
+    /// the two locks in the same order: side by side many times, neither deadlocks.
+    #[test]
+    fn a_script_write_and_a_mode_change_take_the_locks_in_one_order() {
+        let (dir, root) = project();
+        let script = dir.join("map/war3map.j").to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    fs_write_text(script.clone(), "j".into()).unwrap();
+                }
+                let _ = tx.send(());
+            })
+        };
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                // Whatever it answers (the project has no triggers), it took both locks.
+                let _ = tauri::async_runtime::block_on(crate::commands::project::script_set_mode(root.clone(), "kept".into()));
+            }
+            let _ = tx.send(());
+        });
+        for _ in 0..2 {
+            assert!(rx.recv_timeout(std::time::Duration::from_secs(60)).is_ok(), "the locks deadlocked");
+        }
+        writer.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

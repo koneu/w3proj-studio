@@ -153,8 +153,9 @@ pub async fn settings_write(app: AppHandle, scope: State<'_, Scope>, text: Strin
             }
         }
     }
-    let path = config.join("settings.json").to_string_lossy().into_owned();
-    crate::blocking(move || super::fs_write_text(path, text)).await
+    let path = config.join("settings.json");
+    // No project file: it doesn't wait for a pack, as fs_write_text does.
+    crate::blocking(move || backend::write_bytes(&path, text.as_bytes())).await
 }
 
 /// Stores the user's Workspace Trust answer for a project root. Trusting asks first, in the backend's own question:
