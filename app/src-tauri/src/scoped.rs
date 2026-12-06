@@ -565,6 +565,13 @@ pub fn fs_list_held(scope: State<'_, Scope>, root: String) -> CmdResult<Vec<Stri
     super::fs_list_held(root)
 }
 
+/// Removes a folder `tool_temp_dir` made, or one inside it (backend::tools::temp_remove allows nothing else).
+#[tauri::command]
+pub fn tool_temp_remove(scope: State<'_, Scope>, path: String) -> CmdResult<()> {
+    scope.check_write(&path)?;
+    super::commands::launch::tool_temp_remove_checked(path)
+}
+
 #[tauri::command]
 pub fn fs_remove_held(scope: State<'_, Scope>, root: String, path: String) -> CmdResult<()> {
     scope.check(&root)?;

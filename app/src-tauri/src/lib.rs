@@ -172,6 +172,7 @@ pub fn run() {
             scoped::git_show,
             scoped::git_size,
             commands::launch::tool_temp_dir,
+            scoped::tool_temp_remove,
             commands::launch::watched_maps,
             scoped::project_watch,
             watcher::project_unwatch,
@@ -220,6 +221,8 @@ pub fn run() {
             if let Ok(temp) = w3proj::studio_temp() {
                 scope.allow_folder(&temp);
             }
+            // What earlier runs left there (tool folders of ended processes, old ones, unheld old locks), off the start.
+            std::thread::spawn(backend::tools::sweep_studio_temp);
             for extra in scope::extra_folders(std::env::var_os("W3PROJ_SCOPE_EXTRA"), cfg!(debug_assertions)) {
                 scope.allow_folder(&extra);
             }

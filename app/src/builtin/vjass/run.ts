@@ -52,6 +52,14 @@ export function runJassHelper(io: RunIo, exe: string, script: string, commonJ: s
 async function runQueued(io: RunIo, exe: string, script: string, commonJ: string, blizzardJ: string, flags: string[], idleMs: number): Promise<RunResult> {
   const exists = (path: string) => io.invoke<boolean>("fs_exists", { path });
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // A folder nobody needs any more (a result read, a run made again): its files are 3 copies of the game's scripts.
+  const drop = (dir: string) => io.invoke("tool_temp_remove", { path: dir }).catch(() => undefined);
+  /** The output is read, so its folder goes. A folder whose errors the result points to (`dir`) stays. */
+  const done = async (dir: string): Promise<RunResult> => {
+    const output = await io.readText(joinPath(dir, "output.j"));
+    await drop(dir);
+    return { output };
+  };
   for (let attempt = 1; ; attempt++) {
     const dir = await io.invoke<string>("tool_temp_dir");
     await io.writeText(joinPath(dir, "common.j"), commonJ);
@@ -67,9 +75,9 @@ async function runQueued(io: RunIo, exe: string, script: string, commonJ: string
     if (r.killed) {
       // Ended before it exited: its files say how it went. Errors written: those. Its output alone: the result.
       if (await exists(errorsAt)) r.code = 1;
-      else if (await exists(outputAt)) return { output: await io.readText(outputAt) };
+      else if (await exists(outputAt)) return await done(dir);
       // Hung having written nothing (Wine's desktop gone, proton.rs end_stale_desktops): once more.
-      else if (attempt === 1) continue;
+      else if (attempt === 1) { await drop(dir); continue; }
       else throw new Error(`JassHelper didn't finish: ${r.killed}, and wrote no result (files in ${dir}). "vjass.timeout" sets the time.`);
     }
     if (r.code !== 0) {
@@ -77,12 +85,12 @@ async function runQueued(io: RunIo, exe: string, script: string, commonJ: string
       const log = await io.readText(errorsAt).catch(() => r.stdout || r.stderr || `exit code ${r.code}`);
       return { log, current: await io.readText(joinPath(dir, "logs/currentmapscript.j")).catch(() => null), dir };
     }
-    if (await exists(outputAt)) return { output: await io.readText(outputAt) };
+    if (await exists(outputAt)) return await done(dir);
     if (await exists(errorsAt)) {
       // Errors written with exit code 0: they are what it said.
       return { log: await io.readText(errorsAt), current: await io.readText(joinPath(dir, "logs/currentmapscript.j")).catch(() => null), dir };
     }
-    if (attempt < JASSHELPER_ATTEMPTS) { await sleep(500 + Math.random() * 1500); continue; }
+    if (attempt < JASSHELPER_ATTEMPTS) { await drop(dir); await sleep(500 + Math.random() * 1500); continue; }
     const said = (r.stderr || r.stdout).trim().split(/\r?\n/).slice(-3).join(" · ");
     throw new Error(`JassHelper exited without writing its output or its errors, ${attempt} times (files in ${dir})${said ? `: ${said}` : ""}`);
   }

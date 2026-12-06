@@ -22,9 +22,11 @@ test("the map's switches reach JassHelper as the World Editor passes them: only 
 function fakeIo(runs: { files: Record<string, string>; result: ToolResult }[]) {
   const files = new Map<string, string>();
   let dirs = 0, ran = 0;
+  const removed: string[] = [];
   const io: RunIo = {
     async invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
       if (cmd === "tool_temp_dir") return `/tmp/tool-${++dirs}` as T;
+      if (cmd === "tool_temp_remove") { removed.push(String(args.path)); return undefined as T; }
       if (cmd === "fs_exists") {
         const p = String(args.path);
         return [...files.keys()].some((f) => f === p || f.startsWith(p + "/")) as T;
@@ -45,7 +47,7 @@ function fakeIo(runs: { files: Record<string, string>; result: ToolResult }[]) {
       return t;
     },
   };
-  return { io, ran: () => ran };
+  return { io, ran: () => ran, removed };
 }
 const ok: ToolResult = { code: 0, stdout: "", stderr: "" };
 const run = (io: RunIo) => runJassHelper(io, "jasshelper.exe", "script", "common", "blizzard", [], 60000);
@@ -54,6 +56,22 @@ test("a run that writes its output gives it, once", async () => {
   const f = fakeIo([{ files: { "output.j": "compiled", "logs/currentmapscript.j": "x" }, result: ok }]);
   assert.deepEqual(await run(f.io), { output: "compiled" });
   assert.equal(f.ran(), 1);
+  assert.deepEqual(f.removed, ["/tmp/tool-1"], "its folder goes once the output is read");
+});
+
+test("a run with errors keeps its folder: the result points to it", async () => {
+  const f = fakeIo([{ files: { "logs/compileerrors.txt": "Line 1: x" }, result: { ...ok, code: 1 } }]);
+  const r = await run(f.io);
+  assert.ok("dir" in r && r.dir === "/tmp/tool-1");
+  assert.deepEqual(f.removed, []);
+});
+
+test("a run made again drops the folder of the one that did nothing, and a refused removal doesn't fail the run", async () => {
+  const f = fakeIo([{ files: {}, result: ok }, { files: { "output.j": "compiled" }, result: ok }]);
+  const invoke = f.io.invoke;
+  f.io.invoke = async <T,>(cmd: string, args?: Record<string, unknown>) => { if (cmd === "tool_temp_remove") { await invoke(cmd, args); throw new Error("refused"); } return invoke<T>(cmd, args); };
+  assert.deepEqual(await run(f.io), { output: "compiled" });
+  assert.deepEqual(f.removed, ["/tmp/tool-1", "/tmp/tool-2"]);
 });
 
 test("a run with errors gives its log, not run again", async () => {

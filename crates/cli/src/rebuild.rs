@@ -944,6 +944,12 @@ impl Server {
                 }
                 to_json(backend::tools::temp_dir()?)
             }
+            "tool_temp_remove" => {
+                if self.read_only {
+                    return Err("this job only reads the project: no tool is run".into());
+                }
+                to_json(backend::tools::temp_remove(path()?)?)
+            }
             "tool_run" => {
                 if self.read_only {
                     return Err("this job only reads the project: no tool is run".into());

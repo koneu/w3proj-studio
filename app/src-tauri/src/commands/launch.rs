@@ -213,6 +213,11 @@ pub(crate) fn tool_temp_dir() -> CmdResult<String> {
     backend::tools::temp_dir()
 }
 
+/// Removes a folder `tool_temp_dir` made, or one inside it, when its files aren't needed any more. Nothing else.
+pub(crate) fn tool_temp_remove_checked(path: String) -> CmdResult<()> {
+    backend::tools::temp_remove(&path)
+}
+
 #[tauri::command]
 pub(crate) fn watched_maps(watches: State<Watches>) -> Vec<String> {
     watches

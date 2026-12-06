@@ -64,6 +64,18 @@ pub fn run(mut cmd: Command, label: &str, cwd: &Path, program: Option<&Path>, gu
     // Its own process group, so it can be ended with whatever it started there.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // On Linux the direct child is also ended when this program dies without ending it (a killed app, a crash): the
+    // process group is only signalled by `end_tree`, which then never runs. The signal comes when the thread that
+    // spawned it ends, which is this one: it waits for the child below.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut child = cmd.spawn().map_err(|e| format!("{label}: {e}"))?;
     // Whatever the tool starts ends with it (JassHelper's error window is a second process): the job is closed when
     // it has exited or been ended.
