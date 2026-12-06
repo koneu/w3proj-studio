@@ -6,6 +6,9 @@ import { basename, cli, contextMenuItem, copyFileSync, cpSync, dirname, editTrig
   readdirSync, readDiskFile, readFileSync, readMapFile, readTriggerTree, renameSync, restoreTriggerTree,
   restoreWindow, retype, rmSync, run, scriptOnDisk, settled, sleep, smokeId, snapshot, soon, spawnSync, startApp,
   statSync, symlinkSync, tmpdir, triggersAsPacked, until, work, writeFileSync, writeTriggerTree } from "../app-smoke.mjs";
+import { configDirOf } from "../appctl.mjs";
+import { linkPage } from "../page-link.mjs";
+import { webProcesses } from "../webdriver.mjs";
 
 /** The Problems view's ignore, on a new map with three triggers nothing runs (two of the bonus campaigns' quest library's
  *  kind, one not): Ignore on a report takes it out of the list and writes .w3proj/problems-ignore.json; "Show ignored"
@@ -793,6 +796,127 @@ async function earlyPageErrors(_page, found) {
     await second.page.evaluate(`0`);
     for (const word of ["error: first moments", "rejection: first moments"]) if (!lines(second.page, word).length) fail(`nothing from a page error thrown in the page's first moments (${word}): ${lit(problems(second.page.events))}`);
     if (lines(second.page, "error: after reload").length) fail("the reload's note was still there at the second app's start (used up once, control)");
+  } finally {
+    await second.stop().catch(() => {});
+  }
+}
+
+/** The page's process killed under the running app (src-tauri/src/pagecrash.rs), on two apps of its own (Linux).
+ *  First app: the mini map's project with an unsaved line in a text file. The app asks (here in a folder the check answers
+ *  in: W3PROJ_PAGE_CRASH), loads the page again when told to, the project is open again and the line is offered back and
+ *  restored; the new page saves, packs and hears of outside changes, and closing the window is the page's question again.
+ *  Killed again at once, the app says so, loads nothing by itself, and "quit" ends it.
+ *  Second app: the real dialog stands over the window, Enter in it loads the page again; crashed once more while loading,
+ *  closing the window under the dialog ends the app.
+ *  The page calls after a crash go through page-link.mjs: WebDriver's session ends with the first one. */
+async function pageCrash(_page, found) {
+  const fail = (what) => found.push(`page crash: ${what}`);
+  if (!LINUX) { console.log("page crash: skipped, the check kills WebKitGTK's page process"); return; }
+  const here = join(work, "page-crash"), answers = join(here, "answers"), root = join(here, "project"), notes = join(root, "notes.txt");
+  rmSync(here, { recursive: true, force: true });
+  mkdirSync(answers, { recursive: true });
+  cpSync(FIXTURE, root, { recursive: true });
+  writeFileSync(notes, "saved line\n");
+  /** Kills the page's process of `app` (only one below it). */
+  const kill = (app) => {
+    const pids = webProcesses(app.appPid);
+    if (pids.length !== 1) throw new Error(`the app ${app.appPid} has ${pids.length} page processes, not one`);
+    // Not SIGSEGV: JavaScriptCore's handler for its own faults takes one sent from outside and goes on.
+    process.kill(pids[0], "SIGKILL");
+  };
+  const x11 = (app, ...args) => {
+    const r = spawnSync("python3", ["-I", join(dirname(import.meta.dirname), "we-x11.py"), "--display", app.page.display.DISPLAY, ...args], { env: { ...process.env, ...app.page.display }, encoding: "utf8", timeout: 30000 });
+    if (r.status !== 0) throw new Error(`we-x11.py ${args.join(" ")}: ${(r.stdout + r.stderr).trim().slice(-300)}`);
+    return JSON.parse(r.stdout);
+  };
+  const windows = (app) => x11(app, "windows").windows;
+  const closeWindow = (app) => {
+    const main = windows(app).find((w) => w.pid === app.appPid && w.transientFor === null);
+    if (!main || !x11(app, "close", String(main.id)).closed) throw new Error(`the app's window can't be asked to close: ${lit(windows(app))}`);
+  };
+  const asked = (n) => { const f = join(answers, `asked-${n}.txt`); return existsSync(f) ? readDiskFile(f, "utf8") : null; };
+  const answer = (n, text) => writeFileSync(join(answers, `answer-${n}.txt`), text);
+
+  const first = await startApp({ id: smokeId(), work: here, env: { W3PROJ_PAGE_CRASH: answers } });
+  let link = null;
+  try {
+    link = await linkPage(configDirOf(here));
+    await first.page.evaluate(`window.w3Started.then(() => w3.workspace.open(${lit(root)}))`, { timeout: 60000 });
+    await settled(first.page);
+    await first.page.evaluate(`w3.editors.open("notes.txt", "w3.textEditor")`);
+    const content = `document.querySelector(".editor-pane:not([hidden]) .cm-content")`;
+    await until("the text editor", () => first.page.evaluate(`!!(${content})`), 20000);
+    await first.page.evaluate(`(() => { (${content}).focus(); document.execCommand("insertText", false, "kept line "); })()`);
+    const unsaved = join(root, "build", "unsaved");
+    // Kept by the app's own clock, not asked for.
+    if (!(await soon(() => existsSync(unsaved) && readdirSync(unsaved).some((n) => n.endsWith(".json")), 15000))) return fail("no snapshot of the unsaved line");
+    if (asked(1) !== null) fail("control: asked before anything crashed");
+    kill(first);
+    if (!(await soon(() => asked(1)?.length > 0, 10000))) return fail("the app didn't notice that the page's process ended");
+    if (/crashed again/.test(asked(1))) fail(`the first crash is told as a second one: ${lit(asked(1))}`);
+    await sleep(1000);
+    if (webProcesses(first.appPid).length) fail("the page was loaded again before the answer");
+    answer(1, "load");
+
+    const page = link;
+    await page.evaluate(`window.w3Started.then(() => 0)`, { timeout: 60000 });
+    if (!(await soon(() => page.evaluate(`w3.workspace.project()?.root === ${lit(root)}`), 30000))) return fail(`the project isn't open again: ${lit(await page.evaluate(`w3.workspace.project()?.root ?? null`))}`);
+    const offer = `[...document.querySelectorAll(".toast")].find((t) => t.textContent.includes("didn't close properly"))`;
+    if (!(await soon(() => page.evaluate(`!!(${offer})`), 30000))) return fail("the unsaved line isn't offered back");
+    await page.evaluate(`[...(${offer}).querySelectorAll("button")].find((b) => b.textContent === "Restore").click()`);
+    if (!(await soon(async () => lit(await page.evaluate(`w3.editors.unsavedPaths()`)) === lit(["notes.txt"]), 30000))) return fail(`unsaved after Restore: ${lit(await page.evaluate(`w3.editors.unsavedPaths()`))}`);
+    const shown = await page.evaluate(`(${content})?.textContent ?? ""`);
+    if (!shown.includes("kept line saved line")) fail(`the restored editor shows ${lit(shown)}`);
+    if (readDiskFile(notes, "utf8") !== "saved line\n") fail("control: the line was saved before it was asked for");
+
+    // Closing the window is the new page's question again, not a quit.
+    closeWindow(first);
+    const button = (label) => `[...document.querySelectorAll("button")].find((b) => b.textContent === ${lit(label)})`;
+    if (!(await soon(() => page.evaluate(`!!(${button("Don't Save")})`, { timeout: 5000 }), 10000))) return fail(`closing the window with unsaved work after the page came back didn't ask (the app: ${first.exited() ?? "running"})`);
+    await page.evaluate(`(${button("Cancel")}).click()`);
+
+    // Nothing the dead page left is in the new one's way: it saves, packs, and hears of a file made outside.
+    await page.evaluate(`w3.editors.saveAll()`);
+    if (readDiskFile(notes, "utf8") !== "kept line saved line\n") fail(`saved after the crash: ${lit(readDiskFile(notes, "utf8"))}`);
+    const packed = join(here, "after-crash.w3x");
+    await page.evaluate(`w3.backend.invoke("project_pack", { root: ${lit(root)}, output: ${lit(packed)} }).then(() => 0)`);
+    if (!existsSync(packed)) fail("the pack after the crash wrote no map");
+    writeFileSync(join(root, "outside.txt"), "made outside");
+    if (!(await soon(() => page.evaluate(`w3.workspace.files().some((f) => f.path === "outside.txt")`), 15000))) fail("the new page doesn't hear of a file made outside");
+
+    // Again, soon after: said so, nothing loaded without an answer, and Quit ends the app.
+    kill(first);
+    if (!(await soon(() => asked(2)?.length > 0, 10000))) return fail("the second crash wasn't noticed");
+    if (!/crashed again/.test(asked(2))) fail(`the second crash, soon after the first, is told as a first one: ${lit(asked(2))}`);
+    await sleep(2000);
+    if (webProcesses(first.appPid).length) fail("the page was loaded again by itself after the second crash");
+    if (first.exited() !== null) fail(`the app ended before the answer: ${first.exited()}`);
+    answer(2, "quit");
+    if (!(await soon(() => first.exited() !== null, 15000))) fail("Quit didn't end the app");
+  } finally {
+    link?.close();
+    await first.stop().catch(() => {});
+  }
+
+  // W3PROJ_CONFIRM empty: the dialog a user sees.
+  const second = await startApp({ id: smokeId(), work: here, env: { W3PROJ_CONFIRM: "" } });
+  try {
+    await second.page.evaluate(`window.w3Started.then(() => 0)`, { timeout: 60000 });
+    const dialog = () => windows(second).find((w) => w.pid === second.appPid && w.title === "W3Proj Studio has crashed");
+    if (dialog()) fail("control: the dialog is there before the crash");
+    kill(second);
+    if (!(await soon(() => !!dialog(), 10000))) return fail(`no dialog: ${lit(windows(second))}`);
+    const main = windows(second).find((w) => w.pid === second.appPid && w.transientFor === null);
+    if (!main || dialog().transientFor !== main.id) fail(`the dialog doesn't belong to the window: ${lit(windows(second))}`);
+    // Enter is Load Again after a first crash.
+    x11(second, "key", "Return", "--window", String(dialog().id));
+    if (!(await soon(() => webProcesses(second.appPid).length === 1, 10000))) return fail(`Enter in the dialog didn't load the page again (the app: ${second.exited() ?? "running"})`);
+    if (dialog()) fail("the dialog stayed after its answer");
+    // Killed while it loads: asked again, and the window closes with the question open.
+    kill(second);
+    if (!(await soon(() => !!dialog(), 10000))) return fail("no dialog after a crash while the page was loading again");
+    closeWindow(second);
+    if (!(await soon(() => second.exited() !== null, 15000))) fail("closing the window of a crashed page didn't end the app");
   } finally {
     await second.stop().catch(() => {});
   }
@@ -3786,5 +3910,5 @@ async function editorUndoStacks(page, found) {
 
 export { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
-  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
+  minimapPanelToggles, niceToHaves, pageCrash, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
   syncSafety, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust };

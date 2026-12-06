@@ -95,7 +95,7 @@ import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenera
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
-  minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
+  minimapPanelToggles, niceToHaves, pageCrash, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
   syncSafety, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
 
 const LINUX = process.platform === "linux";
@@ -1078,6 +1078,7 @@ async function run() {
         packAttributes,
         packLocaleTables,
         packNoGameTables,
+        pageCrash,
         paletteMouse,
         pasteWaitsForSizes,
         pathingImport,
@@ -1453,6 +1454,7 @@ const CHECKS = [
   [groundTextureReload, "ground texture reload"],
   [importedBlightWaterReload, "imported blight and water reload"],
   [earlyPageErrors, "early page errors"],
+  [pageCrash, "page crash"],
   [importWarnings, "import warnings"],
   [objectManagerLive, "object manager live"],
   [objectEditorRawSkin, "object editor raw skin"],

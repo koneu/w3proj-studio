@@ -4086,6 +4086,7 @@ name = "w3proj-studio"
 version = "0.5.1"
 dependencies = [
  "casc",
+ "gtk",
  "mpq",
  "notify",
  "serde",
@@ -4096,6 +4097,8 @@ dependencies = [
  "tokio",
  "w3proj",
  "w3proj-backend",
+ "webkit2gtk",
+ "webview2-com",
  "windows-sys 0.61.2",
 ]
 

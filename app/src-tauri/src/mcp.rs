@@ -38,6 +38,13 @@ struct Shared {
 #[derive(Default, Clone)]
 pub struct Mcp(Arc<Shared>);
 
+impl Mcp {
+    /// The page's process ended (pagecrash.rs): whoever waits for an answer of it is told now, not at the time limit.
+    pub fn page_ended(&self) {
+        self.0.waiting.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 /// Waits for the webview's answer until `until`; None when none came. Its notes on the way go to `out`, a line each,
 /// when the bridge reads them (`streams`); a note never holds the answer back, and one with a line break in it (which
 /// the bridge would take for two lines) is dropped.
@@ -94,12 +101,15 @@ async fn ask<W: tokio::io::AsyncWrite + Unpin>(app: &AppHandle, mcp: &Mcp, line:
             let _ = scope.grant_call(key, &path, kind, home.as_deref());
         }
     }
-    let sent = app.emit("w3://mcp-request", json!({ "key": key, "message": line }));
+    // Looked at after the request was listed as waiting: a page that ends from here on ends the wait (`page_ended`).
+    let up = || tauri::Manager::state::<crate::pagecrash::PageCrash>(app).up();
+    let sent = up() && app.emit("w3://mcp-request", json!({ "key": key, "message": line })).is_ok();
     let until = tokio::time::Instant::now() + limit;
-    let reply = if sent.is_ok() { relay(&mut wait, until, streams, out).await } else { None };
+    let reply = if sent { relay(&mut wait, until, streams, out).await } else { None };
     drop(_guard);
     reply.unwrap_or_else(|| {
-        let error = json!({ "code": -32000, "message": "W3Proj Studio didn't answer in time." });
+        let message = if up() { "W3Proj Studio didn't answer in time." } else { "W3Proj Studio has crashed; its window asks whether to load it again. Nothing is answered until then." };
+        let error = json!({ "code": -32000, "message": message });
         json!({ "jsonrpc": "2.0", "id": request["id"], "error": error }).to_string()
     })
 }
@@ -251,6 +261,28 @@ mod relay_tests {
     #[test]
     fn progress_doesnt_stand_for_an_answer_that_never_comes() {
         assert_eq!(run(vec![Said::Note("still working".into())], true, 50), (None, "still working\n".into()));
+    }
+
+    /// Whether a wait for the page's answer ended before its time limit; `crash`: the page's process ends meanwhile.
+    fn wait_is_cut_short(crash: bool) -> bool {
+        tauri::async_runtime::block_on(async {
+            let mcp = Mcp::default();
+            let (said, mut wait) = mpsc::unbounded_channel();
+            mcp.0.waiting.lock().unwrap().insert(1, said);
+            if crash {
+                mcp.page_ended();
+            }
+            let limit = Duration::from_secs(if crash { 60 } else { 1 });
+            let start = tokio::time::Instant::now();
+            assert_eq!(relay(&mut wait, start + limit, true, &mut Vec::new()).await, None);
+            start.elapsed() < limit
+        })
+    }
+
+    #[test]
+    fn a_page_that_crashed_isnt_waited_for() {
+        assert!(wait_is_cut_short(true));
+        assert!(!wait_is_cut_short(false), "control: a page that is there is");
     }
 }
 
