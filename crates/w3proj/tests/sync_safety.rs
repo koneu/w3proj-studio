@@ -349,6 +349,67 @@ fn a_sync_failing_partway_leaves_the_old_map_file_whole() {
     assert_eq!(fs::read(root.join("map").join("war3map.j")).unwrap(), big);
 }
 
+/// A sync whose write of a map file is refused (here: a read-only file) deletes nothing and keeps the old manifest: the
+/// project is the old one with some new files beside it, never one that lost files without getting the new ones. Once
+/// the file can be written, the same sync goes through.
+#[test]
+fn a_sync_failing_partway_deletes_nothing_and_keeps_the_old_manifest() {
+    let dir = workdir("partway-order");
+    let root = new_project(&dir);
+    let map = root.join("map");
+    fs::write(map.join("gone.txt"), b"not in the map any more").unwrap();
+    fs::write(map.join("zzz.txt"), b"old").unwrap();
+    let mut ro = fs::metadata(map.join("zzz.txt")).unwrap().permissions();
+    ro.set_readonly(true);
+    fs::set_permissions(map.join("zzz.txt"), ro.clone()).unwrap();
+    let manifest = fs::read(root.join(MANIFEST)).unwrap();
+    let files: &[(&str, &[u8])] = &[("war3map.j", b"new script"), ("zzz.txt", b"new")];
+    assert!(project::write_files(&root, extracted(&root, "Renamed", files)).is_err(), "the read-only file was written");
+    assert_eq!(fs::read(map.join("gone.txt")).unwrap(), b"not in the map any more", "a file went before the writes were done");
+    assert_eq!(fs::read(root.join(MANIFEST)).unwrap(), manifest, "the manifest was saved before the files");
+    assert_eq!(fs::read(map.join("zzz.txt")).unwrap(), b"old");
+    #[allow(clippy::permissions_set_readonly_false)]
+    ro.set_readonly(false);
+    fs::set_permissions(map.join("zzz.txt"), ro).unwrap();
+    project::write_files(&root, extracted(&root, "Renamed", files)).unwrap();
+    assert!(!map.join("gone.txt").exists());
+    assert_eq!(fs::read(map.join("zzz.txt")).unwrap(), b"new");
+    assert_eq!(fs::read(map.join("war3map.j")).unwrap(), b"new script");
+    assert_eq!(Manifest::load(&root).unwrap().map.unwrap().name, "Renamed");
+}
+
+/// A file going where a written file needs a folder, and a folder's files going where a written file takes its name:
+/// those deletes come first, so the writes have room.
+#[test]
+fn a_sync_replacing_a_file_by_a_folder_and_a_folder_by_a_file_goes_through() {
+    let dir = workdir("file-folder");
+    let root = new_project(&dir);
+    let map = root.join("map");
+    fs::write(map.join("a"), b"a file").unwrap();
+    fs::create_dir_all(map.join("b").join("c")).unwrap();
+    fs::write(map.join("b").join("c").join("d.txt"), b"in a folder").unwrap();
+    let files: &[(&str, &[u8])] = &[("war3map.j", SCRIPT), ("a/x.txt", b"x"), ("b", b"b file")];
+    project::write_files(&root, extracted(&root, "Map", files)).unwrap();
+    assert_eq!(fs::read(map.join("a").join("x.txt")).unwrap(), b"x");
+    assert_eq!(fs::read(map.join("b")).unwrap(), b"b file");
+}
+
+/// A chapter no longer in the campaign whose folder a new chapter sits in: the old one goes before the new one is
+/// written, so the new one stays.
+#[test]
+fn a_gone_chapter_around_a_new_one_goes_first() {
+    let dir = workdir("chapter-around");
+    let root = new_project(&dir);
+    let old = root.join("maps").join("Old");
+    project::create(&old, Some(header("Old"))).unwrap();
+    fs::write(old.join("map").join("war3map.j"), SCRIPT).unwrap();
+    let mut ex = extracted(&root, "Map", &[("war3map.j", SCRIPT)]);
+    ex.nested.insert("Old/New.w3x".into(), extracted(&old, "New", &[("war3map.j", b"new chapter")]));
+    project::write_files(&root, ex).unwrap();
+    assert_eq!(fs::read(root.join("maps/Old/New.w3x/map/war3map.j")).unwrap(), b"new chapter");
+    assert!(!old.join(MANIFEST).exists(), "the old chapter stays");
+}
+
 /// A save's temporary file (`w3proj::atomic`), there while it runs or left by a crash, is no project
 /// file: it isn't packed, and a sync neither deletes it (another program's save may be running) nor
 /// asks about it. The project's .gitignore leaves it out of git.

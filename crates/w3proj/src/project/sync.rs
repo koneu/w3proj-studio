@@ -207,21 +207,41 @@ pub(super) fn holds_strays(dir: &Path) -> Result<bool> {
     Ok(walk(dir)?.iter().any(|p| is_stray(p)))
 }
 
+/// Whether the path `a` lies inside the folder `b` (both relative, `/` between folders), case ignored: on a file system
+/// that ignores case it does.
+fn inside(a: &str, b: &str) -> bool {
+    a.len() > b.len() && a.as_bytes()[b.len()] == b'/' && a.as_bytes()[..b.len()].eq_ignore_ascii_case(b.as_bytes())
+}
+
 /// Replaces the contents of `dir` with `files`, writing only what changed. Strays are left alone and
 /// reported, prefixed with `shown` (`dir` from the project root).
+///
+/// What goes is found first, the files are written, and only then is it deleted: a write failing partway leaves the
+/// old files beside the new ones (the next sync finishes it), never a project that lost files and didn't get the new
+/// ones. Only a file in the way of a write goes first: one where a written file needs a folder, or one inside a folder
+/// whose name a written file takes.
 pub(super) fn sync_dir(dir: &Path, shown: &str, files: &BTreeMap<String, Vec<u8>>, report: &mut UnpackReport) -> Result<()> {
     let (gone, strays) = extra_files(dir, files)?;
-    for existing in gone {
-        fs::remove_file(dir.join(&existing))?;
-        report.deleted += 1;
-    }
     report.strays.extend(strays.into_iter().map(|p| format!("{shown}/{p}")));
+    let in_the_way = |existing: &str| files.keys().any(|rel| inside(rel, existing) || inside(existing, rel));
+    let (first, last): (Vec<String>, Vec<String>) = gone.into_iter().partition(|p| in_the_way(p));
+    if !first.is_empty() {
+        for existing in &first {
+            fs::remove_file(dir.join(existing))?;
+            report.deleted += 1;
+        }
+        remove_empty_dirs(dir);
+    }
     for (rel, bytes) in files {
         if write_if_changed(&dir.join(rel), bytes)? {
             report.written += 1;
         } else {
             report.unchanged += 1;
         }
+    }
+    for existing in last {
+        fs::remove_file(dir.join(&existing))?;
+        report.deleted += 1;
     }
     remove_empty_dirs(dir);
     Ok(())
@@ -462,14 +482,11 @@ pub(super) fn write_project(project: &Path, mut ex: Extracted, top: bool, overwr
             list_locale_tables: old.pack.list_locale_tables,
         };
     }
-    ex.manifest.save(project)?;
+    // The manifest is saved last (below): a sync failing partway leaves the old one, which still describes the old files
+    // it keeps (nothing is deleted before the new files are all written, `sync_dir`).
     let header_path = project.join(HEADER_FILE);
-    match &ex.raw_header {
-        Some(h) => {
-            write_if_changed(&header_path, h)?;
-        }
-        None if there(&header_path)? => fs::remove_file(&header_path)?,
-        None => {}
+    if let Some(h) = &ex.raw_header {
+        write_if_changed(&header_path, h)?;
     }
     for (name, text) in [(".gitattributes", GITATTRIBUTES), (".gitignore", GITIGNORE)] {
         let p = project.join(name);
@@ -516,6 +533,8 @@ pub(super) fn write_project(project: &Path, mut ex: Extracted, top: bool, overwr
     // in one: then it stays as it is).
     let maps_dir = project.join(MAPS_DIR);
     let mut folders = subfolders(&maps_dir)?;
+    // Chapters no longer in the campaign go once the others are written.
+    let mut gone_chapters = Vec::new();
     for old in nested_projects(&maps_dir)? {
         let keep = match chapter_for(&maps_dir, &folders, &old, ex.nested.keys()) {
             ChapterFolder::Same(_) => true,
@@ -538,10 +557,15 @@ pub(super) fn write_project(project: &Path, mut ex: Extracted, top: bool, overwr
             if holds_strays(&paths::join_rel(&maps_dir, &old))? {
                 report.strays.push(format!("{MAPS_DIR}/{old}/"));
             } else {
-                fs::remove_dir_all(paths::join_rel(&maps_dir, &old))?;
-                report.deleted += 1;
+                gone_chapters.push(old);
             }
         }
+    }
+    // One in the way of a chapter written (a written chapter's folder inside it) goes first.
+    let (first, gone_chapters): (Vec<String>, Vec<String>) = gone_chapters.into_iter().partition(|old| ex.nested.keys().any(|new| inside(new, old)));
+    for old in first {
+        fs::remove_dir_all(paths::join_rel(&maps_dir, &old))?;
+        report.deleted += 1;
     }
     let has_chapters = !ex.nested.is_empty();
     for (dir, inner) in std::mem::take(&mut ex.nested) {
@@ -552,6 +576,10 @@ pub(super) fn write_project(project: &Path, mut ex: Extracted, top: bool, overwr
         report.strays.extend(r.strays.into_iter().map(|p| format!("{MAPS_DIR}/{dir}/{p}")));
         report.kept_classic.extend(r.kept_classic.into_iter().map(|p| format!("{MAPS_DIR}/{dir}/{p}")));
         report.kept_mdl.extend(r.kept_mdl.into_iter().map(|p| format!("{MAPS_DIR}/{dir}/{p}")));
+    }
+    for old in gone_chapters {
+        fs::remove_dir_all(paths::join_rel(&maps_dir, &old))?;
+        report.deleted += 1;
     }
     remove_empty_dirs(&maps_dir);
     // The chapters' stores and records are local too (their projects have no `.gitignore`: the campaign's covers them).
@@ -566,6 +594,10 @@ pub(super) fn write_project(project: &Path, mut ex: Extracted, top: bool, overwr
         let _ = fs::remove_dir(&unnamed_dir);
     }
     report.strays.extend(scratch.strays);
+    if ex.raw_header.is_none() && there(&header_path)? {
+        fs::remove_file(&header_path)?;
+    }
+    ex.manifest.save(project)?;
     Ok(report)
 }
 
