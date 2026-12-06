@@ -509,6 +509,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
       for (const k of Object.keys(c) as (keyof typeof c)[]) c[k] = 0;
       return out;
     },
+    textureMemory: () => ({ ...sess.loader.view.stream.use, ...sess.loader.view.stream.counts, limit: sess.loader.view.stream.limit }),
     holdAnimation: (ms) => { renderer.heldAnimTime = ms; redraw(); },
     foliageWind: (scale) => { renderer.windScale = scale; redraw(); },
     sunShadows: () => ({ ...renderer.sunShadowState }),

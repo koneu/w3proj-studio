@@ -400,6 +400,11 @@ export interface TerrainDebugTelemetry {
   /** The last frame's depth picture of the models under HD water (they show through it): whether it was drawn, and
    *  how many models were in it. For tests and measuring. */
   waterDepth(): { drawn: boolean; models: number };
+  /** The placed models' textures (lib/model/texturestream.ts): the graphics memory they take and may take (bytes; `small`:
+   *  the small versions alone), how many there are and how many have a large version, by how many levels what is in view
+   *  is kept under its need, and how often so far one was loaded in another size, given up or couldn't be read again.
+   *  For tests and measuring. */
+  textureMemory(): { bytes: number; small: number; limit: number; textures: number; large: number; lowered: number; loading: number; loads: number; drops: number; failed: number };
   /** What the view holds to draw: the ground's quads (per tile and texture layer), the water's triangles, per object
    *  group (cliffs, doodads, units, …) the models and their instances. For measuring (scripts/measure-subterrains.mjs). */
   renderStats(): { groundQuads: number; waterTriangles: number; groups: Record<string, { batches: number; instances: number }> };

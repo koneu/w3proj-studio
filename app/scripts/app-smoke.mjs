@@ -73,7 +73,7 @@ import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
   startGoldPalette, stringsBeforeListing, tabsBeforeListing, typedFieldSave } from "./smoke/map.mjs";
 import { mcpEditSwitch, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
-  modelViewerTileset, shadowTextureOrder, terrainModelTexture } from "./smoke/models.mjs";
+  modelViewerTileset, shadowTextureOrder, terrainModelTexture, textureSizes } from "./smoke/models.mjs";
 import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
@@ -1134,6 +1134,7 @@ async function run() {
         textEditorCrlfReload,
         textEditorOwnCommon,
         textEditorTabs,
+        textureSizes,
         tileCleanup,
         tilesetUnreadable,
         tilesInPlace,
@@ -1543,6 +1544,7 @@ const CHECKS = [
   [editorUndoStacks, "editor undo stacks"],
   [contextLoss, "context loss"],
   [glContextRestore, "WebGL context restored"],
+  [textureSizes, "texture sizes"],
   [jassLiveNames, "jass live names"],
   [textEditorOwnCommon, "text editor own common.j"],
   [textEditorTabs, "text editor Tab keys"],

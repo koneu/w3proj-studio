@@ -2,8 +2,10 @@
 // (decodejob.ts) run synchronously where there are none (unit tests, a browser without them) or one fails to start.
 
 import type { DecodedImage } from "../image/index.ts";
+import type { Shrunk } from "../image/shrink.ts";
 import type { Model } from "../model/mdx";
 import { imageOf, runJob, type DecodeJob, type DecodeResult } from "./decodejob";
+import { Lane } from "./lane";
 
 export interface WorkerLike {
   postMessage(message: unknown, transfer?: ArrayBuffer[]): void;
@@ -65,7 +67,10 @@ export class DecodePool {
       const p = this.queue.shift()!, id = this.next++;
       slot.busy = id;
       this.running.set(id, p);
-      slot.w.postMessage({ id, job: p.job });
+      // Copied only now, and the copy handed over: a job that waits holds nothing but the caller's bytes, and the worker's
+      // are the one copy made (the caller may have them from a cache: they are never handed over themselves).
+      const bytes = p.job.bytes.slice();
+      slot.w.postMessage({ id, job: { ...p.job, bytes } }, [bytes.buffer]);
     }
   }
 
@@ -86,6 +91,13 @@ const sizeOf = () => Math.max(1, Math.min(4, ((globalThis.navigator?.hardwareCon
 // Declared here, not taken from the DOM lib: the headless build has none and reaches this file. Written as `new Worker(new URL(..))` for the bundler.
 declare const Worker: (new (url: URL, options: { type: "module" }) => WorkerLike) | undefined;
 
+/** How many images, and how many models, are read for the pool at once, from the read to the use of what came of it.
+ *  A file read and waiting for a worker is memory held for nothing (measured on a large map: up to 550 of them, 430 MB;
+ *  the larger part of the peak were the second copies pump() no longer makes). Enough that the workers never wait for
+ *  a read. */
+export const imageLane = new Lane(12);
+export const modelLane = new Lane(16);
+
 let shared: DecodePool | undefined;
 /** The app's pool: workers where the environment has them. */
 export function decodePool(): DecodePool {
@@ -94,9 +106,10 @@ export function decodePool(): DecodePool {
     sizeOf());
 }
 
-/** decodeImage, in a worker when there is one. The bytes are copied, not taken: the caller keeps them. */
-export async function decodeImageAsync(bytes: Uint8Array, name = "", pool: DecodePool = decodePool()): Promise<DecodedImage> {
-  const r = await pool.run({ kind: "image", bytes: bytes.slice(), name });
+/** decodeImage, in a worker when there is one. The bytes are copied, not taken: the caller keeps them, and doesn't change
+ *  them until this is done. `need`: only at the size that has so many texels along a side (shrinkImage). */
+export async function decodeImageAsync(bytes: Uint8Array, name = "", pool: DecodePool = decodePool(), need?: number): Promise<DecodedImage & { from?: Shrunk }> {
+  const r = await pool.run({ kind: "image", bytes, name, ...(need === undefined ? {} : { need }) });
   if (!r.ok) throw new Error(r.message);
   if (!("image" in r)) throw new Error("decode worker: wrong answer");
   return imageOf(r.image, bytes, name);
@@ -104,7 +117,7 @@ export async function decodeImageAsync(bytes: Uint8Array, name = "", pool: Decod
 
 /** parseModel (kind "mdx": parseMdx, which takes no MDL text), in a worker when there is one. */
 export async function parseModelAsync(bytes: Uint8Array, pool: DecodePool = decodePool(), kind: "model" | "mdx" = "model"): Promise<Model> {
-  const r = await pool.run({ kind, bytes: bytes.slice() });
+  const r = await pool.run({ kind, bytes });
   if (!r.ok) throw new Error(r.message);
   if (!("model" in r)) throw new Error("decode worker: wrong answer");
   return r.model;
@@ -112,7 +125,7 @@ export async function parseModelAsync(bytes: Uint8Array, pool: DecodePool = deco
 
 /** smallestMipColor of decodeImage(bytes, name), in a worker when there is one (the picture itself stays there). */
 export async function mipColorAsync(bytes: Uint8Array, name = "", pool: DecodePool = decodePool()): Promise<[number, number, number] | null> {
-  const r = await pool.run({ kind: "color", bytes: bytes.slice(), name });
+  const r = await pool.run({ kind: "color", bytes, name });
   if (!r.ok) throw new Error(r.message);
   if (!("color" in r)) throw new Error("decode worker: wrong answer");
   return r.color;

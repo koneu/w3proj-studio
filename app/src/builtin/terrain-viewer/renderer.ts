@@ -8,7 +8,7 @@ import { crispPixels, widenPixels } from "./crispline";
 import { setFog, viewFog, type Fog } from "../../lib/model/fog";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
-import { beyondDistance, isFarView, keepPicture, PARTICLES_EVERY, pixelsPerUnit, POPCORN_EVERY, poseDue, poseEvery, sameGather, sameMatrix, sizeOnScreen, type GatherScene, type ViewSizes } from "./farview";
+import { beyondDistance, isFarView, keepPicture, PARTICLES_EVERY, pixelsPerModelUnit, pixelsPerUnit, POPCORN_EVERY, poseDue, poseEvery, sameGather, sameMatrix, sizeOnScreen, viewSizes, worldScale, type GatherScene, type ViewSizes } from "./farview";
 import { bounds, compile, INSTANCE_BYTES, mat4, flushBones, noSunTexture, poseCost, poseNodes, standClock, type Clock, type EdgeShade, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { classicGroundLight, groundFloor, groundLight, groundPow, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap } from "../../lib/model/tone";
@@ -175,7 +175,8 @@ export class TerrainRenderer extends TerrainRendererResources {
     const widened = [0, 0, 0, 0];
     // The render distance applies to the placed objects (not the cliffs, the shoreline or the specials).
     const limit = this.renderDistance > 0 && distanceGroup(b) ? this.renderDistance : 0, eye = limit ? this.eye() : null;
-    let px = sizes ? sizes.px.get(b.gpu) ?? 0 : 0;
+    let px = sizes ? sizes.px.get(b.gpu) ?? 0 : 0, near = sizes ? sizes.near.get(b.gpu) ?? 0 : 0;
+    const lifted = lift ? Math.max(Math.abs(lift[0]), Math.abs(lift[1])) : 0;
     for (const inst of from) {
       if (inst.follows) {
         inst.world = mat4.mul(inst.follows.owner.world, inst.follows.local);
@@ -191,13 +192,13 @@ export class TerrainRenderer extends TerrainRendererResources {
       }
       if (eye && beyondDistance(eye, inst.sphere, inst.world, limit)) continue;
       if (wet && this.underWater(inst.world)) wet.push(inst);
-      if (sizes) px = Math.max(px, sizeOnScreen(inst.sphere, sizes));
+      if (sizes) { px = Math.max(px, sizeOnScreen(inst.sphere, sizes)); near = Math.max(near, pixelsPerModelUnit(inst, sizes, lifted)); }
       let list = byTeam.get(inst.team);
       if (!list) byTeam.set(inst.team, (list = []));
       list.push(inst);
       n++;
     }
-    if (sizes && n) sizes.px.set(b.gpu, px);
+    if (sizes && n) { sizes.px.set(b.gpu, px); sizes.near.set(b.gpu, near); }
     const runs: InstanceRuns["runs"] = [];
     let entry = store.get(b);
     if (!entry) store.set(b, (entry = { buffer: gl.createBuffer(), bytes: 0 }));
@@ -672,9 +673,10 @@ export class TerrainRenderer extends TerrainRendererResources {
     const unitLight = this.drawnLight(this.unitLight);
     const terrainModelLight = this.modelLight(this.terrainLight), unitModelLight = this.modelLight(this.unitLight);
     // Zoomed far out, models a few pixels on screen are posed less often and some pictures are kept a frame (farview.ts):
-    // the size on screen of each model's largest instance in view is noted while gathering.
+    // the size on screen of each model's largest instance in view is noted while gathering, at any zoom for the textures'
+    // size (viewtextures.ts).
     const farOut = isFarView(pixelsPerUnit(h, this.fov, this.distance));
-    let sizes: ViewSizes | undefined = farOut ? { eye: this.eye(), scale: h / (2 * Math.tan(this.fov / 2)), px: new Map<ModelGpu, number>() } : undefined;
+    let sizes = viewSizes(this.eye(), this.target, h / (2 * Math.tan(this.fov / 2)));
 
     // Placed objects in view, and (HD's real shadows) those that cast into it, posed before anything is drawn: the
     // sun's shadow map is drawn first. Cliffs aren't culled: the ground they follow moves them up in the shader.
@@ -690,7 +692,7 @@ export class TerrainRenderer extends TerrainRendererResources {
     let wet = new Map<ObjectBatch, ObjectInstance[]>();
     if (again) {
       ({ gathered, wet } = last);
-      if (sizes) sizes = last.sizes ?? sizes;
+      sizes = last.sizes;
       this.fixedDrawn.batches = last.fixed.batches;
       this.fixedDrawn.instances = last.fixed.instances;
       last.frame = this.frameNo;
@@ -704,6 +706,8 @@ export class TerrainRenderer extends TerrainRendererResources {
         const list = this.gatherFixed(b, b.fixed, planes);
         if (!list.runs.length) continue;
         gathered.push([b, list]);
+        // Read at the full size at every distance (FOLIAGE_MIP_CAP).
+        sizes.near.set(b.gpu, Infinity);
         this.fixedDrawn.batches++;
         for (const r of list.runs) this.fixedDrawn.instances += r.count;
         continue;
@@ -727,7 +731,11 @@ export class TerrainRenderer extends TerrainRendererResources {
       if (list.runs.length) gathered.push([b, list]);
       if (found?.length) wet.set(b, found);
     }
+    this.seenSizes = sizes;
     if (!again) {
+      // What is drawn besides the batches, close up or around everything.
+      if (this.sky && this.showSky) sizes.near.set(this.sky.gpu, Infinity);
+      for (const g of this.previews()) sizes.near.set(g.gpu, Infinity);
       this.lastGather = {
         frame: this.frameNo, viewProj: Float32Array.from(viewProj), scene, gathered, wet, sizes,
         fixed: { ...this.fixedDrawn }, casting: null,
@@ -755,7 +763,10 @@ export class TerrainRenderer extends TerrainRendererResources {
         }
         if (!this.casts(b)) continue;
         const list = this.gatherInstances(b, b.followGround ? null : sunPlanes, this.sunInstanceBuffers);
-        if (list.runs.length) casting.push([b, list]);
+        if (!list.runs.length) continue;
+        casting.push([b, list]);
+        // (The first instance's scale for all: what only casts is a little finer or coarser.)
+        sizes.cast.set(b.gpu, Math.max(sizes.cast.get(b.gpu) ?? 0, worldScale(b.instances[0].world) / sunFit.texel));
       }
     }
     this.frameCost.gatherMs += performance.now() - gatherStarted;
@@ -763,7 +774,7 @@ export class TerrainRenderer extends TerrainRendererResources {
       const started = performance.now(), up = poseCost.uploadMs, list = poseCost.listMs, uploads = poseCost.uploads;
       // Only what's in view moves: a model that only casts into it keeps the pose it was last seen in (a model never
       // posed yet is, so its shadow isn't missing), which saves half a millisecond on GoldRush's trees.
-      const counts = this.poseAnimated(new Set([...gathered.map(([b]) => b), ...casting.filter(([b]) => b.gpu.fullPoses === 0).map(([b]) => b)]), sizes?.px);
+      const counts = this.poseAnimated(new Set([...gathered.map(([b]) => b), ...casting.filter(([b]) => b.gpu.fullPoses === 0).map(([b]) => b)]), farOut ? sizes.px : undefined);
       this.frameCost.posed += counts.posed;
       this.frameCost.thinned += counts.thinned;
       // Every model's new bones in one upload.

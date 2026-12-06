@@ -13,12 +13,37 @@
 
 import type { ModelGpu, Vec3 } from "../../lib/model/renderer";
 
-/** Gathering the instances in view of a far view notes per model the radius in pixels of its largest one (px):
- *  `scale` the pixels a world unit spans one unit from the eye (the canvas's height over 2 tan(fov / 2)). */
+/** Gathering the instances in view notes per model the radius in pixels of its largest one (px): `scale` the pixels a
+ *  world unit spans one unit from the eye (the canvas's height over 2 tan(fov / 2)). And for its textures' size
+ *  (viewtextures.ts) the pixels a model unit spans at most (near; Infinity: needed whole), and the texels of the sun's
+ *  shadow map it spans where the model casts into the view (cast). `forward`: the way the camera looks. */
 export interface ViewSizes {
   eye: Vec3;
+  forward: Vec3;
   scale: number;
   px: Map<ModelGpu, number>;
+  near: Map<ModelGpu, number>;
+  cast: Map<ModelGpu, number>;
+}
+
+/** No sizes noted yet. */
+export function viewSizes(eye: Vec3, target: Vec3, scale: number): ViewSizes {
+  const d = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]], l = Math.hypot(d[0], d[1], d[2]) || 1;
+  return { eye, forward: [d[0] / l, d[1] / l, d[2] / l], scale, px: new Map(), near: new Map(), cast: new Map() };
+}
+
+/** The largest scale a world matrix gives an axis of its model. */
+export function worldScale(m: ArrayLike<number>): number {
+  return Math.sqrt(Math.max(m[0] * m[0] + m[1] * m[1] + m[2] * m[2], m[4] * m[4] + m[5] * m[5] + m[6] * m[6], m[8] * m[8] + m[9] * m[9] + m[10] * m[10]));
+}
+
+/** The pixels a model unit of an instance spans at most: at the point of its bounding sphere (moved by up to `lift`)
+ *  nearest to the camera. */
+export function pixelsPerModelUnit(inst: { world: ArrayLike<number>; sphere?: readonly number[] }, s: Pick<ViewSizes, "eye" | "forward" | "scale">, lift = 0): number {
+  const b = inst.sphere;
+  if (!b) return Infinity;
+  const depth = (b[0] - s.eye[0]) * s.forward[0] + (b[1] - s.eye[1]) * s.forward[1] + (b[2] - s.eye[2]) * s.forward[2] - b[3] - lift;
+  return (worldScale(inst.world) * s.scale) / Math.max(depth, 16);
 }
 
 /** The radius in pixels of a bounding sphere (x, y, z, radius) seen from the eye; one without a sphere counts as large. */
