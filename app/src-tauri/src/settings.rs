@@ -23,7 +23,7 @@ pub fn parse(text: &str) -> Option<Map<String, Value>> {
 }
 
 /// What a new settings.json changes of the programs the backend starts and the game folder it reads, that the user
-/// didn't choose in a dialog (`chosen`: picked this run, or found by game_find): one line each, for the question the
+/// didn't choose in a dialog (`chosen`: picked in a dialog this run; an install game_find found isn't chosen): one line each, for the question the
 /// backend asks before it writes. A program that follows a chosen game folder (its own key not set) counts as chosen.
 pub fn unchosen_changes(old: &Map<String, Value>, new: &Map<String, Value>, chosen: impl Fn(&Path) -> bool) -> Vec<String> {
     let mut out = Vec::new();

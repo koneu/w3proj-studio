@@ -3,7 +3,7 @@
 // partial load can neither hold nor save. They run with every subterrain opened for them; afterwards the ones that were
 // open are opened again, as they were chosen (those the resize cut away entirely left out).
 
-import type { W3Api } from "../../extensions/api";
+import type { BackendCommand, W3Api } from "../../extensions/api";
 import { loadOpenState } from "./openset";
 
 /** The parts of the app this uses (a fake in the tests). */
@@ -29,7 +29,7 @@ const isSplit = (w3: OpenAllApi) => w3.workspace.files().some((f) => f.path.toLo
 export async function withAllSubterrainsOpen<T>(w3: OpenAllApi, what: string, task: () => Promise<T>): Promise<T> {
   const root = w3.workspace.project()?.root;
   if (!root || !isSplit(w3)) return task();
-  const invoke = <R>(cmd: string, args: Record<string, unknown>) => w3.backend.invoke<R>(cmd, args);
+  const invoke = <R>(cmd: BackendCommand, args: Record<string, unknown>) => w3.backend.invoke<R>(cmd, args);
   const state = await loadOpenState(invoke, root);
   if (state?.error) throw new Error(`${what}: ${state.error} Nothing was changed.`);
   if (!state?.partial) return task();
@@ -49,7 +49,7 @@ export async function withAllSubterrainsOpen<T>(w3: OpenAllApi, what: string, ta
 /** Opens `names` again (those still in the layout). */
 async function reopenChosen(w3: OpenAllApi, what: string, root: string, names: string[]) {
   if (w3.workspace.project()?.root !== root) return;
-  const invoke = <R>(cmd: string, args: Record<string, unknown>) => w3.backend.invoke<R>(cmd, args);
+  const invoke = <R>(cmd: BackendCommand, args: Record<string, unknown>) => w3.backend.invoke<R>(cmd, args);
   try {
     const now = await loadOpenState(invoke, root);
     // Merged meanwhile (no layout left): nothing to close.

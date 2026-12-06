@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import type { Disposable } from "../extensions/api";
+import type { BackendCommand, Disposable } from "../extensions/api";
 
 /** Commands whose answer is text, sent by the backend as its UTF-8 bytes (an ArrayBuffer here) rather than as a JSON
  *  string, which it would escape and the IPC parse once more before the caller parses the JSON inside. `invoke` gives
@@ -8,7 +8,7 @@ import type { Disposable } from "../extensions/api";
 const TEXT_ANSWERS = new Set(["fs_read_text", "codec_decode"]);
 const utf8 = new TextDecoder();
 
-export function invoke<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> {
+export function invoke<T = unknown>(command: BackendCommand, args?: Record<string, unknown>): Promise<T> {
   if (!TEXT_ANSWERS.has(command)) return tauriInvoke<T>(command, args);
   return tauriInvoke<unknown>(command, args).then((v) => (v instanceof ArrayBuffer || ArrayBuffer.isView(v) ? utf8.decode(v) : v) as T);
 }

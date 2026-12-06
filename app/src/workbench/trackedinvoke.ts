@@ -1,3 +1,4 @@
+import type { BackendCommand } from "../extensions/api";
 import type { Stamp, WorkspaceService } from "./workspace";
 import { invoke } from "./backend";
 
@@ -5,7 +6,7 @@ import { invoke } from "./backend";
  *  so its answer, the file's size and time, is noted and the save isn't later taken for a change by
  *  another program, and `onDidSave` fires as for `writeText`. Every extension is covered, with nothing for a caller
  *  to remember. */
-export function backendInvoke<T>(workspace: Pick<WorkspaceService, "project" | "tracked" | "onDidSave">, command: string, args?: Record<string, unknown>): Promise<T> {
+export function backendInvoke<T>(workspace: Pick<WorkspaceService, "project" | "tracked" | "onDidSave">, command: BackendCommand, args?: Record<string, unknown>): Promise<T> {
   if (command !== "codec_write" || typeof args?.path !== "string" || !workspace.project()) return invoke<T>(command, args);
   let answer: unknown;
   return workspace.tracked(args.path, typeof args.text === "string" ? args.text.length : 0, async () => {

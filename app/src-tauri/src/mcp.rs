@@ -116,9 +116,22 @@ async fn connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(app: AppHan
     .await
 }
 
+/// How long a connection may take to send its request line: the bridge writes it at once, so a connection that sends
+/// nothing (or trickles) is dropped instead of being held open for good.
+const REQUEST_IDLE: Duration = Duration::from_secs(30);
+
 /// The work of `connection`, with the webview's part (`ask`: the request's line and where notes go, to its answer)
 /// handed in. A request longer than REQUEST_LIMIT isn't handed on cut off: it's answered as invalid at once.
 async fn serve_one<S, F, Fut>(stream: S, ask: F) -> std::io::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+    F: FnOnce(String, tokio::io::WriteHalf<S>) -> Fut,
+    Fut: std::future::Future<Output = (String, tokio::io::WriteHalf<S>)>,
+{
+    serve_one_within(stream, ask, REQUEST_IDLE).await
+}
+
+async fn serve_one_within<S, F, Fut>(stream: S, ask: F, idle: Duration) -> std::io::Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite,
     F: FnOnce(String, tokio::io::WriteHalf<S>) -> Fut,
@@ -128,8 +141,13 @@ where
     let (read, write) = tokio::io::split(stream);
     let mut read = BufReader::new(read.take(REQUEST_LIMIT));
     let mut line = String::new();
-    if read.read_line(&mut line).await? == 0 {
-        return Ok(());
+    match tokio::time::timeout(idle, read.read_line(&mut line)).await {
+        Err(_) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "no request line in time")),
+        Ok(read) => {
+            if read? == 0 {
+                return Ok(());
+            }
+        }
     }
     let too_long = !line.ends_with('\n') && read.get_ref().limit() == 0;
     let (reply, mut write) = if too_long {
@@ -192,6 +210,17 @@ mod serve_one_tests {
         let answer: Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(answer["error"]["code"], -32600);
     }
+
+    #[test]
+    fn a_connection_that_sends_no_request_is_dropped_after_the_idle_limit() {
+        tauri::async_runtime::block_on(async {
+            let (client, server) = tokio::io::duplex(1024);
+            let served = serve_one_within(server, |line, write| async move { (line, write) }, Duration::from_millis(50));
+            let got = tokio::time::timeout(Duration::from_secs(5), served).await.expect("serve_one held the silent connection");
+            assert_eq!(got.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+            drop(client);
+        });
+    }
 }
 
 #[cfg(test)]
@@ -230,8 +259,19 @@ mod pipe {
     use super::*;
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
+    /// One instance of the pipe, for this user alone (w3proj::pipe_sddl): the default descriptor would let other
+    /// users connect and hold connections. Refused when this user's SID can't be read.
     fn instance(first: bool) -> std::io::Result<NamedPipeServer> {
-        ServerOptions::new().first_pipe_instance(first).reject_remote_clients(true).create(w3proj::mcp_pipe_name())
+        let sid = w3proj::winsec::own_sid().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, "this user's SID couldn't be read"))?;
+        let descriptor = w3proj::winsec::Descriptor::from_sddl(&w3proj::pipe_sddl(&sid))?;
+        let mut attrs = windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.as_ptr(),
+            bInheritHandle: 0,
+        };
+        let options = ServerOptions::new().first_pipe_instance(first).reject_remote_clients(true).clone();
+        // SAFETY: `attrs` and the descriptor it points at live until the call returns; the pipe keeps its own copy.
+        unsafe { options.create_with_security_attributes_raw(w3proj::pipe_name_for(&sid), (&mut attrs as *mut windows_sys::Win32::Security::SECURITY_ATTRIBUTES).cast()) }
     }
 
     /// Serves until aborted. Fails at once if another copy of the app has the pipe.

@@ -5,7 +5,7 @@
 // map/terrain/, crates/backend flatview.rs). A project that couldn't be converted (its terrain kept raw, …) stays flat;
 // the Terrain Layout editor and change_subterrains still offer it Split Terrain (terrain_split).
 
-import type { ExtensionContext, W3Api } from "../../extensions/api";
+import type { BackendCommand, ExtensionContext, W3Api } from "../../extensions/api";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { checkpointOrStop } from "../../lib/checkpoint";
 import { errorText } from "../../lib/oserror";
@@ -522,7 +522,7 @@ export async function readLayoutState(w3: W3Api): Promise<LayoutState> {
   const project = w3.workspace.project();
   if (!project) throw new Error("No project is open.");
   const root = project.root;
-  const invoke = <T>(cmd: string, args: Record<string, unknown>) => w3.backend.invoke<T>(cmd, args);
+  const invoke = <T>(cmd: BackendCommand, args: Record<string, unknown>) => w3.backend.invoke<T>(cmd, args);
   if (isSplit(w3)) {
     const s = await loadOpenState(invoke, root);
     if (!s) throw new Error("the terrain isn't split into subterrains");

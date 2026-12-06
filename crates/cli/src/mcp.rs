@@ -168,8 +168,11 @@ fn studio(line: &str, note: &mut dyn FnMut(&str)) -> io::Result<String> {
     const BUSY: i32 = 231;
     let name = w3proj::mcp_pipe_name();
     let mut tries = 0;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     let pipe = loop {
-        match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
+        // The server may learn who asks, but can't act as this user (no impersonation).
+        match std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(w3proj::winsec::SECURITY_IDENTIFICATION).open(&name) {
             Err(e) if e.raw_os_error() == Some(BUSY) && tries < 40 => {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(50));
@@ -177,6 +180,11 @@ fn studio(line: &str, note: &mut dyn FnMut(&str)) -> io::Result<String> {
             other => break other?,
         }
     };
+    // A pipe of that name served by another user's process would see the requests and could forge the answers.
+    let me = w3proj::winsec::own_sid();
+    if me.is_none() || w3proj::winsec::pipe_server_sid(pipe.as_raw_handle()) != me {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the MCP pipe's server runs as another user"));
+    }
     ask(&pipe, line, note)
 }
 

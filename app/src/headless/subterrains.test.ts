@@ -121,8 +121,12 @@ test("Install Merge Hook writes the shared backend's hook into the project's rep
   assert.equal((await mergeHook(grid, { quiet: true })).action, "installed");
   assert.equal((await mergeHook(grid, { quiet: true, remove: true })).action, "removed");
   assert.ok(!existsSync(hook));
-  // A flat project has no seams to check.
-  await assert.rejects(mergeHook(flat, { quiet: true }), /no split terrain/);
+  // A flat project has no seams to check, but its trigger tree is checked after merges: it gets the hook too.
+  const hookFlatRoot = project("hook-flat");
+  execFileSync("git", ["init", "-q"], { cwd: hookFlatRoot });
+  const hookFlat = await open(hookFlatRoot);
+  assert.equal((await mergeHook(hookFlat, { quiet: true })).action, "installed");
+  assert.equal((await mergeHook(hookFlat, { quiet: true, remove: true })).action, "removed");
   // The commands are in the manifest, for an open project, and call the same function.
   for (const id of ["installMergeHook", "removeMergeHook"]) assert.ok((manifest as ExtensionManifest).contributes?.commands?.some((c) => c.id === `w3.terrainLayout.${id}` && c.when === "map"), id);
   activate(grid, { subscriptions: [] } as unknown as ExtensionContext);

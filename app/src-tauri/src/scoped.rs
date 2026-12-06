@@ -516,12 +516,13 @@ pub async fn game_read(app: AppHandle, scope: State<'_, Scope>, state: State<'_,
 }
 
 /// Warcraft III installs in the usual places: each one found may be read (`check_install`) before the user chose it.
+/// Found isn't chosen: its programs are started only once the user's settings name it, and a new game.installDir is
+/// asked about first (settings::unchosen_changes).
 #[tauri::command]
 pub async fn game_find(scope: State<'_, Scope>) -> CmdResult<Vec<crate::gamefind::FoundGame>> {
     let found = super::game_find().await?;
     for g in &found {
         scope.approve_install(&g.path);
-        scope.chose(Path::new(&g.path));
     }
     Ok(found)
 }

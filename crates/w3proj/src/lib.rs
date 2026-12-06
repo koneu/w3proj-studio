@@ -30,15 +30,17 @@ pub mod w3e;
 pub mod wct;
 pub mod wtg;
 pub mod wts;
+#[cfg(windows)]
+pub mod winsec;
 
 /// The pipe between `w3proj mcp` and the running app. Per user: two people's apps don't meet.
-/// Windows: a named pipe. Elsewhere: a Unix socket in a folder only this user can open
-/// ([`mcp_socket_dir`]); both ends check that folder ([`private_dir`]) before using the socket.
+/// Windows: a named pipe named after the user's SID ([`pipe_name_for`]), made for that user alone
+/// ([`pipe_sddl`]); the bridge checks that the server end runs as the same user. Elsewhere: a Unix socket in a folder
+/// only this user can open ([`mcp_socket_dir`]); both ends check that folder ([`private_dir`]) before using the socket.
 pub fn mcp_pipe_name() -> String {
     #[cfg(windows)]
     {
-        let user: String = std::env::var("USERNAME").unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).collect();
-        format!(r"\\.\pipe\w3proj-studio-{user}")
+        pipe_name_for(&winsec::own_sid().unwrap_or_default())
     }
     #[cfg(unix)]
     {
@@ -73,6 +75,33 @@ fn pick_socket_dir(xdg: Option<std::ffi::OsString>, run_user: &std::path::Path, 
         }
     }
     temp.join(format!("w3proj-studio-{}", uid.map(|u| u.to_string()).unwrap_or_default()))
+}
+
+/// The Windows pipe's name for the user with this SID: pipe names are one machine-wide namespace, and a user name is
+/// easy to guess and can be reused, so the name carries the SID (only its letters, digits and dashes).
+pub fn pipe_name_for(sid: &str) -> String {
+    let sid: String = sid.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    format!(r"\\.\pipe\w3proj-studio-{sid}")
+}
+
+/// The Windows pipe's security descriptor (SDDL): full access for the user with this SID alone, nothing inherited, so
+/// no other user (and no other session's service) can connect to it or create an instance of it.
+pub fn pipe_sddl(sid: &str) -> String {
+    format!("D:P(A;;GA;;;{sid})")
+}
+
+#[cfg(test)]
+mod pipe_name_tests {
+    use super::*;
+
+    #[test]
+    fn the_windows_pipe_is_named_after_the_users_sid_and_only_that_user_may_open_it() {
+        let sid = "S-1-5-21-1004336348-1177238915-682003330-1001";
+        assert_eq!(pipe_name_for(sid), format!(r"\\.\pipe\w3proj-studio-{sid}"));
+        // Nothing but the SID's own characters gets into the name (no second path part, no other pipe).
+        assert_eq!(pipe_name_for(r"S-1-5\..\other pipe"), r"\\.\pipe\w3proj-studio-S-1-5otherpipe");
+        assert_eq!(pipe_sddl(sid), format!("D:P(A;;GA;;;{sid})"));
+    }
 }
 
 /// This process's user id: the owner of /proc/self on Linux, else of the home folder.

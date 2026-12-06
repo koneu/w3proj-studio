@@ -29,7 +29,7 @@ struct Grants {
     /// Resolved files the page reads but never writes, deletes or replaces through the file commands: the user's
     /// settings.json (written through `settings_write`) and the Workspace Trust answers (`workspace_trust_set`).
     protected: Vec<PathBuf>,
-    /// Resolved paths the user picked in a dialog this run, and installs `game_find` found: a program or game folder
+    /// Resolved paths the user picked in a dialog this run: a program or game folder
     /// set to one of them needs no question (`settings_write`).
     chosen: Vec<PathBuf>,
     /// Resolved paths of the last drop of files from the operating system's file manager onto the window: they may be
@@ -248,7 +248,7 @@ impl Scope {
         Ok(spelled(&real))
     }
 
-    /// A path the user picked in a dialog, or an install game_find found.
+    /// A path the user picked in a dialog.
     pub fn chose(&self, path: &Path) {
         if let Ok(real) = resolved(path) {
             let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -258,7 +258,7 @@ impl Scope {
         }
     }
 
-    /// Whether the user picked `path` in a dialog this run (or game_find found it).
+    /// Whether the user picked `path` in a dialog this run.
     pub fn was_chosen(&self, path: &Path) -> bool {
         resolved(path).is_ok_and(|real| self.0.lock().unwrap_or_else(|e| e.into_inner()).chosen.contains(&real))
     }
