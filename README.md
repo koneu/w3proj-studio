@@ -562,7 +562,8 @@ scripts/setup-linux.sh           # install what's missing (asks for sudo for apt
 It sets up:
 
 - **apt packages:** Tauri's build dependencies (`libwebkit2gtk-4.1-dev`, `libssl-dev`, `libxdo-dev`,
-  `libayatana-appindicator3-dev`, `librsvg2-dev`, `build-essential`, …), plus `webkit2gtk-driver` and `xvfb`.
+  `libayatana-appindicator3-dev`, `librsvg2-dev`, `build-essential`, …), plus `webkit2gtk-driver` and `xvfb`, and
+  `python3-gi` with `gir1.2-gtk-3.0` (the smoke test's real drag from another window, `app/scripts/xdrag.py`).
 - **Rust** through rustup, at the pinned version.
 - **Node 26** through [nvm](https://github.com/nvm-sh/nvm), not apt: Ubuntu's `nodejs` package is too old.
 - **`tauri-driver`** (`cargo install tauri-driver --locked`, into `~/.cargo/bin`, which must be on `PATH`).
