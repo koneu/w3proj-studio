@@ -296,7 +296,14 @@ if (( CORPUS_COPY )); then
       chown --reference="$env_file" -- "$env_file.corpus-new"; chmod --reference="$env_file" -- "$env_file.corpus-new"
       mv -f -- "$env_file.corpus-new" "$env_file"
     fi
-    if (( RESTART )) && { [[ -f "$unit_file" ]] || (( DRY )); }; then run systemctl restart "$unit"; fi
+    if (( RESTART )) && { [[ -f "$unit_file" ]] || (( DRY )); }; then
+      # A job that started while the copy ran keeps its old corpus: no restart under it.
+      if pgrep -u "$USER_NAME" -f 'Runner\.Worker' >/dev/null 2>&1; then
+        echo "a job started meanwhile: not restarting now. When it's done: sudo systemctl restart $unit"
+      else
+        run systemctl restart "$unit"
+      fi
+    fi
   fi
   echo "the runner reads the corpus from $copy. After changing $src, refresh it: scripts/setup-runner-user.sh --corpus-copy"
   exit 0
