@@ -514,7 +514,7 @@ async function objectListSuffix(page, found) {
     const rowText = (id) => page.evaluate(`[...(${ed}?.querySelectorAll(".obj-item") ?? [])].find((x) => x.querySelector("code")?.textContent === ${lit(id)})?.querySelector("span")?.textContent ?? null`);
     await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
     await until("the custom unit's row", async () => (await rowText(unit)) !== null, 30000);
-    const search = (text) => page.evaluate(`(() => { const s = ${ed}.querySelector(".obj-search"); s.value = ${lit(text)}; s.dispatchEvent(new Event("input")); })()`);
+    const search = (text) => page.evaluate(`(() => { const s = ${ed}.querySelector(".obj-search"); s.value = ${lit(text)}; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 300)); })()`);
     await search(""); // opening one object filters the list to it
     await until("the game data", async () => (await rowText(plain)) === "Plain", 30000);
     if ((await rowText(unit)) !== "Suffixed Smoke suffix") fail(`the custom unit shows ${lit(await rowText(unit))}`);
@@ -1930,7 +1930,7 @@ async function objectListKept(page, found, root) {
     await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u", "hkni")`);
     await shows("hkni");
     // Both in the list (showing one filtered the list to it).
-    await page.evaluate(`(() => { const s = ${ed}.querySelector(".obj-search"); s.value = ""; s.dispatchEvent(new Event("input")); })()`);
+    await page.evaluate(`(() => { const s = ${ed}.querySelector(".obj-search"); s.value = ""; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 300)); })()`);
     const click = (id) => page.evaluate(`[...${ed}.querySelectorAll(".obj-item")].find((x) => x.querySelector("code")?.textContent === ${lit(id)}).click()`);
     const rows = await page.evaluate(`(window.__smokeRows = [...${ed}.querySelectorAll(".obj-item")]).length`);
     if (rows < 2) { fail(`the list has ${rows} rows, wanted the Footman and the Knight (control)`); return; }
@@ -2005,7 +2005,7 @@ async function objectStandardList(page, found, root) {
     if (undone.unsaved.length) fail("after undo the unit data is still unsaved");
     if (undone.selected.join() !== id) fail(`after undo ${undone.selected.join() || "nothing"} is selected, wanted ${id}`);
     // A long list (a search that matches most units) makes only the rows near the view, also after scrolling.
-    await page.evaluate(`(() => { const s = ${ed}.querySelector(".obj-search"); s.value = "a"; s.dispatchEvent(new Event("input")); })()`);
+    await page.evaluate(`(() => { const s = ${ed}.querySelector(".obj-search"); s.value = "a"; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 300)); })()`);
     const long = () => page.evaluate(`(async () => {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const list = ${ed}.querySelector(".obj-list"), box = list.getBoundingClientRect(), rows = list.querySelectorAll(".obj-item");
@@ -2088,7 +2088,8 @@ async function objectManagerLive(page, found) {
     await page.evaluate(`(async () => {
       await w3.views.show("objectManager");
       const s = document.querySelector(".om-search");
-      if (s && s.value !== ${lit(filter)}) { s.value = ${lit(filter)}; s.dispatchEvent(new Event("input")); }
+      // The filter redraws 150 ms after the last key.
+      if (s && s.value !== ${lit(filter)}) { s.value = ${lit(filter)}; s.dispatchEvent(new Event("input")); await new Promise((r) => setTimeout(r, 300)); }
     })()`);
     const label = typeof want === "string" ? want : null, detail = typeof want === "string" ? null : want.detail;
     return page.evaluate(`[...document.querySelectorAll(".om-row")].some((r) => ${label !== null
@@ -2383,6 +2384,48 @@ async function objectManagerLive(page, found) {
   }
 }
 
+/** A value committed with Tab (or a click on the next field) leaves the focus on the next field: the detail is drawn
+ *  again after the commit, and the field the user went to must be the one that has the focus afterwards. */
+async function objectFieldFocus(page, found) {
+  const fail = (what) => found.push(`object field focus: ${what}`);
+  const k = await heightKit(page, "FieldFocus");
+  try {
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Focus Unit" })).id;
+    await k.save();
+    await page.evaluate(`w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
+    const input = ".obj-table .obj-value-cell input:not(.color-tools-picker)";
+    await until("the unit's fields", () => page.evaluate(`document.querySelectorAll(${lit(input)}).length > 5`), 30000);
+    const where = () => page.evaluate(`(() => { const a = document.activeElement; return { tag: a?.tagName, cls: a?.className ?? "", inTable: !!a?.closest?.(".obj-table"), field: a?.closest?.("tr")?.querySelector("code")?.textContent ?? null }; })()`);
+    // Tab out of a changed field: the next control of the table has the focus, not the pane.
+    const first = await page.evaluate(`(() => { const i = document.querySelector(${lit(input)}); return i.closest("tr").querySelector("code")?.textContent ?? ""; })()`);
+    await k.hands.click(input);
+    await k.hands.key("a", "KeyA", 65, 2);
+    await k.hands.type("321");
+    await page.evaluate(`void (window.__tabbed = document.activeElement)`);
+    await k.hands.key("Tab", "Tab", 9);
+    await until("focus left the field", () => page.evaluate(`document.activeElement !== window.__tabbed`), 5000);
+    await page.evaluate(`new Promise((r) => setTimeout(r, 300))`);
+    const at = await where();
+    if (!at.inTable) fail(`after Tab out of ${first} the focus is on ${at.tag}.${at.cls}, not on a control of the field table`);
+    // A click on another field after a change: that field has the focus.
+    await k.hands.click(input);
+    await k.hands.key("a", "KeyA", 65, 2);
+    await k.hands.type("322");
+    await page.evaluate(`window.__second = document.querySelectorAll(${lit(input)})[1]`);
+    const secondField = await page.evaluate(`window.__second.closest("tr").querySelector("code")?.textContent ?? ""`);
+    await page.evaluate(`window.__second.setAttribute("data-focus-probe", "1")`);
+    await k.hands.click(`${input}[data-focus-probe]`);
+    await page.evaluate(`new Promise((r) => setTimeout(r, 300))`);
+    const clicked = await where();
+    if (clicked.field !== secondField) fail(`after a change, a click on ${secondField} leaves the focus on ${lit(clicked)}`);
+  } catch (e) {
+    fail(e.message);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 async function objectOneFile(page, found) {
   const fail = (what) => found.push(`object one file: ${what}`);
   const k = await heightKit(page, "OneFile");
@@ -2404,7 +2447,7 @@ async function objectOneFile(page, found) {
       await page.evaluate(`w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(id)})`);
       await until(`${id}'s fields`, () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell").length > 20`
         + ` || !!document.querySelector("input.obj-field-search")`), 30000);
-      await page.evaluate(`(() => { const s = document.querySelector("input.obj-field-search"); s.value = ${lit(field)}; s.dispatchEvent(new Event("input")); })()`);
+      await page.evaluate(`(() => { const s = document.querySelector("input.obj-field-search"); s.value = ${lit(field)}; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 300)); })()`);
       await until(`the field ${field}`, () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
       await page.evaluate(`(() => { const i = document.querySelector(".obj-table .obj-value-cell input:not(.color-tools-picker)"); i.value = ${lit(value)}; i.dispatchEvent(new Event("change")); })()`);
       await k.save();
@@ -2424,8 +2467,16 @@ async function objectOneFile(page, found) {
     // without asking, writes the editor's own unit alone and leaves the pulled file as it is.
     await page.evaluate(`w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
     await until(`${unit}'s fields`, () => page.evaluate(`!!document.querySelector("input.obj-field-search")`), 30000);
-    await page.evaluate(`(() => { const s = document.querySelector("input.obj-field-search"); s.value = "uhpm"; s.dispatchEvent(new Event("input")); })()`);
+    await page.evaluate(`(() => { const s = document.querySelector("input.obj-field-search"); s.value = "uhpm"; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 300)); })()`);
     await until("the field uhpm", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
+    // The field filter doesn't build the rows again: the row kept through a wider filter is the same element.
+    await page.evaluate(`window.__fieldRow = document.querySelector(".obj-table .obj-value-cell input:not(.color-tools-picker)")`);
+    await page.evaluate(`(() => { const s = document.querySelector("input.obj-field-search"); s.value = ""; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 300)); })()`);
+    await until("the unfiltered fields", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length > 10`), 5000);
+    if (!(await page.evaluate(`document.contains(window.__fieldRow)`))) fail("clearing the field filter built the field rows again (the kept row is gone)");
+    await page.evaluate(`(() => { const s = document.querySelector("input.obj-field-search"); s.value = "uhpm"; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 300)); })()`);
+    await until("the field uhpm again", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
+    if (!(await page.evaluate(`document.querySelector(".obj-table .obj-value-cell input:not(.color-tools-picker)") === window.__fieldRow`))) fail("filtering the fields again shows another row than the one kept");
     await page.evaluate(`(() => { const i = document.querySelector(".obj-table .obj-value-cell input:not(.color-tools-picker)"); i.value = "999"; i.dispatchEvent(new Event("change")); })()`);
     const theirs = [...files().keys()].find((f) => f.startsWith("units/custom/") && idOf(files().get(f)) === other);
     writeFileSync(join(dir, theirs), files().get(theirs).replace("600", "650"));
@@ -2515,7 +2566,7 @@ async function objectValueRange(page, found) {
     await page.evaluate(`w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
     await until("the unit's fields", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell").length > 20`), 30000).catch(() => fail("the Object Editor shows no fields"));
     const type = async (field, v) => {
-      await page.evaluate(`(() => { const s = document.querySelector("input.obj-field-search"); s.value = ${lit(field)}; s.dispatchEvent(new Event("input")); })()`);
+      await page.evaluate(`(() => { const s = document.querySelector("input.obj-field-search"); s.value = ${lit(field)}; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 300)); })()`);
       await until(`the field ${field}`, () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000).catch(() => fail(`the field filter doesn't find ${field} alone`));
       return page.evaluate(`(() => { const i = document.querySelector(".obj-table .obj-value-cell input:not(.color-tools-picker)"); i.value = ${lit(v)}; i.dispatchEvent(new Event("change")); return document.querySelector(".obj-table .obj-value-cell input:not(.color-tools-picker)")?.classList.contains("invalid") ?? null; })()`);
     };
@@ -2594,6 +2645,7 @@ async function objectEditorWtsWriteFail(page, found) {
     await until("the object's fields", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell").length > 20`), 30000);
     await hands.click("input.obj-field-search");
     await hands.type("unam");
+    await hands.page.evaluate(`new Promise((r) => setTimeout(r, 300))`); // the filter acts 150 ms after the last key
     const field = ".obj-table .obj-value-cell input:not(.color-tools-picker)";
     await until("the name field", () => page.evaluate(`document.querySelectorAll(${lit(field)}).length === 1`), 5000);
     const objects = "map/war3map.w3u.json";
@@ -2710,5 +2762,5 @@ async function objectEditorWtsTwoTabs(page, found) {
 export { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
-  objectManagerSkin, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
+  objectFieldFocus, objectManagerSkin, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
   techtreeRandomLevels, unitEditRederives, unitProperties };

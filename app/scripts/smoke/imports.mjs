@@ -285,11 +285,21 @@ async function importSortImages(page, found) {
   await click(1);
   if (!/\.txt$/.test((await names())[3]) || !/\.(png|jpg)$/.test((await names())[0])) fail(`sorted by type: ${(await names()).join()}`);
   const choose = (cls, v) => page.evaluate(`(() => { const s = document.querySelector(${lit(cls)}); s.value = ${lit(v)}; s.dispatchEvent(new Event("change")); })()`);
+  await page.evaluate(`window.__impRow = [...document.querySelectorAll(".imp-row")].find((r) => /Big\\.txt/.test(r.textContent))`);
   await choose(".imp-filter-mode", "reforged");
   if ((await names()).join() !== "Small.txt") fail(`the HD filter shows ${(await names()).join()}`);
   const count = () => page.evaluate(`document.querySelector(".imp-count")?.textContent ?? ""`);
   if (!/^2 of 5 imported · .* of /.test(await count())) fail(`the count line is "${await count()}"`);
   await choose(".imp-filter-mode", "");
+  // A row the filter hid was kept: widening the filter puts the same row back, it isn't built again.
+  if (!(await page.evaluate(`document.contains(window.__impRow) && [...document.querySelectorAll(".imp-row")].includes(window.__impRow)`))) fail("widening the filter built the hidden row again");
+  // A key in the search box redraws the rows only: the box stays the same element (it keeps the focus and the IME).
+  await page.evaluate(`window.__impSearch = document.querySelector(".imp-search")`);
+  await page.evaluate(`(() => { const s = document.querySelector(".imp-search"); s.value = "small"; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 400)); })()`);
+  if ((await rows()).length !== 1) fail(`the search "small" shows ${(await rows()).length} rows`);
+  if (!(await page.evaluate(`document.querySelector(".imp-search") === window.__impSearch`))) fail("a key in the search box replaced the box");
+  await page.evaluate(`(() => { const s = document.querySelector(".imp-search"); s.value = ""; s.dispatchEvent(new Event("input")); return new Promise((r) => setTimeout(r, 400)); })()`);
+  if ((await rows()).length !== 4) fail("clearing the search doesn't show all rows");
   await choose(".imp-filter-type", "Image");
   if ((await rows()).length !== 2 || !/^2 of 5 /.test(await count())) fail(`the Image filter shows ${(await rows()).length} rows, count "${await count()}"`);
   await choose(".imp-filter-type", "");

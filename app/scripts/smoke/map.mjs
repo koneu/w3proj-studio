@@ -1219,6 +1219,7 @@ async function typedFieldSave(page, found) {
     await until("its fields", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell").length > 20`), 15000);
     await hands.click("input.obj-field-search");
     await hands.type("uhpm");
+    await hands.page.evaluate(`new Promise((r) => setTimeout(r, 300))`); // the filter acts 150 ms after the last key
     await until("the field", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
     await typeAndSave("the Footman's hit points", `document.querySelector(".obj-table .obj-value-cell input:not(.color-tools-picker)")`, "555");
     const hp = () => readMapJson(root, "war3map.w3u.json").original.find((o) => o.base === "hfoo")?.mods.find((m) => m.field === "uhpm")?.value;

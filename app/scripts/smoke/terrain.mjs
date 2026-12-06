@@ -148,6 +148,7 @@ async function terrainWiring(page, found) {
   await until("the object's fields", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell").length > 20`), 30000);
   await hands.click("input.obj-field-search");
   await hands.type("unam");
+  await hands.page.evaluate(`new Promise((r) => setTimeout(r, 300))`); // the filter acts 150 ms after the last key
   await until("the name field", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
   const strings = join(root, "map", "war3map.wts");
   const wts = gateWrites(page, "map/war3map.wts"), objects = "map/war3map.w3u.json";

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { importRows, type ImportEntry } from "../../lib/imports";
-import { nextSort, passes, sortRows, totals, typeOptions, type RowFacts } from "./view";
+import { capList, nextSort, passes, sortRows, totals, typeOptions, type RowFacts } from "./view";
 
 const e = (path: string): ImportEntry => ({ path, flags: 0 });
 const entries = [e("b\\Zed.mdx"), e("_HD.w3mod\\b\\Zed.mdx"), e("a\\Pic.blp"), e("_HD.w3mod\\only\\Hd.blp"), e("c\\Snd.wav")];
@@ -43,4 +43,10 @@ test("totals count entries and bytes", () => {
   const f = facts();
   assert.deepEqual(totals(f), { entries: 5, size: 1847 });
   assert.deepEqual(totals(f.filter((x) => passes(x, { mode: "reforged" }))), { entries: 3, size: 807 });
+});
+
+test("capList: the first max of a long list, and how many are left out", () => {
+  assert.deepEqual(capList([1, 2, 3], 5), { shown: [1, 2, 3], more: 0 });
+  assert.deepEqual(capList([1, 2, 3], 3), { shown: [1, 2, 3], more: 0 });
+  assert.deepEqual(capList([1, 2, 3, 4], 3), { shown: [1, 2, 3], more: 1 });
 });

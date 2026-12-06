@@ -79,6 +79,22 @@ export function groupActions(n: Node, isOpen: boolean, filtering = false): ({ la
   return [...(n.children?.length && !filtering ? [{ label: isOpen ? "Collapse" : "Expand", toggle: true as const }] : []), ...(n.opens ? [{ label: n.opens.label, opens: n.opens }] : [])];
 }
 
+/** The entries a filter keeps: those that pass themselves (the query, lowercased, is in "label detail"; with
+ *  `unusedOnly` also unused) and the groups holding one that passes. One walk per query: the subtree of an entry is
+ *  looked at once, not once per ancestor. */
+export function matchSet(tree: readonly Node[], query: string, unusedOnly: boolean): Set<Node> {
+  const q = query.trim().toLowerCase();
+  const out = new Set<Node>();
+  const visit = (n: Node): boolean => {
+    let any = (!unusedOnly || n.unused === true) && `${n.label} ${n.detail ?? ""}`.toLowerCase().includes(q);
+    for (const c of n.children ?? []) if (visit(c)) any = true;
+    if (any) out.add(n);
+    return any;
+  };
+  for (const n of tree) visit(n);
+  return out;
+}
+
 export interface Node {
   label: string;
   detail?: string;
