@@ -377,8 +377,11 @@ export class ParticleRenderer {
     const gl = this.gl;
     // Quads grouped by texture, blend mode and soft-particle distance.
     const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[] | Float32Array; fogged: boolean; linear?: boolean; softness?: number }>();
-    // Ready-made quads (PopcornFX effects): those of one picture and blend mode go in one draw.
+    // Ready-made quads (PopcornFX effects): those of one picture and blend mode go in one draw. A group of one batch draws
+    // the batch's own array; a second batch's quads go into a copy of it, so a batch is left as it was given (a far view
+    // shows a PopcornFX effect's last quads again).
     const ids = this.textureIds;
+    const copied = new Set<string>();
     for (const it of sprites) {
       for (const b of it.batches) {
         const tex = it.textures.get(b.texture) ?? this.softTexture();
@@ -387,9 +390,12 @@ export class ParticleRenderer {
         const softness = b.softness ?? 0;
         const key = `sprite|${b.filter}|${id}|${!!it.linear}|${softness}`;
         const g = groups.get(key);
-        // The first batch's own array takes the others' quads: batches are made for one draw.
         if (!g) groups.set(key, { tex, filter: b.filter, prio: 0, quads: b.quads, fogged: true, linear: !!it.linear, softness });
-        else { const q = g.quads as number[]; for (let i = 0; i < b.quads.length; i++) q.push(b.quads[i]); }
+        else {
+          if (!copied.has(key)) { g.quads = (g.quads as number[]).slice(); copied.add(key); }
+          const q = g.quads as number[];
+          for (let i = 0; i < b.quads.length; i++) q.push(b.quads[i]);
+        }
       }
     }
     for (const it of items) {
