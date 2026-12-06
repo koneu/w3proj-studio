@@ -171,6 +171,26 @@ pub fn missing(project: &Path) -> Result<Vec<&'static str>> {
         .collect())
 }
 
+/// Writes a blank minimap (`BLANK_MINIMAP`, and `BLANK_MINIMAP_ICONS` as war3map.mmp) into a split project's store
+/// where `missing` lists them, for a pack that can't make the real ones (no game to read the terrain textures from): the
+/// game crashes when a map without war3mapMap.blp is selected (play checklist 02, 2026-12-05), so a pack never leaves
+/// it out. The record isn't touched, so the minimap still counts as not following the terrain and Studio or
+/// `w3proj rebuild` makes the real one. The names written.
+pub fn fill_blank_minimap(project: &Path) -> Result<Vec<&'static str>> {
+    let mut written = Vec::new();
+    for name in missing(project)? {
+        let bytes: &[u8] = match name {
+            "war3mapMap.blp" => BLANK_MINIMAP,
+            "war3map.mmp" => &BLANK_MINIMAP_ICONS,
+            _ => continue,
+        };
+        fs::create_dir_all(store_dir(project))?;
+        crate::atomic::write(&store_dir(project).join(name), bytes)?;
+        written.push(name);
+    }
+    Ok(written)
+}
+
 /// Adds the `IGNORED` lines the project's `.gitignore` lacks (makes the file when there is none). A file that is there
 /// but can't be read is an error, never written over. Whether it was changed.
 pub fn ensure_ignored(project: &Path) -> Result<bool> {

@@ -1015,6 +1015,10 @@ async function doodadSnapOnLoad(page, found) {
     writeFileSync(unitsFile, JSON.stringify(units, null, 2));
     writeFileSync(join(root, "map", "war3map.w3b.json"), JSON.stringify({ format: "w3proj.objects/1", version: 3, original: [
       { base: "LTex", end: "LTex", mods: [{ field: "bmis", type: "unreal", value: 1.5 }, { field: "bmas", type: "unreal", value: 1.1 }] }], custom: [] }, null, 2));
+    // The mini map has no shadows and no minimap image, and a split project without them is never packed (the game
+    // crashes on such a map): stand-ins, which the packs here don't look at.
+    writeFileSync(join(root, "map", "war3map.shd"), "shadows");
+    writeFileSync(join(root, "map", "war3mapMap.blp"), "minimap");
     // Split as the open would convert it (`w3proj terrain split`, the same code): what is held against the files
     // afterwards is the split layout's text, not this hand-written JSON's.
     const split = spawnSync(cli, ["terrain", "split", root], { encoding: "utf8" });

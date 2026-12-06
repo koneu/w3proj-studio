@@ -632,9 +632,10 @@ w3proj pack MyMap/ [-o out.w3x]     # release build (default: MyMap/build/MyMap.
                                     # pack refuses derived files that are stale or missing (open and save it in
                                     # Studio, or `w3proj rebuild`); without the game it first makes pathing and
                                     # shadows from .w3proj/derived-inputs.json, which Studio and `w3proj rebuild`
-                                    # record (the minimap as build/derived/ has it, or left out);
-                                    # --allow-terrain-only-derived packs them as
-                                    # they are / leaves missing ones out (not for a release); it also checks the
+                                    # record (the minimap as build/derived/ has it, or blank: a map without
+                                    # it crashes the game, so missing ones are never left out);
+                                    # --allow-terrain-only-derived packs stale ones as
+                                    # they are (not for a release); it also checks the
                                     # seams (`w3proj terrain seams`) and refuses on errors unless
                                     # --allow-seam-issues. A generated map script (map/triggers/triggers.json
                                     # "script": "generated") comes from build/derived/ and is refused when stale

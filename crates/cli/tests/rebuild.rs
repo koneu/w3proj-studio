@@ -892,7 +892,10 @@ fn a_split_project_packs_pathing_and_shadows_without_the_game_from_its_record() 
     let said = text(&packed);
     assert!(packed.status.success(), "{said}");
     assert!(said.contains("made       war3map.wpm (pathing) before packing from .w3proj/derived-inputs.json"), "{said}");
-    assert!(said.contains("war3mapMap.blp, war3map.mmp left out of the map"), "{said}");
+    // The minimap isn't left out (the game crashes when a map without it is selected): it goes in blank.
+    assert!(said.contains("war3mapMap.blp, war3map.mmp written blank into build/derived/"), "{said}");
+    assert_eq!(packed_file(&out, "war3mapMap.blp"), w3proj::derived::BLANK_MINIMAP, "the packed minimap is the blank one");
+    assert_eq!(packed_file(&out, "war3map.mmp"), w3proj::derived::BLANK_MINIMAP_ICONS, "no minimap icons");
     assert_eq!(packed_file(&out, "war3map.wpm"), wpm, "the packed pathing is the app's");
     assert_eq!(packed_file(&out, "war3map.shd"), shd, "the packed shadows are the app's");
 
