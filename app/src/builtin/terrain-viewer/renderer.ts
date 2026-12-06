@@ -98,9 +98,28 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.e
 /** A copy of the picture so far in a texture (TerrainRenderer.copyPicture). */
 interface PictureCopy { tex: WebGLTexture; width: number; height: number }
 
+/** Matches every view (a chunk whose sphere isn't known). */
+const NO_SPHERE: readonly number[] = [0, 0, 0, 1e9];
+
+/** The sphere round a chunk's vertices (x, y, z first in each `stride` floats): the middle of their box, half its
+ *  diagonal as radius; null without vertices. */
+function meshSphere(data: Float32Array, stride: number): [number, number, number, number] | null {
+  if (data.length < stride) return null;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i + 2 < data.length; i += stride) {
+    const x = data[i], y = data[i + 1], z = data[i + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  return [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2];
+}
+
 interface Mesh {
   vao: WebGLVertexArrayObject;
   count: number;
+  /** A water chunk's bounding sphere [x, y, z, r], for the frustum test (see meshSphere). */
+  sphere?: [number, number, number, number];
   /** A closed line drawn one pixel wide without smoothing (`Ring.crisp`): its corners (x, y, z, ...) and colour. */
   crisp?: { points: number[]; rgb: Vec3; wide?: boolean };
   /** Triangles of a disc (`Ring.filled`) instead of a closed line. */
@@ -164,7 +183,9 @@ export class TerrainRenderer {
   /** The quads' triangles (0 1 2, 0 2 3 per four vertices), as many as a chunk can hold, shared by every ground chunk. */
   private quadIndex!: WebGLBuffer;
   /** The ground's draws in order: by texture (rising), then by chunk; index offsets in bytes. */
-  private ranges: { texture: number; vao: WebGLVertexArrayObject; offset: number; count: number }[] = [];
+  private ranges: { texture: number; vao: WebGLVertexArrayObject; offset: number; count: number; sphere: readonly number[] }[] = [];
+  /** Each ground chunk's bounding sphere (made when its vertices are uploaded), for the frustum test. */
+  private groundSpheres: ([number, number, number, number] | null)[] = [];
   private textures: ({ tex: WebGLTexture; extended: boolean } | null)[];
   private placeholder!: WebGLTexture;
   /** The water's triangles, all chunks together, and the chunks to draw. */
@@ -548,7 +569,7 @@ export class TerrainRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([110, 110, 100, 255]));
     // A new context has none of the old vertex arrays: every chunk is made and uploaded again.
     this.quadIndex = this.makeQuadIndex();
-    this.groundVaos = [];
+    this.groundVaos = []; this.groundSpheres = [];
     this.waterVaos = [];
     this.uploadMeshes(this.meshes.build(this.meshInputs()));
     this.heightMap = this.buildHeightMap();
@@ -730,6 +751,7 @@ export class TerrainRenderer {
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, this.vaoBuffers.get(vao)![0]);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      this.groundSpheres[k] = meshSphere(data, GROUND_FLOATS);
     }
     for (const k of changes.water) {
       const data = this.meshes.water[k];
@@ -752,12 +774,13 @@ export class TerrainRenderer {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.vaoBuffers.get(mesh.vao)![0]);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       mesh.count = data.length / WATER_FLOATS;
+      mesh.sphere = meshSphere(data, WATER_FLOATS) ?? undefined;
     }
     if (changes.ground.length) {
       const draws: TerrainRenderer["ranges"] = [];
       this.meshes.ground.forEach((chunk, k) => {
         const vao = this.groundVaos[k];
-        if (vao) for (const r of chunk.ranges) draws.push({ texture: r.texture, vao, offset: r.first * 6 * 2, count: r.quads * 6 });
+        if (vao) for (const r of chunk.ranges) draws.push({ texture: r.texture, vao, offset: r.first * 6 * 2, count: r.quads * 6, sphere: this.groundSpheres[k] ?? NO_SPHERE });
       });
       // Stable: within a texture the chunks stay in their order.
       this.ranges = draws.sort((a, b) => a.texture - b.texture);
@@ -2049,6 +2072,7 @@ export class TerrainRenderer {
     const extended = groundU("uExtended");
     let bound = -1;
     for (const r of textured ? this.ranges : []) {
+      if (!sphereInView(planes, r.sphere)) continue;
       if (r.texture !== bound) {
         bound = r.texture;
         const t = this.textures[r.texture];
@@ -2345,6 +2369,7 @@ export class TerrainRenderer {
       gl.depthMask(false);
       gl.disable(gl.CULL_FACE);
       for (const m of this.water.chunks) {
+        if (m.sphere && !sphereInView(planes, m.sphere)) continue;
         gl.bindVertexArray(m.vao);
         gl.drawArrays(gl.TRIANGLES, 0, m.count);
       }
@@ -2553,7 +2578,9 @@ export class TerrainRenderer {
       const prog = (this.groundDepthProg ??= compile(gl, GROUND_DEPTH_VS, GROUND_DEPTH_FS));
       gl.useProgram(prog);
       gl.uniformMatrix4fv(this.uniforms(prog)("uViewProj"), false, viewProj);
+      const planes = frustumPlanes(viewProj);
       for (const r of this.ranges) {
+        if (!sphereInView(planes, r.sphere)) continue;
         gl.bindVertexArray(r.vao);
         gl.drawElements(gl.TRIANGLES, r.count, gl.UNSIGNED_SHORT, r.offset);
       }
