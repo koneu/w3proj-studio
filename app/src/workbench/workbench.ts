@@ -273,6 +273,12 @@ export class Workbench {
   outsideCheck: (() => Promise<void>) | null = null;
 
   async start() {
+    // A promise nobody awaited that failed: into the Output panel (the console still gets it too).
+    const errors = this.output.channel("Errors");
+    window.addEventListener("unhandledrejection", (e) => {
+      const r = e.reason;
+      errors.append(`Unhandled rejection: ${r instanceof Error ? r.stack ?? r.message : String(r)}`);
+    });
     const paths = await invoke<{ settings: string; user_extensions: string }>("app_paths");
     await this.settings.load(paths.settings);
     // keybindings.json lives next to settings.json.
