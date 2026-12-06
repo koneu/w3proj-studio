@@ -1,5 +1,5 @@
-import type { Disposable } from "../extensions/api";
 import { keyOf } from "../lib/keys";
+import { disposable, Emitter } from "./emitter";
 import { nextEnabled } from "./menus";
 
 type Child = Node | string | null | undefined | false;
@@ -39,23 +39,7 @@ export function focusAfterClick(el: { focus(options?: FocusOptions): void; reado
   setTimeout(focus);
 }
 
-export function disposable(fn: () => void): Disposable {
-  let done = false;
-  return { dispose: () => { if (!done) { done = true; fn(); } } };
-}
-
-export class Emitter<T> {
-  private listeners = new Set<(v: T) => void>();
-  on(fn: (v: T) => void): Disposable {
-    this.listeners.add(fn);
-    return disposable(() => this.listeners.delete(fn));
-  }
-  fire(v: T) {
-    for (const l of [...this.listeners]) {
-      try { l(v); } catch (e) { console.error(e); }
-    }
-  }
-}
+export { disposable, Emitter };
 
 /** Minimal glob: "*" within a segment, "**" across segments; a pattern
  *  without "/" matches the file name only. */
