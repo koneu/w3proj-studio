@@ -126,13 +126,16 @@ impl ArchiveBuilder {
 
         let sector = crate::sector_size(self.options.sector_size_shift);
         let mut blocks: Vec<[u32; 4]> = Vec::with_capacity(self.files.len());
-        for (name, data) in &self.files {
+        // Each file's bytes are freed once its block is in `out`: the archive isn't held beside all of its files.
+        for (name, data) in &mut self.files {
             let pos = offset(out.len() - base)?;
+            let data = std::mem::take(data);
+            let size = data.len();
             let (bytes, fl) = encode_file(data, sector, self.options.compress && !is_nested_map(name))?;
             out.extend_from_slice(&bytes);
             // The archive's end bounds the block's stored size; its file size is checked on its own.
             offset(out.len() - base)?;
-            blocks.push([pos, bytes.len() as u32, offset(data.len())?, fl]);
+            blocks.push([pos, bytes.len() as u32, offset(size)?, fl]);
         }
 
         let size = hash_table_size_for(self.files.len(), self.options.min_hash_table_size);
@@ -186,12 +189,12 @@ fn is_nested_map(name: &str) -> bool {
 }
 
 /// Encodes one file as a sectored block. Returns (bytes, flags).
-fn encode_file(data: &[u8], sector: usize, compress: bool) -> Result<(Vec<u8>, u32)> {
+fn encode_file(data: Vec<u8>, sector: usize, compress: bool) -> Result<(Vec<u8>, u32)> {
     if data.is_empty() {
         return Ok((Vec::new(), flags::EXISTS));
     }
     if !compress {
-        return Ok((data.to_vec(), flags::EXISTS));
+        return Ok((data, flags::EXISTS));
     }
     let n = data.len().div_ceil(sector);
     let table_len = (n + 1) * 4;
