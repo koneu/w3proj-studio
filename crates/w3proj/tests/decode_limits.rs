@@ -77,7 +77,7 @@ fn many_names_on_one_block_decode_it_once_and_copies_are_charged() {
     let bytes = craft(&blocks, &names);
 
     // Two listed names and one unlisted, the default budget: the name scan reads the block once (not once per name and
-    // again for the unnamed slot), the final pass once, and copies it twice.
+    // again for the unnamed slot), the final pass takes the scan's bytes (no second decode) and copies them twice.
     let hidden = ("hidden.bin".to_string(), 0);
     let three = [names[0].clone(), names[1].clone(), hidden, names[N].clone(), names[N + 1].clone()];
     let three = Archive::from_bytes(craft(&blocks, &three)).unwrap();
@@ -87,7 +87,7 @@ fn many_names_on_one_block_decode_it_once_and_copies_are_charged() {
     assert_eq!(ex.files.values().chain(ex.unnamed.values()).filter(|b| b.len() == 8 * MIB).count(), 3);
     let used = before - three.decode_budget_left();
     let small = (list.len() + "still here".len()) as u64;
-    assert!(used >= (32 * MIB) as u64 && used <= (32 * MIB) as u64 + 8 * small, "decoded {used} bytes for three names on an 8 MiB block");
+    assert!(used >= (24 * MIB) as u64 && used <= (24 * MIB) as u64 + 8 * small, "decoded {used} bytes for three names on an 8 MiB block");
 
     // Forty names, a budget of 40 MiB: the copies stop at the budget, each refused one is that file's error.
     let a = Archive::from_bytes(bytes).unwrap().with_decode_budget((40 * MIB) as u64);
@@ -112,4 +112,29 @@ fn a_block_claiming_4_gib_is_that_files_error() {
     assert_eq!(ex.report.errors.len(), 1, "{:?}", ex.report.errors);
     assert!(ex.report.errors[0].0.contains("bomb.bin") && ex.report.errors[0].1.contains("1 GiB"), "{:?}", ex.report.errors);
     assert_eq!(ex.files.get("readme.txt").map(|b| &b[..]), Some(&b"still here"[..]));
+}
+
+#[test]
+fn names_asked_for_later_reuse_what_the_first_scan_decoded() {
+    let blocks = [
+        Block { data: zeros_zlib(8 * MIB), file_size: (8 * MIB) as u32, flags: flags::COMPRESS | flags::SINGLE_UNIT },
+        stored("readme.txt\r\n"),
+        stored("still here"),
+    ];
+    let names = [("war3mapImported\\hidden.bin".to_string(), 0), ("(listfile)".into(), 1), ("readme.txt".into(), 2)];
+    let a = Archive::from_bytes(craft(&blocks, &names)).unwrap();
+    let before = a.decode_budget_left();
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = asked.clone();
+    let more: w3proj::project::NameSource = std::sync::Arc::new(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        vec!["war3mapImported\\hidden.bin".to_string()]
+    });
+    let ex = w3proj::project::extract_more(&a, &Registry::default(), Some(&more));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(ex.report.errors.is_empty() && ex.report.unnamed.is_empty(), "{:?} {:?}", ex.report.errors, ex.report.unnamed);
+    assert_eq!(ex.files.get("war3mapImported/hidden.bin").map(Vec::len), Some(8 * MIB), "{:?}", ex.files.keys().collect::<Vec<_>>());
+    // The unnamed block is decoded once by the first scan; the second scan and the final pass take those bytes.
+    let used = before - a.decode_budget_left();
+    assert!(used >= (8 * MIB) as u64 && used < (9 * MIB) as u64, "decoded {used} bytes for one 8 MiB file");
 }

@@ -1399,6 +1399,24 @@ mod tests {
         FLAT_NAMES.iter().map(|n| (n.to_string(), fs::read(mini.join(n)).unwrap())).collect()
     }
 
+    /// A split that fails leaves the files as they were: a sync tries it on the map's files themselves, not on a copy
+    /// (`split_incoming`), and keeps them flat when it fails.
+    #[test]
+    fn a_split_that_fails_changes_no_file() {
+        let mut flat = mini_flat();
+        flat.insert("war3map.wpm".into(), vec![1, 2, 3]);
+        let mut ok = flat.clone();
+        split(&mut ok, &[]).unwrap();
+        assert_ne!(ok, flat, "control: a split that works changes the files");
+        for (name, bad) in [(Kind::Units.flat(), &b"{ not json"[..]), (FLAT_FILE, &b"not a terrain"[..])] {
+            let mut files = flat.clone();
+            files.insert(name.to_string(), bad.to_vec());
+            let before = files.clone();
+            assert!(split(&mut files, &[]).is_err(), "{name}");
+            assert_eq!(files, before, "{name}");
+        }
+    }
+
     /// A split project whose map had no file of a kind when it was split gains its first object of that kind: the
     /// write goes into every subterrain by position, with the id-range rules, never beside the layout; read back and
     /// packed, the object files are the flat project's bytes. A flat file of the kind that an older version left beside

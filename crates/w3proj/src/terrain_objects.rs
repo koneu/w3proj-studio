@@ -637,7 +637,20 @@ pub(crate) fn assemble_with(
     near: &dyn Fn([f64; 4]) -> bool,
     get: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<Flats> {
-    assemble_inner(heads, subs, offset, take, &|_, a| near(a), get, false, None)
+    assemble_only(heads, subs, offset, take, near, get, None)
+}
+
+/// `assemble_with` of the kind `only` alone (None: every kind `heads` has); the others' files aren't read.
+pub(crate) fn assemble_only(
+    heads: &Heads,
+    subs: &[Subterrain],
+    offset: [f32; 2],
+    take: &dyn Fn(usize) -> Option<bool>,
+    near: &dyn Fn([f64; 4]) -> bool,
+    get: &dyn Fn(&str) -> Option<Vec<u8>>,
+    only: Option<Kind>,
+) -> Result<Flats> {
+    assemble_inner(heads, subs, offset, take, &|_, a| near(a), get, false, only)
 }
 
 /// The flat file of `kind` (which `heads` must have) made of the entries of the subterrains `read(i)` names that

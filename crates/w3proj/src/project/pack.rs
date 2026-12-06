@@ -39,54 +39,97 @@ pub fn encode_files_noting(
     codecs: &Registry,
     warnings: &mut Vec<String>,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
-    use crate::trigger_layout as tl;
-    let mut out: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    // The object folders (`map/objects/`) pack into the packed object files of the map or campaign
-    // (`crate::object_layout::assemble`).
-    let objects = crate::object_layout::is_layout(files, raw);
-    crate::object_layout::check_root(files, raw)?;
-    if objects {
-        let prefix = crate::object_layout::Prefix::of_files(files);
-        for (name, data) in crate::object_layout::assemble(files, raw, prefix, warnings)? {
-            seen.insert(name.to_ascii_uppercase(), format!("{}/", crate::object_layout::DIR));
-            out.insert(name, data);
-        }
-    }
-    let triggers = tl::is_layout(files, raw);
-    if triggers {
-        let (wtg, wct, notes) = tl::assemble(files, tl::language(files, codecs), codecs.trigger_data().as_deref()).map_err(|e| Error::Project(e.to_string()))?;
-        warnings.extend(notes);
-        for (name, data) in [(tl::WTG, wtg), (tl::WCT, wct)] {
-            seen.insert(name.to_ascii_uppercase(), format!("{}/", tl::DIR));
-            out.insert(name.to_string(), data);
-        }
-    }
+    let mut enc = Encoding::start(files, raw, codecs, warnings)?;
     for (path, bytes) in files {
-        if triggers && tl::is_layout_path(path) && !raw.iter().any(|r| r == path) {
-            continue;
+        enc.add(path, std::borrow::Cow::Borrowed(&bytes[..]))?;
+    }
+    Ok(enc.out)
+}
+
+/// `encode_files_noting` of files the caller is done with: each project file's bytes are freed as it is encoded, and
+/// a file without a codec goes into the archive as it is, not copied.
+pub fn encode_files_owned(
+    files: BTreeMap<String, Vec<u8>>,
+    raw: &[String],
+    codecs: &Registry,
+    warnings: &mut Vec<String>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut enc = Encoding::start(&files, raw, codecs, warnings)?;
+    for (path, bytes) in files {
+        enc.add(&path, std::borrow::Cow::Owned(bytes))?;
+    }
+    Ok(enc.out)
+}
+
+/// Project files into archive files, one by one (`encode_files_noting`).
+struct Encoding<'a> {
+    raw: &'a [String],
+    codecs: &'a Registry,
+    /// The files hold the trigger layout, the object layout: their files are packed already.
+    triggers: bool,
+    objects: bool,
+    out: BTreeMap<String, Vec<u8>>,
+    /// Archive name in upper case → the project path (or layout folder) it comes from.
+    seen: BTreeMap<String, String>,
+}
+
+impl<'a> Encoding<'a> {
+    /// The layouts' archive files, made from all of `files`.
+    fn start(files: &BTreeMap<String, Vec<u8>>, raw: &'a [String], codecs: &'a Registry, warnings: &mut Vec<String>) -> Result<Self> {
+        use crate::trigger_layout as tl;
+        let mut out: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        // The object folders (`map/objects/`) pack into the packed object files of the map or campaign
+        // (`crate::object_layout::assemble`).
+        let objects = crate::object_layout::is_layout(files, raw);
+        crate::object_layout::check_root(files, raw)?;
+        if objects {
+            let prefix = crate::object_layout::Prefix::of_files(files);
+            for (name, data) in crate::object_layout::assemble(files, raw, prefix, warnings)? {
+                seen.insert(name.to_ascii_uppercase(), format!("{}/", crate::object_layout::DIR));
+                out.insert(name, data);
+            }
         }
-        if objects && crate::object_layout::is_layout_file(path, raw) {
-            continue;
+        let triggers = tl::is_layout(files, raw);
+        if triggers {
+            let (wtg, wct, notes) = tl::assemble(files, tl::language(files, codecs), codecs.trigger_data().as_deref()).map_err(|e| Error::Project(e.to_string()))?;
+            warnings.extend(notes);
+            for (name, data) in [(tl::WTG, wtg), (tl::WCT, wct)] {
+                seen.insert(name.to_ascii_uppercase(), format!("{}/", tl::DIR));
+                out.insert(name.to_string(), data);
+            }
         }
-        let (name, data) = match codecs.for_project_path(path) {
+        Ok(Encoding { raw, codecs, triggers, objects, out, seen })
+    }
+
+    /// One project file (in `files`' order, after `start`).
+    fn add(&mut self, path: &str, bytes: std::borrow::Cow<'_, [u8]>) -> Result<()> {
+        use crate::trigger_layout as tl;
+        let raw = self.raw;
+        if self.triggers && tl::is_layout_path(path) && !raw.iter().any(|r| r == path) {
+            return Ok(());
+        }
+        if self.objects && crate::object_layout::is_layout_file(path, raw) {
+            return Ok(());
+        }
+        let (name, data) = match self.codecs.for_project_path(path) {
             Some((stem, codec)) if !raw.iter().any(|r| r == path) => {
                 let name = paths::to_archive_name(&stem);
                 let data = codec
-                    .encode(&name, bytes)
+                    .encode(&name, &bytes)
                     .map_err(|e| Error::Project(format!("{path}: {e}")))?;
                 (name, data)
             }
-            _ => (paths::to_archive_name(path), bytes.clone()),
+            _ => (paths::to_archive_name(path), bytes.into_owned()),
         };
-        if let Some(prev) = seen.insert(name.to_ascii_uppercase(), path.clone()) {
+        if let Some(prev) = self.seen.insert(name.to_ascii_uppercase(), path.to_string()) {
             return Err(Error::Project(format!(
                 "{prev} and {path} both map to archive file {name}"
             )));
         }
-        out.insert(name, data);
+        self.out.insert(name, data);
+        Ok(())
     }
-    Ok(out)
 }
 
 /// The archive gets a (listfile) of its files and nothing else of the MPQ's bookkeeping, so a packed
@@ -470,7 +513,7 @@ pub(super) fn pack_bytes_refs(
         };
         outcome.chapters = chapters_of;
     }
-    let mut encoded = encode_files_noting(&files, &manifest.pack.raw, codecs, warnings)?;
+    let mut encoded = encode_files_owned(files, &manifest.pack.raw, codecs, warnings)?;
     warnings.extend(missing_map_files(&encoded));
     warnings.extend(imports_under_other_extension(&encoded));
     if how.list_locale_tables {

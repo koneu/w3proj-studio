@@ -22,94 +22,43 @@ pub fn extract(archive: &Archive, codecs: &Registry) -> Extracted {
 
 /// `extra`: more candidate names (e.g. the game's own file paths, which maps override).
 pub fn extract_with(archive: &Archive, codecs: &Registry, extra: &[String]) -> Extracted {
-    extract_archive(archive, codecs, extra, false)
+    extract_archive(archive, codecs, extra, None, false)
 }
 
-/// `chapter`: the archive is a campaign's chapter map, whose own map files stay files (`finish`).
-pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[String], chapter: bool) -> Extracted {
+/// As `extract`, and when files are left unnamed, as `extract_with` the names `more_names` gives, without decoding the
+/// map's files again: the second name scan reads what the first decoded.
+pub fn extract_more(archive: &Archive, codecs: &Registry, more_names: Option<&NameSource>) -> Extracted {
+    extract_archive(archive, codecs, &[], more_names.map(|f| &**f as &dyn Fn() -> Vec<String>), false)
+}
+
+/// `chapter`: the archive is a campaign's chapter map, whose own map files stay files (`finish`). `more`: asked for
+/// more candidate names (added to `extra`) when the scan leaves files unnamed; the scan then runs again with them.
+pub(super) fn extract_archive(
+    archive: &Archive,
+    codecs: &Registry,
+    extra: &[String],
+    more: Option<&dyn Fn() -> Vec<String>>,
+    chapter: bool,
+) -> Extracted {
     let mut report = UnpackReport::default();
-
-    // Collect candidate names, then keep those that exist.
-    let mut candidates: BTreeSet<String> = names::KNOWN
-        .iter()
-        .chain(names::META_FILES)
-        .map(|s| s.to_string())
-        .chain(extra.iter().cloned())
-        .collect();
-    if let Ok(list) = archive.read("(listfile)") {
-        candidates.extend(names::parse_listfile(&list));
-    }
-    for imp in ["war3map.imp", "war3campaign.imp"] {
-        if let Ok(imp) = archive.read(imp) {
-            candidates.extend(names::parse_imp(&imp));
-        }
-    }
-
-    // slot → name; repeat scanning newly found files until nothing new turns up.
-    let mut named: BTreeMap<usize, String> = BTreeMap::new();
-    let mut scanned: BTreeSet<usize> = BTreeSet::new();
-    let mut tried: BTreeSet<String> = BTreeSet::new();
     let slots = archive.slots();
-    let by_slot: BTreeMap<usize, mpq::Slot> = slots.iter().map(|s| (s.slot, *s)).collect();
-    let total = slots.len();
-    // Blocks already scanned: several names can point at one block (a crafted map's at a bomb), read once.
-    let mut scanned_blocks: BTreeSet<BlockKey> = BTreeSet::new();
-    // A second pass also reads the files still unnamed (their content doesn't need the name
-    // unless encrypted): models list their textures, scripts their imports.
-    for pass in 0..2 {
-        if pass == 1 {
-            if named.len() == total {
-                break;
-            }
-            for slot in &slots {
-                if !named.contains_key(&slot.slot) && scanned_blocks.insert(block_key(slot, None)) {
-                    if let Ok(bytes) = archive.read_block(&slot.block, None) {
-                        names::scan_candidates(&bytes, &mut candidates);
-                    }
-                }
-            }
+    // What the name scans decode, kept for the final pass: each block decodes (and is charged to the budget) once.
+    let mut decoded = Decoded::new();
+    let mut named = scan_names(archive, &slots, extra, &mut decoded);
+    let more_extra: Vec<String>;
+    let extra = match more {
+        Some(more) if slots.iter().any(|s| !named.contains_key(&s.slot)) => {
+            more_extra = extra.iter().cloned().chain(more()).collect();
+            named = scan_names(archive, &slots, &more_extra, &mut decoded);
+            &more_extra[..]
         }
-        for _round in 0..4 {
-            for c in std::mem::take(&mut candidates) {
-                if !tried.insert(c.to_ascii_uppercase()) {
-                    continue;
-                }
-                if let Some(slot) = archive.find(&c) {
-                    named.entry(slot.slot).or_insert(c);
-                }
-            }
-            if named.len() == total {
-                break;
-            }
-            let pending: Vec<(usize, String)> = named
-                .iter()
-                .filter(|(s, _)| !scanned.contains(*s))
-                .map(|(s, n)| (*s, n.clone()))
-                .collect();
-            if pending.is_empty() {
-                break;
-            }
-            for (slot, name) in pending {
-                scanned.insert(slot);
-                let Some(slot) = by_slot.get(&slot) else { continue };
-                if !scanned_blocks.insert(block_key(slot, Some(&name))) {
-                    continue;
-                }
-                if let Ok(bytes) = archive.read_block(&slot.block, Some(&name)) {
-                    if is_map_name(&name) {
-                        scan_nested_map(bytes, &mut candidates);
-                    } else {
-                        names::scan_candidates(&bytes, &mut candidates);
-                    }
-                }
-            }
-        }
-    }
+        _ => extra,
+    };
 
     let taken = raw_paths(named.values().filter(|n| !names::is_meta(n)));
     let mut files = BTreeMap::new();
     let mut unnamed = BTreeMap::new();
-    let mut blocks = SharedBlocks::new(archive, &slots);
+    let mut blocks = SharedBlocks::new(archive, &slots, decoded);
     for slot in slots.iter().copied() {
         let Some(name) = named.get(&slot.slot) else {
             let file = format!(
@@ -155,6 +104,101 @@ pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[Str
     finish(files, unnamed, report, prefix, settings, codecs, extra, chapter)
 }
 
+/// Blocks as a read decoded them (or why it couldn't), by `block_key`.
+type Decoded = BTreeMap<BlockKey, std::result::Result<Vec<u8>, String>>;
+
+/// A block's bytes as `decoded` holds them, decoded (and charged to the archive's budget) on first use.
+fn read_cached<'d>(archive: &Archive, decoded: &'d mut Decoded, slot: &mpq::Slot, name: Option<&str>) -> &'d std::result::Result<Vec<u8>, String> {
+    decoded
+        .entry(block_key(slot, name))
+        .or_insert_with(|| archive.read_block(&slot.block, name).map_err(|e| e.to_string()))
+}
+
+/// The map's files by name (slot → name): the candidates (known names, `extra`, the map's lists) that exist, and the
+/// names found in the files so named, repeated until nothing new turns up. Files are read through `decoded`.
+fn scan_names(archive: &Archive, slots: &[mpq::Slot], extra: &[String], decoded: &mut Decoded) -> BTreeMap<usize, String> {
+    // Collect candidate names, then keep those that exist.
+    let mut candidates: BTreeSet<String> = names::KNOWN
+        .iter()
+        .chain(names::META_FILES)
+        .map(|s| s.to_string())
+        .chain(extra.iter().cloned())
+        .collect();
+    let read_named = |name: &str, decoded: &mut Decoded| -> Option<Vec<u8>> {
+        let slot = archive.find(name)?;
+        read_cached(archive, decoded, &slot, Some(name)).as_ref().ok().cloned()
+    };
+    if let Some(list) = read_named("(listfile)", decoded) {
+        candidates.extend(names::parse_listfile(&list));
+    }
+    for imp in ["war3map.imp", "war3campaign.imp"] {
+        if let Some(imp) = read_named(imp, decoded) {
+            candidates.extend(names::parse_imp(&imp));
+        }
+    }
+
+    // slot → name; repeat scanning newly found files until nothing new turns up.
+    let mut named: BTreeMap<usize, String> = BTreeMap::new();
+    let mut scanned: BTreeSet<usize> = BTreeSet::new();
+    let mut tried: BTreeSet<String> = BTreeSet::new();
+    let by_slot: BTreeMap<usize, mpq::Slot> = slots.iter().map(|s| (s.slot, *s)).collect();
+    let total = slots.len();
+    // Blocks already scanned: several names can point at one block (a crafted map's at a bomb), read once.
+    let mut scanned_blocks: BTreeSet<BlockKey> = BTreeSet::new();
+    // A second pass also reads the files still unnamed (their content doesn't need the name
+    // unless encrypted): models list their textures, scripts their imports.
+    for pass in 0..2 {
+        if pass == 1 {
+            if named.len() == total {
+                break;
+            }
+            for slot in slots {
+                if !named.contains_key(&slot.slot) && scanned_blocks.insert(block_key(slot, None)) {
+                    if let Ok(bytes) = read_cached(archive, decoded, slot, None) {
+                        names::scan_candidates(bytes, &mut candidates);
+                    }
+                }
+            }
+        }
+        for _round in 0..4 {
+            for c in std::mem::take(&mut candidates) {
+                if !tried.insert(c.to_ascii_uppercase()) {
+                    continue;
+                }
+                if let Some(slot) = archive.find(&c) {
+                    named.entry(slot.slot).or_insert(c);
+                }
+            }
+            if named.len() == total {
+                break;
+            }
+            let pending: Vec<(usize, String)> = named
+                .iter()
+                .filter(|(s, _)| !scanned.contains(*s))
+                .map(|(s, n)| (*s, n.clone()))
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+            for (slot, name) in pending {
+                scanned.insert(slot);
+                let Some(slot) = by_slot.get(&slot) else { continue };
+                if !scanned_blocks.insert(block_key(slot, Some(&name))) {
+                    continue;
+                }
+                if let Ok(bytes) = read_cached(archive, decoded, slot, Some(&name)) {
+                    if is_map_name(&name) {
+                        scan_nested_map(bytes.clone(), &mut candidates);
+                    } else {
+                        names::scan_candidates(bytes, &mut candidates);
+                    }
+                }
+            }
+        }
+    }
+    named
+}
+
 /// A block as one read decodes it: its index, and for an encrypted block the name it's decrypted with.
 type BlockKey = (u32, Option<String>);
 
@@ -165,33 +209,43 @@ fn block_key(slot: &mpq::Slot, name: Option<&str>) -> BlockKey {
 
 /// Reads the archive's blocks for the final pass, each block once: when several slots point at one block (a locale's
 /// twin, or a crafted map's many names at one bomb), later slots get copies, and each copy is charged to the archive's
-/// decode budget as a read would be.
+/// decode budget as a read would be. A block the name scan decoded (`scanned`) isn't read again: its first use takes
+/// the scan's bytes, which were charged when they were read.
 struct SharedBlocks<'a> {
     archive: &'a Archive,
     /// Slots still to read per block that more than one slot points at.
     users: BTreeMap<u32, usize>,
-    decoded: BTreeMap<BlockKey, std::result::Result<Vec<u8>, String>>,
+    decoded: Decoded,
+    scanned: Decoded,
 }
 
 impl<'a> SharedBlocks<'a> {
-    fn new(archive: &'a Archive, slots: &[mpq::Slot]) -> Self {
+    fn new(archive: &'a Archive, slots: &[mpq::Slot], scanned: Decoded) -> Self {
         let mut users: BTreeMap<u32, usize> = BTreeMap::new();
         for s in slots {
             *users.entry(s.hash.block_index).or_default() += 1;
         }
         users.retain(|_, n| *n > 1);
-        SharedBlocks { archive, users, decoded: BTreeMap::new() }
+        SharedBlocks { archive, users, decoded: BTreeMap::new(), scanned }
+    }
+
+    /// The block's first read: the scan's bytes if it decoded them, else a read of the archive.
+    fn first(&mut self, slot: &mpq::Slot, name: Option<&str>) -> std::result::Result<Vec<u8>, String> {
+        match self.scanned.remove(&block_key(slot, name)) {
+            Some(read) => read,
+            None => self.archive.read_block(&slot.block, name).map_err(|e| e.to_string()),
+        }
     }
 
     fn read(&mut self, slot: &mpq::Slot, name: Option<&str>) -> std::result::Result<Vec<u8>, String> {
         let Some(left) = self.users.get_mut(&slot.hash.block_index) else {
-            return self.archive.read_block(&slot.block, name).map_err(|e| e.to_string());
+            return self.first(slot, name);
         };
         *left -= 1;
         let last = *left == 0;
         let key = block_key(slot, name);
         let Some(done) = self.decoded.get(&key) else {
-            let read = self.archive.read_block(&slot.block, name).map_err(|e| e.to_string());
+            let read = self.first(slot, name);
             if !last {
                 self.decoded.insert(key, read.clone());
             }
@@ -391,7 +445,7 @@ pub(super) fn finish(
         for entry in report.files.iter_mut().filter(|e| e.codec.is_none() && is_map_name(&e.archive_name)) {
             let Some(bytes) = files.get(&entry.project_path) else { continue };
             let Ok(inner) = Archive::from_bytes(bytes.clone()) else { continue };
-            let ex = extract_archive(&inner, codecs, extra, true);
+            let ex = extract_archive(&inner, codecs, extra, None, true);
             if !ex.report.is_complete() {
                 entry.note = Some("chapter map kept packed: not all of its files could be named".into());
                 continue;

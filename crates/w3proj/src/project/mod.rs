@@ -67,6 +67,33 @@ pub use verify::*;
 mod tests {
     use super::*;
 
+    /// A sync writes a file only when its bytes differ, and tells a file of another size without reading it: one
+    /// that isn't a regular file (a FIFO, whose read would wait for a writer forever) is replaced, not read.
+    #[test]
+    fn a_file_is_compared_by_its_size_before_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("w3proj-write-if-changed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        assert!(write_if_changed(&file, b"abc").unwrap(), "new");
+        assert!(!write_if_changed(&file, b"abc").unwrap(), "the same bytes");
+        assert!(write_if_changed(&file, b"abd").unwrap(), "the same size, other bytes");
+        assert!(write_if_changed(&file, b"abcd").unwrap(), "another size");
+        assert_eq!(fs::read(&file).unwrap(), b"abcd");
+        #[cfg(unix)]
+        {
+            let fifo = dir.join("fifo.txt");
+            assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let at = fifo.clone();
+            std::thread::spawn(move || tx.send(write_if_changed(&at, b"text").map_err(|e| e.to_string())));
+            let wrote = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the FIFO was read: the write waits for a writer");
+            assert_eq!(wrote, Ok(true));
+            assert_eq!(fs::read(&fifo).unwrap(), b"text");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
     /// The default `.gitattributes` keeps the record's models' file in LFS; the default before it is replaced on a sync
     /// (as the ones before), the current one and a file the user changed are not.
     #[test]

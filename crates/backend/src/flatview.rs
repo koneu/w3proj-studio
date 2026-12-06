@@ -39,20 +39,21 @@ impl Flat {
     /// A hash of the files it is made from, names and bytes: tells a change the size and time leave alike. An error
     /// when one of them is there but can't be read.
     pub fn hash(&self) -> CmdResult<String> {
-        let mut all = Vec::new();
+        // Each source hashed as it is read (name, 0, length, bytes): the hash of them all concatenated, without that copy.
+        let mut all = crate::ContentHasher::new();
         for s in &self.sources {
             match std::fs::read(join_rel(&self.map_dir, s)) {
                 Ok(b) => {
-                    all.extend_from_slice(s.as_bytes());
-                    all.push(0);
-                    all.extend_from_slice(&(b.len() as u64).to_le_bytes());
-                    all.extend_from_slice(&b);
+                    all.update(s.as_bytes());
+                    all.update(&[0]);
+                    all.update(&(b.len() as u64).to_le_bytes());
+                    all.update(&b);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("map/{s}: {e}")),
             }
         }
-        Ok(crate::content_hash(&all))
+        Ok(all.finish())
     }
 }
 
@@ -1009,6 +1010,36 @@ mod tests {
         assert!(fs::read_to_string(flat.join("map/war3map.w3e.txt")).unwrap().contains("\ncorners 5 3\n"));
         layout::split_project(&split, &layout::grid_2x2(5, 3)).unwrap();
         (flat, split)
+    }
+
+    /// A flat file's hash is hashed source by source, and is the very value the sources concatenated give (name, 0,
+    /// length, bytes each, a missing one left out): hot-exit backups and checkpoints keep it, so it mustn't change.
+    #[test]
+    fn a_flat_files_hash_is_that_of_its_sources_concatenated() {
+        let (_, split) = split_mini("hash");
+        let map_dir = split.join("map");
+        for name in FLAT_NAMES {
+            let f = flat_of(&map_dir.join(name)).unwrap().unwrap();
+            assert!(f.sources.len() > 1, "{name}: control: made from several files");
+            let mut all = Vec::new();
+            for s in &f.sources {
+                if let Ok(b) = fs::read(join_rel(&map_dir, s)) {
+                    all.extend_from_slice(s.as_bytes());
+                    all.push(0);
+                    all.extend_from_slice(&(b.len() as u64).to_le_bytes());
+                    all.extend_from_slice(&b);
+                }
+            }
+            assert!(!all.is_empty(), "{name}");
+            assert_eq!(f.hash().unwrap(), crate::content_hash(&all), "{name}");
+        }
+        // The hasher itself: pieces hash as their concatenation; a known FNV-1a value.
+        let mut h = crate::ContentHasher::new();
+        h.update(b"hello ");
+        h.update(b"world");
+        assert_eq!(h.finish(), crate::content_hash(b"hello world"));
+        assert_eq!(crate::content_hash(b""), "cbf29ce484222325");
+        assert_eq!(crate::content_hash(b"a"), "af63dc4c8601ec8c");
     }
 
     /// A generated script's file that isn't in the store (map/triggers/triggers.json says generated, no script in map/

@@ -3,9 +3,10 @@
 use super::*;
 
 /// Replaces `path` with `bytes` in one step (`crate::atomic::write_lazily`: a file replaced is flushed
-/// to disk first, a new one isn't) unless it holds them already.
+/// to disk first, a new one isn't) unless it holds them already. A file of another size isn't read to tell.
 pub(crate) fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
-    if fs::read(path).ok().as_deref() == Some(bytes) {
+    let same_size = fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64);
+    if same_size && fs::read(path).ok().as_deref() == Some(bytes) {
         return Ok(false);
     }
     crate::atomic::write_lazily(path, bytes)?;
@@ -154,13 +155,20 @@ pub fn would_delete(project: &Path, ex: &Extracted, codecs: &Registry) -> Result
     // Raw files as the project on disk has them; a manifest that can't be read stops the sync anyway.
     let old_raw = Manifest::load(project).map(|m| m.pack.raw).unwrap_or_default();
     let on_disk = there(&project.join(MAP_DIR).join(crate::trigger_layout::ROOT_FILE))? && !old_raw.iter().any(|r| r == crate::trigger_layout::ROOT_FILE);
-    // The files as the sync writes them (a split terrain layout kept: `terrain_layout::prepare_sync`).
-    let mut files = ex.files.clone();
+    // The files as the sync writes them (a split terrain layout kept: `terrain_layout::prepare_sync`). Only their names
+    // are compared: a file's bytes are copied only when the terrain layout reads them (`sync_reads`), not the assets.
+    let names_only = || -> BTreeMap<String, Vec<u8>> {
+        ex.files
+            .iter()
+            .map(|(k, v)| (k.clone(), if crate::terrain_layout::sync_reads(k) { v.clone() } else { Vec::new() }))
+            .collect()
+    };
+    let mut files = names_only();
     // A split project's derived files go into the store, not map/. A map that doesn't fit the project's subterrains (a
     // canvas of another size) can't be synced into it (the write says why), but it can replace it (`replaces`: Replace
     // Map unpacks it into a new folder, one subterrain main over its canvas): its files are then compared as that cut.
     if crate::terrain_layout::prepare_sync(&project.join(MAP_DIR), &mut files).is_err() {
-        files = ex.files.clone();
+        files = names_only();
         if crate::terrain_layout::split(&mut files, &[]).is_ok() {
             let _derived = crate::derived::take(&mut files);
         }
@@ -582,13 +590,9 @@ pub struct UnpackOptions {
     pub overwrite_mdl_headers: bool,
 }
 
-/// Extracts, asking `more_names` for candidates if files are left unnamed.
+/// Extracts, asking `more_names` for candidates if files are left unnamed (`extract_more`).
 pub(super) fn extract_named(archive: &Archive, codecs: &Registry, more_names: Option<&NameSource>) -> Extracted {
-    let ex = extract(archive, codecs);
-    match more_names {
-        Some(names) if !ex.report.unnamed.is_empty() => extract_with(archive, codecs, &names()),
-        _ => ex,
-    }
+    extract_more(archive, codecs, more_names)
 }
 
 /// Imports a map into a (new or existing) project directory.
