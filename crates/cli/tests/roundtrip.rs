@@ -133,10 +133,10 @@ fn objects_prints_the_flat_tables_from_either_layout() {
     assert_eq!(folders, flat);
     let w3u: serde_json::Value = serde_json::from_slice(&fs::read(fixture().join("map/war3map.w3u.json")).unwrap()).unwrap();
     assert_eq!(folders["war3map.w3u.json"], w3u);
-    // A file that can't be read: exit 1, naming it.
+    // A file that can't be read: exit 2 (the command couldn't run), naming it.
     fs::write(project.join("map/objects/units/original/hfoo.json"), "{").unwrap();
     let o = w3proj(&["objects", s(&project)]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("map/objects/units/original/hfoo.json can't be read"), "{}", text(&o));
 }
 
@@ -219,7 +219,7 @@ fn a_folder_that_is_no_map_or_holds_the_project_is_refused() {
     fs::create_dir_all(&empty).unwrap();
     fs::write(empty.join("notes.txt"), "hello").unwrap();
     let o = w3proj(&["unpack", s(&empty), s(&dir.join("p1")), "--game", "none"]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("no map folder"), "{}", text(&o));
     assert!(!dir.join("p1").exists());
 
@@ -228,7 +228,7 @@ fn a_folder_that_is_no_map_or_holds_the_project_is_refused() {
     map_folder(&first, &folder);
     let before = files(&folder);
     let o = w3proj(&["unpack", s(&folder), s(&folder.join("project")), "--game", "none"]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("can't be inside"), "{}", text(&o));
     assert_eq!(before, files(&folder), "the map folder changed");
     // Control: next to it, it works.
@@ -469,9 +469,10 @@ fn a_file_that_is_no_map_is_an_error_not_a_crash() {
     let dir = workdir("nomap");
     let map = dir.join("nothing.w3x");
     fs::write(&map, b"this is not an archive").unwrap();
-    for args in [vec!["ls", s(&map)], vec!["verify", s(&map), "--game", "none"]] {
+    // ls can't run (exit 2); verify ran and found a map that fails (exit 1).
+    for (args, code) in [(vec!["ls", s(&map)], 2), (vec!["verify", s(&map), "--game", "none"], 1)] {
         let o = w3proj(&args);
-        assert_eq!(o.status.code(), Some(1), "{args:?}: {}", text(&o));
+        assert_eq!(o.status.code(), Some(code), "{args:?}: {}", text(&o));
         assert!(!text(&o).contains("panicked"), "{}", text(&o));
     }
 }
@@ -972,7 +973,7 @@ fn verify_finds_no_map_in_an_empty_folder_and_says_so() {
     fs::create_dir_all(&empty).unwrap();
     fs::write(empty.join("notes.txt"), "hello").unwrap();
     let o = w3proj(&["verify", s(&empty), "--game", "none"]);
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(o.status.code(), Some(2), "nothing to verify: the command couldn't run; {}", text(&o));
     assert!(String::from_utf8_lossy(&o.stderr).contains("no maps"), "{}", text(&o));
     assert!(!text(&o).contains("0 ok"), "{}", text(&o));
     // A bad file path is a failed map, reported once, not as "no maps".
