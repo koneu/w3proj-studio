@@ -92,8 +92,9 @@ const sizeOf = () => Math.max(1, Math.min(4, ((globalThis.navigator?.hardwareCon
 declare const Worker: (new (url: URL, options: { type: "module" }) => WorkerLike) | undefined;
 
 /** How many images, and how many models, are read for the pool at once, from the read to the use of what came of it.
- *  A file read and waiting for a worker is memory held for nothing: a map's 5000 textures read faster than they are
- *  decoded were all held at once. Enough that the workers never wait for a read. */
+ *  A file read and waiting for a worker is memory held for nothing (measured on a large map: up to 550 of them, 430 MB;
+ *  the larger part of the peak were the second copies pump() no longer makes). Enough that the workers never wait for
+ *  a read. */
 export const imageLane = new Lane(12);
 export const modelLane = new Lane(16);
 
