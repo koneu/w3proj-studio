@@ -60,6 +60,17 @@ fn a_split_project_without_its_derived_files_is_never_packed() {
         fs::rename(&aside, store.join(name)).unwrap();
     }
 
+    // A folder in a derived file's place: refused as unreadable, not as missing (app smoke resizeUnreadable).
+    let shd_aside = dir.join("shd-aside");
+    fs::rename(store.join("war3map.shd"), &shd_aside).unwrap();
+    fs::create_dir(store.join("war3map.shd")).unwrap();
+    let folder_out = dir.join("folder.w3x");
+    let e = w3proj::pack(&project, Some(&folder_out), &codecs).unwrap_err().to_string();
+    assert!(e.contains("war3map.shd can't be read in build/derived/") && e.contains("crashes the game"), "{e}");
+    assert!(!folder_out.exists());
+    fs::remove_dir(store.join("war3map.shd")).unwrap();
+    fs::rename(&shd_aside, store.join("war3map.shd")).unwrap();
+
     // All four gone, as the checklist's map: refused, naming them.
     let aside = dir.join("store-aside");
     fs::rename(&store, &aside).unwrap();

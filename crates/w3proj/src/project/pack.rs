@@ -395,6 +395,17 @@ fn refuse_missing_derived(project: &Path) -> Result<()> {
     if missing.is_empty() {
         return Ok(());
     }
+    // Something that isn't a file in a derived file's place (a folder) isn't missing: it can't be read.
+    let store = crate::derived::STORE_DIR.iter().fold(project.to_path_buf(), |p, part| p.join(part));
+    let unreadable: Vec<&str> = missing.iter().copied().filter(|name| store.join(name).exists()).collect();
+    if !unreadable.is_empty() {
+        return Err(Error::Project(format!(
+            "{} can't be read in {}/ (not a file): a map without {} crashes the game, so it isn't packed",
+            unreadable.join(", "),
+            crate::derived::STORE_DIR.join("/"),
+            if unreadable.len() == 1 { "it" } else { "them" }
+        )));
+    }
     Err(Error::Project(format!(
         "{} {} missing in {}/: a map without them crashes the game, so it isn't packed. Open the project in W3Proj Studio \
          and save the terrain, or run `w3proj rebuild`, then pack again",
