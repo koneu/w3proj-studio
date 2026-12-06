@@ -4,9 +4,7 @@
 //! compression level, no timestamps), so packing the same project twice
 //! yields byte-identical archives.
 
-use std::io::Write;
-
-use flate2::{write::ZlibEncoder, Compression};
+use flate2::{Compress, Compression, FlushCompress, Status};
 
 use crate::crypto::{self, HASH_FILE_KEY, HASH_NAME_A, HASH_NAME_B, HASH_TABLE_OFFSET};
 use crate::{attributes, flags, Error, Result};
@@ -125,18 +123,24 @@ impl ArchiveBuilder {
         out.extend_from_slice(&[0u8; 32]); // header, filled in at the end
 
         let sector = crate::sector_size(self.options.sector_size_shift);
+        let compress = self.options.compress;
+        // The files are encoded side by side and appended in their order, each as soon as it and those before it are
+        // done: the archive is the same as one encoded file after file. Each file's bytes are freed once encoded, and
+        // each block once it is in `out`: the archive isn't held beside all of its files.
         let mut blocks: Vec<[u32; 4]> = Vec::with_capacity(self.files.len());
-        // Each file's bytes are freed once its block is in `out`: the archive isn't held beside all of its files.
-        for (name, data) in &mut self.files {
-            let pos = offset(out.len() - base)?;
-            let data = std::mem::take(data);
-            let size = data.len();
-            let (bytes, fl) = encode_file(data, sector, self.options.compress && !is_nested_map(name))?;
-            out.extend_from_slice(&bytes);
-            // The archive's end bounds the block's stored size; its file size is checked on its own.
-            offset(out.len() - base)?;
-            blocks.push([pos, bytes.len() as u32, offset(size)?, fl]);
-        }
+        encode_all(
+            &mut self.files,
+            |name, data| encode_file(data, sector, compress && !is_nested_map(name)),
+            |encoded| {
+                let (bytes, fl, size) = encoded?;
+                let pos = offset(out.len() - base)?;
+                out.extend_from_slice(&bytes);
+                // The archive's end bounds the block's stored size; its file size is checked on its own.
+                offset(out.len() - base)?;
+                blocks.push([pos, bytes.len() as u32, offset(size)?, fl]);
+                Ok(())
+            },
+        )?;
 
         let size = hash_table_size_for(self.files.len(), self.options.min_hash_table_size);
         let mut hash = vec![[u32::MAX; 4]; size as usize];
@@ -188,6 +192,61 @@ fn is_nested_map(name: &str) -> bool {
     lower.ends_with(".w3x") || lower.ends_with(".w3m")
 }
 
+/// A file's block, flags and size (`encode_all`).
+type Encoded = Result<(Vec<u8>, u32, usize)>;
+
+/// Runs `encode` over every file (its bytes taken out of `files`) on as many threads as the machine has, a file at a
+/// time each, and hands the results to `sink` on this thread in the files' order, each with the file's size. An error
+/// from `sink` stops the encoding and is returned.
+fn encode_all(
+    files: &mut [(String, Vec<u8>)],
+    encode: impl Fn(&str, Vec<u8>) -> Result<(Vec<u8>, u32)> + Sync,
+    mut sink: impl FnMut(Encoded) -> Result<()>,
+) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    type Job<'a> = std::sync::Mutex<Option<(&'a str, Vec<u8>)>>;
+    let jobs: Vec<Job> = files.iter_mut().map(|(n, d)| std::sync::Mutex::new(Some((n.as_str(), std::mem::take(d))))).collect();
+    let take = |i: usize| jobs[i].lock().unwrap_or_else(|e| e.into_inner()).take().expect("each file is taken once");
+    let run = |(name, data): (&str, Vec<u8>)| {
+        let size = data.len();
+        encode(name, data).map(|(b, f)| (b, f, size))
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(jobs.len());
+    if threads <= 1 {
+        return (0..jobs.len()).try_for_each(|i| sink(run(take(i))));
+    }
+    let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+    std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..threads {
+            let tx = tx.clone();
+            let (next, stop, take, run, jobs) = (&next, &stop, &take, &run, &jobs);
+            s.spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= jobs.len() || tx.send((i, run(take(i)))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut waiting = std::collections::BTreeMap::new();
+        let mut at = 0;
+        for (i, r) in rx {
+            waiting.insert(i, r);
+            while let Some(r) = waiting.remove(&at) {
+                at += 1;
+                if let Err(e) = sink(r) {
+                    stop.store(true, Ordering::Relaxed);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Encodes one file as a sectored block. Returns (bytes, flags).
 fn encode_file(data: Vec<u8>, sector: usize, compress: bool) -> Result<(Vec<u8>, u32)> {
     if data.is_empty() {
@@ -199,28 +258,32 @@ fn encode_file(data: Vec<u8>, sector: usize, compress: bool) -> Result<(Vec<u8>,
     let n = data.len().div_ceil(sector);
     let table_len = (n + 1) * 4;
     let mut offsets = Vec::with_capacity(n + 1);
-    let mut body = Vec::new();
+    // The sector offset table first (filled in at the end), then the sectors, in one buffer.
+    let mut out = vec![0u8; table_len];
+    // One zlib stream per sector, as before, with the compressor and its output buffer made once per file.
+    let mut zlib = Compress::new(Compression::new(6), true);
+    let mut z = Vec::with_capacity(sector);
     for chunk in data.chunks(sector) {
-        offsets.push((table_len + body.len()) as u32);
-        let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(6));
-        enc.write_all(chunk)?;
-        let z = enc.finish()?;
-        if z.len() + 1 < chunk.len() {
-            body.push(0x02);
-            body.extend_from_slice(&z);
+        offsets.push(out.len() as u32);
+        zlib.reset();
+        z.clear();
+        // The output stops at the buffer's room (a sector at least): a stream that doesn't end within it doesn't pay
+        // (the sector is stored as it is), so the rest of it is never made.
+        let status = zlib.compress_vec(chunk, &mut z, FlushCompress::Finish).map_err(|e| Error::Io(std::io::Error::other(e)))?;
+        if status == Status::StreamEnd && z.len() + 1 < chunk.len() {
+            out.push(0x02);
+            out.extend_from_slice(&z);
         } else {
-            body.extend_from_slice(chunk);
+            out.extend_from_slice(chunk);
         }
     }
-    offsets.push((table_len + body.len()) as u32);
-    if table_len + body.len() > u32::MAX as usize {
+    offsets.push(out.len() as u32);
+    if out.len() > u32::MAX as usize {
         return Err(Error::Corrupt("file too large for MPQ v1"));
     }
-    let mut out = Vec::with_capacity(table_len + body.len());
-    for o in offsets {
-        out.extend_from_slice(&o.to_le_bytes());
+    for (i, o) in offsets.into_iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&o.to_le_bytes());
     }
-    out.extend_from_slice(&body);
     Ok((out, flags::EXISTS | flags::COMPRESS))
 }
 
@@ -268,6 +331,44 @@ mod tests {
         assert_eq!(back.read("b.bin").unwrap(), vec![2; 3000]);
         for limit in [size - 1, 4000, 3000, 100] {
             assert!(build().write_within(&[], limit).is_err(), "{limit}");
+        }
+    }
+
+    /// The files are encoded side by side (`encode_all`): the archive is still the one encoding them one after the other
+    /// made. Many files of mixed sizes and contents (text that compresses, noise that doesn't, files of a few bytes,
+    /// empty ones, a chapter map stored whole), checked against the archive's CRC-32 as the encoder before was made it
+    /// (one `ZlibEncoder` per sector, file after file), and read back.
+    #[test]
+    fn files_encoded_side_by_side_make_the_same_archive_as_before() {
+        let mut b = ArchiveBuilder::new(WriteOptions::default());
+        let mut seed = 0x1234_5678u32;
+        let mut noise = |n: usize| {
+            (0..n)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as u8
+                })
+                .collect::<Vec<u8>>()
+        };
+        let mut want = Vec::new();
+        for i in 0..64usize {
+            let size = [0, 1, 3, 100, 4095, 4096, 4097, 20_000, 70_000][i % 9] + i;
+            let bytes = match i % 3 {
+                0 => format!("line {i}\n").repeat(size + 1).into_bytes()[..size].to_vec(),
+                1 => noise(size),
+                _ => [format!("head {i}").into_bytes(), noise(size / 2), vec![b'z'; size / 2]].concat(),
+            };
+            let name = if i == 5 { "Chapter.w3x".to_string() } else { format!("dir{}\\file{i}.bin", i % 4) };
+            want.push((name.clone(), bytes.clone()));
+            b.add(&name, bytes);
+        }
+        let out = b.write(&[]).unwrap();
+        assert_eq!((out.len(), attributes::crc32(&out)), (439_308, 2_495_175_506));
+        let back = crate::Archive::from_bytes(out).unwrap();
+        for (name, bytes) in want {
+            assert_eq!(back.read(&name).unwrap(), bytes, "{name}");
         }
     }
 }
