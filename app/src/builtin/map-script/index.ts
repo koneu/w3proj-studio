@@ -9,7 +9,7 @@ import { parseIni, parseSlk } from "../../lib/formats/text";
 import { readWts, StringTable } from "../../lib/formats/wts";
 import { isScriptInput, KEPT_SCRIPT_WORDS, lostFunctions, readScriptFile, SCRIPT_FILES, SCRIPT_STAMP, sameButPlacingOrder, scriptDecision, scriptHash, staleScriptReason, withStartsOf,
   type ScriptState, writeScriptFile } from "../../lib/script/guard";
-import { isNotFoundError } from "../../lib/oserror";
+import { isNotFoundError, orNullIfMissing } from "../../lib/oserror";
 import { h } from "../../workbench/dom";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { createRegen } from "./regen";
@@ -205,8 +205,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   // Read directly rather than from the file list, which lags behind fresh saves (New Map).
   const json = async <T>(p: string): Promise<T | null> => {
     // Projects made before a format got its JSON form keep the raw file until they're re-synced.
-    const text = await w3.workspace.readText(`${p}.json`).catch(() =>
-      w3.backend.invoke<string>("codec_decode", { root: w3.workspace.project()?.root, path: p }).catch(() => null));
+    // Only a missing file falls back: one that is there but can't be read fails the generation (no degraded script).
+    const text = await orNullIfMissing(w3.workspace.readText(`${p}.json`)) ??
+      await orNullIfMissing(w3.backend.invoke<string>("codec_decode", { root: w3.workspace.project()?.root, path: p }));
     return text === null ? null : JSON.parse(text) as T;
   };
 
@@ -267,7 +268,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   ): Promise<{ path: string; text: string; vjass?: string; language?: string; flags?: FlagRule; deferred?: string; printf?: PrintfIssue[]; commonWarning?: string }> => {
     const root = w3.workspace.project()?.root;
     const gen = openGen;
-    const bytes = (p: string) => w3.workspace.readBytes(p).catch(() => null);
+    const bytes = (p: string) => orNullIfMissing(w3.workspace.readBytes(p));
     const info = await json<ScriptInput["info"]>("map/war3map.w3i");
     if (!info) throw new Error("map/war3map.w3i is missing or couldn't be read");
     const path = scriptPath(info.scriptType === 1);
@@ -296,7 +297,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // regenerated (the uncompiled text would break the map).
     const textList = [custom?.header ?? "", ...(custom?.texts ?? []).map((t) => t ?? "")];
     const texts = textList.join("\n");
-    const current = await readScriptFile(w3.workspace, path).catch(() => "");
+    const current = await orNullIfMissing(readScriptFile(w3.workspace, path)) ?? "";
     // The map's JassHelper switches (war3mapExtra.txt), when it turns JassHelper on: the World Editor's save then runs
     // JassHelper over a plain JASS map's script too (reformatted, calls inlined, `debug` lines dropped), so JassHelper's
     // language compiles it here as well; every compile gets them (docs/testing/saved-data-rules.md "Map preferences").
@@ -308,10 +309,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!language && !held && info.scriptType !== 1 && (VJASS_SOURCE.test(texts) || VJASS_OUTPUT.test(current))) {
       return { path, text: "", vjass: VJASS_OUTPUT.test(current) ? "its script was compiled from vJASS" : "its triggers contain vJASS" };
     }
-    const wtsText = await readWts(w3.workspace, "map/war3map.wts").catch(() => null);
+    const wtsText = await orNullIfMissing(readWts(w3.workspace, "map/war3map.wts"));
     const wts = wtsText === null ? null : new StringTable(wtsText);
     const w3ePath = terrainPath(w3.workspace.files().map((f) => f.path));
-    const w3e = w3ePath ? await readTerrainBytes(w3ePath, { readText: () => w3.workspace.readText(w3ePath), readBytes: () => w3.workspace.readBytes(w3ePath) }).catch(() => null) : null;
+    const w3e = w3ePath ? await orNullIfMissing(readTerrainBytes(w3ePath, { readText: () => w3.workspace.readText(w3ePath), readBytes: () => w3.workspace.readBytes(w3ePath) })) : null;
     const terrain = w3e ? parseW3e(w3e) : null;
 
     // Custom objects: their base decides, unless the map sets "is a building" (ubdg). A chapter map has its campaign's
@@ -342,7 +343,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       g.worldEdit.get(sec)?.get(lightEnv) ?? `Environment\\DNC\\DNCLordaeron\\DNCLordaeron${kind}\\DNCLordaeron${kind}.mdl`;
     // The map's own lighting models (lighting editor). Only a missing war3map.w3l means the light
     // environment's: a broken one fails the generation rather than losing the map's lighting.
-    const w3lJson = await w3.workspace.readText(W3L_JSON).catch(() => null);
+    const w3lJson = await orNullIfMissing(w3.workspace.readText(W3L_JSON));
     const w3lRaw = w3lJson === null && (await bytes(W3L_RAW)) !== null
       ? await w3.backend.invoke<string>("codec_decode", { root: w3.workspace.project()?.root, path: W3L_RAW }) : null;
     const w3lText = w3lJson ?? w3lRaw;

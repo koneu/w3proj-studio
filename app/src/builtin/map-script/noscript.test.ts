@@ -101,3 +101,18 @@ test("Regenerate Map Script… with raw triggers still refuses over a script tha
   await assert.rejects(p.run("w3.script.regenerate"), /aren't in map\/triggers\//);
   assert.equal(p.written.has("map/war3map.j"), false);
 });
+
+// An input that is there but can't be read is not a missing one: the generation fails and writes nothing (H14).
+for (const input of ["map/war3map.wts", "map/war3map.w3l.json", "map/war3map.w3i.json", "map/war3map.j"]) {
+  test(`Regenerate Map Script… fails and writes nothing when ${input} can't be read`, async () => {
+    const p = project("kept", { [input]: new Error(`${input}: Permission denied (os error 13)`) });
+    await assert.rejects(p.run("w3.script.regenerate"), /Permission denied|couldn't be read/);
+    assert.equal(p.written.size, 0);
+  });
+}
+
+test("Regenerate Map Script… still falls back when the optional inputs are missing", async () => {
+  const p = project(null);
+  const r = await p.run("w3.script.regenerate") as { written: boolean } | null;
+  assert.equal(r?.written, true);
+});
