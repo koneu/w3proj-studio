@@ -421,12 +421,72 @@ pub fn list_tree(root: &Path) -> CmdResult<Vec<String>> {
 
 // ---------------------------------------------------------------- codecs
 
+/// What a definitions folder held when a registry was built from it: each `*.json` file's path, length and last
+/// write. A folder that isn't there (or can't be listed) is an empty listing, as `format::load_definitions` skips it.
+type FolderListing = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+
+fn definitions_listing(dirs: &[PathBuf]) -> Vec<FolderListing> {
+    dirs.iter()
+        .map(|dir| {
+            let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+            let mut files: FolderListing = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
+                .map(|p| {
+                    let meta = std::fs::metadata(&p).ok();
+                    let len = meta.as_ref().map_or(0, |m| m.len());
+                    let modified = meta.and_then(|m| m.modified().ok());
+                    (p, len, modified)
+                })
+                .collect();
+            files.sort();
+            files
+        })
+        .collect()
+}
+
+/// Registries built per project and definition folders, with what the folders held then.
+type RegistryCache = std::collections::HashMap<(PathBuf, Vec<PathBuf>), (Vec<FolderListing>, Arc<Registry>)>;
+static REGISTRIES: Mutex<Option<RegistryCache>> = Mutex::new(None);
+/// More projects than this at once and the cache starts over (each entry holds every parsed definition).
+const REGISTRY_CACHE_MAX: usize = 16;
+
+/// The codec registry for a project (`Registry::for_project`), built once and kept while its definition folders
+/// (`formats`, then the project's `.w3proj/formats`) list the same `*.json` files with the same lengths and last
+/// writes: each codec read or write used to parse every format definition again. A folder that changes builds it
+/// anew; a definition that fails to load isn't kept, so the next call reports it again.
+fn project_registry(root: &str, formats: &[PathBuf]) -> CmdResult<Arc<Registry>> {
+    let root = PathBuf::from(root);
+    let mut dirs = formats.to_vec();
+    dirs.push(w3proj::format::project_dir(&root));
+    let listing = definitions_listing(&dirs);
+    let key = (root, formats.to_vec());
+    {
+        let cache = REGISTRIES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((seen, registry)) = cache.as_ref().and_then(|c| c.get(&key)) {
+            if *seen == listing {
+                return Ok(registry.clone());
+            }
+        }
+    }
+    // Built outside the lock: other projects' reads don't wait for this one's definitions.
+    let registry = Arc::new(Registry::for_project(&key.0, formats).map_err(err)?);
+    let mut cache = REGISTRIES.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_with(Default::default);
+    if cache.len() >= REGISTRY_CACHE_MAX && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(key, (listing, registry.clone()));
+    Ok(registry)
+}
+
 /// Validates a codec-backed project file (e.g. `map/war3map.w3i.json`) by encoding it to the archive
 /// format, and returns it in canonical form. `formats`: format definition folders besides the
 /// project's own (the app's user folder, W3PROJ_FORMATS for the CLI).
 pub fn codec_canonicalize(root: &str, path: &str, text: &str, formats: &[PathBuf]) -> CmdResult<String> {
     let rel = path.strip_prefix("map/").unwrap_or(path);
-    let registry = Registry::for_project(Path::new(root), formats).map_err(err)?;
+    let registry = project_registry(root, formats)?;
     let (stem, codec) = registry
         .for_project_path(rel)
         .ok_or_else(|| format!("{path} is not a codec-backed file"))?;
@@ -456,7 +516,7 @@ pub fn codec_decode(root: &str, path: &str, formats: &[PathBuf]) -> CmdResult<St
     let full = Path::new(root).join(path);
     // A split project's derived files are answered from its store (flatview).
     let bytes = read_bytes(&full)?;
-    let registry = Registry::for_project(Path::new(root), formats).map_err(err)?;
+    let registry = project_registry(root, formats)?;
     let name = w3proj::paths::to_archive_name(rel);
     let mut last = format!("no format definition reads {name}");
     for codec in registry.for_archive_name(&name) {
@@ -489,7 +549,7 @@ pub fn derived_base(root: &str, formats: &[PathBuf]) -> CmdResult<Option<serde_j
         None => serde_json::Value::Null,
         Some((name, bytes)) if name.to_ascii_lowercase().ends_with(".json") => serde_json::Value::String(String::from_utf8(bytes.clone()).map_err(err)?),
         Some((_, bytes)) => {
-            let registry = Registry::for_project(Path::new(root), formats).map_err(err)?;
+            let registry = project_registry(root, formats)?;
             let name = "war3map.doo";
             let map_dir = Path::new(root).join("map");
             let mut last = format!("no format definition reads {name}");
@@ -524,7 +584,7 @@ pub fn derived_base_terrain(root: &str) -> CmdResult<Vec<u8>> {
 /// project file (e.g. `map/war3map.doo`).
 pub fn codec_write(root: &str, path: &str, text: &str, formats: &[PathBuf]) -> CmdResult<Stamp> {
     let rel = path.strip_prefix("map/").unwrap_or(path);
-    let registry = Registry::for_project(Path::new(root), formats).map_err(err)?;
+    let registry = project_registry(root, formats)?;
     let name = w3proj::paths::to_archive_name(rel);
     let mut last = format!("no format definition writes {name}");
     for codec in registry.for_archive_name(&name) {
@@ -706,6 +766,49 @@ mod files_project_tests {
 #[cfg(test)]
 mod codec_tests {
     use super::*;
+
+    /// The registry is built once per project while its definitions folder stays as it was (the same one comes back),
+    /// and anew when a definition is added, changed or removed; a broken definition is reported each time, not kept.
+    #[test]
+    fn the_project_registry_is_kept_until_a_definitions_folder_changes() {
+        let dir = std::env::temp_dir().join(format!("w3proj-backend-registry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("map")).unwrap();
+        let root = dir.to_str().unwrap();
+        let from_file = |r: &Registry| r.formats().iter().any(|c| matches!(c.def.source, w3proj::format::Source::File(_)));
+        let a = project_registry(root, &[]).unwrap();
+        assert!(Arc::ptr_eq(&a, &project_registry(root, &[]).unwrap()), "an unchanged project reuses its registry");
+        assert!(!from_file(&a));
+        // A definition added to the project's folder.
+        let formats = w3proj::format::project_dir(&dir);
+        std::fs::create_dir_all(&formats).unwrap();
+        let w3i = w3proj::format::builtin_text("w3i").expect("built-in w3i definition");
+        std::fs::write(formats.join("w3i.json"), w3i).unwrap();
+        let b = project_registry(root, &[]).unwrap();
+        assert!(!Arc::ptr_eq(&a, &b), "a new definition builds the registry anew");
+        assert!(from_file(&b), "the new registry has the project's definition");
+        assert!(Arc::ptr_eq(&b, &project_registry(root, &[]).unwrap()));
+        // Changed in place.
+        std::fs::write(formats.join("w3i.json"), format!("{w3i}\n")).unwrap();
+        let c = project_registry(root, &[]).unwrap();
+        assert!(!Arc::ptr_eq(&b, &c), "a changed definition builds it anew");
+        // Broken: reported, and again on the next call.
+        std::fs::write(formats.join("w3i.json"), "{ not json").unwrap();
+        assert!(project_registry(root, &[]).is_err());
+        assert!(project_registry(root, &[]).is_err(), "a failed build isn't kept");
+        // Removed.
+        std::fs::remove_file(formats.join("w3i.json")).unwrap();
+        let d = project_registry(root, &[]).unwrap();
+        assert!(!from_file(&d));
+        // Another folder set is its own entry (the user's folder in front of the project's).
+        let user = dir.join("user-formats");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("w3i.json"), w3i).unwrap();
+        let e = project_registry(root, std::slice::from_ref(&user)).unwrap();
+        assert!(from_file(&e) && !Arc::ptr_eq(&d, &e));
+        assert!(Arc::ptr_eq(&d, &project_registry(root, &[]).unwrap()), "the project alone is still cached");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// A camera or region value past what its field holds (an f32 past its range) is refused by both ways an editor
     /// writes: the raw file (codec_write) stays byte for byte as it was, and the JSON form gets no canonical text to
