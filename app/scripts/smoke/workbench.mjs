@@ -2492,6 +2492,8 @@ async function staleEditors(page, found) {
     await until("the missing AI file's tab", () => page.evaluate(`${tabText}.includes("Could not open")`), 20000).catch(() => fail("the tab of a missing AI file didn't say it couldn't open it (the check needs that)"));
     await page.evaluate(`(async () => { w3.window.pickSaveFile = async () => ${lit(wai)}; await w3.commands.execute("w3.ai.new"); })()`);
     await until("the tab to stop saying it couldn't open", () => page.evaluate(`!${tabText}.includes("Could not open")`), 10000).catch(() => fail("after New AI wrote the file its tab still says it couldn't open it"));
+    // The text above goes as soon as the tab starts reloading; the AI Editor registers its view only once it has loaded.
+    await until("the AI Editor to finish loading the new file", () => page.evaluate(`(() => { const t = w3Workbench.editors.tabs.find((t) => t.path === ${lit(wai)}); return !!t?.instance && !t.loading && !t.failed; })()`), 30000).catch(() => fail("the AI Editor never finished loading the file New AI wrote"));
     const addErr = await k.run("w3.ai.addToMap");
     if (addErr) fail(`Add To Map after New AI: ${addErr}`);
   } finally {
