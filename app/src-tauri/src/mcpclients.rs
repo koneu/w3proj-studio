@@ -2,7 +2,7 @@
 //! The places are where a standard installation keeps it, so this can fail, and it must fail
 //! without damage: nothing is written for a client that isn't found or to a file that isn't JSON
 //! (comments and trailing commas, as the clients allow, are read, and kept when writing), and the
-//! previous file stays next to it as a backup.
+//! file as it was before the first setup stays next to it as a backup (a later setup doesn't replace it).
 
 use std::path::{Path, PathBuf};
 
@@ -350,7 +350,9 @@ fn edit_jsonc(text: &str, key: &str, server: &Value) -> Option<String> {
     Some(format!("{},{br}{indent}{member}{}", &text[..end], &text[end..]))
 }
 
-/// Replaces the file in one step, with a backup first: clients may read or write it at any time.
+/// Replaces the file in one step, with a backup first: clients may read or write it at any time. The first backup is
+/// kept: it holds the file as it was before Studio ever changed it, which a later setup's copy would replace with a
+/// file Studio had already written.
 fn replace(file: &Path, text: &str) -> Result<Option<PathBuf>, String> {
     let sibling = |ending: &str| {
         let mut name = file.as_os_str().to_owned();
@@ -359,7 +361,30 @@ fn replace(file: &Path, text: &str) -> Result<Option<PathBuf>, String> {
     };
     let backup = file.exists().then(|| sibling(BACKUP));
     if let Some(backup) = &backup {
-        std::fs::copy(file, backup).map_err(|e| format!("Couldn't back up {}: {e}", file.display()))?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let made = options.open(backup);
+        match made {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("Couldn't back up {}: {e}", file.display())),
+            Ok(mut to) => {
+                // Made for the user alone, then given the file's own permissions once its bytes are in (a client's
+                // file may hold keys; a read-only one stays read-only).
+                let copied = std::fs::File::open(file)
+                    .and_then(|mut from| std::io::copy(&mut from, &mut to))
+                    .and_then(|_| to.sync_all())
+                    .and_then(|()| std::fs::metadata(file))
+                    .and_then(|m| to.set_permissions(m.permissions()));
+                if let Err(e) = copied {
+                    // A backup cut short isn't one (this run made it): the next try makes it again.
+                    drop(to);
+                    let _ = std::fs::remove_file(backup);
+                    return Err(format!("Couldn't back up {}: {e}", file.display()));
+                }
+            }
+        }
     }
     // atomic::write makes a missing folder; the clients' own folder is theirs to make, so it stays an error.
     let written = match file.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -542,6 +567,31 @@ mod tests {
         assert_eq!(got["mcpServers"]["w3proj"], json!({ "command": "bridge.exe", "args": ["mcp"] }));
         let keys: Vec<_> = got.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["theme", "mcpServers", "z"]);
+    }
+
+    #[test]
+    fn a_second_setup_keeps_the_first_backup() {
+        let home = Home::new();
+        let c = home.client("claudeDesktop");
+        let before = r#"{"theme":"dark","secret":"k"}"#;
+        home.write(&c, before);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&c.config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let first = set_up(&c, "a.exe").unwrap().backup.unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), before);
+        // The program moved: a second setup changes Studio's own file, and the backup still holds the user's.
+        let second = set_up(&c, "b.exe").unwrap();
+        assert!(second.changed);
+        assert_eq!(second.backup.as_deref(), Some(first.as_str()));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), before, "the original was overwritten by Studio's own file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o600, "the backup is the user's alone, as the file");
+        }
     }
 
     #[test]
