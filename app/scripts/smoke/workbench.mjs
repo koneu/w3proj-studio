@@ -598,7 +598,8 @@ async function explorerNativeDrag(page, found) {
     await settled(page);
     if (!(await rows()).includes("map")) await page.evaluate(`document.querySelectorAll("button.activity")[0].click()`);
     await until("docs listed", async () => (await rows()).includes("docs"), 10000);
-    await page.evaluate(`${row("docs")}.dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+    // Opened only if it's closed: explorerDrag before it in the full run leaves docs/ open, and a click would close it.
+    if (!(await rows()).includes("docs/a.txt")) await page.evaluate(`${row("docs")}.dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
     await until("docs/a.txt listed", async () => (await rows()).includes("docs/a.txt"), 10000);
     // A point of the page on the screen: the window's place plus the point in device pixels.
     const win = await page.request("GET", "/window/rect");
