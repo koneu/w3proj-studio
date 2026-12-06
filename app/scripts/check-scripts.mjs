@@ -243,16 +243,16 @@ export function readmeProblems(repo) {
  *  (src/lib/oserror.ts): only a missing file becomes null. The sites below may keep the catch: each only shows or
  *  advises, or documents its own fallback, and nothing is written from what it didn't read. [file, text of the call, why] */
 export const SWALLOWED_READS = [
-  ["builtin/vjass/index.ts", "readTriggers().catch", "only maps an error's line to a trigger file; without it the error shows without a file"],
+  ["builtin/vjass/core.ts", "readTriggers().catch", "only maps an error's line to a trigger file; without it the error shows without a file"],
   ["builtin/map-project/index.ts", "war3mapUnits.doo.json", "an advisory check before a game start; unreadable skips the warning"],
   ["builtin/lighting-editor/index.ts", "map/${file}", "display: an unreadable model shows as \"missing file\"; nothing is written from it"],
   ["builtin/trigger-gui-map/index.ts", "${path}.json", "placed objects offered as parameter choices; none offered when unreadable"],
   ["builtin/trigger-editor/index.ts", "readTriggers().catch", "documented: read back after a save; the written files' names are used when it fails"],
   ["builtin/terrain-viewer/typefacts.ts", "war3mapMisc.txt", "display: constants shown in the editors' boxes"],
   ["builtin/terrain-viewer/lighting.ts", "${path}.json", "read only; the codec read that follows reports a real failure"],
-  ["builtin/terrain-pathing/index.ts", "readText(FILE)", "documented there: an unreadable overrides file is ignored, as the editor does"],
-  ["builtin/map-script/index.ts", "readTriggers().catch", "only decides whether to tell the user about a missing language extension"],
-  ["builtin/map-script/index.ts", "readText(INFO_JSON)", "the flag rewrite stops (writes nothing) when the file can't be read"],
+  ["builtin/terrain-pathing/core.ts", "readText(FILE)", "documented there: an unreadable overrides file is ignored, as the editor does"],
+  ["builtin/map-script/core.ts", "readTriggers().catch", "only decides whether to tell the user about a missing language extension"],
+  ["builtin/map-script/core.ts", "readText(INFO_JSON)", "the flag rewrite stops (writes nothing) when the file can't be read"],
   ["builtin/object-manager/index.ts", "map/${name}.json", "view data: an object kind that can't be read shows as empty; nothing is written from it"],
   ["builtin/script-resources/index.ts", "war3map.${kind}.json", "completion list of custom objects; empty when unreadable"],
   ["builtin/vjass/run.ts", "currentmapscript.j", "the compiler's log shown with an error; absent when unreadable"],

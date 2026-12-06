@@ -17,18 +17,19 @@ const area = (file) => {
 };
 
 // Built-in modules the headless host may import. Each is the headless API of its extension: the check, rebuild and
-// pack-prepare paths run them without a window. (They still pull DOM types in through the extension index files;
-// tsconfig.headless.json keeps the DOM lib for that reason, see the review note M-P8-2.)
+// pack-prepare paths run them without a window. Each extension's core.ts is its window-less part (its index.ts adds the views
+// and panels, DOM); the headless host takes core.ts, never index.ts. tsconfig.headless.json has no DOM lib, which keeps the
+// whole chain behind these modules free of DOM (and WebGL) code (M-P8-2).
 const HEADLESS_API = new Map([
   ["builtin/problems/checkconfig", "check config (severity, melee settings) shared with the Problems view"],
   ["builtin/problems/mode", "graphics mode of a map"],
-  ["builtin/problems/index", "the Problems extension, activated by `w3proj check`"],
+  ["builtin/problems/core", "the Problems extension, activated by `w3proj check`"],
   ["builtin/problems/extension.json", "its manifest"],
-  ["builtin/terrain-pathing/index", "the pathing extension (check and rebuild)"],
+  ["builtin/terrain-pathing/core", "the pathing extension (check and rebuild)"],
   ["builtin/terrain-pathing/extension.json", "its manifest"],
-  ["builtin/map-script/index", "the script extension (pack prepare and rebuild)"],
+  ["builtin/map-script/core", "the script extension (pack prepare and rebuild)"],
   ["builtin/map-script/extension.json", "its manifest"],
-  ["builtin/vjass/index", "the vJass extension (rebuild)"],
+  ["builtin/vjass/core", "the vJass extension (rebuild)"],
   ["builtin/vjass/extension.json", "its manifest"],
   ["builtin/terrain-viewer/extension.json", "its manifest"],
   ["builtin/terrain-viewer/derive", "derived terrain files (rebuild, pack prepare)"],

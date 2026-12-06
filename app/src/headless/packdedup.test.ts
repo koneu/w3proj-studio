@@ -7,7 +7,7 @@ import { test } from "node:test";
 import type { ExtensionContext, W3Api } from "../extensions/api";
 import { SCRIPT_LANGUAGES_SERVICE, type ScriptLanguage, type ScriptLanguagesService } from "../extensions/services";
 import { activate as activateProject } from "../builtin/map-project/index";
-import { activate as activateScript } from "../builtin/map-script/index";
+import { activate as activateScript } from "../builtin/map-script/core";
 import { scriptHash } from "../lib/script/guard";
 import { readFixture } from "../lib/testhelpers/testutil";
 import { defaultTriggerFile } from "../lib/triggers/defaults";
