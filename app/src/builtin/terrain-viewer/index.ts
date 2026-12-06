@@ -56,7 +56,7 @@ import { importScope, terrainViewDependsOn } from "./filewatch";
 import { askReplace, replaceCorners, replaceTitle, swapsOf, type ReplaceRequest, type ReplaceTypes } from "./replace";
 import { type TerrainView } from "../../extensions/services";
 import { clearShadowMeshes } from "./shadowmap";
-import { judgedHidden, StartJudge, startPreviewHidden, startsKey } from "./startpreview";
+import { judgedHidden, StartJudge, startPreviewHidden, judgeKey } from "./startpreview";
 import { TerrainRenderer } from "./renderer";
 import { replaceSlots, replaceTileNames, heightAt, parseW3e, waterSurfaceAt, writeW3e, type Terrain } from "../../lib/terrain/w3e";
 import { readTerrainBytes, TERRAIN_PATHS } from "../../lib/terrain/w3etext";
@@ -1153,7 +1153,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           rebuilt: () => afterRebuild(),
           importsChanged: () => importsChanged(), pathingChanged: () => pathingChanged(), typesChanged: (changed) => typesChanged(changed),
           reloadFailed: (e) => void w3.window.showError(`The placed objects couldn't be loaded again after the save: ${(e as Error).message ?? e}`),
-          startHidden: (x, y) => startHidden(x, y), startsEdited: (units) => startJudge.changed(`${edits()}|${startsKey(units)}`),
+          startHidden: (x, y) => startHidden(x, y), startsEdited: (units) => startJudge.changed(judgeKey(units, edits())),
         });
         const { rebuild: rebuildObjects, refreshStartPreviews, drawMarkers, allInstances, shownInstances, findInstance, findInstances, showSplats, objectReload } = objects;
         // The cliffs, the shoreline and the foliage, planned from the ground (terrainmodels.ts).
@@ -1409,7 +1409,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // The places and doodads as they are now: an edit during the wait makes the result stale (StartJudge drops it).
           const placed = unitsFile.list.filter((u) => u.id === "sloc" || MINES.has(u.id)).map((u): Placed => ({ ...u, position: [...u.position] }));
           const near = placed.filter((u) => u.id === "sloc").map((u) => u.position);
-          const dooText = dooFile ? JSON.stringify(dooFile.doc) : null;
+          if (!near.length) return null;
+          // The document itself, not a copy as text: an edit during the wait makes the result stale (dropped above).
+          const dooText = dooFile && typeof dooFile.doc === "object" ? dooFile.doc : null;
           const data = await pathing();
           const around = await surroundingsFrom({
             tileRules: data.tileRules, ownTiles: (ts) => data.ownTiles(ts), waterOffset: (ts) => data.waterOffset(ts), texture: (p) => data.texture(p),

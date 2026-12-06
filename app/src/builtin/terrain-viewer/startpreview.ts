@@ -56,6 +56,13 @@ export function startsKey(units: readonly Placed[]): string {
   return JSON.stringify(units.filter((u) => u.id === "sloc").map((u) => [u.position[0], u.position[1]]));
 }
 
+/** The key StartJudge is told of: without start locations nothing is judged, so an edit changes nothing (the key stays);
+ *  with them an edit (of doodads or the ground around them) may. */
+export function judgeKey(units: readonly Placed[], edits: number): string {
+  const starts = startsKey(units);
+  return units.some((u) => u.id === "sloc") ? `${edits}|${starts}` : starts;
+}
+
 /** Timers as StartJudge uses them (tests pass their own). */
 export interface JudgeTimers { set(f: () => void, ms: number): unknown; clear(handle: unknown): void }
 

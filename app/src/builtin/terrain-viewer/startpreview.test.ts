@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { judgedHidden, playerRaces, startBuilding, StartJudge, startPreviewHidden, startPreviewKey, startPreviews, startSpot } from "./startpreview";
+import { judgedHidden, judgeKey, playerRaces, startBuilding, StartJudge, startPreviewHidden, startPreviewKey, startPreviews, startSpot } from "./startpreview";
 import type { Terrain } from "../../lib/terrain/w3e";
 import type { StartSurroundings } from "../../lib/terrain/meleesave";
 import { NO_BUILD, NO_WALK } from "../../lib/terrain/pathing";
@@ -238,4 +238,13 @@ test("a change whose timer fires while a judgement runs is judged right after it
   await flush();
   assert.equal(judge.hiddenAt(3, 3), false);
   assert.equal(j.asked.length, 3);
+});
+
+test("the judge's key doesn't move with edits when there is no start location, and does when there is", () => {
+  const farm: Placed = { id: "hfoo", variation: 0, position: [0, 0, 0], angle: 0, scale: [1, 1, 1], player: 0 };
+  assert.equal(judgeKey([farm], 1), judgeKey([farm], 2));
+  assert.notEqual(judgeKey([farm, sloc(0, 1, 2)], 1), judgeKey([farm, sloc(0, 1, 2)], 2));
+  // Control: a start that moves changes the key either way.
+  assert.notEqual(judgeKey([sloc(0, 1, 2)], 1), judgeKey([sloc(0, 5, 2)], 1));
+  assert.notEqual(judgeKey([farm], 1), judgeKey([farm, sloc(0, 1, 2)], 1));
 });

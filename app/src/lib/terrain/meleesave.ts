@@ -395,11 +395,11 @@ const noTexture = (tex: string | undefined) => tex === undefined || tex === "" |
  * texture, "" for none, doesn't know; a texture that can't be read). Null for what leaves the whole file unknown: not a
  * doodad file (raw, unreadable, malformed), a doodad without a position, a special doodad of unknown pathing.
  */
-async function doodadStamps(text: string | null, t: Terrain, pathTex: (id: string) => string | undefined,
+async function doodadStamps(text: string | object | null, t: Terrain, pathTex: (id: string) => string | undefined,
   texture: PathingSource["texture"]): Promise<{ stamps: PathingStamp[]; unknown: { x: number; y: number }[] } | null> {
   if (text === null) return null;
   let doc: { doodads?: unknown; specials?: unknown };
-  try { doc = JSON.parse(text) as typeof doc; } catch { return null; }
+  if (typeof text === "string") { try { doc = JSON.parse(text) as typeof doc; } catch { return null; } } else doc = text;
   if (!doc || !Array.isArray(doc.doodads) || (doc.specials !== undefined && !Array.isArray(doc.specials))) return null;
   const out: PathingStamp[] = [], unknown: { x: number; y: number }[] = [];
   for (const d of doc.doodads as { id?: unknown; position?: unknown; angle?: unknown }[]) {
@@ -590,7 +590,7 @@ export interface PathingSource {
 /** startSurroundings from `source`. `near`: only the cells of these start locations' squares are worked out (the rest of
  *  the pathing is left 0), which is all startVerdicts reads, and much less work on a large map (GoldRush: 36 ms, not
  *  313); such surroundings are for startVerdicts alone. */
-export async function surroundingsFrom(source: PathingSource, ground: Terrain, dooText: string | null, near?: readonly (readonly number[])[]): Promise<StartSurroundings | null> {
+export async function surroundingsFrom(source: PathingSource, ground: Terrain, dooText: string | object | null, near?: readonly (readonly number[])[]): Promise<StartSurroundings | null> {
   const doodads = await doodadStamps(dooText, ground, (id) => source.pathTex(id), (p) => source.texture(p));
   if (!doodads) return null;
   let only: Uint8Array | undefined;
