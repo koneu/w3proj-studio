@@ -41,6 +41,7 @@ import { clashingVariables, variablesOf } from "../../lib/triggers/pastevars";
 import { deleteVariable, nameField, nameFields, newVariable, renameVariable, variableParams, variablesTable, type NameField, type VariableHost } from "./variables";
 import { errorText } from "../../lib/oserror";
 import { applyRenames, countInText, countRenames, globalRenames, renameInText, type RenameCount } from "../../lib/triggers/rename";
+import { renameGlobalsInFiles, scriptQuestion } from "./maprename";
 import { Listeners } from "../../lib/listeners";
 import { keptUntilGameReload, ModeCache } from "../../lib/modecache";
 
@@ -582,9 +583,7 @@ function scriptLanguage(w3: W3Api): Promise<"jass" | "lua"> {
 /** Asks whether script text changes too; dismissing it keeps the scripts as they are. */
 async function askScripts(w3: W3Api, renames: ReadonlyMap<string, string>, uses: number): Promise<boolean> {
   if (!uses) return false;
-  const names = [...renames.keys()];
-  const listed = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
-  const c = await w3.window.showWarning(`${listed} appear${names.length === 1 ? "s" : ""} ${uses} time${uses === 1 ? "" : "s"} in custom script. Rename ${names.length === 1 ? "it" : "them"} there too?`,
+  const c = await w3.window.showWarning(scriptQuestion(renames, uses),
     "Rename in script too", "Only GUI triggers");
   return c === "Rename in script too";
 }
@@ -616,35 +615,9 @@ async function renameGlobals(w3: W3Api, kind: string, pairs: [string, string][],
     }
     return { ...n, inEditor: true };
   }
-  // No trigger file listed is "no triggers to rename" only once the list has every file (right after an open it may not).
-  await w3.workspace.filesReady();
-  if (!same()) return null;
-  if (openView) return tries < 2 ? renameGlobals(w3, kind, pairs, what, [], tries + 1) : null;
-  const path = wtgPath(w3.workspace.files());
-  if (!path) return null;
-  // A file that is there and can't be read stops here: it isn't written over.
-  const read = () => readTriggerFiles(w3.workspace, path, () => triggerData(w3));
-  const first = await read();
-  const scriptsOf = (c: CustomTextFile | null) => (c ? [c.header, ...c.texts] : []);
-  const would = countRenames(first.file, scriptsOf(first.custom), renames);
-  if (!would.gui && !would.script) return { gui: 0, script: 0, inEditor: false };
-  const withScripts = await askScripts(w3, renames, would.script);
-  if (!same()) return null;
-  // The Trigger Editor opened during the question: it holds the triggers now.
-  if (openView) return tries < 2 ? renameGlobals(w3, kind, pairs, what, [], tries + 1) : null;
-  // Read again: the files may have changed during the question.
-  const { file, custom, layout } = await read();
-  const texts = custom ? [{ get: () => custom.header, set: (t: string) => { custom.header = t; } }, ...custom.texts.map((_, k) => ({ get: () => custom.texts[k], set: (t: string) => { custom.texts[k] = t; } }))] : [];
-  const n = applyRenames(file, texts, renames, withScripts);
-  // Custom Script actions are in the triggers too. The trigger folders write only the files that changed.
-  if (n.gui || n.script) {
-    if (layout) await w3.workspace.writeTriggers({ file, custom: custom!, stored: layout.stored });
-    else {
-      await w3.workspace.writeBytes(path, writeWtg(file));
-      if (custom && n.script) await w3.workspace.writeBytes(WCT_RAW, writeWct(custom));
-    }
-  }
-  return { ...n, inEditor: false };
+  const out = await renameGlobalsInFiles(w3.workspace, () => triggerData(w3), renames, (uses) => askScripts(w3, renames, uses),
+    () => (!same() ? "project" : openView ? "editor" : "ok"));
+  return out === "retry" ? (tries < 2 ? renameGlobals(w3, kind, pairs, what, [], tries + 1) : null) : out;
 }
 
 const WTS = "map/war3map.wts";
