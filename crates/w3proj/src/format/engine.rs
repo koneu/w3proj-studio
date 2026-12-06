@@ -173,7 +173,8 @@ fn read(node: &Node, r: &mut Reader, frames: &mut Vec<Map<String, Value>>, at: &
             if n > r.d.len() - r.p && !empty {
                 return Err(Error::Format(format!("count {n} exceeds the remaining {} bytes", r.d.len() - r.p)));
             }
-            let mut items = Vec::with_capacity(n);
+            // A Value is 32 bytes and an item may take one byte: reserve a little, grow as items really read.
+            let mut items = Vec::with_capacity(n.min(4096));
             for _ in 0..n {
                 items.push(read(item, r, frames, at)?);
             }
