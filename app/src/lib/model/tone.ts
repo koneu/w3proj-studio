@@ -13,6 +13,7 @@
 // The lighting models' light reaches the HD picture weaker than it reads (see hdLight).
 
 import type { SceneLight } from "./dnclight";
+import type { UniformGl } from "./uniformcache";
 
 /** 0: colour × light as it is (the model viewer); 1: classic (SD); 2: HD. */
 export type Tone = 0 | 1 | 2;
@@ -266,7 +267,7 @@ vec3 tonedGlow(vec3 base, vec3 light, vec3 glow) {
 vec3 toned(vec3 base, vec3 light) { return tonedGlow(base, light, vec3(0.0)); }`;
 
 /** Sets a shader's tone, and how it shades for this light (shadeWrap). */
-export function setTone(gl: WebGL2RenderingContext, where: (name: string) => WebGLUniformLocation | null, tone: Tone | undefined, light?: SceneLight | null) {
+export function setTone(gl: UniformGl, where: (name: string) => WebGLUniformLocation | null, tone: Tone | undefined, light?: SceneLight | null) {
   gl.uniform1f(where("uTone"), tone ?? 0);
   gl.uniform1f(where("uShadeWrap"), shadeWrap(tone, light));
   gl.uniform1f(where("uSunFill"), tone === 2 ? Math.max(0, light?.fill ?? 0) : 0);

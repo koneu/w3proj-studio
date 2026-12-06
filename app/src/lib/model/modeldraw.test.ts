@@ -197,6 +197,38 @@ test("a model is shaded with the sun's shadow map it's given, and the map isn't 
   assert.ok(!pass.onFive.includes(map), "never the map being drawn into");
 });
 
+test("a pass with none of the model's layers in it sets nothing and draws nothing", () => {
+  // The terrain view draws every model in view in an opaque and a blended pass: an opaque model's blended pass was 60
+  // uniform calls for no draw (Echo Isles seen whole: 16 000 uniform1f calls a frame).
+  const blendedOfOpaque = drawRecord(0, { pass: "blended" });
+  assert.deepEqual(blendedOfOpaque.draws, []);
+  assert.deepEqual(blendedOfOpaque.f("uShadowPass"), [], "no uniform set");
+  assert.deepEqual(drawRecord(2, { pass: "opaque" }).draws, [], "an alpha-blended model's opaque pass");
+  assert.deepEqual(drawRecord(0, { pass: "opaque" }).draws, [3], "control: its own pass draws");
+  assert.deepEqual(drawRecord(2, { pass: "blended" }).draws, [3]);
+});
+
+test("a second draw with the same values sets only what changed, and still draws", () => {
+  const { gl, floats } = recordingGl();
+  let draws = 0;
+  const counting = new Proxy(gl as unknown as Record<string, unknown>, {
+    get: (t, k) => (k === "drawElementsInstanced" ? () => { draws++; } : t[k as string]),
+  }) as unknown as WebGL2RenderingContext;
+  const one = new ModelGpu(counting, model(0)), other = new ModelGpu(counting, model(0));
+  for (const gpu of [one, other]) gpu.pose({ frame: 0, seqStart: 0, seqEnd: 0, time: 0 });
+  const runs = { buffer: {} as WebGLBuffer, runs: [{ team: 0, first: 0, count: 1 }] };
+  floats.length = 0;
+  one.drawInstances(new Float32Array(16), runs, { tone: 2 });
+  const first = floats.length;
+  other.drawInstances(new Float32Array(16), runs, { tone: 2 });
+  assert.equal(draws, 2);
+  assert.ok(first > 10, `control: the first draw sets its uniforms (${first})`);
+  assert.equal(floats.length, first, "the second model's draw set no uniform1f again");
+  one.drawInstances(new Float32Array(16), runs, { tone: 1 });
+  assert.deepEqual(floats.slice(first).map(([n, v]) => [n, v]).filter(([n]) => n === "uTone"), [["uTone", 1]], "a changed value is set");
+  assert.equal(draws, 3);
+});
+
 test("a model whose node ids have a gap is posed like any other", () => {
   // A node chunk that only warned (ATCH, PRE2, …) or collision shapes in between leave ids without a node.
   const m = model(0);

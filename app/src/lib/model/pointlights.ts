@@ -22,6 +22,7 @@
 
 import type { ModelLight } from "./mdx";
 import { LIGHT_FIXED_DEFAULTS } from "./mdx";
+import type { UniformGl } from "./uniformcache";
 
 /** A light placed in the world: where it is, its colour times its intensity (red, green, blue), and its falloff
  *  (damping, linear, quadratic: the light it gives over damping + linear * d + quadratic * d^2). */
@@ -95,7 +96,7 @@ highp vec3 pointLights(highp vec3 p, highp vec3 n) {
 }`;
 
 /** Sets POINT_LIGHTS_GLSL's uniforms (none: count 0). */
-export function setPointLights(gl: WebGL2RenderingContext, where: (name: string) => WebGLUniformLocation | null, arrays: PointLightArrays | null) {
+export function setPointLights(gl: UniformGl, where: (name: string) => WebGLUniformLocation | null, arrays: PointLightArrays | null) {
   gl.uniform1i(where("uPointCount"), arrays?.count ?? 0);
   if (!arrays || arrays.count === 0) return;
   gl.uniform4fv(where("uPointPos"), arrays.pos);

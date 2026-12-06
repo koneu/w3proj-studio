@@ -7,6 +7,7 @@
 // cast into it. Its edges move in whole texels so that the shadows don't crawl while the camera moves.
 
 import type { Mat4, Vec3 } from "./renderer";
+import type { UniformGl } from "./uniformcache";
 
 /** a · b of two column-major 4 × 4 matrices (renderer.ts has mat4.mul; that module reads SUN_FS from this one). */
 function mul(a: Mat4, b: Mat4): Mat4 {
@@ -208,7 +209,7 @@ float sunLit(highp vec3 world, vec3 normal) {
 
 /** Sets a shader's shadow map (SUN_FS) on SUN_UNIT: the frame's, or none (`fallback`, a depth texture that's lit
  *  everywhere: a shadow sampler always needs one bound, or the draw fails). */
-export function setSunShadow(gl: WebGL2RenderingContext, where: (name: string) => WebGLUniformLocation | null, sun: SunShadow | null | undefined, fallback: WebGLTexture) {
+export function setSunShadow(gl: UniformGl, where: (name: string) => WebGLUniformLocation | null, sun: SunShadow | null | undefined, fallback: WebGLTexture) {
   gl.activeTexture(gl.TEXTURE0 + SUN_UNIT);
   gl.bindTexture(gl.TEXTURE_2D, sun?.texture ?? fallback);
   gl.activeTexture(gl.TEXTURE0);

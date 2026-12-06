@@ -17,6 +17,7 @@ import { BAKED_SHADOW, BAKED_SHADOW_GLSL, GROUND_LIGHT_FS, groundFloor, groundMo
 import { depthTexture, setSunShadow, SUN_FS, SUN_UNIT, type SunShadow } from "./sunshadow";
 import { POINT_LIGHTS_GLSL, setPointLights, type PointLightArrays } from "./pointlights";
 import { fitCanvas } from "./canvassize";
+import { UniformCache } from "./uniformcache";
 
 /** Shading without a scene light (model viewer): soft ambient plus a light from the front left. */
 export const DEFAULT_LIGHT: SceneLight = { dir: [0.4, -0.3, 0.85], diffuse: [0.7, 0.7, 0.7], ambient: [0.45, 0.45, 0.45] };
@@ -840,6 +841,16 @@ export const edgeColorForBlend = (filterMode: number) => fogColorForBlend(filter
 /** sampleInto's fallback and result for one value at a time (pose: a layer's opacity, a geoset's colour; read at once). */
 const SAMPLE_FALLBACK: number[] = [0], SAMPLE_OUT: number[] = [];
 
+/** Whether a posed layer is drawn in a pass of drawInstances: opaque and blended layers in their own passes, the HD
+ *  linear passes' layers (DrawOptions.linearPass), and not when its pose makes it clear. */
+function drawsLayer(d: { blended: boolean; mode: number; alpha: number }, pass: "opaque" | "blended" | "all", lp: DrawOptions["linearPass"]): boolean {
+  if ((pass === "opaque" && d.blended) || (pass === "blended" && !d.blended)) return false;
+  if (lp === "color" && (d.mode < 2 || d.mode > 4)) return false;
+  if (lp === "keep" && d.mode !== 2) return false;
+  if (lp === "rest" && d.mode >= 2 && d.mode <= 4) return false;
+  return d.alpha > 0.01;
+}
+
 /** Uploads what the poses wrote into a bone store since its last upload (BoneStore.flush), timed into poseCost. */
 function flushStore(store: BoneStore) {
   if (!store.pending) return;
@@ -972,6 +983,8 @@ interface Shared {
   stale: boolean;
   /** Every model's bone matrices. */
   bones: BoneStore;
+  /** The program's uniforms: every one is set through this (drawInstances). */
+  uc: UniformCache;
 }
 const sharedByContext = new WeakMap<WebGL2RenderingContext, Shared>();
 
@@ -1014,6 +1027,7 @@ function shared(gl: WebGL2RenderingContext): Shared {
       glow: TEAM_COLORS.map(([, c]) => glow(c)),
       noSun: depthTexture(gl, 1, new Uint16Array([65535]))!,
       bones: new BoneStore(gl),
+      uc: new UniformCache(gl),
     };
     sharedByContext.set(gl, s);
     const made = s;
@@ -1605,75 +1619,87 @@ export class ModelGpu {
     const lp = shadow ? undefined : opts.linearPass;
     // The shadow map holds what hides the sun: opaque layers (and blend layers drawn as opaque, see classified).
     const pass = shadow ? "opaque" : opts.pass ?? "all";
+    // The layers this pass draws (drawsLayer); none: nothing is set or drawn (a model without blend layers in the
+    // blended pass, one hidden by its animation).
+    const layers = this.classified().filter((d) => drawsLayer(d, pass, lp));
+    if (!layers.length) {
+      // The depth state a draw leaves, as after one that drew.
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+      return;
+    }
+    // Every uniform through the cache (UniformCache): most are as the last model's draw left them.
+    const uc = sh.uc;
+    const where = (name: string) => (u as Record<string, WebGLUniformLocation | null>)[name] ?? null;
     gl.useProgram(sh.prog);
-    gl.uniform1f(u.uShadowPass, shadow ? 1 : 0);
-    gl.uniform1f(u.uLinearPass, lp === "keep" ? 2 : lp === "color" ? 1 : 0);
+    uc.uniform1f(u.uShadowPass, shadow ? 1 : 0);
+    uc.uniform1f(u.uLinearPass, lp === "keep" ? 2 : lp === "color" ? 1 : 0);
     // Never the map being drawn into as a texture at the same time.
-    setSunShadow(gl, (name) => (u as Record<string, WebGLUniformLocation | null>)[name], shadow ? null : opts.sun, sh.noSun);
-    gl.uniformMatrix4fv(u.uViewProj, false, viewProj);
+    setSunShadow(uc, where, shadow ? null : opts.sun, sh.noSun);
+    uc.uniformMatrix4fv(u.uViewProj, false, viewProj);
     gl.activeTexture(gl.TEXTURE1);
     // The poses made since the last draw, every model's, go up in one upload.
     flushStore(sh.bones);
     gl.bindTexture(gl.TEXTURE_2D, sh.bones.texture);
-    gl.uniform1i(u.uBones, 1);
-    gl.uniform2i(u.uPhases, this.phasesPosed, this.boneStride);
-    gl.uniform1i(u.uBoneBase, this.boneBase);
-    gl.uniform1i(u.uBillboards, this.billboards.length / 4);
-    if (this.billboards.length) gl.uniform4fv(u.uBillboard, this.billboards);
-    gl.uniform1i(u.uOrm, 2);
-    gl.uniform1i(u.uEmissive, 4);
+    uc.uniform1i(u.uBones, 1);
+    uc.uniform2i(u.uPhases, this.phasesPosed, this.boneStride);
+    uc.uniform1i(u.uBoneBase, this.boneBase);
+    uc.uniform1i(u.uBillboards, this.billboards.length / 4);
+    if (this.billboards.length) uc.uniform4fv(u.uBillboard, this.billboards);
+    uc.uniform1i(u.uOrm, 2);
+    uc.uniform1i(u.uEmissive, 4);
     const hm = opts.heightMap;
-    gl.uniform1f(u.uUseHeight, hm ? 1 : 0);
-    gl.uniform2f(u.uSway, opts.sway?.time ?? 0, opts.sway?.strength ?? 0);
-    gl.uniform1f(u.uCliffFoot, hm ? opts.cliffFoot ?? 0 : 0);
+    uc.uniform1f(u.uUseHeight, hm ? 1 : 0);
+    uc.uniform2f(u.uSway, opts.sway?.time ?? 0, opts.sway?.strength ?? 0);
+    uc.uniform1f(u.uCliffFoot, hm ? opts.cliffFoot ?? 0 : 0);
     if (hm) {
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, hm.texture);
-      gl.uniform1i(u.uHeight, 3);
-      gl.uniform4f(u.uHeightRect, hm.x, hm.y, hm.width, hm.height);
+      uc.uniform1i(u.uHeight, 3);
+      uc.uniform4f(u.uHeightRect, hm.x, hm.y, hm.width, hm.height);
     }
     // The shadow map's fragments stop after the alpha test: colour, fog and light don't count there (every other draw
     // sets them again).
     if (!shadow) {
       const mx = opts.mix ?? [0, 0, 0, 0];
-      gl.uniform4f(u.uMix, mx[0], mx[1], mx[2], mx[3]);
-      setFog(gl, (name) => (u as Record<string, WebGLUniformLocation | null>)[name], opts.fog);
+      uc.uniform4f(u.uMix, mx[0], mx[1], mx[2], mx[3]);
+      setFog(uc, where, opts.fog);
       const light = opts.light ?? DEFAULT_LIGHT;
-      setTone(gl, (name) => (u as Record<string, WebGLUniformLocation | null>)[name], opts.tone, light);
-      gl.uniform3f(u.uLightDir, light.dir[0], light.dir[1], light.dir[2]);
-      gl.uniform3f(u.uDiffuse, light.diffuse[0], light.diffuse[1], light.diffuse[2]);
-      gl.uniform3f(u.uAmbient, light.ambient[0], light.ambient[1], light.ambient[2]);
-      setPointLights(gl, (name) => (u as Record<string, WebGLUniformLocation | null>)[name], opts.points ?? null);
+      setTone(uc, where, opts.tone, light);
+      uc.uniform3f(u.uLightDir, light.dir[0], light.dir[1], light.dir[2]);
+      uc.uniform3f(u.uDiffuse, light.diffuse[0], light.diffuse[1], light.diffuse[2]);
+      uc.uniform3f(u.uAmbient, light.ambient[0], light.ambient[1], light.ambient[2]);
+      setPointLights(uc, where, opts.points ?? null);
       const under = opts.groundShadow;
-      gl.uniform1f(u.uGroundLit, under ? 1 : 0);
+      uc.uniform1f(u.uGroundLit, under ? 1 : 0);
       // The models lit as the ground keep a floor of the sun turned from it (tone.ts HD_GROUND_MODEL_FLOOR), not the
       // ground's steeper slopes nor its power of the cosine.
-      gl.uniform1f(u.uGroundHd, 0);
-      gl.uniform1f(u.uGroundPow, 1);
-      gl.uniform1f(u.uGroundFloor, under ? groundModelFloor(opts.tone, light) : 0);
-      gl.uniform1f(u.uFlatPow, groundPow(opts.tone));
-      gl.uniform1f(u.uFlatFloor, under ? groundFloor(opts.tone, light) : 0);
+      uc.uniform1f(u.uGroundHd, 0);
+      uc.uniform1f(u.uGroundPow, 1);
+      uc.uniform1f(u.uGroundFloor, under ? groundModelFloor(opts.tone, light) : 0);
+      uc.uniform1f(u.uFlatPow, groundPow(opts.tone));
+      uc.uniform1f(u.uFlatFloor, under ? groundFloor(opts.tone, light) : 0);
       gl.activeTexture(gl.TEXTURE0 + GROUND_SHADOW_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, under?.texture ?? sh.white);
-      gl.uniform1i(u.uGroundShadow, GROUND_SHADOW_UNIT);
-      gl.uniform4f(u.uGroundRect, ...(under?.rect ?? [0, 0, 1, 1]));
-      gl.uniform2f(u.uGroundShift, ...(under?.shift ?? [0, 0]));
-      gl.uniform2f(u.uGroundDark, ...(under?.dark ?? [0, 0]));
+      uc.uniform1i(u.uGroundShadow, GROUND_SHADOW_UNIT);
+      uc.uniform4f(u.uGroundRect, ...(under?.rect ?? [0, 0, 1, 1]));
+      uc.uniform2f(u.uGroundShift, ...(under?.shift ?? [0, 0]));
+      uc.uniform2f(u.uGroundDark, ...(under?.dark ?? [0, 0]));
       const edge = opts.edge;
-      gl.uniform1f(u.uEdgeMode, edge ? EDGE_MODES[edge.mode] : 0);
+      uc.uniform1f(u.uEdgeMode, edge ? EDGE_MODES[edge.mode] : 0);
       gl.activeTexture(gl.TEXTURE0 + EDGE_UNIT);
       gl.bindTexture(gl.TEXTURE_2D, edge?.texture ?? sh.white);
-      gl.uniform1i(u.uEdge, EDGE_UNIT);
+      uc.uniform1i(u.uEdge, EDGE_UNIT);
       if (edge) {
-        gl.uniform4f(u.uEdgeRect, edge.rect[0], edge.rect[1], edge.rect[2], edge.rect[3]);
-        gl.uniform4f(u.uEdgeTiles, edge.tiles[0], edge.tiles[1], edge.tiles[2], edge.tiles[3]);
+        uc.uniform4f(u.uEdgeRect, edge.rect[0], edge.rect[1], edge.rect[2], edge.rect[3]);
+        uc.uniform4f(u.uEdgeTiles, edge.tiles[0], edge.tiles[1], edge.tiles[2], edge.tiles[3]);
       }
-      gl.uniform2f(u.uEdgeReach, edge?.reach?.[0] ?? 0, edge?.reach?.[1] ?? 0);
-      gl.uniform4f(u.uEdgeStretch, edge?.stretch?.[0] ?? 0, edge?.stretch?.[1] ?? 0, edge?.stretch?.[2] ?? 0, edge?.stretch?.[3] ?? 0);
-      gl.uniform1f(u.uEdgeKnee, edge?.knee ?? 0);
+      uc.uniform2f(u.uEdgeReach, edge?.reach?.[0] ?? 0, edge?.reach?.[1] ?? 0);
+      uc.uniform4f(u.uEdgeStretch, edge?.stretch?.[0] ?? 0, edge?.stretch?.[1] ?? 0, edge?.stretch?.[2] ?? 0, edge?.stretch?.[3] ?? 0);
+      uc.uniform1f(u.uEdgeKnee, edge?.knee ?? 0);
     }
     gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1i(u.uTex, 0);
+    uc.uniform1i(u.uTex, 0);
     // Runs that follow each other in the buffer are drawn in one call where the colour doesn't show.
     let contiguous = true;
     for (let i = 1; i < runs.length; i++) if (runs[i].first !== runs[i - 1].first + runs[i - 1].count) contiguous = false;
@@ -1681,15 +1707,10 @@ export class ModelGpu {
     const paint = opts.paint ?? [1, 1, 1];
     const teamRgb = (team: number) => (team === NO_TEAM ? WHITE_RGB : TEAM_COLORS[team]?.[1] ?? TEAM_COLORS[0][1]);
 
-    for (const { g, layer, blended, mode, alpha, color, texMatrix, texIndex } of this.classified()) {
-      if ((pass === "opaque" && blended) || (pass === "blended" && !blended)) continue;
-      if (lp === "color" && (mode < 2 || mode > 4)) continue;
-      if (lp === "keep" && mode !== 2) continue;
-      if (lp === "rest" && mode >= 2 && mode <= 4) continue;
-      if (alpha <= 0.01) continue;
-      gl.uniform4f(u.uColor, color[0] * tint[0] * paint[0], color[1] * tint[1] * paint[1], color[2] * tint[2] * paint[2], alpha * tint[3]);
-      gl.uniformMatrix3fv(u.uTexMatrix, false, texMatrix);
-      gl.uniform1f(u.uCoord, layer.coordId === 1 ? 1 : 0);
+    for (const { g, layer, mode, alpha, color, texMatrix, texIndex } of layers) {
+      uc.uniform4f(u.uColor, color[0] * tint[0] * paint[0], color[1] * tint[1] * paint[1], color[2] * tint[2] * paint[2], alpha * tint[3]);
+      uc.uniformMatrix3fv(u.uTexMatrix, false, texMatrix);
+      uc.uniform1f(u.uCoord, layer.coordId === 1 ? 1 : 0);
       const tex = m.textures[texIndex];
       // Team colour (1) and team glow (2) are textures of the player's colour.
       // (The shadow map takes the shape only: a team colour texture is opaque, and colours don't count.)
@@ -1697,14 +1718,14 @@ export class ModelGpu {
       if (!teamTexture) gl.bindTexture(gl.TEXTURE_2D, (tex?.replaceableId === 1 && shadow ? null : this.textures[texIndex]) ?? sh.white);
       // HD layers list [diffuse, normal, ORM, emissive, team colour, environment]; the ORM's alpha masks the player colour.
       const orm = !shadow && layer.textureIds.length >= 3 ? this.textures[layer.textureIds[2]] ?? (this.unavailable.has(layer.textureIds[2]) ? sh.white : null) : null;
-      gl.uniform1f(u.uHd, orm ? 1 : 0);
+      uc.uniform1f(u.uHd, orm ? 1 : 0);
       if (orm) {
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, orm);
         gl.activeTexture(gl.TEXTURE0);
       }
       const emissive = !shadow && emissiveSlot(m, layer) !== null ? this.textures[layer.textureIds[3]] : null;
-      gl.uniform1f(u.uGlow, emissive ? 1 : 0);
+      uc.uniform1f(u.uGlow, emissive ? 1 : 0);
       if (emissive) {
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D, emissive);
@@ -1712,14 +1733,14 @@ export class ModelGpu {
       }
 
       const sf = layer.shadingFlags;
-      gl.uniform1f(u.uUnshaded, sf & 0x1 || opts.unshaded ? 1 : 0);
+      uc.uniform1f(u.uUnshaded, sf & 0x1 || opts.unshaded ? 1 : 0);
       if (sf & 0x10) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); }
       if (sf & 0x40) gl.disable(gl.DEPTH_TEST); else gl.enable(gl.DEPTH_TEST);
       const rule = layerAlpha(mode);
-      gl.uniform1f(u.uOpaque, rule.textureAlpha ? 0 : 1);
-      gl.uniform1f(u.uAlphaTest, rule.test * (opts.tint?.[3] ?? 1));
-      gl.uniform1f(u.uAlphaMip, opts.alphaMip ?? 0);
-      gl.uniform1f(u.uMipCap, opts.mipCap ?? -1);
+      uc.uniform1f(u.uOpaque, rule.textureAlpha ? 0 : 1);
+      uc.uniform1f(u.uAlphaTest, rule.test * (opts.tint?.[3] ?? 1));
+      uc.uniform1f(u.uAlphaMip, opts.alphaMip ?? 0);
+      uc.uniform1f(u.uMipCap, opts.mipCap ?? -1);
       switch (mode) {
         case 0: case 1: gl.disable(gl.BLEND); gl.depthMask(true); break;
         case 2: gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); break;
@@ -1729,8 +1750,8 @@ export class ModelGpu {
       }
       if (lp === "keep") { gl.enable(gl.BLEND); gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
       // Shading flag 0x20: the layer isn't fogged.
-      if (opts.fog) { const fc = fogColorForBlend(mode, opts.fog.color); gl.uniform4f(u.uFogColor, fc[0], fc[1], fc[2], sf & 0x20 && !opts.fogUnfogged ? 0 : opts.fog.maxOpacity ?? 1); }
-      if (opts.edge && !shadow) { const ec = edgeColorForBlend(mode); gl.uniform3f(u.uEdgeColor, ec[0], ec[1], ec[2]); }
+      if (opts.fog) { const fc = fogColorForBlend(mode, opts.fog.color); uc.uniform4f(u.uFogColor, fc[0], fc[1], fc[2], sf & 0x20 && !opts.fogUnfogged ? 0 : opts.fog.maxOpacity ?? 1); }
+      if (opts.edge && !shadow) { const ec = edgeColorForBlend(mode); uc.uniform3f(u.uEdgeColor, ec[0], ec[1], ec[2]); }
       if (sf & 0x80) gl.depthMask(false);
       if (opts.onTop) gl.disable(gl.DEPTH_TEST);
       if (opts.behind) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.GREATER); gl.depthMask(false); }
@@ -1749,7 +1770,7 @@ export class ModelGpu {
       for (const r of runs) {
         if (!r.count) continue;
         if (teamTexture) gl.bindTexture(gl.TEXTURE_2D, teamTexture[r.team] ?? sh.white);
-        if (orm) { const rgb = teamRgb(r.team); gl.uniform3f(u.uTeam, rgb[0] / 255, rgb[1] / 255, rgb[2] / 255); }
+        if (orm) { const rgb = teamRgb(r.team); uc.uniform3f(u.uTeam, rgb[0] / 255, rgb[1] / 255, rgb[2] / 255); }
         this.pointInstances(v, instances.buffer, r.first);
         gl.drawElementsInstanced(prim, count, gl.UNSIGNED_SHORT, 0, r.count);
       }

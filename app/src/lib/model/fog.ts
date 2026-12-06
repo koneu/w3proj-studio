@@ -1,6 +1,8 @@
 // Distance fog: what a map's fog settings do to whatever is drawn, shared by the ground, the water and
 // the models, so that everything fades together.
 
+import type { UniformGl } from "./uniformcache";
+
 export interface Fog {
   /** 0 linear between start and end, 1 and 2 exponential by density, 3 height (linear by depth, thickening below
    *  heightStart down to heightEnd), 4 and 5 the new exponentials (by density, from start on, all fog at end). */
@@ -146,7 +148,7 @@ vec3 fogged(vec3 c) {
 }`;
 
 /** Sets the shader's fog; null turns it off. */
-export function setFog(gl: WebGL2RenderingContext, where: (name: string) => WebGLUniformLocation | null, fog: Fog | null | undefined) {
+export function setFog(gl: UniformGl, where: (name: string) => WebGLUniformLocation | null, fog: Fog | null | undefined) {
   gl.uniform4f(where("uFogColor"), fog?.color[0] ?? 0, fog?.color[1] ?? 0, fog?.color[2] ?? 0, fog ? fog.maxOpacity ?? 1 : 0);
   gl.uniform3f(where("uFogRange"), fog?.start ?? 0, fog?.end ?? 0, fog?.density ?? 0);
   gl.uniform1f(where("uFogStyle"), fog?.style ?? 0);
