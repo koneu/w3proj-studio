@@ -9,7 +9,7 @@ import { headerPrintfIssues, printfIssueText } from "../../lib/script/printf";
 import { MAX_CLIFF_TYPES } from "../../lib/terrain/cliffs";
 import { parseW3e } from "../../lib/terrain/w3e";
 import { readTerrainBytes, terrainPath } from "../../lib/terrain/w3etext";
-import { errorText } from "../../lib/oserror";
+import { errorText, orNullIfMissing } from "../../lib/oserror";
 import { missingRefs, triggerRefs } from "../../lib/triggers/refs";
 import type { TriggerIssue } from "../../lib/triggers/validate";
 import { isTriggerLayoutPath, TRIGGERS_ROOT, wtgPath } from "../../lib/triggers/project";
@@ -157,7 +157,9 @@ export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(
         if (!read) return [];
         let known;
         try { known = await s.objectIds(); } catch (e) { return [notJudged("Object codes in custom script", e)]; }
-        const info = await s.doc<{ scriptType?: number }>("map/war3map.w3i.json").catch(() => null);
+        // A map info that is there but can't be read doesn't say the script is JASS: judging a Lua script as JASS reports wrong problems.
+        let info: { scriptType?: number } | null;
+        try { info = await orNullIfMissing(s.doc<{ scriptType?: number }>("map/war3map.w3i.json")); } catch (e) { return [notJudged("Object codes in custom script", e)]; }
         // The natives are the game's, Lua's API has the same ones.
         const env = await gameJassEnv((p) => w3.game.readText(p)).catch(() => null);
         if (!env) return [];

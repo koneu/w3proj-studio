@@ -383,6 +383,208 @@ pub fn temp_dir() -> CmdResult<String> {
     Err(format!("{}: could not create a unique temp folder", base.display()))
 }
 
+/// Removes a folder `temp_dir` made (or one inside it), once its files are no longer needed. Only a path under Studio's
+/// temp folder whose first part is a `tool-` folder is removed; anything else is refused, whatever the page asks. A
+/// folder that is already gone is not an error.
+pub fn temp_remove(path: &str) -> CmdResult<()> {
+    let base = w3proj::studio_temp().map_err(|e| e.to_string())?;
+    remove_in_temp(&base, Path::new(path))
+}
+
+fn remove_in_temp(base: &Path, p: &Path) -> CmdResult<()> {
+    use std::path::Component;
+    let refuse = || format!("{}: not a tool temp folder, not removed", p.display());
+    let rel = p.strip_prefix(base).map_err(|_| refuse())?;
+    let mut parts = rel.components();
+    match parts.next() {
+        Some(Component::Normal(first)) if first.to_string_lossy().starts_with("tool-") => {}
+        _ => return Err(refuse()),
+    }
+    if !parts.all(|c| matches!(c, Component::Normal(_))) {
+        return Err(refuse());
+    }
+    // Through a link the folder would be somewhere else.
+    let (real_base, parent) = (std::fs::canonicalize(base), p.parent().map(std::fs::canonicalize));
+    match (real_base, parent) {
+        (Ok(b), Some(Ok(par))) if par.starts_with(&b) => {}
+        (_, Some(Err(e))) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => return Err(refuse()),
+    }
+    match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+        Ok(m) if m.file_type().is_symlink() || m.is_file() => std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display())),
+        Ok(_) => std::fs::remove_dir_all(p).map_err(|e| format!("{}: {e}", p.display())),
+    }
+}
+
+/// How old a tool folder is when it goes though its program may still be there (a pid is used again).
+const TEMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// How old an unheld lock file is when it goes. A lock file is not touched when it is taken, so this is its age.
+const LOCK_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+
+/// Whether a process with this id is running.
+pub fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(h, &mut code) != 0;
+            CloseHandle(h);
+            // 259: STILL_ACTIVE
+            !ok || code == 259
+        }
+    }
+}
+
+/// The process id in a `tool-<pid>-…` or `run-<pid>-…` folder name.
+fn temp_owner(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("tool-").or_else(|| name.strip_prefix("run-"))?;
+    rest.split('-').next()?.parse().ok()
+}
+
+/// Removes what earlier runs left in Studio's temp folder `base`: `tool-*` and `run-*` folders whose process has ended
+/// or that are older than a day, and lock files (`locks/`) nobody holds and that are old. Other running Studio or CLI
+/// processes, and the gate, use the same folder: a folder of a live process younger than a day is never touched, and a
+/// lock is only removed once this process holds it. Returns how many folders and lock files went.
+pub fn sweep_temp(base: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> (usize, usize) {
+    let (mut folders, mut locks) = (0, 0);
+    let Ok(entries) = std::fs::read_dir(base) else { return (0, 0) };
+    let old = |m: &std::fs::Metadata, max: std::time::Duration| m.modified().ok().is_some_and(|t| now.duration_since(t).is_ok_and(|d| d > max));
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = temp_owner(&name) else { continue };
+        let Ok(m) = e.path().symlink_metadata() else { continue };
+        if !m.is_dir() {
+            continue;
+        }
+        if (!alive(pid) || old(&m, TEMP_MAX_AGE)) && std::fs::remove_dir_all(e.path()).is_ok() {
+            folders += 1;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(base.join("locks")) {
+        for e in entries.flatten() {
+            let Ok(m) = e.path().symlink_metadata() else { continue };
+            if !m.is_file() || !old(&m, LOCK_MAX_AGE) {
+                continue;
+            }
+            let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(e.path()) else { continue };
+            // Held by another process: in use.
+            if file.try_lock().is_err() {
+                continue;
+            }
+            #[cfg(windows)]
+            drop(file);
+            if std::fs::remove_file(e.path()).is_ok() {
+                locks += 1;
+            }
+        }
+    }
+    (folders, locks)
+}
+
+/// `sweep_temp` on Studio's own temp folder, at app start. Never fails: what stays is swept next time.
+pub fn sweep_studio_temp() {
+    if let Ok(base) = w3proj::studio_temp() {
+        sweep_temp(&base, SystemTime::now(), &pid_alive);
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("w3proj-sweep-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("locks")).unwrap();
+        d
+    }
+
+    #[test]
+    fn sweep_removes_folders_of_ended_processes_and_old_ones_and_keeps_live_ones() {
+        let base = scratch("folders");
+        for n in ["tool-111-5-0", "run-111-0-5", "tool-222-5-0", "tool-333-5-0", "other-111", "locks-111"] {
+            std::fs::create_dir_all(base.join(n)).unwrap();
+            std::fs::write(base.join(n).join("x.j"), "x").unwrap();
+        }
+        // 111 has ended; 222 and 333 run, 333's folder is two days old (as the clock reads below).
+        let alive = |pid: u32| pid != 111;
+        let (folders, _) = sweep_temp(&base, SystemTime::now(), &alive);
+        assert_eq!(folders, 2);
+        assert!(!base.join("tool-111-5-0").exists() && !base.join("run-111-0-5").exists());
+        assert!(base.join("tool-222-5-0").exists(), "a live process's young folder stays");
+        assert!(base.join("other-111").exists() && base.join("locks-111").exists(), "only tool-* and run-* go");
+        let (folders, _) = sweep_temp(&base, SystemTime::now() + Duration::from_secs(2 * 24 * 3600), &alive);
+        assert_eq!(folders, 2, "a day old goes though its process runs");
+        assert!(!base.join("tool-222-5-0").exists() && !base.join("tool-333-5-0").exists());
+        assert!(base.join("other-111").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn sweep_removes_old_lock_files_only_when_nobody_holds_them() {
+        let base = scratch("locks");
+        let (held, free, young) = (base.join("locks/held.lock"), base.join("locks/free.lock"), base.join("locks/young.lock"));
+        for f in [&held, &free, &young] {
+            std::fs::write(f, "").unwrap();
+        }
+        let holder = std::fs::OpenOptions::new().read(true).write(true).open(&held).unwrap();
+        holder.lock().unwrap();
+        let later = SystemTime::now() + Duration::from_secs(40 * 24 * 3600);
+        let (_, locks) = sweep_temp(&base, later, &|_| true);
+        assert_eq!(locks, 2, "the free one and the young one: both are old as far as the clock goes");
+        assert!(held.exists(), "a lock somebody holds stays");
+        assert!(!free.exists());
+        let (_, locks) = sweep_temp(&base, SystemTime::now(), &|_| true);
+        assert_eq!(locks, 0, "a young lock stays");
+        drop(holder);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn temp_remove_takes_only_what_is_inside_a_tool_folder() {
+        let base = scratch("remove");
+        let tool = base.join("tool-1-2-3");
+        std::fs::create_dir_all(tool.join("project/map")).unwrap();
+        std::fs::create_dir_all(base.join("run-1-2-3")).unwrap();
+        let outside = std::env::temp_dir().join(format!("w3proj-sweep-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(remove_in_temp(&base, &base).is_err());
+        assert!(remove_in_temp(&base, &base.join("run-1-2-3")).is_err(), "only tool-* folders");
+        assert!(remove_in_temp(&base, &outside).is_err());
+        assert!(remove_in_temp(&base, &base.join("tool-1-2-3/../run-1-2-3")).is_err());
+        assert!(remove_in_temp(&base, &base.join("locks")).is_err());
+        assert!(outside.exists() && base.join("run-1-2-3").exists());
+        remove_in_temp(&base, &tool.join("project")).unwrap();
+        assert!(tool.exists() && !tool.join("project").exists());
+        remove_in_temp(&base, &tool).unwrap();
+        assert!(!tool.exists());
+        remove_in_temp(&base, &tool).unwrap();
+        #[cfg(unix)]
+        {
+            let link = base.join("tool-9-9-9");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            remove_in_temp(&base, &link.join("x")).expect_err("through a link: refused");
+            assert!(outside.exists());
+        }
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod temp_dir_tests {
     use super::*;

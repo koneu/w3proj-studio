@@ -18,3 +18,14 @@ export function isNotFoundError(e: unknown): boolean {
   const text = e instanceof Error ? e.message : String(e);
   return /os error (2|3)(?!\d)/.test(text);
 }
+
+/** The promise's value, or null when it fails because the file is not there. Any other failure (a file that is there but
+ *  can't be read: locked, no access, broken) is rethrown: it must not be taken for a missing file. */
+export async function orNullIfMissing<T>(p: Promise<T>): Promise<T | null> {
+  try {
+    return await p;
+  } catch (e) {
+    if (isNotFoundError(e)) return null;
+    throw e;
+  }
+}

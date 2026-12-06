@@ -68,6 +68,21 @@ export async function buildTestMap(w3: W3Api, ai: AiFile, data: TriggerData): Pr
   const mapBytes = await named(w3, ai.mapPath);
   if (!mapBytes) throw new Error(`Test AI failed: Unable to open map file '${ai.mapPath}'`);
   const temp = await w3.backend.invoke<string>("tool_temp_dir");
+  // The folder holds the built map, which the game is started with: it stays when the build worked (the app's sweep at
+  // start takes it later), and goes when it didn't. The unpacked project is not needed once the map is packed.
+  const remove = (path: string) => w3.backend.invoke("tool_temp_remove", { path }).catch(() => undefined);
+  let built = false;
+  try {
+    const r = await buildIn(w3, ai, data, mapBytes, temp);
+    built = true;
+    await remove(joinPath(temp, "project"));
+    return r;
+  } finally {
+    if (!built) await remove(temp);
+  }
+}
+
+async function buildIn(w3: W3Api, ai: AiFile, data: TriggerData, mapBytes: Uint8Array, temp: string): Promise<TestBuild> {
   const source = joinPath(temp, `source.${/\.w3x$/i.test(ai.mapPath) ? "w3x" : "w3m"}`), project = joinPath(temp, "project");
   await w3.backend.writeBytes(source, mapBytes);
   try {
