@@ -335,10 +335,23 @@ pub fn read_bytes(path: &Path) -> CmdResult<Vec<u8>> {
 /// Writes a file the app saves (`fs_write_text`, `fs_write_bytes`): in one step (`write_file`), or for a split
 /// terrain's flat file into the subterrains it stands for (`flatview::write_flat`).
 pub fn write_bytes(path: &Path, bytes: &[u8]) -> CmdResult<Stamp> {
+    // A map script goes where the script mode says (the store or map/): no mode change between deciding and writing.
+    let _script = flatview::is_script_path(path).then(flatview::hold_script_files);
     match flatview::write_view(path, bytes)? {
         Some(stamp) => Ok(stamp),
-        None => write_file(path, |f| f.write_all(bytes)),
+        None => {
+            #[cfg(test)]
+            WRITE_HOOK.with(|h| if let Some(h) = h.take() { h() });
+            write_file(path, |f| f.write_all(bytes))
+        }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Called once by `write_bytes` after it decided to write the file itself, before it writes (tests: what may land
+    /// between the decision and the write).
+    pub(crate) static WRITE_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// A file's size and time (`fs_stat`), None when there is none; a split terrain's flat file has its sources', a derived

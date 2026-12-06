@@ -105,6 +105,25 @@ pub fn derived_of(path: &Path) -> CmdResult<Option<PathBuf>> {
     Ok(Some(store.join(stored.as_deref().unwrap_or(file))))
 }
 
+/// One write of a map script or change of the script mode at a time (`hold_script_files`).
+static SCRIPT_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Holds writes of a map script (`write_bytes` of `map/war3map.j` / `map/war3map.lua`) and changes of the script mode
+/// (`crate::script::set_mode`) apart: a write decides from the mode where the script goes (`script_of`: the store or
+/// `map/`), so a mode change landing between that decision and the write would leave the script in `map/` of a project
+/// whose script is generated (or in the store of a kept one), and every later write of it refused
+/// (`refuse_script_left_in_map`). Taken after `crate::triggers::hold_writes` where both are held, never before it.
+pub fn hold_script_files() -> std::sync::MutexGuard<'static, ()> {
+    SCRIPT_FILES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether `path` is named as a map script (`war3map.j` or `war3map.lua`, any case) in a folder named `map`: the files
+/// whose writes hold `hold_script_files`.
+pub fn is_script_path(path: &Path) -> bool {
+    let named = path.file_name().and_then(|n| n.to_str()).is_some_and(|f| w3proj::derived::SCRIPT_FILES.iter().any(|s| s.eq_ignore_ascii_case(f)));
+    named && path.parent().and_then(Path::file_name).is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(w3proj::project::MAP_DIR))
+}
+
 /// The map script of a project whose script is generated (`map/war3map.j` or `map/war3map.lua` while
 /// `map/triggers/triggers.json` says `"script": "generated"`, `w3proj::trigger_layout::ScriptMode`): the file in the
 /// project's store `build/derived/` it is kept as (the name there in any case, else the one asked for), so the app's
