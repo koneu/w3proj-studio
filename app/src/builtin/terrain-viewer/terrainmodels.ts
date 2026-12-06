@@ -10,12 +10,15 @@ import { parseSlk } from "../../lib/formats/text";
 import { drawnGroundTiles, type Terrain } from "../../lib/terrain/w3e";
 import type { PartialMask } from "../../lib/terrain/openset";
 import { specialCliffTiles, type TileRect } from "./specials";
-import { planCliffs, type CliffType } from "./cliffs";
+import { CliffPlanner, type CliffRequest, type CliffType } from "./cliffs";
 import { CLIFF_SHORE_WAVES, ROLLING_SHORE_WAVES } from "./lighting";
 import { planShoreline, type ShoreModels } from "./shoreline";
 import { FOLIAGE_DELAY_MS, FOLIAGE_MIP_CAP, foliageInstances, foliageLevel, foliageWind, foliageTileAt, parseFoliage, planFoliage, type FoliageLevel, type FoliageTable } from "./foliage";
 import type { ObjectLoader } from "./objects";
-import type { TerrainRenderer } from "./renderer";
+import type { ObjectBatch, TerrainRenderer } from "./renderer";
+
+/** A cliff request's batch as drawn, or why its model didn't load. */
+interface CliffBatch { batch?: ObjectBatch; error?: string }
 
 /** The game's cliff types (TerrainArt\CliffTypes.slk) and which of its files the view's graphics mode draws. */
 export interface CliffData { types: Map<string, CliffType>; exists: (p: string) => boolean }
@@ -86,6 +89,10 @@ export class TerrainModels {
   private foliageRunning = 0;
   private cliffsBusy = false;
   private cliffsAgain = false;
+  /** The cliffs as last planned (live plans plan again from it), and the batch (or the error) of each request of the
+   *  last plan drawn. */
+  private cliffPlanner: CliffPlanner | null = null;
+  private cliffBatches = new Map<CliffRequest, CliffBatch>();
 
   constructor(private readonly host: TerrainModelsHost) {}
 
@@ -172,30 +179,46 @@ export class TerrainModels {
   }
 
   /** Places cliff models for the current layers (initially and after edits). */
-  readonly replanCliffs = async (shore = true, live = false) => {
+  readonly replanCliffs = async (shore = true, live = false): Promise<void> => {
     if (shore) void this.replanShore();
     if (!this.cliffData) return;
-    const { terrain, partial, loader, renderer } = this.host, cliffInfo = this.cliffInfo;
+    const { terrain, partial, loader, renderer } = this.host, cliffInfo = this.cliffInfo, data = this.cliffData;
     const gen = ++this.cliffGen;
     const hidden = specialCliffTiles(terrain, this.host.specialRects());
     this.cliffsHidden = [...hidden].join();
     // A partial load places no cliffs in the closed subterrains (their tiles aren't drawn either).
     const noCliffs = partial ? new Set([...hidden, ...this.host.partialHiddenTiles()]) : hidden;
-    const { requests, groundOverrides, hiddenTiles, extraGround } = planCliffs(terrain, this.cliffData.types, this.cliffData.exists, noCliffs, this.host.artMode() === "sd");
+    // A live plan (a stroke's stamp) plans again only round the corners changed since the last plan, and keeps the
+    // batches of the requests it keeps; any other plans the whole map and loads every model anew.
+    const classic = this.host.artMode() === "sd";
+    if (!live || !this.cliffPlanner?.fits(terrain, data.types, data.exists, classic)) this.cliffPlanner = new CliffPlanner(terrain, data.types, data.exists, classic);
+    const { requests, groundOverrides, hiddenTiles, extraGround } = live ? this.cliffPlanner.plan(noCliffs) : this.cliffPlanner.full(noCliffs);
     this.host.extraGroundTiles?.(extraGround);
     // The specials take the cliff texture and the layer of their ground.
     this.host.specialsAfterPlan();
-    const { batches, failed } = await loader.loadModels("cliffs", requests);
-    if (gen !== this.cliffGen) return;
-    const broken = new Set(failed.map((f) => f.index));
-    renderer.setGroup("cliffs", batches.map((b) => ({ ...b, followGround: true })));
-    renderer.setCliffTiles(new Set([...requests.flatMap((r, i) => (broken.has(i) ? [] : r.tiles)), ...hiddenTiles]), groundOverrides, live);
+    const kept = live ? this.cliffBatches : new Map<CliffRequest, CliffBatch>();
+    const shown = new Set(renderer.batches);
+    const todo = requests.filter((r) => { const k = kept.get(r); return !k || (k.batch !== undefined && !shown.has(k.batch)); });
+    const { batches, failed } = await loader.loadModels("cliffs", todo);
+    if (gen !== this.cliffGen || this.host.disposed()) return;
+    // A kept batch the view no longer draws (its models may be gone with it): the whole plan again.
+    const drawnNow = new Set(renderer.batches), loaded = new Set(todo);
+    if (requests.some((r) => { const k = kept.get(r); return !loaded.has(r) && k?.batch !== undefined && !drawnNow.has(k.batch); })) return this.replanCliffs(false);
+    const errors = new Map(failed.map((f) => [f.index, f.error]));
+    const next = new Map<CliffRequest, CliffBatch>();
+    let b = 0;
+    todo.forEach((r, i) => next.set(r, errors.has(i) ? { error: errors.get(i) } : { batch: { ...batches[b++], followGround: true } }));
+    for (const r of requests) if (!next.has(r)) next.set(r, kept.get(r)!);
+    this.cliffBatches = next;
+    const entries = requests.map((r) => next.get(r)!);
+    renderer.setGroup("cliffs", entries.flatMap((e) => (e.batch ? [e.batch] : [])));
+    renderer.setCliffTiles(new Set([...requests.flatMap((r, i) => (entries[i].error !== undefined ? [] : r.tiles)), ...hiddenTiles]), groundOverrides, live);
     this.foliageOverrides = groundOverrides;
     this.foliageVersion++;
     this.foliageSoon();
-    const tiles = requests.reduce((n, r) => n + r.tiles.length, 0);
-    cliffInfo.textContent = `${tiles.toLocaleString()} cliff tiles · ${requests.length} cliff models${failed.length ? ` · ${failed.length} failed` : ""}`;
-    cliffInfo.title = failed.map((f) => f.error).join("\n");
+    const tiles = requests.reduce((n, r) => n + r.tiles.length, 0), failedNow = entries.flatMap((e) => (e.error !== undefined ? [e.error] : []));
+    cliffInfo.textContent = `${tiles.toLocaleString()} cliff tiles · ${requests.length} cliff models${failedNow.length ? ` · ${failedNow.length} failed` : ""}`;
+    cliffInfo.title = failedNow.join("\n");
     this.host.redraw();
   };
 
