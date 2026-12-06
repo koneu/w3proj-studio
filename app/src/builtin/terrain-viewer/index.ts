@@ -2134,7 +2134,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // Particle effects move by themselves: then every frame is drawn.
           if (canvas.clientWidth > 0 && due && !glDead) {
             refreshStartPreviews();
-            renderer.render();
+            // Drawn only because time moved on (no change asked for, nor loaded, nor resized): a far view may keep
+            // some pictures of the last frame (farview.ts).
+            renderer.render(!dirty && !loadDirty && size === lastSize);
             placeLabels();
             minimapOutline();
             dirty = loadDirty = false;

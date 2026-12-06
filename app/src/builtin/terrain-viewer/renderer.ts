@@ -8,6 +8,7 @@ import { setFog, viewFog, type Fog } from "../../lib/model/fog";
 import { createTexture } from "../../lib/model/gltexture";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
+import { isFarView, keepPicture, PARTICLES_EVERY, pixelsPerUnit, POPCORN_EVERY, poseDue, poseEvery, sameGather, sameMatrix, sizeOnScreen, type GatherScene, type ViewSizes } from "./farview";
 import { bounds, compile, INSTANCE_BYTES, mat4, flushBones, noSunTexture, poseCost, poseNodes, standClock, type Clock, type EdgeShade, type HeightMap, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { classicGroundLight, groundFloor, groundLight, groundPow, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap, type Tone } from "../../lib/model/tone";
@@ -116,6 +117,19 @@ interface Mesh {
 const SUN_MAP_SIZE = 2048, SUN_CASTER_HEIGHT = 800, SUN_REACH = 4;
 /** Most placed models whose PopcornFX effects run in one frame. */
 const MOST_POPCORN = 48;
+
+/** What a far view keeps for the frames after (farview.ts keepPicture): the frame each picture was drawn in and the
+ *  matrix it was drawn with (the sun's for its shadow map, the view's for the others), with the view's size. */
+interface KeptPictures {
+  sun: { frame: number; fit: Float32Array | null; casters: number; map: SunShadow | null };
+  water: { frame: number; viewProj: Float32Array | null; w: number; h: number; seen: WebGLTexture | null; mirror: { color: WebGLTexture; depth: WebGLTexture } | null };
+  soft: { frame: number; viewProj: Float32Array | null; w: number; h: number; tex: WebGLTexture | null };
+}
+const keptNothing = (): KeptPictures => ({
+  sun: { frame: -1, fit: null, casters: 0, map: null },
+  water: { frame: -1, viewProj: null, w: 0, h: 0, seen: null, mirror: null },
+  soft: { frame: -1, viewProj: null, w: 0, h: 0, tex: null },
+});
 /** How solid a placement preview is drawn, and the part of it in the ground or behind something. */
 const PREVIEW_ALPHA = 0.75, PREVIEW_HIDDEN_ALPHA = 0.2;
 
@@ -404,12 +418,14 @@ export class TerrainRenderer {
   /** Fills a batch's instance buffer with its instances in view (all of them without `planes`), in runs
    *  of one player colour, and says what's where. */
   private gatherInstances(b: ObjectBatch, planes: Float32Array | null, store = this.instanceBuffers,
-    opts: { from?: readonly ObjectInstance[]; wet?: ObjectInstance[] } = {}): InstanceRuns {
+    opts: { from?: readonly ObjectInstance[]; wet?: ObjectInstance[]; sizes?: ViewSizes } = {}): InstanceRuns {
     const gl = this.gl;
     const byTeam = new Map<number, ObjectInstance[]>();
     let n = 0;
-    // `from`: these instead of the batch's; `wet`: collects those in view that stand in the water (underWater).
-    const { from = b.instances, wet } = opts;
+    // `from`: these instead of the batch's; `wet`: collects those in view that stand in the water (underWater);
+    // `sizes`: notes the model's largest instance in view, in pixels (ViewSizes).
+    const { from = b.instances, wet, sizes } = opts;
+    let px = sizes ? sizes.px.get(b.gpu) ?? 0 : 0;
     for (const inst of from) {
       if (inst.follows) {
         inst.world = mat4.mul(inst.follows.owner.world, inst.follows.local);
@@ -417,11 +433,13 @@ export class TerrainRenderer {
       }
       if (planes && inst.sphere && !sphereInView(planes, inst.sphere)) continue;
       if (wet && this.underWater(inst.world)) wet.push(inst);
+      if (sizes) px = Math.max(px, sizeOnScreen(inst.sphere, sizes));
       let list = byTeam.get(inst.team);
       if (!list) byTeam.set(inst.team, (list = []));
       list.push(inst);
       n++;
     }
+    if (sizes && n) sizes.px.set(b.gpu, px);
     const runs: InstanceRuns["runs"] = [];
     let entry = store.get(b);
     if (!entry) store.set(b, (entry = { buffer: gl.createBuffer(), bytes: 0 }));
@@ -573,6 +591,9 @@ export class TerrainRenderer {
     this.waterMirror = null;
     this.softDepth?.dispose(true);
     this.softDepth = null;
+    // What a frame keeps for the next ones was on the lost context.
+    this.kept = keptNothing();
+    this.lastGather = null;
     this.groundDepthProg = null;
     this.sceneCopy = this.keepCopy = this.overCopy = null;
     this.linearShapesProg = this.linearModelProg = this.emptyVao = null;
@@ -1543,9 +1564,14 @@ export class TerrainRenderer {
    *  model and start moment its instances name, animvariety), and the classic models whose effects stand in. Only models
    *  with an instance in view (`inView`) are posed, and those whose particles follow their pose
    *  (near objects have particles in view) or that a placement preview shows: the others are posed
-   *  when they come into view, before they're drawn. */
-  private poseAnimated(inView: ReadonlySet<ObjectBatch>) {
+   *  when they come into view, before they're drawn. `sizes` (a far view): per model in view its largest instance's
+   *  radius in pixels; one a few pixels across is posed only every few frames (farview.ts poseEvery), unless the
+   *  animation is held (a picture's moment is every model's).
+   */
+  private poseAnimated(inView: ReadonlySet<ObjectBatch>, sizes?: ReadonlyMap<ModelGpu, number>): { posed: number; thinned: number } {
+    let thinnedOut = 0;
     const t = this.animTime();
+    const thinned = sizes && this.heldAnimTime === null ? sizes : null;
     const at =(c: Clock, phase = 0): Clock => {
       if (c.hold) return c;
       const span = Math.max(1, c.seqEnd - c.seqStart), moment = t + phase * span;
@@ -1555,9 +1581,15 @@ export class TerrainRenderer {
     const shown = this.batches.filter((b) => this.groupShown(b.group) && (inView.has(b) || b.effects || previewed.has(b.gpu)));
     const named = phasesNamed(shown);
     const posed = new Set<ModelGpu>();
+    // A preview's model is posed every frame. One posed for its particles alone, with no instance in view, counts as
+    // the smallest (its particles follow the pose it was last given).
     for (const b of shown) {
       if (!posed.has(b.gpu) && b.gpu.model.sequences.length) {
         posed.add(b.gpu);
+        if (thinned && !previewed.has(b.gpu) && b.gpu.fullPoses > 0 && !poseDue(this.frameNo, poseEvery(thinned.get(b.gpu) ?? 0), this.poseSlot(b.gpu))) {
+          thinnedOut++;
+          continue;
+        }
         const stand = standClock(b.gpu.model, b.gpu.props, b.gpu.variant), mask = named.get(b.gpu) ?? 1;
         // A held pose is one for every instance: one phase (an instance naming another stands in the first).
         const top = stand.hold ? 1 : 32 - Math.clz32(mask);
@@ -1569,7 +1601,14 @@ export class TerrainRenderer {
         fx.nodeWorld = poseNodes(fx.model, fx.clock);
       }
     }
-    this.frameCost.posed += posed.size;
+    return { posed: posed.size, thinned: thinnedOut };
+  }
+
+  /** A model's number among those posed (poseSlots), for spreading a far view's poses over the frames. */
+  private poseSlot(gpu: ModelGpu): number {
+    let slot = this.poseSlots.get(gpu);
+    if (slot === undefined) this.poseSlots.set(gpu, (slot = this.nextPoseSlot++));
+    return slot;
   }
 
   /** Whether the view changes by itself (animation, particles, water): then it's redrawn. */
@@ -1640,6 +1679,20 @@ export class TerrainRenderer {
     if (!afterWater) this.popcornDrawn = { instances: 0, quads: 0 };
     const popcorn: { b: ObjectBatch; inst: ObjectInstance; away: number }[] = [];
     const stepStarted = performance.now();
+    // A far view (farview.ts) steps each object's particles every few frames, spread over the frames, by the time since
+    // their last step (their flight and steady emission come out the same: lib/model/particles); they're drawn every
+    // frame. `may`: whether it may wait.
+    const thin = this.thinParticles;
+    let k = 0;
+    const stepNow = (inst: ObjectInstance, owing: WeakMap<ObjectInstance, number>, may = true, every = PARTICLES_EVERY): number | null => {
+      const owed = owing.get(inst) ?? 0;
+      if (thin && (this.frameNo + k++) % every !== 0 && may) {
+        owing.set(inst, owed + dt);
+        return null;
+      }
+      if (owed) owing.delete(inst);
+      return dt + owed;
+    };
     for (const b of this.showEffects ? this.batches : []) {
       const fx = b.effects;
       if (!fx || !this.groupShown(b.group) || particlesAfterWater(b.group) !== afterWater) continue;
@@ -1654,9 +1707,12 @@ export class TerrainRenderer {
         if (!p) this.particleStates.set(inst, (p = placedParticles(fx.model, this.particleDetail)));
         else p.density = particleDensity(this.particleDetail);
         // A model's own emitters follow its current pose; a classic stand-in has its own.
-        p.step(dt, fx.classic ? fx.clock : b.gpu.poseClock, fx.classic ? fx.nodeWorld : b.gpu.nodeWorld, inst.world);
+        const step = stepNow(inst, this.particleOwed);
+        if (step !== null) {
+          p.step(step, fx.classic ? fx.clock : b.gpu.poseClock, fx.classic ? fx.nodeWorld : b.gpu.nodeWorld, inst.world);
+          this.frameCost.stepped++;
+        }
         items.push({ particles: p, textures: fx.textures, world: inst.world });
-        this.frameCost.stepped++;
       }
     }
     // PopcornFX effects run their own scripts for every particle: the nearest to what the camera looks at get to,
@@ -1669,10 +1725,21 @@ export class TerrainRenderer {
         this.popcornStates.set(inst, (pop = new PopcornInstance(fx.model, source.effects)));
         pop.scene = this.popcornScene;
       }
-      pop.step(dt, b.gpu.poseClock, b.gpu.nodeWorld, inst.world, eye);
-      const batches = pop.quads(eye);
+      // Not stepped, it shows its last quads again (the particle renderer leaves them as they are), while the eye is
+      // where they were made for.
+      const last = this.popcornQuads.get(pop);
+      const step = stepNow(inst, this.popcornOwed, !!last && sameMatrix(last.eye, eye), POPCORN_EVERY);
+      let batches: ReturnType<PopcornInstance["quads"]>;
+      if (step === null) batches = last!.batches;
+      else {
+        pop.step(step, b.gpu.poseClock, b.gpu.nodeWorld, inst.world, eye);
+        batches = pop.quads(eye);
+        if (thin) this.popcornQuads.set(pop, { eye: [...eye], batches });
+        else this.popcornQuads.delete(pop);
+      }
       if (batches.length) sprites.push({ batches, textures: source.textures, linear: this.tone === 2 });
       this.popcornDrawn.instances++;
+      this.frameCost.popcorn++;
       for (const q of batches) this.popcornDrawn.quads += q.quads.length / 54;
     }
     this.frameCost.stepMs += performance.now() - stepStarted;
@@ -1708,20 +1775,56 @@ export class TerrainRenderer {
   /** CPU time of the frames drawn (ms, by performance.now): all of render, posing the placed models
    *  in it, the particles, and HD water's depth picture of the models in it (drawWaterDepth). For measuring (see
    *  TerrainEditorHandle.frameCost). */
-  readonly frameCost = { frames: 0, frameMs: 0, poseMs: 0, particleMs: 0, stepMs: 0, waterMs: 0, uploadMs: 0, listMs: 0, uploads: 0, drawMs: 0, gatherMs: 0, sunMs: 0, posed: 0, stepped: 0 };
+  readonly frameCost = { frames: 0, frameMs: 0, poseMs: 0, particleMs: 0, stepMs: 0, waterMs: 0, uploadMs: 0, listMs: 0, uploads: 0, drawMs: 0, gatherMs: 0, sunMs: 0, softMs: 0, posed: 0, thinned: 0, stepped: 0, popcorn: 0, timeOnly: 0, kept: 0 };
 
-  render() {
+  /** Draws the view. `timeOnly`: nothing changed since the last frame but the time (the animation, particles, water):
+   *  a far view may keep some of its pictures (farview.ts). */
+  render(timeOnly = false) {
     const started = performance.now();
     this.lastFrameAt = started;
+    this.frameNo++;
+    if (timeOnly) this.frameCost.timeOnly++;
     try {
-      this.drawFrame();
+      this.drawFrame(timeOnly);
     } finally {
       this.frameCost.frames++;
       this.frameCost.frameMs += performance.now() - started;
     }
   }
 
-  private drawFrame() {
+  /** Frames drawn (render). */
+  private frameNo = 0;
+  /** The pictures a far view keeps (KeptPictures). */
+  private kept: KeptPictures = keptNothing();
+  /** What the last frame found in view and casting (drawFrame), with the camera, the objects and the switches it was
+   *  found for (gatherScene), and the frame it was last used in. */
+  private lastGather: {
+    frame: number; viewProj: Float32Array; scene: GatherScene;
+    gathered: [ObjectBatch, InstanceRuns, boolean?][]; wet: Map<ObjectBatch, ObjectInstance[]>; sizes: ViewSizes | undefined;
+    fixed: { batches: number; instances: number };
+    casting: { fit: Float32Array; list: [ObjectBatch, InstanceRuns][] } | null;
+  } | null = null;
+
+  /** What the objects found in view depend on besides the camera: the batches (each with its instances' array and how
+   *  many it holds, whether it is shown and casts), and the switches that sort them (sameGather). */
+  private gatherScene(wetWanted: boolean): GatherScene {
+    return {
+      batches: this.batches.map((b) => ({ b, instances: b.instances, count: b.instances.length, shown: this.batchShown(b), casts: this.casts(b) })),
+      flags: `${wetWanted}|${this.campTint}`,
+    };
+  }
+
+  /** A far view's particles: whether this frame steps each object's every other frame (drawParticles), the time each
+   *  object's classic and PopcornFX particles are owed, and a PopcornFX effect's last quads with the eye they face. */
+  private thinParticles = false;
+  private particleOwed = new WeakMap<ObjectInstance, number>();
+  private popcornOwed = new WeakMap<ObjectInstance, number>();
+  private popcornQuads = new WeakMap<PopcornInstance, { eye: number[]; batches: ReturnType<PopcornInstance["quads"]> }>();
+  /** Per model, a number that spreads the far view's poses over the frames (poseDue). */
+  private poseSlots = new WeakMap<ModelGpu, number>();
+  private nextPoseSlot = 0;
+
+  private drawFrame(timeOnly: boolean) {
     const gl = this.gl;
     if (gl.isContextLost()) return;
     // The border's shade follows the graphics mode (set after the renderer was made).
@@ -1739,17 +1842,33 @@ export class TerrainRenderer {
     const terrainLight = this.tone === 1 && this.terrainLight ? classicGroundLight(this.terrainLight) : this.drawnLight(this.terrainLight);
     const unitLight = this.drawnLight(this.unitLight);
     const terrainModelLight = this.modelLight(this.terrainLight), unitModelLight = this.modelLight(this.unitLight);
+    // Zoomed far out, models a few pixels on screen are posed less often and some pictures are kept a frame (farview.ts):
+    // the size on screen of each model's largest instance in view is noted while gathering.
+    const farOut = isFarView(pixelsPerUnit(h, this.fov, this.distance));
+    let sizes: ViewSizes | undefined = farOut ? { eye: this.eye(), scale: h / (2 * Math.tan(this.fov / 2)), px: new Map<ModelGpu, number>() } : undefined;
 
     // Placed objects in view, and (HD's real shadows) those that cast into it, posed before anything is drawn: the
     // sun's shadow map is drawn first. Cliffs aren't culled: the ground they follow moves them up in the shader.
     const gatherStarted = performance.now();
-    const planes = frustumPlanes(viewProj);
-    const gathered: [ObjectBatch, InstanceRuns, boolean?][] = [];
     // HD water reads a depth picture of the models in view that stand in it (drawWaterDepth), found on the way.
     const wetWanted = this.tone === 2 && this.showWater && this.water.count > 0;
-    const wet = new Map<ObjectBatch, ObjectInstance[]>();
-    this.fixedDrawn.batches = this.fixedDrawn.instances = 0;
-    for (const b of this.batches) {
+    // A frame drawn because time moved on, from the camera of the last frame, over the same objects, finds what the
+    // last one found: its lists and instance buffers are taken as they are (sameGather).
+    const scene = this.gatherScene(wetWanted);
+    const last = this.lastGather;
+    const again = timeOnly && !!last && last.frame === this.frameNo - 1 && sameMatrix(last.viewProj, viewProj) && sameGather(last.scene, scene);
+    let gathered: [ObjectBatch, InstanceRuns, boolean?][] = [];
+    let wet = new Map<ObjectBatch, ObjectInstance[]>();
+    if (again) {
+      ({ gathered, wet } = last);
+      if (sizes) sizes = last.sizes ?? sizes;
+      this.fixedDrawn.batches = last.fixed.batches;
+      this.fixedDrawn.instances = last.fixed.instances;
+      last.frame = this.frameNo;
+    } else this.lastGather = null;
+    const planes = frustumPlanes(viewProj);
+    if (!again) this.fixedDrawn.batches = this.fixedDrawn.instances = 0;
+    for (const b of again ? [] : this.batches) {
       if (b.fixed) {
         // The ground's foliage: culled by chunk, from a buffer filled once; it neither casts nor shows through water.
         if (!this.batchShown(b)) continue;
@@ -1766,22 +1885,35 @@ export class TerrainRenderer {
       const camp = this.campTint && b.group === "units" ? b.instances.filter((i) => isCampUnit(i.pick?.placed)) : [];
       if (camp.length) {
         const rest = b.instances.filter((i) => !camp.includes(i));
-        const own = this.gatherInstances(b, planes, this.instanceBuffers, { from: rest, wet: found });
+        const own = this.gatherInstances(b, planes, this.instanceBuffers, { from: rest, wet: found, sizes });
         if (own.runs.length) gathered.push([b, own]);
-        const tinted = this.gatherInstances(b, planes, this.campBuffers, { from: camp, wet: found });
+        const tinted = this.gatherInstances(b, planes, this.campBuffers, { from: camp, wet: found, sizes });
         if (tinted.runs.length) gathered.push([b, tinted, true]);
         if (found?.length) wet.set(b, found);
         continue;
       }
-      const list = this.gatherInstances(b, b.followGround ? null : planes, this.instanceBuffers, { wet: found });
+      const list = this.gatherInstances(b, b.followGround ? null : planes, this.instanceBuffers, { wet: found, sizes });
       if (list.runs.length) gathered.push([b, list]);
       if (found?.length) wet.set(b, found);
     }
+    if (!again) {
+      this.lastGather = {
+        frame: this.frameNo, viewProj: Float32Array.from(viewProj), scene, gathered, wet, sizes,
+        fixed: { ...this.fixedDrawn }, casting: null,
+      };
+    }
     // Shadows fall from the units' sun (map 03's footmen's to the north-east, as its unit light, not to the east as its
-    // terrain light: we-drive), the ground's where the map has no unit light.
+    // terrain light: we-drive), the ground's where the map has no unit light. A far view keeps its map for a few frames
+    // (keepPicture, drawn on frames of phase 0), while the sun's view of the map is the same.
     const sunFit = this.sunFit(w, h, unitLight ?? terrainLight);
-    const casting: [ObjectBatch, InstanceRuns][] = [];
-    if (sunFit) {
+    const keptSun = this.kept.sun;
+    const keepSun = !!sunFit && !!keptSun.map && keepPicture(this.frameNo, keptSun.frame, 0, timeOnly, farOut) && sameMatrix(keptSun.fit, sunFit.viewProj);
+    let casting: [ObjectBatch, InstanceRuns][] = [];
+    // What casts, found for the same sun's view over the same objects, is taken again as the view's lists are.
+    const castAgain = again && sunFit && last!.casting && sameMatrix(last!.casting.fit, sunFit.viewProj) ? last!.casting.list : null;
+    if (castAgain && !keepSun) casting = castAgain;
+    else if (sunFit && !keepSun) {
+      if (this.lastGather) this.lastGather.casting = { fit: Float32Array.from(sunFit.viewProj), list: casting };
       const sunPlanes = frustumPlanes(sunFit.viewProj);
       for (const b of this.batches) {
         if (b.fixed) {
@@ -1800,7 +1932,9 @@ export class TerrainRenderer {
       const started = performance.now(), up = poseCost.uploadMs, list = poseCost.listMs, uploads = poseCost.uploads;
       // Only what's in view moves: a model that only casts into it keeps the pose it was last seen in (a model never
       // posed yet is, so its shadow isn't missing), which saves half a millisecond on GoldRush's trees.
-      this.poseAnimated(new Set([...gathered.map(([b]) => b), ...casting.filter(([b]) => b.gpu.fullPoses === 0).map(([b]) => b)]));
+      const counts = this.poseAnimated(new Set([...gathered.map(([b]) => b), ...casting.filter(([b]) => b.gpu.fullPoses === 0).map(([b]) => b)]), sizes?.px);
+      this.frameCost.posed += counts.posed;
+      this.frameCost.thinned += counts.thinned;
       // Every model's new bones in one upload.
       flushBones(gl);
       this.lastAnimFrame = performance.now();
@@ -1810,17 +1944,31 @@ export class TerrainRenderer {
       this.frameCost.uploads += poseCost.uploads - uploads;
     }
     const sunStarted = performance.now();
-    const sun = sunFit ? this.drawSunMap(sunFit, casting) : null;
+    const sun = !sunFit ? null : keepSun ? keptSun.map : this.drawSunMap(sunFit, casting);
+    if (sunFit && !keepSun) {
+      const casters = sun ? casting.reduce((n, [, l]) => n + l.runs.reduce((k, r) => k + r.count, 0), 0) : 0;
+      this.kept.sun = { frame: this.frameNo, fit: Float32Array.from(sunFit.viewProj), casters, map: sun };
+    } else if (!sunFit) this.kept.sun = { frame: -1, fit: null, casters: 0, map: null };
     this.frameCost.sunMs += performance.now() - sunStarted;
     this.sunShadowState.drawn = !!sun;
     this.sunShadowState.texel = sun ? sun.texel : 0;
-    this.sunShadowState.casters = sun ? casting.reduce((n, [, l]) => n + l.runs.reduce((k, r) => k + r.count, 0), 0) : 0;
+    this.sunShadowState.casters = sun ? this.kept.sun.casters : 0;
     const noSun = noSunTexture(gl);
     const waterStarted = performance.now();
-    const seen = this.drawWaterDepth(viewProj, wet, w, h);
+    // A far view keeps its depth picture and mirror for a few frames as the sun's map (drawn on frames of phase 2),
+    // while the camera and the view's size are the same.
+    const kw = this.kept.water;
+    const keepWater = keepPicture(this.frameNo, kw.frame, 2, timeOnly, farOut) && kw.w === w && kw.h === h && sameMatrix(kw.viewProj, viewProj);
+    let seen = kw.seen, mirror = kw.mirror;
+    if (keepWater) this.frameCost.kept++;
+    if (keepSun) this.frameCost.kept++;
     // The mirror's depth scale: every point up to twice the fade's top kept, near and far (mirrorViewProj).
     const mirrorK = near / HD_MIRROR_FADE[1];
-    const mirror = this.drawWaterMirror(viewProj, wet, w, h, mirrorK, { sun, unit: unitModelLight, terrain: terrainModelLight });
+    if (!keepWater) {
+      seen = this.drawWaterDepth(viewProj, wet, w, h);
+      mirror = this.drawWaterMirror(viewProj, wet, w, h, mirrorK, { sun, unit: unitModelLight, terrain: terrainModelLight });
+      this.kept.water = { frame: this.frameNo, viewProj: Float32Array.from(viewProj), w, h, seen, mirror };
+    }
     this.frameCost.waterMs += performance.now() - waterStarted;
     // The classic view's objects' shadows (images and textures): in SD, and in HD only in place of real shadows that
     // couldn't be drawn (a GPU without the shadow map). HD without the map's lighting has none at all, as the editor.
@@ -2046,9 +2194,21 @@ export class TerrainRenderer {
     this.frameCost.drawMs += performance.now() - drawStarted;
     let softDepthCache: WebGLTexture | null | undefined;
     const ensureSoftDepth = () => {
-      if (softDepthCache === undefined) softDepthCache = this.drawSoftDepth(viewProj, gathered, w, h, textured);
+      if (softDepthCache === undefined) {
+        const started = performance.now();
+        // A far view keeps its picture for a few frames as the sun's map (drawn on frames of phase 1).
+        const ks = this.kept.soft;
+        if (keepPicture(this.frameNo, ks.frame, 1, timeOnly, farOut) && ks.w === w && ks.h === h && sameMatrix(ks.viewProj, viewProj)) softDepthCache = ks.tex;
+        else {
+          softDepthCache = this.drawSoftDepth(viewProj, gathered, w, h, textured);
+          this.kept.soft = { frame: this.frameNo, viewProj: Float32Array.from(viewProj), w, h, tex: softDepthCache };
+        }
+        this.frameCost.softMs += performance.now() - started;
+      }
       return softDepthCache;
     };
+    // A picture at a held moment steps every particle (pictures.ts), as it poses every model.
+    this.thinParticles = farOut && this.heldAnimTime === null;
     if (this.showEffects || this.showWeather) {
       const started = performance.now();
       this.drawParticles(viewProj, this.eye(), fog, false, near, far, ensureSoftDepth);

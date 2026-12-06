@@ -378,11 +378,13 @@ export interface TerrainViewportHandle {
 export interface TerrainDebugTelemetry {
   /** CPU time of the frames drawn since the last call (ms, by performance.now): the whole frame, posing
    *  the placed models in it (of that: uploading their bones, making their layers' draw lists, and how many bone
-   *  uploads), drawing them, the particles (of that: stepping them), HD water's depth picture of the models in it,
-   *  finding what is in view and what casts (gatherMs) and drawing the sun's shadow map (sunMs); and how many models
-   *  were posed and placed objects' particles stepped. For measuring
-   *  (app-drive's --frame-cost). */
-  frameCost(): { frames: number; frameMs: number; poseMs: number; particleMs: number; stepMs: number; waterMs: number; uploadMs: number; listMs: number; uploads: number; drawMs: number; gatherMs: number; sunMs: number; posed: number; stepped: number };
+   *  uploads), drawing them, the particles (of that: stepping them, and the soft particles' depth picture), HD water's
+   *  depth picture and mirror of the models in it, finding what is in view and what casts (gatherMs) and drawing the
+   *  sun's shadow map (sunMs); and counts: models up for posing and of those left at their last pose by a far view
+   *  (thinned, farview.ts), objects whose classic particles were stepped and PopcornFX effects drawn, frames drawn only
+   *  because time moved on (timeOnly) and pictures a far view kept from an earlier frame (kept: the sun's map, the
+   *  water's). For measuring (app-drive's --frame-cost). */
+  frameCost(): { frames: number; frameMs: number; poseMs: number; particleMs: number; stepMs: number; waterMs: number; uploadMs: number; listMs: number; uploads: number; drawMs: number; gatherMs: number; sunMs: number; softMs: number; posed: number; thinned: number; stepped: number; popcorn: number; timeOnly: number; kept: number };
   /** Poses the placed objects at this moment of their animation (ms from its start) instead of the running one, so
    *  pictures taken at different times match; null lets it run again. For measuring and comparing pictures. */
   holdAnimation(ms: number | null): void;

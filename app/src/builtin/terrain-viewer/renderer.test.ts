@@ -305,12 +305,50 @@ test("the shoreline's waves are drawn after the water, every other model's parti
     ],
     particleStates: new Map([[shore, state], [tree, state]]), popcornStates: new Map(),
     particleRenderer: { draw: (_vp: unknown, _eye: unknown, items: { world: Float32Array }[]) => drawn.push(items.map((i) => i.world[12])) },
+    frameCost: { stepMs: 0, stepped: 0, popcorn: 0 }, thinParticles: false, frameNo: 1, particleOwed: new WeakMap(), popcornOwed: new WeakMap(),
   };
   const draw = TerrainRenderer.prototype["drawParticles"] as (this: unknown, vp: unknown, eye: unknown, fog: null, afterWater?: boolean) => void;
   draw.call(view, new Float32Array(16), [0, 0, 0], null);
   draw.call(view, new Float32Array(16), [0, 0, 0], null, true);
   assert.deepEqual(drawn, [[2], [1]], "the tree's particles first, the waves in the pass after the water");
   assert.equal(steps.length, 2, "each stepped once a frame");
+});
+
+test("a far view steps each object's particles every other frame, by the time of both, and draws them every frame", () => {
+  const world = (x: number) => { const m = new Float32Array(16); m[12] = x; return m; };
+  const a = { world: world(1), team: 0 }, b = { world: world(2), team: 0 };
+  const steps = new Map<unknown, number[]>([[a, []], [b, []]]);
+  const state = (inst: unknown) => ({ step: (dt: number) => steps.get(inst)!.push(dt) });
+  let drawnItems = 0;
+  const view = {
+    showEffects: true, showWeather: false, weather: [], target: [0, 0, 0], distance: 1000, lastParticleTime: -1, particleDt: 0,
+    hiddenGroups: new Set(), tone: 1, gameView: false, groupShown: TerrainRenderer.prototype.groupShown,
+    batches: [{ group: "doodads", instances: [a, b], effects: { model: {}, textures: [], classic: false }, gpu: {} }],
+    particleStates: new Map([[a, state(a)], [b, state(b)]]), popcornStates: new Map(),
+    particleRenderer: { draw: (_vp: unknown, _eye: unknown, items: unknown[]) => { drawnItems += items.length; } },
+    frameCost: { stepMs: 0, stepped: 0, popcorn: 0 }, thinParticles: true, frameNo: 0, particleOwed: new WeakMap(), popcornOwed: new WeakMap(),
+  };
+  const draw = TerrainRenderer.prototype["drawParticles"] as (this: unknown, vp: unknown, eye: unknown, fog: null) => void;
+  const dts: number[] = [];
+  for (let frame = 1; frame <= 6; frame++) {
+    view.frameNo = frame;
+    // Each frame some time on (drawParticles measures it from its last call).
+    const until = performance.now() + 2;
+    while (performance.now() < until) { /* wait */ }
+    draw.call(view, new Float32Array(16), [0, 0, 0], null);
+    dts.push(view.particleDt);
+  }
+  assert.equal(drawnItems, 12, "both drawn every frame");
+  for (const inst of [a, b]) assert.equal(steps.get(inst)!.length, 3, "each stepped every other frame");
+  assert.notDeepEqual(steps.get(a), steps.get(b), "half of them in each frame");
+  // What an object wasn't stepped by is added to its next step: none of the time is lost but the last frame's.
+  const sum = (v: number[]) => v.reduce((s, x) => s + x, 0);
+  const lost = (inst: unknown) => sum(dts) - sum(steps.get(inst)!);
+  assert.ok(Math.abs(lost(a)) < 1e-9 || Math.abs(lost(a) - dts[5]) < 1e-9, `a: ${lost(a)}`);
+  assert.ok(Math.abs(lost(b)) < 1e-9 || Math.abs(lost(b) - dts[5]) < 1e-9, `b: ${lost(b)}`);
+  view.thinParticles = false;
+  draw.call(view, new Float32Array(16), [0, 0, 0], null);
+  assert.deepEqual([...steps.values()].map((s) => s.length), [4, 4], "control: near, each is stepped every frame");
 });
 
 test("models count as standing in the water on and next to its tiles, up to a little above its surface", () => {
