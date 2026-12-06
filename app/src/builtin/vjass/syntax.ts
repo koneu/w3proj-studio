@@ -222,7 +222,7 @@ export function checkVjassSyntax(text: string): VjassDiagnostic[] {
     while (lo < hi) { const mid = (lo + hi) >> 1; if (toldSorted[mid] < first + 1) lo = mid + 1; else hi = mid; }
     return !(lo < toldSorted.length && toldSorted[lo] - 1 <= last);
   });
-  out.push(...plainErrors(text, plain, code, lines, starts, clean).filter((d) => !told.has(d.line)));
+  out.push(...plainErrors(plain, code, lines, starts, clean).filter((d) => !told.has(d.line)));
   return out.sort((a, b) => a.line - b.line);
 }
 
@@ -237,7 +237,7 @@ const parentIs = (stack: Open[], kind: Kind) => stack.length > 0 && stack[stack.
 
 /** The plain-JASS pieces (top-level functions and globals without vJASS syntax) through the JASS checker's syntax pass,
  *  as a text of the same length and lines with everything else blanked. */
-function plainErrors(text: string, plain: string, code: string, lines: string[], starts: number[], ranges: [number, number][]): VjassDiagnostic[] {
+function plainErrors(plain: string, code: string, lines: string[], starts: number[], ranges: [number, number][]): VjassDiagnostic[] {
   if (!ranges.length) return [];
   const proj = plain.replace(/[^\r\n]/g, " ").split("");
   let any = false;
