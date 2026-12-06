@@ -42,13 +42,28 @@ export async function usedImports(w3: W3Api, imports: readonly string[]): Promis
         for (const i of rest()) if (i !== self && textures.some((t) => samePathRef(t, i))) used.add(i);
       } else if (RAW_DATA.test(p)) {
         const bytes = await w3.workspace.readBytes(p);
-        for (const i of rest()) if (i !== self && contains(bytes, new TextEncoder().encode(i.toLowerCase().replace(/\.(mdx|mdl)$/, "")))) used.add(i);
+        // The bytes become one lower-cased (ASCII) string once, the names are looked up in it with includes.
+        const hay = asciiLower(bytes);
+        const enc = new TextEncoder();
+        let began = performance.now();
+        for (const i of rest()) {
+          if (i === self) continue;
+          if (hay.includes(asciiLower(enc.encode(i.toLowerCase().replace(/\.(mdx|mdl)$/, ""))))) used.add(i);
+          if (performance.now() - began >= 20) { await new Promise<void>((r) => setTimeout(r, 0)); began = performance.now(); }
+        }
       }
     } catch {
       for (const i of rest()) if (i !== self) used.add(i);
     }
   }
   return used;
+}
+
+/** The bytes as a string of one char per byte, A-Z lower-cased (the same case folding as `contains`). */
+export function asciiLower(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192) as unknown as number[]);
+  return out.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 }
 
 /** Case-insensitive (ASCII) byte search. */
