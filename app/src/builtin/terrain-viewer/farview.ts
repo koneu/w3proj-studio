@@ -70,10 +70,6 @@ export function keepPicture(frame: number, drawnAt: number, phase: number, timeO
   return since !== 0 && drawnAt === frame - since;
 }
 
-/** What the objects a frame finds in view and casting depend on besides the camera (TerrainRenderer.gatherScene): per
- *  batch the batch, its instances' array and how many it holds, whether it is shown and whether it casts; and the
- *  switches that sort them. At any zoom, a frame drawn because time moved on, from the last frame's camera, over a scene
- *  that is the same (sameGather) takes the last frame's lists and instance buffers. */
 /** Whether a placed object lies beyond the render distance (terrain.renderDistance, in map units; 0 is off): the
  *  nearest point of its bounding sphere (`sphere`: x, y, z, radius; without one, its origin `world[12..14]`) is further
  *  from the eye than `limit`. Squared, as this runs for every placed object of a frame. */
@@ -90,6 +86,10 @@ export function renderDistanceSetting(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+/** What the objects a frame finds in view and casting depend on besides the camera (TerrainRenderer.gatherScene): per
+ *  batch the batch, its instances' array and how many it holds, whether it is shown and whether it casts; and the
+ *  switches that sort them. At any zoom, a frame drawn because time moved on, from the last frame's camera, over a scene
+ *  that is the same (sameGather) takes the last frame's lists and instance buffers. */
 export interface GatherScene {
   batches: { b: object; instances: readonly object[]; count: number; shown: boolean; casts: boolean }[];
   flags: string;

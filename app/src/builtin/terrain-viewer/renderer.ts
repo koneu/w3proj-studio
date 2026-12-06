@@ -446,6 +446,12 @@ export class TerrainRenderer extends TerrainRendererResources {
     return { clock, globalSeqs: gpu.model.globalSequences };
   }
 
+  /** Whether a batch has an instance within the render distance (all do while it is off): its particles need its pose. */
+  private anyWithinDistance(b: ObjectBatch): boolean {
+    if (!(this.renderDistance > 0 && distanceGroup(b))) return true;
+    const eye = this.eye();
+    return b.instances.some((i) => !this.beyondRenderDistance(i, eye));
+  }
   /** Poses the placed models at the current moment of their Stand animation (one pose per
    *  model and start moment its instances name, animvariety), and the classic models whose effects stand in. Only models
    *  with an instance in view (`inView`) are posed, and those whose particles follow their pose
@@ -454,12 +460,6 @@ export class TerrainRenderer extends TerrainRendererResources {
    *  radius in pixels; one a few pixels across is posed only every few frames (farview.ts poseEvery), unless the
    *  animation is held (a picture's moment is every model's).
    */
-  /** Whether a batch has an instance within the render distance (all do while it is off): its particles need its pose. */
-  private anyWithinDistance(b: ObjectBatch): boolean {
-    if (!(this.renderDistance > 0 && distanceGroup(b))) return true;
-    const eye = this.eye();
-    return b.instances.some((i) => !this.beyondRenderDistance(i, eye));
-  }
   private poseAnimated(inView: ReadonlySet<ObjectBatch>, sizes?: ReadonlyMap<ModelGpu, number>): { posed: number; thinned: number } {
     let thinnedOut = 0;
     const t = this.animTime();
