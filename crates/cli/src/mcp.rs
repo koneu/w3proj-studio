@@ -43,6 +43,46 @@ fn read_reply(mut lines: impl BufRead, note: &mut dyn FnMut(&str)) -> io::Result
     }
 }
 
+const CUT_OFF: &str = "The connection to W3Proj Studio ended after the request was sent and before its answer: the tool \
+                       may have run. Check what it would have changed before you call it again.";
+
+/// The longest the bridge waits for the app's next line (an answer or a progress note) once the request is sent: an app
+/// that hangs mustn't hold the client's call for good. Generous, as a call without a progress token gets no notes on
+/// the way. (Unix only: the Windows pipe is opened as a file, which has no read timeout.)
+#[cfg_attr(not(unix), allow(dead_code))]
+const READ_IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// A failure after the request was written to the app: it may have acted on it, so it isn't "not reachable".
+#[derive(Debug)]
+struct AfterSend(io::Error);
+
+impl std::fmt::Display for AfterSend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "after the request was sent: {}", self.0)
+    }
+}
+
+impl std::error::Error for AfterSend {}
+
+fn after_send(e: io::Error) -> io::Error {
+    io::Error::other(AfterSend(e))
+}
+
+fn was_sent(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<AfterSend>())
+}
+
+/// Writes one request on a connection to the app and reads its answer (`read_reply`). A failure once the request is
+/// written is [`AfterSend`].
+fn ask<C>(conn: C, line: &str, note: &mut dyn FnMut(&str)) -> io::Result<String>
+where
+    C: Copy + io::Read + io::Write,
+{
+    let mut w = conn;
+    w.write_all(format!("{line}\n").as_bytes())?;
+    read_reply(io::BufReader::new(conn), note).map_err(after_send)
+}
+
 fn failure(id: &Value, code: i32, message: &str) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }).to_string()
 }
@@ -103,6 +143,8 @@ fn respond(line: &str, send: &Send, note: &mut dyn FnMut(&str)) -> Option<String
             });
             match send(marked.as_deref().unwrap_or(line), note) {
                 Ok(reply) => return Some(reply),
+                // A call the app may have run isn't reported as "not reachable": a client would call it again.
+                Err(e) if method == "tools/call" && was_sent(&e) => json!({ "content": [{ "type": "text", "text": CUT_OFF }], "isError": true }),
                 Err(_) => offline(method),
             }
         }
@@ -135,8 +177,7 @@ fn studio(line: &str, note: &mut dyn FnMut(&str)) -> io::Result<String> {
             other => break other?,
         }
     };
-    (&pipe).write_all(format!("{line}\n").as_bytes())?;
-    read_reply(io::BufReader::new(&pipe), note)
+    ask(&pipe, line, note)
 }
 
 /// The app's Unix socket (w3proj::mcp_pipe_name): one connection per request, as with the pipe. Only in a
@@ -149,8 +190,8 @@ fn studio(line: &str, note: &mut dyn FnMut(&str)) -> io::Result<String> {
         w3proj::private_dir(dir).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
     }
     let stream = std::os::unix::net::UnixStream::connect(path)?;
-    (&stream).write_all(format!("{line}\n").as_bytes())?;
-    read_reply(io::BufReader::new(&stream), note)
+    stream.set_read_timeout(Some(READ_IDLE))?;
+    ask(&stream, line, note)
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -300,6 +341,59 @@ mod tests {
         assert_eq!(seen[0]["params"]["_meta"]["progressToken"], 7, "the request is otherwise as the client sent it");
         assert!(seen[1].get("w3progress").is_none() && seen[2].get("w3progress").is_none());
         assert_eq!(notes, 1, "what the app says on the way is passed on");
+    }
+
+    /// A connection that ends (or goes silent) after the request was written is "the tool may have run", not
+    /// "Studio isn't reachable" (which a client takes as: call it again); one that never connected still is.
+    #[test]
+    fn a_connection_lost_after_the_request_says_the_tool_may_have_run() {
+        let cut = |_: &str, _: &mut dyn FnMut(&str)| -> io::Result<String> { Err(after_send(io::ErrorKind::UnexpectedEof.into())) };
+        let call = parsed(respond(r#"{"id":2,"method":"tools/call","params":{"name":"delete_object"}}"#, &cut, &mut |_| {}));
+        let text = call["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(call["result"]["isError"], true);
+        assert!(text.contains("may have run") && !text.contains("isn't reachable"), "{text}");
+        // A list is read only: as offline.
+        let list = parsed(respond(r#"{"id":1,"method":"tools/list"}"#, &cut, &mut |_| {}));
+        assert_eq!(list["result"]["tools"][0]["name"], "studio_status");
+        // Control: not connected at all.
+        let call = parsed(respond(r#"{"id":2,"method":"tools/call","params":{"name":"delete_object"}}"#, &down, &mut |_| {}));
+        assert!(call["result"]["content"][0]["text"].as_str().unwrap().contains("isn't reachable"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ask_tells_a_hang_up_and_a_silence_after_the_request_from_a_failed_send() {
+        use std::os::unix::net::UnixStream;
+        // The app reads the request and hangs up.
+        let (ours, app) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut line = String::new();
+            io::BufReader::new(&app).read_line(&mut line).unwrap();
+            line
+        });
+        let e = ask(&ours, r#"{"id":1}"#, &mut |_| {}).unwrap_err();
+        assert!(was_sent(&e), "{e}");
+        assert_eq!(t.join().unwrap().trim(), r#"{"id":1}"#);
+        // The app takes the request and says nothing: the read times out, also after the send.
+        let (ours, app) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let e = ask(&ours, r#"{"id":2}"#, &mut |_| {}).unwrap_err();
+        assert!(was_sent(&e), "{e}");
+        drop(app);
+        // Control: the request can't be written (the app's end is gone): not sent.
+        let (ours, app) = UnixStream::pair().unwrap();
+        drop(app);
+        let e = ask(&ours, r#"{"id":3}"#, &mut |_| {}).unwrap_err();
+        assert!(!was_sent(&e), "{e}");
+        // An answer is passed on.
+        let (ours, app) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut line = String::new();
+            io::BufReader::new(&app).read_line(&mut line).unwrap();
+            (&app).write_all(b"{\"id\":4,\"result\":{}}\n").unwrap();
+        });
+        assert_eq!(ask(&ours, r#"{"id":4}"#, &mut |_| {}).unwrap(), r#"{"id":4,"result":{}}"#);
+        t.join().unwrap();
     }
 
     #[test]
