@@ -271,10 +271,21 @@ export interface OutputChannel {
   show(): void;
 }
 
+/** w3proj.toml as the backend reads it (crates/w3proj/src/project/manifest.rs); sections the app doesn't look at stay
+ *  `unknown`. `project.kind` is "files" for a folder opened without a map. */
+export interface ProjectManifest {
+  format: number;
+  map?: Record<string, unknown>;
+  archive?: { sector_size_shift?: number; hash_table_size?: number };
+  pack?: { output?: string; raw?: string[]; list_locale_tables?: boolean };
+  project?: { kind?: "map" | "files" };
+  [section: string]: unknown;
+}
+
 export interface ProjectInfo {
   root: string;
   name: string;
-  manifest: any;
+  manifest: ProjectManifest;
   default_output: string;
   /** Which opening this is, counted by the app: the same folder opened again (an import over it) has a new number,
    *  the project's facts read again after a refresh keep theirs. */
