@@ -177,7 +177,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
     viewClip: () => viewClipping.current(),
     lookThroughClip: (c) => { viewClipping.lookThrough(c); clipChanged(); },
     path: doc.path, partial: !!partial, undo, redo,
-    terrainChanged: (cliffs) => { renderer.terrainChanged(); if (cliffs) void liveCliffs(); doc.setDirty(true); redraw(); },
+    terrainChanged: (cliffs, corners) => { renderer.terrainChanged(corners); if (cliffs) void liveCliffs(); doc.setDirty(true); redraw(); },
     commitTerrain,
     tilesets: tilesetList,
     setTileset: (id) => {

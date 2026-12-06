@@ -39,7 +39,7 @@ function assertSameAsWhole(m: TerrainMeshes, inputs: MeshInputs, what: string) {
 }
 
 /** Random edits of a patch of corners: every field the ground and the water are made from. */
-function randomEdit(t: Terrain, rnd: () => number) {
+function randomEdit(t: Terrain, rnd: () => number): [number, number, number, number] {
   const W = t.width, size = 1 + Math.floor(rnd() * 4), x0 = Math.floor(rnd() * W), y0 = Math.floor(rnd() * t.height);
   const kind = Math.floor(rnd() * 8);
   for (let y = y0; y < Math.min(t.height, y0 + size); y++) for (let x = x0; x < Math.min(W, x0 + size); x++) {
@@ -53,6 +53,7 @@ function randomEdit(t: Terrain, rnd: () => number) {
     else if (kind === 6) c.boundary = !c.boundary;
     else c.rawWater ^= 0x4000;
   }
+  return [x0, y0, Math.min(W - 1, x0 + size - 1), Math.min(t.height - 1, y0 + size - 1)];
 }
 
 test("chunks made again after random edits are what a whole build makes", () => {
@@ -71,6 +72,25 @@ test("chunks made again after random edits are what a whole build makes", () => 
     m.update(inputs);
     assertSameAsWhole(m, inputs, `round ${round}`);
   }
+});
+
+test("an update told the box of the edit makes what a whole build makes; a box that misses the edit does not", () => {
+  const t = hillyMap(), rnd = mulberry32(11);
+  const m = new TerrainMeshes(t, 5);
+  const inputs: MeshInputs = { skip: new Set(), overrides: new Map(), hidden: null, halo: null, showBlight: true, edge: () => mapEdgeTiles(t) };
+  m.build(inputs);
+  for (let round = 0; round < 200; round++) {
+    const box = randomEdit(t, rnd);
+    m.update(inputs, box);
+    assertSameAsWhole(m, inputs, `round ${round}`);
+  }
+  // Control: an edit outside the box is not seen (the whole-map comparison is skipped), so the picture is stale.
+  setGroundHeight(t.corners[t.width * 20 + 20], 900);
+  m.update(inputs, [1, 1, 3, 3]);
+  assert.throws(() => assertSameAsWhole(m, inputs, "missed"));
+  m.update(inputs);
+  assertSameAsWhole(m, inputs, "found by the full comparison");
+  assert.deepEqual(m.update(inputs, [1, 1, 0, 0]), { ground: [], water: [], corners: null }, "an empty box looks at nothing");
 });
 
 test("a brush stamp makes again only the chunks round it", () => {

@@ -50,7 +50,7 @@ import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderShade, borderShadeRect,
 import { lensMatrix, lensPoint, levelAxes, rollMatrix, rollPoint, unlensPoint, unrollPoint, viewDepthRange, type ViewLens } from "../../lib/terrain/cameras";
 import { zoomPivotRow } from "./wheelzoom";
 import { gridLines, regionOutline, type RegionBox } from "./viewcmds";
-import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type MeshChanges, type MeshInputs } from "./groundmesh";
+import { GROUND_FLOATS, TerrainMeshes, WATER_FLOATS, type CornerBox, type MeshChanges, type MeshInputs } from "./groundmesh";
 import { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type Ring } from "./batches";
 export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
 import { BORDER_HD_FS, COLOR_FS, COLOR_VS, GRID_FS, GRID_VS, GROUND_DEPTH_FS, GROUND_DEPTH_VS, GROUND_FS, GROUND_VS, LINEAR_MODEL_FS, LINEAR_OVERLAY_FS, LINEAR_SHAPES_FS, LINEAR_SHAPES_VS, OVERLAY_FS, OVERLAY_VS, SHAPE_FS, SHAPE_VS, SPLAT_FS, SPLAT_VS, WATER_FS, WATER_VS } from "./shaders";
@@ -99,6 +99,7 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.e
 interface PictureCopy { tex: WebGLTexture; width: number; height: number }
 
 /** Matches every view (a chunk whose sphere isn't known). */
+const NO_CORNERS: CornerBox = [1, 1, 0, 0];
 const NO_SPHERE: readonly number[] = [0, 0, 0, 1e9];
 
 /** The sphere round a chunk's vertices (x, y, z first in each `stride` floats): the middle of their box, half its
@@ -382,6 +383,18 @@ export class TerrainRenderer {
    *  drawn over what (see-through layers blend in drawing order) doesn't follow which group
    *  finished loading first. */
   setGroup(group: string, batches: ObjectBatch[]) {
+    // A model that stays in the group (the cliffs, planned again after each stamp of a layer tool, with new batch
+    // objects) keeps its instance buffers: they're filled again at the next draw, but not made again.
+    const taken = new Set<ObjectBatch>();
+    for (const nb of batches) {
+      const old = this.batches.find((o) => o.group === group && o.gpu === nb.gpu && !taken.has(o));
+      if (!old || old === nb) continue;
+      taken.add(old);
+      for (const store of [this.instanceBuffers, this.campBuffers, this.sunInstanceBuffers, this.wetInstanceBuffers]) {
+        const buf = store.get(old);
+        if (buf && !store.has(nb)) { store.set(nb, buf); store.delete(old); }
+      }
+    }
     const next = withGroup(this.batches, group, batches);
     this.batches.length = 0;
     this.batches.push(...next);
@@ -658,10 +671,11 @@ export class TerrainRenderer {
 
   /** Draws the ground without the tiles that cliff models cover, with ground textures replaced at some corners (corner
    *  index → texture): the chunks whose tiles that changes are made again. */
-  setCliffTiles(tiles: Set<number>, overrides = new Map<number, number>()) {
+  setCliffTiles(tiles: Set<number>, overrides = new Map<number, number>(), cornersSame = false) {
     this.cliffTiles = tiles;
     this.groundOverrides = overrides;
-    this.terrainChanged();
+    // `cornersSame`: a plan made during a stroke, whose stamps each told the corners they changed: none is compared again.
+    this.terrainChanged(cornersSame ? NO_CORNERS : undefined);
   }
 
   /** A partial load (lib/terrain/openset.ts): tiles not drawn (a corner of them in a closed subterrain), tiles drawn
@@ -697,12 +711,13 @@ export class TerrainRenderer {
   terrainRevision = 0;
   /** Makes again what is derived from the corners after an edit: of the ground and the water the chunks the changed
    *  corners (and the cliffs' tiles, the blight shown, a partial load) touch (groundmesh.ts), of the overlays' positions
-   *  and the height map the rows and the box of the changed corners. */
-  terrainChanged() {
+   *  and the height map the rows and the box of the changed corners. `hint`: the box of corners (inclusive) that are the
+   *  only ones changed since the last call, as a stroke's stamp knows it; without it every corner is looked at. */
+  terrainChanged(hint?: CornerBox | null) {
     this.terrainRevision++;
     const gl = this.gl;
     this.restoreLocked();
-    const changes = this.meshes.update(this.meshInputs());
+    const changes = this.meshes.update(this.meshInputs(), hint);
     this.uploadMeshes(changes);
     const box = changes.corners;
     if (box) {

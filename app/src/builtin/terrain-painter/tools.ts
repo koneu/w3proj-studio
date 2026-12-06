@@ -201,7 +201,20 @@ export class Stroke {
     return [...new Set([...this.before.keys(), ...this.covered])];
   }
 
+  /** The box of corners touched since takeBox (x0, y0, x1, y1, inclusive). */
+  private dirty: [number, number, number, number] | null = null;
+  /** The corners touched since the last call, as a box, or null when none were: what a stamp tells the renderer, which
+   *  then looks at those corners only. A stamp touches a corner before it changes it, every time (not only the first). */
+  takeBox(): [number, number, number, number] | null {
+    const b = this.dirty;
+    this.dirty = null;
+    return b;
+  }
+
   touch(t: Terrain, i: number) {
+    const x = i % t.width, y = (i - x) / t.width, d = this.dirty;
+    if (!d) this.dirty = [x, y, x, y];
+    else { d[0] = Math.min(d[0], x); d[1] = Math.min(d[1], y); d[2] = Math.max(d[2], x); d[3] = Math.max(d[3], y); }
     if (!this.before.has(i)) this.before.set(i, { ...t.corners[i] });
   }
 

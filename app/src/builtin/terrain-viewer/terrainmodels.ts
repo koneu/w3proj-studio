@@ -172,7 +172,7 @@ export class TerrainModels {
   }
 
   /** Places cliff models for the current layers (initially and after edits). */
-  readonly replanCliffs = async (shore = true) => {
+  readonly replanCliffs = async (shore = true, live = false) => {
     if (shore) void this.replanShore();
     if (!this.cliffData) return;
     const { terrain, partial, loader, renderer } = this.host, cliffInfo = this.cliffInfo;
@@ -189,7 +189,7 @@ export class TerrainModels {
     if (gen !== this.cliffGen) return;
     const broken = new Set(failed.map((f) => f.index));
     renderer.setGroup("cliffs", batches.map((b) => ({ ...b, followGround: true })));
-    renderer.setCliffTiles(new Set([...requests.flatMap((r, i) => (broken.has(i) ? [] : r.tiles)), ...hiddenTiles]), groundOverrides);
+    renderer.setCliffTiles(new Set([...requests.flatMap((r, i) => (broken.has(i) ? [] : r.tiles)), ...hiddenTiles]), groundOverrides, live);
     this.foliageOverrides = groundOverrides;
     this.foliageVersion++;
     this.foliageSoon();
@@ -205,7 +205,7 @@ export class TerrainModels {
     if (this.cliffsBusy) { this.cliffsAgain = true; return; }
     this.cliffsBusy = true;
     try {
-      do { this.cliffsAgain = false; await this.replanCliffs(false); } while (this.cliffsAgain);
+      do { this.cliffsAgain = false; await this.replanCliffs(false, true); } while (this.cliffsAgain);
     } finally { this.cliffsBusy = false; }
   };
 
