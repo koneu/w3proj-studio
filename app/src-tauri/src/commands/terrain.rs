@@ -10,26 +10,37 @@ use crate::{mcp, user_format_dirs};
 /// `name:x,y,w,h`, none for one subterrain `main`. The refusal's reason (corners left uncovered that differ from
 /// the default corner, …) is the error; nothing is written then.
 pub(crate) async fn terrain_split(root: String, rects: Vec<String>) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::split(&root, &rects)?).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        // The terrain writers here (split, create, convert, set_open, relayout) rewrite many files at once: not while a
+        // pack reads them (backend::triggers::hold_writes). fix_ids/fix_ranges write nothing (the page writes their plan).
+        let _writes = backend::triggers::hold_writes();
+        serde_json::to_value(backend::flatview::split(&root, &rects)?).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// A new project's first terrain and placed objects (New Map), given as the flat files, written as the split layout
 /// (`backend::flatview::create`): no flat terrain file reaches the disk.
 pub(crate) async fn terrain_create(root: String, files: std::collections::BTreeMap<String, String>) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::create(&root, files)?).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _writes = backend::triggers::hold_writes();
+        serde_json::to_value(backend::flatview::create(&root, files)?).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Converts a project opened in the app whose terrain is still flat, its chapter maps too (`backend::flatview::
 /// convert_on_open`): what was converted, what stayed flat and why, and the message for the user. Called once per open,
 /// before the project's files are listed (not by the refreshes that read `project_open` again).
 pub(crate) async fn terrain_convert_on_open(path: String) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::convert_on_open(&path)?).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _writes = backend::triggers::hold_writes();
+        serde_json::to_value(backend::flatview::convert_on_open(&path)?).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// "Install Merge Hook" / "Remove Merge Hook" (`backend::mergehook`, as `w3proj terrain merge-hook`): the hook runs the
@@ -108,9 +119,12 @@ pub(crate) async fn terrain_reach_doodads(root: String, reach: f64) -> CmdResult
 
 /// Open Subterrains…: opens these subterrains (`backend::flatview::set_open`); the new state.
 pub(crate) async fn terrain_set_open(root: String, names: Vec<String>) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::set_open(&root, &names)?).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _writes = backend::triggers::hold_writes();
+        serde_json::to_value(backend::flatview::set_open(&root, &names)?).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// "Check Terrain IDs": creation numbers twice, overlapping id ranges, numbers outside their ranges
@@ -138,4 +152,31 @@ pub(crate) async fn terrain_whole(root: String) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::whole(&root)?).map_err(err))
         .await
         .map_err(err)?
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::commands::waits_while_a_pack_reads;
+    use tauri::async_runtime::block_on;
+
+    /// Each terrain writer waits while a pack reads the project (`backend::triggers::hold_writes`), whatever it then
+    /// answers (an empty folder: mostly a refusal); read-only commands don't (control).
+    #[test]
+    fn the_terrain_writers_wait_while_a_pack_reads_the_project() {
+        let dir = std::env::temp_dir().join(format!("w3proj-terrain-lock-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let r = root.clone();
+        assert!(waits_while_a_pack_reads(move || drop(block_on(terrain_split(r, Vec::new())))), "terrain_split");
+        let r = root.clone();
+        assert!(waits_while_a_pack_reads(move || drop(block_on(terrain_create(r, Default::default())))), "terrain_create");
+        let r = root.clone();
+        assert!(waits_while_a_pack_reads(move || drop(block_on(terrain_convert_on_open(r)))), "terrain_convert_on_open");
+        let r = root.clone();
+        assert!(waits_while_a_pack_reads(move || drop(block_on(terrain_set_open(r, Vec::new())))), "terrain_set_open");
+        let r = root.clone();
+        assert!(!waits_while_a_pack_reads(move || drop(block_on(terrain_open_state(r)))), "terrain_open_state only reads");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
