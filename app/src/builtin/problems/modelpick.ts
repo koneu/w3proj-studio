@@ -4,22 +4,17 @@
 // choice is its own (the Classic fix converts a DE or HD model, the Reforged one uses it as it is).
 // Resolves with the chosen path and the mode it was chosen from, or null.
 
-import type { W3Api } from "../../extensions/api";
 import { keyOf } from "../../lib/keys";
 import { ModelPreview } from "../../lib/model/preview";
 import { h } from "../../workbench/dom";
+import type { ModelChoice, ModelPicker, Picked } from "./modelchoices";
 
-export interface ModelChoice { path: string; label: string; detail: string }
-/** The graphics mode a model is taken from. */
-export type PickMode = "classic" | "de" | "hd";
-export interface ModeChoices { mode: PickMode; label: string; choices: ModelChoice[] }
-export interface Picked { path: string; mode: PickMode }
+export type { ModelChoice, ModeChoices, Picked, PickMode } from "./modelchoices";
 
 /** At most this many rows are listed (refine the search for the rest). */
 const SHOWN = 300;
 
-/** `modeTitle`: the mode list's tooltip (what happens to a model of each mode). */
-export function pickClassicModel(w3: W3Api, opts: { title: string; current: string | null; modes: ModeChoices[]; modeTitle?: string }): Promise<Picked | null> {
+export const pickClassicModel: ModelPicker = (w3, opts) => {
   return new Promise((resolve) => {
     let mode = opts.modes[0];
     // The type's model as it is (only Reforged has it), the candidate as its mode shows it.
@@ -94,4 +89,4 @@ export function pickClassicModel(w3: W3Api, opts: { title: string; current: stri
     filter();
     search.focus();
   });
-}
+};

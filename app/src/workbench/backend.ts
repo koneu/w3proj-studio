@@ -10,7 +10,7 @@ const utf8 = new TextDecoder();
 
 export function invoke<T = unknown>(command: BackendCommand, args?: Record<string, unknown>): Promise<T> {
   if (!TEXT_ANSWERS.has(command)) return tauriInvoke<T>(command, args);
-  return tauriInvoke<unknown>(command, args).then((v) => (v instanceof ArrayBuffer || ArrayBuffer.isView(v) ? utf8.decode(v) : v) as T);
+  return tauriInvoke<unknown>(command, args).then((v) => (v instanceof ArrayBuffer || ArrayBuffer.isView(v) ? utf8.decode(v as Uint8Array) : v) as T);
 }
 
 export async function listen<T>(event: string, handler: (payload: T) => void): Promise<Disposable> {

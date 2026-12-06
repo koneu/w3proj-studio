@@ -13,7 +13,7 @@ import type { Reference } from "./meleefeatures";
 import reference from "./meleereference.json";
 import { readTerrainBytes, terrainPath } from "../../lib/terrain/w3etext";
 import { campsOf, checkMelee, unitLevels } from "./meleecheck";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { Occupancy } from "./occupancy";
 import { DEFAULT_UNIT_SIZE, checkPath, clearance, nearestObject, narrowStrips, widestFrom, widthOf, type Grid, type PathReport } from "./pathcheck";
 import { buildPathingMap, loadPathingData, objectMods, specialsOf, type PathingData } from "./pathmap";

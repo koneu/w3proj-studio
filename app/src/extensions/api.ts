@@ -1,6 +1,7 @@
 // The public extension API. Built-in and user extensions get the same object;
 // nothing else in the workbench is reachable from an extension.
 
+import type { HostElement, HostKeyboardEvent, HostMouseEvent } from "./domtypes";
 import type { ProjectTriggers, TriggerSave, TriggersPlan, TriggersWritten } from "../lib/triggers/project";
 import type { BackendCommand } from "./backendcommands";
 
@@ -155,7 +156,7 @@ export interface KeybindingContribution {
 export interface KeybindingInfo { key: string; command: string; when?: string; source: "default" | "user"; extensionId?: string }
 
 export interface ViewProvider {
-  render(container: HTMLElement): void | Disposable;
+  render(container: HostElement): void | Disposable;
   /** Its side bar container was shown again (the view stays rendered while another one is shown): the cue to
    *  look again at what can change outside the app. */
   shown?(): void;
@@ -246,7 +247,7 @@ export interface EditorInstance {
 }
 
 export interface EditorProvider {
-  resolve(container: HTMLElement, doc: EditorDocument): EditorInstance | Promise<EditorInstance>;
+  resolve(container: HostElement, doc: EditorDocument): EditorInstance | Promise<EditorInstance>;
 }
 
 /** An entry of a context menu; "-" is a separator. */
@@ -491,15 +492,15 @@ export interface W3Api {
   keybindings: {
     /** The commands a key event is bound to where its `when` holds (for the element the event went to), the winner
      *  first. For a view that handles its own keys (`data-key-context`). */
-    commandsFor(e: KeyboardEvent): string[];
+    commandsFor(e: HostKeyboardEvent): string[];
     /** The commands a mouse button pressed or the wheel turned is bound to ("middlebutton", "alt+leftbutton",
      *  "wheelup"), for the element under the pointer, the winner first. A button held with more modifiers than its
      *  bindings name still matches them (the ones naming the most modifiers first). */
-    mouseCommandsFor(e: MouseEvent): string[];
+    mouseCommandsFor(e: HostMouseEvent): string[];
     /** The chord of a key event ("ctrl+shift+l"), null for a modifier alone. */
-    chordOf(e: KeyboardEvent): string | null;
+    chordOf(e: HostKeyboardEvent): string | null;
     /** The chord of a mouse button or wheel event ("ctrl+rightbutton", "wheeldown"), null for other buttons. */
-    mouseChordOf(e: MouseEvent): string | null;
+    mouseChordOf(e: HostMouseEvent): string | null;
     /** A key in its one written form, or null when it isn't one. */
     normalize(key: string): string | null;
     /** "ctrl+k ctrl+s" as people read it: "Ctrl+K Ctrl+S". */

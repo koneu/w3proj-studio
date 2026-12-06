@@ -7,8 +7,8 @@
 // textures (#ignore_Cliffs\Cliff1_Diffuse…; the city ramps plain Textures\white…) that stand for its HD set.
 // Ramps: see planCliffs.
 
-import type { Mat4 } from "../../lib/model/renderer";
-import type { ModelRequest } from "./objects";
+type Mat4 = Float32Array;
+import type { ModelRequest } from "./objectskins";
 import type { Terrain } from "../../lib/terrain/w3e";
 import { cliffSlot, cliffTileType, rampSideAt, rampSideTile, type RampSide } from "../../lib/terrain/cliffs";
 

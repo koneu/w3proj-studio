@@ -15,7 +15,7 @@ import { playersWithoutStart, startLocations, syncWithStarts, type PlayerInfo, t
 import { savedUnitsLayout } from "../../lib/terrain/tftflag";
 import { editorUnitsVersion } from "../../lib/terrain/unitsversion";
 import { heightAt, waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
-import type { Placed, Skin } from "./objects";
+import type { Placed, Skin } from "./objectskins";
 import { savedUnitZ, unitGround, unitZTolerance } from "./objheights";
 import { newEntry, type PlacedFile } from "./placement";
 

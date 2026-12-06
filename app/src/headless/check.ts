@@ -23,8 +23,8 @@ import { mapObjectData, readFile } from "../builtin/terrain-viewer/projectfiles"
 import { readHaloSnaps } from "../builtin/terrain-viewer/halosnap";
 import { SWITCH_DEFAULTS, switchedOn } from "../builtin/terrain-viewer/switches";
 import { graphicsModeOf } from "../builtin/problems/mode";
-import * as problemsExtension from "../builtin/problems/index";
-import * as pathingExtension from "../builtin/terrain-pathing/index";
+import * as problemsExtension from "../builtin/problems/core";
+import * as pathingExtension from "../builtin/terrain-pathing/core";
 import problemsManifest from "../builtin/problems/extension.json";
 import terrainManifest from "../builtin/terrain-viewer/extension.json";
 import pathingManifest from "../builtin/terrain-pathing/extension.json";

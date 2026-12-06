@@ -19,7 +19,7 @@ import { parseSlk } from "../../lib/formats/text";
 import { type CliffType } from "./cliffs";
 import { cleanUpTiles, type TileCleanup } from "./cleantiles";
 import { cliffGroundInUse } from "./tilecleanup";
-import { loadSkins, readTypeModel, unitsEntryKind, withObjectArt, type Placed } from "./objects";
+import { loadSkins, readTypeModel, unitsEntryKind, withObjectArt, type Placed } from "./objectskins";
 import { type RandomGroup } from "../../lib/terrain/randomplace";
 import { createMap, loadTilesets, mapChoices, playableOf } from "./newmap";
 import { applyTilesetWater } from "./wateroffset";

@@ -31,7 +31,7 @@
 // The editor doesn't count this as a change (closing it asks nothing), but its next save writes the new places.
 
 import { quarterTurn, wholeTurns } from "../../lib/terrain/quarter";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 
 export { quarterTurn, wholeTurns };
 

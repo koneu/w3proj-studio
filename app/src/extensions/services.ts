@@ -1,6 +1,8 @@
 // Contracts of the services built-in extensions provide (w3.services). Only
 // types live here: users depend on the contract, not on the provider's code.
 
+import type { HostElement, HostKeyboardEvent, HostMouseEvent } from "./domtypes";
+
 /** "w3.mcpEdits", provided by the MCP Server: how AI tools change a project. An edit can be undone,
  *  is refused while anything is unsaved, and only reaches files under map/. */
 export interface McpEditsService {
@@ -26,7 +28,7 @@ export interface ObjectsService {
   /** The object browser (search, facets, field filters) over one or more
    *  object kinds ("w3u", "w3t", "w3b", "w3d", …) with a tab per kind,
    *  including the map's custom objects. Shown over `host`. */
-  pick(host: HTMLElement, opts: { title: string; kinds: string[]; extra?: { id: string; name: string }[]; remember?: string; /** A turning 3D view of the highlighted object beside the list. */ preview?: boolean }): Promise<PickedObject | undefined>;
+  pick(host: HostElement, opts: { title: string; kinds: string[]; extra?: { id: string; name: string }[]; remember?: string; /** A turning 3D view of the highlighted object beside the list. */ preview?: boolean }): Promise<PickedObject | undefined>;
   /** Icon of an object (custom ids use the map's own art, else their base's) as a data URL, or null. */
   icon(kind: string, id: string): Promise<string | null>;
   /** Display name of an object id (custom objects: the map's name), searching `kinds` (default: all). */
@@ -35,15 +37,15 @@ export interface ObjectsService {
    *  objects of its Skin file (war3mapSkin.<kind>); null when neither is there. Unsaved changes of an open editor aren't in it. */
   savedObjects(kind: string): Promise<{ custom?: readonly unknown[]; original?: readonly unknown[] } | null>;
   /** The file browser: a model or image from the map's imports or the game; null when cancelled. */
-  pickFile(host: HTMLElement, opts: { title: string; kind: "model" | "image"; current: string }): Promise<string | null>;
+  pickFile(host: HostElement, opts: { title: string; kind: "model" | "image"; current: string }): Promise<string | null>;
   /** The game's sound labels to choose from; null when cancelled. */
-  pickSoundLabel(host: HTMLElement, opts: { title: string; current: string }): Promise<string | null>;
+  pickSoundLabel(host: HostElement, opts: { title: string; current: string }): Promise<string | null>;
   /** The game's music (the labels of UI\\SoundInfo\\Music.slk) to choose from; null when cancelled. */
-  pickMusic(host: HTMLElement, opts: { title: string; current: string }): Promise<string | null>;
+  pickMusic(host: HostElement, opts: { title: string; current: string }): Promise<string | null>;
   /** An image of the map's imports or the game as a data URL, or null. */
   image(path: string): Promise<string | null>;
   /** The object editor's control for a field holding object ids (one, or a comma list). */
-  objectField(host: HTMLElement, opts: { kinds: string[]; list: boolean; current: string; onCommit: (value: string) => void }): HTMLElement;
+  objectField(host: HostElement, opts: { kinds: string[]; list: boolean; current: string; onCommit: (value: string) => void }): HostElement;
   /** The map's own objects that placed objects of these types need: the custom ones among `ids` and whatever
    *  they refer to, abilities and the like, however far. Taken from the open map at copy time, to be handed to
    *  `bringTypes` in whichever map is open when the objects are pasted. */
@@ -136,7 +138,7 @@ export interface TerrainToolGroup {
 
 export interface TerrainToolGroupInstance {
   /** The toolbar row shown while the group's tab is active. */
-  toolbar: HTMLElement;
+  toolbar: HostElement;
   activate?(): void;
   deactivate?(): void;
   /** Select In Tool Palette: makes this placed object's type the one the group's palette has chosen, as if picked there. False when the group can't use it. */
@@ -148,7 +150,7 @@ export interface TerrainToolGroupInstance {
   pointerUp?(p: TerrainPointer): void;
   pointerLeave?(): void;
   /** Keys while the map has focus; return true when handled. */
-  keyDown?(e: KeyboardEvent): boolean;
+  keyDown?(e: HostKeyboardEvent): boolean;
   /** Cancel (Escape by default) while the tab is open: ends the tab's own business (placing, a selected region);
    *  false when it has none, and the view cancels its own. */
   cancel?(): boolean;
@@ -189,7 +191,7 @@ export interface TerrainToolGroupInstance {
 export interface TerrainPointer {
   /** Ground point under the pointer (world units), or null off the map. */
   ground: [number, number, number] | null;
-  event: MouseEvent;
+  event: HostMouseEvent;
   /** True while a drag taken by pointerDown is in progress. */
   down: boolean;
 }
@@ -335,7 +337,7 @@ export interface TerrainDocumentHandle {
  *  over the map, and the camera. */
 export interface TerrainViewportHandle {
   /** The editor element (for overlays such as pickers). */
-  readonly host: HTMLElement;
+  readonly host: HostElement;
   redraw(): void;
   /** Brush outline on the ground; null hides it. */
   setBrush(ring: { x: number; y: number; r: number; rgb: [number, number, number]; square?: boolean } | null): void;
@@ -508,7 +510,7 @@ export interface TerrainObjects {
   /** Several previews at once, for a brush that places many (Scatter): at most 300 are drawn. Empty hides them. */
   setGhosts(ghosts: readonly TerrainGhost[]): void;
   /** The placed object under the pointer, as a click selects it (hidden groups left out); null over none. */
-  at(e: MouseEvent): { kind: string; id: string; player?: number; x: number; y: number } | null;
+  at(e: HostMouseEvent): { kind: string; id: string; player?: number; x: number; y: number } | null;
 }
 
 /** A see-through preview of an object of type `id` at a spot. */
@@ -615,7 +617,7 @@ export const IMPORTS_SERVICE = "w3.imports";
 /** Code editors (CodeMirror with the app's languages and theme) for other extensions' views. */
 export const CODE_EDITOR_SERVICE = "w3.codeEditor";
 export interface CodeEditorService {
-  create(parent: HTMLElement, opts: CodeEditorOptions): CodeEditorHandle;
+  create(parent: HostElement, opts: CodeEditorOptions): CodeEditorHandle;
   /** Adds completion items to code editors of the given languages (all open and future ones):
    *  e.g. file paths in strings, rawcodes, a language's keywords. */
   registerCompletion(provider: CompletionProvider): { dispose(): void };
@@ -725,8 +727,8 @@ export interface TriggerKind {
   priority?: number;
   matches(trigger: TriggerItem, editor: TriggerEditorHandle): boolean;
   /** Fills `el` with the trigger's body (below the host's name, flags and comment). */
-  render(el: HTMLElement, trigger: TriggerItem, editor: TriggerEditorHandle):
-    { dispose?(): void; /** Return true if the key was handled (before the host's shortcuts). */ keyDown?(e: KeyboardEvent): boolean;
+  render(el: HostElement, trigger: TriggerItem, editor: TriggerEditorHandle):
+    { dispose?(): void; /** Return true if the key was handled (before the host's shortcuts). */ keyDown?(e: HostKeyboardEvent): boolean;
       /** The editor's commands on the body's lines (Select All, Clear, Toggle Function Enabled); false when the body has no
        *  line for it. */
       run?(action: "selectAll" | "clear" | "toggleFunction"): boolean;

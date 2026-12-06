@@ -22,7 +22,7 @@ import { lintTexts, placeScriptDiagnosticsSliced, textPositions, type TextDiagno
 import { mapScriptJassEnv } from "../../lib/jass/env";
 import { parseMdx, renameTextures } from "../../lib/model/mdx";
 import { loadKind } from "../../lib/objects/metadata";
-import { type ModeChoices, pickClassicModel } from "./modelpick";
+import type { ModeChoices, ModelPicker } from "./modelchoices";
 import { chooseFolder, mergedValues, modelExists, modelFieldValue, modelNames, planImports, planModelEdit, serialQueue, textureLacking } from "./fixplan";
 import { conversionPlans, conversionSources, type ModelArt, readLayered, refuseUnlikeClassic, type Source, SOURCE_NAME, sourcesText, textureCandidates, uniqueName, variationFiles } from "./reforged";
 import { gamePartOf, isMachinePath } from "../../lib/model/texpath";
@@ -991,7 +991,7 @@ async function useClassicModel(
   for (const s of [...preferred, ...(["de", "hd"] as const).filter((x) => !preferred.includes(x))]) {
     if (reforged[s].size) modes.push({ mode: s, label: `Reforged (${SOURCE_NAME[s]}), converted to Classic`, choices: choices(reforged[s]) });
   }
-  const pick = await pickClassicModel(w3, { title: `Model for ${name} (${id})`, current: current || null, modes });
+  const pick = await pickModel(w3, { title: `Model for ${name} (${id})`, current: current || null, modes });
   if (!pick) return;
   if (pick.mode === "classic") {
     await writeGameModel(w3, root, { kind, base, id, name, current }, pick.path);
@@ -1053,8 +1053,16 @@ function modelChoices(current: string, models: Iterable<string>) {
 }
 
 /** Asks for a model among `modes` and writes it, as it is, into the type's model field (variations 1). */
+/** The model picker (modelpick.ts, a dialog) of the fixes that replace a model: set by index.ts; the CLI has none. */
+let picker: ModelPicker | null = null;
+export function setModelPicker(p: ModelPicker | null): void { picker = p; }
+const pickModel: ModelPicker = (w3, opts) => {
+  if (!picker) return Promise.reject(new Error("Picking a model needs the editor's window."));
+  return picker(w3, opts);
+};
+
 async function pickModelFor(w3: W3Api, root: string | undefined, owner: ModelOwner, modes: ModeChoices[], modeTitle?: string) {
-  const pick = await pickClassicModel(w3, { title: `Model for ${owner.name} (${owner.id})`, current: owner.current || null, modes, modeTitle });
+  const pick = await pickModel(w3, { title: `Model for ${owner.name} (${owner.id})`, current: owner.current || null, modes, modeTitle });
   if (pick) await writeGameModel(w3, root, owner, pick.path);
 }
 

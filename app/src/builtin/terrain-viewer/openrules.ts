@@ -14,7 +14,7 @@ import { fixAsOpened, snapAsOpened, unitAnglesAsOpened, type OpenRuleSource } fr
 import { snapSize, type PathSize } from "./doodadgrid";
 import { savedFlags } from "./doodadrules";
 import { doodadGround, ELEVATION_RADIUS_UNKNOWN } from "./objheights";
-import { loadSkins, savedScaleRange, withObjectArt, type Placed, type Skin } from "./objects";
+import { loadSkins, savedScaleRange, withObjectArt, type Placed, type Skin } from "./objectskins";
 import { loadPathingData, type PathingData } from "./pathmap";
 import { loadPlacedFile, savePlacedFile, type PlacedFile } from "./placement";
 import { mapObjectData, readFile } from "./projectfiles";

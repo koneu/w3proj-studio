@@ -1,5 +1,5 @@
 // Which saved files change what the terrain editor has loaded.
-import type { Skin } from "./objects";
+import type { Skin } from "./objectskins";
 
 /** The minimap and preview are generated from the map, by the editor's own save. They're images
  *  under map/, but no model uses them: taking them for imports reloaded every model on each save. */

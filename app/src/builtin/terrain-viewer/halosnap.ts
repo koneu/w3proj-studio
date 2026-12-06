@@ -9,7 +9,7 @@ import { isNotFoundError } from "../../lib/oserror";
 import { doodadNumber } from "../../lib/terrain/dooversion";
 import { doodadSnaps, snapSize, type PathSize } from "./doodadgrid";
 import { appOpenRulesIo, type OpenRulesIo } from "./openrules";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 
 /** Corners a closed neighbour is read for (open_set.rs HALO). */
 export const HALO_CORNERS = 2;

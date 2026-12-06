@@ -9,7 +9,7 @@ import { checkpointIfOn } from "../../lib/checkpoint";
 import type { Disposable, EditorDocument, W3Api } from "../../extensions/api";
 import { errorText } from "../../lib/oserror";
 import { SWITCH_DEFAULTS, switchedOn } from "./switches";
-import { type Placed } from "./objects";
+import { type Placed } from "./objectskins";
 import { askNewMap, createMap, type NewMapPreset } from "./newmap";
 import type { FollowFlags } from "../../lib/script/destructables";
 import { loadPlacedFile } from "./placement";

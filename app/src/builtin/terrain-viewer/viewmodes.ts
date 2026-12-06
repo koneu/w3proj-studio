@@ -5,7 +5,7 @@
 
 import type { GridSize } from "./viewcmds";
 import { WHEEL_ZOOM } from "./wheelzoom";
-import { sample, type Clock } from "../../lib/model/renderer";
+import { sample, type Clock } from "../../lib/model/sampling";
 import type { Track } from "../../lib/model/mdx";
 
 export type TerrainLook = "textured" | "wireframe" | "hidden";

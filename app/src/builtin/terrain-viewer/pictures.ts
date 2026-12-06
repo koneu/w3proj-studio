@@ -10,7 +10,7 @@ import { panelPicture, type ExportSource } from "./minimapexport";
 import { partialPicture, minimapBase, iconKinds, minimapIconImage, minimapSettings } from "./minimapgen";
 import { readFile } from "./projectfiles";
 import { editableAt } from "../../lib/terrain/openset";
-import { type Placed } from "./objects";
+import { type Placed } from "./objectskins";
 import { NEUTRAL_HOSTILE, creepLevel } from "./dropsview";
 import { campMarks, campStyle } from "./campicons";
 import { type Area } from "../../lib/terrain/area";

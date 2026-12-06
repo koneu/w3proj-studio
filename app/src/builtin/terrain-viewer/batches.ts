@@ -10,7 +10,7 @@ import type { PopcornEffect } from "../../lib/model/popcorn/effect";
 import { NO_TEAM, type Clock, type EdgeShade, type InstanceRuns, type Mat4, type ModelGpu, type Vec3 } from "../../lib/model/renderer";
 import { hdMarkerLight, type Tone } from "../../lib/model/tone";
 import { waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
-import type { Placed } from "./objects";
+import type { ObjectInstance } from "./objectskins";
 
 /** Ground light without the map's lighting: an even light, slopes as bright as flat ground. The World Editor's view
  *  with Lighting off shows its planes falling 0.125 to 1.5 a tile within 0.03 of flat ground in SD and within 0.05 in HD
@@ -46,38 +46,7 @@ export interface Marker {
   rgb: Vec3;
 }
 
-/** What a placed object is, for picking. */
-export interface PickInfo {
-  /** Object data kind: w3d, w3b, w3u or w3t. */
-  kind: string;
-  id: string;
-  /** Base object of a custom id. */
-  base?: string;
-  /** Position in the placement file's list. */
-  index: number;
-  placed: Placed;
-  model: string;
-  /** Model scale on top of the placement's own (units' skin scale). */
-  extraScale: number;
-  /** The scales it's drawn within (objects.ts scaleRange: a doodad type's minScale to maxScale); none: as stored. */
-  scaleRange?: readonly [number, number];
-}
-
-export interface ObjectInstance {
-  world: Mat4;
-  team: number;
-  /** Which of its model's start moments it stands in (animvariety instancePhase, 0 to PHASES - 1; none: the first),
-   *  so copies of one model move out of step in one draw. */
-  phase?: number;
-  pick?: PickInfo;
-  /** World-space bounding sphere [x, y, z, r]. */
-  sphere?: [number, number, number, number];
-  /** The model's own bounding sphere [x, y, z, r], in model space: `sphere` is it placed by `world`. */
-  bounds?: readonly [number, number, number, number];
-  /** Drawn with another instance (a doodad's click helper): `world` is the owner's world times `local`, made again
-   *  each frame, so it moves and turns with the owner. Such an instance has no `pick` of its own. */
-  follows?: { owner: ObjectInstance; local: Mat4 };
-}
+export type { ObjectInstance, PickInfo } from "./objectskins";
 
 /** Particle emitters drawn for a batch's instances: the model's own, or (`classic`) those of the
  *  game's classic model for a Reforged one whose effects are PopcornFX. */

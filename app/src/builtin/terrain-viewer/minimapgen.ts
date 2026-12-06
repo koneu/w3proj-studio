@@ -9,17 +9,26 @@ import { parseIni, parseSlk } from "../../lib/formats/text";
 import { readModel } from "../../lib/model/mdl";
 import { MINIMAP_JPEG_QUALITY, MINIMAP_SIZE, renderMinimap, type MinimapInput, type MinimapObject, type MinimapParams, type PathMask, type Rgb } from "./minimap";
 import { importedPath, modeNames } from "../../lib/imports";
-import { loadSkins, modelPath, plainModelPath, reforgedModelPath, type Placed, type Skin } from "./objects";
+import { loadSkins, modelPath, plainModelPath, reforgedModelPath, type Placed, type Skin } from "./objectskins";
 import { objectMods, pathOverrides, readMapJson } from "./pathmap";
 import { loadKind } from "../../lib/objects/metadata";
 import { iconWorld, minimapIcons, type MinimapIcon } from "../../lib/terrain/minimapicons";
-import type { PartialPicture } from "./minimapexport";
 import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { maxPlayers } from "../../lib/terrain/startlocations";
 import { ModeCache, trackImports } from "../../lib/modecache";
 import { drawnGroundTiles, type Terrain } from "../../lib/terrain/w3e";
 import { ownGroundTiles } from "../../lib/terrain/tilesets";
 import { applyTilesetWater } from "./wateroffset";
+
+/** What a partial load's picture takes from the stored minimap outside the open part. */
+export interface PartialPicture {
+  /** Whether a world point lies in the open part (drawn from the editor's state, units and icons from its objects). */
+  open(x: number, y: number): boolean;
+  /** war3mapMap.blp decoded (the playable area, square); null when there is none or it can't be read (drawn as loaded). */
+  picture: { width: number; height: number; rgba: ArrayLike<number> } | null;
+  /** war3map.mmp's icons at world points: those outside the open part are drawn as stored. */
+  icons: { type: 0 | 1 | 2; x: number; y: number; tint?: Rgb }[];
+}
 
 /** Colour of a ground tile's or cliff's texture (smallestMipColor), by graphics mode and tile or cliff id (textures
  *  are shared; the modes have their own). */

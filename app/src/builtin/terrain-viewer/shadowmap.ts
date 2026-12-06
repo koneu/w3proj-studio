@@ -7,7 +7,7 @@ import { mdlCandidates, parseModel, readModel } from "../../lib/model/mdl";
 import type { Model } from "../../lib/model/mdx";
 import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { ModeCache, trackImports } from "../../lib/modecache";
-import { modelPath, plainModelPath, reforgedModelPath, type loadSkins, type Placed, type Skin } from "./objects";
+import { modelPath, plainModelPath, reforgedModelPath, type loadSkins, type Placed, type Skin } from "./objectskins";
 import { parseSlk } from "../../lib/formats/text";
 import { ALPHA_CUTOFF, alphaTexturePaths, castShadow, cliffCellHeights, shadowCliffName, shadowCliffVariation, shadowMesh, shadowRampName, rampCellHeights, shadowCellHeights, specialCellHeights, terrainShadows, terrainShadowsInSteps, DEFAULT_SUN, changedCells, castReach, walkReach, type CellRect, type ShadowCaster, type TerrainPart, type AlphaMap, type CliffCells, type ShadowMesh, type Sun } from "./shadows";
 import type { SpecialDoodad } from "./pathmap";

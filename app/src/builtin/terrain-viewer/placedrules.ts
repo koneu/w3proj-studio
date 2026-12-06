@@ -6,7 +6,7 @@
 
 import { type PathSize, snapSize } from "./doodadgrid";
 import { type RoomShape, roomShape } from "./occupancy";
-import { type Placed, unitsEntryKind, savedScaleRange, placement, type Skin } from "./objects";
+import { type Placed, unitsEntryKind, savedScaleRange, placement, type Skin } from "./objectskins";
 import { roomCells, roomForReplaced } from "./replace";
 import { doodadGround } from "./objheights";
 import { type DoodadRuleSource, doodadPose, settleDoodad, snapAsOpened, type OpenRuleSource, fixAsOpened } from "./doodadedit";

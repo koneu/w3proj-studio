@@ -5,7 +5,7 @@ import type { W3Api } from "../../extensions/api";
 import type { Terrain } from "../../lib/terrain/w3e";
 import { cliffRetexture, type CliffList, type CliffType } from "./cliffs";
 import { cliffSlot } from "../../lib/terrain/cliffs";
-import type { Placed, PlacedTextures, Skin } from "./objects";
+import type { Placed, PlacedTextures, Skin } from "./objectskins";
 import { loadPathingData, type PathImage, type SpecialDoodad } from "./pathmap";
 import type { Facts } from "./derivedinputs";
 

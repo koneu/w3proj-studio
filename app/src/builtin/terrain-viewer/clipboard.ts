@@ -8,7 +8,7 @@ import { type Vec3, TEAM_COLORS } from "../../lib/model/renderer";
 import { type Fragment, fragmentOf, type CornerArea, changeArea, centreOf, groundOf, groundOrigin, type FragmentObject, cliffNumbers, stampGround, tileSnapshot, restoreTiles, turnFragment, type Turn } from "../../lib/terrain/fragment";
 import { entryIds, renamedEntry } from "../../lib/terrain/entryids";
 import { type ObjectsService, OBJECTS_SERVICE, type TerrainEditorHandle, type TerrainToolGroupInstance } from "../../extensions/services";
-import { type Placed, placement, scaleRange, type Skin } from "./objects";
+import { type Placed, placement, scaleRange, type Skin } from "./objectskins";
 import { hasPathSize, type PathSize } from "./doodadgrid";
 import { unitGridCells, copyCentre, pasteCentreAt, type PlacedFile, pastedEntry } from "./placement";
 import { heightAt, type Corner, drawnGroundTiles, replaceTileNames, replaceSlots, groundHeight, setGroundHeight } from "../../lib/terrain/w3e";

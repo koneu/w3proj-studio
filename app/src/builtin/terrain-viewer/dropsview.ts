@@ -6,7 +6,7 @@
 
 import { scaleChances } from "../../lib/chances";
 import { campGroups } from "./clusters";
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { dropsOf, randomItemLabel, setTotal, type DropItem, type Drops } from "./unitprops";
 
 /** Neutral Hostile (players counted from 0): the creeps. */

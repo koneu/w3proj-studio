@@ -11,7 +11,7 @@ import { decodeImage, type DecodedImage } from "../../lib/image/index.ts";
 import { textureCandidates } from "../../lib/model/texpath";
 import { readSpecialShadows, predictShadows } from "./shadowmap";
 import { specialsOf } from "./pathmap";
-import { type Placed, type Skin } from "./objects";
+import { type Placed, type Skin } from "./objectskins";
 import { parseW3e } from "../../lib/terrain/w3e";
 import { isShadowFile } from "./reload";
 import type { TerrainSession } from "./session";

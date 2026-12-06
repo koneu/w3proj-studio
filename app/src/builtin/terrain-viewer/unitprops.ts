@@ -6,7 +6,7 @@
 // have is never added, and a value the World Editor writes as "default" (-1) stays it until changed.
 // Each change is checked first and refused whole, so several objects are changed all or none.
 
-import type { Placed } from "./objects";
+import type { Placed } from "./objectskins";
 import { ITEM_CLASSES, MAX_RANDOM_LEVEL, applyRandom, positionsFor, randomWhatOf, type RandomChoice, type RandomGroup, type RandomUnit } from "../../lib/terrain/randomplace";
 import { checkLightValue, isLightBlock, isTiltTrailer, toRadians, withLightValue, withTilt, type LightKey } from "./doodadtilt";
 

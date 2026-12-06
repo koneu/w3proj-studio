@@ -1,7 +1,7 @@
 import type { ConfigurationProperty, FileInfo, ProjectInfo, SettingInfo, Settings, SettingsTarget, Disposable } from "../extensions/api";
 import { invoke, isAbsolutePath, joinPath, readBytes, readText, setSettingsFile, writeBytes, writeText } from "./backend";
 import { fileKey, isWindowsPath, onWindows } from "../lib/paths";
-import { Emitter } from "./dom";
+import { Emitter } from "./emitter";
 import { PendingWork } from "../lib/settle";
 import { isTriggerLayoutPath, type ProjectTriggers, type TriggerSave, type TriggersPlan, type TriggersWritten } from "../lib/triggers/project";
 

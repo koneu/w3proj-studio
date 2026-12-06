@@ -38,7 +38,7 @@ g.__TAURI_INTERNALS__.invoke = (...a: unknown[]) => {
 
 const { rebuild } = await import("./rebuild");
 const { headless } = await import("./host");
-const scriptExtension = await import("../builtin/map-script/index");
+const scriptExtension = await import("../builtin/map-script/core");
 const { default: scriptManifest } = await import("../builtin/map-script/extension.json");
 
 const MELEE_MAP = 0x4;

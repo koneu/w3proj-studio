@@ -5,14 +5,16 @@
 
 import type { W3Api } from "../../extensions/api";
 import { encodePng } from "../../lib/image/png";
-import { TEAM_COLORS } from "../../lib/model/renderer";
+import { TEAM_COLORS } from "../../lib/model/teamcolors";
 import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
 import { startColor } from "../../lib/terrain/minimapicons";
 import type { Terrain } from "../../lib/terrain/w3e";
 import { h } from "../../workbench/dom";
 import { keyOf } from "../../lib/keys";
 import { minimapFrame, renderMinimap, type MinimapInput, type Rgb } from "./minimap";
-import type { Placed } from "./objects";
+import type { PartialPicture } from "./minimapgen";
+export type { PartialPicture };
+import type { Placed } from "./objectskins";
 
 export interface ExportOptions {
   terrain: boolean;
@@ -79,16 +81,6 @@ export interface ExportSource {
   params: MinimapInput["params"];
   /** A partial load (Open Subterrains…): the open part is drawn from the editor, the rest comes from the stored minimap. */
   partial?: PartialPicture;
-}
-
-/** What a partial load's picture takes from the stored minimap outside the open part. */
-export interface PartialPicture {
-  /** Whether a world point lies in the open part (drawn from the editor's state, units and icons from its objects). */
-  open(x: number, y: number): boolean;
-  /** war3mapMap.blp decoded (the playable area, square); null when there is none or it can't be read (drawn as loaded). */
-  picture: { width: number; height: number; rgba: ArrayLike<number> } | null;
-  /** war3map.mmp's icons at world points: those outside the open part are drawn as stored. */
-  icons: { type: 0 | 1 | 2; x: number; y: number; tint?: Rgb }[];
 }
 
 /** The stored picture's colour at each pixel of a picture of `size` (the whole map or the playable area) outside the

@@ -19,7 +19,7 @@ import { doodadGround } from "./objheights";
 import {
   loadSkins, readTypeModel, savedScaleRange, unitsEntryKind, withObjectArt,
   type Placed, type Skin,
-} from "./objects";
+} from "./objectskins";
 import { Occupancy, roomShape, type RoomShape } from "./occupancy";
 import { buildPathingMap, loadPathingData, specialsOf, type PathingData } from "./pathmap";
 import { loadPlacedFile, onBuildingGrid, unitGridCells } from "./placement";

@@ -48,7 +48,7 @@ async function zlibDeflate(data: Uint8Array): Promise<Uint8Array> {
   if (!Stream) return zlibStored(data);
   const stream = new Stream("deflate");
   const writer = stream.writable.getWriter();
-  const written = writer.write(data as unknown as BufferSource as never).then(() => writer.close());
+  const written = writer.write(data as never).then(() => writer.close());
   // A failed write is reported below, once the reader is through; until then it is not left unhandled.
   written.catch(() => {});
   const chunks: Uint8Array[] = [];
