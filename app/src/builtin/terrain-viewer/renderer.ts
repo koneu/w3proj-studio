@@ -1918,9 +1918,9 @@ export class TerrainRenderer {
       if (!this.batchShown(b) || !b.instances.length) continue;
       const found: ObjectInstance[] | undefined = wetWanted && inWaterDepth(b) ? [] : undefined;
       // Info Display's tint: the camp units of a units batch are gathered apart and drawn flat (campTint).
-      const camp = this.campTint && b.group === "units" ? b.instances.filter((i) => isCampUnit(i.pick?.placed)) : [];
+      const camp: ObjectInstance[] = [], rest: ObjectInstance[] = [];
+      if (this.campTint && b.group === "units") for (const i of b.instances) (isCampUnit(i.pick?.placed) ? camp : rest).push(i);
       if (camp.length) {
-        const rest = b.instances.filter((i) => !camp.includes(i));
         const own = this.gatherInstances(b, planes, this.instanceBuffers, { from: rest, wet: found, sizes });
         if (own.runs.length) gathered.push([b, own]);
         const tinted = this.gatherInstances(b, planes, this.campBuffers, { from: camp, wet: found, sizes });
