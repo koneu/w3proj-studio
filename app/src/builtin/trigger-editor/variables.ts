@@ -3,6 +3,7 @@
 // variables (udg_…). Renaming updates the GUI triggers that use a variable;
 // deleting one resets those parameters; a used variable keeps its type.
 
+import { escapeRegExp } from "../../lib/regexp";
 import type { W3Api } from "../../extensions/api";
 import type { TriggerEditorHandle } from "../../extensions/services";
 import { filterTriggerTyping, typedInitialValue, typedTriggerNumber } from "../../lib/triggers/literals";
@@ -51,7 +52,7 @@ export function nameField(input: HTMLInputElement, name: () => string, rename: (
 }
 
 /** udg_<name> as a whole identifier. */
-const scriptRef = (name: string) => new RegExp(`(?<![A-Za-z0-9_])udg_${name}(?![A-Za-z0-9_])`, "g");
+const scriptRef = (name: string) => new RegExp(`(?<![A-Za-z0-9_])udg_${escapeRegExp(name)}(?![A-Za-z0-9_])`, "g");
 
 /** "Custom Script" actions in GUI triggers (their one parameter is script text). */
 function customScriptParams(file: TriggerFile): Param[] {
@@ -74,9 +75,9 @@ export function scriptUses(host: VariableHost, name: string): number {
 export function renameInScripts(host: VariableHost, from: string, to: string): void {
   for (const s of host.scripts()) {
     const t = s.get();
-    if (t && scriptRef(from).test(t)) s.set(t.replace(scriptRef(from), `udg_${to}`));
+    if (t && scriptRef(from).test(t)) s.set(t.replace(scriptRef(from), () => `udg_${to}`));
   }
-  for (const p of customScriptParams(host.handle.file)) p.value = p.value.replace(scriptRef(from), `udg_${to}`);
+  for (const p of customScriptParams(host.handle.file)) p.value = p.value.replace(scriptRef(from), () => `udg_${to}`);
 }
 
 /** Every parameter that names a variable (array indexes and nested calls included). */

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { DisplayContext } from "../../lib/triggers/display";
 import { ACTION, CONDITION, EVENT, type TriggerData } from "../../lib/triggers/triggerdata";
 import { textTriggers, type Eca, type TriggerFile, type TriggerItem } from "../../lib/triggers/wtg";
-import { addScriptTrigger, addVariable, exportedTriggers, findTrigger, mapFileName, removeTrigger, removeVariable, scriptWarning, triggerDetail, triggerList, variableArgs } from "./triggerinfo";
+import { addScriptTrigger, addVariable, exportedTriggers, findTrigger, mapFileName, removeTrigger, removeVariable, variableUses, scriptWarning, triggerDetail, triggerList, variableArgs } from "./triggerinfo";
 
 // No TriggerData here: functions show as name(arguments).
 const ctx = { data: { find: () => undefined, categories: new Map() } as unknown as TriggerData } as DisplayContext;
@@ -197,4 +197,12 @@ test("categories sharing an id (World Editor maps): list_triggers and a new scri
   // Right after Initialization's own contents, not after the other category's trigger with its id.
   assert.deepEqual(f.items.map((i) => i.name), ["Map", "Initialization", "Melee Initialization", "Added", "MapEvents", "Boss Dies"]);
   assert.deepEqual(scripts.texts, [null, "// x", null]);
+});
+
+test("variableUses: a name with regex syntax is searched as text", () => {
+  const file = { items: [], variables: [] } as unknown as TriggerFile;
+  const scripts = { header: "set udg_axb = 1\nset udg_a(b = 2", texts: [] } as never;
+  assert.deepEqual(variableUses(file, scripts, "a.b"), []);
+  assert.deepEqual(variableUses(file, scripts, "a(b"), ["the map's custom script"]);
+  assert.deepEqual(variableUses(file, { header: "udg_a.b", texts: [] } as never, "a.b"), ["the map's custom script"]);
 });

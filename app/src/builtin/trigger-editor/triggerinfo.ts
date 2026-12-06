@@ -1,5 +1,6 @@
 // Triggers as the MCP tools tell about them: the World Editor's sentences, indented.
 
+import { escapeRegExp } from "../../lib/regexp";
 import { branchLabels, ecaText, type DisplayContext } from "../../lib/triggers/display";
 import { ident as triggerIdent } from "../../lib/script/jass";
 import { typedInitialValue } from "../../lib/triggers/literals";
@@ -106,7 +107,7 @@ export function addVariable(file: TriggerFile, v: Pick<Variable, "name" | "type"
 
 /** Where a variable is used: names of triggers, and the map's custom script. */
 export function variableUses(file: TriggerFile, scripts: CustomTextFile, name: string) {
-  const inScript = new RegExp(`\\budg_${name}\\b`);
+  const inScript = new RegExp(`\\budg_${escapeRegExp(name)}\\b`);
   const texts = textTriggers(file);
   const uses = file.items.filter((i): i is TriggerItem => i.type !== 64 && "ecas" in i).filter((t) => {
     const k = texts.indexOf(t);
