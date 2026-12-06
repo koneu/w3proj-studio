@@ -419,15 +419,27 @@ pub fn from_text(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(write(&terrain_from_text(bytes)?))
 }
 
+/// The header's keys, as `terrain_text` writes them.
+const HEADER_KEYS: [&str; 7] = ["W3E", "tileset", "custom-tilesets", "ground", "cliffs", "corners", "offset"];
+
 /// A whole terrain from its text (`from_text` without the bytes).
 pub(crate) fn terrain_from_text(bytes: &[u8]) -> Result<Terrain> {
     let text = std::str::from_utf8(bytes).map_err(|_| err("not UTF-8"))?;
-    // Header keys, then sections; blank lines and `#` comments anywhere.
+    // A merge left unresolved would read as one side of it (or fail on a marker line somewhere): named instead.
+    if crate::object_layout::has_conflict_markers(bytes) {
+        return Err(Error::Format("war3map.w3e.txt has merge conflict markers: resolve the conflict first".into()));
+    }
+    // Header keys (those `terrain_text` writes, each once), then sections; blank lines and `#` comments anywhere.
     let mut lines = text_lines(text);
     let mut head = std::collections::HashMap::new();
     while let Some(l) = lines.next_if(|l| !l.starts_with('[')) {
         let (k, v) = l.split_once(' ').unwrap_or((l, ""));
-        head.insert(k.to_string(), v.trim().to_string());
+        if !HEADER_KEYS.contains(&k) {
+            return Err(err(format!("unknown header line \"{l}\" (the header has {})", HEADER_KEYS.join(", "))));
+        }
+        if head.insert(k.to_string(), v.trim().to_string()).is_some() {
+            return Err(err(format!("\"{k}\" appears twice in the header")));
+        }
     }
     let key = |k: &str| head.get(k).map(String::as_str).ok_or_else(|| err(format!("missing \"{k}\"")));
     let version = key("W3E")?.strip_prefix("version ").and_then(whole::<u32>).ok_or_else(|| err("bad \"W3E version\" line"))?;
@@ -700,5 +712,25 @@ mod tests {
         assert!(from_text(t.replace("20120\n01201", "2012\n01201").as_bytes()).is_err());
         assert!(from_text(t.replace("[layer] all 2", "[layer] all g").as_bytes()).is_err());
         assert!(from_text(t.replace("\n[flags]", "\n[flag]").as_bytes()).is_err());
+    }
+
+    /// The header takes the keys the writer writes, each once: a misspelt or doubled key (two sides of a merge, the
+    /// later one winning) is refused, and so is a file with Git's conflict markers.
+    #[test]
+    fn header_takes_its_keys_once_and_no_conflict_markers() {
+        let t = String::from_utf8(to_text(&sample(12, &[])).unwrap()).unwrap();
+        assert!(from_text(t.as_bytes()).is_ok());
+        let refused = |text: String, want: &str| {
+            let e = from_text(text.as_bytes()).unwrap_err().to_string();
+            assert!(e.contains(want), "{want}: {e}");
+        };
+        refused(t.replace("corners 5 3\n", "corners 5 3\ncorner 5 3\n"), "war3map.w3e: unknown header line \"corner 5 3\"");
+        refused(t.replace("offset ", "note hi\noffset "), "unknown header line \"note hi\"");
+        refused(t.replace("tileset L\n", "tileset L\ntileset A\n"), "war3map.w3e: \"tileset\" appears twice in the header");
+        refused(
+            t.replace("tileset L\n", "<<<<<<< HEAD\ntileset L\n=======\ntileset A\n>>>>>>> theirs\n"),
+            "war3map.w3e.txt has merge conflict markers: resolve the conflict first",
+        );
+        refused(t.replace("[layer] all 2\n", "<<<<<<< ours\n[layer] all 2\n=======\n[layer] all 1\n>>>>>>> theirs\n"), "merge conflict markers");
     }
 }

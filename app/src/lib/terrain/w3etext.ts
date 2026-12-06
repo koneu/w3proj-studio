@@ -133,14 +133,27 @@ export function w3eToText(buf: Uint8Array): string {
   return out.join("\n") + "\n";
 }
 
+/** The header's keys, as w3eToText writes them (w3e.rs HEADER_KEYS). */
+const HEADER_KEYS = ["W3E", "tileset", "custom-tilesets", "ground", "cliffs", "corners", "offset"];
+
+/** A line Git writes for a conflict: `=======`, or `<<<<<<<` / `>>>>>>>` / `|||||||` alone or before a space. */
+const isConflictMarker = (l: string): boolean =>
+  l === "=======" || ["<<<<<<<", ">>>>>>>", "|||||||"].some((m) => l === m || l.startsWith(`${m} `));
+
 export function w3eFromText(text: string): Uint8Array {
   // Every CR before a line end goes (\r\r\n from a line-ending conversion done twice), as w3e.rs text_lines cuts them.
   const lines = text.split("\n").map((l) => l.replace(/\r+$/, "")).filter((l) => l.trim() !== "" && !l.startsWith("#"));
+  // A merge left unresolved would read as one side of it: named instead (w3e.rs, object_layout.rs has_conflict_markers).
+  if (text.split("\n").some((l) => isConflictMarker(l.replace(/\r$/, "")))) throw new Error("war3map.w3e.txt has merge conflict markers: resolve the conflict first");
   let li = 0;
   const head = new Map<string, string>();
+  // The keys w3eToText writes, each once.
   for (; li < lines.length && !lines[li].startsWith("["); li++) {
     const l = lines[li], sp = l.indexOf(" ");
-    head.set(sp < 0 ? l : l.slice(0, sp), sp < 0 ? "" : l.slice(sp + 1).trim());
+    const k = sp < 0 ? l : l.slice(0, sp);
+    if (!HEADER_KEYS.includes(k)) fail(`unknown header line "${l}" (the header has ${HEADER_KEYS.join(", ")})`);
+    if (head.has(k)) fail(`"${k}" appears twice in the header`);
+    head.set(k, sp < 0 ? "" : l.slice(sp + 1).trim());
   }
   const key = (k: string) => head.get(k) ?? fail(`missing "${k}"`);
   const vm = /^version (\d+)$/.exec(key("W3E"));

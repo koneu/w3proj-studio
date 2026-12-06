@@ -463,7 +463,7 @@ fn root_text(v: &Versions) -> Vec<u8> {
 // ---- reading the files ----
 
 /// Whether a file holds Git's conflict markers (a line that is one, or starts one and a space).
-fn has_conflict_markers(bytes: &[u8]) -> bool {
+pub(crate) fn has_conflict_markers(bytes: &[u8]) -> bool {
     bytes.split(|&b| b == b'\n').any(|l| {
         let l = l.strip_suffix(b"\r").unwrap_or(l);
         l == b"=======" || [&b"<<<<<<<"[..], b">>>>>>>", b"|||||||"].iter().any(|m| l == *m || (l.starts_with(m) && l.get(7) == Some(&b' ')))
