@@ -2609,6 +2609,7 @@ async function objectByHand(page, hands, root, fail) {
 
   await hands.click("input.obj-field-search");
   await hands.type("uhpm");
+  await hands.page.evaluate(`new Promise((r) => setTimeout(r, 300))`); // the filter acts 150 ms after the last key
   await until("the field", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
   await retype(hands, ".obj-table .obj-value-cell input:not(.color-tools-picker)", "777");
   await limits(page, hands, root, fail);

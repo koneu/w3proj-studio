@@ -29,6 +29,7 @@ import { applyPlan, prepareCopy, settle, settleEditors, viewMap } from "./copyal
 import { editorSuffix, labelWithSuffix, type MapObject } from "./objectinfo";
 import { hasMods, keptStandard, modLists, objectKey, type Obj } from "./objectlist";
 import { findMod, OPT_INTS } from "./fieldtable";
+import { DueTimer } from "../../lib/settle";
 import { isCampaignFiles, registerObjectTools } from "./tools";
 import { campaignCounterpart, inheritedValue, removeEmptyOverrides, virtualOverride } from "./campaignoverride";
 import { listedPath, skinPathOf, skinWatches, withLists } from "./skin";
@@ -62,6 +63,9 @@ const wtsOf = (docPath: string) => (/(^|\/)war3campaign\.w3[utabdhq]\.json$/i.te
 const KIND_ICONS: Record<string, string> = { w3u: "♞", w3t: "✦", w3a: "✧", w3h: "◌", w3b: "▲", w3d: "♣", w3q: "⇧" };
 
 /** The object lists' keys (Delete, Ctrl+A, Ctrl+C, Ctrl+V): commands bound under this context (extension.json). */
+/** The filter boxes act this long after the last key. */
+const FILTER_DELAY = 150;
+
 export const LIST_CONTEXT = "objectList";
 export const LIST_COMMANDS = { remove: "w3.objects.list.remove", selectAll: "w3.objects.list.selectAll", copy: "w3.objects.list.copy", paste: "w3.objects.list.paste" } as const;
 /** The list a key last went to: what the commands above act on. */
@@ -498,10 +502,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // Created once and re-attached on every render, so typing keeps focus
         // and caret (a fresh input per render lost both after each key).
         const fieldSearch = h("input.obj-field-search", { placeholder: "Filter fields…" });
-        fieldSearch.addEventListener("input", () => { fieldFilter = fieldSearch.value; renderDetail(); });
+        // A key hides rows already built (detail.filterFields) 150 ms after the last one: no list, no rebuilt table.
+        const fieldTimer = new DueTimer(() => detail.filterFields(), FILTER_DELAY);
+        fieldSearch.addEventListener("input", () => { fieldFilter = fieldSearch.value; fieldTimer.schedule(); });
         const detailEl = h("div.obj-detail", { tabindex: -1 });
         const status = h("div.obj-status");
-        const search = h("input.obj-search", { placeholder: "Filter by id or name…", oninput: () => { filter = search.value.toLowerCase(); renderList(); } });
+        const search = h("input.obj-search", { placeholder: "Filter by id or name…", oninput: () => { filter = search.value.toLowerCase(); listTimer.schedule(); } });
+        const listTimer = new DueTimer(() => renderList(), FILTER_DELAY);
         /** ▶ beside a sound field, to hear what it's set to without opening anything. */
         const sounds = soundPlayer(w3);
         /** What the parts of the editor share (editorstate.ts): the variables that change are the ones above. */
@@ -948,7 +955,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           // The selected object, kept with the project's open tabs.
           viewState: () => ({ scroll: Math.round(listEl.scrollTop), ...(selected ? (file.custom.includes(selected) ? { custom: selected.id } : { original: selected.base }) : {}) }),
           dispose: () => {
-            closed = true; stopScroll(); list.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); if (listKeyTarget === listKeys) listKeyTarget = null; detail.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
+            closed = true; fieldTimer.cancel(); listTimer.cancel(); stopScroll(); list.disconnect(); focusers.delete(doc.path); actors.delete(doc.path); if (listKeyTarget === listKeys) listKeyTarget = null; detail.dispose(); sounds.stop(); for (const s of limitSubs) s.dispose();
             // Closed: the saved file is what there is again.
             if (liveData.get(doc.path)?.data === liveNow) { liveData.delete(doc.path); edits.fire(kind); }
           },

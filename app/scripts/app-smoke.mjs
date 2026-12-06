@@ -699,6 +699,8 @@ async function retype(hands, selector, text) {
   await hands.page.evaluate(`void (window.__retyped = document.activeElement)`);
   await hands.key("Tab", "Tab", 9);
   await until("Tab out of the field", () => hands.page.evaluate(`document.activeElement !== window.__retyped`), 5000);
+  // A filter box acts 150 ms after its last key.
+  if (/obj-field-search|obj-search/.test(selector)) await hands.page.evaluate(`new Promise((r) => setTimeout(r, 300))`);
 }
 
 /** Hit points stop at 500000 in the World Editor: past that the field warns and still saves. */
@@ -715,13 +717,14 @@ async function limits(page, hands, root, fail) {
   const saved = readMapJson(root, "war3map.w3u.json").original.find((o) => o.base === "hfoo")?.mods.find((m) => m.field === "uhpm");
   if (saved?.value !== 999999) fail(`a value past the limit was saved as ${lit(saved)}`);
   // The filter, with no field search in the way.
-  await page.evaluate(`(() => { const e = document.querySelector("input.obj-field-search"); e.value = ""; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await page.evaluate(`(() => { const e = document.querySelector("input.obj-field-search"); e.value = ""; e.dispatchEvent(new Event("input", { bubbles: true })); return new Promise((r) => setTimeout(r, 300)); })()`);
   await until("all the fields", () => page.evaluate(`document.querySelectorAll(".obj-table tr").length > 20`), 5000);
   await hands.click(".obj-detail-toolbar label", "Outside limits (1)");
   await until("the filter", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
   await hands.click(".obj-detail-toolbar label", "Outside limits (1)");
   await hands.click("input.obj-field-search");
   await hands.type("uhpm");
+  await hands.page.evaluate(`new Promise((r) => setTimeout(r, 300))`); // the filter acts 150 ms after the last key
   await until("the field", () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
   await retype(hands, ".obj-table .obj-value-cell input:not(.color-tools-picker)", "777");
   if (await flagged()) fail("the mark stayed after going back inside the limits");
@@ -735,9 +738,10 @@ async function speedLimits(page, hands, fail) {
   const flagged = () => page.evaluate(`document.querySelectorAll("tr.obj-over").length`);
   const tooltip = () => page.evaluate(`document.querySelector(".obj-table .obj-value-cell input:not(.color-tools-picker)").title`);
   const search = async (text) => {
-    await page.evaluate(`(() => { const e = document.querySelector("input.obj-field-search"); e.value = ""; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await page.evaluate(`(() => { const e = document.querySelector("input.obj-field-search"); e.value = ""; e.dispatchEvent(new Event("input", { bubbles: true })); return new Promise((r) => setTimeout(r, 300)); })()`);
     await hands.click("input.obj-field-search");
     await hands.type(text);
+    await hands.page.evaluate(`new Promise((r) => setTimeout(r, 300))`); // the filter acts 150 ms after the last key
     await until(`the field ${text}`, () => page.evaluate(`document.querySelectorAll(".obj-table .obj-value-cell input:not(.color-tools-picker)").length === 1`), 5000);
   };
   await search("umvs");

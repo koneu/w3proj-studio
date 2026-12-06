@@ -7,6 +7,8 @@ import { ModelPreview } from "../../lib/model/preview";
 import { REPLACEABLE, TEAM_COLORS } from "../../lib/model/renderer";
 import { fieldLevels, fieldMatches, findMod, hiddenByToggles, LEVEL_FIELD, levelsNote, multiRowClass, noFieldsText, commonFields as commonFieldRows, sharesValue } from "./fieldtable";
 import { effective, fieldRow, levelCount, outsideToggle, overLimit, rawTable, resetValue, setValue, withRange } from "./fieldrows";
+import { placeRows } from "../../lib/rowcache";
+import type { FieldMeta } from "../../lib/objects/metadata";
 import type { ObjectConflict } from "./merge";
 import { modLists, objectKey, orderedSelection, type Mod, type Obj } from "./objectlist";
 import { ABILITY_ART, abilityArt, freshPicks, modelAt, modelList, previewTeam, previewTextures, syncPicks } from "./previewart";
@@ -127,7 +129,15 @@ export function createDetail(st: EditorState, actions: DetailActions) {
   };
   /** Values of the shown object past the World Editor's range. */
   let overCount = 0;
+  /** Puts the built field rows the field filter keeps into the table (and takes the sections left empty out); null
+   *  while the detail shows no field table. A filter key only runs this: nothing is rebuilt, and the list isn't listed again. */
+  let applyFieldFilter: (() => void) | null = null;
+  const filterFields = () => {
+    if (!applyFieldFilter) { renderDetail(); return; }
+    applyFieldFilter();
+  };
   const renderDetailInner = () => {
+    applyFieldFilter = null;
     // Edits can change names and the clean-up count in the list too.
     actions.dropStale();
     st.renderList();
@@ -143,12 +153,12 @@ export function createDetail(st: EditorState, actions: DetailActions) {
       return;
     }
     const o = selected;
-    const sections: (HTMLElement | null)[] = [];
+    let pendingFilter: (() => { shown: HTMLElement[]; none: HTMLElement | null }) | null = null;
     const known = new Set<Mod>();
     if (kd) {
       const levels = levelCount(st, o);
-      const q = st.fieldFilter.toLowerCase();
       const byCategory = new Map<string, HTMLElement[]>();
+      const built: { row: HTMLElement; f: FieldMeta }[] = [];
       overCount = 0;
       for (const f of kd.fieldsFor(o.base)) {
         for (const lv of fieldLevels(f, levels)) {
@@ -157,29 +167,49 @@ export function createDetail(st: EditorState, actions: DetailActions) {
           const over = overLimit(st, o, f, lv);
           if (over) overCount++;
           if (hiddenByToggles(st.modifiedOnly, st.outsideOnly, !!found, over)) continue;
-          if (!fieldMatches(q, f)) continue;
           const rows = byCategory.get(f.category) ?? [];
-          rows.push(fieldRow(st, o, f, lv, f.repeat > 0 ? levels : 1));
+          const row = fieldRow(st, o, f, lv, f.repeat > 0 ? levels : 1);
+          rows.push(row);
+          built.push({ row, f });
           byCategory.set(f.category, rows);
         }
       }
-      for (const [cat, rows] of byCategory) {
-        sections.push(h("section.obj-section", {},
+      const none = h("div.muted", {}, noFieldsText(st.outsideOnly, st.modifiedOnly));
+      const cats = [...byCategory].map(([cat, rows]) => {
+        const body = h("tbody", {});
+        const section = h("section.obj-section", {},
           h("h3", {}, cat),
           h("table.obj-table", {},
-            h("thead", {}, h("tr", {}, h("th", {}, "Field"), h("th", {}, "Lvl"), h("th", {}, "Value"), h("th", {}))),
-            h("tbody", {}, ...rows)),
-        ));
-      }
-      if (!byCategory.size) sections.push(h("div.muted", {}, noFieldsText(st.outsideOnly, st.modifiedOnly)));
+            h("thead", {}, h("tr", {}, h("th", {}, "Field"), h("th", {}, "Lvl"), h("th", {}, "Value"), h("th", {})),
+            ), body));
+        return { section, body, rows: built.filter((b) => rows.includes(b.row)) };
+      });
+      // The filter keeps the rows it matches in the page (the others are out of it, as before) and builds none again.
+      pendingFilter = () => {
+        const q = st.fieldFilter.toLowerCase();
+        const shown: HTMLElement[] = [];
+        for (const c of cats) {
+          const keep = c.rows.filter((r) => fieldMatches(q, r.f)).map((r) => r.row);
+          placeRows(c.body, keep);
+          if (keep.length) shown.push(c.section);
+        }
+        return { shown, none: shown.length ? null : none };
+      };
     }
     // Mods the field table didn't show: unknown fields, or levels beyond the level count.
     const other = modLists(o).flatMap((l) => l.mods).filter((m) => !known.has(m));
-    sections.push(rawTable(st, o, other, kd ? "Other modifications" : "Modifications"));
+    const raw = rawTable(st, o, other, kd ? "Other modifications" : "Modifications");
 
     // The model preview stands beside the fields, not floated into them: a float pushed the first table under
     // it (a gap under its heading) and gave the tables beside it a narrower value column than those below.
-    const fields = h("div.obj-fields", {}, ...sections);
+    const fields = h("div.obj-fields", {});
+    const filterNow = pendingFilter as (() => { shown: HTMLElement[]; none: HTMLElement | null }) | null;
+    const place = () => {
+      const f = filterNow ? filterNow() : { shown: [], none: null };
+      placeRows(fields, [...f.shown, ...(f.none ? [f.none] : []), ...(raw ? [raw] : [])]);
+    };
+    place();
+    applyFieldFilter = filterNow ? place : null;
     const parts: (HTMLElement | null)[] = [
       h("div.obj-detail-header", {},
         h("h2", {}, st.nameOf(o) || "(unnamed)"),
@@ -310,5 +340,5 @@ export function createDetail(st: EditorState, actions: DetailActions) {
     overlay.focus();
   };
 
-  return { renderDetail, dispose: () => preview?.dispose() };
+  return { renderDetail, filterFields, dispose: () => preview?.dispose() };
 }
