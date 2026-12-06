@@ -202,7 +202,7 @@ test("a deleted doodad's instance leaves its batch without any load; an object t
   assert.deepEqual(f.batches[0].instances.map((i) => i.pick?.placed), [f.doodads.list[0]]);
   // Control: an entry that isn't drawn can't be taken out of a batch, so everything is loaded again.
   await f.objects.patch({ doodads: { remove: [{ id: "Z", position: [0, 0, 0] } as never] } });
-  assert.ok(f.loads.some((l) => l.group === "doodads" && l.count === f.doodads.list.length));
+  assert.ok((f.loads as { group: string; count: number }[]).some((l) => l.group === "doodads" && l.count === f.doodads.list.length));
 });
 
 test("an inserted object whose type has no model is the full rebuild", async () => {
