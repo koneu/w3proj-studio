@@ -35,8 +35,8 @@ webview2-com = "0.39"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # WebKitGTK's web-process-terminated signal and the question after it (pagecrash.rs); the versions Tauri uses.
-gtk = "0.18"
-webkit2gtk = { version = "2.0", features = ["v2_20"] }
+gtk = "0.19"
+webkit2gtk = { version = "3.1", features = ["v2_20"] }
 
 [dev-dependencies]
 # Only the tests read a pack back (lib.rs tests).
