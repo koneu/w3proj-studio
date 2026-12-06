@@ -3,8 +3,8 @@
 
 import type { W3Api } from "../../extensions/api";
 import { encodeBlp1Jpeg } from "../../lib/image/encode";
-import { decodeImage } from "../../lib/image/index.ts";
 import { smallestMipColor } from "../../lib/image/mipcolor";
+import { decodeImageAsync, mipColorAsync, parseModelAsync } from "../../lib/work/decodepool";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { readModel } from "../../lib/model/mdl";
 import { MINIMAP_JPEG_QUALITY, MINIMAP_SIZE, renderMinimap, type MinimapInput, type MinimapObject, type MinimapParams, type PathMask, type Rgb } from "./minimap";
@@ -114,7 +114,7 @@ export async function modelTextureColor(skin: Pick<Skin, "file" | "numVar" | "te
     reforgedModelPath(skin, 0),
     skin.reforgedFile ? plainModelPath({ file: skin.reforgedFile, numVar: skin.numVar }) : undefined,
   ].filter((p): p is string => !!p);
-  const model = await readModel(candidates, readFile).catch(() => undefined);
+  const model = await readModel(candidates, readFile, (b) => parseModelAsync(b)).catch(() => undefined);
   if (!model) return null;
   const pathOf = (tex: { replaceableId: number; path: string }) => tex.replaceableId === 0 ? tex.path
     : tex.replaceableId === skin.texId && skin.texFile ? (/\.\w{3}$/.test(skin.texFile) ? skin.texFile : `${skin.texFile}.blp`) : "";
@@ -122,7 +122,7 @@ export async function modelTextureColor(skin: Pick<Skin, "file" | "numVar" | "te
    *  exported them (.tif); the game stores those as .dds (texpath.ts). */
   const colorOf = async (path: string): Promise<Rgb | null> => {
     for (const p of neverStoredLast([...new Set([path, ...textureCandidates(path)])])) {
-      try { return smallestMipColor(decodeImage(await readFile(p), p)); } catch { /* the next name */ }
+      try { return await mipColorAsync(await readFile(p), p); } catch { /* the next name */ }
     }
     return null;
   };
@@ -234,7 +234,7 @@ export async function minimapBase(w3: W3Api, terrain: Terrain, doodads: Placed[]
     const t = trackImports(readFile);
     return tileColors.get(() => graphicsMode(w3), key, () => (async () => {
       for (const p of hdFirst(path, graphicsMode(w3))) {
-        try { return smallestMipColor(decodeImage(await t.read(p), p)); } catch { /* the next */ }
+        try { return await mipColorAsync(await t.read(p), p); } catch { /* the next */ }
       }
       return null;
     })(), () => !t.own());
@@ -291,7 +291,7 @@ export async function minimapBase(w3: W3Api, terrain: Terrain, doodads: Placed[]
   })().catch(() => null));
   const modelColor = (type: string, mean: boolean) => colorOf(`${mean ? "mean" : "first"}:${type}`);
   // A pathing texture is read and decoded once, for its cells and its size alike (null: unreadable).
-  const pathImage = memo((path: string) => (async () => decodeImage(await readFile(path), path).mip(0))().catch(() => null));
+  const pathImage = memo((path: string) => (async () => (await decodeImageAsync(await readFile(path), path)).mip(0))().catch(() => null));
   const footprint = async (path: string) => {
     const image = await pathImage(path);
     return image ? Math.sqrt(image.width * image.height) / CELLS_PER_TILE : 1;
@@ -321,8 +321,8 @@ export async function partialPicture(w3: W3Api, terrain: Pick<Terrain, "width" |
   const listed = (p: string) => w3.workspace.files().some((f) => f.path.toLowerCase() === p);
   let picture: PartialPicture["picture"] = null;
   if (listed("map/war3mapmap.blp")) {
-    picture = await w3.workspace.readBytes("map/war3mapMap.blp").then((b) => {
-      const mip = decodeImage(b, "war3mapMap.blp").mip(0);
+    picture = await w3.workspace.readBytes("map/war3mapMap.blp").then(async (b) => {
+      const mip = (await decodeImageAsync(b, "war3mapMap.blp")).mip(0);
       return { width: mip.width, height: mip.height, rgba: mip.rgba };
     }).catch(() => null);
   }
@@ -349,7 +349,7 @@ export async function minimapIconImage(w3: W3Api, type: 0 | 1 | 2 | 3 | 4, readF
   const path = art?.get(ICON_KEYS[type]) ?? ICON_FALLBACK[type];
   for (const p of textureCandidates(path)) {
     try {
-      const mip = decodeImage(await readFile(p), p).mip(0);
+      const mip = (await decodeImageAsync(await readFile(p), p)).mip(0);
       return { width: mip.width, height: mip.height, rgba: Uint8Array.from(mip.rgba) };
     } catch { /* the next name */ }
   }

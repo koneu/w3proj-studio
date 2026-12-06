@@ -490,9 +490,10 @@ export function typeModelPaths(skin: Skin, variation: number): { path: string; p
 
 /** A placed type's model read as the terrain view's loader reads it (typeModelPaths, readModel), without the GPU: for
  *  what a save takes from it with no view open (placedsave.ts doodadLightsOf). */
-export function readTypeModel(skin: Skin, variation: number, read: (path: string) => Promise<Uint8Array>): Promise<Model> {
+export function readTypeModel(skin: Skin, variation: number, read: (path: string) => Promise<Uint8Array>,
+  /** Reads the bytes (parseModel unless given: the UI passes a worker's; this file is in the headless chain, which has no pool). */ parse?: (bytes: Uint8Array) => Model | Promise<Model>): Promise<Model> {
   const { path, plain, reforged } = typeModelPaths(skin, variation);
-  return readModel([path, plain, reforged], read);
+  return readModel([path, plain, reforged], read, parse);
 }
 
 /** The model to read when a variation's file isn't stored: the type's file without a number. The classic game
