@@ -263,7 +263,9 @@ async function fileCommandsOffMain(page, found) {
     // In order: the write isn't waited for before the reads are asked for.
     const file = ${lit(join(root, "map", "order.txt"))};
     const wrote = invoke("fs_write_text", { path: file, text: "written first" });
-    const [stamp, text] = await Promise.all([invoke("fs_stat_hashed", { path: file }), invoke("fs_read_text", { path: file }), wrote]);
+    // fs_read_text answers with the text's UTF-8 bytes (an ArrayBuffer: w3.backend.invoke decodes it, this raw call doesn't).
+    const [stamp, raw] = await Promise.all([invoke("fs_stat_hashed", { path: file }), invoke("fs_read_text", { path: file }), wrote]);
+    const text = raw instanceof ArrayBuffer || ArrayBuffer.isView(raw) ? new TextDecoder().decode(raw) : raw;
     const longText = "y".repeat(20000000);
     const first = invoke("fs_write_text", { path: file, text: longText });
     const last = invoke("fs_write_text", { path: file, text: "small" });
