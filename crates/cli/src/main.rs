@@ -335,7 +335,8 @@ fn packed_projects(project: &std::path::Path) -> Vec<(String, PathBuf)> {
 /// Pathing, shadows and the minimap that no longer follow the terrain and doodads (`w3proj::derived`) stop a pack, in the
 /// project and its chapter maps: the app makes them again a moment after an edit, this program can't. `force_stale`:
 /// stale ones go in as they are (not the check of a split project's missing ones). `terrain_only`
-/// (`--allow-terrain-only-derived`): nothing stops the pack of a split project; what goes in stale or is left out is said.
+/// (`--allow-terrain-only-derived`): stale ones of a split project go in as they are, said; missing ones are never left
+/// out (`check_split_derived`).
 /// Without the game, a split project's that would stop it are made first from the game's facts the project recorded
 /// (`rebuild::derived_for_pack`).
 fn check_derived(project: &std::path::Path, force_stale: bool, terrain_only: bool, game: &str, formats: &[PathBuf]) -> Result<()> {
@@ -374,9 +375,10 @@ fn check_derived(project: &std::path::Path, force_stale: bool, terrain_only: boo
 /// `check_derived` for a project whose terrain is split (map/terrain/): its derived files are in the store
 /// (build/derived/, not in git) and go into the map only when the record says they follow the sources. Missing or
 /// not known to follow (stale, no record, a record that can't be read): the pack stops, saying which and why, unless
-/// `terrain_only`, which packs them as they are (none left out is computed) and says so. Without either flag, what would
-/// stop it is made first where it can be (`rebuild::derived_for_pack`). `force_stale` lets stale ones go in, never
-/// missing ones.
+/// `terrain_only`, which packs stale ones as they are and says so. What would stop it is made first where it can be
+/// (`rebuild::derived_for_pack`); a minimap that can't be made goes in blank (`derived::fill_blank_minimap`). Missing
+/// ones are never left out, whatever the flags: the game crashes when a map without them is selected (play checklist 02,
+/// 2026-12-05). `force_stale` lets stale ones go in, never missing ones.
 fn check_split_derived(at: &str, dir: &std::path::Path, force_stale: bool, terrain_only: bool, game: &str, formats: &[PathBuf]) -> Result<()> {
     use w3proj::derived::{check, missing, Freshness, STAMP_FILE};
     // A project split before the store existed: its derived files in map/ go there first.
@@ -394,33 +396,33 @@ fn check_split_derived(at: &str, dir: &std::path::Path, force_stale: bool, terra
     };
     let fix = "open the project in W3Proj Studio and save the terrain, or run `w3proj rebuild` (both need the game's data, and \
                record what pathing and shadows need of it in .w3proj/derived-inputs.json for a clone without the game), \
-               then pack again; --allow-terrain-only-derived packs without them";
+               then pack again (a map without them crashes the game, so missing ones are never left out)";
     if terrain_only {
-        if !missing.is_empty() {
-            eprintln!(
-                "warning: --allow-terrain-only-derived: {} left out of the map ({store} doesn't have them; this program can't make them)",
-                missing.join(", ")
-            );
-        }
         if let Some(why) = &stale {
             eprintln!("warning: --allow-terrain-only-derived: the derived files in {store} go into the map as they are, though {why}");
         }
-        return Ok(());
+        if missing.is_empty() {
+            return Ok(());
+        }
     }
     // On a machine without the game (a fresh clone, CI), what would stop the pack is made first: pathing and shadows from
-    // the game's facts the project recorded; the minimap then goes in as the store has it, or is left out. With the game
-    // the pack refuses as before (`w3proj rebuild` makes them all).
+    // the game's facts the project recorded; the minimap then goes in as the store has it, or blank. With the game the
+    // pack refuses as before (`w3proj rebuild` makes them all).
     let mut tried = String::new();
-    if !missing.is_empty() || (stale.is_some() && !force_stale) {
+    if !missing.is_empty() || (stale.is_some() && !force_stale && !terrain_only) {
         match rebuild::derived_for_pack(dir, at, game, formats) {
             Ok(made) => {
                 if !made.contains(&"minimap") {
-                    let left = w3proj::derived::missing(dir)?;
                     let without = "the minimap is drawn from the game's terrain textures, which aren't recorded";
-                    if left.is_empty() {
+                    let blank = w3proj::derived::fill_blank_minimap(dir)?;
+                    if blank.is_empty() {
                         eprintln!("warning: {at}the minimap (war3mapMap.blp, war3map.mmp) goes into the map as {store} has it ({without}): it may not show the terrain as it is now");
                     } else {
-                        eprintln!("warning: {} left out of the map ({store} doesn't have them and {without})", left.join(", "));
+                        eprintln!(
+                            "warning: {} written blank into {store} and packed so ({without}; a map without them crashes the game): \
+                             the packed minimap is black until W3Proj Studio or `w3proj rebuild` makes it with the game",
+                            blank.join(", ")
+                        );
                     }
                 }
                 return Ok(());
@@ -560,9 +562,9 @@ enum Cmd {
         #[arg(long)]
         force_stale: bool,
         /// A project whose terrain is split (map/terrain/) keeps its derived files out of git, in build/derived/,
-        /// and packs only when they follow the terrain. This packs them as they are even when they don't, and leaves
-        /// out the ones that are missing (none is computed: units would walk through trees and buildings). Not for a
-        /// release.
+        /// and packs only when they follow the terrain. This packs them as they are even when they don't. Missing ones
+        /// are never left out (the game crashes on a map without them): they stop the pack, unless made first from the
+        /// project's record without the game (pathing, shadows; the minimap then goes in blank). Not for a release.
         #[arg(long)]
         allow_terrain_only_derived: bool,
         /// A project whose terrain is split (map/terrain/) is first checked along its seams (`w3proj terrain seams`, the

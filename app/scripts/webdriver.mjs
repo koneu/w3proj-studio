@@ -76,6 +76,15 @@ export function appAlive(app) {
   return s !== null && s.start === app.start && s.state !== "Z";
 }
 
+/** The X display the app is on (xvfb-run's) as { DISPLAY, XAUTHORITY } from its environment, for a tool that acts on
+ *  that display as a person would (xdrag.py: a real drag from another window); null when it can't be read. */
+export function appDisplay(pid) {
+  try {
+    const env = Object.fromEntries(readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+    return env.DISPLAY ? { DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY ?? "" } : null;
+  } catch { return null; }
+}
+
 // WebDriver's key codes (W3C WebDriver, "Keyboard actions").
 const KEYS = {
   Enter: "", Escape: "", Tab: "", Backspace: "", Delete: "",
@@ -138,6 +147,8 @@ export class WebDriverPage {
   scriptTimeout = null;
   /** The wheel sources used so far (mouse). */
   wheels = 0;
+  /** The app's X display, { DISPLAY, XAUTHORITY } (launch sets it; appDisplay). */
+  display = null;
   constructor(base, session) {
     this.base = base;
     this.session = session;
@@ -320,6 +331,7 @@ export async function launch(exe, env = {}, attempt = 1) {
     // and its exit status goes to its parent. Its pid is watched; a call in flight then fails with this at once.
     const app = findApp(driver.pid, exe);
     if (!app) throw new Error(`no app process of ${exe} below the driver (pid ${driver.pid}) after the session started`);
+    page.display = appDisplay(app.pid);
     const t0 = Date.now();
     page.appCheck = () => {
       if (page.goneMessage || appAlive(app)) return Boolean(page.goneMessage);

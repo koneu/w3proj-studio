@@ -43,6 +43,16 @@ export function droppedFromPaths(items: DropItem[]): Dropped[] {
 /** A point of Tauri's drag-drop event (physical pixels) as the page's (CSS pixels). */
 export const cssPoint = (p: { x: number; y: number }, dpr: number) => ({ x: p.x / (dpr || 1), y: p.y / (dpr || 1) });
 
+/** Whether a drag's types (DataTransfer.types) are files from the file manager: "Files" (WebView2), or "text/uri-list"
+ *  (WebKitGTK: files dragged in from outside the window show only as their URIs; the window takes the drop and Tauri's
+ *  drag-drop event brings the paths). The page must accept such a drag over a folder, or WebKitGTK refuses it at the
+ *  window and the drop never happens. */
+export const osDragTypes = (types: readonly string[] | null | undefined): boolean =>
+  !!types && (types.includes("Files") || types.includes("text/uri-list"));
+
+/** The paths of Tauri's drag-drop event that are files on disk: a link dragged from a browser comes as its URI. */
+export const diskPaths = (paths: readonly string[]): string[] => paths.filter((p) => !!p && !/^[a-z][a-z0-9+.-]*:\/\//i.test(p));
+
 /** Whether a drag of the Explorer's own rows copies: Ctrl (Alt on a Mac) held, or the drop effect the system chose is
  *  "copy". WebKitGTK gives a drag event no modifier keys but the drop effect follows them, when the page didn't set it. */
 export function copyingDrag(e: { ctrlKey: boolean; altKey: boolean; dataTransfer?: { dropEffect?: string } | null }, mac: boolean): boolean {

@@ -562,7 +562,8 @@ scripts/setup-linux.sh           # install what's missing (asks for sudo for apt
 It sets up:
 
 - **apt packages:** Tauri's build dependencies (`libwebkit2gtk-4.1-dev`, `libssl-dev`, `libxdo-dev`,
-  `libayatana-appindicator3-dev`, `librsvg2-dev`, `build-essential`, …), plus `webkit2gtk-driver` and `xvfb`.
+  `libayatana-appindicator3-dev`, `librsvg2-dev`, `build-essential`, …), plus `webkit2gtk-driver` and `xvfb`, and
+  `python3-gi` with `gir1.2-gtk-3.0` (the smoke test's real drag from another window, `app/scripts/xdrag.py`).
 - **Rust** through rustup, at the pinned version.
 - **Node 26** through [nvm](https://github.com/nvm-sh/nvm), not apt: Ubuntu's `nodejs` package is too old.
 - **`tauri-driver`** (`cargo install tauri-driver --locked`, into `~/.cargo/bin`, which must be on `PATH`).
@@ -632,9 +633,10 @@ w3proj pack MyMap/ [-o out.w3x]     # release build (default: MyMap/build/MyMap.
                                     # pack refuses derived files that are stale or missing (open and save it in
                                     # Studio, or `w3proj rebuild`); without the game it first makes pathing and
                                     # shadows from .w3proj/derived-inputs.json, which Studio and `w3proj rebuild`
-                                    # record (the minimap as build/derived/ has it, or left out);
-                                    # --allow-terrain-only-derived packs them as
-                                    # they are / leaves missing ones out (not for a release); it also checks the
+                                    # record (the minimap as build/derived/ has it, or blank: a map without
+                                    # it crashes the game, so missing ones are never left out);
+                                    # --allow-terrain-only-derived packs stale ones as
+                                    # they are (not for a release); it also checks the
                                     # seams (`w3proj terrain seams`) and refuses on errors unless
                                     # --allow-seam-issues. A generated map script (map/triggers/triggers.json
                                     # "script": "generated") comes from build/derived/ and is refused when stale
@@ -1017,7 +1019,7 @@ used under the MIT license; the notice is in `crates/mpq/src/huffman_tables.rs`.
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md): fork, branch from `dev`, run `node tests/gate.mjs`, open a pull request.
+[CONTRIBUTING.md](CONTRIBUTING.md): fork, branch from `master`, run `node tests/gate.mjs`, open a pull request against `master`.
 
 ## License
 

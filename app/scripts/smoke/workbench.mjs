@@ -465,7 +465,9 @@ async function explorerDrag(page, found) {
     if (!(await paths()).includes("docs/keep.txt")) fail("a drop as paths moved the source instead of copying it");
     await until("its import entries", async () => (await imports()).some((p) => /docs[\\/]sub[\\/]deep\.txt$/i.test(p)), 10000).catch(async () => fail(`files dropped as paths on map/ have no import entry: ${lit(await imports())}`));
     // A drop on the window anywhere else never navigates it (a dropped .html replaced the app).
-    const stray = await page.evaluate(`(() => { const e = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }); document.body.dispatchEvent(e); const o = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }); document.body.dispatchEvent(o); return [e.defaultPrevented, o.defaultPrevented]; })()`);
+    // A file from outside: the DataTransfer carries "Files" (a drag of a row inside the page is left alone, triggerMultiSelect).
+    const stray = await page.evaluate(`(() => { const withFile = () => { const d = new DataTransfer(); d.items.add(new File(["<html></html>"], "page.html", { type: "text/html" })); return d; }; const e = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: withFile() }); document.body.dispatchEvent(e); const o = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: withFile() }); document.body.dispatchEvent(o); return [e.defaultPrevented, o.defaultPrevented, [...withFile().types].includes("Files")]; })()`);
+    if (!stray[2]) fail("a DataTransfer holding a File doesn't list \"Files\" in this webview, so the stray-drop check proves nothing");
     if (!stray[0] || !stray[1]) fail(`a drop outside the Explorer isn't refused (so the webview could open the file): ${lit(stray)}`);
     // 3. Moving an import inside map/ goes through Change path; references follow, one undo step.
     await page.evaluate(`(() => { window.__askedInfo = []; window.__keptInfo = w3.window.showInfo; w3.window.showInfo = async (m, ...a) => { window.__askedInfo.push(m); return a.includes("Update references") ? "Update references" : undefined; }; })()`);
@@ -559,6 +561,90 @@ async function explorerDrag(page, found) {
     if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
   } finally {
     await page.evaluate(`(() => { if (window.__origErr) w3.window.showError = window.__origErr; if (window.__keptInfo) w3.window.showInfo = window.__keptInfo; if (window.__keptWarn) w3.window.showWarning = window.__keptWarn; delete window.__errs; delete window.__origErr; delete window.__keptInfo; delete window.__keptWarn; delete window.__warned; delete window.__warnAnswer; w3.editors.closeAll(); })()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** The Explorer's drag and drop with real drags on the app's X display (Linux), not events made in the page: a file and
+ *  a folder dragged from another program's window (xdrag.py --source: a GTK window offering text/uri-list, as a file
+ *  manager does) are copied into the folder under the pointer; dropped over the editor area, nothing is copied and an
+ *  .html doesn't replace the app; a row dragged onto a folder is moved, with Ctrl held copied. The pointer and button go
+ *  through XTEST, so the window system's drag and drop runs between the two windows. Windows: the webview's own drop is
+ *  the page's (explorerDrag), so there's nothing of this to check. */
+async function explorerNativeDrag(page, found) {
+  if (!LINUX) return;
+  const fail = (what) => found.push(`explorer native drag: ${what}`);
+  if (!page.display) return fail("the app's X display isn't known (webdriver.mjs appDisplay)");
+  const outside = join(tmpdir(), `w3-native-drag-${process.pid}-${Date.now()}`);
+  await heightKit(page, "NativeDrag");
+  try {
+    mkdirSync(join(outside, "folder", "sub"), { recursive: true });
+    mkdirSync(join(outside, "folder", "empty"));
+    writeFileSync(join(outside, "one.txt"), "one");
+    writeFileSync(join(outside, "folder", "sub", "two.txt"), "two");
+    writeFileSync(join(outside, "page.html"), "<h1>not the app</h1>");
+    const uri = (p) => `file://${p.split("/").map(encodeURIComponent).join("/")}`;
+    const paths = () => page.evaluate(`w3.workspace.files().map((f) => f.path)`);
+    const rows = () => page.evaluate(`[...document.querySelectorAll(".sidebar .tree-row")].map((r) => r.title.split(" — ")[0])`);
+    const row = (path) => `[...document.querySelectorAll(".sidebar .tree-row")].find((x) => x.title.split(" — ")[0] === ${lit(path)})`;
+    await page.evaluate(`(async () => {
+      window.__errs = []; window.__warned = []; window.__keptWarn = w3.window.showWarning; window.__origErr = w3.window.showError;
+      w3.window.showWarning = async (m) => { window.__warned.push(m); return "Move"; };
+      w3.window.showError = (m) => { window.__errs.push(m); };
+      await w3.editors.closeAll();
+      await w3.workspace.writeText("docs/a.txt", "a");
+      await w3.workspace.refresh();
+    })()`);
+    await settled(page);
+    if (!(await rows()).includes("map")) await page.evaluate(`document.querySelectorAll("button.activity")[0].click()`);
+    await until("docs listed", async () => (await rows()).includes("docs"), 10000);
+    await page.evaluate(`${row("docs")}.dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+    await until("docs/a.txt listed", async () => (await rows()).includes("docs/a.txt"), 10000);
+    // A point of the page on the screen: the window's place plus the point in device pixels.
+    const win = await page.request("GET", "/window/rect");
+    const onScreen = async (expr) => {
+      const p = await page.evaluate(`(() => { const e = ${expr}; if (!e) return null; e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(), d = window.devicePixelRatio || 1; return [(r.left + Math.min(30, r.width / 2)) * d, (r.top + r.height / 2) * d]; })()`);
+      return p && `${Math.round(win.x + p[0])},${Math.round(win.y + p[1])}`;
+    };
+    const xdrag = async (args) => {
+      const r = spawnSync("python3", [join(dirname(import.meta.dirname), "xdrag.py"), ...args], { env: { ...process.env, ...page.display, PYTHONDONTWRITEBYTECODE: "1" }, encoding: "utf8", timeout: 90000 });
+      if (r.status !== 0) throw new Error(`xdrag.py ${args.join(" ")}: exit ${r.status}, ${(r.stdout + r.stderr).trim().slice(-400)}`);
+      await settled(page);
+      return JSON.parse(r.stdout.trim().split("\n").pop());
+    };
+    // 1. A file and a folder from another window onto docs/.
+    const dropped = await xdrag(["--source", [uri(join(outside, "one.txt")), uri(join(outside, "folder"))].join(","), "--to", await onScreen(row("docs"))]);
+    await until("dropped files", async () => (await paths()).includes("docs/one.txt") && (await paths()).includes("docs/folder/sub/two.txt"), 15000)
+      .catch(async () => fail(`a file and a folder dragged from another window onto docs/ weren't copied (the window answered ${lit(dropped)}): ${lit((await paths()).filter((p) => p.startsWith("docs")))}, errors ${lit(await page.evaluate(`window.__errs`))}`));
+    if (dropped.action !== "copy") fail(`the drop from another window was answered ${lit(dropped.action)}, not copy`);
+    if (!(await page.evaluate(`w3.workspace.folders()`)).includes("docs/folder/empty")) fail("an empty folder dragged in wasn't kept");
+    if ((await paths()).includes("docs/folder/sub/two.txt") && (await page.evaluate(`w3.workspace.readText("docs/folder/sub/two.txt")`)) !== "two") fail("a file dragged in has the wrong content");
+    if (!existsSync(join(outside, "one.txt"))) fail("the dragged file was moved away, not copied");
+    // 2. Over the editor area nothing takes it: not copied, and an .html doesn't replace the app.
+    const before = (await paths()).length;
+    const area = await page.evaluate(`(() => { const d = window.devicePixelRatio || 1, x = innerWidth * 0.65, y = innerHeight * 0.5; return { at: [x * d, y * d], sidebar: !!document.elementFromPoint(x, y)?.closest(".sidebar, [data-drop-folder]") }; })()`);
+    if (area.sidebar) fail("the middle of the window's right part is the Explorer: the drop over the editor area below proves nothing");
+    const stray = await xdrag(["--source", uri(join(outside, "page.html")), "--to", `${Math.round(win.x + area.at[0])},${Math.round(win.y + area.at[1])}`]);
+    await sleep(1000);
+    if (!(await page.evaluate(`location.href.startsWith("tauri:") || location.href.startsWith("http://tauri.localhost")`).catch(() => false)) || !(await page.evaluate(`!!window.w3`).catch(() => false))) return fail(`an .html dropped over the editor area replaced the app: ${await page.evaluate(`location.href`).catch((e) => e.message)}`);
+    if ((await paths()).length !== before) fail(`a drop over the editor area wrote files: ${lit((await paths()).filter((p) => /page/.test(p)))}`);
+    if (stray.action) fail(`a drop over the editor area was taken (${stray.action})`);
+    // 3. A row dragged onto a folder moves; with Ctrl it copies.
+    // Paced as a hand drags: the debug build's page answers each move late, and a drop before the answer is refused.
+    const moved = await xdrag(["--pace", "0.12", "--from", await onScreen(row("docs/a.txt")), "--to", await onScreen(row("map"))]);
+    if (!moved.began) fail("dragging a row began no drag (the pointer was never grabbed)");
+    await until("moved", async () => (await paths()).includes("map/a.txt") && !(await paths()).includes("docs/a.txt"), 15000)
+      .catch(async () => fail(`a row dragged onto map/ wasn't moved: ${lit((await paths()).filter((p) => /a\.txt$/.test(p)))}, warned ${lit(await page.evaluate(`window.__warned`))}`));
+    await until("map/a.txt listed", async () => (await rows()).includes("map/a.txt"), 10000).catch(() => {});
+    await xdrag(["--pace", "0.12", "--ctrl", "--from", await onScreen(row("map/a.txt")), "--to", await onScreen(row("docs"))]);
+    await until("copied", async () => (await paths()).includes("docs/a.txt"), 15000).catch(async () => fail(`a row dragged onto docs/ with Ctrl wasn't copied: ${lit((await paths()).filter((p) => /a\.txt$/.test(p)))}`));
+    if (!(await paths()).includes("map/a.txt")) fail("a row dragged with Ctrl was moved, not copied");
+    if ((await page.evaluate(`window.__errs`)).length) fail(`errors: ${lit(await page.evaluate(`window.__errs`))}`);
+  } catch (e) {
+    fail(e.message);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+    await page.evaluate(`(() => { if (window.__origErr) w3.window.showError = window.__origErr; if (window.__keptWarn) w3.window.showWarning = window.__keptWarn; delete window.__errs; delete window.__origErr; delete window.__keptWarn; delete window.__warned; w3.editors.closeAll(); })()`).catch(() => {});
     await restoreWindow(page);
   }
 }
@@ -3658,7 +3744,7 @@ async function editorUndoStacks(page, found) {
   }
 }
 
-export { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag,
+export { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
   minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
   syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust };

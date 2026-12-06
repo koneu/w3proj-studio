@@ -1649,11 +1649,18 @@ async function fpsOverlay(page, found) {
     await page.evaluate(`(async () => { const v = (await w3.services.get("w3.terrain")).editors.get(${lit(TXT)}); for (let i = 0; i < 40; i++) { v.viewCommands?.redraw?.(); await new Promise((r) => requestAnimationFrame(r)); } })()`);
     b = await badge();
     if (!/idle|fps/.test(b?.text ?? "")) fail(`the overlay says neither idle nor fps: ${b?.text}`);
+    // With the minimap panel on too, the badge overlaps neither it nor another corner note.
+    await page.evaluate(`w3.settings.set("terrain.minimap.panel", true, "user")`);
+    await until("the minimap panel", () => page.evaluate(`(() => { const e = document.querySelector(".terrain-minimap"); return !!e && e.offsetParent !== null; })()`), 5000).catch(() => {});
+    const rects = await page.evaluate(`(() => { const r = (s) => { const e = document.querySelector(s); if (!e || e.offsetParent === null) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }; return { fps: r(".terrain-fps-badge"), map: r(".terrain-minimap"), stage: r(".model-stage") }; })()`);
+    if (!rects.fps || !rects.map) fail(`badge or minimap panel not shown to compare: ${JSON.stringify(rects)}`);
+    else if (rects.fps[0] < rects.map[2] && rects.map[0] < rects.fps[2] && rects.fps[1] < rects.map[3] && rects.map[1] < rects.fps[3]) fail(`the badge ${JSON.stringify(rects.fps)} overlaps the minimap panel ${JSON.stringify(rects.map)}`);
     await page.evaluate(`w3.commands.execute("w3.terrain.toggleFps")`);
     await until("the overlay gone", async () => (await badge())?.shown === false, 5000).catch(() => {});
     if ((await badge())?.shown) fail("the overlay stays with the setting off");
   } finally {
     await page.evaluate(`w3.settings.set("terrain.showFps", undefined, "user")`);
+    await page.evaluate(`w3.settings.set("terrain.minimap.panel", undefined, "user")`).catch(() => {});
     await restoreWindow(page);
   }
 }

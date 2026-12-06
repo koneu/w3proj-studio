@@ -387,6 +387,34 @@ pub(super) fn pack_bytes_with(
     pack_bytes_refs(project, codecs, prune, warnings, listed, how).map(|(bytes, count, _)| (bytes, count))
 }
 
+/// A split project whose store lacks pathing, shadows, the minimap or its icons (`derived::missing`; not those the map
+/// it was unpacked from came without) is never packed, by any caller (`w3proj pack`, the app's Pack Map, MCP): the game
+/// crashes when such a map is selected in Custom Game (play checklist 02, 2026-12-05) and doesn't make them itself.
+fn refuse_missing_derived(project: &Path) -> Result<()> {
+    let missing = crate::derived::missing(project)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // Something that isn't a file in a derived file's place (a folder) isn't missing: it can't be read.
+    let store = crate::derived::STORE_DIR.iter().fold(project.to_path_buf(), |p, part| p.join(part));
+    let unreadable: Vec<&str> = missing.iter().copied().filter(|name| store.join(name).exists()).collect();
+    if !unreadable.is_empty() {
+        return Err(Error::Project(format!(
+            "{} can't be read in {}/ (not a file): a map without {} crashes the game, so it isn't packed",
+            unreadable.join(", "),
+            crate::derived::STORE_DIR.join("/"),
+            if unreadable.len() == 1 { "it" } else { "them" }
+        )));
+    }
+    Err(Error::Project(format!(
+        "{} {} missing in {}/: a map without them crashes the game, so it isn't packed. Open the project in W3Proj Studio \
+         and save the terrain, or run `w3proj rebuild`, then pack again",
+        missing.join(", "),
+        if missing.len() == 1 { "is" } else { "are" },
+        crate::derived::STORE_DIR.join("/")
+    )))
+}
+
 /// The string numbers a map's files refer to, as `wts::map_string_refs` gives them.
 pub(super) type StringRefs = std::result::Result<BTreeSet<wts::StringNum>, String>;
 
@@ -400,6 +428,7 @@ pub(super) fn pack_bytes_refs(
     listed: &mut Vec<String>,
     how: BuildOptions,
 ) -> Result<(Vec<u8>, usize, Option<StringRefs>)> {
+    refuse_missing_derived(project)?;
     let (manifest, prefix, mut files) = read_project(project)?;
     let attributes = how.attributes;
     // A campaign's setting reaches its chapter maps; a chapter's own reaches only it.

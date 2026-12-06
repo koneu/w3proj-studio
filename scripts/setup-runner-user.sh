@@ -6,6 +6,8 @@
 #        --game GAMEFOLDER --corpus MAPFOLDER [--close-home] [--dry-run]
 #   sudo --preserve-env=RUNNER_TOKEN scripts/setup-runner-user.sh --user w3runner --dir DIR --owner LOGIN --uninstall \
 #        [--remove-user] [--dry-run]
+#   sudo scripts/setup-runner-user.sh --guard-only [--uninstall] [--dir DIR] [--user NAME] [--repo OWNER/NAME] \
+#        [--no-restart] [--dry-run]
 #
 #   --user NAME    the system user that runs the runner (made when missing; home /var/lib/NAME, shell nologin).
 #   --dir DIR      the runner folder (outside the repository), owned by that user.
@@ -18,6 +20,10 @@
 #   --uninstall    stop and remove the service, unregister the runner (RUNNER_TOKEN from the remove-token call), delete DIR
 #                  (only one made by setup-runner.sh), take the ACL entries off again.
 #   --remove-user  with --uninstall: also delete the user and its home (Node, Rust, caches).
+#   --guard-only   only install (or with --uninstall: remove) the job guard on a runner that exists; --dir and --user
+#                  default to the service's WorkingDirectory= and User=, --owner isn't needed. The guard is the
+#                  job-started hook below (guard_hook), docs/ci-self-hosted.md "Job guard". A full setup installs it too.
+#   --no-restart   with --guard-only: don't restart the service (the runner reads .env when it starts).
 #   --dry-run      print every command; change nothing (and no root needed).
 # RUNNER_TOKEN: see scripts/setup-runner.sh (registration-token to install, remove-token to uninstall).
 # Safe to run again. System packages are only checked, never installed (scripts/setup-linux.sh does that).
@@ -25,6 +31,7 @@
 set -euo pipefail
 
 USER_NAME=""; DIR=""; OWNER=""; GAME=""; CORPUS=""; REPO=""; CLOSE_HOME=0; UNINSTALL=0; REMOVE_USER=0; DRY=0
+GUARD_ONLY=0; RESTART=1
 while (( $# )); do
   case "$1" in
     --user) USER_NAME="${2:?--user needs a name}"; shift ;;
@@ -36,8 +43,10 @@ while (( $# )); do
     --close-home) CLOSE_HOME=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --remove-user) REMOVE_USER=1 ;;
+    --guard-only) GUARD_ONLY=1 ;;
+    --no-restart) RESTART=0 ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -49,6 +58,199 @@ say() { printf '\n== %s\n' "$*"; }
 run() { if (( DRY )); then printf 'would run:'; printf ' %q' "$@"; printf '\n'; else "$@"; fi; }
 # Writes stdin to a file, or shows it with --dry-run.
 put() { if (( DRY )); then echo "would write $1:"; sed 's/^/    | /'; else cat > "$1"; fi; }
+
+# ---- the job guard (also alone: --guard-only) -------------------------------------------------------------------
+# The job-started hook, installed as DIR/job-guard/runner-job-guard.sh. Kept here, not as its own file, so the setup is
+# one script; app/scripts/ci-workflow.test.mjs runs it from this text.
+guard_hook() {
+  cat <<'GUARD_HOOK'
+#!/usr/bin/env bash
+# Job-started hook of the self-hosted gate runner (docs/ci-self-hosted.md "Job guard"). The runner runs it before any
+# step of a job (ACTIONS_RUNNER_HOOK_JOB_STARTED in its .env); a non-zero exit fails the job. It allows a job only if
+#   - the repository is the configured one, and
+#   - the workflow is .github/workflows/ci.yml, for everybody (no other workflow may run on the runner), and
+#   - the job was started by the owner (push to refs/heads/dev, or workflow_dispatch on refs/heads/master): allowed, and
+#     the hash of .github/workflows/ci.yml at that commit becomes the trusted one; or
+#   - anything else: its SHA-256 equals the trusted hash.
+# So an approved job of somebody else can't run a workflow of its own on the runner, nor a changed ci.yml (which could
+# drop the reviewer environment). Every decision goes to the log.
+#
+#   runner-job-guard.sh                         hook mode: reads runner-job-guard.conf next to this script, fetches the
+#                                               workflow file at GITHUB_WORKFLOW_SHA (no token; the repository is public)
+#   runner-job-guard.sh --decide FILE --conf CONF
+#                                               decides with FILE as the workflow's content (no network; for the tests)
+#
+# The config (written by scripts/setup-runner-user.sh) holds lines KEY=VALUE: REPO=owner/name, OWNER=login,
+# STATE_DIR=the folder for the trusted hash and the log (writable by the runner's user; this script's folder isn't).
+# Uses only bash, curl and sha256sum.
+set -euo pipefail
+
+me="runner-job-guard"
+refuse() { echo "$me: refused: $*" >&2; log_decision refused "$*"; exit 1; }
+allow() { echo "$me: allowed: $*"; log_decision allowed "$*"; exit 0; }
+
+# One config value; the file is parsed, never sourced.
+conf_value() { sed -n "s/^$1=//p" "$2" | tr -d '\r' | tail -n 1; }
+# GitHub logins and repository names compare without case, as GitHub's own expressions do.
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+# What goes into the one-line log: no spaces, tabs or line breaks from the job's values.
+clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._/@:+=-' '_'; }
+
+STATE_DIR=""; HASH="-"; WF_PATH="-"
+log_decision() {
+  [[ -n "$STATE_DIR" ]] || return 0
+  local line
+  line="time=$(date -u +%Y-%m-%dT%H:%M:%SZ) repo=$(clean "${GITHUB_REPOSITORY:-}") event=$(clean "${GITHUB_EVENT_NAME:-}") ref=$(clean "${GITHUB_REF:-}") actor=$(clean "${GITHUB_ACTOR:-}") triggering_actor=$(clean "${GITHUB_TRIGGERING_ACTOR:-}") workflow=$(clean "$WF_PATH") sha=$(clean "${GITHUB_WORKFLOW_SHA:-}") sha256=$HASH verdict=$1 reason=$(clean "$2")"
+  printf '%s\n' "$line" >> "$STATE_DIR/decisions.log" 2>/dev/null || echo "$me: warning: couldn't write $STATE_DIR/decisions.log" >&2
+}
+
+MODE=hook; CONTENT=""; CONF=""
+while (( $# )); do
+  case "$1" in
+    --decide) MODE=decide; CONTENT="${2:?--decide needs a file}"; shift ;;
+    --conf) CONF="${2:?--conf needs a file}"; shift ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "$me: unknown option $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+# Hook mode takes the config next to the script only: nothing a job can set picks another one.
+if [[ "$MODE" == hook ]]; then
+  [[ -z "$CONF" ]] || { echo "$me: --conf only goes with --decide" >&2; exit 2; }
+  CONF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/runner-job-guard.conf"
+fi
+[[ -n "$CONF" ]] || { echo "$me: --decide needs --conf" >&2; exit 2; }
+[[ -f "$CONF" && -r "$CONF" ]] || refuse "no readable config $CONF"
+REPO="$(conf_value REPO "$CONF")"; OWNER="$(conf_value OWNER "$CONF")"; STATE_DIR="$(conf_value STATE_DIR "$CONF")"
+[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$OWNER" =~ ^[A-Za-z0-9-]+$ && "$STATE_DIR" == /* ]] || { STATE_DIR=""; refuse "config $CONF lacks REPO, OWNER or STATE_DIR"; }
+trusted_file="$STATE_DIR/trusted-ci.sha256"
+
+# 1. the repository
+[[ "$(lower "${GITHUB_REPOSITORY:-}")" == "$(lower "$REPO")" ]] || refuse "repository ${GITHUB_REPOSITORY:-(unset)} is not $REPO"
+
+# 2. the workflow file and commit the job runs: GITHUB_WORKFLOW_REF = owner/repo/.github/workflows/x.yml@ref
+wref="${GITHUB_WORKFLOW_REF:-}"; wsha="${GITHUB_WORKFLOW_SHA:-}"
+[[ "$wref" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml)@ ]] || refuse "can't read GITHUB_WORKFLOW_REF '${wref}'"
+wrepo="${BASH_REMATCH[1]}"; WF_PATH="${BASH_REMATCH[2]}"
+[[ "$(lower "$wrepo")" == "$(lower "$REPO")" ]] || refuse "the workflow comes from $wrepo, not $REPO"
+[[ "$wsha" =~ ^[0-9a-f]{40}$ ]] || refuse "GITHUB_WORKFLOW_SHA '${wsha}' is not a commit hash"
+
+if [[ "$MODE" == hook ]]; then
+  tmp="$(mktemp)"; trap 'rm -f -- "$tmp"' EXIT
+  if ! curl -fsSL --proto '=https' --max-time 30 --retry 2 --max-filesize 2000000 -o "$tmp" \
+      "https://raw.githubusercontent.com/$REPO/$wsha/$WF_PATH" 2>/dev/null; then
+    refuse "couldn't fetch $WF_PATH at $wsha from GitHub"
+  fi
+  CONTENT="$tmp"
+fi
+[[ -f "$CONTENT" && -r "$CONTENT" ]] || refuse "no workflow content to check ($CONTENT)"
+HASH="$(sha256sum < "$CONTENT" | cut -d' ' -f1)"
+[[ "$HASH" =~ ^[0-9a-f]{64}$ ]] || { HASH="-"; refuse "couldn't hash the workflow file"; }
+
+# 3. only ci.yml runs here, the owner's runs included: a workflow file added in a pull request and merged unnoticed
+#    must not reach the runner either
+[[ "$WF_PATH" == .github/workflows/ci.yml ]] || refuse "$WF_PATH is not .github/workflows/ci.yml (no other workflow runs on this runner)"
+
+# 4. the owner's own start: push to dev, or a manual start on master
+owner="$(lower "$OWNER")"
+if [[ "$(lower "${GITHUB_ACTOR:-}")" == "$owner" && "$(lower "${GITHUB_TRIGGERING_ACTOR:-}")" == "$owner" ]] &&
+   { [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF:-}" == refs/heads/dev ]] ||
+     [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF:-}" == refs/heads/master ]]; }; then
+  # Written next to the old one and renamed over it: a reader sees the old hash or the new one, never half of one.
+  new="$(mktemp "$STATE_DIR/.trusted-ci.XXXXXX" 2>/dev/null)" && printf '%s\n' "$HASH" > "$new" && chmod 644 "$new" && mv -f -- "$new" "$trusted_file" \
+    || { rm -f -- "${new:-}" 2>/dev/null; echo "$me: warning: couldn't store the trusted hash in $trusted_file" >&2; }
+  allow "the owner's ${GITHUB_EVENT_NAME} on ${GITHUB_REF}; ci.yml $HASH is now the trusted one"
+fi
+
+# 5. anybody else, or any other event: only the trusted ci.yml
+[[ -e "$trusted_file" ]] || refuse "no trusted ci.yml hash yet: the owner's push to dev records it"
+trusted="$(tr -d '\r\n' < "$trusted_file" 2>/dev/null || true)"
+[[ "$trusted" =~ ^[0-9a-f]{64}$ ]] || refuse "the trusted hash file $trusted_file is unreadable"
+[[ "$HASH" == "$trusted" ]] || refuse "ci.yml at $wsha differs from the one the owner last ran (sha256 $HASH, trusted $trusted)"
+allow "ci.yml matches the trusted hash ($HASH)"
+GUARD_HOOK
+}
+
+unit="w3proj-gate-runner.service"
+unit_file="/etc/systemd/system/$unit"
+guard_key="ACTIONS_RUNNER_HOOK_JOB_STARTED"
+
+# Installs (or with $1 = remove takes out) the guard in runner folder $dir for user $USER_NAME, repository $REPO.
+guard_install() {
+  local guard="$dir/job-guard" gstate="$dir/job-guard-state" env_file="$dir/.env" key="$guard_key"
+  local hook="$guard/runner-job-guard.sh"
+  # Rewrites .env without the hook line (and with `$1` appended, if given), keeping its owner and mode.
+  set_env_line() {
+    if (( DRY )); then
+      if [[ -n "$1" ]]; then echo "would set in $env_file: $1"; else echo "would take $key out of $env_file"; fi
+      return
+    fi
+    [[ -f "$env_file" ]] || { [[ -z "$1" ]] && return; die "no $env_file: is $DIR a runner folder made by scripts/setup-runner.sh?"; }
+    { grep -v "^$key=" "$env_file" || true; [[ -z "$1" ]] || printf '%s\n' "$1"; } > "$env_file.guard-new"
+    chown --reference="$env_file" -- "$env_file.guard-new"; chmod --reference="$env_file" -- "$env_file.guard-new"
+    mv -f -- "$env_file.guard-new" "$env_file"
+  }
+  restart() {
+    (( RESTART )) || return 0
+    if [[ -f "$unit_file" ]] || (( DRY )); then
+      if [[ -n "$USER_NAME" ]] && pgrep -u "$USER_NAME" -f 'Runner\.Worker' >/dev/null 2>&1; then
+        echo "a job is running on the runner: not restarting it now. Later: sudo systemctl restart $unit"
+      else
+        run systemctl restart "$unit"
+      fi
+    fi
+  }
+  if [[ "${1:-}" == remove ]]; then
+    set_env_line ""
+    run rm -rf -- "$guard" "$gstate"
+    restart
+    echo "job guard removed"
+    return
+  fi
+  [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "can't tell the repository: name --repo OWNER/NAME"
+  echo "job guard for $REPO (owner ${REPO%%/*}) in $guard, state in $gstate, user $USER_NAME"
+  # The guard's own folder: root's, so a job (running as USER_NAME) can't change the hook or its config.
+  run install -d -o root -g root -m 755 -- "$guard"
+  guard_hook | put "$hook.new"
+  run chown root:root -- "$hook.new"
+  run chmod 755 -- "$hook.new"
+  run mv -f -- "$hook.new" "$hook"
+  put "$guard/runner-job-guard.conf.new" <<GUARD_CONF
+REPO=$REPO
+OWNER=${REPO%%/*}
+STATE_DIR=$gstate
+GUARD_CONF
+  run chown root:root -- "$guard/runner-job-guard.conf.new"
+  run chmod 644 -- "$guard/runner-job-guard.conf.new"
+  run mv -f -- "$guard/runner-job-guard.conf.new" "$guard/runner-job-guard.conf"
+  # The state folder: the runner's user writes the trusted hash and the log there.
+  run install -d -o "$USER_NAME" -g "$USER_NAME" -m 755 -- "$gstate"
+  set_env_line "$key=$hook"
+  restart
+  echo "job guard installed. Decisions: $gstate/decisions.log"
+}
+
+if (( GUARD_ONLY )); then
+  (( DRY )) || [[ $EUID -eq 0 ]] || die "run it with sudo (or look first with --dry-run)"
+  if [[ -z "$DIR" || -z "$USER_NAME" ]]; then
+    [[ -f "$unit_file" ]] || die "$unit is not installed: name --dir and --user"
+    [[ -n "$DIR" ]] || DIR="$(sed -n 's/^WorkingDirectory=//p' "$unit_file" | head -n1)"
+    [[ -n "$USER_NAME" ]] || USER_NAME="$(sed -n 's/^User=//p' "$unit_file" | head -n1)"
+  fi
+  [[ -n "$DIR" && "$DIR" == /* && "$DIR" != / ]] || die "the runner folder must be an absolute path (got '$DIR')"
+  [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "--user NAME needed (or an installed $unit)"
+  dir="$DIR"
+  if (( UNINSTALL )); then guard_install remove; exit 0; fi
+  (( DRY )) || id -u "$USER_NAME" >/dev/null 2>&1 || die "no user $USER_NAME"
+  (( DRY )) || [[ -d "$dir" ]] || die "no runner folder $dir"
+  [[ -n "$REPO" ]] || REPO="$(sed -n 's/.*"gitHubUrl": *"https:\/\/github\.com\/\([^"]*\)".*/\1/p' "$dir/.runner" 2>/dev/null | head -n1 || true)"
+  if [[ -z "$REPO" ]]; then
+    url="$(git -C "$(dirname "${BASH_SOURCE[0]}")/.." remote get-url origin 2>/dev/null || true)"
+    REPO="$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+/|git@[^:]+:|ssh://[^/]+/)##; s#\.git$##')"
+  fi
+  guard_install
+  exit 0
+fi
 
 [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "--user NAME needed (lower case letters, digits, - and _)"
 [[ -n "$DIR" && -n "$OWNER" ]] || die "--dir and --owner are required"
@@ -71,8 +273,6 @@ done
 [[ "$dir" != / ]] || die "$dir is too broad"
 home="/var/lib/$USER_NAME"
 owner_home="$(getent passwd "$OWNER" | cut -d: -f6)"
-unit="w3proj-gate-runner.service"
-unit_file="/etc/systemd/system/$unit"
 state="$home/.w3proj-runner-acl"        # what this script opened, for --uninstall
 as_user() { run sudo -u "$USER_NAME" -H -- "$@"; }
 
@@ -93,6 +293,8 @@ if (( UNINSTALL )); then
       echo "the runner stays listed on GitHub unless RUNNER_TOKEN (remove-token) is set: delete it under Settings > Actions > Runners"
     fi
     run rm -rf -- "$dir"
+  elif [[ -d "$dir/job-guard" || -d "$dir/job-guard-state" ]]; then
+    run rm -rf -- "$dir/job-guard" "$dir/job-guard-state"
   fi
   if [[ -f "$state" ]]; then
     while IFS=$'\t' read -r kind path; do
@@ -224,8 +426,8 @@ say "runner"
 run install -d -o "$USER_NAME" -g "$USER_NAME" -- "$home/bin"
 run install -m 755 -o "$USER_NAME" -g "$USER_NAME" -- "$here/setup-runner.sh" "$home/bin/setup-runner.sh"
 args=(--dir "$dir" --no-service --env W3_GATE_SKIP_PREFIX=1)
+[[ -n "$REPO" ]] || { url="$(git -C "$repo_root" remote get-url origin 2>/dev/null || true)"; [[ -z "$url" ]] || REPO="$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+/|git@[^:]+:|ssh://[^/]+/)##; s#\.git$##')"; }
 [[ -z "$REPO" ]] || args+=(--repo "$REPO")
-[[ -n "$REPO" ]] || { url="$(git -C "$repo_root" remote get-url origin 2>/dev/null || true)"; [[ -z "$url" ]] || args+=(--repo "$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+/|git@[^:]+:|ssh://[^/]+/)##; s#\.git$##')"); }
 [[ -z "$GAME" ]] || args+=(--game "$GAME")
 [[ -z "$CORPUS" ]] || args+=(--corpus "$CORPUS")
 if (( DRY )); then
@@ -233,6 +435,12 @@ if (( DRY )); then
 else
   sudo -u "$USER_NAME" -H env "RUNNER_TOKEN=${RUNNER_TOKEN:-}" "$home/bin/setup-runner.sh" "${args[@]}"
 fi
+
+# ---- the job guard ---------------------------------------------------------------------------------------------
+say "job guard (refuses jobs that don't run the trusted ci.yml; docs/ci-self-hosted.md \"Job guard\")"
+# A service that runs already (setup run again) restarts to read the new .env; a new one starts below.
+[[ -f "$unit_file" ]] || RESTART=0
+guard_install
 
 # ---- the service ----------------------------------------------------------------------------------------------
 say "systemd system service $unit"

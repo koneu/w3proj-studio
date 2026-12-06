@@ -1097,7 +1097,7 @@ const GRID: [&str; 4] = ["sw:0,0,2,1", "se:2,0,3,1", "nw:0,1,2,2", "ne:2,1,3,2"]
 /// Stage 3 of the split layout: the derived files leave `map/` (and git) for `build/derived/`, the Pathing tool's
 /// overrides leave `.w3proj/pathing.json` for the subterrains' `pathing.txt`. A split moves both (the record stays
 /// fresh, the project packs into the same map), a pack refuses derived files that are stale or missing and says why and
-/// what to do, `--allow-terrain-only-derived` packs anyway and says so, an unpack over the split project writes the map's
+/// what to do (missing ones whatever the flags), an unpack over the split project writes the map's
 /// derived files into the store, a damaged pathing.txt stops a pack, and a merge gives back both byte for byte.
 #[test]
 fn a_split_project_keeps_derived_files_and_pathing_out_of_git() {
@@ -1187,22 +1187,28 @@ fn a_split_project_keeps_derived_files_and_pathing_out_of_git() {
     fs::write(&sw_units, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
     let o = w3proj(&["pack", s(&project), "-o", s(&out)]);
     let said = text(&o);
-    assert!(!o.status.success() && said.contains("map/terrain/sw/units.json changed") && said.contains("w3proj rebuild") && said.contains("--allow-terrain-only-derived"), "{said}");
+    assert!(!o.status.success() && said.contains("map/terrain/sw/units.json changed") && said.contains("w3proj rebuild") && said.contains("--force-stale"), "{said}");
     ok(&["pack", s(&project), "-o", s(&out), "--force-stale"]);
     fs::write(&sw_units, &units_before).unwrap();
 
-    // One missing: refused even with --force-stale; the flag leaves it out and says so.
+    // One missing: refused whatever the flags, --allow-terrain-only-derived too (it used to leave it out, and the game
+    // crashes when a map without the minimap is selected: play checklist 02, 2026-12-05); no map is written.
     fs::remove_file(store.join("war3mapMap.blp")).unwrap();
-    for extra in [None, Some("--force-stale")] {
+    let _ = fs::remove_file(&out);
+    for extra in [&[][..], &["--force-stale"], &["--allow-terrain-only-derived"], &["--allow-terrain-only-derived", "--force-stale"]] {
         let mut args = vec!["pack", s(&project), "-o", s(&out)];
         args.extend(extra);
         let o = w3proj(&args);
         assert!(!o.status.success() && text(&o).contains("war3mapMap.blp is missing in build/derived/"), "{extra:?}: {}", text(&o));
+        assert!(!out.exists(), "{extra:?}: a refused pack writes no map");
     }
-    let said = ok(&["pack", s(&project), "-o", s(&out), "--allow-terrain-only-derived"]);
-    assert!(said.contains("war3mapMap.blp left out of the map"), "{said}");
-    let listed = ok(&["ls", s(&out)]);
-    assert!(!listed.to_lowercase().contains("war3mapmap.blp") && listed.contains("war3map.shd"), "{listed}");
+    // All four missing, as the checklist's map had them: refused.
+    let aside = dir.join("store-aside");
+    fs::rename(&store, &aside).unwrap();
+    let o = w3proj(&["pack", s(&project), "-o", s(&out), "--allow-terrain-only-derived"]);
+    assert!(!o.status.success() && text(&o).contains("war3map.wpm, war3map.shd, war3mapMap.blp, war3map.mmp are missing in build/derived/"), "{}", text(&o));
+    assert!(!out.exists(), "a refused pack writes no map");
+    fs::rename(&aside, &store).unwrap();
     fs::write(store.join("war3mapMap.blp"), b"minimap").unwrap();
 
     // A damaged pathing.txt stops a pack (never fewer overrides).

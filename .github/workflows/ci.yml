@@ -159,16 +159,21 @@ jobs:
     if: >-
       github.repository == 'koneu/w3proj-studio' &&
       vars.SELF_HOSTED_GATE == 'on' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
+      (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+        (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))) ||
+       (github.event_name == 'pull_request' && github.base_ref == 'master'))
     runs-on: [self-hosted, linux, w3proj-gate]
-    # The owner's own pushes run at once (environment self-hosted-gate-owner: no reviewer); anybody else's push, and
-    # a run somebody else started again, waits for the reviewer of self-hosted-gate (docs/ci-self-hosted.md "Approving").
+    # The owner's own pushes and pull requests run at once (environment self-hosted-gate-owner: no reviewer); anybody
+    # else's push or pull request to master, and a run somebody else started again, waits for the reviewer of
+    # self-hosted-gate (docs/ci-self-hosted.md "Approving"). A pull request can't drop that environment by changing this
+    # file: the runner's job guard refuses any non-owner job whose ci.yml isn't the owner's last one ("Job guard").
     environment: ${{ (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) && 'self-hosted-gate-owner' || 'self-hosted-gate' }}
     permissions:
       contents: read
+    # One run per branch or pull request: a newer push cancels the older run of the same one, not another's (the one
+    # runner takes the jobs one after the other anyway).
     concurrency:
-      group: self-hosted-gate
+      group: self-hosted-gate-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     timeout-minutes: 120
     steps:
