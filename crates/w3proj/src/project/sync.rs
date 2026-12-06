@@ -3,9 +3,10 @@
 use super::*;
 
 /// Replaces `path` with `bytes` in one step (`crate::atomic::write_lazily`: a file replaced is flushed
-/// to disk first, a new one isn't) unless it holds them already.
+/// to disk first, a new one isn't) unless it holds them already. A file of another size isn't read to tell.
 pub(crate) fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
-    if fs::read(path).ok().as_deref() == Some(bytes) {
+    let same_size = fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64);
+    if same_size && fs::read(path).ok().as_deref() == Some(bytes) {
         return Ok(false);
     }
     crate::atomic::write_lazily(path, bytes)?;
