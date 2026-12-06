@@ -1569,6 +1569,7 @@ export class TerrainRenderer {
         fx.nodeWorld = poseNodes(fx.model, fx.clock);
       }
     }
+    this.frameCost.posed += posed.size;
   }
 
   /** Whether the view changes by itself (animation, particles, water): then it's redrawn. */
@@ -1638,6 +1639,7 @@ export class TerrainRenderer {
     const sprites: SpriteItem[] = [];
     if (!afterWater) this.popcornDrawn = { instances: 0, quads: 0 };
     const popcorn: { b: ObjectBatch; inst: ObjectInstance; away: number }[] = [];
+    const stepStarted = performance.now();
     for (const b of this.showEffects ? this.batches : []) {
       const fx = b.effects;
       if (!fx || !this.groupShown(b.group) || particlesAfterWater(b.group) !== afterWater) continue;
@@ -1654,6 +1656,7 @@ export class TerrainRenderer {
         // A model's own emitters follow its current pose; a classic stand-in has its own.
         p.step(dt, fx.classic ? fx.clock : b.gpu.poseClock, fx.classic ? fx.nodeWorld : b.gpu.nodeWorld, inst.world);
         items.push({ particles: p, textures: fx.textures, world: inst.world });
+        this.frameCost.stepped++;
       }
     }
     // PopcornFX effects run their own scripts for every particle: the nearest to what the camera looks at get to,
@@ -1672,6 +1675,7 @@ export class TerrainRenderer {
       this.popcornDrawn.instances++;
       for (const q of batches) this.popcornDrawn.quads += q.quads.length / 54;
     }
+    this.frameCost.stepMs += performance.now() - stepStarted;
     if (!afterWater) this.weatherDrawn = { running: 0, particles: 0, quads: 0, pictures: {} };
     if (this.showWeather && !afterWater) for (const w of this.weather) {
       if (w.popcorn) {
@@ -1704,7 +1708,7 @@ export class TerrainRenderer {
   /** CPU time of the frames drawn (ms, by performance.now): all of render, posing the placed models
    *  in it, the particles, and HD water's depth picture of the models in it (drawWaterDepth). For measuring (see
    *  TerrainEditorHandle.frameCost). */
-  readonly frameCost = { frames: 0, frameMs: 0, poseMs: 0, particleMs: 0, waterMs: 0, uploadMs: 0, listMs: 0, uploads: 0, drawMs: 0 };
+  readonly frameCost = { frames: 0, frameMs: 0, poseMs: 0, particleMs: 0, stepMs: 0, waterMs: 0, uploadMs: 0, listMs: 0, uploads: 0, drawMs: 0, gatherMs: 0, sunMs: 0, posed: 0, stepped: 0 };
 
   render() {
     const started = performance.now();
@@ -1738,6 +1742,7 @@ export class TerrainRenderer {
 
     // Placed objects in view, and (HD's real shadows) those that cast into it, posed before anything is drawn: the
     // sun's shadow map is drawn first. Cliffs aren't culled: the ground they follow moves them up in the shader.
+    const gatherStarted = performance.now();
     const planes = frustumPlanes(viewProj);
     const gathered: [ObjectBatch, InstanceRuns, boolean?][] = [];
     // HD water reads a depth picture of the models in view that stand in it (drawWaterDepth), found on the way.
@@ -1790,6 +1795,7 @@ export class TerrainRenderer {
         if (list.runs.length) casting.push([b, list]);
       }
     }
+    this.frameCost.gatherMs += performance.now() - gatherStarted;
     if (this.animate) {
       const started = performance.now(), up = poseCost.uploadMs, list = poseCost.listMs, uploads = poseCost.uploads;
       // Only what's in view moves: a model that only casts into it keeps the pose it was last seen in (a model never
@@ -1803,7 +1809,9 @@ export class TerrainRenderer {
       this.frameCost.listMs += poseCost.listMs - list;
       this.frameCost.uploads += poseCost.uploads - uploads;
     }
+    const sunStarted = performance.now();
     const sun = sunFit ? this.drawSunMap(sunFit, casting) : null;
+    this.frameCost.sunMs += performance.now() - sunStarted;
     this.sunShadowState.drawn = !!sun;
     this.sunShadowState.texel = sun ? sun.texel : 0;
     this.sunShadowState.casters = sun ? casting.reduce((n, [, l]) => n + l.runs.reduce((k, r) => k + r.count, 0), 0) : 0;

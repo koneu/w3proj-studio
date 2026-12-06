@@ -52,8 +52,9 @@
 //   --sleep MS          wait
 //   --frame-cost MS     CPU time of the terrain view's frames drawn during MS (by performance.now): the frames, and
 //                       per frame the whole frame, posing the placed models (of that: bone uploads' time, the layers'
-//                       draw lists, uploads made), drawing them, the particles, HD water's depth
-//                       picture of the models in it. Animated objects
+//                       draw lists, uploads made), drawing them, the particles (of that: stepping them), HD water's depth
+//                       picture of the models in it, finding what's in view and what casts (gatherMs), the sun's shadow
+//                       map (sunMs), models posed and objects' particles stepped. Animated objects
 //                       redraw about 30 times a second by themselves; and the last frame's real shadows (HD: cast or
 //                       not, the shadow map's texel on the ground, how many objects cast), and the last frame's depth
 //                       picture of the models under HD water (drawn or not, how many models)
@@ -359,7 +360,7 @@ async function main() {
           const per = (v) => (c.frames ? Math.round((v / c.frames) * 100) / 100 : null);
           const sun = await page.evaluate(`window.__driveEd.sunShadows?.() ?? null`);
           const water = await page.evaluate(`window.__driveEd.waterDepth?.() ?? null`);
-          out({ step, ms, frames: c.frames, perFrame: { frameMs: per(c.frameMs), poseMs: per(c.poseMs), uploadMs: per(c.uploadMs ?? 0), listMs: per(c.listMs ?? 0), uploads: per(c.uploads ?? 0), drawMs: per(c.drawMs ?? 0), particleMs: per(c.particleMs), waterMs: per(c.waterMs ?? 0) }, sunShadows: sun, waterDepth: water });
+          out({ step, ms, frames: c.frames, perFrame: { frameMs: per(c.frameMs), poseMs: per(c.poseMs), uploadMs: per(c.uploadMs ?? 0), listMs: per(c.listMs ?? 0), uploads: per(c.uploads ?? 0), drawMs: per(c.drawMs ?? 0), particleMs: per(c.particleMs), stepMs: per(c.stepMs ?? 0), waterMs: per(c.waterMs ?? 0), gatherMs: per(c.gatherMs ?? 0), sunMs: per(c.sunMs ?? 0), posed: per(c.posed ?? 0), stepped: per(c.stepped ?? 0) }, sunShadows: sun, waterDepth: water });
         } else if (step === "--shot") {
           out({ step, file: await shot(arg, await canvasClip()) });
         } else if (step === "--shot-window") {

@@ -495,7 +495,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
     },
     frameCost: () => {
       const c = renderer.frameCost, out = { ...c };
-      c.frames = c.frameMs = c.poseMs = c.particleMs = c.waterMs = c.uploadMs = c.listMs = c.uploads = c.drawMs = 0;
+      for (const k of Object.keys(c) as (keyof typeof c)[]) c[k] = 0;
       return out;
     },
     holdAnimation: (ms) => { renderer.heldAnimTime = ms; redraw(); },

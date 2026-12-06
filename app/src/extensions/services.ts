@@ -378,9 +378,11 @@ export interface TerrainViewportHandle {
 export interface TerrainDebugTelemetry {
   /** CPU time of the frames drawn since the last call (ms, by performance.now): the whole frame, posing
    *  the placed models in it (of that: uploading their bones, making their layers' draw lists, and how many bone
-   *  uploads), drawing them, the particles, and HD water's depth picture of the models in it. For measuring
+   *  uploads), drawing them, the particles (of that: stepping them), HD water's depth picture of the models in it,
+   *  finding what is in view and what casts (gatherMs) and drawing the sun's shadow map (sunMs); and how many models
+   *  were posed and placed objects' particles stepped. For measuring
    *  (app-drive's --frame-cost). */
-  frameCost(): { frames: number; frameMs: number; poseMs: number; particleMs: number; waterMs: number; uploadMs: number; listMs: number; uploads: number; drawMs: number };
+  frameCost(): { frames: number; frameMs: number; poseMs: number; particleMs: number; stepMs: number; waterMs: number; uploadMs: number; listMs: number; uploads: number; drawMs: number; gatherMs: number; sunMs: number; posed: number; stepped: number };
   /** Poses the placed objects at this moment of their animation (ms from its start) instead of the running one, so
    *  pictures taken at different times match; null lets it run again. For measuring and comparing pictures. */
   holdAnimation(ms: number | null): void;
