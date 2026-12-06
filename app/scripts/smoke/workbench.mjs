@@ -1189,6 +1189,43 @@ async function textEditorTabs(page, found) {
   }
 }
 
+/** A CRLF file open in the text editor, written anew by another part of the app (another editor's save, an AI tool):
+ *  the editor takes it in place, the change where it belongs, and nothing is logged as an error. CI 2026-12-06: the change
+ *  was placed by the string's offsets, where a line break counts twice ("RangeError: Invalid change range 899 to 899 (in
+ *  doc of length 829)" reloading war3map.wts), and the editor stayed on the old text. Unit test: text-editor/replace.test.ts. */
+async function textEditorCrlfReload(page, found) {
+  const fail = (what) => found.push(`text editor CRLF reload: ${what}`);
+  const dir = join(work, "text-crlf");
+  rmSync(dir, { recursive: true, force: true });
+  cpSync(FIXTURE, dir, { recursive: true });
+  const text = (third, end) => Array.from({ length: 40 }, (_, i) => `line ${i}${i === 3 ? third : ""}`).join("\r\n") + `\r\n${end}`;
+  try {
+    writeFileSync(join(dir, "notes.txt"), text("", ""));
+    await page.evaluate(`w3.editors.closeAll()`);
+    await page.evaluate(`w3.workspace.open(${lit(dir)}).then(() => null, (e) => String(e?.message ?? e))`);
+    await page.evaluate(`w3.workspace.filesReady().then(() => null, (e) => String(e))`);
+    await page.evaluate(`w3.editors.open("notes.txt", "w3.textEditor")`);
+    await until("the text editor", () => page.evaluate(`document.querySelector(".cm-content")?.textContent.includes("line 3") ?? false`), 20000);
+    const lines = () => page.evaluate(`[...document.querySelectorAll(".cm-content .cm-line")].slice(0, 6).map((l) => l.textContent)`);
+    if (JSON.stringify((await lines()).slice(3, 5)) !== JSON.stringify(["line 3", "line 4"])) return fail(`the text isn't as written (control): ${lit(await lines())}`);
+    await page.evaluate(`(() => { window.__crlfErrors = []; window.__crlfKept = console.error; console.error = (...a) => { window.__crlfErrors.push(a.map(String).join(" ")); return window.__crlfKept.apply(console, a); }; })()`);
+    // One change from line 3 to the end of the text: placed by the string's offsets it starts 3 places late and ends
+    // past the document.
+    await page.evaluate(`w3.workspace.writeText("notes.txt", ${lit(text(" changed", "added\r\n"))})`);
+    await settled(page);
+    const errors = await page.evaluate(`window.__crlfErrors`);
+    if (errors.length) fail(`taking the change logged ${lit(errors)}`);
+    const now = await lines();
+    if (now[3] !== "line 3 changed" || now[4] !== "line 4") fail(`after the write the lines read ${lit(now.slice(2, 6))}, not "line 3 changed", "line 4"`);
+    if (await page.evaluate(`w3.editors.isDirty("notes.txt")`)) fail("the editor is unsaved after taking the change");
+  } finally {
+    await page.evaluate(`if (window.__crlfKept) { console.error = window.__crlfKept; window.__crlfKept = null; }`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await page.evaluate(`w3.workspace.close()`).catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** The text editor's JASS check is against the map's own Scripts\common.j where it ships one: a native only that file
  *  declares is unknown without it (control) and known with it. Unit tests: lib/jass/env.test.ts. */
 async function textEditorOwnCommon(page, found) {
@@ -3748,4 +3785,4 @@ async function editorUndoStacks(page, found) {
 export { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
   minimapPanelToggles, niceToHaves, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
-  syncSafety, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust };
+  syncSafety, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust };
