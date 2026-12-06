@@ -7,6 +7,7 @@ import { ModelPreview } from "../../lib/model/preview";
 import { REPLACEABLE, TEAM_COLORS } from "../../lib/model/renderer";
 import { fieldLevels, fieldMatches, findMod, hiddenByToggles, LEVEL_FIELD, levelsNote, multiRowClass, noFieldsText, commonFields as commonFieldRows, sharesValue } from "./fieldtable";
 import { effective, fieldRow, levelCount, outsideToggle, overLimit, rawTable, resetValue, setValue, withRange } from "./fieldrows";
+import { applyGoal, focusGoal, type FocusMove } from "./refocus";
 import { placeRows } from "../../lib/rowcache";
 import type { FieldMeta } from "../../lib/objects/metadata";
 import type { ObjectConflict } from "./merge";
@@ -52,14 +53,27 @@ export function createDetail(st: EditorState, actions: DetailActions) {
       h("button", { title: "Removes the mark; the object stays as shown", onclick: () => { st.conflicts.delete(c.key); renderDetail(); } }, "Keep Mine"));
   };
 
+  /** How the focus is being moved right now (Tab or a mouse press): known until the event's tasks are done. */
+  let move: FocusMove | null = null;
+  const moving = (m: FocusMove) => { move = m; setTimeout(() => { if (move === m) move = null; }, 0); };
+  let lastFocus: Element | null = null;
+  detailEl.addEventListener("focusin", (e) => { if (e.target instanceof Element) lastFocus = e.target; });
+  detailEl.addEventListener("keydown", (e) => { if (keyOf(e) === "Tab") moving({ shift: e.shiftKey }); }, true);
+  detailEl.addEventListener("mousedown", (e) => { if (e.target instanceof Element) moving({ target: e.target }); }, true);
   const renderDetail = () => {
     const focused = document.activeElement === fieldSearch;
     const caret = [fieldSearch.selectionStart, fieldSearch.selectionEnd] as const;
     const inside = el.contains(document.activeElement);
+    // Where the focus is going, if a commit by blur is what draws this (see refocus.ts).
+    // (At the change event of a blur, the browser already says the focus is on the page: the control it left is lastFocus.)
+    const from = inside ? document.activeElement : lastFocus?.isConnected && detailEl.contains(lastFocus) ? lastFocus : null;
+    const goal = move ? focusGoal(detailEl, from, move) : null;
     renderDetailInner();
     if (focused) {
       fieldSearch.focus();
       fieldSearch.setSelectionRange(caret[0], caret[1]);
+    } else if (goal && applyGoal(detailEl, goal)) {
+      // The control the user was going to has the focus again.
     } else if (inside && !el.contains(document.activeElement)) {
       // The focused field was redrawn: keep the keys (Ctrl+Z) in the editor.
       detailEl.focus({ preventScroll: true });

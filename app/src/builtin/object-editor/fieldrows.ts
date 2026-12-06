@@ -150,7 +150,7 @@ export function fieldRow(st: EditorState, o: Obj, f: FieldMeta, level: number, l
     st.renderDetail();
   };
   const over = overLimit(st, o, f, level);
-  return h(rowClass(inherited, !!over), { oncontextmenu: (e: MouseEvent) => fieldMenu(st, o, f, level, levels, current, e) },
+  return h(rowClass(inherited, !!over), { "data-field": f.id, "data-level": String(level), oncontextmenu: (e: MouseEvent) => fieldMenu(st, o, f, level, levels, current, e) },
     h("td", { title: fieldTooltip(f) },
       h("span.obj-field-label", {}, f.label),
       h("code", {}, f.id)),

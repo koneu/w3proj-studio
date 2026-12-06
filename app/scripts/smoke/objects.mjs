@@ -2384,6 +2384,48 @@ async function objectManagerLive(page, found) {
   }
 }
 
+/** A value committed with Tab (or a click on the next field) leaves the focus on the next field: the detail is drawn
+ *  again after the commit, and the field the user went to must be the one that has the focus afterwards. */
+async function objectFieldFocus(page, found) {
+  const fail = (what) => found.push(`object field focus: ${what}`);
+  const k = await heightKit(page, "FieldFocus");
+  try {
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Focus Unit" })).id;
+    await k.save();
+    await page.evaluate(`w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
+    const input = ".obj-table .obj-value-cell input:not(.color-tools-picker)";
+    await until("the unit's fields", () => page.evaluate(`document.querySelectorAll(${lit(input)}).length > 5`), 30000);
+    const where = () => page.evaluate(`(() => { const a = document.activeElement; return { tag: a?.tagName, cls: a?.className ?? "", inTable: !!a?.closest?.(".obj-table"), field: a?.closest?.("tr")?.querySelector("code")?.textContent ?? null }; })()`);
+    // Tab out of a changed field: the next control of the table has the focus, not the pane.
+    const first = await page.evaluate(`(() => { const i = document.querySelector(${lit(input)}); return i.closest("tr").querySelector("code")?.textContent ?? ""; })()`);
+    await k.hands.click(input);
+    await k.hands.key("a", "KeyA", 65, 2);
+    await k.hands.type("321");
+    await page.evaluate(`void (window.__tabbed = document.activeElement)`);
+    await k.hands.key("Tab", "Tab", 9);
+    await until("focus left the field", () => page.evaluate(`document.activeElement !== window.__tabbed`), 5000);
+    await page.evaluate(`new Promise((r) => setTimeout(r, 300))`);
+    const at = await where();
+    if (!at.inTable) fail(`after Tab out of ${first} the focus is on ${at.tag}.${at.cls}, not on a control of the field table`);
+    // A click on another field after a change: that field has the focus.
+    await k.hands.click(input);
+    await k.hands.key("a", "KeyA", 65, 2);
+    await k.hands.type("322");
+    await page.evaluate(`window.__second = document.querySelectorAll(${lit(input)})[1]`);
+    const secondField = await page.evaluate(`window.__second.closest("tr").querySelector("code")?.textContent ?? ""`);
+    await page.evaluate(`window.__second.setAttribute("data-focus-probe", "1")`);
+    await k.hands.click(`${input}[data-focus-probe]`);
+    await page.evaluate(`new Promise((r) => setTimeout(r, 300))`);
+    const clicked = await where();
+    if (clicked.field !== secondField) fail(`after a change, a click on ${secondField} leaves the focus on ${lit(clicked)}`);
+  } catch (e) {
+    fail(e.message);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 async function objectOneFile(page, found) {
   const fail = (what) => found.push(`object one file: ${what}`);
   const k = await heightKit(page, "OneFile");
@@ -2720,5 +2762,5 @@ async function objectEditorWtsTwoTabs(page, found) {
 export { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
-  objectManagerSkin, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
+  objectFieldFocus, objectManagerSkin, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
   techtreeRandomLevels, unitEditRederives, unitProperties };
