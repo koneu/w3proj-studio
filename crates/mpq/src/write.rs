@@ -192,6 +192,10 @@ fn is_nested_map(name: &str) -> bool {
     lower.ends_with(".w3x") || lower.ends_with(".w3m")
 }
 
+/// Archives of fewer file bytes than this are encoded on one thread (`encode_all`). Below the 64-file archive of
+/// `files_encoded_side_by_side_make_the_same_archive_as_before` (about 700 KB), so that test still runs side by side.
+const SIDE_BY_SIDE_FROM: usize = 256 << 10;
+
 /// A file's block, flags and size (`encode_all`).
 type Encoded = Result<(Vec<u8>, u32, usize)>;
 
@@ -211,7 +215,10 @@ fn encode_all(
         let size = data.len();
         encode(name, data).map(|(b, f)| (b, f, size))
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(jobs.len());
+    // A small archive (a few files, a test map) is encoded on this thread: threads cost more than they save there,
+    // and verify's hostile rounds run many packs side by side already.
+    let total: usize = jobs.iter().map(|j| j.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(_, d)| d.len())).sum();
+    let threads = if total < SIDE_BY_SIDE_FROM { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(jobs.len()) };
     if threads <= 1 {
         return (0..jobs.len()).try_for_each(|i| sink(run(take(i))));
     }
@@ -262,12 +269,15 @@ fn encode_file(data: Vec<u8>, sector: usize, compress: bool) -> Result<(Vec<u8>,
     let mut out = vec![0u8; table_len];
     // One zlib stream per sector, as before, with the compressor and its output buffer made once per file.
     let mut zlib = Compress::new(Compression::new(6), true);
-    let mut z = Vec::with_capacity(sector);
+    // Room for the largest sector of this file, not for a whole sector: a damaged header's shift (verify packs what it
+    // read) claims 512 MiB sectors, and each file reserved that much. A stream that pays is shorter than its sector,
+    // so this room changes no output.
+    let mut z = Vec::with_capacity(sector.min(data.len()));
     for chunk in data.chunks(sector) {
         offsets.push(out.len() as u32);
         zlib.reset();
         z.clear();
-        // The output stops at the buffer's room (a sector at least): a stream that doesn't end within it doesn't pay
+        // The output stops at the buffer's room (this chunk's size at least): a stream that doesn't end within it doesn't pay
         // (the sector is stored as it is), so the rest of it is never made.
         let status = zlib.compress_vec(chunk, &mut z, FlushCompress::Finish).map_err(|e| Error::Io(std::io::Error::other(e)))?;
         if status == Status::StreamEnd && z.len() + 1 < chunk.len() {

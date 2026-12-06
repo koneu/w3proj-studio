@@ -297,3 +297,20 @@ fn a_pkware_bomb_is_refused_without_decoding_it() {
     sector.extend(&stream);
     assert_bomb_refused("pkware", &sector, flags::COMPRESS);
 }
+
+/// A damaged header's sector size goes into the next pack (verify packs what it read): a shift of 20 claims 512 MiB
+/// sectors, and writing a 100-byte file then mustn't reserve one. (The hostile rounds' verify met it: one such map
+/// held 512 MiB per pack thread, 7.5 GB on 16 threads.)
+#[test]
+fn a_huge_sector_size_reserves_no_more_than_the_file_needs() {
+    // One file, no listfile: the encoding runs on this thread, where the allocator sees it.
+    let options = mpq::WriteOptions { sector_size_shift: 20, listfile: false, attributes: false, ..mpq::WriteOptions::default() };
+    let data: Vec<u8> = (0..100u8).map(|i| i % 7).collect();
+    let mut b = mpq::ArchiveBuilder::new(options);
+    b.add("war3map.j", data.clone());
+    let (bytes, most) = peak(|| b.write(b"HM3W").unwrap());
+    assert!(most < LIMIT, "writing a 100-byte file with 512 MiB sectors reserved {most} bytes at once");
+    // Control: it round-trips, compressed.
+    let a = Archive::from_bytes(bytes).unwrap();
+    assert_eq!(a.read("war3map.j").unwrap(), data);
+}
