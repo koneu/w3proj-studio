@@ -88,6 +88,7 @@ const PAIRS: Record<string, Format[] | string> = {
   "app/src/headless/check.ts crates/cli/src/check.rs": "the CLI's check runs the TypeScript itself",
   "app/src/headless/gamedata.ts crates/cli/src/gamedata.rs": "the CLI's game data runs the TypeScript itself",
   "app/src/headless/rustbackend.ts crates/cli/src/rebuild.rs": "the headless backend calls the CLI",
+  "app/src/extensions/backendcommands.ts crates/cli/src/rebuild.rs": "a generated list of command names; parses nothing",
   "app/src/builtin/map-project/prunestrings.ts crates/w3proj/src/project/pack.rs": "pruning at pack, held together by wts_prune.rs and prunestrings.test.ts",
   "app/src/builtin/problems/triggertree.ts crates/w3proj/src/trigger_check.rs": "checks over a trigger tree already read, no bytes read",
 };

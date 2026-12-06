@@ -17,7 +17,8 @@ const appSrc = (() => {
 const src = appSrc;
 
 test("no code calls codec_write other than through w3.backend.invoke", () => {
-  const files = walk(src).filter((f) => /\.ts$/.test(f) && !/\.test\.ts$/.test(f));
+  // backendcommands.ts is the generated list of command names (scripts/backend-commands.mjs): it names codec_write, calls nothing.
+  const files = walk(src).filter((f) => /\.ts$/.test(f) && !/\.test\.ts$/.test(f) && !f.endsWith("backendcommands.ts"));
   const found: string[] = [];
   for (const f of files) {
     readFileSync(f, "utf8").split(/\r?\n/).forEach((line, i) => {
