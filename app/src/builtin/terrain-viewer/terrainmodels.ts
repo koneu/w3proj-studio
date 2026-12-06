@@ -200,7 +200,7 @@ export class TerrainModels {
     const shown = new Set(renderer.batches);
     const todo = requests.filter((r) => { const k = kept.get(r); return !k || (k.batch !== undefined && !shown.has(k.batch)); });
     const { batches, failed } = await loader.loadModels("cliffs", todo);
-    if (gen !== this.cliffGen) return;
+    if (gen !== this.cliffGen || this.host.disposed()) return;
     // A kept batch the view no longer draws (its models may be gone with it): the whole plan again.
     const drawnNow = new Set(renderer.batches), loaded = new Set(todo);
     if (requests.some((r) => { const k = kept.get(r); return !loaded.has(r) && k?.batch !== undefined && !drawnNow.has(k.batch); })) return this.replanCliffs(false);
