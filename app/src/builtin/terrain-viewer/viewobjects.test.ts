@@ -304,6 +304,24 @@ test("a file read again (an AI tool's edit) keeps the drawn entries it has the s
   assert.deepEqual(patched, drawnOf(f));
 });
 
+test("a doodad file read again with other special doodads (cliff and cave models by tile) is the full rebuild, which draws them", async () => {
+  const f = patchFixture();
+  fullDoodads(f);
+  await f.objects.rebuild();
+  f.loads.length = 0;
+  // The same placed doodads, read anew; the file now has specials.
+  f.doodads.list.splice(0, f.doodads.list.length, ...structuredClone(f.doodads.list));
+  (f.doodads.doc as Record<string, unknown>).specials = [{ id: "ZZZZ", x: 1, y: 1 }];
+  await f.objects.relist("doodads");
+  assert.ok(f.loads.some((l) => l.group === "specials"), "the specials are loaded");
+  assert.ok(f.loads.some((l) => l.group === "doodads" && l.count === 3), "by the full rebuild");
+  // Control: read again with the same specials, nothing is loaded.
+  f.loads.length = 0;
+  f.doodads.list.splice(0, f.doodads.list.length, ...structuredClone(f.doodads.list));
+  await f.objects.relist("doodads");
+  assert.deepEqual(f.loads, []);
+});
+
 test("an object still loading when the file is read again without it isn't drawn after all", async () => {
   const f = patchFixture();
   fullDoodads(f);
