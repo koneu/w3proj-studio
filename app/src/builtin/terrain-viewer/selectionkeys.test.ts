@@ -114,6 +114,15 @@ test("joined steps undo backwards and redo forwards", () => {
   assert.deepEqual(log, ["undo c", "undo b", "undo a", "redo a", "redo b", "redo c"]);
   assert.equal(held.objects, true);
   assert.equal(held.terrain, false);
+  // c's objects are drawn by the rebuild after an undo, so the joined step is too.
+  assert.equal(held.listOps, false);
+});
+
+test("joined steps that draw their objects themselves still do; one that needs the rebuild makes the whole step need it", () => {
+  const step = (objects: boolean, listOps?: boolean) => ({ undo: () => {}, redo: () => {}, terrain: false, objects, ...(listOps === undefined ? {} : { listOps }) });
+  assert.equal(joinSteps(step(true, true), step(true, true)).listOps, true);
+  assert.equal(joinSteps(step(false), step(true, true)).listOps, true, "a step without objects needs nothing");
+  assert.equal(joinSteps(step(true, true), step(true)).listOps, false);
 });
 
 test("H and V mirror, Ctrl+NumPad * and / and Shift+R turn, but Ctrl+V is still paste and R the Regions tab", () => {

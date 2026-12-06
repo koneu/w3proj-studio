@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EditorDocument, W3Api } from "../../extensions/api";
 import type { Terrain } from "../../lib/terrain/w3e";
-import type { LoadResult } from "./objects";
-import { ViewObjects, type ViewObjectsHost } from "./viewobjects";
+import { worldSphere } from "../../lib/model/frustum";
+import { instancePhase } from "./animvariety";
+import { placement, type LoadResult, type Placed } from "./objects";
+import { onlyPoseChanged, ViewObjects, type ViewObjectsHost } from "./viewobjects";
+
+/** A model's bounding sphere in its own space (centre and radius). */
+const BOX = [0, 0, 40, 60];
 
 /** A W3Api that has no game and no project files: every read fails, as for a map without object data. */
 const w3 = {
@@ -154,7 +159,12 @@ function patchFixture() {
         loads.push({ group, count: placed.length });
         const bad = unknownIds ? placed.filter((p) => p.id === "?") : [];
         const ok = placed.filter((p) => !bad.includes(p));
-        const out = group === "doodads" && ok.length ? [{ group, gpu, instances: ok.map((p) => ({ pick: { placed: p, model: "m" } })) }] : [];
+        // Placed as the real loader places a doodad: at its stored height, culled by its model's box.
+        const instances = ok.map((p) => {
+          const world = placement({ angle: 0, scale: [1, 1, 1], ...p } as never, 1);
+          return { world, bounds: BOX, sphere: worldSphere(world, BOX), phase: instancePhase(p.id, (p as never as Placed).position[0], (p as never as Placed).position[1]), pick: { placed: p, model: "m", extraScale: 1 } };
+        });
+        const out = group === "doodads" && ok.length ? [{ group, gpu, instances }] : [];
         return { batches: out, unresolved: bad, strays: [], problems: bad.length ? [{ message: "unknown", items: bad }] : [] } as unknown as LoadResult;
       },
     },
@@ -232,4 +242,86 @@ test("the start previews are looked at again only when an edit, a judge answer, 
   await f.objects.rebuild();
   f.objects.refreshStartPreviews();
   assert.equal(f.judged(), first + 2);
+});
+
+type DrawnInstance = { world: Float32Array; sphere: number[]; phase?: number; pick?: { placed: unknown } };
+/** What is drawn of each entry of the list, in the list's order: its world matrix, sphere and start moment. */
+const drawnOf = (f: ReturnType<typeof patchFixture>) => {
+  const all = f.batches.flatMap((b) => b.instances as DrawnInstance[]);
+  return f.doodads.list.map((p) => {
+    const inst = all.find((i) => i.pick?.placed === p);
+    return inst ? { world: [...inst.world], sphere: [...inst.sphere], phase: inst.phase } : null;
+  });
+};
+/** Doodads with every field a placement reads. */
+const fullDoodads = (f: ReturnType<typeof patchFixture>) => {
+  f.doodads.list.splice(0, f.doodads.list.length, ...[
+    { id: "A", position: [0, 0, 0], angle: 0, scale: [1, 1, 1] },
+    { id: "B", position: [128, 64, 5], angle: 1, scale: [1, 1, 1] },
+    { id: "C", position: [-64, 32, 0], angle: 2, scale: [0.8, 0.8, 0.8] },
+  ] as never[]);
+};
+
+test("a moved, turned and sized doodad is placed again in place: nothing loads, and it is drawn as a full rebuild draws it", async () => {
+  const f = patchFixture();
+  fullDoodads(f);
+  await f.objects.rebuild();
+  f.loads.length = 0;
+  f.log.length = 0;
+  const p = f.doodads.list[1] as Placed;
+  p.position = [512, -256, 30];
+  p.angle = 2.5;
+  p.scale = [1.4, 1.4, 1.4];
+  await f.objects.moved([p]);
+  assert.deepEqual(f.loads, [], "no load: the full rebuild would load every doodad");
+  assert.ok(!f.log.some((l) => l.startsWith("setGroup")), "no batch made again");
+  assert.ok(f.log.includes("rebuilt"), "the selection and rings follow as after a rebuild");
+  const patched = drawnOf(f);
+  // What a full rebuild of the same lists draws.
+  await f.objects.rebuild();
+  assert.deepEqual(patched, drawnOf(f));
+  // Control: an entry that isn't drawn can't be placed again, so everything is loaded again.
+  f.loads.length = 0;
+  await f.objects.moved([{ id: "Z", position: [0, 0, 0], angle: 0, scale: [1, 1, 1] } as never]);
+  assert.deepEqual((f.loads as { group: string; count: number }[]).filter((l) => l.group === "doodads").map((l) => l.count), [3]);
+});
+
+test("a file read again (an AI tool's edit) keeps the drawn entries it has the same, loads only the new ones and drops the gone", async () => {
+  const f = patchFixture();
+  fullDoodads(f);
+  await f.objects.rebuild();
+  f.loads.length = 0;
+  // As read from the file: new objects for the same entries, one gone (A), one placed (D).
+  const next = structuredClone(f.doodads.list.slice(1)) as never[];
+  next.push({ id: "D", position: [256, 256, 0], angle: 0.5, scale: [1, 1, 1] } as never);
+  f.doodads.list.splice(0, f.doodads.list.length, ...next);
+  await f.objects.relist("doodads");
+  assert.deepEqual(f.loads, [{ group: "doodads", count: 1 }], "only the placed one loads");
+  const patched = drawnOf(f);
+  assert.ok(patched.every((d) => d), "every entry of the new list is drawn, picked as itself");
+  assert.equal(f.batches.flatMap((b) => b.instances).length, 3, "the gone one is taken out");
+  await f.objects.rebuild();
+  assert.deepEqual(patched, drawnOf(f));
+});
+
+test("an object still loading when the file is read again without it isn't drawn after all", async () => {
+  const f = patchFixture();
+  fullDoodads(f);
+  await f.objects.rebuild();
+  const made = { id: "D", position: [256, 256, 0], angle: 0, scale: [1, 1, 1] } as never;
+  f.doodads.list.push(made);
+  const placing = f.objects.patch({ doodads: { add: [made] } });
+  // The file as an AI tool wrote it meanwhile: the three that were there, read anew.
+  f.doodads.list.splice(0, f.doodads.list.length, ...structuredClone(f.doodads.list.slice(0, 3)));
+  await Promise.all([placing, f.objects.relist("doodads")]);
+  const drawn = f.batches.flatMap((b) => b.instances).map((i) => i.pick?.placed);
+  assert.equal(drawn.length, 3);
+  assert.ok(drawn.every((p) => f.doodads.list.includes(p as never)), "each drawn instance is of an entry on the list");
+});
+
+test("only a change of place, facing, scale or flags counts as a move", () => {
+  const was = { player: 0, variation: 1, scale: [1, 1, 1], position: [0, 0, 0], angle: 0, flags: 2 };
+  assert.equal(onlyPoseChanged(was, { ...was, position: [64, 0, 0], angle: 1, scale: [2, 2, 2], flags: 6 }), true);
+  assert.equal(onlyPoseChanged(was, { ...was, variation: 2 }), false);
+  assert.equal(onlyPoseChanged(was, { ...was, player: 3 }), false);
 });

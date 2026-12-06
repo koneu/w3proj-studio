@@ -179,7 +179,9 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
         if (d.unitAnglesUnsaved) d.objectsTouched = true;
       }
       if (d.hasSelection()) clearSelection();
-      await rebuildObjects();
+      // Entries the file has as drawn keep their models; only what an AI tool placed, removed or changed is loaded or
+      // taken out (viewobjects.ts relist).
+      await sess.objects.relist(key);
       reselect(kept);
       notifyGroups({ terrain: false, objects: true } as Edit);
       redraw();

@@ -186,14 +186,18 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
       : null;
     const specialsAfter = specialsKept?.removed.length ? specialsKept.kept : null;
     const putSpecials = (list: unknown[] | null) => { if (list && dooDoc) dooDoc.specials = list; };
+    // Objects that only followed the ground are placed again where they stand (viewobjects.ts moved); specials that
+    // left with their cliff need the rebuild.
+    const inPlace = moved && !specialsAfter;
+    const followed = () => { if (inPlace) { d.objectsTouched = true; void sess.objects.moved(follow); } };
     // Before pushEdit: a refused edit's undo puts them back.
     putSpecials(specialsAfter);
     pushEdit({
-      undo: () => { st.undo(); putTiles(tilesBefore); if (moved) setZ(zBefore); putSpecials(specialsAfter && specialsBefore); },
-      redo: () => { putTiles(tilesAfter); st.redo(); if (moved) setZ(zAfter); putSpecials(specialsAfter); },
-      terrain: true, objects: moved || !!specialsAfter, bytes: st.bytes,
+      undo: () => { st.undo(); putTiles(tilesBefore); if (moved) setZ(zBefore); putSpecials(specialsAfter && specialsBefore); followed(); },
+      redo: () => { putTiles(tilesAfter); st.redo(); if (moved) setZ(zAfter); putSpecials(specialsAfter); followed(); },
+      terrain: true, objects: moved || !!specialsAfter, bytes: st.bytes, listOps: inPlace,
     });
-    if (moved || specialsAfter) { if (moved) setZ(zAfter); d.objectsTouched = true; void d.rebuildObjects(); } else refloat();
+    if (inPlace) { setZ(zAfter); followed(); } else if (moved || specialsAfter) { if (moved) setZ(zAfter); d.objectsTouched = true; void d.rebuildObjects(); } else refloat();
     if (st.cliffs) d.replanCliffs(); else void d.replanShore();
     renderer.terrainChanged();
     redraw();

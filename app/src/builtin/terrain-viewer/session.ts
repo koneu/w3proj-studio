@@ -22,8 +22,9 @@ import type { ViewObjects } from "./viewobjects";
 export interface Edit { undo(): void; redo(): void; terrain: boolean; objects: boolean;
   /** What the step holds in memory (the corners it saved), for capping the undo history; absent: counted as 0. */
   bytes?: number;
-  /** Its undo and redo only put entries on the placed lists and take them off through the editor's insert and remove, which
-   *  draw them themselves: the view isn't built again after it. */
+  /** Its undo and redo draw the objects they change themselves: entries put on the placed lists or taken off them
+   *  (the editor's insert and remove, ViewObjects.patch), or moved, turned or sized (ViewObjects.moved). The view isn't
+   *  built again after it. */
   listOps?: boolean }
 
 /** Fields the selection panel edits. */
