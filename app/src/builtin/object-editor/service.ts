@@ -26,11 +26,6 @@ import { withLists, withSkin } from "./skin";
 import type { EditFile } from "./objectedit";
 import { ICON_FIELD, KIND_LABELS, MODEL_FIELD } from "./shared";
 
-/** war3map.wts as "TRIGSTR_nnn" → text. */
-export function parseWts(text: string): Map<string, string> {
-  return new Map([...new StringTable(text).entries()].map(([n, v]) => [`TRIGSTR_${String(n).padStart(3, "0")}`, v]));
-}
-
 export function stripColors(s: string) {
   return s.replace(/\|c[0-9a-f]{8}|\|r/gi, "");
 }
@@ -43,14 +38,13 @@ export interface RawObject {
 }
 
 /** A custom object as the browser lists it. `campaign`: one of a chapter map's campaign. */
-interface CustomEntry { id: string; base: string; name: string; icon?: string; campaign?: boolean; /** Its own values of the fields the preview shows (model, variations). */ shown?: Record<string, string> }
+export interface CustomEntry { id: string; base: string; name: string; icon?: string; campaign?: boolean; /** Its own values of the fields the preview shows (model, variations). */ shown?: Record<string, string> }
 
 /** Custom objects of one object file with their display names (the object's own name field, resolved through the
  *  string table `wts`). */
-function entriesOf(kind: string, kd: KindData, objects: RawObject[], wts: string | null, campaign: boolean): CustomEntry[] {
-  let strings = new Map<string, string>();
-  if (wts !== null) strings = parseWts(wts);
-  const resolve = (v: string) => strings.get(v.replace(/^(TRIGSTR_)0*(\d{3,})$/, "$1$2")) ?? v;
+export function entriesOf(kind: string, kd: KindData, objects: RawObject[], wts: string | null, campaign: boolean): CustomEntry[] {
+  const strings = new StringTable(wts ?? "");
+  const resolve = (v: string) => strings.resolve(v);
   return objects.filter((o) => o.id).map((o) => {
     const mods = [...(o.mods ?? []), ...(o.sets ?? []).flatMap((s) => s.mods)];
     const nameMod = mods.find((m) => /nam$/.test(m.field) && typeof m.value === "string");
