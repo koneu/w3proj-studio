@@ -4,7 +4,6 @@
 // git's stages 1 (base), 2 (current, ours) and 3 (incoming, theirs); the merge model is in merge.ts.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
@@ -62,6 +61,7 @@ export function registerMergeEditor(d: Deps) {
 
       const ext = diffExtensions(path);
       const sides = h("div.merge-sides");
+      const { MergeView } = await import("@codemirror/merge");
       const view = new MergeView({ a: { doc: theirs, extensions: ext }, b: { doc: ours, extensions: ext }, parent: sides, gutter: true });
       const resultBox = h("div.merge-result");
       const result = new EditorView({
