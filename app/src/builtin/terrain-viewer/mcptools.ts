@@ -67,6 +67,10 @@ import type { McpTerrainDoc } from "./headlessdoc";
 /** All of the map, the border included. */
 export const wholeMap = ({ terrain: t }: Pick<TerrainDocumentHandle, "terrain">) => ({ left: t.offsetX, bottom: t.offsetY, right: t.offsetX + (t.width - 1) * 128, top: t.offsetY + (t.height - 1) * 128 });
 
+/** How long an edit waits for the project's terrain editor while its tab is open but its editor isn't there (being
+ *  opened again); a tab whose editor failed to open is given up on after it. */
+const REOPEN_WAIT_MS = 5000;
+
 /** What the tools share with the editors the extension keeps. */
 export interface McpToolsHost {
   /** The editor of the project's terrain, opened if need be. For an edit (the default) it is refused while its 3D view is lost. */
@@ -152,6 +156,34 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     };
   };
 
+  /** The project's terrain editor once it is ready. One being opened again (an outside change taken by reopening) is
+   *  waited for while its tab is open, up to REOPEN_WAIT_MS; null when none is open. */
+  const readyOwnEditor = async (): Promise<OpenedEditor | null> => {
+    const until = Date.now() + REOPEN_WAIT_MS;
+    for (;;) {
+      const editor = ownEditor();
+      if (editor) {
+        await editor.ready();
+        if (ownEditor() === editor) return editor;
+        continue;
+      }
+      const path = projectTerrain(w3)?.toLowerCase();
+      if (!path || !w3.editors.openPaths().some((p) => p.toLowerCase() === path) || Date.now() >= until) return null;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  /** Snap and Fix Doodads on Load on `list`, as the open editor applies them. An editor that closes for a reopen while
+   *  it works gives up halfway (its session ended: the doodads were written unsnapped, app-smoke mcpReplaceSnap on CI);
+   *  the next one does them (twice changes nothing). No editor open: the list as stored. */
+  const openRulesLive = async (list: Placed[]) => {
+    for (let tries = 0; tries < 5; tries++) {
+      const editor = await readyOwnEditor();
+      if (!editor) return;
+      await editor.handle.objects.openRules(list);
+      if (ownEditor() === editor) return;
+    }
+  };
+
   /** One edit of a placement file. Units: the map stops being a melee map in the same edit (one undo step) when the
    *  World Editor's save would take it off (lib/terrain/meleesave: a player's unit or item, custom gameplay constants,
    *  a start location under water, …), whatever the tool (placing, moving, a new owner, replacing types), and becomes
@@ -182,8 +214,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       before = key === "doodads" ? structuredClone(list) : [];
       // The open editor holds the doodads as opening the map put them (Snap and Fix Doodads on Load), which the file
       // gets at the next save: the edit starts from there, so it goes by the places shown and writes them along.
-      const editor = key === "doodads" ? ownEditor() : null;
-      if (editor) await editor.handle.objects.openRules(list);
+      if (key === "doodads") await openRulesLive(list);
       const startsBefore = key === "units" ? structuredClone(startLocations(list)) : null;
       // New objects' creation numbers: a split terrain's ranges (a terrain.json that can't be read refuses the edit).
       const idLayout = await loadIdLayout(w3);
@@ -201,7 +232,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       }
       // And what it writes is what the editor holds after reading it again (a replaced barrel's life as a doodad's): a
       // save then writes the same, which leaves the edit's undo possible.
-      if (editor) await editor.handle.objects.openRules(list);
+      if (key === "doodads") await openRulesLive(list);
       // The rest as the terrain view's save writes it, open or not (placedsave.ts settlePlacedEdit): starts for the
       // players without one, Units on the Ground on Save, the players and the w3i's flags, version 13 with the doodads'
       // model lights. All from the saved project; the models' lights through the open view's loader where there is one.
