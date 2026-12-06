@@ -3,6 +3,7 @@
 // the others), with the tab's editor instance it hands to the workbench. index.ts makes one per tab through the
 // terrain viewer's provider; what all editors share is the host's (host.ts).
 
+import { RENDER_DISTANCE, ViewLimit } from "./renderdistance";
 import { toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
 import { editMapDoc } from "./derive";
@@ -232,6 +233,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     if (key === "terrain.showFps") { frameMeter.reset(); updateFps(); }
     if (key === "terrain.animate") { renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false); redraw(); }
     if (key === "terrain.particles.detail") renderer.particleDetail = w3.settings.get("terrain.particles.detail");
+    if (key === RENDER_DISTANCE) viewLimit.settingChanged();
   });
   renderer.setAnimate(w3.settings.get<boolean>("terrain.animate", true) !== false);
   // Saved lighting, map properties (light environment) or lighting models change the light.
@@ -837,6 +839,8 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   /** The view's far and near clipping (the World Editor's own when the map opens): the renderer's far plane. */
   const viewClipping = new ViewClipping();
   const clipChanged = () => { renderer.farZ = viewClipping.current().farZ; redraw(); };
+  /** The distance Ctrl and the wheel move: the render distance while it is on, else the far clipping. */
+  const viewLimit = new ViewLimit(w3.settings, viewClipping, renderer, clipChanged, () => redraw());
   const {
     handle, invalidateOccupancy, redrawGhost, isFreeView, tabShapes, labels,
   } = createEditorHandle(session, {
@@ -1137,7 +1141,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     areaMode, setArea, startFacing,
     faceToward, pickRadius, showPaste, withObjects, pickAt, redo, undo, showTab, clearSelection,
     get lastTab() { return lastTab; }, groupInsts, selectEntries, lastSelected,
-    findInstance, openObject, deleteSelected, byKey, keyEdit, zoomView, viewClipping, clipChanged,
+    findInstance, openObject, deleteSelected, byKey, keyEdit, zoomView, viewLimit,
     earlyKeys, tabKeys, terrainArea, showAreaPanel, moveEdits, objectsInBox,
   });
 
@@ -1368,6 +1372,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
       stopObjectWatch.dispose();
       objectReload.cancel();
       stopLightSettings.dispose();
+      viewLimit.dispose();
       light.dispose();
       weather.dispose();
       disposeMinimap();

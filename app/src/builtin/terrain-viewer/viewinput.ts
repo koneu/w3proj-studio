@@ -21,7 +21,7 @@ import { type TerrainEditorHandle, type TerrainToolGroupInstance } from "../../e
 import { type Bounds } from "./limits";
 import { type TerrainToolRegistry } from "./toolhost";
 import { type ObjectInstance } from "./renderer";
-import { type ViewClipping } from "../../lib/terrain/cameras";
+import type { ViewLimit } from "./renderdistance";
 import { keyOf as eventKey } from "../../lib/keys";
 import type { ViewObjects } from "./viewobjects";
 import type { TerrainSession } from "./session";
@@ -70,8 +70,7 @@ export interface ViewInputHost {
   readonly selectedEntries: () => Placed[];
   readonly objectsInBox: (x0: number, y0: number, x1: number, y1: number) => Placed[];
   readonly pickAt: (e: MouseEvent) => void;
-  readonly viewClipping: ViewClipping;
-  readonly clipChanged: () => void;
+  readonly viewLimit: ViewLimit;
   readonly handle: TerrainEditorHandle;
   readonly activeGroup: string | null;
   readonly lastTab: string | null;
@@ -87,7 +86,7 @@ export interface ViewInputHost {
 
 export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
   const { renderer, redraw, canvas, el, terrain, w3 } = sess;
-  const { selectedEntries, poseOf, handle, groundUnder, maxDistance, moveBounds, ruledPose, landed, setPlacement, refreshGroupRings, keysToMap, toolGroups, groundAt, pickTarget, showPickTarget, placePaste, activeInst, endFacing, setArea, startFacing, faceToward, pickRadius, showPaste, pickAt, redo, undo, showTab, clearSelection, groupInsts, selectEntries, findInstance, openObject, deleteSelected, byKey, keyEdit, zoomView, viewClipping, clipChanged, earlyKeys, tabKeys, showAreaPanel, moveEdits, objectsInBox } = d;
+  const { selectedEntries, poseOf, handle, groundUnder, maxDistance, moveBounds, ruledPose, landed, setPlacement, refreshGroupRings, keysToMap, toolGroups, groundAt, pickTarget, showPickTarget, placePaste, activeInst, endFacing, setArea, startFacing, faceToward, pickRadius, showPaste, pickAt, redo, undo, showTab, clearSelection, groupInsts, selectEntries, findInstance, openObject, deleteSelected, byKey, keyEdit, zoomView, viewLimit, earlyKeys, tabKeys, showAreaPanel, moveEdits, objectsInBox } = d;
   /** Alt: the selection goes to the pointer, keeping its shape, and follows it while held. */
   const startMoveTo = (g: Vec3) => {
     const entries = selectedEntries();
@@ -341,7 +340,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     if (!move) return false;
     if ("pan" in move) pan(-move.pan[0] * canvas.clientHeight, move.pan[1] * canvas.clientHeight);
     else if ("zoom" in move) zoomView(move.zoom > 1);
-    else if ("clip" in move) { viewClipping.stepFar(move.clip.farther); clipChanged(); }
+    else if ("clip" in move) viewLimit.step(move.clip.farther);
     else if (d.isFreeView()) { Object.assign(renderer, lookAround(renderer, move.turn, 0)); redraw(); }
     else { renderer.yaw += move.turn; renderer.roll = 0; renderer.nearZ = null; redraw(); }
     return true;
@@ -379,8 +378,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     } else if (drag.mode === "zoom") {
       zoomBy(dragZoomFactor(dy));
     } else if (drag.mode === "clip") {
-      viewClipping.moveFar(dragClipDelta(dy, renderer.distance));
-      clipChanged();
+      viewLimit.move(dragClipDelta(dy, renderer.distance));
     } else if (d.isFreeView()) {
       Object.assign(renderer, lookAround(renderer, -dx * 0.005, dy * 0.005));
     } else {
@@ -435,10 +433,9 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
       zoomView(move.zoom > 1);
       return;
     }
-    // Ctrl and the wheel: the World Editor's Adjust Clipping, the far clipping a step nearer or farther.
+    // Ctrl and the wheel: the World Editor's Adjust Clipping, the far clipping (or the render distance, while on) a step nearer or farther.
     if (move && "clip" in move) {
-      viewClipping.stepFar(move.clip.farther);
-      clipChanged();
+      viewLimit.step(move.clip.farther);
       return;
     }
     const others = ids.filter((id) => !HELD_COMMANDS.has(id));
