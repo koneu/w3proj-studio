@@ -327,9 +327,7 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
     // git by its name: from PATH only, with Source Control's subcommands and git_safety's settings.
     if exe == "git" {
         check_git_args(&args)?;
-        let mut cmd = git_command(cwd_path)?;
-        cmd.args(args);
-        return toolrun::run(cmd, exe, cwd_path, None, guard);
+        return run_git(git_command(cwd_path)?, args, cwd_path, guard, GIT_IDLE_MS);
     }
     let resolved = resolve_exe(exe);
     // A Windows program through Proton runs once at a time per Steam prefix on this machine (toolrun::one_at_a_time):
@@ -361,6 +359,98 @@ pub fn run(exe: &str, args: Vec<String>, cwd: &str, guard: Option<&toolrun::Guar
         proton::end_idle_server(p);
     }
     result
+}
+
+/// git's subcommands that wait on a remote or a merge: run with an idle guard when the caller gives none, so a stalled
+/// transfer ends instead of hanging Source Control for good.
+const GIT_GUARDED: &[&str] = &["push", "pull", "merge"];
+/// How long a guarded git command may go without new output (or files in the project changing) before it's ended.
+const GIT_IDLE_MS: u64 = 120_000;
+
+/// The guard Studio gives a git command the caller left unguarded: an idle limit for [`GIT_GUARDED`], none otherwise.
+fn git_guard(args: &[String], idle_ms: u64) -> Option<toolrun::Guard> {
+    let sub = args.first()?;
+    GIT_GUARDED.contains(&sub.as_str()).then(|| toolrun::Guard { idle_ms, result_files: Vec::new(), settle_ms: 0 })
+}
+
+/// What a terminal shows of git's progress output: each line as its last `\r` part.
+fn terminal_text(s: &str) -> String {
+    s.split_inclusive('\n')
+        .map(|line| {
+            let body = line.trim_end_matches(['\n', '\r']);
+            let shown = body.rsplit('\r').find(|p| !p.is_empty()).unwrap_or("");
+            if line.ends_with('\n') { format!("{shown}\n") } else { shown.to_string() }
+        })
+        .collect()
+}
+
+/// Runs git (`cmd` as [`git_command`] made it) with `args`. A push, pull or merge the caller gave no guard gets one
+/// ([`git_guard`]): push and pull report their progress (`--progress`, so a long transfer counts as progress) and are
+/// ended after `idle_ms` without any, which is an error saying so.
+fn run_git(mut cmd: Command, mut args: Vec<String>, cwd: &Path, guard: Option<&toolrun::Guard>, idle_ms: u64) -> CmdResult<toolrun::ToolResult> {
+    let own = if guard.is_some() { None } else { git_guard(&args, idle_ms) };
+    let sub = args.first().cloned().unwrap_or_default();
+    if own.is_some() && (sub == "push" || sub == "pull") {
+        args.insert(1, "--progress".into());
+    }
+    cmd.args(args);
+    let mut result = toolrun::run(cmd, "git", cwd, None, guard.or(own.as_ref()))?;
+    if own.is_some() {
+        result.stderr = terminal_text(&result.stderr);
+        if let Some(why) = &result.killed {
+            return Err(format!("git {sub}: no answer, stopped ({why})"));
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(all(test, unix))]
+mod git_guard_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn push_pull_and_merge_get_an_idle_guard_others_dont() {
+        for sub in ["push", "pull", "merge"] {
+            assert_eq!(git_guard(&args(&[sub]), GIT_IDLE_MS).map(|g| g.idle_ms), Some(120_000), "{sub}");
+        }
+        for sub in ["log", "diff", "commit", "rev-parse"] {
+            assert!(git_guard(&args(&[sub]), GIT_IDLE_MS).is_none(), "{sub}");
+        }
+        assert_eq!(terminal_text("Writing objects:  50% (1/2)\rWriting objects: 100% (2/2), done.\nerror: failed\n"), "Writing objects: 100% (2/2), done.\nerror: failed\n");
+        assert_eq!(terminal_text("plain\r\nno newline"), "plain\nno newline");
+    }
+
+    /// A pull from a server that takes the connection and never answers is ended by the guard Studio adds and reported
+    /// as an error; before, it waited forever. A local command on the same path still runs unguarded (control).
+    #[test]
+    fn a_stalled_pull_is_ended_by_its_idle_guard() {
+        let Ok(git) = git_exe() else { return };
+        let dir = std::env::temp_dir().join(format!("w3proj-git-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let init = Command::new(&git).args(["init", "-q"]).current_dir(&dir).status().unwrap();
+        assert!(init.success());
+        // Accepted by the kernel's backlog, never read or answered.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/repo.git", silent.local_addr().unwrap().port());
+        let started = std::time::Instant::now();
+        let r = run_git(git_command(&dir).unwrap(), args(&["pull", "--ff-only", &url]), &dir, None, 1500);
+        match r {
+            Err(e) => assert!(e.contains("no answer, stopped"), "{e}"),
+            // A git without its http transport fails at once: nothing to show here.
+            Ok(r) => assert!(r.stderr.contains("remote-http") || r.stderr.contains("not supported"), "the pull ended by itself: {r:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "ended near its idle limit");
+        let log = run_git(git_command(&dir).unwrap(), args(&["rev-parse", "--git-dir"]), &dir, None, 1500).unwrap();
+        assert_eq!((log.code, log.killed.is_none()), (0, true));
+        drop(silent);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);

@@ -684,6 +684,9 @@ w3proj game model hfoo                         # model path per sd/hd/de, its te
 w3proj game model Units/Human/Footman/Footman.mdx --mode hd --json
 ```
 
+Exit codes: 0 done, 1 a check that ran and found errors (or failing maps), 2 the command couldn't run (a missing or
+unreadable file, wrong arguments).
+
 `w3proj rebuild` is for edits made without the app (by hand, by an AI editing the text files): it makes the derived
 files again, so `w3proj pack` takes them. It runs the app's own generators, not a copy of them: the TypeScript in
 `app/src/headless` runs in Node.js 22 or newer and asks the CLI for files, codecs and game data over a pipe, which the

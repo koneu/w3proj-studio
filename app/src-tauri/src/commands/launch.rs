@@ -17,8 +17,49 @@ use crate::{config_dir, settings};
 #[derive(Default)]
 pub(crate) struct Watches(Mutex<Vec<PathBuf>>);
 
-fn modified(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+/// The map file's length and last write; None while it isn't there (or can't be read).
+fn snapshot(p: &Path) -> Option<(u64, SystemTime)> {
+    std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)))
+}
+
+/// How often the save watcher looks at the map.
+const SAVE_POLL: Duration = Duration::from_millis(500);
+
+/// Tells when the World Editor has finished a save: the map's (length, last write) differs from the last finished one
+/// and two looks in a row saw the same, with the file then opening (on Windows the editor holds it while it writes).
+/// One change alone isn't a save: the editor may still be writing, and a sync would read half an archive.
+struct SaveSettle {
+    /// The map as of the last save reported (or the start).
+    known: Option<(u64, SystemTime)>,
+    /// A changed map seen at the previous look, waiting for a second look that sees it the same.
+    seen: Option<(u64, SystemTime)>,
+}
+
+impl SaveSettle {
+    fn new(start: Option<(u64, SystemTime)>) -> Self {
+        SaveSettle { known: start, seen: None }
+    }
+
+    /// One look: `now` the map's snapshot, `opens` whether it opened. True when a save has finished.
+    fn look(&mut self, now: Option<(u64, SystemTime)>, opens: bool) -> bool {
+        if now.is_none() || now == self.known {
+            // Gone (a save by rename between its steps), or back as it was: nothing to report.
+            self.seen = None;
+            return false;
+        }
+        if self.seen == now && opens {
+            self.known = now;
+            self.seen = None;
+            return true;
+        }
+        self.seen = now;
+        false
+    }
+
+    /// A change seen but not yet settled.
+    fn pending(&self) -> bool {
+        self.seen.is_some()
+    }
 }
 
 /// Launches an executable with `-launch -loadfile <map>` and `extra` arguments. `-launch`
@@ -88,19 +129,27 @@ pub(crate) fn world_editor_start(app: AppHandle, exe: String, map: String, root:
     let map_path = PathBuf::from(&map);
     app.state::<Watches>().0.lock().unwrap().push(map_path.clone());
     std::thread::spawn(move || {
-        let mut last = modified(&map_path);
-        loop {
-            std::thread::sleep(Duration::from_millis(1000));
-            let exited = !matches!(child.try_wait(), Ok(None));
-            let now = modified(&map_path);
-            if now != last {
-                last = now;
-                // Give the editor a moment to finish writing.
-                std::thread::sleep(Duration::from_millis(1500));
-                last = modified(&map_path).or(last);
+        let mut settle = SaveSettle::new(snapshot(&map_path));
+        let look = |settle: &mut SaveSettle| {
+            let now = snapshot(&map_path);
+            let opens = now.is_some() && std::fs::File::open(&map_path).is_ok();
+            if settle.look(now, opens) {
                 let _ = app.emit("w3://map-saved", serde_json::json!({ "map": map, "root": root }));
             }
+        };
+        loop {
+            std::thread::sleep(SAVE_POLL);
+            let exited = !matches!(child.try_wait(), Ok(None));
+            look(&mut settle);
             if exited {
+                // A save the editor finished just before it closed is still reported once it has settled.
+                for _ in 0..20 {
+                    if !settle.pending() {
+                        break;
+                    }
+                    std::thread::sleep(SAVE_POLL);
+                    look(&mut settle);
+                }
                 let _ = app.emit("w3://world-editor-exited", serde_json::json!({ "map": map, "root": root }));
                 let w = app.state::<Watches>();
                 w.0.lock().unwrap().retain(|p| p != &map_path);
@@ -229,6 +278,46 @@ pub(crate) fn watched_maps(watches: State<Watches>) -> Vec<String> {
         .collect()
 }
 
+
+#[cfg(test)]
+mod save_settle_tests {
+    use super::*;
+
+    fn at(len: u64, secs: u64) -> Option<(u64, SystemTime)> {
+        Some((len, SystemTime::UNIX_EPOCH + Duration::from_secs(secs)))
+    }
+
+    /// A save is reported once two looks in a row see the same changed map and it opens; a map still growing, gone
+    /// between a rename's steps, held open by the editor, or back as it was isn't.
+    #[test]
+    fn a_save_is_reported_only_after_the_map_settles() {
+        let mut s = SaveSettle::new(at(100, 1));
+        assert!(!s.look(at(100, 1), true), "unchanged");
+        assert!(!s.look(at(50, 2), true), "first sight of a change");
+        assert!(!s.look(at(80, 3), true), "still growing");
+        assert!(!s.look(at(120, 4), true), "still growing");
+        assert!(s.look(at(120, 4), true), "the same twice: finished");
+        assert!(!s.look(at(120, 4), true), "reported once");
+        assert!(!s.pending());
+        // Held by the editor (it doesn't open): waits until it does.
+        assert!(!s.look(at(130, 5), false));
+        assert!(!s.look(at(130, 5), false));
+        assert!(s.pending());
+        assert!(s.look(at(130, 5), true));
+        // Gone between the steps of a save by rename, then back: two looks of the new file.
+        assert!(!s.look(at(10, 6), true));
+        assert!(!s.look(None, false));
+        assert!(!s.look(at(140, 7), true));
+        assert!(s.look(at(140, 7), true));
+        // Changed and back to the last save's: nothing to report.
+        assert!(!s.look(at(1, 8), true));
+        assert!(!s.look(at(140, 7), true));
+        assert!(!s.pending());
+        // Control: the same length with a new write time is a change.
+        assert!(!s.look(at(140, 9), true));
+        assert!(s.look(at(140, 9), true));
+    }
+}
 
 /// A Windows program on Linux starts through Proton in a way that ends with the program (see proton::command):
 /// Test Map and Open in World Editor left a `proton run` and its steam.exe behind for as long as Battle.net ran.

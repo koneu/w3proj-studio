@@ -32,6 +32,13 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Holds trigger saves (and reads) off until the guard is dropped: for what reads or rewrites the project as a whole
+/// (a pack, a terrain relayout, a script mode change), so it never sees the trigger tree half saved. Never call a
+/// function of this module while holding it: the lock isn't reentrant.
+pub fn hold_writes() -> std::sync::MutexGuard<'static, ()> {
+    one_at_a_time()
+}
+
 /// The app's `CustomTextFile`.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Custom {

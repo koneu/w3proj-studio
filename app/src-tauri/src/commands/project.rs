@@ -145,9 +145,20 @@ pub(crate) async fn project_pack(app: AppHandle, root: String, output: Option<St
 /// `project_pack`'s packing: the project's files as they are (the app pruned its strings first), through the CLI's own
 /// `w3proj::pack_with`, so `attributes` gives the (attributes) of `w3proj pack --attributes` (and `list_locale_tables`
 /// the import lists of `--list-locale-tables`).
+/// A trigger save running meanwhile waits until the pack has read the files (`backend::triggers::hold_writes`): the
+/// pack never takes the trigger tree half saved, whatever the page waited for.
 fn pack_project(root: &Path, output: Option<&Path>, codecs: &Registry, attributes: Option<bool>, list_locale_tables: Option<bool>) -> w3proj::Result<w3proj::PackReport> {
     let options = w3proj::PackOptions { attributes: attributes.unwrap_or(false), list_locale_tables: list_locale_tables.unwrap_or(false), ..Default::default() };
+    let _writes = backend::triggers::hold_writes();
+    #[cfg(test)]
+    PACK_HOOK.with(|h| if let Some(h) = h.get() { h() });
     w3proj::pack_with(root, output, codecs, options)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Called inside `pack_project` before it packs (tests: what holds while the pack runs).
+    static PACK_HOOK: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
 /// The project's terrain and doodad files as they are now (`w3proj::derived`), taken before pathing, shadows and the
@@ -194,7 +205,11 @@ pub(crate) async fn script_record(root: String, sources: std::collections::BTree
 
 /// Switches the map script between a tracked file and a generated one in `build/derived/` (`backend::script::set_mode`).
 pub(crate) async fn script_set_mode(root: String, mode: String) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::script::set_mode(&root, &mode)?).map_err(err))
+    // Rewrites trigger and script files together: not while a trigger save or a pack runs.
+    tauri::async_runtime::spawn_blocking(move || {
+        let _writes = backend::triggers::hold_writes();
+        serde_json::to_value(backend::script::set_mode(&root, &mode)?).map_err(err)
+    })
         .await
         .map_err(err)?
 }
@@ -233,6 +248,33 @@ mod pack_tests {
         let bytes = std::fs::read(&out).unwrap();
         let _ = std::fs::remove_file(&out);
         bytes
+    }
+
+    /// Whether a trigger save could start within `wait` (`hold_writes` taken on another thread).
+    fn a_save_could_start_within(wait: std::time::Duration) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _held = backend::triggers::hold_writes();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(wait).is_ok()
+    }
+
+    static SAVE_STARTED_DURING_PACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    /// A trigger save waits while the app packs (the pack holds `backend::triggers::hold_writes`), so the pack never
+    /// reads the trigger tree half saved; once the pack is done, a save starts (control).
+    #[test]
+    fn a_trigger_save_waits_while_the_project_packs() {
+        let (root, codecs) = (fixture(), registry());
+        fn during() {
+            SAVE_STARTED_DURING_PACK.store(a_save_could_start_within(std::time::Duration::from_millis(300)), std::sync::atomic::Ordering::SeqCst);
+        }
+        PACK_HOOK.with(|h| h.set(Some(during)));
+        let _ = packed("held.w3x", |o| pack_project(&root, Some(o), &codecs, None, None));
+        PACK_HOOK.with(|h| h.set(None));
+        assert!(!SAVE_STARTED_DURING_PACK.load(std::sync::atomic::Ordering::SeqCst), "a trigger save started while the pack ran");
+        assert!(a_save_could_start_within(std::time::Duration::from_secs(60)), "a save starts after the pack");
     }
 
     #[test]

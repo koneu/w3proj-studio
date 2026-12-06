@@ -36,7 +36,7 @@ fn out(args: std::fmt::Arguments) {
             return;
         }
         eprintln!("error: writing to stdout: {e}");
-        std::process::exit(1);
+        std::process::exit(EXIT_ERROR.into());
     }
 }
 
@@ -955,12 +955,17 @@ impl GameCmd {
     }
 }
 
+/// The exit code of a command that couldn't do its job (a file that isn't there, a map that doesn't read, wrong
+/// arguments: clap exits 2 for those too). Exit 1 is kept for a check that ran and found errors, so a script can tell
+/// "the map has problems" from "the check didn't run".
+const EXIT_ERROR: u8 = 2;
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");
-            ExitCode::FAILURE
+            ExitCode::from(EXIT_ERROR)
         }
     }
 }

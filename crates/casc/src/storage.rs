@@ -4,9 +4,9 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::{Error, Result};
 
@@ -97,7 +97,7 @@ pub struct Storage {
     index: HashMap<[u8; 9], Location>,
     /// Content key → encoding key.
     encoding: HashMap<CKey, EKey>,
-    archives: Mutex<HashMap<u16, File>>,
+    archives: Mutex<HashMap<u16, Arc<File>>>,
     pub build_config: HashMap<String, Vec<String>>,
     pub build: BuildInfo,
 }
@@ -158,27 +158,25 @@ impl Storage {
             .index
             .get(&short)
             .ok_or_else(|| Error::NotFound(format!("encoding key {} is not stored locally", hex(ekey))))?;
-        let raw = {
-            let mut files = self.archives.lock().unwrap();
-            let file = match files.get_mut(&loc.archive) {
-                Some(f) => f,
+        let file = {
+            // Held only to find or open the data file: the read below runs outside it, so reads of game data don't
+            // wait for each other.
+            let mut files = self.archives.lock().unwrap_or_else(|e| e.into_inner());
+            match files.get(&loc.archive) {
+                Some(f) => f.clone(),
                 None => {
                     let path = self.data_dir.join("data").join(format!("data.{:03}", loc.archive));
-                    let f = File::open(&path).map_err(|e| Error::Storage(format!("{}: {e}", path.display())))?;
-                    files.entry(loc.archive).or_insert(f)
+                    let f = Arc::new(File::open(&path).map_err(|e| Error::Storage(format!("{}: {e}", path.display())))?);
+                    files.insert(loc.archive, f.clone());
+                    f
                 }
-            };
-            // The size comes from the index: reserve what a real entry needs and let the read show
-            // whether the data file really holds that much.
-            let size = loc.size as usize;
-            let mut buf = Vec::with_capacity(size.min(INITIAL_CAPACITY));
-            file.seek(SeekFrom::Start(loc.offset as u64))?;
-            file.by_ref().take(size as u64).read_to_end(&mut buf)?;
-            if buf.len() != size {
-                return Err(Error::Corrupt("archive entry past the end of its data file"));
             }
-            buf
         };
+        let size = loc.size as usize;
+        let raw = read_at(&file, loc.offset as u64, size)?;
+        if raw.len() != size {
+            return Err(Error::Corrupt("archive entry past the end of its data file"));
+        }
         // 30-byte local header: reversed ekey hash, size, flags, checksums.
         if raw.len() < 30 {
             return Err(Error::Corrupt("archive entry too short"));
@@ -245,6 +243,36 @@ fn read_index(d: &[u8], index: &mut HashMap<[u8; 9], Location>) -> std::result::
         index.entry(key).or_insert(loc);
     }
     Ok(())
+}
+
+/// Up to `size` bytes of `file` from `offset`, fewer where the file ends first. A positional read: it doesn't use the
+/// file's cursor, so several threads read one shared file at once.
+fn read_at(file: &File, offset: u64, size: usize) -> std::io::Result<Vec<u8>> {
+    // The size comes from the index: reserve what a real entry needs and let the read show whether the data file
+    // really holds that much.
+    let mut buf = Vec::with_capacity(size.min(INITIAL_CAPACITY));
+    let mut chunk = vec![0u8; size.min(256 << 10)];
+    while buf.len() < size {
+        let want = (size - buf.len()).min(chunk.len());
+        match read_once_at(file, &mut chunk[..want], offset + buf.len() as u64) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(buf)
+}
+
+#[cfg(unix)]
+fn read_once_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buf, offset)
+}
+
+#[cfg(windows)]
+fn read_once_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    // Moves the file's cursor too, which nothing here uses.
+    std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
 /// The most any buffer reserves up front from a size the storage claims; it grows past this only
@@ -477,5 +505,52 @@ mod tests {
     fn hex_roundtrip() {
         let k: [u8; 4] = parse_hex("deadBEEF").unwrap();
         assert_eq!(hex(&k), "deadbeef");
+    }
+
+    /// Many threads reading entries of one shared data file at once each get their own entry's bytes (the reads are
+    /// positional, not a shared cursor's seek and read); an entry the index places past the file's end is refused.
+    #[test]
+    fn concurrent_reads_of_one_data_file_get_their_own_entries() {
+        let dir = std::env::temp_dir().join(format!("w3proj-casc-reads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let mut data = Vec::new();
+        let mut index = HashMap::new();
+        let payload = |i: usize| vec![b'a' + (i % 26) as u8; 1000 + i * 37];
+        for i in 0..64usize {
+            let mut entry = vec![0u8; 30];
+            entry.extend_from_slice(b"BLTE\0\0\0\0N");
+            entry.extend(payload(i));
+            let mut key = [0u8; 9];
+            key[0] = i as u8;
+            index.insert(key, Location { archive: 0, offset: data.len() as u32, size: entry.len() as u32 });
+            data.extend(entry);
+        }
+        let end = data.len() as u32;
+        index.insert([0xFF; 9], Location { archive: 0, offset: end - 10, size: 100 });
+        std::fs::write(dir.join("data").join("data.000"), &data).unwrap();
+        let storage = Storage {
+            data_dir: dir.clone(),
+            index,
+            encoding: HashMap::new(),
+            archives: Mutex::new(HashMap::new()),
+            build_config: HashMap::new(),
+            build: BuildInfo { product: "w3".into(), version: String::new(), build_key: String::new(), active: true },
+        };
+        std::thread::scope(|s| {
+            for t in 0..8usize {
+                let storage = &storage;
+                s.spawn(move || {
+                    for round in 0..50usize {
+                        let i = (t * 13 + round * 7) % 64;
+                        let mut key = [0u8; 16];
+                        key[0] = i as u8;
+                        assert_eq!(storage.read_ekey(&key).unwrap(), payload(i), "entry {i}");
+                    }
+                });
+            }
+        });
+        assert!(matches!(storage.read_ekey(&[0xFF; 16]), Err(Error::Corrupt(_))));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

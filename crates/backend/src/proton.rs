@@ -169,9 +169,24 @@ fn only_wine_services_left(cmdlines: &[Vec<u8>]) -> bool {
 }
 
 /// `end_idle_server` for the prefix of `exe`, if it is a Windows program in a Steam prefix; else nothing happens.
+/// Under the prefix's lock (toolrun::one_at_a_time), which tool_run holds from before a Windows tool starts until after
+/// its own end_idle_server: the World Editor's or the game's end mustn't stop the server under a JassHelper starting
+/// in the same prefix.
 #[cfg(unix)]
 pub fn end_idle_server_of(exe: &Path) -> bool {
-    is_windows_program(exe) && proton_for(exe).is_ok_and(|p| end_idle_server(&p))
+    if !is_windows_program(exe) {
+        return false;
+    }
+    let Ok(p) = proton_for(exe) else { return false };
+    let _one = w3proj::studio_temp().ok().and_then(|folder| crate::toolrun::one_at_a_time(&prefix_lock_key(&p), &folder));
+    end_idle_server(&p)
+}
+
+/// The key of a prefix's lock: its compat_data folder with symlinks resolved, as tools::run takes it
+/// (`proton_lock_for`), so every name of one Steam folder shares the lock.
+#[cfg(unix)]
+pub fn prefix_lock_key(p: &Proton) -> PathBuf {
+    std::fs::canonicalize(&p.compat_data).unwrap_or_else(|_| p.compat_data.clone())
 }
 
 /// For a program that Studio starts and doesn't wait on (the World Editor, the game): a thread waits for `child` to
@@ -471,6 +486,42 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(80));
         assert!(!log.exists(), "the server was ended while the program ran");
         waiting.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), format!("-k {}", prefix.display()));
+        let _ = service.kill();
+        let _ = service.wait();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The idle server isn't stopped while a tool holds the prefix's lock (tool_run, from before its start); once the
+    /// lock is free, it is.
+    #[cfg(unix)]
+    #[test]
+    fn the_idle_server_waits_for_a_tool_holding_the_prefix() {
+        use std::os::unix::fs::PermissionsExt;
+        let _one_at_a_time = EXEC_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (root, exe) = steam();
+        let p = proton_for(&exe).unwrap();
+        let bin = p.tool.join("files/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = root.join("k.log");
+        let server = bin.join("wineserver");
+        std::fs::write(&server, format!("#!/bin/sh\necho \"$1 $WINEPREFIX\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let prefix = p.compat_data.join("pfx");
+        let sleep = ["/bin/sleep", "/usr/bin/sleep"].into_iter().find(|f| Path::new(f).is_file()).unwrap();
+        let fake = root.join("wineserver");
+        std::fs::copy(sleep, &fake).unwrap();
+        let mut service = spawn_retry(Command::new(&fake).arg("30").env("WINEPREFIX", &prefix));
+        // A tool runs in the prefix: its lock is held as tool_run holds it.
+        let tool = crate::toolrun::one_at_a_time(&prefix_lock_key(&p), &w3proj::studio_temp().unwrap()).expect("the prefix's lock");
+        let ending = std::thread::spawn({
+            let exe = exe.clone();
+            move || end_idle_server_of(&exe)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert!(!log.exists(), "the server was stopped while a tool held the prefix");
+        drop(tool);
+        assert!(ending.join().unwrap(), "stopped once the tool was done");
         assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), format!("-k {}", prefix.display()));
         let _ = service.kill();
         let _ = service.wait();
