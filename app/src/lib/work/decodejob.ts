@@ -2,12 +2,14 @@
 // fallback (decodepool.ts) both run these, so they can't differ. Plain data in, plain data (typed arrays) out.
 
 import { decodeImage, type BlockImage, type DecodedImage, type Mip } from "../image/index.ts";
+import { shrinkImage, type Shrunk } from "../image/shrink.ts";
 import { parseModel } from "../model/mdl";
 import { smallestMipColor } from "../image/mipcolor";
 import { parseMdx, type Model } from "../model/mdx";
 
 export type DecodeJob =
-  | { kind: "image"; bytes: Uint8Array; name: string }
+  /** `need`: the texels along a side it is needed at (shrink.ts); left out, the whole image. */
+  | { kind: "image"; bytes: Uint8Array; name: string; need?: number }
   | { kind: "color"; bytes: Uint8Array; name: string }
   | { kind: "model" | "mdx"; bytes: Uint8Array };
 
@@ -21,6 +23,8 @@ export interface ImageSnapshot {
   mipCount: number;
   mip0?: Mip;
   blocks?: BlockImage;
+  /** A job with `need`: what the image was before its largest levels were left off. */
+  from?: Shrunk;
 }
 
 export type DecodeResult =
@@ -29,24 +33,30 @@ export type DecodeResult =
   | { ok: true; color: [number, number, number] | null }
   | { ok: false; message: string };
 
-export function snapshotImage(image: DecodedImage): ImageSnapshot {
-  const { format, width, height, hasAlpha, mipCount, blocks } = image;
-  return { format, width, height, hasAlpha, mipCount, blocks, ...(blocks ? {} : { mip0: image.mip(0) }) };
+export function snapshotImage(image: DecodedImage & { from?: Shrunk }): ImageSnapshot {
+  const { format, width, height, hasAlpha, mipCount, blocks, from } = image;
+  return { format, width, height, hasAlpha, mipCount, blocks, ...(blocks ? {} : { mip0: image.mip(0) }), ...(from ? { from } : {}) };
 }
 
 /** The image the calling side uses: the snapshot, with the levels it didn't get decoded from the bytes on demand. */
-export function imageOf(s: ImageSnapshot, bytes: Uint8Array, name: string): DecodedImage {
+export function imageOf(s: ImageSnapshot, bytes: Uint8Array, name: string): DecodedImage & { from?: Shrunk } {
   let full: DecodedImage | undefined;
+  const dropped = s.from?.level ?? 0;
   return {
+    ...(s.from ? { from: s.from } : {}),
     format: s.format, width: s.width, height: s.height, hasAlpha: s.hasAlpha, mipCount: s.mipCount, blocks: s.blocks,
-    mip: (level) => (level === 0 && s.mip0) || (full ??= decodeImage(bytes, name)).mip(level),
+    mip: (level) => (level === 0 && s.mip0) || (full ??= decodeImage(bytes, name)).mip(level + dropped),
   };
 }
 
 export function runJob(job: DecodeJob): DecodeResult {
   try {
     if (job.kind === "color") return { ok: true, color: smallestMipColor(decodeImage(job.bytes, job.name)) };
-    return job.kind === "image" ? { ok: true, image: snapshotImage(decodeImage(job.bytes, job.name)) } : { ok: true, model: job.kind === "mdx" ? parseMdx(job.bytes) : parseModel(job.bytes) };
+    if (job.kind === "image") {
+      const image = decodeImage(job.bytes, job.name);
+      return { ok: true, image: snapshotImage(job.need === undefined ? image : shrinkImage(image, job.need)) };
+    }
+    return { ok: true, model: job.kind === "mdx" ? parseMdx(job.bytes) : parseModel(job.bytes) };
   } catch (e) {
     return { ok: false, message: (e as Error)?.message ?? String(e) };
   }
