@@ -118,6 +118,8 @@ function meshSphere(data: Float32Array, stride: number): [number, number, number
 interface Mesh {
   vao: WebGLVertexArrayObject;
   count: number;
+  /** Floats the vertex buffer holds (colorMesh): a mesh made again with no more can reuse it. */
+  cap?: number;
   /** A water chunk's bounding sphere [x, y, z, r], for the frustum test (see meshSphere). */
   sphere?: [number, number, number, number];
   /** A closed line drawn one pixel wide without smoothing (`Ring.crisp`): its corners (x, y, z, ...) and colour. */
@@ -829,8 +831,15 @@ export class TerrainRenderer {
     return { texture, x: t.offsetX, y: t.offsetY, width: t.width, height: t.height };
   }
 
-  private colorMesh(data: number[]): Mesh {
-    const gl = this.gl, vao = gl.createVertexArray()!;
+  private colorMesh(data: number[], reuse?: Mesh): Mesh {
+    const gl = this.gl;
+    // Same buffer, new vertices (the brush ring follows the mouse): no new vertex array, no new buffer.
+    if (reuse?.cap !== undefined && data.length <= reuse.cap && this.vaoBuffers.has(reuse.vao)) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vaoBuffers.get(reuse.vao)![0]);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(data));
+      return { vao: reuse.vao, count: data.length / 7, cap: reuse.cap };
+    }
+    const vao = gl.createVertexArray()!;
     gl.bindVertexArray(vao);
     const b = this.buf(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, b);
@@ -841,7 +850,7 @@ export class TerrainRenderer {
     gl.enableVertexAttribArray(col);
     gl.vertexAttribPointer(col, 4, gl.FLOAT, false, 28, 12);
     gl.bindVertexArray(null);
-    return { vao, count: data.length / 7 };
+    return { vao, count: data.length / 7, cap: data.length };
   }
 
   /** Whether a placed model stands in the water near it, so that parts of it may show through: its origin (where it's
@@ -1499,8 +1508,9 @@ export class TerrainRenderer {
   /** The brush outline (editing tools); null hides it. */
   setBrush(b: Ring | null) {
     this.replay("brush", b && (() => this.setBrush(b)));
-    if (this.brush) this.freeVao(this.brush.vao);
-    this.brush = b ? this.ring(b) : null;
+    const old = this.brush;
+    this.brush = b ? this.ring(b, 64, old ?? undefined) : null;
+    if (old && old.vao !== this.brush?.vao) this.freeVao(old.vao);
   }
 
   /** Keeps `again` as what contextRestored makes again under `key`; null takes the entry out. */
@@ -1508,12 +1518,12 @@ export class TerrainRenderer {
     if (again) this.replays.set(key, again); else this.replays.delete(key);
   }
 
-  private ring(r: Ring, segments = 64): Mesh {
+  private ring(r: Ring, segments = 64, reuse?: Mesh): Mesh {
     const data: number[] = [];
     const [cr, cg, cb] = [r.rgb[0] / 255, r.rgb[1] / 255, r.rgb[2] / 255];
     if (r.outline) {
       for (const [x, y] of r.outline) data.push(x, y, (r.z ?? this.groundHeight(x, y)) + 4, cr, cg, cb, 1);
-      const mesh = this.colorMesh(data);
+      const mesh = this.colorMesh(data, reuse);
       if (r.crisp) mesh.crisp = { points: r.outline.flatMap(([x, y]) => [x, y, (r.z ?? this.groundHeight(x, y)) + 4]), rgb: r.rgb, wide: r.wide };
       return mesh;
     }
@@ -1525,7 +1535,7 @@ export class TerrainRenderer {
         const [ax, ay] = rim(i), [bx, by] = rim(i + 1);
         data.push(r.x, r.y, z, cr, cg, cb, 0.5, ax, ay, z, cr, cg, cb, 0.5, bx, by, z, cr, cg, cb, 0.5);
       }
-      return { ...this.colorMesh(data), filled: true };
+      return { ...this.colorMesh(data, reuse), filled: true };
     }
     for (let i = 0; i < segments; i++) {
       const a = (i / segments) * Math.PI * 2;
@@ -1535,7 +1545,7 @@ export class TerrainRenderer {
       const x = r.x + dx * r.r, y = r.y + dy * r.r;
       data.push(x, y, (r.z ?? this.groundHeight(x, y)) + 4, r.rgb[0] / 255, r.rgb[1] / 255, r.rgb[2] / 255, 1);
     }
-    return this.colorMesh(data);
+    return this.colorMesh(data, reuse);
   }
 
   /** Placed objects play their Stand animation (see setAnimate). */
