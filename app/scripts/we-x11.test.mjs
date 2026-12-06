@@ -1,5 +1,5 @@
 // we-x11.py's own behaviour: how it reads keys and rectangles (no display), and on a shared Xvfb of the test's own
-// (skipped where there is none, or no python-xlib): Num Lock read and set, a closed window not reported closed, Shift
+// (skipped where there is none, or no python-xlib or Pillow): Num Lock read and set, a closed window not reported closed, Shift
 // for a shifted character, a text it can't type refused whole, a held key let go when the helper is stopped, and the
 // deadline that ends a command on a hung X server. we-drive drives the World Editor through these commands.
 
@@ -76,8 +76,8 @@ async function xvfb(t) {
       sharedX = { skip: "Xvfb cannot bind /tmp/.X11-unix in this sandbox" };
     } else if (spawnSync("Xvfb", ["-help"], { stdio: "ignore" }).error) {
       sharedX = { skip: "no Xvfb" };
-    } else if (spawnSync("python3", ["-I", "-c", "import Xlib"], { stdio: "ignore" }).status !== 0) {
-      sharedX = { skip: "no python-xlib" };
+    } else if (spawnSync("python3", ["-I", "-c", "import Xlib, PIL"], { stdio: "ignore" }).status !== 0) {
+      sharedX = { skip: "no python-xlib or Pillow" };
     } else {
       const x = spawn("Xvfb", ["-displayfd", "3", "-noreset", "-screen", "0", "640x480x24", "-nolisten", "tcp"], { stdio: ["ignore", "ignore", "pipe", "pipe"] });
       let err = "";

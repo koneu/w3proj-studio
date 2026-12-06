@@ -564,7 +564,8 @@ It sets up:
 - **apt packages:** Tauri's build dependencies (`libwebkit2gtk-4.1-dev`, `libssl-dev`, `libxdo-dev`,
   `libayatana-appindicator3-dev`, `librsvg2-dev`, `build-essential`, …), plus `webkit2gtk-driver` and `xvfb`,
   `python3-gi` with `gir1.2-gtk-3.0` (the smoke test's real drag from another window, `app/scripts/xdrag.py`), and
-  `python3-xlib` (its check of a crashed page closes the window, `app/scripts/we-x11.py`).
+  `python3-xlib` (its check of a crashed page closes the window, `app/scripts/we-x11.py`) with `python3-pil` (that
+  helper's own tests).
 - **Rust** through rustup, at the pinned version.
 - **Node 26** through [nvm](https://github.com/nvm-sh/nvm), not apt: Ubuntu's `nodejs` package is too old.
 - **`tauri-driver`** (`cargo install tauri-driver --locked`, into `~/.cargo/bin`, which must be on `PATH`).
