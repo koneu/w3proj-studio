@@ -37,7 +37,7 @@ function gatherCount(group: string, distance: number, planes: Float32Array | nul
   const insts = [at(100), at(800), at(5000)].map((s) => s.inst);
   const batch = { group, instances: insts, gpu: {} } as unknown as ObjectBatch;
   const me = { gl, renderDistance: distance, instanceBuffers: new Map(), instanceData: new Float32Array(0), eye: () => [0, 0, 0],
-    culledGroup: (TerrainRenderer.prototype as any).culledGroup, beyondRenderDistance: TerrainRenderer.prototype.beyondRenderDistance };
+    beyondRenderDistance: TerrainRenderer.prototype.beyondRenderDistance };
   const out = (TerrainRenderer.prototype as any).gatherInstances.call(me, batch, planes, me.instanceBuffers, { lift });
   return out.runs.reduce((n: number, r: { count: number }) => n + r.count, 0);
 }

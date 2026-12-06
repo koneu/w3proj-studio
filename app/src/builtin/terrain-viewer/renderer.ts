@@ -174,7 +174,7 @@ export class TerrainRenderer extends TerrainRendererResources {
     const { from = b.instances, wet, sizes, lift } = opts;
     const widened = [0, 0, 0, 0];
     // The render distance applies to the placed objects (not the cliffs, the shoreline or the specials).
-    const limit = this.culledGroup(b) ? this.renderDistance : 0, eye = limit ? this.eye() : null;
+    const limit = this.renderDistance > 0 && distanceGroup(b) ? this.renderDistance : 0, eye = limit ? this.eye() : null;
     let px = sizes ? sizes.px.get(b.gpu) ?? 0 : 0;
     for (const inst of from) {
       if (inst.follows) {
@@ -221,10 +221,6 @@ export class TerrainRenderer extends TerrainRendererResources {
     }
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * 16);
     return { buffer: entry.buffer, runs };
-  }
-  /** Whether the render distance applies to a batch: placed doodads, destructables, units and items. */
-  private culledGroup(b: ObjectBatch): boolean {
-    return this.renderDistance > 0 && distanceGroup(b);
   }
   /** Whether a placed instance (of a batch of the model's own, not a marker's stand-in) is beyond the render distance. */
   beyondRenderDistance(inst: ObjectInstance, eye: Vec3 = this.eye()): boolean {
@@ -460,7 +456,7 @@ export class TerrainRenderer extends TerrainRendererResources {
    */
   /** Whether a batch has an instance within the render distance (all do while it is off): its particles need its pose. */
   private anyWithinDistance(b: ObjectBatch): boolean {
-    if (!this.culledGroup(b)) return true;
+    if (!(this.renderDistance > 0 && distanceGroup(b))) return true;
     const eye = this.eye();
     return b.instances.some((i) => !this.beyondRenderDistance(i, eye));
   }
