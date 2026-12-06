@@ -137,24 +137,40 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     };
   };
   const takeScreenshot = async (size: number, area: Area | null, angle: ViewAngle, colors: { rgba: Uint8Array; width: number; height: number } | null, hide: ReturnType<typeof hiddenInPicture>) => {
-    let timer = 0;
-    const inTime = await Promise.race([
-      (async () => { await d.ready(); await sess.loader.settled(); await artSettled(); return true; })(),
-      new Promise<false>((done) => { timer = window.setTimeout(() => done(false), PICTURE_WAIT_MS); }),
-    ]);
-    clearTimeout(timer);
-    if (!inTime) void w3.window.showWarning(`Some models or textures were still loading after ${PICTURE_WAIT_MS / 1000} seconds: the terrain picture leaves them out.`);
+    const inTime = async (work: () => Promise<unknown>) => {
+      let timer = 0;
+      const done = await Promise.race([work().then(() => true), new Promise<false>((late) => { timer = window.setTimeout(() => late(false), PICTURE_WAIT_MS); })]);
+      clearTimeout(timer);
+      return done;
+    };
+    if (!await inTime(async () => { await d.ready(); await sess.loader.settled(); await artSettled(); })) {
+      void w3.window.showWarning(`Some models or textures were still loading after ${PICTURE_WAIT_MS / 1000} seconds: the terrain picture leaves them out.`);
+    }
     // A tab behind another one is laid out off screen for the picture, at the editor area's size: the user's tab
     // stays in front.
-    const unhide = layOutOffscreen(canvas);
+    const laidOut = <T>(draw: () => T): T => {
+      const unhide = layOutOffscreen(canvas);
+      try {
+        if (!canvas.clientWidth) throw new Error("The terrain editor isn't visible.");
+        return draw();
+      } finally {
+        unhide();
+      }
+    };
+    // Textures are only as large as the user's view needs them: the picture's view is drawn once to find what it shows,
+    // and that is loaded before the picture is taken. (Nothing of either is seen: the user's view is back before the
+    // browser shows a frame.)
+    const { view } = sess.loader;
+    const held = view.holdFor(laidOut(() => inPictureView(area, angle, null, hide, () => { renderer.render(); return renderer.seenSizes; })));
     try {
-      if (!canvas.clientWidth) throw new Error("The terrain editor isn't visible.");
-      return pictureNow(area, angle, colors, hide, size);
+      if (!await inTime(() => held.ready)) void w3.window.showWarning(`Some textures were still loading after ${PICTURE_WAIT_MS / 1000} seconds: they are blurred in the terrain picture.`);
+      return laidOut(() => pictureNow(area, angle, colors, hide, size));
     } finally {
-      unhide();
+      held.release();
     }
   };
-  const pictureNow = (area: Area | null, angle: ViewAngle, colors: { rgba: Uint8Array; width: number; height: number } | null, hide: ReturnType<typeof hiddenInPicture>, size: number) => {
+  /** `draw` with the picture's camera and layers; the user's are back after it. */
+  const inPictureView = <T>(area: Area | null, angle: ViewAngle, colors: { rgba: Uint8Array; width: number; height: number } | null, hide: ReturnType<typeof hiddenInPicture>, draw: () => T): T => {
     if (sess.glDead) throw new Error("The terrain editor's 3D view stopped (the graphics device was reset): save, then open the editor again.");
     const before = handle.view();
     if (area) {
@@ -164,6 +180,15 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     const restore = renderer.showEverything(hide);
     if (colors) handle.setGroundOverlay(colors.rgba, colors.width, colors.height);
     try {
+      return draw();
+    } finally {
+      restore();
+      handle.setView(before);
+      redraw();
+    }
+  };
+  const pictureNow = (area: Area | null, angle: ViewAngle, colors: { rgba: Uint8Array; width: number; height: number } | null, hide: ReturnType<typeof hiddenInPicture>, size: number) =>
+    inPictureView(area, angle, colors, hide, () => {
       // WebGL keeps a picture only until control returns to the browser: drawn and copied in one go.
       renderer.render();
       const scale = Math.min(1, size / Math.max(canvas.width, canvas.height));
@@ -201,12 +226,7 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
         g.fillText(el.textContent, at[0] * per, at[1] * per);
       }
       return copy.toDataURL("image/png").split(",")[1];
-    } finally {
-      restore();
-      handle.setView(before);
-      redraw();
-    }
-  };
+    });
   /** The editor closed: the panel's picture still due, or being made, isn't drawn any more. */
   const disposeMinimap = () => { clearTimeout(minimapTimer); minimapSeq++; };
   return {

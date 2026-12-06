@@ -448,6 +448,7 @@ export abstract class TerrainRendererResources {
     // What a frame keeps for the next ones was on the lost context.
     this.kept = keptNothing();
     this.lastGather = null;
+    this.seenSizes = null;
     this.groundDepthProg = null;
     this.sceneCopy = this.keepCopy = this.overCopy = null;
     this.linearShapesProg = this.linearModelProg = this.emptyVao = null;
@@ -1288,10 +1289,14 @@ export abstract class TerrainRendererResources {
    *  found for (gatherScene), and the frame it was last used in. */
   protected lastGather: {
     frame: number; viewProj: Float32Array; scene: GatherScene;
-    gathered: [ObjectBatch, InstanceRuns, boolean?][]; wet: Map<ObjectBatch, ObjectInstance[]>; sizes: ViewSizes | undefined;
+    gathered: [ObjectBatch, InstanceRuns, boolean?][]; wet: Map<ObjectBatch, ObjectInstance[]>; sizes: ViewSizes;
     fixed: { batches: number; instances: number };
     casting: { fit: Float32Array; list: [ObjectBatch, InstanceRuns][] } | null;
   } | null = null;
+
+  /** How large the last frame showed each model (the same object while a frame takes the last one's lists): what the
+   *  textures' size follows (viewtextures.ts). */
+  seenSizes: ViewSizes | null = null;
 
   /** A far view's particles: whether this frame steps each object's every other frame (drawParticles), the time each
    *  object's classic and PopcornFX particles are owed, and a PopcornFX effect's last quads with the eye they face. */

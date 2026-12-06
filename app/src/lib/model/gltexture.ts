@@ -64,6 +64,7 @@ function compressed(gl: WebGL2RenderingContext, image: DecodedImage, options: Te
   // A chain that stops early would otherwise leave the texture incomplete: black.
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, Math.min(levels.length - 1, options.maxLevel ?? Infinity));
   parameters(gl, options);
+  sizes.set(texture, levels.reduce((n, l) => n + l.data.length, 0));
   if (answer) return texture;
   const taken = gl.getError() === gl.NO_ERROR;
   // Lost during the upload: its error is the loss's, not the format's, and isn't kept.
@@ -81,7 +82,17 @@ function decoded(gl: WebGL2RenderingContext, image: DecodedImage, options: Textu
   gl.generateMipmap(gl.TEXTURE_2D);
   if (options.maxLevel !== undefined) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, options.maxLevel);
   parameters(gl, options);
+  // Four bytes a texel, and a third more for the smaller levels.
+  sizes.set(texture, Math.ceil((img.width * img.height * 16) / 3));
   return texture;
+}
+
+const sizes = new WeakMap<WebGLTexture, number>();
+
+/** The graphics memory a texture made by createTexture takes, in bytes, its smaller levels included (what was sent: a
+ *  driver may round up). 0 for another's. */
+export function textureBytes(texture: WebGLTexture | null | undefined): number {
+  return (texture && sizes.get(texture)) ?? 0;
 }
 
 /** Largest image checked for transparency: the ones that matter (a flat white plane) are small, and a

@@ -2,13 +2,14 @@
 // terrain renderer: model paths and replaceable textures come from the game's
 // skin tables, models and textures are loaded once and shared.
 
-import { decodeImageAsync, parseModelAsync } from "../../lib/work/decodepool";
+import { decodeImageAsync, imageLane, modelLane, parseModelAsync } from "../../lib/work/decodepool";
 import { readModel } from "../../lib/model/mdl";
 import { type PopcornEmitter } from "../../lib/model/mdx";
 import { drawable, effectTextures, parseEffect, type PopcornEffect } from "../../lib/model/popcorn/effect";
 import { effectFile, guideAllows } from "../../lib/model/popcorn/instance";
 import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { createTexture, drawnTextures } from "../../lib/model/gltexture";
+import { StreamedTexture } from "../../lib/model/texturestream";
 import { placeholderImage, placeholderModel } from "../../lib/model/placeholder";
 import { worldSphere } from "../../lib/model/frustum";
 import { skinTextures } from "../../lib/model/replaceable";
@@ -17,7 +18,7 @@ import { drawnTeam, plainModelPath, typeModelPaths, placement, scaleRange, model
 export * from "./objectskins";
 import { instancePhase, modelSlot } from "./animvariety";
 import type { EffectSource, ObjectBatch, ObjectInstance } from "./renderer";
-
+import { ViewTextures } from "./viewtextures";
 
 /** A read that failed because the file isn't there (the game's words, see workbench/game.ts): for good. Any other
  *  failure (the storage busy, a file of the map that couldn't be read just now) may pass. */
@@ -64,7 +65,9 @@ export function modelFailure(path: string, why: unknown): string {
 }
 
 export class ObjectLoader {
-  private textures = new Map<string, Promise<WebGLTexture | null>>();
+  private textures = new Map<string, StreamedTexture>();
+  /** Keeps the textures at the size the view shows them (viewtextures.ts). */
+  readonly view: ViewTextures;
   /** Textures that couldn't be read or decoded, with the reason. */
   readonly missing = new Map<string, string>();
   /** Counts the changes of `missing`: a list made from it is made again only when this moved on. */
@@ -103,7 +106,7 @@ export class ObjectLoader {
   }
 
   /** Models, textures and effects that reset() forgot and whose GL objects aren't deleted yet. */
-  private retired = { models: [] as Promise<ModelGpu>[], textures: [] as Promise<WebGLTexture | null>[], effects: [] as Promise<EffectSource | null>[] };
+  private retired = { models: [] as Promise<ModelGpu>[], textures: [] as StreamedTexture[], effects: [] as Promise<EffectSource | null>[] };
   /** What is drawn or held outside the loader now (set by the view): release() deletes a retired model only if it isn't
    *  among `gpus`, and a retired texture only if no model of `gpus` and none of `effects` has it. Without it nothing
    *  is ever deleted. */
@@ -112,7 +115,6 @@ export class ObjectLoader {
   private leases = 0;
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
   private releasing: Promise<void> | null = null;
-  private freed = new WeakSet<object>();
 
   private lease<T>(call: Promise<T>): Promise<T> {
     this.leases++;
@@ -139,8 +141,9 @@ export class ObjectLoader {
   private async releaseNow() {
     const live = this.live;
     if (!live || !this.hasRetired()) return;
-    const [models, textures, effects] = await Promise.all([
-      Promise.allSettled(this.retired.models), Promise.allSettled(this.retired.textures), Promise.allSettled(this.retired.effects)]);
+    const textures = [...this.retired.textures];
+    const [models, effects] = await Promise.all([
+      Promise.allSettled(this.retired.models), Promise.allSettled(this.retired.effects), Promise.allSettled(textures.map((t) => t.loaded))]);
     // A load that ended this turn: its caller places it first.
     await new Promise((done) => setTimeout(done));
     if (this.leases > 0) return;
@@ -152,17 +155,14 @@ export class ObjectLoader {
       for (const t of e.textures) if (t) used.add(t);
       if (e.popcorn) for (const t of e.popcorn.textures.values()) if (t) used.add(t);
     }
-    const keep = { models: [] as Promise<ModelGpu>[], textures: [] as Promise<WebGLTexture | null>[] };
+    const keep = { models: [] as Promise<ModelGpu>[], textures: [] as StreamedTexture[] };
     models.forEach((r, i) => {
       if (r.status !== "fulfilled") return;
       if (shown.has(r.value)) keep.models.push(this.retired.models[i]); else r.value.dispose();
     });
-    textures.forEach((r, i) => {
-      if (r.status !== "fulfilled" || !r.value || this.freed.has(r.value)) return;
-      if (used.has(r.value)) { keep.textures.push(this.retired.textures[i]); return; }
-      this.freed.add(r.value);
-      this.gl.deleteTexture(r.value);
-    });
+    // (The handle of now: every model that has the texture got it when it last changed size.) One still drawn goes on
+    // following the view's size; one of which another size is being loaded ends that without an upload.
+    for (const t of textures) if (t.handle && used.has(t.handle)) keep.textures.push(t); else this.view.stream.free(t);
     // An effect's textures are loader textures too: they go with the texture list, kept while a shown effect has them.
     // Whatever came in during the wait stays for the next round.
     const now = this.retired;
@@ -174,12 +174,13 @@ export class ObjectLoader {
   }
 
   /** Resolves when everything asked for so far has loaded. Models draw before their textures
-   *  are there (white), and a model can ask for more while loading. */
+   *  are there (white), and a model can ask for more while loading. The textures are then as sharp as the last frames
+   *  needed them: whoever shows something else asks `view` for that (sharp, holdFor). */
   async settled() {
     let seen = -1;
     while (seen !== this.textures.size + this.models.size) {
       seen = this.textures.size + this.models.size;
-      await Promise.allSettled([...this.textures.values(), ...this.models.values()]);
+      await Promise.allSettled([...[...this.textures.values()].map((t) => t.loaded), ...this.models.values()]);
     }
     // Whoever waits for a texture takes it in a callback of its own.
     await new Promise((done) => setTimeout(done));
@@ -191,22 +192,40 @@ export class ObjectLoader {
   }
 
   constructor(private gl: WebGL2RenderingContext,
-    private readFile: (path: string) => Promise<Uint8Array>, private onTexture: () => void) {}
+    private readFile: (path: string) => Promise<Uint8Array>, private onTexture: () => void) {
+    this.view = new ViewTextures(gl, onTexture);
+  }
 
-  private texture(path: string, flags: number): Promise<WebGLTexture | null> {
+  /** The view is closed (or its context gone): textures not read yet aren't, and nothing is uploaded any more. */
+  dispose() {
+    this.view.dispose();
+    clearTimeout(this.releaseTimer);
+    this.releaseTimer = undefined;
+    this.live = null;
+  }
+
+  /** Reads a texture's file (`bytes`, else again) at the size the view needs now, or `need`. */
+  private async readTexture(path: string, need: number, bytes?: Uint8Array) {
+    return decodeImageAsync(bytes ?? await this.readFile(path), path, undefined, need);
+  }
+
+  private texture(path: string, flags: number): StreamedTexture {
     const key = `${path.toLowerCase()}|${flags}`;
     let t = this.textures.get(key);
     if (!t) {
       // Reforged models name .tif/.blp sources the game ships as .dds, and some (even the game's own DE
       // Goldmine) name an absolute path on the artist's machine: one rule for all views (texpath.ts).
       const variants = neverStoredLast(textureCandidates(path));
-      let load!: Promise<WebGLTexture | null>;
-      load = t = this.track((async () => {
+      const own = t = this.view.stream.add(new StreamedTexture([(flags & 1) !== 0, (flags & 2) !== 0]));
+      // Few at a time, from the read to the upload: all at once, every file waited in memory for its turn.
+      own.loaded = this.track(imageLane.run(async () => {
+        if (this.view.stream.ended) return null;
         let error = "", again = false;
         for (const v of variants) {
           try {
             const bytes = await this.readFile(v).catch((e: unknown) => { again ||= !isMissing(e); throw e; });
-            const tex = createTexture(this.gl, await decodeImageAsync(bytes, v), { repeat: [(flags & 1) !== 0, (flags & 2) !== 0] });
+            const tex = this.view.stream.place(own, await this.readTexture(v, own.need, bytes));
+            own.read = (need) => this.readTexture(v, need);
             if (this.missing.delete(path)) this.missingVersion++;
             this.onTexture();
             return tex;
@@ -215,10 +234,10 @@ export class ObjectLoader {
         this.missing.set(path, error);
         this.missingVersion++;
         // A read that failed for another reason than the file not being there is tried again by the next load.
-        if (again && this.textures.get(key) === load) this.textures.delete(key);
+        if (again && this.textures.get(key) === own) { this.textures.delete(key); this.view.stream.free(own); }
         this.onTexture();
         return null;
-      })());
+      }));
       this.textures.set(key, t);
     }
     return t;
@@ -249,12 +268,15 @@ export class ObjectLoader {
 
   /** A picture of a PopcornFX effect by its full game path (null: not there). One of the loader's textures: it goes
    *  with them on reset(). It never counts as a missing texture of the map. */
-  private popcornTexture(path: string): Promise<WebGLTexture | null> {
+  private popcornTexture(path: string): StreamedTexture {
     const key = `popcorn|${path.toLowerCase()}`;
     let t = this.textures.get(key);
     if (!t) {
-      t = this.track(this.readFile(path).then(async (bytes) => {
-        const tex = createTexture(this.gl, await decodeImageAsync(bytes, path), { repeat: [false, false] });
+      const own = t = this.view.stream.add(new StreamedTexture([false, false]));
+      own.loaded = this.track(imageLane.run(async () => {
+        if (this.view.stream.ended) return null;
+        const tex = this.view.stream.place(own, await this.readTexture(path, own.need));
+        own.read = (need) => this.readTexture(path, need);
         this.onTexture();
         return tex;
       }).catch(() => null));
@@ -262,6 +284,9 @@ export class ObjectLoader {
     }
     return t;
   }
+
+  /** The textures of an effect that aren't its model's own: they are needed as large as the models running it are seen. */
+  private effectTextures = new WeakMap<EffectSource, StreamedTexture[]>();
 
   /** Particle effects of a model: its own emitters (PRE2), or for a Reforged model whose effects
    *  are PopcornFX (CORN, not drawn here) the emitters of the game's classic model of the same
@@ -288,22 +313,32 @@ export class ObjectLoader {
           if (effects.some((x) => x && drawable(x))) {
             // The emitters of its own read the model's texture list itself: its textures may still be loading.
             const pictures = new Map<string, WebGLTexture | null>();
-            for (const name of new Set(effects.flatMap((x) => (x ? effectTextures(x) : [])))) {
-              void this.popcornTexture(name).then((tex) => { pictures.set(name, tex); });
-            }
-            return { ...own(), popcorn: { effects, textures: pictures } };
+            const streamed = [...new Set(effects.flatMap((x) => (x ? effectTextures(x) : [])))].map((name) => {
+              const t = this.popcornTexture(name);
+              t.hold((tex) => { pictures.set(name, tex); });
+              void t.loaded.then((tex) => { if (!tex) pictures.set(name, null); });
+              return t;
+            });
+            const source: EffectSource = { ...own(), popcorn: { effects, textures: pictures } };
+            this.effectTextures.set(source, streamed);
+            return source;
           }
           if (drawsParticles(m)) return own();
         }
         let sd;
-        try { sd = await parseModelAsync(await this.readFile(`War3.w3mod:${req.path.replace(/\\/g, "/")}`), undefined, "mdx"); } catch { return null; }
+        try { sd = await modelLane.run(async () => parseModelAsync(await this.readFile(`War3.w3mod:${req.path.replace(/\\/g, "/")}`), undefined, "mdx")); } catch { return null; }
         if (!sd.particleEmitters2.length && !sd.ribbons.length) return null;
         const clock = standClock(sd, req.props);
         const textures: (WebGLTexture | null)[] = sd.textures.map(() => null);
-        sd.textures.forEach((t, i) => {
-          if (t.replaceableId === 0 && t.path) void this.texture(t.path, t.flags).then((tex) => { textures[i] = tex; });
+        const streamed = sd.textures.flatMap((t, i) => {
+          if (t.replaceableId !== 0 || !t.path) return [];
+          const own = this.texture(t.path, t.flags);
+          own.hold((tex) => { textures[i] = tex; });
+          return [own];
         });
-        return { model: sd, textures, nodeWorld: poseNodes(sd, clock), clock, classic: true };
+        const source: EffectSource = { model: sd, textures, nodeWorld: poseNodes(sd, clock), clock, classic: true };
+        this.effectTextures.set(source, streamed);
+        return source;
       })());
       this.effectSources.set(key, e);
     }
@@ -319,7 +354,8 @@ export class ObjectLoader {
       // for another reason than the file not being there: that one is read again by the next load.
       let again = false;
       const read = (p: string) => this.readFile(p).catch((e: unknown) => { again ||= !isMissing(e); throw e; });
-      const load = m = this.track((async () => {
+      // Few at a time, as the textures are, in a lane of their own: the objects are drawn once their models are there.
+      const load = m = this.track(modelLane.run(async () => {
         // The .mdx names first, then a model the map only has as MDL text (imported next to its object data).
         const model = await readModel([req.path, req.plain, req.reforged], read, (b) => parseModelAsync(b));
         const gpu = new ModelGpu(this.gl, model);
@@ -338,10 +374,13 @@ export class ObjectLoader {
           let users = this.textureUsers.get(tex.toLowerCase());
           if (!users) this.textureUsers.set(tex.toLowerCase(), (users = new Set()));
           users.add(req.path.toLowerCase());
-          this.texture(tex, model.textures[i].flags).then((t) => { gpu.textures[i] = t; if (!t) gpu.unavailable.add(i); });
+          const own = this.texture(tex, model.textures[i].flags);
+          own.hold((t) => { gpu.textures[i] = t; });
+          void own.loaded.then((t) => { if (!t) gpu.unavailable.add(i); });
+          this.view.link(gpu, i, own);
         });
         return gpu;
-      })());
+      }));
       this.models.set(key, m);
       load.catch(() => { if (again && this.models.get(key) === load) this.models.delete(key); });
     }
@@ -372,7 +411,9 @@ export class ObjectLoader {
           inst.bounds = local;
           inst.sphere = worldSphere(inst.world, local);
         }
-        loaded[index] = [{ group, gpu, instances: req.instances, effects: await this.effects(req, gpu) ?? undefined, ...(req.paint ? { paint: req.paint } : {}) }];
+        const effects = await this.effects(req, gpu) ?? undefined, pictures = effects && this.effectTextures.get(effects);
+        if (pictures) this.view.linkEffects(gpu, pictures);
+        loaded[index] = [{ group, gpu, instances: req.instances, effects, ...(req.paint ? { paint: req.paint } : {}) }];
       } catch (e) {
         failed.push({ index, error: modelFailure(req.path, (e as Error).message ?? e) });
       }

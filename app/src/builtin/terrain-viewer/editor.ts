@@ -51,6 +51,7 @@ import { unitHalf } from "../../lib/terrain/resize";
 import { GroundArt } from "./groundart";
 import { TerrainModels } from "./terrainmodels";
 import { ViewObjects } from "./viewobjects";
+import { TEXTURE_LIMIT_SETTING, textureLimit } from "./viewtextures";
 import { ViewLight } from "./viewlight";
 import { ViewWeather } from "./viewweather";
 import { FrameMeter, fpsText } from "./fps";
@@ -335,6 +336,8 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     texInfo.title = list.map(([p, e]) => `${p}: ${e}`).join("\n");
   });
   let loader = makeLoader();
+  const applyTextureLimit = () => { loader.view.stream.limit = textureLimit(w3.settings.get(TEXTURE_LIMIT_SETTING)); };
+  applyTextureLimit();
   /** A project's terrain has placed objects from the project's object data; a game map's view has none. */
   const projectObjects = !doc.path.startsWith("game:") && !!w3.workspace.project();
   // The placed objects as they load and are drawn (viewobjects.ts); the files, the selection and the panels are
@@ -724,7 +727,9 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   const onContextRestored = () => {
     // The models came from a loader on the lost context: a new loader loads them again (the renderer emptied
     // the batches, the sky and the previews), each through the load that made it first.
+    loader.dispose();
     loader = makeLoader();
+    applyTextureLimit();
     loader.live = loaderLive;
     missingListed = -1;
     terrainModels.foliageStale();
@@ -1173,6 +1178,8 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
       lastSize = size;
       lastFrame = now;
     }
+    // Textures as large as the last frame showed them.
+    if (!glLoss.dead) loader.view.look(renderer.seenSizes, now);
     raf = requestAnimationFrame(tick);
   };
   raf = requestAnimationFrame(tick);
@@ -1215,6 +1222,11 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     const drawing = () => !disposed && !glLoss.dead &&!document.hidden && canvas.clientWidth > 0;
     // Five seconds of frames at most: a redraw asked for every frame (edge scrolling) never ends by itself.
     for (let i = 0; i < 300 && dirty && drawing(); i++) await frame();
+    // What that frame shows, sharp, and drawn so.
+    if (drawing()) {
+      await loader.view.sharp(renderer.seenSizes);
+      for (let i = 0; i < 300 && (dirty || loadDirty) && drawing(); i++) await frame();
+    }
     // The drawn frame on screen: one frame later it has been shown.
     if (drawing()) await frame();
   };
@@ -1298,6 +1310,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   }
 
   const stopArtMode = w3.settings.onDidChange((key) => {
+    if (key === TEXTURE_LIMIT_SETTING) applyTextureLimit();
     if (key === "terrain.foliage.density") void replanFoliage();
     if (key === "game.graphicsMode") showLightRanges();
     if (key === "game.graphicsMode" && artMode() !== openedMode) void reopenForArt(doc.path);
@@ -1379,6 +1392,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
       disposeInput();
       stopKeyTitles.dispose();
       glLoss.dispose();
+      loader.dispose();
       renderer.dispose();
     },
   };
