@@ -10,6 +10,7 @@ import {
 } from "../../extensions/services";
 import { loadKind } from "../../lib/objects/metadata";
 import { DueTimer, PendingWork, whileRunning } from "../../lib/settle";
+import { RowCache, placeRows } from "../../lib/rowcache";
 import { triggerRefs } from "../../lib/triggers/refs";
 import { parseTriggerData } from "../../lib/triggers/triggerdata";
 import type { TriggerFile } from "../../lib/triggers/wtg";
@@ -19,7 +20,7 @@ import { readScriptFile } from "../../lib/script/guard";
 import type { MenuItem } from "../../extensions/api";
 import { h } from "../../workbench/dom";
 import {
-  ProjectGuard, buildTree, editCommand, editLabel, groupActions, guiWords, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf,
+  ProjectGuard, buildTree, matchSet, editCommand, editLabel, groupActions, guiWords, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf,
   type KindData, type MapContents, type Node as TreeNode, type Target,
 } from "./data";
 import { mentionedPathsInTurns } from "../../lib/formats/pathrefs";
@@ -33,6 +34,8 @@ const VIEW = "w3.objectManager.tree";
 const TERRAIN_EDITOR = "w3.terrainViewer", TRIGGER_EDITOR = "w3.triggerEditor", SOUND_EDITOR = "w3.soundEditor", OBJECT_EDITOR = "w3.objectEditor", IMPORT_EDITOR = "w3.importManager", INFO_EDITOR = "w3.mapInfo";
 /** How long the rows wait after a change before they're built again (changes meanwhile wait with them). */
 const REBUILD_DELAY = 1000;
+/** The filter box redraws this long after the last key. */
+const FILTER_DELAY = 150;
 
 /** The open editors the rows take their entries from (unsaved changes included); null: the saved files. */
 interface LiveSources { terrain: TerrainService | null; triggers: TriggersService | null; sounds: SoundsService | null; objects: ObjectsService | null; imports: ImportsService | null; info: MapInfoService | null }
@@ -299,53 +302,70 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       render(el) {
         if (!w3.workspace.project()) { el.append(h("div.view-empty", {}, "Open or import a project to see its objects.")); return; }
         if (!tree && !error) { el.append(h("div.view-empty", {}, "Reading the map…"), h("button", { onclick: () => void load(true) }, "Refresh")); void load(); return; }
+        let drawTimer: DueTimer | undefined;
         const search = h("input.om-search", { type: "search", placeholder: "Filter", value: query,
-          oninput: () => { query = search.value; draw(); } });
+          oninput: () => { query = search.value; drawTimer?.schedule(); } });
         const rows = h("div.tree.om-tree");
         const rowsRoot = rootNow();
         const info = h("div.om-info");
         const q = () => query.trim().toLowerCase();
-        const matches = (n: TreeNode): boolean => (!unusedOnly || n.unused === true) && `${n.label} ${n.detail ?? ""}`.toLowerCase().includes(q()) || (n.children ?? []).some(matches);
         const filtering = () => !!q() || unusedOnly;
+        // One match set per query (and per tree), kept across clicks.
+        let kept: { tree: TreeNode[] | null; q: string; unusedOnly: boolean; set: Set<TreeNode> } | undefined;
+        const matching = (): Set<TreeNode> => {
+          if (!kept || kept.tree !== tree || kept.q !== q() || kept.unusedOnly !== unusedOnly) kept = { tree, q: q(), unusedOnly, set: matchSet(tree ?? [], query, unusedOnly) };
+          return kept.set;
+        };
+        // Built rows, kept by entry: a click or a filter key builds only the rows whose look changed.
+        const cache = new RowCache<HTMLElement, TreeNode>();
+        let rowOf = new Map<string, HTMLElement>();
+        const setActive = () => { for (const [k, r] of rowOf) r.classList.toggle("active", k === selected); };
         const draw = () => {
           const out: HTMLElement[] = [];
+          const keys = new Map<string, HTMLElement>();
+          const matched = filtering() ? matching() : null;
           const walk = (nodes: TreeNode[], depth: number, path: string) => {
             for (const n of nodes) {
-              if (filtering() && !matches(n)) continue;
+              if (matched && !matched.has(n)) continue;
               const key = `${path}/${n.label}`;
               const kids = n.children ?? [];
               // While filtering, groups open by themselves.
               const isOpen = open.has(key) || (filtering() && kids.length > 0 && depth < 2);
               const used = n.ref ? refs.get(n.ref)?.size ?? 0 : 0;
-              out.push(h(`div.tree-row.om-row${selected === key ? ".active" : ""}`, {
+              const isFiltering = filtering();
+              const why = n.unused ? unusedWhy(n, users.has(n.ref ?? "")) : "";
+              const row = cache.get(n, JSON.stringify([key, depth, isOpen, isFiltering, used, !!n.unused, why]), () => h("div.tree-row.om-row", {
                 style: { paddingLeft: `${6 + depth * 14}px` }, title: n.detail ?? "",
                 onclick: () => {
                   selected = key;
                   // While filtering the groups are open by themselves: a click there would flip a state nobody sees.
-                  if (kids.length && !filtering()) { if (open.has(key)) open.delete(key); else open.add(key); }
+                  if (kids.length && !isFiltering) { if (open.has(key)) open.delete(key); else open.add(key); draw(); } else setActive();
                   showInfo(n);
-                  draw();
                 },
                 ondblclick: () => { if (n.target && guard.owns(rowsRoot, rootNow())) void go(n.target).catch((e) => w3.window.showError(String(e))); },
                 oncontextmenu: (e: MouseEvent) => {
                   e.preventDefault();
                   selected = key;
                   showInfo(n);
-                  draw();
-                  const items = menuFor(n, rowsRoot, isOpen, filtering(), () => { if (open.has(key)) open.delete(key); else open.add(key); draw(); });
+                  setActive();
+                  const items = menuFor(n, rowsRoot, isOpen, isFiltering, () => { if (open.has(key)) open.delete(key); else open.add(key); draw(); });
                   if (items.length) w3.window.showContextMenu({ x: e.clientX, y: e.clientY }, items);
                 },
               },
               h("span.tree-icon", {}, kids.length ? (isOpen ? "▾" : "▸") : ""),
               h("span.tree-label", {}, n.label),
               n.detail ? h("span.om-detail", {}, n.detail) : null,
-              n.unused ? h("span.om-unused", { title: unusedWhy(n, users.has(n.ref ?? "")) }, "unused") : null,
+              n.unused ? h("span.om-unused", { title: why }, "unused") : null,
               used ? h("span.om-used", { title: "Triggers using it" }, `ϟ${used}`) : null));
+              out.push(row);
+              keys.set(key, row);
               if (kids.length && isOpen) walk(kids, depth + 1, key);
             }
           };
           walk(tree ?? [], 0, "");
-          rows.replaceChildren(...out);
+          rowOf = keys;
+          placeRows(rows, out);
+          setActive();
           if (scrollToSelected) {
             scrollToSelected = false;
             const row = rows.querySelector<HTMLElement>(".om-row.active");
@@ -374,6 +394,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             h("table.om-summary", {}, h("tbody", {}, ...summary.map(([label, value]) => h("tr", {}, h("td", {}, label), h("td.om-summary-value", {}, value))))));
         };
         draw();
+        drawTimer = new DueTimer(draw, FILTER_DELAY);
         const unusedBox = h("input", { type: "checkbox", checked: unusedOnly, onchange: () => { unusedOnly = unusedBox.checked; draw(); } });
         el.append(h("div.om-view", {}, h("div.om-toolbar", {}, search,
           h("button.icon-button.om-summary-button", { title: "Map Summary: what the map holds, counted per kind", onclick: showSummary }, "Σ"),

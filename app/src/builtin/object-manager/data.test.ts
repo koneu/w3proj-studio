@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ProjectGuard, buildTree, editCommand, editLabel, groupActions, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf, guiWords, type MapContents, type Node } from "./data";
+import { ProjectGuard, buildTree, matchSet, editCommand, editLabel, groupActions, idsInText, mapSummary, markUnused, nodeActions, objectKinds, objectRefs, placedPath, scriptUses, triggersUsing, unusedWhy, usedIds, usedKey, wordsOf, guiWords, type MapContents, type Node } from "./data";
 
 const ids = new Set(["Xs01", "Y01q", "h000"]);
 
@@ -327,4 +327,17 @@ test("Unused only: each kind's mark says what was looked at", () => {
   assert.match(why("rct:"), /weather effect or ambient sound/);
   assert.match(why("cam:"), /gg_cam_/);
   assert.match(why("imp:"), /path/);
+});
+
+test("matchSet: a group stays for a matching child, one walk, unused filter and case", () => {
+  const leaf = (label: string, unused?: boolean): Node => ({ label, unused });
+  const a = leaf("Footman"), b = leaf("Archer", true), c = leaf("Peasant");
+  const g1: Node = { label: "Units", children: [a, b] }, g2: Node = { label: "Other", children: [c] };
+  const tree = [g1, g2];
+  assert.deepEqual([...matchSet(tree, " FOOT ", false)], [a, g1]);
+  assert.deepEqual([...matchSet(tree, "", true)], [b, g1]);
+  assert.equal(matchSet(tree, "nothing", false).size, 0);
+  assert.equal(matchSet(tree, "", false).size, 5);
+  // the detail counts
+  assert.ok(matchSet([{ label: "x", detail: "Needle" }], "needle", false).size === 1);
 });

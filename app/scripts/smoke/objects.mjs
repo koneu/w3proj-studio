@@ -2088,7 +2088,8 @@ async function objectManagerLive(page, found) {
     await page.evaluate(`(async () => {
       await w3.views.show("objectManager");
       const s = document.querySelector(".om-search");
-      if (s && s.value !== ${lit(filter)}) { s.value = ${lit(filter)}; s.dispatchEvent(new Event("input")); }
+      // The filter redraws 150 ms after the last key.
+      if (s && s.value !== ${lit(filter)}) { s.value = ${lit(filter)}; s.dispatchEvent(new Event("input")); await new Promise((r) => setTimeout(r, 300)); }
     })()`);
     const label = typeof want === "string" ? want : null, detail = typeof want === "string" ? null : want.detail;
     return page.evaluate(`[...document.querySelectorAll(".om-row")].some((r) => ${label !== null
