@@ -91,6 +91,7 @@ pub fn run() {
     let handler: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Arc::new(tauri::generate_handler![
             scoped::project_open,
             commands::config::audio_muted,
+            commands::memory::process_memory,
             commands::project::path_normalize,
             commands::fs::fs_stat,
             scoped::fs_stat_hashed,

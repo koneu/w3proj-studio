@@ -34,6 +34,8 @@ import { editorUnitsVersion, UPGRADED_UNITS_VERSIONS } from "../../lib/terrain/u
 import { editorDooVersion, UPGRADED_DOO_VERSIONS, type DoodadLights } from "../../lib/terrain/dooversion";
 import { MINES, surroundingsFrom } from "../../lib/terrain/meleesave";
 import { readMapDoc } from "../../lib/formats/mapdoc";
+import { trackGpuMemory } from "../../lib/model/gpumemory";
+import { RamPoll, memoryText } from "./memoryline";
 import { SELECT_TOGGLE_COMMAND, TAB_COMMANDS } from "./tabkeys";
 import { centreOf } from "../../lib/terrain/fragment";
 import { terrainViewDependsOn } from "./filewatch";
@@ -116,6 +118,8 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     return tx < 0 || ty < 0 || tx >= terrain.width - 1 || ty >= terrain.height - 1 || partial.hiddenTiles[ty * (terrain.width - 1) + tx] === 1;
   };
   const canvas = h("canvas.model-canvas");
+  // What the view allocates on the graphics card, counted on its own context (shown by Show FPS).
+  const gpuMemory = trackGpuMemory(canvas);
   /** The keys go back to the map (after a toolbar control was used). Once now and once after the event: WebKitGTK
    *  (Linux) focuses a checkbox or button after its click handlers ran, which would take the keys back. */
   const keysToMap = () => {
@@ -193,10 +197,16 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   // Frames per second over the view (setting terrain.showFps): counted in tick, shown twice a second.
   const frameMeter = new FrameMeter();
   const fpsBadge = h("div.terrain-fps-badge", { hidden: true, title: "Frames drawn per second and the time per frame, over the last second (Toggle Show FPS)" });
+  // Memory below the frames: the app's RAM (backend, every 2 s while this view is seen) and this view's graphics memory.
+  const ramPoll = new RamPoll(() => w3.backend.invoke<number>("process_memory"));
   const updateFps = () => {
     const on = w3.settings.get<boolean>("terrain.showFps", false) === true;
     fpsBadge.hidden = !on;
-    if (on) fpsBadge.textContent = fpsText(frameMeter.sample(performance.now()));
+    if (!on) return;
+    const now = performance.now();
+    ramPoll.poll(now, !document.hidden && canvas.clientWidth > 0);
+    const memory = memoryText(ramPoll.bytes, gpuMemory.bytes > 0 ? gpuMemory.bytes : null);
+    fpsBadge.textContent = fpsText(frameMeter.sample(now)) + (memory ? `\n${memory}` : "");
   };
   updateFps();
   const fpsTimer = setInterval(updateFps, 500);
@@ -1376,6 +1386,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
       for (const g of groupInsts.values()) g.dispose?.();
       cancelAnimationFrame(raf);
       clearInterval(fpsTimer);
+      ramPoll.stop();
       if (openedBy.get(doc.path) === record) openedBy.delete(doc.path);
       disposed = true;
       randomCycle.dispose();
