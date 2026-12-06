@@ -218,6 +218,12 @@ test("job guard: the owner's push to dev is allowed and records ci.yml's hash; o
     const other = g.decide(runEnv({ actor: "someone", workflow: ".github/workflows/mine.yml" }), trustedCi);
     assert.equal(other.status, 1);
     assert.match(other.stderr, /refused: \.github\/workflows\/mine\.yml is not \.github\/workflows\/ci\.yml/);
+    // Not even the owner's push runs another workflow (one added in a pull request and merged unnoticed), and it
+    // leaves the trusted hash alone.
+    const ownerOther = g.decide(runEnv({ workflow: ".github/workflows/mine.yml" }), "name: mine\n");
+    assert.equal(ownerOther.status, 1);
+    assert.match(ownerOther.stderr, /refused: \.github\/workflows\/mine\.yml is not \.github\/workflows\/ci\.yml \(no other workflow runs on this runner\)/);
+    assert.equal(g.trusted(), sha256(trustedCi));
 
     // A fork's pull request: the trusted ci.yml, but the run belongs to another repository.
     const fork = g.decide(runEnv({ actor: "someone", event: "pull_request", ref: "refs/pull/7/merge", repository: "someone/w3proj-studio" }), trustedCi);
@@ -244,7 +250,7 @@ test("job guard: the owner's push to dev is allowed and records ci.yml's hash; o
 
     // Every decision is logged, one line each, with the verdict.
     const log = g.log();
-    assert.equal(log.length, 13);
+    assert.equal(log.length, 14);
     assert.match(log[0], /^time=\S+ repo=koneu\/w3proj-studio event=push ref=refs\/heads\/dev actor=someone triggering_actor=someone workflow=\.github\/workflows\/ci\.yml sha=[0-9a-f]{40} sha256=[0-9a-f]{64} verdict=refused reason=\S+$/);
     assert.match(log[1], /verdict=allowed/);
     assert.match(log[1], new RegExp(`sha256=${sha256(trustedCi)}`));
