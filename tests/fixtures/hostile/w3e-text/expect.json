@@ -32,7 +32,8 @@
   },
   "column": {
    "about": "the text of the w3e case column",
-   "ok": false
+   "ok": true,
+   "out": "573345210b0000004c01000000030000004c6472744c6772734c726f6b01000000434c646900000000030000000000a0c30000003f"
   },
   "row": {
    "about": "the text of the w3e case row",

@@ -340,7 +340,10 @@ pub(crate) fn write_grids(s: &mut String, corners: &[Corner], width: usize, vers
             continue;
         }
         s.push('\n');
-        if let Some(&first) = values.first().filter(|&&v| values.iter().all(|&x| x == v)) {
+        // No corners (a width or height of 0): `all 0`, as rows the height asks for would be blank lines, which a reader
+        // skips.
+        if values.iter().all(|&x| Some(&x) == values.first()) {
+            let first = values.first().copied().unwrap_or(0);
             let v = if f.numbers { first.to_string() } else { (DIGITS[first as usize] as char).to_string() };
             s.push_str(&format!("[{}] all {v}\n", f.name));
             continue;
@@ -732,5 +735,19 @@ mod tests {
             "war3map.w3e.txt has merge conflict markers: resolve the conflict first",
         );
         refused(t.replace("[layer] all 2\n", "<<<<<<< ours\n[layer] all 2\n=======\n[layer] all 1\n>>>>>>> theirs\n"), "merge conflict markers");
+    }
+
+    /// A width of 0 with rows (or rows of 0) has no corners: its grids are written `all`, which reads back, not as
+    /// sections without the rows the height asks for.
+    #[test]
+    fn a_terrain_without_corners_round_trips() {
+        for (width, height) in [(0, 3), (4, 0), (0, 0)] {
+            let mut t = parse(&sample(12, &[])).unwrap();
+            (t.width, t.height, t.corners) = (width, height, Vec::new());
+            let b = write(&t);
+            let text = to_text(&b).unwrap();
+            assert!(String::from_utf8_lossy(&text).contains("\n[height] all 0\n"), "{}", String::from_utf8_lossy(&text));
+            assert_eq!(from_text(&text).unwrap(), b, "{width} x {height}");
+        }
     }
 }

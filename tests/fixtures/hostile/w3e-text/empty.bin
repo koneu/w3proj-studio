@@ -6,20 +6,20 @@ cliffs CLdi
 corners 0 0
 offset -320 bits:3f000000
 
-[height]
+[height] all 0
 
-[water]
+[water] all 0
 
-[water-bits]
+[water-bits] all 0
 
-[texture]
+[texture] all 0
 
-[variation]
+[variation] all 0
 
-[cliff-variation]
+[cliff-variation] all 0
 
-[cliff-texture]
+[cliff-texture] all 0
 
-[layer]
+[layer] all 0
 
-[flags]
+[flags] all 0

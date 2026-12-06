@@ -48,3 +48,14 @@ test("the header takes the keys the writer writes, each once, and no conflict ma
   assert.throws(() => w3eFromText(TEXT.replace("tileset L\n", "tileset L\ntileset A\n")), /war3map\.w3e: "tileset" appears twice in the header/);
   assert.throws(() => w3eFromText(TEXT.replace("tileset L\n", "<<<<<<< HEAD\ntileset L\n=======\ntileset A\n>>>>>>> theirs\n")), /war3map\.w3e\.txt has merge conflict markers: resolve the conflict first/);
 });
+
+test("a terrain without corners (a width or height of 0) is written all 0 and reads back (w3e.rs alike)", () => {
+  for (const size of ["0 3", "4 0", "0 0"]) {
+    const head = TEXT.slice(0, TEXT.indexOf("\n\n")).replace("corners 5 3", `corners ${size}`);
+    const grids = ["height", "water", "water-bits", "texture", "variation", "cliff-variation", "cliff-texture", "layer", "flags"].map((n) => `[${n}] all 0`);
+    const bytes = w3eFromText(`${head}\n\n${grids.join("\n")}\n`);
+    const text = w3eToText(bytes);
+    assert.match(text, /\n\[height\] all 0\n/, size);
+    assert.deepEqual(w3eFromText(text), bytes, size);
+  }
+});

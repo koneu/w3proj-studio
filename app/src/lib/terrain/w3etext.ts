@@ -109,13 +109,14 @@ export function w3eToText(buf: Uint8Array): string {
     const values = corners.map(f.get);
     if (f.name === "texture-bits" && (version !== 12 || values.every((v) => v === 0))) continue;
     out.push("");
-    if (values.length && values.every((v) => v === values[0])) {
-      out.push(`[${f.name}] all ${f.numbers ? values[0] : DIGITS[values[0]]}`);
+    // No corners (a width or height of 0): `all 0`, as w3e.rs writes it (rows would be blank lines, which a reader skips).
+    if (values.every((v) => v === values[0])) {
+      const first = values[0] ?? 0;
+      out.push(`[${f.name}] all ${f.numbers ? first : DIGITS[first]}`);
       continue;
     }
     out.push(`[${f.name}]`);
-    // No corners (a width of 0): no rows, as w3e.rs writes it, not a blank line per row.
-    for (let y = height - 1; y >= 0 && width > 0; y--) {
+    for (let y = height - 1; y >= 0; y--) {
       const row = values.slice(y * width, (y + 1) * width);
       if (!f.numbers) { out.push(row.map((v) => DIGITS[v]).join("")); continue; }
       const tokens: string[] = [];
