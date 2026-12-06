@@ -34,7 +34,12 @@ test("the self-hosted job is gated: needs, event, branch, repository, variable, 
   for (const part of ["github.repository == 'koneu/w3proj-studio'", "vars.SELF_HOSTED_GATE == 'on'", "(github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))"]) {
     assert.ok(cond.includes(part), `the if: has ${part}`);
   }
-  assert.ok(!/pull_request/.test(cond), "pull requests are not in the if:");
+  // Pull requests: only those into master, and only through the environments (the runner's job guard keeps a pull
+  // request from changing ci.yml to leave them out).
+  assert.ok(cond.includes("(github.event_name == 'pull_request' && github.base_ref == 'master')"), "pull requests into master");
+  assert.equal(cond.match(/pull_request/g)?.length, 1, "no other pull request event in the if:");
+  assert.ok(!/pull_request_target/.test(cond));
+  assert.match(j, /^ {6}group: self-hosted-gate-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}$/m, "one run per pull request or branch");
   assert.match(j, /persist-credentials: false/);
   assert.ok(!/secrets\./.test(j), "no secret reaches the job");
 });
@@ -219,6 +224,13 @@ test("job guard: the owner's push to dev is allowed and records ci.yml's hash; o
     assert.equal(fork.status, 1);
     assert.match(fork.stderr, /refused: repository someone\/w3proj-studio is not koneu\/w3proj-studio/);
 
+    // Somebody's pull request into master (GitHub names the base repository for it): the trusted ci.yml runs (the
+    // reviewer environment still waits for the owner), a changed one doesn't.
+    const pr = g.decide(runEnv({ actor: "someone", event: "pull_request", ref: "refs/pull/9/merge" }), trustedCi);
+    assert.equal(pr.status, 0, pr.stderr);
+    assert.match(pr.stdout, /allowed: ci\.yml matches the trusted hash/);
+    assert.equal(g.decide(runEnv({ actor: "someone", event: "pull_request", ref: "refs/pull/9/merge" }), trustedCi.replace("{}", "{ x: 1 }")).status, 1, "a pull request that changes ci.yml");
+
     // The owner on a pull_request (or a re-run somebody else started) gets the rule for everybody else.
     const ownerPr = g.decide(runEnv({ event: "pull_request", ref: "refs/pull/8/merge" }), "name: CI\nchanged: true\n");
     assert.equal(ownerPr.status, 1);
@@ -232,7 +244,7 @@ test("job guard: the owner's push to dev is allowed and records ci.yml's hash; o
 
     // Every decision is logged, one line each, with the verdict.
     const log = g.log();
-    assert.equal(log.length, 11);
+    assert.equal(log.length, 13);
     assert.match(log[0], /^time=\S+ repo=koneu\/w3proj-studio event=push ref=refs\/heads\/dev actor=someone triggering_actor=someone workflow=\.github\/workflows\/ci\.yml sha=[0-9a-f]{40} sha256=[0-9a-f]{64} verdict=refused reason=\S+$/);
     assert.match(log[1], /verdict=allowed/);
     assert.match(log[1], new RegExp(`sha256=${sha256(trustedCi)}`));

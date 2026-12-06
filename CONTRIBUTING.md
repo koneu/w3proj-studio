@@ -6,12 +6,12 @@ changes come in as pull requests from a fork.
 ## The short version
 
 1. Fork the repository on GitHub and clone your fork.
-2. Create a branch from `dev` (not `master`): `git switch -c my-change origin/dev`.
+2. Create a branch from `master`: `git switch -c my-change origin/master`.
 3. Set up the tools and make your change (see below).
 4. Run `node tests/gate.mjs` until it passes.
-5. Push the branch to your fork and open a pull request against `dev`.
+5. Push the branch to your fork and open a pull request against `master`.
 
-`master` only moves when `dev` has passed the full tests, so please open pull requests against `dev`.
+A pull request is merged once all checks on it are green, the full tests included (see below).
 
 ## Setting up
 
@@ -47,11 +47,11 @@ file. A bug fix should have a test that fails without the fix.
   repository a maintainer starts it with "Approve and run", so it may wait until someone has looked at the pull
   request. If your change touches `.github/workflows/`, expect that look to take longer.
 - **Review.** A maintainer reads the change and may ask for adjustments.
-- **Full tests after the merge.** The tests that need the game's files and real maps (map round trips, the real
+- **Full tests on your pull request.** The tests that need the game's files and real maps (map round trips, the real
   app's smoke test, generated scripts against the World Editor's) can't run on GitHub's machines. They run on the
-  maintainer's own machine after the pull request is merged into `dev`, never on the pull request itself
-  ([docs/ci-self-hosted.md](docs/ci-self-hosted.md) says why). If they find a problem with your change, you'll hear
-  about it on the pull request.
+  maintainer's own machine, after a maintainer has read your change and approved the run, so expect them to start
+  later than the hosted checks ([docs/ci-self-hosted.md](docs/ci-self-hosted.md) says why). A pull request that
+  changes `.github/workflows/ci.yml` can't run them; such a change needs to come from the maintainer.
 
 ## Rules for the code
 

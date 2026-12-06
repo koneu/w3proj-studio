@@ -1019,7 +1019,7 @@ used under the MIT license; the notice is in `crates/mpq/src/huffman_tables.rs`.
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md): fork, branch from `dev`, run `node tests/gate.mjs`, open a pull request.
+[CONTRIBUTING.md](CONTRIBUTING.md): fork, branch from `master`, run `node tests/gate.mjs`, open a pull request against `master`.
 
 ## License
 

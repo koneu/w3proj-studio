@@ -14,13 +14,13 @@ The self-hosted job is only the corpus tier, so nothing the hosted jobs do is re
 All of these must hold, or the job doesn't run:
 
 - `needs: [windows, linux]`: the hosted jobs have to pass first. This protects nothing; it only saves your machine's time.
-- Event `push` or `workflow_dispatch`, never `pull_request` / `pull_request_target`. Code from a pull request never reaches the machine.
+- Event `push` or `workflow_dispatch`, or `pull_request` into `master` (never `pull_request_target`). A pull request of anybody but the owner waits for the owner's approval, and the job guard keeps it from changing `ci.yml` to skip that (see "Pull requests into master").
 - Who started it decides the environment: the repository owner's own push runs at once, anybody else's push or re-run waits for the owner's approval (see "Approving").
-- Pushes to `dev` only (only people with write access can push there); on `master` by a manual start only. `master` is moved to a commit the job passed on `dev`: a second run for the same commit would only cancel the first, since one runner takes one job at a time.
+- Pushes to `dev` only (only people with write access can push there); on `master` by a manual start only, or as a pull request into it. `master` is moved to a commit the job passed on `dev`: a second run for the same commit would only cancel the first, since one runner takes one job at a time.
 - `github.repository == 'koneu/w3proj-studio'`: forks (which copy the workflow) never queue it.
 - Repository variable `SELF_HOSTED_GATE == 'on'`: off until you switch it on.
 - `environment:` `self-hosted-gate-owner` for the owner's own runs, `self-hosted-gate` (required reviewer) for everybody else's (see "Approving").
-- `permissions: contents: read`, no secrets, `persist-credentials: false` (the checkout leaves no token on the machine), a 120-minute timeout, `concurrency` (a newer push cancels the older run), and the workspace is reset at the start (`git clean`, only `target/` stays so cargo doesn't rebuild everything).
+- `permissions: contents: read`, no secrets, `persist-credentials: false` (the checkout leaves no token on the machine), a 120-minute timeout, `concurrency` (a newer push cancels the older run of the same branch or pull request), and the workspace is reset at the start (`git clean`, only `target/` stays so cargo doesn't rebuild everything).
 
 `app/scripts/ci-workflow.test.mjs` checks the gating text of the workflow and the scripts' `--dry-run`.
 
@@ -85,12 +85,26 @@ Without a dedicated user (not recommended): `scripts/setup-runner.sh --dir <fold
 
 Two environments decide who waits for a click. The job picks one by who started the run:
 
-| Who pushed to `dev` | Environment | What happens |
+| Who started it | Environment | What happens |
 |---|---|---|
-| the repository owner (and the owner started the run) | `self-hosted-gate-owner`: no reviewer, "Deployment branches" = `dev`, `master` | runs at once |
-| anybody else with write access, or a run somebody else started again | `self-hosted-gate`: the owner as required reviewer | waits for the owner's approval |
+| the repository owner: a push to `dev`, a manual start on `master`, an own pull request into `master` | `self-hosted-gate-owner`: no reviewer | runs at once |
+| anybody else: a push to `dev` (write access), a pull request into `master`, or a run somebody else started again | `self-hosted-gate`: the owner as required reviewer | waits for the owner's approval |
+
+Neither environment has a deployment branch rule: the job's `if:` decides the branches (a pull request runs on `refs/pull/<n>/merge`).
 
 Approve a waiting run in the browser, or from the shell after reading the commit: `scripts/approve-gate.sh` (the newest waiting run of `ci.yml`; `--run <id>`, `--reject`, `--dry-run`).
+
+### Pull requests into master
+
+Contributors open pull requests against `master` (CONTRIBUTING.md). The hosted jobs run first (a fork's first pull requests also wait for "Approve and run", see below); then the self-hosted job waits in `self-hosted-gate` for you. **Approving runs the pull request's code on this machine** as the runner's user: its build scripts, tests and `npm` scripts, not only the workflow. Read the whole diff before you approve, as you would before merging. What it leaves behind (in `target/`, in the runner user's home) is there for the next runs. The job guard only guarantees that the approval can't be skipped: a pull request whose `ci.yml` differs from the one you last ran is refused before any step.
+
+`master` requires the three checks before a merge (branch protection; a skipped job, such as on a documentation-only change or with the variable off, counts as passed):
+
+```sh
+gh api -X POST repos/<owner>/<repo>/branches/master/protection/required_status_checks/contexts -f 'contexts[]=self-hosted-gate'
+```
+
+Your own batches keep going over `dev`; `master` is moved to a commit that passed there (its checks are the commit's, so the push satisfies the protection). Two pull requests that each passed can still clash once both are merged: run the gate of the later one again after the first is merged, or merge them through `dev`.
 
 What the environments alone don't close: a pull request or a pushed branch runs its **own** workflow file. Once approved (a fork's pull request) or pushed (somebody with write access), it could name the runner in a job without the reviewer environment, or change `ci.yml` itself. A personal repository has no runner groups to forbid that. The job guard below closes it.
 
@@ -98,7 +112,7 @@ What the environments alone don't close: a pull request or a pushed branch runs 
 
 The runner's job-started hook (the function `guard_hook` in `scripts/setup-runner-user.sh`, installed as `job-guard/runner-job-guard.sh`, set as `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's `.env`): the runner runs it before any step of a job, and a refusal fails the job before anything of it ran. It checks:
 
-1. The repository is the configured one (`koneu/w3proj-studio`; a fork's pull request runs in the fork's name and is refused).
+1. The repository is the configured one (`koneu/w3proj-studio`; a run in a fork, which copies the workflow, is refused. A pull request from a fork into this repository runs in this repository's name and goes on to the next checks).
 2. It fetches the workflow file the job runs (`GITHUB_WORKFLOW_REF`, at the commit `GITHUB_WORKFLOW_SHA`) from `raw.githubusercontent.com`, without a token (no checkout exists yet), and takes its SHA-256. A failed fetch refuses.
 3. Started by the owner (`GITHUB_ACTOR` and `GITHUB_TRIGGERING_ACTOR` both the owner), as a push to `dev` or a manual start on `master`: allowed, and the hash of `ci.yml` becomes the **trusted hash**.
 4. Anything else (somebody else, the owner on a pull request, a re-run by somebody else): allowed only for `.github/workflows/ci.yml` with exactly the trusted hash. No trusted hash yet: refused.
@@ -126,7 +140,7 @@ It reads the folder and user from the service, the repository from the runner's 
 Still open:
 
 - **A stolen login of the owner** pushes and runs like the owner, and moves the trusted hash.
-- **Fork pull requests** don't reach the runner's steps any more, but set Settings > Actions > General > "Require approval for all external contributors" (`gh api -X PUT repos/<owner>/<repo>/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`) for the hosted jobs anyway.
+- **An approved pull request's code** runs on the machine (see "Pull requests into master"): read it first. Also set Settings > Actions > General > "Require approval for all external contributors" (`gh api -X PUT repos/<owner>/<repo>/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`) for the hosted jobs anyway.
 
 The dedicated user and a closed home limit what any of these can reach.
 
@@ -162,12 +176,12 @@ On a public repository anyone can open a pull request. A self-hosted job that ru
 
 What each gate closes:
 
-- **No `pull_request` trigger:** strangers' code never reaches the machine. Only people with write access can push to `dev` or `master`. This is the one that matters.
+- **Pull requests only after your approval:** strangers' code reaches the machine only through the reviewer environment, after you read it. Pushes to `dev` need write access. This is the one that matters.
 - **Two environments:** the owner's push runs at once; a collaborator's push waits for the owner's approval. On their own they don't stop a collaborator's own workflow file (see "Approving").
 - **The job guard** (see "Job guard"): anything but the owner's own runs must use the `ci.yml` the owner last ran, so the environments can't be left out.
 - **Environment with a required reviewer:** even a pushed commit waits for a click, so a pushed commit from a stolen token can't start it unseen (unless that token can also approve).
 - **`needs:`:** no protection by itself (a pull request can change the hosted jobs too); it only saves time.
-- **"Require approval for fork pull request workflows":** irrelevant once `pull_request` isn't a trigger of the self-hosted job, but still worth setting for the hosted jobs.
+- **"Require approval for fork pull request workflows":** a fork's pull request runs nothing at all, not even the hosted jobs, until you click "Approve and run": a first look before the reviewer environment.
 - **`github.repository` check:** keeps forks from queueing the job (they can't use your runner anyway; a second lock).
 - **A dedicated Unix user** (see above): limits the damage if something does run, to writes (always) and to reads (only with your home closed, `--close-home`). The cost: the ACLs, its own Node and Rust, and no JassHelper checks. A different machine or a VM is stronger still.
 
@@ -177,4 +191,4 @@ What stays open whatever you do:
 - **A compromised dependency** in `npm ci` or cargo runs on the machine in the job. This is the same as running the gate by hand today, only automatic.
 - With a required reviewer, you are the last gate: the click approves the commit's code, so read the diff first.
 
-Recommendation: the two environments on `dev`/`master`, approval for all external contributors' pull requests, a dedicated user with your home closed, the variable off whenever you don't expect the gate.
+Recommendation: the two environments, the job guard, approval for all external contributors' pull requests, a dedicated user with your home closed, the variable off whenever you don't expect the gate.
