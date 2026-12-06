@@ -71,7 +71,7 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
     d.invalidateOccupancy();
     if (e.terrain && d.areaPanel()) void d.showAreaPanel();
     if (e.terrain) { d.replanCliffs(); renderer.terrainChanged(); if (!e.objects) refloat(); }
-    if (e.objects) { d.objectsTouched = true; void d.rebuildObjects(); }
+    if (e.objects) { d.objectsTouched = true; if (!e.listOps) void d.rebuildObjects(); }
     d.shadowEditsSoon();
     d.refreshLayersSoon();
     doc.setDirty(mark.isDirty(at));

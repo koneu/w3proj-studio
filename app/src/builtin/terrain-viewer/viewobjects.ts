@@ -103,6 +103,8 @@ export class ViewObjects {
   /** Each rebuild takes a number: one that is overtaken by a later one drops its result, or an older load finishing
    *  last would draw old skins over new. */
   private rebuildGen = 0;
+  /** The number of the last rebuild that drew: equal to rebuildGen when none is on its way (patch needs that). */
+  private builtGen = -1;
   /** Stand-ins for the objects that only show as markers (unknown ids, models that didn't load), so they can be
    *  selected like the others. */
   strays: Stray[] = [];
@@ -244,6 +246,96 @@ export class ViewObjects {
     this.host.redraw();
   };
 
+  private doodadOptions(ctx: ObjectContext) {
+    const { host } = this;
+    return { baseOf: (id: string) => ctx.bases.get(id), shownAs: host.skinShown, looksOf: (p: Placed, skin: Skin) => doodadLooks(skin.kind, (p as { life?: number }).life) };
+  }
+  private unitOptions(ctx: ObjectContext) {
+    const { host } = this;
+    return { baseOf: (id: string) => ctx.bases.get(id), heightOf: (p: Placed, skin: Skin) => host.drawnZ(p, skin.moveType, skin), shownAs: host.shownAs, questionAbove: host.questionAbove,
+      looksOf: (p: Placed, skin: Skin) => unitLooks(isUprooted(p), host.swims(p, skin.moveType)) };
+  }
+
+  /**
+   * Draws entries put on the placed lists or taken off them (the lists are changed already) without loading the whole
+   * lists again: only the new entries are loaded, their instances join the batches of the same model, and the taken
+   * ones' instances leave theirs. What isn't that simple (a rebuild on its way, Cycle Random Groups, an object without
+   * a model or taken off that was drawn as a stand-in, new types without a model) is the full rebuild.
+   */
+  readonly patch = async (change: { doodads?: { add?: Placed[]; remove?: Placed[] }; units?: { add?: Placed[]; remove?: Placed[] } }): Promise<void> => {
+    if (!(await this.tryPatch(change))) await this.rebuild();
+  };
+
+  private async tryPatch(change: Parameters<ViewObjects["patch"]>[0]): Promise<boolean> {
+    const { host } = this;
+    const ctx = this.ctx;
+    if (!ctx || this.nextCtx || this.builtGen !== this.rebuildGen || host.cycling()) return false;
+    const gen = this.rebuildGen;
+    const groups = (["doodads", "units"] as const).map((group) => ({ group, add: change[group]?.add ?? [], remove: change[group]?.remove ?? [] })).filter((g) => g.add.length || g.remove.length);
+    if (!groups.length) return true;
+    const loaded: { group: "doodads" | "units"; batches: ObjectBatch[] }[] = [];
+    for (const g of groups) {
+      if (!g.add.length) continue;
+      const result = await host.loader.load(g.group, g.add, ctx.skins, g.group === "doodads" ? () => 0 : host.team, g.group === "doodads" ? this.doodadOptions(ctx) : this.unitOptions(ctx));
+      // Something without a model (a stand-in, a problem to list) is for the full rebuild.
+      if (result.unresolved.length || result.strays.length || result.problems.length) return false;
+      // A rebuild began meanwhile: it reads the lists as they are now, so it draws these too.
+      if (host.disposed() || gen !== this.rebuildGen || this.nextCtx) return host.disposed() || gen !== this.rebuildGen;
+      loaded.push({ group: g.group, batches: result.batches });
+    }
+    if (host.disposed() || gen !== this.rebuildGen) return true;
+    if (this.nextCtx) return false;
+    const { renderer } = host;
+    // What goes: its instances (and the click helpers following them), found before anything is changed.
+    const removed = new Set(groups.flatMap((g) => g.remove));
+    const drawn = (b: ObjectBatch) => (b.group === "doodads" || b.group === "units") && !this.previewBatches.includes(b);
+    const owners = new Set<ObjectInstance>();
+    for (const b of renderer.batches) {
+      if (!drawn(b)) continue;
+      for (const inst of b.instances) {
+        const p = inst.pick?.placed;
+        if (!p || !removed.has(p)) continue;
+        // A stand-in cube: its problem and marker are the rebuild's to drop.
+        if (!inst.pick!.model) return false;
+        owners.add(inst);
+      }
+    }
+    const found = new Set([...owners].map((i) => i.pick!.placed));
+    if (found.size !== removed.size) return false;
+    const touched = new Set<ObjectBatch>();
+    if (owners.size) {
+      for (const b of renderer.batches) {
+        if (!drawn(b)) continue;
+        const keep = b.instances.filter((i) => !owners.has(i) && !(i.follows && owners.has(i.follows.owner)));
+        if (keep.length !== b.instances.length) { b.instances = keep; touched.add(b); }
+      }
+    }
+    const fresh = new Map<string, ObjectBatch[]>();
+    for (const { group, batches } of loaded) {
+      for (const nb of batches) {
+        const into = renderer.batches.find((b) => b.group === group && drawn(b) && sameBatchKind(b, nb));
+        if (into) { into.instances.push(...nb.instances); continue; }
+        fresh.set(group, [...(fresh.get(group) ?? []), nb]);
+      }
+    }
+    for (const group of ["doodads", "units"] as const) {
+      const now = renderer.batches.filter((b) => b.group === group);
+      const gone = now.filter((b) => touched.has(b) && !b.instances.length);
+      const add = fresh.get(group) ?? [];
+      if (!gone.length && !add.length) continue;
+      // The new ones before the start buildings' previews: see-through layers blend in drawing order.
+      const own = now.filter((b) => !gone.includes(b) && !this.previewBatches.includes(b));
+      renderer.setGroup(group, [...own, ...add, ...now.filter((b) => this.previewBatches.includes(b))]);
+    }
+    const dooFile = host.doodads(), unitsFile = host.units();
+    host.listed(dooFile?.list.length ?? 0, unitsFile?.list.length ?? 0);
+    void host.artLoad(this.showSplats());
+    host.shadowObjects();
+    host.typesPlaced(dooFile?.list ?? [], unitsFile?.list ?? []);
+    host.rebuilt();
+    return true;
+  }
+
   /** Models for the current entries (initially and after object edits). */
   readonly rebuild = async () => {
     const { host } = this;
@@ -271,10 +363,8 @@ export class ViewObjects {
     const rects = specialList.filter((sp) => skins.has(sp.id)).map((sp) => specialTiles(sp, this.specialSizes.get(sp.id) ?? undefined));
     specialPlaced.forEach((p, i) => this.specialTileOf.set(p, rects[i]));
     const look = this.specialLooks(specialPlaced, rects);
-    const [d, u, s, sp] = await Promise.all([loader.load("doodads", doodads, skins, () => 0, { baseOf, shownAs: host.skinShown,
-        looksOf: (p, skin) => doodadLooks(skin.kind, (p as { life?: number }).life) }),
-      loader.load("units", units, skins, team, { baseOf, heightOf: (p, skin) => host.drawnZ(p, skin.moveType, skin), shownAs: host.shownAs, questionAbove: host.questionAbove,
-        looksOf: (p, skin) => unitLooks(isUprooted(p), host.swims(p, skin.moveType)) }),
+    const [d, u, s, sp] = await Promise.all([loader.load("doodads", doodads, skins, () => 0, this.doodadOptions(ctx)),
+      loader.load("units", units, skins, team, this.unitOptions(ctx)),
       loader.load("units", startPreviews(units, this.startRaces, host.startHidden), skins, team, { placeholders: false }),
       loader.load("specials", specialPlaced, skins, () => 0, { baseOf, placeholders: false, texturesOf: this.specialLook })]);
     // The later rebuild does the selection and the rest.
@@ -300,6 +390,7 @@ export class ViewObjects {
     this.previewBatches = s.batches.map(lookOfPreview);
     this.previewKey = startPreviewKey(units, this.startRaces, host.startHidden);
     renderer.setGroup("units", [...u.batches.map((b) => (startsOnly(b) ? { ...b, editorOnly: true } : b)), ...this.previewBatches]);
+    this.builtGen = gen;
     void host.artLoad(this.showSplats());
     host.shadowObjects();
     host.typesPlaced(doodads, units);
@@ -395,4 +486,12 @@ export class ViewObjects {
 function lookOfPreview<B extends { instances: ObjectInstance[] }>(b: B) {
   for (const inst of b.instances) delete inst.pick;
   return { ...b, effects: undefined, tint: [1, 1, 1, START_PREVIEW_ALPHA] as [number, number, number, number], editorOnly: true };
+}
+
+/** Whether instances of `b` and `a` can share a batch: the same model and the same way of being drawn. A batch with
+ *  particle effects keeps to its own. */
+function sameBatchKind(a: ObjectBatch, b: ObjectBatch): boolean {
+  if (a.gpu !== b.gpu || a.effects || b.effects || a.fixed || b.fixed) return false;
+  const rest = ({ instances: _i, gpu: _g, effects: _e, group: _n, ...r }: ObjectBatch) => JSON.stringify(r);
+  return rest(a) === rest(b);
 }

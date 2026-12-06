@@ -19,7 +19,10 @@ import type { ViewLight } from "./viewlight";
 import type { ViewObjects } from "./viewobjects";
 
 /** One undoable change: a terrain stroke or an object edit. */
-export interface Edit { undo(): void; redo(): void; terrain: boolean; objects: boolean }
+export interface Edit { undo(): void; redo(): void; terrain: boolean; objects: boolean;
+  /** Its undo and redo only put entries on the placed lists and take them off through the editor's insert and remove, which
+   *  draw them themselves: the view isn't built again after it. */
+  listOps?: boolean }
 
 /** Fields the selection panel edits. */
 export type Props = Pick<Placed, "player" | "variation" | "scale" | "position" | "angle"> & { flags?: number };

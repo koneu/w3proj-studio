@@ -355,14 +355,24 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
         // A new doodad on its grid and within its scale range, as the World Editor places it (doodadedit.ts). One put
         // back by a redo already is: the rules change nothing then.
         settleDoodads((entries as Placed[]).filter((e) => entryFile.get(e) === sess.dooFile && !sess.dooFile?.list.includes(e)), { place: true, scale: true });
-        for (const e of entries) { const f = entryFile.get(e as Placed); if (f && !f.list.includes(e as Placed)) f.list.push(e as Placed); }
+        const put: { doodads: Placed[]; units: Placed[] } = { doodads: [], units: [] };
+        for (const e of entries) {
+          const f = entryFile.get(e as Placed);
+          if (f && !f.list.includes(e as Placed)) { f.list.push(e as Placed); (f === sess.dooFile ? put.doodads : put.units).push(e as Placed); }
+        }
         dd.objectsTouched = true;
-        void rebuildObjects();
+        // Only the new entries are drawn (viewobjects.ts patch); what that can't do is the full rebuild.
+        void sess.objects.patch({ doodads: { add: put.doodads }, units: { add: put.units } });
       },
       remove: (entries) => {
-        for (const e of entries) { const f = entryFile.get(e as Placed) ?? fileOf(e as Placed); const i = f?.list.indexOf(e as Placed) ?? -1; if (i >= 0) f!.list.splice(i, 1); }
+        const took: { doodads: Placed[]; units: Placed[] } = { doodads: [], units: [] };
+        for (const e of entries) {
+          const f = entryFile.get(e as Placed) ?? fileOf(e as Placed);
+          const i = f?.list.indexOf(e as Placed) ?? -1;
+          if (i >= 0) { f!.list.splice(i, 1); (f === sess.dooFile ? took.doodads : took.units).push(e as Placed); }
+        }
         dd.objectsTouched = true;
-        void rebuildObjects();
+        void sess.objects.patch({ doodads: { remove: took.doodads }, units: { remove: took.units } });
       },
       setGhost: (g) => {
         const req = ++ghostReq;

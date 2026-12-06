@@ -231,7 +231,7 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     const e = ed.objects.create(START.kind, START.id, { x, y, angle: deg(270), player: owner });
     if (typeof e === "string") { w3.window.showError(e); return; }
     ed.objects.insert([e]);
-    ed.pushEdit({ undo: () => ed.objects.remove([e]), redo: () => ed.objects.insert([e]), terrain: false, objects: true });
+    ed.pushEdit({ undo: () => ed.objects.remove([e]), redo: () => ed.objects.insert([e]), terrain: false, objects: true, listOps: true });
   };
 
   /** What a drag has placed so far, and what Recent gets from it. */
@@ -281,7 +281,7 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     if (stroke) { stroke.entries.push(...entries); stroke.placed = placed; }
     else {
       noteRecent(placed);
-      ed.pushEdit({ undo: () => ed.objects.remove(entries), redo: () => ed.objects.insert(entries), terrain: false, objects: true });
+      ed.pushEdit({ undo: () => ed.objects.remove(entries), redo: () => ed.objects.insert(entries), terrain: false, objects: true, listOps: true });
       // The next one looks different again (when anything is random).
       if (placing?.id === id) reroll();
     }
@@ -547,7 +547,7 @@ function placer(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
         if (!d.entries.length) { if (placing) w3.window.showWarning(`No free room for ${placing.name} under the brush.`); void showBrush(); return; }
         if (d.placed) noteRecent(d.placed);
         const entries = d.entries;
-        ed.pushEdit({ undo: () => ed.objects.remove(entries), redo: () => ed.objects.insert(entries), terrain: false, objects: true });
+        ed.pushEdit({ undo: () => ed.objects.remove(entries), redo: () => ed.objects.insert(entries), terrain: false, objects: true, listOps: true });
         void showBrush();
       });
     },
