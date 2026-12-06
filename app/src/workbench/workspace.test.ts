@@ -710,3 +710,19 @@ test("on Windows a file's key ignores case, as its file system does", async () =
   await ws.writeText("WAR3MAP.J", "12345");
   assert.deepEqual(ws.files().map((f) => [f.path, f.size]), [["war3map.j", 5]], "the one file, by another spelling");
 });
+
+// ---- noteOwnMany (M-P3-2)
+
+test("a trigger save lists its new files at once, sorted, with one change event", async () => {
+  reset();
+  const { ws } = make();
+  await ws.open(A);
+  let fired = 0;
+  ws.onDidChange.on(() => fired++);
+  const reads = calls.projectFiles;
+  await ws.writeTriggers({ write: [["map/triggers/c.txt", "ccc"], ["map/triggers/a.txt", "a"], ["map/triggers/b.txt", "bb"]] } as never);
+  assert.deepEqual(ws.files().map((f) => f.path), ["map/triggers/a.txt", "map/triggers/b.txt", "map/triggers/c.txt", "war3map.j"]);
+  assert.equal(fired, 1);
+  assert.equal(calls.projectFiles, reads);
+  assert.equal((await ws.externalChanges()).size, 0, "all of them ours");
+});

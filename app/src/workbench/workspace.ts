@@ -282,8 +282,9 @@ export class WorkspaceService {
     // The listing and a stat of the file can differ in time or size (Windows takes the listing's from the
     // directory entry): where an own write seems changed, the file itself is asked, and if it still has
     // what the write left, the listing is the one that lags and its entry is corrected.
+    const at = new Map(after.map((f, i) => [this.key(f.path, root), i]));
     for (const [k, own] of ownBefore) {
-      const i = own.stamp ? after.findIndex((f) => this.key(f.path, root) === k) : -1;
+      const i = own.stamp ? at.get(k) ?? -1 : -1;
       if (i < 0 || (after[i].size === own.stamp!.size && after[i].modified === own.stamp!.modified)) continue;
       const truth = await invoke<Stamp | null>("fs_stat", { path: this.resolve(after[i].path) }).catch(() => null);
       if (truth && truth.size === own.stamp!.size && truth.modified === own.stamp!.modified) after[i] = { ...after[i], ...truth };
@@ -382,35 +383,48 @@ export class WorkspaceService {
     }
     if (this.info?.root !== root) return;
     // A write that went into other files only is of a virtual one (FileInfo.virtual): listed as one if it is new.
-    let listChanged = this.noteOwn(at, stamp ? known(stamp) : null, size, seq, root, !!stamp?.also?.length);
+    const items = [{ at, stamp: stamp ? known(stamp) : null, size, virtual: !!stamp?.also?.length }];
     // The files the write went into besides (a split terrain's subterrain files, the trigger layout's files): ours
     // too, not another program's. One removed has size and time 0.
     for (const a of stamp?.also ?? []) {
       const other = this.keyOf(a.path, root);
-      if (other) listChanged = this.noteOwn(other, known(a), a.size, seq, root) || listChanged;
+      if (other) items.push({ at: other, stamp: known(a), size: a.size, virtual: false });
     }
+    const listChanged = this.noteOwnMany(items, seq, root);
     if (listChanged) this.onDidChange.fire();
   }
-  /** Notes a file written (or, with size and time 0, removed) by us (`trackedWrite`): its stamp as the write left it,
-   *  its entry in the list. Whether the list got or lost an entry. */
-  private noteOwn(at: { rel: string; key: string }, stamp: Stamp | null, size: number, seq: number, root: string | undefined, virtual = false): boolean {
-    const known = this.ownWrites.get(at.key);
-    if (known && known.seq > seq) return false;
-    if (stamp && stamp.size === 0 && stamp.modified === 0) {
-      // Removed: gone from the list, and its absence is ours.
-      this.ownWrites.set(at.key, { stamp: null, seq });
-      if (!this.listed.has(at.key)) return false;
-      this.setList(this.fileList.filter((f) => this.key(f.path, root) !== at.key));
-      return true;
+  /** Notes files written (or, with size and time 0, removed) by us (`trackedWrite`): each one's stamp as the write left
+   *  it, its entry in the list. The list is changed once for all of them (one sort, one index of the listed keys), not
+   *  once per file: a trigger save names a file per trigger. Whether the list got or lost an entry. */
+  private noteOwnMany(items: { at: { rel: string; key: string }; stamp: Stamp | null; size: number; virtual?: boolean }[], seq: number, root: string | undefined): boolean {
+    let index: Map<string, number> | null = null;
+    const adds = new Map<string, FileInfo>(), removes = new Set<string>();
+    for (const { at, stamp, size, virtual } of items) {
+      const known = this.ownWrites.get(at.key);
+      if (known && known.seq > seq) continue;
+      if (stamp && stamp.size === 0 && stamp.modified === 0) {
+        // Removed: gone from the list, and its absence is ours.
+        this.ownWrites.set(at.key, { stamp: null, seq });
+        adds.delete(at.key);
+        if (this.listed.has(at.key)) removes.add(at.key);
+        continue;
+      }
+      this.ownWrites.set(at.key, { stamp, seq });
+      const entry: FileInfo = { path: at.rel, size: stamp ? stamp.size : size, modified: stamp ? stamp.modified : Date.now(), ...(virtual ? { virtual } : {}) };
+      if (this.listed.has(at.key)) {
+        removes.delete(at.key);
+        index ??= new Map(this.fileList.map((f, i) => [this.key(f.path, root), i]));
+        const i = index.get(at.key);
+        if (i !== undefined && stamp) this.fileList[i] = { ...this.fileList[i], size: entry.size, modified: entry.modified };
+      } else {
+        adds.set(at.key, entry);
+      }
     }
-    this.ownWrites.set(at.key, { stamp, seq });
-    const entry: FileInfo = { path: at.rel, size: stamp ? stamp.size : size, modified: stamp ? stamp.modified : Date.now(), ...(virtual ? { virtual } : {}) };
-    const i = this.listed.has(at.key) ? this.fileList.findIndex((f) => this.key(f.path, root) === at.key) : -1;
-    if (i >= 0) {
-      if (stamp) this.fileList[i] = { ...this.fileList[i], size: entry.size, modified: entry.modified };
-      return false;
-    }
-    this.setList([...this.fileList, entry].sort((x, y) => x.path.toLowerCase().localeCompare(y.path.toLowerCase())));
+    if (!adds.size && !removes.size) return false;
+    let list = this.fileList;
+    if (removes.size) list = list.filter((f) => !removes.has(this.key(f.path, root)));
+    if (adds.size) list = [...list, ...adds.values()].sort((x, y) => x.path.toLowerCase().localeCompare(y.path.toLowerCase()));
+    this.setList(list);
     return true;
   }
 
@@ -441,11 +455,12 @@ export class WorkspaceService {
       this.writingTriggers--;
     }
     if (this.info?.root !== root) return { written: w.written, deleted: w.deleted, files: w.files, headerFile: w.headerFile };
-    let listChanged = false;
+    const items = [];
     for (const a of w.also) {
       const at = this.keyOf(a.path, root);
-      if (at) listChanged = this.noteOwn(at, known(a), a.size, seq, root) || listChanged;
+      if (at) items.push({ at, stamp: known(a), size: a.size });
     }
+    const listChanged = this.noteOwnMany(items, seq, root);
     if (listChanged) this.onDidChange.fire();
     for (const p of [...w.written, ...w.deleted]) this.onDidSave.fire(p);
     return { written: w.written, deleted: w.deleted, files: w.files, headerFile: w.headerFile };
