@@ -121,6 +121,8 @@ export class ViewObjects {
   specialsPlaced: Placed[] = [];
   specialRects: TileRect[] = [];
   private specialsLook = "";
+  /** The doodad file's specials list the last rebuild drew (as JSON): a file read again with others is the rebuild. */
+  private specialsDrawn = "";
   /** Each drawn special's own tile, for the cliff type it takes (specialTileCliffType). */
   private readonly specialTileOf = new WeakMap<Placed, TileRect>();
   /** The specials' footprints by type id (null: unreadable), and what is drawn of them now (for tests). */
@@ -432,8 +434,10 @@ export class ViewObjects {
   private relinked(group: "doodads" | "units"): Parameters<ViewObjects["patch"]>[0] | null {
     const { host } = this;
     if (!this.settled()) return null;
-    const list = (group === "doodads" ? host.doodads() : host.units())?.list;
+    const file = group === "doodads" ? host.doodads() : host.units(), list = file?.list;
     if (!list) return null;
+    // The special doodads (cliff and cave models by tile) are only drawn by the rebuild.
+    if (group === "doodads" && JSON.stringify(specialsOf(file.doc)) !== this.specialsDrawn) return null;
     if ((group === "doodads" ? this.unresolvedDoodads : this.unresolvedUnits).length) return null;
     const drawnOf = new Map<Placed, ObjectInstance[]>();
     for (const b of host.renderer.batches) {
@@ -498,6 +502,7 @@ export class ViewObjects {
     this.specialsPlaced = specialPlaced;
     this.specialRects = rects;
     this.specialsLook = look;
+    this.specialsDrawn = JSON.stringify(specialList);
     // The cliff models leave the specials' tiles to them.
     if ([...specialCliffTiles(terrain, rects)].join() !== host.cliffsHidden()) host.replanCliffs();
     this.drawnSpecials = sp.batches.flatMap((b) => b.instances.flatMap((i) => (i.pick ? [{ id: i.pick.id, x: i.world[12], y: i.world[13], z: i.world[14], model: i.pick.model }] : [])));
