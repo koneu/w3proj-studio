@@ -83,6 +83,8 @@ pub fn record(root: &str, sources: &BTreeMap<String, String>) -> CmdResult<()> {
 /// "script_set_mode": `w3proj::trigger_layout::set_script_mode` ("generated" or "kept").
 pub fn set_mode(root: &str, mode: &str) -> CmdResult<trigger_layout::ModeChange> {
     let mode = ScriptMode::parse(mode).ok_or_else(|| format!("mode must be \"generated\" or \"kept\", not {mode:?}"))?;
+    // Not while a write of the script decides where it goes (`crate::flatview::hold_script_files`).
+    let _script = crate::flatview::hold_script_files();
     trigger_layout::set_script_mode(Path::new(root), mode).map_err(err)
 }
 
@@ -157,6 +159,46 @@ mod tests {
         assert!(!stored.exists() && crate::flatview::script_of(&j).unwrap().is_none());
         assert_eq!(state(&root).unwrap().mode, Some("kept"));
         assert!(set_mode(&root, "both").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A new map's first script write (still kept, no script anywhere) and the switch to generated, at once (the app's
+    /// new map: a save's script run lands while the map is switched): the switch never lands between the write's decision
+    /// "map/war3map.j, a tracked file" and the write, so the script never stays in map/ of a generated project, where
+    /// every later write of it is refused. The switch runs on another thread right after the decision; it waits for the
+    /// write, then moves the written script into the store.
+    #[test]
+    fn a_mode_change_waits_for_a_script_write_in_flight() {
+        let dir = mini("inflight");
+        let root = dir.to_string_lossy().into_owned();
+        let j = dir.join("map").join("war3map.j");
+        fs::remove_file(&j).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let switch_root = root.clone();
+        let switch = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let handle = switch.clone();
+        crate::WRITE_HOOK.with(|h| {
+            h.set(Some(Box::new(move || {
+                *handle.lock().unwrap() = Some(std::thread::spawn(move || {
+                    let r = set_mode(&switch_root, "generated");
+                    let _ = tx.send(());
+                    r
+                }));
+                // Long enough for an unheld switch to land here (it takes milliseconds).
+                let landed = rx.recv_timeout(std::time::Duration::from_millis(500)).is_ok();
+                assert!(!landed, "the mode changed between the script write's decision and its write");
+            })))
+        });
+        let written = crate::write_bytes(&j, b"// new map\r\n");
+        crate::WRITE_HOOK.with(|h| h.set(None));
+        written.unwrap();
+        let change = switch.lock().unwrap().take().expect("the hook ran: the write went to map/").join().unwrap().unwrap();
+        assert_eq!(change.moved.as_deref(), Some("war3map.j"), "the written script moved into the store");
+        assert!(!j.exists(), "no script left in map/");
+        assert_eq!(fs::read(dir.join("build").join("derived").join("war3map.j")).unwrap(), b"// new map\r\n");
+        // The script is written again (the app's next write of it): into the store, not refused.
+        crate::write_bytes(&j, b"// again\r\n").unwrap();
+        assert!(!j.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
