@@ -879,6 +879,21 @@ mod classic_tests {
         assert!(encode(&def("cameras"), &old).is_err());
     }
 
+    /// A cstring ends with byte 0: `'\0'` or U+10FF00 (which `lossless::encode` writes as byte 0) inside it is refused.
+    #[test]
+    fn zero_byte_in_a_cstring_is_refused() {
+        let got = exact("cameras", &[u(0), u(1), f(13), z("look")].concat());
+        for s in ["a\u{0}b", "a\u{10FF00}b"] {
+            let mut v = got.clone();
+            v["cameras"][0]["name"] = serde_json::json!(s);
+            let e = encode(&def("cameras"), &v).unwrap_err().to_string();
+            assert!(e.contains("holds a zero byte"), "{s:?}: {e}");
+        }
+        let mut v = got.clone();
+        v["cameras"][0]["name"] = serde_json::json!("a\u{10FF01}b");
+        assert!(encode(&def("cameras"), &v).is_ok());
+    }
+
     /// Long names fit the longer layout as well: letters read as floats, and shifted names.
     #[test]
     fn long_camera_names_are_not_read_as_angles() {

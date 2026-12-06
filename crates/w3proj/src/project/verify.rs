@@ -29,7 +29,7 @@ impl VerifyReport {
 /// Files of `ex` that differ between the original and the repacked archive. Chapter maps are
 /// compared file by file (they are packed anew, so their archive bytes differ).
 pub(super) fn compare(original: &Archive, packed: &Archive, ex: &Extracted, at: &str, out: &mut Vec<String>) {
-    if packed.prefix() != &prefix_of(ex)[..] {
+    if prefix_of(ex).ok().as_deref() != Some(packed.prefix()) {
         out.push(format!("{at}<map header>"));
     }
     for f in &ex.report.files {
@@ -157,7 +157,7 @@ pub(super) fn split_terrain_round_trip(ex: &Extracted, codecs: &Registry, at: &s
                 for (dir, inner) in &ex.nested {
                     encoded.insert(paths::to_archive_name(dir), pack_extracted(inner, codecs)?);
                 }
-                build_archive(&ex.manifest, &prefix_of(ex), encoded)
+                build_archive(&ex.manifest, &prefix_of(ex)?, encoded)
             };
             Ok((packed(&files)? != packed(&base)?).then_some("packed map"))
         });

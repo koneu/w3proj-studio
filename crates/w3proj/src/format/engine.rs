@@ -328,8 +328,10 @@ fn write_prim(p: Prim, v: &Value, out: &mut Vec<u8>, what: &str) -> Result<()> {
         }
         Prim::CString => {
             let s = v.as_str().ok_or_else(bad)?;
-            if s.contains('\0') {
-                return Err(bad());
+            // The string ends with byte 0: '\0' or U+10FF00 (which `lossless::encode` writes as byte 0) inside it would
+            // cut it short and misread everything after it.
+            if crate::lossless::encodes_zero(s) {
+                return Err(Error::Format(format!("{what}: the string holds a zero byte (\\u0000 or U+10FF00), which this file can't store")));
             }
             out.extend(crate::lossless::encode(s));
             out.push(0);

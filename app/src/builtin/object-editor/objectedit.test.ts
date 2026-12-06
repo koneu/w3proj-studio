@@ -16,6 +16,9 @@ test("values take their field's type", () => {
   assert.throws(() => fieldValue(field("uhpm", "int"), ""), /takes a number/);
   assert.throws(() => fieldValue(field("uhpm", "int"), true), /takes a number/);
   assert.throws(() => fieldValue(field("usca", "unreal"), -1), /negative/);
+  // Object data ends strings with byte 0: U+0000, or U+10FF00 that stands for it, would cut the file short.
+  for (const s of ["a\u0000b", "a\u{10FF00}b"]) assert.throws(() => fieldValue(field("unam", "string"), s), /zero byte/);
+  assert.equal(fieldValue(field("unam", "string"), "a\u{10FF01}b"), "a\u{10FF01}b");
 });
 
 test("Allow negative real values: unreal fields take values below 0 only with the setting", () => {

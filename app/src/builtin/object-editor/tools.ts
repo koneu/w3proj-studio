@@ -305,7 +305,7 @@ export function registerObjectTools(w3: W3Api, ctx: ExtensionContext, deps: Obje
         const o = addCustomObject(file, from, made);
         if (typeof name === "string" && name) {
           const f = data.fieldsFor(from).find((x) => /nam$/.test(x.id) && x.valueType === "string");
-          if (f) setObjectField(o, ext, f, f.repeat > 0 ? 1 : 0, name, undefined);
+          if (f) setObjectField(o, ext, f, f.repeat > 0 ? 1 : 0, fieldValue(f, name), undefined);
         }
         if (preset === "dummy") {
           const fields = new Map(data.fieldsFor(from).map((f) => [f.id, f]));

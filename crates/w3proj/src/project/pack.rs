@@ -124,7 +124,7 @@ pub fn read_project(project: &Path) -> Result<ProjectContents> {
     let prefix = if there(&header_path)? {
         fs::read(header_path)?
     } else {
-        manifest.map.as_ref().map(|m| m.to_bytes()).unwrap_or_default()
+        manifest.map.as_ref().map(|m| m.to_bytes()).transpose()?.unwrap_or_default()
     };
     let map_dir = project.join(MAP_DIR);
     let mut files = BTreeMap::new();
@@ -572,14 +572,14 @@ pub(super) fn pack_extracted(ex: &Extracted, codecs: &Registry) -> Result<Vec<u8
     for (dir, inner) in &ex.nested {
         encoded.insert(paths::to_archive_name(dir), pack_extracted(inner, codecs)?);
     }
-    build_archive(&ex.manifest, &prefix_of(ex), encoded)
+    build_archive(&ex.manifest, &prefix_of(ex)?, encoded)
 }
 
-pub(super) fn prefix_of(ex: &Extracted) -> Vec<u8> {
-    ex.raw_header
-        .clone()
-        .or_else(|| ex.manifest.map.as_ref().map(|m| m.to_bytes()))
-        .unwrap_or_default()
+pub(super) fn prefix_of(ex: &Extracted) -> Result<Vec<u8>> {
+    match &ex.raw_header {
+        Some(raw) => Ok(raw.clone()),
+        None => Ok(ex.manifest.map.as_ref().map(|m| m.to_bytes()).transpose()?.unwrap_or_default()),
+    }
 }
 
 /// Packs the project's files as they are (the app drops unused strings in the project first), with

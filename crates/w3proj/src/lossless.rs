@@ -51,6 +51,12 @@ pub fn decode(bytes: &[u8]) -> String {
     }
 }
 
+/// Whether `encode(s)` holds byte 0: `s` holds `'\0'` or U+10FF00 (the escape of byte 0). A file that ends its
+/// strings with byte 0 can't store such a string; writers refuse it rather than cut the file short.
+pub fn encodes_zero(s: &str) -> bool {
+    s.contains('\0') || s.contains(escape(0))
+}
+
 /// The bytes of a string from `decode` (or typed text, which is plain UTF-8).
 pub fn encode(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
