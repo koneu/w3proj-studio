@@ -359,12 +359,19 @@ export class WorkspaceService {
       return !stamp || (!!f && f.size === stamp.size && f.modified === stamp.modified);
     };
     const changed = new Set<string>();
-    let membership = false;
+    let membership = false, ownParts = false;
     for (const k of got.keys()) {
       const b = before.get(k), f = after.get(k);
       if (!!b !== !!f) membership = true;
-      if (f ? (!b || b.size !== f.size || b.modified !== f.modified) && !isOwn(k, f) : b && !b.virtual && !isOwn(k)) changed.add(k);
+      const moved = f ? !b || b.size !== f.size || b.modified !== f.modified : !!b && !b.virtual;
+      if (moved && !isOwn(k, f)) changed.add(k);
+      // (Its stamp is in the list since the write already.)
+      else if (!b?.virtual && ownBefore.has(k) && isOwn(k, f)) ownParts = true;
     }
+    // A virtual file changed with its parts: when the files named that changed are all the app's own writes (and one
+    // at least is), so is its change. A write of one virtual file goes into parts another is made of too (war3mapSkin.w3u.json's into
+    // map/objects/…, which war3map.w3u.json reads), and only the parts come back with the write.
+    if (ownParts && ![...changed].some((k) => !before.get(k)?.virtual)) changed.clear();
     for (const k of changed) if (DERIVED_RECORD.test(k)) changed.delete(k);
     const list = membership
       ? [...after.values()].sort((x, y) => x.path.toLowerCase().localeCompare(y.path.toLowerCase()))
