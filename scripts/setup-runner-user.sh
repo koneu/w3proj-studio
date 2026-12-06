@@ -68,9 +68,10 @@ guard_hook() {
 # Job-started hook of the self-hosted gate runner (docs/ci-self-hosted.md "Job guard"). The runner runs it before any
 # step of a job (ACTIONS_RUNNER_HOOK_JOB_STARTED in its .env); a non-zero exit fails the job. It allows a job only if
 #   - the repository is the configured one, and
+#   - the workflow is .github/workflows/ci.yml, for everybody (no other workflow may run on the runner), and
 #   - the job was started by the owner (push to refs/heads/dev, or workflow_dispatch on refs/heads/master): allowed, and
 #     the hash of .github/workflows/ci.yml at that commit becomes the trusted one; or
-#   - anything else: the workflow is .github/workflows/ci.yml and its SHA-256 equals the trusted hash.
+#   - anything else: its SHA-256 equals the trusted hash.
 # So an approved job of somebody else can't run a workflow of its own on the runner, nor a changed ci.yml (which could
 # drop the reviewer environment). Every decision goes to the log.
 #
@@ -146,22 +147,22 @@ fi
 HASH="$(sha256sum < "$CONTENT" | cut -d' ' -f1)"
 [[ "$HASH" =~ ^[0-9a-f]{64}$ ]] || { HASH="-"; refuse "couldn't hash the workflow file"; }
 
-# 3. the owner's own start: push to dev, or a manual start on master
+# 3. only ci.yml runs here, the owner's runs included: a workflow file added in a pull request and merged unnoticed
+#    must not reach the runner either
+[[ "$WF_PATH" == .github/workflows/ci.yml ]] || refuse "$WF_PATH is not .github/workflows/ci.yml (no other workflow runs on this runner)"
+
+# 4. the owner's own start: push to dev, or a manual start on master
 owner="$(lower "$OWNER")"
 if [[ "$(lower "${GITHUB_ACTOR:-}")" == "$owner" && "$(lower "${GITHUB_TRIGGERING_ACTOR:-}")" == "$owner" ]] &&
    { [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF:-}" == refs/heads/dev ]] ||
      [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF:-}" == refs/heads/master ]]; }; then
-  if [[ "$WF_PATH" == .github/workflows/ci.yml ]]; then
-    # Written next to the old one and renamed over it: a reader sees the old hash or the new one, never half of one.
-    new="$(mktemp "$STATE_DIR/.trusted-ci.XXXXXX" 2>/dev/null)" && printf '%s\n' "$HASH" > "$new" && chmod 644 "$new" && mv -f -- "$new" "$trusted_file" \
-      || { rm -f -- "${new:-}" 2>/dev/null; echo "$me: warning: couldn't store the trusted hash in $trusted_file" >&2; }
-    allow "the owner's ${GITHUB_EVENT_NAME} on ${GITHUB_REF}; ci.yml $HASH is now the trusted one"
-  fi
-  allow "the owner's ${GITHUB_EVENT_NAME} on ${GITHUB_REF} ($WF_PATH; the trusted ci.yml hash is unchanged)"
+  # Written next to the old one and renamed over it: a reader sees the old hash or the new one, never half of one.
+  new="$(mktemp "$STATE_DIR/.trusted-ci.XXXXXX" 2>/dev/null)" && printf '%s\n' "$HASH" > "$new" && chmod 644 "$new" && mv -f -- "$new" "$trusted_file" \
+    || { rm -f -- "${new:-}" 2>/dev/null; echo "$me: warning: couldn't store the trusted hash in $trusted_file" >&2; }
+  allow "the owner's ${GITHUB_EVENT_NAME} on ${GITHUB_REF}; ci.yml $HASH is now the trusted one"
 fi
 
-# 4. anybody else, or any other event: only the trusted ci.yml
-[[ "$WF_PATH" == .github/workflows/ci.yml ]] || refuse "$WF_PATH is not .github/workflows/ci.yml (only the owner's own runs may use another workflow)"
+# 5. anybody else, or any other event: only the trusted ci.yml
 [[ -e "$trusted_file" ]] || refuse "no trusted ci.yml hash yet: the owner's push to dev records it"
 trusted="$(tr -d '\r\n' < "$trusted_file" 2>/dev/null || true)"
 [[ "$trusted" =~ ^[0-9a-f]{64}$ ]] || refuse "the trusted hash file $trusted_file is unreadable"

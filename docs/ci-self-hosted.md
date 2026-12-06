@@ -114,8 +114,9 @@ The runner's job-started hook (the function `guard_hook` in `scripts/setup-runne
 
 1. The repository is the configured one (`koneu/w3proj-studio`; a run in a fork, which copies the workflow, is refused. A pull request from a fork into this repository runs in this repository's name and goes on to the next checks).
 2. It fetches the workflow file the job runs (`GITHUB_WORKFLOW_REF`, at the commit `GITHUB_WORKFLOW_SHA`) from `raw.githubusercontent.com`, without a token (no checkout exists yet), and takes its SHA-256. A failed fetch refuses.
-3. Started by the owner (`GITHUB_ACTOR` and `GITHUB_TRIGGERING_ACTOR` both the owner), as a push to `dev` or a manual start on `master`: allowed, and the hash of `ci.yml` becomes the **trusted hash**.
-4. Anything else (somebody else, the owner on a pull request, a re-run by somebody else): allowed only for `.github/workflows/ci.yml` with exactly the trusted hash. No trusted hash yet: refused.
+3. The workflow is `.github/workflows/ci.yml`, for everybody, the owner included: no other workflow runs on the runner (a workflow file added in a pull request, even one merged unnoticed, never reaches it). The other workflows don't use the runner (`ci-workflow.test.mjs` checks that).
+4. Started by the owner (`GITHUB_ACTOR` and `GITHUB_TRIGGERING_ACTOR` both the owner), as a push to `dev` or a manual start on `master`: allowed, and the hash of `ci.yml` becomes the **trusted hash**.
+5. Anything else (somebody else, the owner on a pull request, a re-run by somebody else): allowed only with exactly the trusted hash. No trusted hash yet: refused.
 
 So the reviewer environment can't be bypassed: a run of somebody else can only use the `ci.yml` the owner last ran, which picks the reviewed environment for them. A change to `ci.yml` from somebody else is refused until the owner pushes it to `dev` themselves. The trusted hash follows the owner's **last started** job, not the last green one: the hook runs before the job and can't see how a run ends.
 
