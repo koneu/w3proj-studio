@@ -1159,7 +1159,8 @@ class ImportView {
         h("p.muted", {}, "They are packed into the map, but the World Editor's Import Manager doesn't show them."),
         h("div.imp-unlisted", {}, ...unlisted.map((p) => h("div.imp-unlisted-row", {}, h("span.imp-path", {}, p),
           ...(this.editable ? [h("button", { onclick: () => this.register(p) }, "Add to list")] : []))))] : []));
-    this.rowCache.prune(shownKeys);
+    // Rows of entries the filter hides stay built: only those that left the list are forgotten.
+    this.rowCache.prune(new Set(allRows.map((r) => r.key)));
     this.el.replaceChildren(main, h("div.imp-detail", {}, detail));
     // The list's place as its tab last had it (viewState), put back once the rows are there.
     if (this.pendingScroll !== undefined) { this.stopScroll(); this.stopScroll = restoreScroll(main, this.pendingScroll); this.pendingScroll = undefined; }

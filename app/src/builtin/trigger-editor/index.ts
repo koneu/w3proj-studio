@@ -1747,8 +1747,9 @@ class TriggerView {
       conflict: (it) => { const key = this.conflicts.size ? this.keyOf(it) : null; return !!key && this.conflicts.has(key); } });
     this.shown = items.map((r) => r.item);
     for (const { item, label, cls, depth, ...opts } of items) rows.push(this.row(item, label, cls, depth, { kind: "item", type: item.type, id: item.id }, opts, item));
-    // Rows that left the tree are built again if they come back; the others stay where they are in the page.
-    this.rowCache.prune(new Set<Item | string>([...items.map((r) => r.item), ...(q ? [] : ["#header", "#variables"])]));
+    // Only rows of things that left the file are forgotten: one a search or a collapsed folder hides stays built, so
+    // widening the search or opening the folder doesn't build it again.
+    this.rowCache.prune(new Set<Item | string>([...this.file.items, "#header", "#variables"]));
     placeRows(this.tree, rows);
   }
 
