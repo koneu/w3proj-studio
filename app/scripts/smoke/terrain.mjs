@@ -636,7 +636,7 @@ async function liveWatch(page, found) {
     if ((await k.made()) !== made) fail("the change from outside opened the terrain editor again instead of taking it in place");
     // Control: a write inside build/ is not the map's (the watcher leaves it out), so nothing is reported for it.
     mkdirSync(join(k.root, "build"), { recursive: true });
-    const seen = await page.evaluate(`(async () => { let n = 0; const un = await w3.backend.listen("w3://project-changed", () => n++); await w3.backend.invoke("fs_write_text", { path: ${lit(join(k.root, "build", "x.txt"))}, text: "x" }).catch(() => {}); await new Promise((r) => setTimeout(r, 1500)); un.dispose(); return n; })()`).catch(() => -1);
+    const seen = await page.evaluate(`(async () => { let n = 0; const un = await w3.backend.listen("w3://project-changed", () => n++); await w3.backend.invoke("fs_write_text", { path: ${lit(join(k.root, "build", "x.txt"))}, text: "x" }).catch(() => {}); await new Promise((r) => setTimeout(r, 2500)); un.dispose(); return n; })()`).catch(() => -1);
     if (seen > 0) fail(`a write below build/ was reported as a change (${seen})`);
   } finally {
     await k.done();

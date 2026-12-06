@@ -432,9 +432,14 @@ pub fn workspace_trust(app: AppHandle, scope: State<'_, Scope>, root: String) ->
 }
 
 #[tauri::command]
-pub fn project_watch(app: AppHandle, scope: State<'_, Scope>, watch: State<'_, crate::watcher::ProjectWatch>, root: String) -> CmdResult<()> {
+pub async fn project_watch(app: AppHandle, scope: State<'_, Scope>, root: String) -> CmdResult<()> {
     scope.check(&root)?;
-    crate::watcher::project_watch(app, watch, root)
+    // Off the main thread: setting the watches reads the root's folders. The page asks one call after the other.
+    crate::blocking(move || {
+        let watch = tauri::Manager::state::<crate::watcher::ProjectWatch>(&app);
+        crate::watcher::project_watch(app.clone(), &watch, root)
+    })
+    .await
 }
 
 // Programs: what they're given to open, and the folder they run in.

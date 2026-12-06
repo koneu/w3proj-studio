@@ -481,5 +481,7 @@ export function createViewInput(sess: TerrainSession, d: ViewInputHost) {
     window.removeEventListener("blur", areaKeyLost);
     el.removeEventListener("keydown", undoKeys);
   };
-  return { lateKeys, resetCamera, disposeInput };
+  /** A brush stroke, a drag of objects or of an area, or the facing of the selection is under way: the terrain is between two undo steps. */
+  const busy = () => groupDrag || !!objDrag || !!areaPress || !!d.facing;
+  return { lateKeys, resetCamera, disposeInput, busy };
 }

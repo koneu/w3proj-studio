@@ -159,16 +159,16 @@ export class Workbench {
       folder: () => { const root = this.workspace.project()?.root; return root ? joinPath(root, ...BACKUP_FOLDER) : null; },
       list: (folder) => invoke<string[]>("fs_list_tree", { path: folder }).catch(() => []),
       read: (file) => invoke<string>("fs_read_text", { path: file }),
-      write: async (file, text) => {
+      write: async (file, bytes) => {
         const root = file.replace(/[\\/]build[\\/]unsaved[\\/][^\\/]+$/, "");
         await invoke("fs_mkdir", { root, path: file.replace(/[\\/][^\\/]+$/, "") });
-        await invoke("fs_write_text", { path: file, text });
+        await writeBytes(file, bytes);
       },
       remove: async (file) => {
         if (await invoke<boolean>("fs_exists", { path: file })) await invoke("fs_delete", { root: file.replace(/[\\/]build[\\/]unsaved[\\/][^\\/]+$/, ""), path: file });
       },
     };
-    setInterval(() => void this.editors.backupUnsaved(), 3000);
+    setInterval(() => void this.editors.backupUnsaved(true), 3000);
     this.statusBar = new StatusBar((c) => this.run(c));
     this.progress = new Progress(this.statusBar.progress);
 
@@ -296,14 +296,19 @@ export class Workbench {
     // focus back and, while it has it, when the live watcher on the project folder reports them (watcher.rs): the file
     // list refreshes and their open editors reload. A report that comes during a check runs another after it.
     let checking = false, again = false;
-    const checkOutside = async () => {
+    // What the reports since the last check named: the files (full paths), or null for the whole project.
+    let named: Set<string> | null = new Set();
+    const checkOutside = async (paths?: readonly string[] | null) => {
+      if (paths) { if (named) for (const p of paths) named.add(p); } else named = null;
       if (checking) { again = true; return; }
       if (!this.workspace.project()) return;
       checking = true;
       try {
         do {
           again = false;
-          const changed = await this.workspace.externalChanges();
+          const take = named ? [...named] : null;
+          named = new Set();
+          const changed = await this.workspace.externalChanges(take);
           if (!changed.size) continue;
           this.log.append(`${changed.size} file(s) changed outside the app`);
           const kept = await this.editors.reload(changed);
@@ -313,6 +318,7 @@ export class Workbench {
         } while (again);
       } catch (e) {
         this.log.append(`checking for external changes failed: ${e}`);
+        named = null;
       } finally {
         checking = false;
       }
@@ -322,17 +328,19 @@ export class Workbench {
       void this.keybindings.reloadIfChanged().catch((e) => this.log.append(`reading keybindings.json failed: ${e}`));
       void checkOutside();
     });
-    this.outsideCheck = checkOutside;
-    void listen<{ root: string }>("w3://project-changed", (e) => {
-      if (e.root === this.workspace.project()?.root) void checkOutside();
+    this.outsideCheck = () => checkOutside();
+    void listen<{ root: string; paths?: string[] | null }>("w3://project-changed", (e) => {
+      if (e.root === this.workspace.project()?.root) void checkOutside(e.paths ?? null);
     }).catch((e) => this.log.append(`live file watching is unavailable, changes are noticed when the window gets the focus: ${e}`));
     // The watcher follows the open project; where it can't be made the focus check stays the only one.
     let watchedRoot: string | null = null;
+    // One call after the other: the backend sets the watches off the main thread, and the last one asked must win.
+    let watching: Promise<unknown> = Promise.resolve();
     const followProject = () => {
       const root = this.workspace.project()?.root ?? null;
       if (root === watchedRoot) return;
       watchedRoot = root;
-      void (root ? invoke("project_watch", { root }) : invoke("project_unwatch")).catch((e) => {
+      watching = watching.then(() => (root ? invoke("project_watch", { root }) : invoke("project_unwatch"))).catch((e) => {
         if (root) this.log.append(`live file watching is unavailable for this project, changes are noticed when the window gets the focus: ${e}`);
       });
     };

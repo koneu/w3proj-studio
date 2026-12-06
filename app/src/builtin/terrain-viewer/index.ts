@@ -2102,7 +2102,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
         // ---- camera ------------------------------------------------------------------
         const {
-          lateKeys, resetCamera, disposeInput,
+          lateKeys, resetCamera, disposeInput, busy: inputBusy,
         } = createViewInput(session, {
           selectedEntries, poseOf, isFreeView, handle, groundUnder, maxDistance, moveBounds, ruledPose,
           landed, setPlacement, refreshGroupRings, keysToMap, toolGroups, groundAt, pickTarget, showPickTarget,
@@ -2286,6 +2286,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           restoreFailed,
           backup: () => {
             if (!editable || disposed || superseded) return null;
+            // Not in the middle of a stroke or a drag (the next try is a few seconds later): the state is half an edit and
+            // building the snapshot takes the main thread from the stroke.
+            if (inputBusy()) return null;
             const groups: Record<string, string> = {};
             for (const [id, g] of groupInsts) {
               const text = g.backup?.();
@@ -2299,7 +2302,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               groups,
               open: partial ? openState?.mask ?? "" : null,
             };
-            return JSON.stringify(snapshot);
+            // The object itself: the snapshot's file is made in one pass (lib/hotexit.ts, format 2).
+            return snapshot;
           },
           undo,
           redo,
