@@ -47,6 +47,8 @@ pub(crate) async fn terrain_merge_hook(root: String, remove: bool) -> CmdResult<
 /// `terrain_relayout_undo` can take it back (`backend::flatview::relayout_undoable`, the layout editor's Apply).
 pub(crate) async fn terrain_relayout(root: String, plan: Vec<String>, undoable: Option<bool>) -> CmdResult<Value> {
     tauri::async_runtime::spawn_blocking(move || {
+        // Rewrites many terrain files at once: not while a pack reads them (backend::triggers::hold_writes).
+        let _writes = backend::triggers::hold_writes();
         if undoable == Some(true) {
             serde_json::to_value(backend::flatview::relayout_undoable(&root, &plan)?).map_err(err)
         } else {
@@ -59,9 +61,12 @@ pub(crate) async fn terrain_relayout(root: String, plan: Vec<String>, undoable: 
 
 /// Takes a change of `terrain_relayout` with `undoable` back, or makes it again (`backend::flatview::relayout_undo`).
 pub(crate) async fn terrain_relayout_undo(root: String, id: u64, redo: Option<bool>) -> CmdResult<Value> {
-    tauri::async_runtime::spawn_blocking(move || serde_json::to_value(backend::flatview::relayout_undo(&root, id, redo == Some(true))?).map_err(err))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _writes = backend::triggers::hold_writes();
+        serde_json::to_value(backend::flatview::relayout_undo(&root, id, redo == Some(true))?).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// What `terrain_relayout` would do, nothing written (`backend::flatview::relayout_preview`).
