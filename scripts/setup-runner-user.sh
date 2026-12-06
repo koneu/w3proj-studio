@@ -93,6 +93,8 @@ if (( UNINSTALL )); then
       echo "the runner stays listed on GitHub unless RUNNER_TOKEN (remove-token) is set: delete it under Settings > Actions > Runners"
     fi
     run rm -rf -- "$dir"
+  elif [[ -d "$dir/job-guard" || -d "$dir/job-guard-state" ]]; then
+    run rm -rf -- "$dir/job-guard" "$dir/job-guard-state"
   fi
   if [[ -f "$state" ]]; then
     while IFS=$'\t' read -r kind path; do
@@ -224,8 +226,8 @@ say "runner"
 run install -d -o "$USER_NAME" -g "$USER_NAME" -- "$home/bin"
 run install -m 755 -o "$USER_NAME" -g "$USER_NAME" -- "$here/setup-runner.sh" "$home/bin/setup-runner.sh"
 args=(--dir "$dir" --no-service --env W3_GATE_SKIP_PREFIX=1)
+[[ -n "$REPO" ]] || { url="$(git -C "$repo_root" remote get-url origin 2>/dev/null || true)"; [[ -z "$url" ]] || REPO="$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+/|git@[^:]+:|ssh://[^/]+/)##; s#\.git$##')"; }
 [[ -z "$REPO" ]] || args+=(--repo "$REPO")
-[[ -n "$REPO" ]] || { url="$(git -C "$repo_root" remote get-url origin 2>/dev/null || true)"; [[ -z "$url" ]] || args+=(--repo "$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+/|git@[^:]+:|ssh://[^/]+/)##; s#\.git$##')"); }
 [[ -z "$GAME" ]] || args+=(--game "$GAME")
 [[ -z "$CORPUS" ]] || args+=(--corpus "$CORPUS")
 if (( DRY )); then
@@ -233,6 +235,15 @@ if (( DRY )); then
 else
   sudo -u "$USER_NAME" -H env "RUNNER_TOKEN=${RUNNER_TOKEN:-}" "$home/bin/setup-runner.sh" "${args[@]}"
 fi
+
+# ---- the job guard ---------------------------------------------------------------------------------------------
+say "job guard (refuses jobs that don't run the trusted ci.yml; docs/ci-self-hosted.md \"Job guard\")"
+# A service that runs already (setup run again) restarts to read the new .env; a new one starts below.
+guard_args=(--dir "$dir" --user "$USER_NAME")
+[[ -f "$unit_file" ]] || guard_args+=(--no-restart)
+[[ -z "$REPO" ]] || guard_args+=(--repo "$REPO")
+(( ! DRY )) || guard_args+=(--dry-run)
+"$here/runner-install-guard.sh" "${guard_args[@]}"
 
 # ---- the service ----------------------------------------------------------------------------------------------
 say "systemd system service $unit"
