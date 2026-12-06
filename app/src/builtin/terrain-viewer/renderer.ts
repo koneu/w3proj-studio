@@ -670,10 +670,13 @@ export class TerrainRenderer {
     return changed;
   }
 
+  /** Counts terrainChanged calls: what depends on the ground (the start previews' water test) compares it. */
+  terrainRevision = 0;
   /** Makes again what is derived from the corners after an edit: of the ground and the water the chunks the changed
    *  corners (and the cliffs' tiles, the blight shown, a partial load) touch (groundmesh.ts), of the overlays' positions
    *  and the height map the rows and the box of the changed corners. */
   terrainChanged() {
+    this.terrainRevision++;
     const gl = this.gl;
     this.restoreLocked();
     const changes = this.meshes.update(this.meshInputs());

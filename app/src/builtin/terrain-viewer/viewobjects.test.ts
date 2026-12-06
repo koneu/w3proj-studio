@@ -37,7 +37,7 @@ function fixture({ answerAtOnce = false } = {}) {
     importsChanged: async () => { log.push("importsChanged"); if (importsFail-- > 0) throw new Error("imports unreadable"); },
     pathingChanged: () => { log.push("pathingChanged"); }, typesChanged: () => {},
     reloadFailed: () => { log.push("reloadFailed"); },
-    startHidden: () => false, startsEdited: () => {},
+    startHidden: () => false, startsEdited: () => {}, startStamp: () => "",
   };
   const objects = new ViewObjects(host);
   objects.ctx = { skins: new Map(), bases: new Map() };
@@ -145,7 +145,8 @@ function patchFixture() {
   const gpu = {} as never;
   const batches: { group: string; gpu: never; instances: { pick?: { placed: unknown; model: string }; follows?: unknown }[] }[] = [];
   const doodads = { list: [{ id: "A", position: [0, 0, 0] }, { id: "B", position: [1, 1, 0] }] as never[], doc: {} };
-  let unknownIds = false;
+  let unknownIds = false, judged = 0, stamp = "0";
+  const units = { list: [] as never[], doc: {} };
   const host = {
     w3, doc: { path: "terrain" } as EditorDocument, terrain, projectObjects: true,
     loader: {
@@ -159,10 +160,10 @@ function patchFixture() {
     },
     renderer: {
       setGroup: (group: string, next: typeof batches) => { log.push(`setGroup ${group} ${next.length}`); const rest = batches.filter((b) => b.group !== group); batches.length = 0; batches.push(...rest, ...next); },
-      setMarkers: () => {}, setSplats: () => {}, setSplatTexture: () => {}, batches, showEditorOnly: true,
+      setMarkers: () => {}, setSplats: () => {}, setSplatTexture: () => {}, batches, showEditorOnly: true, terrainRevision: 0,
     } as unknown as ViewObjectsHost["renderer"],
     disposed: () => false, redraw: () => {}, loadRedraw: () => {}, artLoad: (p: Promise<unknown>) => p, track: (p: Promise<unknown>) => p,
-    doodads: () => doodads, units: () => null,
+    doodads: () => doodads, units: () => units,
     opened: async () => true, firstCycle: async () => true, firstBuilt: async () => {},
     team: () => 0, drawnZ: () => 0, swims: () => false, shownAs: () => undefined, skinShown: () => undefined, questionAbove: () => false,
     cycling: () => false, ensureRandomPools: async () => {},
@@ -170,11 +171,11 @@ function patchFixture() {
     listed: () => {}, problemsFound: () => {}, typesPlaced: () => {}, shadowObjects: () => {},
     rebuilt: () => { log.push("rebuilt"); },
     importsChanged: async () => {}, pathingChanged: () => {}, typesChanged: () => {}, reloadFailed: () => {},
-    startHidden: () => false, startsEdited: () => {},
+    startHidden: () => false, startsEdited: () => { judged++; }, startStamp: () => stamp,
   } as unknown as ViewObjectsHost;
   const objects = new ViewObjects(host);
   objects.ctx = { skins: new Map(), bases: new Map() };
-  return { objects, loads, log, batches, doodads, unknownIds: (v: boolean) => { unknownIds = v; } };
+  return { objects, loads, log, batches, doodads, judged: () => judged, setStamp: (v: string) => { stamp = v; }, unknownIds: (v: boolean) => { unknownIds = v; } };
 }
 
 test("one placed doodad loads only itself and joins the batch of its model; the others stay as they are", async () => {
@@ -214,4 +215,21 @@ test("an inserted object whose type has no model is the full rebuild", async () 
   f.doodads.list.push(made);
   await f.objects.patch({ doodads: { add: [made] } });
   assert.deepEqual(f.loads.filter((l) => l.group === "doodads").map((l) => l.count), [1, 3]);
+});
+
+test("the start previews are looked at again only when an edit, a judge answer, a rebuild or the races moved on, not on every frame", async () => {
+  const f = patchFixture();
+  await f.objects.rebuild();
+  f.objects.refreshStartPreviews();
+  const first = f.judged();
+  for (let i = 0; i < 5; i++) f.objects.refreshStartPreviews();
+  assert.equal(f.judged(), first);
+  // Control: a new stamp (an edit or an answer of the judge) is looked at once.
+  f.setStamp("1");
+  f.objects.refreshStartPreviews();
+  f.objects.refreshStartPreviews();
+  assert.equal(f.judged(), first + 1);
+  await f.objects.rebuild();
+  f.objects.refreshStartPreviews();
+  assert.equal(f.judged(), first + 2);
 });

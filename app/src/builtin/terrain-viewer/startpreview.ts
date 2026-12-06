@@ -78,6 +78,8 @@ export class StartJudge {
   private key: string | null = null;
   private gen = 0;
   private hidden: ReadonlySet<string> = new Set();
+  /** Counts the answers that changed what is hidden. */
+  version = 0;
   private timer: unknown = null;
   private running = false;
   private disposed = false;
@@ -117,7 +119,7 @@ export class StartJudge {
       const next = got ?? new Set<string>();
       const same = next.size === this.hidden.size && [...next].every((k) => this.hidden.has(k));
       this.hidden = next;
-      if (!same) this.onResult();
+      if (!same) { this.version++; this.onResult(); }
     } else if (this.timer === null) {
       // Changed while it ran, and that change's timer has fired: judged again now.
       void this.run();

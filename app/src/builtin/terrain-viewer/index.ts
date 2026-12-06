@@ -1154,6 +1154,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           importsChanged: () => importsChanged(), pathingChanged: () => pathingChanged(), typesChanged: (changed) => typesChanged(changed),
           reloadFailed: (e) => void w3.window.showError(`The placed objects couldn't be loaded again after the save: ${(e as Error).message ?? e}`),
           startHidden: (x, y) => startHidden(x, y), startsEdited: (units) => startJudge.changed(judgeKey(units, edits())),
+          startStamp: () => `${edits()}|${startJudge.version}`,
         });
         const { rebuild: rebuildObjects, refreshStartPreviews, drawMarkers, allInstances, shownInstances, findInstance, findInstances, showSplats, objectReload } = objects;
         // The cliffs, the shoreline and the foliage, planned from the ground (terrainmodels.ts).

@@ -33,7 +33,7 @@ export interface ViewObjectsHost {
   doc: EditorDocument;
   terrain: Terrain;
   loader: Pick<ObjectLoader, "load">;
-  renderer: Pick<TerrainRenderer, "setGroup" | "setMarkers" | "setSplats" | "setSplatTexture" | "batches" | "showEditorOnly">;
+  renderer: Pick<TerrainRenderer, "setGroup" | "setMarkers" | "setSplats" | "setSplatTexture" | "batches" | "showEditorOnly" | "terrainRevision">;
   /** A project's terrain has placed objects from the project's object data; a game map's view has none. */
   projectObjects: boolean;
   disposed(): boolean;
@@ -92,6 +92,9 @@ export interface ViewObjectsHost {
   startHidden(x: number, y: number): boolean;
   /** Asked at each refresh: the start locations as they are now, for the judge of the previews. */
   startsEdited(units: readonly Placed[]): void;
+  /** What the judge's answer and the immediate checks depend on besides the lists and the ground: changes with each edit
+   *  and each result of the judge. */
+  startStamp(): string;
 }
 
 /** One terrain view's placed objects as drawn. */
@@ -129,6 +132,10 @@ export class ViewObjects {
   private startRaces = new Map<number, number>();
   /** What the previews drawn now were made from (startPreviewKey), and their batches in the units group. */
   private previewKey = "";
+  /** What the last refresh looked at (refreshStartPreviews): the same again changes nothing. */
+  private previewStamp = "";
+  private stampList: readonly Placed[] | null = null;
+  private stampRaces: ReadonlyMap<number, number> | null = null;
   previewBatches: ObjectBatch[] = [];
   private previewGen = 0;
   // Object data (models, scales, …), the import list or imported files saved elsewhere (the Object Editor, a Problems
@@ -453,6 +460,10 @@ export class ViewObjects {
     const ctx = this.nextCtx ?? this.ctx, unitsFile = host.units();
     if (!ctx || !unitsFile) return;
     const units = unitsFile.list;
+    // Asked on every drawn frame: work only when an edit, a rebuild, the ground, the races or the judge's answer moved on.
+    const stamp = `${host.startStamp()}|${this.rebuildGen}|${host.renderer.terrainRevision}|${units.length}`;
+    if (stamp === this.previewStamp && units === this.stampList && this.startRaces === this.stampRaces) return;
+    this.previewStamp = stamp; this.stampList = units; this.stampRaces = this.startRaces;
     host.startsEdited(units);
     const key = startPreviewKey(units, this.startRaces, host.startHidden);
     if (key === this.previewKey) return;
