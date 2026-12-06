@@ -8,6 +8,8 @@
 #        [--remove-user] [--dry-run]
 #   sudo scripts/setup-runner-user.sh --guard-only [--uninstall] [--dir DIR] [--user NAME] [--repo OWNER/NAME] \
 #        [--no-restart] [--dry-run]
+#   [sudo] scripts/setup-runner-user.sh --corpus-copy [--corpus MAPFOLDER] [--copy-to FOLDER] [--dir DIR] [--user NAME] \
+#        [--no-restart] [--dry-run]
 #
 #   --user NAME    the system user that runs the runner (made when missing; home /var/lib/NAME, shell nologin).
 #   --dir DIR      the runner folder (outside the repository), owned by that user.
@@ -23,7 +25,12 @@
 #   --guard-only   only install (or with --uninstall: remove) the job guard on a runner that exists; --dir and --user
 #                  default to the service's WorkingDirectory= and User=, --owner isn't needed. The guard is the
 #                  job-started hook below (guard_hook), docs/ci-self-hosted.md "Job guard". A full setup installs it too.
-#   --no-restart   with --guard-only: don't restart the service (the runner reads .env when it starts).
+#   --corpus-copy  give the runner its own copy of the map corpus (default /srv/w3proj-gate-corpus, from --corpus or the
+#                  main checkout's smoketest_maps), so what you open there doesn't change it during a run. The first time
+#                  needs sudo (makes the folder, points W3PROJ_CORPUS in the runner's .env at it, restarts the service);
+#                  run again WITHOUT sudo to refresh the copy after you changed the corpus (not while a job runs).
+#   --copy-to DIR  with --corpus-copy: where the copy goes.
+#   --no-restart   with --guard-only or --corpus-copy: don't restart the service (the runner reads .env when it starts).
 #   --dry-run      print every command; change nothing (and no root needed).
 # RUNNER_TOKEN: see scripts/setup-runner.sh (registration-token to install, remove-token to uninstall).
 # Safe to run again. System packages are only checked, never installed (scripts/setup-linux.sh does that).
@@ -31,7 +38,7 @@
 set -euo pipefail
 
 USER_NAME=""; DIR=""; OWNER=""; GAME=""; CORPUS=""; REPO=""; CLOSE_HOME=0; UNINSTALL=0; REMOVE_USER=0; DRY=0
-GUARD_ONLY=0; RESTART=1
+GUARD_ONLY=0; RESTART=1; CORPUS_COPY=0; COPY_TO="/srv/w3proj-gate-corpus"
 while (( $# )); do
   case "$1" in
     --user) USER_NAME="${2:?--user needs a name}"; shift ;;
@@ -44,6 +51,8 @@ while (( $# )); do
     --uninstall) UNINSTALL=1 ;;
     --remove-user) REMOVE_USER=1 ;;
     --guard-only) GUARD_ONLY=1 ;;
+    --corpus-copy) CORPUS_COPY=1 ;;
+    --copy-to) COPY_TO="${2:?--copy-to needs a folder}"; shift ;;
     --no-restart) RESTART=0 ;;
     --dry-run) DRY=1 ;;
     -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 0 ;;
@@ -230,8 +239,8 @@ GUARD_CONF
   echo "job guard installed. Decisions: $gstate/decisions.log"
 }
 
-if (( GUARD_ONLY )); then
-  (( DRY )) || [[ $EUID -eq 0 ]] || die "run it with sudo (or look first with --dry-run)"
+# The runner folder and user of the installed service, where --dir / --user don't name them.
+from_service() {
   if [[ -z "$DIR" || -z "$USER_NAME" ]]; then
     [[ -f "$unit_file" ]] || die "$unit is not installed: name --dir and --user"
     [[ -n "$DIR" ]] || DIR="$(sed -n 's/^WorkingDirectory=//p' "$unit_file" | head -n1)"
@@ -240,6 +249,62 @@ if (( GUARD_ONLY )); then
   [[ -n "$DIR" && "$DIR" == /* && "$DIR" != / ]] || die "the runner folder must be an absolute path (got '$DIR')"
   [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "--user NAME needed (or an installed $unit)"
   dir="$DIR"
+}
+
+# ---- the runner's own copy of the map corpus (--corpus-copy) ------------------------------------------------------
+# The gate fails when the corpus changes during a run (it is read-only for the tests). Pointing the runner at the main
+# checkout's smoketest_maps meant that opening one of its projects in Studio broke CI; the copy is the runner's alone.
+if (( CORPUS_COPY )); then
+  from_service
+  src="${CORPUS:-}"
+  if [[ -z "$src" ]]; then
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+    if common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then root="$(dirname "$common")"; fi
+    src="$root/smoketest_maps"
+  fi
+  src="$(realpath -m -- "$src")"; copy="$(realpath -m -- "$COPY_TO")"
+  [[ -d "$src" ]] || die "no corpus folder $src (name it with --corpus)"
+  [[ "$copy" == /* && "$copy" != / && "$copy" != "$src" ]] || die "--copy-to must be an absolute folder other than the corpus"
+  case "$copy/" in "$src"/*) die "the copy can't be inside the corpus ($src)" ;; esac
+  case "$src/" in "$copy"/*) die "the copy can't contain the corpus ($src)" ;; esac
+  who="${SUDO_USER:-$(id -un)}"
+  [[ "$who" != root ]] || die "run it from your own login (with sudo the first time), not as root"
+  env_file="$dir/.env"
+  current="$( { sed -n 's/^W3PROJ_CORPUS=//p' "$env_file" 2>/dev/null || true; } | tr -d '\r' | tail -n1)"
+  # A copy changed during a run fails that run, as the corpus did.
+  if [[ -n "$USER_NAME" ]] && pgrep -u "$USER_NAME" -f 'Runner\.Worker' >/dev/null 2>&1; then
+    die "a job is running on the runner: refresh the copy when it's done (scripts/runner-stop.sh --wait stops it after the job)"
+  fi
+  first=0
+  [[ "$current" == "$copy" && -d "$copy" ]] || first=1
+  if (( first )); then
+    (( DRY )) || [[ $EUID -eq 0 ]] || die "the first time needs sudo (it makes $copy and changes $env_file); look first with --dry-run"
+    say "the runner's own corpus: $src -> $copy (owned by $who, readable for $USER_NAME)"
+    run install -d -o "$who" -g "$(id -gn "$who")" -m 755 -- "$copy"
+  else
+    say "refreshing the runner's corpus: $src -> $copy"
+  fi
+  # As you, so you can refresh it later without sudo; world-readable, so the runner's user reads it without ACLs.
+  sync=(rsync -a --delete --chmod=D755,F644 -- "$src/" "$copy/")
+  if [[ $EUID -eq 0 ]]; then run sudo -u "$who" -- "${sync[@]}"; else run "${sync[@]}"; fi
+  if (( first )); then
+    if (( DRY )); then
+      echo "would set in $env_file: W3PROJ_CORPUS=$copy"
+    else
+      [[ -f "$env_file" ]] || die "no $env_file: is $dir a runner folder made by scripts/setup-runner.sh?"
+      { grep -v '^W3PROJ_CORPUS=' "$env_file" || true; printf 'W3PROJ_CORPUS=%s\n' "$copy"; } > "$env_file.corpus-new"
+      chown --reference="$env_file" -- "$env_file.corpus-new"; chmod --reference="$env_file" -- "$env_file.corpus-new"
+      mv -f -- "$env_file.corpus-new" "$env_file"
+    fi
+    if (( RESTART )) && { [[ -f "$unit_file" ]] || (( DRY )); }; then run systemctl restart "$unit"; fi
+  fi
+  echo "the runner reads the corpus from $copy. After changing $src, refresh it: scripts/setup-runner-user.sh --corpus-copy"
+  exit 0
+fi
+
+if (( GUARD_ONLY )); then
+  (( DRY )) || [[ $EUID -eq 0 ]] || die "run it with sudo (or look first with --dry-run)"
+  from_service
   if (( UNINSTALL )); then guard_install remove; exit 0; fi
   (( DRY )) || id -u "$USER_NAME" >/dev/null 2>&1 || die "no user $USER_NAME"
   (( DRY )) || [[ -d "$dir" ]] || die "no runner folder $dir"

@@ -50,7 +50,7 @@ On most systems `/home/<you>` is `drwxr-xr-x`: every local user, `w3runner` too,
 | Needs | How `w3runner` gets it |
 |---|---|
 | the game folder | `W3PROJ_GAME` in the runner's `.env` (`tests/gamepath.mjs` honours the variable before `.game-path`, so the job needs no file in the workspace); read access by ACL |
-| the map corpus | `W3PROJ_CORPUS` in `.env` (the gate and `app-smoke` honour it; the default, `smoketest_maps` of the main checkout, isn't in the job's checkout); read access by ACL |
+| the map corpus | `W3PROJ_CORPUS` in `.env` (the gate and `app-smoke` honour it; the default, `smoketest_maps` of the main checkout, isn't in the job's checkout); read access by ACL, or the runner's own copy (see "The runner's own corpus") |
 | Proton build and prefix | `crates/backend/src/proton.rs` takes the prefix from the game's path (`compatdata/<id>/pfx`, Steam's, yours) and starts programs with `runinprefix` in it, which writes there (registry, Wine server). **`w3runner` can't write there, and there is no variable for an own prefix.** So the two smoke checks that run JassHelper through Proton, `vjassCheck` and `scriptGenerated`, can't run as another user. `W3_GATE_SKIP_PREFIX=1` (set by the setup) makes the gate leave exactly those two out and print a line saying so; run them by hand as yourself. Not changed in `proton.rs`: whether a fresh own prefix works without Steam was not verified |
 | World Editor (we-drive) | not part of the corpus tier (`worldEditorReal` runs only with `--only`); it hardlinks the install, which needs write access, so it can't run as `w3runner` either |
 | `script` step (generated scripts against the World Editor's) | reads the game's files through the CLI, no Proton: works with read access |
@@ -144,6 +144,18 @@ Still open:
 - **An approved pull request's code** runs on the machine (see "Pull requests into master"): read it first. Also set Settings > Actions > General > "Require approval for all external contributors" (`gh api -X PUT repos/<owner>/<repo>/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`) for the hosted jobs anyway.
 
 The dedicated user and a closed home limit what any of these can reach.
+
+## The runner's own corpus
+
+The gate treats the map corpus as read-only and fails when anything in it changes during a run. With `W3PROJ_CORPUS` pointing at the main checkout's `smoketest_maps`, opening one of its projects in Studio (checkpoints, unsaved changes, caches) broke CI. So the runner reads its own copy:
+
+```sh
+sudo scripts/setup-runner-user.sh --corpus-copy --dry-run   # what it will do
+sudo scripts/setup-runner-user.sh --corpus-copy             # the first time
+scripts/setup-runner-user.sh --corpus-copy                  # later, without sudo: refresh after you changed smoketest_maps
+```
+
+The first run makes `/srv/w3proj-gate-corpus` (`--copy-to` for another place), owned by you and readable for everybody (no ACLs needed), copies `smoketest_maps` into it with `rsync --delete` (`--corpus` for another source), sets `W3PROJ_CORPUS` in the runner's `.env` to it and restarts the service. A refresh only copies again. Both refuse while a job runs, since a copy changed during a run fails it the same way. Nothing removes the copy for you: `rm -rf /srv/w3proj-gate-corpus` after uninstalling the runner.
 
 ## Stop, start, remove
 

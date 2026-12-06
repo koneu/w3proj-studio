@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -337,4 +337,36 @@ test("setup-runner-user.sh --guard-only puts the hook in a root-owned folder, it
   const setup = spawnSync("bash", [script, "--user", NOBODY, "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--repo", "koneu/w3proj-studio", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "t" } });
   assert.equal(setup.status, 0, setup.stderr);
   assert.match(setup.stdout, /ACTIONS_RUNNER_HOOK_JOB_STARTED=\/tmp\/w3proj-runner-user-dry\/job-guard\/runner-job-guard\.sh/);
+});
+
+test("setup-runner-user.sh --corpus-copy gives the runner its own copy of the corpus and points W3PROJ_CORPUS at it", { skip: noBash }, () => {
+  const script = join(repo, "scripts", "setup-runner-user.sh");
+  const root = mkdtempSync(join(tmpdir(), "w3-corpus-copy-"));
+  try {
+    const corpus = join(root, "corpus"), copy = join(root, "copy"), runner = join(root, "runner");
+    mkdirSync(corpus); mkdirSync(runner);
+    writeFileSync(join(corpus, "a.w3x"), "map");
+    // The user may not exist here (NOBODY): a dry run doesn't look it up, and no job of it can be running.
+    const args = ["--corpus-copy", "--corpus", corpus, "--copy-to", copy, "--dir", runner, "--user", NOBODY, "--no-restart"];
+    const dry = spawnSync("bash", [script, ...args, "--dry-run"], { encoding: "utf8" });
+    assert.equal(dry.status, 0, dry.stderr);
+    const out = dry.stdout.replace(/\r\n/g, "\n");
+    assert.ok(out.includes(`install -d -o`) && out.includes(`-m 755 -- ${copy}\n`), out);
+    assert.ok(out.includes(`rsync -a --delete --chmod=D755\\,F644 -- ${corpus}/ ${copy}/`), "copies with --delete, world-readable");
+    assert.ok(out.includes(`would set in ${join(runner, ".env")}: W3PROJ_CORPUS=${copy}`));
+    assert.ok(!/systemctl restart/.test(out), "--no-restart");
+    assert.ok(!existsSync(copy), "a dry run copies nothing");
+    // The copy can't sit inside the corpus, nor be the corpus.
+    const inside = spawnSync("bash", [script, "--corpus-copy", "--corpus", corpus, "--copy-to", join(corpus, "x"), "--dir", runner, "--user", NOBODY, "--dry-run"], { encoding: "utf8" });
+    assert.equal(inside.status, 1);
+    assert.match(inside.stderr, /inside the corpus/);
+    // The first time needs sudo (unless this test runs as root).
+    if (process.getuid?.() !== 0) {
+      const plain = spawnSync("bash", [script, ...args], { encoding: "utf8" });
+      assert.equal(plain.status, 1);
+      assert.match(plain.stderr, /the first time needs sudo/);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
