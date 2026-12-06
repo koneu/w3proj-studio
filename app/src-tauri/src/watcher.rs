@@ -243,8 +243,12 @@ mod tests {
         let root = Path::new("/p");
         let mut c = Changes::default();
         assert!(c.is_empty());
-        let paths: Vec<PathBuf> = ["/p/map/b.txt", "/p/map/a.txt", "/p/map/b.txt", "/p/.git/index", "/p/build/x", "/p/map/.a.txt.12-3.tmp", "/p/map/x\\y", "/elsewhere/z", "/p"]
+        let mut paths: Vec<PathBuf> = ["/p/map/b.txt", "/p/map/a.txt", "/p/map/b.txt", "/p/.git/index", "/p/build/x", "/p/map/.a.txt.12-3.tmp", "/elsewhere/z", "/p"]
             .iter().map(PathBuf::from).collect();
+        // On Unix a `\` is part of a file name (a stray, never listed); on Windows it parts folders, so `x\y` is a real path there.
+        if cfg!(unix) {
+            paths.push(PathBuf::from("/p/map/x\\y"));
+        }
         c.note(root, &paths, false, no_dir);
         assert_eq!(c.take(), Some(vec!["/p/map/a.txt".to_string(), "/p/map/b.txt".to_string()]), "sorted, once each");
         assert!(c.is_empty() && c.take() == Some(vec![]), "taking starts the next burst");
