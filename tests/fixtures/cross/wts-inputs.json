@@ -1,0 +1,10 @@
+[
+  {"text": "STRING 1\n{\none\n}\n\nSTRING 2\n{\ntwo\n}\n\nSTRING 3\n{\nthree\n}\n", "referenced": [2]},
+  {"text": "// head\r\nSTRING 5\r\n// note\r\n{\r\na\r\nb\r\n}\r\n\r\nSTRING 6\r\n{\r\nc\r\n}\r\n", "referenced": [6]},
+  {"text": "STRING 1\n{\nx\n}\nSTRING 1\n{\ny\n}\nSTRING 7\n{\nz\n}\n", "referenced": [1]},
+  {"text": "﻿STRING 010\n{\nlead\n}\n\nSTRING 10\n{\nsame\n}\n", "referenced": []},
+  {"text": "STRING 4\n{\nopen but never closed\n", "referenced": [4]},
+  {"text": "STRING 9007199254740993\n{\nbig\n}\n\nSTRING 8\n{\nsmall\n}\n", "referenced": [8]},
+  {"text": "STRING 1\n{\n}\n\nSTRING 2\n{\nfoo\n}\n} \nSTRING 3\n{\nbar\n}\n", "referenced": [1, 3]},
+  {"text": "", "referenced": []}
+]
