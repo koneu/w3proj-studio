@@ -4044,6 +4044,7 @@ dependencies = [
 name = "w3proj"
 version = "0.5.1"
 dependencies = [
+ "flate2",
  "mpq",
  "serde",
  "serde_json",

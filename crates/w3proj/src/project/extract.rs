@@ -49,7 +49,11 @@ pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[Str
     let mut named: BTreeMap<usize, String> = BTreeMap::new();
     let mut scanned: BTreeSet<usize> = BTreeSet::new();
     let mut tried: BTreeSet<String> = BTreeSet::new();
-    let total = archive.slots().len();
+    let slots = archive.slots();
+    let by_slot: BTreeMap<usize, mpq::Slot> = slots.iter().map(|s| (s.slot, *s)).collect();
+    let total = slots.len();
+    // Blocks already scanned: several names can point at one block (a crafted map's at a bomb), read once.
+    let mut scanned_blocks: BTreeSet<BlockKey> = BTreeSet::new();
     // A second pass also reads the files still unnamed (their content doesn't need the name
     // unless encrypted): models list their textures, scripts their imports.
     for pass in 0..2 {
@@ -57,8 +61,8 @@ pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[Str
             if named.len() == total {
                 break;
             }
-            for slot in archive.slots() {
-                if !named.contains_key(&slot.slot) {
+            for slot in &slots {
+                if !named.contains_key(&slot.slot) && scanned_blocks.insert(block_key(slot, None)) {
                     if let Ok(bytes) = archive.read_block(&slot.block, None) {
                         names::scan_candidates(&bytes, &mut candidates);
                     }
@@ -87,7 +91,11 @@ pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[Str
             }
             for (slot, name) in pending {
                 scanned.insert(slot);
-                if let Ok(bytes) = archive.read(&name) {
+                let Some(slot) = by_slot.get(&slot) else { continue };
+                if !scanned_blocks.insert(block_key(slot, Some(&name))) {
+                    continue;
+                }
+                if let Ok(bytes) = archive.read_block(&slot.block, Some(&name)) {
                     if is_map_name(&name) {
                         scan_nested_map(bytes, &mut candidates);
                     } else {
@@ -101,13 +109,14 @@ pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[Str
     let taken = raw_paths(named.values().filter(|n| !names::is_meta(n)));
     let mut files = BTreeMap::new();
     let mut unnamed = BTreeMap::new();
-    for slot in archive.slots() {
+    let mut blocks = SharedBlocks::new(archive, &slots);
+    for slot in slots.iter().copied() {
         let Some(name) = named.get(&slot.slot) else {
             let file = format!(
                 "slot{:05}-{:08x}{:08x}.bin",
                 slot.slot, slot.hash.hash_a, slot.hash.hash_b
             );
-            match archive.read_block(&slot.block, None) {
+            match blocks.read(&slot, None) {
                 Ok(bytes) => {
                     unnamed.insert(file.clone(), bytes);
                 }
@@ -121,7 +130,7 @@ pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[Str
         if names::is_meta(name) {
             continue;
         }
-        let bytes = match archive.read_block(&slot.block, Some(name)) {
+        let bytes = match blocks.read(&slot, Some(name)) {
             Ok(b) => b,
             Err(e) => {
                 report.errors.push((name.clone(), e.to_string()));
@@ -130,6 +139,7 @@ pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[Str
         };
         add_file(name, bytes, codecs, &taken, &mut files, &mut report);
     }
+    drop(blocks);
 
     let prefix = archive.prefix();
     let settings = ArchiveSettings {
@@ -143,6 +153,58 @@ pub(super) fn extract_archive(archive: &Archive, codecs: &Registry, extra: &[Str
         }),
     };
     finish(files, unnamed, report, prefix, settings, codecs, extra, chapter)
+}
+
+/// A block as one read decodes it: its index, and for an encrypted block the name it's decrypted with.
+type BlockKey = (u32, Option<String>);
+
+fn block_key(slot: &mpq::Slot, name: Option<&str>) -> BlockKey {
+    let encrypted = slot.block.flags & mpq::flags::ENCRYPTED != 0;
+    (slot.hash.block_index, name.filter(|_| encrypted).map(str::to_ascii_uppercase))
+}
+
+/// Reads the archive's blocks for the final pass, each block once: when several slots point at one block (a locale's
+/// twin, or a crafted map's many names at one bomb), later slots get copies, and each copy is charged to the archive's
+/// decode budget as a read would be.
+struct SharedBlocks<'a> {
+    archive: &'a Archive,
+    /// Slots still to read per block that more than one slot points at.
+    users: BTreeMap<u32, usize>,
+    decoded: BTreeMap<BlockKey, std::result::Result<Vec<u8>, String>>,
+}
+
+impl<'a> SharedBlocks<'a> {
+    fn new(archive: &'a Archive, slots: &[mpq::Slot]) -> Self {
+        let mut users: BTreeMap<u32, usize> = BTreeMap::new();
+        for s in slots {
+            *users.entry(s.hash.block_index).or_default() += 1;
+        }
+        users.retain(|_, n| *n > 1);
+        SharedBlocks { archive, users, decoded: BTreeMap::new() }
+    }
+
+    fn read(&mut self, slot: &mpq::Slot, name: Option<&str>) -> std::result::Result<Vec<u8>, String> {
+        let Some(left) = self.users.get_mut(&slot.hash.block_index) else {
+            return self.archive.read_block(&slot.block, name).map_err(|e| e.to_string());
+        };
+        *left -= 1;
+        let last = *left == 0;
+        let key = block_key(slot, name);
+        let Some(done) = self.decoded.get(&key) else {
+            let read = self.archive.read_block(&slot.block, name).map_err(|e| e.to_string());
+            if !last {
+                self.decoded.insert(key, read.clone());
+            }
+            return read;
+        };
+        let len = done.as_ref().map_or(0, |b| b.len() as u64);
+        self.archive.charge_decoded(len).map_err(|e| e.to_string())?;
+        if last {
+            self.decoded.remove(&key).unwrap_or_else(|| Err(String::new()))
+        } else {
+            done.clone()
+        }
+    }
 }
 
 /// The project paths of the map files `names` as they are (raw), in lower case: a codec's output must not take one

@@ -7,6 +7,7 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::crypto::{self, HASH_FILE_KEY, HASH_NAME_A, HASH_NAME_B, HASH_TABLE_OFFSET};
 use crate::{adpcm, flags, huffman, Error, Result};
@@ -57,7 +58,23 @@ pub struct Archive {
     header: Header,
     hash_table: Vec<HashEntry>,
     block_table: Vec<BlockEntry>,
+    /// Bytes `read_block` may still decode (`DECODE_BUDGET_*`).
+    budget: AtomicU64,
 }
+
+/// The largest file a block may claim. The block table's size is a u32 (4 GiB); the largest file of the corpus is
+/// 118 MB (a campaign's chapter map).
+pub const MAX_FILE_SIZE: u64 = 1 << 30;
+
+/// How many times its stored size a compressed block may claim to decode to. zlib can't pass about 1030 to 1; the
+/// corpus' highest is 132 (a sparse war3map.shd). bzip2, or stages chained, reach far higher: a bomb.
+pub const MAX_RATIO: u64 = 4096;
+
+/// What one archive may decode in all, each read counted (the same file read again counts again): the larger of
+/// this and `DECODE_BUDGET_FACTOR` times the archive's size. A whole map decodes to at most 12 times its size in the
+/// corpus, and unpacking and verifying read each file up to five times.
+pub const DECODE_BUDGET_MIN: u64 = 2 << 30;
+pub const DECODE_BUDGET_FACTOR: u64 = 64;
 
 fn u16_at(d: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([d[o], d[o + 1]])
@@ -137,13 +154,36 @@ impl Archive {
             })
             .collect();
 
+        let budget = AtomicU64::new(DECODE_BUDGET_MIN.max(data.len() as u64 * DECODE_BUDGET_FACTOR));
         Ok(Archive {
             data,
             offset,
             header,
             hash_table,
             block_table,
+            budget,
         })
+    }
+
+    /// Sets what reads of this archive may still decode in all (see `DECODE_BUDGET_MIN`).
+    pub fn with_decode_budget(self, bytes: u64) -> Self {
+        self.budget.store(bytes, Ordering::Relaxed);
+        self
+    }
+
+    /// What reads of this archive may still decode.
+    pub fn decode_budget_left(&self) -> u64 {
+        self.budget.load(Ordering::Relaxed)
+    }
+
+    /// Takes `bytes` from the decode budget, or errs (and takes nothing) when less is left. `read_block` charges each
+    /// read; a caller that copies bytes it already read instead of reading the block again charges the copy here, so
+    /// a block many names point at can't fill memory through copies either.
+    pub fn charge_decoded(&self, bytes: u64) -> Result<()> {
+        self.budget
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(bytes))
+            .map(|_| ())
+            .map_err(|_| Error::Limit("the archive's decode budget is used up"))
     }
 
     /// Everything before the MPQ header (the HM3W map header for WC3 maps).
@@ -244,6 +284,15 @@ impl Archive {
         if file_size == 0 {
             return Ok(Vec::new());
         }
+        let compressed = b.flags & (flags::COMPRESS | flags::IMPLODE) != 0;
+        // A decompression bomb is refused by what it claims, before anything decodes.
+        if b.file_size as u64 > MAX_FILE_SIZE {
+            return Err(Error::Limit("the file claims more than 1 GiB"));
+        }
+        if compressed && b.file_size as u64 > b.compressed_size as u64 * MAX_RATIO {
+            return Err(Error::Limit("the file claims to decode to over 4096 times its stored size"));
+        }
+        self.charge_decoded(b.file_size as u64)?;
 
         let key = if b.flags & flags::ENCRYPTED != 0 {
             let name = name.ok_or(Error::NeedsName)?;
@@ -256,7 +305,6 @@ impl Archive {
         } else {
             None
         };
-        let compressed = b.flags & (flags::COMPRESS | flags::IMPLODE) != 0;
 
         if b.flags & flags::SINGLE_UNIT != 0 {
             let mut buf = raw.to_vec();

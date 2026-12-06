@@ -39,6 +39,8 @@ pub enum Error {
     Decompress(&'static str),
     #[error("unsupported compression mask 0x{0:02x}")]
     UnsupportedCompression(u8),
+    #[error("refused to decode: {0}")]
+    Limit(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

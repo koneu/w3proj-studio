@@ -208,6 +208,57 @@ fn a_bzip2_bomb_is_refused_without_decoding_it() {
     assert_bomb_refused("bzip2", &sector, flags::COMPRESS);
 }
 
+/// bzip2 of zlib of 256 MiB of zeros: stages chained, a few hundred bytes in all.
+fn chained_bomb() -> Vec<u8> {
+    let mut sector = vec![0x12];
+    sector.extend(bzip2(&zlib(&vec![0u8; 256 << 20])));
+    sector
+}
+
+#[test]
+fn a_bomb_claiming_4_gib_is_refused_before_it_decodes() {
+    let payload = chained_bomb();
+    let a = archive(3, &payload);
+    let (res, most) = peak(|| a.read_block(&block(&payload, u32::MAX, flags::COMPRESS | flags::SINGLE_UNIT), None));
+    assert!(matches!(res, Err(mpq::Error::Limit(_))), "{res:?}");
+    assert!(most <= LIMIT, "reserved {most} bytes before refusing");
+}
+
+#[test]
+fn a_bomb_claiming_its_true_size_is_refused_by_its_ratio() {
+    // What it claims is what it decodes to, under 1 GiB: only its ratio gives it away.
+    let payload = chained_bomb();
+    assert!(payload.len() < 4096, "the bomb is {} bytes: no longer over the ratio", payload.len());
+    let a = archive(3, &payload);
+    let (res, most) = peak(|| a.read_block(&block(&payload, 256 << 20, flags::COMPRESS | flags::SINGLE_UNIT), None));
+    assert!(matches!(res, Err(mpq::Error::Limit(_))), "{:?}", res.map(|b| b.len()));
+    assert!(most <= LIMIT, "reserved {most} bytes before refusing");
+    // Control: under the ratio, the same kind of stream decodes.
+    let mut fine = vec![0x02];
+    fine.extend(zlib(&vec![7u8; 1 << 20]));
+    let a = archive(3, &fine);
+    assert_eq!(a.read_block(&block(&fine, 1 << 20, flags::COMPRESS | flags::SINGLE_UNIT), None).unwrap(), vec![7u8; 1 << 20]);
+}
+
+#[test]
+fn reads_stop_when_the_archive_decode_budget_is_used_up() {
+    let mut payload = vec![0x02];
+    payload.extend(zlib(&vec![0u8; 1 << 20]));
+    let b = block(&payload, 1 << 20, flags::COMPRESS | flags::SINGLE_UNIT);
+    // Many names can point at one block: each read is charged, so they can't decode it without end.
+    let a = archive(3, &payload).with_decode_budget((3 << 20) + (1 << 19));
+    for _ in 0..3 {
+        assert_eq!(a.read_block(&b, None).unwrap().len(), 1 << 20);
+    }
+    assert!(matches!(a.read_block(&b, None), Err(mpq::Error::Limit(_))));
+    assert_eq!(a.decode_budget_left(), 1 << 19, "a refused read takes nothing");
+    assert!(a.charge_decoded(1 << 19).is_ok() && a.charge_decoded(1).is_err());
+    // The default: 2 GiB, or 64 times the archive when that's more.
+    assert_eq!(archive(3, &payload).decode_budget_left(), 2 << 30);
+    let big = vec![0u8; 40 << 20];
+    assert_eq!(archive(3, &big).decode_budget_left(), (32 + big.len() as u64) * 64);
+}
+
 #[test]
 fn a_pkware_bomb_is_refused_without_decoding_it() {
     // About 11 MiB: PKWARE expands far less than zlib.
