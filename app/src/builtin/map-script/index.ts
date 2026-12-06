@@ -154,7 +154,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const liveScript = async (held: LiveHeld | null): Promise<LiveScript | null> => {
     let from = held;
     if (!from) {
-      const layout = await w3.workspace.readTriggers().catch(() => null);
+      const layout = await w3.workspace.readTriggers();
       if (layout) from = { triggers: layout.file, custom: layout.custom };
     }
     // The script declares a placed unit's, item's or destructable's global only where a trigger names it. A name table
@@ -577,7 +577,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           return false;
         }
         const current = await readScript(path);
-        const stamp = await w3.workspace.readText(STAMP).catch(() => null);
+        const stamp = await orNullIfMissing(w3.workspace.readText(STAMP));
         if (w3.workspace.project()?.root !== root) { out.append(`${reason}: ${file} not written: the project was changed meanwhile`); return false; }
         // A generated script is a build artifact out of git: nothing in it is anybody's but the generator's.
         const decision = scriptDecision(current, text, stamp, force || generated);
@@ -745,7 +745,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const root = w3.workspace.project()?.root;
         if (!root || !w3.settings.get<boolean>("script.generateOnSave")) return true;
         if (gen !== undefined && openGen !== gen) return true;
-        const stamp = (await w3.workspace.readText(STAMP).catch(() => null))?.trim();
+        const stamp = (await orNullIfMissing(w3.workspace.readText(STAMP)))?.trim();
         for (const p of SCRIPT_FILES) {
           const t = await readScriptFile(w3.workspace, p).catch(() => null);
           if (t !== null && stamp === scriptHash(t)) return true;
@@ -840,7 +840,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         if (openGen !== gen || !campaignOf(root) || !w3.settings.get<boolean>("script.generateOnSave") || w3.workspace.project()?.root !== root) return false;
         if (!(await findCampaign(w3, root))) return false;
         if (openGen !== gen || w3.workspace.project()?.root !== root) return false;
-        const stamp = (await w3.workspace.readText(STAMP).catch(() => null))?.trim();
+        const stamp = (await orNullIfMissing(w3.workspace.readText(STAMP)))?.trim();
         if (openGen !== gen || w3.workspace.project()?.root !== root) return false;
         let ours = false;
         for (const f of SCRIPT_FILES) {
@@ -995,7 +995,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
                 if (staleScriptReason(state) !== null) {
                   if (opts?.deferStale) return false;
                 } else {
-                  const stamp = await w3.workspace.readText(STAMP).catch(() => null);
+                  const stamp = await orNullIfMissing(w3.workspace.readText(STAMP));
                   if (w3.workspace.project()?.root !== root) return false;
                   if (stamp !== null && stamp.trim() === scriptHash(current)) {
                     trusted = true;

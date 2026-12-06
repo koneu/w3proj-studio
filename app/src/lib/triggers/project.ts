@@ -7,6 +7,7 @@
 
 import { parseWct, parseWtg, textTriggers, writeWct, writeWtg, type CustomTextFile, type TriggerFile } from "./wtg";
 import type { TriggerData } from "./triggerdata";
+import { orNullIfMissing } from "../oserror";
 
 export const TRIGGERS_DIR = "map/triggers";
 /** The layout's root file: a project has the layout when it is listed. */
@@ -66,7 +67,7 @@ export async function readTriggerFiles(io: TriggerIO, path: string, data: () => 
     return { file: layout.file, custom: layout.custom, layout };
   }
   const file = parseWtg(await io.readBytes(path), await data());
-  const bytes = await io.readBytes(WCT_RAW).catch(() => null);
+  const bytes = await orNullIfMissing(io.readBytes(WCT_RAW));
   return { file, custom: bytes ? parseWct(bytes, textTriggers(file).length) : null, layout: null };
 }
 

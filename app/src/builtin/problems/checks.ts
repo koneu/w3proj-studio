@@ -31,6 +31,7 @@ import { FileLookup, modesWithout, plainPath, withoutVariant, type FileKind } fr
 import { mapLimit, RunScope } from "./runscope";
 import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, entryFile, IMPORT_FOLDER, isReforgedPath, kindOf as kindOfImport, listedPath, otherExtensionImports, reforgedPathOf, unlistedFiles, type ImportEntry } from "../../lib/imports";
 import { checkpointOrStop } from "../../lib/checkpoint";
+import { orNullIfMissing } from "../../lib/oserror";
 
 export { FileLookup };
 
@@ -72,7 +73,7 @@ export async function triggerTexts(w3: W3Api, layout: ProjectTriggers): Promise<
     wanted.push({ path, global: item.type === 8 ? `gg_trg_${ident(item.name)}` : null });
   });
   const read = await mapLimit(wanted, 8, async (w): Promise<TriggerText | null> => {
-    const text = await w3.workspace.readText(w.path).catch(() => null);
+    const text = await orNullIfMissing(w3.workspace.readText(w.path));
     return text === null ? null : { ...w, text };
   });
   return read.filter((r): r is TriggerText => r !== null);

@@ -238,6 +238,46 @@ export function readmeProblems(repo) {
     .map((e) => `app/src/builtin/${e.name}: no README.md (purpose, data it reads and writes, what it contributes)`);
 }
 
+/** `workspace.read*(...).catch(() => null)` (and `""`, `undefined`) turns a file that is there but can't be read into "no
+ *  file": the caller then writes or shows a result made without it. Use `orNullIfMissing(workspace.readText(...))`
+ *  (src/lib/oserror.ts): only a missing file becomes null. The sites below may keep the catch: each only shows or
+ *  advises, or documents its own fallback, and nothing is written from what it didn't read. [file, text of the call, why] */
+export const SWALLOWED_READS = [
+  ["builtin/vjass/index.ts", "readTriggers().catch", "only maps an error's line to a trigger file; without it the error shows without a file"],
+  ["builtin/map-project/index.ts", "war3mapUnits.doo.json", "an advisory check before a game start; unreadable skips the warning"],
+  ["builtin/lighting-editor/index.ts", "map/${file}", "display: an unreadable model shows as \"missing file\"; nothing is written from it"],
+  ["builtin/trigger-gui-map/index.ts", "${path}.json", "placed objects offered as parameter choices; none offered when unreadable"],
+  ["builtin/trigger-editor/index.ts", "readTriggers().catch", "documented: read back after a save; the written files' names are used when it fails"],
+  ["builtin/terrain-viewer/typefacts.ts", "war3mapMisc.txt", "display: constants shown in the editors' boxes"],
+  ["builtin/terrain-viewer/lighting.ts", "${path}.json", "read only; the codec read that follows reports a real failure"],
+  ["builtin/terrain-pathing/index.ts", "readText(FILE)", "documented there: an unreadable overrides file is ignored, as the editor does"],
+  ["builtin/map-script/index.ts", "readTriggers().catch", "only decides whether to tell the user about a missing language extension"],
+  ["builtin/map-script/index.ts", "readText(INFO_JSON)", "the flag rewrite stops (writes nothing) when the file can't be read"],
+  ["builtin/object-manager/index.ts", "map/${name}.json", "view data: an object kind that can't be read shows as empty; nothing is written from it"],
+  ["builtin/script-resources/index.ts", "war3map.${kind}.json", "completion list of custom objects; empty when unreadable"],
+  ["builtin/vjass/run.ts", "currentmapscript.j", "the compiler's log shown with an error; absent when unreadable"],
+  ["builtin/problems/checks.ts", "readText(`map/${f}`)", "documented (missingstrings.test.ts): a file that can't be read is skipped in a check that reports only"],
+  ["lib/terrain/meleesave.ts", "readText(miscPath)", "documented (meleesave.test.ts): unreadable constants leave the melee flag off, never on"],
+  ["lib/terrain/meleesave.ts", "readText(json).catch", "documented tri-state (readDooText): null is 'can't be told', and the caller then writes nothing"],
+];
+
+/** The calls this rule flags, as "file: text" (`sources`: path under src/ to text; tests are not looked at). */
+export function swallowedReadProblems(sources) {
+  const call = /\b(?:workspace|ws|io)\.read\w*\((?:[^()]|\([^()]*\))*\)\s*\.catch\(\(\) => (?:null|""|undefined)\)/g;
+  const problems = [];
+  const used = new Set();
+  for (const [file, text] of Object.entries(sources)) {
+    if (/\.test\.ts$/.test(file)) continue;
+    for (const m of text.matchAll(call)) {
+      const i = SWALLOWED_READS.findIndex(([f, snippet]) => f === file && m[0].includes(snippet));
+      if (i >= 0) used.add(i);
+      else problems.push(`src/${file}: ${m[0].slice(0, 90)} turns a file that can't be read into "none": use orNullIfMissing (src/lib/oserror.ts), or list it in SWALLOWED_READS with the reason`);
+    }
+  }
+  if (Object.keys(sources).length > 50) SWALLOWED_READS.forEach((e, i) => { if (!used.has(i)) problems.push(`SWALLOWED_READS entry ${e[0]} "${e[1]}" matches nothing any more: remove it`); });
+  return problems;
+}
+
 /** Every problem of the repository's scripts, as messages. */
 export async function checkScripts(repo) {
   const files = scriptFiles(repo);
@@ -250,6 +290,11 @@ export async function checkScripts(repo) {
   const specs = join(repo, "tests", "fixtures", "we-specs");
   problems.push(...generatorProblems(Object.fromEntries(readdirSync(specs).filter((f) => /^make-.*\.mjs$/.test(f)).map((f) => [`tests/fixtures/we-specs/${f}`, readFileSync(join(specs, f), "utf8")]))));
   problems.push(...readmeProblems(repo));
+  const srcDir = join(repo, "app", "src");
+  const sources = {};
+  const collect = (dir) => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) collect(p); else if (e.name.endsWith(".ts")) sources[relative(srcDir, p).split("\\").join("/")] = readFileSync(p, "utf8"); } };
+  collect(srcDir);
+  problems.push(...swallowedReadProblems(sources));
   return { files, problems };
 }
 

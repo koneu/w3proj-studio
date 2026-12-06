@@ -19,7 +19,7 @@ import { addKeyContext } from "../../lib/keybindings";
 import { exportSound, replaceSound } from "./soundfiles";
 import { findSoundUsages, removeUnusedSounds } from "./usage";
 import { h } from "../../workbench/dom";
-import { errorText, isNotFoundError } from "../../lib/oserror";
+import { errorText, isNotFoundError, orNullIfMissing } from "../../lib/oserror";
 import { readWts, StringTable, writeWts, WtsCutError } from "../../lib/formats/wts";
 import { DialogueStrings, setDialogueString } from "./dialogue";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
@@ -373,7 +373,7 @@ async function saveDialogueStrings(w3: W3Api, strings: DialogueStrings) {
 async function renameReferences(w3: W3Api, renames: Map<string, string>) {
   const out = w3.output.channel("Sound Editor");
   const root = requireMap(w3).root;
-  const regions = await w3.workspace.readText("map/war3map.w3r.json").catch(() => null);
+  const regions = await orNullIfMissing(w3.workspace.readText("map/war3map.w3r.json"));
   if (regions) {
     const doc = JSON.parse(regions) as { regions: { sound?: string }[] };
     let n = 0;

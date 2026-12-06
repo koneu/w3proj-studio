@@ -57,8 +57,8 @@ function chapter(opts: Options = {}) {
       files: () => [{ path: "map/war3map.imp.json", size: 1, modified: 1 }, ...Object.keys(opts.own ?? {}).map((path) => ({ path, size: 1, modified: 1 }))],
       filesReady: async () => {}, unreadable: () => [],
       resolve: (p: string) => `${open?.root}/${p}`,
-      readText: async (p: string) => { if (p in docs) return docs[p]; throw new Error(`no ${p}`); },
-      readBytes: async (p: string) => { const b = opts.own?.[p]; if (b) return b; throw new Error(`no ${p}`); },
+      readText: async (p: string) => { if (p in docs) return docs[p]; throw new Error(`no ${p} (os error 2)`); },
+      readBytes: async (p: string) => { const b = opts.own?.[p]; if (b) return b; throw new Error(`no ${p} (os error 2)`); },
       onDidChange: () => none, onDidSave: () => none,
     },
     backend: {
