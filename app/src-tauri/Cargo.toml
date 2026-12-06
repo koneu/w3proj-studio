@@ -29,7 +29,7 @@ notify = { version = "9", default-features = false, features = ["macos_fsevent"]
 # Registry and drives: the game folder
 # search (gamefind.rs: where Battle.net installed the game, the fixed drives, and who owns a folder found on a drive
 # root); the MCP pipe's descriptor (mcp.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Registry", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Registry", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # Only the tests read a pack back (lib.rs tests).
