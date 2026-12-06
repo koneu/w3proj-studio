@@ -455,20 +455,29 @@ export class TerrainRenderer {
   /** Fills a batch's instance buffer with its instances in view (all of them without `planes`), in runs
    *  of one player colour, and says what's where. */
   private gatherInstances(b: ObjectBatch, planes: Float32Array | null, store = this.instanceBuffers,
-    opts: { from?: readonly ObjectInstance[]; wet?: ObjectInstance[]; sizes?: ViewSizes } = {}): InstanceRuns {
+    opts: { from?: readonly ObjectInstance[]; wet?: ObjectInstance[]; sizes?: ViewSizes; lift?: readonly [number, number] } = {}): InstanceRuns {
     const gl = this.gl;
     const byTeam = new Map<number, ObjectInstance[]>();
     let n = 0;
     // `from`: these instead of the batch's; `wet`: collects those in view that stand in the water (underWater);
     // `sizes`: notes the model's largest instance in view, in pixels (ViewSizes).
-    const { from = b.instances, wet, sizes } = opts;
+    // `lift`: the lowest and highest height the model is lifted by (the ground's, for one that follows it).
+    const { from = b.instances, wet, sizes, lift } = opts;
+    const widened = [0, 0, 0, 0];
     let px = sizes ? sizes.px.get(b.gpu) ?? 0 : 0;
     for (const inst of from) {
       if (inst.follows) {
         inst.world = mat4.mul(inst.follows.owner.world, inst.follows.local);
         if (inst.bounds) inst.sphere = worldSphere(inst.world, inst.bounds);
       }
-      if (planes && inst.sphere && !sphereInView(planes, inst.sphere)) continue;
+      if (planes && inst.sphere) {
+        let sphere: readonly number[] = inst.sphere;
+        if (lift) {
+          widened[0] = sphere[0]; widened[1] = sphere[1]; widened[2] = sphere[2] + (lift[0] + lift[1]) / 2; widened[3] = sphere[3] + (lift[1] - lift[0]) / 2;
+          sphere = widened;
+        }
+        if (!sphereInView(planes, sphere)) continue;
+      }
       if (wet && this.underWater(inst.world)) wet.push(inst);
       if (sizes) px = Math.max(px, sizeOnScreen(inst.sphere, sizes));
       let list = byTeam.get(inst.team);
@@ -1972,7 +1981,9 @@ export class TerrainRenderer {
         if (found?.length) wet.set(b, found);
         continue;
       }
-      const list = this.gatherInstances(b, b.followGround ? null : planes, this.instanceBuffers, { wet: found, sizes });
+      // A model that follows the ground (the cliffs) gets the ground's height added per vertex: culled by its sphere
+      // widened over the ground's height range.
+      const list = this.gatherInstances(b, planes, this.instanceBuffers, { wet: found, sizes, lift: b.followGround ? (this.heightRange ??= this.groundRange()) : undefined });
       if (list.runs.length) gathered.push([b, list]);
       if (found?.length) wet.set(b, found);
     }
