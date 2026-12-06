@@ -45,7 +45,13 @@ pub struct Guard {
     pub result_files: Vec<String>,
     #[serde(default = "default_settle_ms")]
     pub settle_ms: u64,
+    /// Set by the caller's side (never by the app's code) to end the run: `killed` is then [`CANCELLED`].
+    #[serde(skip)]
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
+
+/// `ToolResult::killed` of a run its caller ended ([`Guard::cancel`]).
+pub const CANCELLED: &str = "cancelled";
 
 fn default_settle_ms() -> u64 {
     3000
@@ -117,6 +123,9 @@ fn wait(child: &mut Child, cwd: &Path, out: &Output, guard: Option<&Guard>) -> s
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Ended::Exited(status.code().unwrap_or(-1)));
+        }
+        if g.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Ok(Ended::Killed(CANCELLED.into()));
         }
         std::thread::sleep(POLL);
         if looked.elapsed() < LOOK {
@@ -455,7 +464,7 @@ mod tests {
     fn a_tool_that_hangs_without_progress_is_ended_with_its_children() {
         let dir = scratch("hang");
         // [Refactored] Right-sized idle_ms from 1,500 ms to 300 ms (LOOK is 250 ms) and replaced fixed 200 ms sleep with bounded poll.
-        let guard = Guard { idle_ms: 300, result_files: vec!["output.j".into()], settle_ms: 250 };
+        let guard = Guard { idle_ms: 300, result_files: vec!["output.j".into()], settle_ms: 250, cancel: None };
         let (r, took) = sh("sleep 60 & echo $! > child.pid; echo started; wait", &dir, None, Some(guard), Duration::from_secs(20))
             .expect("a tool that never exits wasn't ended");
         let r = r.unwrap();
@@ -477,7 +486,7 @@ mod tests {
     fn a_tool_making_progress_runs_on_and_one_that_wrote_its_result_but_doesnt_exit_is_ended() {
         let dir = scratch("result");
         // [Refactored] Right-sized idle_ms (1,500 -> 400 ms), settle_ms (1,000 -> 260 ms), and progress steps (6x0.5s -> 4x0.2s = 800 ms, twice idle_ms).
-        let guard = Guard { idle_ms: 400, result_files: vec!["output.j".into(), "logs/compileerrors.txt".into()], settle_ms: 260 };
+        let guard = Guard { idle_ms: 400, result_files: vec!["output.j".into(), "logs/compileerrors.txt".into()], settle_ms: 260, cancel: None };
         let script = "mkdir logs; for i in 1 2 3 4; do echo $i >> logs/step.txt; sleep 0.2; done; echo done > output.j; exec sleep 60";
         let (r, took) = sh(script, &dir, None, Some(guard), Duration::from_secs(20)).expect("a tool that wrote its result but didn't exit wasn't ended");
         let r = r.unwrap();
@@ -491,7 +500,7 @@ mod tests {
     #[test]
     fn a_tool_that_exits_gives_its_output_and_code() {
         let dir = scratch("plain");
-        let guard = Guard { idle_ms: 5000, result_files: vec![], settle_ms: 3000 };
+        let guard = Guard { idle_ms: 5000, result_files: vec![], settle_ms: 3000, cancel: None };
         let (r, took) = sh("echo out; echo err >&2; exit 0", &dir, None, Some(guard), Duration::from_secs(10)).unwrap();
         let r = r.unwrap();
         assert_eq!((r.code, r.stdout.trim(), r.stderr.trim(), r.killed.is_none()), (0, "out", "err", true));
@@ -557,7 +566,7 @@ mod windows_tests {
     #[test]
     fn a_tool_that_exits_gives_its_output_and_code() {
         let dir = scratch("plain");
-        let guard = Guard { idle_ms: 10000, result_files: vec![], settle_ms: 3000 };
+        let guard = Guard { idle_ms: 10000, result_files: vec![], settle_ms: 3000, cancel: None };
         let (r, _) = cmd("echo out& echo err 1>&2& exit /b 3", &dir, Some(guard), Duration::from_secs(30)).unwrap();
         let r = r.unwrap();
         assert_eq!((r.code, r.stdout.trim(), r.stderr.trim(), r.killed.is_none()), (3, "out", "err", true));
@@ -584,7 +593,7 @@ mod windows_tests {
         let dir = scratch("hang");
         let marker = dir.with_extension("marker");
         let _ = std::fs::remove_file(&marker);
-        let guard = Guard { idle_ms: 3000, result_files: vec!["output.j".into()], settle_ms: 500 };
+        let guard = Guard { idle_ms: 3000, result_files: vec!["output.j".into()], settle_ms: 500, cancel: None };
         let script = format!("{} & echo started& ping -n 60 127.0.0.1 >nul", start_child(&marker));
         let (r, took) = cmd(&script, &dir, Some(guard), Duration::from_secs(40)).expect("a tool that never exits wasn't ended");
         let r = r.unwrap();
@@ -601,7 +610,7 @@ mod windows_tests {
     #[test]
     fn a_tool_making_progress_runs_on_and_one_that_wrote_its_result_but_doesnt_exit_is_ended() {
         let dir = scratch("result");
-        let guard = Guard { idle_ms: 3000, result_files: vec!["output.j".into(), "logs/compileerrors.txt".into()], settle_ms: 1000 };
+        let guard = Guard { idle_ms: 3000, result_files: vec!["output.j".into(), "logs/compileerrors.txt".into()], settle_ms: 1000, cancel: None };
         // About 6 s of work in steps of about a second (twice the time without progress), then the result, then no exit.
         // The loop in parentheses: `for … do (…) & more` takes `& more` into the loop's body.
         let script = r"mkdir logs & (for /l %i in (1,1,6) do (echo step %i>>logs\step.txt & ping -n 2 127.0.0.1 >nul)) & echo done>output.j & ping -n 60 127.0.0.1 >nul";

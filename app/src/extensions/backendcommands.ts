@@ -94,6 +94,7 @@ export type AppCommand =
   | "terrain_split"
   | "terrain_split_preview"
   | "terrain_whole"
+  | "tool_cancel"
   | "tool_run"
   | "tool_temp_dir"
   | "tool_temp_remove"

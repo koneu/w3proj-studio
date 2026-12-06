@@ -82,7 +82,7 @@ import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, obj
 import { campTint, cliffLevelSpecials, unitAnimVariety, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
-import { checkpointsView, mergeHookPalette, sourceControlHistory, sourceControlMerge, sourceControlMergeProject } from "./smoke/source-control.mjs";
+import { checkpointsView, mergeHookPalette, sourceControlCancel, sourceControlHistory, sourceControlMerge, sourceControlMergeProject } from "./smoke/source-control.mjs";
 import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
   pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
@@ -1109,6 +1109,7 @@ async function run() {
         soundEditorKeys,
         soundFilePlayer,
         soundNumbersRefused,
+        sourceControlCancel,
         sourceControlHistory,
         sourceControlMerge,
         sourceControlMergeProject,
@@ -1331,6 +1332,7 @@ const CHECKS = [
   [tilesInPlace, "terrain in place"],
   [liveWatch, "live watch"],
   [tileCleanup, "tile cleanup"],
+  [sourceControlCancel, "source control cancel"],
   [sourceControlHistory, "source control history"],
   [sourceControlMerge, "source control merge"],
   [sourceControlMergeProject, "source control merge of a map"],

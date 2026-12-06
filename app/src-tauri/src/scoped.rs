@@ -463,6 +463,13 @@ pub async fn tool_run(app: AppHandle, scope: State<'_, Scope>, exe: String, args
     super::tool_run(app, exe, args, cwd, guard).await
 }
 
+/// Ends the git push, pull or merge `tool_run` runs in `cwd` (it answers `killed: "cancelled"`); how many it asked.
+#[tauri::command]
+pub fn tool_cancel(scope: State<'_, Scope>, cwd: String) -> CmdResult<usize> {
+    scope.check(&cwd)?;
+    Ok(backend::tools::cancel_git(&cwd))
+}
+
 #[tauri::command]
 pub async fn git_status(scope: State<'_, Scope>, root: String) -> CmdResult<Option<super::GitStatus>> {
     scope.check(&root)?;
