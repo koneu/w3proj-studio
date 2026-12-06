@@ -717,18 +717,21 @@ export function flushBones(gl: WebGL2RenderingContext) {
 
 /** Texels in a row of the bone texture (BoneStore); a matrix is 4 of them. */
 const BONE_ROW = 1024;
+/** Rows written that have at most this many unwritten ones between them go up in one call with those (16 KB a row). */
+const ROWS_JOINED = 8;
 
 /** Every model's bone matrices in one float texture per context (RGBA32F, BONE_ROW texels a row, a matrix 4 texels in
  *  a row's order), each model in a range of texels of its own (alloc). Poses write into `data` and say which texels
- *  they wrote (written); the first draw after them uploads all of those in one call (flush). So a frame's poses are one
- *  upload, not one per model, and a model whose pose didn't change adds nothing to it. */
+ *  they wrote (written); the first draw after them uploads all of those together (flush). So a frame's poses are a few
+ *  uploads, not one per model, and a model whose pose didn't change adds nothing to it. */
 export class BoneStore {
   readonly texture: WebGLTexture;
   data: Float32Array;
   rows: number;
   /** Free ranges of texels, [start, length], in order of start, none touching another. */
   private gaps: [number, number][];
-  /** The texels written since the last upload: [lo, hi). */
+  /** The rows written since the last upload (1 each), all of them in [lo, hi). */
+  private dirty: Uint8Array;
   private lo = Infinity;
   private hi = 0;
   /** Uploads made (flush's and the texture's growth): for tests. */
@@ -737,6 +740,7 @@ export class BoneStore {
   constructor(private readonly gl: WebGL2RenderingContext, rows = 4) {
     this.rows = rows;
     this.data = new Float32Array(rows * BONE_ROW * 4);
+    this.dirty = new Uint8Array(rows);
     this.gaps = [[0, rows * BONE_ROW]];
     this.texture = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
@@ -776,21 +780,32 @@ export class BoneStore {
 
   /** `texels` texels from `start` on were written in `data`: the next flush uploads them. */
   written(start: number, texels: number) {
-    if (start < this.lo) this.lo = start;
-    if (start + texels > this.hi) this.hi = start + texels;
+    const r0 = Math.floor(start / BONE_ROW), r1 = Math.min(this.rows, Math.ceil((start + texels) / BONE_ROW));
+    this.dirty.fill(1, r0, r1);
+    if (r0 < this.lo) this.lo = r0;
+    if (r1 > this.hi) this.hi = r1;
   }
 
   /** Whether texels are waiting for an upload. */
   get pending(): boolean { return this.lo < this.hi; }
 
-  /** Uploads what was written since the last upload, in one call (the rows from the first texel written to the last). */
+  /** Uploads the rows written since the last upload: those near each other (ROWS_JOINED) in one call with the rows
+   *  between them, the others apart. A large map's models fill thousands of rows, and a frame poses a few of them. */
   flush() {
     if (this.lo >= this.hi) return;
-    const gl = this.gl, r0 = Math.floor(this.lo / BONE_ROW), r1 = Math.min(this.rows, Math.ceil(this.hi / BONE_ROW));
-    this.lo = Infinity; this.hi = 0;
+    const gl = this.gl, dirty = this.dirty, end = this.hi;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, BONE_ROW, r1 - r0, gl.RGBA, gl.FLOAT, this.data.subarray(r0 * BONE_ROW * 4, r1 * BONE_ROW * 4));
-    this.uploads++;
+    for (let r0 = this.lo; r0 < end;) {
+      // r1: after the last row written of this call; the search goes on ROWS_JOINED rows past it.
+      let r1 = r0 + 1;
+      for (let r = r1; r < end && r <= r1 + ROWS_JOINED; r++) if (dirty[r]) r1 = r + 1;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, BONE_ROW, r1 - r0, gl.RGBA, gl.FLOAT, this.data.subarray(r0 * BONE_ROW * 4, r1 * BONE_ROW * 4));
+      this.uploads++;
+      r0 = r1;
+      while (r0 < end && !dirty[r0]) r0++;
+    }
+    dirty.fill(0, this.lo, end);
+    this.lo = Infinity; this.hi = 0;
   }
 
   /** Room for `texels` more at the end at least: twice the rows, or more. The whole texture is made again (its data
@@ -807,6 +822,7 @@ export class BoneStore {
     if (last && last[0] + last[1] === end) last[1] += (rows - this.rows) * BONE_ROW;
     else this.gaps.push([end, (rows - this.rows) * BONE_ROW]);
     this.rows = rows;
+    this.dirty = new Uint8Array(rows);
     this.lo = Infinity; this.hi = 0;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_ROW, rows, 0, gl.RGBA, gl.FLOAT, data);

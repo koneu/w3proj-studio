@@ -92,6 +92,21 @@ test("flush uploads the written texels' rows in one call, and nothing when nothi
   assert.equal(uploads(), 1, "written once, uploaded once");
 });
 
+test("flush leaves out long stretches of rows nobody wrote", () => {
+  const { gl, calls } = countingGl();
+  const s = new BoneStore(gl, 64);
+  const uploaded = () => { calls.length = 0; s.flush(); return calls.filter((c) => c.name === "texSubImage2D").map((c) => [c.args[3], c.args[5], (c.args[8] as Float32Array).byteOffset / 16384, (c.args[8] as Float32Array).length / 4096]); };
+  // A range over two rows, one 8 rows on (joined), one 9 rows further (apart), one in the last row.
+  s.written(2 * 1024 + 1000, 100);
+  s.written(12 * 1024, 4);
+  s.written(22 * 1024, 4);
+  s.written(63 * 1024 + 1020, 4);
+  assert.deepEqual(uploaded(), [[2, 11, 2, 11], [22, 1, 22, 1], [63, 1, 63, 1]], "first row, rows, and the same of the data");
+  assert.deepEqual(uploaded(), [], "each once");
+  s.written(22 * 1024, 4);
+  assert.deepEqual(uploaded(), [[22, 1, 22, 1]], "what went up before isn't sent again");
+});
+
 // ------------------------------------------------------------------ uploads per frame
 
 test("a frame's poses of many models are one upload, each model's bones in its own range", () => {
