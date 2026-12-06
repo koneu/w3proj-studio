@@ -650,3 +650,21 @@ test("control: without an edit meanwhile, a reload the editor can't take in plac
 });
 
 
+
+test("closeAll (a project switch) doesn't show the next tab after each close: no remembered tab starts its editor just to be closed", async () => {
+  const { editors } = setup();
+  const activated: string[] = [], resolved: string[] = [], active: (string | null)[] = [];
+  editors.activate = async (event) => { activated.push(event); };
+  editors.registerProvider("test.ed", { async resolve(_el, doc) { resolved.push(doc.path); return {}; } });
+  editors.memory = { load: () => ({ tabs: ["a.txt", "b.txt", "c.txt", "d.txt"].map((path) => ({ path, editor: "test.ed" })), active: "a.txt" }), store() {} };
+  await editors.restore();
+  await flushMicrotasks();
+  assert.deepEqual(resolved, ["a.txt"], "control: only the shown tab started its editor");
+  editors.onDidChangeActive.on((a) => active.push(a?.path ?? null));
+  const before = activated.length;
+  await editors.closeAll();
+  assert.deepEqual(editors.openPaths(), []);
+  assert.deepEqual(resolved, ["a.txt"], "the others were never started");
+  assert.equal(activated.length, before, "nor their extensions");
+  assert.deepEqual(active, [null], "told once that nothing is shown");
+});

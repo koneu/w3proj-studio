@@ -979,12 +979,29 @@ export class EditorService {
     // Where each editor was, before they go.
     this.remember();
     this.remembering = false;
+    this.closingAll = true;
     try {
       for (const t of [...this.tabs]) await this.close(t, true);
     } finally {
+      this.closingAll = false;
       this.remembering = true;
     }
+    // Told once, at the end: no tab was shown meanwhile (a remembered one not opened yet would have started its editor
+    // and its extension just to be closed). A tab that came in during the closing is shown.
+    if (this.closedActive && !this.active) {
+      const next = this.tabs[0];
+      if (next) this.show(next);
+      else {
+        this.empty.hidden = false;
+        this.onDidChangeActive.fire(null);
+      }
+    }
+    this.closedActive = false;
   }
+  /** `closeAll` is under way: closing the shown tab doesn't show another. */
+  private closingAll = false;
+  /** The shown tab was closed by `closeAll`: its end tells that nothing is shown. */
+  private closedActive = false;
 
   /** True when the tab is gone (closed here or meanwhile), false when closing it was cancelled. */
   private async close(tab: Tab, force = false): Promise<boolean> {
@@ -1013,7 +1030,8 @@ export class EditorService {
       this.active = null;
       this.showActions();
       const next = this.tabs[Math.min(i, this.tabs.length - 1)];
-      if (next) this.show(next);
+      if (this.closingAll) this.closedActive = true;
+      else if (next) this.show(next);
       else {
         this.empty.hidden = false;
         this.onDidChangeActive.fire(null);
