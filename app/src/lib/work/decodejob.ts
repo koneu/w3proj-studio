@@ -3,10 +3,12 @@
 
 import { decodeImage, type BlockImage, type DecodedImage, type Mip } from "../image/index.ts";
 import { parseModel } from "../model/mdl";
+import { smallestMipColor } from "../image/mipcolor";
 import { parseMdx, type Model } from "../model/mdx";
 
 export type DecodeJob =
   | { kind: "image"; bytes: Uint8Array; name: string }
+  | { kind: "color"; bytes: Uint8Array; name: string }
   | { kind: "model" | "mdx"; bytes: Uint8Array };
 
 /** A decoded image as plain data. Level 0 is decoded when the file has no blocks a GPU reads as they are (otherwise
@@ -24,6 +26,7 @@ export interface ImageSnapshot {
 export type DecodeResult =
   | { ok: true; image: ImageSnapshot }
   | { ok: true; model: Model }
+  | { ok: true; color: [number, number, number] | null }
   | { ok: false; message: string };
 
 export function snapshotImage(image: DecodedImage): ImageSnapshot {
@@ -42,6 +45,7 @@ export function imageOf(s: ImageSnapshot, bytes: Uint8Array, name: string): Deco
 
 export function runJob(job: DecodeJob): DecodeResult {
   try {
+    if (job.kind === "color") return { ok: true, color: smallestMipColor(decodeImage(job.bytes, job.name)) };
     return job.kind === "image" ? { ok: true, image: snapshotImage(decodeImage(job.bytes, job.name)) } : { ok: true, model: job.kind === "mdx" ? parseMdx(job.bytes) : parseModel(job.bytes) };
   } catch (e) {
     return { ok: false, message: (e as Error)?.message ?? String(e) };

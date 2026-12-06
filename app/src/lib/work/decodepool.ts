@@ -83,11 +83,14 @@ export class DecodePool {
 
 const sizeOf = () => Math.max(1, Math.min(4, ((globalThis.navigator?.hardwareConcurrency as number | undefined) ?? 2) - 1));
 
+// Declared here, not taken from the DOM lib: the headless build has none and reaches this file. Written as `new Worker(new URL(..))` for the bundler.
+declare const Worker: (new (url: URL, options: { type: "module" }) => WorkerLike) | undefined;
+
 let shared: DecodePool | undefined;
 /** The app's pool: workers where the environment has them. */
 export function decodePool(): DecodePool {
   return shared ??= new DecodePool(
-    typeof Worker === "undefined" ? null : () => new Worker(new URL("./decode.worker.ts", import.meta.url), { type: "module" }) as unknown as WorkerLike,
+    typeof Worker === "undefined" ? null : () => new Worker(new URL("./decode.worker.ts", import.meta.url), { type: "module" }),
     sizeOf());
 }
 
@@ -105,4 +108,12 @@ export async function parseModelAsync(bytes: Uint8Array, pool: DecodePool = deco
   if (!r.ok) throw new Error(r.message);
   if (!("model" in r)) throw new Error("decode worker: wrong answer");
   return r.model;
+}
+
+/** smallestMipColor of decodeImage(bytes, name), in a worker when there is one (the picture itself stays there). */
+export async function mipColorAsync(bytes: Uint8Array, name = "", pool: DecodePool = decodePool()): Promise<[number, number, number] | null> {
+  const r = await pool.run({ kind: "color", bytes: bytes.slice(), name });
+  if (!r.ok) throw new Error(r.message);
+  if (!("color" in r)) throw new Error("decode worker: wrong answer");
+  return r.color;
 }

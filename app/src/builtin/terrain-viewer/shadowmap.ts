@@ -2,8 +2,8 @@
 // shadows plus doodad models (opaque and alpha-tested parts). Destructables
 // (trees) cast no baked shadows.
 
-import { decodeImage } from "../../lib/image/index.ts";
-import { mdlCandidates, parseModel, readModel } from "../../lib/model/mdl";
+import { decodeImageAsync, parseModelAsync } from "../../lib/work/decodepool";
+import { mdlCandidates, readModel } from "../../lib/model/mdl";
 import type { Model } from "../../lib/model/mdx";
 import { neverStoredLast, textureCandidates } from "../../lib/model/texpath";
 import { ModeCache, trackImports } from "../../lib/modecache";
@@ -196,7 +196,7 @@ async function alphaMap(path: string, readFile: (path: string) => Promise<Uint8A
   // Reforged names .tif/.blp sources the game ships as .dds; a .tif is never there, so last.
   for (const p of neverStoredLast([...new Set([...textureCandidates(path), ...textureCandidates(path.replace(/\.\w+$/, ".blp"))])])) {
     try {
-      const mip = decodeImage(await readFile(p), p).mip(0);
+      const mip = (await decodeImageAsync(await readFile(p), p)).mip(0);
       const alpha = new Uint8Array(mip.width * mip.height);
       for (let i = 0; i < alpha.length; i++) alpha[i] = mip.rgba[i * 4 + 3];
       return { width: mip.width, height: mip.height, alpha };
@@ -204,6 +204,8 @@ async function alphaMap(path: string, readFile: (path: string) => Promise<Uint8A
   }
   return null;
 }
+
+const parseAsync = (bytes: Uint8Array) => parseModelAsync(bytes);
 
 /** modelMesh's key in `failed` for a model file that was there (read) but couldn't be used. */
 const thereKey = (artMode: () => string, path: string) => `${artMode()}|${path.toLowerCase()}|there`;
@@ -223,7 +225,7 @@ function modelMesh(path: string, readFile: (path: string) => Promise<Uint8Array>
     // Exactly this file, either form (predictShadows asks for the .mdl names after the .mdx ones, as readModel).
     const bytes = await t.read(path);
     let model;
-    try { model = parseModel(bytes); } catch (e) { throw new Unparsable(String(e)); }
+    try { model = await parseModelAsync(bytes); } catch (e) { throw new Unparsable(String(e)); }
     const maps = new Map<string, AlphaMap | null>();
     // Classic art: the editor casts alpha-tested geosets whole, their textures' holes included (we-drive, branch
     // we-shadow-3, SD: LRrk's ten variations and eight turns, 984 cells; whole quads 983 of them and 5 more, with the
@@ -290,7 +292,7 @@ async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint
     const rd = trackImports(readFile);
     const mesh = await fact(`special:${sp.path.toLowerCase()}`, () => specialMeshes.get(artMode, sp.path.toLowerCase(), async () => {
       try {
-        const m = modelTriangles(await readModel([sp.path], rd.read));
+        const m = modelTriangles(await readModel([sp.path], rd.read, parseAsync));
         return m.faces.length ? m : null;
       } catch { return null; }
     }, () => !rd.own()), nullable(triangles), null);
@@ -322,7 +324,7 @@ async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint
     const rd = trackImports(readFile);
     return fact(`cliff:${path.toLowerCase()}`, () => cliffHeights.get(artMode, path.toLowerCase(), async () => {
       try {
-        const { positions, faces } = modelTriangles(await readModel([path], rd.read));
+        const { positions, faces } = modelTriangles(await readModel([path], rd.read, parseAsync));
         return faces.length ? cliffCellHeights(positions, faces) : null;
       } catch { return null; }
     }, () => !rd.own()), nullable(f32), null);
@@ -338,7 +340,7 @@ async function shadowCliffs(t: Terrain, readFile: (path: string) => Promise<Uint
     const rd = trackImports(readFile);
     const mesh = await fact(`ramp:${path.toLowerCase()}`, () => rampMeshes.get(artMode, path.toLowerCase(), async () => {
       try {
-        const m = modelTriangles(await readModel([path], rd.read));
+        const m = modelTriangles(await readModel([path], rd.read, parseAsync));
         return m.faces.length ? m : null;
       } catch { return null; }
     }, () => !rd.own()), nullable(triangles), null);

@@ -19,6 +19,7 @@ import { parseSlk } from "../../lib/formats/text";
 import { type CliffType } from "./cliffs";
 import { cleanUpTiles, type TileCleanup } from "./cleantiles";
 import { cliffGroundInUse } from "./tilecleanup";
+import { parseModelAsync } from "../../lib/work/decodepool";
 import { loadSkins, readTypeModel, unitsEntryKind, withObjectArt, type Placed } from "./objectskins";
 import { type RandomGroup } from "../../lib/terrain/randomplace";
 import { createMap, loadTilesets, mapChoices, playableOf } from "./newmap";
@@ -140,7 +141,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     // A project file (an import) before the game's, in the terrain's tileset, as the view's loader reads them.
     const modelOf: ModelOf = async (skin, variation) => {
       const tileset = (await loadTerrain())?.tileset;
-      return readTypeModel(skin, variation, (p) => readFile(w3, { path: terrainFile ?? "map/war3map.w3e" }, p, tileset));
+      return readTypeModel(skin, variation, (p) => readFile(w3, { path: terrainFile ?? "map/war3map.w3e" }, p, tileset), (b) => parseModelAsync(b));
     };
     return {
       open,
