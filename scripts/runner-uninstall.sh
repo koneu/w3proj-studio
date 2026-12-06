@@ -4,22 +4,26 @@
 # with sudo: it asks GitHub for the remove token with your `gh` login and calls sudo for the rest.
 #
 #   scripts/runner-uninstall.sh [--remove-user] [--keep-variable] [--yes] [--dry-run]
+#   scripts/runner-uninstall.sh --guard-only [--dry-run]
 #     --remove-user    also delete the runner's Unix user and its home (Node, Rust, caches)
 #     --keep-variable  leave the repository variable SELF_HOSTED_GATE as it is
+#     --guard-only     only remove the job guard (scripts/runner-install-guard.sh --remove); the runner stays
 #     --yes            don't ask
 #     --dry-run        print what would be done
+# The full removal deletes the job guard with the runner folder.
 set -euo pipefail
 unit="w3proj-gate-runner.service"
 unit_file="/etc/systemd/system/$unit"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REMOVE_USER=0; KEEP_VAR=0; YES=0; DRY=0
+REMOVE_USER=0; KEEP_VAR=0; YES=0; DRY=0; GUARD_ONLY=0
 while (( $# )); do
   case "$1" in
     --remove-user) REMOVE_USER=1 ;;
     --keep-variable) KEEP_VAR=1 ;;
+    --guard-only) GUARD_ONLY=1 ;;
     --yes) YES=1 ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "runner-uninstall: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -29,6 +33,11 @@ done
 user="$(sed -n 's/^User=//p' "$unit_file" | head -n1)"
 dir="$(sed -n 's/^WorkingDirectory=//p' "$unit_file" | head -n1)"
 [[ -n "$user" && -n "$dir" ]] || { echo "runner-uninstall: can't read User= and WorkingDirectory= from $unit_file" >&2; exit 1; }
+if (( GUARD_ONLY )); then
+  guard_args=(--remove --dir "$dir" --user "$user")
+  if (( DRY )); then "$here/runner-install-guard.sh" "${guard_args[@]}" --dry-run; else sudo "$here/runner-install-guard.sh" "${guard_args[@]}"; fi
+  exit 0
+fi
 # The repository the runner is registered for: its own record, else this checkout's.
 repo="$(sed -n 's/.*"gitHubUrl": *"https:\/\/github\.com\/\([^"]*\)".*/\1/p' "$dir/.runner" 2>/dev/null | head -n1 || true)"
 [[ -n "$repo" ]] || repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"

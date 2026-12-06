@@ -1,11 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// The tests start in app/ (npm test): the repository is one up.
-const repo = join(process.cwd(), "..");
+// The tests start in app/ (npm test; it runs a copy of this file, so not its own folder) or at the repository's root
+// (`node --test app/scripts/ci-workflow.test.mjs`).
+const repo = existsSync(join(process.cwd(), ".github")) ? process.cwd() : join(process.cwd(), "..");
 const workflows = join(repo, ".github", "workflows");
 // Line ends as in the repository: a Windows checkout may give \r\n, which the patterns below don't expect.
 const read = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
@@ -114,7 +117,7 @@ test("setup-runner-user.sh and approve-gate.sh only print with --dry-run, and th
 });
 
 test("runner-stop, runner-start and runner-uninstall parse, explain themselves and refuse what they don't know", { skip: process.platform === "win32" }, () => {
-  for (const name of ["runner-stop.sh", "runner-start.sh", "runner-uninstall.sh"]) {
+  for (const name of ["runner-stop.sh", "runner-start.sh", "runner-uninstall.sh", "runner-install-guard.sh"]) {
     const script = join(repo, "scripts", name);
     assert.equal(spawnSync("bash", ["-n", script]).status, 0, `${name} parses`);
     const help = spawnSync("bash", [script, "--help"], { encoding: "utf8" });
@@ -140,5 +143,170 @@ test("documentation-only changes skip the heavy jobs: windows and linux wait for
   assert.match(c, /code=true\n/);
   assert.ok(c.includes("grep -qvE '^docs/|^LICENSE$|\\.md$'"), "the documentation paths");
   assert.ok(!/secrets\./.test(c), "no secret");
+});
+
+// ---- the runner's job-started hook (scripts/runner-job-guard.sh), offline --------------------------------------
+const guardScript = join(repo, "scripts", "runner-job-guard.sh");
+const noBash = process.platform === "win32";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+/** A fresh guard: its config, an empty state folder, and a way to run it in --decide mode with a workflow's content. */
+function guardSetup() {
+  const root = mkdtempSync(join(tmpdir(), "w3-job-guard-"));
+  const state = join(root, "state");
+  const conf = join(root, "runner-job-guard.conf");
+  // CRLF and a comment line in the config: the hook must parse the values, not source the file.
+  writeFileSync(conf, `# test\r\nREPO=koneu/w3proj-studio\r\nOWNER=koneu\r\nSTATE_DIR=${state}\r\n`);
+  spawnSync("mkdir", ["-p", state]);
+  // Only PATH from this process: CI sets GITHUB_* of its own, which must not reach the hook under test.
+  const envOf = (vars) => ({ PATH: process.env.PATH, ...vars });
+  const decide = (vars, content) => {
+    const file = join(root, `content-${Math.random().toString(36).slice(2)}.yml`);
+    writeFileSync(file, content);
+    return spawnSync("bash", [guardScript, "--decide", file, "--conf", conf], { encoding: "utf8", env: envOf(vars) });
+  };
+  const trusted = () => (existsSync(join(state, "trusted-ci.sha256")) ? read(join(state, "trusted-ci.sha256")).trim() : null);
+  const log = () => (existsSync(join(state, "decisions.log")) ? read(join(state, "decisions.log")).trim().split("\n") : []);
+  return { root, state, conf, envOf, decide, trusted, log, done: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+/** The variables the runner gives the hook for a run of `workflow` at SHA. */
+function runEnv({ actor = "koneu", triggering = actor, event = "push", ref = "refs/heads/dev", repository = "koneu/w3proj-studio", workflow = ".github/workflows/ci.yml" } = {}) {
+  return { GITHUB_REPOSITORY: repository, GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: triggering, GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_WORKFLOW_REF: `${repository}/${workflow}@${ref}`, GITHUB_WORKFLOW_SHA: SHA };
+}
+
+test("job guard: the owner's push to dev is allowed and records ci.yml's hash; others then need that exact ci.yml", { skip: noBash }, () => {
+  const g = guardSetup();
+  try {
+    const trustedCi = "name: CI\njobs: {}\n";
+    // Before any owner run there is no trusted hash: everybody else is refused.
+    const early = g.decide(runEnv({ actor: "someone" }), trustedCi);
+    assert.equal(early.status, 1);
+    assert.match(early.stderr, /refused: no trusted ci\.yml hash yet/);
+
+    const owner = g.decide(runEnv(), trustedCi);
+    assert.equal(owner.status, 0, owner.stderr);
+    assert.match(owner.stdout, /allowed: the owner's push on refs\/heads\/dev/);
+    assert.equal(g.trusted(), sha256(trustedCi), "the owner's ci.yml is the trusted one");
+
+    // GitHub logins compare without case, as the workflow's own expressions do.
+    assert.equal(g.decide(runEnv({ actor: "KoNeu", repository: "KoNeu/w3proj-studio" }), trustedCi).status, 0);
+
+    const same = g.decide(runEnv({ actor: "someone" }), trustedCi);
+    assert.equal(same.status, 0, same.stderr);
+    assert.match(same.stdout, /allowed: ci\.yml matches the trusted hash/);
+
+    const edited = g.decide(runEnv({ actor: "someone" }), trustedCi.replace("{}", "{ x: 1 }"));
+    assert.equal(edited.status, 1);
+    assert.match(edited.stderr, /refused: ci\.yml at [0-9a-f]{40} differs from the one the owner last ran/);
+    assert.equal(edited.stderr.trim().split("\n").length, 1, "one line says why");
+
+    const other = g.decide(runEnv({ actor: "someone", workflow: ".github/workflows/mine.yml" }), trustedCi);
+    assert.equal(other.status, 1);
+    assert.match(other.stderr, /refused: \.github\/workflows\/mine\.yml is not \.github\/workflows\/ci\.yml/);
+
+    // A fork's pull request: the trusted ci.yml, but the run belongs to another repository.
+    const fork = g.decide(runEnv({ actor: "someone", event: "pull_request", ref: "refs/pull/7/merge", repository: "someone/w3proj-studio" }), trustedCi);
+    assert.equal(fork.status, 1);
+    assert.match(fork.stderr, /refused: repository someone\/w3proj-studio is not koneu\/w3proj-studio/);
+
+    // The owner on a pull_request (or a re-run somebody else started) gets the rule for everybody else.
+    const ownerPr = g.decide(runEnv({ event: "pull_request", ref: "refs/pull/8/merge" }), "name: CI\nchanged: true\n");
+    assert.equal(ownerPr.status, 1);
+    assert.match(ownerPr.stderr, /differs from the one the owner last ran/);
+    assert.equal(g.decide(runEnv({ triggering: "someone" }), "name: CI\nchanged: true\n").status, 1, "an owner's push re-run by somebody else");
+    assert.equal(g.decide(runEnv({ ref: "refs/heads/feature" }), "name: CI\nchanged: true\n").status, 1, "the owner's push to another branch");
+    assert.equal(g.trusted(), sha256(trustedCi), "none of these moved the trusted hash");
+    // Control: the owner's manual start on master moves it.
+    assert.equal(g.decide(runEnv({ event: "workflow_dispatch", ref: "refs/heads/master" }), "name: CI\nv: 2\n").status, 0);
+    assert.equal(g.trusted(), sha256("name: CI\nv: 2\n"));
+
+    // Every decision is logged, one line each, with the verdict.
+    const log = g.log();
+    assert.equal(log.length, 11);
+    assert.match(log[0], /^time=\S+ repo=koneu\/w3proj-studio event=push ref=refs\/heads\/dev actor=someone triggering_actor=someone workflow=\.github\/workflows\/ci\.yml sha=[0-9a-f]{40} sha256=[0-9a-f]{64} verdict=refused reason=\S+$/);
+    assert.match(log[1], /verdict=allowed/);
+    assert.match(log[1], new RegExp(`sha256=${sha256(trustedCi)}`));
+  } finally {
+    g.done();
+  }
+});
+
+test("job guard: an unreadable trusted hash and a bad config refuse; values from the job can't break the log line", { skip: noBash }, () => {
+  const g = guardSetup();
+  try {
+    writeFileSync(join(g.state, "trusted-ci.sha256"), "not a hash\n");
+    const r = g.decide(runEnv({ actor: "someone" }), "x");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /refused: the trusted hash file .* is unreadable/);
+    // A trusted hash written with CRLF (edited by hand on Windows) still counts.
+    writeFileSync(join(g.state, "trusted-ci.sha256"), `${sha256("x")}\r\n`);
+    assert.equal(g.decide(runEnv({ actor: "someone" }), "x").status, 0);
+    const injected = g.decide({ ...runEnv({ actor: "someone" }), GITHUB_REF: "refs/heads/dev\nverdict=allowed" }, "y");
+    assert.equal(injected.status, 1);
+    assert.equal(g.log().length, 3, "the line break became part of one log line");
+    writeFileSync(g.conf, "REPO=koneu/w3proj-studio\n");
+    const bad = g.decide(runEnv(), "x");
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /refused: config .* lacks REPO, OWNER or STATE_DIR/);
+    // Hook mode reads only the config next to the script.
+    assert.equal(spawnSync("bash", [guardScript, "--conf", g.conf], { encoding: "utf8", env: g.envOf(runEnv()) }).status, 2);
+  } finally {
+    g.done();
+  }
+});
+
+test("job guard, hook mode: fetches the workflow at GITHUB_WORKFLOW_SHA, and a failed fetch refuses", { skip: noBash }, () => {
+  const g = guardSetup();
+  try {
+    // The hook as installed: the script with its config next to it, and a fake curl that answers or fails.
+    const hookDir = join(g.root, "job-guard");
+    spawnSync("mkdir", ["-p", hookDir, join(g.root, "bin")]);
+    copyFileSync(guardScript, join(hookDir, "runner-job-guard.sh"));
+    copyFileSync(g.conf, join(hookDir, "runner-job-guard.conf"));
+    const served = join(g.root, "served.yml");
+    const urls = join(g.root, "urls");
+    const curl = join(g.root, "bin", "curl");
+    writeFileSync(curl, `#!/usr/bin/env bash\nout=""; url=""\nwhile (( $# )); do case "$1" in -o) out="$2"; shift ;; https://*) url="$1" ;; esac; shift; done\nprintf '%s\\n' "$url" >> "${urls}"\n[[ -f "${served}" ]] || exit 22\ncp "${served}" "$out"\n`);
+    chmodSync(curl, 0o755);
+    const hook = (vars) => spawnSync("bash", [join(hookDir, "runner-job-guard.sh")], { encoding: "utf8", env: { ...g.envOf(vars), PATH: `${join(g.root, "bin")}:${process.env.PATH}` } });
+
+    const failed = hook(runEnv());
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /refused: couldn't fetch \.github\/workflows\/ci\.yml at [0-9a-f]{40} from GitHub/);
+    assert.equal(g.trusted(), null, "a failed fetch records nothing, not even for the owner");
+
+    writeFileSync(served, "name: CI\r\non: push\r\n");
+    const ok = hook(runEnv());
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(g.trusted(), sha256("name: CI\r\non: push\r\n"), "the hash is of the fetched bytes as they are");
+    assert.deepEqual(read(urls).trim().split("\n").at(-1), `https://raw.githubusercontent.com/koneu/w3proj-studio/${SHA}/.github/workflows/ci.yml`);
+    assert.equal(hook(runEnv({ actor: "someone" })).status, 0, "somebody else's run of the same file");
+  } finally {
+    g.done();
+  }
+});
+
+test("runner-install-guard.sh puts the hook in a root-owned folder, its state in the runner user's, and the .env line", { skip: noBash }, () => {
+  const script = join(repo, "scripts", "runner-install-guard.sh");
+  // w3runner may exist on this machine (the real runner's): --dry-run doesn't look the user up.
+  const dry = spawnSync("bash", [script, "--dir", "/srv/w3-guard-dry", "--user", "w3runner", "--repo", "koneu/w3proj-studio", "--no-restart", "--dry-run"], { encoding: "utf8" });
+  assert.equal(dry.status, 0, dry.stderr);
+  const out = dry.stdout.replace(/\r\n/g, "\n");
+  assert.match(out, /would run: install -d -o root -g root -m 755 -- \/srv\/w3-guard-dry\/job-guard\n/);
+  assert.match(out, /would run: install -o root -g root -m 755 -- \S+runner-job-guard\.sh \/srv\/w3-guard-dry\/job-guard\/runner-job-guard\.sh\n/);
+  assert.match(out, /\| REPO=koneu\/w3proj-studio\n\s+\| OWNER=koneu\n\s+\| STATE_DIR=\/srv\/w3-guard-dry\/job-guard-state\n/);
+  assert.match(out, /would run: install -d -o w3runner -g w3runner -m 755 -- \/srv\/w3-guard-dry\/job-guard-state\n/);
+  assert.match(out, /would set in \/srv\/w3-guard-dry\/\.env: ACTIONS_RUNNER_HOOK_JOB_STARTED=\/srv\/w3-guard-dry\/job-guard\/runner-job-guard\.sh\n/);
+  assert.ok(!/systemctl restart/.test(out), "--no-restart");
+  const remove = spawnSync("bash", [script, "--remove", "--dir", "/srv/w3-guard-dry", "--no-restart", "--dry-run"], { encoding: "utf8" });
+  assert.equal(remove.status, 0, remove.stderr);
+  assert.match(remove.stdout, /would take ACTIONS_RUNNER_HOOK_JOB_STARTED out of/);
+  assert.match(remove.stdout, /rm -rf -- \/srv\/w3-guard-dry\/job-guard \/srv\/w3-guard-dry\/job-guard-state/);
+  // The full setup installs it too.
+  const setup = spawnSync("bash", [join(repo, "scripts", "setup-runner-user.sh"), "--user", NOBODY, "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--repo", "koneu/w3proj-studio", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "t" } });
+  assert.equal(setup.status, 0, setup.stderr);
+  assert.match(setup.stdout, /ACTIONS_RUNNER_HOOK_JOB_STARTED=\/tmp\/w3proj-runner-user-dry\/job-guard\/runner-job-guard\.sh/);
 });
 

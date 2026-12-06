@@ -36,6 +36,7 @@ The runner runs as its own Unix user (below: `w3runner`), as a systemd system se
 | ACLs, read | `setfacl -R -m u:w3runner:rX` plus a default ACL (new files stay readable) on the game folder and the corpus. If the game is in a Steam prefix: also the Proton build named in `compatdata/<id>/config_info`, and that file. Read only: the user can't change your game or Steam |
 | toolchain | Node 26 (nvm), Rust (rustup, the version of `rust-toolchain.toml`) and `tauri-driver`, all in `/var/lib/w3runner`, downloaded as that user; nvm's installer and rustup-init checksum-checked, the pins read from `scripts/setup-linux.sh`. No shell profile is edited; the job loads them itself. System packages (WebKitGTK, Xvfb, build tools) are only checked and listed (`scripts/setup-linux.sh` installs them) |
 | runner | `scripts/setup-runner.sh` as that user: download (checksum), registration with label `w3proj-gate`, `.env` with `W3PROJ_GAME`, `W3PROJ_CORPUS`, `W3_GATE_SKIP_PREFIX=1` |
+| job guard | `scripts/runner-install-guard.sh`: the job-started hook in a root-owned `job-guard/` in the runner folder, its state in `job-guard-state/`, the `.env` line (see "Job guard") |
 | service | `/etc/systemd/system/w3proj-gate-runner.service`: `User=w3runner`, `NoNewPrivileges=yes`, `ProtectSystem=strict` with `ReadWritePaths=` the runner folder and the user's home, `PrivateTmp=yes`, its own `XDG_RUNTIME_DIR`. `ProtectHome` is off: the runner folder and the game are under `/home`, and `read-only`/`tmpfs` would freeze or hide them |
 
 What it opened is recorded in `/var/lib/w3runner/.w3proj-runner-acl`; `--uninstall` takes it all off again (service, ACL entries, your home's old mode, the runner folder; the user itself only with `--remove-user`).
@@ -91,11 +92,41 @@ Two environments decide who waits for a click. The job picks one by who started 
 
 Approve a waiting run in the browser, or from the shell after reading the commit: `scripts/approve-gate.sh` (the newest waiting run of `ci.yml`; `--run <id>`, `--reject`, `--dry-run`).
 
-What this does not close:
+What the environments alone don't close: a pull request or a pushed branch runs its **own** workflow file. Once approved (a fork's pull request) or pushed (somebody with write access), it could name the runner in a job without the reviewer environment, or change `ci.yml` itself. A personal repository has no runner groups to forbid that. The job guard below closes it.
 
-- **Write access.** Somebody who can push a branch can push a workflow of their own with `runs-on: self-hosted` and no environment; the runner takes it. A personal repository has no runner groups to forbid that. Give write access only to people who may run code as the runner's user.
-- **Fork pull requests.** A pull request runs the workflow file of the fork, which could name the self-hosted runner. Set Settings > Actions > General > "Require approval for all external contributors" (`gh api -X PUT repos/<owner>/<repo>/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`), and read a pull request's changes under `.github/workflows/` before "Approve and run".
-- **A stolen login of the owner** pushes and runs like the owner.
+## Job guard
+
+`scripts/runner-job-guard.sh` is the runner's job-started hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED` in its `.env`): the runner runs it before any step of a job, and a refusal fails the job before anything of it ran. It checks:
+
+1. The repository is the configured one (`koneu/w3proj-studio`; a fork's pull request runs in the fork's name and is refused).
+2. It fetches the workflow file the job runs (`GITHUB_WORKFLOW_REF`, at the commit `GITHUB_WORKFLOW_SHA`) from `raw.githubusercontent.com`, without a token (no checkout exists yet), and takes its SHA-256. A failed fetch refuses.
+3. Started by the owner (`GITHUB_ACTOR` and `GITHUB_TRIGGERING_ACTOR` both the owner), as a push to `dev` or a manual start on `master`: allowed, and the hash of `ci.yml` becomes the **trusted hash**.
+4. Anything else (somebody else, the owner on a pull request, a re-run by somebody else): allowed only for `.github/workflows/ci.yml` with exactly the trusted hash. No trusted hash yet: refused.
+
+So the reviewer environment can't be bypassed: a run of somebody else can only use the `ci.yml` the owner last ran, which picks the reviewed environment for them. A change to `ci.yml` from somebody else is refused until the owner pushes it to `dev` themselves. The trusted hash follows the owner's **last started** job, not the last green one: the hook runs before the job and can't see how a run ends.
+
+The guard checks which workflow runs, not what the commit's code does: an approved run of somebody else's push runs their `npm` scripts, build scripts and tests on the machine. Read a non-owner's changes before approving, as before. An allowed job runs as the runner's user, which owns the runner folder (its `.env`, the runner itself): the guard protects against jobs it refuses, not against code you let run.
+
+Each refusal prints one line saying why (in the job's "Set up runner" log). Every decision is appended to `job-guard-state/decisions.log` in the runner folder: time, repository, event, ref, actor, triggering actor, workflow, commit, hash, verdict and reason.
+
+| Path in the runner folder | Owner | What |
+|---|---|---|
+| `job-guard/runner-job-guard.sh`, `job-guard/runner-job-guard.conf` | root, not writable by the runner's user | the hook, and its config (`REPO`, `OWNER`, `STATE_DIR`; parsed, never sourced) |
+| `job-guard-state/trusted-ci.sha256`, `job-guard-state/decisions.log` | the runner's user | the trusted hash (written to a temporary file and renamed) and the log |
+
+`scripts/setup-runner-user.sh` installs it. On a runner set up before the guard existed, run (`--dry-run` prints the steps first):
+
+```sh
+sudo scripts/runner-install-guard.sh --dry-run
+sudo scripts/runner-install-guard.sh
+```
+
+It reads the folder and user from the service, the repository from the runner's registration, copies the hook and writes the config, makes the state folder, sets the `.env` line and restarts the service (not while a job runs; then it says so). After that, push to `dev` once yourself to record the first trusted hash: until then every run but the owner's is refused. `scripts/runner-uninstall.sh --guard-only` (or `sudo scripts/runner-install-guard.sh --remove`) takes it out again; the full uninstall deletes it with the runner folder. `app/scripts/ci-workflow.test.mjs` runs the hook's decisions offline (`--decide FILE --conf CONF`, and hook mode with a fake `curl`).
+
+Still open:
+
+- **A stolen login of the owner** pushes and runs like the owner, and moves the trusted hash.
+- **Fork pull requests** don't reach the runner's steps any more, but set Settings > Actions > General > "Require approval for all external contributors" (`gh api -X PUT repos/<owner>/<repo>/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`) for the hosted jobs anyway.
 
 The dedicated user and a closed home limit what any of these can reach.
 
@@ -132,7 +163,8 @@ On a public repository anyone can open a pull request. A self-hosted job that ru
 What each gate closes:
 
 - **No `pull_request` trigger:** strangers' code never reaches the machine. Only people with write access can push to `dev` or `master`. This is the one that matters.
-- **Two environments:** the owner's push runs at once; a collaborator's push waits for the owner's approval. It doesn't stop a collaborator's own workflow file (see "Approving").
+- **Two environments:** the owner's push runs at once; a collaborator's push waits for the owner's approval. On their own they don't stop a collaborator's own workflow file (see "Approving").
+- **The job guard** (see "Job guard"): anything but the owner's own runs must use the `ci.yml` the owner last ran, so the environments can't be left out.
 - **Environment with a required reviewer:** even a pushed commit waits for a click, so a pushed commit from a stolen token can't start it unseen (unless that token can also approve).
 - **`needs:`:** no protection by itself (a pull request can change the hosted jobs too); it only saves time.
 - **"Require approval for fork pull request workflows":** irrelevant once `pull_request` isn't a trigger of the self-hosted job, but still worth setting for the hosted jobs.
