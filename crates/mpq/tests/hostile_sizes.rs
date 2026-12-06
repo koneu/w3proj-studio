@@ -259,6 +259,35 @@ fn reads_stop_when_the_archive_decode_budget_is_used_up() {
     assert_eq!(archive(3, &big).decode_budget_left(), (32 + big.len() as u64) * 64);
 }
 
+/// A file whose data decodes to less than it claims is refused, not returned cut short (and packed that way).
+#[test]
+fn a_file_that_decodes_short_is_refused() {
+    const FILE: u32 = 4096;
+    let half = vec![5u8; FILE as usize / 2];
+    let mut z = vec![0x02];
+    z.extend(zlib(&half));
+    let mut bz = vec![0x10];
+    bz.extend(bzip2(&half));
+    let implode = implode_bomb(3); // 1 + 3 * 518 bytes
+    for (what, sector, kind) in [("zlib", z, flags::COMPRESS), ("bzip2", bz, flags::COMPRESS), ("implode", implode, flags::IMPLODE)] {
+        for (payload, flags) in [(one_sector(&sector), kind), (sector.clone(), kind | flags::SINGLE_UNIT)] {
+            let a = archive(3, &payload);
+            let res = a.read_block(&block(&payload, FILE, flags), None);
+            assert!(res.is_err(), "{what} (flags {flags:#x}): {:?} bytes came through for a {FILE}-byte file", res.map(|b| b.len()));
+        }
+    }
+    // Stored, a single unit, shorter than it claims.
+    let a = archive(3, &half);
+    assert!(a.read_block(&block(&half, FILE, flags::SINGLE_UNIT), None).is_err());
+    // Controls: the same data claiming its true size reads.
+    assert_eq!(a.read_block(&block(&half, half.len() as u32, flags::SINGLE_UNIT), None).unwrap(), half);
+    let mut z = vec![0x02];
+    z.extend(zlib(&half));
+    let payload = one_sector(&z);
+    let a = archive(3, &payload);
+    assert_eq!(a.read_block(&block(&payload, half.len() as u32, flags::COMPRESS), None).unwrap(), half);
+}
+
 #[test]
 fn a_pkware_bomb_is_refused_without_decoding_it() {
     // About 11 MiB: PKWARE expands far less than zlib.

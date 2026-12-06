@@ -314,6 +314,9 @@ impl Archive {
             if compressed && buf.len() < file_size {
                 return decompress(&buf, file_size, b.flags);
             }
+            if buf.len() < file_size {
+                return Err(Error::Corrupt("short file"));
+            }
             buf.truncate(file_size);
             return Ok(buf);
         }
@@ -381,7 +384,17 @@ fn read_capped(reader: impl Read, expected: usize, what: &'static str) -> Result
     Ok(out)
 }
 
+/// Decodes a sector (or single-unit file) to exactly `expected` bytes: one that decodes to fewer is refused, not
+/// returned short (the corpus has none, so the game's maps don't rely on reading them leniently).
 fn decompress(buf: &[u8], expected: usize, block_flags: u32) -> Result<Vec<u8>> {
+    let out = decompress_stages(buf, expected, block_flags)?;
+    if out.len() != expected {
+        return Err(Error::Decompress("sector decodes short"));
+    }
+    Ok(out)
+}
+
+fn decompress_stages(buf: &[u8], expected: usize, block_flags: u32) -> Result<Vec<u8>> {
     if block_flags & flags::IMPLODE != 0 {
         return read_capped(explode::ExplodeReader::new(buf), expected, "pkware");
     }
