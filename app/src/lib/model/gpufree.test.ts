@@ -63,6 +63,27 @@ test("the wireframe's vertex array and indices are deleted only when a wireframe
   assert.deepEqual(c.bad, []);
 });
 
+test("a lower detail level goes to the GPU when it is first shown, not before, and is deleted with the rest", () => {
+  const c = warm(), model = parseModel(tinyMdx("a.tga", 2));
+  model.geosets[1].lod = 1;
+  const gpu = new ModelGpu(c.gl, model);
+  gpu.pose(still);
+  gpu.drawInstances(new Float32Array(16), instance, {});
+  const one = c.since(c.before).length;
+  assert.equal(c.live.vertexArray.size, 1, "the full detail only");
+  gpu.hidden.delete(1);
+  gpu.pose(still);
+  gpu.drawInstances(new Float32Array(16), instance, {});
+  assert.equal(c.since(c.before).length, one * 2, "shown: as much again");
+  gpu.drawInstances(new Float32Array(16), instance, {});
+  assert.equal(c.since(c.before).length, one * 2, "once");
+  gpu.dispose();
+  assert.deepEqual([c.since(c.before), c.bad], [[], []]);
+  const never = new ModelGpu(c.gl, model);
+  never.dispose();
+  assert.deepEqual([c.since(c.before), c.bad], [[], []], "never shown: nothing to delete");
+});
+
 test("a lost context: dispose deletes nothing and doesn't throw", () => {
   const c = warm();
   const gpu = new ModelGpu(c.gl, parseModel(tinyMdx("a.tga")));

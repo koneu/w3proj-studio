@@ -1223,7 +1223,7 @@ export class ModelGpu {
 
     let vertices = 0, triangles = 0;
     model.geosets.forEach((g, gi) => {
-      this.geosets.push(this.upload(g, gi));
+      this.geosets.push(g.lod > 0 ? this.uploadWhenDrawn(g, gi) : this.upload(g, gi));
       vertices += g.positions.length / 3;
       triangles += g.faces.length / 3;
       if (g.lod > 0) this.hidden.add(gi);
@@ -1242,6 +1242,14 @@ export class ModelGpu {
       const s = slot.get(i);
       return p && s ? p.replace(/\.blp$/i, `${s}.blp`) : p ?? null;
     });
+  }
+
+  /** A geoset that starts hidden (a lower detail level): on the GPU from the first time it is drawn, which the terrain
+   *  view never does and the model viewer only when it is ticked. */
+  private uploadWhenDrawn(g: Model["geosets"][number], geosetId: number): GpuGeoset {
+    let made: GpuGeoset | null = null;
+    const get = () => (made ??= this.upload(g, geosetId));
+    return { get vao() { return get().vao; }, indexCount: g.faces.length, wire: () => get().wire(), free: () => made?.free(), materialId: g.materialId, geosetId };
   }
 
   private upload(g: Model["geosets"][number], geosetId: number): GpuGeoset {
