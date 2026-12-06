@@ -5,6 +5,7 @@
 //! clamped to the file and broken entries are skipped instead of failing the
 //! whole archive.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,6 +58,11 @@ pub struct Archive {
     offset: usize,
     header: Header,
     hash_table: Vec<HashEntry>,
+    /// Hash table slots of the live (neither empty nor deleted) entries per name hash (a, b), in slot order: `find`
+    /// looks a name up without probing the table, which may have no empty slot to stop at.
+    index: HashMap<(u32, u32), Vec<u32>>,
+    /// Empty hash table slots, in order: a probe stops at the first one.
+    empties: Vec<u32>,
     block_table: Vec<BlockEntry>,
     /// Bytes `read_block` may still decode (`DECODE_BUDGET_*`).
     budget: AtomicU64,
@@ -125,7 +131,7 @@ impl Archive {
             4,
             hash_key,
         );
-        let hash_table = raw
+        let hash_table: Vec<HashEntry> = raw
             .chunks_exact(4)
             .map(|c| HashEntry {
                 hash_a: c[0],
@@ -135,6 +141,15 @@ impl Archive {
                 block_index: c[3],
             })
             .collect();
+        let mut index: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        let mut empties = Vec::new();
+        for (slot, h) in hash_table.iter().enumerate() {
+            match h.block_index {
+                HASH_EMPTY => empties.push(slot as u32),
+                HASH_DELETED => {}
+                _ => index.entry((h.hash_a, h.hash_b)).or_default().push(slot as u32),
+            }
+        }
 
         let block_key = crypto::hash_string("(block table)", HASH_FILE_KEY);
         let raw = read_table(
@@ -160,6 +175,8 @@ impl Archive {
             offset,
             header,
             hash_table,
+            index,
+            empties,
             block_table,
             budget,
         })
@@ -226,6 +243,9 @@ impl Archive {
     }
 
     /// Looks a file up by name. Prefers the neutral locale.
+    ///
+    /// As a probe of the table would: from the name's start slot on, up to (not past) the first empty slot, the first
+    /// live entry of the name with an existing block, the neutral locale's first if there is one.
     pub fn find(&self, name: &str) -> Option<Slot> {
         let size = self.hash_table.len();
         if size == 0 {
@@ -233,30 +253,32 @@ impl Archive {
         }
         let a = crypto::hash_string(name, HASH_NAME_A);
         let b = crypto::hash_string(name, HASH_NAME_B);
+        let candidates = self.index.get(&(a, b))?;
         let start = crypto::hash_string(name, HASH_TABLE_OFFSET) as usize % size;
+        // How far a probe from `start` gets before it meets an empty slot.
+        let first_empty = self.empties.partition_point(|&e| (e as usize) < start);
+        let reach = match self.empties.get(first_empty) {
+            Some(&e) => e as usize - start,
+            None => self.empties.first().map_or(size, |&e| e as usize + size - start),
+        };
+        let mut probed: Vec<(usize, usize)> = candidates
+            .iter()
+            .map(|&slot| ((slot as usize + size - start) % size, slot as usize))
+            .filter(|&(distance, _)| distance < reach)
+            .collect();
+        probed.sort_unstable();
         let mut found: Option<Slot> = None;
-        for i in 0..size {
-            let slot = (start + i) % size;
+        for (_, slot) in probed {
             let h = self.hash_table[slot];
-            if h.block_index == HASH_EMPTY {
-                break;
+            let Some(&block) = self.block_table.get(h.block_index as usize) else { continue };
+            if block.flags & flags::EXISTS == 0 {
+                continue;
             }
-            if h.hash_a == a && h.hash_b == b && h.block_index != HASH_DELETED {
-                if let Some(&block) = self.block_table.get(h.block_index as usize) {
-                    if block.flags & flags::EXISTS == 0 {
-                        continue;
-                    }
-                    let s = Slot {
-                        slot,
-                        hash: h,
-                        block,
-                    };
-                    if h.locale == 0 {
-                        return Some(s);
-                    }
-                    found.get_or_insert(s);
-                }
+            let s = Slot { slot, hash: h, block };
+            if h.locale == 0 {
+                return Some(s);
             }
+            found.get_or_insert(s);
         }
         found
     }
@@ -433,6 +455,98 @@ fn decompress_stages(buf: &[u8], expected: usize, block_flags: u32) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `find` answered when it probed the table slot by slot: the oracle for the index.
+    fn find_by_probing(a: &Archive, name: &str) -> Option<usize> {
+        let size = a.hash_table.len();
+        if size == 0 {
+            return None;
+        }
+        let (ha, hb) = (crypto::hash_string(name, HASH_NAME_A), crypto::hash_string(name, HASH_NAME_B));
+        let start = crypto::hash_string(name, HASH_TABLE_OFFSET) as usize % size;
+        let mut found = None;
+        for i in 0..size {
+            let slot = (start + i) % size;
+            let h = a.hash_table[slot];
+            if h.block_index == HASH_EMPTY {
+                break;
+            }
+            if h.hash_a == ha && h.hash_b == hb && h.block_index != HASH_DELETED {
+                if let Some(block) = a.block_table.get(h.block_index as usize) {
+                    if block.flags & flags::EXISTS == 0 {
+                        continue;
+                    }
+                    if h.locale == 0 {
+                        return Some(slot);
+                    }
+                    found.get_or_insert(slot);
+                }
+            }
+        }
+        found
+    }
+
+    /// An archive of just tables: `hash` rows and `blocks` (flags only).
+    fn tables(hash: &[[u32; 4]], blocks: &[u32]) -> Archive {
+        let mut data = vec![0u8; 32];
+        data[..4].copy_from_slice(b"MPQ\x1A");
+        let mut put = |rows: Vec<u32>, key: &str| {
+            let pos = data.len() as u32;
+            let mut rows = rows;
+            crypto::encrypt(&mut rows, crypto::hash_string(key, HASH_FILE_KEY));
+            data.extend(rows.iter().flat_map(|w| w.to_le_bytes()));
+            pos
+        };
+        let hp = put(hash.iter().flatten().copied().collect(), "(hash table)");
+        let bp = put(blocks.iter().flat_map(|&f| [0, 0, 0, f]).collect(), "(block table)");
+        let total = data.len() as u32;
+        for (at, v) in [(4, 32), (8, total), (16, hp), (20, bp), (24, hash.len() as u32), (28, blocks.len() as u32)] {
+            data[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        Archive::from_bytes(data).unwrap()
+    }
+
+    /// The index answers as the probe did: wrap-around, the first empty slot ending the probe, deleted entries and
+    /// missing or non-existing blocks skipped, the neutral locale preferred; tables full (no empty slot) or not.
+    #[test]
+    fn find_by_index_answers_as_the_probe_did() {
+        let names = ["war3map.j", "war3map.w3e", "(listfile)", "Units\\x.mdx", "war3map.wts", "nope"];
+        let hashes: Vec<(u32, u32)> =
+            names.iter().map(|n| (crypto::hash_string(n, HASH_NAME_A), crypto::hash_string(n, HASH_NAME_B))).collect();
+        let blocks = [flags::EXISTS, flags::EXISTS, 0, flags::EXISTS | flags::DELETE_MARKER];
+        let mut state = 0x2545_f491_u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let (mut hits, mut full) = (0, 0);
+        for round in 0..3000 {
+            let size = 1usize << (round % 5);
+            let empty_odds = [0, 2, 5][round % 3]; // 0: no empty slot at all
+            full += usize::from(empty_odds == 0);
+            let hash: Vec<[u32; 4]> = (0..size)
+                .map(|_| {
+                    let (ha, hb) = hashes[next() as usize % (hashes.len() - 1)];
+                    let block = match next() % 10 {
+                        n if empty_odds > 0 && n < empty_odds => HASH_EMPTY,
+                        8 => HASH_DELETED,
+                        9 => 99,
+                        _ => next() % blocks.len() as u32,
+                    };
+                    [ha, hb, if next() % 2 == 0 { 0 } else { 0x407 }, block]
+                })
+                .collect();
+            let a = tables(&hash, &blocks);
+            for name in names {
+                let want = find_by_probing(&a, name);
+                assert_eq!(a.find(name).map(|s| s.slot), want, "round {round}, {name}: table {hash:x?}");
+                hits += usize::from(want.is_some());
+            }
+        }
+        assert!(hits > 1000 && full == 1000, "{hits} hits, {full} full tables");
+    }
 
     /// The writer never makes Huffman or ADPCM sectors, so nothing reaches those decoders unless a
     /// test aims at them: random damage to a fixture only does by luck, and loses that luck
