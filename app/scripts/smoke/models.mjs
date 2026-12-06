@@ -576,6 +576,45 @@ async function glContextRestore(page, found) {
   }
 }
 
+/** The placed models' textures at the size the view shows them (lib/model/texturestream.ts), HD: the whole map from far
+ *  takes small versions, from near the larger ones come, and terrain.textureMegabytes reaches the open view. Fails when
+ *  every texture is loaded whole at once, and when the larger ones never come. */
+async function textureSizes(page, found) {
+  const fail = (what) => found.push(`texture sizes: ${what}`);
+  if (!game) { fail("needs W3PROJ_GAME"); return; }
+  const ground = "map/war3map.w3e.txt", keys = ["game.graphicsMode", "terrain.textureMegabytes"], original = {};
+  for (const k of keys) original[k] = (await page.evaluate(`w3.settings.inspect(${lit(k)}).user`)) ?? undefined;
+  try {
+    const root = join(work, "texture-sizes");
+    rmSync(root, { recursive: true, force: true });
+    cpSync(FIXTURE, root, { recursive: true });
+    await page.evaluate(`w3.settings.set("game.graphicsMode", "hd")`);
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(root)}); })()`);
+    await until("the project", () => page.evaluate(`w3.workspace.project()?.root === ${lit(root)}`));
+    await page.evaluate(`w3.editors.open(${lit(ground)})`);
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === ${lit(ground)} && !!(${SHOWN_CANVAS})`), 20000);
+    await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__texGroup = s.registerToolGroup({ id: "smoke-tex", title: "SmokeTex", order: 995, create: (ed) => { window.__texEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
+    if (!(await page.evaluate(`!!window.__texEd`))) return fail("no handle of the terrain editor (control)");
+    const use = () => page.evaluate(`window.__texEd.textureMemory()`);
+    const look = async (distance) => { await page.evaluate(`(() => { window.__texEd.lookAt(0, 0); window.__texEd.setView({ distance: ${distance} }); })()`); await settled(page); return use(); };
+    const far = await look(20000);
+    if (!far.textures || !far.small) return fail(`no textures of placed models (control): ${lit(far)}`);
+    const near = await look(250);
+    if (process.argv.includes("--verbose")) console.log(`  texture sizes: ${lit({ far, near })}`);
+    if (near.loads <= far.loads || near.large <= far.large || near.bytes <= far.bytes) fail(`from near no larger version came: ${lit({ far, near })}`);
+    if (near.loading || near.lowered || near.failed) fail(`the view at rest isn't sharp: ${lit(near)}`);
+    await page.evaluate(`w3.settings.set("terrain.textureMegabytes", 200)`);
+    if (!(await soon(async () => (await use()).limit === 200 * 1024 * 1024, 5000))) fail(`terrain.textureMegabytes didn't reach the open view: ${lit(await use())}`);
+    const err = await page.evaluate(`(${SHOWN_CANVAS}).getContext("webgl2").getError()`);
+    if (err !== 0) fail(`GL error ${err}`);
+  } finally {
+    await page.evaluate(`window.__texGroup?.dispose(); window.__texGroup = window.__texEd = null;`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    for (const k of keys) await page.evaluate(`w3.settings.set(${lit(k)}, ${lit(original[k])})`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** Calculate Shadows reads a banner's alpha texture (named .tif by Reforged, stored as .dds) as the .dds first: the game has no .tif,
  *  so a .tif asked for first is a read that only fails (backendMisses). Fails with the order as before (a .tif first); a banner is used as it has an alpha-tested .tif texture and bakes a shadow (trees and flowers do not). */
 async function shadowTextureOrder(page, found) {
@@ -809,4 +848,4 @@ async function classicRefusal(page, found) {
 }
 
 export { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
-  modelViewerTileset, shadowTextureOrder, terrainModelTexture };
+  modelViewerTileset, shadowTextureOrder, terrainModelTexture, textureSizes };

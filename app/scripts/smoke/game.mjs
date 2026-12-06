@@ -124,7 +124,11 @@ async function aiClientSetup(page, found) {
 // One more read and asked since we-foliage-checks (5e7ec757: FOLIAGE_PER_TILE 0.16, foliageRank's even 4x4 dither,
 // FOLIAGE_JITTER 0.9): the scene's Lgrs corners now get a third grass model at Low, Foliage_LS_Grass_02.mdl, asked
 // and read once; it shares the other two's Diffuse and ORM, so no more textures (measured 2026-12-06: 128, 155, 143).
-const GAME_READS_RECORDED = { reads: 128, asked: 155, textures: 143 };
+// Since the models' textures are as large as the view shows them (texturestream.ts), a texture seen from near is made
+// twice, small and large: 20 of the scene's, 163 textures. Its file is asked for a second time (from the read cache)
+// unless the size was known at the first read, which is a matter of timing (9 to 19 in three runs): one second request
+// per model texture isn't counted. Measured alone, three times: 128, 155, 163.
+const GAME_READS_RECORDED = { reads: 128, asked: 155, textures: 163 };
 const PANEL_READS_MAX = { reads: 9, asked: 19 };
 
 async function gameReadsOnce(page, found) {
@@ -186,8 +190,13 @@ async function gameReadsOnce(page, found) {
   await readsSettled();
   await readsSettled();
   const first = (await reads()) - before;
-  const askedFirst = (await asked()) - askedBefore;
+  const askedAll = (await asked()) - askedBefore;
   const askedNames = await page.evaluate(`(() => { const l = w3Workbench.game.requestLog ?? []; w3Workbench.game.requestLog = null; return l; })()`);
+  const times = new Map();
+  for (const n of askedNames) times.set(n.toLowerCase(), (times.get(n.toLowerCase()) ?? 0) + 1);
+  // A model's texture asked for once more, in a larger size (the ground's are never loaded again).
+  const larger = [...times].filter(([f, n]) => n > 1 && /\.(dds|blp|tga)$/.test(f) && !f.startsWith("terrainart")).length;
+  const askedFirst = askedAll - larger;
   const texturesFirst = (await page.evaluate(`window.__texturesMade`)) - texturesBefore;
   // The default state, the minimap panel on (a new view has it): it draws on a timer after the view is open, and reads the
   // game files of its icons and the tiles' colours. What it reads is bounded, not counted: it depends on the checks before.
@@ -202,13 +211,11 @@ async function gameReadsOnce(page, found) {
   // texture decoded twice, a table asked once per model) that no timing in the gate would show reliably.
   // When a change reads less, lower the number; a game patch that changes the files can move them too.
   const RECORDED = GAME_READS_RECORDED;
-  console.log(`  game reads: the first opening of the scene read ${first} game files, asked for ${askedFirst}, made ${texturesFirst} textures (recorded: ${RECORDED.reads}, ${RECORDED.asked}, ${RECORDED.textures})`);
+  console.log(`  game reads: the first opening of the scene read ${first} game files, asked for ${askedFirst} (and ${larger} textures once more, larger), made ${texturesFirst} textures (recorded: ${RECORDED.reads}, ${RECORDED.asked}, ${RECORDED.textures})`);
   if (first > RECORDED.reads) fail(`the first opening read ${first} game files, ${RECORDED.reads} when recorded`);
   if (askedFirst > RECORDED.asked) fail(`the first opening asked for ${askedFirst} game files, ${RECORDED.asked} when recorded`);
   if (askedFirst > RECORDED.asked) {
     // Which ones: the files asked for more than once, then every file in order.
-    const times = new Map();
-    for (const n of askedNames) times.set(n.toLowerCase(), (times.get(n.toLowerCase()) ?? 0) + 1);
     console.log(`  game reads: asked more than once: ${[...times].filter(([, n]) => n > 1).map(([f, n]) => `${f} x${n}`).join(", ") || "none"}`);
     console.log(`  game reads: asked for, in order: ${askedNames.join(", ")}`);
   }
