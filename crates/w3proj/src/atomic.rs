@@ -110,7 +110,31 @@ fn replace(path: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result<()>, flus
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    // The rename itself lives in the folder: until the folder is flushed too, a power loss can bring back the old
+    // file (or none) though the call returned. Only for writes that ask for the full flush; best effort, as the file
+    // is already in place and some file systems refuse to flush a folder.
+    if flush == Flush::Always {
+        let _ = sync_dir(dir);
+    }
     Ok(())
+}
+
+/// Flushes a folder's entries (names made, renamed or removed in it) to disk. Unix only: Windows has no way to open
+/// a folder for flushing, and NTFS logs the rename itself.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    #[cfg(test)]
+    DIR_SYNCS.with(|n| n.set(n.get() + 1));
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Folder flushes done on this thread (tests run side by side, each on its own thread).
+    static DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether a file name is one of [`write`]'s temporary files: `.<name>.<digits>-<digits>.tmp`.
@@ -276,6 +300,19 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"new");
         assert_eq!(names(&dir), ["war3map.w3i"]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_flushed_write_flushes_its_folder_a_lazy_one_does_not() {
+        let dir = scratch("dirsync");
+        let syncs = || DIR_SYNCS.with(|n| n.get());
+        let before = syncs();
+        write_lazily(&dir.join("lazy.txt"), b"a").unwrap();
+        assert_eq!(syncs(), before, "a lazy write leaves the folder alone");
+        write(&dir.join("full.txt"), b"b").unwrap();
+        assert_eq!(syncs(), before + 1, "a full write flushes the folder after the rename");
+        assert_eq!(fs::read(dir.join("full.txt")).unwrap(), b"b");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
