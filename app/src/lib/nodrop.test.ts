@@ -30,6 +30,23 @@ test("a drop a handler took is left alone, and the listeners come off", () => {
   assert.equal(t.fns.size, 0);
 });
 
+test("files from outside on WebKitGTK (only text/uri-list) are refused too, a link dragged inside the page isn't", () => {
+  const t = fake();
+  refuseStrayDrops(t);
+  const over = event(false, ["text/uri-list", "text/html"]);
+  t.fns.get("dragover")!(over);
+  assert.equal(over.prevented, true, "a real drag from a GTK file source in Xvfb carried these types");
+  assert.equal(over.dataTransfer.dropEffect, "none");
+  t.fns.get("dragstart")!(event());
+  const link = event(false, ["text/uri-list"]);
+  t.fns.get("dragover")!(link);
+  assert.equal(link.prevented, false, "a drag that started in the page");
+  t.fns.get("dragend")!(event());
+  const again = event(false, ["text/uri-list"]);
+  t.fns.get("dragover")!(again);
+  assert.equal(again.prevented, true, "after its end, one from outside again");
+});
+
 test("a drag of a row inside the page that no target took stays not offered", () => {
   const t = fake();
   refuseStrayDrops(t);

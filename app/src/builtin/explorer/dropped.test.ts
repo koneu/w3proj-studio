@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { copyingDrag, cssPoint, droppedFromPaths, takeDropped, walkEntry, type DropEntry, type DropItem } from "./dropped";
+import { copyingDrag, cssPoint, diskPaths, droppedFromPaths, osDragTypes, takeDropped, walkEntry, type DropEntry, type DropItem } from "./dropped";
 
 const file = (name: string): DropEntry => ({ isFile: true, isDirectory: false, name, file: (ok) => ok({ name } as File) });
 const dir = (name: string, kids: DropEntry[], batch = 2): DropEntry => ({
@@ -59,4 +59,17 @@ test("a drag of rows copies with Ctrl (Alt on a Mac) or when the system chose th
   assert.equal(copyingDrag(e(false, false, "move"), false), false);
   assert.equal(copyingDrag(e(true, false, "move"), true), false, "Ctrl on a Mac isn't copy");
   assert.equal(copyingDrag(e(false, true, "none"), true), true);
+});
+
+test("files from the file manager are known by their URIs too (WebKitGTK shows no Files type)", () => {
+  // What WebKitGTK gave a real drag from a GTK file source in Xvfb (app-smoke "explorer native drag").
+  assert.equal(osDragTypes(["text/uri-list", "text/html"]), true);
+  assert.equal(osDragTypes(["Files"]), true, "WebView2");
+  assert.equal(osDragTypes(["text/plain"]), false, "the Explorer's own row drag");
+  assert.equal(osDragTypes([]), false);
+  assert.equal(osDragTypes(undefined), false);
+});
+
+test("a link dropped from a browser isn't taken for a file", () => {
+  assert.deepEqual(diskPaths(["/home/me/a.blp", "https://example.com/x", "file:///odd", "", "C:\\maps\\b.mdx"]), ["/home/me/a.blp", "C:\\maps\\b.mdx"]);
 });
