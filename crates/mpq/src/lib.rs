@@ -93,6 +93,45 @@ mod tests {
         assert_eq!(a.read("Chapter 1.w3x").unwrap(), inner);
     }
 
+    /// Files whose format is compressed already (sounds, pictures, archives, JPEG BLPs) are stored whole without zlib
+    /// being tried (M-P2-8); palette and DXT BLPs and other files of the same bytes still are compressed (control).
+    /// All of them read back, and a BLP too short for its header is no trouble.
+    #[test]
+    fn compressed_formats_are_stored_not_compressed_again() {
+        let body = vec![b'a'; 20_000];
+        let blp = |head: &[u8]| [head, &body[..]].concat();
+        let files: Vec<(&str, Vec<u8>, u32)> = vec![
+            ("war3mapImported\\theme.mp3", body.clone(), flags::EXISTS),
+            ("sound\\a.OGG", body.clone(), flags::EXISTS),
+            ("music.flac", body.clone(), flags::EXISTS),
+            ("loading.jpeg", body.clone(), flags::EXISTS),
+            ("ui\\icon.png", body.clone(), flags::EXISTS),
+            ("pack.zip", body.clone(), flags::EXISTS),
+            ("jpeg1.blp", blp(b"BLP1\0\0\0\0"), flags::EXISTS),
+            ("jpeg2.BLP", blp(b"BLP2\x01\0\0\0\0"), flags::EXISTS),
+            ("palette1.blp", blp(b"BLP1\x01\0\0\0"), flags::EXISTS | flags::COMPRESS),
+            ("dxt2.blp", blp(b"BLP2\x01\0\0\0\x02"), flags::EXISTS | flags::COMPRESS),
+            ("short.blp", b"BLP1\0".to_vec(), flags::EXISTS | flags::COMPRESS),
+            ("not-a-blp.blp", body.clone(), flags::EXISTS | flags::COMPRESS),
+            ("sound\\a.wav", body.clone(), flags::EXISTS | flags::COMPRESS),
+            ("units\\a.mdx", body.clone(), flags::EXISTS | flags::COMPRESS),
+            ("mp3.txt", body.clone(), flags::EXISTS | flags::COMPRESS),
+        ];
+        let mut b = ArchiveBuilder::new(WriteOptions::default());
+        for (name, data, _) in &files {
+            b.add(name, data.clone());
+        }
+        let a = Archive::from_bytes(b.write(b"HM3W").unwrap()).unwrap();
+        for (name, data, want) in &files {
+            let block = a.find(name).unwrap().block;
+            assert_eq!(block.flags, *want, "{name}");
+            if *want == flags::EXISTS {
+                assert_eq!(block.compressed_size, block.file_size, "{name}: stored as it is");
+            }
+            assert_eq!(&a.read(name).unwrap(), data, "{name}");
+        }
+    }
+
     #[test]
     fn a_nonsense_sector_size_still_round_trips() {
         let mut b = ArchiveBuilder::new(WriteOptions { sector_size_shift: 0xffff, ..WriteOptions::default() });

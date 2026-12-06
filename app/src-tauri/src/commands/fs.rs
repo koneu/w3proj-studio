@@ -192,8 +192,10 @@ pub(crate) fn fs_rename(root: String, from: String, to: String) -> CmdResult<()>
 
 /// Copies a file (creating folders as needed), without passing its bytes through the webview:
 /// imports and exports of large files (maps, campaigns, movies).
+/// Not while a pack reads the project (`backend::triggers::hold_writes`): it never takes a copy half written.
 pub(crate) async fn fs_copy(from: String, to: String) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _writes = backend::triggers::hold_writes();
         // A file of a split project that stands for others (backend::flatview: the Pathing tool's backup of its file)
         // is copied by its content.
         if backend::flatview::view_of(Path::new(&from))?.is_some() || backend::flatview::view_of(Path::new(&to))?.is_some() {
@@ -297,6 +299,19 @@ mod fs_tests {
     fn rand_suffix() -> usize {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A copy into the project (an import, a drop: `drop_copy` copies through it too) waits while a pack reads the
+    /// project, so the pack never takes the file half written; it copies afterwards.
+    #[test]
+    fn a_copy_waits_while_a_pack_reads_the_project() {
+        let (dir, _) = project();
+        let (from, to) = (dir.join("map/sub/a.txt"), dir.join("map/copied/b.txt"));
+        let (f, t) = (from.to_string_lossy().into_owned(), to.to_string_lossy().into_owned());
+        let waited = crate::commands::waits_while_a_pack_reads(move || tauri::async_runtime::block_on(fs_copy(f, t)).unwrap());
+        assert!(waited, "the copy ran while the pack held the project");
+        assert_eq!(std::fs::read(&to).unwrap(), b"a");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

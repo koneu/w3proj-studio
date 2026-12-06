@@ -130,7 +130,10 @@ impl ArchiveBuilder {
         let mut blocks: Vec<[u32; 4]> = Vec::with_capacity(self.files.len());
         encode_all(
             &mut self.files,
-            |name, data| encode_file(data, sector, compress && !is_nested_map(name)),
+            |name, data| {
+                let whole = is_nested_map(name) || is_compressed_already(name, &data);
+                encode_file(data, sector, compress && !whole)
+            },
             |encoded| {
                 let (bytes, fl, size) = encoded?;
                 let pos = offset(out.len() - base)?;
@@ -190,6 +193,26 @@ fn write_table(out: &mut Vec<u8>, rows: &[[u32; 4]], key_name: &str) {
 fn is_nested_map(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".w3x") || lower.ends_with(".w3m")
+}
+
+/// Formats that hold their content compressed already: zlib gains next to nothing on them and the sector was mostly
+/// thrown away after trying (M-P2-8), so they are stored whole (block flags 0x80000000, as a chapter map; the game
+/// reads such a block as it reads its own uncompressed files). By name, and a BLP by its header when it holds JPEG
+/// (BLP1: content 0; BLP2: encoding 0), not a palette or DXT texture zlib still shrinks.
+fn is_compressed_already(name: &str, data: &[u8]) -> bool {
+    const COMPRESSED: &[&str] = &["mp3", "ogg", "flac", "jpg", "jpeg", "png", "gif", "webp", "zip", "gz", "7z", "rar", "bik", "w3n"];
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if COMPRESSED.contains(&ext.as_str()) {
+        return true;
+    }
+    if ext != "blp" {
+        return false;
+    }
+    match data.get(..4) {
+        Some(b"BLP1") => data.get(4..8) == Some(&[0, 0, 0, 0][..]),
+        Some(b"BLP2") => data.get(8) == Some(&0),
+        _ => false,
+    }
 }
 
 /// Archives of fewer file bytes than this are encoded on one thread (`encode_all`). Below the 64-file archive of
