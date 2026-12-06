@@ -15,7 +15,7 @@ toml_edit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The MCP pipe's user checks and descriptor, and the game-folder owner check (winsec.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]
 flate2.workspace = true
