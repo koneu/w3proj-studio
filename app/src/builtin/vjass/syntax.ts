@@ -215,9 +215,22 @@ export function checkVjassSyntax(text: string): VjassDiagnostic[] {
 
   const told = new Set(out.map((d) => d.line));
   // A function with a structure error in it is left to that error: the JASS checker would only tell what follows from it.
-  const clean = plainRanges.filter(([first, last]) => ![...told].some((l) => l - 1 >= first && l - 1 <= last));
+  const toldSorted = [...told].sort((a, b) => a - b);
+  const clean = plainRanges.filter(([first, last]) => {
+    // Any told line l with first <= l - 1 <= last: the first told line from first + 1 on, looked up by bisection.
+    let lo = 0, hi = toldSorted.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (toldSorted[mid] < first + 1) lo = mid + 1; else hi = mid; }
+    return !(lo < toldSorted.length && toldSorted[lo] - 1 <= last);
+  });
   out.push(...plainErrors(text, plain, code, lines, starts, clean).filter((d) => !told.has(d.line)));
   return out.sort((a, b) => a.line - b.line);
+}
+
+/** The 0-based line an offset is on, `starts` being the offsets the lines begin at (bisection). */
+export function lineAtOffset(starts: readonly number[], offset: number): number {
+  let lo = 0, hi = starts.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= offset) lo = mid; else hi = mid - 1; }
+  return lo;
 }
 
 const parentIs = (stack: Open[], kind: Kind) => stack.length > 0 && stack[stack.length - 1].kind === kind;
@@ -243,7 +256,7 @@ function plainErrors(text: string, plain: string, code: string, lines: string[],
   const out: VjassDiagnostic[] = [];
   for (const d of diags) {
     if (d.severity !== "error") continue;
-    const line = text.slice(0, d.from).split("\n").length - 1;
+    const line = lineAtOffset(starts, d.from);
     const lead = lines[line].length - lines[line].trimStart().length;
     out.push({ line: line + 1, from: starts[line] + lead, to: starts[line] + Math.max(lead + 1, lines[line].replace(/\r$/, "").length), message: d.message, severity: "error" });
   }
