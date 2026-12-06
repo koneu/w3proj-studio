@@ -273,6 +273,15 @@ fn pack_refuses_what_the_layout_cant_hold_naming_the_file() {
     refused(&|f| { f.insert(ROOT_FILE.into(), b"{\"format\": \"w3proj.objectfolders/2\", \"files\": {}}".to_vec()); }, "newer than this version of W3Proj Studio reads");
     refused(&|f| { f.insert(ROOT_FILE.into(), b"{\"format\": \"w3proj.objectfolders/1\", \"files\": {\"units\": {\"data\": 4}}}".to_vec()); }, "not a version from 1 to 3");
     refused(&|f| { f.insert("objects/units/custom/h000.json".into(), b"{\"id\": \"h000\", \"base\": \"hfoo\", \"data\": {\"mods\": [{\"field\": \"umpm\", \"type\": \"int\", \"value\": 1e12}]}}".to_vec()); }, "map/objects/units/custom/h000.json: \"data\":");
+    // A misspelt or unknown key is refused, not dropped: "mod" for "mods" would pack an object without its changes,
+    // "levle" a change at level 0; both sets and mods would pack the sets only.
+    let obj = |body: &str| format!("{{\"id\": \"h000\", \"base\": \"hfoo\", {body}}}").into_bytes();
+    let m = r#"{"field": "umpm", "type": "int", "value": 1}"#;
+    refused(&|f| { f.insert("objects/units/custom/h000.json".into(), obj(&format!(r#""data": {{"mod": [{m}]}}"#))); }, "map/objects/units/custom/h000.json: \"data\": unknown field `mod`");
+    refused(&|f| { f.insert("objects/units/custom/h000.json".into(), obj(r#""data": {"mods": [{"field": "umpm", "type": "int", "levle": 2, "value": 1}]}"#)); }, "unknown field `levle`");
+    refused(&|f| { f.insert("objects/units/custom/h000.json".into(), obj(r#""data": {"sets": [{"flag": 0, "mods": [], "mosd": []}]}"#)); }, "unknown field `mosd`");
+    refused(&|f| { f.insert("objects/units/custom/h000.json".into(), obj(&format!(r#""dat": {{"mods": [{m}]}}"#))); }, "map/objects/units/custom/h000.json has \"dat\", which isn't a key of an object file");
+    refused(&|f| { f.insert("objects/units/custom/h000.json".into(), obj(&format!(r#""data": {{"sets": [{{"flag": 0, "mods": [{m}]}}], "mods": [{m}]}}"#))); }, "map/objects/units/custom/h000.json: \"data\" has both \"sets\" and \"mods\"");
     // A later minor format reads the same (control).
     let mut files = sample_layout();
     files.insert(ROOT_FILE.into(), b"{\"format\": \"w3proj.objectfolders/1.4\", \"files\": {\"units\": {\"data\": 3}}, \"later\": true}".to_vec());
@@ -402,14 +411,19 @@ fn sets_and_level_columns_come_back() {
     assert_eq!(back, [("war3map.w3a".to_string(), b)]);
 }
 
+/// Any valid JSON of the known keys reads, in any order and spacing; an unknown key is refused
+/// (`pack_refuses_what_the_layout_cant_hold_naming_the_file`).
 #[test]
 fn any_valid_json_reads() {
     let mut files = sample_layout();
-    files.insert("objects/units/custom/h000.json".into(), b"{\"base\":\"hfoo\",\"data\":{\"mods\":[{\"value\":7,\"type\":\"int\",\"field\":\"umpm\"}]},\"id\":\"h000\",\"note\":\"mine\"}".to_vec());
+    files.insert("objects/units/custom/h000.json".into(), b"{\"base\":\"hfoo\",\"data\":{\"mods\":[{\"value\":7,\"type\":\"int\",\"field\":\"umpm\"}]},\"id\":\"h000\"}".to_vec());
     let f = assemble(&files, &[], Prefix::Map, &mut Vec::new()).unwrap();
     let file = objdata::decode(&f[0].1, false).unwrap();
     let h000 = file.custom.iter().find(|o| o.id.to_string() == "h000").unwrap();
     assert_eq!(h000.mods.as_ref().unwrap()[0].value, 7);
+    files.insert("objects/units/custom/h000.json".into(), b"{\"base\":\"hfoo\",\"data\":{},\"id\":\"h000\",\"note\":\"mine\"}".to_vec());
+    let e = assemble(&files, &[], Prefix::Map, &mut Vec::new()).unwrap_err().to_string();
+    assert!(e.contains("has \"note\", which isn't a key of an object file"), "{e}");
 }
 
 /// The fixture (tests/fixtures/object-folders, the mini map's object data with custom units in both halves) is in the

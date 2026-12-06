@@ -91,7 +91,9 @@ pub enum ValueType {
     String,
 }
 
+/// Unknown keys are refused (here and in `Set` and `Object`): a misspelt `level` would write the change at level 0.
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Mod {
     pub field: Id,
     #[serde(rename = "type")]
@@ -117,12 +119,14 @@ fn ser_value<S: Serializer>(v: &Value, s: S) -> std::result::Result<S::Ok, S::Er
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Set {
     pub flag: u32,
     pub mods: Vec<Mod>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Object {
     pub base: Id,
     #[serde(default, skip_serializing_if = "Id::is_zero")]
@@ -381,7 +385,10 @@ pub fn encode(file: &ObjectFile, opt_ints: bool) -> Result<Vec<u8>> {
             let empty = Vec::new();
             if file.version >= 3 {
                 match (&o.sets, &o.mods) {
-                    (Some(sets), _) => {
+                    (Some(_), Some(_)) => {
+                        return Err(Error::Format(format!("object {obj} has both \"sets\" and \"mods\": only the sets would be written")));
+                    }
+                    (Some(sets), None) => {
                         out.extend((sets.len() as u32).to_le_bytes());
                         for s in sets {
                             out.extend(s.flag.to_le_bytes());
@@ -511,6 +518,25 @@ mod tests {
         }
         // Other private-use escapes are bytes that aren't UTF-8, not zero: they still pack.
         assert!(from_json(text.replace("Footman Captain", "a\u{10FF01}b").as_bytes(), false).is_ok());
+    }
+
+    /// A misspelt key is refused, not dropped; sets and mods together aren't written as the sets alone.
+    #[test]
+    fn unknown_keys_and_sets_with_mods_are_refused() {
+        let text = String::from_utf8(to_json(&sample(3, false), false).unwrap()).unwrap();
+        assert!(from_json(text.as_bytes(), false).is_ok());
+        for (from, to, want) in [
+            ("\"mods\"", "\"mod\"", "unknown field `mod`"),
+            ("\"type\": \"real\"", "\"type\": \"real\", \"levle\": 2", "unknown field `levle`"),
+        ] {
+            let json = text.replacen(from, to, 1);
+            assert_ne!(json, text);
+            let e = from_json(json.as_bytes(), false).unwrap_err().to_string();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        let json = text.replacen("\"mods\"", "\"sets\": [{\"flag\": 1, \"mods\": []}], \"mods\"", 1);
+        let e = from_json(json.as_bytes(), false).unwrap_err().to_string();
+        assert!(e.contains("object h000 has both \"sets\" and \"mods\""), "{e}");
     }
 
     #[test]

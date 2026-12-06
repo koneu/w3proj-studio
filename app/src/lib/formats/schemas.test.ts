@@ -274,14 +274,14 @@ function expectations(read: ReadSource = readSource): Expect[] {
     const s = serdeStruct(src, struct);
     out.push({ schema, node, keys: [...s.keys, ...extra], required: [...s.required, ...extra], closed: s.closed });
   };
-  // Object data: serde structs (objdata.rs); unknown keys ignored.
+  // Object data: serde structs (objdata.rs); unknown keys refused in objects, sets and changes, ignored at the top.
   const obj = src("objdata.rs");
   serde("objects", [], obj, "ObjectFile");
   serde("objects", ["$defs", "object"], obj, "Object");
   serde("objects", ["$defs", "object", "properties", "sets", "items"], obj, "Set");
   serde("objects", ["$defs", "mod"], obj, "Mod");
   // The object folders (object_layout.rs): objects.json's keys as parse_root reads them, an object file's as
-  // parse_object takes them off (its halves are serde's Half); unknown keys ignored.
+  // parse_object takes them off (its halves are serde's Half); unknown keys refused in an object file.
   const ol = src("object_layout.rs");
   const halves = strings(ol, /pub const HALVES: \[&str; 2\] = \[([^\]]*)\]/);
   const rootPart = part(ol, "fn parse_root(", "\n}");
@@ -289,7 +289,7 @@ function expectations(read: ReadSource = readSource): Expect[] {
   out.push({ schema: "object-folders", node: [], keys: [...rootPart.matchAll(/v\.get\("(\w+)"\)/g)].map((m) => m[1]), required: missing(rootPart), closed: false });
   out.push({ schema: "object-folders", node: ["properties", "files", "additionalProperties"], keys: halves, required: [], closed: false });
   const objectPart = part(ol, "fn parse_object(", "\n}");
-  out.push({ schema: "object-file", node: [], keys: [...[...objectPart.matchAll(/id_of\(&mut m, "(\w+)"\)/g)].map((m) => m[1]), ...halves], required: missing(objectPart), closed: false });
+  out.push({ schema: "object-file", node: [], keys: [...[...objectPart.matchAll(/id_of\(&mut m, "(\w+)"\)/g)].map((m) => m[1]), ...halves], required: missing(objectPart), closed: /which isn't a key of an object file/.test(objectPart) });
   serde("object-file", ["$defs", "half"], ol, "Half");
   // terrain.json (terrain_layout.rs Layout::parse_unchecked, terrain_objects.rs Heads::parse): every key it lists is
   // needed, the optional ones are named where the object is read; unknown keys are errors.
