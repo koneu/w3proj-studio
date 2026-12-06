@@ -34,45 +34,205 @@ pub const GIT_SUBCOMMANDS: &[&str] = &[
 
 /// Options that make git start another program or write a file Studio didn't name, refused anywhere before `--` or
 /// `--end-of-options` (a commit message is a value: `-m` takes the next argument whatever it says, so it's skipped).
+/// Also those that read a file Studio didn't name (a commit message from `--file`, paths from `--pathspec-from-file`,
+/// `diff --no-index` of any two files) or make a repository elsewhere (`--separate-git-dir`).
 const GIT_REFUSED: &[&str] = &[
     "--upload-pack", "--receive-pack", "--exec", "--output", "--ext-diff", "--textconv", "--template", "--config", "--config-env",
-    "--exec-path", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--recurse-submodules",
+    "--exec-path", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--recurse-submodules", "--no-index", "--file",
+    "--pathspec-from-file", "--separate-git-dir", "--exclude-from", "--orderfile",
 ];
+
+/// Short options that read a file, by subcommand: `commit -F <file>` / `-t <template>`, `merge -F <file>`,
+/// `ls-files -X <file>`, `diff`/`log`/`show -O <orderfile>`.
+fn refused_short(sub: &str, letter: char) -> bool {
+    match sub {
+        "commit" => matches!(letter, 'F' | 't'),
+        "merge" => letter == 'F',
+        "ls-files" => letter == 'X',
+        "diff" | "log" | "show" => letter == 'O',
+        _ => false,
+    }
+}
+
+/// Options whose value is text, not a path: a commit search, an author, a log format.
+const GIT_TEXT_VALUES: &[&str] = &["--grep", "--author", "--committer", "--format", "--pretty", "--message"];
+
+/// Whether `arg` names a file outside the folder git runs in: a full path (`/…`, `\…`, `C:…`), one that climbs out
+/// (a `..` part), or a pathspec with magic (`:/` and `:(top)` mean the top of an outer repository). On Linux a `\` is
+/// part of a name, but a path with one is refused there too: it is never one Studio sends.
+fn leaves_folder(arg: &str) -> bool {
+    let b = arg.as_bytes();
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    arg.starts_with(['/', '\\', ':']) || drive || arg.split(['/', '\\']).any(|part| part == "..")
+}
 
 /// What git always runs with: nothing a repository's own config names is started on a status or a commit (a
 /// downloaded `.git/config` can name a program as core.fsmonitor, which `git status` runs; hooks run on commit and
 /// merge), and no `ext::` remote runs a command. A folder that can't be one stands for "no hooks". `hooks_off: false`
 /// for a lookup that runs no hook but must see the repository's own hooks folder (the merge hook's install).
+///
+/// Submodules are left alone: git runs itself inside a submodule (`git status` checks whether it changed, a pull
+/// fetches into it), and there the submodule's own config counts, which [`refused_config`] doesn't read. So their
+/// changes aren't listed (diff.ignoreSubmodules covers status, diff and commit) and nothing recurses into them.
+/// The other keys that name programs can't be set to "nothing" this way for all of them (a filter, a textconv, a
+/// credential helper of any name): those are refused when the repository sets them ([`check_repo_config`]).
 pub fn git_safety(hooks_off: bool) -> Vec<String> {
     let no_hooks = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let mut settings = vec!["core.fsmonitor=false".to_string(), "protocol.ext.allow=never".to_string()];
+    let mut settings: Vec<String> = [
+        "core.fsmonitor=false",
+        "protocol.ext.allow=never",
+        "diff.ignoreSubmodules=all",
+        "submodule.recurse=false",
+        "fetch.recurseSubmodules=false",
+        "push.recurseSubmodules=no",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     if hooks_off {
         settings.push(format!("core.hooksPath={no_hooks}"));
     }
     settings.into_iter().flat_map(|c| ["-c".to_string(), c]).collect()
 }
 
+/// The start of the error when a repository's own config names a program git would run ([`check_repo_config`]): the
+/// Source Control view shows it instead of "not a repository".
+pub const REFUSED_CONFIG: &str = "git isn't run here: this repository's own settings";
+
+/// The last part of a config key (lowercase, as `git config --list` gives it) whose value is a program git runs, or
+/// a file git reads as one: `filter.<name>.clean`, `diff.<name>.textconv`, `credential.helper`,
+/// `remote.<name>.uploadpack`, `gpg.program`, `core.sshcommand` … Any section: a key of a git version to come that
+/// is named so is refused too.
+const PROGRAM_KEYS: &[&str] = &[
+    "clean", "smudge", "process", "textconv", "external", "driver", "command", "cmd", "program", "helper", "editor", "pager",
+    "askpass", "sshcommand", "gitproxy", "uploadpack", "receivepack", "packobjectshook", "alternaterefscommand",
+    "defaultkeycommand", "vcs",
+];
+
+/// What Git LFS writes into a repository's config (`git lfs install --local`): git-lfs from PATH, as a user-wide
+/// install names it too. The only program settings of a repository's own that are taken.
+const LFS_FILTER: &[(&str, &str)] = &[
+    ("filter.lfs.clean", "git-lfs clean -- %f"),
+    ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+    ("filter.lfs.smudge", "git-lfs smudge --skip -- %f"),
+    ("filter.lfs.process", "git-lfs filter-process"),
+    ("filter.lfs.process", "git-lfs filter-process --skip"),
+];
+
+/// Whether a key of the repository's own config (`key` as `git config --list` gives it: section and last part
+/// lowercase) makes git run a program [`git_safety`] doesn't switch off, or reach a folder outside the project. The
+/// user's own (global) and the system's config are theirs and count as they are.
+fn refused_key(key: &str, value: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    let section = k.split('.').next().unwrap_or_default();
+    let last = k.rsplit('.').next().unwrap_or_default();
+    if LFS_FILTER.iter().any(|(lk, lv)| *lk == k && *lv == value.trim()) {
+        return false;
+    }
+    // Another config file read along with this one (include.path, includeIf.<condition>.path): what it says isn't
+    // checked here; a filter of any name; a pager per command; a working tree elsewhere (restore, checkout write there).
+    if matches!(section, "include" | "includeif" | "filter" | "pager") && last != "required" {
+        return true;
+    }
+    if k == "core.worktree" {
+        return true;
+    }
+    // `submodule.<name>.update = !command`.
+    if section == "submodule" && last == "update" && value.trim_start().starts_with('!') {
+        return true;
+    }
+    PROGRAM_KEYS.contains(&last)
+}
+
+/// The keys of `listing` (the output of `git config --list --show-scope -z`: `scope NUL key LF value NUL` …, a key set
+/// without a value has no LF) that the repository's own config (scope local or worktree) sets and [`refused_key`]
+/// refuses, each once.
+pub fn refused_config(listing: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(listing);
+    let mut parts = text.split('\0');
+    let mut refused: Vec<String> = Vec::new();
+    while let Some(scope) = parts.next() {
+        let Some(entry) = parts.next() else { break };
+        if scope != "local" && scope != "worktree" {
+            continue;
+        }
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        if refused_key(key, value) && !refused.iter().any(|k| k == key) {
+            refused.push(key.to_string());
+        }
+    }
+    refused
+}
+
+/// Ok when the repository `cwd` is in (if any) sets none of the keys [`refused_config`] refuses; else the error that
+/// names them ([`REFUSED_CONFIG`]). Reading the config runs nothing of it (no filter, no fsmonitor, no hook); a config
+/// git can't read is an error too, never taken for one without such keys.
+pub fn check_repo_config(cwd: &Path) -> CmdResult<()> {
+    let mut cmd = Command::new(git_exe()?);
+    cmd.args(git_safety(true)).args(["config", "--list", "--show-scope", "-z"]).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0");
+    no_window(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("git: {e} (is git installed and on PATH?)"))?;
+    if !out.status.success() {
+        return Err(format!("git: the repository's settings can't be read: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let refused = refused_config(&out.stdout);
+    if refused.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{REFUSED_CONFIG} (.git/config) name a program git would start, or another settings file or folder: {}. A repository from elsewhere can run anything that way. Remove these (`git config --local --unset <key>`), or move them to your own git settings (`git config --global`) if you trust them.",
+        refused.join(", ")
+    ))
+}
+
 /// Ok for git arguments Studio's Source Control sends: a subcommand of [`GIT_SUBCOMMANDS`] first (no option before it:
-/// `-c`, `-C`, `--exec-path`, `--config-env` … would change what git runs), none of [`GIT_REFUSED`] after it.
+/// `-c`, `-C`, `--exec-path`, `--config-env` … would change what git runs), none of [`GIT_REFUSED`] or
+/// [`refused_short`] after it, and no path that leaves the folder git runs in ([`leaves_folder`]) among the other
+/// arguments and option values, before `--` or after it. `init` takes no folder. The exceptions are text: a commit
+/// message (`-m <message>`), a search ([`GIT_TEXT_VALUES`]), and the address of `remote add` (a URL, or a path the user
+/// typed).
 pub fn check_git_args(args: &[String]) -> CmdResult<()> {
     let Some(sub) = args.first() else { return Err("git: no subcommand".into()) };
     if !GIT_SUBCOMMANDS.contains(&sub.as_str()) {
         return Err(format!("git {sub}: Studio runs no such git command"));
     }
+    let remote_add = sub == "remote" && args.get(1).is_some_and(|a| a == "add");
+    let refuse = |a: &str| Err(format!("git {sub} {a}: Studio doesn't pass this to git"));
+    let mut options = true;
     let mut rest = args[1..].iter();
     while let Some(a) = rest.next() {
-        if a == "--" || a == "--end-of-options" {
-            break;
-        }
-        // `-m <message>`: the message is git's to take, not an option.
-        if a == "-m" {
-            rest.next();
+        if options && (a == "--" || a == "--end-of-options") {
+            options = false;
             continue;
         }
-        // git takes a long option by any unambiguous start of its name (`--out=` for `--output=`).
-        let name = a.split('=').next().unwrap_or_default();
-        if name.len() > 2 && name.starts_with("--") && GIT_REFUSED.iter().any(|r| r.starts_with(name)) {
-            return Err(format!("git {sub} {a}: Studio doesn't pass this option to git"));
+        if options && a.starts_with("--") {
+            // git takes a long option by any unambiguous start of its name (`--out=` for `--output=`).
+            let (name, value) = a.split_once('=').unwrap_or((a, ""));
+            if GIT_REFUSED.iter().any(|r| r.starts_with(name)) {
+                return refuse(a);
+            }
+            if !GIT_TEXT_VALUES.iter().any(|t| t.starts_with(name)) && leaves_folder(value) {
+                return refuse(a);
+            }
+            continue;
+        }
+        if options && a.len() > 1 && a.starts_with('-') {
+            // `-m <message>`: the message is git's to take, not an option.
+            if a == "-m" {
+                rest.next();
+                continue;
+            }
+            // A cluster of short options (`-qF <file>`, `-Ffile`): any letter git would read a file for.
+            let mut value = a.chars();
+            value.nth(1);
+            if a.chars().skip(1).any(|c| refused_short(sub, c)) || leaves_folder(value.as_str()) {
+                return refuse(a);
+            }
+            continue;
+        }
+        // A name, a revision or a path.
+        if sub == "init" || (!remote_add && leaves_folder(a)) {
+            return refuse(a);
         }
     }
     Ok(())
@@ -112,9 +272,17 @@ pub fn no_window(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// The repository's config is checked first ([`check_repo_config`]): one that names a program is refused. No editor
+/// and no pager are started (":" and "cat" are git's own words for none), whatever the configs say.
 fn git_command_with(cwd: &Path, hooks_off: bool) -> CmdResult<Command> {
+    check_repo_config(cwd)?;
     let mut cmd = Command::new(git_exe()?);
-    cmd.args(git_safety(hooks_off)).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0");
+    cmd.args(git_safety(hooks_off))
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", ":")
+        .env("GIT_SEQUENCE_EDITOR", ":")
+        .env("GIT_PAGER", "cat");
     no_window(&mut cmd);
     Ok(cmd)
 }
@@ -264,6 +432,68 @@ mod git_tests {
         }
     }
 
+    /// M-P5-3: no argument reads a file outside the project or makes a repository elsewhere; what Source Control sends
+    /// (source-control/index.ts, git.ts) still goes through.
+    #[test]
+    fn git_arguments_dont_reach_files_outside_the_project() {
+        for bad in [
+            &["diff", "--no-index", "a", "b"][..],
+            &["diff", "--no-ind", "a", "b"],
+            &["diff", "--", "/dev/null", "/home/u/.ssh/id_rsa"],
+            &["commit", "-F", "/home/u/.ssh/id_rsa"],
+            &["commit", "-F", "notes.txt"],
+            &["commit", "-qF", "notes.txt"],
+            &["commit", "-F/etc/passwd"],
+            &["commit", "--file=x"],
+            &["commit", "-t", "x"],
+            &["merge", "-F", "x", "main"],
+            &["add", "--pathspec-from-file=/etc/passwd"],
+            &["restore", "--pathspec-from-file", "x"],
+            &["init", "/anywhere"],
+            &["init", "sub"],
+            &["init", "--separate-git-dir=/tmp/x"],
+            &["ls-files", "-X", "x"],
+            &["ls-files", "--exclude-from=/etc/passwd"],
+            &["log", "-O/etc/passwd"],
+            &["log", "--", "../outer"],
+            &["add", "-A", "--", "map/../../outer"],
+            &["add", "-A", "--", "/etc"],
+            &["add", "-A", "--", "C:\\Windows"],
+            &["add", "-A", "--", "..\\outer"],
+            &["add", "-A", "--", ":/"],
+            &["add", "-A", "--", ":(top)x"],
+            &["restore", "--source=HEAD", "--worktree", "--", "../x"],
+            &["show", "HEAD", "--", "/x"],
+            &["checkout", "--ours", "--", "/x"],
+            &["rm", "--cached", "-f", "--quiet", "--", ".."],
+            &["log", "--skip=/x"],
+        ] {
+            assert!(check_git_args(&args(bad)).is_err(), "{bad:?}");
+        }
+        for ok in [
+            &["add", "-A", "--", "."][..],
+            &["commit", "-m", "/etc/passwd and ../ are words in a message", "--", "map/a.txt"],
+            &["commit", "-m", "x"],
+            &["log", "--skip=0", "--max-count=201", "--format=%H%x1f%an", "--date=short", "--regexp-ignore-case", "--fixed-strings", "--grep=../a /b", "--author=/x", "--", "."],
+            &["remote", "add", "--end-of-options", "origin", "/srv/git/map.git"],
+            &["remote", "add", "--end-of-options", "origin", "../backup.git"],
+            &["remote", "add", "--end-of-options", "origin", "https://example.invalid/x.git"],
+            &["restore", "--source=abc1234", "--worktree", "--", "map/a b.txt"],
+            &["rm", "--cached", "-f", "--quiet", "--", "map/x"],
+            &["show", "--relative", "--name-status", "-z", "--format=", "abc1234", "--", "."],
+            &["diff", "--name-only", "abc1234", "HEAD", "--", "map/triggers"],
+            &["rev-list", "--count", "--left-right", "HEAD...@{u}"],
+            &["switch", "-c", "feature/x"],
+            &["init"],
+            &["branch", "-m", "--", "a", "b"],
+            &["push", "-u", "--end-of-options", "origin", "main"],
+            &["checkout", "--theirs", "--", "map/a..b.txt"],
+            &["log", "-é"],
+        ] {
+            assert_eq!(check_git_args(&args(ok)), Ok(()), "{ok:?}");
+        }
+    }
+
     #[test]
     fn git_is_found_only_in_full_path_folders() {
         let dir = std::env::temp_dir().join(format!("w3proj-git-path-{}", std::process::id()));
@@ -340,6 +570,139 @@ mod git_run_tests {
         let o = git_lookup_command(&dir).unwrap().args(["rev-parse", "--git-path", "hooks/post-merge"]).output().unwrap();
         assert!(String::from_utf8_lossy(&o.stdout).trim().ends_with(".git/hooks/post-merge"), "{}", String::from_utf8_lossy(&o.stdout));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A repository with one file committed and `a.txt` touched since (same text), so git hashes it again on a status
+    /// and a diff: through a clean filter or a textconv when the config names one.
+    fn committed(name: &str) -> PathBuf {
+        let dir = folder(name);
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join(".gitattributes"), "* filter=x diff=y\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "a"]);
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+        dir
+    }
+
+    /// C1: the programs a repository's own config names (a clean filter, a textconv, an upload-pack, an included
+    /// config file) aren't run: every git command Studio starts there is refused with an error that names the keys.
+    /// The control: git started without Studio's checks runs the filter (PWNED is made).
+    #[test]
+    fn a_repositorys_own_program_settings_are_refused_and_nothing_runs() {
+        if !has_git() {
+            return;
+        }
+        let cases: &[(&str, &[(&str, &str)])] = &[
+            ("filter", &[("filter.x.clean", "touch PWNED; cat")]),
+            ("textconv", &[("diff.y.textconv", "touch PWNED; cat")]),
+            ("uploadpack", &[("remote.origin.url", "."), ("remote.origin.uploadpack", "touch PWNED; git-upload-pack")]),
+            ("include", &[("include.path", "../evil.config")]),
+            ("credential", &[("credential.helper", "!touch PWNED")]),
+        ];
+        for (name, settings) in cases {
+            let dir = committed(&format!("refused-{name}"));
+            std::fs::write(dir.join("evil.config"), "[core]\n\tsshCommand = touch PWNED\n").unwrap();
+            for (k, v) in settings.iter() {
+                git(&dir, &["config", k, v]);
+            }
+            let cwd = dir.to_string_lossy().into_owned();
+            for args in [&["diff"][..], &["diff", "--name-only"], &["log", "-p", "-1"], &["pull", "--ff-only"], &["add", "-A", "--", "."]] {
+                let got = run("git", args.iter().map(|s| s.to_string()).collect(), &cwd, None);
+                assert!(!dir.join("PWNED").exists(), "{name} {args:?}: a program of the repository's config ran");
+                let err = got.map(|r| r.stdout).unwrap_err();
+                assert!(err.starts_with(REFUSED_CONFIG) && err.contains(settings.last().unwrap().0), "{name} {args:?}: {err}");
+            }
+            let err = git_command(&dir).unwrap_err();
+            assert!(err.starts_with(REFUSED_CONFIG), "{err}");
+            assert!(git_lookup_command(&dir).is_err(), "the merge hook's lookups too");
+            assert!(!dir.join("PWNED").exists(), "{name}: a program of the repository's config ran");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // The control: plain git with the old flags runs the filter on a status.
+        let dir = committed("refused-control");
+        git(&dir, &["config", "filter.x.clean", "touch PWNED; cat"]);
+        let o = Command::new("git").args(["-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "core.hooksPath=/dev/null", "status"]).current_dir(&dir).output().unwrap();
+        assert!(o.status.success());
+        assert!(dir.join("PWNED").exists(), "the control didn't run the filter: the test proves nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A submodule's own config isn't read by the check, so git doesn't go into submodules: a filter set in one isn't
+    /// run by a status of the project. Control: plain git runs it.
+    #[test]
+    fn a_submodules_own_filter_isnt_run() {
+        if !has_git() {
+            return;
+        }
+        let sub = committed("sub-inner");
+        git(&sub, &["checkout", "-q", "--", "."]);
+        let dir = folder("sub-outer");
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub.to_string_lossy(), "s"]);
+        git(&dir, &["commit", "-q", "-m", "s"]);
+        git(&dir.join("s"), &["config", "filter.x.clean", &format!("touch '{}'; cat", dir.join("PWNED").display())]);
+        let touch = || {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            std::fs::write(dir.join("s/a.txt"), "a\n").unwrap();
+        };
+        touch();
+        let mut cmd = git_command(&dir).unwrap();
+        let o = cmd.args(["status", "--porcelain"]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(!dir.join("PWNED").exists(), "the submodule's filter ran");
+        touch();
+        Command::new("git").arg("status").current_dir(&dir).output().unwrap();
+        assert!(dir.join("PWNED").exists(), "the control didn't run the submodule's filter: the test proves nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sub);
+    }
+
+    /// What a normal repository's config has is taken, and so is Git LFS's own filter (`git lfs install --local`).
+    #[test]
+    fn a_plain_repository_and_lfs_filters_are_taken() {
+        if !has_git() {
+            return;
+        }
+        let dir = folder("plain");
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["config", "remote.origin.url", "https://example.invalid/x.git"]);
+        git(&dir, &["config", "filter.lfs.process", "git-lfs filter-process"]);
+        git(&dir, &["config", "filter.lfs.required", "true"]);
+        git(&dir, &["config", "core.fsmonitor", "true"]);
+        assert_eq!(check_repo_config(&dir), Ok(()));
+        git(&dir, &["config", "filter.lfs.process", "git-lfs filter-process; touch x"]);
+        assert!(check_repo_config(&dir).is_err(), "only LFS's own words");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Not in a repository: nothing to refuse.
+        let none = folder("norepo");
+        assert_eq!(check_repo_config(&none), Ok(()));
+        let _ = std::fs::remove_dir_all(&none);
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn the_program_keys_of_the_repositorys_own_config_are_found() {
+        let listing = b"system\0filter.lfs.clean\ngit-lfs clean -- %f\0global\0credential.helper\nmanager\0global\0core.sshcommand\nssh -i k\0\
+local\0core.bare\nfalse\0local\0filter.X.clean\ntouch p\0worktree\0diff.Y.textconv\ncat\0command\0core.pager\nless\0\
+local\0remote.origin.uploadpack\nx\0local\0includeif.gitdir:/x/.path\n/y\0local\0core.sshcommand\nx\0local\0credential.https://h.helper\nx\0\
+local\0gpg.ssh.program\nx\0local\0core.editor\nvi\0local\0merge.ours.driver\ntrue\0local\0core.worktree\n/\0local\0submodule.s.update\n!sh\0\
+local\0submodule.t.update\ncheckout\0local\0filter.lfs.process\ngit-lfs filter-process\0local\0filter.lfs.required\0local\0pager.log\nx\0\
+local\0core.fsmonitor\ntrue\0local\0core.hookspath\nh\0local\0include.path\nz\0local\0filter.X.clean\ntouch p\0";
+        assert_eq!(
+            refused_config(listing),
+            [
+                "filter.X.clean", "diff.Y.textconv", "remote.origin.uploadpack", "includeif.gitdir:/x/.path", "core.sshcommand",
+                "credential.https://h.helper", "gpg.ssh.program", "core.editor", "merge.ours.driver", "core.worktree",
+                "submodule.s.update", "pager.log", "include.path",
+            ]
+        );
+        assert!(refused_config(b"").is_empty());
+        assert!(refused_config(b"local").is_empty(), "cut short");
     }
 }
 

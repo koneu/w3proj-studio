@@ -5,7 +5,8 @@
 //! would leave. The hook only reports (a post-merge hook can't undo the merge); nothing is changed.
 //!
 //! Installed into the repository's hooks folder as git names it (`git rev-parse --git-path hooks/post-merge`, so
-//! worktrees and `core.hooksPath` are followed) as a POSIX shell script, which Git for Windows runs with its own sh.
+//! worktrees and `core.hooksPath` are followed, as long as it stays in the repository's own folder) as a POSIX shell
+//! script, which Git for Windows runs with its own sh.
 //!
 //! The hook is one block between [`BEGIN`] and [`END`], run in a subshell (its `exit`s end only the block). A
 //! `post-merge` hook of someone else's (Git LFS installs one as soon as a project has LFS rules) keeps all its text: the
@@ -111,9 +112,38 @@ fn locate(project: &Path) -> Result<Option<(String, PathBuf)>, String> {
     };
     let Some(prefix) = git(&["rev-parse", "--show-prefix"])? else { return Ok(None) };
     let Some(hook) = git(&["rev-parse", "--git-path", "hooks/post-merge"])? else { return Ok(None) };
-    let hook = PathBuf::from(hook);
-    let hook = if hook.is_absolute() { hook } else { project.join(hook) };
+    let Some(common) = git(&["rev-parse", "--git-common-dir"])? else { return Ok(None) };
+    let full = |p: String| {
+        let p = PathBuf::from(p);
+        if p.is_absolute() { p } else { project.join(p) }
+    };
+    let hook = full(hook);
+    inside_repository(&hook, &full(common))?;
     Ok(Some((prefix, hook)))
+}
+
+/// Ok when `hook` (where a write to it would land: links followed, as w3proj::atomic::write follows them) lies in the
+/// repository's own folder `common` (`git rev-parse --git-common-dir`). A core.hooksPath of the repository's config
+/// can name any folder, and the install mustn't write a file outside the repository for it.
+fn inside_repository(hook: &Path, common: &Path) -> Result<(), String> {
+    let refused = || format!("{} is outside the repository's folder {} (core.hooksPath names it): the hook isn't installed there", hook.display(), common.display());
+    let common = std::fs::canonicalize(common).map_err(|e| format!("{}: {e}", common.display()))?;
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut at = hook;
+    let real = loop {
+        match std::fs::canonicalize(at) {
+            Ok(real) => break rest.iter().rev().fold(real, |p, part| p.join(part)),
+            // A link that leads nowhere: a write would make its target, wherever that is.
+            Err(_) if at.symlink_metadata().is_ok() => return Err(refused()),
+            // Not there yet: its folder, and so on up (a `..` that isn't there has no name: refused).
+            Err(_) => {
+                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else { return Err(refused()) };
+                rest.push(name);
+                at = parent;
+            }
+        }
+    };
+    if real.starts_with(&common) { Ok(()) } else { Err(refused()) }
 }
 
 /// What a `post-merge` hook on disk is, to this command.
@@ -299,6 +329,46 @@ mod tests {
         let text = format!("#!/bin/sh\n{block}git lfs post-merge \"$@\"\n");
         assert_eq!(classify(&text), Found::Block(10, 10 + block.len()));
         assert!(matches!(classify(&format!("#!/bin/sh\n{BEGIN}\necho cut\n")), Found::Other(w) if w.contains("not its end")));
+    }
+
+    /// P5 #7: the install writes only into the repository's own folder: a core.hooksPath (or a hook that is a link)
+    /// leading elsewhere is refused and nothing is written there; the repository's own hooks folder still takes it.
+    #[test]
+    fn the_hook_is_installed_only_inside_the_repository() {
+        use std::process::Command;
+        if crate::tools::git_exe().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("w3proj-mergehook-inside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(repo.join("map/terrain")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(repo.join("map/terrain/terrain.json"), "{}").unwrap();
+        let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        git(&["config", "core.hooksPath", &outside.to_string_lossy()]);
+        let err = run(&repo, false, "w3proj").unwrap_err();
+        assert!(err.contains("outside the repository's folder"), "{err}");
+        assert!(!outside.join("post-merge").exists(), "written outside the repository");
+        git(&["config", "core.hooksPath", "../outside"]);
+        assert!(run(&repo, false, "w3proj").is_err(), "a relative core.hooksPath that climbs out");
+        assert!(!outside.join("post-merge").exists());
+        git(&["config", "--unset", "core.hooksPath"]);
+        let hooks = repo.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("target"), hooks.join("post-merge")).unwrap();
+            assert!(run(&repo, false, "w3proj").is_err(), "a hook that links out");
+            assert!(!outside.join("target").exists());
+            std::fs::remove_file(hooks.join("post-merge")).unwrap();
+        }
+        let done = run(&repo, false, "w3proj").unwrap();
+        assert_eq!(done.action, "installed", "{}", done.message);
+        assert!(hooks.join("post-merge").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The hook, run by git after a real merge, takes the program's path and the project's folder as written: a `$(…)`

@@ -89,6 +89,39 @@ fn outside(path: &str) -> String {
     format!("{path} is outside the open project and the files picked in Studio: it isn't read or written")
 }
 
+/// Whether a part of `path` is named `.git` (any case, and with the dots and spaces at the end that Windows drops):
+/// a repository's own folder, or the file that names one elsewhere.
+fn in_git_folder(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")))
+}
+
+/// Whether `path` names a stream of a file (`name:stream`, `name::$DATA`): a ':' anywhere but after a drive letter at
+/// its start (also after `\\?\`). Only Windows has them; a function of the text alone, so its test runs anywhere.
+fn has_stream(path: &str) -> bool {
+    let p = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let b = p.as_bytes();
+    let rest = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' { &p[2..] } else { p };
+    rest.contains(':')
+}
+
+/// `path` as Windows tells files apart: without `\\?\`, `/` taken for `\`, each part without the dots and spaces at
+/// its end (Windows drops them: `settings.json.` is `settings.json`) and in lowercase (Windows ignores case).
+fn windows_form(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    text.split(['\\', '/']).map(|part| part.trim_end_matches(['.', ' ']).to_lowercase()).collect::<Vec<_>>().join("\\")
+}
+
+/// Whether two resolved paths are one file: on Windows (`windows`) by [`windows_form`], since a file that isn't
+/// there yet isn't resolved to its spelling on disk; else as they are.
+fn same_file(a: &Path, b: &Path, windows: bool) -> bool {
+    if windows {
+        windows_form(a) == windows_form(b)
+    } else {
+        a == b
+    }
+}
+
 /// A resolved path as a command takes it: on Windows without the `\\?\` that resolving puts in front.
 pub(crate) fn spelled(real: &Path) -> String {
     backend::strip_verbatim(&real.to_string_lossy())
@@ -195,11 +228,21 @@ impl Scope {
         }
     }
 
-    /// Ok when the page may write, delete or replace `path` through the file commands: in the scope and not protected.
+    /// Ok when the page may write, delete or replace `path` through the file commands: in the scope, not protected, and
+    /// not in a git repository's own folder (`.git`, or the file of that name: git runs what its config names, and the
+    /// hooks there). Studio's own git commands go through git, and the merge hook is written by the backend itself.
     /// Its answer is the path as `check`'s.
     pub fn check_write(&self, path: &str) -> CmdResult<String> {
+        // On Windows `settings.json::$DATA` is settings.json itself (a stream of it), whatever the check below says.
+        if cfg!(windows) && has_stream(path) {
+            return Err(format!("{path}: a name with ':' isn't written (on Windows it names a part of another file)"));
+        }
         let real = self.admitted(Path::new(path)).ok_or_else(|| outside(path))?;
-        if self.0.lock().unwrap_or_else(|e| e.into_inner()).protected.contains(&real) {
+        if in_git_folder(&real) {
+            return Err(format!("{path} is in a git repository's own folder (.git): only git writes there"));
+        }
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.protected.iter().any(|p| same_file(p, &real, cfg!(windows))) {
             return Err(format!("{path} is written only through Studio's settings and Workspace Trust, not as a file"));
         }
         Ok(spelled(&real))
@@ -326,6 +369,52 @@ mod tests {
         assert!(scope.check_write(&s(dir.join("project/map/b.txt"))).is_ok(), "the other files");
         assert!(scope.check_write(&s(dir.join("other/secret.txt"))).is_err(), "outside");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// C1: the page can't write a repository's config or hooks (git would run what they name), nor the `.git` file
+    /// that points git at another folder; it still reads them, and writes `.gitignore` and the like.
+    #[test]
+    fn a_repositorys_git_folder_is_read_but_never_written() {
+        let dir = folder("git");
+        std::fs::create_dir_all(dir.join("project/.git/hooks")).unwrap();
+        std::fs::write(dir.join("project/.git/config"), b"[core]\n").unwrap();
+        let scope = Scope::default();
+        scope.allow_folder(&dir.join("project"));
+        assert!(scope.check(&s(dir.join("project/.git/config"))).is_ok(), "read");
+        for bad in [".git/config", ".git/hooks/post-merge", ".git/new/x", ".git", ".GIT/config", ".git./config", ".git /config", "map/.git"] {
+            let err = scope.check_write(&s(dir.join("project").join(bad))).unwrap_err();
+            assert!(err.contains("git repository's own folder"), "{bad}: {err}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("project/.git"), dir.join("project/g")).unwrap();
+            assert!(scope.check_write(&s(dir.join("project/g/config"))).is_err(), "through a link");
+        }
+        for ok in [".gitignore", ".gitattributes", "map/a.txt", ".github/x", "git/config"] {
+            assert!(scope.check_write(&s(dir.join("project").join(ok))).is_ok(), "{ok}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M-P5-4: on Windows a protected file that isn't there yet is the same file in another case, with dots or spaces
+    /// at the end, or as a stream (`::$DATA`); the comparison is a function of the text, tested here on any system.
+    #[test]
+    fn a_protected_file_is_matched_as_windows_names_it() {
+        let set = Path::new(r"\\?\C:\Users\me\AppData\Roaming\studio\settings.json");
+        for same in [r"C:\Users\me\AppData\Roaming\studio\SETTINGS.JSON", r"\\?\c:\users\ME\appdata\roaming\Studio\settings.json.", r"C:/Users/me/AppData/Roaming/studio/settings.json . .", r"C:\Users\me\AppData\Roaming\studio.\settings.json"] {
+            assert!(same_file(set, Path::new(same), true), "{same}");
+            assert!(!same_file(set, Path::new(same), false), "{same}: only on Windows");
+        }
+        for other in [r"C:\Users\me\AppData\Roaming\studio\settings.jsonx", r"C:\Users\me\AppData\Roaming\studio\x\settings.json", r"D:\Users\me\AppData\Roaming\studio\settings.json"] {
+            assert!(!same_file(set, Path::new(other), true), "{other}");
+        }
+        assert!(same_file(Path::new("/a/b"), Path::new("/a/b"), false));
+        for stream in [r"C:\studio\settings.json::$DATA", r"C:\studio\settings.json:x", r"\\?\C:\a:b", "ab:c"] {
+            assert!(has_stream(stream), "{stream}");
+        }
+        for plain in [r"C:\studio\settings.json", r"\\?\C:\studio\settings.json", "/home/me/settings.json", "C:"] {
+            assert!(!has_stream(plain), "{plain}");
+        }
     }
 
     #[test]
