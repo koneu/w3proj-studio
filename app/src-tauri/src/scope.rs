@@ -95,6 +95,33 @@ fn in_git_folder(path: &Path) -> bool {
     path.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")))
 }
 
+/// Whether `path` names a stream of a file (`name:stream`, `name::$DATA`): a ':' anywhere but after a drive letter at
+/// its start (also after `\\?\`). Only Windows has them; a function of the text alone, so its test runs anywhere.
+fn has_stream(path: &str) -> bool {
+    let p = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let b = p.as_bytes();
+    let rest = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' { &p[2..] } else { p };
+    rest.contains(':')
+}
+
+/// `path` as Windows tells files apart: without `\\?\`, `/` taken for `\`, each part without the dots and spaces at
+/// its end (Windows drops them: `settings.json.` is `settings.json`) and in lowercase (Windows ignores case).
+fn windows_form(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    text.split(['\\', '/']).map(|part| part.trim_end_matches(['.', ' ']).to_lowercase()).collect::<Vec<_>>().join("\\")
+}
+
+/// Whether two resolved paths are one file: on Windows (`windows`) by [`windows_form`], since a file that isn't
+/// there yet isn't resolved to its spelling on disk; else as they are.
+fn same_file(a: &Path, b: &Path, windows: bool) -> bool {
+    if windows {
+        windows_form(a) == windows_form(b)
+    } else {
+        a == b
+    }
+}
+
 /// A resolved path as a command takes it: on Windows without the `\\?\` that resolving puts in front.
 pub(crate) fn spelled(real: &Path) -> String {
     backend::strip_verbatim(&real.to_string_lossy())
@@ -206,11 +233,16 @@ impl Scope {
     /// hooks there). Studio's own git commands go through git, and the merge hook is written by the backend itself.
     /// Its answer is the path as `check`'s.
     pub fn check_write(&self, path: &str) -> CmdResult<String> {
+        // On Windows `settings.json::$DATA` is settings.json itself (a stream of it), whatever the check below says.
+        if cfg!(windows) && has_stream(path) {
+            return Err(format!("{path}: a name with ':' isn't written (on Windows it names a part of another file)"));
+        }
         let real = self.admitted(Path::new(path)).ok_or_else(|| outside(path))?;
         if in_git_folder(&real) {
             return Err(format!("{path} is in a git repository's own folder (.git): only git writes there"));
         }
-        if self.0.lock().unwrap_or_else(|e| e.into_inner()).protected.contains(&real) {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.protected.iter().any(|p| same_file(p, &real, cfg!(windows))) {
             return Err(format!("{path} is written only through Studio's settings and Workspace Trust, not as a file"));
         }
         Ok(spelled(&real))
@@ -362,6 +394,27 @@ mod tests {
             assert!(scope.check_write(&s(dir.join("project").join(ok))).is_ok(), "{ok}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M-P5-4: on Windows a protected file that isn't there yet is the same file in another case, with dots or spaces
+    /// at the end, or as a stream (`::$DATA`); the comparison is a function of the text, tested here on any system.
+    #[test]
+    fn a_protected_file_is_matched_as_windows_names_it() {
+        let set = Path::new(r"\\?\C:\Users\me\AppData\Roaming\studio\settings.json");
+        for same in [r"C:\Users\me\AppData\Roaming\studio\SETTINGS.JSON", r"\\?\c:\users\ME\appdata\roaming\Studio\settings.json.", r"C:/Users/me/AppData/Roaming/studio/settings.json . .", r"C:\Users\me\AppData\Roaming\studio.\settings.json"] {
+            assert!(same_file(set, Path::new(same), true), "{same}");
+            assert!(!same_file(set, Path::new(same), false), "{same}: only on Windows");
+        }
+        for other in [r"C:\Users\me\AppData\Roaming\studio\settings.jsonx", r"C:\Users\me\AppData\Roaming\studio\x\settings.json", r"D:\Users\me\AppData\Roaming\studio\settings.json"] {
+            assert!(!same_file(set, Path::new(other), true), "{other}");
+        }
+        assert!(same_file(Path::new("/a/b"), Path::new("/a/b"), false));
+        for stream in [r"C:\studio\settings.json::$DATA", r"C:\studio\settings.json:x", r"\\?\C:\a:b", "ab:c"] {
+            assert!(has_stream(stream), "{stream}");
+        }
+        for plain in [r"C:\studio\settings.json", r"\\?\C:\studio\settings.json", "/home/me/settings.json", "C:"] {
+            assert!(!has_stream(plain), "{plain}");
+        }
     }
 
     #[test]
