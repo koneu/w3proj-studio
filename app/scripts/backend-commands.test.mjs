@@ -13,7 +13,7 @@ import { cliCommands, generated, OUT, render, tauriCommands } from "./backend-co
 const repo = dirname(dirname(repoPath("app", "package.json")));
 
 test("the committed BackendCommand union is what lib.rs and rebuild.rs give", () => {
-  assert.equal(readFileSync(join(repo, ...OUT), "utf8"), generated(repo), "run `node scripts/backend-commands.mjs` in app/");
+  assert.equal(readFileSync(join(repo, ...OUT), "utf8").replace(/\r\n/g, "\n"), generated(repo), "run `node scripts/backend-commands.mjs` in app/");
   const text = generated(repo);
   for (const name of ["project_open", "codec_write", "terrain_merge_hook", "derived_base"]) assert.ok(text.includes(`| "${name}"`), name);
 });

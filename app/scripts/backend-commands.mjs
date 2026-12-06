@@ -83,8 +83,8 @@ ${only.length ? quoted(only) : "  never"};
 
 /** The file's text from the sources in the repository at `repo`. */
 export function generated(repo) {
-  const lib = readFileSync(join(repo, "app", "src-tauri", "src", "lib.rs"), "utf8");
-  const rebuild = readFileSync(join(repo, "crates", "cli", "src", "rebuild.rs"), "utf8");
+  const lib = readFileSync(join(repo, "app", "src-tauri", "src", "lib.rs"), "utf8").replace(/\r\n/g, "\n");
+  const rebuild = readFileSync(join(repo, "crates", "cli", "src", "rebuild.rs"), "utf8").replace(/\r\n/g, "\n");
   return render(tauriCommands(lib), cliCommands(rebuild));
 }
 
@@ -97,7 +97,8 @@ if (process.argv[1] && basename(process.argv[1]) === "backend-commands.mjs") {
   const want = generated(repo);
   let have = null;
   try {
-    have = readFileSync(out, "utf8");
+    // A Windows checkout with core.autocrlf gives the file CRLF line ends: compare the text, not the line ends.
+    have = readFileSync(out, "utf8").replace(/\r\n/g, "\n");
   } catch {
     have = null;
   }
