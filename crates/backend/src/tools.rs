@@ -34,10 +34,37 @@ pub const GIT_SUBCOMMANDS: &[&str] = &[
 
 /// Options that make git start another program or write a file Studio didn't name, refused anywhere before `--` or
 /// `--end-of-options` (a commit message is a value: `-m` takes the next argument whatever it says, so it's skipped).
+/// Also those that read a file Studio didn't name (a commit message from `--file`, paths from `--pathspec-from-file`,
+/// `diff --no-index` of any two files) or make a repository elsewhere (`--separate-git-dir`).
 const GIT_REFUSED: &[&str] = &[
     "--upload-pack", "--receive-pack", "--exec", "--output", "--ext-diff", "--textconv", "--template", "--config", "--config-env",
-    "--exec-path", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--recurse-submodules",
+    "--exec-path", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--recurse-submodules", "--no-index", "--file",
+    "--pathspec-from-file", "--separate-git-dir", "--exclude-from", "--orderfile",
 ];
+
+/// Short options that read a file, by subcommand: `commit -F <file>` / `-t <template>`, `merge -F <file>`,
+/// `ls-files -X <file>`, `diff`/`log`/`show -O <orderfile>`.
+fn refused_short(sub: &str, letter: char) -> bool {
+    match sub {
+        "commit" => matches!(letter, 'F' | 't'),
+        "merge" => letter == 'F',
+        "ls-files" => letter == 'X',
+        "diff" | "log" | "show" => letter == 'O',
+        _ => false,
+    }
+}
+
+/// Options whose value is text, not a path: a commit search, an author, a log format.
+const GIT_TEXT_VALUES: &[&str] = &["--grep", "--author", "--committer", "--format", "--pretty", "--message"];
+
+/// Whether `arg` names a file outside the folder git runs in: a full path (`/…`, `\…`, `C:…`), one that climbs out
+/// (a `..` part), or a pathspec with magic (`:/` and `:(top)` mean the top of an outer repository). On Linux a `\` is
+/// part of a name, but a path with one is refused there too: it is never one Studio sends.
+fn leaves_folder(arg: &str) -> bool {
+    let b = arg.as_bytes();
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    arg.starts_with(['/', '\\', ':']) || drive || arg.split(['/', '\\']).any(|part| part == "..")
+}
 
 /// What git always runs with: nothing a repository's own config names is started on a status or a commit (a
 /// downloaded `.git/config` can name a program as core.fsmonitor, which `git status` runs; hooks run on commit and
@@ -159,26 +186,53 @@ pub fn check_repo_config(cwd: &Path) -> CmdResult<()> {
 }
 
 /// Ok for git arguments Studio's Source Control sends: a subcommand of [`GIT_SUBCOMMANDS`] first (no option before it:
-/// `-c`, `-C`, `--exec-path`, `--config-env` … would change what git runs), none of [`GIT_REFUSED`] after it.
+/// `-c`, `-C`, `--exec-path`, `--config-env` … would change what git runs), none of [`GIT_REFUSED`] or
+/// [`refused_short`] after it, and no path that leaves the folder git runs in ([`leaves_folder`]) among the other
+/// arguments and option values, before `--` or after it. `init` takes no folder. The exceptions are text: a commit
+/// message (`-m <message>`), a search ([`GIT_TEXT_VALUES`]), and the address of `remote add` (a URL, or a path the user
+/// typed).
 pub fn check_git_args(args: &[String]) -> CmdResult<()> {
     let Some(sub) = args.first() else { return Err("git: no subcommand".into()) };
     if !GIT_SUBCOMMANDS.contains(&sub.as_str()) {
         return Err(format!("git {sub}: Studio runs no such git command"));
     }
+    let remote_add = sub == "remote" && args.get(1).is_some_and(|a| a == "add");
+    let refuse = |a: &str| Err(format!("git {sub} {a}: Studio doesn't pass this to git"));
+    let mut options = true;
     let mut rest = args[1..].iter();
     while let Some(a) = rest.next() {
-        if a == "--" || a == "--end-of-options" {
-            break;
-        }
-        // `-m <message>`: the message is git's to take, not an option.
-        if a == "-m" {
-            rest.next();
+        if options && (a == "--" || a == "--end-of-options") {
+            options = false;
             continue;
         }
-        // git takes a long option by any unambiguous start of its name (`--out=` for `--output=`).
-        let name = a.split('=').next().unwrap_or_default();
-        if name.len() > 2 && name.starts_with("--") && GIT_REFUSED.iter().any(|r| r.starts_with(name)) {
-            return Err(format!("git {sub} {a}: Studio doesn't pass this option to git"));
+        if options && a.starts_with("--") {
+            // git takes a long option by any unambiguous start of its name (`--out=` for `--output=`).
+            let (name, value) = a.split_once('=').unwrap_or((a, ""));
+            if GIT_REFUSED.iter().any(|r| r.starts_with(name)) {
+                return refuse(a);
+            }
+            if !GIT_TEXT_VALUES.iter().any(|t| t.starts_with(name)) && leaves_folder(value) {
+                return refuse(a);
+            }
+            continue;
+        }
+        if options && a.len() > 1 && a.starts_with('-') {
+            // `-m <message>`: the message is git's to take, not an option.
+            if a == "-m" {
+                rest.next();
+                continue;
+            }
+            // A cluster of short options (`-qF <file>`, `-Ffile`): any letter git would read a file for.
+            let mut value = a.chars();
+            value.nth(1);
+            if a.chars().skip(1).any(|c| refused_short(sub, c)) || leaves_folder(value.as_str()) {
+                return refuse(a);
+            }
+            continue;
+        }
+        // A name, a revision or a path.
+        if sub == "init" || (!remote_add && leaves_folder(a)) {
+            return refuse(a);
         }
     }
     Ok(())
@@ -375,6 +429,68 @@ mod git_tests {
             &[],
         ] {
             assert!(check_git_args(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// M-P5-3: no argument reads a file outside the project or makes a repository elsewhere; what Source Control sends
+    /// (source-control/index.ts, git.ts) still goes through.
+    #[test]
+    fn git_arguments_dont_reach_files_outside_the_project() {
+        for bad in [
+            &["diff", "--no-index", "a", "b"][..],
+            &["diff", "--no-ind", "a", "b"],
+            &["diff", "--", "/dev/null", "/home/u/.ssh/id_rsa"],
+            &["commit", "-F", "/home/u/.ssh/id_rsa"],
+            &["commit", "-F", "notes.txt"],
+            &["commit", "-qF", "notes.txt"],
+            &["commit", "-F/etc/passwd"],
+            &["commit", "--file=x"],
+            &["commit", "-t", "x"],
+            &["merge", "-F", "x", "main"],
+            &["add", "--pathspec-from-file=/etc/passwd"],
+            &["restore", "--pathspec-from-file", "x"],
+            &["init", "/anywhere"],
+            &["init", "sub"],
+            &["init", "--separate-git-dir=/tmp/x"],
+            &["ls-files", "-X", "x"],
+            &["ls-files", "--exclude-from=/etc/passwd"],
+            &["log", "-O/etc/passwd"],
+            &["log", "--", "../outer"],
+            &["add", "-A", "--", "map/../../outer"],
+            &["add", "-A", "--", "/etc"],
+            &["add", "-A", "--", "C:\\Windows"],
+            &["add", "-A", "--", "..\\outer"],
+            &["add", "-A", "--", ":/"],
+            &["add", "-A", "--", ":(top)x"],
+            &["restore", "--source=HEAD", "--worktree", "--", "../x"],
+            &["show", "HEAD", "--", "/x"],
+            &["checkout", "--ours", "--", "/x"],
+            &["rm", "--cached", "-f", "--quiet", "--", ".."],
+            &["log", "--skip=/x"],
+        ] {
+            assert!(check_git_args(&args(bad)).is_err(), "{bad:?}");
+        }
+        for ok in [
+            &["add", "-A", "--", "."][..],
+            &["commit", "-m", "/etc/passwd and ../ are words in a message", "--", "map/a.txt"],
+            &["commit", "-m", "x"],
+            &["log", "--skip=0", "--max-count=201", "--format=%H%x1f%an", "--date=short", "--regexp-ignore-case", "--fixed-strings", "--grep=../a /b", "--author=/x", "--", "."],
+            &["remote", "add", "--end-of-options", "origin", "/srv/git/map.git"],
+            &["remote", "add", "--end-of-options", "origin", "../backup.git"],
+            &["remote", "add", "--end-of-options", "origin", "https://example.invalid/x.git"],
+            &["restore", "--source=abc1234", "--worktree", "--", "map/a b.txt"],
+            &["rm", "--cached", "-f", "--quiet", "--", "map/x"],
+            &["show", "--relative", "--name-status", "-z", "--format=", "abc1234", "--", "."],
+            &["diff", "--name-only", "abc1234", "HEAD", "--", "map/triggers"],
+            &["rev-list", "--count", "--left-right", "HEAD...@{u}"],
+            &["switch", "-c", "feature/x"],
+            &["init"],
+            &["branch", "-m", "--", "a", "b"],
+            &["push", "-u", "--end-of-options", "origin", "main"],
+            &["checkout", "--theirs", "--", "map/a..b.txt"],
+            &["log", "-é"],
+        ] {
+            assert_eq!(check_git_args(&args(ok)), Ok(()), "{ok:?}");
         }
     }
 
