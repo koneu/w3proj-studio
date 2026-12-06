@@ -63,13 +63,39 @@ pub(super) fn read_flat_files(map_dir: &Path) -> Result<BTreeMap<String, Vec<u8>
 }
 
 /// The flat file `name` (one of `FLAT_NAMES`) of a split project's `map/` folder, assembled from the subterrains: the
-/// bytes `w3proj terrain merge` would write. Anything the layout's files have wrong is an error, never an empty file.
+/// bytes `w3proj terrain merge` would write. Only that file's sources are read (the terrain's ground files, or one
+/// kind's object files; `flat_views`), and the names under `map/terrain/` checked as `flatten` checks them. Anything
+/// those files have wrong is an error, never an empty file.
 pub fn read_flat(map_dir: &Path, name: &str) -> Result<Vec<u8>> {
-    let mut files = match partial_of(map_dir)? {
-        Some((layout, p)) => crate::terrain_open::read_flat_files(map_dir, &layout, &p)?,
-        None => read_flat_files(map_dir)?,
+    let not_held = || Error::Project(format!("map/{name} isn't one the split terrain holds (map/{LAYOUT_FILE})"));
+    if let Some((layout, p)) = partial_of(map_dir)? {
+        return crate::terrain_open::read_flat_one(map_dir, &layout, &p, name)?.ok_or_else(not_held);
+    }
+    let layout = match fs::read(map_dir.join(LAYOUT_FILE)) {
+        Ok(bytes) => Layout::parse(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::Project(format!("the terrain isn't split (there is no map/{LAYOUT_FILE})")));
+        }
+        Err(e) => return Err(Error::Project(format!("map/{LAYOUT_FILE} can't be read: {e}"))),
     };
-    files.remove(name).ok_or_else(|| Error::Project(format!("map/{name} isn't one the split terrain holds (map/{LAYOUT_FILE})")))
+    crate::terrain_open::check_names(map_dir, &layout)?;
+    let mut files = BTreeMap::new();
+    if name == FLAT_FILE {
+        let ground: Vec<String> = layout.subterrains.iter().map(Subterrain::ground_path).collect();
+        read_if_there(map_dir, &ground.iter().map(String::as_str).collect::<Vec<_>>(), &mut files)?;
+        return w3e::terrain_text(&assemble_terrain(&layout, &|p| files.get(p).cloned())?);
+    }
+    if let Some(kind) = KINDS.into_iter().find(|k| k.flat() == name && layout.objects.has(*k)) {
+        let paths: Vec<String> = layout.subterrains.iter().map(|s| s.object_path(kind)).collect();
+        read_if_there(map_dir, &paths.iter().map(String::as_str).collect::<Vec<_>>(), &mut files)?;
+        let mut merged = objects::assemble_only(&layout.objects, &layout.subterrains, [0.0, 0.0], &|_| Some(true), &|_| true, &|p| files.get(p).cloned(), Some(kind))?;
+        return merged.remove(&kind).ok_or_else(not_held);
+    }
+    // A kind the subterrains don't hold: its flat file beside the layout, as it is.
+    if KINDS.iter().any(|k| !layout.objects.has(*k) && (k.flat() == name || k.raw() == name)) {
+        read_if_there(map_dir, &[name], &mut files)?;
+    }
+    files.remove(name).ok_or_else(not_held)
 }
 
 /// The layout of a split project's `map/` folder (read and checked).

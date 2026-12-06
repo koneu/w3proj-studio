@@ -27,7 +27,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::terrain_layout::{self as tl, Layout, Subterrain};
-use crate::terrain_objects::{self as objects, KINDS};
+use crate::terrain_objects::{self as objects, Kind, KINDS};
 use crate::w3e;
 use crate::{Error, Result};
 
@@ -272,10 +272,16 @@ fn read_sub_file(map_dir: &Path, rel: &str) -> Result<Option<Vec<u8>>> {
 /// The files of a partial load (relative to `map/`, as the full layer reads them): `terrain.json` and the open and halo
 /// subterrains' ground and object files. Closed subterrains' files are never opened.
 fn loaded_files(map_dir: &Path, layout: &Layout, p: &Partial) -> Result<BTreeMap<String, Vec<u8>>> {
+    loaded_files_of(map_dir, layout, p, None)
+}
+
+/// `loaded_files` of one flat file's sources (`only`: the terrain's ground files, or one kind's object files).
+fn loaded_files_of(map_dir: &Path, layout: &Layout, p: &Partial, only: Option<Option<Kind>>) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut files = BTreeMap::new();
     for (_, s) in layout.subterrains.iter().enumerate().filter(|(i, _)| p.loaded(*i)) {
-        let kinds = KINDS.into_iter().filter(|k| layout.objects.has(*k)).map(|k| s.object_path(k));
-        for rel in std::iter::once(s.ground_path()).chain(kinds) {
+        let ground = only.is_none_or(|o| o.is_none()).then(|| s.ground_path());
+        let kinds = KINDS.into_iter().filter(|k| layout.objects.has(*k) && only.is_none_or(|o| o == Some(*k))).map(|k| s.object_path(k));
+        for rel in ground.into_iter().chain(kinds) {
             if let Some(b) = read_sub_file(map_dir, &rel)? {
                 files.insert(rel, b);
             }
@@ -286,7 +292,7 @@ fn loaded_files(map_dir: &Path, layout: &Layout, p: &Partial) -> Result<BTreeMap
 
 /// The checks `flatten` makes on the layout's file names (no file of a kind both flat and in the subterrains, nothing
 /// under `map/terrain/` the layout doesn't name), on the names only: a closed subterrain's files aren't read for it.
-fn check_names(map_dir: &Path, layout: &Layout) -> Result<()> {
+pub(crate) fn check_names(map_dir: &Path, layout: &Layout) -> Result<()> {
     for kind in KINDS.into_iter().filter(|k| layout.objects.has(*k)) {
         for name in [kind.flat(), kind.raw()] {
             if map_dir.join(name).try_exists().map_err(|e| Error::Project(format!("map/{name} can't be checked: {e}")))? {
@@ -318,6 +324,29 @@ fn check_names(map_dir: &Path, layout: &Layout) -> Result<()> {
 pub(crate) fn read_flat_files(map_dir: &Path, layout: &Layout, p: &Partial) -> Result<BTreeMap<String, Vec<u8>>> {
     check_names(map_dir, layout)?;
     let files = loaded_files(map_dir, layout, p)?;
+    let mut out = BTreeMap::new();
+    out.insert(tl::FLAT_FILE.to_string(), ground_text(layout, p, &files)?);
+    out.extend(objects_of(layout, p, &files, None)?.into_iter().map(|(kind, bytes)| (kind.flat().to_string(), bytes)));
+    Ok(out)
+}
+
+/// The flat file `name` of `read_flat_files` alone, made from its own sources only (the others aren't read); None
+/// when the layout doesn't hold it.
+pub(crate) fn read_flat_one(map_dir: &Path, layout: &Layout, p: &Partial, name: &str) -> Result<Option<Vec<u8>>> {
+    check_names(map_dir, layout)?;
+    if name == tl::FLAT_FILE {
+        let files = loaded_files_of(map_dir, layout, p, Some(None))?;
+        return ground_text(layout, p, &files).map(Some);
+    }
+    let Some(kind) = KINDS.into_iter().find(|k| k.flat() == name && layout.objects.has(*k)) else {
+        return Ok(None);
+    };
+    let files = loaded_files_of(map_dir, layout, p, Some(Some(kind)))?;
+    Ok(objects_of(layout, p, &files, Some(kind))?.remove(&kind))
+}
+
+/// The terrain of a partial load as `war3map.w3e.txt` text (`read_flat_files`), from the loaded ground files `files`.
+fn ground_text(layout: &Layout, p: &Partial, files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
     let mut t = layout.head.clone();
     t.corners = vec![layout.default_corner; t.width * t.height];
     for (i, s) in layout.subterrains.iter().enumerate().filter(|(i, _)| p.loaded(*i)) {
@@ -333,13 +362,14 @@ pub(crate) fn read_flat_files(map_dir: &Path, layout: &Layout, p: &Partial) -> R
             }
         }
     }
-    let mut out = BTreeMap::new();
-    out.insert(tl::FLAT_FILE.to_string(), w3e::terrain_text(&t)?);
+    w3e::terrain_text(&t)
+}
+
+/// The object files of a partial load (`read_flat_files`; `only`: one kind's) from the loaded files `files`.
+fn objects_of(layout: &Layout, p: &Partial, files: &BTreeMap<String, Vec<u8>>, only: Option<Kind>) -> Result<objects::Flats> {
     let take = |i: usize| p.loaded(i).then_some(p.open[i]);
     let near = |a: [f64; 4]| p.near(a);
-    let merged = objects::assemble_with(&layout.objects, &layout.subterrains, layout.offset(), &take, &near, &|rel| files.get(rel).cloned())?;
-    out.extend(merged.into_iter().map(|(kind, bytes)| (kind.flat().to_string(), bytes)));
-    Ok(out)
+    objects::assemble_only(&layout.objects, &layout.subterrains, layout.offset(), &take, &near, &|rel| files.get(rel).cloned(), only)
 }
 
 /// The layout's files to write for the flat file `name` written as `bytes` in a partial load (only open subterrains'
@@ -791,9 +821,18 @@ mod tests {
     fn a_partial_read_has_the_open_ones_whole_the_halo_and_defaults_elsewhere() {
         let dir = project("read");
         let full: BTreeMap<&str, Vec<u8>> = tl::FLAT_NAMES.iter().map(|n| (*n, tl::read_flat(&map(&dir), n).unwrap())).collect();
+        // Each flat file read alone (its own sources) is the one assembling them all gives, whole and partial.
+        let mut all = crate::project::read_project(&dir).unwrap().2;
+        for n in tl::FLAT_NAMES {
+            assert_eq!(all.remove(n).as_ref(), Some(&full[n]), "{n}");
+        }
         open(&dir, &["a0"]);
         let l = layout(&dir);
         let p = of_map_dir(&map(&dir), &l).unwrap().unwrap();
+        let mut assembled = read_flat_files(&map(&dir), &l, &p).unwrap();
+        for n in tl::FLAT_NAMES {
+            assert_eq!(assembled.remove(n), Some(tl::read_flat(&map(&dir), n).unwrap()), "{n} (partial)");
+        }
         let t = w3e::terrain_from_text(&tl::read_flat(&map(&dir), tl::FLAT_FILE).unwrap()).unwrap();
         let whole = w3e::terrain_from_text(&full[tl::FLAT_FILE]).unwrap();
         for i in 0..W * H {

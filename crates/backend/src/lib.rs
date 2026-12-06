@@ -374,12 +374,36 @@ pub fn stat_hashed(path: &Path) -> Option<HashedStamp> {
 /// FNV-1a, 64 bits, as hex: tells two contents of the same size apart (not a guard against someone making
 /// them collide on purpose).
 pub fn content_hash(bytes: &[u8]) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut h = ContentHasher::new();
+    h.update(bytes);
+    h.finish()
+}
+
+/// `content_hash` of bytes given in pieces: the pieces' hash is that of their concatenation, without making it. The
+/// value is stored (a hot-exit backup's `saved`, a checkpoint's fingerprint), so it must not change.
+pub struct ContentHasher(u64);
+
+impl ContentHasher {
+    pub fn new() -> Self {
+        ContentHasher(0xcbf2_9ce4_8422_2325)
     }
-    format!("{h:016x}")
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    pub fn finish(&self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+impl Default for ContentHasher {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Whether something is at the path (`fs_exists`), a split terrain's flat file too. A path that can't be checked is
