@@ -18,7 +18,7 @@ import { hasRawBytes } from "../../lib/formats/lossless";
 import { isLosslessPath, readTextFile, writeTextFile, wtsStrayLines } from "../../lib/formats/wts";
 import { luaSymbols } from "../../lib/lua/symbols";
 import { gameJassEnv, jassSymbols } from "../../lib/jass/env";
-import { replaceBetween } from "./replace";
+import { docChangeBetween } from "./replace";
 import { symbolTools } from "./jasstools";
 import { linter, lineDiagnostics } from "./lint";
 import { errorView, h } from "../../workbench/dom";
@@ -307,7 +307,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             const now = view.state.sliceDoc();
             // Typed while it was being read: left to the usual way.
             if (lineEnding(shown) !== eol || now !== saved) return false;
-            const change = replaceBetween(now, shown);
+            // Placed in the document's positions: with CRLF a line break is one place there, two in the strings.
+            const change = docChangeBetween(now, shown, eol);
             if (change) view.dispatch({ changes: change });
             stored = nextStored;
             saved = shown;
