@@ -117,7 +117,7 @@ test("setup-runner-user.sh and approve-gate.sh only print with --dry-run, and th
 });
 
 test("runner-stop, runner-start and runner-uninstall parse, explain themselves and refuse what they don't know", { skip: process.platform === "win32" }, () => {
-  for (const name of ["runner-stop.sh", "runner-start.sh", "runner-uninstall.sh", "runner-install-guard.sh"]) {
+  for (const name of ["runner-stop.sh", "runner-start.sh", "runner-uninstall.sh", "setup-runner-user.sh"]) {
     const script = join(repo, "scripts", name);
     assert.equal(spawnSync("bash", ["-n", script]).status, 0, `${name} parses`);
     const help = spawnSync("bash", [script, "--help"], { encoding: "utf8" });
@@ -145,8 +145,16 @@ test("documentation-only changes skip the heavy jobs: windows and linux wait for
   assert.ok(!/secrets\./.test(c), "no secret");
 });
 
-// ---- the runner's job-started hook (scripts/runner-job-guard.sh), offline --------------------------------------
-const guardScript = join(repo, "scripts", "runner-job-guard.sh");
+// ---- the runner's job-started hook (guard_hook in scripts/setup-runner-user.sh), offline -----------------------------------
+// The hook lives inside setup-runner-user.sh (guard_hook, a quoted here-document); the tests run that text.
+const guardScript = (() => {
+  const text = read(join(repo, "scripts", "setup-runner-user.sh"));
+  const m = /^  cat <<'GUARD_HOOK'\n([\s\S]*?)\nGUARD_HOOK$/m.exec(text);
+  assert.ok(m, "setup-runner-user.sh holds the hook between cat <<'GUARD_HOOK' and GUARD_HOOK");
+  const file = join(mkdtempSync(join(tmpdir(), "w3-guard-hook-")), "runner-job-guard.sh");
+  writeFileSync(file, `${m[1]}\n`);
+  return file;
+})();
 const noBash = process.platform === "win32";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -288,25 +296,27 @@ test("job guard, hook mode: fetches the workflow at GITHUB_WORKFLOW_SHA, and a f
   }
 });
 
-test("runner-install-guard.sh puts the hook in a root-owned folder, its state in the runner user's, and the .env line", { skip: noBash }, () => {
-  const script = join(repo, "scripts", "runner-install-guard.sh");
+test("setup-runner-user.sh --guard-only puts the hook in a root-owned folder, its state in the runner user's, and the .env line", { skip: noBash }, () => {
+  const script = join(repo, "scripts", "setup-runner-user.sh");
   // w3runner may exist on this machine (the real runner's): --dry-run doesn't look the user up.
-  const dry = spawnSync("bash", [script, "--dir", "/srv/w3-guard-dry", "--user", "w3runner", "--repo", "koneu/w3proj-studio", "--no-restart", "--dry-run"], { encoding: "utf8" });
+  const dry = spawnSync("bash", [script, "--guard-only", "--dir", "/srv/w3-guard-dry", "--user", "w3runner", "--repo", "koneu/w3proj-studio", "--no-restart", "--dry-run"], { encoding: "utf8" });
   assert.equal(dry.status, 0, dry.stderr);
   const out = dry.stdout.replace(/\r\n/g, "\n");
   assert.match(out, /would run: install -d -o root -g root -m 755 -- \/srv\/w3-guard-dry\/job-guard\n/);
-  assert.match(out, /would run: install -o root -g root -m 755 -- \S+runner-job-guard\.sh \/srv\/w3-guard-dry\/job-guard\/runner-job-guard\.sh\n/);
+  assert.match(out, /would write \/srv\/w3-guard-dry\/job-guard\/runner-job-guard\.sh\.new:\n\s+\| #!\/usr\/bin\/env bash\n/);
+  assert.match(out, /would run: chown root:root -- \/srv\/w3-guard-dry\/job-guard\/runner-job-guard\.sh\.new\nwould run: chmod 755 -- \S+\nwould run: mv -f -- \S+runner-job-guard\.sh\.new \/srv\/w3-guard-dry\/job-guard\/runner-job-guard\.sh\n/);
   assert.match(out, /\| REPO=koneu\/w3proj-studio\n\s+\| OWNER=koneu\n\s+\| STATE_DIR=\/srv\/w3-guard-dry\/job-guard-state\n/);
   assert.match(out, /would run: install -d -o w3runner -g w3runner -m 755 -- \/srv\/w3-guard-dry\/job-guard-state\n/);
   assert.match(out, /would set in \/srv\/w3-guard-dry\/\.env: ACTIONS_RUNNER_HOOK_JOB_STARTED=\/srv\/w3-guard-dry\/job-guard\/runner-job-guard\.sh\n/);
   assert.ok(!/systemctl restart/.test(out), "--no-restart");
-  const remove = spawnSync("bash", [script, "--remove", "--dir", "/srv/w3-guard-dry", "--no-restart", "--dry-run"], { encoding: "utf8" });
+  assert.ok(!/useradd|config\.sh|systemctl enable/.test(out), "--guard-only touches nothing but the guard");
+  const remove = spawnSync("bash", [script, "--guard-only", "--uninstall", "--dir", "/srv/w3-guard-dry", "--user", "w3runner", "--no-restart", "--dry-run"], { encoding: "utf8" });
   assert.equal(remove.status, 0, remove.stderr);
   assert.match(remove.stdout, /would take ACTIONS_RUNNER_HOOK_JOB_STARTED out of/);
   assert.match(remove.stdout, /rm -rf -- \/srv\/w3-guard-dry\/job-guard \/srv\/w3-guard-dry\/job-guard-state/);
+  assert.ok(!/userdel|systemctl disable/.test(remove.stdout), "removing the guard leaves the runner");
   // The full setup installs it too.
-  const setup = spawnSync("bash", [join(repo, "scripts", "setup-runner-user.sh"), "--user", NOBODY, "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--repo", "koneu/w3proj-studio", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "t" } });
+  const setup = spawnSync("bash", [script, "--user", NOBODY, "--dir", join("/", "tmp", "w3proj-runner-user-dry"), "--owner", "root", "--repo", "koneu/w3proj-studio", "--dry-run"], { encoding: "utf8", env: { ...process.env, RUNNER_TOKEN: "t" } });
   assert.equal(setup.status, 0, setup.stderr);
   assert.match(setup.stdout, /ACTIONS_RUNNER_HOOK_JOB_STARTED=\/tmp\/w3proj-runner-user-dry\/job-guard\/runner-job-guard\.sh/);
 });
-

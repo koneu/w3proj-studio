@@ -36,7 +36,7 @@ The runner runs as its own Unix user (below: `w3runner`), as a systemd system se
 | ACLs, read | `setfacl -R -m u:w3runner:rX` plus a default ACL (new files stay readable) on the game folder and the corpus. If the game is in a Steam prefix: also the Proton build named in `compatdata/<id>/config_info`, and that file. Read only: the user can't change your game or Steam |
 | toolchain | Node 26 (nvm), Rust (rustup, the version of `rust-toolchain.toml`) and `tauri-driver`, all in `/var/lib/w3runner`, downloaded as that user; nvm's installer and rustup-init checksum-checked, the pins read from `scripts/setup-linux.sh`. No shell profile is edited; the job loads them itself. System packages (WebKitGTK, Xvfb, build tools) are only checked and listed (`scripts/setup-linux.sh` installs them) |
 | runner | `scripts/setup-runner.sh` as that user: download (checksum), registration with label `w3proj-gate`, `.env` with `W3PROJ_GAME`, `W3PROJ_CORPUS`, `W3_GATE_SKIP_PREFIX=1` |
-| job guard | `scripts/runner-install-guard.sh`: the job-started hook in a root-owned `job-guard/` in the runner folder, its state in `job-guard-state/`, the `.env` line (see "Job guard") |
+| job guard | `scripts/setup-runner-user.sh` (also alone: `--guard-only`): the job-started hook in a root-owned `job-guard/` in the runner folder, its state in `job-guard-state/`, the `.env` line (see "Job guard") |
 | service | `/etc/systemd/system/w3proj-gate-runner.service`: `User=w3runner`, `NoNewPrivileges=yes`, `ProtectSystem=strict` with `ReadWritePaths=` the runner folder and the user's home, `PrivateTmp=yes`, its own `XDG_RUNTIME_DIR`. `ProtectHome` is off: the runner folder and the game are under `/home`, and `read-only`/`tmpfs` would freeze or hide them |
 
 What it opened is recorded in `/var/lib/w3runner/.w3proj-runner-acl`; `--uninstall` takes it all off again (service, ACL entries, your home's old mode, the runner folder; the user itself only with `--remove-user`).
@@ -96,7 +96,7 @@ What the environments alone don't close: a pull request or a pushed branch runs 
 
 ## Job guard
 
-`scripts/runner-job-guard.sh` is the runner's job-started hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED` in its `.env`): the runner runs it before any step of a job, and a refusal fails the job before anything of it ran. It checks:
+The runner's job-started hook (the function `guard_hook` in `scripts/setup-runner-user.sh`, installed as `job-guard/runner-job-guard.sh`, set as `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's `.env`): the runner runs it before any step of a job, and a refusal fails the job before anything of it ran. It checks:
 
 1. The repository is the configured one (`koneu/w3proj-studio`; a fork's pull request runs in the fork's name and is refused).
 2. It fetches the workflow file the job runs (`GITHUB_WORKFLOW_REF`, at the commit `GITHUB_WORKFLOW_SHA`) from `raw.githubusercontent.com`, without a token (no checkout exists yet), and takes its SHA-256. A failed fetch refuses.
@@ -114,14 +114,14 @@ Each refusal prints one line saying why (in the job's "Set up runner" log). Ever
 | `job-guard/runner-job-guard.sh`, `job-guard/runner-job-guard.conf` | root, not writable by the runner's user | the hook, and its config (`REPO`, `OWNER`, `STATE_DIR`; parsed, never sourced) |
 | `job-guard-state/trusted-ci.sha256`, `job-guard-state/decisions.log` | the runner's user | the trusted hash (written to a temporary file and renamed) and the log |
 
-`scripts/setup-runner-user.sh` installs it. On a runner set up before the guard existed, run (`--dry-run` prints the steps first):
+`scripts/setup-runner-user.sh` installs it. On a runner set up before the guard existed, or to install a changed hook, run (`--dry-run` prints the steps first):
 
 ```sh
-sudo scripts/runner-install-guard.sh --dry-run
-sudo scripts/runner-install-guard.sh
+sudo scripts/setup-runner-user.sh --guard-only --dry-run
+sudo scripts/setup-runner-user.sh --guard-only
 ```
 
-It reads the folder and user from the service, the repository from the runner's registration, copies the hook and writes the config, makes the state folder, sets the `.env` line and restarts the service (not while a job runs; then it says so). After that, push to `dev` once yourself to record the first trusted hash: until then every run but the owner's is refused. `scripts/runner-uninstall.sh --guard-only` (or `sudo scripts/runner-install-guard.sh --remove`) takes it out again; the full uninstall deletes it with the runner folder. `app/scripts/ci-workflow.test.mjs` runs the hook's decisions offline (`--decide FILE --conf CONF`, and hook mode with a fake `curl`).
+It reads the folder and user from the service, the repository from the runner's registration, writes the hook and writes the config, makes the state folder, sets the `.env` line and restarts the service (not while a job runs; then it says so). After that, push to `dev` once yourself to record the first trusted hash: until then every run but the owner's is refused. `scripts/runner-uninstall.sh --guard-only` (or `sudo scripts/setup-runner-user.sh --guard-only --uninstall`) takes it out again; the full uninstall deletes it with the runner folder. `app/scripts/ci-workflow.test.mjs` runs the hook's decisions offline (`--decide FILE --conf CONF`, and hook mode with a fake `curl`).
 
 Still open:
 

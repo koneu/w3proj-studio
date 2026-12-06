@@ -7,7 +7,7 @@
 #   scripts/runner-uninstall.sh --guard-only [--dry-run]
 #     --remove-user    also delete the runner's Unix user and its home (Node, Rust, caches)
 #     --keep-variable  leave the repository variable SELF_HOSTED_GATE as it is
-#     --guard-only     only remove the job guard (scripts/runner-install-guard.sh --remove); the runner stays
+#     --guard-only     only remove the job guard (setup-runner-user.sh --guard-only --uninstall); the runner stays
 #     --yes            don't ask
 #     --dry-run        print what would be done
 # The full removal deletes the job guard with the runner folder.
@@ -34,8 +34,8 @@ user="$(sed -n 's/^User=//p' "$unit_file" | head -n1)"
 dir="$(sed -n 's/^WorkingDirectory=//p' "$unit_file" | head -n1)"
 [[ -n "$user" && -n "$dir" ]] || { echo "runner-uninstall: can't read User= and WorkingDirectory= from $unit_file" >&2; exit 1; }
 if (( GUARD_ONLY )); then
-  guard_args=(--remove --dir "$dir" --user "$user")
-  if (( DRY )); then "$here/runner-install-guard.sh" "${guard_args[@]}" --dry-run; else sudo "$here/runner-install-guard.sh" "${guard_args[@]}"; fi
+  guard_args=(--guard-only --uninstall --dir "$dir" --user "$user")
+  if (( DRY )); then "$here/setup-runner-user.sh" "${guard_args[@]}" --dry-run; else sudo "$here/setup-runner-user.sh" "${guard_args[@]}"; fi
   exit 0
 fi
 # The repository the runner is registered for: its own record, else this checkout's.
