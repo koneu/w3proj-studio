@@ -716,7 +716,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     get showTab() { return showTab; }, skinOf, ensureTile, inOpenArea, refuseLost,
     getPendingTiles, setPendingTiles, joinPair, syncTileList, settleDoodads, repositioned,
     pushEdit, get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; },
-    rebuildObjects, toolGroups, get showPickTarget() { return showPickTarget; },
+    toolGroups, get showPickTarget() { return showPickTarget; },
     get activeGroup() { return activeGroup; }, turnSelection, deleteEntries,
     get selectEntries() { return selectEntries; }, allPlaced, get activeInst() { return activeInst; },
   });

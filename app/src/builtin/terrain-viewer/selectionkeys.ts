@@ -142,7 +142,10 @@ export const OUTSIDE_PLAYABLE = 1;
 /** A doodad's flags for where it stands. */
 export const borderFlags = (flags: number, outside: boolean) => (outside ? flags | OUTSIDE_PLAYABLE : flags & ~OUTSIDE_PLAYABLE);
 
-export interface Step { undo(): void; redo(): void; terrain: boolean; objects: boolean; bytes?: number }
+export interface Step { undo(): void; redo(): void; terrain: boolean; objects: boolean; bytes?: number; listOps?: boolean }
+
+/** Whether a step's undo and redo draw their objects themselves (or change none): no rebuild after it. */
+const drawsItself = (s: Step) => !s.objects || !!s.listOps;
 
 /** Two undo steps as one: a held key's repeats join its first press. */
 export const joinSteps = (first: Step, then: Step): Step => ({
@@ -151,4 +154,5 @@ export const joinSteps = (first: Step, then: Step): Step => ({
   terrain: first.terrain || then.terrain,
   objects: first.objects || then.objects,
   bytes: (first.bytes ?? 0) + (then.bytes ?? 0),
+  ...(first.objects || then.objects ? { listOps: drawsItself(first) && drawsItself(then) } : {}),
 });

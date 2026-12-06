@@ -13,7 +13,9 @@ import type { Terrain } from "../../lib/terrain/w3e";
 import { isUprooted } from "../../lib/terrain/owner";
 import { cliffList } from "./cliffs";
 import { changedTypes, DebouncedReload } from "./filewatch";
-import { loadSkins, withObjectArt, type LoadProblem, type ObjectLoader, type Placed, type Skin, type Stray } from "./objects";
+import { worldSphere } from "../../lib/model/frustum";
+import { instancePhase } from "./animvariety";
+import { loadSkins, placement, withObjectArt, type LoadProblem, type ObjectLoader, type Placed, type Skin, type Stray } from "./objects";
 import { doodadLooks, unitLooks } from "./objheights";
 import { specialsOf, type PathImage } from "./pathmap";
 import { loadPlacedFile, type PlacedFile } from "./placement";
@@ -317,9 +319,16 @@ export class ViewObjects {
         if (keep.length !== b.instances.length) { b.instances = keep; touched.add(b); }
       }
     }
+    // An entry taken off its list while it loaded (the file read again meanwhile: relist) isn't drawn.
+    const listed = loaded.length ? new Set([...(host.doodads()?.list ?? []), ...(host.units()?.list ?? [])]) : null;
     const fresh = new Map<string, ObjectBatch[]>();
     for (const { group, batches } of loaded) {
-      for (const nb of batches) {
+      for (const all of batches) {
+        const instances = all.instances.filter((i) => { const p = (i.follows?.owner ?? i).pick?.placed; return !p || listed!.has(p); });
+        if (!instances.length) continue;
+        const loadedBatch = instances.length === all.instances.length ? all : { ...all, instances };
+        // A start location's model is the editor's, as the rebuild draws it (game view leaves it out).
+        const nb = group === "units" ? startsLook(loadedBatch) : loadedBatch;
         const into = renderer.batches.find((b) => b.group === group && drawn(b) && sameBatchKind(b, nb));
         if (into) { into.instances.push(...nb.instances); continue; }
         fresh.set(group, [...(fresh.get(group) ?? []), nb]);
@@ -334,13 +343,123 @@ export class ViewObjects {
       const own = now.filter((b) => !gone.includes(b) && !this.previewBatches.includes(b));
       renderer.setGroup(group, [...own, ...add, ...now.filter((b) => this.previewBatches.includes(b))]);
     }
+    this.redrawn();
+    return true;
+  }
+
+  /** What a rebuild does after drawing, for a patch, a move or a relist that changed the batches in place: the counts,
+   *  the ground marks and shadows, the types placed, the selection and rings (host.rebuilt). */
+  private redrawn() {
+    const { host } = this;
     const dooFile = host.doodads(), unitsFile = host.units();
     host.listed(dooFile?.list.length ?? 0, unitsFile?.list.length ?? 0);
     void host.artLoad(this.showSplats());
     host.shadowObjects();
     host.typesPlaced(dooFile?.list ?? [], unitsFile?.list ?? []);
     host.rebuilt();
+  }
+
+  /** Whether the batches drawn now are a finished rebuild's (and the patches since), which the in-place updates need. */
+  private settled(): boolean {
+    return !!this.ctx && !this.nextCtx && this.builtGen === this.rebuildGen && !this.host.cycling();
+  }
+  /** A doodad's or unit's batch the rebuild made (not a start building's preview). */
+  private drawnBatch(b: ObjectBatch): boolean {
+    return (b.group === "doodads" || b.group === "units") && !this.previewBatches.includes(b);
+  }
+
+  /**
+   * Draws entries whose pose changed (position, facing, scale, a doodad's fixed-height flag; the lists and the types are
+   * as they were) without loading anything: their instances are placed again as the rebuild would place them. What
+   * that can't do (a rebuild on its way, Cycle Random Groups, an entry not drawn, a unit that starts or stops swimming
+   * and needs its other look) is the full rebuild.
+   */
+  readonly moved = async (entries: readonly Placed[]): Promise<void> => {
+    if (!this.tryMoved(entries)) await this.rebuild();
+  };
+
+  private tryMoved(entries: readonly Placed[]): boolean {
+    const { host } = this;
+    if (!this.settled()) return false;
+    const want = new Set(entries);
+    if (!want.size) return true;
+    const ctx = this.ctx!;
+    const found: { inst: ObjectInstance; b: ObjectBatch; p: Placed; skin: Skin | undefined }[] = [];
+    const seen = new Set<Placed>();
+    for (const b of host.renderer.batches) {
+      if (!this.drawnBatch(b)) continue;
+      for (const inst of b.instances) {
+        const p = inst.pick?.placed;
+        if (!p || !want.has(p)) continue;
+        const skin = ctx.skins.get(p.id) ?? ctx.skins.get(ctx.bases.get(p.id) ?? "");
+        // Another look in the water: another model.
+        if (b.group === "units" && inst.pick!.model && skin && host.swims(p, skin.moveType) !== b.gpu.props.includes("swim")) return false;
+        found.push({ inst, b, p, skin });
+        seen.add(p);
+      }
+    }
+    if (seen.size !== want.size) return false;
+    let strays = false;
+    for (const { inst, b, p, skin } of found) {
+      const pick = inst.pick!;
+      // The height as the loader takes it (unitOptions' heightOf; a doodad at its stored height), a stand-in's too.
+      const z = b.group === "units" && skin ? host.drawnZ(p, skin.moveType, skin) : p.position[2];
+      inst.world = placement(p, pick.extraScale, z, pick.scaleRange);
+      if (inst.bounds) inst.sphere = worldSphere(inst.world, inst.bounds);
+      else if (inst.sphere) inst.sphere = [p.position[0], p.position[1], z, inst.sphere[3]];
+      if (inst.phase !== undefined) inst.phase = instancePhase(p.id, p.position[0], p.position[1]);
+      if (!pick.model) strays = true;
+    }
+    if (strays) this.drawMarkers();
+    this.redrawn();
     return true;
+  }
+
+  /**
+   * The placed file of `group` was read again (an AI tool wrote it, or undid its edit): entries that are the same as
+   * drawn ones take over their instances, the others are loaded or taken out as a patch. With stand-ins in the group
+   * (their markers and problems name the old entries) it is the full rebuild.
+   */
+  readonly relist = async (group: "doodads" | "units"): Promise<void> => {
+    const change = this.relinked(group);
+    if (!change) { await this.rebuild(); return; }
+    if (!change[group]!.add!.length && !change[group]!.remove!.length) { this.redrawn(); return; }
+    await this.patch(change);
+  };
+
+  /** Points the drawn instances of entries the new list has the same at its entries; what is left to load and to take
+   *  out. Null when it can't. */
+  private relinked(group: "doodads" | "units"): Parameters<ViewObjects["patch"]>[0] | null {
+    const { host } = this;
+    if (!this.settled()) return null;
+    const list = (group === "doodads" ? host.doodads() : host.units())?.list;
+    if (!list) return null;
+    if ((group === "doodads" ? this.unresolvedDoodads : this.unresolvedUnits).length) return null;
+    const drawnOf = new Map<Placed, ObjectInstance[]>();
+    for (const b of host.renderer.batches) {
+      if (b.group !== group || !this.drawnBatch(b)) continue;
+      for (const inst of b.instances) {
+        const p = inst.pick?.placed;
+        if (!p) continue;
+        if (!inst.pick!.model) return null;
+        const were = drawnOf.get(p);
+        if (were) were.push(inst); else drawnOf.set(p, [inst]);
+      }
+    }
+    const pool = new Map<string, Placed[]>();
+    for (const p of drawnOf.keys()) {
+      const k = JSON.stringify(p);
+      const same = pool.get(k);
+      if (same) same.push(p); else pool.set(k, [p]);
+    }
+    const add: Placed[] = [];
+    const pairs: [Placed, Placed][] = [];
+    for (const p of list) {
+      const was = pool.get(JSON.stringify(p))?.pop();
+      if (was) pairs.push([was, p]); else add.push(p);
+    }
+    for (const [was, now] of pairs) for (const inst of drawnOf.get(was)!) inst.pick!.placed = now;
+    return { [group]: { add, remove: [...pool.values()].flat() } };
   }
 
   /** Models for the current entries (initially and after object edits). */
@@ -393,10 +512,9 @@ export class ViewObjects {
     // the units; a town hall that doesn't load is just left out.
     for (const b of s.batches) for (const inst of b.instances) delete inst.pick;
     // The start locations' model and the start buildings are the editor's: game view leaves them out.
-    const startsOnly = (b: { instances: ObjectInstance[] }) => b.instances.length > 0 && b.instances.every((i) => i.pick?.id === "sloc");
     this.previewBatches = s.batches.map(lookOfPreview);
     this.previewKey = startPreviewKey(units, this.startRaces, host.startHidden);
-    renderer.setGroup("units", [...u.batches.map((b) => (startsOnly(b) ? { ...b, editorOnly: true } : b)), ...this.previewBatches]);
+    renderer.setGroup("units", [...u.batches.map(startsLook), ...this.previewBatches]);
     this.builtGen = gen;
     void host.artLoad(this.showSplats());
     host.shadowObjects();
@@ -497,6 +615,22 @@ export class ViewObjects {
 function lookOfPreview<B extends { instances: ObjectInstance[] }>(b: B) {
   for (const inst of b.instances) delete inst.pick;
   return { ...b, effects: undefined, tint: [1, 1, 1, START_PREVIEW_ALPHA] as [number, number, number, number], editorOnly: true };
+}
+
+/** The fields of a placed entry that only place it: a change of them alone keeps its model (ViewObjects.moved). */
+const POSE_FIELDS = new Set(["position", "angle", "scale", "flags"]);
+
+/** Whether two snapshots of an entry's fields differ only in its pose (position, facing, scale, a doodad's flags), which
+ *  ViewObjects.moved draws in place; anything else (owner, variation) needs the entry loaded again. */
+export function onlyPoseChanged(before: object, after: object): boolean {
+  const b = before as Record<string, unknown>, a = after as Record<string, unknown>;
+  return [...new Set([...Object.keys(b), ...Object.keys(a)])].every((k) => POSE_FIELDS.has(k) || JSON.stringify(b[k]) === JSON.stringify(a[k]));
+}
+
+/** A units batch of start locations only: the editor's (game view leaves it out). Others as they are. */
+function startsLook(b: ObjectBatch): ObjectBatch {
+  const startsOnly = b.instances.length > 0 && b.instances.every((i) => i.pick?.id === "sloc");
+  return startsOnly ? { ...b, editorOnly: true } : b;
 }
 
 /** Whether instances of `b` and `a` can share a batch: the same model and the same way of being drawn. A batch with

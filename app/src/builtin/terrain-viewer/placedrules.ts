@@ -24,7 +24,7 @@ import type { TerrainEditorHandle } from "../../extensions/services";
 import { placedValueProblem } from "./values";
 import { wholeMap } from "./mcptools";
 import { type PathingData } from "./pathmap";
-import { type ViewObjects } from "./viewobjects";
+import { onlyPoseChanged, type ViewObjects } from "./viewobjects";
 import { type Vec3 } from "../../lib/model/renderer";
 import type { Edit, Props, TerrainSession } from "./session";
 
@@ -293,11 +293,14 @@ export function createPlacedRules(sess: TerrainSession, d: PlacedRulesHost) {
         if (idx >= 0) f.list.splice(idx, 1);
       }
     };
+    // Only these are drawn or taken out (viewobjects.ts patch), not every object loaded again.
+    const doodads = items.filter((x) => x.f === sess.dooFile).map((x) => x.entry), units = items.filter((x) => x.f !== sess.dooFile).map((x) => x.entry);
+    const drawn = (how: "add" | "remove") => { d.objectsTouched = true; void sess.objects.patch({ doodads: { [how]: doodads }, units: { [how]: units } }); };
     doIt();
     d.clearSelection();
-    pushEdit({ undo: () => { for (const { entry, f, i } of items) f.list.splice(i, 0, entry); }, redo: doIt, terrain: false, objects: true });
-    d.objectsTouched = true;
-    void rebuildObjects();
+    // Drawn before the step: a read-only terrain's pushEdit undoes it at once, which draws them again.
+    drawn("remove");
+    pushEdit({ undo: () => { for (const { entry, f, i } of items) f.list.splice(i, 0, entry); drawn("add"); }, redo: () => { doIt(); drawn("remove"); }, terrain: false, objects: true, listOps: true });
   };
   const flagsOf = (e: Placed) => (e as Placed & { flags?: number }).flags;
   const snapshot = (e: Placed): Props => structuredClone({
@@ -331,9 +334,12 @@ export function createPlacedRules(sess: TerrainSession, d: PlacedRulesHost) {
       if (sel) d.selectObject(sel);
       return;
     }
-    pushEdit({ undo: () => Object.assign(entry, structuredClone(before)), redo: () => Object.assign(entry, structuredClone(after)), terrain: false, objects: true });
-    d.objectsTouched = true;
-    void rebuildObjects();
+    // A new place, facing or scale is drawn in place (viewobjects.ts moved); another owner or variation is loaded again.
+    const pose = onlyPoseChanged(before, after);
+    const drawn = () => { d.objectsTouched = true; void (pose ? sess.objects.moved([entry]) : rebuildObjects()); };
+    drawn();
+    pushEdit({ undo: () => { Object.assign(entry, structuredClone(before)); if (pose) drawn(); }, redo: () => { Object.assign(entry, structuredClone(after)); if (pose) drawn(); },
+      terrain: false, objects: true, listOps: pose });
   };
   return {
     groundFollowers, groundFor, loadDoodadCells, refreshGroupRings, deleteEntries, fileOf, doodadCells, roomShapes,

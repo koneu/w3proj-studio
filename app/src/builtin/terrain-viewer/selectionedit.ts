@@ -32,7 +32,7 @@ import { entryLook, replacePlaced, restoreEntry, replaceableKinds, replaceableBy
 import { variationAfter } from "./replace";
 import { type HeightCommands } from "./toolhost";
 import { type PlacedFile } from "./placement";
-import { type ViewObjects } from "./viewobjects";
+import { onlyPoseChanged, type ViewObjects } from "./viewobjects";
 import type { TerrainSession } from "./session";
 
 /** What createSelectionEdit needs of the terrain editor besides the session: read when used (index.ts makes it of getters). */
@@ -269,10 +269,13 @@ export function createSelectionEdit(sess: TerrainSession, dd: SelectionEditHost)
     const after = entries.map(snapshot);
     // Ruled back to what they were (a size key at the end of the range): no step.
     if (ruled && JSON.stringify(after) === JSON.stringify(before)) return;
-    const set = (v: Props[]) => entries.forEach((p, i) => Object.assign(p, structuredClone(v[i])));
-    pushEdit({ undo: () => set(before), redo: () => set(after), terrain: false, objects: true });
-    dd.objectsTouched = true;
-    void rebuildObjects();
+    // Moved, turned, raised or sized only (the height and size keys, Drop to ground): drawn in place (viewobjects.ts
+    // moved). Another owner or variation is loaded again.
+    const pose = entries.every((_, i) => onlyPoseChanged(before[i], after[i]));
+    const drawn = () => { dd.objectsTouched = true; void (pose ? sess.objects.moved(entries) : rebuildObjects()); };
+    const set = (v: Props[]) => { entries.forEach((p, i) => Object.assign(p, structuredClone(v[i]))); if (pose) drawn(); };
+    drawn();
+    pushEdit({ undo: () => set(before), redo: () => set(after), terrain: false, objects: true, listOps: pose });
   };
   /** Sets `field` of every entry to the expression's value; returns an error message or null. */
   const massEdit = (entries: Placed[], field: MassField, src: string): string | null => {

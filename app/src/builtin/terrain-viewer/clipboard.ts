@@ -27,7 +27,6 @@ import { paletteCommandOf } from "../../lib/terrain/palettecmds";
 import { type DoodadRuleSource } from "./doodadedit";
 import { type TerrainToolRegistry } from "./toolhost";
 import { NEUTRAL } from "./editorshare";
-import type { ViewObjects } from "./viewobjects";
 import type { Edit, TerrainSession } from "./session";
 
 /** What Ctrl+C took: stays over tabs, so it can go into another open map. */
@@ -51,7 +50,6 @@ export interface ClipboardHost {
   readonly syncTileList: () => Promise<void>;
   readonly ensureTile: (id: string) => number | null;
   readonly tryEnsureTile: (id: string) => { slot: number | null; takeBack(): void; };
-  readonly rebuildObjects: ViewObjects["rebuild"];
   objectsTouched: boolean;
   readonly buildingCells: Map<string, [number, number] | null>;
   readonly loadCells: (id: string) => Promise<void>;
@@ -82,7 +80,7 @@ export interface ClipboardHost {
 
 export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   const { renderer, w3, terrain, redraw, partial } = sess;
-  const { onGrid, ruledPose, doodadRules, buildingCells, isDoodadType, doodadCells, loadDoodadCells, loadCells, commitTerrain, ownReady, tryEnsureTile, groundFor, preserveHeight, drawnZ, skinOf, ensureTile, inOpenArea, refuseLost, syncTileList, settleDoodads, repositioned, pushEdit, rebuildObjects, toolGroups, turnSelection, deleteEntries, allPlaced } = d;
+  const { onGrid, ruledPose, doodadRules, buildingCells, isDoodadType, doodadCells, loadDoodadCells, loadCells, commitTerrain, ownReady, tryEnsureTile, groundFor, preserveHeight, drawnZ, skinOf, ensureTile, inOpenArea, refuseLost, syncTileList, settleDoodads, repositioned, pushEdit, toolGroups, turnSelection, deleteEntries, allPlaced } = d;
   /** While pasting: what's being pasted. Each click places a copy, until Esc. */
   let pasting: Fragment | null = null;
   /** The block of ground Ctrl+C takes. */
@@ -447,11 +445,14 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     const skipped = pasteSkipText(f.objects.length, skips);
     if (skipped) void w3.window.showWarning(skipped);
     if (!added.length) return;
-    const remove = () => { for (const a of added) a.f.list.splice(a.f.list.indexOf(a.entry), 1); };
-    const put = () => { for (const a of added) a.f.list.push(a.entry); };
-    pushEdit({ undo: remove, redo: put, terrain: false, objects: true });
-    d.objectsTouched = true;
-    void rebuildObjects();
+    // Only the pasted ones are loaded or taken out (viewobjects.ts patch), not every object again.
+    const doodads = added.filter((a) => a.f === sess.dooFile).map((a) => a.entry), units = added.filter((a) => a.f !== sess.dooFile).map((a) => a.entry);
+    const drawn = (how: "add" | "remove") => { d.objectsTouched = true; void sess.objects.patch({ doodads: { [how]: doodads }, units: { [how]: units } }); };
+    const remove = () => { for (const a of added) a.f.list.splice(a.f.list.indexOf(a.entry), 1); drawn("remove"); };
+    const put = () => { for (const a of added) a.f.list.push(a.entry); drawn("add"); };
+    // Drawn before the step: a read-only terrain's pushEdit undoes it at once, which takes them out again.
+    drawn("add");
+    pushEdit({ undo: remove, redo: put, terrain: false, objects: true, listOps: true });
   };
   /** The key commands that come before a tab's own keys (`ids`: what the key is bound to, the winner first):
    *  turning what's being pasted or what's selected, and the clipboard (Ctrl+C, X, V and A by default). True when
