@@ -96,7 +96,7 @@ A folder exists only while it holds something. `custom/` and `original/` mirror 
 - **`data` and `skin` are the object's entry in `war3map.<ext>` and in `war3mapSkin.<ext>`**, each with exactly the keys the flat entry has today (`end`, `mods`, `sets`; `level` and `data` columns per change in `.w3d`, `.w3a`, `.w3q`). Nothing is merged or moved between them: the two halves can have different `end` tokens (5,564 objects in the corpus do).
 - **A missing half means the object is not in that file. An empty half (`"skin": {}`) means it is there without changes.** Both are common and must survive: 12,920 Skin entries and 7,594 base entries in the corpus have no changes, and 10 tables have objects only the Skin file lists.
 - **One change per line**, so two people changing different fields of one object merge cleanly. The reader takes any valid JSON; the writer always writes this form.
-- Unknown keys are ignored, as the object codec does today. Values, ids and floats use the forms of `objects.schema.json`.
+- Unknown keys are refused, by this reader and by the object codec (a misspelt `mods` or `level` would pack the object without its change, or at level 0), and so is a half with both `sets` and `mods`. Values, ids and floats use the forms of `objects.schema.json`.
 - The same field in both halves is allowed and kept (the World Editor reads such a map, the Skin value wins, see `skin.ts`). The corpus has none.
 
 ### File names

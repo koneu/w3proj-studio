@@ -419,7 +419,7 @@ pub(super) fn finish(
     }
 
     let header = MapHeader::parse(prefix);
-    let exact = header.as_ref().is_some_and(|h| h.to_bytes() == prefix);
+    let exact = header.as_ref().is_some_and(|h| h.to_bytes().ok().as_deref() == Some(prefix));
     let raw_header = (!prefix.is_empty() && !exact).then(|| prefix.to_vec());
 
     let manifest = Manifest {

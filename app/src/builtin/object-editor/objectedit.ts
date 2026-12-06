@@ -2,6 +2,7 @@
 
 import type { FieldMeta } from "../../lib/objects/metadata";
 import type { CopyObject, Plan } from "../../lib/objects/copydeps";
+import { encodesZero } from "../../lib/formats/lossless";
 
 export interface EditMod { field: string; type: string; level?: number; data?: number; value: number | string; end?: string }
 export interface EditObject { base: string; id?: string; end?: string; sets?: { flag: number; mods: EditMod[] }[]; mods?: EditMod[] }
@@ -36,6 +37,12 @@ export function rangeRefused(valueType: string, n: number): string | null {
   return null;
 }
 
+/** Why a text can't be a string value: object data ends its strings with byte 0, so one inside (U+0000, or U+10FF00
+ *  which stands for it) would cut the file short; the pack refuses it too (crates/w3proj objdata.rs). Null if it can. */
+export function stringRefused(text: string): string | null {
+  return encodesZero(text) ? "holds a zero byte (U+0000), which object data can't store" : null;
+}
+
 /** Why `n` can't be a value of a field of `valueType` (rangeRefused, then negativeRefused), or null if it can. */
 export function valueRefused(valueType: string, n: number, allowNegative: boolean): string | null {
   return rangeRefused(valueType, n) ?? negativeRefused(valueType, n, allowNegative);
@@ -44,7 +51,12 @@ export function valueRefused(valueType: string, n: number, allowNegative: boolea
 /** What's typed as a value of a field; throws if it can't be one. `allowNegative`: the setting Allow negative
  *  real values (unreal fields take values below 0). */
 export function fieldValue(f: Pick<FieldMeta, "id" | "label" | "valueType">, value: unknown, opts: { allowNegative?: boolean } = {}): number | string {
-  if (f.valueType === "string") return String(value);
+  if (f.valueType === "string") {
+    const s = String(value);
+    const refused = stringRefused(s);
+    if (refused) throw new Error(`${f.label} (${f.id}): the text ${refused}.`);
+    return s;
+  }
   const n = Number(value);
   if (value === "" || value === null || typeof value === "boolean" || !Number.isFinite(n)) throw new Error(`${f.label} (${f.id}) takes a number.`);
   if (f.valueType === "int" && !Number.isInteger(n)) throw new Error(`${f.label} (${f.id}) takes a whole number.`);

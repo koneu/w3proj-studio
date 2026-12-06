@@ -3,7 +3,7 @@
 
 import { outside } from "../../lib/objects/limits";
 import type { FieldMeta, ValueType } from "../../lib/objects/metadata";
-import { valueRefused } from "./objectedit";
+import { stringRefused, valueRefused } from "./objectedit";
 import { modLists, type Mod, type Obj } from "./objectlist";
 
 /** Kinds whose mods carry level and data-pointer fields. */
@@ -62,7 +62,7 @@ export const rawKind = (m: Mod): string => `${m.type}${m.level !== undefined ? `
 
 /** Typed text as a value of a type; null when it isn't one (or is refused, see valueRefused). */
 export function parseValue(type: ValueType, text: string, allowNegative: boolean): number | string | null {
-  if (type === "string") return text;
+  if (type === "string") return stringRefused(text) ? null : text;
   const n = Number(text);
   if (text.trim() === "" || Number.isNaN(n) || (type === "int" && !Number.isInteger(n))) return null;
   if (valueRefused(type, n, allowNegative)) return null;
@@ -123,6 +123,7 @@ export function rawAdd(input: { field: string; type: ValueType; level: string; v
   if (input.field.length !== 4) return { warning: "Field ids are exactly four characters, e.g. unam." };
   const value = parseValue(input.type, input.value, input.allowNegative);
   if (value === null) {
+    if (input.type === "string") return { warning: `The text ${stringRefused(input.value)}.` };
     const why = valueRefused(input.type, Number(input.value), input.allowNegative);
     return { warning: why ? `${input.value} ${why}.` : `"${input.value}" is not a valid ${input.type}.` };
   }

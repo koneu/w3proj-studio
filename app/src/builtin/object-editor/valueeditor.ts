@@ -14,7 +14,7 @@ import { CHOICE_TYPES, orderChoices, splatChoices } from "./choices";
 import { addListEntries, OBJECT_CODE, OBJECT_LIST, objectEditor, typeEditor, type MixedValues } from "./fields";
 import { PATH_KIND, pickChoice, pickFile, pickLabel, type FileKind } from "./filepicker";
 import { boolNote, boxValue, mixedPlaceholder, mixedShown, parseValue, valueClass } from "./fieldtable";
-import { clampsToZero, NEGATIVE_REALS_SETTING, valueRefused } from "./objectedit";
+import { clampsToZero, NEGATIVE_REALS_SETTING, stringRefused, valueRefused } from "./objectedit";
 import { soundLabels, stripColors } from "./service";
 import type { EditorState } from "./editorstate";
 
@@ -162,6 +162,10 @@ export function valueEditor(st: EditorState, type: ValueType, metaType: string, 
       const v = parseValue(type, text, allowNegative);
       if (v === null) {
         input.classList.add("invalid");
+        if (type === "string") {
+          void w3.window.showWarning(`The text ${stringRefused(text)}.`);
+          return;
+        }
         const n = Number(input.value);
         const why = valueRefused(type, n, allowNegative);
         if (why) void w3.window.showWarning(`${input.value} ${why}.`);

@@ -28,17 +28,17 @@
   "empty": {
    "about": "no corners",
    "ok": true,
-   "out": "fnv1a64:a620cab8cd6548bc:226"
+   "out": "fnv1a64:2e624a3e4693f65d:280"
   },
   "column": {
    "about": "width 0, height 3",
    "ok": true,
-   "out": "fnv1a64:e0e4725fa6d0506d:226"
+   "out": "fnv1a64:d028cb895538c834:280"
   },
   "row": {
    "about": "width 3, height 0",
    "ok": true,
-   "out": "fnv1a64:aa3bdfad7453ae15:226"
+   "out": "fnv1a64:21907159d301ee5c:280"
   },
   "magic": {
    "about": "W3e! for W3E!",

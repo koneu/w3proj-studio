@@ -32,6 +32,10 @@ export const rawByteOf = (cp: number): number | null => (isEscape(cp) ? cp - FIR
 /** Whether a text from `decodeLossless` holds bytes that aren't UTF-8 (an old code page's). */
 export const hasRawBytes = (s: string): boolean => ESCAPES.test(s);
 
+/** Whether `encodeLossless(s)` holds byte 0: `s` holds U+0000 or U+10FF00 (the stand-in of byte 0). A file that ends
+ *  its strings with byte 0 can't store such a string (crates/w3proj lossless::encodes_zero). */
+export const encodesZero = (s: string): boolean => s.includes("\0") || s.includes(rawByteChar(0));
+
 /** Text for any bytes; `encodeLossless` gives exactly these bytes back. */
 export function decodeLossless(bytes: Uint8Array): string {
   try {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Object data (map/war3map.w3u.json, .w3t, .w3b, .w3d, .w3a, .w3h, .w3q)",
-  "description": "The project form of the object data files (units, items, destructables, doodads, abilities, buffs, upgrades; also war3mapSkin.* and war3campaign.*), written by crates/w3proj/src/objdata.rs. Keys the codec doesn't know are allowed: it ignores them (they don't reach the packed map).",
+  "description": "The project form of the object data files (units, items, destructables, doodads, abilities, buffs, upgrades; also war3mapSkin.* and war3campaign.*), written by crates/w3proj/src/objdata.rs. Keys the codec doesn't know are refused in objects, sets and changes (a misspelt one would drop its change); an object with both `sets` and `mods` is refused.",
   "type": "object",
   "required": ["format", "version", "original", "custom"],
   "properties": {
@@ -27,6 +27,7 @@
     "object": {
       "type": "object",
       "required": ["base"],
+      "additionalProperties": false,
       "properties": {
         "base": { "$ref": "#/$defs/id", "description": "the object it is made from (custom) or changes (original)" },
         "id": { "$ref": "#/$defs/id", "description": "a custom object's own id; missing means four zero bytes (an original object)" },
@@ -37,6 +38,7 @@
           "items": {
             "type": "object",
             "required": ["flag", "mods"],
+            "additionalProperties": false,
             "properties": {
               "flag": { "$ref": "#/$defs/u32" },
               "mods": { "type": "array", "items": { "$ref": "#/$defs/mod" } }
@@ -49,6 +51,7 @@
     "mod": {
       "type": "object",
       "required": ["field", "type", "value"],
+      "additionalProperties": false,
       "properties": {
         "field": { "$ref": "#/$defs/id", "description": "the field's id (e.g. unam)" },
         "type": { "enum": ["int", "real", "unreal", "string"] },

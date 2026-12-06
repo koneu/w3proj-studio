@@ -81,6 +81,8 @@ test("texts of a row: tooltip, reset button, raw kind, level note", () => {
 test("parseValue: strings as typed, numbers only when whole for int, never empty or NaN, refusals are null", () => {
   assert.equal(parseValue("string", "", false), "");
   assert.equal(parseValue("string", " a ", false), " a ");
+  assert.equal(parseValue("string", "a\u0000b", false), null);
+  assert.equal(parseValue("string", "a\u{10FF00}b", false), null);
   assert.equal(parseValue("int", "12", false), 12);
   assert.equal(parseValue("int", "1.5", false), null);
   assert.equal(parseValue("int", "", false), null);
@@ -139,6 +141,7 @@ test("the raw table's add row: four-character ids, typed values, levels only whe
   const input = { field: "unam", type: "string" as const, level: "0", value: "Hi", hasLevels: false, allowNegative: false };
   assert.deepEqual(rawAdd(input), { mod: { field: "unam", type: "string", value: "Hi" } });
   assert.deepEqual(rawAdd({ ...input, hasLevels: true, level: "" }), { mod: { field: "unam", type: "string", value: "Hi", level: 0, data: 0 } });
+  assert.match((rawAdd({ ...input, value: "a\u0000b" }) as { warning: string }).warning, /zero byte/);
   assert.deepEqual(rawAdd({ ...input, hasLevels: true, level: "3" }), { mod: { field: "unam", type: "string", value: "Hi", level: 3, data: 0 } });
   assert.match((rawAdd({ ...input, field: "una" }) as { warning: string }).warning, /four characters/);
   assert.equal((rawAdd({ ...input, type: "int", value: "x" }) as { warning: string }).warning, `"x" is not a valid int.`);

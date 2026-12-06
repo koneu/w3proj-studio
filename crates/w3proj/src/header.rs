@@ -37,7 +37,15 @@ impl MapHeader {
         })
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
+    /// The header's bytes. Errs on a name holding `'\0'`, which ends the name in the file and would misplace the flags
+    /// and player count after it (the name is written as UTF-8, so U+10FF00 stays four bytes and is no zero).
+    pub fn to_bytes(&self) -> crate::Result<Vec<u8>> {
+        if self.name.contains('\0') {
+            return Err(crate::Error::Format(format!(
+                "w3proj.toml: [map] name {:?} holds a zero byte (\\u0000), which the map header can't store",
+                self.name
+            )));
+        }
         let mut out = Vec::with_capacity(512);
         out.extend_from_slice(b"HM3W");
         out.extend(self.unknown.to_le_bytes());
@@ -46,6 +54,24 @@ impl MapHeader {
         out.extend(self.flags.to_le_bytes());
         out.extend(self.max_players.to_le_bytes());
         out.resize(out.len().div_ceil(512).max(1) * 512, 0);
-        out
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name ends with byte 0: one inside it is refused, not written into a header whose flags then come from the
+    /// name. U+10FF00 is written as its four UTF-8 bytes (no zero), so it stays a valid name.
+    #[test]
+    fn zero_byte_in_the_name_is_refused() {
+        let h = |name: &str| MapHeader { name: name.into(), flags: 4, max_players: 2, unknown: 0 };
+        let e = h("a\u{0}b").to_bytes().unwrap_err().to_string();
+        assert!(e.contains("w3proj.toml: [map] name") && e.contains("holds a zero byte"), "{e}");
+        for name in ["ab", "a\u{10FF00}b"] {
+            let bytes = h(name).to_bytes().unwrap();
+            assert_eq!(MapHeader::parse(&bytes), Some(h(name)), "{name:?}");
+        }
     }
 }

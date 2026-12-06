@@ -91,7 +91,9 @@ pub enum ValueType {
     String,
 }
 
+/// Unknown keys are refused (here and in `Set` and `Object`): a misspelt `level` would write the change at level 0.
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Mod {
     pub field: Id,
     #[serde(rename = "type")]
@@ -117,12 +119,14 @@ fn ser_value<S: Serializer>(v: &Value, s: S) -> std::result::Result<S::Ok, S::Er
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Set {
     pub flag: u32,
     pub mods: Vec<Mod>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Object {
     pub base: Id,
     #[serde(default, skip_serializing_if = "Id::is_zero")]
@@ -315,7 +319,7 @@ fn hoist_end(obj: &mut Object) {
     }
 }
 
-fn write_mods(out: &mut Vec<u8>, mods: &[Mod], end: Id, opt_ints: bool) -> Result<()> {
+fn write_mods(out: &mut Vec<u8>, mods: &[Mod], obj: Id, end: Id, opt_ints: bool) -> Result<()> {
     out.extend((mods.len() as u32).to_le_bytes());
     for m in mods {
         out.extend(m.field.0);
@@ -351,7 +355,15 @@ fn write_mods(out: &mut Vec<u8>, mods: &[Mod], end: Id, opt_ints: bool) -> Resul
                 out.extend(v.to_bits().to_le_bytes());
             }
             ValueType::String => {
-                out.extend(crate::lossless::encode(m.value.as_str().ok_or_else(bad)?));
+                let s = m.value.as_str().ok_or_else(bad)?;
+                // Strings end with byte 0: one inside would cut the string short and misread everything after it.
+                if crate::lossless::encodes_zero(s) {
+                    return Err(Error::Format(format!(
+                        "object {obj}, field {}: the string holds a zero byte (\\u0000 or U+10FF00), which object data can't store",
+                        m.field
+                    )));
+                }
+                out.extend(crate::lossless::encode(s));
                 out.push(0);
             }
         }
@@ -368,27 +380,32 @@ pub fn encode(file: &ObjectFile, opt_ints: bool) -> Result<Vec<u8>> {
         for o in table {
             out.extend(o.base.0);
             out.extend(o.id.0);
+            // An original object's id is zero: it is known by its base.
+            let obj = if o.id.is_zero() { o.base } else { o.id };
             let empty = Vec::new();
             if file.version >= 3 {
                 match (&o.sets, &o.mods) {
-                    (Some(sets), _) => {
+                    (Some(_), Some(_)) => {
+                        return Err(Error::Format(format!("object {obj} has both \"sets\" and \"mods\": only the sets would be written")));
+                    }
+                    (Some(sets), None) => {
                         out.extend((sets.len() as u32).to_le_bytes());
                         for s in sets {
                             out.extend(s.flag.to_le_bytes());
-                            write_mods(&mut out, &s.mods, o.end, opt_ints)?;
+                            write_mods(&mut out, &s.mods, obj, o.end, opt_ints)?;
                         }
                     }
                     (None, mods) => {
                         out.extend(1u32.to_le_bytes());
                         out.extend(0u32.to_le_bytes());
-                        write_mods(&mut out, mods.as_ref().unwrap_or(&empty), o.end, opt_ints)?;
+                        write_mods(&mut out, mods.as_ref().unwrap_or(&empty), obj, o.end, opt_ints)?;
                     }
                 }
             } else {
                 if o.sets.is_some() {
                     return Err(Error::Format("sets require object data version 3".into()));
                 }
-                write_mods(&mut out, o.mods.as_ref().unwrap_or(&empty), o.end, opt_ints)?;
+                write_mods(&mut out, o.mods.as_ref().unwrap_or(&empty), obj, o.end, opt_ints)?;
             }
         }
     }
@@ -485,6 +502,41 @@ mod tests {
         assert!(from_json(&with_value("int", "18446744073709551615"), false).is_err());
         assert!(from_json(&with_value("int", "1.5"), false).unwrap_err().to_string().contains("not a valid int"));
         assert!(from_json(&with_value("int", "-2147483649"), false).is_err());
+    }
+
+    /// Strings end with byte 0, and `lossless::encode` writes U+10FF00 as one: either inside a string is refused, not
+    /// packed into a file that the game then misreads from that string on.
+    #[test]
+    fn zero_byte_in_a_string_is_refused() {
+        let text = String::from_utf8(to_json(&sample(2, false), false).unwrap()).unwrap();
+        assert!(from_json(text.as_bytes(), false).is_ok());
+        for s in ["a\\u0000b", "a\u{10FF00}b"] {
+            let json = text.replace("Footman Captain", s);
+            assert!(json.contains(s), "{json}");
+            let e = from_json(json.as_bytes(), false).unwrap_err().to_string();
+            assert!(e.contains("object h000, field unam: the string holds a zero byte"), "{s}: {e}");
+        }
+        // Other private-use escapes are bytes that aren't UTF-8, not zero: they still pack.
+        assert!(from_json(text.replace("Footman Captain", "a\u{10FF01}b").as_bytes(), false).is_ok());
+    }
+
+    /// A misspelt key is refused, not dropped; sets and mods together aren't written as the sets alone.
+    #[test]
+    fn unknown_keys_and_sets_with_mods_are_refused() {
+        let text = String::from_utf8(to_json(&sample(3, false), false).unwrap()).unwrap();
+        assert!(from_json(text.as_bytes(), false).is_ok());
+        for (from, to, want) in [
+            ("\"mods\"", "\"mod\"", "unknown field `mod`"),
+            ("\"type\": \"real\"", "\"type\": \"real\", \"levle\": 2", "unknown field `levle`"),
+        ] {
+            let json = text.replacen(from, to, 1);
+            assert_ne!(json, text);
+            let e = from_json(json.as_bytes(), false).unwrap_err().to_string();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        let json = text.replacen("\"mods\"", "\"sets\": [{\"flag\": 1, \"mods\": []}], \"mods\"", 1);
+        let e = from_json(json.as_bytes(), false).unwrap_err().to_string();
+        assert!(e.contains("object h000 has both \"sets\" and \"mods\""), "{e}");
     }
 
     #[test]

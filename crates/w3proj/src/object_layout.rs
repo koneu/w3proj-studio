@@ -215,8 +215,10 @@ pub fn stem_id(stem: &str) -> Option<Id> {
 
 // ---- the model ----
 
-/// One half of an object file: the object's entry in one packed file without its `base` and `id`.
+/// One half of an object file: the object's entry in one packed file without its `base` and `id`. An unknown key is
+/// refused: a misspelt `mods` would pack the object without its changes.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Half {
     #[serde(default)]
     pub end: Id,
@@ -461,7 +463,7 @@ fn root_text(v: &Versions) -> Vec<u8> {
 // ---- reading the files ----
 
 /// Whether a file holds Git's conflict markers (a line that is one, or starts one and a space).
-fn has_conflict_markers(bytes: &[u8]) -> bool {
+pub(crate) fn has_conflict_markers(bytes: &[u8]) -> bool {
     bytes.split(|&b| b == b'\n').any(|l| {
         let l = l.strip_suffix(b"\r").unwrap_or(l);
         l == b"=======" || [&b"<<<<<<<"[..], b">>>>>>>", b"|||||||"].iter().any(|m| l == *m || (l.starts_with(m) && l.get(7) == Some(&b' ')))
@@ -564,8 +566,19 @@ fn parse_object(path: &str, bytes: &[u8], t: usize, kind: Kind, prefix: Prefix, 
                     kind.folder
                 )));
             }
-            halves[h] = Some(serde_json::from_value::<Half>(v).map_err(|e| bad(format!("{at}: \"{}\": {e}", HALVES[h])))?);
+            let half = serde_json::from_value::<Half>(v).map_err(|e| bad(format!("{at}: \"{}\": {e}", HALVES[h])))?;
+            if half.sets.is_some() && half.mods.is_some() {
+                return Err(bad(format!(
+                    "{at}: \"{}\" has both \"sets\" and \"mods\": only the sets would be packed (\"mods\" is the one set of flag 0; put them into \"sets\")",
+                    HALVES[h]
+                )));
+            }
+            halves[h] = Some(half);
         }
+    }
+    // What is left is no key of an object file: a misspelt half would drop its changes.
+    if let Some(k) = m.keys().next() {
+        return Err(bad(format!("{at} has {k:?}, which isn't a key of an object file (id, base, {}, {})", HALVES[0], HALVES[1])));
     }
     Ok((want, Obj { base, id, halves }))
 }
