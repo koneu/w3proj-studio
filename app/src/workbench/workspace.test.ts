@@ -711,7 +711,70 @@ test("on Windows a file's key ignores case, as its file system does", async () =
   assert.deepEqual(ws.files().map((f) => [f.path, f.size]), [["war3map.j", 5]], "the one file, by another spelling");
 });
 
-// ---- noteOwnMany (M-P3-2)
+// ---- externalChanges for the files the watcher named (H8): one stat each, no walk of the project.
+
+const at = (p: string) => `${A}\\${p.replace(/\//g, "\\")}`;
+
+test("externalChanges with paths: a changed, an added and a removed file are told by their stat, and the project isn't walked", async () => {
+  reset();
+  const { ws } = make();
+  backend.get(A)!.push({ path: "map/old.txt", size: 2, modified: 2 }, { path: "map/same.txt", size: 2, modified: 2 });
+  await ws.open(A);
+  const reads = calls.projectFiles;
+  let fired = 0;
+  ws.onDidChange.on(() => fired++);
+  const list = backend.get(A)!;
+  list.find((f) => f.path === "war3map.j")!.size = 9; // changed
+  list.splice(list.findIndex((f) => f.path === "map/old.txt"), 1); // removed
+  list.push({ path: "map/new.txt", size: 4, modified: 4 }); // added
+  const got = await ws.externalChanges([at("war3map.j"), at("map/old.txt"), at("map/new.txt"), at("map/same.txt"), at(".git/index"), at("build/x.w3x")]);
+  assert.deepEqual([...got].sort(), ["map/new.txt", "map/old.txt", "war3map.j"]);
+  assert.equal(calls.projectFiles, reads, "no walk");
+  assert.deepEqual(ws.files().map((f) => f.path), ["map/new.txt", "map/same.txt", "war3map.j"], "the list follows, sorted");
+  assert.equal(ws.files().find((f) => f.path === "war3map.j")!.size, 9);
+  assert.equal(fired, 1);
+  assert.equal((await ws.externalChanges([at("map/new.txt")])).size, 0, "the next report of the same state is nothing new");
+});
+
+test("externalChanges with paths: the app's own write is not a change, another program's write to it afterwards is", async () => {
+  reset();
+  const { ws } = make();
+  await ws.open(A);
+  await ws.writeText("map/own.txt", "abc");
+  const reads = calls.projectFiles;
+  assert.equal((await ws.externalChanges([at("map/own.txt")])).size, 0, "the stamp matches what our write left");
+  await ws.writeText("map/own2.txt", "abc");
+  land(at("map/own2.txt"), 77); // somebody else writes it
+  assert.deepEqual([...(await ws.externalChanges([at("map/own2.txt")]))], ["map/own2.txt"]);
+  assert.equal(calls.projectFiles, reads);
+});
+
+test("externalChanges with paths: a folder named alone that is gone takes the files listed below it", async () => {
+  reset();
+  const { ws } = make();
+  backend.get(A)!.push({ path: "maps/a.txt", size: 1, modified: 1 }, { path: "maps/deep/b.txt", size: 1, modified: 1 }, { path: "mapsx/c.txt", size: 1, modified: 1 });
+  await ws.open(A);
+  backend.set(A, backend.get(A)!.filter((f) => !f.path.startsWith("maps/")));
+  const got = await ws.externalChanges([at("maps")]);
+  assert.deepEqual([...got].sort(), ["maps/a.txt", "maps/deep/b.txt"]);
+  assert.deepEqual(ws.files().map((f) => f.path), ["mapsx/c.txt", "war3map.j"]);
+});
+
+test("externalChanges with paths while the first list is not read yet: it waits, and the files the open reads are no change", async () => {
+  reset();
+  const { ws } = make();
+  backend.get(A)!.push({ path: "map/war3map.w3i", size: 9, modified: 9 });
+  const release = holdReads();
+  const opening = ws.open(A);
+  await settle();
+  const check = ws.externalChanges([at("map/war3map.w3i")]);
+  await settle();
+  release();
+  assert.deepEqual([...(await check)], []);
+  await opening;
+  backend.get(A)!.push({ path: "by-git.txt", size: 5, modified: 3 });
+  assert.deepEqual([...(await ws.externalChanges([at("by-git.txt")]))], ["by-git.txt"]);
+});
 
 test("a trigger save lists its new files at once, sorted, with one change event", async () => {
   reset();

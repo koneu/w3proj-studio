@@ -255,14 +255,21 @@ export class WorkspaceService {
   }
 
   /** Re-reads the file list and returns the files changed, added or removed by something else
-   *  (git, another program) since the last refresh, by key (see `key`); fires onDidChange if any. */
-  async externalChanges(): Promise<Set<string>> {
+   *  (git, another program) since the last refresh, by key (see `key`); fires onDidChange if any. `paths`: the files the
+   *  live watcher named (full paths): only those are looked at, one stat each, and the list isn't read again; without
+   *  them (the window got the focus, the watcher lost events, a folder came or went) the whole project is. */
+  async externalChanges(paths?: readonly string[] | null): Promise<Set<string>> {
     if (!this.info) return new Set();
     const root = this.info.root;
     // Right after an open the list is still read: compared with it, every file would be "changed" (editors reloaded,
     // unsaved ones flagged). The check waits for it; a list that couldn't be read is no "before", so nothing is reported.
     if (this.listedRoot !== root) {
       await this.filesReady().catch(() => {});
+      if (this.info?.root !== root) return new Set();
+    }
+    if (paths && this.listedRoot === root) {
+      const among = await this.changesAmong(root, paths);
+      if (among) return among;
       if (this.info?.root !== root) return new Set();
     }
     const baseline = this.listedRoot === root;
@@ -305,6 +312,66 @@ export class WorkspaceService {
     this.listedRoot = root;
     for (const [k, v] of ownBefore) if (this.ownWrites.get(k) === v) this.ownWrites.delete(k);
     if (changed.size || !baseline || unreadableChanged) {
+      const again = await invoke<ProjectInfo>("project_open", { path: root });
+      if (this.info?.root === root) this.info = this.numbered(again);
+      this.onDidChange.fire();
+    }
+    return changed;
+  }
+
+  /** `externalChanges` for the files the watcher named. Null: this needs the whole list (a name that is a folder). */
+  private async changesAmong(root: string, named: readonly string[]): Promise<Set<string> | null> {
+    const rels = new Map<string, string>();
+    for (const n of named) {
+      const at = this.keyOf(n, root);
+      if (at) rels.set(at.key, at.rel);
+    }
+    const before = new Map(this.fileList.map((f) => [this.key(f.path, root), f]));
+    // The virtual files (a split terrain's flat file, derived files) are made of others: a change below them is theirs.
+    for (const [k, f] of before) if (f.virtual) rels.set(k, f.path);
+    if (!rels.size) return new Set();
+    const ownBefore = new Map(this.ownWrites), listedBefore = this.listed;
+    const keys = [...rels.keys()];
+    const stats = await Promise.all(keys.map((k) => invoke<Stamp | null>("fs_stat", { path: this.resolve(rels.get(k)!) })));
+    if (this.info?.root !== root) return new Set();
+    const got = new Map(keys.map((k, i) => [k, stats[i]]));
+    // A folder that went (the watcher names it alone): the listed files below it went with it.
+    const gone = keys.filter((k) => !got.get(k) && !before.has(k));
+    if (gone.length) {
+      const goneSet = new Set(gone);
+      for (const [k, f] of before) {
+        for (let at = k.lastIndexOf("/"); at > 0; at = k.lastIndexOf("/", at - 1)) {
+          if (goneSet.has(k.slice(0, at))) { got.set(k, null); rels.set(k, f.path); break; }
+        }
+      }
+    }
+    const after = new Map(before);
+    for (const [k, st] of got) {
+      const b = before.get(k);
+      if (st) after.set(k, { ...(b ?? { path: rels.get(k)! }), size: st.size, modified: st.modified });
+      else if (!b?.virtual) after.delete(k);
+    }
+    const isOwn = (k: string, f?: FileInfo) => {
+      if (this.writing.get(k) || (this.writingTriggers && isTriggerLayoutPath(k))) return true;
+      if (!this.ownWrites.has(k)) return false;
+      if (!ownBefore.has(k)) return true;
+      const stamp = ownBefore.get(k)!.stamp;
+      return !stamp || (!!f && f.size === stamp.size && f.modified === stamp.modified);
+    };
+    const changed = new Set<string>();
+    let membership = false;
+    for (const k of got.keys()) {
+      const b = before.get(k), f = after.get(k);
+      if (!!b !== !!f) membership = true;
+      if (f ? (!b || b.size !== f.size || b.modified !== f.modified) && !isOwn(k, f) : b && !b.virtual && !isOwn(k)) changed.add(k);
+    }
+    for (const k of changed) if (DERIVED_RECORD.test(k)) changed.delete(k);
+    const list = membership
+      ? [...after.values()].sort((x, y) => x.path.toLowerCase().localeCompare(y.path.toLowerCase()))
+      : this.fileList.map((f) => after.get(this.key(f.path, root)) ?? f);
+    this.setList(this.keepNoticed(list, listedBefore, ownBefore));
+    for (const k of got.keys()) if (ownBefore.has(k) && this.ownWrites.get(k) === ownBefore.get(k)) this.ownWrites.delete(k);
+    if (changed.size || membership) {
       const again = await invoke<ProjectInfo>("project_open", { path: root });
       if (this.info?.root === root) this.info = this.numbered(again);
       this.onDidChange.fire();
