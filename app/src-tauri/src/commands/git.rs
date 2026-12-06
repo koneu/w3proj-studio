@@ -39,7 +39,12 @@ pub(crate) struct GitStatus {
 /// isn't in one.
 pub(crate) async fn git_status(root: String) -> CmdResult<Option<GitStatus>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Ok(prefix) = git(&root, &["rev-parse", "--show-prefix"]) else { return Ok(None) };
+        // A repository whose own config names a program (backend::tools::check_repo_config) says so: not "no repository".
+        let prefix = match git(&root, &["rev-parse", "--show-prefix"]) {
+            Ok(p) => p,
+            Err(e) if e.starts_with(backend::tools::REFUSED_CONFIG) => return Err(e),
+            Err(_) => return Ok(None),
+        };
         let prefix = String::from_utf8_lossy(&prefix).trim().to_string();
         let outer_repo = if prefix.is_empty() {
             String::new()

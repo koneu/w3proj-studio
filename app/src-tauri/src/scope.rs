@@ -89,6 +89,12 @@ fn outside(path: &str) -> String {
     format!("{path} is outside the open project and the files picked in Studio: it isn't read or written")
 }
 
+/// Whether a part of `path` is named `.git` (any case, and with the dots and spaces at the end that Windows drops):
+/// a repository's own folder, or the file that names one elsewhere.
+fn in_git_folder(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")))
+}
+
 /// A resolved path as a command takes it: on Windows without the `\\?\` that resolving puts in front.
 pub(crate) fn spelled(real: &Path) -> String {
     backend::strip_verbatim(&real.to_string_lossy())
@@ -195,10 +201,15 @@ impl Scope {
         }
     }
 
-    /// Ok when the page may write, delete or replace `path` through the file commands: in the scope and not protected.
+    /// Ok when the page may write, delete or replace `path` through the file commands: in the scope, not protected, and
+    /// not in a git repository's own folder (`.git`, or the file of that name: git runs what its config names, and the
+    /// hooks there). Studio's own git commands go through git, and the merge hook is written by the backend itself.
     /// Its answer is the path as `check`'s.
     pub fn check_write(&self, path: &str) -> CmdResult<String> {
         let real = self.admitted(Path::new(path)).ok_or_else(|| outside(path))?;
+        if in_git_folder(&real) {
+            return Err(format!("{path} is in a git repository's own folder (.git): only git writes there"));
+        }
         if self.0.lock().unwrap_or_else(|e| e.into_inner()).protected.contains(&real) {
             return Err(format!("{path} is written only through Studio's settings and Workspace Trust, not as a file"));
         }
@@ -325,6 +336,31 @@ mod tests {
         assert!(err.contains("only through Studio's settings"), "{err}");
         assert!(scope.check_write(&s(dir.join("project/map/b.txt"))).is_ok(), "the other files");
         assert!(scope.check_write(&s(dir.join("other/secret.txt"))).is_err(), "outside");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// C1: the page can't write a repository's config or hooks (git would run what they name), nor the `.git` file
+    /// that points git at another folder; it still reads them, and writes `.gitignore` and the like.
+    #[test]
+    fn a_repositorys_git_folder_is_read_but_never_written() {
+        let dir = folder("git");
+        std::fs::create_dir_all(dir.join("project/.git/hooks")).unwrap();
+        std::fs::write(dir.join("project/.git/config"), b"[core]\n").unwrap();
+        let scope = Scope::default();
+        scope.allow_folder(&dir.join("project"));
+        assert!(scope.check(&s(dir.join("project/.git/config"))).is_ok(), "read");
+        for bad in [".git/config", ".git/hooks/post-merge", ".git/new/x", ".git", ".GIT/config", ".git./config", ".git /config", "map/.git"] {
+            let err = scope.check_write(&s(dir.join("project").join(bad))).unwrap_err();
+            assert!(err.contains("git repository's own folder"), "{bad}: {err}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("project/.git"), dir.join("project/g")).unwrap();
+            assert!(scope.check_write(&s(dir.join("project/g/config"))).is_err(), "through a link");
+        }
+        for ok in [".gitignore", ".gitattributes", "map/a.txt", ".github/x", "git/config"] {
+            assert!(scope.check_write(&s(dir.join("project").join(ok))).is_ok(), "{ok}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
