@@ -47,7 +47,7 @@ export const SMOKE_FULL_RULES = [
   { re: /^app\/(package(-lock)?\.json|index\.html|vite\.config\.[a-z]+|tsconfig[^/]*\.json|public\/)/, why: "app build files" },
   { re: /^app\/src\/(main\.ts|styles\.css)$/, why: "the app's entry or styles" },
   // Every module app-smoke.mjs loads, itself or through another (gate-diff.test.mjs checks the list against its imports).
-  { re: /^app\/scripts\/(webdriver|cdp|smoke-hook|smoke-parts|appctl|verify-build|jslit|smoke-crash|corpus-guard)\.m?js$/, why: "the smoke test's own machinery" },
+  { re: /^app\/scripts\/(webdriver|cdp|page-link|smoke-hook|smoke-parts|appctl|verify-build|jslit|smoke-crash|corpus-guard)\.m?js$/, why: "the smoke test's own machinery" },
   { re: /^tests\/(binfresh|gate-lib|wineservers)\.mjs$/, why: "the smoke test's own machinery" },
   { re: /^tests\/(fixtures\/|gamepath\.mjs$)/, why: "the fixtures or the game's path" },
 ];
