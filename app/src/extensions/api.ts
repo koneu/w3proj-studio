@@ -175,7 +175,7 @@ export interface EditorDocument {
   setDirty(dirty: boolean): void;
   /** Hot exit, for an editor with `restoresOnOpen`: what its `backup()` gave, for this opening to start from instead
    *  of the files, as unsaved changes. */
-  readonly restore?: string;
+  readonly restore?: string | object;
   /** What the editor's `viewState()` gave when this tab was last open (the project's last session, or before it
    *  was opened again in place), if anything: the editor checks it, since the file may have changed meanwhile. */
   readonly viewState?: unknown;
@@ -189,8 +189,9 @@ export interface EditorInstance {
   save?(): Promise<void>;
   /** Hot exit: the unsaved changes as text, kept in the project (build/unsaved/) while the editor is unsaved and
    *  offered back after Studio didn't close properly. Called after `doc.setDirty(true)`, a moment later at most; it
-   *  must not commit or change anything. Null: nothing can be kept right now. */
-  backup?(): string | null;
+   *  must not commit or change anything. Null: nothing can be kept right now. An object (JSON-able, no cycles) is kept as
+   *  it is inside the snapshot's JSON instead of as text of JSON: use it for a big state. */
+  backup?(): string | object | null;
   /** Puts what `backup` gave back, as unsaved changes of the editor as it opened now. Throws, nothing changed, when
    *  it can't. */
   restoreBackup?(data: string): void | Promise<void>;

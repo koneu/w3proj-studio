@@ -3,7 +3,7 @@ import { disposable, errorView, Emitter, globMatch, h } from "./dom";
 import { closeInOrder, tabsToClose, type CloseMode } from "./tabclose";
 import { graphicsModeReopens, keptView } from "./tabmemory";
 import type { Stamp } from "./workspace";
-import { backupName, backupText, readBackups, type Backup, type BackupStore } from "../lib/hotexit";
+import { backupBytes, backupName, backupWait, readBackups, type Backup, type BackupStore } from "../lib/hotexit";
 import { baseName, joinPath } from "../lib/paths";
 import { PendingWork } from "../lib/settle";
 
@@ -48,7 +48,9 @@ interface Tab {
   /** The snapshot file of its unsaved changes, when there is one. */
   backupFile?: string;
   /** The unsaved changes its next editor starts from (EditorDocument.restore). */
-  restoring?: string;
+  restoring?: string | object;
+  /** Hot exit: no new snapshot of this tab before this time (milliseconds, Date.now()) after a big or slow one. */
+  backupNotBefore?: number;
   /** The view state its next editor gets (remembered from the last session, or kept over a reopen in place). */
   view?: unknown;
   /** Tail of the tab's save queue: saves of one tab run one after another. */
@@ -859,6 +861,7 @@ export class EditorService {
     const file = t.backupFile;
     // An edit after this is kept anew.
     t.backedUp = 0;
+    t.backupNotBefore = undefined;
     if (!file) return;
     t.backupFile = undefined;
     const store = this.backups;
@@ -866,24 +869,31 @@ export class EditorService {
   }
 
   /** Keeps a snapshot of every editor with unsaved changes that has edits since its last one (`EditorInstance.backup`).
-   *  Called every few seconds. */
-  backupUnsaved(): Promise<void> {
+   *  Called every few seconds (`throttled`: a tab whose last snapshot was big or slow waits, `backupWait`); asked for
+   *  without it, every tab with edits is kept now. */
+  backupUnsaved(throttled = false): Promise<void> {
     const store = this.backups, folder = store?.folder();
     if (!store || !folder) return Promise.resolve();
     for (const t of this.tabs) {
       if (!t.dirty || t.loading || t.edits === t.backedUp || !t.instance?.backup || t.path.startsWith("w3:")) continue;
       const file = joinPath(folder, backupName(t.providerId, t.path));
       if (this.held.has(file)) continue;
-      let data: string | null;
-      try { data = t.instance.backup(); } catch (e) { console.error(`keeping the unsaved changes of ${t.path}:`, e); continue; }
-      if (data === null) continue;
+      // After a big or slow snapshot the next waits (backupWait): a map being painted isn't stopped every 3 seconds.
+      if (throttled && t.backupNotBefore !== undefined && Date.now() < t.backupNotBefore) continue;
+      const began = performance.now();
+      let data: string | object | null, bytes: Uint8Array;
+      try {
+        data = t.instance.backup();
+        if (data === null) continue;
+        bytes = backupBytes({ path: t.path, editor: t.providerId, saved: t.stamp?.hash ?? null, time: Date.now(), data });
+      } catch (e) { console.error(`keeping the unsaved changes of ${t.path}:`, e); continue; }
       const edits = t.edits;
-      const text = backupText({ path: t.path, editor: t.providerId, saved: t.stamp?.hash ?? null, time: Date.now(), data });
+      t.backupNotBefore = Date.now() + backupWait(bytes.length, performance.now() - began);
       t.backedUp = edits;
       t.backupFile = file;
       // A save or close queued after this removes it again.
       void this.queued(async () => {
-        try { await store.write(file, text); } catch (e) { t.backedUp = 0; throw e; }
+        try { await store.write(file, bytes); } catch (e) { t.backedUp = 0; throw e; }
       });
     }
     return this.backupQueue.then(() => {});
@@ -921,7 +931,7 @@ export class EditorService {
         if (!tab.instance.restoreBackup && !tab.instance.restoresOnOpen) throw new Error("its editor can't take unsaved changes back");
         if (this.unsaved(tab)) throw new Error("it has unsaved changes already: save or close it, then open the project again");
         const stamp = await this.stampOf(tab.path);
-        if (tab.instance.restoreBackup) await tab.instance.restoreBackup(backup.data);
+        if (tab.instance.restoreBackup) await tab.instance.restoreBackup(typeof backup.data === "string" ? backup.data : JSON.stringify(backup.data));
         else {
           tab.restoring = backup.data;
           try { await this.reopenFrom(tab); } finally { tab.restoring = undefined; }

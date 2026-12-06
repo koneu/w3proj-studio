@@ -159,16 +159,16 @@ export class Workbench {
       folder: () => { const root = this.workspace.project()?.root; return root ? joinPath(root, ...BACKUP_FOLDER) : null; },
       list: (folder) => invoke<string[]>("fs_list_tree", { path: folder }).catch(() => []),
       read: (file) => invoke<string>("fs_read_text", { path: file }),
-      write: async (file, text) => {
+      write: async (file, bytes) => {
         const root = file.replace(/[\\/]build[\\/]unsaved[\\/][^\\/]+$/, "");
         await invoke("fs_mkdir", { root, path: file.replace(/[\\/][^\\/]+$/, "") });
-        await invoke("fs_write_text", { path: file, text });
+        await writeBytes(file, bytes);
       },
       remove: async (file) => {
         if (await invoke<boolean>("fs_exists", { path: file })) await invoke("fs_delete", { root: file.replace(/[\\/]build[\\/]unsaved[\\/][^\\/]+$/, ""), path: file });
       },
     };
-    setInterval(() => void this.editors.backupUnsaved(), 3000);
+    setInterval(() => void this.editors.backupUnsaved(true), 3000);
     this.statusBar = new StatusBar((c) => this.run(c));
     this.progress = new Progress(this.statusBar.progress);
 

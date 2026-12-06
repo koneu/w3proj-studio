@@ -6,7 +6,10 @@
 import { joinPath } from "./paths";
 
 export const BACKUP_FOLDER = ["build", "unsaved"] as const;
-const FORMAT = "w3proj.unsaved/1";
+/** Format 2 holds an editor's `backup()` as it gave it: text, or an object that is part of the file's JSON, not a string
+ *  of JSON inside it (the terrain's, several MB: made and written once). Format 1 (data always text) is still read. */
+const FORMAT = "w3proj.unsaved/2";
+const OLD_FORMAT = "w3proj.unsaved/1";
 
 /** One editor's snapshot as its file holds it. */
 export interface Backup {
@@ -18,7 +21,7 @@ export interface Backup {
   /** When the snapshot was taken (milliseconds since 1970). */
   time: number;
   /** What the editor's `backup()` gave. */
-  data: string;
+  data: string | object;
 }
 
 /** The files of a project's snapshots; paths are absolute. */
@@ -28,9 +31,15 @@ export interface BackupStore {
   /** The names of the files in `folder` (none when it isn't there). */
   list(folder: string): Promise<string[]>;
   read(file: string): Promise<string>;
-  /** Writes `file`, its folder made first; whole or not at all. */
-  write(file: string, text: string): Promise<void>;
+  /** Writes `file` (the snapshot's UTF-8 bytes), its folder made first; whole or not at all. */
+  write(file: string, bytes: Uint8Array): Promise<void>;
   remove(file: string): Promise<void>;
+}
+
+/** How long (milliseconds) a tab's next snapshot waits after one of `bytes` that took `ms` to make: none for a small, quick
+ *  one; a big or slow one (a painted map's terrain) is kept at most every 20 seconds, as it takes the page's thread. */
+export function backupWait(bytes: number, ms: number): number {
+  return bytes > 1_000_000 || ms > 50 ? 20_000 : 0;
 }
 
 /** The snapshot file's name for a tab: FNV-1a of its editor and file (64 bits). */
@@ -41,12 +50,16 @@ export function backupName(editor: string, path: string): string {
 }
 
 export const backupText = (b: Backup) => JSON.stringify({ format: FORMAT, ...b });
+/** The same as bytes, for the raw-body write (no second copy as a string through the IPC's JSON). */
+export const backupBytes = (b: Backup) => new TextEncoder().encode(backupText(b));
 
 /** A snapshot file's text read; null when it isn't one (cut short, another format). */
 export function parseBackup(text: string): Backup | null {
   try {
     const b = JSON.parse(text) as Backup & { format?: unknown };
-    if (b.format !== FORMAT || typeof b.path !== "string" || typeof b.editor !== "string" || typeof b.data !== "string") return null;
+    const data: unknown = b.data;
+    const fits = b.format === FORMAT ? typeof data === "string" || (typeof data === "object" && data !== null) : b.format === OLD_FORMAT && typeof data === "string";
+    if (!fits || typeof b.path !== "string" || typeof b.editor !== "string") return null;
     return { path: b.path, editor: b.editor, saved: typeof b.saved === "string" ? b.saved : null, time: Number(b.time) || 0, data: b.data };
   } catch {
     return null;
@@ -80,8 +93,8 @@ export const fromBase64 = (text: string): Uint8Array => Uint8Array.from(atob(tex
  *  all). */
 export interface TerrainBackup { w3e: string; doodads: string | null; units: string | null; groups: Record<string, string>; open: string | null }
 
-export function parseTerrainBackup(text: string): TerrainBackup {
-  const b = JSON.parse(text) as Partial<TerrainBackup>;
+export function parseTerrainBackup(kept: string | object): TerrainBackup {
+  const b = (typeof kept === "string" ? JSON.parse(kept) : kept) as Partial<TerrainBackup>;
   if (typeof b.w3e !== "string" || !b.groups) throw new Error("the kept changes aren't this editor's");
   return { w3e: b.w3e, doodads: b.doodads ?? null, units: b.units ?? null, groups: b.groups, open: b.open ?? null };
 }
