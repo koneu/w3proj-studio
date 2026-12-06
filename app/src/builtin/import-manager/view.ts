@@ -58,3 +58,8 @@ export function sortRows(facts: readonly RowFacts[], sort: Sort | null): RowFact
 export function totals(facts: readonly RowFacts[]): { entries: number; size: number } {
   return { entries: facts.reduce((n, f) => n + rowEntries(f.row).length, 0), size: facts.reduce((n, f) => n + f.size, 0) };
 }
+
+/** The first `max` of a list that can be very long, and how many it leaves out. */
+export function capList<T>(items: readonly T[], max: number): { shown: T[]; more: number } {
+  return items.length <= max ? { shown: [...items], more: 0 } : { shown: items.slice(0, max), more: items.length - max };
+}

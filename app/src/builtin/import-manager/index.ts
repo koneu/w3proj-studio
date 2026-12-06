@@ -4,7 +4,8 @@
 // archive path. Changes apply at once: the files on disk move, and the list is
 // written right after (so the two never disagree).
 
-import { RowCache } from "../../lib/rowcache";
+import { RowCache, placeRows } from "../../lib/rowcache";
+import { DueTimer } from "../../lib/settle";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { IMPORTS_SERVICE, type ImportsService } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
@@ -15,7 +16,7 @@ import { clickSelection } from "../../lib/selection";
 import { BusyQueue } from "../../lib/busyqueue";
 import { projectOpening, projectWithFiles, requireMap } from "../../lib/formats/mapdoc";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
-import { FILTERS, nextSort, passes, sortRows, totals, typeOptions, type FilterValues, type RowFacts, type Sort, type SortKey } from "./view";
+import { FILTERS, capList, nextSort, passes, sortRows, totals, typeOptions, type FilterValues, type RowFacts, type Sort, type SortKey } from "./view";
 import { archivePath, CAMPAIGN_IMPORT_FOLDER, classicPathOf, CUSTOM_PATH_FLAGS, entryCandidates, hasModeVersions, IMPORT_FOLDER, importPath, importRows, importTreePath, isMapFile, isJunkFile, kindOf, modeMove, newEntryFlags, pathForUse, projectPath, rowEntries, rowMoves, samePath, sidePathOf, SIDES, takenWithVersions, unlistedFiles, type ImportEntry, type ImportRow, type Side, type UseIn } from "../../lib/imports";
 import { bringsTextures, followingTextures, modelTextures, shownEntry, SIDE_NAME, SIDE_PREFER, textureHeld, texturesToMove, versionsToAdd, versionToAdd } from "./versions";
 import type { FileInfo } from "../../extensions/api";
@@ -45,6 +46,8 @@ const MAX_OPEN = 256 * 1024 * 1024;
 const PREVIEW_SIDE = 320;
 /** A folder with more files than this is confirmed first (it's easily the wrong folder). */
 const CONFIRM_FOLDER = 100;
+/** The unlisted files shown under the table; the rest stay behind the path filter. */
+const UNLISTED_SHOWN = 200;
 
 interface ImportsDoc { format?: string; version: number; files: ImportEntry[] }
 /** A file to import: absolute source, and for folder imports its path inside the folder. */
@@ -258,7 +261,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const stopMode = w3.settings.onDidChange((key) => { if (key === "game.graphicsMode") view.modeChanged(); });
         if (!doc.readOnly) openView = view;
         // Replace File is the one change here with a way back (the others act on the files at once, as there).
-        return { viewState: () => ({ scroll: view.scrollTop() }), save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { const at = openLists.indexOf(listed); if (at >= 0) { openLists.splice(at, 1); importEdits.fire(); } view.disposed = true; view.stopScroll(); view.dropModelPreview(); view.sound.stop(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
+        return { viewState: () => ({ scroll: view.scrollTop() }), save: () => write.save(), undo: () => view.step(-1), redo: () => view.step(1), dispose: () => { const at = openLists.indexOf(listed); if (at >= 0) { openLists.splice(at, 1); importEdits.fire(); } view.disposed = true; view.searchTimer.cancel(); view.stopScroll(); view.dropModelPreview(); view.sound.stop(); stop.dispose(); stopMode.dispose(); if (openView === view) openView = null; } };
       },
     }),
   );
@@ -1090,6 +1093,8 @@ class ImportView {
   /** Redraws from the files and list as they are now. */
   render() {
     this.base = null;
+    this.frame = null;
+    this.searchTimer.cancel();
     this.draw();
   }
   /** What the list is drawn from, worked out once per render(): typing in the filter, sorting and the filter lists
@@ -1119,16 +1124,36 @@ class ImportView {
     const shownKeys = new Set(listed.map((r) => r.key));
     for (const k of this.selected) if (!shownKeys.has(k)) this.selected.delete(k);
 
+    this.rowCache.prune(new Set(allRows.map((r) => r.key)));
+    const frame = this.frameFor(allRows);
+    frame.count.textContent = matching.length === allRows.length ? `${this.list.files.length} imported · ${formatBytes(total)}`
+      : `${totals(listedFacts).entries} of ${this.list.files.length} imported · ${formatBytes(totals(listedFacts).size)} of ${formatBytes(total)}`;
+    // Only the table's rows and what follows them change on a key: the toolbar and its search box stay as they are.
+    const rows = listed.map((r) => this.rowEl(r, files));
+    frame.thead.replaceChildren(h("tr", {}, this.sortHeader("path", "Path in the map"), this.sortHeader("type", "Type"), this.sortHeader("size", "Size"), h("th", { title: "Import flags (war3map.imp)" }, "Flags")));
+    placeRows(frame.tbody, rows);
+    const capped = capList(unlisted, UNLISTED_SHOWN);
+    frame.body.replaceChildren(
+      ...(listed.length ? [frame.table] : [h("p.muted", {}, q || Object.values(this.filters).some(Boolean) ? "No imported file matches." : "No imported files yet.")]),
+      ...(unlisted.length ? [h("h3", {}, `Files in the map that aren't listed (${unlisted.length})`),
+        h("p.muted", {}, "They are packed into the map, but the World Editor's Import Manager doesn't show them."),
+        h("div.imp-unlisted", {}, ...capped.shown.map((p) => h("div.imp-unlisted-row", {}, h("span.imp-path", {}, p),
+          ...(this.editable ? [h("button", { onclick: () => this.register(p) }, "Add to list")] : []))),
+        ...(capped.more ? [h("p.muted", {}, `… and ${capped.more} more: filter by path to see them.`)] : []))] : []));
+    frame.detail.replaceChildren(this.detailPane(files));
+    // The list's place as its tab last had it (viewState), put back once the rows are there.
+    if (this.pendingScroll !== undefined) { this.stopScroll(); this.stopScroll = restoreScroll(frame.main, this.pendingScroll); this.pendingScroll = undefined; }
+  }
+
+  /** The parts of the view that stay while the list is redrawn (a key in the search box, a sort, a filter): built when
+   *  the view is rendered from the files again, or when it was taken out of the page. */
+  private frame: { main: HTMLElement; count: HTMLElement; thead: HTMLElement; tbody: HTMLElement; table: HTMLElement; body: HTMLElement; detail: HTMLElement } | null = null;
+  /** The search box acts this long after the last key. */
+  searchTimer = new DueTimer(() => { if (!this.disposed) this.draw(); }, 150);
+  private frameFor(allRows: ImportRow[]) {
+    if (this.frame && this.el.contains(this.frame.main)) return this.frame;
     const search = h("input.imp-search", { type: "search", placeholder: "Filter by path", value: this.query,
-      oninput: () => {
-        const caret = search.selectionStart ?? search.value.length;
-        this.query = search.value;
-        this.draw();
-        // The redrawn box keeps the focus and the cursor where it was.
-        const box = this.el.querySelector(".imp-search") as HTMLInputElement | null;
-        box?.focus();
-        box?.setSelectionRange(caret, caret);
-      } });
+      oninput: () => { this.query = search.value; this.searchTimer.schedule(); } });
     // Which graphics modes the next imports of models and textures are for.
     const USE_IN: [UseIn, string, string][] = [
       ["both", "Both graphics modes", "Models and textures go to their plain path: Classic and Reforged both read it"],
@@ -1138,32 +1163,19 @@ class ImportView {
     const useIn = h("select.imp-use-in", { title: USE_IN.find((u) => u[0] === this.useIn)?.[2] ?? "",
       onchange: () => { this.useIn = useIn.value as UseIn; this.render(); } },
     ...USE_IN.map(([value, label, title]) => h("option", { value, title, selected: value === this.useIn }, label))) as HTMLSelectElement;
+    const count = h("span.muted.imp-count", { title: "Entries and size shown, out of all imported" });
     const toolbar = h("div.imp-toolbar", {},
       ...(this.editable ? [h("button.primary", { onclick: () => this.importFiles() }, "Import files…"), h("button", { onclick: () => this.importFolder() }, "Import folder…"),
         h("button.imp-cleanup", { title: "Removes entries without a name or without a file, and lists the map's files that aren't listed: previewed first, Ctrl+Z takes it back", onclick: () => void this.cleanUp() }, "Clean up list…"),
         h("label.imp-use-label", {}, "Use in", useIn)] : []),
-      search, ...this.filterBoxes(allRows),
-      h("span.muted.imp-count", { title: "Entries and size shown, out of all imported" },
-        matching.length === allRows.length ? `${this.list.files.length} imported · ${formatBytes(total)}`
-          : `${totals(listedFacts).entries} of ${this.list.files.length} imported · ${formatBytes(totals(listedFacts).size)} of ${formatBytes(total)}`));
-
-    const rows = listed.map((r) => this.rowEl(r, files));
-    const table = h("table.imp-table", {}, h("thead", {}, h("tr", {}, this.sortHeader("path", "Path in the map"), this.sortHeader("type", "Type"), this.sortHeader("size", "Size"), h("th", { title: "Import flags (war3map.imp)" }, "Flags"))),
-      h("tbody", {}, ...rows));
-
-    const detail = this.detailPane(files);
-
-    const main = h("div.imp-main", {}, toolbar,
-      listed.length ? table : h("p.muted", {}, q || Object.values(this.filters).some(Boolean) ? "No imported file matches." : "No imported files yet."),
-      ...(unlisted.length ? [h("h3", {}, `Files in the map that aren't listed (${unlisted.length})`),
-        h("p.muted", {}, "They are packed into the map, but the World Editor's Import Manager doesn't show them."),
-        h("div.imp-unlisted", {}, ...unlisted.map((p) => h("div.imp-unlisted-row", {}, h("span.imp-path", {}, p),
-          ...(this.editable ? [h("button", { onclick: () => this.register(p) }, "Add to list")] : []))))] : []));
-    // Rows of entries the filter hides stay built: only those that left the list are forgotten.
-    this.rowCache.prune(new Set(allRows.map((r) => r.key)));
-    this.el.replaceChildren(main, h("div.imp-detail", {}, detail));
-    // The list's place as its tab last had it (viewState), put back once the rows are there.
-    if (this.pendingScroll !== undefined) { this.stopScroll(); this.stopScroll = restoreScroll(main, this.pendingScroll); this.pendingScroll = undefined; }
+      search, ...this.filterBoxes(allRows), count);
+    const thead = h("thead", {}), tbody = h("tbody", {});
+    const table = h("table.imp-table", {}, thead, tbody);
+    const body = h("div.imp-body", {});
+    const main = h("div.imp-main", {}, toolbar, body);
+    const detail = h("div.imp-detail", {});
+    this.el.replaceChildren(main, detail);
+    return (this.frame = { main, count, thead, tbody, table, body, detail });
   }
 
   /** The detail pane's content for the selection. */
