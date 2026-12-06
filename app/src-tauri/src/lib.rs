@@ -11,6 +11,7 @@ mod extensions;
 mod gamefind;
 mod mcp;
 mod mcpclients;
+mod pagecrash;
 mod scope;
 mod scoped;
 mod settings;
@@ -201,17 +202,25 @@ pub fn run() {
         .manage(FastGame::default())
         .manage(mcp::Mcp::default())
         .manage(scope::Scope::default())
+        .manage(pagecrash::PageCrash::default())
         // Files dragged from the file manager: the paths the system names (not the page's word) may be copied into the
         // project (scoped::drop_copy). Where the window takes drops (Linux: tauri.linux.conf.json), the page gets the
         // event too.
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
-                window.app_handle().state::<scope::Scope>().set_dropped(paths);
+        // A close is the page's to answer, unless the page crashed (pagecrash.rs).
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => window.app_handle().state::<scope::Scope>().set_dropped(paths),
+            tauri::WindowEvent::CloseRequested { .. } => pagecrash::close_requested(window.app_handle()),
+            _ => {}
+        })
+        .on_page_load(|webview, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Finished {
+                webview.app_handle().state::<pagecrash::PageCrash>().loaded();
             }
         })
         // What the page reaches on disk from the start (scope.rs): the settings folder and the app's temp folder (a tool
         // run's files); in a test build also the folders W3PROJ_SCOPE_EXTRA names.
         .setup(|app| {
+            pagecrash::watch(app.handle())?;
             let scope = app.state::<scope::Scope>();
             let config = config_dir(app.handle())?;
             scope.allow_folder(&config);

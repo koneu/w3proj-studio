@@ -18,7 +18,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { createServer } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sleep, timedCall, until } from "./cdp.mjs";
 
@@ -48,11 +48,8 @@ function procStat(pid) {
   } catch { return null; }
 }
 
-/** The app's pid: the process below `root` (the xvfb-run that started tauri-driver, which started WebKitWebDriver, which
- *  started the app) whose executable is `exe`. Found by the process tree and the executable, never by a name pattern.
- *  Returns { pid, start } or null. */
-export function findApp(root, exe) {
-  const want = realpathSync(exe);
+/** The pids of the processes below `root` in the process tree. */
+function processesBelow(root) {
   const children = new Map();
   for (const name of readdirSync("/proc")) {
     if (!/^[0-9]+$/.test(name)) continue;
@@ -64,10 +61,26 @@ export function findApp(root, exe) {
     const p = todo.pop();
     for (const [pid, ppid] of children) if (ppid === p) { below.push(pid); todo.push(pid); }
   }
-  for (const pid of below) {
+  return below;
+}
+
+/** The app's pid: the process below `root` (the xvfb-run that started tauri-driver, which started WebKitWebDriver, which
+ *  started the app) whose executable is `exe`. Found by the process tree and the executable, never by a name pattern.
+ *  Returns { pid, start } or null. */
+export function findApp(root, exe) {
+  const want = realpathSync(exe);
+  for (const pid of processesBelow(root)) {
     try { if (readlinkSync(`/proc/${pid}/exe`) === want) return { pid, start: procStat(pid)?.start }; } catch { /* gone, or not ours to read */ }
   }
   return null;
+}
+
+/** The pids of the processes that run the page of the app `appPid` (WebKitGTK's WebKitWebProcess; one, none after it
+ *  crashed): only ones below that app, never another app's. */
+export function webProcesses(appPid) {
+  return processesBelow(appPid).filter((pid) => {
+    try { return basename(readlinkSync(`/proc/${pid}/exe`)) === "WebKitWebProcess" && procStat(pid)?.state !== "Z"; } catch { return false; }
+  });
 }
 
 /** Is the process `app` ({ pid, start } from findApp) still there? A zombie (ended, not yet collected) is gone. */

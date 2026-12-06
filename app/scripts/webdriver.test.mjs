@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { copyFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { appAlive, findApp, thrownText } from "./webdriver.mjs";
+import { appAlive, findApp, thrownText, webProcesses } from "./webdriver.mjs";
 
 const linux = { skip: process.platform !== "linux" && "reads /proc" };
 
@@ -38,6 +40,26 @@ test("findApp finds a process below a root by its executable and appAlive sees i
     assert.equal(appAlive(found), false, "a killed process is gone");
   } finally {
     root.kill("SIGKILL");
+  }
+});
+
+test("webProcesses names only the page processes below the given app, never another app's", linux, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "w3proj-webprocesses-"));
+  const web = join(dir, "WebKitWebProcess");
+  copyFileSync(realpathSync(await which("sleep")), web);
+  // Two "apps", each with a page process and another child.
+  const apps = [0, 1].map(() => spawn("sh", ["-c", `sleep 30 & "$0" 30 & echo $!; wait`, web], { stdio: ["ignore", "pipe", "ignore"], detached: true }));
+  try {
+    const pids = await Promise.all(apps.map(async (a) => Number(String((await once(a.stdout, "data"))[0]))));
+    // The pid is there from the fork on, its executable only after the exec.
+    for (let i = 0; i < 50 && !apps.every((a) => webProcesses(a.pid).length); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(apps.map((a) => webProcesses(a.pid)), pids.map((p) => [p]));
+    process.kill(pids[0], "SIGKILL");
+    for (let i = 0; i < 50 && webProcesses(apps[0].pid).length; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(apps.map((a) => webProcesses(a.pid)), [[], [pids[1]]], "a killed one is gone, the other app's isn't taken for it");
+  } finally {
+    for (const a of apps) try { process.kill(-a.pid, "SIGKILL"); } catch { /* gone */ }
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
