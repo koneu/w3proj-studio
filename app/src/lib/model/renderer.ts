@@ -667,6 +667,8 @@ export interface InstanceRuns {
   buffer: WebGLBuffer | null;
   /** Consecutive instances of one player colour: the first one's index in the buffer, and how many. */
   runs: { team: number; first: number; count: number }[];
+  /** The phases the instances name, a bit each (INSTANCE_BYTES); left out: the first alone. */
+  phases?: number;
 }
 
 const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uMipCap", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uLinearPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards", "uPointCount", "uPointPos", "uPointColor", "uPointFall"] as const;
@@ -1142,6 +1144,18 @@ export class ModelGpu {
   /** How many phases the last pose filled (posePhases): an instance naming one past them stands in the first. */
   get phases(): number { return this.phasesPosed; }
 
+  /** How many phases the model's range has room for: posePhases with as many clocks moves nothing. */
+  get room(): number { return this.phaseRoom; }
+
+  /** Whether the last pose made every phase of a bit mask (InstanceRuns.phases): instances naming others need a new pose
+   *  before they are drawn. One in which nothing moves, or that is held, is one pose for all. */
+  hasPhases(mask: number): boolean {
+    if (this.fullPoses === 0) return false;
+    if (this.posed.still || this.clock.hold) return true;
+    for (let k = 1; mask >> k; k++) if ((mask >> k) & 1 && !(k < this.phasesPosed && Number.isFinite(this.phaseFrames[k]))) return false;
+    return true;
+  }
+
   /** The model's range of the context's bone texture (BoneStore): its first texel, the texels per phase, and how many
    *  phases it has room for. For tests. */
   get boneRange(): { base: number; stride: number; room: number } { return { base: this.boneBase, stride: this.boneStride, room: this.phaseRoom }; }
@@ -1157,7 +1171,9 @@ export class ModelGpu {
   posedMesh(phase = 0): PosedMesh | null {
     const m = this.model;
     if (this.freed || this.fullPoses === 0) return null;
-    const k = (Math.max(Math.floor(phase + 0.5), 0) || 0) % Math.max(this.phasesPosed, 1);
+    let k = (Math.max(Math.floor(phase + 0.5), 0) || 0) % Math.max(this.phasesPosed, 1);
+    // A phase no instance in view names isn't posed (posePhases): the first stands in for it.
+    if (k > 0 && !Number.isFinite(this.phaseFrames[k])) k = 0;
     const cache = this.posedCache;
     if (cache.version !== this.bonesVersion) { cache.version = this.bonesVersion; cache.byPhase.clear(); }
     let made = cache.byPhase.get(k);

@@ -9,7 +9,7 @@ import { setFog, viewFog, type Fog } from "../../lib/model/fog";
 import { rayBox, rayMesh, unionBox } from "./meshpick";
 import { frustumPlanes, sphereInView, worldSphere } from "../../lib/model/frustum";
 import { beyondDistance, isFarView, keepPicture, PARTICLES_EVERY, pixelsPerModelUnit, pixelsPerUnit, POPCORN_EVERY, poseDue, poseEvery, sameGather, sameMatrix, sizeOnScreen, viewSizes, worldScale, type GatherScene, type ViewSizes } from "./farview";
-import { bounds, compile, INSTANCE_BYTES, mat4, flushBones, noSunTexture, poseCost, poseNodes, standClock, type Clock, type EdgeShade, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
+import { bounds, compile, INSTANCE_BYTES, mat4, flushBones, noSunTexture, poseCost, poseNodesInto, standClock, type Clock, type EdgeShade, type InstanceRuns, type Mat4, type ModelGpu, type Vec3, type GroundShadow } from "../../lib/model/renderer";
 import type { SceneLight } from "../../lib/model/dnclight";
 import { classicGroundLight, groundFloor, groundLight, groundPow, hdLight, hdModelLight, setGroundLight, setTone, shadeWrap } from "../../lib/model/tone";
 import { setSunShadow, sunShadowFrame, SunShadowMap, viewRays, type SunShadow } from "../../lib/model/sunshadow";
@@ -21,7 +21,7 @@ import { HD_MIRROR_FADE, HD_WAVES, hdDepthExtra, hdReflectScale, hdSkyFlat, hdTi
 import { particleDensity, ParticleRenderer, type SceneDepth, type SpriteItem } from "../../lib/model/particles";
 import { PopcornInstance } from "../../lib/model/popcorn/instance";
 import { placeWeather, viewBox } from "../../lib/model/weather";
-import { PHASES, phasesNamed } from "./animvariety";
+import { phaseBit, PHASES, phasesNamed } from "./animvariety";
 import { campPaint, isCampUnit } from "./viewmodes";
 import { pickGroundOn, rampLift, waterSurfaceAt } from "../../lib/terrain/w3e";
 import { BORDER_ALPHA, BORDER_SPREAD, borderReach, borderStretch } from "../../lib/terrain/area";
@@ -41,6 +41,16 @@ export const ANIM_FRAME_MS = 28;
 
 /** Whether the render distance concerns a batch: placed doodads, destructables, units and items. */
 const distanceGroup = (b: { group: string; fixed?: unknown }): boolean => !b.fixed && (b.group === "doodads" || b.group === "units");
+
+/** Whether an instance's particles are stepped in this view (drawParticles): those near enough to what the camera looks at
+ *  (far ones keep their particles until the view comes back) and within `limit`, the render distance (0: none). */
+export function stepsParticles(inst: Pick<ObjectInstance, "world" | "sphere">, view: { target: ArrayLike<number>; distance: number }, eye: ArrayLike<number>, limit: number): boolean {
+  const reach = view.distance * 2.5 + 1024, x = inst.world[12] - view.target[0], y = inst.world[13] - view.target[1];
+  return x * x + y * y <= reach * reach && !beyondDistance(eye, inst.sphere, inst.world, limit);
+}
+
+/** A batch and what a frame draws of it. */
+type Drawn = readonly [ObjectBatch, InstanceRuns, boolean?];
 
 export { CLIFF_FOOT, castsSunShadow, edgeMode, fixedRuns, GROUND_DEFAULT, GROUP_ORDER, hasSun, inWaterDepth, lightSlotOf, particlesAfterWater, placedParticles, rectHasWater, shapeLight, shapesSeeThrough, shapesTint, withGroup, type EffectSource, type FixedInstances, type Marker, type ObjectBatch, type ObjectInstance, type PickInfo, type Ring } from "./batches";
 export { wetLevels } from "./groundmesh";
@@ -205,13 +215,14 @@ export class TerrainRenderer extends TerrainRendererResources {
     if (!n) return { buffer: entry.buffer, runs };
     if (this.instanceData.length < n * 16) this.instanceData = new Float32Array(Math.max(n * 16, this.instanceData.length * 2));
     const data = this.instanceData;
-    let at = 0;
+    let at = 0, phases = 1;
     for (const [team, list] of byTeam) {
       runs.push({ team, first: at, count: list.length });
       for (const inst of list) {
         data.set(inst.world, at * 16);
         // The phase rides in the world matrix's element that a placement leaves 0 (lib/model INSTANCE_BYTES).
         data[at * 16 + 3] = inst.phase ?? 0;
+        phases |= phaseBit(inst.phase);
         at++;
       }
     }
@@ -221,7 +232,7 @@ export class TerrainRenderer extends TerrainRendererResources {
       gl.bufferData(gl.ARRAY_BUFFER, entry.bytes, gl.DYNAMIC_DRAW);
     }
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * 16);
-    return { buffer: entry.buffer, runs };
+    return { buffer: entry.buffer, runs, phases };
   }
   /** Whether a placed instance (of a batch of the model's own, not a marker's stand-in) is beyond the render distance. */
   beyondRenderDistance(inst: ObjectInstance, eye: Vec3 = this.eye()): boolean {
@@ -447,21 +458,16 @@ export class TerrainRenderer extends TerrainRendererResources {
     return { clock, globalSeqs: gpu.model.globalSequences };
   }
 
-  /** Whether a batch has an instance within the render distance (all do while it is off): its particles need its pose. */
-  private anyWithinDistance(b: ObjectBatch): boolean {
-    if (!(this.renderDistance > 0 && distanceGroup(b))) return true;
-    const eye = this.eye();
-    return b.instances.some((i) => !this.beyondRenderDistance(i, eye));
-  }
-  /** Poses the placed models at the current moment of their Stand animation (one pose per
-   *  model and start moment its instances name, animvariety), and the classic models whose effects stand in. Only models
-   *  with an instance in view (`inView`) are posed, and those whose particles follow their pose
-   *  (near objects have particles in view) or that a placement preview shows: the others are posed
-   *  when they come into view, before they're drawn. `sizes` (a far view): per model in view its largest instance's
-   *  radius in pixels; one a few pixels across is posed only every few frames (farview.ts poseEvery), unless the
-   *  animation is held (a picture's moment is every model's).
+  /** Poses the placed models at the current moment of their Stand animation (one pose per model and start moment, its
+   *  phases, animvariety), and the classic models whose effects stand in. Only models with an instance in view (`inView`)
+   *  are posed, and those whose particles are stepped or that a placement preview shows: the others are posed when they
+   *  come into view, before they're drawn. What only casts into the view (`casting`) keeps the pose it was last seen in,
+   *  unless that lacks a phase it casts in. Only the phases the instances in view or casting name are made: of a tree
+   *  placed all over the map, the view may show two or three. `sizes` (a far view): per model in view its largest
+   *  instance's radius in pixels; one a few pixels across is posed only every few frames (farview.ts poseEvery), unless
+   *  the animation is held (a picture's moment is every model's).
    */
-  private poseAnimated(inView: ReadonlySet<ObjectBatch>, sizes?: ReadonlyMap<ModelGpu, number>): { posed: number; thinned: number } {
+  private poseAnimated(inView: readonly Drawn[], casting: readonly Drawn[] = [], sizes?: ReadonlyMap<ModelGpu, number>): { posed: number; thinned: number } {
     let thinnedOut = 0;
     const t = this.animTime();
     const thinned = sizes && this.heldAnimTime === null ? sizes : null;
@@ -471,27 +477,37 @@ export class TerrainRenderer extends TerrainRendererResources {
       return { ...c, frame: c.seqStart + (moment % span), time: moment };
     };
     const previewed = new Set(this.previews().map((g) => g.gpu));
-    const shown = this.batches.filter((b) => this.groupShown(b.group) && (inView.has(b) || (b.effects && this.anyWithinDistance(b)) || previewed.has(b.gpu)));
-    const named = phasesNamed(shown);
+    const named = phasesNamed([...inView, ...casting]);
+    const needed = new Set(inView.map(([b]) => b));
+    for (const [b] of casting) if (!b.gpu.hasPhases(named.get(b.gpu) ?? 1)) needed.add(b);
+    // Particles follow their model's pose: those that are stepped (drawParticles) need it.
+    const eye = this.eye();
+    const stepped = new Set(this.showEffects ? this.batches.filter((b) => {
+      const limit = b.effects && distanceGroup(b) ? this.renderDistance : 0;
+      return b.effects && b.instances.some((i) => stepsParticles(i, this, eye, limit));
+    }) : []);
+    const shown = this.batches.filter((b) => this.groupShown(b.group) && (needed.has(b) || stepped.has(b) || previewed.has(b.gpu)));
     const posed = new Set<ModelGpu>();
     // A preview's model is posed every frame. One posed for its particles alone, with no instance in view, counts as
     // the smallest (its particles follow the pose it was last given).
     for (const b of shown) {
       if (!posed.has(b.gpu) && b.gpu.model.sequences.length) {
         posed.add(b.gpu);
-        if (thinned && !previewed.has(b.gpu) && b.gpu.fullPoses > 0 && !poseDue(this.frameNo, poseEvery(thinned.get(b.gpu) ?? 0), this.poseSlot(b.gpu))) {
+        const mask = named.get(b.gpu) ?? 1;
+        if (thinned && !previewed.has(b.gpu) && b.gpu.hasPhases(mask) && !poseDue(this.frameNo, poseEvery(thinned.get(b.gpu) ?? 0), this.poseSlot(b.gpu))) {
           thinnedOut++;
           continue;
         }
-        const stand = standClock(b.gpu.model, b.gpu.props, b.gpu.variant), mask = named.get(b.gpu) ?? 1;
-        // A held pose is one for every instance: one phase (an instance naming another stands in the first).
-        const top = stand.hold ? 1 : 32 - Math.clz32(mask);
+        const stand = standClock(b.gpu.model, b.gpu.props, b.gpu.variant);
+        // A held pose is one for every instance: one phase (an instance naming another stands in the first). Else as many
+        // as it ever had: its range stays where it is as instances come and go.
+        const top = stand.hold ? 1 : Math.max(32 - Math.clz32(mask), b.gpu.room);
         b.gpu.posePhases(Array.from({ length: top }, (_, k) => (k === 0 || mask & (1 << k) ? at(stand, b.gpu.phase + k / PHASES) : null)));
       }
       const fx = b.effects;
-      if (fx?.classic) {
+      if (fx?.classic && stepped.has(b)) {
         fx.clock = at(standClock(fx.model, b.gpu.props, b.gpu.variant), b.gpu.phase);
-        fx.nodeWorld = poseNodes(fx.model, fx.clock);
+        poseNodesInto(fx.model, fx.clock, fx.nodeWorld);
       }
     }
     return { posed: posed.size, thinned: thinnedOut };
@@ -528,8 +544,6 @@ export class TerrainRenderer extends TerrainRendererResources {
       this.lastParticleTime = now;
       this.particleDt = dt;
     }
-    // Far objects aren't simulated (they keep their particles until the view comes back).
-    const reach = this.distance * 2.5 + 1024;
     const items: Parameters<ParticleRenderer["draw"]>[2] = [];
     const sprites: SpriteItem[] = [];
     if (!afterWater) this.popcornDrawn = { instances: 0, quads: 0 };
@@ -552,13 +566,11 @@ export class TerrainRenderer extends TerrainRendererResources {
     for (const b of this.showEffects ? this.batches : []) {
       const fx = b.effects;
       if (!fx || !this.groupShown(b.group) || particlesAfterWater(b.group) !== afterWater) continue;
-      const culls = this.renderDistance > 0 && distanceGroup(b);
+      const limit = distanceGroup(b) ? this.renderDistance : 0;
       for (const inst of b.instances) {
-        if (culls && this.beyondRenderDistance(inst, eye)) continue;
-        const away = Math.hypot(inst.world[12] - this.target[0], inst.world[13] - this.target[1]);
-        if (away > reach) continue;
+        if (!stepsParticles(inst, this, eye, limit)) continue;
         if (fx.popcorn) {
-          popcorn.push({ b, inst, away });
+          popcorn.push({ b, inst, away: Math.hypot(inst.world[12] - this.target[0], inst.world[13] - this.target[1]) });
           if (!fx.model.particleEmitters2.length && !fx.model.ribbons.length) continue;
         }
         let p = this.particleStates.get(inst);
@@ -772,9 +784,7 @@ export class TerrainRenderer extends TerrainRendererResources {
     this.frameCost.gatherMs += performance.now() - gatherStarted;
     if (this.animate) {
       const started = performance.now(), up = poseCost.uploadMs, list = poseCost.listMs, uploads = poseCost.uploads;
-      // Only what's in view moves: a model that only casts into it keeps the pose it was last seen in (a model never
-      // posed yet is, so its shadow isn't missing), which saves half a millisecond on GoldRush's trees.
-      const counts = this.poseAnimated(new Set([...gathered.map(([b]) => b), ...casting.filter(([b]) => b.gpu.fullPoses === 0).map(([b]) => b)]), farOut ? sizes.px : undefined);
+      const counts = this.poseAnimated(gathered, casting, farOut ? sizes.px : undefined);
       this.frameCost.posed += counts.posed;
       this.frameCost.thinned += counts.thinned;
       // Every model's new bones in one upload.
