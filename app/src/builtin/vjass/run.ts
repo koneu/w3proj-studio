@@ -1,11 +1,12 @@
 // One JassHelper run on a whole map script, in a new temp folder (tool_run, toolrun.rs).
 
+import type { BackendCommand } from "../../extensions/api";
 import type { JassHelperSwitches } from "../../lib/formats/mapextra";
 import { joinPath } from "../../lib/paths";
 
 /** What a run needs from the app: the backend, file access and a pause. */
 export interface RunIo {
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  invoke<T>(cmd: BackendCommand, args?: Record<string, unknown>): Promise<T>;
   writeText(path: string, text: string): Promise<void>;
   readText(path: string): Promise<string>;
   sleep?(ms: number): Promise<void>;

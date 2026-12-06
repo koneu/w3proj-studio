@@ -2,7 +2,7 @@
 // workbench's own workspace, settings and game services over the CLI's pipe (ipc.ts), and for what needs a person
 // (questions, editors, views) answers that change nothing. Messages and output lines are kept for the report.
 
-import type { Disposable, ExtensionContext, ExtensionManifest, ExtensionModule, OutputChannel, SettingsTarget, W3Api } from "../extensions/api";
+import type { BackendCommand, Disposable, ExtensionContext, ExtensionManifest, ExtensionModule, OutputChannel, SettingsTarget, W3Api } from "../extensions/api";
 import { GameService } from "../workbench/game";
 import { readBytes, writeBytes } from "../workbench/backend";
 import { backendInvoke } from "../workbench/trackedinvoke";
@@ -156,7 +156,7 @@ export function headless(manifests: ExtensionManifest[], fixed: Record<string, u
       reload: () => game.reload(),
     },
     backend: {
-      invoke: (command: string, args?: Record<string, unknown>) => backendInvoke(workspace, command, args),
+      invoke: (command: BackendCommand, args?: Record<string, unknown>) => backendInvoke(workspace, command, args),
       listen: async () => none,
       readBytes,
       writeBytes: (path: string, bytes: Uint8Array) => writeBytes(path, bytes).then(() => {}),

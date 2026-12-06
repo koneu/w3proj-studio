@@ -5,7 +5,7 @@
 // as the World Editor does on save. In the trigger editor it adds "vJASS Library"
 // (New ▸, and how trigger texts with vJASS are shown).
 
-import type { ExtensionContext, W3Api } from "../../extensions/api";
+import type { BackendCommand, ExtensionContext, W3Api } from "../../extensions/api";
 import { CODE_EDITOR_SERVICE, PROBLEMS_SERVICE, SCRIPT_LANGUAGES_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type CodeSymbol, type Problem, type ProblemsService,
   JASS_ENV_SERVICE, type JassEnvService, type ScriptLanguagesService, type TriggerEditorHandle, type TriggersService } from "../../extensions/services";
 import { hasFrontmatter } from "../../lib/triggers/textcheck";
@@ -71,7 +71,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const flags = jassHelperFlags(switches, { debug: w3.settings.get<boolean>("vjass.debug"), optimize: w3.settings.get<boolean>("vjass.optimize") });
     const seconds = w3.settings.get<number>("vjass.timeout");
     const idleMs = Math.max(5, typeof seconds === "number" && Number.isFinite(seconds) ? seconds : 60) * 1000;
-    const io = { invoke: <T>(cmd: string, args?: Record<string, unknown>) => w3.backend.invoke<T>(cmd, args), writeText: (p: string, t: string) => w3.workspace.writeText(p, t), readText: (p: string) => w3.workspace.readText(p) };
+    const io = { invoke: <T>(cmd: BackendCommand, args?: Record<string, unknown>) => w3.backend.invoke<T>(cmd, args), writeText: (p: string, t: string) => w3.workspace.writeText(p, t), readText: (p: string) => w3.workspace.readText(p) };
     return runJassHelper(io, path, script, commonJ, blizzardJ, flags, idleMs);
   };
   const compile = async (script: string, commonJ: string, blizzardJ: string, switches?: JassHelperSwitches): Promise<string> => {

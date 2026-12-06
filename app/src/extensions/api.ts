@@ -2,6 +2,9 @@
 // nothing else in the workbench is reachable from an extension.
 
 import type { ProjectTriggers, TriggerSave, TriggersPlan, TriggersWritten } from "../lib/triggers/project";
+import type { BackendCommand } from "./backendcommands";
+
+export type { BackendCommand } from "./backendcommands";
 
 export interface Disposable {
   dispose(): void;
@@ -528,7 +531,11 @@ export interface W3Api {
   };
   /** Escape hatch to the Rust backend commands. */
   backend: {
-    invoke<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T>;
+    /** Runs a backend command. `command` is typed with the names the backends have (backendcommands.ts, generated
+     *  from them), so a renamed or misspelt one fails the type check. The commands are not a stable interface: an
+     *  extension outside this repository may call any name (from JavaScript, or in TypeScript as
+     *  `name as BackendCommand`), but a name and its arguments can change between versions. */
+    invoke<T = unknown>(command: BackendCommand, args?: Record<string, unknown>): Promise<T>;
     listen<T = unknown>(event: string, handler: (payload: T) => void): Promise<Disposable>;
     /** A file anywhere on disk, for what a person picks: exports and imports. */
     readBytes(path: string): Promise<Uint8Array>;

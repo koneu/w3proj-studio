@@ -19,6 +19,7 @@
 // split none of them came up. A cliff type the map's cliff list lacks (15) on a cliff tile came up 4649 times, also in
 // maps the World Editor saved, so it is no rule here (matchCliffTypes doesn't make it one either).
 
+import type { BackendCommand } from "../../extensions/api";
 import { cliffSlopeLevel, levelSpan, rampRunClimbs, rampRunsThrough } from "./cliffs";
 import { parseW3e, type Terrain } from "./w3e";
 import { w3eFromText } from "./w3etext";
@@ -29,7 +30,7 @@ interface WholeTerrain { text: string; subterrains: SeamRect[] }
 
 /** Check Terrain Seams on the project's files as they are on disk (what was saved, and merged in git): the whole
  *  terrain assembled by the backend from every subterrain, then seamIssues. Null for a flat project. Reads only. */
-export async function checkSeams(invoke: <T>(cmd: string, args: Record<string, unknown>) => Promise<T>, root: string): Promise<SeamReport | null> {
+export async function checkSeams(invoke: <T>(cmd: BackendCommand, args: Record<string, unknown>) => Promise<T>, root: string): Promise<SeamReport | null> {
   const whole = await invoke<WholeTerrain | null>("terrain_whole", { root });
   if (!whole) return null;
   return seamIssues(parseW3e(w3eFromText(whole.text)), whole.subterrains);

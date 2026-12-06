@@ -3,6 +3,8 @@
 // subterrains are default-filled and not drawn, the halo (two corners around the open ones, from their neighbours) is
 // drawn but locked, and nothing outside the open subterrains is edited.
 
+import type { BackendCommand } from "../../extensions/api";
+
 /** The key of `build/derived-from.json` saying the derived files were made with this many subterrains closed
  *  (crates/w3proj derived.rs CLOSED_KEY): they follow part of the map only. */
 export const DERIVED_CLOSED_KEY = "?closed-subterrains";
@@ -41,7 +43,7 @@ export interface OpenState {
 }
 
 /** The project's open state, null for a flat project. */
-export async function loadOpenState(invoke: <T>(cmd: string, args: Record<string, unknown>) => Promise<T>, root: string): Promise<OpenState | null> {
+export async function loadOpenState(invoke: <T>(cmd: BackendCommand, args: Record<string, unknown>) => Promise<T>, root: string): Promise<OpenState | null> {
   return invoke<OpenState | null>("terrain_open_state", { root });
 }
 

@@ -1,8 +1,8 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import type { Disposable } from "../extensions/api";
+import type { BackendCommand, Disposable } from "../extensions/api";
 
-export function invoke<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> {
+export function invoke<T = unknown>(command: BackendCommand, args?: Record<string, unknown>): Promise<T> {
   return tauriInvoke<T>(command, args);
 }
 

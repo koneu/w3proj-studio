@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { BackendCommand } from "../../extensions/api";
 import { JASSHELPER_ATTEMPTS, jassHelperFlags, runJassHelper, type RunIo, type ToolResult } from "./run";
 
 test("the map's switches reach JassHelper as the World Editor passes them: only vJass off, as --nooptimize; the settings add theirs", () => {
@@ -69,7 +70,7 @@ test("a run with errors keeps its folder: the result points to it", async () => 
 test("a run made again drops the folder of the one that did nothing, and a refused removal doesn't fail the run", async () => {
   const f = fakeIo([{ files: {}, result: ok }, { files: { "output.j": "compiled" }, result: ok }]);
   const invoke = f.io.invoke;
-  f.io.invoke = async <T,>(cmd: string, args?: Record<string, unknown>) => { if (cmd === "tool_temp_remove") { await invoke(cmd, args); throw new Error("refused"); } return invoke<T>(cmd, args); };
+  f.io.invoke = async <T,>(cmd: BackendCommand, args?: Record<string, unknown>) => { if (cmd === "tool_temp_remove") { await invoke(cmd, args); throw new Error("refused"); } return invoke<T>(cmd, args); };
   assert.deepEqual(await run(f.io), { output: "compiled" });
   assert.deepEqual(f.removed, ["/tmp/tool-1", "/tmp/tool-2"]);
 });
@@ -113,7 +114,7 @@ test("two runs asked for at once run one after the other", async () => {
   let running = 0, most = 0;
   const f = fakeIo([{ files: { "output.j": "one" }, result: ok }, { files: { "output.j": "two" }, result: ok }]);
   const invoke = f.io.invoke.bind(f.io);
-  f.io.invoke = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+  f.io.invoke = async <T>(cmd: BackendCommand, args?: Record<string, unknown>): Promise<T> => {
     if (cmd !== "tool_run") return invoke<T>(cmd, args);
     most = Math.max(most, ++running);
     await new Promise<void>((r) => setImmediate(r));

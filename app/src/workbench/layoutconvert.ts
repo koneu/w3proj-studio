@@ -3,6 +3,8 @@
 // too. The backend does it (crates/backend flatview.rs convert_on_open), once per open and before the project's files
 // are listed; this tells the user once what happened, or why a project stayed as it was.
 
+import type { BackendCommand } from "../extensions/api";
+
 /** What the backend's terrain_convert_on_open did (flatview.rs OpenConversion). */
 export interface OpenConversion {
   /** "" the project opened, `maps/<chapter>` a chapter map. */
@@ -12,7 +14,7 @@ export interface OpenConversion {
   message: string | null;
 }
 
-type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+type Invoke = <T>(cmd: BackendCommand, args?: Record<string, unknown>) => Promise<T>;
 type Notify = (severity: "info" | "warning", message: string) => void;
 
 /** Converts the project at `path` if its terrain is still flat; returns a function that tells the user (call it once

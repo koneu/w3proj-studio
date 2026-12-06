@@ -1,4 +1,4 @@
-import type { GameInfo, Settings } from "../extensions/api";
+import type { BackendCommand, GameInfo, Settings } from "../extensions/api";
 import { invoke as backendInvoke } from "./backend";
 import { gameDataError } from "./gameerror";
 import { forgetGameTables, ModeCache } from "../lib/modecache";
@@ -144,7 +144,7 @@ export class GameService {
   get cachedSize(): number { return this.cachedBytes; }
 
   /** A backend call; a game data that can't be opened is said in words a person can act on (see gameerror). */
-  private invoke<T>(command: string, args: Record<string, unknown>): Promise<T> {
+  private invoke<T>(command: BackendCommand, args: Record<string, unknown>): Promise<T> {
     return backendInvoke<T>(command, args).catch((e) => { throw gameDataError(e, this.settings.get<string>("game.installDir")); });
   }
 
