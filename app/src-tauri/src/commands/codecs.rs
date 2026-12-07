@@ -78,6 +78,8 @@ pub(crate) fn formats_list(app: AppHandle, root: Option<String>) -> CmdResult<Ve
 pub(crate) fn format_customize(root: String, name: String) -> CmdResult<String> {
     let text = w3proj::format::builtin_text(&name).ok_or_else(|| format!("no built-in format {name:?}"))?;
     let dir = w3proj::format::project_dir(Path::new(&root));
+    // A pack reads the project's formats: not meanwhile (as `codec_write_held`).
+    let _writes = backend::triggers::hold_writes();
     std::fs::create_dir_all(&dir).map_err(err)?;
     let path = dir.join(format!("{name}.json"));
     if !exists_checked(&path)? {
@@ -99,6 +101,18 @@ mod lock_tests {
         let r = root.clone();
         assert!(waits_while_a_pack_reads(move || drop(codec_write_held(&r, "map/war3map.doo", "{}", &[]))), "codec_write");
         assert!(!waits_while_a_pack_reads(move || drop(backend::codec_decode(&root, "map/war3map.doo", &[]))), "codec_decode only reads");
+    }
+
+    /// `format_customize` waits while a pack reads the project, then writes the definition.
+    #[test]
+    fn a_format_copied_into_the_project_waits_while_a_pack_reads_it() {
+        let dir = std::env::temp_dir().join(format!("w3proj-format-lock-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = Registry::default().formats()[0].def.name.clone();
+        let (root, n) = (dir.to_string_lossy().into_owned(), name.clone());
+        assert!(waits_while_a_pack_reads(move || drop(format_customize(root, n).unwrap())), "format_customize");
+        assert!(w3proj::format::project_dir(&dir).join(format!("{name}.json")).is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
