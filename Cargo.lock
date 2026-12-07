@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "casc"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "mpq"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "bzip2",
  "explode",
@@ -3922,7 +3922,7 @@ dependencies = [
 
 [[package]]
 name = "w3proj"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "mpq",
@@ -3936,7 +3936,7 @@ dependencies = [
 
 [[package]]
 name = "w3proj-backend"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "casc",
  "getrandom 0.4.3",
@@ -3949,7 +3949,7 @@ dependencies = [
 
 [[package]]
 name = "w3proj-cli"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "casc",
@@ -3963,7 +3963,7 @@ dependencies = [
 
 [[package]]
 name = "w3proj-studio"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "casc",
  "gtk",
