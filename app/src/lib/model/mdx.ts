@@ -602,6 +602,24 @@ function readLayer(r: Reader, version: number): Layer {
   return { filterMode, shadingFlags, textureIds, textureAnimId, coordId, alpha, alphaTrack: tracks.KMTA, textureTrack: tracks.KMTF ?? slotTracks?.[0], slotTracks };
 }
 
+/** `model` without the meshes of its lower detail levels (changed in place): their geosets stay, empty, so geosets keep
+ *  their numbers (geoset animations, hidden ones). For views that only ever draw the full detail: an HD model's other
+ *  levels take twice its memory. */
+export function fullDetailOnly(model: Model): Model {
+  for (const g of model.geosets) {
+    if (!(g.lod > 0)) continue;
+    g.positions = new Float32Array(0);
+    g.normals = new Float32Array(0);
+    g.uvs = new Float32Array(0);
+    g.faces = new Uint16Array(0);
+    g.vertexGroups = new Uint8Array(0);
+    g.groups = [];
+    delete g.uvs2;
+    delete g.skin;
+  }
+  return model;
+}
+
 export function parseMdx(buf: Uint8Array): Model {
   const r = new Reader(new DataView(buf.buffer, buf.byteOffset, buf.byteLength), buf);
   if (r.tag() !== "MDLX") throw new Error("not an MDX model (missing MDLX)");

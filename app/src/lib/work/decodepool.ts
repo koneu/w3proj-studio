@@ -115,9 +115,10 @@ export async function decodeImageAsync(bytes: Uint8Array, name = "", pool: Decod
   return imageOf(r.image, bytes, name);
 }
 
-/** parseModel (kind "mdx": parseMdx, which takes no MDL text), in a worker when there is one. */
-export async function parseModelAsync(bytes: Uint8Array, pool: DecodePool = decodePool(), kind: "model" | "mdx" = "model"): Promise<Model> {
-  const r = await pool.run({ kind, bytes });
+/** parseModel (kind "mdx": parseMdx, which takes no MDL text), in a worker when there is one. `full`: without the meshes
+ *  of the lower detail levels (fullDetailOnly). */
+export async function parseModelAsync(bytes: Uint8Array, pool: DecodePool = decodePool(), kind: "model" | "mdx" = "model", full = false): Promise<Model> {
+  const r = await pool.run({ kind, bytes, ...(full ? { full } : {}) });
   if (!r.ok) throw new Error(r.message);
   if (!("model" in r)) throw new Error("decode worker: wrong answer");
   return r.model;
