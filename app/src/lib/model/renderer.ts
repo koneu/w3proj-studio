@@ -117,6 +117,18 @@ function nodeOrder(model: Model): number[] {
   return order;
 }
 
+/** Where each node's matrix is in a model's range of the bone texture, when ids are missing (a damaged file's only node
+ *  can be number 60000): the nodes there are, by id, one after the other, then one matrix that stays zero for the ids
+ *  that are missing, as a gap's was. Null: no id is missing, and a node's place is its id. */
+interface BoneSlots { of: Uint16Array; zero: number }
+function boneSlots(order: readonly number[]): BoneSlots | null {
+  const ids = order.length ? [...order].sort((a, b) => a - b) : [], length = ids.length ? ids[ids.length - 1] + 1 : 0;
+  if (length === ids.length) return null;
+  const of = new Uint16Array(length).fill(ids.length);
+  ids.forEach((id, slot) => { of[id] = slot; });
+  return { of, zero: ids.length };
+}
+
 /** A node's translation, rotation and scaling without a key (read only). */
 const NO_MOVE = [0, 0, 0], NO_TURN = [0, 0, 0, 1], NO_SCALE = [1, 1, 1];
 
@@ -606,24 +618,26 @@ function boundsOfGeosets(model: Model): Pick<Extent, "min" | "max"> {
 
 /** The (up to) four bones of every vertex of a geoset and their weights, as the shader takes them (aBones, aWeights):
  *  HD skin weights, or a classic vertex group's bones, weighed alike. `packed`, for the GPU: in the smallest form that
- *  holds them, bones as 16-bit ids and HD weights as bytes the GPU divides by 255 (12 bytes a vertex instead of 32). */
-export function vertexBones(g: Model["geosets"][number], packed = false): { bones: Uint16Array | Float32Array; weights: Uint8Array | Float32Array } {
+ *  holds them, bones as 16-bit ids and HD weights as bytes the GPU divides by 255 (12 bytes a vertex instead of 32).
+ *  `slots`: the bones as places in the model's range (boneSlots) instead of ids. */
+export function vertexBones(g: Model["geosets"][number], packed = false, slots: BoneSlots | null = null): { bones: Uint16Array | Float32Array; weights: Uint8Array | Float32Array } {
   const n = g.positions.length / 3, skin = g.skin;
   // A damaged file's ids and weights can be anything: those that don't fit stay floats.
-  const ids = packed && g.groups.every((group) => group.every((id) => id >= 0 && id <= 0xffff));
+  const ids = packed && (!!slots || g.groups.every((group) => group.every((id) => id >= 0 && id <= 0xffff)));
+  const place = (id: number) => (slots ? slots.of[id] ?? slots.zero : id);
   const bytes = packed && !!skin && (skin instanceof Uint8Array || skin.every((x, i) => x <= 255 || i % 8 < 4));
   const bones = ids ? new Uint16Array(n * 4) : new Float32Array(n * 4), weights = bytes ? new Uint8Array(n * 4) : new Float32Array(n * 4);
   const one = bytes ? 1 : 255;
   for (let v = 0; v < n; v++) {
     if (skin) {
       for (let k = 0; k < 4; k++) {
-        bones[v * 4 + k] = g.groups[skin[v * 8 + k]]?.[0] ?? 0;
+        bones[v * 4 + k] = place(g.groups[skin[v * 8 + k]]?.[0] ?? 0);
         weights[v * 4 + k] = skin[v * 8 + 4 + k] / one;
       }
     } else {
       const group = g.groups[g.vertexGroups[v]] ?? [];
       const used = group.slice(0, 4);
-      used.forEach((id, k) => { bones[v * 4 + k] = id; weights[v * 4 + k] = 1 / used.length; });
+      used.forEach((id, k) => { bones[v * 4 + k] = place(id); weights[v * 4 + k] = 1 / used.length; });
     }
   }
   return { bones, weights };
@@ -638,10 +652,11 @@ export interface PosedMesh { geosets: readonly PickGeoset[]; box: { min: Vec3; m
 const pickBones = new WeakMap<Model["geosets"][number], ReturnType<typeof vertexBones>>();
 
 /** A geoset's vertices moved by bone matrices as the shader moves them (VS main: the weighed sum of the vertex's bones'
- *  matrices; none weighed: where it is), the matrices read from `data` (column-major, node id × 16 floats after `at`). */
-function skinnedPositions(g: Model["geosets"][number], data: Float32Array, at: number): Float32Array {
+ *  matrices; none weighed: where it is), the matrices read from `data` (column-major, the node's place (boneSlots) × 16
+ *  floats after `at`). */
+function skinnedPositions(g: Model["geosets"][number], data: Float32Array, at: number, slots: BoneSlots | null): Float32Array {
   let skin = pickBones.get(g);
-  if (!skin) pickBones.set(g, (skin = vertexBones(g)));
+  if (!skin) pickBones.set(g, (skin = vertexBones(g, false, slots)));
   const { bones, weights } = skin, p = g.positions, n = p.length / 3, out = new Float32Array(p.length);
   for (let v = 0; v < n; v++) {
     const x = p[v * 3], y = p[v * 3 + 1], z = p[v * 3 + 2];
@@ -728,6 +743,9 @@ export function flushBones(gl: WebGL2RenderingContext) {
 const BONE_ROW = 1024;
 /** Rows written that have at most this many unwritten ones between them go up in one call with those (16 KB a row). */
 const ROWS_JOINED = 8;
+/** Most texels a model's phases take together (2 MB): the 8 of one with 4096 nodes. The game's largest model has 2902;
+ *  a larger one's instances all stand in the first phase. */
+const MAX_PHASE_TEXELS = 128 * BONE_ROW;
 
 /** Every model's bone matrices in one float texture per context (RGBA32F, BONE_ROW texels a row, a matrix 4 texels in
  *  a row's order), each model in a range of texels of its own (alloc). Poses write into `data` and say which texels
@@ -745,8 +763,12 @@ export class BoneStore {
   private hi = 0;
   /** Uploads made (flush's and the texture's growth): for tests. */
   uploads = 0;
+  /** Most rows the context's textures can have (a lost context doesn't say: what every WebGL2 one can). */
+  private readonly maxRows: number;
 
   constructor(private readonly gl: WebGL2RenderingContext, rows = 4) {
+    const most: unknown = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    this.maxRows = typeof most === "number" && most > 0 ? most : 2048;
     this.rows = rows;
     this.data = new Float32Array(rows * BONE_ROW * 4);
     this.dirty = new Uint8Array(rows);
@@ -759,7 +781,7 @@ export class BoneStore {
   }
 
   /** The start (texel) of a range of `texels` of its own, all zero (an unposed model draws as nothing, as with a texture
-   *  of its own). The texture grows when no gap is long enough. */
+   *  of its own). The texture grows when no gap is long enough; when it can't, this throws and the store stays as it was. */
   alloc(texels: number): number {
     texels = Math.max(1, Math.ceil(texels));
     for (;;) {
@@ -817,21 +839,23 @@ export class BoneStore {
     this.lo = Infinity; this.hi = 0;
   }
 
-  /** Room for `texels` more at the end at least: twice the rows, or more. The whole texture is made again (its data
-   *  uploaded with it). */
+  /** Room for `texels` more at the end at least: twice the rows, or more, but never more than a texture can have. The
+   *  whole texture is made again (its data uploaded with it). Throws, nothing changed, when there can't be that room. */
   private grow(texels: number) {
     const gl = this.gl, last = this.gaps.at(-1), end = this.rows * BONE_ROW;
     // A gap that reaches the end grows into the new rows.
     const needed = texels - (last && last[0] + last[1] === end ? last[1] : 0);
+    if (!((this.maxRows - this.rows) * BONE_ROW >= needed)) throw new Error(`no room for ${Math.ceil(texels / 4)} more bone matrices on the graphics card`);
     let rows = this.rows * 2;
     while ((rows - this.rows) * BONE_ROW < needed) rows *= 2;
-    const data = new Float32Array(rows * BONE_ROW * 4);
+    rows = Math.min(rows, this.maxRows);
+    const data = new Float32Array(rows * BONE_ROW * 4), dirty = new Uint8Array(rows);
     data.set(this.data);
     this.data = data;
     if (last && last[0] + last[1] === end) last[1] += (rows - this.rows) * BONE_ROW;
     else this.gaps.push([end, (rows - this.rows) * BONE_ROW]);
     this.rows = rows;
-    this.dirty = new Uint8Array(rows);
+    this.dirty = dirty;
     this.lo = Infinity; this.hi = 0;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_ROW, rows, 0, gl.RGBA, gl.FLOAT, data);
@@ -1069,18 +1093,23 @@ export class ModelGpu {
   private sh: Shared;
   private geosets: GpuGeoset[] = [];
   /** Where the model's bone matrices are in the context's bone texture (BoneStore): every phase posed, one after the
-   *  other, from texel `boneBase` on, `boneStride` texels each (4 per node id). -1: none (disposed). */
+   *  other, from texel `boneBase` on, `boneStride` texels each (4 per node; boneSlots). -1: none (disposed). */
   private boneBase: number;
   private readonly boneStride: number;
   /** How many phases the model's range has room for, and how many the last pose filled (posePhases). */
   private phaseRoom = 1;
+  /** The fewest phases there was no room for (posePhases): asked for as many, every instance stands in the first. */
+  private phasesRefused = Infinity;
   private phasesPosed = 1;
   /** The frames of the phases past the first at the last posePhases (NaN: not posed, or a phase no instance named). */
   private phaseFrames: number[] = [];
   /** The sequence (start, end) of the first phase at the last posePhases. */
   private phaseSpan = [NaN, NaN];
   private nodeOrder: number[];
-  /** The billboarded nodes (billboard.ts billboardNodes): pivot and id of each, for the shader. */
+  /** The places of the nodes in the model's range (boneSlots), and of those in nodeOrder, in its order. */
+  private readonly slots: BoneSlots | null;
+  private readonly orderSlots: readonly number[];
+  /** The billboarded nodes (billboard.ts billboardNodes): pivot and place (as aBones) of each, for the shader. */
   private readonly billboards: Float32Array;
   /** The layers to draw at the last pose, with what the pose gives them: opacity (layer times geoset),
    *  colour (r, g, b), texture coordinate transform and texture. Every instance shares them. */
@@ -1099,8 +1128,17 @@ export class ModelGpu {
     if (clocks.length < 2 || this.posed.still) return;
     const store = this.sh.bones, stride = this.boneStride;
     if (this.phaseRoom < clocks.length) {
+      if (clocks.length >= this.phasesRefused) return;
       // A longer range of its own, the first phase taken along; the phases past it are posed below.
-      const base = store.alloc(stride * clocks.length);
+      let base: number;
+      try {
+        if (stride * clocks.length > MAX_PHASE_TEXELS) throw new Error("too many nodes");
+        base = store.alloc(stride * clocks.length);
+      } catch {
+        // No room: the first phase, which is posed, stands in for all, from now on.
+        this.phasesRefused = clocks.length;
+        return;
+      }
       store.data.copyWithin(base * 4, this.boneBase * 4, (this.boneBase + stride) * 4);
       store.release(this.boneBase, stride * this.phaseRoom);
       this.boneBase = base;
@@ -1141,10 +1179,10 @@ export class ModelGpu {
   /** Writes a phase's bone matrices into the bone store's data from float `at` on: blended between the two bins around
    *  its frame. */
   private phaseBones(c: Clock, at: number) {
-    const m = this.model, order = this.nodeOrder, span = c.seqEnd - c.seqStart, data = this.sh.bones.data;
+    const m = this.model, order = this.nodeOrder, slots = this.orderSlots, span = c.seqEnd - c.seqStart, data = this.sh.bones.data;
     if (this.globalMoves() || !(span > 0)) {
       const world = poseNodesInto(m, c, this.phaseWorld);
-      for (const id of order) data.set(world[id], at + id * 16);
+      for (let k = 0; k < order.length; k++) data.set(world[order[k]], at + slots[k] * 16);
       return;
     }
     let bins = this.bins;
@@ -1161,7 +1199,7 @@ export class ModelGpu {
     const pos = Math.min(Math.max(((c.frame - c.seqStart) / span) * PHASE_BINS, 0), PHASE_BINS), b0 = Math.floor(pos) % PHASE_BINS, f = pos - Math.floor(pos);
     const a = bin(b0), b = f > 0 ? bin((b0 + 1) % PHASE_BINS) : a, out = data;
     for (let k = 0; k < order.length; k++) {
-      const o = at + order[k] * 16, from = k * 16;
+      const o = at + slots[k] * 16, from = k * 16;
       for (let i = 0; i < 16; i++) out[o + i] = a[from + i] + (b[from + i] - a[from + i]) * f;
     }
   }
@@ -1177,6 +1215,7 @@ export class ModelGpu {
   hasPhases(mask: number): boolean {
     if (this.fullPoses === 0) return false;
     if (this.posed.still || this.clock.hold) return true;
+    if (32 - Math.clz32(mask) >= this.phasesRefused && this.phasesPosed === 1) return true;
     for (let k = 1; mask >> k; k++) if ((mask >> k) & 1 && !(k < this.phasesPosed && Number.isFinite(this.phaseFrames[k]))) return false;
     return true;
   }
@@ -1206,8 +1245,8 @@ export class ModelGpu {
     const data = this.sh.bones.data, at = (this.boneBase + k * this.boneStride) * 4;
     // A pose in which every node's matrix is the identity draws the vertices as they are stored.
     let moved = false;
-    for (const id of this.nodeOrder) {
-      const o = at + id * 16;
+    for (const slot of this.orderSlots) {
+      const o = at + slot * 16;
       for (let i = 0; i < 16 && !moved; i++) if (data[o + i] !== (i % 5 === 0 ? 1 : 0)) moved = true;
       if (moved) break;
     }
@@ -1216,7 +1255,7 @@ export class ModelGpu {
       const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
       const geosets = m.geosets.map((g): PickGeoset => {
         if (g.lod !== 0) return g;
-        const positions = skinnedPositions(g, data, at);
+        const positions = skinnedPositions(g, data, at, this.slots);
         for (let i = 0; i < positions.length; i++) {
           const v = positions[i], c = i % 3;
           if (v < min[c]) min[c] = v;
@@ -1252,15 +1291,15 @@ export class ModelGpu {
     this.sh = shared(gl);
     this.textures = model.textures.map(() => null);
 
-    // The highest id in use. Not `Math.max(...nodes.map())`: a gap in the ids (a node chunk that only warned, collision
-    // shapes in between) is a hole in the array, which spreads as undefined and makes the maximum NaN.
-    let maxId = 0;
-    model.nodes.forEach((n, i) => { if (n && i > maxId) maxId = i; });
-    this.boneStride = (maxId + 1) * 4;
-    this.boneBase = this.sh.bones.alloc(this.boneStride);
-
+    // Ids can have gaps (a node chunk that only warned, collision shapes in between): only the nodes there are take room.
     this.nodeOrder = nodeOrder(model);
+    const slots = this.slots = boneSlots(this.nodeOrder);
+    this.orderSlots = slots ? this.nodeOrder.map((id) => slots.of[id]) : this.nodeOrder;
     this.billboards = billboardNodes(model);
+    if (slots) for (let i = 3; i < this.billboards.length; i += 4) this.billboards[i] = slots.of[this.billboards[i]];
+    this.boneStride = Math.max(1, slots ? slots.zero + 1 : this.nodeOrder.length) * 4;
+    // Before anything of the model is on the GPU: without room for its bones this throws, and nothing of it stays.
+    this.boneBase = this.sh.bones.alloc(this.boneStride);
 
     let vertices = 0, triangles = 0;
     model.geosets.forEach((g, gi) => {
@@ -1302,7 +1341,7 @@ export class ModelGpu {
   /** A geoset's vertices on the GPU: a buffer per attribute (a geoset without a second UV set gives its first to both).
    *  Apart from upload(), whose functions live as long as the model: they would keep every array made here with them. */
   private uploadVertices(g: Model["geosets"][number], n: number): VertexAttribute[] {
-    const gl = this.gl, { bones, weights } = vertexBones(g, true);
+    const gl = this.gl, { bones, weights } = vertexBones(g, true, this.slots);
     const uvs = g.uvs.length ? g.uvs : new Float32Array(n * 2);
     const uvs2 = g.uvs2 && g.uvs2.length >= n * 2 ? g.uvs2 : uvs;
     const made = new Map<VertexData, WebGLBuffer>(), out: VertexAttribute[] = [];
@@ -1410,8 +1449,8 @@ export class ModelGpu {
     p.start = clock.seqStart; p.end = clock.seqEnd; p.hidden = this.hidden.version; p.frame = clock.frame; p.time = clock.time;
     this.fullPoses++;
     const world = poseNodesInto(m, clock, this.nodeWorld);
-    const store = this.sh.bones, data = store.data, at = this.boneBase * 4;
-    for (const id of this.nodeOrder) data.set(world[id], at + id * 16);
+    const store = this.sh.bones, data = store.data, at = this.boneBase * 4, order = this.nodeOrder, slots = this.orderSlots;
+    for (let k = 0; k < order.length; k++) data.set(world[order[k]], at + slots[k] * 16);
     store.written(this.boneBase, this.boneStride);
     this.bonesVersion++;
     const listStart = performance.now();

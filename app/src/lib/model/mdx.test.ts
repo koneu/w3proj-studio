@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseMdx, renameTextures } from "./mdx";
+import { MAX_NODE_ID, parseMdx, renameTextures } from "./mdx";
 
 /** A minimal model: version, two textures. */
 function model(paths: string[]): Uint8Array {
@@ -321,4 +321,27 @@ test("a version 900/1000 HD material is one layer with a texture per slot, not s
   // Control: another shader (or none) keeps its layers stacked.
   assert.equal(parseMdx(shaderMaterial(1000, "Shader_SD_Default", [4, 5, 6])).materials[0].layers.length, 3);
   assert.equal(parseMdx(shaderMaterial(1000, "", [4, 5])).materials[0].layers.length, 2);
+});
+
+test("a node id past MAX_NODE_ID is refused, whatever the file's size", () => {
+  // One bone, numbered `id`, and 200 KB the parser skips: the limit was the file's length once.
+  const bone = (id: number) => {
+    const b = new Uint8Array(4 + 8 + 104 + 8 + 200_000), v = new DataView(b.buffer);
+    b.set(new TextEncoder().encode("MDLXBONE"));
+    v.setUint32(8, 104, true); v.setUint32(12, 96, true); v.setUint32(96, id, true); v.setInt32(100, -1, true);
+    b.set(new TextEncoder().encode("SKIP"), 116); v.setUint32(120, 200_000, true);
+    return b;
+  };
+  assert.throws(() => parseMdx(bone(MAX_NODE_ID + 1)), /BONE: node id 65536/);
+  assert.throws(() => parseMdx(bone(199_999)), /BONE: node id 199999/);
+  assert.equal(parseMdx(bone(MAX_NODE_ID)).nodes[MAX_NODE_ID].kind, "bone", "control: the last one allowed");
+});
+
+test("a layer's texture slots are counted against the layer's bytes before they are read", () => {
+  const good = reforgedLayer(false), three = [1, 0, 0, 0, 3, 0, 0, 0], at = good.length - 24 - 4;
+  assert.deepEqual([...good.subarray(at - 4, at + 4)], three, "the HD flag and the count");
+  const counted = (n: number, after = 0) => { const b = new Uint8Array(good.length + after); b.set(good); new DataView(b.buffer).setUint32(at, n, true); return b; };
+  // Four slots fit the file (64 bytes follow the chunk), not the layer.
+  for (const n of [4, 0xffffffff]) assert.throws(() => parseMdx(counted(n, 64)), new RegExp(`MTLS: layer: ${n} texture slots, 24 bytes left`));
+  assert.equal(parseMdx(counted(3)).materials[0].layers[0].textureIds.length, 3, "control");
 });

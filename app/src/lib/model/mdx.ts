@@ -251,6 +251,10 @@ export interface PopcornEmitter {
   alphaTrack?: Track;
 }
 
+/** The highest node id a model may use. Ids count the nodes: the game's largest model (a cinematic) ends at 2901, the
+ *  largest of the maps looked at at 302. */
+export const MAX_NODE_ID = 0xffff;
+
 export interface Model {
   version: number;
   name: string;
@@ -588,6 +592,7 @@ function readLayer(r: Reader, version: number): Layer {
   if (version >= 1100 && hasMore(8)) {
     r.u32(); // HD flag
     const n = r.u32();
+    if (n * 8 > end - r.p) throw new Error(`layer: ${n} texture slots, ${end - r.p} bytes left in the layer`);
     textureIds = [];
     slotTracks = [];
     for (let i = 0; i < n; i++) {
@@ -631,10 +636,9 @@ export function parseMdx(buf: Uint8Array): Model {
     sequences: [], globalSequences: [], textures: [], materials: [], geosets: [], geosetAnims: [],
     nodes: [], pivots: new Float32Array(0), particleEmitters2: [], ribbons: [], textureAnims: [], skipped: [], warnings: [],
   };
-  // The ids count the nodes, so they stay far below the file's size. `nodes` is indexed by them and
-  // the renderer walks and spreads it: a damaged id of billions would stop the app.
+  // `nodes` is indexed by the ids and the renderer walks it: a damaged id of billions would stop the app.
   const node = (n: Node) => {
-    if (n.objectId >= buf.length) throw new Error(`node id ${n.objectId}`);
+    if (n.objectId > MAX_NODE_ID) throw new Error(`node id ${n.objectId}`);
     model.nodes[n.objectId] = n;
   };
   while (r.left >= 8) {
