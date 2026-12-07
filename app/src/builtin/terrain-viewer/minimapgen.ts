@@ -47,14 +47,25 @@ const pathMasks = new ModeCache<PathMask | null>();
 export function clearTileColors(): void { for (const c of [tileColors, modelLooks, modelTextureColors, pathMasks]) c.clear(); }
 
 /** How many of the pictures' lookups run at once, all pictures together: each holds one file at a time (a model, a
- *  texture of up to 20 MB). One at a time, each waited out the view's own loading (100 ms a call on a big map). */
-export const MINIMAP_LOOKUPS = 6;
+ *  texture of up to 20 MB). One at a time, each waited out the view's own loading (100 ms a call on a big map). On wowr4.6
+ *  the doodads took 22 s with 6, 16 s with 10 and 12 s with 16, at no more memory. */
+export const MINIMAP_LOOKUPS = 10;
 const lookupLane = new Lane(MINIMAP_LOOKUPS);
 
 /** Thrown by a picture nobody waits for any more (`live` said so): the panel's, overtaken by a later one or closed. */
 export class MinimapStopped extends Error {
   constructor() { super("the minimap picture isn't needed any more"); this.name = "MinimapStopped"; }
 }
+/** A reader for one value of the caches above. `keep`: false when it was made from a file of the map's own (another
+ *  project, or this one after the import changed, has another file under the path), or when a read failed for another
+ *  reason than the file not being there (the next picture tries again). */
+function keptReader(readFile: (path: string) => Promise<Uint8Array>) {
+  const t = trackImports(readFile);
+  let failed = false;
+  const read = (path: string) => t.read(path).catch((e: unknown) => { failed ||= !/^not found: /.test(errorText(e)); throw e; });
+  return { read, keep: () => !failed && !t.own() };
+}
+
 const always = () => true;
 const stopUnless = (live: () => boolean) => { if (!live()) throw new MinimapStopped(); };
 
@@ -294,8 +305,8 @@ export async function buildMinimap(w3: W3Api, terrain: Terrain, doodads: Placed[
 export const inDeLayer = (stored: string | null) => stored !== null && /:_de\.w3mod:/i.test(stored);
 
 /** What every minimap picture is made of: the ground (minimapGround) and the doodads and destructables shown on the
- *  minimap (doodadObjects). `live`: false stops it (MinimapStopped): nothing more is
- *  read. Without it the picture is always the whole one. */
+ *  minimap (doodadObjects). `live`: false stops it (MinimapStopped), nothing more is read; without it the picture is
+ *  always the whole one. */
 export async function minimapBase(w3: W3Api, terrain: Terrain, doodads: Placed[],
   readFile: (path: string) => Promise<Uint8Array>, live: () => boolean = always): Promise<Omit<MinimapInput, "params">> {
   const ground = await minimapGround(w3, terrain, readFile, live);
@@ -315,17 +326,15 @@ export async function minimapGround(w3: W3Api, terrain: Terrain,
    *  the classic one's 44, 108, 27; we-drive 2026-11-13). */
   const textureColor = (key: string, path: string | null) => {
     if (!path) return Promise.resolve(null);
-    // A colour read from the map's own import isn't kept: another project, or this one after the import changed, has
-    // another texture under the path.
-    const t = trackImports(readFile);
+    const r = keptReader(readFile);
     return lookupLane.run(async () => {
       stopUnless(live);
       return tileColors.get(() => graphicsMode(w3), key, () => (async () => {
         for (const p of hdFirst(path, graphicsMode(w3))) {
-          try { return await mipColorAsync(await t.read(p), p); } catch { /* the next */ }
+          try { return await mipColorAsync(await r.read(p), p); } catch { /* the next */ }
         }
         return null;
-      })(), () => !t.own());
+      })(), r.keep);
     });
   };
   stopUnless(live);
@@ -383,32 +392,30 @@ async function doodadObjects(w3: W3Api, doodads: Placed[], readFile: (path: stri
   /** Where the game stores a path. Asked in batches: one by one they took as long as the reads. */
   const stored = batched((paths: string[]) => w3.game.resolveMany(paths));
   const mode = () => graphicsMode(w3);
-  /** Readers for one value of the caches: `keep` is false when it was made from a file of the map's own, or when a call
-   *  failed for another reason than the file not being there (the next picture tries again). `noDe`: a game file that
-   *  only the 3.0 art layer has (HD falls back to it) isn't found, unless the map imports it. */
-  const reader = (noDe: boolean) => {
-    const t = trackImports(readFile);
+  /** keptReader, but a game file that only the 3.0 art layer has (HD falls back to it) isn't found, unless the map imports it. */
+  const withoutDe = () => {
     let failed = false;
+    const r = keptReader(readFile);
     const read = async (path: string) => {
-      if (noDe && mode() === "hd" && !modeNames(path.replace(/\//g, "\\"), "hd").some((n) => importedPath(w3, n))) {
+      if (mode() === "hd" && !modeNames(path.replace(/\//g, "\\"), "hd").some((n) => importedPath(w3, n))) {
         const at = await stored(path).catch(() => { failed = true; return null; });
         if (inDeLayer(at)) throw new Error(`not found: ${path} (only in the 3.0 art layer)`);
       }
-      return t.read(path).catch((e: unknown) => { failed ||= !/^not found: /.test(errorText(e)); throw e; });
+      return r.read(path);
     };
-    return { read, keep: () => !failed && !t.own() };
+    return { read, keep: () => !failed && r.keep() };
   };
   // Each looked up once for this picture, kept for the next one or not. A stopped picture starts no more of them; one that
   // runs is left to end, as another picture may wait for it too.
   const lookups: ColorLookups = {
     look: memo(async (candidates: string[]) => {
       stopUnless(live);
-      const r = reader(true);
+      const r = withoutDe();
       return modelLooks.get(mode, candidates.join("|").toLowerCase(), () => readLookups(r.read).look(candidates), r.keep);
     }, (candidates) => candidates.join("|")),
     color: memo(async (path: string) => {
       stopUnless(live);
-      const r = reader(true);
+      const r = withoutDe();
       return modelTextureColors.get(mode, path.toLowerCase(), () => readLookups(r.read).color(path), r.keep);
     }),
   };
@@ -423,7 +430,7 @@ async function doodadObjects(w3: W3Api, doodads: Placed[], readFile: (path: stri
   };
   // A pathing texture is read and decoded once, for its cells and its size alike (null: unreadable).
   const pathMask = memo((path: string) => {
-    const r = reader(false);
+    const r = keptReader(readFile);
     return pathMasks.get(mode, path.toLowerCase(), () => (async () => {
       const image = (await decodeImageAsync(await r.read(path), path)).mip(0);
       const cells = new Uint8Array(image.width * image.height);

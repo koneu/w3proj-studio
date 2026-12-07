@@ -163,6 +163,13 @@ test("minimapBase: a colour from the map's own file, or one a read failed for, i
   assert.deepEqual((await g.colors()).slice(0, 2), [[183, 183, 183], [10, 20, 30]]);
   g.state.fail = "";
   assert.deepEqual((await g.colors())[0], [10, 20, 30], "read again once it can be");
+  // The ground's too: it is read while the map opens.
+  clearTileColors();
+  const tile = async () => (await minimapGround(g.w3, terrain, g.read)).tileColor("Qdrt");
+  g.state.fail = "TerrainArt\\Q\\Q_Dirt.blp";
+  assert.deepEqual(await tile(), [128, 128, 128]);
+  g.state.fail = "";
+  assert.deepEqual(await tile(), [50, 60, 70]);
 });
 
 test("minimapBase: a stopped picture doesn't spoil the one that takes over, and reads no further", async () => {
