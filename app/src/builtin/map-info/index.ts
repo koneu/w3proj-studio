@@ -6,6 +6,7 @@ import { keptUntilGameReload } from "../../lib/modecache";
 import { parseIni, parseSlk, westring } from "../../lib/formats/text";
 import { textCodec, UnencodableError } from "../../lib/formats/codepage";
 import { importStrings, readWts, StringTable, writeWts, wtsBytes, WtsCutError, wtsCutLines, wtsText } from "../../lib/formats/wts";
+import { saveTableTexts } from "../../lib/formats/wtssave";
 import { bindUndoKeys, History } from "../../lib/undo";
 import { MAP_INFO_SERVICE, OBJECTS_SERVICE, type LiveItemTable, type MapInfoService, type ObjectsService } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
@@ -930,6 +931,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             // What is saved is taken now: an edit made while the save waits stays unsaved (and the editor dirty).
             const saved = structuredClone(info);
             const extraNow = JSON.stringify(extra);
+            const texts = new Map(strings?.entries());
             // The preferences on top of the file as it is now (its other lines stay); a file that has become
             // unreadable stops the save before anything is written.
             let extraWrite: string | null = null;
@@ -942,17 +944,20 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             }
             infoAsSaved(saved);
             const text = await w3.backend.invoke<string>("codec_canonicalize", { root: requireMap(w3).root, path: doc.path, text: JSON.stringify(saved) });
+            // The strings first: a war3map.wts that is gone or can't be read stops the save before anything is written.
+            if (strings && wtsBase !== null) {
+              const merged = await saveTableTexts(w3.workspace, STRINGS, "Map Properties", wtsBase, texts);
+              if (merged !== null) {
+                // Texts typed while it was written stay the editor's.
+                const typed = [...strings.entries()].filter(([n, t]) => t !== texts.get(n));
+                strings.rebase(merged);
+                for (const [n, t] of typed) strings.set(n, t);
+                wtsBase = merged;
+              }
+            }
             await doc.writeText(text);
             if (extraWrite !== null) await w3.workspace.writeText(MAP_EXTRA_PATH, extraWrite);
             extraSaved = extraNow;
-            if (strings && wtsBase !== null) {
-              const base = wtsBase;
-              const current = await readWts(w3.workspace, "map/war3map.wts").catch(() => base);
-              const merged = StringTable.merge(base, strings, current);
-              if (merged !== current) await writeWts(w3.workspace, "map/war3map.wts", merged);
-              strings.rebase(merged);
-              wtsBase = merged;
-            }
             history.markSaved(taken);
             doc.setDirty(history.dirty);
           },
