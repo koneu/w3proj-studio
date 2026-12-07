@@ -87,6 +87,8 @@ const SKY_DROP = 0.2;
 
 /** How far above the water's surface a model's origin may be and still count as possibly under it (underWater). */
 const WET_MARGIN = 16;
+/** A batch with nothing in view (gatherInstances). */
+const NO_INSTANCES: InstanceRuns = { buffer: null, runs: [] };
 
 /** The sun's shadow map (HD): texels each way, how far above the ground in view a caster can stand and still be in
  *  it (flying units, tall trees and buildings), and how far from the eye (in camera distances) shadows are drawn. */
@@ -171,18 +173,23 @@ export class TerrainRenderer extends TerrainRendererResources {
     return { buffer: entry.buffer, runs: fixedRuns(fixed.chunks, (s) => !planes || sphereInView(planes, s)) };
   }
 
+  /** gatherInstances' own, used again by every call: the instances found in view (the first n), and a widened sphere. */
+  private readonly gatherSeen: ObjectInstance[] = [];
+  private readonly gatherWidened = [0, 0, 0, 0];
+
   /** Fills a batch's instance buffer with its instances in view (all of them without `planes`), in runs
    *  of one player colour, and says what's where. */
   private gatherInstances(b: ObjectBatch, planes: Float32Array | null, store = this.instanceBuffers,
     opts: { from?: readonly ObjectInstance[]; wet?: ObjectInstance[]; sizes?: ViewSizes; lift?: readonly [number, number] } = {}): InstanceRuns {
     const gl = this.gl;
-    const byTeam = new Map<number, ObjectInstance[]>();
-    let n = 0;
+    // Called for every batch of the map for each view, most of which have nothing in it: nothing is made until it's needed.
+    const seen = this.gatherSeen;
+    let n = 0, oneTeam = true;
     // `from`: these instead of the batch's; `wet`: collects those in view that stand in the water (underWater);
     // `sizes`: notes the model's largest instance in view, in pixels (ViewSizes).
     // `lift`: the lowest and highest height the model is lifted by (the ground's, for one that follows it).
     const { from = b.instances, wet, sizes, lift } = opts;
-    const widened = [0, 0, 0, 0];
+    const widened = this.gatherWidened;
     // The render distance applies to the placed objects (not the cliffs, the shoreline or the specials).
     const limit = this.renderDistance > 0 && distanceGroup(b) ? this.renderDistance : 0, eye = limit ? this.eye() : null;
     let px = sizes ? sizes.px.get(b.gpu) ?? 0 : 0, near = sizes ? sizes.near.get(b.gpu) ?? 0 : 0;
@@ -203,28 +210,32 @@ export class TerrainRenderer extends TerrainRendererResources {
       if (eye && beyondDistance(eye, inst.sphere, inst.world, limit)) continue;
       if (wet && this.underWater(inst.world)) wet.push(inst);
       if (sizes) { px = Math.max(px, sizeOnScreen(inst.sphere, sizes)); near = Math.max(near, pixelsPerModelUnit(inst, sizes, lifted)); }
-      let list = byTeam.get(inst.team);
-      if (!list) byTeam.set(inst.team, (list = []));
-      list.push(inst);
-      n++;
+      if (n && inst.team !== seen[0].team) oneTeam = false;
+      seen[n++] = inst;
     }
-    if (sizes && n) { sizes.px.set(b.gpu, px); sizes.near.set(b.gpu, near); }
+    if (!n) return NO_INSTANCES;
+    if (sizes) { sizes.px.set(b.gpu, px); sizes.near.set(b.gpu, near); }
     const runs: InstanceRuns["runs"] = [];
     let entry = store.get(b);
     if (!entry) store.set(b, (entry = { buffer: gl.createBuffer(), bytes: 0 }));
-    if (!n) return { buffer: entry.buffer, runs };
     if (this.instanceData.length < n * 16) this.instanceData = new Float32Array(Math.max(n * 16, this.instanceData.length * 2));
     const data = this.instanceData;
     let at = 0, phases = 1;
-    for (const [team, list] of byTeam) {
-      runs.push({ team, first: at, count: list.length });
-      for (const inst of list) {
+    // The player colours in the order they come.
+    const teams = oneTeam ? null : new Set<number>();
+    if (teams) for (let i = 0; i < n; i++) teams.add(seen[i].team);
+    for (const team of teams ?? [seen[0].team]) {
+      const first = at;
+      for (let i = 0; i < n; i++) {
+        const inst = seen[i];
+        if (inst.team !== team) continue;
         data.set(inst.world, at * 16);
         // The phase rides in the world matrix's element that a placement leaves 0 (lib/model INSTANCE_BYTES).
         data[at * 16 + 3] = inst.phase ?? 0;
         phases |= phaseBit(inst.phase);
         at++;
       }
+      runs.push({ team, first, count: at - first });
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, entry.buffer);
     if (entry.bytes < n * INSTANCE_BYTES) {

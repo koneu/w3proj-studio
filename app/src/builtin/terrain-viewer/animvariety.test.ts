@@ -174,7 +174,7 @@ test("an instance's phase goes into its world matrix's element 3 of the instance
   });
   const world = (x: number) => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1]);
   const instances: ObjectInstance[] = [{ world: world(1), team: 0, phase: 5 }, { world: world(2), team: 0 }, { world: world(3), team: 1, phase: 2 }];
-  const self = { gl, instanceBuffers: new Map(), instanceData: new Float32Array(16), underWater: () => false };
+  const self = { gl, instanceBuffers: new Map(), instanceData: new Float32Array(16), gatherSeen: [], gatherWidened: [0, 0, 0, 0], underWater: () => false };
   const gather = (TerrainRenderer.prototype as unknown as { gatherInstances: (b: unknown, planes: null) => { phases?: number } }).gatherInstances;
   const list = gather.call(self, { instances } as unknown as ObjectBatch, null);
   assert.equal(list.phases, 1 | (1 << 5) | (1 << 2), "and the list says which phases it names");
@@ -182,6 +182,29 @@ test("an instance's phase goes into its world matrix's element 3 of the instance
   assert.deepEqual([data[3], data[19], data[35]], [5, 0, 2], "phase 5, none (the first), 2: element 3 of each");
   assert.deepEqual([data[12], data[28], data[44]], [1, 2, 3], "the rest is the world matrix");
   assert.ok(instances.every((i) => i.world[3] === 0), "the instance's own matrix keeps its 0");
+});
+
+test("a batch's instances in view go up in runs of one player colour; with none in view no buffer is made", () => {
+  const uploads: Float32Array[] = [];
+  let buffers = 0;
+  const gl = new Proxy({} as Record<string, unknown>, {
+    get: (_t, k) => (k === "bufferSubData" ? (_: unknown, __: unknown, data: Float32Array, from: number, n: number) => { uploads.push(data.slice(from, from + n)); }
+      : k === "createBuffer" ? () => ({ id: buffers++ }) : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
+  });
+  const at = (x: number, team: number): ObjectInstance => ({ world: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1]), team, sphere: [x, 0, 0, 1] });
+  // Planes that keep x >= 0 (less the sphere's margin).
+  const planes = new Float32Array(24);
+  for (let p = 0; p < 24; p += 4) planes[p] = 1;
+  const self = { gl, instanceBuffers: new Map(), instanceData: new Float32Array(16), gatherSeen: [], gatherWidened: [0, 0, 0, 0], underWater: () => false };
+  const gather = (TerrainRenderer.prototype as unknown as { gatherInstances: (b: unknown, planes: Float32Array) => { buffer: unknown; runs: object[] } }).gatherInstances;
+  const many = { instances: [at(1, 4), at(2, 0), at(-9000, 0), at(3, 4), at(4, 2), at(5, 0)] };
+  assert.deepEqual(gather.call(self, many, planes).runs, [{ team: 4, first: 0, count: 2 }, { team: 0, first: 2, count: 2 }, { team: 2, first: 4, count: 1 }]);
+  assert.deepEqual([0, 1, 2, 3, 4].map((i) => uploads[0][i * 16 + 12]), [1, 3, 2, 5, 4]);
+  // Fewer than the last call found: nothing of that one is left over.
+  assert.deepEqual(gather.call(self, { instances: [at(7, 1)] }, planes).runs, [{ team: 1, first: 0, count: 1 }]);
+  assert.deepEqual([uploads[1].length, uploads[1][12], buffers], [16, 7, 2]);
+  const none = gather.call(self, { instances: [at(-9000, 0)] }, planes);
+  assert.deepEqual([none.runs, none.buffer, buffers, uploads.length], [[], null, 2, 2]);
 });
 
 /** poseAnimated over these batches with stand-in models that note the clocks they are posed with; each list is a batch
