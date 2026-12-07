@@ -49,7 +49,7 @@ import { findSpots } from "./meleespots";
 import { resizedSize } from "../../lib/terrain/resize";
 import { removeFilterOf, removeIds, reservedWarning, reservedWarnings, selectRemovals, splitWater, thinSpots, thinningOf, twinKeep } from "./aiedits";
 import { checkWaterArgs, fillBasinAt, shiftWaterAt, dress, followGround, dropFallenSpecials, groundSlot, heightColors, heightGrid, hiddenInPicture, lineSpots, paintCorners, paintPath, pathingColors, roughenCorners, replaceByType, rowSpots, scatterSpots, seededRandom, swapTiles, sculptCorners, spotsAround, terrainSummary, type Dressing, setCliffs, setCliffType, setRamp, setUnitChoices, setWater, twinOf, whyNoRoom, withCliffTypes, type CliffKind, type UnitChoices, GROUND_KINDS, groundKind, groupSkipped, pocketSpots, type GroundKind, withTwin, boundsOf, freeShapeOf, inFreeShape, pointsOf } from "./aitools";
-import type { McpToolHandler } from "../../extensions/api";
+import type { McpCall } from "../../extensions/api";
 import { isTerrainText, w3eFromText, w3eToText } from "../../lib/terrain/w3etext";
 import { NO_WALK, NO_BUILD } from "../../lib/terrain/pathing";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
@@ -67,6 +67,9 @@ import type { McpTerrainDoc } from "./headlessdoc";
 
 /** All of the map, the border included. */
 export const wholeMap = ({ terrain: t }: Pick<TerrainDocumentHandle, "terrain">) => ({ left: t.offsetX, bottom: t.offsetY, right: t.offsetX + (t.width - 1) * 128, top: t.offsetY + (t.height - 1) * 128 });
+
+/** A placement file by its list: war3map.doo or war3mapUnits.doo. */
+type PlacedKey = "doodads" | "units";
 
 /** How long an edit waits for the project's terrain editor while its tab is open but its editor isn't there (being
  *  opened again); a tab whose editor failed to open is given up on after it. */
@@ -103,6 +106,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       throw new Error(`${tool} looks at the whole map, and ${closed} of the ${s.subterrains.length} subterrains are closed: open them all (Open Subterrains…) first, or run \`w3proj check\`, which checks the whole map.`);
     }
   };
+  /** A tool that changes the project: its handler gets the project opening it was called in (projectOpening), taken before
+   *  anything is awaited. What it reads is that project's, and so is what it writes (EditIO.opening, requireStill). */
+  const tool = (name: string, run: (args: Record<string, unknown>, call: McpCall, startedIn: string | null) => unknown) =>
+    w3.mcp.registerTool(name, (args, call) => run(args, call, projectOpening(w3.workspace.project())));
   const fileKey = (kind: unknown) => (kind === "doodads" ? "doodads" as const : "units" as const);
   /** Which placement file a type belongs in. The type decides: put in the wrong file, an object
    *  silently isn't what was asked for. */
@@ -189,23 +196,28 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
    *  World Editor's save would take it off (lib/terrain/meleesave: a player's unit or item, custom gameplay constants,
    *  a start location under water, …), whatever the tool (placing, moving, a new owner, replacing types), and becomes
    *  one again when Studio can tell the editor's save would make it one. The map
-   *  script's run after the save would do it too, but a moment later and lost when the project closes first. */
-  const editPlaced = async (title: string, key: "doodads" | "units", change: (f: PlacedFile) => void | Promise<void>) => {
-    const project = requireMap(w3), { root } = project;
-    // What's worked out from here on is this project's: the edit writes nothing once another is open.
-    const startedIn = projectOpening(project);
+   *  script's run after the save would do it too, but a moment later and lost when the project closes first.
+   *  `startedIn`: the project opening the tool was called in; the edit writes nothing once another is open.
+   *  `keyOf` (the file, or what finds it) and `change` run in the edit's turn: the ground, the pathing and what stands
+   *  there are read in them (terrainDoc), never before, or tools started together place by the map as it was before the
+   *  first of them. Neither may ask the edit list for an edit of its own: it would wait for the turn it is in. */
+  const editPlaced = async (startedIn: string | null, title: string, keyOf: PlacedKey | (() => Promise<PlacedKey>), change: (f: PlacedFile) => void | Promise<void>) => {
+    const { root } = requireMap(w3);
     // Every object tool comes through here (remove_objects without liveEditor too).
     refuseLostView(projectTerrain(w3));
-    // A project whose map info can't be read is read-only, as its terrain editor (infoLockText).
-    const infoProblem = await mapDocProblem(w3, "war3map.w3i");
-    if (infoProblem) throw new Error(infoLockText(infoProblem));
-    const open = await openAreaTest(w3);
+    let key: PlacedKey = "doodads";
     // The doodads before and after the edit: the shadows were last made for one of them when it is undone or redone.
     let before: Placed[] = [], after: Placed[] = [];
     let starts: Awaited<ReturnType<typeof settlePlacedEdit>> | null = null;
-    const name = key === "units" ? "war3mapUnits.doo" : "war3map.doo", path = jsonPathOf(w3, name);
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     return edits.edit(title, async (read) => {
+      refuseLostView(projectTerrain(w3));
+      // A project whose map info can't be read is read-only, as its terrain editor (infoLockText).
+      const infoProblem = await mapDocProblem(w3, "war3map.w3i");
+      if (infoProblem) throw new Error(infoLockText(infoProblem));
+      const open = await openAreaTest(w3);
+      key = typeof keyOf === "string" ? keyOf : await keyOf();
+      const name = key === "units" ? "war3mapUnits.doo" : "war3map.doo", path = jsonPathOf(w3, name);
       const text = await read(path);
       if (text === null) throw new Error(`This project has no ${name}.`);
       const doc = JSON.parse(text) as Record<string, unknown>;
@@ -237,13 +249,13 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       // The rest as the terrain view's save writes it, open or not (placedsave.ts settlePlacedEdit): starts for the
       // players without one, Units on the Ground on Save, the players and the w3i's flags, version 13 with the doodads'
       // model lights. All from the saved project; the models' lights through the open view's loader where there is one.
-      const infoPath = "map/war3map.w3i.json", infoText = key === "units" ? await read(infoPath).catch(() => null) : null;
+      const infoPath = "map/war3map.w3i.json", infoText = key === "units" ? await read(infoPath) : null;
       const settled = await settlePlacedEdit({ key, doc, list, file, infoText, startsBefore,
         flagsAfter: async (info, placed) => (await savedMelee(meleeFiles(w3), info, placed)).flags }, placedSaveIo(open, read));
       const infoAfter = settled.infoText;
       starts = settled;
       after = key === "doodads" ? structuredClone(list) : [];
-      const files =[{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: placedText(doc) }) }];
+      const files = [{ path, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path, text: placedText(doc) }) }];
       if (infoAfter !== null) files.push({ path: infoPath, text: await w3.backend.invoke<string>("codec_canonicalize", { root, path: infoPath, text: infoAfter }) });
       return files;
     }, async (undoing) => {
@@ -262,24 +274,25 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   };
 
   /** One edit of the ground, as the terrain editor would make it: objects follow, derived files
-   *  are rebuilt. `change` works on the terrain as it's saved, and gives the corners it changed. */
-  const editGround = async (title: string, change: (t: Terrain) => number[], cliffs = false) => {
-    const project = requireMap(w3), { root } = project;
-    // The live editor and the ground lists below are this project's: the edit writes nothing once another is open.
-    const startedIn = projectOpening(project);
+   *  are rebuilt. `change` works on the terrain as it's saved, and gives the corners it changed. `startedIn`: the project
+   *  opening the tool was called in, whose areas `change` goes by; the edit writes nothing once another is open. */
+  const editGround = async (startedIn: string | null, title: string, change: (t: Terrain) => number[], cliffs = false) => {
+    const { root } = requireMap(w3);
     const path = projectTerrain(w3);
     if (!path) throw new Error("This project has no war3map.w3e.");
     if (!isTerrainText(path)) throw new Error("This project keeps its terrain raw, so it can't be edited here.");
-    const doc = await terrainDoc();
-    // Floating doodads (lily pads, …) follow onto the water where there is water, as the terrain editor puts them.
-    const floats = (id: string) => !!doc.objects.type(id)?.floats;
-    // Stone walls, gates, icy rocks: the mean of the ground round them (objheights.ts doodadGround).
-    const radius = (id: string) => doc.objects.type(id)?.elevRadius ?? 0;
+    refuseLostView(path);
     const own = await ownGroundLists();
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     const states = { before: null as { terrain: Terrain; doodads: Placed[] } | null, after: null as { terrain: Terrain; doodads: Placed[] } | null };
     let corners = 0, moved = 0, specialsRemoved = 0;
     const changed = await edits.edit(title, async (read) => {
+      // In the turn, as editPlaced: which subterrains are open, and the types.
+      const doc = await terrainDoc();
+      // Floating doodads (lily pads, …) follow onto the water where there is water, as the terrain editor puts them.
+      const floats = (id: string) => !!doc.objects.type(id)?.floats;
+      // Stone walls, gates, icy rocks: the mean of the ground round them (objheights.ts doodadGround).
+      const radius = (id: string) => doc.objects.type(id)?.elevRadius ?? 0;
       const text = await read(path);
       if (text === null) throw new Error("This project has no war3map.w3e.");
       const bytes = w3eFromText(text), terrain = await applyTilesetWater(w3, parseW3e(bytes));
@@ -389,6 +402,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     const unsaved = w3.editors.unsavedPaths();
     if (unsaved.length) throw new Error(`Not changed: ${unsaved.join(", ")} ${unsaved.length === 1 ? "has" : "have"} unsaved changes. Ask the user to save or discard them first.`);
   };
+  /** Refuses once another project is open than the one the tool was called in. */
+  const requireStill = (startedIn: string | null) => {
+    if (projectOpening(w3.workspace.project()) !== startedIn) throw new Error("Not changed: another project was opened meanwhile. Nothing was changed in either.");
+  };
   const askUser = async (question: string, yes: string) => {
     requireSaved();
     const asked = Date.now();
@@ -398,12 +415,18 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     if (Date.now() - asked >= CONFIRM_TIME - 500) throw new Error("Nobody answered in Studio within 90 seconds, so nothing changed. Tell the user to look there, and try again.");
     throw new Error("The user said no in Studio, so nothing changed. Ask them what they'd like instead.");
   };
-  const withConsent = async (question: string, yes: string, setting: string) => {
+  /** Whether a checkpoint was made. The caller looks again (requireStill, requireSaved) after whatever it still awaits. */
+  const withConsent = async (startedIn: string | null, question: string, yes: string, setting: string) => {
     // The user can drop the question. What stays is what protects their work.
     if (w3.settings.get<boolean>(setting, true) === false) requireSaved();
     else await askUser(`${question} This can't be undone with AI undo; a checkpoint is made first (where checkpoints are on).`, yes);
+    // The checkpoint would be one of the project opened meanwhile.
+    requireStill(startedIn);
     // Without the Checkpoints extension it goes on, warned once a session, like the other checkpoint users.
-    return checkpointOrStop(w3, "An AI tool's change");
+    const made = await checkpointOrStop(w3, "An AI tool's change");
+    requireStill(startedIn);
+    requireSaved();
+    return made;
   };
 
   // A read that failed isn't kept, and one made before the game folder was set is read again once it is.
@@ -426,7 +449,24 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     return { handle, ...(await meleeFactsOf(w3, walkSource(handle), size)) };
   };
 
-  let placeObjects: McpToolHandler = () => undefined;
+  /** What place_objects makes of the map as it is when its turn comes: the file its objects go in, what a dry run answers,
+   *  the placing itself, and the answer after it. */
+  interface Placing { key: PlacedKey; dry(): Promise<object>; put(f: PlacedFile): Promise<void>; answer(): object }
+  /** place_objects, also for the tools that place by it. `spots` (with the edit's title): the objects, worked out from the
+   *  map in the same turn. */
+  type PlaceTool = (args: Record<string, unknown>, call: McpCall, startedIn: string | null, spots?: { title: string; objects(): Promise<unknown[]> }) => Promise<object>;
+  let placeObjects: PlaceTool = () => Promise.reject(new Error("place_objects isn't registered."));
+  const placeWith = (prepare: (args: Record<string, unknown>, call: McpCall) => Promise<Placing>): PlaceTool => placeObjects = async (args, call, startedIn, spots) => {
+    const read = async () => prepare(spots ? { ...args, objects: await spots.objects() } : args, call);
+    if (args.dryRun === true) return (await read()).dry();
+    const count = Array.isArray(args.objects) ? args.objects.length : 0;
+    let placing: Placing | null = null;
+    await editPlaced(startedIn, spots?.title ?? `Place ${count} object${count === 1 ? "" : "s"}`, async () => {
+      placing = await read();
+      return placing.key;
+    }, (f) => placing!.put(f));
+    return placing!.answer();
+  };
   /** A placing tool's answer with what it skipped grouped by reason (aitools.ts groupSkipped): the tools that place
    *  hundreds at once would otherwise answer with a line per skipped spot. */
   const briefSkips = (report: unknown) => {
@@ -438,13 +478,13 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   type Reserved = KeepClear & { name: string };
   const readReserved = async () => JSON.parse(await w3.workspace.readText(RESERVED).catch(() => "[]")) as Reserved[];
   /** One change of the reserved areas, as an edit of the AI edit list: undo_last_edit takes it back. Whether it changed. */
-  const editReserved = async (title: string, change: (all: Reserved[]) => Reserved[]) => {
+  const editReserved = async (startedIn: string | null, title: string, change: (all: Reserved[]) => Reserved[]) => {
     requireMap(w3);
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     return edits.edit(title, async (read) => {
       const text = await read(RESERVED);
       return [{ path: RESERVED, text: JSON.stringify(change(text === null ? [] : JSON.parse(text) as Reserved[]), null, 2) }];
-    });
+    }, undefined, startedIn);
   };
   /** The seed a tool was given, or a new one: the answer says it, so any result can be repeated. */
   const seedOf = (seed: unknown) => (typeof seed === "number" ? seed : Math.floor(Math.random() * 1e9));
@@ -518,15 +558,15 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         if (front && w3.editors.activePath() !== front && w3.editors.openPaths().includes(front)) await w3.editors.open(front);
       }
     }),
-    w3.mcp.registerTool("replace_objects", async (args) => {
+    tool("replace_objects", async (args, _call, startedIn) => {
       const swaps = args.swaps as Record<string, string> | undefined;
       if (!swaps || typeof swaps !== "object" || !Object.keys(swaps).length) throw new Error("swaps must say what becomes what, like {\"LTlt\": \"FTtw\"}.");
       const area = await readArea(w3, args);
-      const handle = await terrainDoc();
-      const look = (id: string) => handle.objects.type(id);
-      for (const to of Object.values(swaps)) if (!look(to)) throw new Error(`"${to}" isn't an object type here. list_objects gives them.`);
       let changed = 0;
-      await editPlaced(`Replace ${Object.keys(swaps).join(", ")}`, fileKey(args.kind ?? "doodads"), async (f) => {
+      await editPlaced(startedIn, `Replace ${Object.keys(swaps).join(", ")}`, fileKey(args.kind ?? "doodads"), async (f) => {
+        const handle = await terrainDoc();
+        const look = (id: string) => handle.objects.type(id);
+        for (const to of Object.values(swaps)) if (!look(to)) throw new Error(`"${to}" isn't an object type here. list_objects gives them.`);
         const was = new Map(f.list.map((p) => [p, p.id]));
         const copies = new Map(f.list.map((p) => [p, structuredClone(p)]));
         changed = replaceByType(f.list as Parameters<typeof replaceByType>[0], swaps, area, look);
@@ -548,7 +588,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       });
       return { changed };
     }),
-    w3.mcp.registerTool("new_map", async (args) => {
+    tool("new_map", async (args, _call, startedIn) => {
       const open = w3.workspace.project()?.root.replace(/[\\/]+$/, "") ?? null;
       const here = open?.includes("\\") || open?.includes("/") ? open.replace(/[\\/][^\\/]*$/, "") : null;
       const data = await loadTilesets(w3);
@@ -561,10 +601,18 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       };
       if (args.dryRun === true) return plan;
       await askUser(`create the map "${o.name}" (${o.width} × ${o.height}) in ${o.dir} and switch to it?${open ? " The open project closes, and stays as it was saved." : ""}`, "Create map");
-      await w3.window.withProgress(`Creating ${o.name}…`, () => createMap(w3, o));
+      // Looked at again where it makes the folder and where it closes the tabs: reading the game's files and making the
+      // project take a while, and the user can go on editing.
+      const still = () => { requireStill(startedIn); requireSaved(); };
+      await w3.window.withProgress(`Creating ${o.name}…`, () => createMap(w3, o, {
+        create: still,
+        close: () => {
+          try { still(); } catch (e) { throw new Error(`${(e as Error).message} The new map wasn't opened; its folder ${o.dir} was made already and holds an unfinished project: delete it, or take another name.`); }
+        },
+      }));
       return { ...plan, opened: w3.workspace.project()?.root ?? null };
     }),
-    w3.mcp.registerTool("set_tileset", async ({ tileset, replaceTiles, dryRun }) => {
+    tool("set_tileset", async ({ tileset, replaceTiles, dryRun }, _call, startedIn) => {
       if (typeof tileset !== "string") throw new Error("tileset must be a letter; terrain_info lists them.");
       requireMap(w3);
       // A dry run only reads; the change itself is refused on a lost view (before and after the question).
@@ -572,7 +620,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const sets = await doc.tilesets();
       const set = sets.find((s) => s.id === tileset);
       if (!set) throw new Error(`"${tileset}" isn't a tileset. They are: ${sets.map((s) => `${s.id} (${s.name})`).join(", ")}.`);
-      const t = doc.terrain, old = sets.find((s) => s.id === t.tileset);
+      const t = doc.terrain, oldId = t.tileset, old = sets.find((s) => s.id === oldId);
       const swap = replaceTiles !== false, before = [...t.groundTiles];
       const { tiles, kept } = swap ? swapTiles(before, old?.tiles ?? [], set.tiles) : { tiles: before, kept: [] };
       const plan = { tileset: set.id, name: set.name, tiles: before.map((from, i) => ({ from, to: tiles[i] })), keptFromOtherTilesets: kept };
@@ -580,11 +628,16 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       refuseLostView(projectTerrain(w3));
       if (doc.locked) throw new Error(doc.locked);
       const stays = kept.length ? `, keeping ${kept.join(", ")}` : "";
-      await withConsent(`change the tileset from ${old?.name ?? t.tileset} to ${set.name}${swap ? `, replacing its ground tiles${stays}` : ""}?`, "Change tileset", "mcp.confirmTileset");
+      await withConsent(startedIn, `change the tileset from ${old?.name ?? oldId} to ${set.name}${swap ? `, replacing its ground tiles${stays}` : ""}?`, "Change tileset", "mcp.confirmTileset");
       const { handle } = await liveEditor();
       // An unreadable map info (war3map.w3i) refuses the change before the editor or any file is touched.
       const infoProblem = await mapDocProblem(w3, "war3map.w3i");
       if (infoProblem) throw new Error(`${infoProblem}. Nothing was changed.`);
+      // Opening the editor and reading the info took a while again. Nothing is awaited from here to the change.
+      requireStill(startedIn);
+      requireSaved();
+      const now = handle.terrain;
+      if (now.tileset !== oldId || now.groundTiles.join() !== before.join()) throw new Error("Not changed: the map's tileset or ground tiles were changed meanwhile, so what was asked about no longer fits. Try again.");
       handle.setTileset(set.id);
       // The custom tiles flag follows the new list and tileset in both (see customTilesFlag), in the same undo step.
       if (swap) handle.replaceGroundTiles(tiles);
@@ -592,7 +645,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       await w3.editors.saveAll();
       return { ...plan, groundTiles: handle.terrain.groundTiles };
     }),
-    w3.mcp.registerTool("clean_up_tiles", async ({ tiles, cliffs, replace, dryRun }) => {
+    tool("clean_up_tiles", async ({ tiles, cliffs, replace, dryRun }, _call, startedIn) => {
       for (const [name, v] of [["tiles", tiles], ["cliffs", cliffs], ["dryRun", dryRun]] as const) {
         if (v !== undefined && typeof v !== "boolean") throw new Error(`${name} must be true or false.`);
       }
@@ -631,10 +684,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         // A replaced tile can change pathing (a tile's own flags) and the minimap's colours.
         const from = before;
         if (from) rebuildSoon(() => from);
-      });
+      }, startedIn);
       return { ...done!, changed, undo: "undo_last_edit takes it back." };
     }),
-    w3.mcp.registerTool("resize_map", async ({ left, right, bottom, top, border, dryRun }) => {
+    tool("resize_map", async ({ left, right, bottom, top, border, dryRun }, _call, startedIn) => {
       const side = (n: unknown) => (n === undefined ? 0 : n);
       const asked = [left, right, bottom, top].map(side) as Sides;
       if (!asked.every((n) => Number.isInteger(n))) throw new Error("left, right, bottom and top must be whole numbers of tiles.");
@@ -643,7 +696,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       // A dry run only reads; the resize itself is refused on a lost view (before and after the question).
       const { handle, locked } = await liveEditor("read");
       const t = handle.terrain;
-      const info = await readMapDoc<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json");
+      const readInfo = () => readMapDocStrict<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json");
+      const info = await readInfo();
       // Growth past the coordinate limit is refused (resizeProblem), not cut to it.
       const change = asked, complements = (border ?? info?.cameraComplements ?? [0, 0, 0, 0]) as Sides;
       const same = change.every((n) => n === 0) && complements.every((n, k) => n === info?.cameraComplements?.[k]);
@@ -661,9 +715,21 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (dryRun === true) return result;
       refuseLostView(projectTerrain(w3));
       if (locked) throw new Error(locked);
-      const checkpointed = await withConsent(`resize the map from ${t.width - 1} × ${t.height - 1} to ${width} × ${height}${removed ? `, removing ${removed} object${removed === 1 ? "" : "s"} outside it` : ""}? Undo Resize in Studio takes it back until Studio closes.`, "Resize map", "mcp.confirmResize");
+      const frame = (x: Terrain) => [x.width, x.height, x.offsetX, x.offsetY].join();
+      const asOf = frame(t);
+      const checkpointed = await withConsent(startedIn, `resize the map from ${t.width - 1} × ${t.height - 1} to ${width} × ${height}${removed ? `, removing ${removed} object${removed === 1 ? "" : "s"} outside it` : ""}? Undo Resize in Studio takes it back until Studio closes.`, "Resize map", "mcp.confirmResize");
+      // The editor may have been closed or opened again meanwhile (the handle above is of the old one), the map resized or
+      // more placed where it is cut.
+      const { handle: current } = await liveEditor();
+      const borderNow = (await readInfo())?.cameraComplements;
+      const removedNow = await current.resizeRemovals(change, complements);
+      requireStill(startedIn);
+      requireSaved();
       refuseLostView(projectTerrain(w3));
-      const done = await w3.window.withProgress("Changing the map size", () => handle.resizeMap(change, complements));
+      if (frame(current.terrain) !== asOf || borderNow?.join() !== info?.cameraComplements?.join() || removedNow > removed) {
+        throw new Error("Not changed: the map was changed meanwhile, so what was asked about no longer fits. Try again.");
+      }
+      const done = await w3.window.withProgress("Changing the map size", () => current.resizeMap(change, complements));
       return { ...result, objectsRemoved: done.removed, undo: `undo_last_edit doesn't cover this. The user can take the resize back with Undo Resize (or Ctrl+Z in the terrain editor) until Studio closes; ${checkpointed ? "the checkpoint just made stays." : "no checkpoint was made: the Checkpoints extension is off."}` };
     }),
     w3.mcp.registerTool("check_path", async ({ from, to, unitSize, movement }) => {
@@ -702,7 +768,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         }),
       };
     }),
-    w3.mcp.registerTool("reserve_area", async (args) => {
+    tool("reserve_area", async (args, _call, startedIn) => {
       const { name } = args;
       if (typeof name !== "string" || !name.trim()) throw new Error("reserve_area needs a name.");
       if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
@@ -712,7 +778,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const twin = args.mirror === true ? twinKeep(place, wholeMap(await terrainDoc("read"))) : null;
       // A place that is its own twin (centred on the map) is kept once.
       const same = twin !== null && JSON.stringify(twin) === JSON.stringify(place);
-      const changed = await editReserved(`Reserve "${own}"`, (all) => [
+      const changed = await editReserved(startedIn, `Reserve"${own}"`, (all) => [
         ...all.filter((r) => r.name !== own && (!twin || r.name !== twinName)),
         { ...place, name: own },
         ...(twin && !same ? [{ ...twin, name: twinName }] : []),
@@ -720,8 +786,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const said = twin && !same ? `"${own}" and its twin "${twinName}"` : `"${own}"`;
       return changed ? `${said} stay${twin && !same ? "" : "s"} free from now on.` : `${said} ${twin && !same ? "were" : "was"} reserved like this already.`;
     }),
-    w3.mcp.registerTool("release_area", async ({ name }) => {
-      await editReserved(`Release "${String(name)}"`, (all) => {
+    tool("release_area", async ({ name }, _call, startedIn) => {
+      await editReserved(startedIn, `Release "${String(name)}"`, (all) => {
         const rest = all.filter((r) => r.name !== name);
         if (rest.length === all.length) throw new Error(`No area is reserved as "${String(name)}".`);
         return rest;
@@ -729,38 +795,37 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       return `Released "${String(name)}".`;
     }),
     w3.mcp.registerTool("list_reserved_areas", readReserved),
-    w3.mcp.registerTool("fill_rows", async (args, call) => {
+    tool("fill_rows", async (args, call, startedIn) => {
       const { id, spacingX, spacingY, jitter, facing } = args;
       if (typeof spacingX !== "number" || typeof spacingY !== "number" || spacingX <= 0 || spacingY <= 0) throw new Error("spacingX and spacingY must be above 0.");
       const area = await readArea(w3, args);
       if (!area) throw new Error("fill_rows needs a region, or left, bottom, right and top.");
-      const seed = seedOf(args.seed), keep = await readReserved();
+      const seed = seedOf(args.seed);
       if (args.inWater !== undefined && typeof args.inWater !== "boolean") throw new Error("inWater must be true or false.");
-      const free = rowSpots(area, spacingX, spacingY, givenNumber("jitter", jitter, { min: 0, max: Infinity, fallback: 0 }), seededRandom(seed)).filter((s) => !isKeptClear(s.x, s.y, keep));
-      // Spots on water (all four corners of the tile under them) are left out and counted, unless inWater asks for them.
-      const ground = (await terrainDoc("read")).terrain;
-      const { dry: spots, wet } = args.inWater === true ? { dry: free, wet: 0 } : splitWater(free, (x, y) => groundKind(ground, x, y) === "water");
-      if (!spots.length && wet) throw new Error(`Nothing was placed: all ${wet} spots are in water (inWater: true places them there).`);
-      const objects = spots.map((s) => ({ id, x: s.x, y: s.y, ...(facing !== undefined ? { facing } : {}) }));
-      return { seed, ...briefSkips(await placeObjects({ kind: args.kind, objects, ignoreRoom: args.ignoreRoom, seed, mirror: args.mirror }, call)), skippedInWater: wet };
+      const rows = rowSpots(area, spacingX, spacingY, givenNumber("jitter", jitter, { min: 0, max: Infinity, fallback: 0 }), seededRandom(seed));
+      let wet = 0;
+      const objects = async () => {
+        const keep = await readReserved();
+        const free = rows.filter((s) => !isKeptClear(s.x, s.y, keep));
+        // Spots on water (all four corners of the tile under them) are left out and counted, unless inWater asks for them.
+        const ground = (await terrainDoc("read")).terrain;
+        const split = args.inWater === true ? { dry: free, wet: 0 } : splitWater(free, (x, y) => groundKind(ground, x, y) === "water");
+        wet = split.wet;
+        if (!split.dry.length && wet) throw new Error(`Nothing was placed: all ${wet} spots are in water (inWater: true places them there).`);
+        return split.dry.map((s) => ({ id, x: s.x, y: s.y, ...(facing !== undefined ? { facing } : {}) }));
+      };
+      const report = briefSkips(await placeObjects({ kind: args.kind, ignoreRoom: args.ignoreRoom, seed, mirror: args.mirror }, call, startedIn, { title: `Place rows of ${String(id)}`, objects }));
+      return { seed, ...report, skippedInWater: wet };
     }),
-    w3.mcp.registerTool("fill_forest", async (args) => {
+    tool("fill_forest", async (args, _call, startedIn) => {
       const ids = args.ids;
       if (!Array.isArray(ids) || !ids.length || !ids.every((i) => typeof i === "string" && i.length === 4)) throw new Error("ids must list tree types of four characters, like LTlt. list_objects with trees gives the tileset's.");
       await refusePartial("fill_forest");
       const thinning = thinningOf(args.targetCount, args.thin);
       const waysWide = args.ways === 0 ? 0 : givenNumber("ways", args.ways, { min: 192, max: 2000, fallback: 448 });
       const limit = givenNumber("limit", args.limit, { min: 1, max: 20000, whole: true, fallback: 8000 });
-      const reserved = await readReserved();
-      const keep = [...await readKeepClear(args.avoid), ...reserved];
-      if (!keep.length) throw new Error("Nothing is reserved, so the whole map would become forest. Reserve the bases, mines, ways, clearings and shops first (reserve_area), then fill what is left.");
+      const avoid = await readKeepClear(args.avoid);
       const seed = seedOf(args.seed), random = seededRandom(seed);
-      const handle = await terrainDoc();
-      const whole = wholeMap(handle), edge = await playable().catch(() => null), t = handle.terrain;
-      const inside = (x: number, y: number) => (args.border === true || !edge || inArea(x, y, edge)) && !onBoundary(t, x, y);
-      // The kept places by name, each by its middle: the ways run between these.
-      const anchors = reserved.map((r) => ({ name: r.name, at: ("points" in r ? r.points[Math.floor(r.points.length / 2)] : [(r.left + r.right) / 2, (r.bottom + r.top) / 2]) as [number, number] }));
-      const grid = await walkGrid(handle);
       let placed = 0, noRoom = 0, thinnedFrom: number | null = null, plan: ReturnType<typeof forestPlan> | null = null;
       const counts = new Map<string, number>();
       const report = () => ({
@@ -769,6 +834,15 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         waysWide,
       });
       const fill = async (f: PlacedFile | null) => {
+        const reserved = await readReserved();
+        const keep = [...avoid, ...reserved];
+        if (!keep.length) throw new Error("Nothing is reserved, so the whole map would become forest. Reserve the bases, mines, ways, clearings and shops first (reserve_area), then fill what is left.");
+        const handle = await terrainDoc();
+        const whole = wholeMap(handle), edge = await playable().catch(() => null), t = handle.terrain;
+        const inside = (x: number, y: number) => (args.border === true || !edge || inArea(x, y, edge)) && !onBoundary(t, x, y);
+        // The kept places by name, each by its middle: the ways run between these.
+        const anchors = reserved.map((r) => ({ name: r.name, at: ("points" in r ? r.points[Math.floor(r.points.length / 2)] : [(r.left + r.right) / 2, (r.bottom + r.top) / 2]) as [number, number] }));
+        const grid = await walkGrid(handle);
         // On a copy (see place_objects): a run that fails leaves the editor's map of what's taken as it was.
         const room = (await handle.objects.occupancy()).scratch();
         await Promise.all((ids as string[]).map((id) => handle.objects.ready(id)));
@@ -807,7 +881,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         if (!placed) throw new Error("There's no free ground left for forest: everything is reserved, kept as a way, or taken.");
       };
       if (args.dryRun === true) { await fill(null); return { wouldPlant: placed, ...(thinnedFrom !== null ? { spotsBeforeThinning: thinnedFrom } : {}), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, ...report(), seed }; }
-      await editPlaced(`Fill the land with forest (${(ids as string[]).join(", ")})`, "doodads", fill);
+      await editPlaced(startedIn, `Fill the land with forest (${(ids as string[]).join(", ")})`, "doodads", fill);
       return { planted: placed, ...(thinnedFrom !== null ? { spotsBeforeThinning: thinnedFrom } : {}), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, ...report(), seed, next: "check_melee measures the open ground and each camp's shelter now; map_layout shows the result as a plan." };
     }),
     w3.mcp.registerTool("melee_motif", async ({ kind }) => {
@@ -854,7 +928,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
           + `${starts.length} start${starts.length === 1 ? "" : "s"}, ${mines.length} mine${mines.length === 1 ? "" : "s"}, ${camps.length} camp${camps.length === 1 ? "" : "s"}, ${f.routes.filter((r) => r.points).length} route${f.routes.filter((r) => r.points).length === 1 ? "" : "s"}.`,
       }];
     }),
-    w3.mcp.registerTool("make_pocket", async (args, call) => {
+    tool("make_pocket", async (args, call, startedIn) => {
       const { id, x, y } = args;
       if (typeof id !== "string" || id.length !== 4) throw new Error("id must be a tree type of four characters, like LTlt. list_objects gives the tileset's.");
       if (typeof x !== "number" || typeof y !== "number") throw new Error("make_pocket needs x and y: the middle of the clearing.");
@@ -873,7 +947,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         : (Math.atan2((whole.bottom + whole.top) / 2 - y, (whole.left + whole.right) / 2 - x) * 180) / Math.PI;
       const seed = seedOf(args.seed);
       const objects = pocketSpots(x, y, radius, opening, direction, rings, spacing).map((s) => ({ id, x: s.x, y: s.y }));
-      const report = briefSkips(await placeObjects({ kind: "doodads", objects, ignoreRoom: false, ignoreReserved: args.ignoreReserved, seed, mirror: args.mirror }, call));
+      const report = briefSkips(await placeObjects({ kind: "doodads", objects, ignoreRoom: false, ignoreReserved: args.ignoreReserved, seed, mirror: args.mirror }, call, startedIn));
       return { clearing: { x, y, radius }, mouth: { direction: Math.round(((direction % 360) + 360) % 360), opening }, rings, spacing, seed, ...report };
     }),
     w3.mcp.registerTool("list_ground_tiles", async ({ filter }) => {
@@ -888,7 +962,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         tiles: [...seen].filter(([id, sets]) => !wanted || id.toLowerCase().includes(wanted) || sets.some((n) => n.toLowerCase().includes(wanted))).map(([id, tilesets]) => ({ id, ...(cliffs.has(id) ? { cliff: true } : {}), tilesets, ...(inMap.includes(id) ? { inMap: true } : {}) })),
       };
     }),
-    w3.mcp.registerTool("paint_path", async (args) => {
+    tool("paint_path", async (args, _call, startedIn) => {
       const { tile, points, width, edge, flatten } = args;
       if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Ldrt. terrain_info lists them.");
       pointsOf(points);
@@ -898,9 +972,9 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const fray = givenNumber("edge", edge, { min: 0, max: 1, fallback: 0.4 });
       const seed = seedOf(args.seed), random = seededRandom(seed);
       const kinds = await cliffKinds(), own = await ownGroundLists();
-      return { seed, ...await editGround(`Paint a path of ${tile}`, withTwin(args.mirror, { points: points as [number, number][], width: across }, (t, line) => withCliffTypes(t, paintPath(t, line.points as [number, number][], across, groundSlot(t, tile, kinds, own.get(t.tileset)), fray, flatten === true, random), kinds))) };
+      return { seed, ...await editGround(startedIn,`Paint a path of ${tile}`, withTwin(args.mirror, { points: points as [number, number][], width: across }, (t, line) => withCliffTypes(t, paintPath(t, line.points as [number, number][], across, groundSlot(t, tile, kinds, own.get(t.tileset)), fray, flatten === true, random), kinds))) };
     }),
-    w3.mcp.registerTool("paint_terrain", async (args) => {
+    tool("paint_terrain", async (args, _call, startedIn) => {
       const { tile } = args;
       if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Lgrs. terrain_info lists them.");
       const area = await readArea(w3, args);
@@ -911,9 +985,9 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const shape = args.shape === "box" ? "box" : "ellipse";
       const seed = seedOf(args.seed), random = seededRandom(seed);
       const kinds = await cliffKinds(), own = await ownGroundLists();
-      return { seed, ...await editGround(`Paint ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => withCliffTypes(t, paintCorners(t, a, shape, groundSlot(t, tile, kinds, own.get(t.tileset)), edge, random), kinds))) };
+      return { seed, ...await editGround(startedIn,`Paint ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => withCliffTypes(t, paintCorners(t, a, shape, groundSlot(t, tile, kinds, own.get(t.tileset)), edge, random), kinds))) };
     }),
-    w3.mcp.registerTool("sculpt_terrain", async (args) => {
+    tool("sculpt_terrain", async (args, _call, startedIn) => {
       const { mode, amount } = args;
       if (mode !== "raise" && mode !== "lower" && mode !== "flatten" && mode !== "smooth" && mode !== "roughen") throw new Error("mode must be raise, lower, flatten, smooth or roughen.");
       if (amount !== undefined && (typeof amount !== "number" || !Number.isFinite(amount))) throw new Error("amount must be a number.");
@@ -926,13 +1000,13 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         // symmetric: both halves get the same bump at mirrored corners (the noise is of a place and the seed, so the twin's
         // call draws it alike); it also changes the twin place, as mirror does.
         const symmetric = args.symmetric === true;
-        return { seed, ...await editGround(`Roughen ground in ${area.name ?? "an area"}`, withTwin(symmetric ? true : args.mirror, area, (t, a) => roughenCorners(t, a, shape, typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))) };
+        return { seed, ...await editGround(startedIn,`Roughen ground in ${area.name ?? "an area"}`, withTwin(symmetric ? true : args.mirror, area, (t, a) => roughenCorners(t, a, shape, typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))) };
       }
       if (args.symmetric !== undefined) throw new Error("symmetric is for roughen. The other modes take mirror, which gives both halves the same shape.");
       if (args.hardEdge !== undefined && typeof args.hardEdge !== "boolean") throw new Error("hardEdge must be true or false.");
-      return editGround(`${mode[0].toUpperCase()}${mode.slice(1)} ground in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => sculptCorners(t, a, shape, mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true)));
+      return editGround(startedIn,`${mode[0].toUpperCase()}${mode.slice(1)} ground in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => sculptCorners(t, a, shape, mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true)));
     }),
-    w3.mcp.registerTool("set_cliff_level", async (args) => {
+    tool("set_cliff_level", async (args, _call, startedIn) => {
       const { level, by, cliffTile } = args;
       if ((level === undefined) === (by === undefined)) throw new Error("Give level, or by: one of them.");
       for (const n of [level, by]) if (n !== undefined && !Number.isInteger(n)) throw new Error("level and by must be whole numbers.");
@@ -941,17 +1015,17 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (!area) throw new Error("set_cliff_level needs a region, or left, bottom, right and top.");
       const kinds = await cliffKinds(), own = await ownGroundLists();
       const target = { level: level as number | undefined, by: by as number | undefined };
-      return editGround(`Cliffs in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffs(t, a, args.shape === "box" ? "box" : "ellipse", target, kinds, cliffTile, own.get(t.tileset))), true);
+      return editGround(startedIn,`Cliffs in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffs(t, a, args.shape === "box" ? "box" : "ellipse", target, kinds, cliffTile, own.get(t.tileset))), true);
     }),
-    w3.mcp.registerTool("set_cliff_type", async (args) => {
+    tool("set_cliff_type", async (args, _call, startedIn) => {
       const { tile } = args;
       if (typeof tile !== "string" || tile.length !== 4) throw new Error("tile must be four characters, like Ldrt. list_ground_tiles marks those with a cliff.");
       const area = await readArea(w3, args);
       if (!area) throw new Error("set_cliff_type needs a region, or left, bottom, right and top.");
       const kinds = await cliffKinds(), own = await ownGroundLists();
-      return editGround(`Cliffs of ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffType(t, a, args.shape === "box" ? "box" : "ellipse", tile, kinds, own.get(t.tileset))));
+      return editGround(startedIn,`Cliffs of ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffType(t, a, args.shape === "box" ? "box" : "ellipse", tile, kinds, own.get(t.tileset))));
     }),
-    w3.mcp.registerTool("set_water", async (args) => {
+    tool("set_water", async (args, _call, startedIn) => {
       const { mode, points, width } = checkWaterArgs(args);
       const area = points ? null : await readArea(w3, args);
       if (!points && !area) throw new Error("set_water needs points, a region, or left, bottom, right and top.");
@@ -960,22 +1034,22 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const where = area ? area.name ?? "an area" : "a line";
       const surface = typeof args.surface === "number" ? args.surface : undefined;
       // Spread changes no cliff level: no cliff models to plan again.
-      return editGround(`${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}`, withTwin(args.mirror, place, (t, where_) => setWater(t, where_, args.shape === "box" ? "box" : "ellipse", mode, kinds, surface)), mode !== "spread");
+      return editGround(startedIn,`${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}`, withTwin(args.mirror, place, (t, where_) => setWater(t, where_, args.shape === "box" ? "box" : "ellipse", mode, kinds, surface)), mode !== "spread");
     }),
-    w3.mcp.registerTool("fill_basin", async (args) => {
+    tool("fill_basin", async (args, _call, startedIn) => {
       const [x, y] = await readPlace(args.at, "at");
       if (args.surface !== undefined && !(typeof args.surface === "number" && Number.isFinite(args.surface))) throw new Error("surface must be a number: the water's world height.");
       const depth = givenNumber("depth", args.depth, { min: 0, max: 2000, above: true, fallback: 64 });
       const limit = givenNumber("limit", args.limit, { min: 1, max: 1_000_000, whole: true, fallback: FILL_LIMIT });
       const opts = { surface: args.surface as number | undefined, depth, limit };
-      return editGround("Fill a basin with water", withTwin(args.mirror, [x, y] as const, (t, [px, py]) => fillBasinAt(t, px, py, opts)));
+      return editGround(startedIn,"Fill a basin with water", withTwin(args.mirror, [x, y] as const, (t, [px, py]) => fillBasinAt(t, px, py, opts)));
     }),
-    w3.mcp.registerTool("water_level", async (args) => {
+    tool("water_level", async (args, _call, startedIn) => {
       const [x, y] = await readPlace(args.at, "at");
       if (typeof args.by !== "number" || !Number.isFinite(args.by) || args.by === 0) throw new Error("by must be a number of world units other than 0: up (positive) or down.");
       const by = args.by;
       const limit = givenNumber("limit", args.limit, { min: 1, max: 1_000_000, whole: true, fallback: FILL_LIMIT });
-      return editGround(`${by > 0 ? "Raise" : "Lower"} the water level`, withTwin(args.mirror, [x, y] as const, (t, [px, py]) => shiftWaterAt(t, px, py, by, limit)));
+      return editGround(startedIn,`${by > 0 ? "Raise" : "Lower"} the water level`, withTwin(args.mirror, [x, y] as const, (t, [px, py]) => shiftWaterAt(t, px, py, by, limit)));
     }),
     w3.mcp.registerTool("rebuild_map", async (args) => {
       // The parts `w3proj rebuild` has, made by the same code: pathing and the minimap as an edit's rebuild writes them,
@@ -998,11 +1072,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const said = parts.map((p) => ({ wpm: "pathing", shd: "shadows", minimap: "the minimap", script: "the map script" })[p]);
       return `${said.join(", ")} rebuilt from the map as it is.${asked === undefined ? " Shadows only follow the edits that make them (parts: [\"shd\"] calculates them in whole)." : ""}`;
     }),
-    w3.mcp.registerTool("set_ramp", async ({ at, width, remove, mirror }) => {
+    tool("set_ramp", async ({ at, width, remove, mirror }, _call, startedIn) => {
       const [x, y] = await readPlace(at, "at");
       const wide = width === undefined ? 2 : width;
       if (!Number.isInteger(wide) || (wide as number) < 2 || (wide as number) > 16 || (wide as number) % 2) throw new Error("width must be an even number of tiles, from 2 to 16.");
-      return editGround(remove === true ? "Remove a ramp" : "Build a ramp", withTwin(mirror, [x, y] as const, (t, [px, py]) => setRamp(t, px, py, wide as number, remove === true)));
+      return editGround(startedIn,remove === true ? "Remove a ramp" : "Build a ramp", withTwin(mirror, [x, y] as const, (t, [px, py]) => setRamp(t, px, py, wide as number, remove === true)));
     }),
     w3.mcp.registerTool("check_melee", async ({ unitSize, summary }) => {
       const problems = await w3.services.get<ProblemsService>(PROBLEMS_SERVICE).catch(() => null);
@@ -1071,7 +1145,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         ...(args.heights === true ? { heights: heightGrid(t, area) } : {}),
       };
     }),
-    w3.mcp.registerTool("place_line", async ({ kind, id, from, to, spacing, facingOffset, ignoreRoom, ignoreReserved, dryRun, mirror }, call) => {
+    tool("place_line", async ({ kind, id, from, to, spacing, facingOffset, ignoreRoom, ignoreReserved, dryRun, mirror }, call, startedIn) => {
       if (typeof id !== "string" || id.length !== 4) throw new Error("id must be four characters, like LTlt.");
       const [start, end] = [await readPlace(from, "from"), await readPlace(to, "to")];
       const handle = await terrainDoc();
@@ -1085,10 +1159,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       // Turned by the model's own long side.
       const turn = typeof facingOffset === "number" ? facingOffset : shape && !shape.alongX ? 90 : 0;
       const objects = lineSpots(start, end, step, turn).map((s) => ({ id, x: s.x, y: s.y, facing: s.facing }));
-      const report = await placeObjects({ kind, objects, ignoreRoom, ignoreReserved, dryRun, ownPieces: step, mirror }, call);
-      return { spacing: step, facingOffset: turn, ...(report as object) };
+      const report = await placeObjects({ kind, objects, ignoreRoom, ignoreReserved, dryRun, ownPieces: step, mirror }, call, startedIn);
+      return { spacing: step, facingOffset: turn, ...report };
     }),
-    w3.mcp.registerTool("place_objects", placeObjects = async ({ kind, objects, ignoreRoom, ignoreReserved, nearest, dryRun, seed, ownPieces, mirror }, call) => {
+    tool("place_objects", placeWith(async ({ kind, objects, ignoreRoom, ignoreReserved, nearest, seed, ownPieces, mirror }, call) => {
       if (!Array.isArray(objects) || !objects.length || objects.length > 3000) throw new Error("objects must list 1 to 3000 things to place.");
       const wanted = objects as ({ id: unknown; x: unknown; y: unknown; player?: unknown; facing?: number; scale?: number; variation?: number; properties?: unknown } & UnitChoices)[];
       const { root } = requireMap(w3);
@@ -1233,11 +1307,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         }
         return placed;
       };
-      if (dryRun === true) return { wouldPlace: await plan(null), shifted, skipped, ...onReserved() };
       let placed = 0;
-      // The gold new units get, as the palette's (a map whose ability data can't be read: the game's).
-      const startGold = key === "units" ? await loadStartGold(w3).catch(() => DEFAULT_START_GOLD) : DEFAULT_START_GOLD;
-      await editPlaced(`Place ${wanted.length} object${wanted.length === 1 ? "" : "s"}`, key, async (f) => {
+      const dry = async () => ({ wouldPlace: await plan(null), shifted, skipped, ...onReserved() });
+      const put = async (f: PlacedFile) => {
+        // The gold new units get, as the palette's (a map whose ability data can't be read: the game's).
+        const startGold = key === "units" ? await loadStartGold(w3).catch(() => DEFAULT_START_GOLD) : DEFAULT_START_GOLD;
         placed = await plan(async (o, i, x, y, facing) => {
           const [atX, atY] = key === "units" ? await handle.objects.buildingSpot(o.id as string, x, y) : [x, y];
           const entry = add(f, handle, o.id as string, atX, atY, key === "units" ? owners[i] : undefined, { ...o, facing }, key === "doodads", random, startGold);
@@ -1250,10 +1324,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
           giveProps(entry, i);
         });
         if (!placed) throw new Error(`Nothing was placed: ${JSON.stringify(skipped.slice(0, 10))}`);
-      });
-      return { placed, shifted, skipped, ...onReserved() };
-    }),
-    w3.mcp.registerTool("scatter_objects", async (args) => {
+      };
+      return { key, dry, put, answer: () => ({ placed, shifted, skipped, ...onReserved() }) };
+    })),
+    tool("scatter_objects", async (args, _call, startedIn) => {
       const ids = args.ids;
       if (!Array.isArray(ids) || !ids.length || !ids.every((i) => typeof i === "string" && i.length === 4)) throw new Error("ids must list object types of four characters.");
       // A polygon or a band along a line (points, with a width for the band), else a region or rectangle.
@@ -1275,20 +1349,24 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const range = args.scaleRange;
       if (range !== undefined && !(Array.isArray(range) && range.length === 2 && range.every((n) => typeof n === "number" && n > 0) && range[0] <= range[1])) throw new Error("scaleRange must be [smallest, biggest].");
       const scaleRange = range as [number, number] | undefined;
-      const everyReserved = await readReserved();
-      const keep = [...await readKeepClear(args.avoid), ...(args.ignoreReserved === true ? [] : everyReserved)];
+      const avoid = await readKeepClear(args.avoid);
       const seed = seedOf(args.seed), random = seededRandom(seed);
-      const handle = await terrainDoc();
-      const files = new Set((ids as string[]).map((i) => fileOfType(handle, i, args.kind)).filter(Boolean));
-      if (files.size > 1) throw new Error("ids mixes units and doodads: scatter each in its own call.");
-      const edge = await playable().catch(() => null), whole = wholeMap(handle);
-      const key = [...files][0] ?? fileKey(args.kind ?? "doodads");
+      /** The map as it is in the tool's turn (editPlaced). */
+      const readMap = async () => {
+        const reserved = await readReserved();
+        const handle = await terrainDoc();
+        const files = new Set((ids as string[]).map((i) => fileOfType(handle, i, args.kind)).filter(Boolean));
+        if (files.size > 1) throw new Error("ids mixes units and doodads: scatter each in its own call.");
+        return { handle, reserved, edge: await playable().catch(() => null), whole: wholeMap(handle), key: [...files][0] ?? fileKey(args.kind ?? "doodads") };
+      };
+      let map: Awaited<ReturnType<typeof readMap>>;
       const counts = new Map<string, number>();
       let noRoom = 0, keptClear = 0, capped = false;
       // Where each went, for the warnings about reserved places (ignoreReserved).
       const put: { id: string; x: number; y: number }[] = [];
       // With a null file nothing is placed: the same spots are found and counted (dryRun).
       const run = async (f: PlacedFile | null) => {
+        const { handle, edge, whole } = map, keep = [...avoid, ...(args.ignoreReserved === true ? [] : map.reserved)];
         // On a copy (see place_objects): a run that fails leaves the editor's map of what's taken as it was.
         const room = (await handle.objects.occupancy()).scratch();
         await Promise.all((ids as string[]).map((id) => handle.objects.ready(id)));
@@ -1346,10 +1424,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         }
         if (!counts.size) throw new Error(grounds && wrongGround ? `There's no free ${grounds.join(" or ")} there for these (${wrongGround} spots were other ground).` : "There's no free ground there for these.");
       };
-      if (args.dryRun === true) await run(null);
-      else await editPlaced(`Scatter ${(ids as string[]).join(", ")} in ${area.name ?? "an area"}`, key, run);
+      const read = async () => { map = await readMap(); return map.key; };
+      if (args.dryRun === true) { await read(); await run(null); }
+      else await editPlaced(startedIn, `Scatter ${(ids as string[]).join(", ")} in ${area.name ?? "an area"}`, read, run);
       const total = [...counts.values()].reduce((a, b) => a + b, 0);
-      const onReserved = args.ignoreReserved === true && key === "doodads" ? reservedWarnings(put, everyReserved) : { count: 0, warnings: [] };
+      const onReserved = args.ignoreReserved === true && map!.key === "doodads" ? reservedWarnings(put, map!.reserved) : { count: 0, warnings: [] };
       return {
         ...(args.dryRun === true ? { wouldPlace: total, note: "dryRun: nothing was placed." } : { placed: total }), ...(capped ? { reachedLimit: limit } : {}),
         ...(onReserved.count ? { warnings: onReserved.warnings, warningCount: onReserved.count } : {}), byType: Object.fromEntries(counts), spotsWithoutRoom: noRoom, spotsKeptClear: keptClear,
@@ -1357,19 +1436,19 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         seed, area,
       };
     }),
-    w3.mcp.registerTool("move_object", async ({ kind, index, id, x, y, facing, scale }) => {
+    tool("move_object", async ({ kind, index, id, x, y, facing, scale }, _call, startedIn) => {
       if (typeof x !== "number" || typeof y !== "number") throw new Error("x and y must be numbers.");
       if (!Number.isInteger(index)) throw new Error("index must be the object's number from list_placed.");
-      const handle = await terrainDoc();
-      // A place off the map, a facing or scale that isn't a number: refused, nothing moved (values.ts).
-      const why = placedValueProblem({ x, y, facing: facing as number | undefined, scale: scale === undefined ? undefined : [scale as number] }, wholeMap(handle));
-      if (why) throw new Error(`Not moved: ${why}`);
-      // A building, a gold mine and a start location go on their grid, as the World Editor moves them (placement.ts
-      // unitGridCells).
       const key = fileKey(kind);
-      const [gx, gy] = key === "units" ? await handle.objects.buildingSpot(String(id), x, y) : [x, y];
       let at: number[] = [x, y];
-      await editPlaced(`Move ${String(id)}`, key, async (f) => {
+      await editPlaced(startedIn, `Move ${String(id)}`, key, async (f) => {
+        const handle = await terrainDoc();
+        // A place off the map, a facing or scale that isn't a number: refused, nothing moved (values.ts).
+        const why = placedValueProblem({ x, y, facing: facing as number | undefined, scale: scale === undefined ? undefined : [scale as number] }, wholeMap(handle));
+        if (why) throw new Error(`Not moved: ${why}`);
+        // A building, a gold mine and a start location go on their grid, as the World Editor moves them (placement.ts
+        // unitGridCells).
+        const [gx, gy] = key === "units" ? await handle.objects.buildingSpot(String(id), x, y) : [x, y];
         const e = f.list[Number(index)];
         if (!e || e.id !== id) throw new Error(`Number ${String(index)} isn't a ${String(id)} any more. list_placed gives the numbers.`);
         const type = key === "doodads" ? handle.objects.type(e.id) : null;
@@ -1382,7 +1461,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       });
       return at[0] === x && at[1] === y ? `Moved ${String(id)} to ${x}, ${y}.` : `Moved ${String(id)} to ${at[0]}, ${at[1]} (its grid's point next to ${x}, ${y}).`;
     }),
-    w3.mcp.registerTool("remove_objects", async (args) => {
+    tool("remove_objects", async (args, _call, startedIn) => {
       const { items, player } = args;
       const ids = removeIds(args.id, args.ids), filter = removeFilterOf(args.filter);
       if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
@@ -1401,7 +1480,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       // Which ids are trees: the game's table says (targType), as the melee tools read it.
       const treeIds = filter === "trees" ? new Set(parseSlk(await w3.game.readText("Units\\DestructableData.slk")).filter((r) => r.targType === "tree").map((r) => r.DestructableID)) : null;
       let removed = 0, here = 0, there = 0;
-      await editPlaced(`Remove objects${area?.name ? ` in ${area.name}` : ""}`, key, async (f) => {
+      await editPlaced(startedIn, `Remove objects${area?.name ? ` in ${area.name}` : ""}`, key, async (f) => {
         const gone = new Set<Placed>();
         for (const it of listed ?? []) {
           const e = f.list[it.index];
@@ -1433,7 +1512,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       return { removed, ...(args.mirror === true ? { inArea: here, inTwin: there } : {}) };
     }),
     // The terrain editor's Properties panel for AI tools: the same fields per type, the same checks, all or nothing.
-    w3.mcp.registerTool("set_object_properties", async ({ kind, items, properties }) => {
+    tool("set_object_properties", async ({ kind, items, properties }, _call, startedIn) => {
       if (!Array.isArray(items) || !items.length || items.length > 3000) throw new Error("items must list 1 to 3000 objects by index and id (list_placed gives them).");
       if (!properties || typeof properties !== "object" || Array.isArray(properties)) throw new Error("properties must be an object, like { hp: 50 }.");
       const listed = items as { index: unknown; id: unknown }[];
@@ -1449,7 +1528,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (w3.workspace.project()?.root !== root) throw new Error("The project changed meanwhile; nothing was changed.");
       const kindOf = placedKindOf(handle, key);
       let changed = 0;
-      await editPlaced(`Set properties of ${listed.length} object${listed.length === 1 ? "" : "s"}`, key, (f) => {
+      await editPlaced(startedIn, `Set properties of ${listed.length} object${listed.length === 1 ? "" : "s"}`, key, (f) => {
         const entries = [...new Set(listed.map((it) => {
           const e = f.list[it.index as number];
           if (!e || e.id !== it.id) throw new Error(`Number ${String(it.index)} isn't a ${String(it.id)} any more. list_placed gives the numbers.`);
