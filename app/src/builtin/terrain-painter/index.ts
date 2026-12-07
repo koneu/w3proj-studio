@@ -266,6 +266,10 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     const type = cliffType === "default" ? ed.defaultCliffType() : cliffType;
     return type >= 0 ? type : undefined;
   };
+  /** The presses whose stroke waits for its tile (`ensureGroundTile`): `released` once the button went up meanwhile,
+   *  `dead` once the press is over without one (the tool ended, the tab closed, a newer press came before the release). */
+  const pending = new Set<{ released: boolean; dead: boolean }>();
+  const dropPending = (all: boolean) => { for (const q of pending) if (all || !q.released) { q.dead = true; pending.delete(q); } };
   const endStroke = () => {
     heightTick();
     clearInterval(holding);
@@ -455,16 +459,18 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
 
   return {
     toolbar,
-    deactivate() { endStroke(); ed.setBrush(null); showFill(-1); },
+    deactivate() { dropPending(true); endStroke(); ed.setBrush(null); showFill(-1); },
     paletteCommand(c) {
       if ("size" in c) { size = Math.min(10, Math.max(1, c.size)); sizeInput.value = String(size); return true; }
       if ("shape" in c) { square = c.shape === "toggle" ? !square : c.shape === "square"; shapeSelect.value = square ? "square" : "round"; return true; }
       return false;
     },
-    dispose() { stopLimitsWatch.dispose(); editorsSet.delete(ed); showFill(-1); },
+    dispose() { dropPending(true); endStroke(); stopLimitsWatch.dispose(); editorsSet.delete(ed); showFill(-1); },
     pointerDown(p) {
       if (!ed.editable || !p.ground) return false;
       const g = p.ground;
+      // A press still held whose tile is loading is over: this one replaces it (a released one still paints its dab).
+      dropPending(false);
       if (tool === "ramp") {
         // A press builds, or with Shift takes off; a drag goes on doing the same, as the World Editor's.
         const s = new Stroke("ramp");
@@ -485,14 +491,21 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
         applyAt(g);
         return true;
       }
+      const press = { released: false, dead: false };
+      pending.add(press);
+      const picked = tool;
       const start = async () => {
         const paints = paintToo && cliffPaints(tool);
         if (tool === "paint" || paints) {
           const i = await ed.ensureGroundTile(paintTile);
-          if (i === null) return;
+          // The tool ended, the tab closed, another press began or the tool was switched while the tile loaded: no stroke
+          // starts (it would never get its release). A click let go meanwhile still paints, once, as a whole stroke below.
+          if (press.dead || tool !== picked) { pending.delete(press); return; }
+          if (i === null) { pending.delete(press); return; }
           paintTex = i;
           void fillPalette();
         }
+        pending.delete(press);
         const cx = Math.round((g[0] - terrain.offsetX) / 128), cy = Math.round((g[1] - terrain.offsetY) / 128);
         const c = terrain.corners[cy * terrain.width + cx];
         // A Decrease from too low a level does nothing, as the editor's (layerTarget): no stroke, no undo step.
@@ -514,6 +527,8 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
         stroke = { s: new Stroke(tool), target: c ? c.rawHeight : 0x2000, layer: target, last: performance.now(), px: [p.event.clientX, p.event.clientY], takeBack: claim?.takeBack, paints, paintOnly };
         if (tool === "raise" || tool === "lower" || tool === "smooth" || tool === "noise") startHeight(g, [p.event.clientX, p.event.clientY]);
         else applyAt(g);
+        // Let go while the tile loaded: the click paints its one dab, a complete stroke (one undo step).
+        if (press.released) endStroke();
       };
       void start();
       return true;
@@ -547,6 +562,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       }
     },
     pointerUp() {
+      for (const q of pending) q.released = true;
       // A last move that came too soon after the previous stamp is stamped now (a different pixel than the last stamp).
       if (stroke?.held && !stroke.stepped) { const h = stroke.held; stroke.held = undefined; stroke.px = h.px; applyAt([h.g[0], h.g[1], 0]); }
       endStroke();
