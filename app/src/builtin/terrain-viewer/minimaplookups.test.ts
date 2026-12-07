@@ -195,6 +195,17 @@ test("minimapBase: a stopped picture doesn't spoil the one that takes over, and 
   assert.equal(alone.reads.includes("Textures\\Q.blp"), false, "the models' textures aren't read any more");
 });
 
+test("a map info or object data that is there but can't be read stops the minimap, naming the file", async () => {
+  const g = game();
+  const withFile = (name: string, text: string) => ({ ...g.w3, workspace: { ...g.w3.workspace, files: () => [{ path: `map/${name}.json` }], readText: async () => text } }) as unknown as W3Api;
+  const base = (w3: W3Api) => minimapBase(w3, terrain, KINDS.map(at) as unknown as Placed[], g.read);
+  for (const name of ["war3map.w3i", "war3map.w3d", "war3map.w3b"]) {
+    await assert.rejects(base(withFile(name, "{ half")), new RegExp(`${name.replace(".", "\\.")} can't be read`));
+    await base(withFile(name, "{}"));
+  }
+  assert.deepEqual((await base(withFile("war3map.w3i", JSON.stringify({ cameraComplements: [1, 2, 3, 4] })))).margins, [1, 2, 3, 4], "control: it is read");
+});
+
 test("minimapGround: the ground's colours without a doodad's table or model read, the same as the whole picture's", async () => {
   clearTileColors();
   const g = game();

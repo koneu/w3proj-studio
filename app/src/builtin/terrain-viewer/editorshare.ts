@@ -47,6 +47,9 @@ export interface OpenedEditor {
   followFlags: (follow: FollowFlags) => Promise<boolean>;
   /** Why it is read-only although it is the project's own terrain (its war3map.w3i can't be read); null: editable. */
   locked: string | null;
+  /** The map's files that say where there is room (placed objects, their types' footprints) that are there but couldn't be
+   *  read: what the handle says about room and pathing lacks them. */
+  roomProblems: () => Promise<string[]>;
   /** A partial load (Open Subterrains…): the corners no edit changes; null when every subterrain is open. */
   partial: PartialMask | null;
   /** Map Size inside the resize lock already held (handle.resizeMap takes it): for the editor a partial one reopened

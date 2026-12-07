@@ -3,9 +3,10 @@
 
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { TERRAIN_SERVICE, type TerrainEditorHandle, type TerrainService, type TerrainToolGroupInstance } from "../../extensions/services";
+import { PATHING_FILE, readPathingOverrides } from "../../lib/terrain/pathingfile";
 import { overridesForSize } from "../../lib/terrain/resize";
 
-export const FILE = ".w3proj/pathing.json";
+export const FILE = PATHING_FILE;
 
 /** Makes the pathing tool group for an open terrain editor. */
 export type GroupFactory = (w3: W3Api, ed: TerrainEditorHandle) => TerrainToolGroupInstance;
@@ -18,14 +19,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext, group?: GroupFactory)
         return group(w3, ed);
       },
       filterSavedPathing: async (cells, width, height) => {
-        const text = await w3.workspace.readText(FILE).catch(() => null);
-        if (text === null) return;
-        // An unreadable file or one of another size: its overrides are ignored, as the editor does.
-        let parsed: unknown = null;
-        try { parsed = JSON.parse(text); } catch { /* said below */ }
-        const j = overridesForSize(parsed, width, height);
+        // Unreadable throws: no pathing map is written without its overrides.
+        const file = await readPathingOverrides((p) => w3.workspace.readText(p));
+        if (!file) return;
+        // One of another size: its overrides are ignored, as the editor does.
+        const j = overridesForSize(file, width, height);
         if (!j) {
-          w3.window.showWarning(`${FILE} isn't a pathing overrides file for this ${width}×${height} pathing map; its overrides are ignored.`);
+          w3.window.showWarning(`${FILE} is for a ${file.width}×${file.height} pathing map, this map's is ${width}×${height}; its overrides are ignored.`);
           return;
         }
         for (const [x, y, set, clear] of j.cells) if (x >= 0 && x < width && y >= 0 && y < height) cells[y * width + x] = (cells[y * width + x] | set) & ~clear;

@@ -69,7 +69,7 @@ const deleted = at("LTow", 15.5 * 128, 14.5 * 128);
 
 /** One save of an edit in the open part (the tower in the far one's shadow deleted): what writeDerived writes, over
  *  the same stored files. `partial`: with the closed subterrains closed, the backend giving `reach`. */
-async function save(partial: boolean, reach: Placed[] | null) {
+async function save(partial: boolean, reach: Placed[] | null, damaged?: string) {
   const skins = await loadSkins({ settings: { get: () => "sd-derive-reach" }, game: { readText: async (p: string) => game[p] ?? "" } } as unknown as W3Api);
   const terrain = flat();
   const settings: Record<string, unknown> = {
@@ -86,7 +86,8 @@ async function save(partial: boolean, reach: Placed[] | null) {
     game: { readText: async (p: string) => { if (p in game) return game[p]; throw new Error(`not found: ${p}`); } },
     workspace: {
       project: () => ({ root: "/p" }),
-      files: () => [{ path: "map/war3map.shd" }, { path: "map/war3map.wpm" }],
+      files: () => [{ path: "map/war3map.shd" }, { path: "map/war3map.wpm" }, ...(damaged ? [{ path: `map/${damaged}.json` }] : [])],
+      readText: async () => "{ half",
       readBytes: async (p: string) => (p === "map/war3map.shd" ? storedShd.slice() : p === "map/war3map.wpm" ? storedWpm.slice() : Promise.reject(new Error(`no ${p}`))),
       writeBytes: async (p: string, b: Uint8Array) => { writes.set(p, b); },
     },
@@ -108,9 +109,20 @@ async function save(partial: boolean, reach: Placed[] | null) {
     now: terrain, doodads: loaded, specials: [], baseTerrain: terrain, baseDoodads: [...loaded, deleted], units: null,
     skins, baseOf: () => undefined, read, filterPathing: () => {}, minimapStale: false,
   });
-  assert.deepEqual(errors, []);
-  return { wpm: writes.get("map/war3map.wpm")!, shd: writes.get("map/war3map.shd") ?? storedShd, asked };
+  if (!damaged) assert.deepEqual(errors, []);
+  return { wpm: writes.get("map/war3map.wpm")!, shd: writes.get("map/war3map.shd") ?? storedShd, asked, errors, written: [...writes.keys()] };
 }
+
+test("pathing and shadows aren't written from object data that is there but can't be read; each says which file", async () => {
+  for (const [name, left] of [["war3map.w3d", []], ["war3map.w3b", []], ["war3mapSkin.w3d", ["map/war3map.wpm"]], ["war3map.w3i", ["map/war3map.shd"]]] as const) {
+    const r = await save(false, null, name);
+    assert.deepEqual(r.written, [...left], name);
+    const said = r.errors.filter((e) => e.includes(`${name} can't be read`));
+    assert.equal(said.length, 2 - left.length, `${name}: ${r.errors.join(" | ")}`);
+  }
+  // Control: both are written where nothing is damaged.
+  assert.deepEqual((await save(false, null)).written.sort(), ["map/war3map.shd", "map/war3map.wpm"]);
+});
 
 /** The pathing map's cells in the open part (tiles whose south-west corner is open). */
 const openCells = (wpm: Uint8Array) => {

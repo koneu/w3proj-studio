@@ -367,6 +367,63 @@ test("a tool whose project is switched while it reads writes nothing into the on
   assert.notDeepEqual(f.projectFiles, was);
 });
 
+test("a file that says where there is room, there but unreadable, stops the placing tools before anything is written", async () => {
+  const tree = { objects: [{ id: "LTlt", x: 512, y: 512 }] };
+  const calls: [string, Record<string, unknown>][] = [
+    ["place_objects", tree],
+    ["scatter_objects", { ids: ["LTlt"], left: -512, bottom: -512, right: 512, top: 512 }],
+    ["fill_forest", { ids: ["LTlt"], avoid: [{ left: 1200, bottom: 1200, right: 1500, top: 1500 }], ways: 0 }],
+    ["check_path", { from: [0, 0], to: [256, 256] }],
+  ];
+  for (const name of ["war3map.doo", "war3mapUnits.doo", "war3map.w3d", "war3map.w3b", "war3map.w3u"]) {
+    for (const [tool, args] of calls) {
+      const f = makeFixture();
+      f.projectFiles.set(`map/${name}.json`, "{ half");
+      const was = new Map(f.projectFiles);
+      await assert.rejects(f.call(tool, args), new RegExp(`${name.replace(".", "\\.")} can't be read`), `${tool}, ${name}`);
+      assert.deepEqual(f.projectFiles, was, `${tool}, ${name}`);
+    }
+  }
+  // A map without these files has nothing there: the tools work (the doodads' own file is what they write).
+  for (const [tool, args] of calls) {
+    const f = makeFixture();
+    f.projectFiles.delete("map/war3mapUnits.doo.json");
+    await f.call(tool, args);
+  }
+  // A ground tool needs no unit data.
+  const ground = makeFixture();
+  ground.projectFiles.set("map/war3map.w3u.json", "{ half");
+  await ground.call("paint_terrain", { tile: "Lgrs", left: -256, bottom: -256, right: 256, top: 256, edge: 0 });
+});
+
+test("reserved areas that can't be read aren't none: nothing is placed, reserved or released, and the file stays", async () => {
+  const RESERVED = ".w3proj/reserved-areas.json", area = { left: 256, bottom: 256, right: 768, top: 768 };
+  const calls: [string, Record<string, unknown>][] = [
+    ["list_reserved_areas", {}],
+    ["reserve_area", { name: "new", ...area }],
+    ["release_area", { name: "base" }],
+    ["place_objects", { objects: [{ id: "LTlt", x: 512, y: 512 }] }],
+    ["scatter_objects", { ids: ["LTlt"], ...area }],
+    ["fill_rows", { id: "LTlt", ...area, spacingX: 128, spacingY: 128 }],
+  ];
+  for (const text of ["[{ half", "{}", "[{\"name\":\"base\"}]", "[null]"]) {
+    for (const [tool, args] of calls) {
+      const f = makeFixture();
+      f.projectFiles.set(RESERVED, text);
+      const was = new Map(f.projectFiles);
+      await assert.rejects(f.call(tool, args), /reserved-areas\.json can't be read/, `${tool}, ${text}`);
+      assert.deepEqual(f.projectFiles, was);
+    }
+  }
+  // Control: no file is none reserved, and what is reserved is read back.
+  const f = makeFixture();
+  assert.deepEqual(await f.call("list_reserved_areas"), []);
+  await f.call("reserve_area", { name: "base", ...area });
+  await f.call("reserve_area", { name: "road", points: [[0, 0], [512, 0]], width: 256 });
+  assert.deepEqual((await f.call("list_reserved_areas") as { name: string }[]).map((r) => r.name), ["base", "road"]);
+  await assert.rejects(f.call("place_objects", { objects: [{ id: "LTlt", x: 512, y: 512 }] }), /reserved area/);
+});
+
 /** A terrain editor for set_tileset and resize_map that keeps what they asked of it. */
 function fakeEditor(f: () => ReturnType<typeof makeFixture>) {
   const done: string[] = [];

@@ -11,6 +11,7 @@ import { saveReport } from "./saveReport";
 import { GUIDES, guideTemplate, hasRules, isTopic, layoutIdea, ownTopics, parseOwnGuide, rulesTemplate, withOwnRules } from "./guides";
 import { isTerrainText, w3eFromText } from "../../lib/terrain/w3etext";
 import { readTextFile, writeTextFile, wtsStrayLines } from "../../lib/formats/wts";
+import { isNotFoundError } from "../../lib/oserror";
 import { joinPath } from "../../lib/paths";
 import { projectOpening } from "../../lib/formats/mapdoc";
 import { checkpointIfOn } from "../../lib/checkpoint";
@@ -52,9 +53,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // An AI Editor file is binary: the list holds it as a text of its bytes (lib/ai/waitext.ts).
     read: (path) => (isWaiPath(path) ? w3.workspace.readBytes(path).then(waiToText) : readTextFile(w3.workspace, path)).catch(async (e) => {
       // Absent only when the whole list lacks it: a file not listed yet (right after an open) that can't be read
-      // isn't a new one, and would be written over.
+      // isn't a new one, and would be written over. Nor is one the list never has (.w3proj/) that fails for another
+      // reason than not being there.
       await w3.workspace.filesReady();
-      if (w3.workspace.files().some((f) => f.path.toLowerCase() === path.toLowerCase())) throw e;
+      if (!isNotFoundError(e) || w3.workspace.files().some((f) => f.path.toLowerCase() === path.toLowerCase())) throw e;
       return null;
     }),
     write: async (path, text) => {

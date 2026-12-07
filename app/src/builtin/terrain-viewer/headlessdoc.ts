@@ -21,7 +21,7 @@ import {
   type Placed, type Skin,
 } from "./objectskins";
 import { Occupancy, roomShape, type RoomShape } from "./occupancy";
-import { buildPathingMap, loadPathingData, specialsOf, type PathingData } from "./pathmap";
+import { buildPathingMap, loadPathingData, requireRead, ROOM_SOURCES, specialsOf, type PathingData } from "./pathmap";
 import { loadPlacedFile, onBuildingGrid, unitGridCells } from "./placement";
 import { mapObjectData, readFile } from "./projectfiles";
 import { roomCells, roomForReplaced } from "./replace";
@@ -58,6 +58,10 @@ export interface HeadlessDocOptions {
   deriveSaved(key: string, path: string, from: RebuildFrom): Promise<void>;
 }
 
+/** What was read, or its failure thrown where it is asked for: tools that don't need the file go on without it, the
+ *  others are stopped by it (an unreadable placement file isn't an empty one). */
+const whenUsed = <T>(read: Promise<T>): Promise<() => T> => read.then((v) => () => v, (e) => () => { throw e; });
+
 /** Loads the project's terrain, object tables and placement files from disk so AI tools run without opening a WebGL tab. */
 export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions): Promise<McpTerrainDoc> {
   const { root } = requireMap(w3);
@@ -75,8 +79,8 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
     terrainInfoLock(w3, path, path),
     loadSkins(w3),
     mapObjectData(w3),
-    loadPlacedFile(w3, "war3map.doo", "doodads").catch(() => null),
-    loadPlacedFile(w3, "war3mapUnits.doo", "units").catch(() => null),
+    whenUsed(loadPlacedFile(w3, "war3map.doo", "doodads")),
+    whenUsed(loadPlacedFile(w3, "war3mapUnits.doo", "units")),
   ]);
 
   const terrain = await applyTilesetWater(w3, parseW3e(savedW3e));
@@ -103,6 +107,12 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
 
   let pathingDataPromise: Promise<PathingData> | null = null;
   const pathingData = () => (pathingDataPromise ??= loadPathingData(w3, readProj, (id) => objData.bases.get(id)));
+  /** pathingData for what says where there is room: an unreadable object data file stops it (footprints would be wrong). */
+  const roomData = async () => {
+    const data = await pathingData();
+    requireRead(data, ROOM_SOURCES);
+    return data;
+  };
 
   let cliffTypesPromise: Promise<{ id: string; groundTile: string; upperTile?: string }[]> | null = null;
   const loadGameCliffTypes = () => (cliffTypesPromise ??= w3.game.readText("TerrainArt\\CliffTypes.slk")
@@ -133,10 +143,10 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
   const roomShapes = new Map<string, RoomShape>();
   const loadRoomShapes = async (doodads: readonly Placed[], extra: Iterable<string> = []) => {
     const keys = new Set([...doodads.map((p) => `w3d:${p.id}`), ...extra]);
-    for (const p of unitsFile?.list ?? []) keys.add(`${unitRoomKind(p)}:${p.id}`);
+    for (const p of unitsFile()?.list ?? []) keys.add(`${unitRoomKind(p)}:${p.id}`);
     const missing = [...keys].filter((k) => !roomShapes.has(k));
     if (!missing.length) return;
-    const data = await pathingData();
+    const data = await roomData();
     await Promise.all(missing.map(async (k) => {
       const at = k.indexOf(":");
       roomShapes.set(k, await roomShape(data, k.slice(at + 1), k.slice(0, at)).catch(() => null));
@@ -175,22 +185,25 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
     partial,
     tilesets: () => loadTilesets(w3).then((d) => d.sets.map((s) => ({ id: s.id, name: s.name, tiles: s.tiles.map((t) => t.id) }))),
     gameCliffTypes: loadGameCliffTypes,
-    derive: (before) => opts.deriveSaved(root, path, before ?? { doodads: dooFile?.list ?? [] }),
+    derive: (before) => opts.deriveSaved(root, path, before ?? { doodads: dooFile()?.list ?? [] }),
     pathing: async () => {
-      const doodads = dooFile?.list ?? [];
+      const doodads = dooFile()?.list ?? [];
       const { wpm } = await buildPathingMap(
         w3,
         terrain,
         doodads,
         readProj,
         w3.settings.get<number>("terrain.pathing.deepWater"),
-        specialsOf(dooFile?.doc),
+        specialsOf(dooFile()?.doc),
+        undefined,
+        // A map whose info can't be read is read-only, and looked at as a whole (no margins).
+        locked ? ["war3map.w3i"] : [],
       );
       const v = new DataView(wpm.buffer, wpm.byteOffset);
       return { cells: wpm.slice(16), width: v.getUint32(8, true), height: v.getUint32(12, true) };
     },
     objects: {
-      list: () => [...(unitsFile?.list ?? []), ...(dooFile?.list ?? [])],
+      list: () => [...(unitsFile()?.list ?? []), ...(dooFile()?.list ?? [])],
       baseOf: (id) => objData.bases.get(id),
       type: (id) => {
         const skin = skinById(id);
@@ -249,14 +262,14 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
         const extra = [
           ...replaced.map(keyOf),
           ...[...(copies.values() as Iterable<Placed>)].map(keyOf),
-          ...(file === "doodads" ? entries.map(keyOf) : (dooFile?.list ?? []).map((p) => `w3d:${p.id}`)),
+          ...(file === "doodads" ? entries.map(keyOf) : (dooFile()?.list ?? []).map((p) => `w3d:${p.id}`)),
         ];
-        await loadRoomShapes(file === "doodads" ? entries : (dooFile?.list ?? []), extra);
+        await loadRoomShapes(file === "doodads" ? entries : (dooFile()?.list ?? []), extra);
         const cellsOf = (p: Placed, key: string) =>
           roomCells(terrain, roomShapes.get(key) ?? null, p.position[0], p.position[1], p.angle);
         const otherFile = file === "doodads"
-          ? (unitsFile?.list ?? []).map((p) => cellsOf(p, `${unitRoomKind(p)}:${p.id}`))
-          : (dooFile?.list ?? []).map((p) => cellsOf(p, `w3d:${p.id}`));
+          ? (unitsFile()?.list ?? []).map((p) => cellsOf(p, `${unitRoomKind(p)}:${p.id}`))
+          : (dooFile()?.list ?? []).map((p) => cellsOf(p, `w3d:${p.id}`));
         const kept = entries.filter((p) => !copies.has(p)).map((p) => cellsOf(p, keyOf(p)));
         const swapped = replaced.map((p) => {
           const old = copies.get(p) as Placed;
@@ -273,33 +286,33 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
       },
       blockers: (objectsOnly) => {
         const blocked = async () => {
-          const data = await pathingData();
-          const buildings = (unitsFile?.list ?? [])
+          const data = await roomData();
+          const buildings = (unitsFile()?.list ?? [])
             .filter((e) => data.unitShape(e.id)?.path)
             .map((entry) => ({ entry, kind: "w3u" }));
-          const placed = [...(dooFile?.list ?? []).map((entry) => ({ entry, kind: "w3d" })), ...buildings];
+          const placed = [...(dooFile()?.list ?? []).map((entry) => ({ entry, kind: "w3d" })), ...buildings];
           return objectsOnly ? Occupancy.mask(terrain, data, placed) : (await Occupancy.build(terrain, data, placed)).blocked;
         };
         return objectsOnly ? (maskPromise ??= blocked()) : (walkPromise ??= blocked());
       },
       standing: () => (standingPromise ??= (async () => {
-        const data = await pathingData();
+        const data = await roomData();
         const placed = [
-          ...(dooFile?.list ?? []).filter((e) => !isDestructable(e.id)).map((entry) => ({ entry, kind: "w3d" })),
-          ...(unitsFile?.list ?? []).filter((e) => data.unitShape(e.id)?.path).map((entry) => ({ entry, kind: "w3u" })),
+          ...(dooFile()?.list ?? []).filter((e) => !isDestructable(e.id)).map((entry) => ({ entry, kind: "w3d" })),
+          ...(unitsFile()?.list ?? []).filter((e) => data.unitShape(e.id)?.path).map((entry) => ({ entry, kind: "w3u" })),
         ];
         return Occupancy.mask(terrain, data, placed);
       })()),
       destructables: () => (destructablePromise ??= (async () => {
-        const data = await pathingData();
-        const placed = (dooFile?.list ?? []).filter((e) => isDestructable(e.id)).map((entry) => ({ entry, kind: "w3b" }));
+        const data = await roomData();
+        const placed = (dooFile()?.list ?? []).filter((e) => isDestructable(e.id)).map((entry) => ({ entry, kind: "w3b" }));
         return Occupancy.mask(terrain, data, placed);
       })()),
       occupancy: async () => {
-        const data = await pathingData();
+        const data = await roomData();
         const placed = [
-          ...(dooFile?.list ?? []).map((entry) => ({ entry, kind: isDoodadType(entry.id) ? "w3d" : (skinById(entry.id)?.kind ?? "w3d") })),
-          ...(unitsFile?.list ?? []).map((entry) => ({ entry, kind: unitRoomKind(entry) })),
+          ...(dooFile()?.list ?? []).map((entry) => ({ entry, kind: isDoodadType(entry.id) ? "w3d" : (skinById(entry.id)?.kind ?? "w3d") })),
+          ...(unitsFile()?.list ?? []).map((entry) => ({ entry, kind: unitRoomKind(entry) })),
         ];
         const wrap = (occ: Occupancy): TerrainOccupancy => ({
           blocked: occ.blocked,

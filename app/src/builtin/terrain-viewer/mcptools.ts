@@ -5,6 +5,7 @@
 import { infoLockText, mapDocProblem } from "./derive";
 import { mapObjectData, readFile } from "./projectfiles";
 import { checkpointOrStop } from "../../lib/checkpoint";
+import { errorText, orNullIfMissing } from "../../lib/oserror";
 import { forgetWithGameFiles } from "../../lib/modecache";
 import { loadIdLayout } from "../../lib/terrain/creationids";
 import { openAreaTest } from "../../lib/terrain/openarea";
@@ -70,6 +71,14 @@ export const wholeMap = ({ terrain: t }: Pick<TerrainDocumentHandle, "terrain">)
 
 /** A placement file by its list: war3map.doo or war3mapUnits.doo. */
 type PlacedKey = "doodads" | "units";
+
+/** A placement file's text parsed; damaged throws, naming it. */
+function placedDoc<T>(name: string, text: string): T {
+  let doc: unknown;
+  try { doc = JSON.parse(text); } catch (e) { throw new Error(`${name} can't be read (${errorText(e)}). Nothing was changed.`); }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error(`${name} can't be read (not a map file's JSON). Nothing was changed.`);
+  return doc as T;
+}
 
 /** How long an edit waits for the project's terrain editor while its tab is open but its editor isn't there (being
  *  opened again); a tab whose editor failed to open is given up on after it. */
@@ -220,7 +229,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const name = key === "units" ? "war3mapUnits.doo" : "war3map.doo", path = jsonPathOf(w3, name);
       const text = await read(path);
       if (text === null) throw new Error(`This project has no ${name}.`);
-      const doc = JSON.parse(text) as Record<string, unknown>;
+      const doc = placedDoc<Record<string, unknown>>(name, text);
       const list = (doc[key] ??= []) as Placed[];
       await resolveV8SkinIds(w3, doc, list, read);
       splitOwners(list);
@@ -318,7 +327,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       for (const [name, key] of [["war3map.doo", "doodads"], ["war3mapUnits.doo", "units"]] as const) {
         const json = `map/${name}.json`, doc = await read(json);
         if (doc === null) continue;
-        const parsed = JSON.parse(doc) as Record<string, Placed[]>;
+        const parsed = placedDoc<Record<string, Placed[]>>(name, doc);
         const list = parsed[key] ?? [];
         if (key === "doodads") states.before.doodads = structuredClone(list);
         const count = followGround(list, terrain, touched, key === "doodads", floats, radius);
@@ -476,14 +485,33 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   };
   const RESERVED = ".w3proj/reserved-areas.json";
   type Reserved = KeepClear & { name: string };
-  const readReserved = async () => JSON.parse(await w3.workspace.readText(RESERVED).catch(() => "[]")) as Reserved[];
+  /** The reserved areas a file's text holds (null: no file, none reserved). One that is there but can't be read or isn't a
+   *  list of areas throws: tools would build on what is reserved, and the next reserve_area write over it. */
+  const reservedIn = async (read: Promise<string | null>): Promise<Reserved[]> => {
+    let all: unknown;
+    try {
+      const text = await read;
+      if (text === null) return [];
+      all = JSON.parse(text);
+    } catch (e) {
+      throw new Error(`${RESERVED} can't be read (${errorText(e)}), so what is reserved can't be told. Nothing was changed.`);
+    }
+    const number = (n: unknown) => typeof n === "number" && Number.isFinite(n);
+    const isArea = (r: unknown) => {
+      const a = r as Partial<Record<string, unknown>> | null;
+      if (!a || typeof a !== "object" || typeof a.name !== "string") return false;
+      return Array.isArray(a.points) ? a.points.every((p) => Array.isArray(p) && p.length === 2 && p.every(number)) && number(a.width) : [a.left, a.bottom, a.right, a.top].every(number);
+    };
+    if (!Array.isArray(all) || !all.every(isArea)) throw new Error(`${RESERVED} can't be read (it isn't a list of areas), so what is reserved can't be told. Nothing was changed.`);
+    return all as Reserved[];
+  };
+  const readReserved = () => reservedIn(orNullIfMissing(w3.workspace.readText(RESERVED)));
   /** One change of the reserved areas, as an edit of the AI edit list: undo_last_edit takes it back. Whether it changed. */
   const editReserved = async (startedIn: string | null, title: string, change: (all: Reserved[]) => Reserved[]) => {
     requireMap(w3);
     const edits = await w3.services.get<McpEditsService>(MCP_EDITS_SERVICE);
     return edits.edit(title, async (read) => {
-      const text = await read(RESERVED);
-      return [{ path: RESERVED, text: JSON.stringify(change(text === null ? [] : JSON.parse(text) as Reserved[]), null, 2) }];
+      return [{ path: RESERVED, text: JSON.stringify(change(await reservedIn(read(RESERVED))), null, 2) }];
     }, undefined, startedIn);
   };
   /** The seed a tool was given, or a new one: the answer says it, so any result can be repeated. */
@@ -677,7 +705,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         done = plan(terrain);
         if (!done.removedTiles.length && !done.removedCliffTypes.length) return [];
         const doo = await read("map/war3map.doo.json");
-        before = { terrain: parseW3e(bytes), doodads: doo === null ? [] : ((JSON.parse(doo) as { doodads?: Placed[] }).doodads ?? []) };
+        before = { terrain: parseW3e(bytes), doodads: doo === null ? [] : (placedDoc<{ doodads?: Placed[] }>("war3map.doo", doo).doodads ?? []) };
         // With the flag 0 the tileset's own list, and the cliffs' ground tiles, as the World Editor's save writes it.
         return [{ path, text: w3eToText(writeW3e(savedTerrain(terrain, own.get(terrain.tileset), cliffGroundInUse(terrain, types)))) }];
       }, async () => {

@@ -318,8 +318,9 @@ export async function minimapBase(w3: W3Api, terrain: Terrain, doodads: Placed[]
 export async function minimapGround(w3: W3Api, terrain: Terrain,
   readFile: (path: string) => Promise<Uint8Array>, live: () => boolean = always): Promise<Omit<MinimapInput, "params" | "objects">> {
   await applyTilesetWater(w3, terrain);
-  const w3i = await readMapJson<{ cameraComplements?: number[] }>(w3, "war3map.w3i").catch(() => null);
-  const m = w3i?.cameraComplements ?? [0, 0, 0, 0];
+  // One that is there but can't be read throws: the picture would show another part of the map.
+  const w3i = await readMapJson<{ cameraComplements?: number[] }>(w3, "war3map.w3i");
+  const m =w3i?.cameraComplements ?? [0, 0, 0, 0];
 
   /** A texture's colour, null when there is none or it can't be read. In HD and DE the Reforged `_Diffuse` texture
    *  first, as the terrain draws: the World Editor's HD export has its colours (HillsbradCreek's grass 23, 119, 16,
@@ -503,7 +504,7 @@ export async function buildMinimapIcons(w3: W3Api, terrain: Terrain, units: Plac
 /** Which minimap icon a placed unit gets (0 gold mine, 1 neutral building, null none; start locations are told
  *  apart by their id), by the rules in lib/terrain/minimapicons. `w3i`: the map info, read if not given. */
 export async function iconKinds(w3: W3Api, w3i?: { version: number } | null): Promise<(u: { id: string; player?: number }) => 0 | 1 | null> {
-  w3i ??= await readMapJson<{ version: number }>(w3, "war3map.w3i").catch(() => null);
+  w3i ??= await readMapJson<{ version: number }>(w3, "war3map.w3i");
   const kind = await loadKind(w3, "w3u");
   const mods = new Map([...await objectMods(w3, "war3map.w3u"), ...await objectMods(w3, "war3mapSkin.w3u")]);
   const base = (id: string) => mods.get(id)?.base ?? id;

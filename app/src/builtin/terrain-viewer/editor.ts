@@ -23,9 +23,9 @@ import { cameraGroundAt } from "../../lib/terrain/cameraground";
 import { TEAM_COLORS, type Vec3 } from "../../lib/model/renderer";
 import { cliffGroundInUse } from "./tilecleanup";
 import { ObjectLoader, placement, type LoadProblem, type Placed, type Skin } from "./objects";
-import { loadPathingData, type PathingData } from "./pathmap";
+import { loadPathingData, ROOM_SOURCES, type PathingData } from "./pathmap";
 import type { FollowFlags } from "../../lib/script/destructables";
-import { DEFAULT_START_GOLD, onBuildingGrid, START_CELLS, unitGridCells, type PlacedFile } from "./placement";
+import { DEFAULT_START_GOLD, onBuildingGrid, START_CELLS, unitGridCells, unreadPlaced, type PlacedFile } from "./placement";
 import { doodadTurn, unitAnglesAsOpened } from "./doodadedit";
 import { Stale, serial } from "./savemark";
 import { placedText, splitOwners } from "../../lib/terrain/owner";
@@ -830,13 +830,10 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   });
   // ---- tool groups of other extensions ("w3.terrain") --------------------------
   /** wpm bytes (header + cells): applies every group's pathing filter. */
-  const filterWith = (wpm: Uint8Array, filters: Iterable<(cells: Uint8Array, width: number, height: number) => void>) => {
+  const filterPathing = (wpm: Uint8Array) => {
     const v = new DataView(wpm.buffer, wpm.byteOffset);
-    const w = v.getUint32(8, true), hgt = v.getUint32(12, true);
-    for (const f of filters) f(wpm.subarray(16), w, hgt);
+    for (const g of groupInsts.values()) g.filterPathing?.(wpm.subarray(16), v.getUint32(8, true), v.getUint32(12, true));
   };
-  const filterPathing = (wpm: Uint8Array) =>
-    filterWith(wpm, [...groupInsts.values()].flatMap((g) => g.filterPathing ? [(c: Uint8Array, w: number, h: number) => g.filterPathing!(c, w, h)] : []));
   /** File each created entry goes to (set by objects.create). */
   const entryFile = new WeakMap<Placed, PlacedFile>();
   /** Edits a JSON-backed map file in either project form; `change` returning false skips the write. */
@@ -1205,7 +1202,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   const {
     updateDerived, reloadFile, saveNow,
   } = createSaveFlow(session, {
-    minimapStale, filterPathing, openedBy, get record() { return record; },
+    minimapStale, openedBy, get record() { return record; },
     invalidateOccupancy, at, isDirty, clearHistory, mark, reloadLighting, syncTileList,
     get savedW3e() { return savedW3e; }, set savedW3e(v) { savedW3e = v; }, viewShadows, notifyGroups, replanCliffs,
     minimapPanelSoon, selectionRefs,
@@ -1217,7 +1214,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     hasSelection, clearSelection, rebuildObjects, reselect,
     groupInsts, refreshLayersSoon, get superseded() { return superseded; }, onObjectFile, onLightFile, onShadowFile,
     objectReload, SUPERSEDED, settleMoved, ownReady, groundUnitsForSave, lostViews, removeUnusedTiles, doodadLights,
-    cliffGroundOf, upgradeUnits, upgradeDoodads, editDoc, rebuilding, filterWith, rebuildSoon,
+    cliffGroundOf, upgradeUnits, upgradeDoodads, editDoc, rebuilding, rebuildSoon,
   });
 
   const ready = () => Promise.all([objects.objectsPlaced.catch(() => {}), objectReload.settled()]).then(() => {});
@@ -1265,11 +1262,18 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
       await editorApi.save?.().catch(() => {});
       return () => { if (!disposed) superseded = was; };
     },
+    roomProblems: async () => {
+      const { unread } = await pathing();
+      return [...(projectObjects ? unreadPlaced(w3, dooFile, unitsFile) : []), ...ROOM_SOURCES.flatMap((n) => unread.get(n) ?? [])];
+    },
     // Tools change the files: what's open is the result already.
     derive: async (from) => {
       await ready();
       // Being resized: the derived files are the resize's, made from the new terrain.
       if (superseded) return;
+      // Doodads that couldn't be read aren't none: pathing without them would be written over a good one.
+      const unread = projectObjects && !dooFile ? unreadPlaced(w3, dooFile, unitsFile) : [];
+      if (unread.length) throw new Error(`${unread.join("; ")}. Pathing, shadows and the minimap were left as they are.`);
       minimapStale.set();
       // With unsaved edits in the editor, what's made has them: not what the files hold.
       const unsaved = isDirty();

@@ -9,7 +9,8 @@ import { errorText, isNotFoundError } from "../../lib/oserror";
 import type { Placed } from "./objectskins";
 import { buildMinimap, minimapSettings } from "./minimapgen";
 import { buildPathingMap, specialsOf, type PathingData } from "./pathmap";
-import { savePlacedFile, type PlacedFile } from "./placement";
+import { savePlacedFile, unreadPlaced, type PlacedFile } from "./placement";
+import { readPathingOverrides } from "../../lib/terrain/pathingfile";
 import { meleeFlagsAfter, type MeleeInfo } from "../../lib/terrain/owner";
 import { meleeFiles, startsPastPlayable, startSurroundings, validStartPlace, type StartSurroundings } from "../../lib/terrain/meleesave";
 import { readMapDocStrict, stringNumbersTaken } from "../../lib/formats/mapdoc";
@@ -114,16 +115,14 @@ export function createResizeFlow(sess: TerrainSession, d: ResizeFlowHost) {
     // there means it couldn't be read when the editor opened.
     if (projectObjects) {
       await objects.firstLoad.catch(() => {});
-      const files = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
-      for (const [f, name] of [[sess.dooFile, "war3map.doo"], [sess.unitsFile, "war3mapUnits.doo"]] as const) {
-        const lower = `map/${name}`.toLowerCase();
-        if (!f && (files.has(lower) || files.has(`${lower}.json`))) out.push(`${name} couldn't be read when the terrain editor opened`);
-      }
+      out.push(...unreadPlaced(w3, sess.dooFile, sess.unitsFile));
     }
-    for (const name of ["war3map.w3i", "war3map.w3r", "war3map.w3c"]) {
+    // The object data too: the new pathing, the minimap and its icons are made from it.
+    for (const name of ["war3map.w3i", "war3map.w3r", "war3map.w3c", "war3map.w3d", "war3map.w3b", "war3map.w3u", "war3mapSkin.w3u"]) {
       const p = await mapDocProblem(w3, name);
       if (p) out.push(p);
     }
+    await readPathingOverrides((p) => w3.workspace.readText(p)).catch((e) => out.push(errorText(e)));
     const shd = await shadowFileProblem(w3);
     if (shd) out.push(shd);
     return out;
@@ -244,8 +243,9 @@ export function createResizeFlow(sess: TerrainSession, d: ResizeFlowHost) {
     // Read before anything is written: a string table that can't be read stops the resize here.
     const firstString = await resizeFirstString();
     const next = resizeTerrain(terrain, change);
-    // Read and moved before anything is written; a bad file is left alone (see planPathingOverrides).
-    const stored = await w3.workspace.readText(".w3proj/pathing.json").then((x) => JSON.parse(x) as unknown).catch(() => null);
+    // Read and moved before anything is written: one that can't be read stops the resize, one for another size is left
+    // alone (see planPathingOverrides).
+    const stored = await readPathingOverrides((p) => w3.workspace.readText(p));
     const plan = planPathingOverrides(stored, terrain, change);
     const { rect, edge, stays } = await resizeRules(next, complements);
     // Start locations (startAfterResize): one still inside the map stays where it is, past the playable edge or

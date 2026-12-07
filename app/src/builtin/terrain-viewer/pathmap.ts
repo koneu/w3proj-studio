@@ -11,15 +11,24 @@ import { parseWaterOffsets, type Terrain } from "../../lib/terrain/w3e";
 import { ownGroundTiles } from "../../lib/terrain/tilesets";
 import { image, json, nullable, type Codec, type Facts } from "./derivedinputs";
 import { requireMap } from "../../lib/formats/mapdoc";
+import { errorText } from "../../lib/oserror";
 
 /** A map file as the format engine's JSON: `map/<name>.json` if the project
- *  keeps it that way, else decoded from the raw file. */
+ *  keeps it that way, else decoded from the raw file. Null when there is none; one that is there but can't be read, decoded
+ *  or isn't a map file's JSON throws, naming it: it must not pass for an empty one. */
 export async function readMapJson<T>(w3: W3Api, name: string): Promise<T | null> {
   const files = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
   const path = `map/${name}`;
-  if (files.has(`${path}.json`.toLowerCase())) return JSON.parse(await w3.workspace.readText(`${path}.json`)) as T;
-  if (!files.has(path.toLowerCase())) return null;
-  return JSON.parse(await w3.backend.invoke<string>("codec_decode", { root: requireMap(w3).root, path })) as T;
+  const json = files.has(`${path}.json`.toLowerCase());
+  if (!json && !files.has(path.toLowerCase())) return null;
+  try {
+    // A listed file that isn't found throws too: it may be one put together from parts, of which one is gone.
+    const doc = JSON.parse(await (json ? w3.workspace.readText(`${path}.json`) : w3.backend.invoke<string>("codec_decode", { root: requireMap(w3).root, path }))) as unknown;
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not a map file's JSON");
+    return doc as T;
+  } catch (e) {
+    throw new Error(`${name} can't be read (${errorText(e)})`);
+  }
 }
 
 interface ObjectFile {
@@ -33,10 +42,10 @@ interface ObjectEntry {
   sets?: { mods: { field: string; value: unknown }[] }[];
 }
 
-/** Object id → base id and all fields the map sets for it (first value per field). */
+/** Object id → base id and all fields the map sets for it (first value per field). Throws as readMapJson. */
 export async function objectMods(w3: W3Api, name: string): Promise<Map<string, { base: string; mods: Map<string, unknown> }>> {
   const out = new Map<string, { base: string; mods: Map<string, unknown> }>();
-  const file = await readMapJson<ObjectFile>(w3, name).catch(() => null);
+  const file = await readMapJson<ObjectFile>(w3, name);
   for (const o of [...(file?.original ?? []), ...(file?.custom ?? [])]) {
     const mods = new Map<string, unknown>();
     for (const m of [...(o.mods ?? []), ...(o.sets ?? []).flatMap((s) => s.mods)]) if (!mods.has(m.field)) mods.set(m.field, m.value);
@@ -45,10 +54,10 @@ export async function objectMods(w3: W3Api, name: string): Promise<Map<string, {
   return out;
 }
 
-/** Object id → base id and the pathing texture the map sets for it. */
+/** Object id → base id and the pathing texture the map sets for it. Throws as readMapJson. */
 export async function pathOverrides(w3: W3Api, name: string, field: string): Promise<Map<string, { base: string; pathTex?: string }>> {
   const out = new Map<string, { base: string; pathTex?: string }>();
-  const file = await readMapJson<ObjectFile>(w3, name).catch(() => null);
+  const file = await readMapJson<ObjectFile>(w3, name);
   for (const o of [...(file?.original ?? []), ...(file?.custom ?? [])]) {
     const mods = [...(o.mods ?? []), ...(o.sets ?? []).flatMap((s) => s.mods)];
     const tex = mods.find((m) => m.field === field)?.value;
@@ -82,6 +91,21 @@ export interface PathingData {
   texture(path: string): Promise<PathImage | null>;
   /** Texture paths that couldn't be read. */
   missing: Set<string>;
+  /** The map's files that are there but couldn't be read, by name, with why: what they say is left out above. What is
+   *  written or placed by this data asks requireRead first. */
+  unread: ReadonlyMap<PathingSource, string>;
+}
+
+/** The map's files the pathing data is made from. */
+export type PathingSource = "war3map.w3i" | "war3map.w3d" | "war3map.w3b" | "war3map.w3u";
+
+/** The files that say where placed objects leave room. */
+export const ROOM_SOURCES: readonly PathingSource[] = ["war3map.w3d", "war3map.w3b", "war3map.w3u"];
+
+/** Throws, naming them, when files of `names` are there but couldn't be read. */
+export function requireRead(data: Pick<PathingData, "unread">, names: readonly PathingSource[]): void {
+  const why = names.flatMap((n) => data.unread.get(n) ?? []);
+  if (why.length) throw new Error(why.join("; "));
 }
 
 export interface PlacedTex { path?: string; fallback?: string; dest: boolean; walkable: boolean }
@@ -113,10 +137,13 @@ async function pathingTables(w3: W3Api) {
 }
 
 /** `facts`: the game's part recorded as it is read (derivedinputs.ts), or taken from a record instead of the game; the
- *  units' shapes aren't recorded (the pathing map doesn't use them). */
+ *  units' shapes aren't recorded (the pathing map doesn't use them). A map file that can't be read is noted in `unread`,
+ *  not thrown: the terrain view still snaps and draws by the rest. */
 export async function loadPathingData(w3: W3Api, readFile: (path: string) => Promise<Uint8Array>,
   unitBase: (id: string) => string | undefined = () => undefined, facts?: Facts): Promise<PathingData> {
-  const w3i = await readMapJson<{ cameraComplements?: number[] }>(w3, "war3map.w3i").catch(() => null);
+  const unread = new Map<PathingSource, string>();
+  const noted = <T,>(name: PathingSource, read: Promise<T>, without: T) => read.catch((e) => { unread.set(name, errorText(e)); return without; });
+  const w3i = await noted("war3map.w3i", readMapJson<{ cameraComplements?: number[] }>(w3, "war3map.w3i"), null);
   const m = w3i?.cameraComplements ?? [0, 0, 0, 0];
   const live = facts?.replaying ? null : await pathingTables(w3);
   const fact = <T,>(key: string, get: () => T, codec: Codec<T>, absent: T) => (facts ? facts.get(key, get, codec, absent) : get());
@@ -127,9 +154,9 @@ export async function loadPathingData(w3: W3Api, readFile: (path: string) => Pro
   const destRow = (id: string) => fact(`destructable:${id}`, () => pickRow(live!.destRows.get(id), ["pathTex", "walkable"]), rowFact, null);
   const unitRows = live?.unitRows ?? new Map<string, Record<string, string>>();
   const unitBalance = live?.unitBalance ?? new Map<string, Record<string, string>>();
-  const doodadMods = await pathOverrides(w3, "war3map.w3d", "dptx");
-  const destMods = await pathOverrides(w3, "war3map.w3b", "bptx");
-  const unitMods = await objectMods(w3, "war3map.w3u");
+  const doodadMods = await noted("war3map.w3d", pathOverrides(w3, "war3map.w3d", "dptx"), new Map());
+  const destMods = await noted("war3map.w3b", pathOverrides(w3, "war3map.w3b", "bptx"), new Map());
+  const unitMods = await noted("war3map.w3u", objectMods(w3, "war3map.w3u"), new Map());
 
   const textures = new Map<string, Promise<PathImage | null>>();
   const missing = new Set<string>();
@@ -150,6 +177,7 @@ export async function loadPathingData(w3: W3Api, readFile: (path: string) => Pro
     ownTiles: (tileset) => ownGroundTiles(tiles.map(([tileID]) => ({ tileID })), tileset),
     waterOffset: (tileset) => waterOffsets.get(tileset),
     missing,
+    unread,
     texture,
     placedTex(id) {
       /** The map's texture, with the type's own as the fallback when they differ. */
@@ -192,10 +220,14 @@ export async function loadPathingData(w3: W3Api, readFile: (path: string) => Pro
  *  map's imports first, then the game. A texture the map's object data names that can't be read gives way to the
  *  type's own (`fellBack`: that texture → the one used); with neither, it's listed in `missing` (those objects leave
  *  no pathing; the Problems view names the object data field). `specials`: the doodad file's special doodads
- *  (specialsOf), stamped into the ground as the World Editor does on save. `facts`: loadPathingData's. */
+ *  (specialsOf), stamped into the ground as the World Editor does on save. `facts`: loadPathingData's.
+ *  Throws when the map's info, doodad or destructable data is there but can't be read (the margins or footprints would be
+ *  wrong), except for those in `without`: for a picture or a check that goes on without them, never for what is written. */
 export async function buildPathingMap(w3: W3Api, terrain: Terrain, doodads: Placed[],
-  readFile: (path: string) => Promise<Uint8Array>, deepWater?: number, specials: readonly SpecialDoodad[] = [], facts?: Facts): Promise<{ wpm: Uint8Array; missing: string[]; fellBack: [string, string][] }> {
+  readFile: (path: string) => Promise<Uint8Array>, deepWater?: number, specials: readonly SpecialDoodad[] = [], facts?: Facts,
+  without: readonly PathingSource[] = []): Promise<{ wpm: Uint8Array; missing: string[]; fellBack: [string, string][] }> {
   const data = await loadPathingData(w3, readFile, undefined, facts);
+  requireRead(data, (["war3map.w3i", "war3map.w3d", "war3map.w3b"] as const).filter((n) => !without.includes(n)));
   const stamps: PathingStamp[] = [];
   const missing = new Set<string>(), fellBack = new Map<string, string>();
   await Promise.all(doodads.map(async (d) => {

@@ -16,7 +16,7 @@ import { campsOf, checkMelee, unitLevels } from "./meleecheck";
 import type { Placed } from "./objectskins";
 import { Occupancy } from "./occupancy";
 import { DEFAULT_UNIT_SIZE, checkPath, clearance, nearestObject, narrowStrips, widestFrom, widthOf, type Grid, type PathReport } from "./pathcheck";
-import { buildPathingMap, loadPathingData, objectMods, specialsOf, type PathingData } from "./pathmap";
+import { buildPathingMap, loadPathingData, objectMods, requireRead, ROOM_SOURCES, specialsOf, type PathingData } from "./pathmap";
 import { loadPlacedFile } from "./placement";
 import { applyTilesetWater } from "./wateroffset";
 
@@ -62,6 +62,7 @@ export async function projectWalkSource(w3: W3Api, opts: {
     },
     blockers: async (objectsOnly) => {
       const d = await (data ??= loadPathingData(w3, opts.read, opts.baseOf));
+      requireRead(d, ROOM_SOURCES);
       // Units walk off and items are walked over: of those, only buildings stay in the way (as the open editor's).
       const buildings = (unitsFile?.list ?? []).filter((e) => d.unitShape(e.id)?.path).map((entry) => ({ entry, kind: "w3u" }));
       const placed = [...(dooFile?.list ?? []).map((entry) => ({ entry, kind: "w3d" })), ...buildings];
