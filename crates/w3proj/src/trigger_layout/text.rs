@@ -68,7 +68,7 @@ pub fn split_frontmatter(file: &[u8], lua: bool) -> std::result::Result<Split, S
         return Ok((None, file.to_vec()));
     };
     let json = std::str::from_utf8(json).map_err(|_| "the frontmatter isn't UTF-8".to_string())?;
-    let meta = match serde_json::from_str::<Value>(json.trim()) {
+    let meta = match crate::json::strict_json(json.trim().as_bytes()) {
         Ok(Value::Object(m)) => m,
         Ok(_) => return Err("the frontmatter isn't a JSON object".into()),
         Err(e) => return Err(format!("malformed frontmatter ({e})")),

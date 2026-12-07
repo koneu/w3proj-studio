@@ -642,6 +642,35 @@ fn check_reports_every_fault_by_file() {
     assert!(assemble(&files, &[], Prefix::Map, &mut Vec::new()).is_err());
 }
 
+/// What a half-resolved merge leaves in an object file, objects.json or order.txt is refused with its line: one marker
+/// alone, and a key given twice (one value would win without a word).
+#[test]
+fn a_leftover_marker_and_a_key_twice_are_refused_at_their_line() {
+    let root = "{\n  \"format\": \"w3proj.objectfolders/1\",\n  \"files\": {\n    \"units\": {\"data\": 3}\n  }\n}\n";
+    let unit = "{\n  \"id\": \"h000\",\n  \"base\": \"hfoo\",\n  \"data\": {\"mods\": []}\n}\n";
+    let files: Files = [("objects/objects.json", root), ("objects/units/custom/h000.json", unit), ("objects/units/custom/order.txt", "h000\n")].into_iter().map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect();
+    assert_eq!(check::check(&files, Prefix::Map), vec![]);
+    let refused = |path: &str, text: String, line: usize, why: &str| {
+        let mut f = files.clone();
+        f.insert(path.into(), text.into_bytes());
+        let e = assemble(&f, &[], Prefix::Map, &mut Vec::new()).expect_err(why).to_string();
+        assert!(e.contains(&format!("map/{path}")) && e.contains(why) && e.contains(&format!("line {line}")), "{path}: {e}");
+        let got = check::check(&f, Prefix::Map);
+        assert!(got.iter().any(|i| i.file == path && i.line == Some(line) && i.message.contains(why)), "{path}: {got:#?}");
+    };
+    for (path, text) in [("objects/objects.json", root), ("objects/units/custom/h000.json", unit), ("objects/units/custom/order.txt", "h000\n")] {
+        for marker in ["<<<<<<< HEAD", "||||||| 1a2b3c4", "=======", ">>>>>>> theirs"] {
+            refused(path, text.replacen('\n', &format!("\n{marker}\n"), 1), 2, "has merge conflict markers");
+        }
+    }
+    refused("objects/units/custom/h000.json", unit.replace("  \"data\"", "  \"base\": \"hkni\",\n  \"data\""), 4, "key \"base\" twice");
+    refused("objects/units/custom/h000.json", unit.replace("{\"mods\": []}", "{\"mods\": [],\n  \"mods\": []}"), 5, "key \"mods\" twice");
+    refused("objects/objects.json", root.replace("{\"data\": 3}", "{\"data\": 3},\n    \"units\": {\"data\": 2}"), 5, "key \"units\" twice");
+    // The flat file the app saves is read by its fields, which already refuses one given twice.
+    let flat = b"{\"format\": \"x\", \"version\": 3, \"version\": 2, \"original\": [], \"custom\": []}";
+    assert!(serde_json::from_slice::<ObjectFile>(flat).unwrap_err().to_string().contains("duplicate field `version`"));
+}
+
 /// One id as a new object and as a changed standard one (a merge, a copied file): pack refuses it, naming both files.
 #[test]
 fn one_id_in_both_tables_is_refused() {

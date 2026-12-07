@@ -408,6 +408,78 @@ mod tests {
         }
     }
 
+    /// Parameters of a call that says it has none ("hasParams": false) would be left out of war3map.wtg without a word:
+    /// refused, naming the file, with and without the game's TriggerData, however deep the call is.
+    #[test]
+    fn parameters_of_a_call_without_parameters_are_refused() {
+        let data = fixture_data();
+        let (wtg_bytes, wct_bytes) = sample_map(false);
+        let files = split_map(&wtg_bytes, &wct_bytes, &data, Lang::Jass).unwrap();
+        let gui = "triggers/Initialization/Melee_Initialization.gui.json";
+        let json = text(&files, gui);
+        assert!(json.contains("\"hasParams\":true"), "{json}");
+        let mut f = files.clone();
+        f.insert(gui.into(), json.replace("\"hasParams\":true", "\"hasParams\":false").into_bytes());
+        for data in [None, Some(&data)] {
+            let e = super::assemble(&f, Lang::Jass, data).unwrap_err().to_string();
+            assert!(e.contains(&format!("map/{gui}: ")) && e.contains("\"GetFooValue\"") && e.contains("hasParams"), "{e}");
+        }
+        // As an array index, in a parameter, in an action inside another.
+        let value: Value = serde_json::from_str(&json).unwrap();
+        let mut deep = value.clone();
+        deep["ecas"][2]["children"][1]["params"][0]["index"] = serde_json::json!({"type": 2, "value": "x", "call": {"kind": 3, "name": "Deep", "hasParams": false, "params": [{"type": 0, "value": "1"}]}});
+        f.insert(gui.into(), deep.to_string().into_bytes());
+        let e = assemble(&f, Lang::Jass).unwrap_err().to_string();
+        assert!(e.contains("\"Deep\"") && e.contains(gui), "{e}");
+        // Control: such a call with none packs.
+        deep["ecas"][2]["children"][1]["params"][0]["index"]["call"]["params"] = serde_json::json!([]);
+        f.insert(gui.into(), deep.to_string().into_bytes());
+        assemble(&f, Lang::Jass).unwrap();
+    }
+
+    /// What war3map.wtg version 4 (Reign of Chaos) has no field for is refused at its file, not left out; version 7
+    /// takes the same files, and what version 4 reads as anyway (an array of 1, a 0 after a call) packs.
+    #[test]
+    fn what_version_4_cant_store_is_refused() {
+        let data = fixture_data();
+        let (wtg_bytes, wct_bytes) = sample_map(true);
+        let v7 = split_map(&wtg_bytes, &wct_bytes, &data, Lang::Jass).unwrap();
+        let as_v4 = |f: &BTreeMap<String, Vec<u8>>, version: u32| {
+            let mut f = f.clone();
+            let root = text(&f, ROOT_FILE);
+            assert!(root.contains("\"version\": 7"), "{root}");
+            f.insert(ROOT_FILE.into(), root.replace("\"version\": 7", &format!("\"version\": {version}")).into_bytes());
+            f
+        };
+        let (plain, _, _) = super::assemble(&as_v4(&v7, 4), Lang::Jass, Some(&data)).unwrap();
+        wtg::parse(&plain, &data).unwrap();
+        let gui = "triggers/Initialization/Melee_Initialization.gui.json";
+        let edit = |path: &str, change: &dyn Fn(&mut Value)| {
+            let mut f = v7.clone();
+            let mut v: Value = serde_json::from_str(&text(&f, path)).unwrap();
+            change(&mut v);
+            f.insert(path.into(), format!("{v}\n").into_bytes());
+            f
+        };
+        let vars = "triggers/variables.json";
+        for (path, at, f, why) in [
+            (gui, "", edit(gui, &|v| v["ecas"][3]["children"] = serde_json::json!([{"kind": 2, "group": 0, "name": "LogFoo", "enabled": true, "params": [{"type": 3, "value": "x"}], "children": []}])), "\"DoFooThing\""),
+            (gui, "", edit(gui, &|v| v["ecas"][1]["params"][1]["call"]["trailer"] = 5.into()), "trailer"),
+            (gui, "", edit(gui, &|v| v["isComment"] = 1.into()), "isComment"),
+            ("triggers/Setup/_category.json", "", edit("triggers/Setup/_category.json", &|v| v["isComment"] = 1.into()), "isComment"),
+            (vars, ":1", edit(vars, &|v| { v["isArray"] = true.into(); v["arraySize"] = 8.into(); }), "Counter"),
+        ] {
+            super::assemble(&f, Lang::Jass, Some(&data)).unwrap_or_else(|e| panic!("version 7 holds it: {path}: {e}"));
+            let e = super::assemble(&as_v4(&f, 4), Lang::Jass, None).err().unwrap_or_else(|| panic!("{path} ({why}) was packed")).to_string();
+            assert!(e.contains(&format!("map/{path}{at}: ")) && e.contains(why) && e.contains("version 4"), "{path}: {e}");
+        }
+        // An array of 1 is what version 4 reads every array as.
+        super::assemble(&as_v4(&edit(vars, &|v| v["isArray"] = true.into()), 4), Lang::Jass, Some(&data)).unwrap();
+        // A Classic version that isn't one: nothing reads the file.
+        let e = assemble(&as_v4(&v7, 5), Lang::Jass).unwrap_err().to_string();
+        assert!(e.contains("map/triggers/triggers.json: ") && e.contains("version"), "{e}");
+    }
+
     #[test]
     fn the_sample_maps_split_with_the_fixtures_trigger_data() {
         let data = fixture_data();

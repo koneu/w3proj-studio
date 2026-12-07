@@ -464,14 +464,26 @@ fn root_text(v: &Versions) -> Vec<u8> {
 
 /// Whether a file holds Git's conflict markers (a line that is one, or starts one and a space).
 pub(crate) fn has_conflict_markers(bytes: &[u8]) -> bool {
-    bytes.split(|&b| b == b'\n').any(|l| {
-        let l = l.strip_suffix(b"\r").unwrap_or(l);
-        l == b"=======" || [&b"<<<<<<<"[..], b">>>>>>>", b"|||||||"].iter().any(|m| l == *m || (l.starts_with(m) && l.get(7) == Some(&b' ')))
-    })
+    bytes.split(|&b| b == b'\n').any(|l| conflict_marker(l).is_some())
 }
 
-fn conflict(path: &str) -> Error {
-    bad(format!("map/{path} has merge conflict markers: resolve the conflict first"))
+/// The conflict marker a line (without its LF) is: `=======` alone, the others alone or before a space and a label.
+pub(crate) fn conflict_marker(l: &[u8]) -> Option<&'static str> {
+    let l = l.strip_suffix(b"\r").unwrap_or(l);
+    if l == b"=======" {
+        return Some("=======");
+    }
+    ["<<<<<<<", ">>>>>>>", "|||||||"].into_iter().find(|m| l.strip_prefix(m.as_bytes()).is_some_and(|rest| rest.is_empty() || rest[0] == b' '))
+}
+
+/// The line (from 1) of the first conflict marker.
+fn marker_line(bytes: &[u8]) -> Option<usize> {
+    bytes.split(|&b| b == b'\n').position(|l| conflict_marker(l).is_some()).map(|i| i + 1)
+}
+
+/// The error of a file (`path`, relative to `map/`) that has conflict markers.
+fn conflict(path: &str, bytes: &[u8]) -> Error {
+    bad(format!("map/{path} has merge conflict markers (line {}): resolve the conflict first", marker_line(bytes).unwrap_or(1)))
 }
 
 fn both_tables(custom: &str, original: &str) -> Error {
@@ -491,9 +503,9 @@ fn not_part(path: &str) -> Error {
 fn parse_root(bytes: &[u8]) -> Result<Versions> {
     let at = format!("map/{ROOT_FILE}");
     if has_conflict_markers(bytes) {
-        return Err(conflict(ROOT_FILE));
+        return Err(conflict(ROOT_FILE, bytes));
     }
-    let v: Value = serde_json::from_slice(bytes).map_err(|e| bad(format!("{at} can't be read: {e}")))?;
+    let v = crate::json::strict_json(bytes).map_err(|e| bad(format!("{at} can't be read: {e}")))?;
     let format = v.get("format").and_then(Value::as_str).ok_or_else(|| bad(format!("{at} has no \"format\"")))?;
     let major = format
         .strip_prefix(FORMAT_NAME)
@@ -528,9 +540,9 @@ fn parse_root(bytes: &[u8]) -> Result<Versions> {
 fn parse_object(path: &str, bytes: &[u8], t: usize, kind: Kind, prefix: Prefix, versions: [Option<u32>; 2]) -> Result<(String, Obj)> {
     let at = format!("map/{path}");
     if has_conflict_markers(bytes) {
-        return Err(conflict(path));
+        return Err(conflict(path, bytes));
     }
-    let v: Value = serde_json::from_slice(bytes).map_err(|e| bad(format!("{at} can't be read: {e}")))?;
+    let v = crate::json::strict_json(bytes).map_err(|e| bad(format!("{at} can't be read: {e}")))?;
     let Value::Object(mut m) = v else { return Err(bad(format!("{at} isn't a JSON object"))) };
     let id_of = |m: &mut Map<String, Value>, key: &str| -> Result<Option<Id>> {
         match m.remove(key) {
@@ -627,7 +639,7 @@ fn parse_kind(kind: Kind, prefix: Prefix, versions: [Option<u32>; 2], files: &Fi
         }
         if name == ORDER {
             if has_conflict_markers(bytes) {
-                return Err(conflict(path));
+                return Err(conflict(path, bytes));
             }
             orders[t] = Some(bytes);
         } else if name.len() > 5 && name.ends_with(".json") {

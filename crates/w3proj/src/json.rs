@@ -4,6 +4,11 @@ use serde_json::{Map, Value};
 /// inside one entry to inside the next (`…, "editorId": 0, ⟨cut⟩ "position": …`) leaves valid JSON
 /// with keys twice, and plain JSON reading would quietly keep one object of the two.
 pub(crate) fn strict_json(bytes: &[u8]) -> std::result::Result<Value, String> {
+    strict_json_at(bytes).map_err(|e| e.to_string())
+}
+
+/// `strict_json`, with the error that knows its line (a key given twice: the second one's).
+pub(crate) fn strict_json_at(bytes: &[u8]) -> std::result::Result<Value, serde_json::Error> {
     use serde::de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
     struct Strict;
     impl<'de> DeserializeSeed<'de> for Strict {
@@ -58,7 +63,7 @@ pub(crate) fn strict_json(bytes: &[u8]) -> std::result::Result<Value, String> {
         }
     }
     let mut de = serde_json::Deserializer::from_slice(bytes);
-    let v = Strict.deserialize(&mut de).map_err(|e| e.to_string())?;
-    de.end().map_err(|e| e.to_string())?;
+    let v = Strict.deserialize(&mut de)?;
+    de.end()?;
     Ok(v)
 }
