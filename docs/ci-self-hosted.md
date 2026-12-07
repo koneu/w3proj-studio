@@ -155,7 +155,7 @@ sudo scripts/setup-runner-user.sh --corpus-copy             # the first time
 scripts/setup-runner-user.sh --corpus-copy                  # later, without sudo: refresh after you changed smoketest_maps
 ```
 
-The first run makes `/srv/w3proj-gate-corpus` (`--copy-to` for another place), owned by you and readable for everybody (no ACLs needed), copies `smoketest_maps` into it with `rsync --delete` (`--corpus` for another source), sets `W3PROJ_CORPUS` in the runner's `.env` to it and restarts the service. A refresh only copies again. Both refuse while a job runs, since a copy changed during a run fails it the same way. Nothing removes the copy for you: `rm -rf /srv/w3proj-gate-corpus` after uninstalling the runner.
+The first run makes `/srv/w3proj-gate-corpus` (`--copy-to` for another place), owned by you and readable for everybody (no ACLs needed), copies `smoketest_maps` into it with `rsync --delete` (`--corpus` for another source), sets `W3PROJ_CORPUS` in the runner's `.env` to it and restarts the service. A refresh only copies again. Both refuse while a job runs, since a copy changed during a run fails it the same way. A gate started by hand reads the default copy too (`tests/corpuspath.mjs`; `W3PROJ_CORPUS` overrides it), and the script doesn't look for one: don't refresh while it runs. Nothing removes the copy for you: `rm -rf /srv/w3proj-gate-corpus` after uninstalling the runner.
 
 ## Stop, start, remove
 

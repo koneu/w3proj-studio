@@ -23,7 +23,7 @@ export const CORPUS_RULES = [
   { re: /^app\/scripts\/script-check\//, why: "the generated-script check" },
   { re: /^tests\/(corpus-baseline\.tsv|script-baseline\.json)$/, why: "a corpus baseline" },
   { re: /^tests\/fixtures\//, why: "the fixtures" },
-  { re: /^tests\/(gate|gate-lib|gate-scheduler|gamepath)\.mjs$/, why: "the gate itself" },
+  { re: /^tests\/(gate|gate-lib|gate-scheduler|gamepath|corpuspath)\.mjs$/, why: "the gate itself" },
   { re: /^app\/package(-lock)?\.json$/, why: "app dependencies" },
 ];
 
@@ -49,7 +49,7 @@ export const SMOKE_FULL_RULES = [
   // Every module app-smoke.mjs loads, itself or through another (gate-diff.test.mjs checks the list against its imports).
   { re: /^app\/scripts\/(webdriver|cdp|page-link|smoke-hook|smoke-parts|appctl|verify-build|jslit|smoke-crash|corpus-guard)\.m?js$/, why: "the smoke test's own machinery" },
   { re: /^tests\/(binfresh|gate-lib|wineservers)\.mjs$/, why: "the smoke test's own machinery" },
-  { re: /^tests\/(fixtures\/|gamepath\.mjs$)/, why: "the fixtures or the game's path" },
+  { re: /^tests\/(fixtures\/|(gamepath|corpuspath)\.mjs$)/, why: "the fixtures or the paths of the game or the maps" },
 ];
 
 /** Paths no step or check cares about: tests, docs, notes, the other scripts. */

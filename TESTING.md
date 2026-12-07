@@ -40,7 +40,9 @@ in it (X BadWindow, "Fontconfig out of memory"); mostly it doesn't. A gate with 
 
 **Where the maps and the game go.** The corpus is `smoketest_maps/` at the root of the *main* checkout (git-ignored,
 third-party maps aren't in the repository; worktrees find it through the main checkout), or any folder named by
-`W3PROJ_CORPUS=<folder>`: put `.w3x`, `.w3m` and `.w3n` files there, sub-folders are fine. The game's install folder is
+`W3PROJ_CORPUS=<folder>`: put `.w3x`, `.w3m` and `.w3n` files there, sub-folders are fine. On a Linux machine with the CI
+runner's copy (`/srv/w3proj-gate-corpus`), the gate reads that instead of `smoketest_maps`, so working in a project there
+doesn't fail it; refresh the copy after adding a map (docs/ci-self-hosted.md, "The runner's own corpus"). The game's install folder is
 read from `.game-path` in the main checkout (git-ignored; `scripts/setup-linux.sh` or `scripts/setup-windows.ps1` write
 it) or `W3PROJ_GAME=<folder>`. Without them the commit gate still passes and the corpus tier fails: it never skips
 silently. Minimum on a fresh clone: Node 26+, `npm ci` in `app/` (also in every new worktree: the gate refuses to start without it), the Rust toolchain.

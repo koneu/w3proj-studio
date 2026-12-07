@@ -47,7 +47,8 @@
 // log under target/gate-logs/<tier>-<pid>/ and the gate prints it, or its tail, when the step ends.
 //
 // Needs for `coverage`: cargo-llvm-cov and the llvm-tools component.
-// Needs for `corpus`: the maps (W3PROJ_CORPUS, default smoketest_maps next to the main checkout)
+// Needs for `corpus`: the maps (W3PROJ_CORPUS, else the runner's copy in /srv/w3proj-gate-corpus where there is one,
+// else smoketest_maps of the main checkout: tests/corpuspath.mjs)
 // and the game (W3PROJ_GAME, else the folder in `.game-path`, else the Warcraft III folder above it:
 // tests/gamepath.mjs).
 
@@ -63,6 +64,7 @@ import { isSmokeFile, pickInCheckout, smokeLinesSince, uncoveredSmokeLines } fro
 import { splitParts } from "../app/scripts/smoke-parts.mjs";
 import { wineserverReport } from "./wineservers.mjs";
 import { gamePath } from "./gamepath.mjs";
+import { corpusPath } from "./corpuspath.mjs";
 
 // An older Node (a system one on Linux, when nvm's isn't loaded in this shell) fails steps in ways that look like
 // bugs (no WebSocket global, unknown test flags): say so instead, before anything runs.
@@ -91,7 +93,9 @@ function mainCheckout() {
   return r.status === 0 ? dirname(resolve(repo, r.stdout.trim())) : repo;
 }
 
-const corpus = process.env.W3PROJ_CORPUS ?? join(mainCheckout(), "smoketest_maps");
+const corpus = corpusPath(mainCheckout());
+// Every step reads the same maps: those that look for them themselves (the app smoke test, the unit tests) go by this.
+process.env.W3PROJ_CORPUS = corpus;
 const game = gamePath(repo);
 
 // ---- locks -----------------------------------------------------------------------------------
@@ -546,6 +550,7 @@ async function runSteps(beside) {
   // while this gate still waited; less what the gates beside this one may use.
   const budget = sharedBudget(memoryBudget({ read: readOrNull, freemem }), beside?.others() ?? []);
   beside?.claim(Math.min(budget.mb, chosen.reduce((n, s) => n + s.mem, 0)));
+  console.log(`gate: maps from ${corpus || "nowhere (W3PROJ_CORPUS is empty)"}`);
   console.log(`gate: memory budget ${budget.mb} MB (${budget.from}; set W3_GATE_MEM_MB to change)`);
   const onMemWait = (step, { used }) => console.log(`${clock()}  wait   ${step.name}: needs about ${step.mem} MB, ${used} of ${budget.mb} MB in use`);
   // Asked now, after the wait in the queue: the user may have started the game meanwhile.
