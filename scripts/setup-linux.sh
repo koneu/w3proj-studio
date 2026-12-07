@@ -39,11 +39,12 @@ ACTIONLINT_VERSION=1.7.7
 # Tauri's build dependencies on Linux, plus what the app smoke test needs:
 # webkit2gtk-driver (WebKitWebDriver, driven by tauri-driver) and xvfb (an invisible display); python3-gi and GTK 3's
 # introspection data for app/scripts/xdrag.py (a real drag from another window, app-smoke "explorer native drag");
-# python3-xlib for app/scripts/we-x11.py (the window of a crashed page closed, app-smoke "page crash").
+# python3-xlib for app/scripts/we-x11.py (the window of a crashed page closed, app-smoke "page crash") and, with python3-pil,
+# for that helper's own tests (we-x11.test.mjs: skipped without either).
 APT_PACKAGES=(
   build-essential curl wget file pkg-config
   libwebkit2gtk-4.1-dev libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
-  webkit2gtk-driver xvfb python3-gi gir1.2-gtk-3.0 python3-xlib
+  webkit2gtk-driver xvfb python3-gi gir1.2-gtk-3.0 python3-xlib python3-pil
 )
 # The CI workflows (.github/workflows) install the same list through this, so it's kept in one place.
 if (( PRINT_APT )); then echo "${APT_PACKAGES[*]}"; exit 0; fi
