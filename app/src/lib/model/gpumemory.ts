@@ -9,7 +9,11 @@
 // A lost context frees everything on the GPU: the count goes to zero and starts again after the restore.
 
 const TEXTURE_3D = 0x806F, TEXTURE_CUBE_MAP = 0x8513;
-const ELEMENT_ARRAY_BUFFER = 0x8893;
+/** Texture target -> the getParameter name of its binding. */
+const TEXTURE_BINDING = new Map([[0x0DE1, 0x8069], [TEXTURE_3D, 0x806A], [0x8C1A, 0x8C1D], [TEXTURE_CUBE_MAP, 0x8514]]);
+/** Buffer target -> the getParameter name of its binding. */
+const BUFFER_BINDING = new Map([[0x8892, 0x8894], [0x8893, 0x8895], [0x8A11, 0x8A28], [0x8F36, 0x8F36], [0x8F37, 0x8F37], [0x88EB, 0x88ED], [0x88EC, 0x88EF], [0x8C8E, 0x8C8F]]);
+const RENDERBUFFER_BINDING = 0x8CA7;
 
 type Entry = { w: number; h: number; d: number; bpp: number; bytes: number };
 /** What is known about one GL object: its bytes now and the generation of the context it was made in. */
@@ -78,13 +82,6 @@ export class GpuMemory {
   private sum = 0;
   private records = new WeakMap<object, Record>();
   private registry = new FinalizationRegistry<Record>((r) => this.collected(r));
-  /** Bound objects, by target and unit. The element buffer belongs to the bound vertex array. */
-  private unit = 0;
-  private textureBound = new Map<number, object>();
-  private bufferBound = new Map<number, object>();
-  private elementOf = new WeakMap<object, object | null>();
-  private vao: object | null = null;
-  private renderbuffer: object | null = null;
   /** Bytes of the context's own back buffer, estimated on request. */
   backBuffer = (): number => 0;
 
@@ -100,12 +97,6 @@ export class GpuMemory {
     this.gen++;
     this.sum = 0;
     this.records = new WeakMap();
-    this.textureBound.clear();
-    this.bufferBound.clear();
-    this.elementOf = new WeakMap();
-    this.vao = null;
-    this.renderbuffer = null;
-    this.unit = 0;
   }
 
   private collected(r: Record): void {
@@ -117,7 +108,7 @@ export class GpuMemory {
     if (!r) {
       r = { bytes: 0, gen: this.gen, dead: false };
       this.records.set(obj, r);
-      this.registry.register(obj, r);
+      this.registry.register(obj, r, r);
     }
     return r;
   }
@@ -139,14 +130,20 @@ export class GpuMemory {
     this.registry.unregister(r);
   }
 
-  private textureKey(target: number): number { return this.unit * 0x10000 + target; }
+  /** The object bound to `binding` (a getParameter name) now. The context answers from its own state, so no bind call is
+   *  wrapped: those run for every draw. */
+  private bound(binding: number): object | null {
+    const o = this.gl.getParameter(binding);
+    return o && typeof o === "object" ? o : null;
+  }
 
   private setLevel(target: number, face: number, level: number, e: Entry): void {
-    const tex = this.textureBound.get(this.textureKey(face >= 0 ? TEXTURE_CUBE_MAP : target));
+    const cube = face >= 0;
+    const tex = this.bound(TEXTURE_BINDING.get(cube ? TEXTURE_CUBE_MAP : target) ?? 0);
     if (!tex) return;
     const r = this.record(tex);
     r.levels ??= new Map();
-    r.target = face >= 0 ? TEXTURE_CUBE_MAP : target;
+    r.target = cube ? TEXTURE_CUBE_MAP : target;
     r.levels.set(Math.max(face, 0) * 64 + level, e);
     this.set(tex, this.textureTotal(r));
   }
@@ -175,15 +172,7 @@ export class GpuMemory {
       };
     };
 
-    wrapped("activeTexture", (a) => { this.unit = (a[0] as number) - 0x84C0; });
-    wrapped("bindTexture", (a) => {
-      const key = this.textureKey(a[0]);
-      if (a[1]) this.textureBound.set(key, a[1]); else this.textureBound.delete(key);
-    });
-    wrapped("deleteTexture", () => {}, (a) => {
-      this.free(a[0]);
-      for (const [k, v] of this.textureBound) if (v === a[0]) this.textureBound.delete(k);
-    });
+    wrapped("deleteTexture", () => {}, (a) => this.free(a[0]));
     // Texture images: per level, per face. Replacing a level replaces its bytes.
     const image = (internal: number, w: number, h: number, d: number) => ({ w, h, d, bpp: isCompressed(internal) ? 0 : pixelBytes(internal), bytes: levelBytes(internal, w, h, d) });
     wrapped("texImage2D", (a) => {
@@ -210,7 +199,7 @@ export class GpuMemory {
     wrapped("compressedTexImage3D", (a) => { this.setLevel(a[0], -1, a[1], image(a[2], a[3], a[4], a[5])); });
     const storage = (a: any[], depth: number) => {
       const target = a[0], levels = a[1], internal = a[2];
-      const tex = this.textureBound.get(this.textureKey(target));
+      const tex = this.bound(TEXTURE_BINDING.get(target) ?? 0);
       if (!tex) return;
       const r = this.record(tex);
       r.levels = new Map();
@@ -228,7 +217,7 @@ export class GpuMemory {
     wrapped("texStorage2D", (a) => storage(a, 1));
     wrapped("texStorage3D", (a) => storage([a[0], a[1], a[2], a[3], a[4]], a[5]));
     wrapped("generateMipmap", (a) => {
-      const tex = this.textureBound.get(this.textureKey(a[0]));
+      const tex = this.bound(TEXTURE_BINDING.get(a[0]) ?? 0);
       const r = tex && this.records.get(tex);
       if (!tex || !r?.levels) return;
       const faces = a[0] === TEXTURE_CUBE_MAP ? 6 : 1;
@@ -246,32 +235,17 @@ export class GpuMemory {
       this.set(tex, this.textureTotal(r));
     });
 
-    // Buffers. The element buffer's binding belongs to the bound vertex array.
-    wrapped("bindVertexArray", (a) => { this.vao = a[0] ?? null; });
-    wrapped("deleteVertexArray", () => {}, (a) => { if (this.vao === a[0]) this.vao = null; });
-    wrapped("bindBuffer", (a) => {
-      if (a[0] === ELEMENT_ARRAY_BUFFER) this.elementOf.set(this.vao ?? this, a[1] ?? null as any);
-      else if (a[1]) this.bufferBound.set(a[0], a[1]); else this.bufferBound.delete(a[0]);
-    });
-    wrapped("bindBufferBase", (a) => { if (a[2]) this.bufferBound.set(a[0], a[2]); });
-    wrapped("bindBufferRange", (a) => { if (a[2]) this.bufferBound.set(a[0], a[2]); });
-    const boundBuffer = (target: number): object | null | undefined =>
-      target === ELEMENT_ARRAY_BUFFER ? this.elementOf.get(this.vao ?? this) : this.bufferBound.get(target);
+    // Buffers.
     wrapped("bufferData", (a) => {
       // bufferData(target, size | data, usage[, srcOffset, length])
-      this.set(boundBuffer(a[0]), byteSize(a[1], a[3] ?? 0, a[4] ?? 0));
+      this.set(this.bound(BUFFER_BINDING.get(a[0]) ?? 0), byteSize(a[1], a[3] ?? 0, a[4] ?? 0));
     });
-    wrapped("deleteBuffer", () => {}, (a) => {
-      this.free(a[0]);
-      for (const [k, v] of this.bufferBound) if (v === a[0]) this.bufferBound.delete(k);
-      for (const o of [this.vao ?? this]) if (this.elementOf.get(o) === a[0]) this.elementOf.set(o, null as any);
-    });
+    wrapped("deleteBuffer", () => {}, (a) => this.free(a[0]));
 
     // Render buffers.
-    wrapped("bindRenderbuffer", (a) => { this.renderbuffer = a[1] ?? null; });
-    wrapped("renderbufferStorage", (a) => { this.set(this.renderbuffer, a[2] * a[3] * pixelBytes(a[1])); });
-    wrapped("renderbufferStorageMultisample", (a) => { this.set(this.renderbuffer, a[3] * a[4] * pixelBytes(a[2]) * Math.max(1, a[1])); });
-    wrapped("deleteRenderbuffer", () => {}, (a) => { this.free(a[0]); if (this.renderbuffer === a[0]) this.renderbuffer = null; });
+    wrapped("renderbufferStorage", (a) => { this.set(this.bound(RENDERBUFFER_BINDING), a[2] * a[3] * pixelBytes(a[1])); });
+    wrapped("renderbufferStorageMultisample", (a) => { this.set(this.bound(RENDERBUFFER_BINDING), a[3] * a[4] * pixelBytes(a[2]) * Math.max(1, a[1])); });
+    wrapped("deleteRenderbuffer", () => {}, (a) => this.free(a[0]));
   }
 }
 

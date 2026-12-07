@@ -4,14 +4,31 @@ import { GpuMemory, pixelBytes } from "./gpumemory";
 
 const TEXTURE_2D = 0x0DE1, CUBE = 0x8513, ARRAY_BUFFER = 0x8892, ELEMENT = 0x8893, RGBA8 = 0x8058, DXT5 = 0x83F3, DXT1 = 0x83F1;
 
-/** A context that does nothing but remember calls: the counter wraps its methods as it would a real context's. */
+/** A context that keeps its bindings (as a real one does, answering getParameter from them) and does nothing else. */
 function fakeGl() {
   const calls: string[] = [];
   const gl: Record<string, any> = {};
-  for (const n of ["activeTexture", "bindTexture", "deleteTexture", "texImage2D", "texImage3D", "compressedTexImage2D", "texStorage2D", "texStorage3D", "generateMipmap",
-    "bindVertexArray", "deleteVertexArray", "bindBuffer", "bindBufferBase", "bufferData", "deleteBuffer", "bindRenderbuffer", "renderbufferStorage", "renderbufferStorageMultisample", "deleteRenderbuffer", "drawArrays"]) {
+  const texture = new Map<string, unknown>(), buffer = new Map<number, unknown>();
+  let unit = 0, vao: unknown = null, renderbuffer: unknown = null;
+  const elements = new Map<unknown, unknown>();
+  const textureParams: Record<number, number> = { 0x8069: 0x0DE1, 0x8514: 0x8513 };
+  const bufferParams: Record<number, number> = { 0x8894: 0x8892, 0x8895: 0x8893 };
+  for (const n of ["texImage2D", "texImage3D", "compressedTexImage2D", "texStorage2D", "texStorage3D", "generateMipmap", "bufferData", "renderbufferStorage", "renderbufferStorageMultisample",
+    "deleteTexture", "deleteBuffer", "deleteRenderbuffer", "drawArrays"]) {
     gl[n] = (..._a: unknown[]) => { calls.push(n); return n; };
   }
+  gl.activeTexture = (t: number) => { unit = t - 0x84C0; };
+  gl.bindTexture = (target: number, t: unknown) => { texture.set(`${unit}:${target}`, t); return "bindTexture"; };
+  gl.bindVertexArray = (v: unknown) => { vao = v; };
+  gl.bindBuffer = (target: number, b: unknown) => { if (target === ELEMENT) elements.set(vao, b); else buffer.set(target, b); };
+  gl.bindRenderbuffer = (_t: number, r: unknown) => { renderbuffer = r; };
+  gl.getParameter = (p: number) => {
+    if (p === 0x8CA7) return renderbuffer;
+    if (p === 0x8895) return elements.get(vao) ?? null;
+    if (textureParams[p] !== undefined) return texture.get(`${unit}:${textureParams[p]}`) ?? null;
+    if (bufferParams[p] !== undefined) return buffer.get(bufferParams[p]) ?? null;
+    return null;
+  };
   return { gl, calls };
 }
 const tex = () => ({ kind: "texture" });
@@ -116,6 +133,17 @@ test("a lost context counts nothing; what is made after the restore counts, and 
   gl.texImage2D(TEXTURE_2D, 0, RGBA8, 4, 4, 0, 0x1908, 0x1401, null);
   gl.deleteTexture(old);
   assert.equal(m.allocated, 64);
+});
+
+test("nothing on the draw path is wrapped: binds and draws are the context's own functions", () => {
+  const { gl } = fakeGl();
+  const before = ["bindTexture", "activeTexture", "bindBuffer", "bindBufferBase", "bindVertexArray", "bindRenderbuffer", "drawArrays", "getParameter"].map((n) => gl[n]);
+  new GpuMemory(gl);
+  assert.deepEqual(["bindTexture", "activeTexture", "bindBuffer", "bindBufferBase", "bindVertexArray", "bindRenderbuffer", "drawArrays", "getParameter"].map((n) => gl[n]), before);
+  // Control: an allocation call is wrapped.
+  const { gl: other } = fakeGl(), texImage = other.texImage2D;
+  new GpuMemory(other);
+  assert.notEqual(other.texImage2D, texImage);
 });
 
 test("the counter never changes a call's result, and a bad argument doesn't throw out of it", () => {
