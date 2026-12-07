@@ -89,6 +89,7 @@ export function headless(manifests: ExtensionManifest[], fixed: Record<string, u
       saveAll: async () => 0,
       save: async () => 0,
       closeAllAsking: async () => true,
+      replaceFiles: () => ({ run: async <T,>(write: () => Promise<T>) => ({ value: await write() }), close: async () => [], end() {} }),
       closeAll: async () => {},
       close: async () => {},
       reopen: async () => 0,

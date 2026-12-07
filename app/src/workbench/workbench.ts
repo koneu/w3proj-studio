@@ -610,6 +610,7 @@ export class Workbench {
         saveViewOnly: () => wb.editors.saveViewOnly(),
         closeAll: () => wb.editors.closeAll(),
         closeAllAsking: () => wb.editors.closeAllAsking(),
+        replaceFiles: (touched, ask) => wb.editors.replaceFiles(touched, ask),
         saveAll: () => wb.editors.saveAll(),
         save: (p) => wb.editors.saveFile(p),
         close: (p) => wb.editors.closeWhere((x) => x === p),

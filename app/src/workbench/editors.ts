@@ -1,4 +1,4 @@
-import type { Disposable, EditorContribution, EditorDocument, EditorInstance, EditorProvider, MenuItem } from "../extensions/api";
+import type { Disposable, EditorContribution, EditorDocument, EditorInstance, EditorProvider, FilesReplace, MenuItem, ReplaceWork } from "../extensions/api";
 import { disposable, errorView, Emitter, globMatch, h } from "./dom";
 import { closeInOrder, tabsToClose, type CloseMode } from "./tabclose";
 import { graphicsModeReopens, keptView } from "./tabmemory";
@@ -53,6 +53,9 @@ interface Tab {
   backupNotBefore?: number;
   /** The view state its next editor gets (remembered from the last session, or kept over a reopen in place). */
   view?: unknown;
+  /** A sync replaced the project's files under its unsaved changes (replaceFiles): its next save asks first, whichever
+   *  of its files the sync wrote (`stamp` is only about its own). */
+  replaced?: boolean;
   /** Tail of the tab's save queue: saves of one tab run one after another. */
   saving?: Promise<unknown>;
 }
@@ -466,8 +469,8 @@ export class EditorService {
       readOnly: this.io.readOnly(path),
       readText: () => this.io.readText(path),
       readBytes: () => this.io.readBytes(path),
-      writeText: (text) => this.own(tab, () => this.io.writeText(path, text)),
-      writeBytes: (bytes) => this.own(tab, () => this.io.writeBytes(path, bytes)),
+      writeText: (text) => this.ownWrite(tab, () => this.io.writeText(path, text)),
+      writeBytes: (bytes) => this.ownWrite(tab, () => this.io.writeBytes(path, bytes)),
       setDirty: (d) => {
         // An editor's own change is the newest action now: Undo there takes it back, not the workspace step.
         if (d && this.workspaceStep && !this.viewOnly(tab)) { this.workspaceStep = null; this.showActions(); }
@@ -585,7 +588,12 @@ export class EditorService {
    *  changes (left as they are). */
   async reload(paths: Set<string>): Promise<string[]> {
     const kept: string[] = [];
-    for (const t of this.tabs.filter((x) => x.provider)) {
+    const tabs = this.tabs.filter((x) => x.provider);
+    // A sync is replacing the files (replaceFiles): it closes these tabs, and those it keeps are looked at after it. The
+    // ones opened again since have read the new files.
+    while (this.replacing) await this.replacing;
+    for (const t of tabs) {
+      if (!this.tabs.includes(t)) continue;
       if (t.loading) { for (const k of paths) t.missed?.add(k); continue; }
       if (![...paths].some((k) => this.shows(t, k)) && !(t.failed && paths.has(this.key(t.path)))) continue;
       if (this.unsaved(t)) {
@@ -596,7 +604,8 @@ export class EditorService {
         // All taken in place (the trigger folders, merged with the unsaved changes): what the editor read is what is
         // on disk now, so its next save doesn't ask about them again.
         if (taken && t.stamp !== undefined) t.stamp = await this.stampOf(t.path);
-        if (paths.has(this.key(t.path)) || [...paths].some((k) => this.shows(t, k) && !safe.includes(k))) kept.push(t.path);
+        // (A tab a sync kept is named by the sync.)
+        if (!t.replaced && (paths.has(this.key(t.path)) || [...paths].some((k) => this.shows(t, k) && !safe.includes(k)))) kept.push(t.path);
         continue;
       }
       const own = paths.has(this.key(t.path));
@@ -655,6 +664,7 @@ export class EditorService {
   private async reopen(t: Tab) {
     if (t.instance) t.view = this.viewOf(t);
     t.conflict = undefined;
+    t.replaced = false;
     t.instance?.dispose?.();
     t.instance = undefined;
     t.el.replaceChildren();
@@ -665,13 +675,103 @@ export class EditorService {
   /** Runs one of a tab's own writes (or its save): saves meanwhile aren't another writer's. What
    *  the file is afterwards is the editor's own. */
   private own<T>(tab: Tab, f: () => Promise<T>): Promise<T> {
-    return this.pending.track((async () => {
+    const run = this.pending.track((async () => {
       tab.writing++;
       let r: T;
       try { r = await f(); } finally { tab.writing--; }
       if (tab.stamp !== undefined) tab.stamp = await this.stampOf(tab.path);
       return r;
     })());
+    this.writes.add(run);
+    const done = () => { this.writes.delete(run); };
+    run.then(done, done);
+    return run;
+  }
+
+  /** A document's write. One that isn't part of a save (the Import Manager writes its list after every change) waits
+   *  while a sync replaces the files, and then asks as a save does. */
+  private async ownWrite(tab: Tab, f: () => Promise<void>): Promise<void> {
+    if (!tab.writing && this.replacing) {
+      const instance = tab.instance;
+      while (this.replacing) await this.replacing;
+      if (!this.tabs.includes(tab) || tab.instance !== instance) throw new Error(`${baseName(tab.path)} wasn't written: its editor was closed.`);
+      if (instance && !(await this.mayOverwrite(tab, instance))) throw new Error(`${baseName(tab.path)} wasn't written: the project was synced meanwhile.`);
+    }
+    return this.own(tab, f);
+  }
+
+  /** The editors' writes and saves under way. */
+  private writes = new Set<Promise<unknown>>();
+  /** While a sync replaces the project's files (replaceFiles): resolves when it is through. Saves wait for it. */
+  private replacing: Promise<void> | null = null;
+  /** The syncs under way, told of every save. */
+  private replaces = new Set<{ saved(t: Tab): void }>();
+
+  /** For what replaces the project's files under the open editors (a sync from a map; see FilesReplace). `touched`:
+   *  whether a tab's file is among those (a tab of another file keeps its unsaved changes, unasked). `ask`: the question
+   *  about the unsaved work they would be replaced under; null asks nothing (agreed already, the editors closed). */
+  replaceFiles(touched: (path: string) => boolean, ask: ((work: ReplaceWork) => Promise<boolean>) | null): FilesReplace {
+    // What the user agreed to lose, as it was when asked: a tab edited since isn't in it any more.
+    const agreed = new Map<Tab, string>();
+    const saved = new Set<string>();
+    const watch = { saved: (t: Tab) => { if (touched(t.path)) saved.add(t.path); } };
+    this.replaces.add(watch);
+    /** The unsaved work of a tab (a file's changes, a draft) as a text that changes with it; null: none. */
+    const workOf = (t: Tab): string | null => {
+      this.commitField(t);
+      const dirty = this.unsaved(t), draft = this.draftOf(t) !== null;
+      return dirty || draft ? `${t.edits} ${draft ? t.instance?.draftMark?.() ?? "" : ""}` : null;
+    };
+    let release: (() => void) | null = null;
+    const letGo = () => { release?.(); release = null; };
+    /** The project (openedGen) whose tabs `close` closed, until `restore` brings them back. */
+    let closedIn: number | null = null;
+    return {
+      run: async (write) => {
+        for (;;) {
+          if (this.replacing) { await this.replacing; continue; }
+          // A save under way lands first, and is asked about like the rest.
+          if (this.writes.size) { await Promise.allSettled([...this.writes]); continue; }
+          if (!ask) break;
+          const work = this.tabs.filter((t) => touched(t.path)).map((t) => ({ t, mark: workOf(t) })).filter((w) => w.mark !== null && agreed.get(w.t) !== w.mark);
+          if (!work.length && !saved.size) break;
+          const also = [...saved];
+          // One saved while the question is open is asked about again.
+          saved.clear();
+          if (!(await ask({ unsaved: [...new Set(work.map((w) => w.t.path))], saved: also }))) return null;
+          for (const w of work) agreed.set(w.t, w.mark!);
+        }
+        this.replacing = new Promise<void>((done) => { release = () => { this.replacing = null; done(); }; });
+        try { return { value: await write() }; } catch (e) { letGo(); throw e; }
+      },
+      close: async () => {
+        const kept: Tab[] = [];
+        await this.closeTabs((t) => {
+          const mark = workOf(t);
+          if (mark === null || (touched(t.path) && agreed.get(t) === mark)) return true;
+          kept.push(t);
+          return false;
+        }, () => {
+          // What was remembered before they closed stays until restore(): a kept tab shown now isn't all there is.
+          if (!this.awaitingRestore) { closedIn = this.openedGen; this.awaitingRestore = true; }
+        });
+        const stale: string[] = [];
+        for (const t of kept) {
+          if (!touched(t.path)) continue;
+          stale.push(t.path);
+          if (!t.dirty || (await this.mergeIn(t)) || !this.tabs.includes(t)) continue;
+          t.replaced = true;
+          this.flagConflict(t, "The project was synced from a map while you had unsaved changes here.");
+        }
+        letGo();
+        return stale;
+      },
+      end: () => {
+        letGo();
+        this.replaces.delete(watch);
+        if (closedIn === this.openedGen) this.awaitingRestore = false;
+      },
+    };
   }
 
   /** Every editor commits what it holds back (a debounced edit, a field being typed in), as before a save. */
@@ -682,6 +782,12 @@ export class EditorService {
   /** Whether a tab may save: when its file changed on disk since the editor read or last wrote it
    *  (another program, git, a tool it didn't hear of), only if the user says so. */
   private async mayOverwrite(t: Tab, instance: EditorInstance): Promise<boolean> {
+    if (t.replaced) {
+      const r = await this.confirm(`The project was synced from a map while ${baseName(t.path)} had unsaved changes. Saving writes over what the sync brought with what this editor has.`, "Overwrite", "Cancel");
+      if (r !== "Overwrite" || !this.tabs.includes(t) || t.instance !== instance) return false;
+      t.replaced = false;
+      return true;
+    }
     if (t.stamp === undefined) return true;
     const now = await this.stampOf(t.path);
     if (!this.tabs.includes(t) || t.instance !== instance) return false;
@@ -698,24 +804,29 @@ export class EditorService {
     const live = () => !!instance?.save && this.tabs.includes(t) && t.instance === instance;
     const prev = t.saving ?? Promise.resolve();
     const run = prev.catch(() => {}).then(async (): Promise<boolean> => {
-      if (!live()) return false;
-      // What was typed a moment ago is saved with the rest (and isn't left unsaved after the save).
-      this.commitField(t);
-      this.flush(t);
-      if (!live()) return false;
-      if (when && !when()) return false;
-      if (instance!.mergeOutside && t.stamp !== undefined) {
-        const now = await this.stampOf(t.path);
+      do {
+        // Saved while a sync replaces the files it would be lost: saved after the sync, asking first.
+        while (this.replacing) await this.replacing;
         if (!live()) return false;
-        if (now !== undefined && !sameStamp(now, t.stamp)) await this.mergeIn(t);
+        // What was typed a moment ago is saved with the rest (and isn't left unsaved after the save).
+        this.commitField(t);
+        this.flush(t);
         if (!live()) return false;
-      }
-      if (!(await this.mayOverwrite(t, instance!))) return false;
-      if (!live()) return false;
-      // Typed while the question about the file on disk was open.
-      this.flush(t);
-      if (!live()) return false;
+        if (when && !when()) return false;
+        if (instance!.mergeOutside && t.stamp !== undefined) {
+          const now = await this.stampOf(t.path);
+          if (!live()) return false;
+          if (now !== undefined && !sameStamp(now, t.stamp)) await this.mergeIn(t);
+          if (!live()) return false;
+        }
+        if (!(await this.mayOverwrite(t, instance!))) return false;
+        if (!live()) return false;
+        // Typed while the question about the file on disk was open.
+        this.flush(t);
+        if (!live()) return false;
+      } while (this.replacing);
       await this.own(t, () => instance!.save!());
+      for (const r of this.replaces) r.saved(t);
       if (live()) this.resolved(t);
       return true;
     });
@@ -771,19 +882,21 @@ export class EditorService {
     const stamp = await this.stampOf(t.path);
     if (!(await t.instance?.mergeOutside?.().catch(this.notTaken("merging the outside change into", t)))) return false;
     if (t.stamp !== undefined) t.stamp = stamp;
+    t.replaced = false;
     this.resolved(t);
     return true;
   }
 
   /** The bar saying that something else saved the tab's file while it has unsaved changes. */
-  private flagConflict(t: Tab) {
+  private flagConflict(t: Tab, text = "This file was saved by another editor or tool while you have unsaved changes here.") {
     if (t.conflict) return;
     const bar: HTMLElement = h("div.editor-conflict", {},
-      h("span", {}, "This file was saved by another editor or tool while you have unsaved changes here."),
+      h("span", {}, text),
       h("button", { onclick: () => void this.reopen(t) }, "Reload (discard mine)"),
       h("button", { title: "Saving here overwrites the other save", onclick: () => void (async () => {
         bar.remove();
         t.conflict = undefined;
+        t.replaced = false;
         // Chosen: the next save doesn't ask again about this change.
         if (t.stamp !== undefined) t.stamp = await this.stampOf(t.path);
       })() }, "Keep mine"));
@@ -981,17 +1094,23 @@ export class EditorService {
   }
 
   /** Closes every editor (e.g. for a project switch: the project's tabs stay remembered). */
-  async closeAll() {
+  closeAll(): Promise<void> {
+    return this.closeTabs(() => true);
+  }
+  /** closeAll for the tabs `which` picks, each asked right before it closes. `closed`: called once they are, before
+   *  another tab is shown (and the open tabs are remembered). */
+  private async closeTabs(which: (t: Tab) => boolean, closed?: () => void) {
     // Where each editor was, before they go.
     this.remember();
     this.remembering = false;
     this.closingAll = true;
     try {
-      for (const t of [...this.tabs]) await this.close(t, true);
+      for (const t of [...this.tabs]) if (which(t)) await this.close(t, true);
     } finally {
       this.closingAll = false;
       this.remembering = true;
     }
+    closed?.();
     // Told once, at the end: no tab was shown meanwhile (a remembered one not opened yet would have started its editor
     // and its extension just to be closed). A tab that came in during the closing is shown.
     if (this.closedActive && !this.active) {

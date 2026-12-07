@@ -96,7 +96,7 @@ import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenera
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
   minimapPanelToggles, niceToHaves, pageCrash, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
-  syncSafety, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
+  syncSafety, syncUnsaved, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
 
 const LINUX = process.platform === "linux";
 
@@ -1123,6 +1123,7 @@ async function run() {
         stringsUnreadable,
         subterrains,
         syncSafety,
+        syncUnsaved,
         tabsBeforeListing,
         techtreeRandomLevels,
         terrainLayoutEditor,
@@ -1434,6 +1435,7 @@ const CHECKS = [
   [pathingSquare, "pathing square"],
   [configSafety, "config safety"],
   [syncSafety, "sync safety"],
+  [syncUnsaved, "sync unsaved"],
   [workbenchState, "workbench state"],
   [shouldHaves, "should-haves"],
   [placerAndCampaign, "placer and campaign"],

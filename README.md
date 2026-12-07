@@ -851,7 +851,9 @@ enforce terrain limits), written as the editor writes them. Studio's own vJASS c
    something. That packs `build/<name>.edit.w3x`, starts
    `World Editor.exe -launch -loadfile <map>`, and watches the file. Each save
    in the World Editor syncs back into `map/`. The `project.syncOnWorldEditorSave`
-   setting takes `ask`, `always` or `never`.
+   setting takes `ask`, `always` or `never`. With unsaved changes in the app, each sync asks
+   before it replaces anything (also with `always`); after a Cancel, **Sync Project from .w3x…**
+   with that file syncs it later.
 3. **Ctrl+Shift+B** packs the release `.w3x` (in the terrain view it is the World Editor's Enforce Camera Bounds; use the command palette or the status bar there). The status bar's **To Game** packs it into Warcraft III's Maps folder (its `w3proj` folder), for Custom Game. **Ctrl+F5** packs and starts the game with the map.
 
 The editor and game paths are in *Preferences: Open Settings (JSON)*. They default

@@ -153,6 +153,7 @@
   "stringsUnreadable": 5,
   "subterrains": 48,
   "syncSafety": 3,
+  "syncUnsaved": 12,
   "tabsBeforeListing": 2,
   "techtreeRandomLevels": 7,
   "terrainLayoutEditor": 8,

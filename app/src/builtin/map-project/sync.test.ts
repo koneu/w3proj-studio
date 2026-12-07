@@ -51,7 +51,8 @@ function fakeApp(opts: { during?: (switchTo: (root: string) => void) => void; wo
       register: (id: string, fn: (...a: unknown[]) => Promise<unknown>) => { commands.set(id, fn); return none; },
     },
     editors: {
-      closeAll: async () => { log.push(`closeAll on ${current?.root}`); },
+      // No editor has unsaved changes here (those: workbench/syncunsaved.test.ts).
+      replaceFiles: () => ({ run: async (write: () => Promise<unknown>) => ({ value: await write() }), close: async () => { log.push(`closeAll on ${current?.root}`); return []; }, end() {} }),
       restore: async () => { log.push(`restore on ${current?.root}`); },
     },
     window: {

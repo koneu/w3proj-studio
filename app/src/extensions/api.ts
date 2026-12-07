@@ -220,6 +220,9 @@ export interface EditorInstance {
    *  which only Apply writes), as the question to ask: "Discard" closes, anything else keeps the tab. Null: nothing.
    *  Asked when the tab is closed and before every editor is (a project switch, quitting); Save and Save All leave it. */
   discardQuestion?(): string | null;
+  /** The draft `discardQuestion` is about, as a text that changes whenever it does: what is drawn after the user agreed
+   *  to lose it (a sync from a map) isn't lost with it. */
+  draftMark?(): string;
   /** Whether the only unsaved change is view state the file keeps (the Trigger Editor's opened and closed categories):
    *  actions that refuse while anything is unsaved save such an editor first (`editors.saveViewOnly`). */
   viewOnlyUnsaved?(): boolean;
@@ -244,6 +247,27 @@ export interface EditorInstance {
   watches?: string[];
   /** Like `watches`, for a set of files a list can't name (the art a view draws): true for a watched project file's key. */
   watchesPath?(key: string): boolean;
+}
+
+/** What `editors.replaceFiles` asks about (project paths). */
+export interface ReplaceWork {
+  /** Editors with unsaved changes or a draft the user hasn't agreed to lose yet. */
+  unsaved: string[];
+  /** Files saved since the replacing began (while a question of it waited). */
+  saved: string[];
+}
+
+/** A replacing of project files under the open editors (`editors.replaceFiles`). */
+export interface FilesReplace {
+  /** Asks about unsaved work when there is some (again about what was edited or saved since), then runs `write`. From
+   *  then until `close` or `end`, saves wait. Null: the user said no, `write` didn't run. When `write` throws, saves go
+   *  on and it can be run again. */
+  run<T>(write: () => Promise<T>): Promise<{ value: T } | null>;
+  /** Closes the editors (`editors.restore` brings them back), but none with unsaved work the user didn't agree to lose:
+   *  those stay as they are, and their next save asks before it writes over the new files. Resolves with their paths. */
+  close(): Promise<string[]>;
+  /** To be called at the end, whatever happened. */
+  end(): void;
 }
 
 export interface EditorProvider {
@@ -387,6 +411,9 @@ export interface W3Api {
     /** Asks once about unsaved changes (save all / don't save / cancel), then closes every
      *  editor; false when cancelled. Use before switching projects. */
     closeAllAsking(): Promise<boolean>;
+    /** For replacing project files under the open editors (a sync from a map). `touched`: whether a tab's file is one
+     *  of them; `ask`: the question about unsaved work (true: lose it), null when the user agreed already. */
+    replaceFiles(touched: (path: string) => boolean, ask: ((work: ReplaceWork) => Promise<boolean>) | null): FilesReplace;
     /** Closes every editor without asking (used when files change on disk). */
     closeAll(): Promise<void>;
     /** Closes the editors of one file without asking. */
