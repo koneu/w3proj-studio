@@ -28,6 +28,11 @@ import type { TerrainSession } from "./session";
  *  mustn't hang the screenshot tool. What isn't in by then is left out. */
 const PICTURE_WAIT_MS = 120_000;
 
+/** How long after the view opened the panel draws the ground alone, at the earliest (its colours are read before).
+ *  Drawing it holds the page up for a tenth of a second: on a usual map the doodads are there by then (4 to 4.5 s) and
+ *  come no later for it, on a big one (30 s) it doesn't count. */
+const GROUND_AFTER_MS = 5000;
+
 /** What createPictures needs of the terrain editor besides the session: read when used (index.ts makes it of getters). */
 export interface PicturesHost {
   readonly artSettled: () => Promise<void>;
@@ -59,6 +64,7 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     creepCamps: w3.settings.get<boolean>("terrain.minimap.showCreepCamps", false) === true,
     game: w3.settings.get<boolean>("terrain.minimap.gameMinimap", false) === true,
   });
+  const opened = performance.now();
   /** The panel's picture, made again from the editor's state (unsaved edits included) as Export Minimap draws it; on
    *  opening the ground alone first (panelrefresh.ts). */
   const minimapRefresh = new PanelRefresh<{ rgba: Uint8ClampedArray; margins: [number, number, number, number] }>({
@@ -66,6 +72,8 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     hasWhole: () => minimapPanel.whole,
     ground: async (live) => {
       const src = await groundSource(live);
+      const early = opened + GROUND_AFTER_MS - performance.now();
+      if (early > 0) await new Promise((done) => setTimeout(done, early));
       if (!live()) throw new MinimapStopped();
       return { rgba: await panelGroundPicture(src, MINIMAP_SIZE), margins: src.base.margins };
     },
