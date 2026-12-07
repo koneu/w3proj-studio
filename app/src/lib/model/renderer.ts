@@ -555,6 +555,10 @@ interface InstancedVao {
   first: number;
 }
 
+type VertexData = Float32Array | Uint16Array | Uint8Array;
+/** One of a geoset's vertex attributes: where the shader takes it, and the buffer it is in. */
+interface VertexAttribute { loc: number; buffer: WebGLBuffer; size: number; type: number; normalized: boolean }
+
 interface GpuGeoset {
   vao: InstancedVao;
   indexCount: number;
@@ -601,15 +605,20 @@ function boundsOfGeosets(model: Model): Pick<Extent, "min" | "max"> {
 }
 
 /** The (up to) four bones of every vertex of a geoset and their weights, as the shader takes them (aBones, aWeights):
- *  HD skin weights, or a classic vertex group's bones, weighed alike. */
-function vertexBones(g: Model["geosets"][number]): { bones: Float32Array; weights: Float32Array } {
-  const n = g.positions.length / 3;
-  const bones = new Float32Array(n * 4), weights = new Float32Array(n * 4);
+ *  HD skin weights, or a classic vertex group's bones, weighed alike. `packed`, for the GPU: in the smallest form that
+ *  holds them, bones as 16-bit ids and HD weights as bytes the GPU divides by 255 (12 bytes a vertex instead of 32). */
+export function vertexBones(g: Model["geosets"][number], packed = false): { bones: Uint16Array | Float32Array; weights: Uint8Array | Float32Array } {
+  const n = g.positions.length / 3, skin = g.skin;
+  // A damaged file's ids and weights can be anything: those that don't fit stay floats.
+  const ids = packed && g.groups.every((group) => group.every((id) => id >= 0 && id <= 0xffff));
+  const bytes = packed && !!skin && (skin instanceof Uint8Array || skin.every((x, i) => x <= 255 || i % 8 < 4));
+  const bones = ids ? new Uint16Array(n * 4) : new Float32Array(n * 4), weights = bytes ? new Uint8Array(n * 4) : new Float32Array(n * 4);
+  const one = bytes ? 1 : 255;
   for (let v = 0; v < n; v++) {
-    if (g.skin) {
+    if (skin) {
       for (let k = 0; k < 4; k++) {
-        bones[v * 4 + k] = g.groups[g.skin[v * 8 + k]]?.[0] ?? 0;
-        weights[v * 4 + k] = g.skin[v * 8 + 4 + k] / 255;
+        bones[v * 4 + k] = g.groups[skin[v * 8 + k]]?.[0] ?? 0;
+        weights[v * 4 + k] = skin[v * 8 + 4 + k] / one;
       }
     } else {
       const group = g.groups[g.vertexGroups[v]] ?? [];
@@ -626,7 +635,7 @@ export type PickGeoset = Pick<Model["geosets"][number], "positions" | "faces" | 
 export interface PosedMesh { geosets: readonly PickGeoset[]; box: { min: Vec3; max: Vec3 } | null }
 
 /** vertexBones per geoset, made when a pick first needs them. */
-const pickBones = new WeakMap<Model["geosets"][number], { bones: Float32Array; weights: Float32Array }>();
+const pickBones = new WeakMap<Model["geosets"][number], ReturnType<typeof vertexBones>>();
 
 /** A geoset's vertices moved by bone matrices as the shader moves them (VS main: the weighed sum of the vertex's bones'
  *  matrices; none weighed: where it is), the matrices read from `data` (column-major, node id × 16 floats after `at`). */
@@ -1263,6 +1272,12 @@ export class ModelGpu {
     this.stats = { vertices, triangles, geosets: model.geosets.length, nodes: this.nodeOrder.length, textures: model.textures.length };
   }
 
+  /** Lets go of what only the upload reads (the normals of the geosets on the GPU), for whoever made the model for this
+   *  alone. The rest is asked for again: picks, boxes and texture sizes read positions, faces, coordinates and bones. */
+  releaseUploaded() {
+    for (const g of this.model.geosets) if (!(g.lod > 0)) g.normals = new Float32Array(0);
+  }
+
   /** Paths to load for the model's textures; replaceable ids resolve through
    *  `replaceable` first (e.g. a destructable's own tree texture). */
   texturePaths(replaceable: Record<number, string> = {}): (string | null)[] {
@@ -1284,35 +1299,43 @@ export class ModelGpu {
     return { get vao() { return get().vao; }, indexCount: g.faces.length, wire: () => get().wire(), free: () => made?.free(), materialId: g.materialId, geosetId };
   }
 
-  private upload(g: Model["geosets"][number], geosetId: number): GpuGeoset {
-    const gl = this.gl, n = g.positions.length / 3;
-    const { bones, weights } = vertexBones(g);
-    const prog = this.sh.prog;
-    // By data: a geoset without a second UV set gives its first to both attributes, in one buffer.
-    const buffers = new Map<Float32Array, WebGLBuffer>();
-    const attr = (name: string, data: Float32Array, size: number) => {
-      const loc = gl.getAttribLocation(prog, name);
-      if (loc < 0) return;
-      let b = buffers.get(data);
-      if (!b) {
-        b = gl.createBuffer()!;
-        gl.bindBuffer(gl.ARRAY_BUFFER, b);
-        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-        buffers.set(data, b);
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER, b);
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
-    };
+  /** A geoset's vertices on the GPU: a buffer per attribute (a geoset without a second UV set gives its first to both).
+   *  Apart from upload(), whose functions live as long as the model: they would keep every array made here with them. */
+  private uploadVertices(g: Model["geosets"][number], n: number): VertexAttribute[] {
+    const gl = this.gl, { bones, weights } = vertexBones(g, true);
     const uvs = g.uvs.length ? g.uvs : new Float32Array(n * 2);
     const uvs2 = g.uvs2 && g.uvs2.length >= n * 2 ? g.uvs2 : uvs;
+    const made = new Map<VertexData, WebGLBuffer>(), out: VertexAttribute[] = [];
+    const attr = (name: string, data: VertexData, size: number, type: number = gl.FLOAT, normalized = false) => {
+      const loc = gl.getAttribLocation(this.sh.prog, name);
+      if (loc < 0) return;
+      let buffer = made.get(data);
+      if (!buffer) {
+        made.set(data, (buffer = gl.createBuffer()!));
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      }
+      out.push({ loc, buffer, size, type, normalized });
+    };
+    attr("aPos", g.positions, 3);
+    attr("aNormal", g.normals, 3);
+    attr("aUV", uvs, 2);
+    attr("aUV2", uvs2, 2);
+    attr("aBones", bones, 4, bones instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.FLOAT);
+    if (weights instanceof Uint8Array) attr("aWeights", weights, 4, gl.UNSIGNED_BYTE, true);
+    else attr("aWeights", weights, 4);
+    return out;
+  }
+
+  private upload(g: Model["geosets"][number], geosetId: number): GpuGeoset {
+    const gl = this.gl, n = g.positions.length / 3;
+    const attrs = this.uploadVertices(g, n), buffers = new Set(attrs.map((a) => a.buffer));
     const attributes = () => {
-      attr("aPos", g.positions, 3);
-      attr("aNormal", g.normals, 3);
-      attr("aUV", uvs, 2);
-      attr("aUV2", uvs2, 2);
-      attr("aBones", bones, 4);
-      attr("aWeights", weights, 4);
+      for (const a of attrs) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, a.buffer);
+        gl.enableVertexAttribArray(a.loc);
+        gl.vertexAttribPointer(a.loc, a.size, a.type, a.normalized, 0, 0);
+      }
       // The world matrix, a column per location, steps once per instance; its buffer is set at the draw.
       const w = this.sh.world;
       if (w >= 0) for (let k = 0; k < 4; k++) { gl.enableVertexAttribArray(w + k); gl.vertexAttribDivisor(w + k, 1); }
@@ -1347,7 +1370,7 @@ export class ModelGpu {
     };
     const free = () => {
       gl.deleteVertexArray(vao);
-      for (const b of buffers.values()) gl.deleteBuffer(b);
+      for (const b of buffers) gl.deleteBuffer(b);
       gl.deleteBuffer(ib);
       if (made) gl.deleteVertexArray(made.vao.vao);
       if (wireIndices) gl.deleteBuffer(wireIndices);

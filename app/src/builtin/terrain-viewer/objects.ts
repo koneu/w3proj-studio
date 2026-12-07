@@ -360,6 +360,7 @@ export class ObjectLoader {
         // Only the full detail is ever drawn here: the lower levels' meshes aren't kept.
         const model = await readModel([req.path, req.plain, req.reforged], read, (b) => parseModelAsync(b, undefined, undefined, true));
         const gpu = new ModelGpu(this.gl, model);
+        gpu.releaseUploaded();
         // Stand still at the start of its "Stand" animation.
         gpu.props = req.props ?? [];
         // Where the model starts in its Stand, and which Stand: its own, so models of one scene aren't in step (animvariety).
