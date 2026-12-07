@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { repoPath } from "../src/lib/testhelpers/testutil";
 import { CORPUS_COPY, corpusPath } from "../../tests/corpuspath.mjs";
 
 const own = join("main", "smoketest_maps");
@@ -17,6 +18,6 @@ test("the corpus: W3PROJ_CORPUS first, then the runner's copy where there is one
 });
 
 test("the copy is looked for where setup-runner-user.sh puts it", () => {
-  const script = readFileSync(new URL("../../scripts/setup-runner-user.sh", import.meta.url), "utf8");
+  const script = readFileSync(repoPath("scripts", "setup-runner-user.sh"), "utf8");
   assert.ok(script.includes(`COPY_TO="${CORPUS_COPY}"`));
 });
