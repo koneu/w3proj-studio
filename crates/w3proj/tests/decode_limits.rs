@@ -114,6 +114,65 @@ fn a_block_claiming_4_gib_is_that_files_error() {
     assert_eq!(ex.files.get("readme.txt").map(|b| &b[..]), Some(&b"still here"[..]));
 }
 
+const CHAPTERS: usize = 6;
+
+/// A campaign of `CHAPTERS` chapter maps, each holding a file that decodes to 8 MiB. `hidden`: with a file no list
+/// names, so the name scan looks into the chapters too.
+fn campaign(hidden: bool) -> Vec<u8> {
+    let big = Block { data: zeros_zlib(8 * MIB), file_size: (8 * MIB) as u32, flags: flags::COMPRESS | flags::SINGLE_UNIT };
+    let chapter = craft(&[big, stored("big.bin\r\n")], &[("big.bin".into(), 0), ("(listfile)".into(), 1)]);
+    let mut names: Vec<(String, u32)> = (0..CHAPTERS).map(|i| (format!("Chapter{i}.w3x"), i as u32)).collect();
+    names.push(("war3campaign.w3f".into(), CHAPTERS as u32));
+    let list: String = names.iter().map(|(n, _)| format!("{n}\r\n")).collect();
+    let mut blocks: Vec<Block> =
+        (0..CHAPTERS).map(|_| Block { file_size: chapter.len() as u32, data: chapter.clone(), flags: flags::SINGLE_UNIT }).collect();
+    blocks.extend([stored("no real one"), stored(&list)]);
+    names.push(("(listfile)".into(), CHAPTERS as u32 + 1));
+    if hidden {
+        blocks.push(stored("nobody names me"));
+        names.push(("hidden.bin".into(), CHAPTERS as u32 + 2));
+    }
+    craft(&blocks, &names)
+}
+
+#[test]
+fn a_campaigns_chapters_share_its_decode_budget() {
+    let bytes = campaign(false);
+    // Control: the default budget unpacks every chapter.
+    let ex = w3proj::project::extract(&Archive::from_bytes(bytes.clone()).unwrap(), &Registry::default());
+    assert_eq!(ex.nested.len(), CHAPTERS, "{:?}", ex.report.files);
+    assert!(ex.nested.values().all(|c| c.files["big.bin"].len() == 8 * MIB));
+
+    // 28 MiB: three chapters' files fit. The others stay map files of the campaign, whole, and say why.
+    let a = Archive::from_bytes(bytes).unwrap().with_decode_budget((28 * MIB) as u64);
+    let ex = w3proj::project::extract(&a, &Registry::default());
+    assert!(ex.report.errors.is_empty(), "{:?}", ex.report.errors);
+    assert_eq!(ex.nested.len(), 3, "{:?}", ex.nested.keys());
+    for name in (0..CHAPTERS).map(|i| format!("Chapter{i}.w3x")).filter(|n| !ex.nested.contains_key(n)) {
+        assert_eq!(ex.files.get(&name), a.read(&name).ok().as_ref(), "{name} is kept as it was");
+        let note = ex.report.files.iter().find(|f| f.archive_name == name).and_then(|f| f.note.clone()).unwrap_or_default();
+        assert!(note.contains("kept packed") && note.contains("budget"), "{name}: {note}");
+    }
+}
+
+#[test]
+fn the_name_scan_of_chapters_is_charged_to_the_campaign() {
+    let bytes = campaign(true);
+    let a = Archive::from_bytes(bytes.clone()).unwrap();
+    let before = a.decode_budget_left();
+    let ex = w3proj::project::extract(&a, &Registry::default());
+    assert_eq!((ex.nested.len(), ex.report.unnamed.len()), (CHAPTERS, 1), "{:?}", ex.report.errors);
+    let used = before - a.decode_budget_left();
+    let chapters = (CHAPTERS * 8 * MIB) as u64;
+    assert!(used >= chapters && used < chapters + MIB as u64, "charged {used} bytes for a scan that decodes {chapters}");
+
+    // 60 MiB: the scan takes 48 of them, so one chapter's 8 MiB are left for unpacking, not a new budget for each.
+    let a = Archive::from_bytes(bytes).unwrap().with_decode_budget((60 * MIB) as u64);
+    let ex = w3proj::project::extract(&a, &Registry::default());
+    assert_eq!(ex.nested.len(), 1, "{:?}", ex.nested.keys());
+    assert_eq!(ex.files.keys().filter(|k| k.ends_with(".w3x")).count(), CHAPTERS - 1);
+}
+
 #[test]
 fn names_asked_for_later_reuse_what_the_first_scan_decoded() {
     let blocks = [

@@ -78,9 +78,18 @@ pub const MAX_RATIO: u64 = 4096;
 
 /// What one archive may decode in all, each read counted (the same file read again counts again): the larger of
 /// this and `DECODE_BUDGET_FACTOR` times the archive's size. A whole map decodes to at most 12 times its size in the
-/// corpus, and unpacking and verifying read each file up to five times.
+/// corpus, and unpacking and verifying read each file up to five times. A campaign's chapter maps draw on the campaign's
+/// (w3proj's `extract_archive`): the corpus' eight, of 12 to 27 chapters, unpack with at most 4 % of it.
 pub const DECODE_BUDGET_MIN: u64 = 2 << 30;
 pub const DECODE_BUDGET_FACTOR: u64 = 64;
+
+/// Why a read is refused (`Error::Limit`) once the budget is spent.
+pub const BUDGET_USED_UP: &str = "the archive's decode budget is used up";
+
+/// What an archive of `size` bytes may decode in all.
+pub fn decode_budget(size: u64) -> u64 {
+    DECODE_BUDGET_MIN.max(size.saturating_mul(DECODE_BUDGET_FACTOR))
+}
 
 fn u16_at(d: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([d[o], d[o + 1]])
@@ -169,7 +178,7 @@ impl Archive {
             })
             .collect();
 
-        let budget = AtomicU64::new(DECODE_BUDGET_MIN.max(data.len() as u64 * DECODE_BUDGET_FACTOR));
+        let budget = AtomicU64::new(decode_budget(data.len() as u64));
         Ok(Archive {
             data,
             offset,
@@ -200,7 +209,7 @@ impl Archive {
         self.budget
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(bytes))
             .map(|_| ())
-            .map_err(|_| Error::Limit("the archive's decode budget is used up"))
+            .map_err(|_| Error::Limit(BUDGET_USED_UP))
     }
 
     /// Everything before the MPQ header (the HM3W map header for WC3 maps).
@@ -329,10 +338,7 @@ impl Archive {
         };
 
         if b.flags & flags::SINGLE_UNIT != 0 {
-            let mut buf = raw.to_vec();
-            if let Some(k) = key {
-                crypto::decrypt_bytes(&mut buf, k);
-            }
+            let mut buf = stored_part(raw, file_size, key);
             if compressed && buf.len() < file_size {
                 return decompress(&buf, file_size, b.flags);
             }
@@ -369,15 +375,12 @@ impl Archive {
         // as sectors actually decode.
         let mut out = Vec::with_capacity(file_size.min(INITIAL_CAPACITY));
         for i in 0..n {
+            // A sector ends where the next starts: offsets that go back are refused here, so the sectors read never
+            // overlap. Otherwise the table needn't be tidy (gaps, sectors stored larger than they are).
             let (s, e) = (table[i] as usize, table[i + 1] as usize);
-            let mut sect = raw
-                .get(s..e)
-                .ok_or(Error::Corrupt("sector out of bounds"))?
-                .to_vec();
-            if let Some(k) = key {
-                crypto::decrypt_bytes(&mut sect, k.wrapping_add(i as u32));
-            }
+            let stored = raw.get(s..e).ok_or(Error::Corrupt("sector out of bounds"))?;
             let expected = sector.min(file_size - i * sector);
+            let sect = stored_part(stored, expected, key.map(|k| k.wrapping_add(i as u32)));
             if sect.len() < expected {
                 out.extend(decompress(&sect, expected, b.flags)?);
             } else {
@@ -386,6 +389,18 @@ impl Archive {
         }
         Ok(out)
     }
+}
+
+/// A copy of what decoding `size` bytes needs of the data `stored` for them, decrypted: all of it when it's shorter
+/// (compressed), else its first `size` bytes, up to a whole word (the cipher's unit; a later word doesn't change an
+/// earlier one). The decode budget is charged `size`, so a block that claims far more stored data than that (many can
+/// claim the whole archive) must not have it all copied and decrypted.
+fn stored_part(stored: &[u8], size: usize, key: Option<u32>) -> Vec<u8> {
+    let mut part = stored[..stored.len().min(size.next_multiple_of(4))].to_vec();
+    if let Some(k) = key {
+        crypto::decrypt_bytes(&mut part, k);
+    }
+    part
 }
 
 /// The most any buffer reserves up front from a size the archive claims; it grows past this only

@@ -18,10 +18,12 @@ const REFUSE: usize = 1 << 30;
 
 thread_local! {
     static PEAK: Cell<usize> = const { Cell::new(0) };
+    static TOTAL: Cell<usize> = const { Cell::new(0) };
 }
 
 fn note(size: usize) {
     let _ = PEAK.try_with(|p| p.set(p.get().max(size)));
+    let _ = TOTAL.try_with(|t| t.set(t.get() + size));
 }
 
 unsafe impl GlobalAlloc for Watch {
@@ -52,6 +54,13 @@ fn peak<T>(body: impl FnOnce() -> T) -> (T, usize) {
     PEAK.with(|p| p.set(0));
     let out = body();
     (out, PEAK.with(|p| p.get()))
+}
+
+/// All that `body` allocated on this thread, freed or not: what it copied, at least.
+fn total<T>(body: impl FnOnce() -> T) -> (T, usize) {
+    TOTAL.with(|t| t.set(0));
+    let out = body();
+    (out, TOTAL.with(|t| t.get()))
 }
 
 /// What a read of a crafted file may reserve at most: real sectors are 4 KiB, and the reader's
@@ -286,6 +295,75 @@ fn a_file_that_decodes_short_is_refused() {
     let payload = one_sector(&z);
     let a = archive(3, &payload);
     assert_eq!(a.read_block(&block(&payload, half.len() as u32, flags::COMPRESS), None).unwrap(), half);
+}
+
+/// The decode budget counts a file's size, not its stored size: many blocks of one byte can each claim the whole
+/// archive as their stored data, so a read must not copy and decrypt more of it than the file needs.
+#[test]
+fn a_small_file_stored_large_costs_its_own_size() {
+    const STORED: usize = 2 << 20;
+    const FILE: u32 = 10;
+    let noise: Vec<u8> = (0..STORED as u32).map(|i| (i.wrapping_mul(0x9e37_79b9) >> 24) as u8).collect();
+    let sectored = one_sector(&noise);
+    let unit = flags::SINGLE_UNIT;
+    for (what, payload, kind) in [
+        ("stored unit", &noise, unit),
+        ("compressed unit", &noise, unit | flags::COMPRESS),
+        ("encrypted unit", &noise, unit | flags::ENCRYPTED),
+        ("sector", &sectored, flags::COMPRESS),
+    ] {
+        let a = archive(3, payload);
+        let (res, all) = total(|| a.read_block(&block(payload, FILE, kind), Some("x")));
+        let out = res.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(out.len(), FILE as usize, "{what}");
+        if kind & flags::ENCRYPTED == 0 {
+            assert_eq!(out, noise[..FILE as usize], "{what}");
+        }
+        assert!(all < 4096, "{what}: allocated {all} bytes to read a {FILE}-byte file");
+    }
+}
+
+/// Reading only what a file needs of its stored data decrypts to the same bytes as decrypting all of it, whatever
+/// the two lengths: the cipher works on whole words and leaves a last part of one as it is.
+#[test]
+fn the_part_read_decrypts_as_the_whole_does() {
+    let key = mpq::crypto::file_key("x", 32, 0, false);
+    let noise: Vec<u8> = (0..40u32).map(|i| (i.wrapping_mul(0x9e37_79b9) >> 24) as u8).collect();
+    for stored in 1..=noise.len() {
+        let mut whole = noise[..stored].to_vec();
+        mpq::crypto::decrypt_bytes(&mut whole, key);
+        for size in 1..=stored {
+            let b = block(&noise[..stored], size as u32, flags::SINGLE_UNIT | flags::ENCRYPTED);
+            let out = archive(3, &noise[..stored]).read_block(&b, Some("x")).unwrap();
+            assert_eq!(out, whole[..size], "{size} bytes of {stored} stored");
+        }
+    }
+}
+
+/// A sector ends where the next one starts, so sectors can't each be the whole block: a table that goes back to
+/// start again is refused at that point, and one that doesn't covers the block once at most.
+#[test]
+fn sectors_cant_each_claim_the_whole_block() {
+    const SECTORS: usize = 1000;
+    const DATA: usize = 64 << 10;
+    let table_len = (SECTORS + 1) * 4;
+    let end = (table_len + DATA) as u32;
+    let file = (SECTORS * 512) as u32;
+    let payload = |at: &dyn Fn(usize) -> u32| {
+        let mut p: Vec<u8> = (0..=SECTORS).flat_map(|i| at(i).to_le_bytes()).collect();
+        p.resize(end as usize, 0);
+        p
+    };
+    let back_and_forth = payload(&|i| if i % 2 == 0 { 0 } else { end });
+    let a = archive(0, &back_and_forth);
+    let (res, all) = total(|| a.read_block(&block(&back_and_forth, file, flags::COMPRESS), None));
+    assert!(matches!(res, Err(mpq::Error::Corrupt("sector out of bounds"))), "{:?}", res.map(|b| b.len()));
+    // The table, the output's first reservation and at most the block once.
+    let most = table_len + file as usize + 2 * end as usize;
+    assert!(all < most, "allocated {all} bytes for a block of {end}");
+    // Control: untidy but in order (a gap before the first sector, each stored larger than it is), a block reads.
+    let big = payload(&|i| (table_len + 4 + i * 520) as u32);
+    assert_eq!(archive(0, &big).read_block(&block(&big, 100 * 512, flags::COMPRESS), None).unwrap(), vec![0; 100 * 512]);
 }
 
 #[test]
