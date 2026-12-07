@@ -60,6 +60,7 @@ export type AppCommand =
   | "objects_export"
   | "objects_import"
   | "path_normalize"
+  | "process_memory"
   | "project_create"
   | "project_create_files"
   | "project_files"
