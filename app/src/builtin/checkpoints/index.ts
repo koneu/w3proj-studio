@@ -99,7 +99,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // Recovered ones count like the others (oldest first, by their name's time or their file's last write).
     // The new one is made: a folder that can't be listed only leaves the old ones.
     const names = await list(project.root).catch((e) => { out.append(`no old checkpoint was removed: ${errorText(e)}`); return [] as string[]; });
-    const strays =new Map((await recoveredList(project.root, names)).map((c) => [c.name, c.known ? c.time : null] as const));
+    const strays = new Map((await recoveredList(project.root, names)).map((c) => [c.name, c.known ? c.time : null] as const));
     const old = toPrune(names, keep, (n) => strays.get(n) ?? null).filter((f) => !restoring.has(`${project.root}|${f}`));
     let removed = 0;
     // The project may have been changed meanwhile: its own root, not the current one. The new

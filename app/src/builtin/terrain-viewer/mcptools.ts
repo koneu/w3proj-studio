@@ -806,7 +806,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const twin = args.mirror === true ? twinKeep(place, wholeMap(await terrainDoc("read"))) : null;
       // A place that is its own twin (centred on the map) is kept once.
       const same = twin !== null && JSON.stringify(twin) === JSON.stringify(place);
-      const changed = await editReserved(startedIn, `Reserve"${own}"`, (all) => [
+      const changed = await editReserved(startedIn, `Reserve "${own}"`, (all) => [
         ...all.filter((r) => r.name !== own && (!twin || r.name !== twinName)),
         { ...place, name: own },
         ...(twin && !same ? [{ ...twin, name: twinName }] : []),
@@ -1000,7 +1000,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const fray = givenNumber("edge", edge, { min: 0, max: 1, fallback: 0.4 });
       const seed = seedOf(args.seed), random = seededRandom(seed);
       const kinds = await cliffKinds(), own = await ownGroundLists();
-      return { seed, ...await editGround(startedIn,`Paint a path of ${tile}`, withTwin(args.mirror, { points: points as [number, number][], width: across }, (t, line) => withCliffTypes(t, paintPath(t, line.points as [number, number][], across, groundSlot(t, tile, kinds, own.get(t.tileset)), fray, flatten === true, random), kinds))) };
+      return { seed, ...await editGround(startedIn, `Paint a path of ${tile}`, withTwin(args.mirror, { points: points as [number, number][], width: across }, (t, line) => withCliffTypes(t, paintPath(t, line.points as [number, number][], across, groundSlot(t, tile, kinds, own.get(t.tileset)), fray, flatten === true, random), kinds))) };
     }),
     tool("paint_terrain", async (args, _call, startedIn) => {
       const { tile } = args;
@@ -1013,7 +1013,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const shape = args.shape === "box" ? "box" : "ellipse";
       const seed = seedOf(args.seed), random = seededRandom(seed);
       const kinds = await cliffKinds(), own = await ownGroundLists();
-      return { seed, ...await editGround(startedIn,`Paint ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => withCliffTypes(t, paintCorners(t, a, shape, groundSlot(t, tile, kinds, own.get(t.tileset)), edge, random), kinds))) };
+      return { seed, ...await editGround(startedIn, `Paint ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => withCliffTypes(t, paintCorners(t, a, shape, groundSlot(t, tile, kinds, own.get(t.tileset)), edge, random), kinds))) };
     }),
     tool("sculpt_terrain", async (args, _call, startedIn) => {
       const { mode, amount } = args;
@@ -1028,11 +1028,11 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         // symmetric: both halves get the same bump at mirrored corners (the noise is of a place and the seed, so the twin's
         // call draws it alike); it also changes the twin place, as mirror does.
         const symmetric = args.symmetric === true;
-        return { seed, ...await editGround(startedIn,`Roughen ground in ${area.name ?? "an area"}`, withTwin(symmetric ? true : args.mirror, area, (t, a) => roughenCorners(t, a, shape, typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))) };
+        return { seed, ...await editGround(startedIn, `Roughen ground in ${area.name ?? "an area"}`, withTwin(symmetric ? true : args.mirror, area, (t, a) => roughenCorners(t, a, shape, typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))) };
       }
       if (args.symmetric !== undefined) throw new Error("symmetric is for roughen. The other modes take mirror, which gives both halves the same shape.");
       if (args.hardEdge !== undefined && typeof args.hardEdge !== "boolean") throw new Error("hardEdge must be true or false.");
-      return editGround(startedIn,`${mode[0].toUpperCase()}${mode.slice(1)} ground in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => sculptCorners(t, a, shape, mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true)));
+      return editGround(startedIn, `${mode[0].toUpperCase()}${mode.slice(1)} ground in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => sculptCorners(t, a, shape, mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true)));
     }),
     tool("set_cliff_level", async (args, _call, startedIn) => {
       const { level, by, cliffTile } = args;
@@ -1043,7 +1043,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (!area) throw new Error("set_cliff_level needs a region, or left, bottom, right and top.");
       const kinds = await cliffKinds(), own = await ownGroundLists();
       const target = { level: level as number | undefined, by: by as number | undefined };
-      return editGround(startedIn,`Cliffs in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffs(t, a, args.shape === "box" ? "box" : "ellipse", target, kinds, cliffTile, own.get(t.tileset))), true);
+      return editGround(startedIn, `Cliffs in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffs(t, a, args.shape === "box" ? "box" : "ellipse", target, kinds, cliffTile, own.get(t.tileset))), true);
     }),
     tool("set_cliff_type", async (args, _call, startedIn) => {
       const { tile } = args;
@@ -1051,7 +1051,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const area = await readArea(w3, args);
       if (!area) throw new Error("set_cliff_type needs a region, or left, bottom, right and top.");
       const kinds = await cliffKinds(), own = await ownGroundLists();
-      return editGround(startedIn,`Cliffs of ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffType(t, a, args.shape === "box" ? "box" : "ellipse", tile, kinds, own.get(t.tileset))));
+      return editGround(startedIn, `Cliffs of ${tile} in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => setCliffType(t, a, args.shape === "box" ? "box" : "ellipse", tile, kinds, own.get(t.tileset))));
     }),
     tool("set_water", async (args, _call, startedIn) => {
       const { mode, points, width } = checkWaterArgs(args);
@@ -1062,7 +1062,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const where = area ? area.name ?? "an area" : "a line";
       const surface = typeof args.surface === "number" ? args.surface : undefined;
       // Spread changes no cliff level: no cliff models to plan again.
-      return editGround(startedIn,`${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}`, withTwin(args.mirror, place, (t, where_) => setWater(t, where_, args.shape === "box" ? "box" : "ellipse", mode, kinds, surface)), mode !== "spread");
+      return editGround(startedIn, `${mode === "dry" ? "Dry out" : `${mode[0].toUpperCase()}${mode.slice(1)} water in`} ${where}`, withTwin(args.mirror, place, (t, where_) => setWater(t, where_, args.shape === "box" ? "box" : "ellipse", mode, kinds, surface)), mode !== "spread");
     }),
     tool("fill_basin", async (args, _call, startedIn) => {
       const [x, y] = await readPlace(args.at, "at");
@@ -1070,14 +1070,14 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const depth = givenNumber("depth", args.depth, { min: 0, max: 2000, above: true, fallback: 64 });
       const limit = givenNumber("limit", args.limit, { min: 1, max: 1_000_000, whole: true, fallback: FILL_LIMIT });
       const opts = { surface: args.surface as number | undefined, depth, limit };
-      return editGround(startedIn,"Fill a basin with water", withTwin(args.mirror, [x, y] as const, (t, [px, py]) => fillBasinAt(t, px, py, opts)));
+      return editGround(startedIn, "Fill a basin with water", withTwin(args.mirror, [x, y] as const, (t, [px, py]) => fillBasinAt(t, px, py, opts)));
     }),
     tool("water_level", async (args, _call, startedIn) => {
       const [x, y] = await readPlace(args.at, "at");
       if (typeof args.by !== "number" || !Number.isFinite(args.by) || args.by === 0) throw new Error("by must be a number of world units other than 0: up (positive) or down.");
       const by = args.by;
       const limit = givenNumber("limit", args.limit, { min: 1, max: 1_000_000, whole: true, fallback: FILL_LIMIT });
-      return editGround(startedIn,`${by > 0 ? "Raise" : "Lower"} the water level`, withTwin(args.mirror, [x, y] as const, (t, [px, py]) => shiftWaterAt(t, px, py, by, limit)));
+      return editGround(startedIn, `${by > 0 ? "Raise" : "Lower"} the water level`, withTwin(args.mirror, [x, y] as const, (t, [px, py]) => shiftWaterAt(t, px, py, by, limit)));
     }),
     w3.mcp.registerTool("rebuild_map", async (args) => {
       // The parts `w3proj rebuild` has, made by the same code: pathing and the minimap as an edit's rebuild writes them,
@@ -1104,7 +1104,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const [x, y] = await readPlace(at, "at");
       const wide = width === undefined ? 2 : width;
       if (!Number.isInteger(wide) || (wide as number) < 2 || (wide as number) > 16 || (wide as number) % 2) throw new Error("width must be an even number of tiles, from 2 to 16.");
-      return editGround(startedIn,remove === true ? "Remove a ramp" : "Build a ramp", withTwin(mirror, [x, y] as const, (t, [px, py]) => setRamp(t, px, py, wide as number, remove === true)));
+      return editGround(startedIn, remove === true ? "Remove a ramp" : "Build a ramp", withTwin(mirror, [x, y] as const, (t, [px, py]) => setRamp(t, px, py, wide as number, remove === true)));
     }),
     w3.mcp.registerTool("check_melee", async ({ unitSize, summary }) => {
       const problems = await w3.services.get<ProblemsService>(PROBLEMS_SERVICE).catch(() => null);
