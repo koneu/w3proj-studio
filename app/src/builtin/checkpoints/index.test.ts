@@ -67,6 +67,8 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
   const packGates: Gate[] = [];
   /** listFolder waits on this when set. */
   let listGate: Gate | null = null;
+  /** What listing the checkpoint folder fails with now (a backend call rejects with a string); null: it doesn't. */
+  let listFailure: () => string | null = () => null;
   /** Runs while the editors close for a restore (the user opening another project, say). */
   let duringClose: () => void = () => {};
   /** Run while the AI tool's question waits, and while the rebuilds settle after it. */
@@ -92,6 +94,8 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
       listFolder: async (folder: string) => {
         const g = listGate;
         if (g) await g.promise;
+        const failure = folder === FOLDER ? listFailure() : null;
+        if (failure) throw failure;
         return [...disk, ...files2.keys()].filter((p) => p.startsWith(`${folder}\\`)).map((p) => p.slice(folder.length + 1).replace(/\\/g, "/"));
       },
     },
@@ -153,6 +157,7 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
     log, commands, tools, packGates, disk, files2, warnings,
     offered: () => offered,
     setList: (g: Gate | null) => { listGate = g; },
+    failList: (f: () => string | null) => { listFailure = f; },
     setPick: (name: string) => { pick = name; },
     onClose: (f: () => void) => { duringClose = f; },
     onSync: (f: () => Promise<void>) => { duringSync = f; },
@@ -445,6 +450,60 @@ test("pruning a checkpoint removes what is kept beside it", async () => {
   assert.ok(!app.disk.has(`${FOLDER}\\${OLDEST}`));
   assert.equal([...app.files2.keys()].filter((k) => k.startsWith(kept(OLDEST, ""))).length, 0);
   app.dispose();
+});
+
+const DENIED = `${FOLDER}: Access is denied. (os error 5)`;
+
+test("a checkpoint folder that can't be listed isn't an empty one: a restore stops before the map is replaced, or brings everything back", async () => {
+  /** Restores OLDEST, the listing failing from its `from`th call on. */
+  const restore = async (from: number) => {
+    const app = fakeApp({ existing: [OLDEST] });
+    app.files2.set(kept(OLDEST, ".w3proj\\pathing.json"), "then");
+    app.files2.set(kept(OLDEST, ".complete"), "");
+    app.files2.set(PATHING, "newer");
+    let calls = 0;
+    app.failList(() => (++calls >= from ? DENIED : null));
+    const said = await app.tools.get("restore_checkpoint")!({ name: OLDEST }).then(String, (e: Error) => `failed: ${e.message}`);
+    const replaced = app.log.some((l) => l.startsWith("sync "));
+    app.dispose();
+    return { said, replaced, pathing: app.files2.get(PATHING), calls };
+  };
+  const quiet = await restore(Infinity);
+  assert.deepEqual([quiet.replaced, quiet.pathing], [true, "then"], "control: the listing works");
+  for (let from = 1; from <= quiet.calls + 1; from++) {
+    const r = await restore(from);
+    assert.equal(r.replaced, r.pathing === "then", `failing from listing ${from}: the map and .w3proj/ come back together or not at all (${r.said})`);
+    if (!r.replaced) assert.match(r.said, /failed: .*can't be listed.*os error 5/);
+  }
+});
+
+test("a checkpoint is made where the folder can't be listed: only the old ones stay, and that is said in the output", async () => {
+  const app = fakeApp({ existing: [OLDEST], keep: 1 });
+  app.failList(() => DENIED);
+  await app.commands.get("w3.checkpoints.create")!({ quiet: true });
+  assert.equal(packs(app.log, "done").length, 1);
+  assert.ok(app.disk.has(`${FOLDER}\\${OLDEST}`));
+  assert.ok(app.log.some((l) => l.startsWith("out no old checkpoint was removed") && l.includes("os error 5")));
+  await assert.rejects(app.tools.get("list_checkpoints")!({}), /can't be listed/);
+  app.dispose();
+});
+
+test("automatic checkpoints: a folder that can't be listed is said, not packed into at every look; a missing one is empty", async () => {
+  const denied = fakeApp({ busy: true, answer: "Don't show again this session" });
+  denied.failList(() => DENIED);
+  for (let i = 0; i < 3; i++) { denied.tick(); await turn(); await turn(); }
+  assert.equal(packs(denied.log, "start").length, 0);
+  assert.equal(denied.warnings.length, 1);
+  assert.match(denied.warnings[0].m, /can't be listed.*os error 5/);
+  denied.dispose();
+  for (const gone of [`dir: ${FOLDER}: No such file or directory (os error 2)`, `dir: ${FOLDER}: Das System kann den angegebenen Pfad nicht finden. (os error 3)`]) {
+    const fresh = fakeApp({ busy: true });
+    fresh.failList(() => gone);
+    fresh.tick();
+    await waitUntil(() => packs(fresh.log, "done").length > 0, "the first checkpoint");
+    assert.equal(fresh.warnings.length, 0);
+    fresh.dispose();
+  }
 });
 
 test("an automatic checkpoint that fails warns every time, until 'Don't show again this session'", async () => {
