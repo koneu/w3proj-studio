@@ -555,6 +555,10 @@ interface InstancedVao {
   first: number;
 }
 
+type VertexData = Float32Array | Uint16Array | Uint8Array;
+/** One of a geoset's vertex attributes: where the shader takes it, and the buffer it is in. */
+interface VertexAttribute { loc: number; buffer: WebGLBuffer; size: number; type: number; normalized: boolean }
+
 interface GpuGeoset {
   vao: InstancedVao;
   indexCount: number;
@@ -601,15 +605,20 @@ function boundsOfGeosets(model: Model): Pick<Extent, "min" | "max"> {
 }
 
 /** The (up to) four bones of every vertex of a geoset and their weights, as the shader takes them (aBones, aWeights):
- *  HD skin weights, or a classic vertex group's bones, weighed alike. */
-function vertexBones(g: Model["geosets"][number]): { bones: Float32Array; weights: Float32Array } {
-  const n = g.positions.length / 3;
-  const bones = new Float32Array(n * 4), weights = new Float32Array(n * 4);
+ *  HD skin weights, or a classic vertex group's bones, weighed alike. `packed`, for the GPU: in the smallest form that
+ *  holds them, bones as 16-bit ids and HD weights as bytes the GPU divides by 255 (12 bytes a vertex instead of 32). */
+export function vertexBones(g: Model["geosets"][number], packed = false): { bones: Uint16Array | Float32Array; weights: Uint8Array | Float32Array } {
+  const n = g.positions.length / 3, skin = g.skin;
+  // A damaged file's ids and weights can be anything: those that don't fit stay floats.
+  const ids = packed && g.groups.every((group) => group.every((id) => id >= 0 && id <= 0xffff));
+  const bytes = packed && !!skin && (skin instanceof Uint8Array || skin.every((x, i) => x <= 255 || i % 8 < 4));
+  const bones = ids ? new Uint16Array(n * 4) : new Float32Array(n * 4), weights = bytes ? new Uint8Array(n * 4) : new Float32Array(n * 4);
+  const one = bytes ? 1 : 255;
   for (let v = 0; v < n; v++) {
-    if (g.skin) {
+    if (skin) {
       for (let k = 0; k < 4; k++) {
-        bones[v * 4 + k] = g.groups[g.skin[v * 8 + k]]?.[0] ?? 0;
-        weights[v * 4 + k] = g.skin[v * 8 + 4 + k] / 255;
+        bones[v * 4 + k] = g.groups[skin[v * 8 + k]]?.[0] ?? 0;
+        weights[v * 4 + k] = skin[v * 8 + 4 + k] / one;
       }
     } else {
       const group = g.groups[g.vertexGroups[v]] ?? [];
@@ -626,7 +635,7 @@ export type PickGeoset = Pick<Model["geosets"][number], "positions" | "faces" | 
 export interface PosedMesh { geosets: readonly PickGeoset[]; box: { min: Vec3; max: Vec3 } | null }
 
 /** vertexBones per geoset, made when a pick first needs them. */
-const pickBones = new WeakMap<Model["geosets"][number], { bones: Float32Array; weights: Float32Array }>();
+const pickBones = new WeakMap<Model["geosets"][number], ReturnType<typeof vertexBones>>();
 
 /** A geoset's vertices moved by bone matrices as the shader moves them (VS main: the weighed sum of the vertex's bones'
  *  matrices; none weighed: where it is), the matrices read from `data` (column-major, node id × 16 floats after `at`). */
@@ -667,6 +676,8 @@ export interface InstanceRuns {
   buffer: WebGLBuffer | null;
   /** Consecutive instances of one player colour: the first one's index in the buffer, and how many. */
   runs: { team: number; first: number; count: number }[];
+  /** The phases the instances name, a bit each (INSTANCE_BYTES); left out: the first alone. */
+  phases?: number;
 }
 
 const UNIFORMS = ["uViewProj", "uBones", "uPhases", "uBoneBase", "uTex", "uOrm", "uEmissive", "uGlow", "uHd", "uTeam", "uColor", "uAlphaTest", "uAlphaMip", "uMipCap", "uUnshaded", "uOpaque", "uHeight", "uUseHeight", "uHeightRect", "uCliffFoot", "uSway", "uGroundShadow", "uGroundLit", "uGroundRect", "uGroundShift", "uGroundDark", "uGroundHd", "uGroundPow", "uGroundFloor", "uFlatPow", "uFlatFloor", "uMix", "uFogColor", "uFogRange", "uFogStyle", "uTone", "uShadeWrap", "uSunFill", "uFloor", "uLightDir", "uDiffuse", "uAmbient", "uTexMatrix", "uCoord", "uShadowPass", "uLinearPass", "uSunShadow", "uSunLookup", "uSunOn", "uSunTexel", "uSunStep", "uEdge", "uEdgeRect", "uEdgeTiles", "uEdgeMode", "uEdgeColor", "uEdgeReach", "uEdgeStretch", "uEdgeKnee", "uBillboard", "uBillboards", "uPointCount", "uPointPos", "uPointColor", "uPointFall"] as const;
@@ -715,18 +726,21 @@ export function flushBones(gl: WebGL2RenderingContext) {
 
 /** Texels in a row of the bone texture (BoneStore); a matrix is 4 of them. */
 const BONE_ROW = 1024;
+/** Rows written that have at most this many unwritten ones between them go up in one call with those (16 KB a row). */
+const ROWS_JOINED = 8;
 
 /** Every model's bone matrices in one float texture per context (RGBA32F, BONE_ROW texels a row, a matrix 4 texels in
  *  a row's order), each model in a range of texels of its own (alloc). Poses write into `data` and say which texels
- *  they wrote (written); the first draw after them uploads all of those in one call (flush). So a frame's poses are one
- *  upload, not one per model, and a model whose pose didn't change adds nothing to it. */
+ *  they wrote (written); the first draw after them uploads all of those together (flush). So a frame's poses are a few
+ *  uploads, not one per model, and a model whose pose didn't change adds nothing to it. */
 export class BoneStore {
   readonly texture: WebGLTexture;
   data: Float32Array;
   rows: number;
   /** Free ranges of texels, [start, length], in order of start, none touching another. */
   private gaps: [number, number][];
-  /** The texels written since the last upload: [lo, hi). */
+  /** The rows written since the last upload (1 each), all of them in [lo, hi). */
+  private dirty: Uint8Array;
   private lo = Infinity;
   private hi = 0;
   /** Uploads made (flush's and the texture's growth): for tests. */
@@ -735,6 +749,7 @@ export class BoneStore {
   constructor(private readonly gl: WebGL2RenderingContext, rows = 4) {
     this.rows = rows;
     this.data = new Float32Array(rows * BONE_ROW * 4);
+    this.dirty = new Uint8Array(rows);
     this.gaps = [[0, rows * BONE_ROW]];
     this.texture = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
@@ -774,21 +789,32 @@ export class BoneStore {
 
   /** `texels` texels from `start` on were written in `data`: the next flush uploads them. */
   written(start: number, texels: number) {
-    if (start < this.lo) this.lo = start;
-    if (start + texels > this.hi) this.hi = start + texels;
+    const r0 = Math.floor(start / BONE_ROW), r1 = Math.min(this.rows, Math.ceil((start + texels) / BONE_ROW));
+    this.dirty.fill(1, r0, r1);
+    if (r0 < this.lo) this.lo = r0;
+    if (r1 > this.hi) this.hi = r1;
   }
 
   /** Whether texels are waiting for an upload. */
   get pending(): boolean { return this.lo < this.hi; }
 
-  /** Uploads what was written since the last upload, in one call (the rows from the first texel written to the last). */
+  /** Uploads the rows written since the last upload: those near each other (ROWS_JOINED) in one call with the rows
+   *  between them, the others apart. A large map's models fill thousands of rows, and a frame poses a few of them. */
   flush() {
     if (this.lo >= this.hi) return;
-    const gl = this.gl, r0 = Math.floor(this.lo / BONE_ROW), r1 = Math.min(this.rows, Math.ceil(this.hi / BONE_ROW));
-    this.lo = Infinity; this.hi = 0;
+    const gl = this.gl, dirty = this.dirty, end = this.hi;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, BONE_ROW, r1 - r0, gl.RGBA, gl.FLOAT, this.data.subarray(r0 * BONE_ROW * 4, r1 * BONE_ROW * 4));
-    this.uploads++;
+    for (let r0 = this.lo; r0 < end;) {
+      // r1: after the last row written of this call; the search goes on ROWS_JOINED rows past it.
+      let r1 = r0 + 1;
+      for (let r = r1; r < end && r <= r1 + ROWS_JOINED; r++) if (dirty[r]) r1 = r + 1;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r0, BONE_ROW, r1 - r0, gl.RGBA, gl.FLOAT, this.data.subarray(r0 * BONE_ROW * 4, r1 * BONE_ROW * 4));
+      this.uploads++;
+      r0 = r1;
+      while (r0 < end && !dirty[r0]) r0++;
+    }
+    dirty.fill(0, this.lo, end);
+    this.lo = Infinity; this.hi = 0;
   }
 
   /** Room for `texels` more at the end at least: twice the rows, or more. The whole texture is made again (its data
@@ -805,6 +831,7 @@ export class BoneStore {
     if (last && last[0] + last[1] === end) last[1] += (rows - this.rows) * BONE_ROW;
     else this.gaps.push([end, (rows - this.rows) * BONE_ROW]);
     this.rows = rows;
+    this.dirty = new Uint8Array(rows);
     this.lo = Infinity; this.hi = 0;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_ROW, rows, 0, gl.RGBA, gl.FLOAT, data);
@@ -1142,6 +1169,18 @@ export class ModelGpu {
   /** How many phases the last pose filled (posePhases): an instance naming one past them stands in the first. */
   get phases(): number { return this.phasesPosed; }
 
+  /** How many phases the model's range has room for: posePhases with as many clocks moves nothing. */
+  get room(): number { return this.phaseRoom; }
+
+  /** Whether the last pose made every phase of a bit mask (InstanceRuns.phases): instances naming others need a new pose
+   *  before they are drawn. One in which nothing moves, or that is held, is one pose for all. */
+  hasPhases(mask: number): boolean {
+    if (this.fullPoses === 0) return false;
+    if (this.posed.still || this.clock.hold) return true;
+    for (let k = 1; mask >> k; k++) if ((mask >> k) & 1 && !(k < this.phasesPosed && Number.isFinite(this.phaseFrames[k]))) return false;
+    return true;
+  }
+
   /** The model's range of the context's bone texture (BoneStore): its first texel, the texels per phase, and how many
    *  phases it has room for. For tests. */
   get boneRange(): { base: number; stride: number; room: number } { return { base: this.boneBase, stride: this.boneStride, room: this.phaseRoom }; }
@@ -1157,7 +1196,9 @@ export class ModelGpu {
   posedMesh(phase = 0): PosedMesh | null {
     const m = this.model;
     if (this.freed || this.fullPoses === 0) return null;
-    const k = (Math.max(Math.floor(phase + 0.5), 0) || 0) % Math.max(this.phasesPosed, 1);
+    let k = (Math.max(Math.floor(phase + 0.5), 0) || 0) % Math.max(this.phasesPosed, 1);
+    // A phase no instance in view names isn't posed (posePhases): the first stands in for it.
+    if (k > 0 && !Number.isFinite(this.phaseFrames[k])) k = 0;
     const cache = this.posedCache;
     if (cache.version !== this.bonesVersion) { cache.version = this.bonesVersion; cache.byPhase.clear(); }
     let made = cache.byPhase.get(k);
@@ -1231,6 +1272,12 @@ export class ModelGpu {
     this.stats = { vertices, triangles, geosets: model.geosets.length, nodes: this.nodeOrder.length, textures: model.textures.length };
   }
 
+  /** Lets go of what only the upload reads (the normals of the geosets on the GPU), for whoever made the model for this
+   *  alone. The rest is asked for again: picks, boxes and texture sizes read positions, faces, coordinates and bones. */
+  releaseUploaded() {
+    for (const g of this.model.geosets) if (!(g.lod > 0)) g.normals = new Float32Array(0);
+  }
+
   /** Paths to load for the model's textures; replaceable ids resolve through
    *  `replaceable` first (e.g. a destructable's own tree texture). */
   texturePaths(replaceable: Record<number, string> = {}): (string | null)[] {
@@ -1252,35 +1299,43 @@ export class ModelGpu {
     return { get vao() { return get().vao; }, indexCount: g.faces.length, wire: () => get().wire(), free: () => made?.free(), materialId: g.materialId, geosetId };
   }
 
-  private upload(g: Model["geosets"][number], geosetId: number): GpuGeoset {
-    const gl = this.gl, n = g.positions.length / 3;
-    const { bones, weights } = vertexBones(g);
-    const prog = this.sh.prog;
-    // By data: a geoset without a second UV set gives its first to both attributes, in one buffer.
-    const buffers = new Map<Float32Array, WebGLBuffer>();
-    const attr = (name: string, data: Float32Array, size: number) => {
-      const loc = gl.getAttribLocation(prog, name);
-      if (loc < 0) return;
-      let b = buffers.get(data);
-      if (!b) {
-        b = gl.createBuffer()!;
-        gl.bindBuffer(gl.ARRAY_BUFFER, b);
-        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-        buffers.set(data, b);
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER, b);
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
-    };
+  /** A geoset's vertices on the GPU: a buffer per attribute (a geoset without a second UV set gives its first to both).
+   *  Apart from upload(), whose functions live as long as the model: they would keep every array made here with them. */
+  private uploadVertices(g: Model["geosets"][number], n: number): VertexAttribute[] {
+    const gl = this.gl, { bones, weights } = vertexBones(g, true);
     const uvs = g.uvs.length ? g.uvs : new Float32Array(n * 2);
     const uvs2 = g.uvs2 && g.uvs2.length >= n * 2 ? g.uvs2 : uvs;
+    const made = new Map<VertexData, WebGLBuffer>(), out: VertexAttribute[] = [];
+    const attr = (name: string, data: VertexData, size: number, type: number = gl.FLOAT, normalized = false) => {
+      const loc = gl.getAttribLocation(this.sh.prog, name);
+      if (loc < 0) return;
+      let buffer = made.get(data);
+      if (!buffer) {
+        made.set(data, (buffer = gl.createBuffer()!));
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      }
+      out.push({ loc, buffer, size, type, normalized });
+    };
+    attr("aPos", g.positions, 3);
+    attr("aNormal", g.normals, 3);
+    attr("aUV", uvs, 2);
+    attr("aUV2", uvs2, 2);
+    attr("aBones", bones, 4, bones instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.FLOAT);
+    if (weights instanceof Uint8Array) attr("aWeights", weights, 4, gl.UNSIGNED_BYTE, true);
+    else attr("aWeights", weights, 4);
+    return out;
+  }
+
+  private upload(g: Model["geosets"][number], geosetId: number): GpuGeoset {
+    const gl = this.gl, n = g.positions.length / 3;
+    const attrs = this.uploadVertices(g, n), buffers = new Set(attrs.map((a) => a.buffer));
     const attributes = () => {
-      attr("aPos", g.positions, 3);
-      attr("aNormal", g.normals, 3);
-      attr("aUV", uvs, 2);
-      attr("aUV2", uvs2, 2);
-      attr("aBones", bones, 4);
-      attr("aWeights", weights, 4);
+      for (const a of attrs) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, a.buffer);
+        gl.enableVertexAttribArray(a.loc);
+        gl.vertexAttribPointer(a.loc, a.size, a.type, a.normalized, 0, 0);
+      }
       // The world matrix, a column per location, steps once per instance; its buffer is set at the draw.
       const w = this.sh.world;
       if (w >= 0) for (let k = 0; k < 4; k++) { gl.enableVertexAttribArray(w + k); gl.vertexAttribDivisor(w + k, 1); }
@@ -1315,7 +1370,7 @@ export class ModelGpu {
     };
     const free = () => {
       gl.deleteVertexArray(vao);
-      for (const b of buffers.values()) gl.deleteBuffer(b);
+      for (const b of buffers) gl.deleteBuffer(b);
       gl.deleteBuffer(ib);
       if (made) gl.deleteVertexArray(made.vao.vao);
       if (wireIndices) gl.deleteBuffer(wireIndices);

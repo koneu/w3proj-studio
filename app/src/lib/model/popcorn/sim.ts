@@ -7,6 +7,7 @@
 // scale: PopcornSim.step).
 
 import type { Mat4, Vec3 } from "../renderer";
+import { QUAD_FLOATS, Quads } from "../quads";
 import type { Curve, Layer, PopcornEffect, Renderer, Sampler, Script, Shape } from "./effect";
 import { intersectInto, NO_HIT, type PopcornScene } from "./scene";
 import { bitsToFloat, floatToBits, run, type Host } from "./vm";
@@ -69,8 +70,8 @@ interface LayerState {
 
 /** A group of quads with one picture and blend mode. `quads`: six vertices each of position 3, uv 2, colour 4
  *  (ParticleRenderer's layout); `filter`: its blend modes (0 blend, 1 additive); `softness`: soft-particle fade
- *  distance in game units when enabled. */
-export interface SpriteBatch { texture: string; filter: number; quads: number[]; softness?: number }
+ *  distance in game units when enabled. The array is the effect's own, filled again by the next PopcornSim.quads. */
+export interface SpriteBatch { texture: string; filter: number; quads: Float32Array; softness?: number }
 
 function link(layer: Layer, script: Script | null): Linked | null {
   if (!script) return null;
@@ -609,7 +610,7 @@ export class PopcornSim implements Host {
 
   /** The quads of the particles now, in game units, by picture and blend mode. `eye`: the camera (quads face it). */
   quads(eye: Vec3): SpriteBatch[] {
-    const batches = new Map<string, SpriteBatch>();
+    const batches: { key: string; texture: string; filter: number; softness: number; list: Quads }[] = [];
     for (const state of this.layers) {
       if (!state.parts.length) continue;
       for (const r of state.def.renderers) {
@@ -618,14 +619,22 @@ export class PopcornSim implements Host {
         // SoftnessDistance is in world units (UNIT = 100), independent of emitter node scale.
         const softness = r.softness > 0 ? r.softness * UNIT : 0;
         const key = `${r.texture}|${filter}|${softness}`;
-        let b = batches.get(key);
-        if (!b) batches.set(key, (b = softness > 0 ? { texture: r.texture, filter, softness, quads: [] } : { texture: r.texture, filter, quads: [] }));
-        if (r.kind === "ribbon") ribbon(b.quads, state.parts, r, eye, this.unit);
-        else for (const p of state.parts) billboard(b.quads, p.f, r, eye, this.unit);
+        let b = batches.find((x) => x.key === key);
+        if (!b) {
+          const list = (this.lists[batches.length] ??= new Quads());
+          list.length = 0;
+          batches.push((b = { key, texture: r.texture, filter, softness, list }));
+        }
+        if (r.kind === "ribbon") ribbon(b.list, state.parts, r, eye, this.unit);
+        else for (const p of state.parts) billboard(b.list, p.f, r, eye, this.unit);
       }
     }
-    return [...batches.values()].filter((b) => b.quads.length);
+    const out: SpriteBatch[] = [];
+    for (const { texture, filter, softness, list } of batches) if (list.length) out.push({ texture, filter, quads: list.view(), ...(softness > 0 ? { softness } : {}) });
+    return out;
   }
+  /** What quads() fills, a list per batch. */
+  private readonly lists: Quads[] = [];
 }
 
 const cross = (a: number[], b: number[]): number[] => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -656,7 +665,7 @@ function setUnit(which: number, x: number, y: number, z: number) {
 }
 
 /** `gameUnits`: game units in one of the effect's (PopcornSim.unit). */
-function billboard(out: number[], f: Float64Array, r: Renderer, eye: Vec3, gameUnits: number) {
+function billboard(out: Quads, f: Float64Array, r: Renderer, eye: Vec3, gameUnits: number) {
   if (!shown(f, r)) return;
   if (!colour(f, r)) return;
   const c = COLOUR, c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3];
@@ -705,18 +714,19 @@ function billboard(out: number[], f: Float64Array, r: Renderer, eye: Vec3, gameU
   cell = Number.isFinite(cell) ? ((cell % (cols * rows)) + cols * rows) % (cols * rows) : 0;
   const u0 = (cell % cols) / cols, v0 = Math.floor(cell / cols) / rows, u1 = u0 + 1 / cols, v1 = v0 + 1 / rows;
   const wx = rx * w, wy = ry * w, wz = rz * w, hx = ux * h, hy = uy * h, hz = uz * h;
-  // Corners (-1,-1), (1,-1), (1,1), (-1,1).
-  const ax0 = px - wx - hx, ay0 = py - wy - hy, az0 = pz - wz - hz;
-  const bx = px + wx - hx, by = py + wy - hy, bz = pz + wz - hz;
-  const cx = px + wx + hx, cy = py + wy + hy, cz = pz + wz + hz;
-  const dx = px - wx + hx, dy = py - wy + hy, dz = pz - wz + hz;
-  out.push(
-    ax0, ay0, az0, u0, v1, c0, c1, c2, c3, bx, by, bz, u1, v1, c0, c1, c2, c3, cx, cy, cz, u1, v0, c0, c1, c2, c3,
-    ax0, ay0, az0, u0, v1, c0, c1, c2, c3, cx, cy, cz, u1, v0, c0, c1, c2, c3, dx, dy, dz, u0, v0, c0, c1, c2, c3);
+  let o = out.add(QUAD_FLOATS);
+  const d = out.data;
+  for (let i = 0; i < 6; i++, o += 9) {
+    // Corners (-1,-1), (1,-1), (1,1), (-1,-1), (1,1), (-1,1).
+    const sx = i === 1 || i === 2 || i === 4 ? 1 : -1, sy = i === 2 || i === 4 || i === 5 ? 1 : -1;
+    d[o] = px + sx * wx + sy * hx; d[o + 1] = py + sx * wy + sy * hy; d[o + 2] = pz + sx * wz + sy * hz;
+    d[o + 3] = sx > 0 ? u1 : u0; d[o + 4] = sy > 0 ? v0 : v1;
+    d[o + 5] = c0; d[o + 6] = c1; d[o + 7] = c2; d[o + 8] = c3;
+  }
 }
 
 /** A ribbon through a layer's particles in the order they were made, as wide as their size, facing the camera. */
-function ribbon(out: number[], parts: Particle[], r: Renderer, eye: Vec3, gameUnits: number) {
+function ribbon(out: Quads, parts: Particle[], r: Renderer, eye: Vec3, gameUnits: number) {
   const points: { p: number[]; w: number; c: number[] }[] = [];
   for (const part of [...parts].sort((a, b) => a.serial - b.serial)) {
     const f = part.f, c = shown(f, r) && colour(f, r) ? [...COLOUR] : null;
@@ -731,7 +741,7 @@ function ribbon(out: number[], parts: Particle[], r: Renderer, eye: Vec3, gameUn
     const side = unit(cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [eye[0] - pt.p[0], eye[1] - pt.p[1], eye[2] - pt.p[2]]));
     return [side[0] * pt.w, side[1] * pt.w, side[2] * pt.w];
   });
-  const v = (i: number, s: number) => { const { p, c } = points[i], d = sides[i]; out.push(p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s, i / (n - 1), s > 0 ? 0 : 1, c[0], c[1], c[2], c[3]); };
+  const v = (i: number, s: number) => { const { p, c } = points[i], d = sides[i]; out.vertex(p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s, i / (n - 1), s > 0 ? 0 : 1, c[0], c[1], c[2], c[3]); };
   for (let i = 0; i + 1 < n; i++) {
     v(i, 1); v(i, -1); v(i + 1, -1);
     v(i, 1); v(i + 1, -1); v(i + 1, 1);

@@ -11,7 +11,7 @@
 // helpers, pivots, geoset animations) are read strictly and a fault in them refuses the model; in the others it
 // becomes a warning and the block is left out.
 
-import { LIGHT_FIXED_DEFAULTS, parseMdx, type Extent, type Geoset, type GeosetAnim, type Interp, type Layer, type Material, type Model, type ModelLight, type Node, type ParticleEmitter2, type RibbonEmitter, type Sequence, type TextureAnim, type Track } from "./mdx";
+import { LIGHT_FIXED_DEFAULTS, parseMdx, skinArray, type Extent, type Geoset, type GeosetAnim, type Interp, type Layer, type Material, type Model, type ModelLight, type Node, type ParticleEmitter2, type RibbonEmitter, type Sequence, type TextureAnim, type Track } from "./mdx";
 
 const enum T { End, Open, Close, Comma, Colon, Str, Word }
 
@@ -553,10 +553,10 @@ class MdlReader {
     const vertices = positions.length / 3;
     const toU16 = (v: number) => (Number.isFinite(v) ? v & 0xffff : 0);
     const big = vertexGroups.some((v) => v > 255);
-    let sk: Uint16Array | undefined;
+    let sk: Geoset["skin"];
     if (g.skin) {
       if (g.skin.length !== vertices * 8) throw new Error(`line ${this.tokLine}: SkinWeights of ${g.skin.length} numbers for ${vertices} vertices`);
-      sk = Uint16Array.from(g.skin, toU16);
+      sk = skinArray(Uint16Array.from(g.skin, toU16));
     }
     return {
       positions: new Float32Array(positions), normals: new Float32Array(normals), uvs: new Float32Array(g.uvs ?? []),

@@ -50,6 +50,14 @@ export function sample(track: Track | undefined, clock: Clock, globalSeqs: numbe
   return sampleInto(track, clock, globalSeqs, fallback, []);
 }
 
+const ONE_FALLBACK = [0], ONE_OUT: number[] = [];
+/** sample() of a track of single numbers, without an array. */
+export function sampleOne(track: Track | undefined, clock: Clock, globalSeqs: number[], fallback: number): number {
+  if (!track) return fallback;
+  ONE_FALLBACK[0] = fallback;
+  return sampleInto(track, clock, globalSeqs, ONE_FALLBACK, ONE_OUT)[0];
+}
+
 /** sample() for a layer's alpha and texture animation: where none of the track's keys lies in the sequence, the game
  *  holds the last key before the sequence (the classic Necropolis's walls, faded in over "birth", stand in "Stand").
  *  Where none is before it either: a texture animation shows the track's first key, a layer's alpha (`noneBefore`

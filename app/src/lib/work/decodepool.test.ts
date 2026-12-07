@@ -50,6 +50,21 @@ test("the moved callers give the same through a worker pool and the synchronous 
   }
 });
 
+test("a model asked for at full detail comes without the lower levels' meshes, its geosets numbered as before", async () => {
+  const geoset = (lod: number) => `Geoset {\n\tVertices 3 { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, }\n\tNormals 3 { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, }\n\tTVertices 3 { { 0, 0 }, { 1, 0 }, { 0, 1 }, }\n\tTVertices 3 { { 0, 0 }, { 1, 0 }, { 0, 1 }, }\n\tSkinWeights 3 { ${"{ 0, 0, 0, 0, 255, 0, 0, 0 }, ".repeat(3)}}\n\tFaces 1 3 { Triangles { { 0, 1, 2 }, }, }\n\tGroups 1 1 { Matrices { 0 }, }\n\tMaterialID 0,\n\tLevelOfDetail ${lod},\n\tName "L${lod}",\n}\n`;
+  const bytes = new TextEncoder().encode(`Version { FormatVersion 1000, }\nModel "x" { NumGeosets 3, BlendTime 150, }\n${geoset(0)}${geoset(1)}${geoset(0)}`);
+  const whole = parseModel(bytes);
+  assert.deepEqual(whole.geosets.map((g) => [g.lod, g.positions.length]), [[0, 9], [1, 9], [0, 9]], "control: the file has the lower level");
+  for (const pool of [new DecodePool(null, 1), cloningPool()]) {
+    const got = await parseModelAsync(bytes, pool, undefined, true);
+    assert.deepEqual([got.geosets[0], got.geosets[2]], [whole.geosets[0], whole.geosets[2]]);
+    const { lod, lodName, materialId, positions, normals, uvs, uvs2, faces, vertexGroups, groups, skin } = got.geosets[1];
+    assert.deepEqual([lod, lodName, materialId], [1, "L1", 0]);
+    assert.deepEqual([positions, normals, uvs, uvs2, faces, vertexGroups, groups, skin].map((a) => a?.length ?? 0), [0, 0, 0, 0, 0, 0, 0, 0]);
+    assert.deepEqual(await parseModelAsync(bytes, pool), whole, "not asked for: everything");
+  }
+});
+
 test("control: the clone-through pool really goes through the queue (a job that fails comes back as an error)", async () => {
   await assert.rejects(parseModelAsync(new Uint8Array(8), cloningPool()), Error);
 });

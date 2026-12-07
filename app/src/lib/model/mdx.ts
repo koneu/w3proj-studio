@@ -78,8 +78,8 @@ export interface Geoset {
   vertexGroups: Uint8Array | Uint16Array;
   /** Matrix groups: object ids of the bones each group averages. */
   groups: number[][];
-  /** HD skinning: 4 group indices + 4 weights (0–255) per vertex. */
-  skin?: Uint16Array;
+  /** HD skinning: 4 group indices + 4 weights (0–255) per vertex (skinArray). */
+  skin?: Uint8Array | Uint16Array;
   materialId: number;
   lod: number;
   lodName: string;
@@ -486,6 +486,9 @@ function readRibbon(r: Reader, end: number): RibbonEmitter {
   };
 }
 
+/** Skin values as bytes when they all fit (a geoset of at most 256 groups), as nearly every file's do. */
+export const skinArray = (skin: Uint16Array): Uint8Array | Uint16Array => (skin.every((v) => v <= 255) ? Uint8Array.from(skin) : skin);
+
 function readGeoset(r: Reader, version: number): Geoset {
   const start = r.p;
   const size = r.u32();
@@ -555,7 +558,7 @@ function readGeoset(r: Reader, version: number): Geoset {
   const vertices = positions.length / 3;
   if (skin && skin.length !== vertices * 8) throw new Error("geoset: SKIN size mismatch");
   return {
-    positions, normals, uvs, ...(uvs2 ? { uvs2 } : {}), faces: idx, materialId, lod, lodName, extent, groups, skin,
+    positions, normals, uvs, ...(uvs2 ? { uvs2 } : {}), faces: idx, materialId, lod, lodName, extent, groups, skin: skin && skinArray(skin),
     vertexGroups: vertexGroups.length === vertices ? vertexGroups : new Uint8Array(vertices),
   };
 }
@@ -600,6 +603,24 @@ function readLayer(r: Reader, version: number): Layer {
   const tracks = readTracks(r, end);
   // The diffuse slot's flipbook is the layer's texture track (what a classic layer's KMTF is).
   return { filterMode, shadingFlags, textureIds, textureAnimId, coordId, alpha, alphaTrack: tracks.KMTA, textureTrack: tracks.KMTF ?? slotTracks?.[0], slotTracks };
+}
+
+/** `model` without the meshes of its lower detail levels (changed in place): their geosets stay, empty, so geosets keep
+ *  their numbers (geoset animations, hidden ones). For views that only ever draw the full detail: an HD model's other
+ *  levels take twice its memory. */
+export function fullDetailOnly(model: Model): Model {
+  for (const g of model.geosets) {
+    if (!(g.lod > 0)) continue;
+    g.positions = new Float32Array(0);
+    g.normals = new Float32Array(0);
+    g.uvs = new Float32Array(0);
+    g.faces = new Uint16Array(0);
+    g.vertexGroups = new Uint8Array(0);
+    g.groups = [];
+    delete g.uvs2;
+    delete g.skin;
+  }
+  return model;
 }
 
 export function parseMdx(buf: Uint8Array): Model {

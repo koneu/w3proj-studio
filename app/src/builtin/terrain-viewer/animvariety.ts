@@ -52,14 +52,15 @@ export function instancePhase(id: string, x: number, y: number): number {
   return instanceSeed(id, x, y) % PHASES;
 }
 
-/** The phases the instances of each model name, as a bit mask (bit 0, the model's own moment, always): the moments it
- *  is posed at. */
-export function phasesNamed<G>(batches: readonly { gpu: G; instances: readonly { phase?: number }[] }[]): Map<G, number> {
+/** An instance's phase as a bit (InstanceRuns.phases); one out of range stands in the first. */
+export function phaseBit(phase: number | undefined): number {
+  return phase && phase > 0 && phase < PHASES ? 1 << phase : 1;
+}
+
+/** The phases the instances drawn of each model name over all its lists, as a bit mask (bit 0, the model's own moment,
+ *  always): the moments it is posed at. */
+export function phasesNamed<G>(drawn: readonly (readonly [{ gpu: G }, { phases?: number }, ...unknown[]])[]): Map<G, number> {
   const named = new Map<G, number>();
-  for (const b of batches) {
-    let mask = named.get(b.gpu) ?? 1;
-    for (const inst of b.instances) if (inst.phase && inst.phase > 0 && inst.phase < PHASES) mask |= 1 << inst.phase;
-    named.set(b.gpu, mask);
-  }
+  for (const [b, list] of drawn) named.set(b.gpu, (named.get(b.gpu) ?? 1) | (list.phases ?? 1));
   return named;
 }

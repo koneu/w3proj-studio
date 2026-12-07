@@ -42,8 +42,8 @@ test("an emitter scaled by half (the HD torch's node) halves the whole effect: i
   const full = quadsOf(1), half = quadsOf(0.5);
   assert.ok(full.length > 0 && half.length === full.length, `${full.length} and ${half.length} floats`);
   for (let i = 0; i < full.length; i += 54) {
-    const centre = (q: number[]) => [0, 1, 2].map((c) => (q[i + c] + q[i + 18 + c]) / 2);
-    const size = (q: number[]) => Math.hypot(q[i + 9] - q[i], q[i + 10] - q[i + 1], q[i + 11] - q[i + 2]);
+    const centre = (q: Float32Array) => [0, 1, 2].map((c) => (q[i + c] + q[i + 18 + c]) / 2);
+    const size = (q: Float32Array) => Math.hypot(q[i + 9] - q[i], q[i + 10] - q[i + 1], q[i + 11] - q[i + 2]);
     const emitter = [300, 200, 100], f = centre(full), h = centre(half);
     for (let c = 0; c < 3; c++) assert.ok(Math.abs(h[c] - emitter[c] - (f[c] - emitter[c]) / 2) < 1e-3, `offset ${f[c] - emitter[c]} whole, ${h[c] - emitter[c]} at half`);
     assert.ok(Math.abs(f[2] - emitter[2]) > 1, "the made-up effect's offset shows");
@@ -150,7 +150,7 @@ test("the made-up effect runs: its rate, its lifetime, where its particles are, 
     assert.ok(Math.abs(cx - (300 + MINI.offset[0] * UNIT)) < 1e-3 && Math.abs(cy - (200 + MINI.offset[1] * UNIT)) < 1e-3 && Math.abs(cz - (100 + MINI.offset[2] * UNIT)) < 1e-3, `centre ${cx}, ${cy}, ${cz}`);
     const half = Math.hypot(q[i + 9] - q[i], q[i + 10] - q[i + 1], q[i + 11] - q[i + 2]) / 2;
     assert.ok(half > 0 && half <= MINI.size * UNIT + 1e-3, `half-size ${half}`);
-    assert.deepEqual(q.slice(i + 5, i + 9).map((x) => Math.fround(x)), MINI.colour.map((x) => Math.fround(x)));
+    assert.deepEqual([...q.slice(i + 5, i + 9)], MINI.colour.map((x) => Math.fround(x)));
   }
   // Stopped: the emitter ends itself, the sparks live out their half second, nothing new comes.
   sim.stop();
