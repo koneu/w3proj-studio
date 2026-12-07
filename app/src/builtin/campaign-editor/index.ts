@@ -8,6 +8,7 @@
 // "New Campaign…" starts an empty campaign project.
 
 import { campaignNumber } from "./numbers";
+import { campaignMapsOf, MapsWatch, TextVisits } from "./typing";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { toArchiveName, toProjectPath } from "../../lib/formats/archivepath";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
@@ -237,7 +238,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         void view.cleanHold().catch((e) => console.error("cleaning build/campaign-maps failed", e));
         if (requested) { view.show(requested.section, requested.chapter); requested = null; }
         openViews.add(view);
-        const stop = w3.workspace.onDidChange(() => view.render());
+        const stop = w3.workspace.onDidChange(() => view.workspaceChanged());
         return {
           undo: () => view.undo(),
           redo: () => view.redo(),
@@ -275,6 +276,7 @@ class CampaignView {
   constructor(private w3: W3Api, private el: HTMLElement, public info: CampaignInfo, wtsText: string | null,
     private editable: boolean, private setDirty: (dirty: boolean) => void, private save: () => Promise<void>) {
     this.stringsBase = wtsText;
+    this.mapsWatch = new MapsWatch(w3.workspace.files().map((f) => f.path));
     this.strings = wtsText !== null ? new StringTable(wtsText) : null;
     this.root = w3.workspace.project()?.root;
     this.codec = textCodec((k) => w3.settings.get(k));
@@ -291,7 +293,11 @@ class CampaignView {
   private showDirty() { this.setDirty(this.typing || this.history.dirty); }
 
   // A number typed during the write stays unsaved.
-  take() { return this.history.take(); }
+  take() { this.visits.endAll(); return this.history.take(); }
+  private visits = new TextVisits();
+  private mapsWatch: MapsWatch;
+  /** The workspace changed: the form is drawn anew only when the campaign's maps did. */
+  workspaceChanged() { if (this.mapsWatch.changed(this.w3.workspace.files().map((f) => f.path))) this.render(); }
   saved(taken: ReturnType<StateStack<State>["take"]>) { this.history.saved(taken); this.showDirty(); }
 
   /** Shows a section (and selects a chapter button). */
@@ -388,7 +394,7 @@ class CampaignView {
       : h("input.form-input", { value, readOnly: !this.editable });
     // A character the map's text encoding can't write: the text keeps what it had, and this says why.
     const refused = h("small.form-error.camp-refused", { hidden: true });
-    let first = true;
+    const visit = this.visits.visit();
     input.addEventListener("input", () => {
       let v: string;
       try {
@@ -404,9 +410,9 @@ class CampaignView {
       input.classList.remove("invalid");
       const apply = () => { if (viaTable) this.texts.set(ref!, v); else set(v); };
       // The first keystroke records the undo step; later ones extend it.
-      if (first) { first = false; this.change(apply, false); } else { apply(); this.setDirty(true); }
+      if (visit.first()) this.change(apply, false); else { apply(); this.setDirty(true); }
     });
-    input.addEventListener("blur", () => { first = true; });
+    input.addEventListener("blur", () => visit.end());
     // With no text encoding chosen nothing is refused: the box alone, as before.
     if (!viaTable && !this.codec.cp) return input;
     return h("div.form-stack", {}, input, refused, viaTable ? h("small.muted", { title: "Stored in war3campaign.wts" }, `string table · ${get()}`) : null);
@@ -474,15 +480,7 @@ class CampaignView {
   // ---- maps of the campaign ------------------------------------------------------------
   /** Map files of the campaign: chapter projects under maps/ and packed maps in map/. */
   private campaignMaps(): { name: string; project: boolean }[] {
-    const out = new Map<string, { name: string; project: boolean }>();
-    for (const f of this.w3.workspace.files()) {
-      const p = f.path.replace(/\\/g, "/");
-      const nested = /^maps\/([^/]+)\/w3proj\.toml$/i.exec(p);
-      if (nested) out.set(nested[1].toLowerCase(), { name: toArchiveName(nested[1]), project: true });
-      const packed = /^map\/([^/]+\.w3[mx])$/i.exec(p);
-      if (packed && !out.has(packed[1].toLowerCase())) out.set(packed[1].toLowerCase(), { name: toArchiveName(packed[1]), project: false });
-    }
-    return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return campaignMapsOf(this.w3.workspace.files().map((f) => f.path));
   }
   private projectDir(map: string): string | null {
     const dir = toProjectPath(map);
