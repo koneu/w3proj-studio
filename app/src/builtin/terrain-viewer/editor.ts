@@ -64,6 +64,7 @@ import { objectFileEffects, viewFileEffects } from "./reload";
 import type { TerrainSession } from "./session";
 import { createEditorShadows } from "./editorshadows";
 import { createPictures } from "./pictures";
+import { clearTileColors } from "./minimapgen";
 import { createEditHistory } from "./history";
 import { createPlacedRules } from "./placedrules";
 import { createPalettes } from "./palettes";
@@ -556,6 +557,8 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     loader.reset();
     // Ground textures the map imports: read again for the tiles, without touching the tile list itself.
     tileImages.clear();
+    // The minimap's colours being read from the old files aren't taken for the next picture.
+    clearTileColors();
     await syncTileList();
     groundArt.loadBlightAndWater();
     // The foliage's models are read again too (an import may replace one).

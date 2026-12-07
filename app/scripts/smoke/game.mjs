@@ -129,7 +129,9 @@ async function aiClientSetup(page, found) {
 // unless the size was known at the first read, which is a matter of timing (9 to 19 in three runs): one second request
 // per model texture isn't counted. Measured alone, three times: 128, 155, 163.
 const GAME_READS_RECORDED = { reads: 128, asked: 155, textures: 163 };
-const PANEL_READS_MAX = { reads: 9, asked: 19 };
+// Five more asked by the panel (19 before) since it draws the ground alone before its first whole picture (panelrefresh.ts):
+// the ground's tables (Terrain, CliffTypes, WorldEditData, Water twice) a second time, from the read cache. No more read.
+const PANEL_READS_MAX = { reads: 9, asked: 24 };
 
 async function gameReadsOnce(page, found) {
   try {
