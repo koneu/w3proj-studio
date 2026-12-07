@@ -101,7 +101,15 @@ pub(super) fn extract_archive(
             n.is_power_of_two() && *n <= 1 << 20 && *n > own
         }),
     };
-    finish(files, unnamed, report, prefix, settings, codecs, extra, chapter)
+    finish(files, unnamed, report, prefix, settings, codecs, extra, (!chapter).then(|| archive.decode_budget_left()))
+}
+
+/// A campaign's chapter map as an archive that may decode `left` bytes at most: what the campaign's decode budget has
+/// left (and no more than a map of its size may), so many chapters can't each bring a budget of their own.
+fn open_chapter(bytes: Vec<u8>, left: u64) -> mpq::Result<Archive> {
+    let map = Archive::from_bytes(bytes)?;
+    let own = map.decode_budget_left();
+    Ok(map.with_decode_budget(own.min(left)))
 }
 
 /// Blocks as a read decoded them (or why it couldn't), by `block_key`.
@@ -188,7 +196,7 @@ fn scan_names(archive: &Archive, slots: &[mpq::Slot], extra: &[String], decoded:
                 }
                 if let Ok(bytes) = read_cached(archive, decoded, slot, Some(&name)) {
                     if is_map_name(&name) {
-                        scan_nested_map(bytes.clone(), &mut candidates);
+                        scan_nested_map(archive, bytes.clone(), &mut candidates);
                     } else {
                         names::scan_candidates(bytes, &mut candidates);
                     }
@@ -406,8 +414,9 @@ pub(super) fn split_objects(files: &mut BTreeMap<String, Vec<u8>>, report: &mut 
 }
 
 /// What follows reading a map's files: the trigger folders, chapter maps as projects, raw marks,
-/// the header and the manifest. `prefix`: the bytes before the archive. `chapter`: these are a chapter map's files,
-/// whose own map files stay files (only a crafted chapter has any; each nesting would be a level of recursion more).
+/// the header and the manifest. `prefix`: the bytes before the archive. `chapters`: what a campaign's chapter maps may
+/// decode in all; None: these are a chapter map's files, whose own map files stay files (only a crafted chapter has any;
+/// each nesting would be a level of recursion more).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish(
     mut files: BTreeMap<String, Vec<u8>>,
@@ -417,7 +426,7 @@ pub(super) fn finish(
     archive: ArchiveSettings,
     codecs: &Registry,
     extra: &[String],
-    chapter: bool,
+    chapters: Option<u64>,
 ) -> Extracted {
     // Empty v8 placement files fit both skinIds=false and skinIds=true; resolve from war3map.w3i.
     let mut w3i = None;
@@ -441,13 +450,21 @@ pub(super) fn finish(
 
     // Chapter maps of a campaign become projects of their own (if they unpack completely).
     let mut nested = BTreeMap::new();
-    if !chapter && (files.contains_key("war3campaign.w3f") || files.keys().any(|k| k.starts_with("war3campaign.w3f."))) {
+    let is_campaign = files.contains_key("war3campaign.w3f") || files.keys().any(|k| k.starts_with("war3campaign.w3f."));
+    if let Some(mut left) = chapters.filter(|_| is_campaign) {
         for entry in report.files.iter_mut().filter(|e| e.codec.is_none() && is_map_name(&e.archive_name)) {
             let Some(bytes) = files.get(&entry.project_path) else { continue };
-            let Ok(inner) = Archive::from_bytes(bytes.clone()) else { continue };
+            let Ok(inner) = open_chapter(bytes.clone(), left) else { continue };
+            let before = inner.decode_budget_left();
             let ex = extract_archive(&inner, codecs, extra, None, true);
+            left -= before - inner.decode_budget_left();
             if !ex.report.is_complete() {
-                entry.note = Some("chapter map kept packed: not all of its files could be named".into());
+                let budget = mpq::Error::Limit(mpq::BUDGET_USED_UP).to_string();
+                entry.note = Some(if ex.report.errors.iter().any(|(_, e)| *e == budget) {
+                    format!("chapter map kept packed: {budget}")
+                } else {
+                    "chapter map kept packed: not all of its files could be named".into()
+                });
                 continue;
             }
             files.remove(&entry.project_path);
@@ -532,13 +549,18 @@ pub fn extract_dir(dir: &Path, codecs: &Registry) -> Result<Extracted> {
     }
     found.sort();
     let taken = raw_paths(found.iter().map(|(name, _)| name));
+    let mut size = 0;
     for (name, path) in found {
         match fs::read(&path) {
-            Ok(bytes) => add_file(&name, bytes, codecs, &taken, &mut files, &mut report),
+            Ok(bytes) => {
+                size += bytes.len() as u64;
+                add_file(&name, bytes, codecs, &taken, &mut files, &mut report);
+            }
             Err(e) => report.errors.push((name, e.to_string())),
         }
     }
-    Ok(finish(files, BTreeMap::new(), report, &[], ArchiveSettings::default(), codecs, &[], false))
+    // Chapter maps may decode what those of a packed campaign of this size may.
+    Ok(finish(files, BTreeMap::new(), report, &[], ArchiveSettings::default(), codecs, &[], Some(mpq::decode_budget(size))))
 }
 
 pub(super) fn is_map_name(name: &str) -> bool {
@@ -547,11 +569,12 @@ pub(super) fn is_map_name(name: &str) -> bool {
 }
 
 /// A campaign's chapter map: the files it names (scripts, object data, its own list) are often
-/// imports of the campaign, which may have no list of its own.
-pub(super) fn scan_nested_map(bytes: Vec<u8>, out: &mut BTreeSet<String>) {
-    let Ok(map) = Archive::from_bytes(bytes) else {
+/// imports of the campaign, which may have no list of its own. What it decodes is charged to `campaign`'s budget.
+fn scan_nested_map(campaign: &Archive, bytes: Vec<u8>, out: &mut BTreeSet<String>) {
+    let Ok(map) = open_chapter(bytes, campaign.decode_budget_left()) else {
         return;
     };
+    let before = map.decode_budget_left();
     let mut inner: BTreeSet<String> = names::KNOWN.iter().map(|s| s.to_string()).collect();
     if let Ok(list) = map.read("(listfile)") {
         let list = names::parse_listfile(&list);
@@ -563,4 +586,6 @@ pub(super) fn scan_nested_map(bytes: Vec<u8>, out: &mut BTreeSet<String>) {
             names::scan_candidates(&b, out);
         }
     }
+    // Never refused: `map` had no more than the campaign has left.
+    let _ = campaign.charge_decoded(before - map.decode_budget_left());
 }

@@ -9,7 +9,7 @@ pub mod name;
 mod read;
 mod write;
 
-pub use read::{Archive, BlockEntry, HashEntry, Header, Slot};
+pub use read::{decode_budget, Archive, BlockEntry, HashEntry, Header, Slot, BUDGET_USED_UP};
 pub use write::{hash_table_size_for, ArchiveBuilder, WriteOptions};
 
 pub mod flags {
