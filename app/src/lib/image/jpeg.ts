@@ -8,6 +8,8 @@
 // Scans accumulate quantised coefficients per block; the inverse DCT runs
 // once at the end, which serves baseline and progressive alike.
 
+import { MAX_SIDE } from "./limits.ts";
+
 export interface JpegImage {
   width: number;
   height: number;
@@ -77,7 +79,29 @@ interface Scan {
   progressive: boolean;
 }
 
-export function decodeJpeg(buf: Uint8Array): JpegImage {
+/** Most coefficients of a picture, all components together (4 bytes each while decoding: 1 GB): 8192×8192 with four.
+ *  A block takes as little as a bit of the file, so 16384×16384 with four would be 4 GB out of 2 MB. */
+const MAX_COEFFS = 8192 * 8192 * 4;
+
+/** The size the first frame header names, found without decoding; null: none before the first scan. */
+export function jpegFrameSize(buf: Uint8Array): { width: number; height: number } | null {
+  const u16 = (o: number) => (buf[o] << 8) | buf[o + 1];
+  for (let p = 2; p + 9 <= buf.length;) {
+    if (buf[p] !== 0xff) { p++; continue; }
+    const marker = buf[p + 1];
+    if (marker === 0xff) { p++; continue; } // fill byte
+    if (marker === 0 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { p += 2; continue; }
+    if (marker === 0xd9 || marker === 0xda) return null;
+    // Every SOFn: 0xc0 to 0xcf but DHT, JPG and DAC.
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: u16(p + 7), height: u16(p + 5) };
+    p += 2 + u16(p + 2);
+  }
+  return null;
+}
+
+/** Decodes a JPEG. A picture larger than `maxWidth`×`maxHeight` is refused at its frame header, before anything of its
+ *  size is made. */
+export function decodeJpeg(buf: Uint8Array, maxWidth = MAX_SIDE, maxHeight = MAX_SIDE): JpegImage {
   const qt: Int32Array[] = [];
   const dcTables: Huffman[] = [];
   const acTables: Huffman[] = [];
@@ -132,10 +156,12 @@ export function decodeJpeg(buf: Uint8Array): JpegImage {
       case 0xc0:
       case 0xc1:
       case 0xc2: { // SOF baseline / extended / progressive
+        if (frameSeen) throw new Error("JPEG with a second frame header");
         if (buf[seg] !== 8) throw new Error(`unsupported JPEG precision ${buf[seg]}`);
         progressive = marker === 0xc2;
         height = u16(seg + 1);
         width = u16(seg + 3);
+        if (!(width >= 1 && height >= 1 && width <= Math.min(maxWidth, MAX_SIDE) && height <= Math.min(maxHeight, MAX_SIDE))) throw new Error(`JPEG of ${width}×${height}, at most ${maxWidth}×${maxHeight} expected`);
         const n = buf[seg + 5];
         if (n < 1 || n > 4) throw new Error(`JPEG with ${n} components`);
         comps = [];
@@ -143,12 +169,15 @@ export function decodeJpeg(buf: Uint8Array): JpegImage {
           const o = seg + 6 + i * 3;
           comps.push({ id: buf[o], h: buf[o + 1] >> 4 || 1, v: buf[o + 1] & 15 || 1, tq: buf[o + 2], td: 0, ta: 0, blocksPerLine: 0, blocksPerColumn: 0, coeffs: new Int32Array(0), pred: 0 });
         }
+        if (comps.some((c) => c.h > 4 || c.v > 4)) throw new Error("JPEG with a sampling factor over 4");
         hmax = Math.max(...comps.map((c) => c.h));
         vmax = Math.max(...comps.map((c) => c.v));
         mcusX = Math.ceil(width / (8 * hmax));
         mcusY = Math.ceil(height / (8 * vmax));
         // Each block takes at least a bit, so the size can't be far from the file's.
-        if (mcusX * mcusY * comps.reduce((sum, c) => sum + c.h * c.v, 0) > buf.length * 8) throw new Error(`JPEG of ${width}×${height} in ${buf.length} bytes`);
+        const blocks = mcusX * mcusY * comps.reduce((sum, c) => sum + c.h * c.v, 0);
+        if (blocks > buf.length * 8) throw new Error(`JPEG of ${width}×${height} in ${buf.length} bytes`);
+        if (blocks * 64 > MAX_COEFFS) throw new Error(`JPEG of ${width}×${height} with ${n} components is too large`);
         for (const c of comps) {
           c.blocksPerLine = mcusX * c.h;
           c.blocksPerColumn = mcusY * c.v;

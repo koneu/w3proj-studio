@@ -2,6 +2,8 @@
 // index.ts). Only the viewers use this: the file formats the game reads stay decodeImage's.
 
 import type { DecodedImage, Mip } from "./index.ts";
+import { jpegFrameSize } from "./jpeg.ts";
+import { checkSize } from "./limits.ts";
 
 /** Which web image format the bytes are, by their signature; null: neither. */
 export function webImageKind(b: Uint8Array): "PNG" | "JPEG" | null {
@@ -10,17 +12,26 @@ export function webImageKind(b: Uint8Array): "PNG" | "JPEG" | null {
   return null;
 }
 
-/** As much as the other decoders take (index.ts). */
-const MAX_SIDE = 16384;
+/** The size a PNG's or JPEG's header names, read without decoding; null: not found (the webview's decoder says why). */
+export function webImageSize(b: Uint8Array): { width: number; height: number } | null {
+  if (webImageKind(b) === "JPEG") return jpegFrameSize(b);
+  if (webImageKind(b) !== "PNG" || b.length < 24) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  // IHDR is always the first chunk.
+  return v.getUint32(12) === 0x49484452 ? { width: v.getUint32(16), height: v.getUint32(20) } : null;
+}
 
 /** A decoded PNG or JPEG as a one-level image; throws when the webview can't decode the bytes. */
 export async function decodeWebImage(bytes: Uint8Array): Promise<DecodedImage> {
   const kind = webImageKind(bytes);
   if (!kind) throw new Error("not a PNG or JPEG file");
+  // Before the webview decodes it: a small file can name a picture of gigabytes.
+  const named = webImageSize(bytes);
+  if (named) checkSize(named.width, named.height);
   const bitmap = await createImageBitmap(new Blob([bytes as BlobPart], { type: kind === "PNG" ? "image/png" : "image/jpeg" }));
   try {
     const { width, height } = bitmap;
-    if (width > MAX_SIDE || height > MAX_SIDE) throw new Error(`image of ${width}×${height}`);
+    checkSize(width, height);
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;

@@ -2,6 +2,7 @@
 
 import { blockDataSize, decodeBlocks, type BlockFormat } from "./dxt.ts";
 import { decodeJpeg } from "./jpeg.ts";
+import { checkSize } from "./limits.ts";
 
 export interface Mip {
   width: number;
@@ -33,13 +34,6 @@ export interface DecodedImage {
   mip(level: number): Mip;
   /** The file's own blocks, where it has any a GPU reads as they are. */
   blocks?: BlockImage;
-}
-
-/** As much as a graphics card takes. The sizes come from the file, and decoding allocates and walks them. */
-const MAX_SIDE = 16384;
-
-function checkSize(width: number, height: number) {
-  if (width > MAX_SIDE || height > MAX_SIDE) throw new Error(`image of ${width}×${height}`);
 }
 
 const u32 = (b: Uint8Array, o: number) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
@@ -122,7 +116,9 @@ function decodeBlp1(b: Uint8Array): DecodedImage {
         const jpeg = new Uint8Array(header.length + l.size);
         jpeg.set(header);
         jpeg.set(b.subarray(l.offset, l.offset + l.size), header.length);
-        const img = decodeJpeg(jpeg);
+        // A level's picture may be larger than the level (many files repeat their 32×32 or 64×64 one in every smaller
+        // level), but none is larger than the whole image.
+        const img = decodeJpeg(jpeg, levels[0].width, levels[0].height);
         // The level's size is the header's word; the picture's is the JPEG's. A level far larger than its picture is a lie.
         if (l.width * l.height > img.width * img.height * 64) throw new Error(`BLP1 JPEG level of ${l.width}×${l.height} over a ${img.width}×${img.height} picture`);
         // Channels are stored as B, G, R, A without colour conversion.
