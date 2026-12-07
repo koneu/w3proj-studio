@@ -3,6 +3,7 @@
 
 import { decodeImage, type BlockImage, type DecodedImage, type Mip } from "../image/index.ts";
 import { shrinkImage, type Shrunk } from "../image/shrink.ts";
+import { modelLook, type ModelLook } from "../model/look";
 import { parseModel } from "../model/mdl";
 import { smallestMipColor } from "../image/mipcolor";
 import { fullDetailOnly, parseMdx, type Model } from "../model/mdx";
@@ -12,7 +13,9 @@ export type DecodeJob =
   | { kind: "image"; bytes: Uint8Array; name: string; need?: number }
   | { kind: "color"; bytes: Uint8Array; name: string }
   /** `full`: only the full detail's meshes (fullDetailOnly), the others never leave the worker. */
-  | { kind: "model" | "mdx"; bytes: Uint8Array; full?: boolean };
+  | { kind: "model" | "mdx"; bytes: Uint8Array; full?: boolean }
+  /** modelLook of the parsed model: its meshes never leave the worker. */
+  | { kind: "look"; bytes: Uint8Array };
 
 /** A decoded image as plain data. Level 0 is decoded when the file has no blocks a GPU reads as they are (otherwise
  *  only when a graphics card refuses them: then it is decoded on the calling side, from the file's bytes). */
@@ -31,6 +34,7 @@ export interface ImageSnapshot {
 export type DecodeResult =
   | { ok: true; image: ImageSnapshot }
   | { ok: true; model: Model }
+  | { ok: true; look: ModelLook }
   | { ok: true; color: [number, number, number] | null }
   | { ok: false; message: string };
 
@@ -57,6 +61,7 @@ export function runJob(job: DecodeJob): DecodeResult {
       const image = decodeImage(job.bytes, job.name);
       return { ok: true, image: snapshotImage(job.need === undefined ? image : shrinkImage(image, job.need)) };
     }
+    if (job.kind === "look") return { ok: true, look: modelLook(parseModel(job.bytes)) };
     const model = job.kind === "mdx" ? parseMdx(job.bytes) : parseModel(job.bytes);
     return { ok: true, model: job.full ? fullDetailOnly(model) : model };
   } catch (e) {

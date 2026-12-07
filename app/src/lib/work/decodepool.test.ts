@@ -4,7 +4,7 @@ import { decodeImage } from "../image/index.ts";
 import { smallestMipColor } from "../image/mipcolor";
 import { parseModel, readModel } from "../model/mdl";
 import { runJob, type DecodeJob } from "./decodejob";
-import { DecodePool, decodeImageAsync, mipColorAsync, parseModelAsync, type WorkerLike } from "./decodepool";
+import { DecodePool, decodeImageAsync, mipColorAsync, modelLookAsync, parseModelAsync, type WorkerLike } from "./decodepool";
 
 /** A 2×1 uncompressed 32-bit TGA. */
 const tga = new Uint8Array([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 32, 8, 10, 20, 255, 30, 40, 50, 60, 70, 80, 90]);
@@ -47,6 +47,22 @@ test("the moved callers give the same through a worker pool and the synchronous 
     const got = await readModel(["a.mdx", "b.mdl"], async (p) => { if (p.endsWith(".mdl")) return MDL; throw new Error("missing"); }, (b) => parseModelAsync(b, pool));
     assert.deepEqual(got, want);
     await assert.rejects(mipColorAsync(new Uint8Array(8), "x.blp", pool), Error);
+  }
+});
+
+test("a model's look: its textures, materials and geosets as the whole model has them, without the meshes", async () => {
+  const material = (alpha: string) => `\tMaterial {\n\t\tLayer {\n\t\t\tFilterMode None,\n\t\t\tstatic TextureID 1,\n\t\t\t${alpha}\n\t\t}\n\t}\n`;
+  const bytes = new TextEncoder().encode(`Version { FormatVersion 800, }\nModel "x" { NumGeosets 1, BlendTime 150, }\nTextures 2 {\n\tBitmap { Image "", ReplaceableId 1, }\n\tBitmap { Image "a.blp", }\n}\n`
+    + `Materials 2 {\n${material("static Alpha 0,")}${material("Alpha 2 {\n\t\t\t\tLinear,\n\t\t\t\t0: 0,\n\t\t\t\t100: 1,\n\t\t\t}")}}\n`
+    + "Geoset {\n\tVertices 3 { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, }\n\tNormals 3 { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, }\n\tTVertices 3 { { 0, 0 }, { 1, 0 }, { 0, 1 }, }\n\tVertexGroup { 0, 0, 0, }\n\tFaces 1 3 { Triangles { { 0, 1, 2 }, }, }\n\tGroups 1 1 { Matrices { 0 }, }\n\tMaterialID 1,\n}\n");
+  const whole = parseModel(bytes);
+  assert.deepEqual([whole.geosets.length, whole.materials.length, !!whole.materials[1].layers[0].alphaTrack], [1, 2, true], "control: the model has them");
+  for (const pool of [new DecodePool(null, 1), cloningPool()]) {
+    const look = await modelLookAsync(bytes, pool);
+    assert.deepEqual(look.textures, [{ replaceableId: 1, path: "" }, { replaceableId: 0, path: "a.blp" }]);
+    assert.deepEqual(look.geosets, [{ materialId: 1, lod: whole.geosets[0].lod }]);
+    assert.deepEqual(look.materials.map((m) => m.layers), [[{ textureIds: [1], alpha: 0 }], [{ textureIds: [1], alpha: whole.materials[1].layers[0].alpha, alphaTrack: true }]]);
+    await assert.rejects(modelLookAsync(new Uint8Array(8), pool), Error);
   }
 });
 

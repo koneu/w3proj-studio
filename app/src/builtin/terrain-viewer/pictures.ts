@@ -6,8 +6,9 @@
 import { MinimapPanel, viewOutline } from "./minimappanel";
 import { minimapFrame, MINIMAP_SIZE } from "./minimap";
 import { cameraGroundAt } from "../../lib/terrain/cameraground";
-import { panelPicture, type ExportSource } from "./minimapexport";
-import { partialPicture, minimapBase, iconKinds, minimapIconImage, minimapSettings } from "./minimapgen";
+import { panelGroundPicture, panelPicture, type ExportSource } from "./minimapexport";
+import { partialPicture, minimapBase, minimapGround, iconKinds, minimapIconImage, minimapSettings, MinimapStopped } from "./minimapgen";
+import { PanelRefresh } from "./panelrefresh";
 import { readFile } from "./projectfiles";
 import { editableAt } from "../../lib/terrain/openset";
 import { type Placed } from "./objectskins";
@@ -58,39 +59,32 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     creepCamps: w3.settings.get<boolean>("terrain.minimap.showCreepCamps", false) === true,
     game: w3.settings.get<boolean>("terrain.minimap.gameMinimap", false) === true,
   });
-  let minimapSeq = 0, minimapTimer: ReturnType<typeof setTimeout> | undefined;
-  /** The panel's picture, made again from the editor's state (unsaved edits included) as Export Minimap draws it. */
-  const refreshMinimapPanel = async () => {
-    if (!minimapPanel.shown) return;
-    const seq = ++minimapSeq;
-    const shows = minimapShows();
-    const src = await exportSource();
-    const rgba = await panelPicture(src, shows, MINIMAP_SIZE);
-    // A later refresh, or the panel turned off, wins.
-    if (seq !== minimapSeq || !minimapPanel.shown) return;
-    minimapMargins = src.base.margins;
-    minimapPanel.setPicture(rgba, MINIMAP_SIZE);
-    showMinimapOutline();
-  };
-  /** The panel's refresh that is due (a timer waiting) or running; settleView waits for it, so the view isn't at rest with a black panel. */
-  let minimapDue = false, minimapRunning: Promise<void> = Promise.resolve();
-  const runMinimapRefresh = () => {
-    minimapDue = false;
-    clearTimeout(minimapTimer);
-    const run = refreshMinimapPanel().catch((e) => void w3.window.showError(`The minimap panel couldn't be drawn: ${(e as Error).message ?? e}`));
-    minimapRunning = run;
-    return run;
-  };
-  const refreshMinimapPanelSoon = (ms = 1200) => {
-    if (!minimapPanel.shown) return;
-    clearTimeout(minimapTimer);
-    minimapDue = true;
-    minimapTimer = setTimeout(() => void runMinimapRefresh(), ms);
-  };
-  const settleMinimapPanel = async () => {
-    if (minimapDue && minimapPanel.shown && !sess.disposed) await runMinimapRefresh();
-    await minimapRunning;
-  };
+  /** The panel's picture, made again from the editor's state (unsaved edits included) as Export Minimap draws it; on
+   *  opening the ground alone first (panelrefresh.ts). */
+  const minimapRefresh = new PanelRefresh<{ rgba: Uint8ClampedArray; margins: [number, number, number, number] }>({
+    shown: () => minimapPanel.shown,
+    hasWhole: () => minimapPanel.whole,
+    ground: async (live) => {
+      const src = await groundSource(live);
+      if (!live()) throw new MinimapStopped();
+      return { rgba: await panelGroundPicture(src, MINIMAP_SIZE), margins: src.base.margins };
+    },
+    whole: async (live) => {
+      const shows = minimapShows();
+      const src = await sourceNow(live);
+      if (!live()) throw new MinimapStopped();
+      return { rgba: await panelPicture(src, shows, MINIMAP_SIZE), margins: src.base.margins };
+    },
+    show: ({ rgba, margins }, whole) => {
+      minimapMargins = margins;
+      minimapPanel.setPicture(rgba, MINIMAP_SIZE, whole);
+      showMinimapOutline();
+    },
+    failed: (e) => void w3.window.showError(`The minimap panel couldn't be drawn: ${(e as Error).message ?? e}`),
+  });
+  const refreshMinimapPanelSoon = (ms?: number) => minimapRefresh.soon(ms);
+  /** Waits for the panel's refresh that is due or running: the view isn't at rest with a black panel, or the ground alone. */
+  const settleMinimapPanel = () => minimapRefresh.settled();
   /** The view's outline on the panel, after the camera moved (each frame drawn). */
   const showMinimapOutline = () => {
     if (!minimapPanel.shown || !canvas.clientWidth) return;
@@ -107,13 +101,21 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     if (on) refreshMinimapPanelSoon(0);
   };
   applyMinimapSetting();
-  /** What Export Minimap and the minimap panel draw, as the editor has it now (unsaved edits included). */
-  const exportSource = async (): Promise<ExportSource> => {
+  const rf = (p: string) => readFile(w3, doc, p);
+  /** What Export Minimap draws, as the editor has it now (unsaved edits included): always the whole map, its placed
+   *  objects waited for. */
+  const exportSource = (): Promise<ExportSource> => sourceNow(() => true);
+  /** exportSource for the minimap panel, which stops it (MinimapStopped) once `live` is false. */
+  const sourceNow = async (live: () => boolean): Promise<ExportSource> => {
     await d.ready();
-    const rf = (p: string) => readFile(w3, doc, p);
+    if (!live()) throw new MinimapStopped();
     // Copies: the picture is of the moment it was asked for, whatever is edited while it is drawn.
     const doodads = [...(sess.dooFile?.list ?? [])], units = [...(sess.unitsFile?.list ?? [])];
-    const base = await minimapBase(w3, terrain, doodads, rf);
+    return sourceOf(await minimapBase(w3, terrain, doodads, rf, live), units);
+  };
+  /** The ground alone, for the panel only: nothing is waited for. */
+  const groundSource = async (live: () => boolean): Promise<ExportSource> => sourceOf({ ...await minimapGround(w3, terrain, rf, live), objects: [] }, []);
+  const sourceOf = async (base: ExportSource["base"], units: Placed[]): Promise<ExportSource> => {
     // A partial load: outside the open subterrains the stored minimap and its icons (the editor has the
     // closed ones default-filled); the open part from the editor's state, so its edits show.
     const mask = partial;
@@ -227,8 +229,7 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
       }
       return copy.toDataURL("image/png").split(",")[1];
     });
-  /** The editor closed: the panel's picture still due, or being made, isn't drawn any more. */
-  const disposeMinimap = () => { clearTimeout(minimapTimer); minimapSeq++; };
+  const disposeMinimap = () => minimapRefresh.dispose();
   return {
     minimapPanel, minimapShown, settleMinimapPanel, takeScreenshot, exportSource, disposeMinimap,
     minimapPanelSoon: refreshMinimapPanelSoon, minimapOutline: showMinimapOutline, minimapSetting: applyMinimapSetting,

@@ -62,6 +62,11 @@ export function panelPicture(src: ExportSource, shows: { neutralBuildings: boole
   return exportPicture(src, { ...panelExport(shows), size });
 }
 
+/** The panel's picture without anything placed on the map: what it shows until the objects are there. */
+export function panelGroundPicture(src: ExportSource, size: number): Promise<Uint8ClampedArray> {
+  return exportPicture(src, { ...PANEL_EXPORT, doodads: false, units: false, icons: false, camps: false, size });
+}
+
 /** What the picture is made of, from the open terrain editor. */
 export interface ExportSource {
   /** The margins, the ground's and water's colours, the doodads with a minimap colour (minimapgen's minimapBase). */

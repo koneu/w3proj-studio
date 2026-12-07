@@ -24,6 +24,7 @@ export class MinimapPanel {
   readonly el: HTMLElement;
   private canvas: HTMLCanvasElement;
   private picture: HTMLCanvasElement | null = null;
+  private wholePicture = false;
   private outline: [number, number][] = [];
   /** Picture pixels per CSS pixel of the panel. */
   private size = 256;
@@ -57,8 +58,12 @@ export class MinimapPanel {
   get shown() { return !this.el.hidden; }
   set shown(on: boolean) { this.el.hidden = !on; if (on) this.draw(); }
 
-  /** The minimap picture (RGBA rows from the top, `size` square). */
-  setPicture(rgba: Uint8ClampedArray, size: number) {
+  /** Whether the picture shown is the whole one (not the ground alone, which comes first on opening). */
+  get whole() { return this.wholePicture; }
+
+  /** The minimap picture (RGBA rows from the top, `size` square). `whole`: false for the ground alone. */
+  setPicture(rgba: Uint8ClampedArray, size: number, whole = true) {
+    this.wholePicture = whole;
     const c = this.picture ?? (h("canvas") as HTMLCanvasElement);
     c.width = c.height = size;
     c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(rgba), size, size), 0, 0);
@@ -75,8 +80,9 @@ export class MinimapPanel {
     this.draw();
   }
 
-  /** What the panel shows now, for tests: the outline in picture pixels and whether a picture is in. */
-  state() { return { shown: this.shown, picture: !!this.picture, size: this.size, outline: this.outline.map((p) => [...p] as [number, number]) }; }
+  /** What the panel shows now, for tests: the outline in picture pixels and whether the whole picture is in, or at
+   *  least the ground. */
+  state() { return { shown: this.shown, picture: this.wholePicture, ground: !!this.picture, size: this.size, outline: this.outline.map((p) => [...p] as [number, number]) }; }
 
   private draw() {
     if (!this.shown) return;

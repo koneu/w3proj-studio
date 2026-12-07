@@ -63,11 +63,17 @@ export function mdlCandidates(paths: readonly string[]): string[] {
  *  import) isn't stood in for by the `.mdl` name, which the game's storage answers with its own `.mdx` (casc
  *  game.rs resolve). When none is read, the first failure is thrown. The terrain view's objects, the baked shadows
  *  and the minimap read models so. */
-export async function readModel(paths: readonly (string | undefined)[], readFile: (path: string) => Promise<Uint8Array>,
+export function readModel(paths: readonly (string | undefined)[], readFile: (path: string) => Promise<Uint8Array>,
   /** Reads the bytes (parseModel unless given: a worker's). */ parse: (bytes: Uint8Array) => Model | Promise<Model> = parseModel): Promise<Model> {
+  return readModelAs(paths, readFile, parse);
+}
+
+/** readModel for what `parse` makes of the bytes instead of the model (the minimap: modelLook). */
+export async function readModelAs<M extends object>(paths: readonly (string | undefined)[], readFile: (path: string) => Promise<Uint8Array>,
+  parse: (bytes: Uint8Array) => M | Promise<M>): Promise<M> {
   const mdx = paths.filter((p): p is string => !!p);
   let failure: { error: unknown } | undefined, there = false;
-  const tryAll = async (list: readonly string[]): Promise<Model | undefined> => {
+  const tryAll = async (list: readonly string[]): Promise<M | undefined> => {
     for (const p of list) {
       let bytes: Uint8Array;
       try { bytes = await readFile(p); } catch (error) { failure ??= { error }; continue; }

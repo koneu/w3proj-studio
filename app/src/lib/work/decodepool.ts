@@ -3,6 +3,7 @@
 
 import type { DecodedImage } from "../image/index.ts";
 import type { Shrunk } from "../image/shrink.ts";
+import type { ModelLook } from "../model/look";
 import type { Model } from "../model/mdx";
 import { imageOf, runJob, type DecodeJob, type DecodeResult } from "./decodejob";
 import { Lane } from "./lane";
@@ -122,6 +123,14 @@ export async function parseModelAsync(bytes: Uint8Array, pool: DecodePool = deco
   if (!r.ok) throw new Error(r.message);
   if (!("model" in r)) throw new Error("decode worker: wrong answer");
   return r.model;
+}
+
+/** modelLook of parseModel(bytes), in a worker when there is one (the model itself stays there). */
+export async function modelLookAsync(bytes: Uint8Array, pool: DecodePool = decodePool()): Promise<ModelLook> {
+  const r = await pool.run({ kind: "look", bytes });
+  if (!r.ok) throw new Error(r.message);
+  if (!("look" in r)) throw new Error("decode worker: wrong answer");
+  return r.look;
 }
 
 /** smallestMipColor of decodeImage(bytes, name), in a worker when there is one (the picture itself stays there). */

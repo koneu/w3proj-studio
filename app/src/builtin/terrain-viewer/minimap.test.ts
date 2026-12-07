@@ -611,7 +611,7 @@ test("minimapBase: in HD a doodad whose model only the _DE layer stores gets the
   const placed = [{ id: "Ydeo", position: [0, 64, 0], angle: 0 }, { id: "Ybas", position: [128, 64, 0], angle: 0 }];
   const dots = async (mode: string) => {
     const w3 = { settings: { get: (k: string) => (k === "game.graphicsMode" ? mode : undefined) },
-      game: { readText: async (p: string) => tables[p] ?? "", resolve }, workspace: { files: () => [] } } as unknown as W3Api;
+      game: { readText: async (p: string) => tables[p] ?? "", resolveMany: (paths: string[]) => Promise.all(paths.map(resolve)) }, workspace: { files: () => [] } } as unknown as W3Api;
     // As buildMinimap (the save, rebuild_map, the CLI's rebuild) calls it.
     const b = await minimapBase(w3, t, placed as unknown as Parameters<typeof minimapBase>[2], read);
     return b.objects.map((o) => o.rgb);
