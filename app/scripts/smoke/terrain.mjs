@@ -2409,6 +2409,64 @@ async function resizeUnreadable(page, found) {
       await page.evaluate(`w3.workspace.refresh()`);
     }
 
+    // The doodads' data and the pathing overrides, which the resized pathing and shadows are made from.
+    const w3d = join(map, "war3map.w3d"), overrides = join(map, "terrain", "main", "pathing.txt");
+    if (existsSync(w3d) || existsSync(`${w3d}.json`) || existsSync(overrides)) fail("the new map has doodad data or pathing overrides already (control)");
+    const broken = async (path, text, then) => {
+      writeFileSync(path, text);
+      await page.evaluate(`w3.workspace.refresh()`);
+      await then();
+      if (!existsSync(path) || readFileSync(path, "utf8") !== text) fail(`the broken ${path} was changed`);
+      rmSync(path);
+      await page.evaluate(`w3.workspace.refresh()`);
+    };
+    await broken(w3d, "not doodad data", () => refused(/war3map\.w3d can't be read/, "an undecodable war3map.w3d"));
+    await broken(overrides, "garbage\n", () => refused(/pathing\.(json|txt)/, "a broken pathing.txt"));
+
+    // A terrain save with the doodads' data broken: the ground is saved, pathing and shadows stay, and that is said.
+    const derivedFiles = () => ["war3map.wpm", "war3map.shd"].map((n) => readMapFile(join(map, n)).toString("base64")).join();
+    const ground = () => readMapFile(join(map, "war3map.w3e.txt")).toString("utf8");
+    const dirty = () => page.evaluate(`w3.editors.isDirty("map/war3map.w3e.txt")`);
+    // Cliff +1 by mouse, `dx` pixels beside the middle (an AI tool's edit is in the files at once).
+    const edit = async (dx) => {
+      await page.evaluate(`w3.editors.open("map/war3map.w3e.txt")`);
+      await settled(page);
+      await page.evaluate(`[...document.querySelectorAll(".terrain-tab")].find((b) => b.textContent.trim() === "Terrain")?.click()`);
+      await settled(page);
+      await page.evaluate(`document.querySelector('button.tool-button[title^="+1:"]').click()`);
+      const c = await hands.where(".model-stage canvas");
+      await hands.mouse("mouseMoved", c.x + dx, c.y);
+      await hands.mouse("mousePressed", c.x + dx, c.y, 1);
+      await hands.mouse("mouseReleased", c.x + dx, c.y);
+      await until("the stroke", dirty, 10000).catch(() => fail("the edit left nothing to save (control)"));
+      await settled(page);
+      await page.evaluate(`document.querySelectorAll(".notification, .toast").forEach((e) => e.remove())`);
+    };
+    // By its key: what a refused save says is part of it.
+    const save = async () => { await page.evaluate(`document.querySelector(".model-stage canvas").focus()`); await hands.key("s", "KeyS", 83, 2); await settled(page); };
+    await edit(-150);
+    await broken(w3d, "not doodad data", async () => {
+      const derivedWas = derivedFiles(), groundWas = ground();
+      await save();
+      await until("the save's word on war3map.w3d", async () => /war3map\.w3d can't be read/.test(await toasts()), 15000).catch(async () => fail(`a save with a broken war3map.w3d said "${(await toasts()).slice(0, 300)}"`));
+      if (ground() === groundWas || (await dirty())) fail("a save with a broken war3map.w3d didn't save the ground");
+      if (derivedFiles() !== derivedWas) fail("a save with a broken war3map.w3d wrote pathing or shadows without it");
+    });
+    // With the map info broken nothing is saved, and the edit stays unsaved; readable again, all of it is.
+    await edit(150);
+    const w3iPath = join(map, "war3map.w3i.json"), info = readFileSync(w3iPath), derivedWas = derivedFiles(), groundWas = ground();
+    rmSync(w3iPath);
+    await broken(join(map, "war3map.w3i"), "not a map info", async () => {
+      await save();
+      await until("the save's word on war3map.w3i", async () => /Not saved: .*war3map\.w3i/.test(await toasts()), 15000).catch(async () => fail(`a save with a broken war3map.w3i said "${(await toasts()).slice(0, 300)}"`));
+      if (ground() !== groundWas || derivedFiles() !== derivedWas) fail("a save with a broken war3map.w3i wrote files");
+      if (!(await dirty())) fail("a save refused for a broken war3map.w3i left the edit marked as saved");
+    });
+    writeFileSync(w3iPath, info);
+    await page.evaluate(`w3.workspace.refresh()`);
+    await save();
+    if (ground() === groundWas || derivedFiles() === derivedWas || (await dirty())) fail("the save with readable files didn't write the ground and its pathing (control)");
+
     // Control: the same resize with the files readable again goes through, the shadow map with the new size.
     await tool("resize_map", { right: 32 }).catch((e) => fail(`the resize with readable files failed: ${e.message ?? e}`));
     await until("the editor", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt" && !!document.querySelector(".model-stage canvas") && !!document.querySelector(".terrain-tab")`), 30000);

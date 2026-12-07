@@ -10,7 +10,7 @@ import { parseW3e, type Terrain } from "../../lib/terrain/w3e";
 import { isTerrainText, readTerrainBytes, w3eFromText } from "../../lib/terrain/w3etext";
 import { sameIcons, type MinimapIcon } from "../../lib/terrain/minimapicons";
 import { buildMinimap, buildMinimapIcons, graphicsMode, minimapSettings } from "./minimapgen";
-import { buildPathingMap, readMapJson, specialsOf, type SpecialDoodad } from "./pathmap";
+import { buildPathingMap, specialsOf, storedMapJson, type SpecialDoodad } from "./pathmap";
 import { doodadTypes, predictShadows, readSpecialShadows, shadowVerdict, type ShadowStats } from "./shadowmap";
 import { updateShadows } from "./shadows";
 import { loadPlacedFile } from "./placement";
@@ -70,6 +70,15 @@ export async function terrainInfoLock(w3: W3Api, path: string, own: string | nul
   return problem ? infoLockText(problem) : null;
 }
 
+/** Throws when the doodads' or destructables' object data is there but can't be read: the shadows would be made from the
+ *  wrong models (a custom type's none at all), and written over good ones. */
+async function requireShadowTypes(w3: W3Api): Promise<void> {
+  for (const name of ["war3map.w3d", "war3map.w3b", "war3mapSkin.w3d", "war3mapSkin.w3b"]) {
+    const problem = await mapDocProblem(w3, name);
+    if (problem) throw new Error(problem);
+  }
+}
+
 /** Why the shadow map (war3map.shd) can't be read; null when it reads or is absent. */
 export async function shadowFileProblem(w3: W3Api): Promise<string | null> {
   return w3.workspace.readBytes("map/war3map.shd").then(() => null, (e) => (isNotFoundError(e) ? null : `war3map.shd can't be read (${errorText(e)})`));
@@ -84,7 +93,7 @@ export async function updateMinimapIcons(w3: W3Api, t: Terrain, units: Placed[],
     let stored: { icons?: MinimapIcon[] } | null = null;
     if (present) {
       try {
-        const raw = await readMapJson<unknown>(w3, "war3map.mmp");
+        const raw = await storedMapJson(w3, "war3map.mmp");
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not a minimap icon file");
         const doc = raw as { icons?: unknown };
         if (doc.icons !== undefined && !Array.isArray(doc.icons)) throw new Error("not a minimap icon file");
@@ -234,6 +243,7 @@ async function writeDerivedNow(w3: W3Api, s: DeriveSources) {
   }
   // Shadows: only cells whose prediction changed since the last save.
   if (cfg<boolean>("shadows.update")) try {
+    await requireShadowTypes(w3);
     const sun = { azimuth: cfg<number>("shadows.sunAzimuth"), elevation: cfg<number>("shadows.sunElevation") };
     // One set of failed models for both: a model read for one and not the other would wipe (or stamp) its shadow.
     const failedModels = new Set<string>();
@@ -307,6 +317,7 @@ export async function fullShadows(w3: W3Api, opts: {
 }): Promise<{ shd: Uint8Array; stored: Uint8Array | null; write: boolean; leftOut: number; problem?: string }> {
   const path = opts.terrainPath, facts = opts.facts;
   const now = parseW3e(await readTerrainBytes(path, { readText: () => w3.workspace.readText(path), readBytes: () => w3.workspace.readBytes(path) }));
+  await requireShadowTypes(w3);
   // A doodads file that's there but can't be read stops it: shadows without its trees would be written over good ones.
   const [dooFile, objects] = await Promise.all([loadPlacedFile(w3, "war3map.doo", "doodads"), facts ? factSkins(w3, facts, opts.objects) : opts.objects()]);
   noteSettings(w3, facts, "shadows");
@@ -344,6 +355,7 @@ export async function updatedShadows(w3: W3Api, base: { terrain: Terrain; doodad
 }): Promise<{ shd: Uint8Array; stored: Uint8Array | null; write: boolean; leftOut: number; problem?: string }> {
   const path = opts.terrainPath;
   const now = parseW3e(await readTerrainBytes(path, { readText: () => w3.workspace.readText(path), readBytes: () => w3.workspace.readBytes(path) }));
+  await requireShadowTypes(w3);
   const [dooFile, objects] = await Promise.all([loadPlacedFile(w3, "war3map.doo", "doodads"), opts.objects()]);
   const cfg = <T,>(key: string) => w3.settings.get<T>(`terrain.${key}`);
   const sun = { azimuth: cfg<number>("shadows.sunAzimuth"), elevation: cfg<number>("shadows.sunElevation") };

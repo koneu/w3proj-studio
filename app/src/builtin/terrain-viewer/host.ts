@@ -203,6 +203,12 @@ export function createTerrainHost(w3: W3Api, ctx: ExtensionContext): TerrainHost
         refuseLostView(projectTerrain(w3));
         if (editor.locked) throw new Error(editor.locked);
       }
+      // Where there is room isn't told, and nothing placed by it, while a file it depends on can't be read.
+      const { objects } = editor.handle;
+      const roomRead = async () => {
+        const problems = await editor.roomProblems();
+        if (problems.length) throw new Error(problems.join("; "));
+      };
       return {
         terrain: editor.handle.terrain,
         locked: editor.locked,
@@ -210,8 +216,13 @@ export function createTerrainHost(w3: W3Api, ctx: ExtensionContext): TerrainHost
         tilesets: () => editor.handle.tilesets(),
         gameCliffTypes: async () => editor.handle.gameCliffTypes(),
         derive: (before) => editor.derive(before),
-        pathing: () => editor.handle.pathing(),
-        objects: editor.handle.objects,
+        pathing: () => roomRead().then(() => editor.handle.pathing()),
+        objects: {
+          ...objects,
+          occupancy: () => roomRead().then(() => objects.occupancy()),
+          blockers: (objectsOnly) => roomRead().then(() => objects.blockers(objectsOnly)),
+          sendBackCrowded: (list, copies, file) => roomRead().then(() => objects.sendBackCrowded(list, copies, file)),
+        },
       };
     }
     if (use === "edit") refuseLostView(projectTerrain(w3));

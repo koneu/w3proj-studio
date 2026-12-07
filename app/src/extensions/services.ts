@@ -172,8 +172,8 @@ export interface TerrainToolGroupInstance {
   filterPathing?(cells: Uint8Array, width: number, height: number): void;
   /** filterPathing as it is now, unchanged by later edits: taken by a save right before it calls `save`, for the derived
    *  files it makes afterwards (which can wait behind a rebuild). Without it, the save's derived files use filterPathing
-   *  as it is when they're made. */
-  pathingFilterNow?(): (cells: Uint8Array, width: number, height: number) => void;
+   *  as it is when they're made. One that throws (the group's file can't be read) leaves the stored pathing map as it is. */
+  pathingFilterNow?(): (cells: Uint8Array, width: number, height: number) => void | Promise<void>;
   /** The group's unsaved content, for the terrain editor's snapshot (EditorInstance.backup); null when it has none.
    *  A group made with that content (TerrainEditorHandle.restored) starts from it, unsaved. */
   backup?(): string | null;

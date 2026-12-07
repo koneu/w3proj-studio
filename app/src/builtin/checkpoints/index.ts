@@ -5,6 +5,7 @@
 
 import type { ExtensionContext, ProjectInfo, W3Api } from "../../extensions/api";
 import { joinPath } from "../../lib/paths";
+import { errorText, orNullIfMissing } from "../../lib/oserror";
 import { checkpointErrorText } from "./errortext";
 import { formatBytes, h } from "../../workbench/dom";
 import { changesBetween, changeSummary, checkpointName, checkpointState, COMPLETE, EXTRA, extrasOf, fingerprint, inCheckpoint, isExtra, newestFirst, recoveredOf, toPrune, type Changes, type Manifest } from "./checkpoints";
@@ -38,7 +39,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** Set by "Don't show again this session" on the warning that automatic checkpoints fail. */
   let muted = false;
 
-  const list = async (root: string) => w3.workspace.listFolder(inFolder(root)).catch(() => [] as string[]);
+  /** What is in the checkpoint folder; none when there is no folder yet. One that can't be read throws: taken for empty, a
+   *  restore said the checkpoint kept no .w3proj/, and an automatic checkpoint was due at every look. */
+  const list = async (root: string): Promise<string[]> => {
+    try {
+      return (await orNullIfMissing(w3.workspace.listFolder(inFolder(root)))) ?? [];
+    } catch (e) {
+      throw new Error(`the checkpoints in ${FOLDER} can't be listed (${errorText(e)})`);
+    }
+  };
 
   /** The files of the project that a checkpoint keeps beside its pack (isExtra), as paths of the project. A folder that is
    *  absent has none; one that can't be read is an error, never "none": a checkpoint that took it for empty would
@@ -88,7 +97,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const keep = w3.settings.get<number>("checkpoints.keep") ?? 10;
     // A checkpoint being restored stays, however old: it's read after this one is made.
     // Recovered ones count like the others (oldest first, by their name's time or their file's last write).
-    const names = await list(project.root);
+    // The new one is made: a folder that can't be listed only leaves the old ones.
+    const names = await list(project.root).catch((e) => { out.append(`no old checkpoint was removed: ${errorText(e)}`); return [] as string[]; });
     const strays = new Map((await recoveredList(project.root, names)).map((c) => [c.name, c.known ? c.time : null] as const));
     const old = toPrune(names, keep, (n) => strays.get(n) ?? null).filter((f) => !restoring.has(`${project.root}|${f}`));
     let removed = 0;
@@ -123,6 +133,14 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }
   };
 
+  /** An automatic checkpoint that wasn't made is said every time, until the user says it's enough for this session. */
+  const automaticFailed = (e: unknown) => {
+    out.append(errorText(e));
+    if (muted) return;
+    void w3.window.showWarning(`Automatic checkpoint failed: ${errorText(e)}`, "Don't show again this session")
+      .then((c) => { if (c) muted = true; }, () => {});
+  };
+
   const tick = async () => {
     // Captured once: everything below is about this project, also if another one is opened meanwhile.
     const project = w3.workspace.project();
@@ -130,24 +148,23 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (!project || isFilesProject(project) || running || w3.settings.get<boolean>("checkpoints.enabled") === false) return;
     const minutes = w3.settings.get<number>("checkpoints.intervalMinutes") ?? 5;
     const megabytes = w3.settings.get<number>("checkpoints.maxMegabytes") ?? 500;
-    const newest = newestFirst(await list(project.root))[0]?.time ?? null;
+    let names: string[] = [], unlisted: unknown = null;
+    try { names = await list(project.root); } catch (e) { unlisted = e; }
+    const newest = newestFirst(names)[0]?.time ?? null;
     // files() is the open project's: if that's another one now, this look is void. A checkpoint asked
     // for meanwhile is as good as this one.
     if (w3.workspace.project()?.root !== project.root || running) return;
+    // When the last one was made can't be told: one at every look would fill the disk, as none is pruned either.
+    if (unlisted !== null) { automaticFailed(unlisted); return; }
     if (checkpointState(w3.workspace.files(), newest, Date.now(), minutes * 60_000, megabytes * 1024 * 1024) !== "due") return;
-    await create(project, false).catch((e) => {
-      out.append(e instanceof Error ? e.message : String(e));
-      // Every time it fails, until the user says it's enough for this session.
-      if (muted) return;
-      void w3.window.showWarning(`Automatic checkpoint failed: ${e instanceof Error ? e.message : String(e)}`, "Don't show again this session")
-        .then((c) => { if (c) muted = true; }, () => {});
-    });
+    await create(project, false).catch(automaticFailed);
   };
 
   /** Puts `.w3proj/` and `unnamed/` back as the checkpoint kept them: what the project has now and the checkpoint doesn't
-   *  is removed, the rest overwritten. Null when done, else a note (an older checkpoint kept none: they stay as they are). */
-  const restoreExtras = async (root: string, name: string): Promise<string | null> => {
-    const kept = extrasOf(await list(root), name);
+   *  is removed, the rest overwritten. `names`: the checkpoint folder's. Null when done, else a note (an older checkpoint
+   *  kept none: they stay as they are). */
+  const restoreExtras = async (root: string, name: string, names: string[]): Promise<string | null> => {
+    const kept = extrasOf(names, name);
     if (!kept.complete) return ".w3proj/ and unnamed/ were left as they are: this checkpoint was made before checkpoints kept them.";
     const now = await projectExtras(root);
     for (const f of now.filter((x) => !kept.files.includes(x))) await w3.backend.invoke("fs_delete", { root, path: joinPath(root, f) });
@@ -169,12 +186,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       // Settled by the caller, before the editors closed: settling now would open the terrain editor again.
       await create(project, false);
       still();
-      if (!(await list(project.root)).includes(name)) throw new Error(`Not restored: the checkpoint ${name} is gone.`);
+      // What the checkpoint kept is read here, before the map's files are replaced (it isn't pruned meanwhile).
+      const names = await list(project.root).catch((e) => { throw new Error(`Not restored: ${errorText(e)}. Nothing was replaced.`); });
+      still();
+      if (!names.includes(name)) throw new Error(`Not restored: the checkpoint ${name} is gone.`);
       // Asked already ("its files are replaced"), and what goes is in the checkpoint just made.
       await w3.commands.execute("w3.project.syncFromMap", inFolder(project.root, name), { replace: true })
         .catch((e) => { throw new Error(checkpointErrorText(e, name).replace("Checkpoint failed:", "Not restored:")); });
       still();
-      return await restoreExtras(project.root, name).catch((e) => {
+      return await restoreExtras(project.root, name, names).catch((e) => {
         throw new Error(`The map is restored, but .w3proj/ and unnamed/ could not be: ${e instanceof Error ? e.message : String(e)}. The checkpoint made just before holds what was there.`);
       });
     } finally {

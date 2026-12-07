@@ -170,14 +170,34 @@ export class EditLog {
     this.bound?.written.push(path);
   }
 
-  private async refuseUnsaved() {
+  private async refuseUnsaved(not: "Not changed" | "Not undone") {
     // Opened or closed categories alone are saved, not refused.
     if (this.io.unsaved().length) await this.io.saveViewOnly?.();
+    this.refuseUnsavedNow(not);
+  }
+
+  private refuseUnsavedNow(not: "Not changed" | "Not undone") {
     const open = this.io.unsaved();
     if (!open.length) return;
     // The app's own commands (Adjust Map String IDs, …) come here too: a person reads the first, an AI client the second.
-    const what = `Not changed: ${open.join(", ")} ${open.length === 1 ? "has" : "have"} unsaved changes in the editor.`;
+    const what = `${not}: ${open.join(", ")} ${open.length === 1 ? "has" : "have"} unsaved changes in the editor.`;
     throw new AiWordedError(`${what} Save or discard them first, then try again.`, `${what} Ask the user to save or discard them first.`);
+  }
+
+  /** Right before the writes: what was checked when the turn began may have changed while the change was worked out, the
+   *  map script settled or the checkpoint was made. Refuses when the user has unsaved changes now, when a file isn't as
+   *  `files` says it was read (`text`; they saved it meanwhile, and the write would take that back), or when the files
+   *  are being rewritten. Nothing is awaited after the last look. */
+  private async refuseChangedSince(not: "Not changed" | "Not undone", files: { path: string; text: string | null }[]) {
+    // Another project's unsaved editors aren't this edit's: the switch is what is said.
+    this.stillOpen();
+    await this.refuseUnsaved(not);
+    for (const f of files) {
+      if ((await this.read(f.path)) !== f.text) throw new Error(`${not}: ${f.path} was changed by something else while this was being worked out. Try again.`);
+    }
+    this.stillOpen();
+    this.refuseUnsavedNow(not);
+    this.refuseBusy(not);
   }
 
   /** Refuses while the map's files are being rewritten by something else (EditIO.busy): nothing written. */
@@ -250,13 +270,19 @@ export class EditLog {
     const at = startedIn === undefined ? this.openingNow() : this.io.opening ? startedIn : undefined;
     return this.inProject(at, `Not changed ("${title}")`, async () => {
       this.refuseBusy("Not changed");
-      await this.refuseUnsaved();
+      await this.refuseUnsaved("Not changed");
       // Unsaved editors of another project opened meanwhile aren't this edit's.
       this.stillOpen();
-      const wanted = (await change((path) => this.read(loggedPath(path)))).map((f) => ({ path: loggedPath(f.path), text: f.text }));
+      /** The files as the change read them first: its new texts are made from these. */
+      const seen = new Map<string, string | null>();
+      const wanted = (await change(async (path) => {
+        const p = loggedPath(path), text = await this.read(p);
+        if (!seen.has(p)) seen.set(p, text);
+        return text;
+      })).map((f) => ({ path: loggedPath(f.path), text: f.text }));
       const files: EditRecord["files"] = [];
       for (const f of wanted) {
-        const before = await this.read(f.path);
+        const before = seen.has(f.path) ? seen.get(f.path)! : await this.read(f.path);
         if (before !== f.text) files.push({ path: f.path, before, after: f.text });
       }
       if (!files.length) return null;
@@ -271,8 +297,8 @@ export class EditLog {
         await this.io.checkpoint().catch((e) => this.io.log(`no checkpoint before the first AI edit: ${String(e)}`));
         this.checkpointed = true;
       }
-      // A resize may have started while the change was worked out (it was read from the old files).
-      this.refuseBusy("Not changed");
+      // The user may have typed or saved meanwhile, or a resize started (the change was read from the old files).
+      await this.refuseChangedSince("Not changed", files.map((f) => ({ path: f.path, text: f.before })));
       const done: EditRecord["files"] = [];
       try {
         for (const f of files) { done.push(f); await this.write(f.path, f.after); }
@@ -329,7 +355,7 @@ export class EditLog {
       const last = this.records.at(-1);
       if (!last || (only !== undefined && last.id !== only)) return null;
       this.refuseBusy("Not undone");
-      await this.refuseUnsaved();
+      await this.refuseUnsaved("Not undone");
       // Undoing closes a group: edits after this one wouldn't belong to anything.
       this.group = null;
       for (const f of last.files) {
@@ -344,7 +370,7 @@ export class EditLog {
         this.io.log(`${d.path} changed after "${last.title}", so undo doesn't put it back; it follows the restored files instead.`);
         return false;
       });
-      this.refuseBusy("Not undone");
+      await this.refuseChangedSince("Not undone", last.files.map((f) => ({ path: f.path, text: f.after })));
       await this.restore(last.files);
       this.records.pop();
       const shown = this.past.find((p) => p.id === last.id);

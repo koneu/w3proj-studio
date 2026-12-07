@@ -38,9 +38,12 @@ const stamp = (e: Entry) => ({ size: size(e), modified: e.modified });
 const under = (root: string, path: string) => path === root || path.startsWith(`${root}/`);
 const norm = (p: string) => p.split("\\").join("/");
 
+/** A missing file or folder as the Rust side says it: the app tells "not there" by the number (lib/oserror.ts). */
+const missing = (path: string, what: "file" | "folder" = "file") => `${path}: no such ${what} (os error 2)`;
+
 function listTree(path: string): string[] {
   const base = norm(path).replace(/\/+$/, "");
-  if (!folders.has(base) && base !== ROOT) throw `${path}: no such folder`;
+  if (!folders.has(base) && base !== ROOT) throw missing(path, "folder");
   return [...files.keys()].filter((f) => f.startsWith(`${base}/`)).map((f) => f.slice(base.length + 1)).sort();
 }
 
@@ -91,8 +94,8 @@ const handlers: Record<string, Handler> = {
   fs_stat: ({ path }) => { const e = files.get(norm(path)); return e ? stamp(e) : null; },
   fs_stat_hashed: ({ path }) => { const e = files.get(norm(path)); return e ? { ...stamp(e), hash: `${e.text.length}:${e.text.slice(0, 16)}` } : null; },
   // Text as its bytes, as the app's backend sends it (workbench/backend.ts `invoke` makes it a string).
-  fs_read_text: ({ path }) => { const e = files.get(norm(path)); if (!e) throw `${path}: no such file`; return enc.encode(e.text).buffer; },
-  fs_read_bytes: ({ path }) => { const e = files.get(norm(path)); if (!e) throw `${path}: no such file`; return enc.encode(e.text).buffer; },
+  fs_read_text: ({ path }) => { const e = files.get(norm(path)); if (!e) throw missing(path); return enc.encode(e.text).buffer; },
+  fs_read_bytes: ({ path }) => { const e = files.get(norm(path)); if (!e) throw missing(path); return enc.encode(e.text).buffer; },
   fs_write_text: ({ path, text }) => { put(norm(path), String(text)); return stamp(files.get(norm(path))!); },
   settings_write: ({ text }) => { put(norm(SETTINGS), String(text)); return stamp(files.get(norm(SETTINGS))!); },
   // A binary write (the body is the raw bytes, the path a header): the demo keeps text only.
@@ -106,15 +109,15 @@ const handlers: Record<string, Handler> = {
   fs_rmdir: ({ path }) => { folders.delete(norm(path)); },
   fs_remove_held: ({ path }) => { const p = norm(path) + "/"; for (const k of [...files.keys()]) if (k.startsWith(p)) files.delete(k); },
   fs_list_held: () => [],
-  fs_delete: ({ path }) => { if (!files.delete(norm(path))) throw `${path}: no such file`; },
+  fs_delete: ({ path }) => { if (!files.delete(norm(path))) throw missing(path); },
   fs_rename: ({ from, to }) => {
     const a = norm(from), b = norm(to), e = files.get(a);
-    if (!e) throw `${from}: no such file`;
+    if (!e) throw missing(from);
     if (files.has(b)) throw `${to} already exists`;
     files.delete(a);
     put(b, e.text);
   },
-  fs_copy: ({ from, to }) => { const e = files.get(norm(from)); if (!e) throw `${from}: no such file`; put(norm(to), e.text); },
+  fs_copy: ({ from, to }) => { const e = files.get(norm(from)); if (!e) throw missing(from); put(norm(to), e.text); },
   // The trigger folders (map/triggers/): the demo keeps the tree as the app holds it, in one made-up file
   // (map/triggers/triggers.json: the TriggerFile with its texts in `custom`), not in the folders' own format, which the
   // Rust backend reads and writes (crates/backend/src/triggers.rs). The demo never packs.

@@ -261,8 +261,20 @@ function pathingGroup(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
       if (width === W && height === H) apply(cells);
     },
     pathingFilterNow() {
+      // A file that is there but can't be read: no pathing map is written without its overrides (one being replaced is
+      // written by the save that takes this).
+      const refuseUnread = () => {
+        if (found?.state === "unreadable" && !replacing) throw new Error(`${FILE} is there, but ${found.why}. Fix it and open the map again, or paint in the Pathing tab to start a new one`);
+      };
       // Not read yet: what the file holds once it is (painting waits for it too).
-      if (!found) return (cells, width, height) => { if (width === W && height === H) apply(cells); };
+      if (!found) {
+        return async (cells, width, height) => {
+          await load;
+          refuseUnread();
+          if (width === W && height === H) apply(cells);
+        };
+      }
+      if (found.state === "unreadable" && !replacing) return refuseUnread;
       const taken = [...overrides].map(([i, o]) => [i, o.set, o.clear] as const);
       return (cells, width, height) => {
         if (width !== W || height !== H) return;

@@ -4,6 +4,7 @@ import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/servic
 import type { McpToolHandler, W3Api } from "../../extensions/api";
 import { writeW3e } from "../../lib/terrain/w3e";
 import { w3eToText } from "../../lib/terrain/w3etext";
+import { projectOpening } from "../../lib/formats/mapdoc";
 import { openHeadlessTerrainDoc } from "./headlessdoc";
 import { registerMcpTools } from "./mcptools";
 import { newTerrain, type NewMapOptions } from "./newmap";
@@ -16,8 +17,17 @@ function slk(rows: string[][]) {
   return [...out, "E"].join("\r\n");
 }
 
-/** `confirm`: the user's answer to an AI tool's question; `unsaved`: the files with unsaved changes. */
-function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPaths?: () => string[]; confirm?: () => Promise<boolean>; unsaved?: () => string[] } = {}) {
+/** An opaque magenta picture of 4 x 4 cells: what a tree blocks. */
+function treeTga(): Uint8Array {
+  const head = new Uint8Array(18);
+  head[2] = 2; head[12] = 4; head[14] = 4; head[16] = 24;
+  return new Uint8Array([...head, ...Array.from({ length: 16 }, () => [255, 0, 255]).flat()]);
+}
+
+/** `confirm`: the user's answer to an AI tool's question; `unsaved`: the files with unsaved changes; `queued`: edits go
+ *  one after the other, bound to their project, as through the real edit list; `project`: the project open now; `liveEditor`: the terrain editor. */
+function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPaths?: () => string[]; confirm?: () => Promise<boolean>; unsaved?: () => string[];
+  queued?: boolean; project?: () => { root: string; open: number }; liveEditor?: () => Promise<unknown>; checkpoint?: () => void; create?: () => void; beforeWrite?: () => Promise<void> } = {}) {
   /** What New Map did: the project made, the tabs closed, the project opened. */
   const switched: string[] = [];
   const terrain = newTerrain({
@@ -62,8 +72,8 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
     "TerrainArt\\Water.slk": slk([["waterID", "height"], ["LSha", "-0.7"]]),
     "Doodads\\Doodads.slk": slk([["doodID", "pathTex"], ["LD00", "_"]]),
     "Doodads\\DoodadSkins.txt": "[LD00]\r\nfile=Doodads\\Test\r\nminScale=0.8\r\nmaxScale=1.2\r\ncanPlaceRandScale=1\r\nnumVar=1\r\n",
-    "Units\\DestructableData.slk": slk([["DestructableID", "pathTex", "walkable"]]),
-    "Units\\DestructableSkin.txt": "",
+    "Units\\DestructableData.slk": slk([["DestructableID", "pathTex", "walkable"], ["LTlt", "PathTextures\\4x4Default.tga", "0"]]),
+    "Units\\DestructableSkin.txt": "[LTlt]\r\nfile=Doodads\\Tree\r\nminScale=0.8\r\nmaxScale=1.2\r\nnumVar=1\r\n",
     "Units\\UnitData.slk": "ID;P\nE",
     "Units\\UnitBalance.slk": "ID;P\nE",
     "Units\\UnitSkin.txt": "",
@@ -74,10 +84,26 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
   };
 
   const settings = new Map<string, unknown>([["game.graphicsMode", "sd"]]);
+  const project = opts.project ?? (() => ({ root: "/proj", open: 1 }));
+  // The edit list as mcp-server/edits.ts keeps it (edits.test.ts): one edit at a time, bound to the project opening given.
+  let turn: Promise<unknown> = Promise.resolve();
   const edits: McpEditsService = {
-    async edit(_title, change, follow) {
-      const updates = await change(async (p) => projectFiles.get(p) ?? null);
+    edit(title, change, follow, startedIn) {
+      if (!opts.queued) return direct.edit(title, change, follow);
+      const at = startedIn === undefined ? projectOpening(project()) : startedIn;
+      const bound = () => { if (projectOpening(project()) !== at) throw new Error(`Not changed ("${title}"): another project was opened while it was under way.`); };
+      const run = async () => { bound(); return direct.edit(title, change, follow, bound); };
+      const mine = turn.then(run, run);
+      turn = mine.catch(() => {});
+      return mine;
+    },
+  };
+  const direct = {
+    async edit(_title: string, change: Parameters<McpEditsService["edit"]>[1], follow?: Parameters<McpEditsService["edit"]>[2], bound?: () => void) {
+      const updates = await change(async (p) => { bound?.(); return projectFiles.get(p) ?? null; });
       if (!updates.length) return false;
+      await opts.beforeWrite?.();
+      bound?.();
       for (const u of updates) {
         if (u.text === null) projectFiles.delete(u.path);
         else projectFiles.set(u.path, u.text);
@@ -101,13 +127,23 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
       readBytes: async (p: string) => {
         throw new Error(`not found: ${p}`);
       },
+      read: async (p: string) => {
+        if (p === "PathTextures\\4x4Default.tga") return treeTga();
+        throw new Error(`not found: ${p}`);
+      },
+    },
+    commands: {
+      execute: async (id: string) => {
+        if (id !== "w3.checkpoints.create") throw new Error(`unexpected command: ${id}`);
+        opts.checkpoint?.();
+      },
     },
     workspace: {
-      project: () => ({ root: "/proj", opening: "open-1" }),
+      project,
       files: () => [...projectFiles.keys()].map((path) => ({ path })),
       readText: async (p: string) => {
         const text = projectFiles.get(p);
-        if (text === undefined) throw new Error(`missing: ${p}`);
+        if (text === undefined) throw new Error(`/proj/${p}: No such file or directory (os error 2)`);
         return text;
       },
       writeText: async (p: string, text: string) => { projectFiles.set(p, text); },
@@ -138,7 +174,7 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
       invoke: async (cmd: string, args: Record<string, unknown>) => {
         if (cmd === "codec_canonicalize") return String(args.text);
         if (cmd === "fs_exists") return false;
-        if (cmd === "project_create") { switched.push("create"); return null; }
+        if (cmd === "project_create") { switched.push("create"); opts.create?.(); return null; }
         throw new Error(`unexpected backend invoke: ${cmd}`);
       },
     },
@@ -158,6 +194,7 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
   registerMcpTools(w3, {
     liveEditor: async () => {
       liveEditorCalls++;
+      if (opts.liveEditor) return await opts.liveEditor() as Awaited<ReturnType<Parameters<typeof registerMcpTools>[1]["liveEditor"]>>;
       throw new Error("liveEditor should not be called");
     },
     terrainDoc: async (use = "edit") => {
@@ -183,7 +220,7 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
     return fn(args, { progress: () => {} });
   };
 
-  return { call, projectFiles, switched, get liveEditorCalls() { return liveEditorCalls; }, get derivedCalls() { return derivedCalls; }, get rebuildSoonCalls() { return rebuildSoonCalls; } };
+  return { call, projectFiles, switched, settings, terrain, get liveEditorCalls() { return liveEditorCalls; }, get derivedCalls() { return derivedCalls; }, get rebuildSoonCalls() { return rebuildSoonCalls; } };
 }
 
 test("headless terrain document powers non-WebGL MCP tools without calling liveEditor", async () => {
@@ -249,6 +286,191 @@ test("new_map: an edit made while its question waits stops it, before a project 
   const quiet = makeFixture(undefined, { confirm: async () => true });
   await assert.rejects(quiet.call("new_map", { name: "Next", folder: "/maps" }), /far enough/);
   assert.deepEqual(quiet.switched, ["create", "closeAll", "open"]);
+});
+
+test("new_map: an edit or another project while the game's files are read or the project is made stops it", async () => {
+  let unsaved: string[] = [];
+  const typing = makeFixture(undefined, { unsaved: () => unsaved, confirm: async () => true, create: () => { unsaved = ["map/war3map.w3i.json"]; } });
+  await assert.rejects(typing.call("new_map", { name: "Next", folder: "/maps" }), /unsaved changes.*Next.* was made already/);
+  assert.deepEqual(typing.switched, ["create"], "no tab closed");
+  let open = 1;
+  const switching = makeFixture(undefined, { project: () => ({ root: "/proj", open }), confirm: async () => { open = 2; return true; } });
+  await assert.rejects(switching.call("new_map", { name: "Next", folder: "/maps" }), /another project was opened/);
+  assert.deepEqual(switching.switched, []);
+});
+
+type PlacedRow = { id: string; position: number[] };
+const doodadsOf = (f: { projectFiles: Map<string, string> }) => (JSON.parse(f.projectFiles.get("map/war3map.doo.json")!) as { doodads: PlacedRow[] }).doodads;
+/** How many pairs of 4 x 4 trees cover the same ground. */
+const overlaps = (list: PlacedRow[]) => list.reduce((n, a, i) => n + list.slice(i + 1).filter((b) => Math.abs(a.position[0] - b.position[0]) < 128 && Math.abs(a.position[1] - b.position[1]) < 128).length, 0);
+
+test("object tools started together don't place onto each other", async () => {
+  const at = { id: "LTlt", x: 512, y: 512 }, box = { left: -512, bottom: -512, right: 512, top: 512 };
+  const calls: [string, Record<string, unknown>][] = [
+    ["place_objects", { objects: [at] }],
+    ["scatter_objects", { ids: ["LTlt"], ...box, shape: "box", density: 1 }],
+    ["fill_rows", { id: "LTlt", ...box, spacingX: 128, spacingY: 128 }],
+    ["fill_forest", { ids: ["LTlt"], avoid: [{ left: 1200, bottom: 1200, right: 1500, top: 1500 }], ways: 0 }],
+  ];
+  for (const [name, args] of calls) {
+    const f = makeFixture(undefined, { queued: true });
+    const both = await Promise.allSettled([f.call(name, { ...args, seed: 1 }), f.call(name, { ...args, seed: 2 })]);
+    assert.equal(both[0].status, "fulfilled", `${name}: ${String((both[0] as PromiseRejectedResult).reason)}`);
+    const list = doodadsOf(f);
+    assert.ok(list.length > 0, name);
+    assert.equal(overlaps(list), 0, `${name}: of ${list.length}`);
+  }
+  // Control: the count sees two trees on one spot.
+  const f = makeFixture(undefined, { queued: true });
+  await Promise.all([1, 2].map(() => f.call("place_objects", { objects: [at], ignoreRoom: true })));
+  assert.equal(overlaps(doodadsOf(f)), 1);
+});
+
+test("an object moved while the ground under its new place is raised stands on the new ground", async () => {
+  let writing: (() => void) | null = null, hold: Promise<void> | null = null;
+  const f = makeFixture(undefined, { queued: true, beforeWrite: async () => { writing?.(); await hold; } });
+  await f.call("place_objects", { objects: [{ id: "LD00", x: -1024, y: -1024 }] });
+  const before = doodadsOf(f)[0].position[2];
+  // The move starts while the raised ground is about to be written, and gets as far as it can before it is.
+  let release = () => {};
+  hold = new Promise((r) => { release = r; });
+  const started = new Promise<void>((r) => { writing = r; });
+  const raising = f.call("sculpt_terrain", { mode: "raise", amount: 64, left: -256, bottom: -256, right: 256, top: 256, shape: "box" });
+  await started;
+  const moving = f.call("move_object", { kind: "doodads", index: 0, id: "LD00", x: 0, y: 0 });
+  await new Promise((r) => setTimeout(r, 50));
+  release();
+  await Promise.all([raising, moving]);
+  const [moved] = doodadsOf(f);
+  assert.deepEqual(moved.position.slice(0, 2), [0, 0]);
+  assert.ok(moved.position[2] > before + 32, `z ${moved.position[2]}, was ${before}`);
+});
+
+test("a tool whose project is switched while it reads writes nothing into the one open now", async () => {
+  let open = 1;
+  const f = makeFixture(undefined, { queued: true, project: () => ({ root: "/proj", open }) });
+  const was = new Map(f.projectFiles);
+  const calls: [string, Record<string, unknown>][] = [
+    ["place_objects", { objects: [{ id: "LTlt", x: 512, y: 512 }] }],
+    ["scatter_objects", { ids: ["LTlt"], left: -512, bottom: -512, right: 512, top: 512 }],
+    ["paint_terrain", { tile: "Lgrs", left: -256, bottom: -256, right: 256, top: 256, edge: 0 }],
+    ["reserve_area", { name: "base", left: 0, bottom: 0, right: 512, top: 512, mirror: true }],
+  ];
+  for (const [name, args] of calls) {
+    const running = f.call(name, args);
+    open++;
+    await assert.rejects(running, /another project was opened/, name);
+    assert.deepEqual(f.projectFiles, was, name);
+  }
+  // Control: without a switch each is written.
+  for (const [name, args] of calls) await f.call(name, args);
+  assert.notDeepEqual(f.projectFiles, was);
+});
+
+test("a file that says where there is room, there but unreadable, stops the placing tools before anything is written", async () => {
+  const tree = { objects: [{ id: "LTlt", x: 512, y: 512 }] };
+  const calls: [string, Record<string, unknown>][] = [
+    ["place_objects", tree],
+    ["scatter_objects", { ids: ["LTlt"], left: -512, bottom: -512, right: 512, top: 512 }],
+    ["fill_forest", { ids: ["LTlt"], avoid: [{ left: 1200, bottom: 1200, right: 1500, top: 1500 }], ways: 0 }],
+    ["check_path", { from: [0, 0], to: [256, 256] }],
+  ];
+  for (const name of ["war3map.doo", "war3mapUnits.doo", "war3map.w3d", "war3map.w3b", "war3map.w3u"]) {
+    for (const [tool, args] of calls) {
+      const f = makeFixture();
+      f.projectFiles.set(`map/${name}.json`, "{ half");
+      const was = new Map(f.projectFiles);
+      await assert.rejects(f.call(tool, args), new RegExp(`${name.replace(".", "\\.")} can't be read`), `${tool}, ${name}`);
+      assert.deepEqual(f.projectFiles, was, `${tool}, ${name}`);
+    }
+  }
+  // A map without these files has nothing there: the tools work (the doodads' own file is what they write).
+  for (const [tool, args] of calls) {
+    const f = makeFixture();
+    f.projectFiles.delete("map/war3mapUnits.doo.json");
+    await f.call(tool, args);
+  }
+  // A ground tool needs no unit data.
+  const ground = makeFixture();
+  ground.projectFiles.set("map/war3map.w3u.json", "{ half");
+  await ground.call("paint_terrain", { tile: "Lgrs", left: -256, bottom: -256, right: 256, top: 256, edge: 0 });
+});
+
+test("reserved areas that can't be read aren't none: nothing is placed, reserved or released, and the file stays", async () => {
+  const RESERVED = ".w3proj/reserved-areas.json", area = { left: 256, bottom: 256, right: 768, top: 768 };
+  const calls: [string, Record<string, unknown>][] = [
+    ["list_reserved_areas", {}],
+    ["reserve_area", { name: "new", ...area }],
+    ["release_area", { name: "base" }],
+    ["place_objects", { objects: [{ id: "LTlt", x: 512, y: 512 }] }],
+    ["scatter_objects", { ids: ["LTlt"], ...area }],
+    ["fill_rows", { id: "LTlt", ...area, spacingX: 128, spacingY: 128 }],
+  ];
+  for (const text of ["[{ half", "{}", "[{\"name\":\"base\"}]", "[null]"]) {
+    for (const [tool, args] of calls) {
+      const f = makeFixture();
+      f.projectFiles.set(RESERVED, text);
+      const was = new Map(f.projectFiles);
+      await assert.rejects(f.call(tool, args), /reserved-areas\.json can't be read/, `${tool}, ${text}`);
+      assert.deepEqual(f.projectFiles, was);
+    }
+  }
+  // Control: no file is none reserved, and what is reserved is read back.
+  const f = makeFixture();
+  assert.deepEqual(await f.call("list_reserved_areas"), []);
+  await f.call("reserve_area", { name: "base", ...area });
+  await f.call("reserve_area", { name: "road", points: [[0, 0], [512, 0]], width: 256 });
+  assert.deepEqual((await f.call("list_reserved_areas") as { name: string }[]).map((r) => r.name), ["base", "road"]);
+  await assert.rejects(f.call("place_objects", { objects: [{ id: "LTlt", x: 512, y: 512 }] }), /reserved area/);
+});
+
+/** A terrain editor for set_tileset and resize_map that keeps what they asked of it. */
+function fakeEditor(f: () => ReturnType<typeof makeFixture>) {
+  const done: string[] = [];
+  let removals = 0;
+  const handle = {
+    get terrain() { return f().terrain; },
+    setTileset: () => { done.push("setTileset"); },
+    replaceGroundTiles: () => { done.push("tiles"); },
+    setMapTileset: async () => { done.push("mapTileset"); },
+    resizeRemovals: async () => removals,
+    resizeMap: async () => { done.push("resize"); return { removed: removals }; },
+  };
+  return { done, set removals(n: number) { removals = n; }, editor: { handle, locked: null } };
+}
+
+test("set_tileset and resize_map look again after the question and the checkpoint", async () => {
+  const run = async (tool: string, args: Record<string, unknown>, during: (s: { type(): void; switchProject(): void; editTerrain(): void; more(): void }) => void) => {
+    let unsaved: string[] = [], open = 1;
+    const e = fakeEditor(() => f);
+    const f: ReturnType<typeof makeFixture> = makeFixture(undefined, {
+      unsaved: () => unsaved, project: () => ({ root: "/proj", open }), liveEditor: async () => e.editor, confirm: async () => true,
+      checkpoint: () => during({
+        type: () => { unsaved = ["map/war3map.w3i.json"]; }, switchProject: () => { open = 2; }, more: () => { e.removals = 3; },
+        editTerrain: () => { f.terrain.groundTiles.reverse(); f.terrain.offsetX -= 128; },
+      }),
+    });
+    const error = await f.call(tool, args).then(() => null, (x: Error) => x.message);
+    return { error, done: e.done };
+  };
+  for (const [tool, args, made] of [["set_tileset", { tileset: "L" }, ["setTileset", "tiles", "mapTileset"]], ["resize_map", { right: 32 }, ["resize"]]] as const) {
+    const typed = await run(tool, args, (s) => s.type());
+    assert.match(typed.error ?? "", /unsaved changes/, tool);
+    assert.deepEqual(typed.done, [], tool);
+    const switched = await run(tool, args, (s) => s.switchProject());
+    assert.match(switched.error ?? "", /another project was opened/, tool);
+    assert.deepEqual(switched.done, [], tool);
+    const edited = await run(tool, args, (s) => s.editTerrain());
+    assert.match(edited.error ?? "", /changed meanwhile/, tool);
+    assert.deepEqual(edited.done, [], tool);
+    // Control: nothing happened meanwhile.
+    const quiet = await run(tool, args, () => {});
+    assert.equal(quiet.error, null, tool);
+    assert.deepEqual(quiet.done, made, tool);
+  }
+  const more = await run("resize_map", { right: 32 }, (s) => s.more());
+  assert.match(more.error ?? "", /changed meanwhile/, "more objects would go than were asked about");
+  assert.deepEqual(more.done, []);
 });
 
 // app-smoke mcpReplaceSnap (CI, 2026-12-06): the terrain editor opened again (an outside change reported late) while an

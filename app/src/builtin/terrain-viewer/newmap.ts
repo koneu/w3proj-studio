@@ -455,15 +455,18 @@ export function mapScript(o: NewMapOptions, t: Terrain, lights: { terrain: strin
   ].join("\r\n");
 }
 
-/** Writes the project for `o` and opens it in the terrain editor. */
-export async function createMap(w3: W3Api, o: NewMapOptions): Promise<void> {
+/** Writes the project for `o` and opens it in the terrain editor. `before`: called right before the project's folder is made
+ *  and right before the other project's tabs are closed (without asking); a throw stops there. */
+export async function createMap(w3: W3Api, o: NewMapOptions, before?: { create(): void; close(): void }): Promise<void> {
   const t = newTerrain(o);
   const data = parseIni(await w3.game.readText("UI\\WorldEditData.txt"));
   const light = (section: string, kind: string) => data.get(section)?.get(o.tileset.toLowerCase())
     ?? `Environment\\DNC\\DNCLordaeron\\DNCLordaeron${kind}\\DNCLordaeron${kind}.mdl`;
   const lights = { terrain: light("TerrainLights", "Terrain"), unit: light("UnitLights", "Unit") };
 
+  before?.create();
   await w3.backend.invoke("project_create", { dir: o.dir, name: o.name, flags: FLAGS, maxPlayers: 1, header: false });
+  before?.close();
   // Switching projects closes the other project's editors (as Open Project does).
   await w3.editors.closeAll();
   await w3.workspace.open(o.dir);

@@ -479,7 +479,10 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
     },
     pathing: async (opts) => {
       const doodads = sess.dooFile?.list ?? [];
-      const { wpm } = await buildPathingMap(w3, terrain, doodads, (p) => readFile(w3, doc, p), w3.settings.get<number>("terrain.pathing.deepWater"), specialsOf(sess.dooFile?.doc));
+      // For showing (View > Pathing, the Pathing tab): what can't be read is left out. Tools that go by it ask first
+      // (OpenedEditor.roomProblems); what is written is made by derive.ts and resizeflow.ts.
+      const { wpm } = await buildPathingMap(w3, terrain, doodads, (p) => readFile(w3, doc, p), w3.settings.get<number>("terrain.pathing.deepWater"), specialsOf(sess.dooFile?.doc),
+        undefined, ["war3map.w3i", "war3map.w3d", "war3map.w3b"]);
       if (opts?.filtered !== false) filterPathing(wpm);
       const v = new DataView(wpm.buffer, wpm.byteOffset);
       return { cells: wpm.slice(16), width: v.getUint32(8, true), height: v.getUint32(12, true) };

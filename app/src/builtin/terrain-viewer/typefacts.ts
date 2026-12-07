@@ -94,9 +94,11 @@ export interface HeroConstants { maxHeroLevel: number; levelSkip: number; hpPerS
 /** Reads what typeFacts needs from the game and the open project. Read anew after the map's object data or
  *  gameplay constants are saved (see the terrain viewer). */
 export async function loadFactsData(w3: W3Api): Promise<FactsData> {
+  // For showing: object data that can't be read leaves the types with the game's values.
+  const shownMods = (name: string) => objectMods(w3, name).catch((): Mods => new Map());
   const [units, abilities, destructables, unitMods, skinMods, abilityMods, destructableMods, unitFile, skinFile, abilityRows, gameMisc] = await Promise.all([
     loadKind(w3, "w3u"), loadKind(w3, "w3a"), loadKind(w3, "w3b"),
-    objectMods(w3, "war3map.w3u"), objectMods(w3, "war3mapSkin.w3u"), objectMods(w3, "war3map.w3a"), objectMods(w3, "war3map.w3b"),
+    shownMods("war3map.w3u"), shownMods("war3mapSkin.w3u"), shownMods("war3map.w3a"), shownMods("war3map.w3b"),
     readMapJson<ObjectFile>(w3, "war3map.w3u").catch(() => null), readMapJson<ObjectFile>(w3, "war3mapSkin.w3u").catch(() => null),
     w3.game.readText("Units\\AbilityData.slk").then(parseSlk).catch(() => []),
     w3.game.readText("Units\\MiscGame.txt").catch(() => ""),

@@ -121,7 +121,26 @@ export interface PlacedFile {
   skinIdsError?: string;
 }
 
+/** The placement files that are in the project while an open terrain editor holds none of them (`doo`, `units` null): they
+ *  couldn't be read when it opened. Its lists are empty then, which must not pass for a map without objects. */
+export function unreadPlaced(w3: W3Api, doo: PlacedFile | null, units: PlacedFile | null): string[] {
+  return ([[doo, "war3map.doo"], [units, "war3mapUnits.doo"]] as const).flatMap(([f, name]) => {
+    const lower = `map/${name}`.toLowerCase();
+    return !f && (findProjectPath(w3, lower) || findProjectPath(w3, `${lower}.json`)) ? [`${name} couldn't be read when the terrain editor opened`] : [];
+  });
+}
+
+/** A placement file; null when the project has none. One that is there but can't be read throws, naming it. */
 export async function loadPlacedFile(w3: W3Api, name: string, key: "doodads" | "units"): Promise<PlacedFile | null> {
+  try {
+    return await readPlacedFile(w3, name, key);
+  } catch (e) {
+    if (e instanceof ProjectSwitchedError || errorText(e).includes(name)) throw e;
+    throw new Error(`${name} can't be read (${errorText(e)})`);
+  }
+}
+
+async function readPlacedFile(w3: W3Api, name: string, key: "doodads" | "units"): Promise<PlacedFile | null> {
   const root = w3.workspace.project?.()?.root;
   const path = `map/${name}`;
   const jsonPath = findProjectPath(w3, `${path}.json`.toLowerCase());
@@ -135,6 +154,7 @@ export async function loadPlacedFile(w3: W3Api, name: string, key: "doodads" | "
   if (w3.workspace.project?.()?.root !== root) throw new ProjectSwitchedError("The project changed meanwhile; nothing was loaded.");
   const doc = JSON.parse(text) as Record<string, unknown>;
   const list = (doc[key] ?? []) as Placed[];
+  if (!Array.isArray(list)) throw new Error(`its ${key} aren't a list`);
   doc[key] = list;
   let skinIdsError: string | undefined;
   try {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { W3Api } from "../../extensions/api";
 import type { Corner, Terrain } from "../../lib/terrain/w3e";
-import { buildPathingMap, loadPathingData, specialsOf } from "./pathmap";
+import { buildPathingMap, loadPathingData, requireRead, ROOM_SOURCES, specialsOf } from "./pathmap";
 import type { Placed } from "./objects";
 
 function slk(rows: string[][]) {
@@ -87,6 +87,39 @@ test("with no texture of its type to fall back to, it doesn't block, and that is
   assert.deepEqual(flower.missing, [GONE]);
   assert.deepEqual(flower.fellBack, []);
   assert.deepEqual(flower.wpm, (await buildPathingMap(w3, t, [], read)).wpm);
+});
+
+test("a map file the pathing is made from that is there but can't be read stops it, naming the file; a missing one doesn't", async () => {
+  const { w3, read } = project();
+  const t = ground();
+  /** The project with `name` listed as well (or in place of its w3d), reading as `text` (null: the read fails). */
+  const withFile = (name: string, text: string | null) => ({
+    ...w3,
+    workspace: {
+      ...w3.workspace,
+      files: () => [{ path: `map/${name}.json` }],
+      readText: async (p: string) => { if (p === `map/${name}.json` && text !== null) return text; throw `${p}: Permission denied (os error 13)`; },
+    },
+  }) as unknown as W3Api;
+  for (const name of ["war3map.w3i", "war3map.w3d", "war3map.w3b"] as const) {
+    for (const text of [null, "{ half", "[]", "null"]) {
+      const bad = withFile(name, text);
+      await assert.rejects(buildPathingMap(bad, t, [], read), new RegExp(`^Error: ${name.replace(".", "\\.")} can't be read \\(`), `${name} ${text}`);
+      // For showing, the view goes on without it and knows so.
+      assert.deepEqual([...(await loadPathingData(bad, read)).unread.keys()], [name]);
+      await buildPathingMap(bad, t, [], read, undefined, [], undefined, [name]);
+    }
+    await buildPathingMap(withFile(name, "{}"), t, [], read);
+  }
+  // The units' data isn't in the pathing map; it says where there is room.
+  const units = withFile("war3map.w3u", "{ half");
+  await buildPathingMap(units, t, [], read);
+  const data = await loadPathingData(units, read);
+  assert.throws(() => requireRead(data, ROOM_SOURCES), /war3map\.w3u can't be read/);
+  // Control: no such files at all.
+  const none = { ...w3, workspace: { ...w3.workspace, files: () => [] } } as unknown as W3Api;
+  await buildPathingMap(none, t, [], read);
+  assert.equal((await loadPathingData(none, read)).unread.size, 0);
 });
 
 test("a special doodad's texture lies unturned with its bottom left on its tile", async () => {

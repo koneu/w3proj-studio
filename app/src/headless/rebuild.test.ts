@@ -101,6 +101,25 @@ test("shadows without the game's data keep the stored war3map.shd and say why; t
   assert.notDeepEqual([...readFileSync(join(project, "map", "war3map.shd"))], [...baked]);
 });
 
+test("shadows aren't rebuilt from object data that can't be read: the stored file stays and the part names it; without the file they are", async () => {
+  const project = join(work, "damaged");
+  cpSync(mini, project, { recursive: true });
+  const map = (name: string) => join(project, "map", name);
+  const doo = JSON.parse(readFileSync(map("war3map.doo.json"), "utf8")) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(doo)) if (Array.isArray(v)) doo[k] = [];
+  writeFileSync(map("war3map.doo.json"), JSON.stringify(doo));
+  const baked = new Uint8Array(4096).fill(7);
+  writeFileSync(map("war3map.shd"), baked);
+  writeFileSync(map("war3map.w3d.json"), "{ half");
+  const shd = async () => (await rebuild({ root: project, parts: ["shd"], settings: { "game.installDir": join(work, "no-game") } })).parts.find((p) => p.part === "shd");
+  const refused = await shd();
+  assert.equal(refused?.status, "failed", JSON.stringify(refused));
+  assert.match(refused?.note ?? "", /war3map\.w3d can't be read/);
+  assert.deepEqual([...readFileSync(map("war3map.shd"))], [...baked]);
+  rmSync(map("war3map.w3d.json"));
+  assert.equal((await shd())?.status, "written");
+});
+
 test("shadows are updated only where the cells changed since the last record's sources; the baked cells elsewhere stay, and force makes them whole", async () => {
   const project = join(work, "incremental");
   cpSync(mini, project, { recursive: true });

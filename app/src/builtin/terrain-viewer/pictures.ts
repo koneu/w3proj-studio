@@ -5,6 +5,7 @@
 
 import { MinimapPanel, viewOutline } from "./minimappanel";
 import { minimapFrame, MINIMAP_SIZE } from "./minimap";
+import { errorText } from "../../lib/oserror";
 import { cameraGroundAt } from "../../lib/terrain/cameraground";
 import { panelGroundPicture, panelPicture, type ExportSource } from "./minimapexport";
 import { partialPicture, minimapBase, minimapGround, iconKinds, minimapIconImage, minimapSettings, MinimapStopped } from "./minimapgen";
@@ -65,6 +66,8 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     game: w3.settings.get<boolean>("terrain.minimap.gameMinimap", false) === true,
   });
   const opened = performance.now();
+  /** Why the panel's last picture failed, as said; null once one is drawn. */
+  let minimapFailure: string | null = null;
   /** The panel's picture, made again from the editor's state (unsaved edits included) as Export Minimap draws it; on
    *  opening the ground alone first (panelrefresh.ts). */
   const minimapRefresh = new PanelRefresh<{ rgba: Uint8ClampedArray; margins: [number, number, number, number] }>({
@@ -84,11 +87,18 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
       return { rgba: await panelPicture(src, shows, MINIMAP_SIZE), margins: src.base.margins };
     },
     show: ({ rgba, margins }, whole) => {
+      if (whole) minimapFailure = null;
       minimapMargins = margins;
       minimapPanel.setPicture(rgba, MINIMAP_SIZE, whole);
       showMinimapOutline();
     },
-    failed: (e) => void w3.window.showError(`The minimap panel couldn't be drawn: ${(e as Error).message ?? e}`),
+    // Said once for each reason: it is drawn again after every edit (a map file that can't be read stays so).
+    failed: (e) => {
+      const why = errorText(e);
+      if (why === minimapFailure) return;
+      minimapFailure = why;
+      void w3.window.showError(`The minimap panel couldn't be drawn: ${why}`);
+    },
   });
   const refreshMinimapPanelSoon = (ms?: number) => minimapRefresh.soon(ms);
   /** Waits for the panel's refresh that is due or running: the view isn't at rest with a black panel, or the ground alone. */

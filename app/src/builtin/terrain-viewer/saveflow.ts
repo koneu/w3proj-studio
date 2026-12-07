@@ -16,7 +16,7 @@ import { loadPlacedFile, type PlacedFile, savePlacedFile } from "./placement";
 import { startLocations, type StartPlayer, syncPlayers, type PlayerInfo, applyAllyPriorities } from "../../lib/terrain/startlocations";
 import { unitAnglesAsOpened } from "./doodadedit";
 import { errorText } from "../../lib/oserror";
-import { readMapDoc } from "../../lib/formats/mapdoc";
+import { readMapDocStrict } from "../../lib/formats/mapdoc";
 import { startsWanted, addStartLocations, startsNotOpenText, startsAddedText } from "./placedsave";
 import { startSurroundings, meleeFiles, savedMelee, readMeleeFacts, meleeAfterSave } from "../../lib/terrain/meleesave";
 import { type MeleeInfo, placedText, MELEE_MAP } from "../../lib/terrain/owner";
@@ -82,8 +82,6 @@ export interface SaveFlowHost {
   readonly selectionRefs: () => PlacedRef[];
   readonly clearSelection: () => void;
   readonly reselect: (refs: readonly PlacedRef[]) => boolean;
-  readonly filterWith: (wpm: Uint8Array, filters: Iterable<(cells: Uint8Array, width: number, height: number) => void>) => void;
-  readonly filterPathing: (wpm: Uint8Array) => void;
   readonly editDoc: (name: string, change: (d: Record<string, unknown>) => void | boolean) => Promise<void>;
   readonly superseded: boolean;
   readonly SUPERSEDED: "The map is being resized: this terrain editor is made again on the new size, then saves.";
@@ -93,14 +91,24 @@ export interface SaveFlowHost {
 
 export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
   const { terrain, w3, partial, doc, renderer, redraw } = sess;
-  const { minimapStale, filterPathing, openedBy, mark, reloadLighting, syncTileList, viewShadows, notifyGroups, replanCliffs, selectionRefs, dooUpgradeDue, snapsDoodads, snapOnOpen, fixesDoodads, fixOnOpen, inOpenArea, unitsUpgradeDue, clearSelection, rebuildObjects, reselect, groupInsts, refreshLayersSoon, onObjectFile, onLightFile, onShadowFile, objectReload, SUPERSEDED, settleMoved, ownReady, groundUnitsForSave, lostViews, removeUnusedTiles, doodadLights, cliffGroundOf, upgradeUnits, upgradeDoodads, editDoc, rebuilding, filterWith, rebuildSoon } = d;
+  const { minimapStale, openedBy, mark, reloadLighting, syncTileList, viewShadows, notifyGroups, replanCliffs, selectionRefs, dooUpgradeDue, snapsDoodads, snapOnOpen, fixesDoodads, fixOnOpen, inOpenArea, unitsUpgradeDue, clearSelection, rebuildObjects, reselect, groupInsts, refreshLayersSoon, onObjectFile, onLightFile, onShadowFile, objectReload, SUPERSEDED, settleMoved, ownReady, groundUnitsForSave, lostViews, removeUnusedTiles, doodadLights, cliffGroundOf, upgradeUnits, upgradeDoodads, editDoc, rebuilding, rebuildSoon } = d;
+  type PathingFilter = (cells: Uint8Array, width: number, height: number) => void | Promise<void>;
+  /** A group's pathing filter as it is now, for a pathing map that is written. */
+  const groupFilter = (g: TerrainToolGroupInstance): PathingFilter[] => {
+    const now = g.pathingFilterNow?.();
+    return now ? [now] : g.filterPathing ? [(c, w, h) => g.filterPathing!(c, w, h)] : [];
+  };
+  const filterWith = (filters: readonly PathingFilter[]) => async (wpm: Uint8Array) => {
+    const v = new DataView(wpm.buffer, wpm.byteOffset);
+    for (const f of filters) await f(wpm.subarray(16), v.getUint32(8, true), v.getUint32(12, true));
+  };
   /** The live state the derived files read besides terrain and doodads, as a save took it. `units` null: no units file. */
   type DerivedTaken = {
     units: Placed[] | null;
     specials: ReturnType<typeof specialsOf>;
     staleSet: boolean;
     ctx: { skins: Awaited<ReturnType<typeof loadSkins>>; bases: Map<string, string> } | null;
-    filterPathing: (wpm: Uint8Array) => void;
+    filterPathing: (wpm: Uint8Array) => Promise<void>;
   };
   /** Files derived from the terrain and doodads: pathing, shadows, minimap. `baseTerrain` and
    *  `baseDoodads` are the state the shadows were last updated for. What `taken` leaves out is read live (a
@@ -115,7 +123,7 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
       units,
       skins: ctx?.skins ?? new Map(), baseOf: (id) => ctx?.bases.get(id),
       read: (p) => readFile(w3, doc, p),
-      filterPathing: taken.filterPathing ?? filterPathing,
+      filterPathing: taken.filterPathing ?? ((wpm) => filterWith([...groupInsts.values()].flatMap(groupFilter))(wpm)),
       minimapStale: taken.staleSet ?? minimapStale.isSet(),
       // Clean only for what the snapshot had: an edit made since keeps it set, and the next save redraws.
       minimapWritten: () => minimapStale.clear(staleAt),
@@ -227,7 +235,10 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
     if (d.superseded) throw new Error(SUPERSEDED);
     // The map-edge marks are written from the w3i, as the World Editor's save does (we-drive, 2026-11-13: a copy
     // of AutumnLeaves_S2 with other marks came back marked by its complements). The view goes by the w3i anyway.
-    const edgeInfo = await readMapDoc<{ cameraComplements?: number[]; players?: StartPlayer[] }>(w3, "map/war3map.w3i.json").catch(() => null);
+    // One that is there but can't be read (broken since the editor opened) stops the save here: the marks, the starts and
+    // the units' layout follow it. Nothing is written and the edits stay unsaved.
+    const edgeInfo = await readMapDocStrict<{ cameraComplements?: number[]; players?: StartPlayer[] }>(w3, "map/war3map.w3i.json")
+      .catch((e) => { throw new Error(`Not saved: ${errorText(e)} Fix or restore the file; no file was changed.`); });
     if (edgeInfo?.cameraComplements) {
       markMapEdge(terrain, edgeInfo.cameraComplements);
       // A partial load: the closed subterrains' corners (the default corner) aren't marked, they aren't saved.
@@ -355,15 +366,26 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
     // sources of the derived files, so the record the derived files' update makes below has to see them written.
     // Each group's pathing filter is taken as its save takes its files (pathingFilterNow): an override painted
     // while this save waits behind a rebuild is the next save's, as in its files.
-    const savedFilters: ((cells: Uint8Array, width: number, height: number) => void)[] = [];
+    const savedFilters: PathingFilter[] = [];
     for (const g of groupInsts.values()) {
-      const now = g.pathingFilterNow?.();
-      if (now) savedFilters.push(now);
-      else if (g.filterPathing) savedFilters.push((c, w, h) => g.filterPathing!(c, w, h));
+      savedFilters.push(...groupFilter(g));
       await g.save?.().catch((e) => w3.window.showError(`Saving failed: ${(e as Error).message ?? e}`));
     }
     // The derived files follow what was written, not what an edit made meanwhile changed.
-    const doodads = snap.doodads ?? (await loadPlacedFile(w3, "war3map.doo", "doodads").catch(() => null))?.list ?? [];
+    // An editor that holds none takes the file's, if there is one (it couldn't be read when the editor opened). Still
+    // unreadable: the derived files stay as they are, or they'd be made without its doodads.
+    let doodads = snap.doodads, specials = snap.specials;
+    if (!doodads) {
+      try {
+        const f = await loadPlacedFile(w3, "war3map.doo", "doodads");
+        doodads = f?.list ?? [];
+        specials = specialsOf(f?.doc);
+      } catch (e) {
+        void w3.window.showError(`Saved, but pathing, shadows and the minimap weren't updated: ${errorText(e)}`);
+        return;
+      }
+    }
+    const saved = doodads;
     // In the rebuilds' turn, which write the same files: a rebuild running now ends first (else its files, made
     // from what was saved before, could land over these, or the shadow map be read by both and one update lost).
     // One that doesn't end in time doesn't hold the save: the update stays queued and runs when that rebuild
@@ -373,15 +395,15 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
     const derived = await deriveAfterSave(rebuilding, SETTLE_LIMIT, {
       place: () => w3.workspace.project()?.root !== root ? "elsewhere" : sess.disposed ? "closed" : "open",
       update: async () => {
-        await updateDerived(doodads, parseW3e(d.savedW3e), d.savedDoodads ?? doodads, parseW3e(snap.w3e), snap.stale, false, {
-          units: snap.units ?? null, specials: snap.specials, staleSet: snap.staleSet, ctx: snap.ctx,
-          filterPathing: (wpm) => filterWith(wpm, savedFilters),
+        await updateDerived(saved, parseW3e(d.savedW3e), d.savedDoodads ?? saved, parseW3e(snap.w3e), snap.stale, false, {
+          units: snap.units ?? null, specials, staleSet: snap.staleSet, ctx: snap.ctx,
+          filterPathing: filterWith(savedFilters),
         });
         d.savedW3e = snap.w3e;
-        d.savedDoodads = snap.doodads ?? structuredClone(doodads);
+        d.savedDoodads = snap.doodads ?? structuredClone(saved);
       },
       // Closed meanwhile: made from the saved files, which have this save, starting from what they were made for.
-      handOver: () => rebuildSoon(() => ({ terrain: parseW3e(d.savedW3e), doodads: d.savedDoodads ?? doodads })),
+      handOver: () => rebuildSoon(() => ({ terrain: parseW3e(d.savedW3e), doodads: d.savedDoodads ?? saved })),
     });
     if (!derived.inTime) {
       void w3.window.showWarning(`Saved. Pathing, shadows and the minimap are updated once the rebuild of them still running after ${Math.round(SETTLE_LIMIT / 1000)} s ends.`);
