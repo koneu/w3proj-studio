@@ -6,6 +6,7 @@ import { cli, closeTerrainSettings, countFrames, existsSync, fixtureTriggerData,
   openTerrainSettings, pixelsApart, plainGridView, readFileSync, readMapFile, readMapJson, readTriggerTree,
   resetViewSettings, resolve, restoreWindow, retype, rmSync, run, settled, settledMapPicture, sleep, soon, spawnSync,
   unfold, until, work, writeFileSync } from "../app-smoke.mjs";
+import { processesBelow } from "../webdriver.mjs";
 
 /** set_sky and set_weather: the w3i and w3r after a save, one undo step each, names refused with the choices. */
 async function atmosphereTools(page, found) {
@@ -1628,11 +1629,19 @@ async function gridDefault(page, found) {
   }
 }
 
+/** The memory lines of the overlay as numbers (MB): { ram, vram } (null: no such line). */
+const memoryOf = (text) => {
+  const mb = (m) => (m ? Number(m[1]) * (m[2] === "GB" ? 1024 : 1) : null);
+  return { ram: mb(/RAM ([\d.]+) (MB|GB)/.exec(text ?? "")), vram: mb(/VRAM about ([\d.]+) (MB|GB)/.exec(text ?? "")) };
+};
+
 /** The "Show FPS" setting (terrain.showFps) puts frames per second and frame time in a corner of the terrain view;
- *  off, the overlay is gone. The command Toggle Show FPS flips the setting. */
+ *  off, the overlay is gone. The command Toggle Show FPS flips the setting. It also shows the memory in use: the RAM of
+ *  the app and its web view processes (on Linux compared with /proc: the private parts of the app's process tree and
+ *  all of their resident memory bracket it) and the graphics memory the view allocated, which rises when objects load. */
 async function fpsOverlay(page, found) {
   const fail = (what) => found.push(`fpsOverlay: ${what}`);
-  await heightKit(page, "FpsOverlay");
+  const kit = await heightKit(page, "FpsOverlay");
   const TXT = "map/war3map.w3e.txt";
   await page.evaluate(`w3.editors.open(${lit(TXT)}, "w3.terrainViewer")`);
   await until("the terrain view", () => page.evaluate(`w3.editors.activePath() === ${lit(TXT)}`), 30000);
@@ -1649,6 +1658,20 @@ async function fpsOverlay(page, found) {
     await page.evaluate(`(async () => { const v = (await w3.services.get("w3.terrain")).editors.get(${lit(TXT)}); for (let i = 0; i < 40; i++) { v.viewCommands?.redraw?.(); await new Promise((r) => requestAnimationFrame(r)); } })()`);
     b = await badge();
     if (!/idle|fps/.test(b?.text ?? "")) fail(`the overlay says neither idle nor fps: ${b?.text}`);
+    // Memory: RAM within what /proc says, VRAM present, and more of it once placed objects (their models' textures) are in.
+    await until("the memory lines", async () => memoryOf((await badge())?.text).ram !== null && memoryOf((await badge())?.text).vram !== null, 10000).catch(() => {});
+    const before = memoryOf((await badge())?.text);
+    if (before.ram === null || before.vram === null) fail(`no RAM or VRAM line: ${JSON.stringify((await badge())?.text)}`);
+    else if (page.appPid) {
+      const status = (pid, key) => { try { return Number(new RegExp(`${key}:\\s+(\\d+) kB`).exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? 0) / 1024; } catch { return 0; } };
+      const tree = [page.appPid, ...processesBelow(page.appPid)];
+      const low = tree.reduce((a, p) => a + status(p, "RssAnon"), 0), high = tree.reduce((a, p) => a + status(p, "VmRSS"), 0);
+      if (before.ram < low * 0.6 || before.ram > high * 1.4) fail(`RAM ${before.ram} MB isn't between /proc's private ${low.toFixed(0)} MB and resident ${high.toFixed(0)} MB (${tree.length} processes)`);
+    }
+    await kit.tool("place_objects", { objects: [{ id: "Hpal", x: 0, y: 0, player: 1 }, { id: "ngol", x: 768, y: 0 }, { id: "nwgt", x: 0, y: 768 }, { id: "hfoo", x: 768, y: 768, player: 1 }], ignoreRoom: true });
+    await until("the VRAM line to rise with the objects", async () => (memoryOf((await badge())?.text).vram ?? 0) > (before.vram ?? 0), 30000).catch(() => {});
+    const after = memoryOf((await badge())?.text);
+    if (!((after.vram ?? 0) > (before.vram ?? 0))) fail(`VRAM didn't rise with four placed objects: ${before.vram} MB then ${after.vram} MB`);
     // With the minimap panel on too, the badge overlaps neither it nor another corner note.
     await page.evaluate(`w3.settings.set("terrain.minimap.panel", true, "user")`);
     await until("the minimap panel", () => page.evaluate(`(() => { const e = document.querySelector(".terrain-minimap"); return !!e && e.offsetParent !== null; })()`), 5000).catch(() => {});

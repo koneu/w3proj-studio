@@ -49,7 +49,7 @@ function procStat(pid) {
 }
 
 /** The pids of the processes below `root` in the process tree. */
-function processesBelow(root) {
+export function processesBelow(root) {
   const children = new Map();
   for (const name of readdirSync("/proc")) {
     if (!/^[0-9]+$/.test(name)) continue;
@@ -345,6 +345,7 @@ export async function launch(exe, env = {}, attempt = 1) {
     const app = findApp(driver.pid, exe);
     if (!app) throw new Error(`no app process of ${exe} below the driver (pid ${driver.pid}) after the session started`);
     page.display = appDisplay(app.pid);
+    page.appPid = app.pid;
     const t0 = Date.now();
     page.appCheck = () => {
       if (page.goneMessage || appAlive(app)) return Boolean(page.goneMessage);

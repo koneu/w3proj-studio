@@ -49,12 +49,14 @@ pub(crate) fn tree_total(procs: &[Proc], root: u32) -> u64 {
 
 /// The parent pid out of a `/proc/<pid>/stat` line: the field after the state, which follows the command's closing
 /// parenthesis (the command may hold spaces and parentheses itself).
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parent_of_stat(stat: &str) -> Option<u32> {
     let rest = &stat[stat.rfind(')')? + 1..];
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// A `kB` field of `/proc/<pid>/status` in bytes.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn status_kb(status: &str, key: &str) -> Option<u64> {
     let line = status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?;
     Some(line.split_whitespace().next()?.parse::<u64>().ok()?.saturating_mul(1024))
