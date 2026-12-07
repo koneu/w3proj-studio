@@ -320,7 +320,7 @@ mod pack_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    static SAVE_STARTED_DURING_PACK:std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    static SAVE_STARTED_DURING_PACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
     /// A trigger save waits while the app packs (the pack holds `backend::triggers::hold_writes`), so the pack never
     /// reads the trigger tree half saved; once the pack is done, a save starts (control).
