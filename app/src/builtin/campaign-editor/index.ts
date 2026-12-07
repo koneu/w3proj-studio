@@ -228,9 +228,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const save = async () => {
           const root = requireMap(w3).root;
           await view.checkCuts();
-          const taken = view.take();
+          const taken = view.take(), texts = view.takeTexts();
           await doc.writeText(await w3.backend.invoke<string>("codec_canonicalize", { root, path: doc.path, text: JSON.stringify(view.info) }));
-          await view.saveStrings();
+          await view.saveStrings(texts);
           view.saved(taken);
           await view.cleanHold().catch((e) => console.error("cleaning build/campaign-maps failed", e));
         };
@@ -314,10 +314,12 @@ class CampaignView {
     if (cuts.length) throw new WtsCutError(cuts);
   }
 
-  async saveStrings() {
-    if (this.stringsBase === null || !this.texts.size) return;
+  /** The string table texts a save writes: as they are when it starts, like the info. */
+  takeTexts(): ReadonlyMap<number, string> { return new Map(this.texts); }
+  async saveStrings(texts: ReadonlyMap<number, string>) {
+    if (this.stringsBase === null || !texts.size) return;
     // Onto the file as it is now: strings another editor saved meanwhile stay.
-    const saved = await saveTableTexts(this.w3.workspace, WTS, "the Campaign Editor", this.stringsBase, this.texts);
+    const saved = await saveTableTexts(this.w3.workspace, WTS, "the Campaign Editor", this.stringsBase, texts);
     if (saved === null) return;
     this.stringsBase = saved;
     this.strings = new StringTable(saved);
@@ -410,7 +412,11 @@ class CampaignView {
       input.classList.remove("invalid");
       const apply = () => { if (viaTable) this.texts.set(ref!, v); else set(v); };
       // The first keystroke records the undo step; later ones extend it.
-      if (visit.first()) this.change(apply, false); else { apply(); this.setDirty(true); }
+      if (visit.first()) {
+        // The step holds the table's own text: after a save the table has the new one, and undo must bring this back.
+        if (viaTable && !this.texts.has(ref!)) this.texts.set(ref!, this.strings!.get(ref!)!);
+        this.change(apply, false);
+      } else { apply(); this.setDirty(true); }
     });
     input.addEventListener("blur", () => visit.end());
     // With no text encoding chosen nothing is refused: the box alone, as before.

@@ -142,7 +142,7 @@ test("a press whose editor closed before the tile loaded starts no stroke", asyn
   assert.equal(commits.length, 0);
 });
 
-test("dispose ends a stroke that is running: committed, its timer cleared", async () => {
+test("dispose drops a stroke that is running: its timer cleared, nothing committed into the closing editor", async () => {
   const t = timers();
   try {
     const terrain = flat();
@@ -151,6 +151,7 @@ test("dispose ends a stroke that is running: committed, its timer cleared", asyn
     assert.equal(t.live.size, 1, "a Raise press holds its timer");
     p.dispose!();
     assert.equal(t.live.size, 0, "the timer is cleared");
-    assert.equal(commits.length, 1, "the stroke is committed, undoable");
+    p.pointerUp!(at(512, false));
+    assert.equal(commits.length, 0, "the closing editor gets no edit");
   } finally { t.restore(); }
 });

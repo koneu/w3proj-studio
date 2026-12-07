@@ -29,10 +29,11 @@ const INFO = { format: "w3proj.campaign/1", version: 3, campaignVersion: 1, edit
 
 /** The campaign editor on a campaign project. `files`: the project's file list (the test changes it); `dirty`: what the
  *  tab was told; `writes`: the texts saved; `finishWrite`: lets the pending write end. */
-async function open() {
+async function open(wts: string | null = null) {
   const none = { dispose() {} };
   const changeHandlers: (() => void)[] = [];
   const files: { path: string }[] = [{ path: "map/war3campaign.w3f.json" }];
+  const table = { text: wts };
   const dirty: boolean[] = [];
   const writes: string[] = [];
   let release: () => void = () => {};
@@ -50,7 +51,8 @@ async function open() {
     backend: { invoke: async (cmd: string, a: { text?: string }) => (cmd === "codec_canonicalize" ? a.text : []) },
     workspace: {
       project: () => ({ root: "/c" }), files: () => files, refresh: async () => {},
-      readText: async () => { throw Object.assign(new Error("none"), { code: "ENOENT" }); },
+      readBytes: async () => { if (table.text === null) throw Object.assign(new Error("none"), { code: "ENOENT" }); return new TextEncoder().encode(table.text); },
+      writeBytes: async (_p: string, b: Uint8Array) => { table.text = new TextDecoder().decode(b); },
       onDidChange: (f: () => void) => { changeHandlers.push(f); return none; }, onDidSave: () => none,
     },
     editors: { registerProvider: (_id: string, p: typeof provider) => { provider = p; return none; }, open: async () => {} },
@@ -58,7 +60,7 @@ async function open() {
   activate(w3, { extensionId: "w3.campaignEditor", extensionPath: null, subscriptions: [] } as ExtensionContext);
   const doc = {
     path: "map/war3campaign.w3f.json", readOnly: false,
-    readText: async () => JSON.stringify(INFO),
+    readText: async () => JSON.stringify(wts === null ? INFO : { ...INFO, name: "TRIGSTR_001" }),
     setDirty: (d: boolean) => { dirty.push(d); },
     writeText: (t: string) => { writes.push(t); return hold ? new Promise<void>((r) => { release = r; }) : Promise.resolve(); },
   };
@@ -68,7 +70,7 @@ async function open() {
   /** The text fields of the form (Name first). */
   const fields = () => created.filter((e) => e.className === "form-input");
   return {
-    instance, dirty, writes, files, fields, changeHandlers,
+    instance, table, dirty, writes, files, fields, changeHandlers,
     holdWrites: () => { hold = true; },
     finishWrite: () => release(),
     /** Types `text` into the Name field on the page now (the first of the form's four text fields, in the last draw),
@@ -124,4 +126,34 @@ test("a change of the campaign's maps draws the form again", async () => {
   for (const f of t.changeHandlers) f();
   await tick();
   assert.ok(created.length > drawn, "the form was drawn anew");
+});
+
+const WTS = "STRING 1\r\n{\r\nOrig\r\n}\r\n";
+
+test("a string table text typed while a save writes isn't written by it", async () => {
+  const t = await open(WTS);
+  t.type("a");
+  t.holdWrites();
+  const saving = t.instance.save!();
+  await tick();
+  t.type("ab");
+  t.finishWrite();
+  await saving;
+  assert.match(t.table.text!, /\na\r?\n/, "the table holds the text of the save's start");
+  assert.equal(t.dirty.at(-1), true);
+  t.instance.undo!();
+  await tick();
+  assert.equal(t.dirty.at(-1), false, "undone to what the file holds");
+});
+
+test("undo after a save brings a string table's old text back, and the next save writes it", async () => {
+  const t = await open(WTS);
+  t.type("a");
+  await t.instance.save!();
+  assert.match(t.table.text!, /\na\r?\n/);
+  t.instance.undo!();
+  await tick();
+  assert.equal(t.dirty.at(-1), true);
+  await t.instance.save!();
+  assert.match(t.table.text!, /\nOrig\r?\n/);
 });

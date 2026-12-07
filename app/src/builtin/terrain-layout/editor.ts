@@ -319,7 +319,7 @@ export function layoutEditor(w3: W3Api, el: HTMLElement, ops: LayoutOps, onState
       // Refused (unsaved changes, files changed since): the step stays where it was, and so does the draft.
       failed = true;
       (redo ? future : history).push(s);
-      void w3.window.showError(`${errorText(e)} Nothing was taken ${redo ? "again" : "back"}; the draft is kept.`);
+      void w3.window.showError(`${errorText(e)} The draft is kept.`);
     } finally {
       busy = false;
     }

@@ -465,7 +465,8 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       if ("shape" in c) { square = c.shape === "toggle" ? !square : c.shape === "square"; shapeSelect.value = square ? "square" : "round"; return true; }
       return false;
     },
-    dispose() { dropPending(true); endStroke(); stopLimitsWatch.dispose(); editorsSet.delete(ed); showFill(-1); },
+    // The editor is closing around this: a stroke still held isn't committed into it (a tab switch ends it by deactivate).
+    dispose() { dropPending(true); clearInterval(holding); stroke = null; stopLimitsWatch.dispose(); editorsSet.delete(ed); showFill(-1); },
     pointerDown(p) {
       if (!ed.editable || !p.ground) return false;
       const g = p.ground;
@@ -500,7 +501,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
           const i = await ed.ensureGroundTile(paintTile);
           // The tool ended, the tab closed, another press began or the tool was switched while the tile loaded: no stroke
           // starts (it would never get its release). A click let go meanwhile still paints, once, as a whole stroke below.
-          if (press.dead || tool !== picked) { pending.delete(press); return; }
+          if (press.dead || tool !== picked || stroke) { pending.delete(press); return; }
           if (i === null) { pending.delete(press); return; }
           paintTex = i;
           void fillPalette();
