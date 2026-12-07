@@ -10,7 +10,7 @@ import { ACTION, CALL, CONDITION, EVENT, type TriggerData } from "../triggers/tr
 import { textTriggers, type Call, type CustomTextFile, type Eca, type Param, type TriggerFile, type TriggerItem } from "../triggers/wtg";
 
 import { CONCAT, INT_DIV, jassToLua, RAW } from "./lua";
-import { ident } from "./names";
+import { comment, ident, LINE_BREAK, str } from "./names";
 
 const EOL = "\r\n";
 const SEP = "//===========================================================================";
@@ -23,7 +23,6 @@ export interface TriggerScriptInput {
   lua?: boolean;
 }
 
-const str = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 const pad3 = (n: number) => String(n).padStart(3, "0");
 
 /** Comparison and arithmetic functions written as operators. */
@@ -182,8 +181,12 @@ class TriggerCompiler {
     const arg = (k: number) => this.expr(a.params[k], this.argType(ACTION, a.name, k), `${p}${pad3(k + 1)}`);
     const branch = (g: number) => a.children.filter((c) => (c.group ?? 0) === g);
     switch (a.name) {
-      case "CommentString": return [`${ind}// ${a.params[0]?.value ?? ""}`];
-      case "CustomScriptCode": return [this.i.lua ? `${RAW}${a.params[0]?.value ?? ""}` : `${ind}${a.params[0]?.value ?? ""}`];
+      case "CommentString": return comment(a.params[0]?.value ?? "", `${ind}// `);
+      case "CustomScriptCode": {
+        // The action has one line in the World Editor; a hand edit or another tool can give it more: each as written.
+        const code = (a.params[0]?.value ?? "").split(LINE_BREAK);
+        return code.map((l, k) => (this.i.lua ? RAW : k === 0 ? ind : "") + l);
+      }
       case "SetVariable": {
         const v = a.params[0];
         const type = this.i.triggers.variables.find((x) => x.name === v?.value)?.type ?? "";
@@ -286,10 +289,10 @@ class TriggerCompiler {
 }
 
 function banner(t: TriggerItem): string {
-  const lines = [SEP, `// Trigger: ${t.name}`];
+  const lines = [SEP, ...comment(`Trigger: ${t.name}`)];
   // One "//" after the title, then the comment's lines; empty lines are dropped, except the first
   // (a comment that starts with a line break gets "// ": Skibi's Castle TD, WormWar, Human05).
-  if (t.description) lines.push("//", ...t.description.split(/\r?\n/).filter((l, k) => k === 0 || l !== "").map((l) => `// ${l}`));
+  if (t.description) lines.push("//", ...t.description.split(LINE_BREAK).filter((l, k) => k === 0 || l !== "").map((l) => `// ${l}`));
   lines.push(SEP);
   return lines.join(EOL) + EOL;
 }

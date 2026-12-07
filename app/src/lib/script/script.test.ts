@@ -8,6 +8,7 @@ import type { Eca, TriggerFile, TriggerItem } from "../triggers/wtg";
 import { destructablesSection, flagsToFollow, followedFlags, type DestructableJson } from "./destructables";
 import { dropFunction, dropFunctionOf, dropSection, itemTableFunction, randomGroupsSection } from "./drops";
 import { banner, generateScript, generateSections, HEADER_SECTION, header, ident, literal, parseSoundLabels, placedName, scriptSoundDurations, splitSections, str, type PlacedJson, type ScriptInput } from "./jass";
+import { checkLua } from "../lua/check";
 import { CONCAT, expr, INT_DIV, jassToLua, RAW } from "./lua";
 import { abilityOrders, autocastOrdersOf, buildingTypes, customColorTypes, destructableTints, gameCustomColors, gameTeamColors, heroAbilities, specialUnits, teamColors } from "./objects";
 import { AMBIENCE, configSection, dayNightModels, mainSection, playersSection, type SetupInput } from "./setup";
@@ -1516,5 +1517,64 @@ test("a header keeps its own line breaks, LF, CRLF or mixed, in war3map.j and wa
     const start = lua.indexOf(h + EOL);
     assert.ok(start > 0 && at === h.length + EOL.length, `${name}: war3map.lua has the header byte for byte`);
     assert.equal(lua.slice(0, start) + lua.slice(start + h.length + EOL.length), none, `${name}: nothing else changes`);
+  }
+});
+
+// ---- line breaks in the map's texts --------------------------------------------------------
+
+const BREAKS: [string, string][] = [["LF", "\n"], ["CRLF", "\r\n"], ["CR", "\r"]];
+const text = (value: string) => ({ type: 3, value });
+
+test("a comment action of several lines is a comment on every line, and nothing of it is in war3map.lua", () => {
+  for (const [name, br] of BREAKS) {
+    const t = trigger("C", [eca(2, "CommentString", [text(`first${br}${br}call Gone()`)]), eca(2, "ReturnAction")]);
+    hasLines(jassScript(wtg([t])), ["function Trig_C_Actions takes nothing returns nothing", "    // first", "    // ", "    // call Gone()", "    return", "endfunction"]);
+    const lua = luaScript(wtg([t]));
+    hasLines(lua, ["function Trig_C_Actions()", "return ", "end"]);
+    assert.ok(!lua.includes("Gone"), `${name}: ${lua}`);
+  }
+  // Control: one line as ever.
+  has(jassScript(wtg([trigger("C", [eca(2, "CommentString", [text("one")])])])), "    // one");
+});
+
+test("custom script of several lines: every line as written, in war3map.lua not translated from JASS", () => {
+  const lines = ["if a ~= nil then", "  s = 'null' -- null != set x", "", "  call = 7 // 2", "end"];
+  for (const [name, br] of BREAKS.slice(0, 2)) {
+    const lua = luaScript(wtg([trigger("S", [eca(2, "CustomScriptCode", [text(lines.join(br))])])]));
+    hasLines(lua, ["function Trig_S_Actions()", ...lines, "end"]);
+    assert.deepEqual(checkLua(lua), [], name);
+    const j = jassScript(wtg([trigger("S", [eca(2, "CustomScriptCode", [text(["if true then", "    call A()", "endif"].join(br))])])]));
+    hasLines(j, ["function Trig_S_Actions takes nothing returns nothing", "    if true then", "    call A()", "endif", "endfunction"]);
+  }
+});
+
+test("a line break in a text is \\n in the script's string, in war3map.j and war3map.lua", () => {
+  for (const [name, br] of BREAKS) {
+    const value = `a "b"${br}null != \\n`, want = '"a \\"b\\"\\nnull != \\\\n"';
+    const t = trigger("T", [eca(2, "SetSkyModel", [text(value)])]);
+    const triggers = { ...wtg([t]), variables: [variable("V", "string", { initialized: true, initialValue: value })] };
+    const j = generateScript(input({ data: luaData, triggers, info: info({ description: value }) }));
+    has(j, `    call SetSkyModel( ${want} )`);
+    has(j, `    set udg_V = ${want}`);
+    has(j, `    call SetMapDescription( ${want} )`);
+    const lua = generateScript(input({ data: luaData, triggers, info: info({ description: value, scriptType: 1 }) }));
+    has(lua, `SetSkyModel(${want})`);
+    has(lua, `udg_V = ${want}`);
+    has(lua, `SetMapDescription(${want})`);
+    assert.deepEqual(checkLua(lua), [], name);
+  }
+});
+
+test("names and descriptions of several lines stay comments (map, author, force, trigger, script item)", () => {
+  for (const [name, br] of BREAKS) {
+    const evil = `x${br}call Gone()`;
+    const items = [trigger(evil, [], { description: evil }), trigger(evil, [], { type: 32, id: 1 })];
+    const extra = { info: info({ name: evil, author: evil, flags: 0x40, forces: [{ flags: 0, players: 1, name: evil }] }), custom: { reforged: true, version: 1, comment: "", header: "", texts: [null, "// code"] } };
+    const j = generateScript(input({ data: luaData, triggers: wtg(items), ...extra }));
+    const found = j.split(/\r\n|\r|\n/).filter((l) => l.includes("Gone()") && !l.includes("SetMapName("));
+    assert.equal(found.length, 6, `${name}: ${found.join(" | ")}`);
+    for (const l of found) assert.match(l, /^ *\/\//, name);
+    const lua = generateScript(input({ data: luaData, triggers: wtg(items), ...extra, info: { ...extra.info, scriptType: 1 } }));
+    assert.equal(lua.split("Gone()").length, 2, `${name}: only SetMapName has it: ${lua}`);
   }
 });

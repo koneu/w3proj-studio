@@ -4,6 +4,7 @@
 
 import { applyAllyPriorities } from "../terrain/startlocations";
 import { namedTerrainFog, type TerrainFog } from "../formats/terrainfog";
+import { comment, str } from "./names";
 import { fixed } from "./units";
 
 const EOL = "\r\n";
@@ -39,7 +40,6 @@ export const AMBIENCE: Record<string, string> = {
 };
 
 const r1 = (v: number) => fixed(v, 1);
-const str = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 const RACES = ["", "HUMAN", "ORC", "UNDEAD", "NIGHTELF"];
 const CONTROLLERS = ["", "USER", "COMPUTER", "NEUTRAL", "RESCUABLE"];
 /** Map flags: melee map, "fixed player settings for custom forces", "use custom forces", terrain fog, water tint. */
@@ -89,7 +89,7 @@ export function playersSection(i: SetupInput): string {
     if (!first) teams.push("");
     first = false;
     const k = team++;
-    teams.push(`    // Force: ${f.name}`);
+    teams.push(...comment(`Force: ${f.name}`, "    // "));
     for (const p of members) {
       teams.push(`    call SetPlayerTeam( Player(${p.id}), ${k} )`);
       if (f.flags & 0x2) teams.push(`    call SetPlayerState( Player(${p.id}), PLAYER_STATE_ALLIED_VICTORY, 1 )`);

@@ -56,7 +56,7 @@ function rng(seed: number) {
 type R = ReturnType<typeof rng>;
 
 const NAMES = ["Spawn Point", "a", "Zone!", "Wave_", "Größe", "1st", "x  ", "_lead", "Boss Room (2)", "A-B"];
-const TEXT = ["Plain", 'with "quotes"', "back\\slash", "äöü", "percent %s", ""];
+const TEXT = ["Plain", 'with "quotes"', "back\\slash", "äöü", "percent %s", "two\nlines \"of\"\r\n\r\ntext", ""];
 const uniq = (r: R, n: number) => [...new Set(Array.from({ length: n }, () => r.pick(NAMES)))];
 
 const param = (value: string, type = 3): Param => ({ type, value });
@@ -69,7 +69,7 @@ function action(r: R, vars: Variable[], lua: boolean, depth = 0): Eca {
       case 1: return eca(2, "KillUnit", [{ type: 2, value: "GetTriggerUnit", call: { kind: 3, name: "GetTriggerUnit", hasParams: false, params: [] } }]);
       case 2: return eca(2, "TriggerSleepAction", [param("1.5")]);
       case 3: return eca(2, "CommentString", [param(r.pick(TEXT))]);
-      case 4: return eca(2, "CustomScriptCode", [param(lua ? "DoNothing()" : "call DoNothing()")]);
+      case 4: return eca(2, "CustomScriptCode", [param(r.pick(lua ? ["DoNothing()", "if 1 ~= nil then\n  DoNothing()\r\nend"] : ["call DoNothing()", "if 1 == 1 then\n  call DoNothing()\r\nendif"]))]);
       default: {
         const v = vars.find((x) => x.type === "integer" && !x.isArray);
         return v ? eca(2, "SetVariable", [param(v.name, 1), { type: 2, value: "OperatorInt", call: { kind: 3, name: "OperatorInt", hasParams: true, params: [param("1"), param("OperatorAdd", 0), param("2")] } }]) : eca(2, "DoNothing");
