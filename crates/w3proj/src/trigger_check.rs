@@ -7,7 +7,8 @@
 //!   frontmatter, an unknown field, a file the layout doesn't know); a variable defined twice differently; names that
 //!   differ only in case in one folder (they can't both be checked out on Windows or macOS); a script file in the
 //!   other language; two folders, two triggers/comments/script items or two variables with the same stored id that
-//!   the import didn't have twice (a copied file, both sides of a merge adding an item).
+//!   the import didn't have twice (a copied file, both sides of a merge adding an item); what war3map.wtg has no
+//!   place for (`not_stored`).
 //! - warnings: order.txt entries that name nothing there or come twice, files and folders order.txt doesn't list
 //!   (they come after the listed ones, alphabetically), a variable defined twice alike (one is kept), two triggers
 //!   whose names give one `gg_trg_` global, a custom-text trigger that defines another's `InitTrig_` but not its own
@@ -28,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::Serialize;
 
 use crate::trigger_layout::{self as tl, Kind, Lang, NoteKind, Tree};
-use crate::wtg::Variable;
+use crate::wtg::{Eca, Param, Variable};
 use crate::{Error, Result};
 
 const PREFIX: &str = "triggers/";
@@ -80,7 +81,7 @@ pub struct Issue {
     pub severity: Severity,
     /// What kind of issue: conflict, malformed, variableConflict, variableTwice, duplicateId, orderMissing, orderTwice,
     /// orderNotVariable, orderUnlisted, variablePlacedTwice, caseCollision, nameCollision, initTrig, language,
-    /// misplacedInitTrig, guiExport, contentLanguage.
+    /// notStored, misplacedInitTrig, guiExport, contentLanguage.
     pub code: &'static str,
     /// The file (a project path, `map/triggers/…`).
     pub file: String,
@@ -298,6 +299,7 @@ pub fn check(files: &BTreeMap<String, Vec<u8>>, lang: Option<Lang>) -> Vec<Issue
     }
     unlisted(files, &tree, lang.unwrap_or_else(|| tree.lang_hint()), &mut out);
     duplicate_ids(&tree, &defs, &mut out);
+    not_stored(&tree, &defs, &mut out);
     names(&tree, &mut out);
     outside(files, &tree, &mut out);
     if let Some(lang) = lang {
@@ -456,6 +458,58 @@ fn duplicate_ids(tree: &Tree, defs: &[Def], out: &mut Vec<Issue>) {
             ),
             Some(Fix::Renumber),
         ));
+    }
+}
+
+/// What war3map.wtg has no place for, so packing would leave it out without a word (`crate::wtg::write`): parameters of
+/// a call that says it has none, and in version 4 (Reign of Chaos) actions inside an action, the number after a call,
+/// `isComment` and an array's size (it reads each array as one of 1). An import never has any of it. Errors, not
+/// repaired: which half of the file is the wrong one isn't known.
+fn not_stored(tree: &Tree, defs: &[Def], out: &mut Vec<Issue>) {
+    fn param(p: &Param, v4: bool) -> Option<String> {
+        if let Some(c) = &p.call {
+            if !c.has_params && !c.params.is_empty() {
+                return Some(format!("\"{}\" has parameters although its \"hasParams\" is false, so they wouldn't be in the map: set it to true, or remove them", c.name));
+            }
+            if v4 && c.trailer.is_some_and(|t| t != 0) {
+                return Some(format!("\"{}\" has a \"trailer\", {V4}", c.name));
+            }
+            if let Some(m) = c.params.iter().find_map(|q| param(q, v4)) {
+                return Some(m);
+            }
+        }
+        p.index.as_deref().and_then(|i| param(i, v4))
+    }
+    fn eca(e: &Eca, v4: bool) -> Option<String> {
+        if v4 && !e.children.is_empty() {
+            return Some(format!("\"{}\" has actions or conditions inside it (\"children\"), {V4}", e.name));
+        }
+        e.params.iter().find_map(|p| param(p, v4)).or_else(|| e.children.iter().find_map(|c| eca(c, v4)))
+    }
+    const V4: &str = "which war3map.wtg version 4 (Reign of Chaos) can't store";
+    let mut error = |file: &str, line: Option<usize>, message: String| out.push(issue(Severity::Error, "notStored", file, line, message, None));
+    if !tree.reforged && tree.version != 4 && tree.version != 7 {
+        error(tl::ROOT_FILE, None, format!("a Classic war3map.wtg has the version 4 or 7, not {}", tree.version));
+        return;
+    }
+    let v4 = !tree.reforged && tree.version == 4;
+    for n in &tree.nodes {
+        let file = n.file.as_deref().unwrap_or("");
+        match &n.kind {
+            Kind::Folder { is_comment, .. } if v4 && *is_comment != 0 => error(&format!("{PREFIX}{file}/{CATEGORY}"), None, format!("\"isComment\" is {is_comment}, {V4}")),
+            Kind::Trigger { t, .. } => {
+                if v4 && t.is_comment != 0 {
+                    error(&format!("{PREFIX}{file}"), None, format!("\"isComment\" is {}, {V4}", t.is_comment));
+                }
+                if let Some(m) = t.ecas.iter().find_map(|e| eca(e, v4)) {
+                    error(&format!("{PREFIX}{file}"), None, m);
+                }
+            }
+            _ => {}
+        }
+    }
+    for d in defs.iter().filter(|d| v4 && d.var.is_array && d.var.array_size != 1) {
+        error(&d.file, Some(d.line), format!("the array {} has the size {}, {V4}: only 1", d.var.name, d.var.array_size));
     }
 }
 
