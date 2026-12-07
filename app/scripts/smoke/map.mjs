@@ -1033,7 +1033,7 @@ async function playerSyncRefused(page, found) {
     const err = await page.evaluate(`w3.editors.saveAll().then(() => null, (e) => String(e?.message ?? e))`);
     await settled(page);
     const toasts = await k.toasts();
-    if (!/the players can't be synced/.test(`${err} ${toasts}`)) fail(`the save wasn't refused with the players message: ${lit(err)} / ${lit(toasts.slice(0, 200))}`);
+    if (!/Not saved: .*war3map\.w3i can't be read/.test(`${err} ${toasts}`)) fail(`the save wasn't refused over war3map.w3i: ${lit(err)} / ${lit(toasts.slice(0, 200))}`);
     const after = snapshot(map);
     const moved = [...new Set([...bad.keys(), ...after.keys()])].filter((f) => bad.get(f) !== after.get(f));
     if (moved.length) fail(`the refused save changed ${moved.join(", ")}`);

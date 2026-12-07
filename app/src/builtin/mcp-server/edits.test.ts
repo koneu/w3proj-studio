@@ -89,7 +89,9 @@ test("an edit the user makes while the change is worked out, the script settles 
         if (how === "typed") state.unsaved = ["map/a"]; else files.set("map/a", "the user's");
       };
       io.derived = () => ["map/script"];
-      io.settle = async () => user("settle");
+      // The first is before the file is read: a save during it is what the tool reads.
+      let settles = 0;
+      io.settle = async () => { if (++settles === 2) user("settle"); };
       io.checkpoint = async () => user("checkpoint");
       const edit = log.edit("Slow", async (read) => { const t = await read("map/a"); user("change"); return [{ path: "map/a", text: `${t}+tool` }]; });
       const label = `${how} during ${during}`;
@@ -103,6 +105,18 @@ test("an edit the user makes while the change is worked out, the script settles 
       assert.equal(log.list().length, 0, `${label}: no record`);
     }
   }
+});
+
+test("a map info the earlier save's script run still writes is read after it: the edit goes through and keeps the flag", async () => {
+  const { log, files, io } = setup({ "map/info": "flags 4", "map/units": "" });
+  let due = true;
+  io.derived = () => ["map/script"];
+  io.settle = async () => { if (due) files.set("map/info", "flags 0"); due = false; };
+  assert.equal(await log.edit("Place", async (read) => {
+    const units = await read("map/units"), info = await read("map/info");
+    return [{ path: "map/units", text: `${units}+unit` }, { path: "map/info", text: `${info}, player 1` }];
+  }), true);
+  assert.equal(files.get("map/info"), "flags 0, player 1");
 });
 
 test("an edit the user makes while an undo waits for the map script isn't written over", async () => {

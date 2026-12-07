@@ -275,8 +275,13 @@ export class EditLog {
       this.stillOpen();
       /** The files as the change read them first: its new texts are made from these. */
       const seen = new Map<string, string | null>();
+      let settled = false;
       const wanted = (await change(async (path) => {
-        const p = loggedPath(path), text = await this.read(p);
+        const p = loggedPath(path);
+        // Work due from an earlier save may write what the script is made from (the Melee flag in war3map.w3i): it ends
+        // before the first such file is read, or that write would be lost, or taken for someone else's below.
+        if (!settled && this.io.derived?.([p]).length) { settled = true; await this.settle(); }
+        const text = await this.read(p);
         if (!seen.has(p)) seen.set(p, text);
         return text;
       })).map((f) => ({ path: loggedPath(f.path), text: f.text }));

@@ -237,6 +237,8 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
     // of AutumnLeaves_S2 with other marks came back marked by its complements). The view goes by the w3i anyway.
     // One that is there but can't be read (broken since the editor opened) stops the save here: the marks, the starts and
     // the units' layout follow it. Nothing is written and the edits stay unsaved.
+    const infoProblem = await mapDocProblem(w3, "war3map.w3i");
+    if (infoProblem) throw new Error(`Not saved: ${infoProblem}. Fix or restore the file; no file was changed.`);
     const edgeInfo = await readMapDocStrict<{ cameraComplements?: number[]; players?: StartPlayer[] }>(w3, "map/war3map.w3i.json")
       .catch((e) => { throw new Error(`Not saved: ${errorText(e)} Fix or restore the file; no file was changed.`); });
     if (edgeInfo?.cameraComplements) {
