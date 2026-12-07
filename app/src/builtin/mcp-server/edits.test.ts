@@ -80,6 +80,53 @@ test("nothing is written while something is unsaved", async () => {
   assert.equal(files.get("map/a"), "new");
 });
 
+test("an edit the user makes while the change is worked out, the script settles or the checkpoint is made isn't written over", async () => {
+  for (const during of ["change", "settle", "checkpoint", "nothing"] as const) {
+    for (const how of ["typed", "saved"] as const) {
+      const { log, files, state, io } = setup({ "map/a": "old" });
+      const user = (at: string) => {
+        if (at !== during) return;
+        if (how === "typed") state.unsaved = ["map/a"]; else files.set("map/a", "the user's");
+      };
+      io.derived = () => ["map/script"];
+      io.settle = async () => user("settle");
+      io.checkpoint = async () => user("checkpoint");
+      const edit = log.edit("Slow", async (read) => { const t = await read("map/a"); user("change"); return [{ path: "map/a", text: `${t}+tool` }]; });
+      const label = `${how} during ${during}`;
+      if (during === "nothing") {
+        assert.equal(await edit, true, "control");
+        assert.equal(files.get("map/a"), "old+tool");
+        continue;
+      }
+      await assert.rejects(edit, how === "typed" ? /Not changed: map\/a has unsaved changes/ : /Not changed: map\/a was changed by something else/, label);
+      assert.equal(files.get("map/a"), how === "typed" ? "old" : "the user's", label);
+      assert.equal(log.list().length, 0, `${label}: no record`);
+    }
+  }
+});
+
+test("an edit the user makes while an undo waits for the map script isn't written over", async () => {
+  for (const how of ["typed", "saved", "nothing"] as const) {
+    const { log, files, state, io } = setup({ "map/a": "old", "map/script": "1" });
+    io.derived = () => ["map/script"];
+    let made = 1, undoing = false;
+    io.settle = async () => {
+      if (undoing && how === "typed") state.unsaved = ["map/a"];
+      if (undoing && how === "saved") files.set("map/a", "the user's");
+    };
+    await log.edit("Tool", put("map/a", "tool"), async () => { files.set("map/script", String(++made)); });
+    undoing = true;
+    if (how === "nothing") {
+      assert.equal(await log.undo(), "Tool", "control");
+      assert.equal(files.get("map/a"), "old");
+      continue;
+    }
+    await assert.rejects(log.undo(), how === "typed" ? /Not undone: map\/a has unsaved changes/ : /Not undone: map\/a was changed by something else/);
+    assert.equal(files.get("map/a"), how === "typed" ? "tool" : "the user's");
+    assert.equal(log.list().length, 1, "still there to undo");
+  }
+});
+
 test("the refusal over unsaved changes speaks to the person in the app, and to an AI client through MCP", async () => {
   const { log, state } = setup({ "map/a": "old" });
   state.unsaved = ["map/war3map.wtg.json"];
