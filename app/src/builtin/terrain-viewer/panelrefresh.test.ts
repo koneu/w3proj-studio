@@ -83,6 +83,25 @@ test("the editor closed or the panel turned off while a picture is made: it stop
   assert.deepEqual(p.log, []);
 });
 
+test("the whole picture doesn't wait for the ground, and a ground that comes after it isn't shown", async () => {
+  const slow = gate(), shown: string[] = [];
+  let whole = false, wanted = () => true;
+  const refresh = new PanelRefresh<string>({
+    shown: () => true, hasWhole: () => whole,
+    ground: async (live) => { wanted = live; await slow.passed; return "ground"; },
+    whole: async () => "whole",
+    show: (p, w) => { whole = w; shown.push(p); },
+    failed: (e) => assert.fail(String(e)),
+  });
+  refresh.soon(0);
+  await refresh.settled();
+  assert.deepEqual(shown, ["whole"]);
+  assert.equal(wanted(), false, "it is told to stop");
+  slow.open();
+  await tick();
+  assert.deepEqual(shown, ["whole"]);
+});
+
 test("a picture that fails is said once, by the whole one", async () => {
   const p = panel();
   p.state.fail = "both";

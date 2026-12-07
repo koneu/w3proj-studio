@@ -60,10 +60,10 @@ export class PanelRefresh<P> {
     // A later refresh, the panel turned off or the editor closed: this one is for nobody.
     const live = () => seq === this.seq && !this.disposed && panel.shown();
     if (!panel.hasWhole()) {
-      // One that fails isn't said: the whole picture reads the same files and says so.
-      const ground = await panel.ground(live).then((picture) => ({ picture }), () => null);
-      if (!live()) return;
-      if (ground) panel.show(ground.picture, false);
+      // Beside the whole one, which never waits for it: on a small map the whole one may come first. One that fails isn't
+      // said: the whole picture reads the same files and says so.
+      const wanted = () => live() && !panel.hasWhole();
+      void panel.ground(wanted).then((picture) => { if (wanted()) panel.show(picture, false); }, () => {});
     }
     try {
       const picture = await panel.whole(live);

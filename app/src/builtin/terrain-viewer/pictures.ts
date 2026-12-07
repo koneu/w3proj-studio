@@ -113,8 +113,10 @@ export function createPictures(sess: TerrainSession, d: PicturesHost) {
     const doodads = [...(sess.dooFile?.list ?? [])], units = [...(sess.unitsFile?.list ?? [])];
     return sourceOf(await minimapBase(w3, terrain, doodads, rf, live), units);
   };
-  /** The ground alone, for the panel only: nothing is waited for. */
-  const groundSource = async (live: () => boolean): Promise<ExportSource> => sourceOf({ ...await minimapGround(w3, terrain, rf, live), objects: [] }, []);
+  /** The ground alone, for the panel only: nothing is waited for, and its textures are read behind the models the
+   *  opening view waits for. */
+  const groundSource = async (live: () => boolean): Promise<ExportSource> =>
+    sourceOf({ ...await minimapGround(w3, terrain, (p) => readFile(w3, doc, p, undefined, true), live), objects: [] }, []);
   const sourceOf = async (base: ExportSource["base"], units: Placed[]): Promise<ExportSource> => {
     // A partial load: outside the open subterrains the stored minimap and its icons (the editor has the
     // closed ones default-filled); the open part from the editor's state, so its edits show.
