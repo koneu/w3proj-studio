@@ -878,8 +878,9 @@ export interface ScriptLanguage {
   jassHelper?: boolean;
   /** The generated script (trigger texts as written) turned into plain JASS. Throws with the
    *  compiler's messages when it fails. `switches`: the map's JassHelper switches (war3mapExtra.txt), when the map
-   *  turns JassHelper on. */
-  compile(opts: { script: string; commonJ: string; blizzardJ: string; switches?: import("../lib/formats/mapextra").JassHelperSwitches }): Promise<string>;
+   *  turns JassHelper on. `root`: the project the script was made from (a compiler that can read files or start
+   *  programs asks whether the user trusts it). */
+  compile(opts: { root?: string; script: string; commonJ: string; blizzardJ: string; switches?: import("../lib/formats/mapextra").JassHelperSwitches }): Promise<string>;
   /** Told after each background compile of the generated script (not pack's or a request's): `null` when it worked,
    *  else what it threw. The language can list the errors where they are (the Problems view). */
   compiled?(error: unknown): Promise<void>;

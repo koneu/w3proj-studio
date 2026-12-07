@@ -1116,6 +1116,7 @@ async function workspaceTrust(page, found) {
     // A project without extensions never asks (control for the question below).
     await open(plain);
     if (await question()) fail("a project without extensions asked to be trusted");
+    await untrustedDirective(page, fail, plain);
 
     await open(withExt);
     const root = await page.evaluate(`w3.workspace.project()?.root`);
@@ -1156,6 +1157,23 @@ async function workspaceTrust(page, found) {
     await page.evaluate(`(() => { document.querySelectorAll(".toast").forEach((t) => t.remove()); delete window.__trustNoReload; })()`).catch(() => {});
     await page.evaluate(`w3.editors.closeAll().then(() => w3.workspace.close?.())`).catch(() => {});
   }
+}
+
+/** workspaceTrust's vJASS step: the script of a map in a folder nobody trusted has `//! import`, which makes JassHelper
+ *  read a file of this computer. Regenerate Map Script doesn't start it, says the line and how to trust the folder, and
+ *  the script stays. (A trusted folder's run: vjass/run.test.ts, trust.test.ts and vjassCheck, which starts the real one.) */
+async function untrustedDirective(page, fail, root) {
+  if (!game) { console.log("workspace trust: the vJASS step is skipped (needs W3PROJ_GAME)"); return; }
+  const header = join(root, "map", "triggers", "header.j"), script = join(root, "map", "war3map.j");
+  const line = `//! import "${join(work, "trust", "not-there.j").replaceAll("\\", "/")}"`;
+  writeFileSync(header, `${readFileSync(header, "utf8").trimEnd()}\r\nlibrary Smoke\r\nendlibrary\r\n${line}\r\n`);
+  const before = readFileSync(script);
+  await page.evaluate(`w3.workspace.refresh()`);
+  await settled(page);
+  const said = await page.evaluate(`w3.commands.execute("w3.script.regenerate", { yes: true }).then((r) => "made: " + JSON.stringify(r), (e) => String(e?.message ?? e))`);
+  await settled(page);
+  if (!said.includes("JassHelper wasn't started") || !said.includes(line) || !said.includes("Manage Workspace Trust")) fail(`a script with ${line} in an untrusted folder: ${said}`);
+  if (!existsSync(script) || !readFileSync(script).equals(before)) fail("the refused compile changed war3map.j");
 }
 
 async function extensionsLive(page, found) {
@@ -1607,6 +1625,120 @@ async function workbenchState(page, found) {
     await page.evaluate(`w3.editors.closeAll()`);
   }
   } finally {
+    await restoreWindow(page);
+  }
+}
+
+/** A sync from a map under real editors with unsaved changes (map-project syncunsaved.ts, editors.replaceFiles), a placed
+ *  unit in the terrain editor and a name typed in Map Properties. Cancel at the question leaves the disk and both tabs
+ *  alone; agreed, both are discarded. The same edits made while the files are being replaced stay in their tabs: the
+ *  terrain editor's save then asks, though the sync changed war3mapUnits.doo and not the tab's own file. */
+async function syncUnsaved(page, found) {
+  const fail = (what) => found.push(`sync unsaved: ${what}`);
+  const TERRAIN = "map/war3map.w3e.txt", W3I = "map/war3map.w3i.json";
+  try {
+    const k = await heightKit(page, "SyncUnsaved");
+    const place = (id, x) => k.tool("place_objects", { objects: [{ id, x, y: 0, player: 1 }], ignoreRoom: true });
+    /** A unit placed in the terrain editor by hand: unsaved, where the tool saves. */
+    const placeUnsaved = async (id, x) => {
+      await page.evaluate(`(async () => { const s = await w3.services.get("w3.terrain"); window.__suGroup = s.registerToolGroup({ id: "smoke-su", title: "smoke-su", order: 999, create: (ed) => { window.__suEd = ed; return { toolbar: document.createElement("div") }; } }); })()`);
+      await until("the terrain editor handle", () => page.evaluate(`!!window.__suEd`), 20000);
+      const error = await page.evaluate(`(() => {
+        const ed = window.__suEd, e = ed.objects.create("w3u", ${lit(id)}, { x: ${x}, y: 0, player: 0, angle: 0 });
+        if (typeof e === "string") return e;
+        ed.objects.insert([e]);
+        ed.pushEdit({ undo: () => ed.objects.remove([e]), redo: () => ed.objects.insert([e]), terrain: false, objects: true });
+        return null;
+      })()`);
+      await page.evaluate(`(() => { window.__suGroup.dispose(); delete window.__suGroup; delete window.__suEd; })()`);
+      if (error) throw new Error(`placing ${id}: ${error}`);
+    };
+    const ids = () => k.units().map((u) => u.id).filter((id) => id !== "sloc").sort().join(" ");
+    const name = `[...document.querySelectorAll(".map-info label.form-row")].find((x) => x.querySelector(".form-label")?.textContent === "Name")?.querySelector("input, textarea")`;
+    const type = (text) => page.evaluate(`(() => { const e = ${name}; e.value = ${lit(text)}; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    const unsaved = async () => (await page.evaluate(`w3.editors.unsavedPaths()`)).sort().join(" ");
+    const both = [TERRAIN, W3I].sort().join(" ");
+    const shown = async () => { await page.evaluate(`w3.editors.open(${lit(W3I)})`); await until("the name box", () => page.evaluate(`!!(${name})`), 20000); return page.evaluate(`(${name}).value`); };
+    await place("hfoo", 256);
+    await k.save();
+    const built = join(work, "sync-unsaved.w3x");
+    await page.evaluate(`w3.backend.invoke("project_pack", { root: ${lit(k.root)}, output: ${lit(built)} })`);
+    // The map differs from the project in a unit.
+    await place("hpea", 512);
+    await k.save();
+    const oldName = await shown();
+    await settled(page);
+    await page.evaluate(`(() => {
+      const S = window.__su = { asked: [], told: [], answer: "Cancel", over: [], overAnswer: "Cancel", confirm: w3Workbench.editors.confirm };
+      const ask = w3.window.showWarning;
+      w3.window.showWarning = async (m, ...a) => { if (/^Unsaved changes in|^Saved meanwhile/.test(m)) { S.asked.push(m); return S.answer; } if (/^Edited while the sync ran/.test(m)) { S.told.push(m); return undefined; } return ask(m, ...a); };
+      w3Workbench.editors.confirm = async (m) => { S.over.push(m); return S.overAnswer; };
+    })()`);
+    const su = (what) => page.evaluate(`window.__su.${what}`);
+    const sync = async () => { const e = await page.evaluate(`w3.commands.execute("w3.project.syncFromMap", ${lit(built)}).then(() => null, (e) => String(e))`, { timeout: 60000 }); await settled(page); if (e) fail(`the sync failed: ${e}`); };
+    const files = () => JSON.stringify([...snapshot(join(k.root, "map"))]);
+
+    // ---- Cancel ----
+    await placeUnsaved("hkni", 768);
+    await shown();
+    await type("Typed Before");
+    if (await unsaved() !== both) return fail(`unsaved before the sync: ${await unsaved()} (control)`);
+    const before = files();
+    await sync();
+    const asked = await su("asked.splice(0)");
+    if (asked.length !== 1 || !asked[0].includes(TERRAIN) || !asked[0].includes(W3I)) fail(`the question before the sync: ${lit(asked)}`);
+    if (files() !== before) fail("Cancel changed files of the map");
+    if (await unsaved() !== both) fail(`after Cancel the unsaved tabs are ${await unsaved()}`);
+    if (await shown() !== "Typed Before") fail("Cancel lost the name typed");
+
+    // ---- agreed: both are discarded ----
+    await page.evaluate(`void (window.__su.answer = "Sync and Discard Changes")`);
+    await sync();
+    if ((await su("asked.splice(0)")).length !== 1) fail("the sync agreed to didn't ask once");
+    if (ids() !== "hfoo") fail(`the synced units are ${ids()}, not the map's hfoo`);
+    if (await unsaved()) fail(`after an agreed sync still unsaved: ${await unsaved()}`);
+    if (await shown() !== oldName) fail(`after an agreed sync Map Properties shows ${lit(await shown())}`);
+
+    // ---- edited while the files are replaced ----
+    await page.evaluate(`w3.editors.open(${lit(TERRAIN)})`);
+    await until("the terrain editor", () => page.evaluate(`w3.editors.activePath() === ${lit(TERRAIN)} && !!document.querySelector(".model-stage canvas")`), 30000);
+    await settled(page);
+    await place("hpea", 512);
+    await k.save();
+    if (ids() !== "hfoo hpea") return fail(`the units saved before the last sync are ${ids()} (control)`);
+    const ground = readMapFile(join(k.root, TERRAIN), "utf8");
+    await shown();
+    // The files are written when the progress's task is done; the sync goes on when the edits are made.
+    await page.evaluate(`(() => { const run = w3.window.withProgress; w3.window.withProgress = async (t, f) => { const r = await run(t, f); if (/^Syncing/.test(t)) { window.__su.written = true; await new Promise((go) => { window.__su.go = go; }); } return r; }; })()`);
+    await page.evaluate(`void (window.__su.sync = w3.commands.execute("w3.project.syncFromMap", ${lit(built)}).then(() => null, (e) => String(e)))`);
+    await until("the files replaced", () => page.evaluate(`!!window.__su.go`), 60000);
+    await type("Typed During");
+    await placeUnsaved("hkni", 768);
+    await page.evaluate(`window.__su.go()`);
+    const error = await page.evaluate(`window.__su.sync`, { timeout: 60000 });
+    if (error) fail(`the sync failed: ${error}`);
+    await settled(page);
+    if ((await su("asked")).length) fail(`a sync with nothing unsaved at its start asked ${lit(await su("asked"))}`);
+    if (await unsaved() !== both) fail(`edited during the sync, the unsaved tabs are ${await unsaved() || "none"}`);
+    const told = await su("told");
+    if (told.length !== 1 || !told[0].includes(TERRAIN) || !told[0].includes(W3I)) fail(`what the sync said about the edited tabs: ${lit(told)}`);
+    if (await shown() !== "Typed During") fail("the name typed during the sync is gone");
+    if (ids() !== "hfoo") fail(`the units on disk after the sync are ${ids()}, not the map's`);
+    if (readMapFile(join(k.root, TERRAIN), "utf8") !== ground) fail("the sync changed the terrain editor's own file (the check needs it unchanged)");
+    await page.evaluate(`w3.editors.saveAll()`);
+    await settled(page);
+    if ((await su("over.splice(0)")).length !== 2) fail("saving the two tabs didn't ask for each");
+    if (ids() !== "hfoo" || await unsaved() !== both) fail(`Cancel at the save: units ${ids()}, unsaved ${await unsaved()}`);
+    await page.evaluate(`void (window.__su.overAnswer = "Overwrite")`);
+    await page.evaluate(`w3.editors.saveAll()`);
+    await settled(page);
+    if (ids() !== "hfoo hkni hpea") fail(`Overwrite at the save wrote the units ${ids()}`);
+    if (await unsaved()) fail(`after Overwrite still unsaved: ${await unsaved()}`);
+  } catch (e) {
+    fail(e.message ?? String(e));
+  } finally {
+    await page.evaluate(`(() => { const S = window.__su; if (!S) return; S.go?.(); w3Workbench.editors.confirm = S.confirm; delete window.__su; })()`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
 }
@@ -3911,4 +4043,4 @@ async function editorUndoStacks(page, found) {
 export { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
   minimapPanelToggles, niceToHaves, pageCrash, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
-  syncSafety, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust };
+  syncSafety, syncUnsaved, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust };

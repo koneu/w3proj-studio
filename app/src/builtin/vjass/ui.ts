@@ -9,6 +9,7 @@ import { mapJassOf } from "../../lib/jass/env";
 import { ident } from "../../lib/script/jass";
 import { h } from "../../workbench/dom";
 import { type OutsideError } from "./check";
+import { UntrustedDirectiveError } from "./directives";
 import { LiveSlow } from "./live";
 import { vjassSymbols } from "./symbols";
 import { checkVjassSyntax } from "./syntax";
@@ -71,7 +72,9 @@ export function renderVjass(el: HostElement, t: TriggerItem, ed: TriggerEditorHa
       if (ed.customText(t) !== text) status.textContent += " (The text has changed since.)";
       else setProblems([...r.problems, ...fastMarks.filter((f) => !r.problems.some((p) => p.line === f.line))]);
     } catch (e) {
-      if (live) { if (!buttonRun) status.textContent = ""; return; }
+      // A script refused in a folder that isn't trusted is said in the status line by the live check too: it would
+      // otherwise never run without a word. Any other failure is the button's to tell.
+      if (live) { if (!buttonRun) status.textContent = e instanceof UntrustedDirectiveError && !live.stale() ? `Live check: ${e.message}` : ""; return; }
       status.textContent = e instanceof Error ? e.message : String(e); setProblems([]); publish([]);
     } finally {
       checking = null;

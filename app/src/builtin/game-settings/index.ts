@@ -11,7 +11,8 @@ import { readIni, setIniValue } from "../../lib/formats/iniedit";
 import { addKeyContext, UNDO_CONTEXT, undoStepOf } from "../../lib/keybindings";
 import { StateStack } from "../../lib/undo";
 import { lookupWestring, parseIni, parseSlk, westring } from "../../lib/formats/text";
-import { readWts, StringTable, writeWts, WtsCutError, wtsCuts } from "../../lib/formats/wts";
+import { readWts, StringTable, WtsCutError, wtsCuts } from "../../lib/formats/wts";
+import { saveTableTexts } from "../../lib/formats/wtssave";
 import { h } from "../../workbench/dom";
 import { settingsFiles, settingsOf } from "./files";
 import { checkNumber, listValue, moveItem, parseNumList, type ListType } from "./numlist";
@@ -151,9 +152,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           redo: () => view.redo(),
           save: async () => {
             await view.checkCuts();
-            const taken = view.take();
-            await doc.writeText(view.text);
+            // What is saved is taken now: an edit made while the save waits stays unsaved.
+            const taken = view.take(), text = view.text;
+            // The strings first: a string table that is gone or can't be read stops the save before anything is written.
             await view.saveStrings();
+            await doc.writeText(text);
             view.saved(taken);
           },
           focus: () => el.focus(),
@@ -211,13 +214,8 @@ class SettingsView {
    *  strings since it was read); `strings` holds the file as read or last saved here. */
   async saveStrings() {
     if (!this.strings || !this.texts.size) return;
-    const base = this.strings.serialize();
-    const edited = new StringTable(base);
-    for (const [n, t] of this.texts) edited.set(n, t);
-    const current = await readWts(this.w3.workspace, this.wts).catch(() => base);
-    const merged = StringTable.merge(base, edited, current);
-    if (merged !== current) await writeWts(this.w3.workspace, this.wts, merged);
-    this.strings.rebase(merged);
+    const saved = await saveTableTexts(this.w3.workspace, this.wts, this.mode === "misc" ? "Gameplay Constants" : "Game Interface", this.strings.serialize(), this.texts);
+    if (saved !== null) this.strings.rebase(saved);
   }
 
   private change(fn: () => void) {

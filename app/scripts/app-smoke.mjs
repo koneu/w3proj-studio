@@ -70,7 +70,7 @@ import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
   derivedAfterDeletes, derivedSaveQueue, derivedSaveTaken, editDuringSave, fileCommandsOffMain, inOrderOffMain,
   mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
-  startGoldPalette, stringsBeforeListing, tabsBeforeListing, typedFieldSave } from "./smoke/map.mjs";
+  startGoldPalette, stringsBeforeListing, stringsUnreadable, tabsBeforeListing, typedFieldSave } from "./smoke/map.mjs";
 import { mcpEditSwitch, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
   modelViewerTileset, shadowTextureOrder, terrainModelTexture, textureSizes } from "./smoke/models.mjs";
@@ -96,7 +96,7 @@ import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenera
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
   minimapPanelToggles, niceToHaves, pageCrash, paletteMouse, problemsIgnore, problemsLive, problemsMeleeSetting, shouldHaves, viewStateReopen, staleEditors,
-  syncSafety, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
+  syncSafety, syncUnsaved, textEditorCrlfReload, textEditorOwnCommon, textEditorTabs, windowResizeEdges, workbenchState, workspaceTrust } from "./smoke/workbench.mjs";
 
 const LINUX = process.platform === "linux";
 
@@ -1120,8 +1120,10 @@ async function run() {
         startGoldPalette,
         startPreviewFollow,
         stringsBeforeListing,
+        stringsUnreadable,
         subterrains,
         syncSafety,
+        syncUnsaved,
         tabsBeforeListing,
         techtreeRandomLevels,
         terrainLayoutEditor,
@@ -1433,6 +1435,7 @@ const CHECKS = [
   [pathingSquare, "pathing square"],
   [configSafety, "config safety"],
   [syncSafety, "sync safety"],
+  [syncUnsaved, "sync unsaved"],
   [workbenchState, "workbench state"],
   [shouldHaves, "should-haves"],
   [placerAndCampaign, "placer and campaign"],
@@ -1522,6 +1525,7 @@ const CHECKS = [
   [mapPropertiesPriorities, "map properties priorities"],
   [moveTextsToTable, "move texts to string table"],
   [stringsBeforeListing, "strings before the file list"],
+  [stringsUnreadable, "strings unreadable"],
   [tabsBeforeListing, "tabs before the file list"],
   [drawCalls, "draw calls"],
   [objectEditorWtsWriteFail, "Object Editor wts write failure"],

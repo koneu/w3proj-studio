@@ -480,6 +480,28 @@ async function worldEditorSync(page, found) {
     const synced = join(proj, "map", "war3mapImported", "we-saved.txt");
     await until("the save synced into the project", () => existsSync(synced), 30000)
       .catch(() => fail("the editor's save didn't reach the project"));
+    await settled(page);
+    // A save there while Studio has unsaved changes: asked before anything is synced, with "always" too. Cancel keeps
+    // both; the command syncs that save later.
+    const later = join(proj, "map", "war3mapImported", "we-later.txt"), W3I = "map/war3map.w3i.json";
+    writeFileSync(join(changed, "map", "war3mapImported", "we-later.txt"), "saved again\n");
+    const packedAgain = await page.evaluate(`w3.backend.invoke("project_pack", { root: ${lit(changed)}, output: ${lit(saved)} }).then(() => null, (e) => String(e))`);
+    if (packedAgain) return fail(`packing the map the editor "saves" again: ${packedAgain}`);
+    await page.evaluate(`(() => { const ask = window.__weWarn = w3.window.showWarning; window.__weAsked = []; w3.window.showWarning = async (m, ...a) => { if (!/^Unsaved changes in/.test(m)) return ask(m, ...a); window.__weAsked.push(m); return "Cancel"; }; })()`);
+    const name = `[...document.querySelectorAll(".map-info label.form-row")].find((x) => x.querySelector(".form-label")?.textContent === "Name")?.querySelector("input, textarea")`;
+    await page.evaluate(`w3.commands.execute("w3.mapInfo.open", "description")`);
+    await until("Map Properties' name box", () => page.evaluate(`!!(${name})`), 20000);
+    await page.evaluate(`(() => { const e = ${name}; e.value = "Typed In Studio"; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    writeFileSync(join(ctl, `save-${first}`), saved);
+    const asked = await until("the question about the unsaved changes", () => page.evaluate(`window.__weAsked[0] ?? null`), 30000).catch(() => null);
+    await settled(page);
+    if (!asked?.includes(W3I) || !asked.includes(map)) fail(`an editor's save with unsaved changes in Studio asked ${lit(asked)}`);
+    if (existsSync(later)) fail("the editor's save was synced though the question was answered with Cancel");
+    if (!(await page.evaluate(`w3.editors.isDirty(${lit(W3I)})`)) || (await page.evaluate(`(${name})?.value`)) !== "Typed In Studio") fail("the editor's save cost the name typed in Studio");
+    await page.evaluate(`w3.editors.closeAll()`);
+    const lateErr = await page.evaluate(`w3.commands.execute("w3.project.syncFromMap", ${lit(map)}).then(() => null, (e) => String(e))`);
+    if (lateErr || !existsSync(later)) fail(`syncing the cancelled save later: ${lateErr ?? "its file isn't in the project"}`);
+    await settled(page);
     // A second editor on the map: closing the first leaves the mark, closing both ends it.
     // The second open leaves the edit build alone (the first editor has it open: a repack would show there as a save).
     const build = join(proj, "build", "proj.edit.w3x");
@@ -503,6 +525,7 @@ async function worldEditorSync(page, found) {
     for (const p of started()) writeFileSync(join(ctl, `exit-${p}`), "");
     await page.evaluate(`(async () => {
       if (window.__weKeptError) w3.window.showError = window.__weKeptError;
+      if (window.__weWarn) { w3.window.showWarning = window.__weWarn; delete window.__weWarn; }
       await w3.settings.set("worldEditor.path", ${lit(before.exe)} ?? undefined);
       await w3.settings.set("project.syncOnWorldEditorSave", ${lit(before.sync)} ?? undefined);
       await w3.editors.closeAll();

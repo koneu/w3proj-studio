@@ -851,7 +851,9 @@ enforce terrain limits), written as the editor writes them. Studio's own vJASS c
    something. That packs `build/<name>.edit.w3x`, starts
    `World Editor.exe -launch -loadfile <map>`, and watches the file. Each save
    in the World Editor syncs back into `map/`. The `project.syncOnWorldEditorSave`
-   setting takes `ask`, `always` or `never`.
+   setting takes `ask`, `always` or `never`. With unsaved changes in the app, each sync asks
+   before it replaces anything (also with `always`); after a Cancel, **Sync Project from .w3x…**
+   with that file syncs it later.
 3. **Ctrl+Shift+B** packs the release `.w3x` (in the terrain view it is the World Editor's Enforce Camera Bounds; use the command palette or the status bar there). The status bar's **To Game** packs it into Warcraft III's Maps folder (its `w3proj` folder), for Custom Game. **Ctrl+F5** packs and starts the game with the map.
 
 The editor and game paths are in *Preferences: Open Settings (JSON)*. They default
@@ -890,6 +892,9 @@ only in a folder you trust, as in VS Code. Opening a project that has some asks 
 say yes they don't run and its MCP tools stay off. The answer is kept per folder in
 `trusted-folders.json` in the settings folder, never in the project; "Workspaces: Manage
 Workspace Trust" changes it. An extension's `main` must be a file inside its own folder.
+The same answer counts for vJASS that makes JassHelper read files or start programs
+(`//! import`, `//! external`, `//! loaddata`): in a folder you don't trust JassHelper isn't
+started on such a script, and the message names the line (`w3proj rebuild` takes `--trust`).
 
 **The built-ins' code.** Extensions have no build step, so they can't import `src/lib`. They get
 the same parsers, writers and checks from `await w3.lib()` (`app/src/extensions/lib.ts`):

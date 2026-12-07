@@ -626,6 +626,11 @@ enum Cmd {
         /// the game's JassHelper, and fails when that can't run.
         #[arg(long)]
         replace_script: bool,
+        /// You trust the project: JassHelper also compiles a vJASS script that makes it read files or
+        /// start programs on this computer (//! import, //! external, //! loaddata). Without it such a
+        /// script isn't compiled, and the line says which directive.
+        #[arg(long)]
+        trust: bool,
         /// Game install folder: its tables, models and textures go into the files.
         #[arg(long, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
         game: String,
@@ -1218,7 +1223,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        Cmd::Rebuild { project, only, force, replace_script, game, mode } => {
+        Cmd::Rebuild { project, only, force, replace_script, trust, game, mode } => {
             needs_map(&project, "rebuild")?;
             // A campaign: every chapter map (a project of its own under maps/), one after the other; the campaign's own
             // archive has no terrain or script to make. One failing chapter doesn't stop the others.
@@ -1230,7 +1235,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 let mut failed = Vec::new();
                 for (at, dir) in chapters {
                     println!("== {at}");
-                    let options = rebuild::Options { project: dir, only: only.clone(), force, replace_script, game: game.clone(), mode: mode.clone(), formats: extra.clone() };
+                    let options = rebuild::Options { project: dir, only: only.clone(), force, replace_script, trust, game: game.clone(), mode: mode.clone(), formats: extra.clone() };
                     match rebuild::run(options) {
                         Ok(code) if code == ExitCode::SUCCESS => {}
                         Ok(_) => failed.push(at),
@@ -1246,7 +1251,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            return rebuild::run(rebuild::Options { project, only, force, replace_script, game, mode, formats: extra });
+            return rebuild::run(rebuild::Options { project, only, force, replace_script, trust, game, mode, formats: extra });
         }
         Cmd::Check { project, only, path, melee, unit_size, warnings_fail, json, game, mode } => {
             needs_map(&project, "check")?;

@@ -384,13 +384,18 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const stray = regular ? undefined : (await recoveredList(project.root, names)).find((c) => c.name === name);
       const found = regular ?? (stray && { name: stray.name, time: stray.time, known: stray.known });
       if (!found) throw new Error(`There's no checkpoint "${String(name)}". list_checkpoints gives them.`);
-      const unsaved = w3.editors.unsavedPaths();
-      if (unsaved.length) throw new Error(`Not restored: ${unsaved.join(", ")} ${unsaved.length === 1 ? "has" : "have"} unsaved changes. Ask the user to save or discard them first.`);
+      const requireSaved = () => {
+        const unsaved = w3.editors.unsavedPaths();
+        if (unsaved.length) throw new Error(`Not restored: ${unsaved.join(", ")} ${unsaved.length === 1 ? "has" : "have"} unsaved changes. Ask the user to save or discard them first.`);
+      };
+      requireSaved();
       const when = "known" in found && !found.known ? `${found.name} (recovered, time unknown)` : new Date(found.time).toLocaleString();
       if (!(await w3.window.confirm(`AI request: restore the map to the checkpoint of ${when}? Its files are replaced; a checkpoint of what's there now is made first.`, "Restore", 90_000))) {
         throw new Error("The user didn't confirm it in Studio, so nothing changed. Ask them before trying again.");
       }
       await settle();
+      // Again: the user can go on editing while the question waits and the rebuilds settle, and every tab closes now.
+      requireSaved();
       await w3.editors.closeAll();
       const note = await restore(project, found.name);
       return `Restored the checkpoint of ${when}. undo_last_edit can't go back past this.${note ? ` Note: ${note}` : ""}`;

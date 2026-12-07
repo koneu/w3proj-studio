@@ -2825,6 +2825,97 @@ async function realMapSaveRound(page, found, map, name, prepare) {
   }
 }
 
+/** Map Properties and Game Interface save a text of the string table while war3map.wts can't be read, then while it is
+ *  gone: each save fails, says which file and why, writes nothing and leaves the tab unsaved. With the file back, and a
+ *  string added to it meanwhile, the next save writes the text and keeps that string. Control: a map without a
+ *  war3map.wts saves. */
+async function stringsUnreadable(page, found) {
+  const fail = (what) => found.push(`strings unreadable: ${what}`);
+  const dir = join(work, "strings-unreadable"), map = join(dir, "map"), wts = join(map, "war3map.wts"), skin = join(map, "war3mapSkin.txt");
+  const W3I = "map/war3map.w3i.json", SKIN = "map/war3mapSkin.txt";
+  const nameField = `[...document.querySelectorAll(".map-info label.form-row")].find((x) => x.querySelector(".form-label")?.textContent === "Name")?.querySelector("input, textarea")`;
+  const goldField = `document.querySelector(".gs-row.set input")`;
+  const dirty = (path) => page.evaluate(`w3.editors.isDirty(${lit(path)})`);
+  const type = (field, text) => page.evaluate(`(() => { const e = ${field}; e.value = ${lit(text)}; for (const t of ["input", "change"]) e.dispatchEvent(new Event(t, { bubbles: true })); })()`);
+  const save = async () => {
+    await settled(page);
+    const error = await page.evaluate(`w3.editors.saveAll().then(() => null, (e) => String(e?.message ?? e))`);
+    await settled(page);
+    return error;
+  };
+  // There and unreadable: no right to read it, or (Windows has no such mode) a folder in its place.
+  const win = process.platform === "win32";
+  const block = () => { if (win) { rmSync(wts); mkdirSync(wts); } else chmodSync(wts, 0); };
+  const unblock = (text) => { if (existsSync(wts)) { if (!win) chmodSync(wts, 0o644); rmSync(wts, { recursive: true }); } writeFileSync(wts, text); };
+  const open = async (command, args, field, shown) => {
+    await page.evaluate(`w3.commands.execute(${lit(command)}, ...${lit(args)})`);
+    await until(command, async () => (await page.evaluate(`(${field})?.value ?? null`)) === shown, 30000);
+    await settled(page);
+  };
+  rmSync(dir, { recursive: true, force: true });
+  cpSync(FIXTURE, dir, { recursive: true });
+  writeFileSync(wts, readFileSync(wts, "utf8") + "\nSTRING 9\n{\nGold Text\n}\n");
+  writeFileSync(skin, "[FrameDef]\r\nGOLD=TRIGSTR_009\r\n");
+  try {
+    // A save asks about the mini map's script, which Studio didn't write: left as it is.
+    await page.evaluate(`(() => { const ask = w3.window.notify; w3.window.notify = (s, m, a, o) => (/isn't the script Studio wrote last/.test(m) ? Promise.resolve(undefined) : ask(s, m, a, o)); })()`);
+    await page.evaluate(`(async () => { await w3.editors.closeAll(); await w3.workspace.open(${lit(dir)}); await w3.workspace.filesReady(); })()`);
+    const check = async (what, path, field, text) => {
+      const before = readFileSync(wts, "utf8"), own = join(dir, ...path.split("/")), ownBefore = readFileSync(own);
+      const extra = join(map, "war3mapExtra.txt"), extraBefore = readFileSync(extra);
+      const refused = async (how, says) => {
+        const error = await save();
+        if (!error || !says.test(error) || !error.includes("war3map.wts")) fail(`${what}, war3map.wts ${how}: the save said ${lit(error)}`);
+        if (!readFileSync(own).equals(ownBefore)) fail(`${what}, war3map.wts ${how}: ${path} was written`);
+        if (!readFileSync(extra).equals(extraBefore)) fail(`${what}, war3map.wts ${how}: war3mapExtra.txt was written`);
+        if (!(await dirty(path))) fail(`${what}, war3map.wts ${how}: the tab says saved`);
+        const shown = await page.evaluate(`(${field})?.value ?? null`);
+        if (shown !== text) fail(`${what}, war3map.wts ${how}: the field shows ${lit(shown)}, not the text typed`);
+      };
+      await type(field, text);
+      if (!(await dirty(path))) return fail(`${what}: typing didn't mark it changed (control)`);
+      block();
+      await refused("unreadable", /can't be read/);
+      if (win) rmSync(wts, { recursive: true });
+      else {
+        chmodSync(wts, 0o644);
+        if (readFileSync(wts, "utf8") !== before) fail(`${what}: the unreadable war3map.wts was written over`);
+        rmSync(wts);
+      }
+      await refused("gone", /gone now/);
+      if (existsSync(wts)) fail(`${what}: the save made a war3map.wts again from the strings it had read`);
+      const added = `\nSTRING ${path === W3I ? 101 : 102}\n{\nAdded meanwhile ${what}\n}\n`;
+      unblock(before + added);
+      const error = await save();
+      if (error || (await dirty(path))) fail(`${what}: with war3map.wts back the save said ${lit(error)}, unsaved: ${await dirty(path)}`);
+      const after = readFileSync(wts, "utf8");
+      if (!after.includes(text) || !after.includes(`Added meanwhile ${what}`)) fail(`${what}: with war3map.wts back the save left ${lit(after)}`);
+      await page.evaluate(`w3.editors.closeAll()`);
+    };
+    await open("w3.mapInfo.open", ["description"], nameField, "Mini Map");
+    await check("Map Properties", W3I, nameField, "Typed Name");
+    await open("w3.gameInterface.open", [], goldField, "Gold Text");
+    await check("Game Interface", SKIN, goldField, "Typed Gold");
+
+    // Control: a map that has no string table when the editor opens it.
+    rmSync(wts);
+    const info = JSON.parse(readFileSync(join(dir, W3I), "utf8"));
+    info.name = "Plain Name";
+    writeFileSync(join(dir, W3I), JSON.stringify(info, null, 2) + "\n");
+    await page.evaluate(`w3.workspace.refresh()`);
+    await open("w3.mapInfo.open", ["description"], nameField, "Plain Name");
+    await type(nameField, "Other Name");
+    const error = await save();
+    if (error || (await dirty(W3I))) fail(`a map without war3map.wts: the save said ${lit(error)}`);
+    if (JSON.parse(readFileSync(join(dir, W3I), "utf8")).name !== "Other Name") fail("a map without war3map.wts: the name wasn't saved");
+    if (existsSync(wts)) fail("a map without war3map.wts got one");
+  } finally {
+    if (!win && existsSync(wts)) chmodSync(wts, 0o644);
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** Move Texts run right after a project opens, while its file list is still read (the listing held back here): the
  *  command waits for the whole list, so a string only war3map.j refers to stays (openpoints bugs.md, movetexts-
  *  triggers: the trigger file wasn't listed yet). Without the wait the list is empty and every string goes. */
@@ -3420,4 +3511,4 @@ export { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
   derivedAfterDeletes, derivedSaveQueue, derivedSaveTaken, editDuringSave, fileCommandsOffMain, inOrderOffMain,
   mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
-  startGoldPalette, stringsBeforeListing, tabsBeforeListing, typedFieldSave };
+  startGoldPalette, stringsBeforeListing, stringsUnreadable, tabsBeforeListing, typedFieldSave };

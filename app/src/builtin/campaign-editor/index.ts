@@ -18,7 +18,8 @@ import { projectWithFiles, requireMap } from "../../lib/formats/mapdoc";
 import { replaceQuestion, wouldDelete } from "../../lib/syncdeletes";
 import { addChapter, buttonsOf, dropFromMapOrder } from "./chapters";
 import { cleanHold, exportMap, removeMap, replaceMap, type CampaignFs, type FileStep } from "./mapfiles";
-import { readWts, StringTable, writeWts, WtsCutError, wtsCuts } from "../../lib/formats/wts";
+import { readWts, StringTable, WtsCutError, wtsCuts } from "../../lib/formats/wts";
+import { saveTableTexts } from "../../lib/formats/wtssave";
 import { h } from "../../workbench/dom";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
 import { parseIni } from "../../lib/formats/text";
@@ -26,7 +27,6 @@ import { forgetWithGameFiles } from "../../lib/modecache";
 import { imagePresetOf, parseImagePresets, parsePresets, presetOptions, type ImagePreset, type Preset } from "./presets";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { describeCampaign, setCampaignInfo, type ToolCampaign } from "./tools";
-import { saveCampaignStrings } from "./strings";
 import { FOG_UNSET_DENSITY, FOG_UNSET_Z, askNewCampaign, createCampaign } from "./newcampaign";
 
 const FILE = "map/war3campaign.w3f.json", WTS = "map/war3campaign.wts";
@@ -311,8 +311,7 @@ class CampaignView {
   async saveStrings() {
     if (this.stringsBase === null || !this.texts.size) return;
     // Onto the file as it is now: strings another editor saved meanwhile stay.
-    const saved = await saveCampaignStrings({ read: () => readWts(this.w3.workspace, WTS), write: (t) => writeWts(this.w3.workspace, WTS, t) },
-      this.stringsBase, this.texts);
+    const saved = await saveTableTexts(this.w3.workspace, WTS, "the Campaign Editor", this.stringsBase, this.texts);
     if (saved === null) return;
     this.stringsBase = saved;
     this.strings = new StringTable(saved);

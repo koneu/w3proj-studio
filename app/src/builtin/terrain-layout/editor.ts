@@ -670,6 +670,7 @@ export function layoutEditor(w3: W3Api, el: HTMLElement, ops: LayoutOps, onState
   return {
     focus: () => stage.focus({ preventScroll: true }),
     discardQuestion: () => (drafted() ? "The terrain layout draft isn't applied, and closing the editor drops it." : null),
+    draftMark: () => JSON.stringify([draft, grid]),
     undo: () => void undoRedo(false),
     redo: () => void undoRedo(true),
     dispose() {

@@ -1,4 +1,4 @@
-import type { ExtensionContext, W3Api } from "../../extensions/api";
+import type { ExtensionContext, FilesReplace, ReplaceWork, W3Api } from "../../extensions/api";
 import { PROBLEMS_SERVICE, type ProblemsService } from "../../extensions/services";
 import { gameProgram, joinPath, onWindows } from "../../lib/paths";
 import { testMapArgs, testMapOptions } from "./testmap";
@@ -9,6 +9,7 @@ import { blocksPacking, countProblems } from "../../lib/problemcount";
 import { loadOpenState } from "../../lib/terrain/openset";
 import { staleScriptReason, type ScriptState } from "../../lib/script/guard";
 import { deleteQuestion, wouldDelete } from "../../lib/syncdeletes";
+import { syncReplaces, unsavedQuestion } from "./syncunsaved";
 import { requireProject } from "../../lib/formats/mapdoc";
 import { prepareFolder } from "./openfolder";
 import { isFilesProject, noMapSentence } from "../../lib/projectkind";
@@ -61,6 +62,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** Editors running per edit build: while one has the file open it isn't packed again (its watcher would report that
    *  as the editor's save, and an unsynced save in it would be overwritten). */
   const openOn = new Map<string, number>();
+  /** Questions about unsaved changes waiting before a sync, per map. */
+  const askingFor = new Map<string, number>();
 
   const root = () => {
     const p = w3.workspace.project();
@@ -115,14 +118,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   /** Unpacks, asking before writing an incomplete (protected) map, and with `askDeletes` before deleting files of the
    *  project the map doesn't have (the backend then writes nothing until the answer). `stale`: true when an answer
-   *  no longer counts (another project opened while the question waited); then nothing is written. */
-  const unpack = async (map: string, dir: string, title: string, askDeletes = false, stale = () => false, overwriteMdlHeaders = false): Promise<UnpackReport | null> => {
+   *  no longer counts (another project opened while the question waited); then nothing is written. `replace`: the open
+   *  editors the files are replaced under; it asks about unsaved changes before each try, and a no writes nothing. */
+  const unpack = async (map: string, dir: string, title: string, askDeletes = false, stale = () => false, overwriteMdlHeaders = false, replace?: FilesReplace): Promise<UnpackReport | null> => {
     let allowIncomplete = false, refuseDeletes = askDeletes;
+    const write = () => w3.window.withProgress(title, () => w3.backend.invoke<UnpackReport>("project_unpack", {
+      map, dir, allowIncomplete, refuseDeletes, overwriteMdlHeaders, install: w3.settings.get<string>("game.installDir"),
+    }));
     for (;;) {
       try {
-        return await w3.window.withProgress(title, () => w3.backend.invoke<UnpackReport>("project_unpack", {
-          map, dir, allowIncomplete, refuseDeletes, overwriteMdlHeaders, install: w3.settings.get<string>("game.installDir"),
-        }));
+        return replace ? (await replace.run(write))?.value ?? null : await write();
       } catch (e) {
         const msg = String(e);
         const gone = wouldDelete(e);
@@ -265,8 +270,22 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   /** `askDeletes`: ask before removing files the map doesn't have (not when the user agreed to replace them already,
    *  as for restoring a checkpoint). `dir`: the project the map belongs to, which must still be the open one; the
    *  tabs, the file list and the script are those of the open project, so none of that is touched once another
-   *  project is open (a switch while the backend unpacks, or while a question waits). */
+   *  project is open (a switch while the backend unpacks, or while a question waits). Unsaved changes are asked about
+   *  before anything is written (with `askDeletes`), and ones made after that stay in their tabs. */
   const sync = async (map: string, askDeletes = true, dir = mapRoot("sync into"), overwriteMdlHeaders = false) => {
+    const ask = async (work: ReplaceWork) => {
+      const q = unsavedQuestion(work, map, map === editBuildOf(dir));
+      askingFor.set(map, (askingFor.get(map) ?? 0) + 1);
+      const choice = await w3.window.showWarning(q.message, ...q.actions).finally(() => askingFor.set(map, (askingFor.get(map) ?? 1) - 1));
+      if (choice !== q.actions[0]) { out.append(`not synced from ${map}: unsaved changes are kept (${[...work.unsaved, ...work.saved].join(", ")}). ${q.later}`); return false; }
+      if (w3.workspace.project()?.root === dir) return true;
+      out.append(`not synced from ${map}: ${dir} is no longer the open project`);
+      return false;
+    };
+    const replace = w3.editors.replaceFiles((p) => syncReplaces(p, dir), askDeletes ? ask : null);
+    try { await syncUnder(replace, map, askDeletes, dir, overwriteMdlHeaders); } finally { replace.end(); }
+  };
+  const syncUnder = async (replace: FilesReplace, map: string, askDeletes: boolean, dir: string, overwriteMdlHeaders: boolean) => {
     const elsewhere = () => w3.workspace.project()?.root !== dir;
     /** Checked after every wait: true (and said) once another project is open. */
     const moved = (what = `the sync from ${map} finished`) => {
@@ -275,12 +294,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       return true;
     };
     if (moved(`not synced from ${map}`)) return;
-    const r = await unpack(map, dir, "Syncing from map", askDeletes, elsewhere, overwriteMdlHeaders);
+    const r = await unpack(map, dir, "Syncing from map", askDeletes, elsewhere, overwriteMdlHeaders, replace);
     if (!r) return;
     logReport(`synced from ${map}`, r);
     if (moved()) return;
     const rewritten = r.written + r.deleted > 0;
-    if (rewritten) await w3.editors.closeAll();
+    const edited = rewritten ? await replace.close() : [];
+    if (edited.length) {
+      const it = edited.length === 1 ? "it stays" : "they stay";
+      void w3.window.showWarning(`Edited while the sync ran: ${edited.join(", ")}. With ${edited.length === 1 ? "its" : "their"} unsaved changes ${it} open; saving writes over what the sync brought, closing without saving keeps that.`);
+    }
     if (moved()) return;
     await w3.workspace.refresh();
     // The tabs come back with the files as synced (those of files the map doesn't have stay away); not into another
@@ -330,10 +353,9 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     if (c === "Reveal") await w3.backend.invoke("reveal_in_explorer", { path: r.output });
   };
 
-  const editBuild = () => {
-    const p = requireProject(w3);
-    return joinPath(p.root, "build", `${baseName(p.root)}.edit.w3x`);
-  };
+  /** The map Open in World Editor packs for the project at `root`. */
+  const editBuildOf = (root: string) => joinPath(root, "build", `${baseName(root)}.edit.w3x`);
+  const editBuild = () => editBuildOf(requireProject(w3).root);
 
   /** A map, campaign or map folder into a new project folder (the backend tells a folder by itself). */
   const importMap = async (map: string) => {
@@ -499,6 +521,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const p = w3.workspace.project();
       if (!p || p.root !== r) return;
       out.append(`World Editor saved ${map}`);
+      // A yes to the question still open about an earlier save syncs the map as it is then, this save in it.
+      if (askingFor.get(map)) return;
       const mode = w3.settings.get<string>("project.syncOnWorldEditorSave", "ask");
       if (mode === "never") return;
       if (mode === "ask") {

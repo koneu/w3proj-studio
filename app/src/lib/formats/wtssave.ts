@@ -1,0 +1,34 @@
+// An editor's save of the string table its texts are in (war3map.wts, a campaign's war3campaign.wts): only the texts it
+// changed, onto the file as it is now (another editor or an AI tool may have saved strings meanwhile). Map Properties, Game
+// Settings and the Campaign Editor save with it. The Sound Editor, which adds strings too, has its own merge
+// (DialogueStrings) with the same rule: a table that is gone or can't be read is never written over.
+
+import { errorText, isNotFoundError } from "../oserror";
+import { readWts, StringTable, writeWts } from "./wts";
+
+export interface WtsSaveIo {
+  readBytes(path: string): Promise<Uint8Array>;
+  writeBytes(path: string, bytes: Uint8Array): Promise<unknown>;
+}
+
+/** Writes the texts `texts` (string number → text, only those the table has) changed compared with `base` (the file as
+ *  the editor read or last saved it) onto `path` as it is on disk now. Returns the file as it is after (what the editor
+ *  reads from then on), or null when no text differs from `base` (nothing read or written). Throws, writing nothing: a
+ *  text the game would cut (WtsCutError), a file that is gone or can't be read. `editor`: its name, for what it says. */
+export async function saveTableTexts(io: WtsSaveIo, path: string, editor: string, base: string, texts: Iterable<[number, string]>): Promise<string | null> {
+  const edited = new StringTable(base);
+  for (const [n, t] of texts) if (edited.has(n)) edited.set(n, t);
+  if (!edited.dirty) return null;
+  const name = path.replace(/^.*\//, "");
+  let current: string;
+  try {
+    current = await readWts(io, path);
+  } catch (e) {
+    throw new Error(isNotFoundError(e)
+      ? `Not saved: ${name} was there when ${editor} read it and is gone now, so its texts weren't written. Restore it (a checkpoint or the packed ${/campaign/i.test(name) ? "campaign" : "map"} has it) and save again.`
+      : `Not saved: ${name} is there but can't be read (${errorText(e)}), so its texts weren't written. Save again once it can be read.`);
+  }
+  const merged = StringTable.merge(base, edited, current);
+  if (merged !== current) await writeWts(io, path, merged);
+  return merged;
+}
