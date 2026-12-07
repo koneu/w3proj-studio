@@ -201,6 +201,8 @@ jobs:
           nvm use 26
           [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
           (cd app && npm ci)
+          # A Rust version new in rust-toolchain.toml is installed by this one call, not by several steps at once.
+          cargo --version
           node tests/gate.mjs corpus
       - name: Gate logs
         if: failure()
