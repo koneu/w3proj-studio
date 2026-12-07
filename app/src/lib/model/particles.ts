@@ -14,6 +14,8 @@ import { HD_CURVE_GLSL, HD_EXPOSURE, hdUntone, SRGB_GLSL } from "./tone";
 import { compile, sample, type Clock, type Mat4, type Vec3 } from "./renderer";
 import { eyeDistance } from "./viewdepth";
 import { PRE2_FLAGS, type Model, type ParticleEmitter2, type RibbonEmitter } from "./mdx";
+import { QUAD_STRIDE, Quads } from "./quads";
+import { sampleOne } from "./sampling";
 
 interface Particle {
   /** World position (or model space for ModelSpace emitters). */
@@ -106,7 +108,7 @@ export class ParticleInstance {
       const e = s.e;
       const node = nodeWorld[e.node.objectId];
       const modelSpace = (e.node.flags & PRE2_FLAGS.modelSpace) !== 0;
-      const gravity = sample(e.gravityTrack, clock, gs, [e.gravity])[0];
+      const gravity = sampleOne(e.gravityTrack, clock, gs, e.gravity);
       // Age and move what's there.
       let keep = 0;
       for (const p of s.particles) {
@@ -118,8 +120,8 @@ export class ParticleInstance {
       s.particles.length = keep;
 
       // Spawn.
-      const visible = sample(e.visibilityTrack, clock, gs, [1])[0] > 0;
-      const keyed = sample(e.emissionRateTrack, clock, gs, [e.emissionRate])[0];
+      const visible = sampleOne(e.visibilityTrack, clock, gs, 1) > 0;
+      const keyed = sampleOne(e.emissionRateTrack, clock, gs, e.emissionRate);
       // A squirt's burst is its key's own count (not measured at a lower particle detail).
       const rate = e.squirt ? keyed : keyed * this.density;
       let spawn = 0;
@@ -145,11 +147,11 @@ export class ParticleInstance {
       s.lastFrame = clock.frame;
       if (!visible || spawn <= 0 || !node) continue;
 
-      const speed = sample(e.speedTrack, clock, gs, [e.speed])[0];
-      const variation = sample(e.variationTrack, clock, gs, [e.variation])[0];
-      const latitude = (sample(e.latitudeTrack, clock, gs, [e.latitude])[0] * Math.PI) / 180;
-      const width = sample(e.widthTrack, clock, gs, [e.width])[0];
-      const length = sample(e.lengthTrack, clock, gs, [e.length])[0];
+      const speed = sampleOne(e.speedTrack, clock, gs, e.speed);
+      const variation = sampleOne(e.variationTrack, clock, gs, e.variation);
+      const latitude = (sampleOne(e.latitudeTrack, clock, gs, e.latitude) * Math.PI) / 180;
+      const width = sampleOne(e.widthTrack, clock, gs, e.width);
+      const length = sampleOne(e.lengthTrack, clock, gs, e.length);
       const toWorld = modelSpace ? node : mul(world, node);
       const pivot: Vec3 = [m.pivots[e.node.objectId * 3] ?? 0, m.pivots[e.node.objectId * 3 + 1] ?? 0, m.pivots[e.node.objectId * 3 + 2] ?? 0];
       const line = (e.node.flags & PRE2_FLAGS.lineEmitter) !== 0;
@@ -292,22 +294,26 @@ export function softFade(sceneDepth: number, fragDepth: number, near: number, fa
 /** Quads made elsewhere (a PopcornFX effect's, lib/model/popcorn): six vertices each, in this renderer's vertex layout.
  *  `textures`: the pictures by the batches' texture names (missing or null: a soft dot). */
 export interface SpriteItem {
-  batches: { texture: string; filter: number; quads: number[]; softness?: number }[];
+  batches: { texture: string; filter: number; quads: Float32Array | number[]; softness?: number }[];
   textures: ReadonlyMap<string, WebGLTexture | null>;
   /** The colours are linear light, as the HD game blends its PopcornFX effects: the textures are taken from sRGB to
    *  linear first, and the quads are blended with the picture's values before its curve (tone.ts; drawLinear). */
   linear?: boolean;
 }
 
-/** Floats per vertex: position 3, uv 2, colour 4. */
-const STRIDE = 9;
+const STRIDE = QUAD_STRIDE;
+
+/** Quads drawn together. `quads`: a sprite batch's own array as it was given, or a list of the renderer's. */
+interface QuadGroup { tex: WebGLTexture; filter: number; prio: number; quads: Quads | Float32Array; fogged: boolean; linear?: boolean; softness?: number }
 
 /** Draws the particles of many instances. One per WebGL context. */
 export class ParticleRenderer {
   private prog: WebGLProgram;
   private vao: WebGLVertexArrayObject;
   private vbo: WebGLBuffer;
-  private data = new Float32Array(STRIDE * 6 * 1024);
+  /** The lists a frame's groups are put together in, used again by the next draw (the first `listsUsed` are in use). */
+  private readonly lists: Quads[] = [];
+  private listsUsed = 0;
   private white: WebGLTexture;
 
   constructor(readonly gl: WebGL2RenderingContext) {
@@ -376,12 +382,12 @@ export class ParticleRenderer {
   draw(viewProj: Mat4, eye: Vec3, items: { particles: ParticleInstance; textures: (WebGLTexture | null)[]; world: Mat4; fogged?: boolean }[], fog?: Fog | null, sprites: SpriteItem[] = [], depth?: SceneDepth | null) {
     const gl = this.gl;
     // Quads grouped by texture, blend mode and soft-particle distance.
-    const groups = new Map<string, { tex: WebGLTexture; filter: number; prio: number; quads: number[] | Float32Array; fogged: boolean; linear?: boolean; softness?: number }>();
+    const groups = new Map<string, QuadGroup>();
+    this.listsUsed = 0;
     // Ready-made quads (PopcornFX effects): those of one picture and blend mode go in one draw. A group of one batch draws
     // the batch's own array; a second batch's quads go into a copy of it, so a batch is left as it was given (a far view
     // shows a PopcornFX effect's last quads again).
     const ids = this.textureIds;
-    const copied = new Set<string>();
     for (const it of sprites) {
       for (const b of it.batches) {
         const tex = it.textures.get(b.texture) ?? this.softTexture();
@@ -390,11 +396,10 @@ export class ParticleRenderer {
         const softness = b.softness ?? 0;
         const key = `sprite|${b.filter}|${id}|${!!it.linear}|${softness}`;
         const g = groups.get(key);
-        if (!g) groups.set(key, { tex, filter: b.filter, prio: 0, quads: b.quads, fogged: true, linear: !!it.linear, softness });
+        if (!g) groups.set(key, { tex, filter: b.filter, prio: 0, quads: b.quads instanceof Float32Array ? b.quads : this.list(b.quads), fogged: true, linear: !!it.linear, softness });
         else {
-          if (!copied.has(key)) { g.quads = (g.quads as number[]).slice(); copied.add(key); }
-          const q = g.quads as number[];
-          for (let i = 0; i < b.quads.length; i++) q.push(b.quads[i]);
+          if (g.quads instanceof Float32Array) g.quads = this.list(g.quads);
+          g.quads.append(b.quads);
         }
       }
     }
@@ -405,8 +410,8 @@ export class ParticleRenderer {
         const tex = it.textures[e.textureId] ?? this.white;
         const key = `${e.filterMode}|${e.priorityPlane}|${e.textureId}|${it.particles.model.name}|${it.fogged !== false}`;
         let g = groups.get(key);
-        if (!g) groups.set(key, (g = { tex, filter: e.filterMode, prio: e.priorityPlane, quads: [], fogged: it.fogged !== false }));
-        this.quads(g.quads as number[], s, eye, (e.node.flags & PRE2_FLAGS.modelSpace) !== 0 ? it.world : null);
+        if (!g) groups.set(key, (g = { tex, filter: e.filterMode, prio: e.priorityPlane, quads: this.list(), fogged: it.fogged !== false }));
+        this.quads(g.quads as Quads, s, eye, (e.node.flags & PRE2_FLAGS.modelSpace) !== 0 ? it.world : null);
       }
       for (const s of it.particles.ribbons) {
         if (!s.segments.length) continue;
@@ -419,8 +424,8 @@ export class ParticleRenderer {
         const prio = mat?.priorityPlane ?? 0;
         const key = `ribbon|${filter}|${prio}|${texId}|${it.particles.model.name}|${it.fogged !== false}`;
         let g = groups.get(key);
-        if (!g) groups.set(key, (g = { tex: it.textures[texId] ?? this.white, filter, prio, quads: [], fogged: it.fogged !== false }));
-        ribbonQuads(g.quads as number[], s);
+        if (!g) groups.set(key, (g = { tex: it.textures[texId] ?? this.white, filter, prio, quads: this.list(), fogged: it.fogged !== false }));
+        ribbonQuads(g.quads as Quads, s);
       }
     }
     if (!groups.size) return;
@@ -464,12 +469,9 @@ export class ParticleRenderer {
 
   /** Uploads a group's quads and sets its texture and uniforms (the particle program in use, its vertex array bound);
    *  the caller sets the blend and draws. */
-  private drawGroup(g: { tex: WebGLTexture; filter: number; quads: number[] | Float32Array; softness?: number }, fog: Fog | null, linear: number, softness: number) {
+  private drawGroup(g: QuadGroup, fog: Fog | null, linear: number, softness: number) {
     const gl = this.gl;
-    const floats = g.quads.length;
-    if (this.data.length < floats) this.data = new Float32Array(floats * 2);
-    this.data.set(g.quads);
-    gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, floats), gl.STREAM_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, g.quads instanceof Float32Array ? g.quads : g.quads.view(), gl.STREAM_DRAW);
     gl.bindTexture(gl.TEXTURE_2D, g.tex);
     setFog(gl, (name) => gl.getUniformLocation(this.prog, name), fog);
     gl.uniform1f(gl.getUniformLocation(this.prog, "uAlphaTest"), g.filter === 4 ? 0.75 : 0.003);
@@ -494,7 +496,7 @@ export class ParticleRenderer {
    * their (1 - a) (what they let through); LINEAR_FS puts the copies together. On return the particle program is in
    * use with its vertex array bound, blending and the depth test on, depth writes off.
    */
-  private drawLinear(groups: { tex: WebGLTexture; filter: number; quads: number[] | Float32Array; fogged: boolean; softness?: number }[], fog: Fog | null, hasDepth: boolean) {
+  private drawLinear(groups: QuadGroup[], fog: Fog | null, hasDepth: boolean) {
     const gl = this.gl;
     const back = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array | null;
     gl.activeTexture(gl.TEXTURE1);
@@ -572,8 +574,16 @@ export class ParticleRenderer {
     return copy;
   }
 
+  /** An empty list for a group of this draw, or one that begins with a copy of `floats`. */
+  private list(floats?: ArrayLike<number>): Quads {
+    const q = (this.lists[this.listsUsed++] ??= new Quads());
+    q.length = 0;
+    if (floats) q.append(floats);
+    return q;
+  }
+
   /** Two triangles per particle (head) and per tail. `modelWorld`: for model-space emitters. */
-  private quads(out: number[], s: EmitterState, eye: Vec3, modelWorld: Mat4 | null) {
+  private quads(out: Quads, s: EmitterState, eye: Vec3, modelWorld: Mat4 | null) {
     const e = s.e;
     const cols = Math.max(1, e.columns), rows = Math.max(1, e.rows);
     const mid = Math.min(Math.max(e.time, 0.0001), 0.9999);
@@ -584,27 +594,31 @@ export class ParticleRenderer {
     if (e.filterMode === 0 || e.node.flags & PRE2_FLAGS.sortPrimsFarZ) {
       list = [...list].sort((a, b) => (b.x - eye[0]) ** 2 + (b.y - eye[1]) ** 2 + (b.z - eye[2]) ** 2 - ((a.x - eye[0]) ** 2 + (a.y - eye[1]) ** 2 + (a.z - eye[2]) ** 2));
     }
+    // Every particle of the frame comes through here: no array is made for one.
+    const c = COLOUR, pos = POS, vel = VEL, toEye = TO_EYE, right = RIGHT, up = UP, m = modelWorld;
     for (const p of list) {
       const t = p.age / e.lifespan;
       const first = t < mid, f = first ? t / mid : (t - mid) / (1 - mid);
       const a = first ? 0 : 1, b = a + 1;
-      const lerp = (x: number, y: number) => x + (y - x) * f;
-      const scale = lerp(e.segmentScaling[a], e.segmentScaling[b]);
-      const c = [lerp(e.segmentColor[a][0], e.segmentColor[b][0]), lerp(e.segmentColor[a][1], e.segmentColor[b][1]), lerp(e.segmentColor[a][2], e.segmentColor[b][2]), lerp(e.segmentAlpha[a], e.segmentAlpha[b]) / 255];
-      const pos: Vec3 = modelWorld ? transformPoint(modelWorld, p.x, p.y, p.z) : [p.x, p.y, p.z];
-      const vel: Vec3 = modelWorld ? transformDir(modelWorld, p.vx, p.vy, p.vz) : [p.vx, p.vy, p.vz];
+      const scale = lerp(e.segmentScaling[a], e.segmentScaling[b], f);
+      const ca = e.segmentColor[a], cb = e.segmentColor[b];
+      c[0] = lerp(ca[0], cb[0], f); c[1] = lerp(ca[1], cb[1], f); c[2] = lerp(ca[2], cb[2], f);
+      c[3] = lerp(e.segmentAlpha[a], e.segmentAlpha[b], f) / 255;
+      for (let i = 0; i < 3; i++) {
+        pos[i] = m ? m[i] * p.x + m[4 + i] * p.y + m[8 + i] * p.z + m[12 + i] : i === 0 ? p.x : i === 1 ? p.y : p.z;
+        vel[i] = m ? m[i] * p.vx + m[4 + i] * p.vy + m[8 + i] * p.vz : i === 0 ? p.vx : i === 1 ? p.vy : p.vz;
+        toEye[i] = eye[i] - pos[i];
+      }
       // Camera-facing axes at the particle (or flat on the ground for XYQuad emitters).
-      const toEye: Vec3 = [eye[0] - pos[0], eye[1] - pos[1], eye[2] - pos[2]];
-      let right: Vec3, up: Vec3;
       if (xy) {
         // Flat on the ground, the texture's up along the particle's motion (waves face the way
         // they roll); straight up or still: the world's axes.
         const len = Math.hypot(vel[0], vel[1]);
-        up = len > 1e-6 ? [vel[0] / len, vel[1] / len, 0] : [0, 1, 0];
-        right = [up[1], -up[0], 0];
+        up[0] = len > 1e-6 ? vel[0] / len : 0; up[1] = len > 1e-6 ? vel[1] / len : 1; up[2] = 0;
+        right[0] = up[1]; right[1] = -up[0]; right[2] = 0;
       } else {
-        right = norm(cross([0, 0, 1], toEye));
-        up = norm(cross(toEye, right));
+        crossUnit(right, UPWARDS, toEye);
+        crossUnit(up, toEye, right);
       }
       if (head) {
         const cell = spriteCell(first ? e.headIntervals : e.headDecayIntervals, f);
@@ -622,28 +636,31 @@ export class ParticleRenderer {
  *  (rainTail, 32 by 16) is the streak lying along u, bright at its head; drawn as the model's, Studio's classic rain
  *  had 1.4 to 1.9 times the editor's streak widths and lengths on screen (we-drive SD, RLhr and RLlr, branch
  *  fix-rain-grass, 2026-12-02; median width 1.12 against 1.27 px now, length 48 against 51). */
-export function tailQuad(out: number[], e: Pick<ParticleEmitter2, "node" | "tailLength" | "rows" | "columns">, pos: Vec3, vel: Vec3, toEye: Vec3, scale: number, cell: number, color: number[]) {
+export function tailQuad(out: Quads, e: Pick<ParticleEmitter2, "node" | "tailLength" | "rows" | "columns">, pos: Vec3, vel: Vec3, toEye: Vec3, scale: number, cell: number, color: number[]) {
   const cols = Math.max(1, e.columns), rows = Math.max(1, e.rows);
-  const back: Vec3 = [-vel[0] * e.tailLength, -vel[1] * e.tailLength, -vel[2] * e.tailLength];
-  const len = Math.hypot(...back) / 2;
+  const centre = TAIL_AT, along = TAIL_ALONG, side = TAIL_SIDE;
+  for (let i = 0; i < 3; i++) {
+    along[i] = -vel[i] * e.tailLength;
+    centre[i] = pos[i] + along[i] / 2;
+  }
+  const whole = Math.hypot(along[0], along[1], along[2]), len = whole / 2;
   if (!(len > 0)) return;
-  const centre: Vec3 = [pos[0] + back[0] / 2, pos[1] + back[1] / 2, pos[2] + back[2] / 2];
-  const along = norm(back);
-  const side = norm(cross(along, toEye));
+  for (let i = 0; i < 3; i++) along[i] /= whole;
+  crossUnit(side, along, toEye);
   if (e.node.kind === "weather") quad(out, centre, along, side, len, scale / 2, cell, cols, rows, color);
   else quad(out, centre, side, along, scale, len, cell, cols, rows, color);
 }
 
 /** A ribbon as quads from its head (the emitter) back through its segments, newest first;
  *  the texture runs along it by age (u) and across from top to bottom (v), in its cell. */
-function ribbonQuads(out: number[], s: RibbonState) {
+function ribbonQuads(out: Quads, s: RibbonState) {
   const r = s.r;
   const cols = Math.max(1, r.columns), rows = Math.max(1, r.rows);
   const cu = (s.cell % cols) / cols, cv = Math.floor(s.cell / cols) / rows;
   const points = [...s.segments].reverse().map((seg) => ({ a: seg.a, b: seg.b, u: seg.age / r.lifespan }));
   if (s.head) points.unshift({ a: s.head.a, b: s.head.b, u: 0 });
   const c = s.color;
-  const v = (p: Vec3, u: number, across: number) => out.push(p[0], p[1], p[2], cu + (u / cols), cv + across / rows, c[0], c[1], c[2], c[3]);
+  const v = (p: Vec3, u: number, across: number) => out.vertex(p[0], p[1], p[2], cu + (u / cols), cv + across / rows, c[0], c[1], c[2], c[3]);
   for (let i = 0; i + 1 < points.length; i++) {
     const p = points[i], q = points[i + 1];
     v(p.a, p.u, 0); v(p.b, p.u, 1); v(q.b, q.u, 1);
@@ -651,12 +668,17 @@ function ribbonQuads(out: number[], s: RibbonState) {
   }
 }
 
-function cross(a: Vec3, b: Vec3): Vec3 {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-}
-function norm(v: Vec3): Vec3 {
-  const l = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / l, v[1] / l, v[2] / l];
+// What the quads of one particle are worked out in, filled anew for each.
+const POS: Vec3 = [0, 0, 0], VEL: Vec3 = [0, 0, 0], TO_EYE: Vec3 = [0, 0, 0], RIGHT: Vec3 = [0, 0, 0], UP: Vec3 = [0, 0, 0], COLOUR = [0, 0, 0, 0];
+const TAIL_AT: Vec3 = [0, 0, 0], TAIL_ALONG: Vec3 = [0, 0, 0], TAIL_SIDE: Vec3 = [0, 0, 0];
+const UPWARDS: Vec3 = [0, 0, 1];
+
+const lerp = (x: number, y: number, f: number) => x + (y - x) * f;
+
+/** The unit vector across a and b into `out` (neither of them); zero when they run the same way. */
+function crossUnit(out: Vec3, a: Vec3, b: Vec3) {
+  const x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2], z = a[0] * b[1] - a[1] * b[0], l = Math.hypot(x, y, z) || 1;
+  out[0] = x / l; out[1] = y / l; out[2] = z / l;
 }
 
 /** The sprite cell at `f` (0–1) of a part of the life: [start, end, repeat] cycles `repeat` times. */
@@ -669,11 +691,7 @@ export function spriteCell(interval: [number, number, number], f: number): numbe
 }
 
 /** One quad (two triangles) of half-size (w, h) along `right` and `up`, with sprite cell `cell`. */
-function quad(out: number[], c: Vec3, right: Vec3, up: Vec3, w: number, h: number, cell: number, cols: number, rows: number, color: number[]) {
-  const u0 = (cell % cols) / cols, v0 = Math.floor(cell / cols) / rows, u1 = u0 + 1 / cols, v1 = v0 + 1 / rows;
-  const corner = (sx: number, sy: number, u: number, v: number) => out.push(
-    c[0] + right[0] * w * sx + up[0] * h * sy, c[1] + right[1] * w * sx + up[1] * h * sy, c[2] + right[2] * w * sx + up[2] * h * sy,
-    u, v, color[0], color[1], color[2], color[3]);
-  corner(-1, -1, u0, v1); corner(1, -1, u1, v1); corner(1, 1, u1, v0);
-  corner(-1, -1, u0, v1); corner(1, 1, u1, v0); corner(-1, 1, u0, v0);
+function quad(out: Quads, c: Vec3, right: Vec3, up: Vec3, w: number, h: number, cell: number, cols: number, rows: number, color: number[]) {
+  const u0 = (cell % cols) / cols, v0 = Math.floor(cell / cols) / rows;
+  out.quad(c, right, up, w, h, u0, v0, u0 + 1 / cols, v0 + 1 / rows, color);
 }

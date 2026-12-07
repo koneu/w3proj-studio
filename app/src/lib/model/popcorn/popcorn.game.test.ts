@@ -84,7 +84,7 @@ test("the aura's ring on the ground: flat, 0.15 above the emitter, about 0.55 ac
     assert.ok(size > 0.5 && size < 0.6, `size ${size}`);
   }
   // Drawn flat: every corner of a ring's quad at the same height, 15 game units up.
-  const flat = sim.quads(EYE).flatMap((b) => b.quads.filter((_, i) => i % 9 === 2)).filter((z) => Math.abs(z - 0.15 * UNIT) < 1e-3);
+  const flat = sim.quads(EYE).flatMap((b) => [...b.quads].filter((_, i) => i % 9 === 2)).filter((z) => Math.abs(z - 0.15 * UNIT) < 1e-3);
   assert.ok(flat.length >= rings.length * 6, `${flat.length} corners at the ring's height`);
 });
 
@@ -232,7 +232,7 @@ test("the HD torch's model: its emitters name the effect, and run it", (ctx) => 
   assert.ok(inst.count > 5, `${inst.count} particles`);
   // The fire stands at the emitter's pivot (the torch's head), not at the model's foot.
   const id = e.node.objectId, pivotZ = model.pivots[id * 3 + 2];
-  const zs = inst.quads(EYE).flatMap((b) => b.quads.filter((_, i) => i % 9 === 2));
+  const zs = inst.quads(EYE).flatMap((b) => [...b.quads].filter((_, i) => i % 9 === 2));
   assert.ok(pivotZ > 20 && Math.min(...zs) > pivotZ - 1.5 * UNIT, `pivot at ${pivotZ}, quads from ${Math.min(...zs)}`);
 });
 

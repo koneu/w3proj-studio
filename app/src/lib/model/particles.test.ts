@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Model, ParticleEmitter2, Track } from "./mdx";
 import { particleDensity, ParticleInstance, ParticleRenderer, SOFT_DEPTH_UNIT, softFade, spriteCell, tailQuad, type SpriteItem } from "./particles";
+import { Quads } from "./quads";
 import { mat4, poseNodes, type Clock } from "./renderer";
 
 /** A model with one emitter at (0, 0, 100) shooting straight up. */
@@ -161,8 +162,9 @@ test("an emitter turned by a track on a global sequence of length 0 shoots along
 test("a weather's tail runs its texture's u from the drop up the streak, a scale wide; a model's v, twice the scale", () => {
   // A drop at the origin falling at 1200 with a 0.14 s tail (RLhr), seen from the side (+x); scale 1.5.
   const corners = (kind: string) => {
-    const out: number[] = [];
-    tailQuad(out, { node: { name: "", objectId: 0, parentId: -1, flags: 0, kind }, tailLength: 0.14, rows: 1, columns: 1 }, [0, 0, 0], [0, 0, -1200], [1000, 0, 0], 1.5, 0, [1, 1, 1, 1]);
+    const list = new Quads();
+    tailQuad(list, { node: { name: "", objectId: 0, parentId: -1, flags: 0, kind }, tailLength: 0.14, rows: 1, columns: 1 }, [0, 0, 0], [0, 0, -1200], [1000, 0, 0], 1.5, 0, [1, 1, 1, 1]);
+    const out = list.view();
     assert.equal(out.length, 6 * 9);
     return Array.from({ length: 6 }, (_, i) => ({ y: out[i * 9 + 1], z: out[i * 9 + 2], u: out[i * 9 + 3], v: out[i * 9 + 4] }));
   };
@@ -182,6 +184,53 @@ test("a weather's tail runs its texture's u from the drop up the streak, a scale
   const model = corners("pre2");
   assert.ok(near(Math.max(...model.map((c) => c.y)) - Math.min(...model.map((c) => c.y)), 3));
   for (const c of model) assert.ok(near(c.v, 1 - c.z / 168), `v ${c.v} at z ${c.z}`);
+});
+
+/** A ParticleRenderer, and the vertices its draws upload, a list per group. */
+function uploading() {
+  const uploads: number[][] = [];
+  const base: Record<string, unknown> = { getExtension: () => null, getError: () => 0, getAttribLocation: () => 0, bufferData: (_t: number, data: Float32Array) => { uploads.push([...data]); } };
+  const gl = new Proxy(base, {
+    get: (t, k) => (k in t ? t[k as string] : typeof k === "string" && /^[A-Z_0-9]+$/.test(k) ? 1 : () => ({})),
+  }) as unknown as WebGL2RenderingContext;
+  return { renderer: new ParticleRenderer(gl), uploads };
+}
+
+test("a particle's quad faces the eye: its corners, texture cell and colour, through a model's matrix when it has one", () => {
+  // One particle at (10, 20, 100) a quarter through its life, seen from along +y: right is +x seen from there.
+  const modelSpace = 0x80000;
+  for (const flags of [0, modelSpace]) {
+    const m = model({ columns: 2, rows: 2, headIntervals: [3, 3, 1], segmentColor: [[0, 0.5, 1], [1, 0.5, 0], [0, 0, 0]], segmentScaling: [10, 30, 0] });
+    m.particleEmitters2[0].node.flags = flags;
+    const p = new ParticleInstance(m), world = new Float32Array([2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 5, 0, 0, 1]);
+    p.emitters[0].particles.push({ x: 10, y: 20, z: 100, vx: 0, vy: 0, vz: 1, age: 0.25 });
+    const at = flags ? [25, 40, 200] : [10, 20, 100], { renderer, uploads } = uploading();
+    for (let draw = 0; draw < 2; draw++) renderer.draw(mat4.identity(), [at[0], at[1] + 500, at[2]], [{ particles: p, textures: [null], world }]);
+    assert.equal(uploads.length, 2);
+    // Scale 20 halfway to the middle; the cell is the fourth of 2 by 2.
+    const corner = (sx: number, sz: number) => [at[0] + sx * 20, at[1], at[2] + sz * 20, sx < 0 ? 1 : 0.5, sz > 0 ? 0.5 : 1, 0.5, 0.5, 0.5, 1];
+    assert.deepEqual(uploads[0], [corner(1, -1), corner(-1, -1), corner(-1, 1), corner(1, -1), corner(-1, 1), corner(1, 1)].flat());
+    assert.deepEqual(uploads[1], uploads[0], "the next draw starts its lists anew");
+  }
+});
+
+test("quads of one picture go up in one list, the given arrays left as they were", () => {
+  const quads = (v: number) => new Float32Array(54).fill(v), a = quads(1), b = quads(2), c = quads(3);
+  const item = (...list: Float32Array[]): SpriteItem => ({ batches: list.map((q) => ({ texture: "a.dds", filter: 1, quads: q })), textures: new Map() });
+  const { renderer, uploads } = uploading();
+  renderer.draw(mat4.identity(), [0, 0, 0], [], null, [item(a, b), item(c)]);
+  assert.deepEqual(uploads, [[...a, ...b, ...c]]);
+  assert.deepEqual([a, b, c], [quads(1), quads(2), quads(3)]);
+  renderer.draw(mat4.identity(), [0, 0, 0], [], null, [item(b)]);
+  assert.deepEqual(uploads[1], [...b], "and nothing of the last draw");
+});
+
+test("Quads grows and keeps what it holds", () => {
+  const q = new Quads(9);
+  for (let i = 0; i < 5; i++) q.vertex(i, 1, 2, 3, 4, 5, 6, 7, 8);
+  q.append([9, 9]);
+  assert.equal(q.length, 47);
+  assert.deepEqual([...q.view()], [...Array.from({ length: 5 }, (_, i) => [i, 1, 2, 3, 4, 5, 6, 7, 8]).flat(), 9, 9]);
 });
 
 /** The uLinear values a ParticleRenderer draw of these sprite items set, one per group drawn. */
