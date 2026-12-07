@@ -165,7 +165,7 @@ pub async fn settings_write(app: AppHandle, scope: State<'_, Scope>, text: Strin
 pub async fn workspace_trust_set(app: AppHandle, scope: State<'_, Scope>, root: String, trusted: bool) -> CmdResult<()> {
     scope.check(&root)?;
     if trusted {
-        let text = format!("Trust the extensions of {root}? They run with all of Studio's rights: they can read and change any file and start programs.");
+        let text = format!("Trust {root}? Its own extensions run with all of Studio's rights: they can read and change any file and start programs. Its vJASS may have JassHelper read files and start programs (//! import, //! external).");
         let app2 = app.clone();
         let yes = tauri::async_runtime::spawn_blocking(move || confirm(&app2, "Workspace Trust", text, "Trust")).await.map_err(backend::err)?;
         if !yes {

@@ -51,6 +51,9 @@ pub struct Options {
     /// The script replaced by the generated one, as the app's "Replace the script": one that isn't Studio's is backed
     /// up first (`back_up_scripts`). Refused without triggers; a script the generator keeps (vJASS) fails the run.
     pub replace_script: bool,
+    /// The user trusts the project: JassHelper also runs on a script that reads files or starts programs (`//! import`,
+    /// `//! external`, `//! loaddata`). Without it such a script fails (app/src/builtin/vjass/directives.ts).
+    pub trust: bool,
     /// The game folder (its data: tables, models, textures).
     pub game: String,
     /// The graphics mode the app's setting would give (sd, hd, de); None: the project's, else the app's default.
@@ -90,7 +93,7 @@ pub fn run(o: Options) -> Result<ExitCode> {
     let mut failed = false;
     let mut done: Vec<&str> = Vec::new();
     let jasshelper = Path::new(&o.game).join("_retail_/x86_64/JassHelper/jasshelper.exe");
-    let server = Server { root: root.clone(), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: false, jasshelper: Some(jasshelper.clone()) };
+    let server = Server { root: root.clone(), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: false, jasshelper: Some(JassHelper { exe: jasshelper.clone(), trusted: o.trust }) };
     // Pathing, shadows and the minimap read the game's tables, models and textures. Without it some would still come
     // out, wrong: shadows without the doodads' models (the app's Calculate Shadows does the same), written over the
     // good ones. So those stay as they are, said part by part as kept; the script is made from the triggers alone.
@@ -777,6 +780,12 @@ pub enum Answer {
     Bytes(Vec<u8>),
 }
 
+/// The game's JassHelper, and whether the user trusts the project it compiles (`--trust`).
+pub struct JassHelper {
+    pub exe: PathBuf,
+    pub trusted: bool,
+}
+
 /// The backend commands the app's code calls, answered as the app answers them (crates/backend).
 pub struct Server {
     pub root: PathBuf,
@@ -785,7 +794,7 @@ pub struct Server {
     /// Every write refused (`w3proj check` only reads).
     pub read_only: bool,
     /// The one program `tool_run` may start: the game's JassHelper, for a vJASS map's script (rebuild only).
-    pub jasshelper: Option<PathBuf>,
+    pub jasshelper: Option<JassHelper>,
 }
 
 fn arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -937,6 +946,9 @@ impl Server {
                 self.writable(&Path::new(root()?).join("map").to_string_lossy())?;
                 to_json(backend::script::set_mode(root()?, arg(args, "mode")?)?)
             }
+            // Whether the user trusts the project (the app: its trusted-folders.json): `--trust` says so here. A project's
+            // own extensions never run in this host.
+            "workspace_trust" => Ok(Answer::Json(json!({ "trusted": self.jasshelper.as_ref().is_some_and(|j| j.trusted), "extensions": false }))),
             // A script compiler's run (JassHelper for vJASS maps): the same code the app's tool_run runs. Only for the jobs
             // that write (`check` and serve-backend's read-only mode run no programs).
             "tool_temp_dir" => {
@@ -956,7 +968,7 @@ impl Server {
                     return Err("this job only reads the project: no tool is run".into());
                 }
                 let exe = arg(args, "exe")?;
-                if self.jasshelper.as_deref() != Some(Path::new(exe)) {
+                if self.jasshelper.as_ref().map(|j| j.exe.as_path()) != Some(Path::new(exe)) {
                     return Err(format!("w3proj runs no program but the game's JassHelper (for a vJASS map's script): {exe} wasn't started"));
                 }
                 let list: Vec<String> = args.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();

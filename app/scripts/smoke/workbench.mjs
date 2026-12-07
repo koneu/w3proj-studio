@@ -1116,6 +1116,7 @@ async function workspaceTrust(page, found) {
     // A project without extensions never asks (control for the question below).
     await open(plain);
     if (await question()) fail("a project without extensions asked to be trusted");
+    await untrustedDirective(page, fail, plain);
 
     await open(withExt);
     const root = await page.evaluate(`w3.workspace.project()?.root`);
@@ -1156,6 +1157,23 @@ async function workspaceTrust(page, found) {
     await page.evaluate(`(() => { document.querySelectorAll(".toast").forEach((t) => t.remove()); delete window.__trustNoReload; })()`).catch(() => {});
     await page.evaluate(`w3.editors.closeAll().then(() => w3.workspace.close?.())`).catch(() => {});
   }
+}
+
+/** workspaceTrust's vJASS step: the script of a map in a folder nobody trusted has `//! import`, which makes JassHelper
+ *  read a file of this computer. Regenerate Map Script doesn't start it, says the line and how to trust the folder, and
+ *  the script stays. (A trusted folder's run: vjass/run.test.ts, trust.test.ts and vjassCheck, which starts the real one.) */
+async function untrustedDirective(page, fail, root) {
+  if (!game) { console.log("workspace trust: the vJASS step is skipped (needs W3PROJ_GAME)"); return; }
+  const header = join(root, "map", "triggers", "header.j"), script = join(root, "map", "war3map.j");
+  const line = `//! import "${join(work, "trust", "not-there.j").replaceAll("\\", "/")}"`;
+  writeFileSync(header, `${readFileSync(header, "utf8").trimEnd()}\r\nlibrary Smoke\r\nendlibrary\r\n${line}\r\n`);
+  const before = readFileSync(script);
+  await page.evaluate(`w3.workspace.refresh()`);
+  await settled(page);
+  const said = await page.evaluate(`w3.commands.execute("w3.script.regenerate", { yes: true }).then((r) => "made: " + JSON.stringify(r), (e) => String(e?.message ?? e))`);
+  await settled(page);
+  if (!said.includes("JassHelper wasn't started") || !said.includes(line) || !said.includes("Manage Workspace Trust")) fail(`a script with ${line} in an untrusted folder: ${said}`);
+  if (!existsSync(script) || !readFileSync(script).equals(before)) fail("the refused compile changed war3map.j");
 }
 
 async function extensionsLive(page, found) {

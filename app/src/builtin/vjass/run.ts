@@ -3,12 +3,16 @@
 import type { BackendCommand } from "../../extensions/api";
 import type { JassHelperSwitches } from "../../lib/formats/mapextra";
 import { joinPath } from "../../lib/paths";
+import { reachingDirective, UntrustedDirectiveError } from "./directives";
 
 /** What a run needs from the app: the backend, file access and a pause. */
 export interface RunIo {
   invoke<T>(cmd: BackendCommand, args?: Record<string, unknown>): Promise<T>;
   writeText(path: string, text: string): Promise<void>;
   readText(path: string): Promise<string>;
+  /** Whether the user trusts the folder the script comes from (Workspace Trust). Asked only for a script with a
+   *  directive that reads files or starts programs; failing counts as no. */
+  trusted(): Promise<boolean>;
   sleep?(ms: number): Promise<void>;
 }
 export interface ToolResult { code: number; stdout: string; stderr: string; killed?: string }
@@ -43,7 +47,11 @@ let queue: Promise<unknown> = Promise.resolve();
  *  neither its output nor its errors did no work: seen through Proton when another JassHelper ran in the same prefix
  *  (another app or tester, 2026-11-14: an empty logs folder, or none, and exit code 0), where the map's script then
  *  "couldn't be regenerated ... os error 2". It is run again in a new folder after a short random pause, up to
- *  JASSHELPER_ATTEMPTS times, and then is an error that says so. */
+ *  JASSHELPER_ATTEMPTS times, and then is an error that says so.
+ *
+ *  Every run goes through here (the map's script, Check with JassHelper, the live check, the AI tools, `w3proj rebuild`),
+ *  so this is where a script that reads files or starts programs (directives.ts) is refused in a folder that isn't
+ *  trusted: UntrustedDirectiveError, before anything is written or started. */
 export function runJassHelper(io: RunIo, exe: string, script: string, commonJ: string, blizzardJ: string, flags: string[], idleMs: number): Promise<RunResult> {
   const run = queue.then(() => runQueued(io, exe, script, commonJ, blizzardJ, flags, idleMs));
   queue = run.catch(() => undefined);
@@ -51,6 +59,8 @@ export function runJassHelper(io: RunIo, exe: string, script: string, commonJ: s
 }
 
 async function runQueued(io: RunIo, exe: string, script: string, commonJ: string, blizzardJ: string, flags: string[], idleMs: number): Promise<RunResult> {
+  const directive = reachingDirective(script);
+  if (directive && !(await io.trusted().catch(() => false))) throw new UntrustedDirectiveError(directive);
   const exists = (path: string) => io.invoke<boolean>("fs_exists", { path });
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   // A folder nobody needs any more (a result read, a run made again): its files are 3 copies of the game's scripts.

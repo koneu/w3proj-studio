@@ -654,6 +654,47 @@ fn rebuild_compiles_a_vjass_map_with_jasshelper() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A vJASS script that makes JassHelper read a file of this computer (`//! import`) isn't compiled unless the user says
+/// they trust the project (--trust). The JassHelper here is a file that can't run, in a copy of the game's folder made of
+/// links outside any Steam prefix: with --trust the run gets as far as starting it, and fails there.
+#[cfg(unix)]
+#[test]
+fn rebuild_runs_a_script_that_reads_files_only_with_trust() {
+    let Some(game) = game() else {
+        common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
+        return;
+    };
+    let dir = workdir("vjass-trust");
+    let project = vjass_project(&dir);
+    let header = project.join("map/triggers/header.j");
+    fs::write(&header, format!("{}//! import \"not-there.j\"\r\n", fs::read_to_string(&header).unwrap())).unwrap();
+    let script = project.join("map/war3map.j");
+    let before = fs::read(&script).unwrap();
+
+    let fake = dir.join("game");
+    fs::create_dir_all(fake.join("_retail_/x86_64/JassHelper")).unwrap();
+    fs::write(fake.join("_retail_/x86_64/JassHelper/jasshelper.exe"), "no program").unwrap();
+    for entry in fs::read_dir(&game).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "_retail_" {
+            std::os::unix::fs::symlink(entry.path(), fake.join(entry.file_name())).unwrap();
+        }
+    }
+
+    let o = w3proj(&["rebuild", s(&project), "--only=script", "--force", "--game", s(&fake)], &game);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("JassHelper wasn't started") && said.contains("//! import \"not-there.j\"") && said.contains("--trust"), "{said}");
+    assert_eq!(fs::read(&script).unwrap(), before, "a refused compile leaves the script");
+
+    let o = w3proj(&["rebuild", s(&project), "--only=script", "--force", "--trust", "--game", s(&fake)], &game);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(!said.contains("JassHelper wasn't started") && said.contains("it isn't in a Steam prefix"), "{said}");
+    assert_eq!(fs::read(&script).unwrap(), before, "a failed compile leaves the script");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// --replace-script of a vJASS map: the script that isn't Studio's is kept aside byte for byte, then compiled.
 #[test]
 fn rebuild_replace_script_of_a_vjass_map_compiles_it_and_backs_up_the_old_one() {

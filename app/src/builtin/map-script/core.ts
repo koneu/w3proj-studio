@@ -399,7 +399,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext, diffTab?: (deps: Scri
       && compiledCache.switchesKey === switchesKey && compiledCache.settingsKey === settingsKey
       ? compiledCache.text : null;
     // A failed compile names the map's file it didn't use: the errors may come from that.
-    const text = hit ?? await language.compile({ script, commonJ, blizzardJ, ...(switches ? { switches } : {}) })
+    const text = hit ?? await language.compile({ ...(root ? { root } : {}), script, commonJ, blizzardJ, ...(switches ? { switches } : {}) })
       .catch((e: unknown) => { compiledCache = null; throw common.warning ? new Error(`${e instanceof Error ? e.message : String(e)} · ${common.warning}`) : e; });
     if (hit === null && root && w3.workspace.project()?.root === root && gen === openGen && languages.includes(language) && compileSettingsKey() === settingsKey) {
       compiledCache = { root, openGen, language, script, commonJ, blizzardJ, switchesKey, settingsKey, text };

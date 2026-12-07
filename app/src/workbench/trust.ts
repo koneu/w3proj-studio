@@ -1,6 +1,7 @@
 // Workspace Trust, as in VS Code: a project's own extensions (.w3proj/extensions) run with all of Studio's rights, so they
 // load only once the user said they trust that folder. The answer is kept per project root by the backend
 // (`workspace_trust`, in the app's settings folder, never inside the project). A project without extensions never asks.
+// The vJASS extension reads the same answer before JassHelper gets a script that reads files or starts programs.
 
 /** What the backend knows of a project root: the stored answer (null: never asked) and whether it has extensions. */
 export interface TrustState {

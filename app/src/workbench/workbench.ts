@@ -840,8 +840,8 @@ export class Workbench {
       if (typeof answer === "boolean") trusted = answer;
       else {
         const pick = await this.quickInput.pick([
-          { label: "Trust this project's extensions", description: now ? "current" : undefined, value: "yes" },
-          { label: "Don't trust this project's extensions", description: now ? undefined : "current", value: "no" },
+          { label: "Trust this folder", detail: "Its own extensions run, and its vJASS may have JassHelper read files (//! import)", description: now ? "current" : undefined, value: "yes" },
+          { label: "Don't trust this folder", description: now ? undefined : "current", value: "no" },
         ], { placeholder: `${root}: ${this.trust.hasExtensions() ? "has extensions of its own" : "has no extensions of its own"}` });
         if (!pick) return;
         trusted = pick.value === "yes";

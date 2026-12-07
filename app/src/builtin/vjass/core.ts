@@ -67,8 +67,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext, ui?: (el: HostElement
     || joinPath(w3.settings.get<string>("game.installDir") ?? "C:\\Program Files (x86)\\Warcraft III", "_retail_/x86_64/JassHelper/jasshelper.exe");
 
   /** Runs JassHelper on a whole map script: its output, or what it wrote about its errors (logs/compileerrors.txt,
-   *  and the script its failing step was reading). */
-  const run = async (script: string, commonJ: string, blizzardJ: string, switches?: JassHelperSwitches): Promise<{ output: string } | { log: string; current: string | null; dir: string }> => {
+   *  and the script its failing step was reading). `root`: the project the script was made from, whose trust counts. */
+  const run = async (root: string | undefined, script: string, commonJ: string, blizzardJ: string, switches?: JassHelperSwitches): Promise<{ output: string } | { log: string; current: string | null; dir: string }> => {
     const path = exe();
     if (!(await w3.backend.invoke<boolean>("fs_exists", { path }))) {
       throw new Error(`JassHelper not found (${path}). Set "vjass.jassHelper" to jasshelper.exe.`);
@@ -76,11 +76,13 @@ export function activate(w3: W3Api, ctx: ExtensionContext, ui?: (el: HostElement
     const flags = jassHelperFlags(switches, { debug: w3.settings.get<boolean>("vjass.debug"), optimize: w3.settings.get<boolean>("vjass.optimize") });
     const seconds = w3.settings.get<number>("vjass.timeout");
     const idleMs = Math.max(5, typeof seconds === "number" && Number.isFinite(seconds) ? seconds : 60) * 1000;
-    const io = { invoke: <T>(cmd: BackendCommand, args?: Record<string, unknown>) => w3.backend.invoke<T>(cmd, args), writeText: (p: string, t: string) => w3.workspace.writeText(p, t), readText: (p: string) => w3.workspace.readText(p) };
+    const io = { invoke: <T>(cmd: BackendCommand, args?: Record<string, unknown>) => w3.backend.invoke<T>(cmd, args), writeText: (p: string, t: string) => w3.workspace.writeText(p, t), readText: (p: string) => w3.workspace.readText(p),
+      // The stored answer, asked of the backend: the app's trusted-folders.json, or `w3proj rebuild --trust`.
+      trusted: async () => root !== undefined && (await w3.backend.invoke<{ trusted: boolean | null }>("workspace_trust", { root })).trusted === true };
     return runJassHelper(io, path, script, commonJ, blizzardJ, flags, idleMs);
   };
-  const compile = async (script: string, commonJ: string, blizzardJ: string, switches?: JassHelperSwitches): Promise<string> => {
-    const r = await run(script, commonJ, blizzardJ, switches);
+  const compile = async (root: string | undefined, script: string, commonJ: string, blizzardJ: string, switches?: JassHelperSwitches): Promise<string> => {
+    const r = await run(root, script, commonJ, blizzardJ, switches);
     if ("output" in r) return r.output;
     // The log starts with the script's file name and ends with a count; the errors are between.
     const lines = r.log.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^logs[\\/]/i.test(l) && !/^\d+$/.test(l));
@@ -112,6 +114,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext, ui?: (el: HostElement
   };
   /** The map's script generated from `texts` (markTexts: each text between marks) and run through JassHelper. */
   const runMarked = async (texts: MarkedTexts) => {
+    const root = w3.workspace.project()?.root;
     const languages = await w3.services.get<ScriptLanguagesService>(SCRIPT_LANGUAGES_SERVICE);
     const [script, gameCommon, blizzardJ, mapCommon, extra] = await Promise.all([
       languages.source({ triggers: texts.triggers, custom: texts.custom }), w3.game.readText("Scripts\\common.j"), w3.game.readText("Scripts\\Blizzard.j"),
@@ -119,7 +122,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext, ui?: (el: HostElement
     // The map's own common.j instead of the game's where it is compatible, as when the script is generated (map-script).
     const common = commonJFor(gameCommon, mapCommon === null ? null : new TextDecoder().decode(mapCommon));
     // With the map's JassHelper switches, as its compile gets them.
-    return { script, common, r: await run(script, common.text, blizzardJ, jassHelperSwitches(extra)) };
+    return { script, common, r: await run(root, script, common.text, blizzardJ, jassHelperSwitches(extra)) };
   };
   /** After a background compile of the generated script (map-script's regen): its errors, told as the check tells the
    *  ones outside the checked text (map/triggers/<file>:<line>), are the Problems view's until the next compile.
@@ -182,7 +185,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext, ui?: (el: HostElement
       title: "vJASS (JassHelper)",
       detect: ({ texts, script }) => texts.some((t) => SOURCE.test(t)) || OUTPUT.test(script),
       jassHelper: true,
-      compile: ({ script, commonJ, blizzardJ, switches }) => compile(script, commonJ, blizzardJ, switches),
+      compile: ({ root, script, commonJ, blizzardJ, switches }) => compile(root, script, commonJ, blizzardJ, switches),
       compiled,
     }));
   });
