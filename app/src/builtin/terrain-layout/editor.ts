@@ -50,6 +50,12 @@ export interface LayoutOps {
   seams(): Promise<{ x: number; y: number; error: boolean; text: string }[]>;
 }
 
+/** Whether two readings of the layout are the same one (what a draft starts from): the kind, the canvas and the rectangles. */
+export function sameLayout(a: LayoutState, b: LayoutState): boolean {
+  const key = (s: LayoutState) => JSON.stringify([s.layout, s.canvas, s.subterrains.map((x) => [x.name, x.x, x.y, x.w, x.h, x.open, x.halo, x.idRanges, x.bytes])]);
+  return key(a) === key(b);
+}
+
 /** What the editor shows, for the MCP tool get_subterrains and app-smoke. */
 export interface LayoutEditorState {
   mode: "flat" | "split";
@@ -221,7 +227,8 @@ export function layoutEditor(w3: W3Api, el: HTMLElement, ops: LayoutOps, onState
     const n = name ?? selected[0];
     if (!draft || !n) { warn("Select a subterrain to rename."); return; }
     const to = await w3.window.inputBox({ prompt: `${n}'s new name (its folder is renamed, its creation numbers stay)`, value: n });
-    if (to === undefined || to === n || !draft) return;
+    // The tab closed (or another project opened) while the box was open: nothing of this editor is changed.
+    if (to === undefined || to === n || !draft || disposed) return;
     const next = renameSub(draft, n, to);
     if (typeof next !== "string") selected = selected.map((s) => (s === n ? to : s));
     step(next);
@@ -251,6 +258,8 @@ export function layoutEditor(w3: W3Api, el: HTMLElement, ops: LayoutOps, onState
     if (!state || busy || !pending()) return;
     busy = true;
     renderToolbar();
+    const was = state;
+    let failed = false;
     try {
       if (state.layout === "split" && draft) {
         const label = describe(draft, state.subterrains).join(" ");
@@ -266,11 +275,22 @@ export function layoutEditor(w3: W3Api, el: HTMLElement, ops: LayoutOps, onState
       }
       future.length = 0;
     } catch (e) {
-      void w3.window.showError(errorText(e));
+      failed = true;
+      void w3.window.showError(`${errorText(e)} The draft is kept.`);
     } finally {
       busy = false;
     }
-    if (!disposed) await load();
+    if (!disposed) await (failed ? keepDraft(was) : load());
+  }
+  /** After a refused Apply or undo: the draft stays as it was drawn. If the layout on disk is another than the one the
+   *  draft began from (the change failed halfway, or something else changed it), the draft says so (Discard shows the
+   *  layout on disk); a layout that can't be read counts as changed. */
+  async function keepDraft(was: LayoutState) {
+    let now: LayoutState | null = null;
+    try { now = await ops.readState(); } catch { /* unreadable: counted as changed */ }
+    if (disposed) return;
+    if (!now || !sameLayout(was, now)) staleOnDisk = true;
+    changed();
   }
   function discard() {
     if (!state) return;
@@ -290,17 +310,20 @@ export function layoutEditor(w3: W3Api, el: HTMLElement, ops: LayoutOps, onState
     if (s.kind === "grid") { grid = redo ? s.after : s.before; done(); changed(); return; }
     busy = true;
     renderToolbar();
+    const was = state;
+    let failed = false;
     try {
       await ops.undo(s.id, redo);
       done();
     } catch (e) {
-      // Refused (unsaved changes, files changed since): the step stays where it was.
+      // Refused (unsaved changes, files changed since): the step stays where it was, and so does the draft.
+      failed = true;
       (redo ? future : history).push(s);
-      void w3.window.showError(errorText(e));
+      void w3.window.showError(`${errorText(e)} Nothing was taken ${redo ? "again" : "back"}; the draft is kept.`);
     } finally {
       busy = false;
     }
-    if (!disposed) await load();
+    if (!disposed) await (failed && was ? keepDraft(was) : load());
   }
 
   async function refreshSeams() {
