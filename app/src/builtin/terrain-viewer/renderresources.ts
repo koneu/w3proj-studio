@@ -21,6 +21,7 @@ import { terrainScene } from "../../lib/model/popcorn/scene";
 import { PopcornWeather } from "../../lib/model/popcorn/weather";
 import { MOST_PARTICLES, type WeatherBox, type WeatherEffect } from "../../lib/model/weather";
 import { cornerNormal, heightAt, mapEdgeTiles, playableEdgeTiles, rampLift, waterSurfaceAt, type Terrain } from "../../lib/terrain/w3e";
+import { cutTexels, isEmpty, type TexelRect } from "../../lib/terrain/overlaypicture";
 import { BORDER_SPREAD, borderShade, borderShadeRect, type BorderSpread } from "../../lib/terrain/area";
 import { type ViewLens } from "../../lib/terrain/cameras";
 import { regionOutline, type RegionBox } from "./viewcmds";
@@ -164,7 +165,8 @@ export abstract class TerrainRendererResources {
   /** The ground's lowest and highest point (water included), for fitting the shadow map; null: worked out again. */
   protected heightRange: [number, number] | null = null;
   protected overlayProg: WebGLProgram | null = null;
-  protected overlay: { vao: WebGLVertexArrayObject; count: number; pos: WebGLBuffer; tex: WebGLTexture } | null = null;
+  /** `shown`: the picture its texture holds. */
+  protected overlay: { vao: WebGLVertexArrayObject; count: number; pos: WebGLBuffer; tex: WebGLTexture; shown?: { rgba: Uint8Array; width: number; height: number } } | null = null;
   /** The dark over the map's border: its own layer, as tools use the overlay. */
   protected border: { vao: WebGLVertexArrayObject; count: number; pos: WebGLBuffer; tex: WebGLTexture } | null = null;
   showBorder = true;
@@ -873,8 +875,8 @@ export abstract class TerrainRendererResources {
 
   /** Shows an RGBA texture over the ground (`width` × `height` texels, rows from
    *  the south, covering the whole map); null removes it. Re-calling with the
-   *  same size only re-uploads the pixels. */
-  setGroundOverlay(rgba: Uint8Array | null, width = 0, height = 0) {
+   *  same size only re-uploads the pixels, and with `changed` and the array shown already only that part of them. */
+  setGroundOverlay(rgba: Uint8Array | null, width = 0, height = 0, changed?: TexelRect) {
     this.replay("overlay", rgba && (() => this.setGroundOverlay(rgba, width, height)));
     const gl = this.gl;
     if (!rgba) {
@@ -887,7 +889,16 @@ export abstract class TerrainRendererResources {
       const tex = gl.createTexture()!;
       this.overlay = { ...this.overlayMesh(), tex };
     }
-    this.uploadOverlay(this.overlay.tex, rgba, width, height);
+    const { tex, shown } = this.overlay;
+    if (changed && shown?.rgba === rgba && shown.width === width && shown.height === height) {
+      if (isEmpty(changed)) return;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, changed.x0, changed.y0, changed.x1 - changed.x0, changed.y1 - changed.y0, gl.RGBA, gl.UNSIGNED_BYTE, cutTexels(rgba, width, changed));
+      return;
+    }
+    this.uploadOverlay(tex, rgba, width, height);
+    this.overlay.shown = { rgba, width, height };
   }
 
   /** The View toggles' picture (one texel per pathing cell, rows from the south); null removes it. */

@@ -341,8 +341,10 @@ export interface TerrainViewportHandle {
   redraw(): void;
   /** Brush outline on the ground; null hides it. */
   setBrush(ring: { x: number; y: number; r: number; rgb: [number, number, number]; square?: boolean } | null): void;
-  /** RGBA texture over the whole map (rows from the south); null removes it. */
-  setGroundOverlay(rgba: Uint8Array | null, width?: number, height?: number): void;
+  /** RGBA texture over the whole map (rows from the south); null removes it. The array is kept, not copied. `changed`:
+   *  when it is the array given last, changed in place, the texels that did (x0, y0 up to, not including, x1, y1): only
+   *  they are uploaded, which keeps a drag on a large map quick. */
+  setGroundOverlay(rgba: Uint8Array | null, width?: number, height?: number, changed?: { x0: number; y0: number; x1: number; y1: number }): void;
   /** Solid marks in the view (the Cameras tab's camera models): triangles, 10 floats per corner (x, y, z, the face's
    *  normal, r, g, b, a: the colour before light), lit as placed models are; null removes them. */
   setShapes(triangles: readonly number[] | null): void;

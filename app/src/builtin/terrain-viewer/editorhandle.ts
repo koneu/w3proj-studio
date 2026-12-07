@@ -6,6 +6,7 @@
 
 import { type LayoutFacts, parseLayoutFacts, uncoveredCorners, cornerFields, sameFields, cornerFieldsProblem, edgeMarkProblem, cornerFromFields } from "../../lib/terrain/defaultcorner";
 import { type DefaultCornerState, type TerrainEditorHandle, type TerrainGhost, type TerrainOccupancy } from "../../extensions/services";
+import { keepLabels, type MapLabel } from "./maplabels";
 import { PARTIAL_PALETTE, NEUTRAL, reportOnce } from "./editorshare";
 import type { Sides } from "../../lib/terrain/resize";
 import { customTilesFlag } from "../../lib/terrain/tilesets";
@@ -135,7 +136,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
   /** The Cameras tab's Free view (freelook.ts), while it is on: the view as it was before. */
   let freeView: { before: { target: [number, number, number]; yaw: number; pitch: number; distance: number; fov: number } } | null = null;
   /** Names over the map from tool groups. */
-  let labels: { x: number; y: number; el: HTMLElement }[] = [];
+  let labels: MapLabel[] = [];
   const occupancy = () => {
     occupancyPromise ??= (async () => {
       const data = await pathing();
@@ -464,7 +465,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
     addCliffType: (id) => addCliffType(id),
     removeCliffType: (index, replacement) => removeCliffType(index, replacement),
     setBrush: (r) => { renderer.setBrush(r); redraw(); },
-    setGroundOverlay: (rgba, w, hgt) => { renderer.setGroundOverlay(rgba, w, hgt); redraw(); },
+    setGroundOverlay: (rgba, w, hgt, changed) => { renderer.setGroundOverlay(rgba, w, hgt, changed); redraw(); },
     // The Cameras tab's camera models show only while View > Camera Objects is on (the editor's camera mode does so).
     setShapes: (triangles) => { tabShapes = triangles; dd.drawTabShapes(); },
     setRings: (rings) => { renderer.setRings("tab", rings ?? []); redraw(); },
@@ -473,8 +474,9 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
       return at && [rect.left + at[0], rect.top + at[1]];
     },
     setLabels: (list) => {
-      labels = (list ?? []).map(({ x, y, text, rgb }) => ({ x, y, el: h("span.terrain-label", { style: rgb ? { color: `rgb(${rgb.join(",")})` } : {} }, text) }));
-      labelLayer.replaceChildren(...[...labels, ...closedLabels, ...dd.subterrainLabels()].map((l) => l.el));
+      const next = keepLabels(labels, list ?? [], ({ text, rgb }) => h("span.terrain-label", { style: rgb ? { color: `rgb(${rgb.join(",")})` } : {} }, text));
+      labels = next.labels;
+      if (!next.same) labelLayer.replaceChildren(...[...labels, ...closedLabels, ...dd.subterrainLabels()].map((l) => l.el));
       redraw();
     },
     pathing: async (opts) => {

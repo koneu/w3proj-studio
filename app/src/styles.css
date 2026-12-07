@@ -487,7 +487,8 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .model-toggle-group.closed > .model-toggle-group-title::before { content: "▸ "; }
 .terrain-view-hint { flex: 1 1 140px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-stage { flex: 1; position: relative; min-height: 0; }
-.terrain-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+/* A layer of its own (will-change): else every frame of the map below had the browser paint all the names and their shadows again. */
+.terrain-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; will-change: transform; }
 /* Game view's note in the view's upper right, as the World Editor's "Game View Settings". */
 .terrain-gameview-badge { position: absolute; top: 8px; right: 10px; padding: 2px 8px; border-radius: 3px; font-size: 12px; color: #fff; background: rgba(150, 30, 60, 0.75); pointer-events: none; }
 /* Top centre: the minimap holds the lower left, the partial and game view notes the upper corners, the pick banner sits lower. */

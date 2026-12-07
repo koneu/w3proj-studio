@@ -7,6 +7,7 @@ import type { ExtensionContext, W3Api } from "../../extensions/api";
 import { TERRAIN_SERVICE, TRIGGERS_SERVICE, type TerrainEditorHandle, type TerrainService, type TerrainToolGroupInstance, type TriggersService } from "../../extensions/services";
 import { parseIni, parseSlk } from "../../lib/formats/text";
 import { weatherName } from "../../lib/terrain/weather";
+import { BoxPicture, texel } from "../../lib/terrain/overlaypicture";
 import { moveInList, stepInList, type ListCommand } from "../../lib/terrain/objectlist";
 import { renameInTriggers, SavedNames } from "../../lib/triggers/renamed";
 import { jsonPathOf, readMapDoc, requireMap, terrainFacts } from "../../lib/formats/mapdoc";
@@ -219,25 +220,20 @@ function regionEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   ];
   /** A region being drawn (not yet in the list). */
   let draft: Region | null = null;
+  /** The regions as drawn on the ground; null while the tab isn't shown. */
+  let picture: BoxPicture | null = null;
   const render = () => {
     if (!active) return;
-    const rgba = new Uint8Array(W * H * 4);
     // Larger regions first, so small ones stay visible on top.
     const list = [...doc.regions, ...(draft ? [draft] : [])].sort((a, b) => (b.right - b.left) * (b.top - b.bottom) - (a.right - a.left) * (a.top - a.bottom));
-    for (const r of list) {
+    picture ??= new BoxPicture(W, H);
+    const changed = picture.draw(list.map((r) => {
       const [x0, x1, y0, y1] = cellRange(r);
       const sel = r === selected || r === draft;
       const c = r.color;
-      for (let y = y0; y < y1; y++) {
-        for (let x = x0; x < x1; x++) {
-          const edge = x === x0 || x === x1 - 1 || y === y0 || y === y1 - 1;
-          const o = (y * W + x) * 4;
-          if (edge) rgba.set(sel ? [255, 255, 255, 240] : [c.red, c.green, c.blue, 230], o);
-          else rgba.set([c.red, c.green, c.blue, sel ? 110 : 60], o);
-        }
-      }
-    }
-    ed.setGroundOverlay(rgba, W, H);
+      return { x0, x1, y0, y1, fill: texel(c.red, c.green, c.blue, sel ? 110 : 60), edge: sel ? texel(255, 255, 255, 240) : texel(c.red, c.green, c.blue, 230) };
+    }));
+    ed.setGroundOverlay(picture.rgba, W, H, changed);
     ed.setLabels(doc.regions.map((r) => ({ x: (r.left + r.right) / 2, y: (r.bottom + r.top) / 2, text: r.name })));
     count.textContent = `${doc.regions.length} regions`;
   };
@@ -377,7 +373,7 @@ function regionEditor(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   return {
     toolbar,
     activate() { active = true; void load.then(() => { renderPanel(); render(); }); },
-    deactivate() { active = false; drag = null; draft = null; ed.setGroundOverlay(null); ed.setLabels(null); ed.host.style.cursor = ""; },
+    deactivate() { active = false; drag = null; draft = null; picture = null; ed.setGroundOverlay(null); ed.setLabels(null); ed.host.style.cursor = ""; },
     // What the Regions layer draws: the regions as edited here, saved or not.
     async regionObjects() { await load; return doc.regions; },
     pointerDown(p) {

@@ -7,6 +7,7 @@
 import type { ExtensionContext, W3Api } from "../../extensions/api";
 import type { TerrainEditorHandle, TerrainToolGroupInstance } from "../../extensions/services";
 import { BLOCKED, NO_BUILD, NO_FLY, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
+import { NO_TEXELS, texel, unite, type TexelRect } from "../../lib/terrain/overlaypicture";
 import { pathingOverridesText } from "../../lib/terrain/resize";
 import { activate as activateCore, FILE } from "./core";
 import { backupPath, importWpmDifferences, mayPaint, readPathingFile, replaceQuestion, type PathingFile } from "./file";
@@ -100,21 +101,41 @@ function pathingGroup(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   };
 
   // ---- overlay ---------------------------------------------------------------------
-  const colour = (f: number, manual: boolean): [number, number, number, number] => {
+  const colour = (f: number, manual: boolean): number => {
     const a = manual ? 200 : 110;
-    if ((f & (NO_WALK | NO_FLY | NO_BUILD)) === (NO_WALK | NO_FLY | NO_BUILD) && f & BLOCKED) return [20, 20, 20, manual ? 200 : 150];
-    if (f & NO_WALK) return f & NO_WATER ? [230, 50, 50, a] : [40, 70, 200, a];
-    if (f & NO_FLY) return [60, 210, 80, a];
-    if (f & NO_BUILD) return [240, 190, 40, manual ? 170 : 70];
-    return manual ? [255, 255, 255, 60] : [0, 0, 0, 0];
+    if ((f & (NO_WALK | NO_FLY | NO_BUILD)) === (NO_WALK | NO_FLY | NO_BUILD) && f & BLOCKED) return texel(20, 20, 20, manual ? 200 : 150);
+    if (f & NO_WALK) return f & NO_WATER ? texel(230, 50, 50, a) : texel(40, 70, 200, a);
+    if (f & NO_FLY) return texel(60, 210, 80, a);
+    if (f & NO_BUILD) return texel(240, 190, 40, manual ? 170 : 70);
+    return manual ? texel(255, 255, 255, 60) : 0;
   };
-  const render = () => {
+  /** Every flag byte's colour where nothing is painted over it. */
+  const derivedColours = Uint32Array.from({ length: 256 }, (_, f) => colour(f, false));
+  const STANDING = texel(170, 70, 230, 150);
+  /** The overlay as shown; null while the tab isn't. */
+  let picture: { texels: Uint32Array; rgba: Uint8Array } | null = null;
+  const cellColour = (i: number) => {
+    const o = overrides.get(i);
+    return o ? colour((raw![i] | o.set) & ~o.clear, true) : showStanding && standing?.[i] ? STANDING : derivedColours[raw![i]];
+  };
+  /** Draws the overlay: all of it, or only the cells `painted`. */
+  const render = (painted?: Iterable<number>) => {
     if (!active || !raw) return;
-    const cells = raw.slice();
-    apply(cells);
-    const rgba = new Uint8Array(W * H * 4);
-    for (let i = 0; i < cells.length; i++) rgba.set(showStanding && standing?.[i] && !overrides.has(i) ? [170, 70, 230, 150] : colour(cells[i], overrides.has(i)), i * 4);
-    ed.setGroundOverlay(rgba, W, H);
+    let changed: TexelRect | undefined;
+    if (painted && picture) {
+      changed = NO_TEXELS;
+      for (const i of painted) {
+        const x = i % W, y = Math.floor(i / W);
+        picture.texels[i] = cellColour(i);
+        changed = unite(changed, { x0: x, y0: y, x1: x + 1, y1: y + 1 });
+      }
+    } else {
+      if (!picture) { const texels = new Uint32Array(W * H); picture = { texels, rgba: new Uint8Array(texels.buffer) }; }
+      const { texels } = picture, covered = showStanding ? standing : null;
+      for (let i = 0; i < texels.length; i++) texels[i] = covered?.[i] ? STANDING : derivedColours[raw[i]];
+      for (const i of overrides.keys()) texels[i] = cellColour(i);
+    }
+    ed.setGroundOverlay(picture.rgba, W, H, changed);
     count.textContent = `${overrides.size.toLocaleString()} cells overridden`;
     notice.textContent = !found || mayPaint(found, replacing) ? (replacing ? `A save replaces ${FILE} (the old one is kept as a backup).` : "")
       : found.state === "unreadable" ? `${FILE} can't be read: painting is off.` : `${FILE} is for another map size: painting asks first.`;
@@ -136,11 +157,12 @@ function pathingGroup(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   const touched = (cx: number, cy: number) => brushCells(cx, cy, radius, square, W, H);
   const mask = () => (flags.walk ? WALK : 0) | (flags.fly ? NO_FLY : 0) | (flags.build ? NO_BUILD : 0);
   const paint = (p: [number, number, number]) => {
-    const m = mask();
+    const m = mask(), painted = new Set<number>();
     // Along the way from the last point: a quick drag must not leave gaps units walk through.
     for (const [x, y] of last ? strokePoints(last, [p[0], p[1]], 16) : [[p[0], p[1]]]) {
       const cx = Math.floor((x - t.offsetX) / 32), cy = Math.floor((y - t.offsetY) / 32);
       for (const i of touched(cx, cy)) {
+        painted.add(i);
         if (!stroke!.has(i)) stroke!.set(i, overrides.get(i) && { ...overrides.get(i)! });
         const o = { ...(overrides.get(i) ?? { set: 0, clear: 0 }) };
         if (mode === "block") { o.set |= m; o.clear &= ~m; }
@@ -150,13 +172,13 @@ function pathingGroup(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
       }
     }
     last = [p[0], p[1]];
-    render();
+    render(painted);
   };
   const restore = (values: Map<number, Override | undefined>) => {
     for (const [i, o] of values) if (o) overrides.set(i, { ...o }); else overrides.delete(i);
     unsaved = true;
     changes++;
-    render();
+    render(values.keys());
   };
 
   /** Turns the differences between the saved wpm and the derived pathing into overrides: one undo step. The wpm isn't written. */
@@ -229,7 +251,7 @@ function pathingGroup(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInsta
   return {
     toolbar,
     activate() { active = true; if (raw) render(); else refresh(); },
-    deactivate() { active = false; ed.setGroundOverlay(null); ed.setBrush(null); },
+    deactivate() { active = false; picture = null; ed.setGroundOverlay(null); ed.setBrush(null); },
     pointerDown(p) {
       if (!ed.editable || !p.ground) return false;
       // The file isn't known yet, or can't be used: no stroke (no change, no undo step); asked about instead.

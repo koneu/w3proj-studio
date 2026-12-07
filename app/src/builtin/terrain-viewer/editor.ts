@@ -3,6 +3,7 @@
 // the others), with the tab's editor instance it hands to the workbench. index.ts makes one per tab through the
 // terrain viewer's provider; what all editors share is the host's (host.ts).
 
+import { placeLabel } from "./maplabels";
 import { RENDER_DISTANCE, ViewLimit } from "./renderdistance";
 import { toneOf } from "../../lib/model/tone";
 import { worldSphere } from "../../lib/model/frustum";
@@ -1163,9 +1164,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   /** Names over the map: HTML over the canvas, placed again whenever the view is drawn. */
   const placeLabels = () => {
     for (const { el, x, y } of [...labels(), ...closedLabels, ...subterrainLabels()]) {
-      const at = renderer.project([x, y, renderer.groundHeight(x, y)]);
-      el.hidden = !at;
-      if (at) el.style.transform = `translate(-50%, -50%) translate(${Math.round(at[0])}px, ${Math.round(at[1])}px)`;
+      placeLabel(el, renderer.project([x, y, renderer.groundHeight(x, y)]));
     }
   };
   // Static scene: draw only when something changed (or the size did).
