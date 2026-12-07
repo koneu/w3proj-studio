@@ -287,7 +287,8 @@ async function problemsMeleeSetting(page, found) {
 
 /** The minimap panel's three toggles: Show Neutral Buildings (a gold mine's icon), Show Creep Camp icons (a camp of two
  *  creeps) and View Game Minimap (the stored picture, which has no units: a footman's dot goes). Each changes the picture,
- *  and switched back it is the same picture again (the control); the commands switch the settings. */
+ *  and switched back it is the same picture again (the control); the commands switch the settings. Placed trees show on
+ *  the panel and go with their undo. */
 async function minimapPanelToggles(page, found) {
   const fail = (what) => found.push(`minimap panel toggles: ${what}`);
   const k = await heightKit(page, "MinimapToggles");
@@ -313,6 +314,41 @@ async function minimapPanelToggles(page, found) {
       await set(key, dflt);
       const back = apart(base, await panel());
       if (back > 2) fail(`${what}: switched back the panel is ${back} pixels apart from before`);
+    }
+    // Placed trees show on it, undone they are gone (the colours kept from one picture to the next are the types', not the
+    // map's), and the trees undone while the picture with them is being made never stay on it.
+    const trees = { objects: [0, 1, 2, 3].map((i) => ({ id: "LTlt", x: -1600 + 128 * i, y: 1600 })), ignoreRoom: true };
+    const rest = async () => { await settled(page); await sleep(1800); await settled(page); };
+    await k.tool("place_objects", trees);
+    await rest();
+    const placed = apart(base, await panel());
+    if (placed < 3) fail(`four trees placed changed the panel by ${placed} pixels, at least 3 expected`);
+    // A tool's edit is taken back by undo_last_edit, the editor's own (below) by Undo.
+    await k.tool("undo_last_edit");
+    await rest();
+    const undone = apart(base, await panel());
+    if (undone > 2) fail(`the trees undone, the panel is ${undone} pixels apart from before`);
+    await k.tool("place_objects", trees);
+    await sleep(1210);
+    await k.tool("undo_last_edit");
+    await rest();
+    const overtaken = apart(base, await panel());
+    if (overtaken > 2) fail(`the trees undone while the panel was drawn: it is ${overtaken} pixels apart from before`);
+    // Everything deleted in the editor, and Undo: at rest, and while the panel is drawn without them.
+    await k.tool("place_objects", trees);
+    await rest();
+    const full = await panel();
+    for (const [when, wait] of [["at rest", rest], ["while the panel was drawn", () => sleep(1210)]]) {
+      await k.focusMap();
+      await k.run("w3.terrain.selectAll");
+      await k.run("w3.terrain.selection.delete");
+      await wait();
+      const gone = wait === rest ? apart(full, await panel()) : null;
+      if (gone !== null && gone < 3) fail(`everything deleted changed the panel by ${gone} pixels, at least 3 expected`);
+      await k.run("workbench.undo");
+      await rest();
+      const again = apart(full, await panel());
+      if (again > 2) fail(`everything deleted and undone ${when}: the panel is ${again} pixels apart from before`);
     }
     // The command switches the setting.
     await k.run("w3.terrain.minimap.toggleGameMinimap");
