@@ -9,7 +9,7 @@
 
 import { dropLevels, levelForNeed, type ShrunkImage } from "../image/shrink";
 import type { DecodedImage } from "../image/index";
-import { createTexture, textureBytes } from "./gltexture";
+import { contextLost, createTexture, textureBytes } from "./gltexture";
 
 /** What planning reads and follows of a texture. Levels count from the file's largest (0); `low` is the small version's. */
 export interface StreamState {
@@ -189,18 +189,22 @@ export class TextureStream {
   add(t: StreamedTexture): StreamedTexture { this.textures.add(t); return t; }
 
   /** Puts an image of the texture's file on the GPU (its first, or one of another size) and deletes what it replaces.
-   *  Nothing once the texture or the stream is gone. */
+   *  Nothing once the texture or the stream is gone, or while the context is lost: the texture stays as it was, and a
+   *  larger version is asked for again when the context is back (update). */
   place(t: StreamedTexture, image: DecodedImage & { from?: ShrunkImage["from"] }): WebGLTexture | null {
-    if (t.freed || this.disposed) return null;
+    if (t.freed || this.disposed || contextLost(this.gl)) return null;
     const gl = this.gl, from = image.from ?? { width: image.width, height: image.height, level: 0, most: 0 };
     const low = levelForNeed(from.width, from.height, 0, from.most), options = { repeat: t.repeat };
-    const made = createTexture(gl, image, options);
     // The file may be another one by now (the map's import was replaced): then its small version goes too.
     const same = !!t.small && t.width === from.width && t.height === from.height && t.low === low;
+    const made = createTexture(gl, image, options);
+    const small = made && from.level < low && !same ? createTexture(gl, dropLevels(image, low - from.level), options) : null;
+    // The context went during an upload: what was made went with it.
+    if (!made || contextLost(gl)) return null;
     const old = [t.large];
     if (from.level < low) {
       t.large = made;
-      if (!same) { old.push(t.small); t.small = createTexture(gl, dropLevels(image, low - from.level), options); }
+      if (small) { old.push(t.small); t.small = small; }
     } else {
       old.push(t.small);
       t.small = made;

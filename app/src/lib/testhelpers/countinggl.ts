@@ -13,7 +13,7 @@ export interface CountingGl {
   deletes: Record<GlKind, number>;
   /** Calls of create* by kind. */
   creates: Record<GlKind, number>;
-  /** The state isContextLost() answers. */
+  /** The state isContextLost() answers. While lost, every create* gives null, as WebKit's does. */
   lost: boolean;
   /** The objects live now, to compare with later. */
   snapshot(): Set<object>;
@@ -36,7 +36,7 @@ export function countingGl(): CountingGl {
     getShaderInfoLog: () => "", getProgramInfoLog: () => "", isContextLost: () => state.lost,
   };
   for (const [name, kind] of Object.entries(NAMES)) {
-    base[`create${name}`] = () => { const o = { kind, id: creates[kind]++ }; live[kind].add(o); return o; };
+    base[`create${name}`] = () => { if (state.lost) return null; const o = { kind, id: creates[kind]++ }; live[kind].add(o); return o; };
     base[`delete${name}`] = (o: object | null) => {
       if (o === null) return;
       deletes[kind]++;

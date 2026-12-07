@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { decodeImage, type BlockImage, type DecodedImage } from "../image/index";
 import { createTexture, drawnTextures, emissiveSlot, levelFor, uploadableLevels } from "./gltexture";
 import type { Layer, Model } from "./mdx";
+import { countingGl } from "../testhelpers/countinggl";
 
 /** Records what's done to it. `refuse`: the next error the context reports. `lost`: the context is lost (set it to
  *  give it back); a lost context reports CONTEXT_LOST_WEBGL once, as WebGL does. */
@@ -155,6 +156,24 @@ test("a context lost during the first upload isn't a refusal: once it's back, th
   f.loseContext(false);
   createTexture(f.gl, image, CLAMP);
   assert.equal(f.count("compressedTexImage2D"), 2, "the blocks went up again after the loss");
+});
+
+test("a lost context gives no texture and no error, and nothing is decoded for it", () => {
+  const c = countingGl(), image = decodable();
+  c.lost = true;
+  assert.equal(createTexture(c.gl, image, CLAMP), null);
+  assert.deepEqual(image.decoded, []);
+  // Control: the same image once the context is back.
+  c.lost = false;
+  assert.ok(createTexture(c.gl, image, CLAMP));
+  assert.deepEqual(image.decoded, [0]);
+});
+
+test("a context lost during the upload of blocks gives no texture either", () => {
+  const f = fakeGl(), image = decodable(dxt1(level(8, 8, 32)));
+  f.loseContext("upload");
+  assert.equal(createTexture(f.gl, image, CLAMP), null);
+  assert.deepEqual(image.decoded, [], "not decoded for a context that is gone");
 });
 
 test("a loss drops what the context answered before: the format is asked about again once it's back", () => {

@@ -57,7 +57,9 @@ function compressed(gl: WebGL2RenderingContext, image: DecodedImage, options: Te
   if (!levels.length) return null;
   // Whoever came before: only this upload's errors count.
   if (answer === undefined) for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++);
-  const texture = gl.createTexture()!;
+  const texture: WebGLTexture | null = gl.createTexture();
+  // Lost since the look above.
+  if (!texture) { answers.delete(gl); return null; }
   gl.bindTexture(gl.TEXTURE_2D, texture);
   const format = s3tc[S3TC_FORMAT[blocks.format]];
   levels.forEach((l, i) => gl.compressedTexImage2D(gl.TEXTURE_2D, i, format, l.width, l.height, 0, l.data));
@@ -75,8 +77,14 @@ function compressed(gl: WebGL2RenderingContext, image: DecodedImage, options: Te
   return null;
 }
 
-function decoded(gl: WebGL2RenderingContext, image: DecodedImage, options: TextureOptions): WebGLTexture {
-  const img = image.mip(0), texture = gl.createTexture()!;
+/** Whether the context is lost. Only `true` counts: some tests' stand-in contexts answer every call with an object. */
+export const contextLost = (gl: WebGL2RenderingContext): boolean => gl.isContextLost() === true;
+
+function decoded(gl: WebGL2RenderingContext, image: DecodedImage, options: TextureOptions): WebGLTexture | null {
+  // Nothing is decoded for a lost context. (It may go at any moment: createTexture has the last word.)
+  if (contextLost(gl)) return null;
+  const img = image.mip(0), texture: WebGLTexture | null = gl.createTexture();
+  if (!texture) return null;
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, img.width, img.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(img.rgba.buffer, img.rgba.byteOffset, img.rgba.byteLength));
   gl.generateMipmap(gl.TEXTURE_2D);
@@ -135,11 +143,14 @@ export function isOpaqueTexture(texture: WebGLTexture | null | undefined): boole
   return !!texture && opaque.has(texture);
 }
 
-/** A texture for an image. It stays bound. */
+/** A texture for an image. It stays bound. On a lost context it gives null, as `gl.createTexture()` does there in some
+ *  browsers, and is typed as that one is (lib.dom: never null): GL takes null wherever it takes a texture, and whoever
+ *  keeps more than the handle looks at it first (TextureStream.place). */
 export function createTexture(gl: WebGL2RenderingContext, image: DecodedImage, options: TextureOptions): WebGLTexture {
   const small = image.width * image.height <= OPAQUE_CHECK_PIXELS;
   const viaBlocks = compressed(gl, image, options);
   const texture = viaBlocks ?? decoded(gl, image, options);
+  if (!texture) return null as unknown as WebGLTexture;
   if (small && (viaBlocks && image.blocks ? blocksOpaque(image.blocks) : !viaBlocks && !image.hasAlpha)) opaque.add(texture);
   return texture;
 }

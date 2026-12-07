@@ -256,6 +256,44 @@ test("a large version waiting for room (KEEP_MS) is still asked for again by its
   assert.deepEqual([reads.length, other.level], [1, 2]);
 });
 
+test("a context lost while a larger version is read: no failure, no wait, and it loads once the context is back", async () => {
+  const { c, stream, t, reads, model } = setup();
+  stream.place(t, shrinkImage(pixels(1024), 0));
+  const small = model.texture;
+  stream.look(new Map([[t, 2000]]));
+  stream.update(1000);
+  c.lost = true;
+  await reads[0].answer();
+  assert.deepEqual([stream.counts.failed, t.retryAt, t.level, model.texture === small], [0, 0, 2, true]);
+  stream.update(1150);
+  assert.equal(reads.length, 1, "nothing is read for a lost context");
+  c.lost = false;
+  stream.update(1300);
+  assert.equal(reads.length, 2, "asked for again at once");
+  await reads[1].answer();
+  assert.deepEqual([t.level, stream.counts.failed, c.bad], [0, 0, []]);
+});
+
+test("a first load on a lost context places nothing and throws nothing", () => {
+  const { c, stream, t, model } = setup();
+  c.lost = true;
+  assert.equal(stream.place(t, shrinkImage(pixels(1024), 0)), null);
+  assert.deepEqual([t.width, model.texture], [0, null]);
+  c.lost = false;
+  assert.ok(stream.place(t, shrinkImage(pixels(1024), 0)));
+  assert.deepEqual([t.width, model.texture === t.handle], [1024, true]);
+});
+
+test("a context lost between the uploads of the large and the small version leaves the texture as it was", () => {
+  const { c, stream, t, model } = setup();
+  const image = shrinkImage(pixels(1024), 2000), create = c.gl.createTexture;
+  let n = 0;
+  c.gl.createTexture = () => { if (n++) c.lost = true; return create(); };
+  assert.equal(stream.place(t, image), null);
+  // (The large one that was made went with the context: nothing is there to delete.)
+  assert.deepEqual([n, t.width, t.handle, model.texture], [2, 0, null, null]);
+});
+
 test("a file replaced by one of another size meanwhile: its small version goes too", async () => {
   const { c, stream, t, reads, live } = setup();
   stream.place(t, shrinkImage(pixels(1024), 0));
