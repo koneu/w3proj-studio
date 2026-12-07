@@ -514,6 +514,9 @@ test("damaged MDL text is refused or read in part, never thrown as anything but 
   refused(good.slice(0, good.indexOf("Faces")), /Geoset: line \d+: .* expected, found the end/, "cut off inside a geoset");
   refused(good.replace("\t\t{ 0, 0, 0 },", "\t\t{ 0, zero, 0 },"), /Geoset: line \d+: number expected, found "zero"/, "a word where a number goes");
   refused(good.replace("ObjectId 1,", "ObjectId 99999999,"), /Bone: node id 99999999/, "a node id far past the file");
+  // However long the file: the limit was its length once.
+  refused(good.replace("ObjectId 1,", "ObjectId 65536,") + "// ".padEnd(100_000, "-"), /Bone: node id 65536/, "a node id past MAX_NODE_ID");
+  assert.equal(parseMdl(good.replace("ObjectId 1,", "ObjectId 65535,")).nodes.length, 65536, "control: the last one allowed");
   refused(good.replace("Triangles", "Lines"), /unsupported primitive type Lines/, "primitives the renderer doesn't draw");
   refused(good.replace("SelectionGroup 0,", "SkinWeights 1 { 1, 2 },"), /SkinWeights of 2 numbers for 4 vertices/, "skin weights that don't fit the vertices");
 

@@ -11,7 +11,7 @@
 // helpers, pivots, geoset animations) are read strictly and a fault in them refuses the model; in the others it
 // becomes a warning and the block is left out.
 
-import { LIGHT_FIXED_DEFAULTS, parseMdx, skinArray, type Extent, type Geoset, type GeosetAnim, type Interp, type Layer, type Material, type Model, type ModelLight, type Node, type ParticleEmitter2, type RibbonEmitter, type Sequence, type TextureAnim, type Track } from "./mdx";
+import { LIGHT_FIXED_DEFAULTS, MAX_NODE_ID, parseMdx, skinArray, type Extent, type Geoset, type GeosetAnim, type Interp, type Layer, type Material, type Model, type ModelLight, type Node, type ParticleEmitter2, type RibbonEmitter, type Sequence, type TextureAnim, type Track } from "./mdx";
 
 const enum T { End, Open, Close, Comma, Colon, Str, Word }
 
@@ -604,7 +604,7 @@ class MdlReader {
   /** The ids count the nodes; `nodes` is indexed by them and walked by the renderer, so a huge one is refused (as in mdx.ts). */
   private addNode(n: Node) {
     if (n.objectId < 0) n.objectId = this.m.nodes.length;
-    if (n.objectId >= this.src.length) throw new Error(`node id ${n.objectId}`);
+    if (n.objectId > MAX_NODE_ID) throw new Error(`node id ${n.objectId}`);
     this.m.nodes[n.objectId] = n;
   }
 
