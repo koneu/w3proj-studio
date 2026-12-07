@@ -28,7 +28,7 @@ export interface EditHistoryHost {
   readonly syncTileList: () => Promise<void>;
   readonly rebuildObjects: ViewObjects["rebuild"];
   readonly replanCliffs: TerrainModels["replanCliffs"];
-  readonly replanShore: TerrainModels["replanShore"];
+  readonly groundEdited: TerrainModels["groundEdited"];
   objectsTouched: boolean;
   readonly shadowEditsSoon: () => void;
   readonly refloat: () => void;
@@ -161,7 +161,7 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
       if (hits.length) {
         // A tile or cliff type the refused edit added goes with it (claimDefaultCliffType, ensureTile).
         if (pendingTiles) { restoreTiles(terrain, pendingTiles); pendingTiles = null; void d.syncTileList(); minimapStale.set(); }
-        if (st.cliffs) d.replanCliffs(); else void d.replanShore();
+        if (st.cliffs) d.replanCliffs(); else d.groundEdited();
         renderer.terrainChanged();
         redraw();
         void w3.window.showWarning(waterLimitText(hits.length));
@@ -198,7 +198,7 @@ export function createEditHistory(sess: TerrainSession, d: EditHistoryHost) {
       terrain: true, objects: moved || !!specialsAfter, bytes: st.bytes, listOps: inPlace,
     });
     if (inPlace) { setZ(zAfter); followed(); } else if (moved || specialsAfter) { if (moved) setZ(zAfter); d.objectsTouched = true; void d.rebuildObjects(); } else refloat();
-    if (st.cliffs) d.replanCliffs(); else void d.replanShore();
+    if (st.cliffs) d.replanCliffs(); else d.groundEdited();
     renderer.terrainChanged();
     redraw();
     return true;

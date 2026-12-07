@@ -286,7 +286,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     get objectsTouched() { return objectsTouched; }, set objectsTouched(v) { objectsTouched = v; },
     get rebuildObjects() { return rebuildObjects; }, get shadowEditsSoon() { return shadowEditsSoon; },
     get refreshLayersSoon() { return refreshLayersSoon; }, VIEW_LOST, enforceWater,
-    get syncTileList() { return syncTileList; }, get replanShore() { return replanShore; },
+    get syncTileList() { return syncTileList; }, groundEdited: () => terrainModels.groundEdited(),
     get groundFollowers() { return groundFollowers; }, get groundFor() { return groundFor; },
   });
 

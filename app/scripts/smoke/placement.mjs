@@ -282,6 +282,27 @@ async function foliage(page, found) {
     await tool("undo_last_edit", {});
     const back = await planted("the foliage after the undo", (s) => s.clumps >= all * 0.95);
     if (back && back.clumps !== all) fail(`the undo brought back ${back.clumps} clumps, ${all} before the rock`);
+    // A Raise stroke (no cliff changes) over the middle: the clumps there stand on the raised ground after it.
+    const heights = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath()).viewCommands.state().foliageDrawn.heights())()`);
+    const flat = await heights();
+    if (flat.off > 0.1) fail(`before the Raise stroke a clump stands ${flat.off} off its ground`);
+    await page.evaluate(`[...document.querySelectorAll(".terrain-tab")].find((b) => b.textContent === "Terrain")?.click()`);
+    await settled(page);
+    await page.evaluate(`(async () => {
+      [...document.querySelectorAll(".terrain-group-tools button, .terrain-tool-row button, button")].find((b) => b.textContent.trim() === "Raise" && b.offsetParent).click();
+      const c = document.querySelector(".model-stage canvas"), r = c.getBoundingClientRect();
+      const send = (type, k) => c.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "mouseup" ? 0 : 1, clientX: r.left + r.width * (0.4 + 0.2 * k), clientY: r.top + r.height / 2 }));
+      send("mousemove", 0); send("mousedown", 0);
+      for (let i = 0; i <= 40; i++) { send("mousemove", (i % 20) / 20); await new Promise((done) => setTimeout(done, 25)); }
+      send("mouseup", 1);
+    })()`);
+    let raised = null;
+    await until("the foliage on the raised ground", async () => { await settled(page); raised = await heights(); return raised.top > flat.top + 5 && raised.off <= 0.1; }, 20000)
+      .catch(() => fail(`after a Raise stroke the highest clump is at ${raised?.top} (${flat.top} before), one stands ${raised?.off} off its ground`));
+    // Its undo puts them back down (and leaves nothing unsaved: the switch to Classic below opens the view again).
+    await run("workbench.undo");
+    await until("the foliage after the stroke's undo", async () => { await settled(page); raised = await heights(); return Math.abs(raised.top - flat.top) < 0.1 && raised.off <= 0.1; }, 20000)
+      .catch(() => fail(`after the Raise stroke's undo the highest clump is at ${raised?.top} (${flat.top} before it), one stands ${raised?.off} off its ground`));
     await page.evaluate(`w3.settings.set("game.graphicsMode", "sd")`);
     await until("the terrain view opened again in Classic", async () => { await settled(page); const s = await state(); return !!s && s.models === 0 && s.level === null; }, 60000)
       .catch(async () => fail(`Classic still has foliage: ${lit(await state())}`));

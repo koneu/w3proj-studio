@@ -7,7 +7,7 @@ import type { W3Api } from "../../extensions/api";
 import { h } from "../../workbench/dom";
 import { bounds } from "../../lib/model/renderer";
 import { parseSlk } from "../../lib/formats/text";
-import { drawnGroundTiles, type Terrain } from "../../lib/terrain/w3e";
+import { drawnGroundTiles, heightAt, type Terrain } from "../../lib/terrain/w3e";
 import type { PartialMask } from "../../lib/terrain/openset";
 import { specialCliffTiles, type TileRect } from "./specials";
 import { CliffPlanner, type CliffRequest, type CliffType } from "./cliffs";
@@ -169,6 +169,16 @@ export class TerrainModels {
       /** Models whose clumps sway (a WindStrength above 0 at this level: High only). */
       swaying: batches.filter((b) => (b.wind ?? 0) > 0).length,
       drawn: { ...renderer.fixedDrawn }, shown: renderer.groupShown("foliage"),
+      /** The highest clump, and how far the one farthest from its ground stands above or below it. */
+      heights: () => {
+        let top = -Infinity, off = 0;
+        for (const { fixed } of batches) for (let i = 12; fixed && i < fixed.data.length; i += 16) {
+          const z = fixed.data[i + 2];
+          top = Math.max(top, z);
+          off = Math.max(off, Math.abs(z - heightAt(this.host.terrain, fixed.data[i], fixed.data[i + 1])));
+        }
+        return { top, off };
+      },
     };
   };
 
@@ -177,6 +187,14 @@ export class TerrainModels {
     clearTimeout(this.foliageTimer);
     this.foliageTimer = setTimeout(() => void this.replanFoliage(), FOLIAGE_DELAY_MS);
   }
+
+  /** The ground changed but no cliff did (heights, ground tiles, water): the shore and the foliage follow. With cliffs
+   *  replanCliffs does both. */
+  readonly groundEdited = () => {
+    void this.replanShore();
+    this.foliageVersion++;
+    this.foliageSoon();
+  };
 
   /** Places cliff models for the current layers (initially and after edits). */
   readonly replanCliffs = async (shore = true, live = false): Promise<void> => {
