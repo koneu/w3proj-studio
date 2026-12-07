@@ -154,6 +154,116 @@ fn conflicts(bytes: &[u8]) -> Option<(usize, usize)> {
     first.map(|f| (f, count))
 }
 
+/// The first conflict marker (its line from 1, and which) a half-resolved merge left in a file without a whole block
+/// (`conflicts`): `<<<<<<<`, `|||||||`, `=======` or `>>>>>>>` where no such line can belong. JSON never has one; an
+/// order.txt only as the name of a file or folder there is. A script can have any line in a block comment, a string over
+/// several lines or a `//! novjass` block (`=======` under a title is common), and a trigger that isn't compiled
+/// (disabled, a comment) can hold notes: only code that is compiled counts, where the marker is a syntax error.
+fn leftover_marker(path: &str, bytes: &[u8], ours: &BTreeMap<&str, &[u8]>) -> Option<(usize, &'static str)> {
+    let markers: Vec<(usize, &[u8], &'static str)> =
+        bytes.split(|&b| b == b'\n').enumerate().filter_map(|(n, l)| crate::object_layout::conflict_marker(l).map(|m| (n, l, m))).collect();
+    if markers.is_empty() {
+        return None;
+    }
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let found = if name == ORDER {
+        markers.iter().find(|(_, l, _)| {
+            let entry = format!("{dir}/{}", String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(l)));
+            !ours.keys().any(|k| k.strip_prefix(entry.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+        })
+    } else if let Some(lang) = Lang::of_file(name) {
+        let rel = path.strip_prefix(PREFIX).unwrap_or(path);
+        // Whether it is compiled doesn't depend on the map being Classic. One that can't be read is taken as compiled.
+        if !HEADERS.contains(&rel) && tl::read_item(rel, bytes, false).is_ok_and(|(_, t, _)| !t.enabled || t.is_comment != 0) {
+            return None;
+        }
+        let code = lines_in_code(bytes, lang == Lang::Lua);
+        markers.iter().find(|(n, _, _)| code[*n])
+    } else {
+        markers.first()
+    };
+    found.map(|(n, _, m)| (n + 1, *m))
+}
+
+/// For each line of a script whether it starts in code: not in a block comment, a string that goes over several lines
+/// or (vJASS) a `//! novjass` block. One that never closes goes to the end.
+fn lines_in_code(s: &[u8], lua: bool) -> Vec<bool> {
+    let find = |from: usize, what: &[u8]| s[from..].windows(what.len()).position(|w| w == what).map_or(s.len(), |k| from + k);
+    let directive = |at: usize, word: &[u8]| {
+        s[at..].strip_prefix(b"//!").is_some_and(|rest| {
+            let rest = rest.trim_ascii_start();
+            rest.starts_with(word) && rest.get(word.len()).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'_')
+        })
+    };
+    // Where a Lua long bracket opening at `at` ("[[", "[==[") ends; None: it isn't one.
+    let long = |at: usize| {
+        let level = s[at..].strip_prefix(b"[")?.iter().take_while(|c| **c == b'=').count();
+        (s.get(at + 1 + level) == Some(&b'[')).then(|| {
+            let close = [&b"]"[..], &vec![b'='; level], b"]"].concat();
+            (find(at + 2 + level, &close) + close.len()).min(s.len())
+        })
+    };
+    let mut out = vec![true];
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        // The end of what starts here and isn't code; a plain character is its own.
+        let end = if lua {
+            match s[i] {
+                b'-' if rest.starts_with(b"--") => long(i + 2).unwrap_or_else(|| find(i, b"\n")),
+                b'[' => long(i).unwrap_or(i + 1),
+                q @ (b'"' | b'\'') => {
+                    let mut j = i + 1;
+                    while j < s.len() && s[j] != q && s[j] != b'\n' {
+                        j += match s[j..] {
+                            [b'\\', b'\r', b'\n', ..] => 3,
+                            [b'\\', b'z', ..] => 2 + s[j + 2..].iter().take_while(|c| c.is_ascii_whitespace()).count(),
+                            [b'\\', ..] => 2,
+                            _ => 1,
+                        };
+                    }
+                    // A line break ends a string that isn't closed (and is code again).
+                    if s.get(j) == Some(&q) { j + 1 } else { j.min(s.len()) }
+                }
+                _ => i + 1,
+            }
+        } else if rest.starts_with(b"//") {
+            if directive(i, b"novjass") {
+                let mut j = find(i, b"//!");
+                while j < s.len() && !directive(j, b"endnovjass") {
+                    j = find(j + 3, b"//!");
+                }
+                find(j, b"\n")
+            } else {
+                find(i, b"\n")
+            }
+        } else if rest.starts_with(b"/*") {
+            // JassHelper's block comments nest.
+            let (mut depth, mut j) = (1, i + 2);
+            while j < s.len() && depth > 0 {
+                let step = if s[j..].starts_with(b"/*") { depth += 1; 2 } else if s[j..].starts_with(b"*/") { depth -= 1; 2 } else { 1 };
+                j += step;
+            }
+            j
+        } else if s[i] == b'"' {
+            let mut j = i + 1;
+            while j < s.len() && s[j] != b'"' {
+                j += if s[j] == b'\\' { 2 } else { 1 };
+            }
+            (j + 1).min(s.len())
+        } else if s[i] == b'\'' {
+            // An object code ('hfoo'), which can hold a quote.
+            rest.iter().take(8).skip(1).position(|c| *c == b'\'' || *c == b'\n').filter(|k| rest[k + 1] == b'\'').map_or(i + 1, |k| i + k + 2)
+        } else {
+            i + 1
+        };
+        let plain = end == i + 1;
+        out.extend(s[i..end].iter().filter(|c| **c == b'\n').map(|_| plain));
+        i = end;
+    }
+    out
+}
+
 /// The script identifier of a name (`gg_trg_<it>`, `InitTrig_<it>`), as the app's generator makes it
 /// (app/src/lib/script/names.ts `ident`): trailing white space dropped, every byte of the UTF-8 text that isn't a
 /// letter, digit or `_` becomes `_`, and a trailing `_` gets a `u` after it.
@@ -208,6 +318,9 @@ pub fn check(files: &BTreeMap<String, Vec<u8>>, lang: Option<Lang>) -> Vec<Issue
             conflicted.insert(path);
             let more = if n > 1 { format!(" (and {} more)", n - 1) } else { String::new() };
             out.push(issue(Severity::Error, "conflict", path, Some(line), format!("an unresolved merge conflict{more}: resolve it (keep one side, remove the <<<<<<< ======= >>>>>>> lines)"), None));
+        } else if let Some((line, marker)) = leftover_marker(path, bytes, &ours) {
+            conflicted.insert(path);
+            out.push(issue(Severity::Error, "conflict", path, Some(line), format!("a merge conflict's {marker} line was left behind: finish resolving it (keep one side, remove the <<<<<<< ||||||| ======= >>>>>>> lines)"), None));
         }
     }
     let Some(root) = ours.get(tl::ROOT_FILE) else {
@@ -971,11 +1084,135 @@ mod tests {
         ], "{issues:#?}");
         assert!(issues.iter().all(|i| i.severity == Severity::Error));
         assert!(issues.iter().any(|i| i.message.contains("unknown field \"colour\"")), "{issues:#?}");
-        // A lone <<<<<<< in a text (no closing marker) isn't a conflict.
+    }
+
+    const MARKERS: [&str; 5] = ["<<<<<<< HEAD", "||||||| 1a2b3c4", "=======", ">>>>>>> theirs", ">>>>>>>"];
+
+    /// One marker a half-resolved merge left is refused at its line, in every kind of file, and pack names the place.
+    #[test]
+    fn a_leftover_marker_is_refused_at_its_line() {
+        for marker in MARKERS {
+            for eol in ["\n", "\r\n"] {
+                for file in ["header.j", "order.txt", "Systems/order.txt", "Systems/Damage_Engine.j", "Initialization/Setup_Players.j", "variables.json", "triggers.json", "Initialization/_category.json", "Initialization/Melee_Initialization.gui.json"] {
+                    let path = format!("triggers/{file}");
+                    let mut f = fixture();
+                    let t = text(&f, &path);
+                    let lines = t.lines().count();
+                    let gap = if t.ends_with('\n') { "" } else { "\n" };
+                    set(&mut f, &path, &format!("{t}{gap}{marker}{eol}"));
+                    let issues = check(&f, Some(Lang::Jass));
+                    let got: Vec<_> = issues.iter().map(|i| (i.severity, i.code, i.file.clone(), i.line)).collect();
+                    assert_eq!(got, [(Severity::Error, "conflict", format!("map/{path}"), Some(lines + 1))], "{marker}: {issues:#?}");
+                    let e = tl::assemble(&f, Lang::Jass, None).unwrap_err().to_string();
+                    assert!(e.contains(&format!("map/{path}:{}: a merge conflict's {} line", lines + 1, &marker[..7])), "{e}");
+                }
+            }
+        }
+    }
+
+    /// A line that looks like a marker where a script can have any text is the script's own: nothing is reported and the
+    /// map packs. The same line in code next to it is refused (so the place is what decides).
+    #[test]
+    fn marker_like_lines_in_comments_strings_and_uncompiled_triggers_are_kept() {
+        let jass = |m: &str| {
+            vec![
+                format!("/*\nTitle\n{m}\n*/"),
+                format!("/* a /* nested */\n{m}\n*/"),
+                format!("//! novjass\nTitle\n{m}\n//! endnovjass"),
+                format!("//====== /*\nfunction A takes nothing returns string\nreturn \"a\\\"\n{m}\n\"\nendfunction"),
+                format!("// {m}\n //{m}\n  {m}x"),
+            ]
+        };
+        let lua = |m: &str| vec![format!("--[[\nTitle\n{m}\n]]"), format!("--[==[ ]]\n{m}\n]==]"), format!("x = [[\n{m}\n]]"), format!("x = 'a\\\n{m}'"), format!("x = \"a\\z\n\n{m}\""), format!("-- {m}")];
+        for m in MARKERS {
+            for (ext, texts) in [("j", jass(m)), ("lua", lua(m))] {
+                let is_lua = ext == "lua";
+                for t in texts {
+                    let seen = |t: &str| {
+                        let ours: BTreeMap<&str, &[u8]> = BTreeMap::new();
+                        leftover_marker(&format!("triggers/A/x.{ext}"), t.as_bytes(), &ours)
+                    };
+                    assert_eq!(seen(&t), None, "{t}");
+                    let after = format!("{t}\n{m}\n");
+                    assert_eq!(seen(&after).map(|s| s.0), Some(t.lines().count() + 1), "control: {after}");
+                    let before = format!("{m}\n{t}");
+                    assert_eq!(seen(&before).map(|s| s.0), Some(1), "control: {before}");
+                    if !is_lua {
+                        let mut f = fixture();
+                        let body = text(&f, "triggers/Systems/Damage_Engine.j");
+                        set(&mut f, "triggers/Systems/Damage_Engine.j", &format!("{body}\n{t}\n"));
+                        assert_eq!(check(&f, Some(Lang::Jass)), Vec::new(), "{t}");
+                        tl::assemble(&f, Lang::Jass, None).unwrap();
+                    }
+                }
+            }
+            // Notes in a trigger that isn't compiled.
+            let file = |enabled: bool| format!("// @w3proj {{\"type\":32,\"name\":\"Notes\",\"enabled\":{enabled}}}\nTo do\n{m}\nmore\n");
+            let mut f = fixture();
+            let order = text(&f, "triggers/Systems/order.txt");
+            set(&mut f, "triggers/Systems/order.txt", &format!("{order}Notes.j\n"));
+            set(&mut f, "triggers/Systems/Notes.j", &file(false));
+            assert_eq!(check(&f, Some(Lang::Jass)), Vec::new());
+            set(&mut f, "triggers/Systems/Notes.j", &file(true));
+            assert_eq!(codes(&check(&f, Some(Lang::Jass))), ["conflict"]);
+        }
+        // A quote as an object code opens no string; an unclosed Lua string ends with its line.
+        assert_eq!(lines_in_code(b"x = '\"'\ny\n", false), [true, true, true]);
+        assert_eq!(lines_in_code(b"x = 'abc\ny\n", true), [true, true, true]);
+        // A folder that is called so.
         let mut f = fixture();
-        let header = text(&f, "triggers/header.j");
-        set(&mut f, "triggers/header.j", &format!("{header}<<<<<<< not one\n"));
+        let order = text(&f, "triggers/order.txt");
+        set(&mut f, "triggers/order.txt", &format!("{order}=======\n"));
+        set(&mut f, "triggers/=======/_category.json", "{\"type\":4,\"name\":\"=======\"}\n");
         assert_eq!(check(&f, Some(Lang::Jass)), Vec::new());
+    }
+
+    /// The scan for code never panics and gives one answer per line, whatever the bytes.
+    #[test]
+    fn lines_in_code_takes_any_bytes() {
+        let parts: [&[u8]; 20] = [b"\n", b"\r\n", b"//", b"/*", b"*/", b"//!", b"novjass", b"endnovjass", b" ", b"\"", b"'", b"\\", b"\\z", b"--", b"[", b"[[", b"]=]", b"[=[", b"\xff", b"="];
+        let mut seed = 7u32;
+        for _ in 0..20000 {
+            let mut s = Vec::new();
+            for _ in 0..12 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                s.extend_from_slice(parts[(seed >> 16) as usize % parts.len()]);
+            }
+            for lua in [false, true] {
+                assert_eq!(lines_in_code(&s, lua).len(), s.split(|c| *c == b'\n').count(), "{:?}", String::from_utf8_lossy(&s));
+            }
+        }
+    }
+
+    /// A key given twice (a merge that kept both sides' lines) is refused at the second one's line, in every JSON of the
+    /// layout, instead of one value quietly winning.
+    #[test]
+    fn a_key_given_twice_is_refused_at_its_line() {
+        for (file, from, to, line) in [
+            ("triggers.json", "{\n", "{\n  \"version\": 7,\n", None),
+            ("variables.json", "{", "{\"type\":\"unit\",", Some(1)),
+            ("Initialization/_category.json", "{", "{\"name\":\"Other\",", Some(1)),
+            ("Systems/Damage_Engine.j", "// @w3proj {", "// @w3proj {\"name\":\"Other\",", Some(1)),
+            ("Initialization/Melee_Initialization.gui.json", "{\n", "{\n  \"name\": \"Other\",\n", None),
+            ("Initialization/Melee_Initialization.gui.json", "\"params\":[", "\"params\":[],\"params\":[", None),
+        ] {
+            let path = format!("triggers/{file}");
+            let mut f = fixture();
+            let t = text(&f, &path);
+            assert!(t.contains(from), "{from:?} not in {t}");
+            let damaged = t.replacen(from, to, 1);
+            set(&mut f, &path, &damaged);
+            let key = to.split('"').nth(1).unwrap();
+            // The line of the key's second place from the edit on.
+            let at = t.find(from).unwrap();
+            let second = damaged[at..].match_indices(&format!("\"{key}\"")).nth(1).unwrap().0 + at;
+            let line = line.unwrap_or_else(|| damaged[..second].matches('\n').count() + 1);
+            let issues = check(&f, Some(Lang::Jass));
+            let got: Vec<_> = issues.iter().map(|i| (i.severity, i.code, i.file.clone(), i.line)).collect();
+            assert_eq!(got, [(Severity::Error, "malformed", format!("map/{path}"), Some(line))], "{issues:#?}");
+            assert!(issues[0].message.contains(&format!("key \"{key}\" twice")), "{}", issues[0].message);
+            assert!(tl::assemble(&f, Lang::Jass, None).is_err());
+        }
     }
 
     /// Names: case-only differences in one folder, two triggers that give one gg_trg_ global, a custom text that

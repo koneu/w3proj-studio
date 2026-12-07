@@ -59,8 +59,9 @@ impl<'a> Obj<'a> {
     }
 }
 
+/// A file's JSON; a key twice in one object (a merge that kept both sides' lines) is an error too.
 pub(super) fn parse_json(bytes: &[u8], at: &str) -> Result<Value> {
-    serde_json::from_slice(bytes).map_err(|e| bad(format!("{at}:{}: {e}", e.line())))
+    crate::json::strict_json_at(bytes).map_err(|e| bad(format!("{at}:{}: {e}", e.line())))
 }
 
 pub(super) const TRIGGER_KEYS: [&str; 10] = ["type", "id", "name", "description", "isComment", "enabled", "isCustom", "initiallyOff", "runOnInit", "ecas"];
@@ -117,7 +118,7 @@ pub(super) const VARIABLE_KEYS: [&str; 10] = ["name", "type", "isArray", "arrayS
 /// One line of a variables.json (`at`: file and line, for messages): the variable, its id (none in a Classic map) and
 /// whether it asks for a node in the tree.
 pub(crate) fn parse_variable_line(l: &str, at: &str, classic: bool) -> Result<(Variable, Option<u32>, bool)> {
-    let value: Value = serde_json::from_str(l).map_err(|e| bad(format!("{at}: {e}")))?;
+    let value = crate::json::strict_json(l.as_bytes()).map_err(|e| bad(format!("{at}: {e}")))?;
     let o = Obj::new(&value, at.to_string(), &VARIABLE_KEYS)?;
     let name = o.need_str("name")?;
     check_var_name(&name).map_err(|m| bad(format!("{at}: {m}")))?;

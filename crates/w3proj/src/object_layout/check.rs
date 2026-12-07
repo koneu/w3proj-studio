@@ -20,13 +20,10 @@ pub struct Issue {
     pub message: String,
 }
 
-/// The line (from 1) of the first conflict marker.
-fn marker_line(bytes: &[u8]) -> Option<usize> {
-    bytes.split(|&b| b == b'\n').position(has_conflict_markers).map(|i| i + 1)
-}
-
+/// `bytes`: the file's, when the error can be at a line of it (a conflict marker, JSON that doesn't read); else empty.
 fn error(file: &str, bytes: &[u8], e: Error) -> Issue {
-    Issue { severity: Severity::Error, file: file.to_string(), line: marker_line(bytes), message: e.to_string() }
+    let json_line = || if bytes.is_empty() || !file.ends_with(".json") { None } else { crate::json::strict_json_at(bytes).err().map(|e| e.line()) };
+    Issue { severity: Severity::Error, file: file.to_string(), line: marker_line(bytes).or_else(json_line), message: e.to_string() }
 }
 
 fn warning(file: &str, message: String) -> Issue {
@@ -68,7 +65,7 @@ pub fn check(files: &Files, prefix: Prefix) -> Vec<Issue> {
             match table {
                 Some((t, ORDER)) => {
                     if has_conflict_markers(bytes) {
-                        out.push(error(path, bytes, conflict(path)));
+                        out.push(error(path, bytes, conflict(path, bytes)));
                     } else {
                         orders[t] = Some((path, bytes));
                     }
