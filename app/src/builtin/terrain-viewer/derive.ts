@@ -10,7 +10,7 @@ import { parseW3e, type Terrain } from "../../lib/terrain/w3e";
 import { isTerrainText, readTerrainBytes, w3eFromText } from "../../lib/terrain/w3etext";
 import { sameIcons, type MinimapIcon } from "../../lib/terrain/minimapicons";
 import { buildMinimap, buildMinimapIcons, graphicsMode, minimapSettings } from "./minimapgen";
-import { buildPathingMap, readMapJson, specialsOf, type SpecialDoodad } from "./pathmap";
+import { buildPathingMap, specialsOf, storedMapJson, type SpecialDoodad } from "./pathmap";
 import { doodadTypes, predictShadows, readSpecialShadows, shadowVerdict, type ShadowStats } from "./shadowmap";
 import { updateShadows } from "./shadows";
 import { loadPlacedFile } from "./placement";
@@ -93,7 +93,7 @@ export async function updateMinimapIcons(w3: W3Api, t: Terrain, units: Placed[],
     let stored: { icons?: MinimapIcon[] } | null = null;
     if (present) {
       try {
-        const raw = await readMapJson<unknown>(w3, "war3map.mmp");
+        const raw = await storedMapJson(w3, "war3map.mmp");
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not a minimap icon file");
         const doc = raw as { icons?: unknown };
         if (doc.icons !== undefined && !Array.isArray(doc.icons)) throw new Error("not a minimap icon file");

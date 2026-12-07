@@ -13,17 +13,23 @@ import { image, json, nullable, type Codec, type Facts } from "./derivedinputs";
 import { requireMap } from "../../lib/formats/mapdoc";
 import { errorText } from "../../lib/oserror";
 
-/** A map file as the format engine's JSON: `map/<name>.json` if the project
- *  keeps it that way, else decoded from the raw file. Null when there is none; one that is there but can't be read, decoded
- *  or isn't a map file's JSON throws, naming it: it must not pass for an empty one. */
-export async function readMapJson<T>(w3: W3Api, name: string): Promise<T | null> {
+/** What the project's map file holds, `undefined` when there is none: `map/<name>.json` if the project keeps it that way,
+ *  else decoded from the raw file. Throws the reason alone, for a caller that names the file itself. */
+export async function storedMapJson(w3: W3Api, name: string): Promise<unknown> {
   const files = new Set(w3.workspace.files().map((f) => f.path.toLowerCase()));
   const path = `map/${name}`;
   const json = files.has(`${path}.json`.toLowerCase());
-  if (!json && !files.has(path.toLowerCase())) return null;
+  if (!json && !files.has(path.toLowerCase())) return undefined;
+  // A listed file that isn't found throws too: it may be one put together from parts, of which one is gone.
+  return JSON.parse(await (json ? w3.workspace.readText(`${path}.json`) : w3.backend.invoke<string>("codec_decode", { root: requireMap(w3).root, path })));
+}
+
+/** A map file as the format engine's JSON (storedMapJson). Null when there is none; one that is there but can't be read,
+ *  decoded or isn't a map file's JSON throws, naming it: it must not pass for an empty one. */
+export async function readMapJson<T>(w3: W3Api, name: string): Promise<T | null> {
   try {
-    // A listed file that isn't found throws too: it may be one put together from parts, of which one is gone.
-    const doc = JSON.parse(await (json ? w3.workspace.readText(`${path}.json`) : w3.backend.invoke<string>("codec_decode", { root: requireMap(w3).root, path }))) as unknown;
+    const doc = await storedMapJson(w3, name);
+    if (doc === undefined) return null;
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("not a map file's JSON");
     return doc as T;
   } catch (e) {

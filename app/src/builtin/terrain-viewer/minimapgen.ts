@@ -320,7 +320,7 @@ export async function minimapGround(w3: W3Api, terrain: Terrain,
   await applyTilesetWater(w3, terrain);
   // One that is there but can't be read throws: the picture would show another part of the map.
   const w3i = await readMapJson<{ cameraComplements?: number[] }>(w3, "war3map.w3i");
-  const m =w3i?.cameraComplements ?? [0, 0, 0, 0];
+  const m = w3i?.cameraComplements ?? [0, 0, 0, 0];
 
   /** A texture's colour, null when there is none or it can't be read. In HD and DE the Reforged `_Diffuse` texture
    *  first, as the terrain draws: the World Editor's HD export has its colours (HillsbradCreek's grass 23, 119, 16,
