@@ -181,7 +181,13 @@ impl Reader<'_> {
         if n > self.b.len() {
             return Err(err("count larger than the file"));
         }
-        (0..n).map(|_| f(self)).collect()
+        // Nothing is reserved for the count: an item is many times the bytes it takes, and actions nest, so even a
+        // capped reservation would add up over the levels. The list grows as items really read.
+        let mut items = Vec::new();
+        for _ in 0..n {
+            items.push(f(self)?);
+        }
+        Ok(items)
     }
 }
 
