@@ -884,6 +884,7 @@ mod tests {
             "commands::fs" => include_str!("commands/fs.rs"),
             "commands::game" => include_str!("commands/game.rs"),
             "commands::launch" => include_str!("commands/launch.rs"),
+            "commands::memory" => include_str!("commands/memory.rs"),
             "commands::objects" => include_str!("commands/objects.rs"),
             "commands::project" => include_str!("commands/project.rs"),
             "mcp" => include_str!("mcp.rs"),

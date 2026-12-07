@@ -3,9 +3,9 @@
 // is used, so this is the view's own share, from the sizes it asked for (a driver may pad or compress more).
 //
 // One place counts it all: the context's allocation methods are wrapped on the context object itself (the prototype is
-// left alone), so no caller keeps books. Drawing calls aren't wrapped; binds are (textures, buffers, render buffers,
-// vertex arrays), which only store the bound object. Every record is held by a WeakMap keyed on the GL object, so a
-// texture nobody frees doesn't stay in memory here, and a FinalizationRegistry takes its bytes off once it is collected.
+// left alone), so no caller keeps books. Drawing and bind calls aren't wrapped. Every record is held by a WeakMap keyed
+// on the GL object, so a texture nobody frees doesn't stay in memory here, and a FinalizationRegistry takes its bytes
+// off once it is collected.
 // A lost context frees everything on the GPU: the count goes to zero and starts again after the restore.
 
 const TEXTURE_3D = 0x806F, TEXTURE_CUBE_MAP = 0x8513;
@@ -161,12 +161,13 @@ export class GpuMemory {
   private wrap(): void {
     const gl = this.gl;
     const wrapped = (name: string, after: (args: any[], result: unknown) => void, before?: (args: any[]) => void) => {
-      const orig = gl[name];
-      if (typeof orig !== "function") return;
+      const own = gl[name], proto = Object.getPrototypeOf(gl);
+      if (typeof own !== "function") return;
       gl[name] = (...args: any[]) => {
         // What is counted never changes what the call does: a failure here only loses the count.
         if (before) try { before(args); } catch { /* the count only */ }
-        const result = orig.apply(gl, args);
+        // The prototype's method as it is now: one put there after this (app-smoke counts makes and frees so) is called too.
+        const result = (proto?.[name] ?? own).apply(gl, args);
         try { after(args, result); } catch { /* the count only */ }
         return result;
       };

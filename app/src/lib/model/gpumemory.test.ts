@@ -158,3 +158,15 @@ test("the counter never changes a call's result, and a bad argument doesn't thro
 test("pixel sizes of the common formats", () => {
   assert.deepEqual([pixelBytes(RGBA8), pixelBytes(0x8051), pixelBytes(0x881A), pixelBytes(0x1908, 0x1908, 0x1401), pixelBytes(0x1907, 0x1907, 0x1406)], [4, 3, 8, 4, 12]);
 });
+
+test("a method put on the context's prototype after the counting began is called, and the count goes on", () => {
+  const { gl: proto } = fakeGl(), gl = Object.create(proto), m = new GpuMemory(gl), b = buf(), freed: unknown[] = [];
+  gl.bindBuffer(ARRAY_BUFFER, b);
+  gl.bufferData(ARRAY_BUFFER, 100, 0x88E4);
+  assert.equal(m.allocated, 100);
+  const before = proto.deleteBuffer;
+  proto.deleteBuffer = function (o: unknown) { freed.push(o); return before.call(this, o); };
+  gl.deleteBuffer(b);
+  assert.deepEqual(freed, [b]);
+  assert.equal(m.allocated, 0);
+});
