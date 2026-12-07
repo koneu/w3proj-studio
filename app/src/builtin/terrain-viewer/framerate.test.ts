@@ -17,7 +17,9 @@ function view(ago: number, over: Record<string, unknown> = {}) {
   };
 }
 
-test("particles in view redraw at the animation's rate, not at every display frame", () => {
+test("particles in view redraw at the animation's rate, not at every display frame", (t) => {
+  // A clock that stands still: a busy machine pausing for a millisecond between the view and the question isn't a frame.
+  t.mock.method(performance, "now", () => 10_000);
   assert.equal(animating.call(view(5)), false, "5 ms after a frame: not yet");
   assert.equal(animating.call(view(ANIM_FRAME_MS - 1)), false);
   assert.equal(animating.call(view(ANIM_FRAME_MS + 2)), true, "a frame later: redrawn");
