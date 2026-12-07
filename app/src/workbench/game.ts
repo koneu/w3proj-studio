@@ -6,9 +6,11 @@ import { forgetGameTables, ModeCache } from "../lib/modecache";
 /** Documents with this prefix are files from the game's storage. */
 export const GAME_SCHEME = "game:";
 
-/** The setting with the cache's size, in megabytes (see GameService). */
+/** The setting with the cache's size, in megabytes (see GameService). Not more by default: the web
+ *  process lets its heap grow to almost three times what is live before it collects, so a megabyte
+ *  kept here can cost several at the peak, and reading the files again is fast. */
 export const GAME_CACHE_SETTING = "game.cacheMegabytes";
-export const GAME_CACHE_DEFAULT_MB = 1024;
+export const GAME_CACHE_DEFAULT_MB = 256;
 
 /** The setting that turns the fast game file transfer on (off by default; see GameService.fastRead). */
 export const FAST_TRANSFER_SETTING = "game.fastTransfer";
