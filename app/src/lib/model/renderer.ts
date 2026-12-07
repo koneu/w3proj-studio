@@ -1802,8 +1802,10 @@ export class ModelRenderer {
     this.gpu.unavailable.add(i);
   }
 
+  /** Nothing on a lost context, as with the other set…Texture: whoever makes a renderer on the context given back
+   *  hands it the images again. */
   setTexture(i: number, img: DecodedImage) {
-    if (this.freed) return;
+    if (this.freed || this.gl.isContextLost()) return;
     const { flags } = this.model.textures[i];
     const old = this.gpu.textures[i];
     this.gpu.textures[i] = createTexture(this.gl, img, { repeat: [(flags & 1) !== 0, (flags & 2) !== 0] });
@@ -1900,10 +1902,9 @@ export class ModelRenderer {
   }
 
   setEffectTexture(i: number, img: DecodedImage) {
-    if (this.freed) return;
-    if (!this.effectModel) return;
+    if (this.freed || !this.effectModel || this.gl.isContextLost()) return;
     const old = this.effectTextures[i];
-    if (old && !this.gl.isContextLost()) this.gl.deleteTexture(old);
+    if (old) this.gl.deleteTexture(old);
     const { flags } = this.effectModel.textures[i];
     this.effectTextures[i] = createTexture(this.gl, img, { repeat: [(flags & 1) !== 0, (flags & 2) !== 0] });
   }
@@ -1918,7 +1919,7 @@ export class ModelRenderer {
 
   /** `name`: the texture as the effect's renderers name it (Renderer.texture). */
   setPopcornTexture(name: string, img: DecodedImage) {
-    if (this.freed || !this.popcorn) return;
+    if (this.freed || !this.popcorn || this.gl.isContextLost()) return;
     const old = this.popcornTextures.get(name);
     if (old) this.gl.deleteTexture(old);
     this.popcornTextures.set(name, createTexture(this.gl, img, { repeat: [false, false] }));

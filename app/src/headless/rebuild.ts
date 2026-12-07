@@ -61,7 +61,17 @@ export interface PartResult {
   note?: string;
 }
 
-export interface Report { parts: PartResult[]; messages: Message[]; alsoChanged: string[] }
+export interface Report {
+  /** In the order of `REPORTED`, whatever order they were made in. */
+  parts: PartResult[];
+  messages: Message[];
+  alsoChanged: string[];
+  /** The terrain and doodad files' fingerprints (`derived_sources`) pathing, shadows and the minimap were made from;
+   *  null when none of them was asked for, or when the files couldn't be read. */
+  sources: Record<string, string> | null;
+}
+
+const REPORTED: readonly Part[] = ["wpm", "shd", "minimap", "script"];
 
 const PART_FILES: Record<Part, string[]> = {
   wpm: ["map/war3map.wpm"],
@@ -111,6 +121,41 @@ export async function rebuild(job: Job): Promise<Report> {
     return { part, files: files.length ? files : [all[0]], status: !ok ? "failed" : differ.length ? "written" : "unchanged", note };
   };
 
+  // The script first: it writes war3map.doo too (the destructables' flags, SIDE_FILES), which pathing, shadows and the
+  // minimap are made from.
+  if (parts.has("script")) {
+    await h.activate(scriptManifest.id, scriptExtension);
+    // vJASS maps are compiled with the game's JassHelper (tool_run, as the app runs it); without the game it says so.
+    if (job.compileVjass) {
+      await h.activate(vjassManifest.id, vjassExtension);
+      await Promise.resolve();
+    }
+    let failure: string | undefined;
+    try {
+      await w3.commands.execute("w3.script.generate", { quiet: true, force: job.force === true });
+    } catch (e) {
+      failure = text(e);
+    }
+    // The extension's work ends with its part: its look at the script when the project opened (map-script `opened`:
+    // refreshGenerated runs after the generate, which came first in its queue). Left running, the host waited for it
+    // before reporting (ipc.ts finish, up to 10 s). The generate's own writes (the Melee flag, the destructables'
+    // flags) don't start another run (map-script followMelee, writeBody).
+    await w3.commands.execute("w3.script.settle").catch(() => {});
+    const lines = h.output.get("Map Script") ?? [];
+    const last = lines[lines.length - 1];
+    const r = await result("script", !failure, failure ?? last);
+    // Generate Map Script says when it left the script as it is (edited by hand, vJASS): kept, not made.
+    if (r.status === "unchanged" && last && / not written: /.test(last)) r.status = "kept";
+    results.push(r);
+  }
+
+  // Taken after the script wrote and before the first of the derived files is made: a terrain or doodad file written
+  // from here on shows as changed since.
+  let sources: Report["sources"] = null;
+  if (parts.has("wpm") || parts.has("shd") || parts.has("minimap")) {
+    sources = await w3.backend.invoke<Record<string, string>>("derived_sources", { root: job.root })
+      .catch((e) => { messages.push({ severity: "warning", text: `the terrain and doodad files couldn't be read for the record: ${text(e)}` }); return null; });
+  }
   let terrain = parts.has("wpm") || parts.has("shd") || parts.has("minimap") ? terrainPath(w3.workspace.files().map((f) => f.path)) : null;
   for (const part of (["wpm", "shd", "minimap"] as const).filter((p) => parts.has(p) && !terrain)) {
     results.push({ part, files: [PART_FILES[part][0]], status: "kept", note: "the project has no terrain (map/war3map.w3e or war3map.w3e.txt)" });
@@ -192,30 +237,8 @@ export async function rebuild(job: Job): Promise<Report> {
       }
     }
   }
-  if (parts.has("script")) {
-    await h.activate(scriptManifest.id, scriptExtension);
-    // vJASS maps are compiled with the game's JassHelper (tool_run, as the app runs it); without the game it says so.
-    if (job.compileVjass) {
-      await h.activate(vjassManifest.id, vjassExtension);
-      await Promise.resolve();
-    }
-    let failure: string | undefined;
-    try {
-      await w3.commands.execute("w3.script.generate", { quiet: true, force: job.force === true });
-    } catch (e) {
-      failure = text(e);
-    }
-    // The extension's work ends with the job's: its look at the script when the project opened (map-script `opened`:
-    // refreshGenerated runs after the generate, which came first in its queue). Left running, the host waited for it
-    // before reporting (ipc.ts finish, up to 10 s). The generate's own writes (the Melee flag, the destructables'
-    // flags) don't start another run (map-script followMelee, writeBody).
-    await w3.commands.execute("w3.script.settle").catch(() => {});
-    const lines = h.output.get("Map Script") ?? [];
-    const last = lines[lines.length - 1];
-    const r = await result("script", !failure, failure ?? last);
-    // Generate Map Script says when it left the script as it is (edited by hand, vJASS): kept, not made.
-    if (r.status === "unchanged" && last && / not written: /.test(last)) r.status = "kept";
-    results.push(r);
-  }
-  return { parts: results, messages, alsoChanged: await changed(SIDE_FILES) };
+  // Nothing of the Map Script extension runs on after the job (see above).
+  if (parts.has("script")) await w3.commands.execute("w3.script.settle").catch(() => {});
+  results.sort((a, b) => REPORTED.indexOf(a.part) - REPORTED.indexOf(b.part));
+  return { parts: results, messages, alsoChanged: await changed(SIDE_FILES), sources };
 }

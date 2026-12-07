@@ -98,7 +98,7 @@ pub(crate) async fn project_unpack(
         if let Some(source) = trigger_data {
             codecs.set_trigger_data(source);
         }
-        match w3proj::unpack(Path::new(&map), Path::new(&dir), &codecs, &opts) {
+        match unpack_held(Path::new(&map), Path::new(&dir), &codecs, &opts) {
             Ok(report) => serde_json::to_value(&report).map_err(err),
             Err(w3proj::Error::Incomplete(r)) => Err(format!(
                 "INCOMPLETE: {} unnamed and {} unreadable files (protected map?)",
@@ -111,6 +111,23 @@ pub(crate) async fn project_unpack(
     })
     .await
     .map_err(err)?
+}
+
+/// `project_unpack`'s unpacking: not while a pack reads the project (`backend::triggers::hold_writes`), and no pack or
+/// save of the page meanwhile. Nothing that holds `hold_writes` calls this, and `w3proj::unpack` (the game's names and
+/// TriggerData it asks for too) never takes it: the lock isn't reentrant. A checkpoint unpacked to be looked at doesn't
+/// take it (`checkpoint_folder`).
+fn unpack_held(map: &Path, dir: &Path, codecs: &Registry, opts: &UnpackOptions) -> w3proj::Result<w3proj::UnpackReport> {
+    let _writes = (!checkpoint_folder(dir)).then(backend::triggers::hold_writes);
+    w3proj::unpack(map, dir, codecs, opts)
+}
+
+/// Whether `dir` is below a project's `build/checkpoints/`, where the Checkpoints view unpacks its packed maps to compare
+/// them, one after the other while the user works. No pack reads there, and holding the lock for each would keep the
+/// user's saves (and the file reads queued behind them, `IN_ORDER`) waiting.
+fn checkpoint_folder(dir: &Path) -> bool {
+    !dir.components().any(|c| c == std::path::Component::ParentDir)
+        && dir.ancestors().skip(1).any(|a| a.ends_with("build/checkpoints") && a.ancestors().nth(2).is_some_and(|project| project.join("w3proj.toml").is_file()))
 }
 
 /// Creates an empty project for a new map, or a new campaign with `campaign` (see `w3proj::create`). Runs on the
@@ -276,6 +293,31 @@ mod pack_tests {
         let (r, p) = (root.clone(), format!("{root}/a.txt"));
         assert!(waits_while_a_pack_reads(move || drop(block_on(project_fix_stray(r, p)))), "project_fix_stray");
         assert!(!waits_while_a_pack_reads(move || drop(block_on(project_strays(root)))), "project_strays only reads");
+    }
+
+    /// Unpacking into a project waits while a pack reads it, then writes it. A checkpoint unpacked below build/checkpoints/
+    /// doesn't wait; a folder of that name that isn't a project's does.
+    #[test]
+    fn an_unpack_waits_while_a_pack_reads_the_project() {
+        use crate::commands::waits_while_a_pack_reads;
+        let dir = std::env::temp_dir().join(format!("w3proj-unpack-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let map = dir.join("mini.w3x");
+        w3proj::pack(&fixture(), Some(&map), &registry()).unwrap();
+        let waits = |to: &Path| {
+            let (map, to) = (map.clone(), to.to_path_buf());
+            waits_while_a_pack_reads(move || drop(unpack_held(&map, &to, &registry(), &UnpackOptions::default()).unwrap()))
+        };
+        let project = dir.join("project");
+        assert!(waits(&project), "project_unpack");
+        assert!(project.join("w3proj.toml").is_file() && project.join("map/war3map.w3i.json").is_file());
+        let checkpoint = project.join("build/checkpoints/.scratch");
+        assert!(!waits(&checkpoint), "a checkpoint looked at");
+        assert!(checkpoint.join("map/war3map.w3i.json").is_file());
+        assert!(!checkpoint_folder(&project.join("build/checkpoints/../../map")) && !checkpoint_folder(&project.join("build/checkpoints")));
+        assert!(waits(&dir.join("build/checkpoints/x")), "not a project's checkpoints");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     static SAVE_STARTED_DURING_PACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);

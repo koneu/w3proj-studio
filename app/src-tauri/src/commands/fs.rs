@@ -116,6 +116,8 @@ pub(crate) fn project_folders(root: String) -> CmdResult<Vec<String>> {
 
 /// Creates a folder of the project (with the folders above it).
 pub(crate) fn fs_mkdir(root: String, path: String) -> CmdResult<()> {
+    // Not while a pack reads the project (as `fs_delete`).
+    let _writes = backend::triggers::hold_writes();
     let target = Path::new(&path);
     // Through any link on the way: a linked folder that leads out of the project gets no folders made in it.
     backend::write_lands_inside(Path::new(&root), target)?;
@@ -354,7 +356,9 @@ mod fs_tests {
         let (r, p) = (root.clone(), s(dir.join("map/moved/t.txt")));
         assert!(waits_while_a_pack_reads(move || fs_delete(r, p).unwrap()), "fs_delete");
         assert!(!dir.join("map/moved").exists());
-        std::fs::create_dir_all(dir.join("map/empty")).unwrap();
+        let (r, p) = (root.clone(), s(dir.join("map/empty")));
+        assert!(waits_while_a_pack_reads(move || fs_mkdir(r, p).unwrap()), "fs_mkdir");
+        assert!(dir.join("map/empty").is_dir());
         let (r, p) = (root.clone(), s(dir.join("map/empty")));
         assert!(waits_while_a_pack_reads(move || fs_rmdir(r, p).unwrap()), "fs_rmdir");
         assert!(!dir.join("map/empty").exists());

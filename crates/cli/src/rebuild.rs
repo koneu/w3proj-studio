@@ -19,7 +19,8 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use w3proj::derived::{self, script_hash, Freshness, SCRIPT_STAMP};
 
-/// The parts, in the order they run and are reported.
+/// The parts, in the order they are reported. The script is made first: it may write war3map.doo (the destructables'
+/// flag "placed by the game"), which the others are made from (app/src/headless/rebuild.ts).
 pub const PARTS: [&str; 4] = ["wpm", "shd", "minimap", "script"];
 /// The parts made from the terrain and doodads (w3proj::derived records them as one).
 const DERIVED_PARTS: [&str; 3] = ["wpm", "shd", "minimap"];
@@ -76,6 +77,8 @@ pub fn run(o: Options) -> Result<ExitCode> {
     for path in w3proj::terrain_layout::migrate_split(&root)? {
         println!("moved      {path} (a split terrain keeps derived files in build/derived/ and pathing overrides in map/terrain/*/pathing.txt)");
     }
+    // Taken before `due` finds that the derived files follow them: a file written since shows as changed.
+    let sources = derived::sources(&root)?;
     let mut parts = due(&o, &root)?;
     // --replace-script: refused before anything is made; the script it replaces is kept aside before the generator runs.
     let backups = if o.replace_script {
@@ -87,49 +90,96 @@ pub fn run(o: Options) -> Result<ExitCode> {
     } else {
         Vec::new()
     };
-    let mut script_result: Option<(String, String)> = None;
-    // Taken before anything is made: a terrain or doodad file written meanwhile shows as changed since.
-    let sources = derived::sources(&root)?;
-    let mut failed = false;
-    let mut done: Vec<&str> = Vec::new();
     let jasshelper = Path::new(&o.game).join("_retail_/x86_64/JassHelper/jasshelper.exe");
-    let server = Server { root: root.clone(), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: false, jasshelper: Some(JassHelper { exe: jasshelper.clone(), trusted: o.trust }) };
+    let server = Server { root: root.clone(), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: false, jasshelper: Some(JassHelper { exe: jasshelper, trusted: o.trust }) };
+    let mut made = make(&o, &server, &info.root, std::mem::take(&mut parts.run))?;
+    // Pathing, shadows and the minimap followed the terrain and doodads, so only the script was made; it may have changed
+    // war3map.doo (the destructables' flags), or someone else did meanwhile: then they are due after all.
+    if !parts.fresh.is_empty() && derived::check(&root)? != Freshness::Fresh {
+        println!("note: the terrain or doodads changed while the map script was made; pathing, shadows and the minimap are made again");
+        parts.fresh.clear();
+        parts.skipped.clear();
+        let again = make(&o, &server, &info.root, DERIVED_PARTS.iter().map(|p| p.to_string()).collect())?;
+        made = Made { done: again.done, sources: again.sources, derived: true, failed: made.failed || again.failed, script: made.script };
+    }
+    let mut failed = made.failed;
+    if o.replace_script {
+        failed |= replace_outcome(&root, &backups, made.script.as_ref());
+    }
+    for (parts, why) in &parts.skipped {
+        println!("skipped    {}: {why}", parts.iter().map(|p| what(p)).collect::<Vec<_>>().join(", "));
+    }
+    // The record says pathing, shadows and the minimap follow the sources: only when each of them does now. Made now, they
+    // follow what was there just before they were made (the host's `sources`), else what was there at the start.
+    let follow = |p: &&str| made.done.contains(p) || parts.fresh.contains(p);
+    if DERIVED_PARTS.iter().all(follow) {
+        match if parts.fresh.is_empty() { made.sources } else { Some(sources) } {
+            Some(s) if !s.is_empty() => derived::record_with_base(&root, &s)?,
+            Some(_) => {}
+            None => println!("not recorded as up to date ({}): what they were made from couldn't be read, `w3proj pack` takes them for outdated", derived::STAMP_FILE),
+        }
+    } else if made.derived {
+        let left = DERIVED_PARTS.iter().filter(|p| !follow(p)).map(|p| what(p)).collect::<Vec<_>>().join(", ");
+        println!("not recorded as up to date ({}): {left} still to be made, `w3proj pack` takes them for outdated", derived::STAMP_FILE);
+    }
+    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+/// What one run of the host made (`make`).
+#[derive(Default)]
+struct Made {
+    /// The parts written or made again unchanged.
+    done: Vec<&'static str>,
+    failed: bool,
+    /// The script's status and note, when it was asked for.
+    script: Option<(String, String)>,
+    /// Whether any of pathing, shadows and the minimap was tried.
+    derived: bool,
+    /// The terrain and doodad files as they were just before those were made, after the script; None: not known.
+    sources: Option<derived::Sources>,
+}
+
+/// Makes the parts `run` with the host and prints what became of each; those that need the game's data are kept without it.
+fn make(o: &Options, server: &Server, project: &str, mut run: Vec<String>) -> Result<Made> {
+    let mut made = Made::default();
     // Pathing, shadows and the minimap read the game's tables, models and textures. Without it some would still come
     // out, wrong: shadows without the doodads' models (the app's Calculate Shadows does the same), written over the
     // good ones. So those stay as they are, said part by part as kept; the script is made from the triggers alone.
     let mut no_game = None;
-    if parts.run.iter().any(|p| DERIVED_PARTS.contains(&p.as_str())) {
+    if run.iter().any(|p| DERIVED_PARTS.contains(&p.as_str())) {
         if let Err(e) = server.game.get(&o.game) {
             no_game = Some(e.to_string());
         }
     }
     // A split project's recorded game facts (derived::INPUTS_FILE) make pathing and shadows without the game, as the app
     // made them; the minimap needs the game's terrain textures.
-    let replay = no_game.is_some() && has_inputs(&root)?;
+    let replay = no_game.is_some() && has_inputs(&server.root)?;
     if let Some(e) = &no_game {
         let reason = format!("the game's data can't be read ({e}); give its folder with --game or W3PROJ_GAME");
         let replayed = |p: &str| replay && p != "minimap";
-        for p in parts.run.iter().filter(|p| DERIVED_PARTS.contains(&p.as_str()) && !replayed(p)) {
+        for p in run.iter().filter(|p| DERIVED_PARTS.contains(&p.as_str()) && !replayed(p)) {
             println!("kept       {} ({}): {reason}", derived_file(p), what(p));
         }
-        if parts.run.iter().any(|p| replayed(p)) {
+        if run.iter().any(|p| replayed(p)) {
             println!("note: {reason}; pathing and shadows are made from the game's facts in {}", derived::INPUTS_FILE);
         }
-        parts.run.retain(|p| !DERIVED_PARTS.contains(&p.as_str()) || replayed(p));
-        if parts.run.is_empty() {
+        run.retain(|p| !DERIVED_PARTS.contains(&p.as_str()) || replayed(p));
+        if run.is_empty() {
             println!("nothing was made: the stored files are kept");
         }
     }
-    if !parts.run.is_empty() {
+    made.derived = run.iter().any(|p| DERIVED_PARTS.contains(&p.as_str()));
+    if !run.is_empty() {
         // The game's JassHelper by this path whatever the user's setting says: it is the one program the job may start.
-        let mut settings = json!({ "game.installDir": o.game, "vjass.jassHelper": jasshelper.to_string_lossy() });
+        let jasshelper = server.jasshelper.as_ref().map(|j| j.exe.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut settings = json!({ "game.installDir": o.game, "vjass.jassHelper": jasshelper });
         if let Some(mode) = &o.mode {
             backend::mode(mode).map_err(anyhow::Error::msg)?;
             settings["game.graphicsMode"] = json!(mode);
         }
         // The host's `force` is about the script only (what of the rest is made is decided here, `due`).
-        let job = json!({ "task": "rebuild", "root": info.root, "parts": parts.run, "force": o.force || o.replace_script, "fullShadows": o.force, "compileVjass": true, "settings": settings, "replay": replay });
-        let report = run_host(&job, &server)?;
+        let job = json!({ "task": "rebuild", "root": project, "parts": run, "force": o.force || o.replace_script, "fullShadows": o.force, "compileVjass": true, "settings": settings, "replay": replay });
+        let report = run_host(&job, server)?;
         if let Some(e) = report.get("error").and_then(Value::as_str) {
             bail!("the rebuild stopped: {e}");
         }
@@ -139,14 +189,15 @@ pub fn run(o: Options) -> Result<ExitCode> {
             let files = r["files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
             let note = r["note"].as_str().map(|n| format!(": {n}")).unwrap_or_default();
             println!("{status:<9}  {files} ({}){note}", what(part));
-            failed |= status == "failed";
+            made.failed |= status == "failed";
             if part == "script" {
-                script_result = Some((status.to_string(), r["note"].as_str().unwrap_or("").to_string()));
+                made.script = Some((status.to_string(), r["note"].as_str().unwrap_or("").to_string()));
             }
             if status == "written" || status == "unchanged" {
-                done.push(PARTS.iter().find(|p| **p == part).copied().unwrap_or("?"));
+                made.done.push(PARTS.iter().find(|p| **p == part).copied().unwrap_or("?"));
             }
         }
+        made.sources = serde_json::from_value(report["sources"].clone()).context("the rebuild's report: sources")?;
         let also = report["alsoChanged"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
         if !also.is_empty() {
             println!("also written: {} (as the app's save of the script writes it)", also.join(", "));
@@ -161,23 +212,7 @@ pub fn run(o: Options) -> Result<ExitCode> {
             }
         }
     }
-    if o.replace_script {
-        failed |= replace_outcome(&root, &backups, script_result.as_ref());
-    }
-    for (parts, why) in &parts.skipped {
-        println!("skipped    {}: {why}", parts.iter().map(|p| what(p)).collect::<Vec<_>>().join(", "));
-    }
-    // The record says pathing, shadows and the minimap follow the sources: only when each of them does now.
-    let follow = |p: &&str| done.contains(p) || parts.fresh.contains(p);
-    if DERIVED_PARTS.iter().all(follow) {
-        if !sources.is_empty() {
-            derived::record_with_base(&root, &sources)?;
-        }
-    } else if parts.run.iter().any(|p| DERIVED_PARTS.contains(&p.as_str())) {
-        let left = DERIVED_PARTS.iter().filter(|p| !follow(p)).map(|p| what(p)).collect::<Vec<_>>().join(", ");
-        println!("not recorded as up to date ({}): {left} still to be made, `w3proj pack` takes them for outdated", derived::STAMP_FILE);
-    }
-    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    Ok(made)
 }
 
 /// Whether a split project has the record of the game's facts its pathing and shadows are made from

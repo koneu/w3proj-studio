@@ -101,6 +101,44 @@ test("in the app: a save whose script run writes the Melee flag records the w3i 
   assert.deepEqual(await scriptState(root), ["generated", "fresh", []]);
 });
 
+test("the script's part comes before the derived ones: their sources have the flags it set, and not what is written while they are made", async () => {
+  const root = join(work, "sources");
+  cpSync(fixturePath("mini-map"), root, { recursive: true });
+  backend.serve(root);
+  // The tree as if a script created it: the mini map's doesn't, so the script's part sets the flag (2).
+  const doo = join(root, "map", "war3map.doo.json"), start = readFileSync(doo, "utf8").replace('"flags": 2', '"flags": 0');
+  writeFileSync(doo, start);
+  const first = await invoke("derived_sources", { root }) as Record<string, string>;
+  // Someone saves war3map.doo.json right after the sources were taken, while the shadows are made.
+  const seen = { flagged: "", asked: 0 };
+  const spied = g.__TAURI_INTERNALS__.invoke;
+  g.__TAURI_INTERNALS__.invoke = async (...a: unknown[]) => {
+    if (a[0] === "game_read" && /DestructableData\.slk$/i.test(String((a[1] as { path?: unknown }).path))) {
+      return new TextEncoder().encode('ID;PWXL;N;E\nC;Y1;X1;K"DestructableID"\nC;Y2;X1;K"ATtr"\nC;Y3;X1;K"LOtr"\nE\n').buffer;
+    }
+    const answer = await spied(...a);
+    if (a[0] === "derived_sources" && !seen.asked++) {
+      seen.flagged = readFileSync(doo, "utf8");
+      writeFileSync(doo, seen.flagged.replace("64.0,", "320.0,"));
+    }
+    return answer;
+  };
+  try {
+    const report = await rebuild({ root, parts: ["shd", "script"], force: true, settings: settings(root) });
+    assert.deepEqual(report.parts.map((p) => p.part), ["shd", "script"], "reported in the usual order");
+    assert.ok(seen.asked > 0 && seen.flagged !== start, `the script's part set the flags first: ${JSON.stringify(report)}`);
+    const now = await invoke("derived_sources", { root }) as Record<string, string>;
+    const key = "war3map.doo.json";
+    assert.ok(report.sources?.[key]);
+    assert.notEqual(report.sources[key], first[key], "not the file from before the script");
+    assert.notEqual(report.sources[key], now[key], "the file saved meanwhile counts as changed");
+    writeFileSync(doo, seen.flagged);
+    assert.deepEqual(report.sources, await invoke("derived_sources", { root }), "the files as the script left them");
+  } finally {
+    g.__TAURI_INTERNALS__.invoke = spied;
+  }
+});
+
 /** Every file of a folder and its bytes, by path. */
 function snapshot(dir: string): Map<string, string> {
   const out = new Map<string, string>();

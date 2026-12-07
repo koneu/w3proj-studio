@@ -187,6 +187,113 @@ test("a file that can't be read again leaves the texture as it was, and is tried
   assert.equal(t.level, 0);
 });
 
+test("between a failed load and its retry nothing is planned, and the retry comes by itself in a still view", async () => {
+  const { stream, t, reads } = setup();
+  stream.place(t, shrinkImage(pixels(1024), 0));
+  // Every plan reads each texture's width.
+  let looks = 0, width = t.width;
+  Object.defineProperty(t, "width", { get: () => { looks++; return width; }, set: (v: number) => { width = v; } });
+  stream.look(new Map([[t, 2000]]));
+  stream.update(1000);
+  assert.ok(looks > 0, "control: a plan is seen");
+  await reads[0].fail();
+  // The one plan after the failure finds nothing to do until the retry.
+  stream.update(1150);
+  looks = 0;
+  // The view calls every 150 ms, with no new look (a still camera).
+  for (let now = 1300; now < 31_000; now += 150) stream.update(now);
+  assert.deepEqual([looks, reads.length], [0, 1], "no plan before the retry is due");
+  stream.update(31_000);
+  assert.equal(reads.length, 2, "tried again once it is due");
+  // It fails again: the same once more, then it is there.
+  await reads[1].fail();
+  stream.update(31_150);
+  looks = 0;
+  stream.update(60_900);
+  assert.deepEqual([looks, reads.length], [0, 2]);
+  stream.update(61_000);
+  await reads[2].answer();
+  assert.equal(t.level, 0);
+});
+
+test("a retry due later isn't lost to another texture's load or to a plan in between", async () => {
+  const { stream, t, reads } = setup();
+  stream.place(t, shrinkImage(pixels(1024), 0));
+  stream.look(new Map([[t, 2000]]));
+  stream.update(1000);
+  await reads[0].fail();
+  // Another texture comes into view and loads meanwhile.
+  const other = stream.add(new StreamedTexture([true, true]));
+  other.read = (need) => Promise.resolve(shrinkImage(pixels(1024), need));
+  stream.place(other, shrinkImage(pixels(1024), 0));
+  stream.look(new Map([[t, 2000], [other, 2000]]));
+  stream.update(5000);
+  await new Promise((done) => setTimeout(done));
+  assert.equal(other.level, 0, "control: the other one loaded");
+  stream.update(5150);
+  stream.update(30_900);
+  assert.equal(reads.length, 1);
+  stream.update(31_000);
+  assert.equal(reads.length, 2);
+});
+
+test("a large version waiting for room (KEEP_MS) is still asked for again by itself", async () => {
+  const { stream, t, reads } = setup();
+  const other = stream.add(new StreamedTexture([true, true]));
+  other.read = (need) => Promise.resolve(shrinkImage(pixels(1024), need));
+  stream.place(t, shrinkImage(pixels(1024), 0));
+  stream.place(other, shrinkImage(pixels(1024), 0));
+  // Room for one large version beside the small ones.
+  stream.limit = 8 * MB;
+  stream.look(new Map([[other, 2000]]));
+  stream.update(1000);
+  await new Promise((done) => setTimeout(done));
+  assert.equal(other.level, 0);
+  stream.look(new Map([[t, 2000]]));
+  stream.update(1150);
+  assert.equal(reads.length, 0, "the other one was used a moment ago");
+  for (let now = 1300; now < 1150 + KEEP_MS + 300; now += 150) stream.update(now);
+  assert.deepEqual([reads.length, other.level], [1, 2]);
+});
+
+test("a context lost while a larger version is read: no failure, no wait, and it loads once the context is back", async () => {
+  const { c, stream, t, reads, model } = setup();
+  stream.place(t, shrinkImage(pixels(1024), 0));
+  const small = model.texture;
+  stream.look(new Map([[t, 2000]]));
+  stream.update(1000);
+  c.lost = true;
+  await reads[0].answer();
+  assert.deepEqual([stream.counts.failed, t.retryAt, t.level, model.texture === small], [0, 0, 2, true]);
+  stream.update(1150);
+  assert.equal(reads.length, 1, "nothing is read for a lost context");
+  c.lost = false;
+  stream.update(1300);
+  assert.equal(reads.length, 2, "asked for again at once");
+  await reads[1].answer();
+  assert.deepEqual([t.level, stream.counts.failed, c.bad], [0, 0, []]);
+});
+
+test("a first load on a lost context places nothing and throws nothing", () => {
+  const { c, stream, t, model } = setup();
+  c.lost = true;
+  assert.equal(stream.place(t, shrinkImage(pixels(1024), 0)), null);
+  assert.deepEqual([t.width, model.texture], [0, null]);
+  c.lost = false;
+  assert.ok(stream.place(t, shrinkImage(pixels(1024), 0)));
+  assert.deepEqual([t.width, model.texture === t.handle], [1024, true]);
+});
+
+test("a context lost between the uploads of the large and the small version leaves the texture as it was", () => {
+  const { c, stream, t, model } = setup();
+  const image = shrinkImage(pixels(1024), 2000), create = c.gl.createTexture;
+  let n = 0;
+  c.gl.createTexture = () => { if (n++) c.lost = true; return create(); };
+  assert.equal(stream.place(t, image), null);
+  // (The large one that was made went with the context: nothing is there to delete.)
+  assert.deepEqual([n, t.width, t.handle, model.texture], [2, 0, null, null]);
+});
+
 test("a file replaced by one of another size meanwhile: its small version goes too", async () => {
   const { c, stream, t, reads, live } = setup();
   stream.place(t, shrinkImage(pixels(1024), 0));

@@ -167,6 +167,31 @@ test("a context lost: ModelRenderer.free deletes nothing", () => {
   assert.deepEqual(c.deletes, deletes);
 });
 
+test("a texture that arrives on a lost context: ModelRenderer takes none and throws nothing, and a renderer on the context given back takes it", () => {
+  const c = warm(), img = decodeImage(tinyTga(), "a.tga");
+  const set = (r: ModelRenderer) => {
+    r.setTexture(0, img);
+    r.setEffectModel(parseModel(tinyMdx("a.tga")));
+    r.setEffectTexture(0, img);
+    r.setPopcorn([]);
+    r.setPopcornTexture("p", img);
+  };
+  // The particles' own textures are made with the first effect model: before the loss.
+  const r = renderer(c);
+  r.setEffectModel(parseModel(tinyMdx("a.tga")));
+  const made = c.creates.texture, deleted = c.deletes.texture;
+  c.lost = true;
+  set(r);
+  assert.deepEqual([c.creates.texture, c.deletes.texture], [made, deleted]);
+  c.lost = false;
+  const next = renderer(c);
+  next.setEffectModel(parseModel(tinyMdx("a.tga")));
+  const before = c.creates.texture;
+  set(next);
+  assert.equal(c.creates.texture - before, 3, "model, effect and PopcornFX picture");
+  assert.deepEqual(c.bad, []);
+});
+
 test("ModelRenderer deletes replaced effect textures and skips loads after dispose()", () => {
   const c = warm();
   const r = renderer(c);

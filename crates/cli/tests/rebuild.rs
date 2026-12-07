@@ -128,6 +128,45 @@ fn rebuild_makes_what_pack_takes_skips_what_follows_and_records_only_when_all_fo
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The script's part sets the destructables' flag "placed by the game" in war3map.doo.json, a source of pathing, shadows
+/// and the minimap: pack takes the project right after the rebuild, whether the three were made in the same run
+/// (`--force`) or followed the old file until the script changed it (`--replace-script` on a project up to date).
+#[test]
+fn pack_takes_a_rebuild_whose_script_changed_the_doodads_flags() {
+    let Some(game) = game() else {
+        common::skip_or_fail("no game set up (W3PROJ_GAME or .game-path)");
+        return;
+    };
+    let dir = workdir("script-flags");
+    for (label, flag) in [("were-fresh", "--replace-script"), ("same-run", "--force")] {
+        let project = dir.join(label);
+        copy_dir(&fixture(), &project);
+        let doo = project.join("map/war3map.doo.json");
+        // The tree as if a script created it: the mini map's doesn't, so the script's part sets the flag (2).
+        fs::write(&doo, fs::read_to_string(&doo).unwrap().replacen("\"flags\": 2", "\"flags\": 0", 1)).unwrap();
+        if label == "were-fresh" {
+            let first = w3proj(&["rebuild", s(&project)], &game);
+            assert!(first.status.success(), "{}", text(&first));
+        }
+        let before = fs::read_to_string(&doo).unwrap();
+        let o = w3proj(&["rebuild", s(&project), flag], &game);
+        let said = text(&o);
+        assert!(o.status.success(), "{label}: {said}");
+        assert_ne!(fs::read_to_string(&doo).unwrap(), before, "{label}: control: the script's part changed the flags: {said}");
+        assert!(said.contains("also written: map/war3map.doo.json"), "{label}: {said}");
+        let pack = w3proj(&["pack", s(&project), "-o", s(&dir.join(format!("{label}.w3x")))], &game);
+        assert!(pack.status.success(), "{label}: pack refused what the rebuild made: {}", text(&pack));
+        // Really made, not only recorded.
+        for part in ["(pathing)", "(shadows)", "(minimap)"] {
+            assert!(said.lines().any(|l| (l.starts_with("written") || l.starts_with("unchanged")) && l.contains(part)), "{label}: no line for {part}: {said}");
+        }
+        // Nothing is left to do.
+        let again = w3proj(&["rebuild", s(&project)], &game);
+        assert!(text(&again).contains("skipped    pathing, shadows, minimap"), "{label}: {}", text(&again));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Shadows after a hand edit are updated where the cells changed since the last record, not made in whole: the cells the
 /// World Editor baked elsewhere stay (the copy of the record's sources, build/derived/last-sources/). Controls: --force
 /// makes them whole, and a record the app wrote since (no copy of its sources) does too.

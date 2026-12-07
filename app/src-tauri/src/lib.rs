@@ -285,6 +285,10 @@ mod off_main_tests {
         for command in ["fs_write_text", "fs_write_bytes", "fs_read_text", "fs_read_bytes", "fs_stat_hashed", "project_files", "fs_delete", "fs_rename", "codec_write"] {
             assert!(in_order(command), "{command}");
         }
+        // These wait for a running pack (`backend::triggers::hold_writes`): on the main thread the window would too.
+        for command in ["fs_mkdir", "format_customize", "objects_export", "w3o_export"] {
+            assert!(in_order(command), "{command}");
+        }
         // The app-smoke checks' probe of the main thread (inOrderOffMain, fileCommandsOffMain) stays there.
         assert!(!in_order("audio_muted"));
     }
