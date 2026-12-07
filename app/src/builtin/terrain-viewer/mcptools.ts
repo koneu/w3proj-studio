@@ -393,7 +393,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     requireSaved();
     const asked = Date.now();
     const agreed = await w3.window.confirm(`AI request: ${question}`, yes, CONFIRM_TIME);
-    if (agreed) return;
+    // Again: the user can go on editing while the question waits, and a new map closes every tab.
+    if (agreed) { requireSaved(); return; }
     if (Date.now() - asked >= CONFIRM_TIME - 500) throw new Error("Nobody answered in Studio within 90 seconds, so nothing changed. Tell the user to look there, and try again.");
     throw new Error("The user said no in Studio, so nothing changed. Ask them what they'd like instead.");
   };

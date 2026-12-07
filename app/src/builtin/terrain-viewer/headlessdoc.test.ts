@@ -16,7 +16,10 @@ function slk(rows: string[][]) {
   return [...out, "E"].join("\r\n");
 }
 
-function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPaths?: () => string[] } = {}) {
+/** `confirm`: the user's answer to an AI tool's question; `unsaved`: the files with unsaved changes. */
+function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPaths?: () => string[]; confirm?: () => Promise<boolean>; unsaved?: () => string[] } = {}) {
+  /** What New Map did: the project made, the tabs closed, the project opened. */
+  const switched: string[] = [];
   const terrain = newTerrain({
     width: 32,
     height: 32,
@@ -111,13 +114,19 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
       readBytes: async (p: string) => {
         throw new Error(`unexpected binary read: ${p}`);
       },
+      open: async () => { switched.push("open"); throw new Error("far enough"); },
     },
     editors: {
       activePath: () => null,
       openPaths: () => opts.openPaths?.() ?? [],
-      unsavedPaths: () => [],
+      unsavedPaths: () => opts.unsaved?.() ?? [],
       open: async () => undefined,
       saveAll: async () => undefined,
+      closeAll: async () => { switched.push("closeAll"); },
+    },
+    window: {
+      confirm: () => opts.confirm?.() ?? Promise.reject(new Error("unexpected question")),
+      withProgress: <T>(_title: string, task: () => Promise<T>) => task(),
     },
     services: {
       get: async <T>(id: string) => {
@@ -128,6 +137,8 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
     backend: {
       invoke: async (cmd: string, args: Record<string, unknown>) => {
         if (cmd === "codec_canonicalize") return String(args.text);
+        if (cmd === "fs_exists") return false;
+        if (cmd === "project_create") { switched.push("create"); return null; }
         throw new Error(`unexpected backend invoke: ${cmd}`);
       },
     },
@@ -172,7 +183,7 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
     return fn(args, { progress: () => {} });
   };
 
-  return { call, projectFiles, get liveEditorCalls() { return liveEditorCalls; }, get derivedCalls() { return derivedCalls; }, get rebuildSoonCalls() { return rebuildSoonCalls; } };
+  return { call, projectFiles, switched, get liveEditorCalls() { return liveEditorCalls; }, get derivedCalls() { return derivedCalls; }, get rebuildSoonCalls() { return rebuildSoonCalls; } };
 }
 
 test("headless terrain document powers non-WebGL MCP tools without calling liveEditor", async () => {
@@ -227,6 +238,17 @@ test("headless terrain document allows reads and blocks edits when war3map.w3i i
     /war3map\.w3i/,
   );
   assert.equal(f.liveEditorCalls, 0);
+});
+
+test("new_map: an edit made while its question waits stops it, before a project is made or a tab closed", async () => {
+  let unsaved: string[] = [];
+  const typing = makeFixture(undefined, { unsaved: () => unsaved, confirm: async () => { unsaved = ["map/war3map.w3i.json"]; return true; } });
+  await assert.rejects(typing.call("new_map", { name: "Next", folder: "/maps" }), /Not changed: map\/war3map\.w3i\.json has unsaved changes/);
+  assert.deepEqual(typing.switched, []);
+  // Control: nothing typed, the yes makes the map and closes the tabs.
+  const quiet = makeFixture(undefined, { confirm: async () => true });
+  await assert.rejects(quiet.call("new_map", { name: "Next", folder: "/maps" }), /far enough/);
+  assert.deepEqual(quiet.switched, ["create", "closeAll", "open"]);
 });
 
 // app-smoke mcpReplaceSnap (CI, 2026-12-06): the terrain editor opened again (an outside change reported late) while an

@@ -69,6 +69,10 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
   let listGate: Gate | null = null;
   /** Runs while the editors close for a restore (the user opening another project, say). */
   let duringClose: () => void = () => {};
+  /** Run while the AI tool's question waits, and while the rebuilds settle after it. */
+  let duringQuestion: () => void = () => {}, duringSettle: () => void = () => {};
+  /** The files with unsaved changes. */
+  let unsaved: string[] = [];
   /** Runs while the map files are being replaced from the checkpoint. */
   let duringSync: () => Promise<void> = async () => {};
   /** What the restore picks. */
@@ -122,6 +126,7 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
     commands: {
       execute: async (id: string, arg?: unknown) => {
         log.push(`command ${id}`);
+        if (id === "w3.terrain.settle") duringSettle();
         if (id !== "w3.project.syncFromMap") return;
         log.push(`sync ${disk.has(String(arg)) ? "from" : "FROM MISSING"} ${String(arg)}`);
         await duringSync();
@@ -132,11 +137,11 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
     views: { register: () => none, refresh: () => {}, show: async () => {} },
     mcp: { registerTool: (name: string, fn: (args: Record<string, unknown>) => Promise<unknown>) => { tools.set(name, fn); return none; } },
     editors: {
-      saveAll: async () => {}, unsavedPaths: () => [],
-      closeAll: async () => { duringClose(); }, closeAllAsking: async () => { duringClose(); return true; },
+      saveAll: async () => {}, unsavedPaths: () => unsaved,
+      closeAll: async () => { log.push("closed all"); duringClose(); }, closeAllAsking: async () => { duringClose(); return true; },
     },
     window: {
-      showInfo: async () => undefined, showError: async () => undefined, showWarning: async (m: string, ...b: string[]) => { if (b.includes("Restore")) return "Restore"; warnings.push({ m, b }); return opts.answer; }, confirm: async () => true,
+      showInfo: async () => undefined, showError: async () => undefined, showWarning: async (m: string, ...b: string[]) => { if (b.includes("Restore")) return "Restore"; warnings.push({ m, b }); return opts.answer; }, confirm: async () => { duringQuestion(); return true; },
       quickPick: async (items: typeof offered) => { offered = items; return items.find((i) => i.value === pick); },
     },
   } as unknown as W3Api;
@@ -151,6 +156,9 @@ function fakeApp(opts: { existing?: string[]; keep?: number; failDelete?: boolea
     setPick: (name: string) => { pick = name; },
     onClose: (f: () => void) => { duringClose = f; },
     onSync: (f: () => Promise<void>) => { duringSync = f; },
+    onQuestion: (f: () => void) => { duringQuestion = f; },
+    onSettle: (f: () => void) => { duringSettle = f; },
+    edit: (path: string) => { unsaved = [path]; },
     open: (p: ProjectInfo | null) => { current = p; },
     tick: () => tick!(),
     dispose: () => ctx.subscriptions.forEach((s) => s.dispose()),
@@ -263,6 +271,26 @@ test("a project opened while the editors closed for a restore isn't restored int
     await assert.rejects(run, /another project/i, how);
     assert.deepEqual(syncs(app.log), [], `${how}: nothing synced`);
     assert.deepEqual(packs(app.log, "start"), [], `${how}: nothing packed`);
+    app.dispose();
+  }
+});
+
+test("MCP restore_checkpoint: an edit made while the question waits, or while the rebuilds settle after it, stops it before a tab closes", async () => {
+  for (const during of ["question", "settle", "nothing"] as const) {
+    const app = fakeApp({ existing: [OLDEST, NEWER], keep: 10 });
+    const type = () => app.edit("map/war3map.w3i.json");
+    if (during === "question") app.onQuestion(type);
+    if (during === "settle") app.onSettle(type);
+    const run = app.tools.get("restore_checkpoint")!({ name: OLDEST });
+    if (during === "nothing") {
+      await run;
+      assert.ok(app.log.includes("closed all"), "control: without an edit the tabs close and it restores");
+      assert.equal(syncs(app.log).length, 1);
+    } else {
+      await assert.rejects(run, /Not restored: map\/war3map\.w3i\.json has unsaved changes/, during);
+      assert.ok(!app.log.includes("closed all"), `${during}: no tab closed`);
+      assert.deepEqual(syncs(app.log), [], `${during}: nothing synced`);
+    }
     app.dispose();
   }
 });
