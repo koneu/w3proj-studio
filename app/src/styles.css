@@ -487,8 +487,7 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .model-toggle-group.closed > .model-toggle-group-title::before { content: "▸ "; }
 .terrain-view-hint { flex: 1 1 140px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-stage { flex: 1; position: relative; min-height: 0; }
-/* A layer of its own (will-change): else every frame of the map below had the browser paint all the names and their shadows again. */
-.terrain-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; will-change: transform; }
+.terrain-labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 /* Game view's note in the view's upper right, as the World Editor's "Game View Settings". */
 .terrain-gameview-badge { position: absolute; top: 8px; right: 10px; padding: 2px 8px; border-radius: 3px; font-size: 12px; color: #fff; background: rgba(150, 30, 60, 0.75); pointer-events: none; }
 /* Top centre: the minimap holds the lower left, the partial and game view notes the upper corners, the pick banner sits lower. */
@@ -496,15 +495,16 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .terrain-fps-badge[hidden] { display: none; }
 .terrain-gameview-badge[hidden] { display: none; }
 .terrain-partial-badge { position: absolute; top: 8px; left: 10px; padding: 2px 8px; border-radius: 3px; font-size: 12px; color: #fff; background: rgba(40, 90, 150, 0.75); pointer-events: none; }
-.terrain-label.subterrain-closed { color: #eee; font-size: 14px; font-style: italic; padding: 1px 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.65); text-shadow: none; }
+.terrain-label.subterrain-closed { color: #eee; font-size: 14px; font-style: italic; padding: 1px 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.65); -webkit-text-stroke: 0; }
 .subterrain-row { height: auto; min-height: 22px; padding: 3px 8px 3px 0; flex-wrap: wrap; white-space: normal; }
 .subterrain-overview { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; border: 1px solid #444; background: #111; }
 .subterrain-counts { flex-basis: 100%; padding-left: 26px; font-size: 11px; }
-.terrain-label.subterrain-name { color: rgb(255, 128, 240); font-size: 14px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.65); text-shadow: none; }
+.terrain-label.subterrain-name { color: rgb(255, 128, 240); font-size: 14px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.65); -webkit-text-stroke: 0; }
 .terrain-minimap { position: absolute; left: 8px; bottom: 8px; padding: 0; border: 1px solid rgba(255, 255, 255, 0.35); background: #000; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
 .terrain-minimap[hidden] { display: none; }
 .terrain-minimap-canvas { display: block; width: 176px; height: 176px; cursor: crosshair; }
-.terrain-label { position: absolute; left: 0; top: 0; color: #fff; font-size: 12px; white-space: nowrap; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 1px 2px #000, 1px 0 1px #000, -1px 0 1px #000; }
+/* An outline, not blurred shadows: with every frame of the map the names are painted again, and the shadows of 821 region names took 250 ms of it. */
+.terrain-label { position: absolute; left: 0; top: 0; color: #fff; font-size: 12px; white-space: nowrap; -webkit-text-stroke: 3px #000; paint-order: stroke fill; }
 .model-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
 .model-canvas:active { cursor: grabbing; }
 /* Over a view whose WebGL context was lost: takes the mouse, so nothing is edited on a view that isn't drawn. */
