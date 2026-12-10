@@ -93,6 +93,71 @@ async function triggerViewsFreed(page, found) {
   }
 }
 
+/** The leak lint of the Problems view: a GUI trigger that makes a point inline ("Position of Unit" in a Create Units
+ *  line) is listed as information, the same trigger with the point stored and removed by hand is not, Store and remove
+ *  makes the variable, the store and the remove line as one undo step, and the trigger is gone from the list; `w3proj check`
+ *  lists the same row before and still passes (information is no error) after. */
+async function leakLint(page, found) {
+  const fail = (what) => found.push(`leak lint: ${what}`);
+  const k = await heightKit(page, "LeakLint");
+  const call = (name, params = []) => ({ type: 2, value: name, call: { kind: 3, name, hasParams: true, params, trailer: 0 } });
+  const val = (value) => ({ type: 3, value }), pre = (value) => ({ type: 0, value }), variable = (value) => ({ type: 1, value });
+  const eca = (kind, name, params) => ({ kind, name, enabled: true, params, children: [] });
+  const create = (where) => eca(2, "CreateNUnitsAtLoc", [val("1"), val("hfoo"), pre("Player00"), where, val("0")]);
+  const trigger = (id, name, ecas) => ({ type: 8, name, description: "", isComment: 0, id, enabled: true, isCustom: false, initiallyOff: false, runOnInit: false, parent: 0, ecas: [eca(0, "MapInitializationEvent", []), ...ecas] });
+  const leaky = trigger(50331649, "Leaky Spawn", [create(call("GetUnitLoc", [call("GetTriggerUnit")]))]);
+  const careful = trigger(50331650, "Careful Spawn", [eca(2, "SetVariable", [variable("HandPoint"), call("GetUnitLoc", [call("GetTriggerUnit")])]), create(variable("HandPoint")),
+    eca(2, "CustomScriptCode", [val("call RemoveLocation(udg_HandPoint)")])]);
+  const row = (text) => `[...document.querySelectorAll(".problem-row")].find((r) => r.textContent.includes(${lit(text)}))`;
+  const leakRows = () => page.evaluate(`[...document.querySelectorAll(".problem-row")].filter((r) => r.textContent.includes("makes a point and nothing removes it")).map((r) => r.textContent)`);
+  const rerun = async () => { await page.evaluate(`w3.commands.execute("w3.problems.run")`); await settled(page); };
+  const cliCheck = () => {
+    const env = { ...process.env, ...(game ? { W3PROJ_GAME: game } : {}) };
+    const r = spawnSync(cli, ["check", k.root, "--json", "--only=problems"], { encoding: "utf8", env, timeout: 300000 });
+    try { return { status: r.status, rows: JSON.parse(r.stdout).problems.flatMap((g) => g.problems.map((p) => p.message)) }; } catch { return { status: r.status, rows: [], bad: `${r.stdout}${r.stderr}`.slice(-400) }; }
+  };
+  try {
+    await writeTriggerTree(page, { reforged: true, version: 7, counts: [], unknown: 2, variables: [], items: [leaky, careful] });
+    await k.tool("add_trigger_variable", { name: "HandPoint", type: "location" });
+    await k.save();
+    await page.evaluate(`w3.views.show("problems")`);
+    await rerun();
+    await until("the leak row", async () => (await leakRows()).length > 0, 30000).catch(() => {});
+    const rows = await leakRows();
+    if (rows.length !== 1 || !/Leaky Spawn/.test(rows[0]) || !/Store and remove/.test(rows[0])) return fail(`the list has ${lit(rows)} for the leaky trigger (Store and remove expected, once); the view shows ${lit(await page.evaluate(`[...document.querySelectorAll(".problem-row, .problem-group")].map((r) => r.textContent).join(" | ").slice(0, 900)`))}; the service finds ${lit(await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((p) => p.map((x) => x.message).join(" | ").slice(0, 900))`))}`);
+    if (rows.some((r) => /Careful Spawn/.test(r))) fail("the trigger that removes the point by hand is listed");
+    if (!game) console.log("leak lint: the CLI part skipped (no W3PROJ_GAME)");
+    else {
+      const before = cliCheck();
+      if (before.bad || !before.rows.some((m) => /makes a point and nothing removes it/.test(m)) || before.status !== 0) fail(`w3proj check before the fix: status ${before.status}, ${before.bad ?? lit(before.rows).slice(0, 300)}`);
+    }
+    const names = () => readTriggerTree(page).then((t) => ({ actions: t.file.items.find((i) => i.name === "Leaky Spawn").ecas.filter((e) => e.kind === 2).map((e) => e.name), variables: t.file.variables.map((v) => `${v.name}:${v.type}`) }));
+    const click = () => page.evaluate(`(() => { const b = [...(${row("makes a point and nothing removes it")}?.querySelectorAll("button.problem-fix") ?? [])].find((x) => x.textContent === "Store and remove"); if (!b) return false; b.click(); return true; })()`);
+    for (const round of ["fix", "fix after undo"]) {
+      if (!(await click())) return fail(`${round}: no Store and remove button`);
+      if (!(await soon(async () => (await leakRows()).length === 0, 30000))) return fail(`${round}: the leaky trigger is still listed: ${lit(await leakRows())}`);
+      const now = await names();
+      if (JSON.stringify(now.actions) !== JSON.stringify(["SetVariable", "CreateNUnitsAtLoc", "CustomScriptCode"]) || !now.variables.includes("TempPoint:location")) fail(`${round}: the trigger became ${lit(now)}`);
+      if (game) {
+        const after = cliCheck();
+        if (after.bad || after.status !== 0 || after.rows.some((m) => /makes a point and nothing removes it/.test(m))) fail(`${round}: w3proj check after the fix: status ${after.status}, ${after.bad ?? lit(after.rows).slice(0, 300)}`);
+      }
+      if (round === "fix") {
+        // One step: a single undo gives the leaky trigger back, and the list shows it again.
+        await page.evaluate(`w3.commands.execute("w3.mcp.undo")`);
+        await settled(page);
+        const back = await names();
+        if (JSON.stringify(back.actions) !== JSON.stringify(["CreateNUnitsAtLoc"])) return fail(`one undo left ${lit(back)}`);
+        await rerun();
+        if (!(await soon(async () => (await leakRows()).length === 1, 30000))) return fail(`after the undo the list has ${lit(await leakRows())}`);
+      }
+    }
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The parameter dialog's Value tab warns about an object code that nothing in the game or the map has, and keeps it all
  *  the same on a second OK (a quick OK shows the warning first); a game unit and the map's own unit pass at once. */
 async function triggerCodeWarning(page, found) {
@@ -1903,5 +1968,5 @@ async function keptScriptStarts(page, found) {
 }
 
 export { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
-  triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
+  leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck };

@@ -20,6 +20,7 @@ import { lineLabel } from "../../lib/triggers/validate";
 import { textTriggers, type Eca } from "../../lib/triggers/wtg";
 import { capped, triggerTexts } from "./checks";
 import { badScriptCodes, badTriggerCodes, kindsText, type ScriptCode } from "./objectcodes";
+import { leakChecks } from "./leaks";
 import { fixTriggerTree, treeProblem, type TreeIssue } from "./triggertree";
 
 const GITATTRIBUTES = ".gitattributes";
@@ -84,6 +85,7 @@ const notJudged = (what: string, e: unknown): Problem => ({ severity: "warning",
 /** `scope`: what the checks of the current run share (see builtinChecks). */
 export function mapChecks(w3: W3Api, scope: () => RunScope = () => new RunScope(w3, false)): ProblemCheck[] {
   return [
+    ...leakChecks(w3, scope),
     {
       id: "triggerRefs",
       title: "References in triggers",
