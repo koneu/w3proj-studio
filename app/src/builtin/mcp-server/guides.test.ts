@@ -113,7 +113,6 @@ test("no MCP setting can come from a project: a map from someone else mustn't op
 });
 
 test("the terrain guide has the faux cliff section, the melee guide the style and mirror notes", () => {
-  const file = (topic: string) => readFileSync(join(builtin, "mcp-server", "guides", `${topic}.md`), "utf8");
   const terrain = GUIDES.terrain.text, melee = GUIDES.melee.text;
   assert.match(terrain, /## Faux cliffs from height and rock tile/);
   for (const part of [/the terrace tool/, /paint by slope/, /the rim blocker helper/, /never block|doesn't block ground units/, /stays walkable at any steepness/, /256 to 384/]) assert.match(terrain, part);
