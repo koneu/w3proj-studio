@@ -71,5 +71,5 @@ fn an_error_level_problem_refuses_and_writes_no_map() {
     assert!(text.lines().any(|l| l.starts_with("error") && l.contains("jass")), "the problem is named: {text}");
     assert!(err.contains("release stopped") && err.contains("nothing was packed"), "{err}");
     assert!(!map.exists(), "no map file is written");
-    assert!(!dir.0.join("build").exists() || std::fs::read_dir(dir.0.join("build")).unwrap().all(|e| !e.unwrap().path().extension().is_some_and(|x| x == "w3x")), "nor in build/");
+    assert!(!dir.0.join("build").exists() || std::fs::read_dir(dir.0.join("build")).unwrap().all(|e| e.unwrap().path().extension().is_none_or(|x| x != "w3x")), "nor in build/");
 }

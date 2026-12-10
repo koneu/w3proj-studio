@@ -110,6 +110,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         };
 
         subs.push(w3.workspace.onDidChange(() => { loading = true; void load(); }));
+        // A change written with no Object Editor open (an AI tool, a save elsewhere): the units' files and the map's constants.
+        subs.push(w3.workspace.onDidSave((path) => { if (/\.w3u\.json$|war3mapMisc\.txt$/i.test(path)) void load(); }));
         render();
         void load();
         return { focus: () => root.focus(), dispose: () => { closed = true; token++; subs.forEach((s) => s.dispose()); } };
