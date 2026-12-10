@@ -10,6 +10,7 @@ import type { MinimapPanel } from "./minimappanel";
 import type { TerrainService, TerrainToolGroup } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
 import type { DropsSource } from "./dropstab";
+import type { DiffState } from "./mapdifflayer";
 
 /** The View commands of one open terrain editor. Each returns what to tell the person when it can't run, else null. */
 export interface ViewCommands {
@@ -47,6 +48,11 @@ export interface ViewCommands {
   groupItemAction(group: string, name: string | null, action: "select" | "rename" | "delete", to?: string): Promise<string | null>;
   /** Resolves once the placed objects are loaded (the first load and any reload after a save). */
   ready(): Promise<void>;
+  /** Terrain: Compare with Commit: tints what differs from the map as the git commit `rev` (HEAD: the last one) holds
+   *  it, and marks added, removed and moved objects; view state only. Null when done, else why not. */
+  compareWithCommit(rev: string): Promise<string | null>;
+  /** Terrain: Stop Comparing. */
+  stopComparing(): void;
   /** Deletes one placed object (as the Delete key does: one undo step) found by id, creation number and position. Null when done, else why not. */
   deletePlaced(ref: { id?: string; editorId?: number; x: number; y: number }): string | null;
   /** One of the view's key commands (camera, selection, clipboard: index.ts KEY_COMMANDS) as its key would do it,
@@ -66,7 +72,9 @@ export interface ViewCommands {
     /** Rings drawn per named set (the light ranges' "lights", the open tab's "tab": the selected cameras' circles). */
     rings: Record<string, number>;
     /** The selected placed objects: type and position. */
-    selection: { id: string; position: number[] }[] };
+    selection: { id: string; position: number[] }[];
+    /** The map comparison (mapdifflayer.ts): what it found, for the status line and tests. */
+    mapDiff: DiffState };
 }
 
 /** The object height commands of one open terrain editor, on what is selected there. Each returns what to tell the person, or null when it was done. */

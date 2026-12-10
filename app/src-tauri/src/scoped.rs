@@ -490,6 +490,12 @@ pub async fn git_show(scope: State<'_, Scope>, root: String, path: String, rev: 
 }
 
 #[tauri::command]
+pub async fn git_flat_at(scope: State<'_, Scope>, root: String, rev: String) -> CmdResult<Option<super::FlatAt>> {
+    scope.check(&root)?;
+    super::git_flat_at(root, rev).await
+}
+
+#[tauri::command]
 pub async fn git_size(scope: State<'_, Scope>, root: String, path: String, rev: Option<String>) -> CmdResult<Option<u64>> {
     scope.check(&root)?;
     super::git_size(root, path, rev).await
