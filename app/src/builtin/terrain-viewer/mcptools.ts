@@ -66,6 +66,11 @@ import { loadFactsData, loadStartGold, typeFacts } from "./typefacts";
 import { playableSize, resizeProblem, type Sides } from "../../lib/terrain/resize";
 import { PARTIAL_PALETTE, projectTerrain, type OpenedEditor, type RebuildFrom } from "./editorshare";
 import type { McpTerrainDoc } from "./headlessdoc";
+import { inShape, pointList, shapeBounds, shapeCorners, shapeName, shapeOf, withTwinShape, type ToolShape } from "../../lib/terrain/shapes";
+import { SLOPE_UNIT } from "../../lib/terrain/slope";
+import { MAX_SMOOTH_PASSES } from "./aitools";
+import { groundHeight } from "../../lib/terrain/w3e";
+import { bandsOf, groundHeights, heightReport, lineSpots as rimLineSpots, makeTerrace, paintSlopes, rimSpots, twinTerrace, type RimPlan, type TerraceCounts } from "./shapetools";
 
 /** All of the map, the border included. */
 export const wholeMap = ({ terrain: t }: Pick<TerrainDocumentHandle, "terrain">) => ({ left: t.offsetX, bottom: t.offsetY, right: t.offsetX + (t.width - 1) * 128, top: t.offsetY + (t.height - 1) * 128 });
@@ -400,6 +405,27 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     return info && facts ? playableArea(info, facts) : null;
   };
 
+  /** The area a ground tool takes when none is given: the playable map (the whole map when the map info can't be
+   *  read), as a box. */
+  const wholePlayable = async (): Promise<ToolShape> => {
+    const area = await playable().catch(() => null) ?? wholeMap(await terrainDoc("read"));
+    return { kind: "box", area: { ...area, name: "the whole playable map" } };
+  };
+
+  /** A ground change that also tells how far it moved the ground and how steep it left it (shapetools.ts heightReport),
+   *  measured on the terrain it changes. */
+  const measuring = () => {
+    let report: ReturnType<typeof heightReport> | null = null;
+    return {
+      change: (run: (t: Terrain) => number[]) => (t: Terrain) => {
+        const before = groundHeights(t), touched = run(t);
+        report = heightReport(before, t, touched);
+        return touched;
+      },
+      report: () => report ?? {},
+    };
+  };
+
   /** What a unit can't walk on: the pathing map, and what stands there, which it leaves out. */
   const walkGrid = (doc: Pick<McpTerrainDoc, "terrain" | "pathing" | "objects">): Promise<Grid> => gridOf(walkSource(doc));
 
@@ -452,6 +478,37 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   /** Each tileset's own ground list (what a slot is drawn with under the w3e flag "custom tilesets" 0, see groundSlot);
    *  empty when the game's tilesets can't be read (then the file's list counts, as the view draws it). */
   const ownGroundLists = async () => new Map((await loadTilesets(w3).catch(() => ({ sets: [] }))).sets.map((s) => [s.id, s.tiles.map((t) => t.id)] as const));
+
+  /** Ground tiles a tool names (by argument name), each four characters and one of the game's; undefined ones are left
+   *  out. Throws naming the argument. */
+  const knownTiles = async <K extends string>(asked: [K, unknown][]): Promise<Partial<Record<K, string>>> => {
+    const out: Partial<Record<K, string>> = {};
+    if (asked.every(([, v]) => v === undefined)) return out;
+    const known = (await loadTilesets(w3)).sets.flatMap((s) => s.tiles.map((t) => t.id));
+    for (const [name, v] of asked) {
+      if (v === undefined) continue;
+      if (typeof v !== "string" || v.length !== 4) throw new Error(`${name} must be four characters, like Lrok. terrain_info lists them.`);
+      if (!known.includes(v)) throw new Error(`${name} "${v}" isn't one of the game's ground tiles. terrain_info lists them.`);
+      out[name] = v;
+    }
+    return out;
+  };
+
+  /** The game's large ground pathing blocker, from its destructable table (Units/DestructableData.slk): category P
+   *  (pathing blockers), a square "Default" pathing texture (ground only: Unflyable and Cyan ones block fliers), no
+   *  sight blocking (occH 0), the biggest such square. line_rim_blockers puts one on each corner, 128 apart: it must
+   *  cover at least 4 x 4 cells, or units would slip between them. */
+  const groundBlocker = async () => {
+    const rows = parseSlk(await w3.game.readText("Units\\DestructableData.slk"));
+    const blockers = rows.flatMap((r) => {
+      const size = /(\d+)x(\d+)Default\.tga$/i.exec(r.pathTex ?? "");
+      if (r.category !== "P" || !size || size[1] !== size[2] || Number(r.occH ?? 0) !== 0) return [];
+      return [{ id: r.DestructableID, cells: Number(size[1]), name: r.comment ?? r.DestructableID }];
+    }).sort((a, b) => b.cells - a.cells);
+    const big = blockers[0];
+    if (!big || big.cells < 4) throw new Error(`The game's destructables have no ground pathing blocker of 4 x 4 cells or more (found: ${blockers.map((b) => `${b.id} ${b.cells} x ${b.cells}`).join(", ") || "none"}).`);
+    return big;
+  };
 
   /** What the melee tools go by: units, trees, routes, and how wide things are. */
   const meleeFacts = async (size: number) => {
@@ -1033,19 +1090,106 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (mode !== "raise" && mode !== "lower" && mode !== "flatten" && mode !== "smooth" && mode !== "roughen") throw new Error("mode must be raise, lower, flatten, smooth or roughen.");
       if (amount !== undefined && (typeof amount !== "number" || !Number.isFinite(amount))) throw new Error("amount must be a number.");
       if (typeof amount === "number" && mode !== "flatten" && (amount <= 0 || amount > 1000)) throw new Error("amount must be above 0, at most 1000.");
-      const area = await readArea(w3, args);
-      if (!area) throw new Error("sculpt_terrain needs a region, or left, bottom, right and top.");
-      const shape = args.shape === "box" ? "box" : "ellipse";
+      // A polygon or path (points), a region or rectangle as a box or ellipse, else the whole playable map as a box.
+      const given = shapeOf(args, await readArea(w3, args)), place = given ?? await wholePlayable();
+      const whole = given ? {} : { area: place.kind === "box" ? place.area : null };
+      const smooth = {
+        strength: args.strength === undefined ? undefined : givenNumber("strength", args.strength, { min: 0, max: 1, fallback: 1 }),
+        passes: args.passes === undefined ? undefined : givenNumber("passes", args.passes, { min: 1, max: MAX_SMOOTH_PASSES, whole: true, fallback: 1 }),
+      };
+      if (mode !== "smooth" && (smooth.strength !== undefined || smooth.passes !== undefined)) throw new Error("strength and passes are for smooth.");
+      const measured = measuring();
       if (mode === "roughen") {
         const seed = seedOf(args.seed), random = seededRandom(seed);
         // symmetric: both halves get the same bump at mirrored corners (the noise is of a place and the seed, so the twin's
         // call draws it alike); it also changes the twin place, as mirror does.
         const symmetric = args.symmetric === true;
-        return { seed, ...await editGround(startedIn, `Roughen ground in ${area.name ?? "an area"}`, withTwin(symmetric ? true : args.mirror, area, (t, a) => roughenCorners(t, a, shape, typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))) };
+        const done = await editGround(startedIn, `Roughen ground in ${shapeName(place)}`, measured.change(withTwinShape(symmetric ? true : args.mirror, place, (t, s) => roughenCorners(t, s, "ellipse", typeof amount === "number" ? amount : 24, random, symmetric ? seed : undefined))));
+        return { seed, ...done, ...measured.report(), ...whole };
       }
       if (args.symmetric !== undefined) throw new Error("symmetric is for roughen. The other modes take mirror, which gives both halves the same shape.");
       if (args.hardEdge !== undefined && typeof args.hardEdge !== "boolean") throw new Error("hardEdge must be true or false.");
-      return editGround(startedIn, `${mode[0].toUpperCase()}${mode.slice(1)} ground in ${area.name ?? "an area"}`, withTwin(args.mirror, area, (t, a) => sculptCorners(t, a, shape, mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true)));
+      const done = await editGround(startedIn, `${mode[0].toUpperCase()}${mode.slice(1)} ground in ${shapeName(place)}`, measured.change(withTwinShape(args.mirror, place, (t, s) => sculptCorners(t, s, "ellipse", mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true, smooth))));
+      return { ...done, ...measured.report(), ...whole };
+    }),
+    tool("make_terrace", async (args, _call, startedIn) => {
+      const s = shapeOf(args, await readArea(w3, args));
+      if (!s) throw new Error("make_terrace needs points (a polygon, or a path with a width), a region, or left, bottom, right and top.");
+      if ((args.height === undefined) === (args.by === undefined)) throw new Error("Give height (the top's ground height) or by (up from the shape's mean ground, down below 0): one of them.");
+      for (const k of ["height", "by"] as const) if (args[k] !== undefined && !(typeof args[k] === "number" && Number.isFinite(args[k]))) throw new Error(`${k} must be a number of world units.`);
+      const slopeWidth = givenNumber("slopeWidth", args.slopeWidth, { min: 0, max: 4096, above: true, fallback: 256 });
+      if (args.profile !== undefined && args.profile !== "linear" && args.profile !== "smooth") throw new Error("profile must be linear or smooth.");
+      const profile = args.profile === "smooth" ? "smooth" as const : "linear" as const;
+      if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
+      const rampWidth = givenNumber("rampWidth", args.rampWidth, { min: 0, max: 4096, above: true, fallback: 256 });
+      const ramps = bandsOf(args.ramps, "ramps", rampWidth);
+      const rampLength = givenNumber("rampLength", args.rampLength, { min: slopeWidth, max: 8192, fallback: Math.max(3 * slopeWidth, 512) });
+      const tiles = await knownTiles([["tile", args.tile], ["topTile", args.topTile]]);
+      const seed = seedOf(args.seed), random = seededRandom(seed);
+      const kinds = await cliffKinds(), own = await ownGroundLists();
+      const measured = measuring();
+      const zero = (): TerraceCounts => ({ cornersRaised: 0, cornersLowered: 0, topCorners: 0, slopeCorners: 0, slopeCornersPainted: 0, topCornersPainted: 0, rampCorners: 0, rampsCut: 0, rampsAsked: 0 });
+      let counts = zero(), top = 0;
+      const done = await editGround(startedIn, `Terrace ${shapeName(s)}`, measured.change((t) => {
+        counts = zero();
+        const inside = shapeCorners(t, s).filter(({ i }) => !t.corners[i].boundary);
+        if (!inside.length) throw new Error("That shape has no ground in the map.");
+        top = typeof args.height === "number" ? args.height : inside.reduce((n, { i }) => n + groundHeight(t.corners[i]), 0) / inside.length + (args.by as number);
+        const o = { height: top, slopeWidth, profile, ramps, rampLength };
+        // The tiles join the map's list once, and only when painted.
+        const slot = (tile: string | undefined) => { let at: number | undefined; return tile ? () => (at ??= groundSlot(t, tile, kinds, own.get(t.tileset))) : undefined; };
+        const slots = { slope: slot(tiles.tile), top: slot(tiles.topTile) };
+        const changed = new Set(makeTerrace(t, s, o, slots, random, counts));
+        if (args.mirror === true) { const [ts, to] = twinTerrace(s, o, t); for (const i of makeTerrace(t, ts, to, slots, random, counts)) changed.add(i); }
+        return tiles.tile || tiles.topTile ? withCliffTypes(t, [...changed], kinds) : [...changed];
+      }));
+      const missed = counts.rampsAsked - counts.rampsCut;
+      return {
+        seed, ...done, height: Math.round(top * 100) / 100, slopeWidth, rampLength, profile, ...counts, ...measured.report(),
+        ...(missed > 0 ? { note: `${missed} of the ramps don't cross the slope, so none was cut there: a ramp's line must run from the top out past the slope's foot.` } : {}),
+      };
+    }),
+    tool("paint_slopes", async (args, _call, startedIn) => {
+      const tiles = await knownTiles([["tile", args.tile]]);
+      if (!tiles.tile) throw new Error("tile must be four characters, like Lrok. terrain_info lists them.");
+      if (typeof args.above !== "number") throw new Error(`above must be a slope: paint where the ground is steeper than this, in ${SLOPE_UNIT}.`);
+      const above = givenNumber("above", args.above, { min: 0, max: 100_000, fallback: 0 });
+      const below = args.below === undefined ? undefined : givenNumber("below", args.below, { min: above, max: Infinity, above: true, fallback: 0 });
+      const s = shapeOf(args, await readArea(w3, args));
+      const seed = seedOf(args.seed), random = seededRandom(seed);
+      const kinds = await cliffKinds(), own = await ownGroundLists();
+      let steep = 0;
+      const paintIn = (t: Terrain, where: ToolShape | null) => {
+        const r = paintSlopes(t, above, below, where, groundSlot(t, tiles.tile!, kinds, own.get(t.tileset)), random);
+        steep += r.selected.length;
+        return r.changed;
+      };
+      const done = await editGround(startedIn, `Paint ${tiles.tile} on slopes in ${s ? shapeName(s) : "the whole map"}`, (t) => {
+        steep = 0;
+        const changed = s ? withTwinShape(args.mirror, s, paintIn)(t) : paintIn(t, null);
+        return withCliffTypes(t, changed, kinds);
+      });
+      return { seed, steepCorners: steep, ...done, above, ...(below !== undefined ? { below } : {}), slopeUnit: SLOPE_UNIT, ...(steep ? {} : { note: "No corner there is that steep: nothing was painted." }) };
+    }),
+    tool("line_rim_blockers", async (args, call, startedIn) => {
+      if ((args.above === undefined) === (args.line === undefined)) throw new Error("Give above (line the top of the ground steeper than this) or line (points to line): one of them.");
+      const above = args.above === undefined ? undefined : givenNumber("above", args.above, { min: 0, max: 100_000, fallback: 0 });
+      const line = args.line === undefined ? null : pointList(args.line, 2, "line");
+      if (args.closed !== undefined && (typeof args.closed !== "boolean" || !line)) throw new Error("closed is true or false, for line.");
+      const s = shapeOf(args, await readArea(w3, args));
+      if (s && line) throw new Error("A line goes where its points say: give no area with it.");
+      const keepOpen = bandsOf(args.keepOpen, "keepOpen");
+      const blocker = await groundBlocker();
+      let plan: RimPlan = { spots: [], keptOpen: 0 };
+      const objects = async () => {
+        const t = (await terrainDoc("read")).terrain;
+        plan = above !== undefined ? rimSpots(t, above, s, keepOpen) : rimLineSpots(t, line!, args.closed === true, keepOpen);
+        if (!plan.spots.length) throw new Error(above !== undefined ? `Nothing was placed: no ground there is steeper than ${above} (${SLOPE_UNIT}).` : "Nothing was placed: the line has no corner on the map that isn't kept open.");
+        if (plan.spots.length > 3000) throw new Error(`Nothing was placed: that is ${plan.spots.length} blockers, and 3000 is the most at once. Give a smaller area or a higher above.`);
+        return plan.spots.map(([x, y]) => ({ id: blocker.id, x, y, facing: 0 }));
+      };
+      const report = briefSkips(await placeObjects({ kind: "doodads", ignoreRoom: args.ignoreRoom, ignoreReserved: args.ignoreReserved, dryRun: args.dryRun }, call, startedIn, { title: `Line a rim with ${blocker.id}`, objects }));
+      return { blocker: { id: blocker.id, cells: `${blocker.cells} x ${blocker.cells}`, name: blocker.name }, spots: plan.spots.length, keptOpen: plan.keptOpen, ...report };
     }),
     tool("set_cliff_level", async (args, _call, startedIn) => {
       const { level, by, cliffTile } = args;
@@ -1514,11 +1658,14 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const ids = removeIds(args.id, args.ids), filter = removeFilterOf(args.filter);
       if (args.mirror !== undefined && typeof args.mirror !== "boolean") throw new Error("mirror must be true or false.");
       if (player !== undefined && typeof player !== "number") throw new Error("player must be a number, from 1.");
-      const area = await readArea(w3, args);
+      // A rectangle is a box here unless shape says otherwise; points make a polygon or a path (shapes.ts).
+      const shape = shapeOf({ shape: args.shape ?? (args.points === undefined ? "box" : undefined), points: args.points, width: args.width }, await readArea(w3, args));
+      const area = shape ? { ...shapeBounds(shape), ...(shape.kind === "box" || shape.kind === "ellipse" ? { name: shape.area.name } : {}) } : null;
+      const contains = shape && shape.kind !== "box" ? (x: number, y: number) => inShape(shape, x, y) : undefined;
       const listed = Array.isArray(items) ? items as { index: number; id: string }[] : null;
-      if (!listed && !area && !ids && typeof player !== "number" && !filter) throw new Error("Say what to remove: items, or an area, id, ids, filter or player.");
+      if (!listed && !area && !ids && typeof player !== "number" && !filter) throw new Error("Say what to remove: items, or an area (a region, a rectangle or points), id, ids, filter or player.");
       if (listed && (args.ids !== undefined || filter || args.mirror === true)) throw new Error("items lists exactly what to remove: don't add ids, filter or mirror to it.");
-      if (args.mirror === true && !area) throw new Error("mirror needs an area (a region, or left, bottom, right and top): the twin of that area is cleared too.");
+      if (args.mirror === true && !area) throw new Error("mirror needs an area (a region, left, bottom, right and top, or points): the twin of that area is cleared too.");
       // A filter is about destructables and doodads: that file unless the call says units.
       const key = filter && args.kind === undefined ? "doodads" as const : fileKey(args.kind);
       if (filter && key !== "doodads") throw new Error(`filter ${filter} is for destructables and doodads: kind must be doodads.`);
@@ -1548,7 +1695,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
             }
             matches = (e) => blocks.has(e.id);
           }
-          const picked = selectRemovals(f.list as (Placed & { player?: number })[], { ids, player: typeof player === "number" ? player : undefined, area, whole, matches });
+          const picked = selectRemovals(f.list as (Placed & { player?: number })[], { ids, player: typeof player === "number" ? player : undefined, area, whole, matches, contains });
           for (const e of picked.gone) gone.add(e);
           here = picked.here;
           there = picked.there;

@@ -88,6 +88,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
+import { terraceTools } from "./smoke/terrain-shapes.mjs";
 import { analysisLayers, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
@@ -1138,6 +1139,7 @@ async function run() {
         syncUnsaved,
         tabsBeforeListing,
         techtreeRandomLevels,
+        terraceTools,
         terrainLayoutEditor,
         terrainModelTexture,
         terrainSelectCameras,
@@ -1345,6 +1347,7 @@ const CHECKS = [
   [mcpForestChain, "MCP forest clumps and doodad chains"],
   [waterPathing, "water pathing"],
   [waterTools, "water tools"],
+  [terraceTools, "terrace tools"],
   [tileTemplate, "tile template"],
   [terrainSettingsEdit, "terrain settings edit"],
   [tilesetUnreadable, "tileset unreadable"],

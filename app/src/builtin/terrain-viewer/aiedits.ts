@@ -33,6 +33,8 @@ export function removeFilterOf(filter: unknown): RemoveFilter | null {
  */
 export function selectRemovals<T extends Removable>(list: readonly T[], o: {
   ids?: readonly string[] | null; player?: number; area?: Area | null; whole?: Area | null; matches?: (e: T) => boolean;
+  /** Whether a place is in the area, when it is a polygon or a path (lib/terrain/shapes.ts inShape); else the rectangle. */
+  contains?: (x: number, y: number) => boolean;
 }): { gone: Set<T>; here: number; there: number } {
   const gone = new Set<T>();
   let here = 0, there = 0;
@@ -42,8 +44,9 @@ export function selectRemovals<T extends Removable>(list: readonly T[], o: {
     if (o.matches && !o.matches(e)) continue;
     const [x, y] = e.position;
     if (o.area) {
-      const direct = inArea(x, y, o.area);
-      if (!direct && !(o.whole && inArea(...twinAt(x, y, o.whole), o.area))) continue;
+      const area = o.area, inside = o.contains ?? ((px: number, py: number) => inArea(px, py, area));
+      const direct = inside(x, y);
+      if (!direct && !(o.whole && inside(...twinAt(x, y, o.whole)))) continue;
       if (direct) here++; else there++;
     }
     gone.add(e);
