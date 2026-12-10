@@ -667,6 +667,9 @@ async function objectTooltipPreview(page, found) {
     await page.evaluate(`(() => { const e = ${box}; e.focus(); e.setSelectionRange(e.value.length, e.value.length); })()`);
     await k.hands.type(` <${ability},Cool1,%>`);
     if (!(await soon(async () => ((await read())?.lines[1] ?? "").endsWith(" 1250"), 5000))) fail(`after typing the second line is ${lit((await read())?.lines[1])}, not ending in 1250`);
+  } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
 /** The Balance Table: a custom unit with set hit points and damage has a row with the numbers worked out from its fields,
  *  a header click sorts, and a click on the row opens the unit in the Object Editor. */
 async function balanceTable(page, found) {
