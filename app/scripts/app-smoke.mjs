@@ -83,7 +83,7 @@ import { campTint, cliffLevelSpecials, unitAnimVariety, doodadRulesEdit, doodadS
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
 import { checkpointsView, mergeHookPalette, sourceControlCancel, sourceControlHistory, sourceControlMerge, sourceControlMergeProject } from "./smoke/source-control.mjs";
-import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
+import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools, mcpDescribeStyle,
   pasteWaitsForSizes, pathingImport, pathingSquare, prefabs, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
@@ -1040,6 +1040,7 @@ async function run() {
         mapPropertiesPriorities,
         mapShapeTools,
         mapSizeUi,
+        mcpDescribeStyle,
         mcpEditSwitch,
         mcpGuides,
         mcpLimits,
@@ -1391,6 +1392,7 @@ const CHECKS = [
   [codePageChoice, "map text encoding"],
   [codePageOtherEditors, "map text encoding, other editors"],
   [mapShapeTools, "map shape tools"],
+  [mcpDescribeStyle, "describe_style and the reading tools"],
   [objectListSuffix, "object list suffix"],
   [objectPickerSuffix, "object picker suffix"],
   [objectNewFromCustom, "new object from a custom one"],

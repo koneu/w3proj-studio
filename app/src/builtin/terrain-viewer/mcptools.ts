@@ -23,7 +23,7 @@ import { cliffGroundInUse } from "./tilecleanup";
 import { parseModelAsync } from "../../lib/work/decodepool";
 import { loadSkins, readTypeModel, unitsEntryKind, withObjectArt, type Placed } from "./objectskins";
 import { type RandomGroup } from "../../lib/terrain/randomplace";
-import { createMap, loadTilesets, mapChoices, playableOf } from "./newmap";
+import { createMap, loadTilesets, mapChoices, marginsOf, playableOf } from "./newmap";
 import { applyTilesetWater } from "./wateroffset";
 import { specialsOf, type PathImage } from "./pathmap";
 import { specialFootprints } from "./specials";
@@ -37,6 +37,7 @@ import { beyondPlayable, inArea, isBackdrop, isKeptClear, playableArea, readArea
 import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, nearestObject, type Grid } from "./pathcheck";
 import { CAMP_SIGHT, campsOf } from "./meleecheck";
 import { forestPlan } from "./forestfill";
+import { describeStyleTool } from "./styletool";
 import { LAYOUT_LEGEND, layoutPicture } from "./layoutpicture";
 import { MOTIF_KINDS, MOTIF_NOTES, type MotifKind, type Motifs } from "./meleemotifs";
 import motifs from "./meleemotifs.json";
@@ -622,10 +623,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const data = await loadTilesets(w3);
       const o = mapChoices(args, data, here);
       if (await w3.backend.invoke<boolean>("fs_exists", { path: o.dir })) throw new Error(`${o.dir} already exists. Give another name or folder.`);
-      const [playableWidth, playableHeight] = playableOf(o.width, o.height);
+      const [playableWidth, playableHeight] = playableOf(o.width, o.height, marginsOf(o));
       const plan = {
         name: o.name, folder: o.dir, width: o.width, height: o.height, playableWidth, playableHeight, tileset: o.tileset, baseTile: o.baseTile,
-        cliffLevel: o.layer, water: o.water, hills: o.noise, script: o.lua ? "lua" : "jass",
+        cliffLevel: o.layer, water: o.water, hills: o.noise, script: o.lua ? "lua" : "jass", centred: o.centred === true,
       };
       if (args.dryRun === true) return plan;
       await askUser(`create the map "${o.name}" (${o.width} × ${o.height}) in ${o.dir} and switch to it?${open ? " The open project closes, and stays as it was saved." : ""}`, "Create map");
@@ -784,7 +785,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         if (!inArea(grid.offsetX + (x + 0.5) * 32, grid.offsetY + (y + 0.5) * 32, bounds)) grid.blocked[y * grid.width + x] = 1;
       }
       const size = typeof args.unitSize === "number" && args.unitSize >= 0 ? args.unitSize : DEFAULT_UNIT_SIZE;
-      const found = findPockets(grid, size, await readArea(w3, args), typeof args.smallest === "number" ? args.smallest : 16);
+      // Gaps between canopy trees are walkable cells no unit can use: a pocket holds a free square of minWidth (default 128).
+      const found = findPockets(grid, size, await readArea(w3, args), typeof args.smallest === "number" ? args.smallest : 16, typeof args.minWidth === "number" && args.minWidth >= 0 ? args.minWidth : 128);
       const t = handle.terrain;
       const levelAt = ([x, y]: readonly number[]) => t.corners[Math.round((y - t.offsetY) / 128) * t.width + Math.round((x - t.offsetX) / 128)]?.layer;
       const main = found.mainAt ? levelAt(found.mainAt) : undefined;
@@ -1173,6 +1175,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         ...(args.heights === true ? { heights: heightGrid(t, area) } : {}),
       };
     }),
+    w3.mcp.registerTool("describe_style", describeStyleTool(w3, terrainDoc, walkSource)),
     tool("place_line", async ({ kind, id, from, to, spacing, facingOffset, ignoreRoom, ignoreReserved, dryRun, mirror }, call, startedIn) => {
       if (typeof id !== "string" || id.length !== 4) throw new Error("id must be four characters, like LTlt.");
       const [start, end] = [await readPlace(from, "from"), await readPlace(to, "to")];
