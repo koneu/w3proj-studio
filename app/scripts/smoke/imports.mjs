@@ -3,7 +3,7 @@
 
 import { chmodSync, cli, dirname, existsSync, game, gamePath, heightKit, installArgs, join, lit, mainCheckout,
   mapPicture, mkdirSync, pixelsApart, readFileSync, readMapFile, repo, restoreWindow, rmSync, settled, soon,
-  spawnSync, until, work, writeFileSync } from "../app-smoke.mjs";
+  spawnSync, statSync, until, work, writeFileSync } from "../app-smoke.mjs";
 
 /** Another graphics mode opens the terrain editor again with that mode's art, camera kept: the Ogre Mauler (nogm), whose
  *  HD model is OgreMauler and Classic one Ogre, is drawn with each in turn. In the 3.0 art (DE) the Ogre Lord (nogl),
@@ -935,5 +935,44 @@ async function importListWriteFail(page, found) {
   }
 }
 
+/** Map: Size Report opens a tab with the packed map's files: each import's packed size and share, an "unused" badge on
+ *  the import nothing names (a unit's model field names the other), the archive's overhead and the total, which is the
+ *  size of the file `project_pack` writes. */
+async function sizeReport(page, found) {
+  const fail = (what) => found.push(`size report: ${what}`);
+  try {
+    const k = await heightKit(page, "SizeReport");
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "umdl", value: "war3mapImported\\sizeused.mdl" }] });
+    await k.save();
+    const imported = join(k.root, "map", "war3mapImported");
+    mkdirSync(imported, { recursive: true });
+    writeFileSync(join(imported, "sizeused.mdl"), "made-up model text ".repeat(400));
+    writeFileSync(join(imported, "sizeunused.blp"), "made-up texture bytes ".repeat(600));
+    const IMP = "map/war3map.imp.json";
+    const added = [{ flags: 13, path: "war3mapImported\\sizeused.mdl" }, { flags: 13, path: "war3mapImported\\sizeunused.blp" }];
+    await page.evaluate(`(async () => { await w3.workspace.refresh(); await w3.workspace.filesReady();
+      let d = { format: "w3proj.imports/1", version: 1, files: [] };
+      try { d = JSON.parse(await w3.workspace.readText(${lit(IMP)})); } catch {}
+      d.files.push(...${lit(added)});
+      await w3.workspace.writeText(${lit(IMP)}, JSON.stringify(d, null, 2)); await w3.workspace.refresh(); })()`);
+    await page.evaluate(`void w3.commands.execute("w3.sizeReport.open")`);
+    await until("the size report rows", () => page.evaluate(`document.querySelectorAll(".size-file").length > 3 && !!document.querySelector(".size-total")`), 60000);
+    const rows = await page.evaluate(`[...document.querySelectorAll(".size-file")].map((r) => ({ name: r.querySelector(".size-c0").textContent, unused: !!r.querySelector(".size-badge"), packed: r.querySelector(".size-c1").textContent }))`);
+    const row = (n) => rows.find((r) => r.name.toLowerCase().endsWith(n));
+    if (!row("sizeunused.blp")?.unused) fail(`the import nothing names isn't badged unused: ${lit(row("sizeunused.blp"))}`);
+    if (!row("sizeused.mdl") || row("sizeused.mdl").unused) fail(`the import a unit's model field names: ${lit(row("sizeused.mdl"))}`);
+    if (rows.some((r) => /^war3map\./i.test(r.name) && r.unused)) fail("a map file of the map is badged unused");
+    const title = await page.evaluate(`document.querySelector(".size-total").title`);
+    const total = Number(/^(\d+) bytes/.exec(title)?.[1]);
+    const map = join(k.root, "..", "SizeReport.w3x");
+    await page.evaluate(`w3.backend.invoke("project_pack", { root: ${lit(k.root)}, output: ${lit(map)} })`);
+    await until("the pack", () => existsSync(map), 30000);
+    if (total !== statSync(map).size) fail(`the total says ${total} bytes, the packed map is ${statSync(map).size}`);
+    const head = await page.evaluate(`[...document.querySelectorAll(".size-row.size-head, .size-overhead")].map((r) => r.textContent)`);
+    if (head.length !== 2) fail(`the header and the overhead rows: ${lit(head)}`);
+  } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
 export { artModeReload, groundTextureReload, importArtReload, importedBlightWaterReload, importListCleanup,
-  importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder };
+  importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder, sizeReport };

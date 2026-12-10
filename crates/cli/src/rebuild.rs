@@ -972,6 +972,11 @@ impl Server {
             // The generated map script's record is the generator's, as in the app (map-script/index.ts).
             "script_state" => to_json(backend::script::state(root()?)?),
             "script_sources" => to_json(backend::script::sources(root()?)?),
+            // What a pack would write, file by file (`w3proj size`, the app's Size Report).
+            "pack_sizes" => {
+                let flag = |k: &str| args.get(k).and_then(Value::as_bool) == Some(true);
+                to_json(backend::pack_sizes(root()?, &self.formats, flag("attributes"), flag("listLocaleTables"))?)
+            }
             "script_record" => {
                 self.writable(&Path::new(root()?).join("build").to_string_lossy())?;
                 let sources: std::collections::BTreeMap<String, String> = serde_json::from_value(args.get("sources").cloned().unwrap_or(Value::Null)).map_err(|e| format!("argument sources: {e}"))?;

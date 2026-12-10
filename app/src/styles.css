@@ -575,6 +575,18 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .settings-text { width: min(560px, 100%); }
 .settings-json { width: min(560px, 100%); font-family: var(--mono); font-size: 12px; }
 .settings .invalid { outline: 1px solid var(--error); }
+/* Size Report (builtin/size-report) */
+.settings.size-report { max-width: 1200px; }
+.size-status { flex: 1; align-self: center; }
+.size-list { display: grid; grid-template-columns: minmax(260px, 3fr) 90px 70px 90px minmax(110px, 1fr); column-gap: 10px; margin-top: 8px; }
+.size-row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; padding: 3px 8px; align-items: baseline; }
+.size-row:hover { background: var(--bg-2); }
+.size-head { font-weight: 600; border-bottom: 1px solid var(--border); }
+.size-c0 { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
+.size-c1, .size-c2, .size-c3 { text-align: right; }
+.size-overhead { font-style: italic; }
+.size-total { font-weight: 600; border-top: 1px solid var(--border); }
+.size-badge { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--warning, #d7ba7d); color: #000; }
 /* Keyboard Shortcuts (builtin/keybindings-editor) */
 .settings.kb { max-width: 1200px; }
 .kb-search-line { display: flex; gap: 6px; }

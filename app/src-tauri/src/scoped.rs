@@ -4,7 +4,7 @@
 //! Every command that takes a path, and how it is held (the test `every_command_that_takes_a_path_is_checked` keeps
 //! this list whole):
 //! - checked here, each path argument: the fs_* and codec_* commands, project_files/_partial/folders/strays/fix_stray,
-//!   project_pack (root and output), project_unpack (map, replaces; dir by `may_make_project`), project_create (dir by
+//!   project_pack (root and output), pack_sizes (root), project_unpack (map, replaces; dir by `may_make_project`), project_create (dir by
 //!   `may_make_project`), project_create_files (dir), derived_*, script_*, terrain_* (terrain_convert_on_open: a project folder, let in as
 //!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
 //!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
@@ -223,6 +223,12 @@ pub async fn project_pack(app: AppHandle, scope: State<'_, Scope>, root: String,
     scope.check(&root)?;
     check_opt(&scope, output.as_deref())?;
     super::project_pack(app, root, output, attributes, list_locale_tables).await
+}
+
+#[tauri::command]
+pub async fn pack_sizes(app: AppHandle, scope: State<'_, Scope>, root: String, attributes: Option<bool>, list_locale_tables: Option<bool>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::pack_sizes(app, root, attributes, list_locale_tables).await
 }
 
 #[tauri::command]

@@ -59,6 +59,7 @@ export type AppCommand =
   | "objects_check"
   | "objects_export"
   | "objects_import"
+  | "pack_sizes"
   | "path_normalize"
   | "process_memory"
   | "project_create"

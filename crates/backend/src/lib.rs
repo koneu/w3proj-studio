@@ -518,6 +518,14 @@ fn project_registry(root: &str, formats: &[PathBuf]) -> CmdResult<Arc<Registry>>
     Ok(registry)
 }
 
+/// "pack_sizes": what packing the project would write, file by file (`w3proj::project::pack_sizes`), without writing
+/// it. `formats` as for `codec_decode`; `attributes` and `list_locale_tables` as `project_pack`'s.
+pub fn pack_sizes(root: &str, formats: &[PathBuf], attributes: bool, list_locale_tables: bool) -> CmdResult<w3proj::project::SizeReport> {
+    let registry = Registry::for_project(Path::new(root), formats).map_err(err)?;
+    let options = w3proj::PackOptions { attributes, list_locale_tables, ..Default::default() };
+    w3proj::project::pack_sizes(Path::new(root), &registry, options).map_err(err)
+}
+
 /// Validates a codec-backed project file (e.g. `map/war3map.w3i.json`) by encoding it to the archive
 /// format, and returns it in canonical form. `formats`: format definition folders besides the
 /// project's own (the app's user folder, W3PROJ_FORMATS for the CLI).
