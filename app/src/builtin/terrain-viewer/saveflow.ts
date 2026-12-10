@@ -158,6 +158,7 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
       renderer.terrainChanged();
       // The minimap panel drew the ground as it was (an AI tool's paint showed only after a reopen).
       d.minimapPanelSoon();
+      refreshLayersSoon();
       redraw();
       return true;
     }
@@ -192,6 +193,8 @@ export function createSaveFlow(sess: TerrainSession, d: SaveFlowHost) {
       await sess.objects.relist(key);
       reselect(kept);
       notifyGroups({ terrain: false, objects: true } as Edit);
+      // The layers over the ground (the Analysis ones count the placed objects) follow what a tool placed or removed.
+      refreshLayersSoon();
       redraw();
       return true;
     }

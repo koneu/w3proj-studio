@@ -21,6 +21,7 @@ const keyOf = (command: string) => { const k = primaryKey(bindings, command); re
 const chosen: ViewSet = {
   terrain: "wireframe", foliage: false, doodads: false, units: true, water: false, blight: false, cliffs: false, effects: false, weather: false,
   lighting: false, fog: false, grid: "small", naval: true, heights: true, cameras: true, pathing: true, regions: true, lightRanges: true,
+  analysisDensity: true, analysisBlocked: true, analysisDistance: true,
   cameraBounds: true, info: true, subterrains: true, acquireRanges: true,
 };
 
@@ -43,7 +44,7 @@ test("shownView: Info Display off hides the start locations, and nothing else", 
 });
 
 test("groundLayersDrawn: the layer an open tab draws itself is left out, the Cameras tab's too", () => {
-  const all = { naval: true, heights: true, cameras: true, pathing: true, regions: true };
+  const all = { naval: true, heights: true, cameras: true, pathing: true, regions: true, analysisDensity: true, analysisBlocked: true, analysisDistance: true };
   assert.deepEqual(groundLayersDrawn(all, null), all);
   assert.deepEqual(groundLayersDrawn(all, "select"), all);
   assert.deepEqual(groundLayersDrawn(all, "regions"), { ...all, regions: false });

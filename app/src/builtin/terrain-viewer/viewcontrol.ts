@@ -5,7 +5,7 @@
 // through the host.
 
 import { initialViewState, type Box, viewOfBox, viewOfMap, viewOrder, cycleIndex, composeLayers, splitEdge, regionColors, groundPathingColors, navalColors, layerCameras, layerRegions, type RegionBox, GRID_STEP, type GridSize, toggleGrid, nextGrid } from "./viewcmds";
-import { type ViewSet, shownView, anyGroundLayer, groundLayersDrawn, type RangeRing, lightRings, lightDisc, dropRings, campTintShown, acquireRings, CAMERA_BOUNDS_RGB, lineAlong, SUBTERRAIN_RGB, subterrainOutline, TAB_DRAWN, type ToggleLayer, pathingSwitch, nextTerrainLook, type TerrainLook, TERRAIN_LOOKS } from "./viewmodes";
+import { type ViewSet, shownView, anyGroundLayer, groundLayersDrawn, type RangeRing, lightRings, lightDisc, dropRings, campTintShown, acquireRings, CAMERA_BOUNDS_RGB, lineAlong, SUBTERRAIN_RGB, subterrainOutline, TAB_DRAWN, type ToggleLayer, pathingSwitch, scaleSwitch, nextTerrainLook, type TerrainLook, TERRAIN_LOOKS } from "./viewmodes";
 import { heightAt } from "../../lib/terrain/w3e";
 import { flyStep } from "./freelook";
 import { zoomStep } from "./wheelzoom";
@@ -27,6 +27,8 @@ import { toolbarBoxes } from "./toolbar";
 import { setSwitch } from "./switches";
 import { type CornerArea } from "../../lib/terrain/fragment";
 import { type TerrainToolGroupInstance, type TerrainEditorHandle } from "../../extensions/services";
+import { ANALYSIS_LAYERS, createAnalysis } from "./analysislayer";
+import { type WalkSource } from "./meleefacts";
 import { type ViewShadows } from "./viewshadows";
 import { type MinimapPanel } from "./minimappanel";
 import type { TerrainModels } from "./terrainmodels";
@@ -189,6 +191,19 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     const shown = await w3.commands.execute<boolean>("w3.objectManager.reveal", ref);
     return shown ? null : "The Object Manager doesn't list this object.";
   };
+  /** The Analysis layers' legend, marks and pictures (analysislayer.ts); view state only. */
+  const analysis = createAnalysis({
+    w3, terrain,
+    doodads: () => sess.dooFile?.list ?? [],
+    walk: (): WalkSource => ({ terrain: handle.terrain, pathing: () => handle.pathing(), blockers: (o) => handle.objects.blockers(o), list: () => handle.objects.list() as unknown as Placed[], baseOf: (id) => handle.objects.baseOf(id) }),
+    pathing: () => handle.pathing(),
+  });
+  let analysisLabels: { x: number; y: number; el: HTMLElement }[] = [];
+  /** The marks of the Analysis layer (mines, camps) are made again, in the label layer with the others. */
+  const setAnalysisLabels = () => {
+    analysisLabels = analysis.labels();
+    labelLayer.replaceChildren(...[...d.labels(), ...closedLabels, ...subterrainLabels, ...analysisLabels].map((l) => l.el));
+  };
   // The layers share one picture over the ground; it is made again after edits and saves, once they stop.
   let layerSeq = 0, layerTimer: ReturnType<typeof setTimeout> | undefined;
   /** Shown while a layer is being worked out (the pathing of a big map takes seconds). */
@@ -205,6 +220,8 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       // The cameras aren't on the ground: one marker each, as the World Editor's (cameraMarkers).
       if (!on.cameras) renderer.setShapes("cameras", null);
       if (!on.regions) renderer.setRegionOutlines(null);
+      const analysisKind = ANALYSIS_LAYERS.find((k) => on[k]);
+      if (!analysisKind && (analysisLabels.length || !analysis.legend.hidden)) { analysis.off(); setAnalysisLabels(); }
       if (!anyGroundLayer(on)) { renderer.setViewLayer(null); redraw(); return []; }
       const W = (terrain.width - 1) * 4, H = (terrain.height - 1) * 4;
       // Heights are quick; the pathing of a big map and the files take a while, and are added when they arrive.
@@ -216,7 +233,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       // region there, water on and off; viewcmds.test.ts). SD: Pathing - Ground and the naval view under the water
       // (the pathing's part over the border over it), the regions over everything. With the heights on, the SD
       // order (not measured together).
-      const linear = renderer.tone === 2 && !on.heights;
+      const linear = renderer.tone === 2 && !on.heights && !analysisKind;
       const show = () => {
         if (!latest()) return;
         const edge = { tiles: renderer.edgeTiles(), tilesX: terrain.width - 1 };
@@ -233,6 +250,8 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       };
       show();
       const late: Promise<void>[] = [];
+      // Worked out apart (the distance floods the pathing grid in slices); the legend and marks follow its picture.
+      if (analysisKind) late.push(analysis.picture(analysisKind, W, H, latest).then((rgba) => { if (rgba === undefined || !latest()) return; parts[2] = rgba; setAnalysisLabels(); show(); }));
       if (on.regions) late.push(regionsNow().then((list) => { if (latest()) renderer.setRegionOutlines(list); parts[0] = regionColors(list, W, H, terrain.offsetX, terrain.offsetY, { tiles: renderer.edgeTiles(), tilesX: terrain.width - 1 }, linear); show(); }));
       if (on.naval || on.pathing) {
         late.push(handle.pathing().then((p) => {
@@ -389,7 +408,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       x: terrain.offsetX + 128 * (s.x + s.w / 2), y: terrain.offsetY + 128 * (s.y + s.h / 2),
       el: h("span.terrain-label.subterrain-name", { title: `Subterrain ${s.name}: corners ${s.x}–${s.x + s.w - 1}, ${s.y}–${s.y + s.h - 1}${s.halo ? " (read-only strip)" : ""}` }, s.name),
     }));
-    labelLayer.replaceChildren(...[...d.labels(), ...closedLabels, ...subterrainLabels].map((l) => l.el));
+    labelLayer.replaceChildren(...[...d.labels(), ...closedLabels, ...subterrainLabels, ...analysisLabels].map((l) => l.el));
     redraw();
   };
   const drawTabShapes = () => { renderer.setShapes("tab", d.activeGroup === TAB_DRAWN.cameras && !shown.cameras ? null : d.tabShapes()); redraw(); };
@@ -450,7 +469,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     if (no) return no;
     viewState[layer] = !viewState[layer];
     // Pathing - Ground and Naval are one switch in the editor: one on turns the other off.
-    if (viewState[layer]) Object.assign(viewState, pathingSwitch(layer));
+    if (viewState[layer]) Object.assign(viewState, pathingSwitch(layer), scaleSwitch(layer));
     applyView();
     return viewState[layer];
   };
@@ -504,7 +523,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     cycleTerrain: () => refusedInGameView() ?? (setTerrain(nextTerrainLook(viewState.terrain)), viewState.terrain),
     toggleGrid: (size) => refusedInGameView() ?? (setGrid(toggleGrid(viewState.grid, size)), viewState.grid),
     cycleGrid: () => refusedInGameView() ?? (setGrid(nextGrid(viewState.grid)), viewState.grid),
-    state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: d.minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14], variant: b.gpu.variant ?? 0, phase: i.phase ?? 0 }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
+    state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, analysis: analysis.state(), camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: d.minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14], variant: b.gpu.variant ?? 0, phase: i.phase ?? 0 }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
       foliageDrawn: foliageState(), popcornDrawn: { ...renderer.popcornDrawn }, weatherDrawn: { ...renderer.weatherDrawn }, groundLights: { ...renderer.groundLights } }),
   };
   const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
@@ -528,7 +547,9 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     selectInPalette, keyTitle, gameViewBox, toggleGroup, terrainSelect, layerToggle, toggle, switchBox, gridSelect,
     layerBusy, viewEntireMap, withKey, applyView, groundUnder, maxDistance, zoomView, settleLayers, regionsNow,
     viewCommands, stopCampSetting,
-    subterrainLabels: () => subterrainLabels,
+    subterrainLabels: () => [...subterrainLabels, ...analysisLabels],
+    /** The Analysis legend, for the view's stage. */
+    analysisLegend: analysis.legend,
     /** What is drawn now (the choice, or game view's). */
     shownNow: () => shown,
     /** The editor closed: a layer picture still due, or being made, isn't drawn any more. */

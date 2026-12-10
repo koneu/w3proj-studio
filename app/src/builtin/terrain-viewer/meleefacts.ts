@@ -98,23 +98,30 @@ export async function pathReport(src: WalkSource, from: [number, number], to: [n
   return withNeighbour(src, checkPath(await walkGrid(src, movement), from, to, unitSize));
 }
 
-/** What the melee tools go by: units, trees, routes, and how wide things are. */
-export async function meleeFacts(w3: W3Api, src: WalkSource, size: number) {
-  const [balance, weapons, destructables, game, data, grid, unitMods] = await Promise.all([
-    w3.game.readText("Units\\UnitBalance.slk"), w3.game.readText("Units\\UnitWeapons.slk"), w3.game.readText("Units\\DestructableData.slk"),
-    w3.game.readText("Units\\MiscGame.txt"), w3.game.readText("Units\\MiscData.txt"), walkGrid(src), objectMods(w3, "war3map.w3u"),
-  ]);
+/** The placed units as the melee checks read them, and a unit type's level (the map's own over the game's): what
+ *  camps (campsOf) are made from. `placed` are the entries themselves (a gold mine's `gold` is in them). */
+export async function meleeUnits(w3: W3Api, src: WalkSource) {
+  const [balance, unitMods] = await Promise.all([w3.game.readText("Units\\UnitBalance.slk"), objectMods(w3, "war3map.w3u")]);
   // The map's own levels (ulev in its unit object data) over the game's.
   const level = unitLevels(parseSlk(balance), unitMods, (id) => src.baseOf(id));
-  const sights = new Map(parseSlk(weapons).map((r) => [r.unitWeaponID, Number(r.acquire)]));
-  const isTree = new Set(parseSlk(destructables).filter((r) => r.targType === "tree").map((r) => r.DestructableID));
-  const lookup = <T,>(map: Map<string, T>, id: string) => map.get(id) ?? map.get(src.baseOf(id) ?? "");
-  const placed = src.list() as unknown as (Placed & { player?: number; targetAcquisition?: number; itemTable?: number; itemSets?: unknown[]; randomLevel?: string })[];
+  const placed = src.list() as unknown as (Placed & { player?: number; targetAcquisition?: number; itemTable?: number; itemSets?: unknown[]; randomLevel?: string; gold?: number })[];
   const units = placed.filter((e) => e.player !== undefined).map((e) => ({
     id: e.id, x: e.position[0], y: e.position[1], player: e.player as number, acquisition: e.targetAcquisition ?? -1,
     drops: (e.itemTable ?? -1) >= 0 || (e.itemSets ?? []).length > 0,
     ...(e.id.startsWith("Y") ? { randomLevel: parseInt((e.randomLevel ?? "").slice(0, 2), 16) || 0 } : {}),
   }));
+  return { placed, units, level };
+}
+
+/** What the melee tools go by: units, trees, routes, and how wide things are. */
+export async function meleeFacts(w3: W3Api, src: WalkSource, size: number) {
+  const [weapons, destructables, game, data, grid, { placed, units, level }] = await Promise.all([
+    w3.game.readText("Units\\UnitWeapons.slk"), w3.game.readText("Units\\DestructableData.slk"),
+    w3.game.readText("Units\\MiscGame.txt"), w3.game.readText("Units\\MiscData.txt"), walkGrid(src), meleeUnits(w3, src),
+  ]);
+  const sights = new Map(parseSlk(weapons).map((r) => [r.unitWeaponID, Number(r.acquire)]));
+  const isTree = new Set(parseSlk(destructables).filter((r) => r.targType === "tree").map((r) => r.DestructableID));
+  const lookup = <T,>(map: Map<string, T>, id: string) => map.get(id) ?? map.get(src.baseOf(id) ?? "");
   const trees = placed.filter((e) => e.player === undefined && (isTree.has(e.id) || isTree.has(src.baseOf(e.id) ?? ""))).map((e) => [e.position[0], e.position[1]] as [number, number]);
   const at = (u: { x: number; y: number }): [number, number] => [u.x, u.y];
   const starts = units.filter((u) => u.id === "sloc"), mines = units.filter((u) => u.id === "ngol"), taverns = units.filter((u) => u.id === "ntav");
