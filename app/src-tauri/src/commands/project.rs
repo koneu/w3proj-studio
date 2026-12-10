@@ -148,15 +148,40 @@ pub(crate) fn project_create_files(dir: String) -> CmdResult<()> {
 /// `w3proj pack --attributes` writes it (setting pack.attributes); left out, the output is as without it.
 /// `list_locale_tables`: the packed import lists name the languages' string tables they don't, as
 /// `w3proj pack --list-locale-tables` (setting pack.listLocaleTables; w3proj.toml's `[pack] list_locale_tables` too).
-pub(crate) async fn project_pack(app: AppHandle, root: String, output: Option<String>, attributes: Option<bool>, list_locale_tables: Option<bool>) -> CmdResult<Value> {
+/// `script`: the map's script replaced in the packed map only (`w3proj::project::pack_with_script`; Test Map's
+/// recorder, app/src/lib/script/recorder.ts); it needs an `output` other than the project's release output, so a
+/// replaced script can't take the place of a normal pack.
+pub(crate) async fn project_pack(app: AppHandle, root: String, output: Option<String>, attributes: Option<bool>, list_locale_tables: Option<bool>, script: Option<PackScript>) -> CmdResult<Value> {
     let user_formats = user_format_dirs(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let codecs = Registry::for_project(Path::new(&root), &user_formats).map_err(err)?;
-        let r = pack_project(Path::new(&root), output.as_deref().map(Path::new), &codecs, attributes, list_locale_tables).map_err(err)?;
+        let script = script.map(|s| w3proj::project::ScriptReplace { name: s.name, token: s.token, text: s.text.into_bytes() });
+        let r = pack_project(Path::new(&root), output.as_deref().map(Path::new), &codecs, attributes, list_locale_tables, script.as_ref())?;
         serde_json::to_value(&r).map_err(err)
     })
     .await
     .map_err(err)?
+}
+
+/// A replaced script for `project_pack`, as the page sends it: `token` is `project_script`'s for the script `text`
+/// was made from.
+#[derive(serde::Deserialize)]
+pub struct PackScript {
+    name: String,
+    token: String,
+    text: String,
+}
+
+/// The map's own script as a pack puts it in (`w3proj::project::packed_script`): `{ name, text, token }`, or null when
+/// it has none. A script that isn't UTF-8 is refused: the page's text of it wouldn't give its bytes back.
+pub(crate) async fn project_script(root: String) -> CmdResult<Value> {
+    crate::blocking(move || {
+        let Some((name, bytes)) = w3proj::project::packed_script(Path::new(&root)).map_err(err)? else { return Ok(Value::Null) };
+        let token = w3proj::project::script_token(&bytes);
+        let text = String::from_utf8(bytes).map_err(|_| format!("{name} isn't UTF-8 text"))?;
+        Ok(serde_json::json!({ "name": name, "text": text, "token": token }))
+    })
+    .await
 }
 
 /// What `project_pack` would write, file by file (`backend::pack_sizes`; the Size Report). Packs in memory and writes
@@ -177,12 +202,28 @@ pub(crate) async fn pack_sizes(app: AppHandle, root: String, attributes: Option<
 /// the import lists of `--list-locale-tables`).
 /// A trigger save running meanwhile waits until the pack has read the files (`backend::triggers::hold_writes`): the
 /// pack never takes the trigger tree half saved, whatever the page waited for.
-fn pack_project(root: &Path, output: Option<&Path>, codecs: &Registry, attributes: Option<bool>, list_locale_tables: Option<bool>) -> w3proj::Result<w3proj::PackReport> {
+fn pack_project(root: &Path, output: Option<&Path>, codecs: &Registry, attributes: Option<bool>, list_locale_tables: Option<bool>, script: Option<&w3proj::project::ScriptReplace>) -> CmdResult<w3proj::PackReport> {
     let options = w3proj::PackOptions { attributes: attributes.unwrap_or(false), list_locale_tables: list_locale_tables.unwrap_or(false), ..Default::default() };
     let _writes = backend::triggers::hold_writes();
     #[cfg(test)]
     PACK_HOOK.with(|h| if let Some(h) = h.get() { h() });
-    w3proj::pack_with(root, output, codecs, options)
+    let Some(script) = script else { return w3proj::pack_with(root, output, codecs, options).map_err(err) };
+    let output = output.ok_or("a replaced script needs an output of its own")?;
+    let release = w3proj::project::default_output(root, &w3proj::project::Manifest::load_map(root, "pack").map_err(err)?).map_err(err)?;
+    if paths_same(output, &release) {
+        return Err(format!("{} is the project's release output: a replaced script never goes there", output.display()));
+    }
+    w3proj::project::pack_with_script(root, output, codecs, options, script).map_err(err)
+}
+
+/// Whether two paths name one file: compared as given and, where both exist up to their folder, by the folder's
+/// canonical form.
+fn paths_same(a: &Path, b: &Path) -> bool {
+    let canon = |p: &Path| match (p.parent().and_then(|d| std::fs::canonicalize(d).ok()), p.file_name()) {
+        (Some(d), Some(n)) => d.join(n),
+        _ => p.to_path_buf(),
+    };
+    a == b || canon(a) == canon(b)
 }
 
 #[cfg(test)]
@@ -276,7 +317,7 @@ mod pack_tests {
         codecs
     }
     /// The mini map packed by `pack` into a file of its own; its bytes.
-    fn packed(name: &str, pack: impl FnOnce(&Path) -> w3proj::Result<w3proj::PackReport>) -> Vec<u8> {
+    fn packed<E: std::fmt::Debug>(name: &str, pack: impl FnOnce(&Path) -> Result<w3proj::PackReport, E>) -> Vec<u8> {
         let dir = std::env::temp_dir().join(format!("w3proj-pack-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join(name);
@@ -344,7 +385,7 @@ mod pack_tests {
             SAVE_STARTED_DURING_PACK.store(a_save_could_start_within(std::time::Duration::from_millis(300)), std::sync::atomic::Ordering::SeqCst);
         }
         PACK_HOOK.with(|h| h.set(Some(during)));
-        let _ = packed("held.w3x", |o| pack_project(&root, Some(o), &codecs, None, None));
+        let _ = packed("held.w3x", |o| pack_project(&root, Some(o), &codecs, None, None, None));
         PACK_HOOK.with(|h| h.set(None));
         assert!(!SAVE_STARTED_DURING_PACK.load(std::sync::atomic::Ordering::SeqCst), "a trigger save started while the pack ran");
         assert!(a_save_could_start_within(std::time::Duration::from_secs(60)), "a save starts after the pack");
@@ -354,8 +395,8 @@ mod pack_tests {
     fn without_the_setting_the_app_packs_as_before_and_with_it_writes_the_clis_attributes() {
         let (root, codecs) = (fixture(), registry());
         let before = packed("before.w3x", |o| w3proj::pack(&root, Some(o), &codecs));
-        let unset = packed("unset.w3x", |o| pack_project(&root, Some(o), &codecs, None, None));
-        let off = packed("off.w3x", |o| pack_project(&root, Some(o), &codecs, Some(false), Some(false)));
+        let unset = packed("unset.w3x", |o| pack_project(&root, Some(o), &codecs, None, None, None));
+        let off = packed("off.w3x", |o| pack_project(&root, Some(o), &codecs, Some(false), Some(false), None));
         assert!(unset == before, "with no attributes asked for, the app's pack isn't byte for byte what it was");
         assert!(off == before, "with attributes off, the app's pack isn't byte for byte what it was");
         let none = mpq::Archive::from_bytes(before.clone()).unwrap();
@@ -364,12 +405,34 @@ mod pack_tests {
         // `w3proj pack --attributes --keep-unused-strings` (main.rs: PackOptions { prune: false, attributes, list_locale_tables }).
         let cli_options = w3proj::PackOptions { prune: false, attributes: true, list_locale_tables: false };
         let cli = packed("cli.w3x", |o| w3proj::pack_with(&root, Some(o), &codecs, cli_options));
-        let on = packed("on.w3x", |o| pack_project(&root, Some(o), &codecs, Some(true), None));
+        let on = packed("on.w3x", |o| pack_project(&root, Some(o), &codecs, Some(true), None, None));
         assert!(on != before, "control: the pack with (attributes) is another archive");
         assert!(on == cli, "the app's pack with (attributes) isn't the CLI's");
         let archive = mpq::Archive::from_bytes(on).unwrap();
         let raw = archive.read(mpq::attributes::NAME).expect("the app's pack with the setting has an (attributes)");
         let blocks = archive.header().block_table_entries as usize;
         assert!(mpq::attributes::Attributes::parse(&raw, blocks).is_ok(), "its (attributes) reads");
+    }
+
+    /// Test Map's replaced script (its recorder) goes into the test copy only: the project's release output is refused
+    /// before anything is written, and without a replacement the app packs as before.
+    #[test]
+    fn a_replaced_script_goes_into_a_test_copy_and_never_the_release_output() {
+        let (root, codecs) = (fixture(), registry());
+        let v = tauri::async_runtime::block_on(project_script(root.to_string_lossy().into_owned())).unwrap();
+        assert_eq!(v["name"], "war3map.j");
+        let original = v["text"].as_str().unwrap().to_string();
+        let script = w3proj::project::ScriptReplace { name: "war3map.j".into(), token: v["token"].as_str().unwrap().into(), text: format!("{original}// w3ps_rec_ test\n").into_bytes() };
+        let test = packed("test.w3x", |o| pack_project(&root, Some(o), &codecs, None, None, Some(&script)));
+        let read = |bytes: Vec<u8>| String::from_utf8(mpq::Archive::from_bytes(bytes).unwrap().read("war3map.j").unwrap()).unwrap();
+        assert!(read(test).ends_with("// w3ps_rec_ test\n"), "the test copy has the replacement");
+        let normal = packed("normal.w3x", |o| pack_project(&root, Some(o), &codecs, None, None, None));
+        assert_eq!(read(normal), original, "a pack without it has the project's script");
+        let release = w3proj::project::default_output(&root, &w3proj::project::Manifest::load_map(&root, "pack").unwrap()).unwrap();
+        let existed = release.exists();
+        let e = pack_project(&root, Some(&release), &codecs, None, None, Some(&script)).unwrap_err();
+        assert!(e.contains("release output"), "{e}");
+        assert_eq!(release.exists(), existed, "nothing was written to the release output");
+        assert!(pack_project(&root, None, &codecs, None, None, Some(&script)).unwrap_err().contains("output of its own"));
     }
 }

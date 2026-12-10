@@ -344,9 +344,59 @@ pub(super) fn imports_under_other_extension(encoded: &BTreeMap<String, Vec<u8>>)
 /// How `pack_bytes_with` builds an archive and its chapter maps (`PackOptions` without the pruning, which is the
 /// map's own only).
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct BuildOptions {
+pub(super) struct BuildOptions<'a> {
     attributes: bool,
     list_locale_tables: bool,
+    /// The map's own script replaced (`pack_with_script`); never a chapter map's.
+    script: Option<&'a ScriptReplace>,
+}
+
+/// The map's script replaced in one pack, never in the project (`pack_with_script`): the app's Test Map adds its unit
+/// recorder to the test copy this way (app/src/lib/script/recorder.ts). `name` is the script's archive name
+/// (war3map.j or war3map.lua), `token` what `script_token` gave for the script `text` was made from: the pack refuses
+/// when the script it packs is another (it changed since it was read), so a test copy never carries an older script.
+#[derive(Debug, Clone)]
+pub struct ScriptReplace {
+    pub name: String,
+    pub token: String,
+    pub text: Vec<u8>,
+}
+
+/// What `ScriptReplace::token` holds for a script's bytes: their length and FNV-1a 64 hash, in hex.
+pub fn script_token(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:x}-{h:016x}", bytes.len())
+}
+
+/// The map's own script as a pack puts it in (war3map.j or war3map.lua, not a chapter map's), with its archive name;
+/// `None` when the project has none. Two of them is an error: which one the test copy's recorder goes into would be a
+/// guess.
+pub fn packed_script(project: &Path) -> Result<Option<(String, Vec<u8>)>> {
+    let (_, _, files) = read_project(project)?;
+    let mut found = files.into_iter().filter(|(k, _)| k.eq_ignore_ascii_case("war3map.j") || k.eq_ignore_ascii_case("war3map.lua"));
+    let first = found.next();
+    if let (Some((a, _)), Some((b, _))) = (&first, found.next()) {
+        return Err(Error::Project(format!("{MAP_DIR}/ has both {a} and {b}")));
+    }
+    Ok(first)
+}
+
+/// Puts `script`'s text in place of the archive file it names, refusing when that file isn't there or isn't the
+/// script the text was made from.
+fn replace_script(encoded: &mut BTreeMap<String, Vec<u8>>, script: &ScriptReplace) -> Result<()> {
+    let key = encoded.keys().find(|k| k.eq_ignore_ascii_case(&script.name)).cloned();
+    let Some(key) = key else {
+        return Err(Error::Project(format!("the map has no {} to replace", script.name)));
+    };
+    if script_token(&encoded[&key]) != script.token {
+        return Err(Error::Project(format!("{key} changed since it was read: nothing was packed, try again")));
+    }
+    encoded.insert(key, script.text.clone());
+    Ok(())
 }
 
 /// The flags of an entry the World Editor's import makes (Studio's Import Manager too: lib/imports.ts NEW_IMPORT_FLAGS).
@@ -425,7 +475,7 @@ pub(super) fn pack_bytes_with(
     prune: Option<&mut wts::PruneOutcome>,
     warnings: &mut Vec<String>,
     listed: &mut Vec<String>,
-    how: BuildOptions,
+    how: BuildOptions<'_>,
 ) -> Result<(Vec<u8>, usize)> {
     pack_bytes_refs(project, codecs, prune, warnings, listed, how).map(|(bytes, count, _)| (bytes, count))
 }
@@ -469,7 +519,7 @@ pub(super) fn pack_bytes_refs(
     mut prune: Option<&mut wts::PruneOutcome>,
     warnings: &mut Vec<String>,
     listed: &mut Vec<String>,
-    how: BuildOptions,
+    how: BuildOptions<'_>,
 ) -> Result<(Vec<u8>, usize, Option<StringRefs>)> {
     refuse_missing_derived(project)?;
     let (manifest, prefix, mut files) = read_project(project)?;
@@ -486,7 +536,8 @@ pub(super) fn pack_bytes_refs(
         let (mut inner, mut inner_listed) = (Vec::new(), Vec::new());
         let mut outcome = wts::PruneOutcome::default();
         let pruning = prune.is_some();
-        let (bytes, _, refs) = pack_bytes_refs(&paths::join_rel(&maps_dir, &dir), codecs, pruning.then_some(&mut outcome), &mut inner, &mut inner_listed, how)?;
+        let chapter = BuildOptions { script: None, ..how };
+        let (bytes, _, refs) = pack_bytes_refs(&paths::join_rel(&maps_dir, &dir), codecs, pruning.then_some(&mut outcome), &mut inner, &mut inner_listed, chapter)?;
         chapter_warnings.extend(inner.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
         chapter_listed.extend(inner_listed.into_iter().map(|w| format!("{MAPS_DIR}/{dir}/{w}")));
         if let (Ok(all), Some(refs)) = (&mut chapter_refs, refs) {
@@ -549,6 +600,10 @@ pub(super) fn pack_bytes_refs(
             ));
         }
         encoded.insert(key, worked);
+    }
+    // After the ally priorities, which are about the project's own script.
+    if let Some(script) = how.script {
+        replace_script(&mut encoded, script)?;
     }
     for (dir, bytes) in chapters {
         let name = paths::to_archive_name(&dir);
@@ -653,10 +708,15 @@ pub struct PackOptions {
 }
 
 pub fn pack_with(project: &Path, output: Option<&Path>, codecs: &Registry, options: PackOptions) -> Result<PackReport> {
-    pack_to(project, output, codecs, options)
+    pack_to(project, output, codecs, options, None)
 }
 
-pub(super) fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, options: PackOptions) -> Result<PackReport> {
+/// `pack_with`, with the map's own script replaced by `script` in the packed map only (`ScriptReplace`).
+pub fn pack_with_script(project: &Path, output: &Path, codecs: &Registry, options: PackOptions, script: &ScriptReplace) -> Result<PackReport> {
+    pack_to(project, Some(output), codecs, options, Some(script))
+}
+
+pub(super) fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, options: PackOptions, script: Option<&ScriptReplace>) -> Result<PackReport> {
     let PackOptions { prune, attributes, list_locale_tables } = options;
     let manifest = Manifest::load_map(project, "pack")?;
     refuse_outside_links(project)?;
@@ -665,7 +725,7 @@ pub(super) fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, 
     // record. Its campaign's war3campaign.wts isn't in it, so what the chapter refers to there doesn't matter here.
     let mut warnings = Vec::new();
     let mut listed = Vec::new();
-    let how = BuildOptions { attributes, list_locale_tables };
+    let how = BuildOptions { attributes, list_locale_tables, script };
     let (bytes, count) = pack_bytes_with(project, codecs, prune.then_some(&mut outcome), &mut warnings, &mut listed, how)?;
     let output = match output {
         Some(o) => o.to_path_buf(),
@@ -712,7 +772,7 @@ pub struct SizeReport {
 /// options (not pruned). A block no name is known for (the archive's own (listfile) doesn't name it) is listed as
 /// `(unnamed block N)`.
 pub fn pack_sizes(project: &Path, codecs: &Registry, options: PackOptions) -> Result<SizeReport> {
-    let how = BuildOptions { attributes: options.attributes, list_locale_tables: options.list_locale_tables };
+    let how = BuildOptions { attributes: options.attributes, list_locale_tables: options.list_locale_tables, script: None };
     let (bytes, _) = pack_bytes_with(project, codecs, None, &mut Vec::new(), &mut Vec::new(), how)?;
     size_report_of(bytes)
 }

@@ -30,6 +30,7 @@ use commands::git::*;
 use commands::launch::*;
 use commands::objects::*;
 use commands::project::*;
+use commands::recording::*;
 use commands::replay::*;
 use commands::terrain::*;
 use commands::triggers::*;
@@ -159,6 +160,9 @@ pub fn run() {
             scoped::fs_list_tree,
             scoped::fs_read_bytes,
             scoped::replay_read,
+            scoped::recordings_list,
+            scoped::recording_read,
+            scoped::project_script,
             commands::fs::fs_exists,
             scoped::project_strays,
             scoped::project_fix_stray,

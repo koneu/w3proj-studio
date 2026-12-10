@@ -8,7 +8,8 @@
 //!   `may_make_project`), project_create_files (dir), derived_*, script_*, terrain_* (terrain_convert_on_open: a project folder, let in as
 //!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
 //!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
-//!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust, workspace_trust_set, replay_read. The commands that
+//!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust, workspace_trust_set, replay_read,
+//!   project_script (root), recordings_list (folder), recording_read. The commands that
 //!   write, delete or replace a file (fs_write_*, fs_copy's target, fs_delete, fs_rename, codec_write, objects_export,
 //!   w3o_export) never touch the user's settings.json or the trust answers (`Scope::check_write`): settings.json is
 //!   written by `settings_write`, which asks before a program or game folder the user didn't pick takes effect, and a
@@ -219,10 +220,16 @@ pub async fn project_fix_stray(scope: State<'_, Scope>, root: String, path: Stri
 }
 
 #[tauri::command]
-pub async fn project_pack(app: AppHandle, scope: State<'_, Scope>, root: String, output: Option<String>, attributes: Option<bool>, list_locale_tables: Option<bool>) -> CmdResult<Value> {
+pub async fn project_pack(app: AppHandle, scope: State<'_, Scope>, root: String, output: Option<String>, attributes: Option<bool>, list_locale_tables: Option<bool>, script: Option<super::PackScript>) -> CmdResult<Value> {
     scope.check(&root)?;
     check_opt(&scope, output.as_deref())?;
-    super::project_pack(app, root, output, attributes, list_locale_tables).await
+    super::project_pack(app, root, output, attributes, list_locale_tables, script).await
+}
+
+#[tauri::command]
+pub async fn project_script(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::project_script(root).await
 }
 
 #[tauri::command]
@@ -575,6 +582,20 @@ pub fn fs_read_bytes(scope: State<'_, Scope>, path: String) -> CmdResult<tauri::
 pub async fn replay_read(scope: State<'_, Scope>, path: String) -> CmdResult<Value> {
     let path = scope.check(&path)?;
     super::replay_read(path).await
+}
+
+/// Test Map's recordings (commands/recording.rs): in the game's user folder, which `game_maps_folder` lets in, or a
+/// folder inside the project (scripts and tests).
+#[tauri::command]
+pub async fn recordings_list(scope: State<'_, Scope>, folder: String) -> CmdResult<Option<Vec<super::Listed>>> {
+    let folder = scope.check(&folder)?;
+    super::recordings_list(folder).await
+}
+
+#[tauri::command]
+pub async fn recording_read(scope: State<'_, Scope>, path: String) -> CmdResult<String> {
+    let path = scope.check(&path)?;
+    super::recording_read(path).await
 }
 
 // The commands that take the project's root: the root must be in the scope; each keeps its own check that the path is
