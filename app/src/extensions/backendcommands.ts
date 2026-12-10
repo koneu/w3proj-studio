@@ -74,6 +74,7 @@ export type AppCommand =
   | "project_unpack"
   | "project_unwatch"
   | "project_watch"
+  | "replay_read"
   | "reveal_in_explorer"
   | "script_record"
   | "script_set_mode"

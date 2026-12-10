@@ -28,6 +28,7 @@ import { setSwitch } from "./switches";
 import { type CornerArea } from "../../lib/terrain/fragment";
 import { type TerrainToolGroupInstance, type TerrainEditorHandle } from "../../extensions/services";
 import { ANALYSIS_LAYERS, createAnalysis } from "./analysislayer";
+import { createReplayLayer } from "./replaylayer";
 import { type WalkSource } from "./meleefacts";
 import { type ViewShadows } from "./viewshadows";
 import { type MinimapPanel } from "./minimappanel";
@@ -198,6 +199,8 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     walk: (): WalkSource => ({ terrain: handle.terrain, pathing: () => handle.pathing(), blockers: (o) => handle.objects.blockers(o), list: () => handle.objects.list() as unknown as Placed[], baseOf: (id) => handle.objects.baseOf(id) }),
     pathing: () => handle.pathing(),
   });
+  /** The Replay layer (replaylayer.ts): a replay's orders; its scrubber and heat map box draw the layers again. */
+  const replay = createReplayLayer({ refresh: () => { if (groundLayersOn().replayOrders) void refreshLayers(); } });
   let analysisLabels: { x: number; y: number; el: HTMLElement }[] = [];
   /** The marks of the Analysis layer (mines, camps) are made again, in the label layer with the others. */
   const setAnalysisLabels = () => {
@@ -222,18 +225,19 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       if (!on.regions) renderer.setRegionOutlines(null);
       const analysisKind = ANALYSIS_LAYERS.find((k) => on[k]);
       if (!analysisKind && (analysisLabels.length || !analysis.legend.hidden)) { analysis.off(); setAnalysisLabels(); }
+      if (!on.replayOrders && !replay.legend.hidden) replay.off();
       if (!anyGroundLayer(on)) { renderer.setViewLayer(null); redraw(); return []; }
       const W = (terrain.width - 1) * 4, H = (terrain.height - 1) * 4;
       // Heights are quick; the pathing of a big map and the files take a while, and are added when they arrive.
-      // Bottom to top: regions, ground pathing, heights, naval pathing.
-      const parts: (Uint8Array | null)[] = [null, null, on.heights ? heightColors(terrain).rgba : null, null];
+      // Bottom to top: regions, ground pathing, heights (or the replay's orders: one scale layer at a time), naval pathing.
+      const parts: (Uint8Array | null)[] = [null, null, on.heights ? heightColors(terrain).rgba : on.replayOrders ? replay.picture(terrain.offsetX, terrain.offsetY, W, H) : null, null];
       // The editor blends the layers in linear light in HD and in plain sRGB in SD (viewcmds.ts SD_LAYER_ALPHA). HD:
       // Regions, Pathing - Ground and the naval view over the picture, water too, the naval view over the regions
       // (we-drive 2026-11-19, branch we-compare-18, ws-L.w3x: its brown over the border's water and over a yellow
       // region there, water on and off; viewcmds.test.ts). SD: Pathing - Ground and the naval view under the water
       // (the pathing's part over the border over it), the regions over everything. With the heights on, the SD
       // order (not measured together).
-      const linear = renderer.tone === 2 && !on.heights && !analysisKind;
+      const linear = renderer.tone === 2 && !on.heights && !analysisKind && !on.replayOrders;
       const show = () => {
         if (!latest()) return;
         const edge = { tiles: renderer.edgeTiles(), tilesX: terrain.width - 1 };
@@ -520,10 +524,21 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       void w3.settings.set("terrain.sky", options[(Math.max(0, options.indexOf(skySelect.value)) + 1) % options.length]);
       return null;
     },
+    openReplay: (data, from) => {
+      if (sess.disposed) return "The terrain editor was closed.";
+      const no = refusedInGameView();
+      if (no) return no;
+      replay.load(data, from);
+      viewState.replayOrders = true;
+      Object.assign(viewState, scaleSwitch("replayOrders"));
+      applyView();
+      return null;
+    },
+    setReplay: (opts) => replay.set(opts),
     cycleTerrain: () => refusedInGameView() ?? (setTerrain(nextTerrainLook(viewState.terrain)), viewState.terrain),
     toggleGrid: (size) => refusedInGameView() ?? (setGrid(toggleGrid(viewState.grid, size)), viewState.grid),
     cycleGrid: () => refusedInGameView() ?? (setGrid(nextGrid(viewState.grid)), viewState.grid),
-    state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, analysis: analysis.state(), camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: d.minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14], variant: b.gpu.variant ?? 0, phase: i.phase ?? 0 }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
+    state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, analysis: analysis.state(), replay: replay.state(), camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: d.minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14], variant: b.gpu.variant ?? 0, phase: i.phase ?? 0 }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
       foliageDrawn: foliageState(), popcornDrawn: { ...renderer.popcornDrawn }, weatherDrawn: { ...renderer.weatherDrawn }, groundLights: { ...renderer.groundLights } }),
   };
   const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
@@ -550,9 +565,11 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     subterrainLabels: () => [...subterrainLabels, ...analysisLabels],
     /** The Analysis legend, for the view's stage. */
     analysisLegend: analysis.legend,
+    /** The Replay layer's legend (its scrubber and heat map box), for the view's stage. */
+    replayLegend: replay.legend,
     /** What is drawn now (the choice, or game view's). */
     shownNow: () => shown,
     /** The editor closed: a layer picture still due, or being made, isn't drawn any more. */
-    disposeLayers: () => { clearTimeout(layerTimer); clearInterval(lightsPulseTimer); layerSeq++; },
+    disposeLayers: () => { clearTimeout(layerTimer); clearInterval(lightsPulseTimer); layerSeq++; replay.dispose(); },
   };
 }

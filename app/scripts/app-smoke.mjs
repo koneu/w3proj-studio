@@ -89,7 +89,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
 import { analysisLayers, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
-  terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
+  replayLayer, terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTemplates, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
@@ -1100,6 +1100,7 @@ async function run() {
         rebuildCli,
         releaseCommand,
         replaceUndoLife,
+        replayLayer,
         resizeDooV13,
         resizeLimits,
         resizeRefusedShadows,
@@ -1404,6 +1405,7 @@ const CHECKS = [
   [minimapPanelToggles, "minimap panel toggles"],
   [leakLint, "leak lint"],
   [analysisLayers, "analysis layers"],
+  [replayLayer, "replay layer"],
   [triggerTemplates, "trigger templates"],
   [triggerCodeWarning, "trigger code warning"],
   [triggerValueLimits, "trigger value limits"],

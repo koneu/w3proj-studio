@@ -30,6 +30,7 @@ use commands::git::*;
 use commands::launch::*;
 use commands::objects::*;
 use commands::project::*;
+use commands::replay::*;
 use commands::terrain::*;
 use commands::triggers::*;
 
@@ -157,6 +158,7 @@ pub fn run() {
             scoped::drop_copy,
             scoped::fs_list_tree,
             scoped::fs_read_bytes,
+            scoped::replay_read,
             commands::fs::fs_exists,
             scoped::project_strays,
             scoped::project_fix_stray,

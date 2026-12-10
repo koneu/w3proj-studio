@@ -1059,7 +1059,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     greyTip, FORCED_NOTE, showLightRanges, showDropRings, showAcquireRings, setCameraCorners, drawTabShapes,
     viewSelection, selectInPalette, keyTitle, gameViewBox, toggleGroup, terrainSelect, layerToggle, toggle,
     switchBox, gridSelect, layerBusy, viewEntireMap, withKey, applyView, groundUnder, maxDistance, zoomView,
-    settleLayers, regionsNow, viewCommands, stopCampSetting, shownNow, subterrainLabels, disposeLayers, analysisLegend,
+    settleLayers, regionsNow, viewCommands, stopCampSetting, shownNow, subterrainLabels, disposeLayers, analysisLegend, replayLegend,
   } = createViewControl(session, {
     lightOn, gameViewOn,
     markerBoxes, isFreeView, viewClipping, clipChanged, selectedEntries, fileOf,
@@ -1121,7 +1121,8 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
         toggleGroup("Analysis", "Coloured layers over the map, one at a time, each with a legend: where doodads stand, where nothing walks, how far a start location is",
           layerToggle("Doodad density", "Doodads and destructables per 128 x 128 units, on a colour scale", "analysisDensity", "w3.terrain.toggleDoodadDensity"),
           layerToggle("Blocked pathing", "The share of cells nothing walks on, per 128 x 128 units, on a colour scale", "analysisBlocked", "w3.terrain.toggleBlockedPathing"),
-          layerToggle("Start distance", "Walking distance from the nearest start location, with each gold mine's gold and each creep camp's total level marked", "analysisDistance", "w3.terrain.toggleStartDistance")),
+          layerToggle("Start distance", "Walking distance from the nearest start location, with each gold mine's gold and each creep camp's total level marked", "analysisDistance", "w3.terrain.toggleStartDistance"),
+          layerToggle("Replay orders", "The orders of the replay opened with Replay: Open…, per player in their colour, with a time scrubber and a heat map: orders given, not where units were", "replayOrders", "w3.terrain.toggleReplayOrders")),
         ...(editable ? [toggleGroup("Behaviour", "How edits behave",
           switchBox("Water limits", "Enforce Water Height Limits: an edit that would push water past the game's lowest or highest water height is refused, not cut off", "terrain.enforceWaterLimits", SWITCH_DEFAULTS["terrain.enforceWaterLimits"]),
           switchBox("Keep pasted height", "Preserve Copied Object Height: pasted doodads with a fixed height keep their height over the ground; with it off they all sit on the ground", "terrain.preserveCopiedHeight", SWITCH_DEFAULTS["terrain.preserveCopiedHeight"]),
@@ -1133,7 +1134,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
         // One line, cut off where the room ends; the whole text is its tooltip.
         h("span.muted.terrain-view-hint", { onmouseenter: (e: Event) => { const el = e.currentTarget as HTMLElement; el.title = el.textContent ?? ""; } }, dragHint, cameraHint)),
       ...(editable ? [tabsEl, groupBar] : lockedText ? [h("div.terrain-locked", { role: "status" }, lockedText)] : []),
-      h("div.model-stage", {}, canvas, labelLayer, analysisLegend, gameBadge, fpsBadge, partialBadge, minimapPanel.el, glLoss.element)),
+      h("div.model-stage", {}, canvas, labelLayer, analysisLegend, replayLegend, gameBadge, fpsBadge, partialBadge, minimapPanel.el, glLoss.element)),
     side));
   // Keys bound under terrainFocus are the map's while it has the keyboard (Ctrl+R: Regions, not Reload Window): the
   // workbench leaves them to the keydown handler below.

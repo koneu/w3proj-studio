@@ -109,11 +109,13 @@ test("paintGrid paints blocks on the ramp and leaves skipped and unreachable cel
 });
 
 test("an Analysis layer or the height map turned on switches the other scales off, and game view shows none", () => {
-  assert.deepEqual(scaleSwitch("analysisDensity"), { heights: false, analysisBlocked: false, analysisDistance: false });
-  assert.deepEqual(scaleSwitch("heights"), { analysisDensity: false, analysisBlocked: false, analysisDistance: false });
+  assert.deepEqual(scaleSwitch("analysisDensity"), { heights: false, analysisBlocked: false, analysisDistance: false, replayOrders: false });
+  assert.deepEqual(scaleSwitch("heights"), { analysisDensity: false, analysisBlocked: false, analysisDistance: false, replayOrders: false });
+  // The Replay layer colours the ground too (its dots, its heat map): one of the scales.
+  assert.deepEqual(scaleSwitch("replayOrders"), { heights: false, analysisDensity: false, analysisBlocked: false, analysisDistance: false });
   assert.deepEqual(scaleSwitch("pathing"), {});
-  const on = { ...initialViewState("large"), analysisDensity: true, analysisBlocked: true, analysisDistance: true, lighting: true, fog: false, weather: false };
+  const on = { ...initialViewState("large"), analysisDensity: true, analysisBlocked: true, analysisDistance: true, replayOrders: true, lighting: true, fog: false, weather: false };
   const game = shownView(on, true);
-  assert.deepEqual([game.analysisDensity, game.analysisBlocked, game.analysisDistance], [false, false, false]);
+  assert.deepEqual([game.analysisDensity, game.analysisBlocked, game.analysisDistance, game.replayOrders], [false, false, false, false]);
   assert.equal(shownView(on, false).analysisBlocked, true);
 });
