@@ -65,6 +65,6 @@
       { "key": "ctrl+v", "command": "w3.triggers.pasteItem", "when": "triggerEditor && !inputFocus" },
       { "key": "f2", "command": "w3.triggers.rename", "when": "triggerEditor && !inputFocus" }
     ],
-    "services": [{ "id": "w3.triggers", "description": "Trigger kinds (GUI, custom script, …) shown in the trigger editor: registerKind; the open editor's triggers (unsaved changes included): liveTriggers, onDidEdit; objects renamed elsewhere in its GUI parameters at once, undone with the rename: followRenames." }]
+    "services": [{ "id": "w3.triggers", "description": "Trigger kinds (GUI, custom script, …) shown in the trigger editor: registerKind; the open editor's triggers (unsaved changes included): liveTriggers, onDidEdit; objects renamed elsewhere in its GUI parameters at once, undone with the rename: followRenames; trigger templates for Triggers: Insert Template…: registerTemplate, templates, templateForms, insertTemplate." }]
   }
 }

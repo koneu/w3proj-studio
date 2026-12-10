@@ -91,7 +91,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
 import { analysisLayers, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
-  leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
+  leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTemplates, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
 import { configSafety, earlyPageErrors, editorExtras, editorTabRaces, editorUndoStacks, explorerDrag, explorerNativeDrag,
   explorerRealFiles, extensionsLive, fileScope, flatProjectOpens, hotExit, keybindings, keyChords,
@@ -1155,6 +1155,7 @@ async function run() {
         triggerMultiSelect,
         triggerParamColorTools,
         triggersAndAi,
+        triggerTemplates,
         triggerTree,
         triggerValueLimits,
         triggerViewsFreed,
@@ -1403,6 +1404,7 @@ const CHECKS = [
   [minimapPanelToggles, "minimap panel toggles"],
   [leakLint, "leak lint"],
   [analysisLayers, "analysis layers"],
+  [triggerTemplates, "trigger templates"],
   [triggerCodeWarning, "trigger code warning"],
   [triggerValueLimits, "trigger value limits"],
   [triggerViewsFreed, "trigger views freed"],

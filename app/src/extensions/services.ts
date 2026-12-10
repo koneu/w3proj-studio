@@ -2,6 +2,7 @@
 // types live here: users depend on the contract, not on the provider's code.
 
 import type { HostElement, HostKeyboardEvent, HostMouseEvent } from "./domtypes";
+import type { TriggerTemplate } from "../lib/triggers/templates";
 
 /** "w3.mcpEdits", provided by the MCP Server: how AI tools change a project. An edit can be undone,
  *  is refused while anything is unsaved, and only reaches files under map/. */
@@ -569,7 +570,25 @@ export interface TriggersService {
    *  and redo go with the other editor's: they take the steps back or do them again, as new steps when the Trigger
    *  Editor was edited since. null when no changeable Trigger Editor is open or nothing in it names the old names. */
   followRenames(kind: string, pairs: [string, string][], label: string): FollowedRenames | null;
+  /** Adds a trigger template (ready-made triggers, GUI and/or script) to the list "Triggers: Insert Template…" offers.
+   *  The ids are unique: registering one that is taken throws. The built-in templates come in through this call too
+   *  (extension Trigger Templates). */
+  registerTemplate(template: TriggerTemplate): { dispose(): void };
+  /** The registered templates, in registration order. */
+  templates(): TriggerTemplate[];
+  /** The forms `template` can be inserted in, in the open Trigger Editor's map (by its script language); none when no
+   *  editor is open. */
+  templateForms(template: TriggerTemplate): import("../lib/triggers/templates").TemplateForm[];
+  /** Inserts a template into the open Trigger Editor as one undo step (the new triggers go into the selected category,
+   *  or after the selected trigger), creating the variables it needs. Resolves with the names of the new triggers.
+   *  Throws, changing nothing, when no changeable editor is open, the form doesn't exist for the map's script language,
+   *  or the map has a variable of the template's name with another type. */
+  insertTemplate(id: string, form: import("../lib/triggers/templates").TemplateForm): Promise<string[]>;
 }
+
+export type {
+  TemplateForm, TemplateGui, TemplateGuiTrigger, TemplateScript, TemplateText, TemplateVariable, TriggerTemplate,
+} from "../lib/triggers/templates";
 
 /** See TriggersService.followRenames. Does nothing once that Trigger Editor has closed. */
 export interface FollowedRenames {

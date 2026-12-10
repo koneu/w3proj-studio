@@ -6,7 +6,7 @@
 // custom script, …). The files round-trip byte-exactly through lib/triggers.
 
 import type { ExtensionContext, MenuItem, W3Api } from "../../extensions/api";
-import { CODE_EDITOR_SERVICE, JASS_ENV_SERVICE, type JassEnvService, OBJECTS_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type FollowedRenames, type ObjectsService, type TriggerEditorHandle, type TriggerKind, type TriggerLocation, type TriggersService } from "../../extensions/services";
+import { CODE_EDITOR_SERVICE, JASS_ENV_SERVICE, type JassEnvService, OBJECTS_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type FollowedRenames, type ObjectsService, type TriggerEditorHandle, type TriggerKind, type TriggerLocation, type TriggerTemplate, type TriggersService } from "../../extensions/services";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
 import { checkStringIds, compactStringIds, readWts, renumberStringRefs, StringTable } from "../../lib/formats/wts";
 import { adjustStringTables, isLocaleWts, localeOnlyNumbers } from "../../lib/formats/localewts";
@@ -38,6 +38,7 @@ import { mapJassOf } from "../../lib/jass/env";
 import { applyExpanded, childrenOf, clickPick, collapsedOf, dropModeAll, moveItem, moveItems, onlyFoldsUnsaved, pasteBlock, pickedRoots, rowSignature, subtree, treeRows, treeStructure, type DropMode } from "./tree";
 import { placeRows, RowCache } from "../../lib/rowcache";
 import { clashingVariables, variablesOf } from "../../lib/triggers/pastevars";
+import { insertPlan, planTemplate, TemplateRegistry, templateForms, type TemplateForm } from "../../lib/triggers/templates";
 import { deleteVariable, nameField, nameFields, newVariable, renameVariable, variableParams, variablesTable, type NameField, type VariableHost } from "./variables";
 import { errorText } from "../../lib/oserror";
 import { applyRenames, countInText, countRenames, globalRenames, renameInText, type RenameCount } from "../../lib/triggers/rename";
@@ -114,6 +115,17 @@ class KindRegistry implements TriggersService {
       })();
     }
     return { undo: () => go(false), redo: () => go(true) };
+  }
+  private readonly templateRegistry = new TemplateRegistry();
+  registerTemplate(template: TriggerTemplate) { return this.templateRegistry.register(template); }
+  templates() { return this.templateRegistry.all(); }
+  templateForms(template: TriggerTemplate): TemplateForm[] { return openView ? templateForms(template, openView.language) : []; }
+  async insertTemplate(id: string, form: TemplateForm): Promise<string[]> {
+    const template = this.templateRegistry.get(id);
+    if (!template) throw new Error(`There's no trigger template ${id}.`);
+    const view = openView;
+    if (!view || !view.editable) throw new Error("Open the Trigger Editor on a map whose triggers can be changed first.");
+    return view.insertTemplate(template, form);
   }
   /** Asks whether script text changes too (set by activate). */
   askScripts?: (renames: ReadonlyMap<string, string>, uses: number) => Promise<boolean>;
@@ -1119,6 +1131,7 @@ class TriggerView {
     return this.history.sinceSaved()?.every((s) => this.follows.has(s.id)) ?? false;
   }
   get editable() { return this.handle.editable; }
+  get language() { return this.handle.language; }
   /** Whether the only unsaved change is an opened or closed category (see onlyFoldsUnsaved). */
   get onlyFoldsDirty(): boolean {
     this.flush();
@@ -1430,6 +1443,19 @@ class TriggerView {
       if (kind) { this.texts.set(t, null); kind.init?.(t, this.handle); }
       this.selected = { kind: "item", type, id: t.id };
     });
+  }
+  /** Inserts a template (lib/triggers/templates.ts): its variables and triggers, as one edit. What is wrong with it
+   *  (another type of a variable the map has, a name that isn't one, data the game lacks) throws before anything changes. */
+  insertTemplate(template: TriggerTemplate, form: TemplateForm): string[] {
+    if (!this.handle.editable) throw new Error("This trigger file can't be changed here.");
+    const plan = planTemplate(this.file, template, form, { language: this.handle.language, data: this.handle.data });
+    let made: TriggerItem[] = [];
+    this.edit(`Insert template ${template.title}`, () => {
+      made = insertPlan(this.file, this.texts, plan, () => this.insertionPoint(false));
+      this.collapsed.delete(made[0].parent);
+      this.selected = { kind: "item", type: made[0].type, id: made[0].id };
+    });
+    return made.map((t) => t.name);
   }
   /** Where a new variable goes: the selected category (or the selected item's), else the first one. */
   private variableCategory(): { parent: number; index: number } {
