@@ -696,8 +696,9 @@ async function luaGuiTriggers(page, found) {
     if (!built?.lines || built.lines < 100) fail(`build_script saw ${built?.lines} lines`);
     if (built?.errors) fail(`the Lua check of war3map.lua finds ${built.errors} errors: ${lit(JSON.stringify(built.problems).slice(0, 400))}`);
     const run = await page.evaluate(`(async () => (await w3.services.get("w3.problems")).runChecked())()`);
-    const reports = (run?.problems ?? []).map((p) => `${p.severity} ${p.location ?? ""}: ${p.message}`);
-    // The tree is made to be clean: Problems has nothing to say about it (a report here is a wrong check or a wrong map).
+    // The leak check's hints are left out: the tree uses "Center Of Region" inline, as GUI triggers commonly do, and those hints are right.
+    const reports = (run?.problems ?? []).filter((p) => !(p.severity === "info" && /nothing removes it/.test(p.message))).map((p) => `${p.severity} ${p.location ?? ""}: ${p.message}`);
+    // The tree is made to be clean: Problems has nothing else to say about it (a report here is a wrong check or a wrong map).
     if (reports.length) fail(`Problems reports ${reports.length}: ${lit(reports.slice(0, 8))}`);
     if (await page.evaluate(`w3.editors.isDirty("map/triggers")`)) fail("the map is left unsaved");
     if (await page.evaluate(`!!document.querySelector(".modal, .dialog-backdrop, .confirm")`)) fail("a question is left on the screen");
