@@ -167,3 +167,23 @@ test("what can be played of a map", () => {
   assert.deepEqual(playableOf(96, 96), [84, 84]);
   assert.deepEqual(playableOf(32, 64), [20, 52]);
 });
+
+test("centred margins put the playable area's middle on the map's middle; the default's lies 256 south", () => {
+  const info = (centred: boolean) => {
+    const o = mapChoices({ name: "m", centred }, data, folder);
+    return mapInfo(o, newTerrain(o)) as { cameraComplements: number[]; playableWidth: number; playableHeight: number; players: { start: number[] }[]; cameraBounds: number[] };
+  };
+  const plain = info(false), even = info(true);
+  assert.deepEqual(plain.cameraComplements, [6, 6, 4, 8]);
+  assert.deepEqual(plain.players[0].start, [0, -256], "the default: not the map's middle, which the mirror tools turn around");
+  assert.deepEqual(even.cameraComplements, [6, 6, 6, 6]);
+  assert.deepEqual(even.players[0].start, [0, 0]);
+  assert.equal(even.playableWidth, plain.playableWidth);
+  assert.equal(even.playableHeight, plain.playableHeight, "as much to play on as before");
+  assert.equal(mapChoices({ name: "m" }, data, folder).centred, undefined, "the default is unchanged");
+  assert.throws(() => mapChoices({ name: "m", centred: "yes" }, data, folder), /centred must be true or false/);
+  // The control: the camera bounds follow the margins, 4 and 2 tiles inside them.
+  assert.deepEqual(even.cameraBounds.slice(0, 2), [-48 * 128 + 10 * 128, -48 * 128 + 8 * 128]);
+  assert.deepEqual(even.cameraBounds.slice(2, 4), [48 * 128 - 10 * 128, 48 * 128 - 8 * 128]);
+  assert.deepEqual(plain.cameraBounds.slice(2, 4), [48 * 128 - 10 * 128, 48 * 128 - 10 * 128]);
+});

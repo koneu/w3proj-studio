@@ -20,7 +20,7 @@
           "category": { "type": "string", "description": "scope game: only this category, as the entries show it (not case sensitive)." },
           "trees": { "type": "boolean", "description": "scope game, destructables: only real trees, as the game targets them." },
           "creeps": { "type": "boolean", "description": "scope game, units: only creeps (neutral hostile units, no buildings), weakest first, each with its creepLevel. With tileset \"map\" those of the map's tileset: what to build camps from, by level." },
-          "compact": { "type": "boolean", "description": "One short text per object, \"id name blocks\" (blocks / open: whether it takes up ground; left out when unknown), instead of the full entries." },
+          "compact": { "type": "boolean", "description": "One short text per object, \"id name blocks\" (blocks / open: whether it takes up ground; left out when unknown), and \"L3\" at the end for a creep of level 3 (what a camp's total level adds up from; check_melee and map_layout give a placed camp's), instead of the full entries." },
           "limit": { "type": "integer", "description": "At most this many (default 200)." }
         } }
       },

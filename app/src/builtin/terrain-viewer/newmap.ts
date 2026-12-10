@@ -51,6 +51,9 @@ export interface NewMapOptions {
   /** The World Editor's "Random height field": uneven ground, about ±50. */
   noise: boolean;
   lua: boolean;
+  /** Equal camera margins all round (6 tiles, the sum of the default's left and right), so the playable area is centred
+   *  on the map's middle, the point the mirror tools turn around. The default margins (6, 6, 4, 8) shift it 256 south. */
+  centred?: boolean;
 }
 
 /** How far the water surface of a new map stands above its ground. World Editor 7003's new maps (we-drive saves,
@@ -59,7 +62,10 @@ export interface NewMapOptions {
 export const WATER_DEPTH = { shallow: 38.4, deep: 166.4 } as const;
 
 /** Camera margins (tiles): left, right, bottom, top, as the World Editor sets them. */
-const MARGINS = [6, 6, 4, 8] as const;
+const MARGINS: readonly [number, number, number, number] = [6, 6, 4, 8];
+/** The margins with `centred`: the same left and right, the bottom and top averaged (6 and 6), so the playable part is as big as the default's. */
+const CENTRED_MARGINS: readonly [number, number, number, number] = [6, 6, 6, 6];
+export const marginsOf = (o: Pick<NewMapOptions, "centred">) => (o.centred ? CENTRED_MARGINS : MARGINS);
 /** Map flags of a fresh melee map (World Editor 3.0.1): melee, masked areas partially
  *  visible, 0x400, water waves on cliff and rolling shores, item classification. */
 const FLAGS = 0x9c14;
@@ -141,6 +147,7 @@ export function mapChoices(a: Record<string, unknown>, data: Pick<TileData, "set
   if (!Number.isInteger(layer) || (layer as number) < 0 || (layer as number) > 14) throw new Error("cliffLevel must be a whole number from 0 to 14.");
   const water = a.water === undefined ? "none" : a.water;
   if (water !== "none" && water !== "shallow" && water !== "deep") throw new Error("water must be none, shallow or deep.");
+  if (a.centred !== undefined && typeof a.centred !== "boolean") throw new Error("centred must be true or false.");
   const script = a.script === undefined ? "jass" : a.script;
   if (script !== "jass" && script !== "lua") throw new Error("script must be jass or lua.");
   const text = (v: unknown, fallback: string) => (typeof v === "string" ? v.trim() : fallback);
@@ -149,11 +156,12 @@ export function mapChoices(a: Record<string, unknown>, data: Pick<TileData, "set
     author: text(a.author, MAP_DEFAULTS.author), description: text(a.description, MAP_DEFAULTS.description),
     width, height, tileset: set.id, groundTiles: tiles, cliffTiles: data.cliffsOn(tiles), customTiles: false, baseTile,
     layer: layer as number, water, noise: a.hills === true, lua: script === "lua",
+    ...(a.centred !== undefined ? { centred: a.centred === true } : {}),
   };
 }
 
 /** What can be played of a map of that size, past the camera margins. */
-export const playableOf = (width: number, height: number) => [width - MARGINS[0] - MARGINS[1], height - MARGINS[2] - MARGINS[3]] as const;
+export const playableOf = (width: number, height: number, margins: readonly number[] = MARGINS) => [width - margins[0] - margins[1], height - margins[2] - margins[3]] as const;
 
 /** The New Map dialog; resolves with the choices, or null when cancelled. */
 /** Preset for the dialog (e.g. a campaign's chapter map): parent folder, a suffix for the folder
@@ -318,39 +326,39 @@ export function newTerrain(o: NewMapOptions, random: () => number = Math.random)
     groundTiles: o.groundTiles, cliffTiles: o.cliffTiles,
     width, height, offsetX: -o.width * 64, offsetY: -o.height * 64, corners, trailer: new Uint8Array(0),
   };
-  markMapEdge(t, MARGINS);
+  markMapEdge(t, [...marginsOf(o)]);
   return t;
 }
 
 /** Camera bounds as the World Editor sets them: 4 tiles inside the left
  *  margin, 2 inside the bottom one, 2 inside the right and top ones. */
-function cameraBounds(t: Terrain): { left: number; bottom: number; right: number; top: number } {
-  const [l, , b] = MARGINS;
+function cameraBounds(t: Terrain, margins: readonly number[]): { left: number; bottom: number; right: number; top: number } {
+  const [l, r, b, top] = margins;
   return {
     left: t.offsetX + (l + 4) * 128, bottom: t.offsetY + (b + 2) * 128,
-    right: t.offsetX + (t.width - 1 - 10) * 128, top: t.offsetY + (t.height - 1 - 10) * 128,
+    right: t.offsetX + (t.width - 1 - (r + 4)) * 128, top: t.offsetY + (t.height - 1 - (top + 2)) * 128,
   };
 }
 
 /** Centre of the playable area. */
-function playableCentre(t: Terrain): [number, number] {
-  const [l, r, b, top] = MARGINS;
+function playableCentre(t: Terrain, margins: readonly number[]): [number, number] {
+  const [l, r, b, top] = margins;
   return [t.offsetX + (l + (t.width - 1 - l - r) / 2) * 128, t.offsetY + (b + (t.height - 1 - b - top) / 2) * 128];
 }
 
 /** The minimap icon of a start location (war3map.mmp), player 1's colour. */
-export function startIcon(t: Terrain, x: number, y: number) {
-  return minimapIcons({ width: t.width, height: t.height, offsetX: t.offsetX, offsetY: t.offsetY, margins: MARGINS }, [{ id: "sloc", player: 0, position: [x, y] }], () => null)[0];
+export function startIcon(t: Terrain, x: number, y: number, margins: readonly number[] = MARGINS) {
+  return minimapIcons({ width: t.width, height: t.height, offsetX: t.offsetX, offsetY: t.offsetY, margins: [...margins] }, [{ id: "sloc", player: 0, position: [x, y] }], () => null)[0];
 }
 
 export function mapInfo(o: NewMapOptions, t: Terrain): unknown {
-  const c = cameraBounds(t), [sx, sy] = playableCentre(t);
+  const margins = marginsOf(o), c = cameraBounds(t, margins), [sx, sy] = playableCentre(t, margins);
   return {
     format: "w3proj.mapinfo/1", version: 39, saves: 1, editorVersion: 7003, gameVersion: [3, 0, 1, 24371],
     name: o.name, author: o.author, description: o.description, suggestedPlayers: "Any",
     cameraBounds: [c.left, c.bottom, c.right, c.top, c.left, c.top, c.right, c.bottom],
-    cameraComplements: [...MARGINS],
-    playableWidth: t.width - 1 - MARGINS[0] - MARGINS[1], playableHeight: t.height - 1 - MARGINS[2] - MARGINS[3],
+    cameraComplements: [...margins],
+    playableWidth: t.width - 1 - margins[0] - margins[1], playableHeight: t.height - 1 - margins[2] - margins[3],
     // A start under water is "in an invalid position": World Editor 7003's new maps on water aren't melee maps.
     // Custom tilesets add flag 0x0008, as the World Editor's save does (tilesetflag.ts).
     flags: tilesetFlagAfter(meleeFlagsAfter({ flags: FLAGS }, [], waterSurfaceAt(t, sx, sy) !== null), t), tileset: o.tileset,
@@ -374,8 +382,8 @@ export function mapInfo(o: NewMapOptions, t: Terrain): unknown {
   };
 }
 
-export function placements(t: Terrain): { doodads: unknown; units: unknown } {
-  const [sx, sy] = playableCentre(t);
+export function placements(t: Terrain, margins: readonly number[] = MARGINS): { doodads: unknown; units: unknown } {
+  const [sx, sy] = playableCentre(t, margins);
   return {
     doodads: { format: "w3proj.doodads/1", magic: "W3do", version: 13, subversion: 11, doodads: [], specialVersion: 0, specials: [] },
     units: {
@@ -392,7 +400,7 @@ export function placements(t: Terrain): { doodads: unknown; units: unknown } {
 /** The map script: camera bounds, day/night models, ambience, one player
  *  slot and the melee initialization trigger, in JASS or Lua. */
 export function mapScript(o: NewMapOptions, t: Terrain, lights: { terrain: string; unit: string }): string {
-  const c = cameraBounds(t), [sx, sy] = playableCentre(t);
+  const margins = marginsOf(o), c = cameraBounds(t, margins), [sx, sy] = playableCentre(t, margins);
   const num = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : String(v));
   const str = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\n")}"`;
   const m = (side: string) => `GetCameraMargin(CAMERA_MARGIN_${side})`;
@@ -473,8 +481,9 @@ export async function createMap(w3: W3Api, o: NewMapOptions, before?: { create()
   const root = requireProject(w3).root;
   const canonical = async (path: string, value: unknown) => w3.backend.invoke<string>("codec_canonicalize", { root, path, text: JSON.stringify(value) });
   const json = async (path: string, value: unknown) => w3.workspace.writeText(path, await canonical(path, value));
-  const { doodads, units } = placements(t);
-  const [sx, sy] = playableCentre(t);
+  const margins = marginsOf(o);
+  const { doodads, units } = placements(t, margins);
+  const [sx, sy] = playableCentre(t, margins);
   // The terrain, placed objects and (empty) regions go straight into map/terrain/, one subterrain main over the map: the
   // only layout (docs/terrain-subterrains-spec.md). From here on the editors read and write them by their flat names
   // (crates/backend flatview.rs), and the derived files written below land in build/derived/.
@@ -500,7 +509,7 @@ export async function createMap(w3: W3Api, o: NewMapOptions, before?: { create()
   // leaves it a tracked file, as before.
   await w3.backend.invoke("script_set_mode", { root, mode: "generated" }).catch(() => {});
   await w3.workspace.writeText("map/war3map.wts", "\uFEFFSTRING 1\r\n{\r\nPlayer 1\r\n}\r\n\r\nSTRING 2\r\n{\r\nForce 1\r\n}\r\n\r\n");
-  await json("map/war3map.mmp.json", { format: "w3proj.minimap/1", version: 0, icons: [startIcon(t, sx, sy)] });
+  await json("map/war3map.mmp.json", { format: "w3proj.minimap/1", version: 0, icons: [startIcon(t, sx, sy, margins)] });
   await json("map/war3map.w3l.json", { format: "w3proj.lights/1", magic: "W3L!", version: 3, terrainModel: "", unitModel: "", terrainEnabled: 0, unitEnabled: 0, unknown: 0 });
   await w3.workspace.writeBytes("map/war3map.w3grp", new Uint8Array(12));
   await w3.workspace.writeText("map/conversation.json", '{\n    "stringTablePath": "war3map.wts",\n    "conversation": {}\n}');
