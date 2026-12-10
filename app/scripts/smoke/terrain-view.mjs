@@ -2844,5 +2844,111 @@ async function analysisLayers(page, found) {
   }
 }
 
-export { analysisLayers, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
+/** The height grid of a map's text (war3map.w3e.txt), one number per corner, row 0 the south. The check's own reading of
+ *  the file, apart from the app's codec. */
+function heightGrid(text) {
+  const lines = text.split("\n"), w = Number(lines.find((l) => l.startsWith("corners "))?.split(" ")[1]), h = Number(lines.find((l) => l.startsWith("corners "))?.split(" ")[2]);
+  const at = lines.findIndex((l) => l.startsWith("[height]"));
+  if (lines[at].includes(" all ")) return { w, h, v: new Array(w * h).fill(Number(lines[at].split(" all ")[1])) };
+  const v = new Array(w * h);
+  for (let row = 0; row < h; row++) {
+    const cells = lines[at + 1 + row].trim().split(/\s+/).flatMap((t) => (t.includes("*") ? Array(Number(t.split("*")[1])).fill(Number(t.split("*")[0])) : [Number(t)]));
+    for (let x = 0; x < w; x++) v[(h - 1 - row) * w + x] = cells[x];
+  }
+  return { w, h, v };
+}
+
+/** The tiles with a corner that differs between two height grids. */
+function changedTiles(a, b) {
+  let n = 0;
+  for (let y = 0; y < a.h - 1; y++) {
+    for (let x = 0; x < a.w - 1; x++) {
+      const i = y * a.w + x;
+      if ([i, i + 1, i + a.w, i + a.w + 1].some((c) => a.v[c] !== b.v[c])) n++;
+    }
+  }
+  return n;
+}
+
+/** Terrain: Compare with Commit (mapdiff.ts): a project with a git history, a hill raised and a unit moved through the
+ *  tools afterwards; the view tints exactly the tiles whose corners the hill changed and marks that one unit, then
+ *  follows a unit added and one removed; Stop Comparing takes it all away; a commit without the map is refused with a
+ *  message. View state only: the project has no file of the comparison. */
+async function mapDiff(page, found) {
+  const fail = (what) => found.push(`map diff: ${what}`);
+  const k = await heightKit(page, "MapDiff");
+  try {
+    const state = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`));
+    const diff = async () => (await state())?.mapDiff;
+    const legend = () => page.evaluate(`(() => { const l = document.querySelector(".diff-legend"); return l && !l.hidden ? l.textContent : null; })()`);
+    const marks = () => page.evaluate(`[...document.querySelectorAll(".terrain-label.diff-mark")].map((e) => e.className.split(" ").find((c) => ["added", "removed", "moved"].includes(c)))`);
+    await until("the terrain view's state", async () => (await state()) !== null, 20000);
+    await page.evaluate(`(() => { window.__infos = []; w3.window.showInfo = async (m) => { window.__infos.push(String(m)); }; })()`);
+    const infos = () => page.evaluate(`window.__infos`);
+    const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: k.root, encoding: "utf8" });
+    // Units to start from: three footmen, far from where the hill goes.
+    await k.tool("place_objects", { objects: [{ id: "hfoo", x: -1000, y: -1000, player: 1 }, { id: "hfoo", x: -1000, y: 1000, player: 1 }, { id: "hfoo", x: 400, y: -1000, player: 1 }], ignoreRoom: true });
+    await k.save();
+    writeFileSync(join(k.root, "notes.txt"), "before the map\n");
+    if (git("init", "-q", "-b", "main").status !== 0) return fail("git init failed");
+    git("add", "notes.txt");
+    if (git("commit", "-q", "-m", "notes only").status !== 0) return fail("the first commit failed");
+    const first = git("rev-parse", "HEAD").stdout.trim();
+    git("add", "-A");
+    if (git("commit", "-q", "-m", "the map as first saved").status !== 0) return fail("the second commit failed");
+    const read = () => spawnSync(cli, ["cat", k.root, "war3map.w3e.txt"], { encoding: "utf8", maxBuffer: 1 << 28 }).stdout;
+    const before = heightGrid(read());
+    const unitsBefore = k.units();
+    // The commit is picked from the list: its first item is the last commit.
+    await page.evaluate(`(() => { window.__picks = null; w3.window.quickPick = async (items) => { window.__picks = items.map((i) => i.label); return items[0]; }; })()`);
+    const err = await k.run("w3.terrain.compareWithCommit");
+    if (err) return fail(`the command failed: ${err}`);
+    await until("the comparison on", async () => (await diff())?.active === true, 30000).catch(async () => fail(`no comparison after the command: ${JSON.stringify(await diff())}, messages ${JSON.stringify(await infos())}`));
+    const picks = await page.evaluate(`window.__picks`);
+    if (!picks || !/^Last commit/.test(picks[0]) || !picks.some((p) => /the map as first saved/.test(p)) || picks.some((p) => /notes only/.test(p))) fail(`the pick lists ${JSON.stringify(picks)} (the commits that changed the map, the last one first)`);
+    let d = await diff();
+    if (d.short === null || d.subject !== "the map as first saved" || d.cells.total !== 0 || d.objects.added + d.objects.removed + d.objects.moved !== 0 || d.marks.length) fail(`against the last commit nothing differs, and the state says ${JSON.stringify(d)}`);
+    if (!/the map as first saved/.test((await legend()) ?? "")) fail(`the legend: ${JSON.stringify(await legend())}`);
+    if ((await marks()).length) fail("marks with nothing changed");
+    // A commit before the map existed: refused with a message, the comparison stays as it was.
+    await k.run("w3.terrain.compareWithCommit", first);
+    await until("the message for the old commit", async () => (await infos()).some((m) => /didn't exist/.test(m)), 15000).catch(async () => fail(`no message for a commit without the map: ${JSON.stringify(await infos())}`));
+    if ((await diff()).hash !== d.hash) fail("the refused commit replaced the comparison");
+    // The hill and the move, through the tools, with the comparison on.
+    const target = unitsBefore.findIndex((u) => u.id === "hfoo" && Math.abs(u.position[0] + 1000) < 1 && Math.abs(u.position[1] + 1000) < 1);
+    if (target < 0) return fail(`the footman at -1000, -1000 isn't in the units file: ${JSON.stringify(unitsBefore.map((u) => [u.id, u.position]))}`);
+    await k.tool("sculpt_terrain", { mode: "raise", left: 1000, bottom: 1000, right: 1800, top: 1800, shape: "box", amount: 128 });
+    await k.tool("move_object", { kind: "units", index: target, id: "hfoo", x: -600, y: -1000 });
+    await until("the hill and the move found", async () => { const x = await diff(); return x.cells.total > 0 && x.objects.moved === 1; }, 30000).catch(async () => fail(`after a hill and a move the state is ${JSON.stringify(await diff())}`));
+    await k.save();
+    const expected = changedTiles(before, heightGrid(read()));
+    d = await diff();
+    if (!(expected > 0)) return fail("the hill changed no corner in the saved file");
+    if (d.cells.height !== expected || d.cells.total !== expected || d.cells.tile + d.cells.cliff + d.cells.water + d.cells.mixed !== 0) fail(`the file's corners say ${expected} tiles changed by height, the view counts ${JSON.stringify(d.cells)}`);
+    if (d.objects.added !== 0 || d.objects.removed !== 0 || d.objects.moved !== 1 || d.marks.length !== 1 || d.marks[0].kind !== "moved" || d.marks[0].id !== "hfoo") fail(`one unit moved, the view marks ${JSON.stringify(d.objects)} ${JSON.stringify(d.marks)}`);
+    if (JSON.stringify(await marks()) !== JSON.stringify(["moved"])) fail(`the mark elements: ${JSON.stringify(await marks())}`);
+    // A unit added and one removed: the removed one is marked where it stood.
+    const gone = unitsBefore.findIndex((u) => u.id === "hfoo" && Math.abs(u.position[0] - 400) < 1);
+    // Placed first: a number freed by a removal goes to the next object placed, which would then be the same object moved.
+    await k.tool("place_objects", { objects: [{ id: "hfoo", x: 1200, y: -1000, player: 1 }], ignoreRoom: true });
+    await k.tool("remove_objects", { kind: "units", items: [{ index: gone, id: "hfoo" }] });
+    await until("the added and the removed", async () => { const x = await diff(); return x.objects.added === 1 && x.objects.removed === 1; }, 30000).catch(async () => fail(`after one added and one removed: ${JSON.stringify(await diff())}`));
+    d = await diff();
+    const removed = d.marks.find((m) => m.kind === "removed");
+    if (d.objects.moved !== 1 || d.cells.total !== expected || !removed || Math.abs(removed.x - 400) > 1 || Math.abs(removed.y + 1000) > 1) fail(`the removed unit should be marked at 400, -1000: ${JSON.stringify(d)}`);
+    if ((await marks()).sort().join() !== "added,moved,removed") fail(`the mark elements: ${JSON.stringify(await marks())}`);
+    // Stop: everything goes, and the project holds nothing of it.
+    const stopped = await k.run("w3.terrain.stopComparing");
+    if (stopped) fail(`Stop Comparing: ${stopped}`);
+    await until("the comparison off", async () => (await diff()).active === false && (await legend()) === null && (await marks()).length === 0, 15000).catch(async () => fail(`after Stop the state is ${JSON.stringify(await diff())}, legend ${JSON.stringify(await legend())}, marks ${JSON.stringify(await marks())}`));
+    await k.save();
+    const files = await page.evaluate(`w3.workspace.files().map((f) => f.path).filter((p) => /diff|compar/i.test(p))`);
+    if (files.length) fail(`the project holds ${JSON.stringify(files)}`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+export { analysisLayers, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes };
