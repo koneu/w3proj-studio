@@ -881,6 +881,167 @@ async function pasteWaitsForSizes(page, found) {
   }
 }
 
+/** Prefabs by hand: an asymmetric piece (a rock patch on the west, a raised corner in the north-east, a tree and a
+ *  footman off the centre) made with the tools, dragged out as an area in the Select tab, saved by Save Selection as
+ *  Prefab…, then placed by Place Prefab… (picked from its list) twice: once as saved and once after Shift+R (a quarter
+ *  turn counterclockwise), each click one undo step. Judged on the saved map: the corners (level, height, tile) and the
+ *  objects (types, places from the centre, the footman's facing) at both places as at the original, the turned one
+ *  turned; one undo takes the second placement back alone; the map read again by a new editor holds the same, saves
+ *  unchanged, and packs to a map the CLI's verify passes. */
+async function prefabs(page, found) {
+  let k;
+  const fail = (what) => found.push(`prefabs: ${what}`);
+  try {
+  k = await heightKit(page, "Prefabs");
+  const { hands } = k;
+  const NAME = "Smoke Piece";
+  // The editor's handle (a hidden tool group: its create gets every terrain editor that opens), for the terrain and
+  // where a ground point is on the screen.
+  await page.evaluate(`(async () => {
+    const s = await w3.services.get("w3.terrain");
+    window.__prefabGroup?.dispose();
+    window.__prefabGroup = s.registerToolGroup({ id: "smoke-prefabs", title: "smoke-prefabs", hidden: true, create: (ed) => { window.__prefabEd = ed; return { toolbar: document.createElement("div") }; } });
+  })()`);
+  await until("the editor's handle", () => page.evaluate(`!!window.__prefabEd`), 20000);
+  const { offX, offY } = await page.evaluate(`({ offX: window.__prefabEd.terrain.offsetX, offY: window.__prefabEd.terrain.offsetY })`);
+  const wx = (tx) => offX + tx * 128, wy = (ty) => offY + ty * 128;
+  /** Corners of the editor's terrain over a block: level, height and tile name per corner, rows from the south. */
+  const cells = (x0, y0, w, h) => page.evaluate(`(() => {
+    const t = window.__prefabEd.terrain, out = [];
+    for (let y = 0; y < ${h}; y++) for (let x = 0; x < ${w}; x++) {
+      const c = t.corners[(${y0} + y) * t.width + ${x0} + x];
+      out.push([c.layer, c.rawHeight, t.groundTiles[c.texture]]);
+    }
+    return out;
+  })()`);
+  const onScreen = async (x, y) => {
+    const p = await page.evaluate(`(() => {
+      const ed = window.__prefabEd, t = ed.terrain;
+      const fx = (${x} - t.offsetX) / 128, fy = (${y} - t.offsetY) / 128, i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+      const h = (a, b) => t.corners[(j + b) * t.width + i + a].height;
+      return ed.project([${x}, ${y}, (h(0, 0) * (1 - u) + h(1, 0) * u) * (1 - v) + (h(0, 1) * (1 - u) + h(1, 1) * u) * v]);
+    })()`);
+    if (!p) throw new Error(`${x}, ${y} isn't on the screen`);
+    return { x: p[0], y: p[1] };
+  };
+  const clickAt = async (x, y) => {
+    await k.look(x, y);
+    const c = await onScreen(x, y);
+    await hands.mouse("mouseMoved", c.x + 3, c.y + 3);
+    await hands.mouse("mouseMoved", c.x, c.y);
+    await hands.mouse("mousePressed", c.x, c.y, 1);
+    await hands.mouse("mouseReleased", c.x, c.y, 0);
+    await settled(page);
+  };
+
+  // The piece: tiles 16–19 × 16–18 (corners 16–20 × 16–19), its centre at corner (18, 17.5).
+  const W = 5, H = 4, SX = 16, SY = 16;
+  await k.tool("paint_terrain", { tile: "Lrok", shape: "box", left: wx(16), bottom: wy(16), right: wx(17), top: wy(19), edge: 0 });
+  await k.tool("set_cliff_level", { level: 3, shape: "box", left: wx(18), bottom: wy(18), right: wx(19), top: wy(18) + 64 });
+  await k.tool("place_objects", { objects: [{ id: "LTlt", x: wx(17) + 64, y: wy(18) + 64 }, { id: "hfoo", x: wx(19) + 40, y: wy(16) + 72, player: 0, angle: 30 }], ignoreRoom: true });
+  await k.save();
+  const source = await cells(SX, SY, W, H);
+  if (new Set(source.map((c) => c[0])).size < 2 || new Set(source.map((c) => c[2])).size < 2) return fail(`the piece isn't asymmetric enough to judge (control): ${lit(source)}`);
+  const centre = [wx(18), wy(17) + 64];
+  const inBlock = (p, x0, y0, w, h) => p[0] >= wx(x0) && p[0] <= wx(x0 + w - 1) && p[1] >= wy(y0) && p[1] <= wy(y0 + h - 1);
+  const placed = (x0, y0, w, h) => [...k.doodads().map((d) => ({ ...d, list: "doodads" })), ...k.units().map((u) => ({ ...u, list: "units" }))].filter((o) => o.id !== "sloc" && inBlock(o.position, x0, y0, w, h));
+  const original = placed(SX, SY, W, H);
+  if (original.length !== 2) return fail(`the piece holds ${original.length} objects, not the tree and the footman (control)`);
+  const rel = (objs, c, turn = (x, y) => [x, y]) => objs.map((o) => [o.id, ...turn(o.position[0] - c[0], o.position[1] - c[1])].join(" ")).sort();
+
+  // Selected as an area by a drag in the Select tab's Area mode, then saved as a prefab.
+  await k.tab("Select");
+  await hands.click(".chip", "Area");
+  await k.look(...centre);
+  const from = await onScreen(wx(16) + 64, wy(16) + 64), to = await onScreen(wx(19) + 64, wy(18) + 64);
+  await hands.drag(from, to);
+  await until("the area", () => page.evaluate(`/4 × 3 tiles/.test(document.querySelector(".terrain-selection")?.textContent ?? "")`), 8000)
+    .catch(async () => fail(`the drag didn't select the 4 × 3 tiles: ${lit(await page.evaluate(`document.querySelector(".terrain-selection")?.textContent`))}`));
+  const saved = await page.evaluate(`w3.commands.execute("w3.terrain.saveSelectionAsPrefab", ${lit(NAME)}).then((p) => p, (e) => "ERROR " + String(e))`);
+  if (saved !== `prefabs/${NAME}.prefab.json`) return fail(`Save Selection as Prefab answered ${lit(saved)}`);
+  const file = join(k.root, "prefabs", `${NAME}.prefab.json`);
+  const text = readFileSync(file, "utf8"), doc = JSON.parse(text);
+  if (doc.format !== "w3proj.prefab" || doc.version !== 1 || doc.ground?.width !== W || doc.ground?.height !== H || doc.corners?.length !== W * H || doc.objects?.length !== 2) {
+    fail(`the prefab file: ${lit({ format: doc.format, version: doc.version, ground: doc.ground, corners: doc.corners?.length, objects: doc.objects?.length })}`);
+  }
+  if (/"editorId"|"position"/.test(text)) fail("the prefab file holds creation numbers or absolute positions");
+  // Saved again under the same name without leave: refused, the file as it was.
+  const again = await page.evaluate(`w3.commands.execute("w3.terrain.saveSelectionAsPrefab", ${lit(NAME)}).then(() => null, (e) => String(e))`);
+  if (!/exists/.test(again ?? "") || readFileSync(file, "utf8") !== text) fail(`saving over the prefab without leave: ${lit(again)}`);
+  // A malformed prefab next to it is refused with a message and changes nothing.
+  writeFileSync(join(k.root, "prefabs", "Broken.prefab.json"), '{"format":"w3proj.prefab","version":1,"objects":[],"ground":{"at":[0,0],"width":999,"height":2},"corners":[]}');
+  await page.evaluate(`w3.workspace.refresh()`);
+  const hashBefore = hash(join(k.root, "map", "war3map.w3e.txt"));
+  const broken = await page.evaluate(`w3.commands.execute("w3.terrain.placePrefab", "Broken").then(() => null, (e) => String(e))`);
+  if (!/Broken.*can't be placed/.test(broken ?? "")) fail(`placing a malformed prefab: ${lit(broken)}`);
+  if (await page.evaluate(`w3.editors.isDirty("map/war3map.w3e.txt")`)) fail("the refused prefab left an edit");
+
+  // Placed from the list: as saved at corner (36, 16), then Shift+R and at corner (36, 36). The centre lands on whole
+  // tiles from the pointer: the ground's corner (0, 0) is 256 west and 192 south of it, turned 192 west and 256 south.
+  await page.evaluate(`(() => { window.__prefabQuick = w3.window.quickPick; w3.window.quickPick = async (items) => { window.__prefabListed = items.map((i) => i.label); return items.find((i) => i.label === ${lit(NAME)}); }; })()`);
+  const placing = await page.evaluate(`w3.commands.execute("w3.terrain.placePrefab").then((n) => n, (e) => "ERROR " + String(e))`);
+  await page.evaluate(`(() => { w3.window.quickPick = window.__prefabQuick; delete window.__prefabQuick; })()`);
+  const listedNames = await page.evaluate(`window.__prefabListed`);
+  if (placing !== NAME || lit(listedNames) !== lit(["Broken", NAME])) return fail(`Place Prefab… answered ${lit(placing)}, listing ${lit(listedNames)}`);
+  const A = [36, 16], B = [36, 36];
+  const beforeB = await cells(B[0], B[1], H, W);
+  await clickAt(wx(A[0]) + 256, wy(A[1]) + 192);
+  await k.focusMap();
+  await hands.key("R", "KeyR", 82, 8);
+  await clickAt(wx(B[0]) + 192, wy(B[1]) + 256);
+  await k.focusMap();
+  await hands.key("Escape", "Escape", 27);
+  await k.save();
+  const w3e = join(k.root, "map", "war3map.w3e.txt");
+  if (hash(w3e) === hashBefore) return fail("the two placements changed nothing in the saved terrain");
+  const placedHash = hash(w3e);
+  /** The source's corner (x, y) as turned counterclockwise: (H - 1 - y, x) of a block H wide and W high. */
+  const turnedCells = () => { const out = new Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) out[x * H + (H - 1 - y)] = source[y * W + x]; return out; };
+  const judge = async (when) => {
+    const a = await cells(A[0], A[1], W, H), b = await cells(B[0], B[1], H, W);
+    if (lit(a) !== lit(source)) fail(`${when}: the placement at ${A} has the corners ${lit(a)}, the original ${lit(source)}`);
+    if (lit(b) !== lit(turnedCells())) fail(`${when}: the turned placement at ${B} has the corners ${lit(b)}, the original turned ${lit(turnedCells())}`);
+    const objA = placed(A[0], A[1], W, H), objB = placed(B[0], B[1], H, W);
+    const cA = [wx(A[0]) + 256, wy(A[1]) + 192], cB = [wx(B[0]) + 192, wy(B[1]) + 256];
+    if (lit(rel(objA, cA)) !== lit(rel(original, centre))) fail(`${when}: the objects at ${A} are ${lit(rel(objA, cA))}, the original's ${lit(rel(original, centre))}`);
+    if (lit(rel(objB, cB)) !== lit(rel(original, centre, (x, y) => [0 - y, x]))) fail(`${when}: the turned objects at ${B} are ${lit(rel(objB, cB))}, the original's turned ${lit(rel(original, centre, (x, y) => [0 - y, x]))}`);
+    const facing = (objs) => objs.find((o) => o.id === "hfoo")?.angle;
+    const turned = ((facing(original) + Math.PI / 2) % (Math.PI * 2));
+    if (Math.abs(facing(objA) - facing(original)) > 1e-4 || Math.abs(facing(objB) - turned) > 1e-4) fail(`${when}: the footmen face ${facing(objA)} and ${facing(objB)}, the original ${facing(original)} (turned ${turned})`);
+    const numbers = [...original, ...objA, ...objB].map((o) => o.editorId);
+    if (new Set(numbers).size !== numbers.length) fail(`${when}: creation numbers shared: ${lit(numbers)}`);
+  };
+  await judge("saved");
+
+  // One undo takes the turned placement back, ground and objects, and leaves the first.
+  await k.run("workbench.undo");
+  await k.save();
+  if (lit(await cells(B[0], B[1], H, W)) !== lit(beforeB) || placed(B[0], B[1], H, W).length) fail("one undo didn't take the turned placement back whole");
+  if (lit(await cells(A[0], A[1], W, H)) !== lit(source) || placed(A[0], A[1], W, H).length !== 2) fail("one undo took more than the last placement");
+  await k.run("workbench.redo");
+  await k.save();
+  if (hash(w3e) !== placedHash) fail("redo didn't give the saved terrain of both placements back");
+
+  // Read again by a new editor: the same, and saved again unchanged.
+  await page.evaluate(`w3.editors.closeAll()`);
+  await page.evaluate(`window.__prefabEd = null`);
+  await page.evaluate(`w3.commands.execute("w3.terrain.open")`);
+  await until("the terrain editor, opened again", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt" && !!window.__prefabEd`), 20000);
+  await settled(page);
+  await judge("read again");
+  const files = ["war3map.w3e.txt", "war3map.doo.json", "war3mapUnits.doo.json"].map((f) => join(k.root, "map", f));
+  const hashes = files.map((f) => hash(f));
+  await page.evaluate(`w3.editors.saveAll()`);
+  await settled(page);
+  if (lit(files.map((f) => hash(f))) !== lit(hashes)) fail("the map read again didn't save unchanged");
+  await k.verify(fail);
+  } finally {
+    await page.evaluate(`window.__prefabGroup?.dispose(); window.__prefabGroup = null; window.__prefabEd = null;`).catch(() => {});
+    await k?.reset().catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** Three things of verification round 3 that were proved by hand:"Don't care about undo" (the setting and what an AI
  *  client reads of it), Reset Fixed Object Heights on a drag (flags 2 and 6, one undo), and the running day/night cycle
  *  (the hour moves with time, waits while the view is hidden, goes back to the stored hour when switched off). The
@@ -3725,7 +3886,7 @@ async function waterTools(page, found) {
 }
 
 export { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
-  pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
+  pasteWaitsForSizes, pathingImport, prefabs, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, waterTools, wholeMapGround };

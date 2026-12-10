@@ -10,6 +10,7 @@ import type { MinimapPanel } from "./minimappanel";
 import type { TerrainService, TerrainToolGroup } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
 import type { DropsSource } from "./dropstab";
+import type { Fragment } from "../../lib/terrain/fragment";
 
 /** The View commands of one open terrain editor. Each returns what to tell the person when it can't run, else null. */
 export interface ViewCommands {
@@ -101,7 +102,20 @@ export interface RegisteredTerrainEditor {
   viewCommands: ViewCommands;
   heightCommands: HeightCommands;
   replaceTypes: ReplaceTypes;
+  /** Save Selection as Prefab and Place Prefab (prefabcommands.ts). */
+  prefabs: PrefabSource;
   dropSource?: DropsSource;
+}
+
+/** What the prefab commands need of one open terrain editor. */
+export interface PrefabSource {
+  /** The area of ground drawn (with its objects if so chosen), else the selected objects; null with nothing selected. */
+  selection(): Promise<Fragment | null>;
+  /** Starts placing a prefab as a paste is placed (its keys turn and mirror it, each click one undo step); why it
+   *  can't, or null. */
+  place(fragment: Fragment, name: string): string | null;
+  /** The game's ground tiles by id (an empty map when Terrain.slk can't be read). */
+  tileNames(): Promise<Map<string, string>>;
 }
 
 export class TerrainToolRegistry implements TerrainService {

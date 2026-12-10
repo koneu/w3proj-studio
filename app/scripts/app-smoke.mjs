@@ -84,7 +84,7 @@ import { campTint, cliffLevelSpecials, unitAnimVariety, doodadRulesEdit, doodadS
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
 import { checkpointsView, mergeHookPalette, sourceControlCancel, sourceControlHistory, sourceControlMerge, sourceControlMergeProject } from "./smoke/source-control.mjs";
 import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
-  pasteWaitsForSizes, pathingImport, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
+  pasteWaitsForSizes, pathingImport, pathingSquare, prefabs, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
@@ -1093,6 +1093,7 @@ async function run() {
         playerStarts: (p, f) => playerStarts(p, f, project),
         playerSyncRefused,
         popcornFx,
+        prefabs,
         problemsIgnore,
         problemsLive,
         problemsMeleeSetting,
@@ -1355,6 +1356,7 @@ const CHECKS = [
   [heightsUniform, "height tools (heightsUniform)"],
   [heightsLimits, "height tools (heightsLimits)"],
   [pasteWaitsForSizes, "height tools (pasteWaitsForSizes)"],
+  [prefabs, "prefabs"],
   [mcpLimits, "mcp limits"],
   [mcpEditSwitch, "mcp edit switch"],
   [flyingHeights, "flying heights"],

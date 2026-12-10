@@ -83,6 +83,8 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   const { onGrid, ruledPose, doodadRules, buildingCells, isDoodadType, doodadCells, loadDoodadCells, loadCells, commitTerrain, ownReady, tryEnsureTile, groundFor, preserveHeight, drawnZ, skinOf, ensureTile, inOpenArea, refuseLost, syncTileList, settleDoodads, repositioned, pushEdit, toolGroups, turnSelection, deleteEntries, allPlaced } = d;
   /** While pasting: what's being pasted. Each click places a copy, until Esc. */
   let pasting: Fragment | null = null;
+  /** While a prefab is being placed (Place Prefab…): its name. */
+  let pastingPrefab: string | null = null;
   /** The block of ground Ctrl+C takes. */
   let terrainArea: (CornerArea & { objects: boolean }) | null = null;
   /** Whether the side panel shows the area. */
@@ -113,33 +115,42 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     f.typesReady = w3.services.get<ObjectsService>(OBJECTS_SERVICE).then((s) => s.typesFor(ids, root)).then((types) => { if (types.length) f.types = types; return types; },
       (e) => { void w3.window.showWarning(`The custom objects these refer to couldn't be gathered (${(e as Error).message ?? e}). Pasting them elsewhere won't bring their abilities and the like.`); return []; });
   };
-  const copySelection = () => {
+  /** The selected objects (start locations left out), in the order of the map's files, with the list each is in. */
+  const selectedItems = () => {
     const entries = copyable();
-    if (!entries.length) return false;
     // In the order of the map's files, as the World Editor pastes them (not the order a box picked them in).
     const doodadAt = new Map(sess.dooFile?.list.map((p, i) => [p, i]) ?? []), unitAt = new Map(sess.unitsFile?.list.map((p, i) => [p, i]) ?? []);
     const fileOrder = (p: Placed) => doodadAt.get(p) ?? doodadAt.size + (unitAt.get(p) ?? 0);
-    const items = [...entries].sort((a, b) => fileOrder(a) - fileOrder(b)).map((entry) => ({ list: doodadAt.has(entry) ? "doodads" as const : "units" as const, entry }));
-    // The centre as the World Editor's (copyCentre): from where each would stand on its own grid, and only on the
-    // 64 grid when something of the group has a grid.
-    const build = (): Fragment => {
-      const own = items.map(({ list, entry: p }): [number, number] => {
-        if (list === "units") return onGrid(p.id, p.position[0], p.position[1]);
-        const at = ruledPose(p.id, p.position[0], p.position[1], p.angle);
-        return [at.x, at.y];
-      });
-      const rules = doodadRules();
-      const free = !items.some(({ list, entry: p }) => (list === "doodads" ? rules.snap && hasPathSize(rules.size(p.id)) : unitGridCells(p.id, buildingCells.get(p.id)) !== null));
-      return { ...fragmentOf(items, (x, y) => heightAt(terrain, x, y), copyCentre(own, free)), ...(free ? { free } : {}) };
-    };
+    return [...entries].sort((a, b) => fileOrder(a) - fileOrder(b)).map((entry) => ({ list: doodadAt.has(entry) ? "doodads" as const : "units" as const, entry }));
+  };
+  type Item = ReturnType<typeof selectedItems>[number];
+  /** The fragment of selected objects. The centre as the World Editor's (copyCentre): from where each would stand on
+   *  its own grid, and only on the 64 grid when something of the group has a grid. */
+  const objectsFragment = (items: readonly Item[]): Fragment => {
+    const own = items.map(({ list, entry: p }): [number, number] => {
+      if (list === "units") return onGrid(p.id, p.position[0], p.position[1]);
+      const at = ruledPose(p.id, p.position[0], p.position[1], p.angle);
+      return [at.x, at.y];
+    });
+    const rules = doodadRules();
+    const free = !items.some(({ list, entry: p }) => (list === "doodads" ? rules.snap && hasPathSize(rules.size(p.id)) : unitGridCells(p.id, buildingCells.get(p.id)) !== null));
+    return { ...fragmentOf(items, (x, y) => heightAt(terrain, x, y), copyCentre(own, free)), ...(free ? { free } : {}) };
+  };
+  /** The types among the items whose pathing size isn't read yet (the centre and `free` follow their grids). */
+  const unreadSizes = (items: readonly Item[]) => [...new Set(items.filter(({ list, entry: p }) => (list === "doodads" ? isDoodadType(p.id) && !doodadCells.has(p.id) : p.id !== "sloc" && !buildingCells.has(p.id))).map(({ entry: p }) => p.id))];
+  const readSizes = (ids: readonly string[]) => Promise.all(ids.map((id) => (isDoodadType(id) ? loadDoodadCells(id) : loadCells(id)).catch(() => { /* stays free */ })));
+  const copySelection = () => {
+    const items = selectedItems();
+    if (!items.length) return false;
+    const build = () => objectsFragment(items);
     const root = w3.workspace.project()?.root;
-    const unread = [...new Set(items.filter(({ list, entry: p }) => (list === "doodads" ? isDoodadType(p.id) && !doodadCells.has(p.id) : p.id !== "sloc" && !buildingCells.has(p.id))).map(({ entry: p }) => p.id))];
+    const unread = unreadSizes(items);
     const made = clipboard = build();
     takeTypes(made);
     if (unread.length) {
       // Sizes still unread (an object data change empties them): the grid of each is its size's, so the centre and
       // `free` are worked out again once they are, and a paste waits for that.
-      made.sizesReady = Promise.all(unread.map((id) => (isDoodadType(id) ? loadDoodadCells(id) : loadCells(id)).catch(() => { /* stays free */ }))).then(() => {
+      made.sizesReady = readSizes(unread).then(() => {
         if (clipboard !== made || sess.disposed || w3.workspace.project()?.root !== root) return;
         const again = build();
         again.typesReady = made.typesReady;
@@ -242,14 +253,28 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     );
   };
   /** A block of ground, with what stands on it if so chosen. */
-  const copyArea = (a: NonNullable<typeof terrainArea>) => {
+  const areaFragment = (a: NonNullable<typeof terrainArea>): Fragment => {
     const worldX = (x: number) => terrain.offsetX + x * 128, worldY = (y: number) => terrain.offsetY + y * 128;
     const centre = centreOf([[worldX(a.x0), worldY(a.y0)], [worldX(a.x1), worldY(a.y1)]]);
     const inside = { left: worldX(a.x0), right: worldX(a.x1), bottom: worldY(a.y0), top: worldY(a.y1) };
     const items = !a.objects ? [] : ([["doodads", sess.dooFile], ["units", sess.unitsFile]] as const).flatMap(([list, f]) => (f?.list ?? [])
       .filter((p) => p.id !== "sloc" && inArea(p.position[0], p.position[1], inside)).map((entry) => ({ list, entry })));
-    clipboard = { ...fragmentOf(items, (x, y) => heightAt(terrain, x, y), centre), ground: groundOf(terrain, a, centre, sess.groundArt.ownTiles?.get(terrain.tileset)) };
+    return { ...fragmentOf(items, (x, y) => heightAt(terrain, x, y), centre), ground: groundOf(terrain, a, centre, sess.groundArt.ownTiles?.get(terrain.tileset)) };
+  };
+  const copyArea = (a: NonNullable<typeof terrainArea>) => {
+    clipboard = areaFragment(a);
     takeTypes(clipboard);
+  };
+  /** What Save Selection as Prefab saves: the area of ground drawn (with what stands on it if so chosen), else the
+   *  selected objects once their pathing sizes are read (their grids decide the centre); null with nothing selected. */
+  const selectionToSave = async (): Promise<Fragment | null> => {
+    if (terrainArea) return areaFragment(terrainArea);
+    const first = selectedItems();
+    if (!first.length) return null;
+    await readSizes(unreadSizes(first));
+    // The selection as it is after the wait (an object may have been deleted or the selection changed meanwhile).
+    const items = sess.disposed || terrainArea ? [] : selectedItems();
+    return items.length ? objectsFragment(items) : null;
   };
   /** Where the fragment's centre lands for a pointer on the ground: objects alone on the World Editor's 64 grid
    *  (at the pointer when none of them has a grid), ground on whole tiles. */
@@ -313,18 +338,23 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     const [list, id] = [k.slice(0, k.indexOf(":")), k.slice(k.indexOf(":") + 1)];
     return (list === "units" ? loadCells(id) : isDoodadType(id) ? loadDoodadCells(id) : Promise.resolve()).catch(() => { /* stays as it is */ });
   }));
-  const startPaste = (): boolean => {
-    if (!clipboard) return false;
-    // Its centre is still being worked out from the objects' pathing sizes (copySelection): the paste begins after.
-    const waiting = clipboard.sizesReady;
-    if (waiting) { void waiting.then(() => { if (!sess.disposed && clipboard && !clipboard.sizesReady) startPaste(); }); return true; }
+  /** Pastes the clipboard, or with `prefab` a prefab read from the project (Place Prefab…): the same placing, keys and
+   *  clicks, but a prefab's ground is refused rather than given a stand-in tile or cliff type (placeGround). */
+  const startPaste = (prefab?: { fragment: Fragment; name: string }): boolean => {
+    if (!prefab) {
+      if (!clipboard) return false;
+      // Its centre is still being worked out from the objects' pathing sizes (copySelection): the paste begins after.
+      const waiting = clipboard.sizesReady;
+      if (waiting) { void waiting.then(() => { if (!sess.disposed && clipboard && !clipboard.sizesReady) startPaste(); }); return true; }
+    }
     setArea(null);
     d.showTab(null);
     d.clearSelection();
-    const f = pasting = clipboard;
+    const f = pasting = prefab?.fragment ?? clipboard!;
+    pastingPrefab = prefab?.name ?? null;
     pasteModels = [];
     const what = [...(f.ground ? [`${f.ground.width - 1} × ${f.ground.height - 1} tiles`] : []), ...(f.objects.length || !f.ground ? [`${f.objects.length} object${f.objects.length === 1 ? "" : "s"}`] : [])];
-    d.selInfo.textContent = `Pasting ${what.join(" and ")}. Click to place, as often as you like · H and V mirror · Shift+R turns · Esc ends.`;
+    d.selInfo.textContent = `${prefab ? `Placing the prefab ${prefab.name}:` : "Pasting"} ${what.join(" and ")}. Click to place, as often as you like · H and V mirror · Shift+R turns · Esc ends.`;
     // The clipboard may come from another map, with buildings this one hasn't met.
     for (const id of new Set(f.objects.filter((o) => o.list === "units").map((o) => String(o.entry.id)))) void loadCells(id).catch(() => { /* stays free */ });
     for (const id of new Set(f.objects.filter((o) => o.list === "doodads").map((o) => String(o.entry.id)))) void loadDoodadCells(id).catch(() => { /* stays where it is put */ });
@@ -350,6 +380,7 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   const reloadPasteModels = () => { if (pasting) { pasteModels = []; loadPasteModels(pasting); } };
   const endPaste = () => {
     pasting = null;
+    pastingPrefab = null;
     pasteModels = [];
     renderer.ghosts = [];
     drawArea(null);
@@ -359,14 +390,31 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   const tileNumbers = (ids: readonly string[], used: ReadonlySet<number>) => ids.map((id, i) => (used.has(i) ? ensureTile(id) ?? -1 : 0));
   /** Stamps the ground of a paste, adding the tiles it needs. At once, with no wait in between: placePaste
    *  takes the tile lists before and puts them back if the edit is refused. */
-  const placeGround = (f: Fragment, g: Vec3) => {
+  const placeGround = (f: Fragment, g: Vec3): ReturnType<typeof stampGround> | { refused: string } | null => {
     const ground = f.ground;
     if (!ground) return null;
     const tiles = tileNumbers(ground.tiles, new Set(ground.corners.map((c) => c.texture)));
-    const full = tiles.filter((n) => n < 0).length;
-    if (full) void w3.window.showWarning(`This map can't take ${full} more ground tile${full === 1 ? "" : "s"}; its first tile stands in.`);
+    const fullIds = ground.tiles.filter((_, i) => tiles[i] < 0), full = fullIds.length;
     const { numbers: cliffs, lost } = cliffNumbers(ground, terrain.cliffTiles, MAX_CLIFF_TYPES);
-    if (lost) void w3.window.showWarning(`${lost} pasted corner${lost === 1 ? "" : "s"} use${lost === 1 ? "s" : ""} a cliff type this map lacks (or can't number past ${MAX_CLIFF_TYPES - 1}); the map's first cliff type stands in.`);
+    // A prefab isn't painted with a stand-in: refused, naming what this map can't take. A cliff type only counts where
+    // the prefab has cliffs (more than one level); on flat ground it shows nowhere, and the map's first stands in.
+    if (pastingPrefab !== null) {
+      const cliffed = new Set(ground.corners.map((c) => c.layer)).size > 1;
+      const lostIds = new Set<string>();
+      for (const [n, id] of ground.cliffs.entries()) {
+        const at = terrain.cliffTiles.indexOf(id);
+        if (cliffed && (at < 0 || at >= MAX_CLIFF_TYPES) && ground.corners.some((c) => c.cliffTexture === n)) lostIds.add(id);
+      }
+      if (full || lostIds.size) {
+        return { refused: `Not placed: ${[
+          ...(full ? [`this map can't take the ground tile${full === 1 ? "" : "s"} ${fullIds.join(", ")} (its list is full)`] : []),
+          ...(lostIds.size ? [`it lacks the cliff type${lostIds.size === 1 ? "" : "s"} ${[...lostIds].join(", ")}`] : []),
+        ].join(", and ")}. Make room in Terrain Settings, or add the cliff types, and place it again.` };
+      }
+    } else {
+      if (full) void w3.window.showWarning(`This map can't take ${full} more ground tile${full === 1 ? "" : "s"}; its first tile stands in.`);
+      if (lost) void w3.window.showWarning(`${lost} pasted corner${lost === 1 ? "" : "s"} use${lost === 1 ? "s" : ""} a cliff type this map lacks (or can't number past ${MAX_CLIFF_TYPES - 1}); the map's first cliff type stands in.`);
+    }
     return stampGround(terrain, ground, groundOrigin(terrain, ground, g[0], g[1]), tiles.map((n) => Math.max(0, n)), cliffs);
   };
   /** A partial load (Open Subterrains…): why a paste at `g` can't go there (its ground or an object outside the
@@ -405,18 +453,23 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
     // From here to the end there is no wait: the lists are taken right before the tiles are added, so putting them
     // back can't drop a tile another edit added in between.
     const tiles = tileSnapshot(terrain), hadPending = d.getPendingTiles();
+    const putTilesBack = () => {
+      const added = terrain.groundTiles.length !== tiles.ground.length;
+      restoreTiles(terrain, tiles);
+      d.setPendingTiles(hadPending);
+      // The side list's rows and counts for the tiles that went again.
+      if (added) void syncTileList();
+    };
     const stamped = placeGround(f, g);
+    // A prefab whose ground this map can't take: nothing of it, no undo step.
+    if (stamped && "refused" in stamped) { putTilesBack(); void w3.window.showWarning(stamped.refused); return; }
     // Ground and objects are one undo step, and objects stand on the new ground. Each click is its
     // own step: without joinPair this click would join the one before.
     d.joinPair(() => {
       const applied = stamped?.corners.length ? commitTerrain({ ...stamped, cliffs: true }, true) : true;
       if (applied) return true;
       // Neither the ground nor the objects that stand on it.
-      const added = terrain.groundTiles.length !== tiles.ground.length;
-      restoreTiles(terrain, tiles);
-      d.setPendingTiles(hadPending);
-      // The side list's rows and counts for the tiles that went again.
-      if (added) void syncTileList();
+      putTilesBack();
       return false;
     }, () => placeObjects(f, g, renames));
   };
@@ -500,6 +553,13 @@ export function createClipboard(sess: TerrainSession, d: ClipboardHost) {
   };
   return {
     showAreaPanel, loaderLive, reloadPasteModels, setArea, readTileNames, earlyKeys, tabKeys, placePaste, showPaste,
+    selectionToSave,
+    /** Place Prefab…: the prefab follows the pointer as a paste does. Why it can't, or null. */
+    placePrefab: (fragment: Fragment, name: string): string | null => {
+      if (!sess.editable) return "This terrain editor is read-only.";
+      startPaste({ fragment, name });
+      return null;
+    },
     pasting: () => pasting, terrainArea: () => terrainArea, areaPanel: () => areaPanel,
     setAreaObjects: (withObjects: boolean) => { if (terrainArea) terrainArea = { ...terrainArea, objects: withObjects }; },
   };

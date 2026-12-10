@@ -725,7 +725,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   // ---- copy and paste ----------------------------------------------------------------
   const {
     showAreaPanel, loaderLive, reloadPasteModels, setArea, readTileNames, earlyKeys, tabKeys, placePaste, showPaste,
-    pasting, terrainArea, areaPanel, setAreaObjects,
+    pasting, terrainArea, areaPanel, setAreaObjects, selectionToSave, placePrefab,
   } = createClipboard(session, {
     get selectedEntries() { return selectedEntries; }, onGrid, ruledPose, doodadRules, buildingCells, isDoodadType,
     doodadCells, loadDoodadCells, loadCells,
@@ -1250,6 +1250,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
   const stopEditorReg = toolGroups.registerEditor(doc.path, {
     look, resetVariations: resetGround, wholeMapGround: wholeGroundCmds, settleView,
     viewCommands, heightCommands, replaceTypes,
+    prefabs: { selection: selectionToSave, place: placePrefab, tileNames: readTileNames },
     ...(editable && projectObjects ? { dropSource } : {}),
   });
   /** Set once this editor is handed to the workbench (resolve returned): before that its tab has no editor to save,
