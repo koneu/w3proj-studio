@@ -1856,7 +1856,7 @@ async function toggleGroups(page, found) {
     await until("Fog unchecked", async () => !(await box("Fog")).checked, 5000);
     await run("w3.terrain.toggleGameView");
     await until("game view on", async () => (await state()).gameView, 5000);
-    const GREYED = ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Lighting", "Fog", "Weather", "Shadows", ...WANT.Overlays];
+    const GREYED = ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Lighting", "Fog", "Weather", "Shadows", ...WANT.Overlays, ...WANT.Analysis];
     for (const label of Object.values(WANT).flat()) {
       const b = await box(label);
       const grey = GREYED.includes(label);
