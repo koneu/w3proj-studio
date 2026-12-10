@@ -428,6 +428,8 @@ MyMap/
   w3proj.toml       map header + archive/pack settings ([project] kind = "files": a folder with no map, see below)
   map/              one file per archive file (object data as *.json), the triggers as folders (map/triggers/)
   unnamed/          files of protected maps whose names can't be recovered (not packed)
+  prefabs/          pieces of a map (ground and objects) saved by Terrain: Save Selection as Prefab…, one
+                    <name>.prefab.json each (sorted keys, a corner or object per line), placed by Place Prefab… (not packed)
   .w3proj/          what the project adds to Studio, in git: settings.json, extensions/, formats/, ...
   build/            everything made here or local, git-ignored (.gitignore needs only build/):
     *.w3x           pack output

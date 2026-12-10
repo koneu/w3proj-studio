@@ -16,6 +16,7 @@ import { registerMcpTools } from "./mcptools";
 import { createTerrainHost } from "./host";
 import { registerProjectCommands } from "./projectcommands";
 import { registerEditorCommands } from "./editorcommands";
+import { registerPrefabCommands } from "./prefabcommands";
 import { registerOverview } from "./overview";
 import { openTerrainFiles } from "./editoropen";
 import { createTerrainEditor } from "./editor";
@@ -28,6 +29,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   ctx.subscriptions.push(
     w3.services.provide(TERRAIN_SERVICE, toolGroups),
     ...registerEditorCommands(w3, host),
+    ...registerPrefabCommands(w3, host),
     ...registerOverview(w3),
     // What was made from the game's files (shadow meshes, minimap colours) is valid while the same imports could
     // replace them: another project, or an import added, removed or renamed, makes it again.

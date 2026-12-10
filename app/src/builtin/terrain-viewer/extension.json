@@ -74,6 +74,8 @@
       { "id": "w3.terrain.resetHeightField", "when": "terrain", "title": "Reset Height Field", "category": "Terrain" },
       { "id": "w3.terrain.adjustCliffLevels", "when": "terrain", "title": "Adjust Cliff Levels…", "category": "Terrain" },
       { "id": "w3.terrain.removeUnusedTiles", "when": "terrain", "title": "Remove Unused Ground Tiles", "category": "Terrain" },
+      { "id": "w3.terrain.saveSelectionAsPrefab", "when": "terrain", "title": "Save Selection as Prefab…", "category": "Terrain" },
+      { "id": "w3.terrain.placePrefab", "when": "terrain", "title": "Place Prefab…", "category": "Terrain" },
       { "id": "w3.terrain.replaceCliffType", "when": "terrain", "title": "Replace Cliff Type…", "category": "Terrain" },
       { "id": "w3.terrain.replaceTiles", "when": "terrain", "title": "Replace Tiles…", "category": "Terrain" },
       { "id": "w3.terrain.replaceDoodads", "when": "terrain", "title": "Replace Doodads…", "category": "Terrain" },
