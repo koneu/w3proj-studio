@@ -938,7 +938,8 @@ async function prefabs(page, found) {
   const W = 5, H = 4, SX = 16, SY = 16;
   await k.tool("paint_terrain", { tile: "Lrok", shape: "box", left: wx(16), bottom: wy(16), right: wx(17), top: wy(19), edge: 0 });
   await k.tool("set_cliff_level", { level: 3, shape: "box", left: wx(18), bottom: wy(18), right: wx(19), top: wy(18) + 64 });
-  await k.tool("place_objects", { objects: [{ id: "LTlt", x: wx(17) + 64, y: wy(18) + 64 }, { id: "hfoo", x: wx(19) + 40, y: wy(16) + 72, player: 0, angle: 30 }], ignoreRoom: true });
+  await k.tool("place_objects", { objects: [{ id: "LTlt", x: wx(17) + 64, y: wy(18) + 64 }], ignoreRoom: true });
+  await k.tool("place_objects", { objects: [{ id: "hfoo", x: wx(19) + 40, y: wy(16) + 72, player: 1, angle: 30 }], ignoreRoom: true });
   await k.save();
   const source = await cells(SX, SY, W, H);
   if (new Set(source.map((c) => c[0])).size < 2 || new Set(source.map((c) => c[2])).size < 2) return fail(`the piece isn't asymmetric enough to judge (control): ${lit(source)}`);
@@ -1008,7 +1009,8 @@ async function prefabs(page, found) {
     const facing = (objs) => objs.find((o) => o.id === "hfoo")?.angle;
     const turned = ((facing(original) + Math.PI / 2) % (Math.PI * 2));
     if (Math.abs(facing(objA) - facing(original)) > 1e-4 || Math.abs(facing(objB) - turned) > 1e-4) fail(`${when}: the footmen face ${facing(objA)} and ${facing(objB)}, the original ${facing(original)} (turned ${turned})`);
-    const numbers = [...original, ...objA, ...objB].map((o) => o.editorId);
+    // A v13 doodad's number is its trailer's first word (editorId unset); doodads and units number apart.
+    const numbers = [...original, ...objA, ...objB].map((o) => `${o.list} ${o.editorId !== 0xffffffff ? o.editorId : o.trailer?.[0]}`);
     if (new Set(numbers).size !== numbers.length) fail(`${when}: creation numbers shared: ${lit(numbers)}`);
   };
   await judge("saved");
