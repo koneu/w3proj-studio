@@ -1786,7 +1786,7 @@ async function toggleGroups(page, found) {
       View: ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Animate", "Lighting", "Fog", "Weather", "Shadows", "Boundary", "Minimap"],
       // Subterrains: every new map is split (one subterrain main).
       Overlays: ["Height map", "Ground pathing", "Naval pathing", "Regions", "Camera objects", "Light ranges", "Camera bounds", "Info", "Acquire ranges", "Subterrains"],
-      Analysis: ["Doodad density", "Blocked pathing", "Start distance"],
+      Analysis: ["Doodad density", "Blocked pathing", "Start distance", "Replay orders"],
       Behaviour: ["Water limits", "Keep pasted height", "Reset fixed heights", "Enforce camera bounds"],
     };
     const SELECTS = { View: 3, Overlays: 1, Analysis: 0, Behaviour: 0 };
