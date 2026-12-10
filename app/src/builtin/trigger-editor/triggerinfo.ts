@@ -5,9 +5,12 @@ import { branchLabels, ecaText, type DisplayContext } from "../../lib/triggers/d
 import { ident as triggerIdent } from "../../lib/script/jass";
 import { typedInitialValue } from "../../lib/triggers/literals";
 import { ACTION, CONDITION, EVENT } from "../../lib/triggers/triggerdata";
-import { allocItemId, textTriggers, TYPE_INDEX, type CustomTextFile, type Eca, type TriggerFile, type TriggerItem, type Variable } from "../../lib/triggers/wtg";
+import { allocItemId, textTriggers, TYPE_INDEX, type CustomTextFile, type Eca, type TriggerFile, type TriggerItem } from "../../lib/triggers/wtg";
 
+import { addVariable } from "../../lib/triggers/addvariable";
 import { subtree, treeStructure } from "./tree";
+
+export { addVariable };
 
 const INDENT = "    ";
 
@@ -90,19 +93,6 @@ export function variableArgs(base: string, type: string, size: unknown, initialV
     init = r.value ?? "";
   }
   return { arraySize: typeof size === "number" ? size : 1, initialValue: init };
-}
-
-export function addVariable(file: TriggerFile, v: Pick<Variable, "name" | "type" | "isArray" | "arraySize" | "initialValue">) {
-  if (file.variables.some((x) => x.name.toLowerCase() === v.name.toLowerCase())) throw new Error(`There's already a variable "${v.name}".`);
-  const made: Variable = { ...v, unknown: 1, initialized: v.initialValue !== "", id: file.variables.length, parent: -1 };
-  if (file.reforged) {
-    const home = file.items.find((i) => i.type === 4) ?? file.items.find((i) => i.type === 1);
-    if (!home) throw new Error("This map has no trigger category to put it in.");
-    made.id = allocItemId(file, 64);
-    made.parent = home.id;
-    file.items.splice(file.items.indexOf(home) + 1, 0, { type: 64, id: made.id, name: v.name, parent: home.id });
-  }
-  file.variables.push(made);
 }
 
 /** Where a variable is used: names of triggers, and the map's custom script. */
