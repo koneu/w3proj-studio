@@ -1,8 +1,11 @@
 // The Replay layer of the terrain view: a replay's orders over the map, in the format of the other ground layers (one
 // pixel per pathing cell) with a legend, as the Analysis layers (analysislayer.ts). The replay is read in Rust only (the
 // w3proj crate's replay module, through the backend's replay_read) and comes here as JSON. A replay holds what players ordered,
-// not where units went: the legend says so, and nothing here makes up paths, fights or deaths. View state only.
+// not where units went: the legend says so, and nothing here makes up paths, fights or deaths. Where units went and died
+// comes from a recording of a test game (Test Map: Record Unit Paths; lib/recording.ts), drawn as each unit's path up
+// to the scrubber's time and a cross where it died; with a replay as well, its orders are dots over them. View state only.
 
+import type { Recording } from "../../lib/recording";
 import { PLAYER_COLORS } from "../../lib/text/colortags";
 import { h } from "../../workbench/dom";
 import { BLOCK, CELL, paintGrid, rampGradient } from "./analysis";
@@ -43,6 +46,17 @@ export function playerRgb(color: number): [number, number, number] {
 /** The time the layer's scrubber goes to: the game's length, or the last order's time if later. */
 export const replayEnd = (r: ReplayData) => r.orders.reduce((m, o) => Math.max(m, o.timeMs), r.lengthMs);
 
+/** What the legend says about a recording, word for word (app-smoke reads it): `withReplay` when a replay's orders
+ *  are drawn too. */
+export function recordedNote(intervalMs: number, withReplay: boolean): string {
+  const s = Math.round(intervalMs / 100) / 10;
+  return `Recorded unit positions (every ${s} s) and deaths.${withReplay ? " Dots: orders given in the replay." : ""}`;
+}
+
+/** The recording's part of a picture: per owner (0-based player number) the units whose path or place is drawn and
+ *  the deaths marked, and the line segments drawn. */
+export interface RecordedDrawn { units: Record<number, number>; deaths: Record<number, number>; segments: number }
+
 export interface ReplayPicture {
   rgba: Uint8Array;
   /** Pixels coloured. */
@@ -53,20 +67,30 @@ export interface ReplayPicture {
   lines: number;
   /** The heat map's top (orders in one block), 0 without it. */
   max: number;
+  /** The recording's units, deaths and path segments drawn (none without a recording, or with the heat map). */
+  recorded: RecordedDrawn;
 }
+
+/** A recording's player colour of `owner`: the colour it recorded for the player, else the player's own number. */
+export const recordedRgb = (rec: Recording, owner: number) => playerRgb(rec.colors[owner] ?? owner);
 
 /**
  * The orders given up to `upToMs`, over a W x H grid of pathing cells starting at the map's corner (offsetX, offsetY):
  * each a dot in its player's colour, with a line from the order before it when both went to the same selection of the
  * same player (the replay's selections say which units an order went to, as far as they name them). With `heat`, a
  * picture of how many orders fall in each block of 4 x 4 cells instead, on the Analysis layers' colour scale.
+ * With a recording `rec` (and no heat map), under the orders: each unit's path through its recorded points up to
+ * `upToMs` in its owner's colour, its place then as a small dot, and a cross where it died. A unit that went away
+ * without a death (removed, loaded into a transport) just ends.
  */
-export function replayPicture(r: ReplayData, upToMs: number, heat: boolean, offsetX: number, offsetY: number, W: number, H: number): ReplayPicture {
-  const colour = new Map(r.players.map((p) => [p.id, playerRgb(p.color)]));
+export function replayPicture(r: ReplayData | null, upToMs: number, heat: boolean, offsetX: number, offsetY: number, W: number, H: number, rec: Recording | null = null): ReplayPicture {
+  const colour = new Map((r?.players ?? []).map((p) => [p.id, playerRgb(p.color)]));
   const drawn: Record<number, number> = {};
-  const cell = (o: ReplayOrder) => [Math.floor((o.x - offsetX) / CELL), Math.floor((o.y - offsetY) / CELL)] as const;
+  const recorded: RecordedDrawn = { units: {}, deaths: {}, segments: 0 };
+  const toCell = (x: number, y: number) => [Math.floor((x - offsetX) / CELL), Math.floor((y - offsetY) / CELL)] as const;
+  const cell = (o: ReplayOrder) => toCell(o.x, o.y);
   const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < W && y < H;
-  const shown = r.orders.filter((o) => o.timeMs <= upToMs && Number.isFinite(o.x) && Number.isFinite(o.y));
+  const shown = (r?.orders ?? []).filter((o) => o.timeMs <= upToMs && Number.isFinite(o.x) && Number.isFinite(o.y));
   for (const o of shown) { const [x, y] = cell(o); if (inside(x, y)) drawn[o.player] = (drawn[o.player] ?? 0) + 1; }
   if (heat) {
     const bw = Math.ceil(W / BLOCK), bh = Math.ceil(H / BLOCK), counts = new Uint32Array(bw * bh);
@@ -78,7 +102,7 @@ export function replayPicture(r: ReplayData, upToMs: number, heat: boolean, offs
       max = Math.max(max, ++counts[i]);
     }
     const { rgba, painted } = paintGrid(counts, bw, BLOCK, W, H, 0, Math.max(1, max), 0.7, (v) => v === 0);
-    return { rgba, painted, drawn, lines: 0, max };
+    return { rgba, painted, drawn, lines: 0, max, recorded };
   }
   const rgba = new Uint8Array(W * H * 4);
   let painted = 0;
@@ -88,7 +112,52 @@ export function replayPicture(r: ReplayData, upToMs: number, heat: boolean, offs
     if (rgba[i + 3] === 0) painted++;
     rgba[i] = c[0]; rgba[i + 1] = c[1]; rgba[i + 2] = c[2]; rgba[i + 3] = a;
   };
-  // Lines first, the dots over them. A line only between points on the map.
+  /** Bresenham from one cell to another, both ends included; nothing when either end is off the map. */
+  const line = (x0: number, y0: number, x1: number, y1: number, c: readonly number[], a: number) => {
+    if (!inside(x0, y0) || !inside(x1, y1)) return false;
+    let x = x0, y = y0;
+    const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    for (;;) {
+      put(x, y, c, a);
+      if (x === x1 && y === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) { err += dy; x += sx; }
+      if (e2 <= dx) { err += dx; y += sy; }
+    }
+    return true;
+  };
+  // The recording first: paths, then each unit's place, then the deaths' crosses over them.
+  if (rec) {
+    const crosses: [number, number, readonly number[]][] = [];
+    for (const t of rec.tracks) {
+      let i = 0;
+      while (i < t.points.length && t.points[i].t <= upToMs) i++;
+      if (i === 0) continue;
+      const pts = t.points.slice(0, i);
+      let onMap = false;
+      for (let k = 1; k < pts.length; k++) {
+        const [x0, y0] = toCell(pts[k - 1].x, pts[k - 1].y), [x1, y1] = toCell(pts[k].x, pts[k].y);
+        if (line(x0, y0, x1, y1, recordedRgb(rec, pts[k].owner), 170)) { recorded.segments++; onMap = true; }
+      }
+      const end = pts[pts.length - 1], [ex, ey] = toCell(end.x, end.y);
+      if (inside(ex, ey)) onMap = true;
+      const dead = t.death && t.death.t <= upToMs;
+      if (dead) crosses.push([ex, ey, recordedRgb(rec, t.death!.owner)]);
+      // Where it is at the scrubber's time: a dot three cells across.
+      else for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) put(ex + dx, ey + dy, recordedRgb(rec, end.owner), 220);
+      if (onMap) recorded.units[end.owner] = (recorded.units[end.owner] ?? 0) + 1;
+      if (dead && inside(ex, ey)) recorded.deaths[t.death!.owner] = (recorded.deaths[t.death!.owner] ?? 0) + 1;
+    }
+    // A cross five cells across: its colour with a dark rim on the diagonals' sides, readable on the unit's own path.
+    for (const [cx, cy, c] of crosses) {
+      for (let k = -2; k <= 2; k++) for (const [x, y] of [[cx + k, cy + k], [cx + k, cy - k]]) {
+        put(x + 1, y, [0, 0, 0], 200);
+      }
+      for (let k = -2; k <= 2; k++) { put(cx + k, cy + k, c, 255); put(cx + k, cy - k, c, 255); }
+    }
+  }
+  // The orders' lines, then their dots over everything. A line only between points on the map.
   const last = new Map<number, ReplayOrder>();
   let lines = 0;
   for (const o of shown) {
@@ -96,20 +165,7 @@ export function replayPicture(r: ReplayData, upToMs: number, heat: boolean, offs
     last.set(o.player, o);
     if (!before || o.selection === 0 || before.selection !== o.selection) continue;
     const [x0, y0] = cell(before), [x1, y1] = cell(o);
-    if (!inside(x0, y0) || !inside(x1, y1)) continue;
-    const c = colour.get(o.player) ?? playerRgb(99);
-    // Bresenham, both ends included.
-    let x = x0, y = y0;
-    const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-    let err = dx + dy;
-    for (;;) {
-      put(x, y, c, 140);
-      if (x === x1 && y === y1) break;
-      const e2 = 2 * err;
-      if (e2 >= dy) { err += dy; x += sx; }
-      if (e2 <= dx) { err += dx; y += sy; }
-    }
-    lines++;
+    if (line(x0, y0, x1, y1, colour.get(o.player) ?? playerRgb(99), 140)) lines++;
   }
   for (const o of shown) {
     const [cx, cy] = cell(o);
@@ -118,13 +174,19 @@ export function replayPicture(r: ReplayData, upToMs: number, heat: boolean, offs
     // A dot five cells across without its corners (160 units: visible at a whole-map view).
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (Math.abs(dx) + Math.abs(dy) < 4) put(cx + dx, cy + dy, c, 235);
   }
-  return { rgba, painted, drawn, lines, max: 0 };
+  return { rgba, painted, drawn, lines, max: 0, recorded };
 }
 
 /** What the layer shows now, for the state report (app-smoke). */
 export interface ReplayState {
   loaded: boolean; source: string | null; title: string; note: string; upToMs: number; endMs: number; heat: boolean;
   players: { id: number; name: string; color: number; drawn: number; orders: number }[]; painted: number; lines: number; coverage: string | null;
+  /** The recording shown (Replay: Open Recorded Test…), null without one. */
+  recorded: null | {
+    source: string; key: string; run: string; intervalMs: number; endMs: number; chunks: number; tracks: number; deaths: number;
+    /** Drawn up to the scrubber's time: units per owner, deaths per owner, path segments. */
+    drawn: RecordedDrawn;
+  };
 }
 
 export function createReplayLayer(host: { refresh: () => void }) {
@@ -138,11 +200,13 @@ export function createReplayLayer(host: { refresh: () => void }) {
   const scale = h("div.terrain-legend-scale", { hidden: true }, lo, hi);
   const coverage = h("div.terrain-legend-note");
   const note = h("div.terrain-legend-note", {}, REPLAY_NOTE);
+  const heatLabel = h("label.replay-heat", {}, heatBox, " Heat map");
   const controls = h("div.replay-controls", {},
     h("label.replay-time", {}, "Up to ", timeLabel, slider),
-    h("label.replay-heat", {}, heatBox, " Heat map"));
+    heatLabel);
   const legend = h("div.terrain-legend.replay-legend", { hidden: true, role: "group", "aria-label": "Replay legend" }, title, controls, rows, bar, scale, coverage, note);
   let data: ReplayData | null = null, source: string | null = null;
+  let rec: Recording | null = null, recSource: string | null = null;
   let last: ReplayPicture | null = null;
   let upTo = 0, frame = 0;
   // The scrubber and the box redraw at most once a frame while dragged.
@@ -163,41 +227,64 @@ export function createReplayLayer(host: { refresh: () => void }) {
     if (c.unparsedBytes) return `${c.cutBlocks} command block${c.cutBlocks === 1 ? "" : "s"} cut short at actions not known (${Object.keys(c.unknownActions).join(", ")}): some orders may be missing.`;
     return null;
   };
+  const recordedCoverage = (r: Recording) => {
+    const parts = [r.stopped ? `Recording read up to chunk ${r.chunks - 1} only: ${r.stopped}.` : "", r.skipped ? `${r.skipped} recorded line${r.skipped === 1 ? "" : "s"} not understood, passed over.` : ""];
+    return parts.filter(Boolean).join(" ") || null;
+  };
+  const swatch = ([cr, cg, cb]: [number, number, number]) => h("span.replay-swatch", { style: `background: rgb(${cr}, ${cg}, ${cb})` });
   const showRows = (pic: ReplayPicture | null) => {
-    const r = data;
-    if (!r) { rows.replaceChildren(); return; }
-    rows.replaceChildren(...r.players.filter((p) => !p.observer && p.orders > 0).map((p) => {
-      const [cr, cg, cb] = playerRgb(p.color);
-      return h("div.replay-player", { "data-player": String(p.id) },
-        h("span.replay-swatch", { style: `background: rgb(${cr}, ${cg}, ${cb})` }),
-        h("span.replay-name", {}, p.name),
-        h("span.replay-count", {}, `${pic?.drawn[p.id] ?? 0} / ${p.orders}`));
-    }));
+    const own = data ? data.players.filter((p) => !p.observer && p.orders > 0).map((p) =>
+      h("div.replay-player", { "data-player": String(p.id) }, swatch(playerRgb(p.color)), h("span.replay-name", {}, p.name),
+        h("span.replay-count", {}, `${pic?.drawn[p.id] ?? 0} / ${p.orders}`))) : [];
+    const r = rec;
+    const owners = r ? [...new Set(r.tracks.flatMap((t) => t.points.map((p) => p.owner)))].sort((a, b) => a - b) : [];
+    const recorded = r ? owners.map((o) => {
+      const units = pic?.recorded.units[o] ?? 0, deaths = pic?.recorded.deaths[o] ?? 0;
+      return h("div.replay-player.replay-recorded", { "data-recorded-player": String(o) }, swatch(recordedRgb(r, o)), h("span.replay-name", {}, `Player ${o + 1}`),
+        h("span.replay-count", {}, `${units} unit${units === 1 ? "" : "s"}, ${deaths} death${deaths === 1 ? "" : "s"}`));
+    }) : [];
+    rows.replaceChildren(...own, ...recorded);
+  };
+  /** Title, note, scrubber and coverage for what is loaded; the scrubber to the end of it all. */
+  const loaded = () => {
+    const end = Math.max(data ? replayEnd(data) : 0, rec?.endMs ?? 0);
+    slider.max = String(end);
+    slider.value = String(end);
+    upTo = end;
+    timeLabel.textContent = clock(end);
+    const file = data ? data.mapPath.split(/[\\/]/).pop() || data.mapPath : "";
+    const replayTitle = data ? `Replay: ${file}, ${clock(data.lengthMs)}, version ${data.version} build ${data.build}` : "";
+    const recTitle = rec ? `recorded test ${clock(rec.endMs)}, ${rec.tracks.length} unit track${rec.tracks.length === 1 ? "" : "s"}, ${rec.deaths.length} death${rec.deaths.length === 1 ? "" : "s"}` : "";
+    title.textContent = replayTitle && recTitle ? `${replayTitle}; ${recTitle}` : replayTitle || `Replay: ${recTitle}`;
+    note.textContent = rec ? recordedNote(rec.intervalMs, !!data) : REPLAY_NOTE;
+    coverage.textContent = [data ? coverageText(data) : null, rec ? recordedCoverage(rec) : null].filter(Boolean).join(" ");
+    coverage.hidden = !coverage.textContent;
+    // The heat map counts orders: none without a replay.
+    heatLabel.hidden = !data;
+    if (!data) heatBox.checked = false;
+    slider.setAttribute("aria-label", rec ? "Show paths and orders up to this time" : "Show orders up to this time");
+    showRows(null);
   };
 
   return {
     legend,
-    /** A replay to show (the layer's previous one goes); the scrubber starts at its end. */
+    /** A replay to show (the layer's previous one goes, a recording stays); the scrubber starts at the end. */
     load(r: ReplayData, from: string) {
       data = r; source = from;
-      const end = replayEnd(r);
-      slider.max = String(end);
-      slider.value = String(end);
-      upTo = end;
-      timeLabel.textContent = clock(end);
-      const file = r.mapPath.split(/[\\/]/).pop() || r.mapPath;
-      title.textContent = `Replay: ${file}, ${clock(r.lengthMs)}, version ${r.version} build ${r.build}`;
-      coverage.textContent = coverageText(r) ?? "";
-      coverage.hidden = !coverage.textContent;
-      showRows(null);
+      loaded();
+    },
+    /** A recording of a test game to show (the layer's previous one goes, a replay stays); the scrubber starts at the end. */
+    loadRecording(r: Recording, from: string) {
+      rec = r; recSource = from;
+      loaded();
     },
     /** The layer's picture (W x H pixels, one per pathing cell) and the legend to go with it. */
     picture(offsetX: number, offsetY: number, W: number, H: number): Uint8Array | null {
       legend.hidden = false;
-      if (!data) {
+      if (!data && !rec) {
         title.textContent = "Replay";
         controls.hidden = true;
-        coverage.textContent = "No replay is open: Replay: Open… in the command palette opens one.";
+        coverage.textContent = "No replay is open: Replay: Open… or Replay: Open Recorded Test… in the command palette opens one.";
         coverage.hidden = false;
         rows.replaceChildren();
         bar.hidden = scale.hidden = true;
@@ -205,8 +292,9 @@ export function createReplayLayer(host: { refresh: () => void }) {
         return null;
       }
       controls.hidden = false;
-      last = replayPicture(data, upTo, heatBox.checked, offsetX, offsetY, W, H);
-      bar.hidden = scale.hidden = !heatBox.checked;
+      const heat = heatBox.checked && !!data;
+      last = replayPicture(data, upTo, heat, offsetX, offsetY, W, H, rec);
+      bar.hidden = scale.hidden = !heat;
       lo.textContent = "0";
       hi.textContent = `${last.max} orders per ${CELL * BLOCK} x ${CELL * BLOCK}`;
       showRows(last);
@@ -222,11 +310,15 @@ export function createReplayLayer(host: { refresh: () => void }) {
       timeLabel.textContent = clock(upTo);
       host.refresh();
     },
-    dispose() { if (frame) cancelAnimationFrame(frame); frame = 0; data = null; },
+    dispose() { if (frame) cancelAnimationFrame(frame); frame = 0; data = null; rec = null; },
     state: (): ReplayState => ({
       loaded: !!data, source, title: title.textContent ?? "", note: note.textContent ?? "", upToMs: upTo, endMs: Number(slider.max), heat: heatBox.checked,
       players: (data?.players ?? []).map((p) => ({ id: p.id, name: p.name, color: p.color, drawn: last?.drawn[p.id] ?? 0, orders: p.orders })),
       painted: last?.painted ?? 0, lines: last?.lines ?? 0, coverage: data ? coverageText(data) : null,
+      recorded: rec ? {
+        source: recSource ?? "", key: rec.key, run: rec.run, intervalMs: rec.intervalMs, endMs: rec.endMs, chunks: rec.chunks, tracks: rec.tracks.length, deaths: rec.deaths.length,
+        drawn: last?.recorded ?? { units: {}, deaths: {}, segments: 0 },
+      } : null,
     }),
   };
 }

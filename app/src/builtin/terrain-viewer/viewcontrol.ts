@@ -571,6 +571,16 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       applyView();
       return null;
     },
+    openRecording: (rec, from) => {
+      if (sess.disposed) return "The terrain editor was closed.";
+      const no = refusedInGameView();
+      if (no) return no;
+      replay.loadRecording(rec, from);
+      viewState.replayOrders = true;
+      Object.assign(viewState, scaleSwitch("replayOrders"));
+      applyView();
+      return null;
+    },
     setReplay: (opts) => replay.set(opts),
     cycleTerrain: () => refusedInGameView() ?? (setTerrain(nextTerrainLook(viewState.terrain)), viewState.terrain),
     toggleGrid: (size) => refusedInGameView() ?? (setGrid(toggleGrid(viewState.grid, size)), viewState.grid),

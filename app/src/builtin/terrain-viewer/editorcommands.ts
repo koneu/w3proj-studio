@@ -14,6 +14,8 @@ import { askReplace, replaceTitle, type ReplaceRequest } from "./replace";
 import { ITEM_DROPS_DOC } from "./dropstab";
 import { projectTerrain } from "./editorshare";
 import { mapKey, type ReplayData } from "./replaylayer";
+import { loadRecordedTest, recordingsFolder } from "./recordedtest";
+import { recordingKey } from "../../lib/recording";
 import type { TerrainHost } from "./host";
 import { recentCommits } from "./mapdiffsource";
 
@@ -71,6 +73,23 @@ const viewCommandList: [string, (v: ViewCommands) => string | null | Promise<str
 
 export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable[] {
   const { toolGroups, liveEditor, refuseLostView, editorOf, ownEditor } = host;
+  /** The terrain editor in front, the project's terrain opened first when none is; null when another project opened
+   *  meanwhile (`same` false). */
+  const frontView = async (same: () => boolean): Promise<ViewCommands | null> => {
+    const terrainPath = projectTerrain(w3);
+    if (!terrainPath) throw new Error("This project has no war3map.w3e.");
+    let active = w3.editors.activePath();
+    if (!active || !toolGroups.editors.get(active)) {
+      await w3.editors.open(terrainPath, "w3.terrainViewer");
+      await liveEditor("read");
+      if (!same()) return null;
+      active = w3.editors.activePath();
+    }
+    const view = active ? toolGroups.editors.get(active)?.viewCommands : undefined;
+    if (!view) throw new Error("Switch to a terrain editor first.");
+    await view.ready();
+    return same() ? view : null;
+  };
   return [
     // The dialog, or `given` options as they are (scripts and tests); the picture is of the terrain editor as it is.
     w3.commands.register("w3.terrain.exportMinimap", (given?: Partial<ExportOptions>) =>
@@ -183,21 +202,33 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
         const go = await w3.window.confirm(`This replay was recorded on ${data.mapPath.split(/[\\/]/).pop()}, and the open map is ${project.default_output.split(/[\\/]/).pop()}: its orders may not fit this map. Show them anyway?`, "Show", 60_000);
         if (!go || !same()) return false;
       }
-      const terrainPath = projectTerrain(w3);
-      if (!terrainPath) throw new Error("This project has no war3map.w3e.");
-      let active = w3.editors.activePath();
-      if (!active || !toolGroups.editors.get(active)) {
-        await w3.editors.open(terrainPath, "w3.terrainViewer");
-        await liveEditor("read");
-        if (!same()) return false;
-        active = w3.editors.activePath();
-      }
-      const view = active ? toolGroups.editors.get(active)?.viewCommands : undefined;
-      if (!view) throw new Error("Switch to a terrain editor first.");
-      await view.ready();
+      const view = await frontView(same);
+      if (!view) return false;
       const no = view.openReplay(data, path);
       if (no) throw new Error(no);
       for (const w of data.warnings) void w3.window.showInfo(w);
+      return true;
+    }),
+    // Replay: Open Recorded Test… (palette): the newest recording Test Map's recorder (setting testMap.recordUnits)
+    // wrote for this map in the game's CustomMapData, as unit paths and deaths on the Replay layer, with a replay opened
+    // before. `given`: the recordings folder (scripts and tests), else the game's. True when shown; none found is said.
+    w3.commands.register("w3.terrain.replayOpenRecorded", async (given?: unknown) => {
+      const project = w3.workspace.project();
+      if (!project) throw new Error("Open or import a project first.");
+      const same = () => w3.workspace.project()?.root === project.root;
+      let folder = typeof given === "string" && given ? given : "";
+      if (!folder) {
+        const install = w3.settings.get<string>("game.installDir") ?? "C:\\Program Files (x86)\\Warcraft III";
+        folder = recordingsFolder(await w3.backend.invoke<string>("game_maps_folder", { install }));
+      }
+      const found = await loadRecordedTest((cmd, args) => w3.backend.invoke(cmd, args), folder, recordingKey(project.default_output));
+      if (!same()) return false;
+      if ("none" in found) { void w3.window.showInfo(found.none); return false; }
+      const view = await frontView(same);
+      if (!view) return false;
+      const no = view.openRecording(found.rec, folder);
+      if (no) throw new Error(no);
+      if (found.rec.stopped) void w3.window.showInfo(`Recording read in part: ${found.rec.stopped}.`);
       return true;
     }),
     // So do the view's key commands, run otherwise than by their keys in the view.

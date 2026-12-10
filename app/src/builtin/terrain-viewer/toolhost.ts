@@ -3,6 +3,7 @@ import type { ReplaceTypes } from "./replace";
 import type { RandomHeights } from "../../lib/terrain/wholemap";
 import type { Shown, TerrainLook, ToggleLayer, ViewSet } from "./viewmodes";
 import type { MinimapPanel } from "./minimappanel";
+import type { Recording } from "../../lib/recording";
 import type { ReplayData } from "./replaylayer";
 // The "w3.terrain" service: tool groups other extensions add to the terrain
 // editor (see extensions/services.ts). Open editors follow registrations.
@@ -30,6 +31,9 @@ export interface ViewCommands {
   /** Replay: Open…'s replay (as the backend's replay_read reads it, from `from`) shown on the Replay layer, which turns
    *  on. Null when done, else why not (game view). */
   openReplay(data: ReplayData, from: string): string | null;
+  /** Replay: Open Recorded Test…'s recording (lib/recording.ts, from the folder `from`) shown on the Replay layer, with a
+   *  replay opened before: unit paths and deaths. As openReplay. */
+  openRecording(rec: Recording, from: string): string | null;
   /** The Replay layer's scrubber (orders up to `upToMs`) and heat map box, as a person sets them. */
   setReplay(opts: { upToMs?: number; heat?: boolean }): void;
   /** Lighting, Weather and Fog Effects, which are settings: as toggleLayer. */

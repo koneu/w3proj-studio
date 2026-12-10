@@ -1,7 +1,9 @@
 import type { ExtensionContext, FilesReplace, ReplaceWork, W3Api } from "../../extensions/api";
 import { PROBLEMS_SERVICE, type ProblemsService } from "../../extensions/services";
 import { gameProgram, joinPath, onWindows } from "../../lib/paths";
-import { testMapArgs, testMapOptions } from "./testmap";
+import { TEST_MAP_SETTINGS, testCopyPath, testMapArgs, testMapOptions } from "./testmap";
+import { recordIntervalMs, withRecorder } from "../../lib/script/recorder";
+import { chunkName, RECORDING_FOLDER, recordingKey, recordingRun } from "../../lib/recording";
 import { checkOpenedProject, offerStrayMoves } from "./strays";
 import { dropUnusedStrings } from "./prunestrings";
 import { namesToStringTable } from "./namestrings";
@@ -43,6 +45,9 @@ interface PackReport {
    *  PackReport.listed_locale_tables): `<list>: <archive name>`. */
   listed_locale_tables?: string[];
 }
+
+/** A script replaced in one packed map (the backend's project_pack `script`; Test Map's recorder). */
+interface PackScript { name: string; token: string; text: string }
 
 const MAP_FILTERS = [{ name: "Warcraft III map or campaign", extensions: ["w3x", "w3m", "w3n"] }];
 
@@ -156,15 +161,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     }
   };
 
-  /** `check`: run the Problems checks first and ask before packing a map with errors. */
-  const pack = async (output: string | null, check = false, prepared = false): Promise<PackReport | null> => {
+  /** `check`: run the Problems checks first and ask before packing a map with errors. `script`: the map's script
+   *  replaced in this packed map only (Test Map's recorder; the backend refuses it for the release output). */
+  const pack = async (output: string | null, check = false, prepared = false, script?: PackScript): Promise<PackReport | null> => {
     if (!prepared && !(await prepare(check))) return null;
     // Setting pack.attributes: an (attributes) as `w3proj pack --attributes` writes it. Off, the call is as it always was.
     const attributes = w3.settings.get<boolean>("pack.attributes") === true;
     // Setting pack.listLocaleTables: the packed import list names the languages' string tables (`w3proj pack
     // --list-locale-tables`); w3proj.toml's [pack] list_locale_tables does it in the backend whatever the setting.
     const listLocaleTables = w3.settings.get<boolean>("pack.listLocaleTables") === true;
-    const args = { root: mapRoot("pack"), output, ...(attributes ? { attributes } : {}), ...(listLocaleTables ? { listLocaleTables } : {}) };
+    const args = { root: mapRoot("pack"), output, ...(attributes ? { attributes } : {}), ...(listLocaleTables ? { listLocaleTables } : {}), ...(script ? { script } : {}) };
     const r = await w3.window.withProgress("Packing map", () => w3.backend.invoke<PackReport>("project_pack", args));
     for (const t of r.listed_locale_tables ?? []) out.append(`listed a language's string table in the packed import list: ${t}`);
     for (const w of r.warnings ?? []) out.append(`warning: ${w}`);
@@ -380,16 +386,38 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 
   /** Packs into the game's own Maps folder (in Documents; under Proton, the prefix's), in a "w3proj" folder there,
    *  so the map can be started from the game's Custom Game when Test Map can't start it directly. */
-  const packToGame = async () => {
+  const packToGame = async (recorded?: unknown) => {
     const p = w3.workspace.project();
     if (!p) throw new Error("Open or import a project first.");
     await needStartLocation();
     const maps = await w3.backend.invoke<string>("game_maps_folder", { install: installDir() });
     const name = p.default_output.split(/[\\/]/).pop() || `${baseName(p.root)}.w3x`;
-    const r = await pack(joinPath(maps, "w3proj", name), true);
+    // From Test Map with Record Unit Paths on: the test copy, recorder and all.
+    const target = joinPath(maps, "w3proj", name);
+    const r = recorded === true ? await packTestCopy(target) : await pack(target, true);
     if (!r) return;
     const c = await w3.window.showInfo(`Packed into the game's maps: ${r.output}. In Warcraft III, start it from Custom Game (folder "w3proj").`, "Reveal");
     if (c === "Reveal") await w3.backend.invoke("reveal_in_explorer", { path: r.output });
+  };
+
+  /** Test Map with Record Unit Paths on (setting testMap.recordUnits): what a pack does to the project first, then the
+   *  map's script as the pack takes it with the recorder added (lib/script/recorder.ts), packed into the test copy
+   *  (build/test/) only. The backend refuses when the script changed since it was read, and never puts a replaced
+   *  script into the release output. */
+  const packTestCopy = async (output?: string): Promise<PackReport | null> => {
+    const dir = mapRoot("test");
+    if (!(await prepare(true))) return null;
+    const p = w3.workspace.project();
+    if (!p || p.root !== dir) throw new Error("The project changed while the test copy was made; nothing was packed.");
+    const script = await w3.backend.invoke<{ name: string; text: string; token: string } | null>("project_script", { root: dir });
+    if (!script) throw new Error("This map has no war3map.j or war3map.lua to add the unit recorder to. Turn off Test Map: Record Unit Paths to test it without.");
+    if (w3.workspace.project()?.root !== dir) throw new Error("The project changed while the test copy was made; nothing was packed.");
+    const key = recordingKey(p.default_output), run = recordingRun(Date.now());
+    const intervalMs = recordIntervalMs(w3.settings.get<number>(TEST_MAP_SETTINGS.recordInterval, 2));
+    const text = withRecorder(script.name, script.text, { key, run, intervalMs });
+    const r = await pack(output ?? testCopyPath(dir, p.default_output), false, true, { name: script.name, token: script.token, text });
+    if (r) out.append(`packed the test copy with the unit recorder (every ${intervalMs / 1000} s) → ${r.output}; the game writes CustomMapData\\${RECORDING_FOLDER}\\${chunkName(key, run, 0)} and on (Replay: Open Recorded Test… shows them)`);
+    return r;
   };
 
   /** The map Open in World Editor packs for the project at `root`. */
@@ -527,18 +555,29 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await needStartLocation();
       // The options are read before packing, so a wrong one stops before anything is written.
       const args = testMapArgs(testMapOptions(w3.settings));
-      const r = await pack(null, true);
+      const record = w3.settings.get<boolean>(TEST_MAP_SETTINGS.recordUnits) === true;
+      const r = record ? await packTestCopy() : await pack(null, true);
       if (!r) return;
       await w3.backend.invoke("game_test_map", { exe: program("game.path", "Warcraft III.exe"), map: r.output, args });
       out.append(`launched game with ${r.output} (${args.join(" ")})`);
       // Under Proton the game's own login can stay invisible, and then the game never gets past its first screen.
       if (!onWindows()) {
         const c = await w3.window.showInfo("Warcraft III is starting. If it stays on its first screen (its login can stay hidden under Proton), pack the map into the game's Maps folder and start it from Custom Game.", "Pack into Game's Maps");
-        if (c === "Pack into Game's Maps") await packToGame();
+        if (c === "Pack into Game's Maps") await packToGame(record);
       }
     }),
 
     w3.commands.register("w3.project.packToGame", packToGame),
+
+    // Test Map: Record Unit Paths (On/Off): the setting testMap.recordUnits flipped. Answers whether it is on now.
+    w3.commands.register("w3.project.toggleRecordUnits", async () => {
+      const on = w3.settings.get<boolean>(TEST_MAP_SETTINGS.recordUnits) !== true;
+      await w3.settings.set(TEST_MAP_SETTINGS.recordUnits, on, "user");
+      void w3.window.showInfo(on
+        ? `Test Map records unit paths: it packs a test copy (build/test/) with a recorder in its script; after the game, Replay: Open Recorded Test… shows them. Pack and Release stay without it.`
+        : "Test Map no longer records unit paths: it packs the release output as before.");
+      return on;
+    }),
 
     w3.commands.register("w3.project.reveal", async () => {
       await w3.backend.invoke("reveal_in_explorer", { path: root() });

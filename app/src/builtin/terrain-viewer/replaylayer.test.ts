@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, mapKey, playerRgb, replayEnd, replayPicture, type ReplayData, type ReplayOrder } from "./replaylayer";
+import { readRecording, type Recording } from "../../lib/recording";
+import { clock, mapKey, playerRgb, recordedNote, replayEnd, replayPicture, type ReplayData, type ReplayOrder } from "./replaylayer";
 
 const order = (timeMs: number, player: number, x: number, y: number, selection = 1, kind = "move"): ReplayOrder =>
   ({ timeMs, player, kind, orderId: 851986, x, y, onObject: false, selection });
@@ -61,6 +62,61 @@ test("the heat map counts orders per block of 4 x 4 cells, all players together"
   // Two blocks hold orders: 2 x 16 cells.
   assert.equal(p.painted, 32);
   assert.deepEqual(p.drawn, { 1: 3, 2: 1 });
+});
+
+/** A recording as lib/recording.ts reads it: unit 1 (player 0) walks east along row 16, unit 2 (player 1) stands at
+ *  (-320, 320) and dies at 3 s, killed by unit 1. Player 0's recorded colour is 2 (teal). */
+function recording(): Recording {
+  return readRecording([[
+    "w3ps 1 m r 0 2000 0", "c 2 1",
+    "p 0 1 0 100 -320 0", "p 2000 1 0 100 0 0", "p 4000 1 0 100 320 0",
+    "p 0 2 1 100 -320 320", "d 3000 2 1 100 1 -320 320",
+  ].map((s) => `call Preload( "${s}" )`).join("\n")], "m", "r");
+}
+
+test("a recording: each unit's path up to the time in its owner's recorded colour, its place as a dot, a cross where it died", () => {
+  const rec = recording();
+  const p = replayPicture(null, 10_000, false, -512, -512, 32, 32, rec);
+  // Unit 1's two steps, and unit 2's last point to where it died (the same cell).
+  assert.deepEqual(p.recorded, { units: { 0: 1, 1: 1 }, deaths: { 1: 1 }, segments: 3 });
+  // Halfway along unit 1's path (cell 11, row 16), its owner's recorded colour 2, not player 0's red.
+  assert.deepEqual(pixel(p.rgba, 32, 11, 16), [...playerRgb(2), 170]);
+  // Its place at the end (320, 0: cell 26, 16) is a dot; the dead unit's (cell 6, 26) a cross, centre and corners.
+  assert.deepEqual(pixel(p.rgba, 32, 26, 16)[3], 220);
+  for (const [x, y] of [[6, 26], [4, 24], [8, 28], [4, 28], [8, 24]]) assert.deepEqual(pixel(p.rgba, 32, x, y), [...playerRgb(1), 255], `cross at ${x},${y}`);
+  assert.equal(pixel(p.rgba, 32, 6, 24)[3], 0, "between the cross's top arms is clear");
+  assert.deepEqual(pixel(p.rgba, 32, 6, 25), [0, 0, 0, 200], "a dark rim beside an arm");
+});
+
+test("a recording and the scrubber: points, segments and deaths after the time are left out", () => {
+  const rec = recording();
+  const at = (ms: number) => replayPicture(null, ms, false, -512, -512, 32, 32, rec).recorded;
+  assert.deepEqual(at(2500), { units: { 0: 1, 1: 1 }, deaths: {}, segments: 1 });
+  assert.deepEqual(at(3000), { units: { 0: 1, 1: 1 }, deaths: { 1: 1 }, segments: 2 });
+  // Before the dying unit's death: a dot where it stands, no cross.
+  const before = replayPicture(null, 2500, false, -512, -512, 32, 32, rec);
+  assert.deepEqual(pixel(before.rgba, 32, 6, 26)[3], 220);
+  assert.equal(pixel(before.rgba, 32, 4, 24)[3], 0);
+  // Nothing recorded yet before the first tick's time? The first points are at 0, so at 0 there are dots only.
+  assert.deepEqual(at(0), { units: { 0: 1, 1: 1 }, deaths: {}, segments: 0 });
+});
+
+test("a recording with a replay: the orders' dots go over the paths; the heat map counts orders only", () => {
+  const rec = recording();
+  const r = replay([order(1000, 1, 0, 0)]);
+  const both = replayPicture(r, 10_000, false, -512, -512, 32, 32, rec);
+  assert.deepEqual(both.drawn, { 1: 1 });
+  assert.equal(both.recorded.segments, 3);
+  // The order at (0, 0), cell 16, 16, lies on unit 1's path: the order's dot is on top.
+  assert.deepEqual(pixel(both.rgba, 32, 16, 16), [...playerRgb(0), 235]);
+  const heat = replayPicture(r, 10_000, true, -512, -512, 32, 32, rec);
+  assert.deepEqual(heat.recorded, { units: {}, deaths: {}, segments: 0 });
+  assert.equal(heat.max, 1);
+});
+
+test("the legend's sentence for a recording names its interval, and the replay's dots when both are open", () => {
+  assert.equal(recordedNote(2000, false), "Recorded unit positions (every 2 s) and deaths.");
+  assert.equal(recordedNote(500, true), "Recorded unit positions (every 0.5 s) and deaths. Dots: orders given in the replay.");
 });
 
 test("map names compare without folders, case or extension; times read as the CLI prints them", () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { testMapArgs, testMapOptions } from "./testmap";
+import { testCopyPath, testMapArgs, testMapOptions } from "./testmap";
 
 const settings = (values: Record<string, unknown>) => ({ get: <T>(key: string, fallback?: T) => (key in values ? values[key] : fallback) as T });
 
@@ -32,4 +32,10 @@ test("a wrong value is refused with the setting's name", () => {
   assert.throws(() => testMapArgs({ assetMode: "4k" }), /testMap\.assetMode can't be "4k"/);
   assert.throws(() => testMapArgs({ difficulty: "insane" }), /testMap\.difficulty/);
   assert.throws(() => testMapArgs({ profile: "-loadfile" }), /testMap\.profile/);
+});
+
+test("the recorder's test copy goes to build/test/ under the release output's name, never the release output", () => {
+  assert.equal(testCopyPath("/p/My Map", "/p/My Map/build/My Map.w3x"), "/p/My Map/build/test/My Map.w3x");
+  assert.equal(testCopyPath("C:\\p", "C:\\p\\build\\x.w3m"), "C:\\p\\build\\test\\x.w3m");
+  assert.notEqual(testCopyPath("/p", "/p/build/x.w3x"), "/p/build/x.w3x");
 });
