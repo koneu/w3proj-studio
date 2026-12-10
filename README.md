@@ -995,11 +995,42 @@ disabled or missing, the dependent fails to activate with a message naming it
 | Service | Provider | What |
 |---|---|---|
 | `w3.objects` | Object Editor | `pick(host, { title, kinds })`: the object browser (search, facets, field filters, the map's custom objects), one tab per kind; `icon(kind, id)` |
+| `w3.triggers` | Trigger Editor | `registerKind(kind)`: a kind of trigger (GUI, script); `registerTemplate(template)`: a trigger template for *Triggers: Insert Template…*; `templates()`, `templateForms(template)`, `insertTemplate(id, form)`; `liveTriggers()`, `onDidEdit` |
 | `w3.terrain` | Terrain Viewer | `registerToolGroup(group)`: a tab in the terrain editor with its own toolbar, pointer/key handlers, ground overlay, pathing filter and save hook; the handle exposes terrain strokes, ground tiles and placed objects |
 
 The terrain editor itself only does view, selection, undo and saving; its tools are sub-extensions
 that use `w3.terrain`: Terrain Painter (`terrain-painter`), Object Placer (`terrain-objects`) and
 Pathing Editor (`terrain-pathing`, overrides in `.w3proj/pathing.json`).
+
+**Trigger templates.** *Triggers: Insert Template…* lists ready-made triggers in a quick pick and adds the chosen one
+to the open map (into the selected trigger category) as one undo step, saved like any trigger. A template has a GUI form
+(events, conditions and actions built from the game's TriggerData, plus the variables it needs) and/or a script form
+(JASS for JASS maps, Lua for Lua maps). The four built-in ones (repeating timer with hashtable data, unit takes damage,
+dialog with two buttons, periodic pick of units in a region) are registered through the same call an extension uses, so
+extensions add more with `registerTemplate` of the service `w3.triggers`. The extension must activate before the command
+runs (`"activationEvents": ["onStartup"]`):
+
+```js
+export async function activate(w3, ctx) {
+  const triggers = await w3.services.get("w3.triggers");
+  ctx.subscriptions.push(triggers.registerTemplate({
+    id: "me.templates.hello", title: "Say Hello", description: "Shows a message at map start",
+    // GUI form (optional): called with the game's TriggerData when inserted; lines as map/triggers/*.gui.json has them
+    // (kind 0 event, 1 condition, 2 action; parameter type 0 preset or number, 1 variable, 2 call, 3 typed text).
+    gui: (data) => ({
+      variables: [],  // { name, type, isArray?, arraySize?, initialValue? }: made when the map lacks them; one with another type refuses the insert
+      triggers: [{ name: "Say Hello", runOnInit: true, ecas: [
+        { kind: 0, name: "MapInitializationEvent", enabled: true, params: [], children: [] },
+        { kind: 2, name: "DisplayTextToForce", enabled: true, children: [], params: [
+          { type: 2, value: "GetPlayersAll", call: { kind: 3, name: "GetPlayersAll", hasParams: true, params: [], trailer: 0 } },
+          { type: 3, value: "Hello" }] },
+      ] }],
+    }),
+    // Script form (optional): one custom script trigger; the text may be a function of the name it ends up with.
+    script: { name: "Say Hello", jass: ({ ident }) => `function InitTrig_${ident} takes nothing returns nothing\nendfunction\n` },
+  }));
+}
+```
 
 ## Web demo
 
