@@ -189,7 +189,7 @@ mod studio_temp_tests {
 
 pub use codec::{Codec, Registry};
 pub use project::{
-    create, pack, pack_pruned, pack_with, unpack, verify, Manifest, PackOptions, PackReport, UnpackOptions, UnpackReport,
+    create, pack, pack_pruned, pack_sizes, pack_with, unpack, verify, Manifest, PackOptions, PackReport, UnpackOptions, UnpackReport,
     VerifyReport,
 };
 

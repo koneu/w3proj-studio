@@ -662,6 +662,12 @@ w3proj rebuild MyMap/               # pathing, shadows, minimap (when terrain or
 w3proj check MyMap/                 # the Problems view's checks (honouring .w3proj/problems-ignore.json) and
                                     # check_melee on melee-flag maps; --only=problems,melee,path,
                                     # --path x1,y1:x2,y2 (check_path), --json, --warnings-fail; exit 1 on errors
+w3proj size MyMap/                  # what the packed map weighs, file by file, largest first (packed bytes, share,
+                                    # archive path); imports nothing names are marked `unused`; the archive's
+                                    # overhead and the total (= the size of the map `pack` writes) end it;
+                                    # --attributes / --list-locale-tables as pack, --json, --game none to skip the
+                                    # game (needed to tell an import that replaces a game file). Also the app's
+                                    # "Map: Size Report" tab
 w3proj verify *.w3x                 # unpack→pack in memory, compare every file; a file that can't be read
                                     # as a map (no war3map.w3i / war3campaign.w3f) fails; TRIGSTR references
                                     # war3map.wts lacks are listed as warnings (exit 0; --warnings-fail: exit 1)

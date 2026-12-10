@@ -683,3 +683,71 @@ pub(super) fn pack_to(project: &Path, output: Option<&Path>, codecs: &Registry, 
         listed_locale_tables: listed,
     })
 }
+
+/// One file of a packed map as the archive holds it (`pack_sizes`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PackedFile {
+    /// Its archive name, `\` as the archive has it.
+    pub name: String,
+    /// The file's own size.
+    pub size: u64,
+    /// What it takes in the archive: its block, sector table included.
+    pub packed: u64,
+}
+
+/// What a packed map weighs, file by file (`pack_sizes`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SizeReport {
+    /// Largest packed size first.
+    pub files: Vec<PackedFile>,
+    /// What isn't a file's block: the map header and its padding, the archive header, the hash and block tables.
+    /// `files` plus this are `total`.
+    pub overhead: u64,
+    /// The size of the packed map file: what `pack` writes for the same options.
+    pub total: u64,
+}
+
+/// What `pack` would write for the project, in memory, and where its bytes go: each file's packed size as its block in
+/// the archive holds it, and the rest as overhead. Writes nothing; the bytes are those of `pack_with` with the same
+/// options (not pruned). A block no name is known for (the archive's own (listfile) doesn't name it) is listed as
+/// `(unnamed block N)`.
+pub fn pack_sizes(project: &Path, codecs: &Registry, options: PackOptions) -> Result<SizeReport> {
+    let how = BuildOptions { attributes: options.attributes, list_locale_tables: options.list_locale_tables };
+    let (bytes, _) = pack_bytes_with(project, codecs, None, &mut Vec::new(), &mut Vec::new(), how)?;
+    size_report_of(bytes)
+}
+
+/// `pack_sizes` for an archive's bytes (a map with its header, as `pack` writes it).
+pub fn size_report_of(bytes: Vec<u8>) -> Result<SizeReport> {
+    let total = bytes.len() as u64;
+    let archive = mpq::Archive::from_bytes(bytes)?;
+    let mut names: BTreeMap<usize, String> = BTreeMap::new();
+    let mut named = |name: &str| {
+        if let Some(slot) = archive.find(name) {
+            names.entry(slot.slot).or_insert_with(|| name.to_string());
+        }
+    };
+    if let Ok(list) = archive.read("(listfile)") {
+        for line in list.split(|&b| b == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if !line.is_empty() {
+                named(&mpq::name::decode_name(line));
+            }
+        }
+    }
+    named("(listfile)");
+    named("(attributes)");
+    let mut files = Vec::new();
+    let mut seen = BTreeSet::new();
+    for slot in archive.slots() {
+        // Two names of one block count it once.
+        if !seen.insert(slot.hash.block_index) {
+            continue;
+        }
+        let name = names.get(&slot.slot).cloned().unwrap_or_else(|| format!("(unnamed block {})", slot.hash.block_index));
+        files.push(PackedFile { name, size: u64::from(slot.block.file_size), packed: u64::from(slot.block.compressed_size) });
+    }
+    files.sort_by(|a, b| b.packed.cmp(&a.packed).then_with(|| a.name.cmp(&b.name)));
+    let held: u64 = files.iter().map(|f| f.packed).sum();
+    Ok(SizeReport { files, overhead: total.saturating_sub(held), total })
+}

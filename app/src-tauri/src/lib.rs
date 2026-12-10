@@ -103,6 +103,7 @@ pub fn run() {
             scoped::project_create_files,
             commands::config::ui_show_cursor,
             scoped::project_pack,
+            scoped::pack_sizes,
             scoped::derived_sources,
             scoped::derived_record,
             scoped::script_state,

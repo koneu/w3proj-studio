@@ -159,6 +159,19 @@ pub(crate) async fn project_pack(app: AppHandle, root: String, output: Option<St
     .map_err(err)?
 }
 
+/// What `project_pack` would write, file by file (`backend::pack_sizes`; the Size Report). Packs in memory and writes
+/// nothing. A trigger save running meanwhile waits as for a pack.
+pub(crate) async fn pack_sizes(app: AppHandle, root: String, attributes: Option<bool>, list_locale_tables: Option<bool>) -> CmdResult<Value> {
+    let user_formats = user_format_dirs(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _writes = backend::triggers::hold_writes();
+        let r = backend::pack_sizes(&root, &user_formats, attributes.unwrap_or(false), list_locale_tables.unwrap_or(false))?;
+        serde_json::to_value(&r).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// `project_pack`'s packing: the project's files as they are (the app pruned its strings first), through the CLI's own
 /// `w3proj::pack_with`, so `attributes` gives the (attributes) of `w3proj pack --attributes` (and `list_locale_tables`
 /// the import lists of `--list-locale-tables`).

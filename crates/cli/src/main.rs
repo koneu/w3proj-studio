@@ -16,6 +16,7 @@ macro_rules! print {
 // After the macros: its reports end quietly on a closed pipe too.
 mod rebuild;
 mod check;
+mod size;
 mod gamedata;
 mod seams;
 mod mergehook;
@@ -676,6 +677,29 @@ enum Cmd {
         #[arg(long)]
         mode: Option<String>,
     },
+    /// What the packed map weighs, file by file, largest first, with the imports nothing refers to marked unused.
+    ///
+    /// One line per file (packed bytes, share of the total, archive path, `unused` or a note: "loaded by name",
+    /// "replaces a game file"), then the archive's own overhead (headers and tables) and the total: the files and the
+    /// overhead add up to the size of the map `w3proj pack` writes for the same options. Packs the project's files as
+    /// they are on disk, in memory, and writes nothing. An import is unused when no object field, trigger, script, map
+    /// info or other file names its path (case, .mdl/.mdx, .tga/.blp/.dds and the slash direction aside). Runs the
+    /// app's own code in Node.js (22 or newer; W3PROJ_NODE names another node), as `check` does.
+    Size {
+        project: PathBuf,
+        /// Sizes of a pack with an (attributes), as `pack --attributes`.
+        #[arg(long)]
+        attributes: bool,
+        /// Sizes of a pack that lists the languages' string tables in its import list, as `pack --list-locale-tables`.
+        #[arg(long)]
+        list_locale_tables: bool,
+        /// The whole report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Game install folder: its files tell an import that replaces one of them ("none" to skip).
+        #[arg(long, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
+        game: String,
+    },
     /// Check that maps survive unpack → pack unchanged (in memory), and warn about TRIGSTR
     /// references their war3map.wts lacks. A file that can't be read as a map fails.
     Verify {
@@ -1256,6 +1280,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Check { project, only, path, melee, unit_size, warnings_fail, json, game, mode } => {
             needs_map(&project, "check")?;
             return check::run(check::Options { project, only, path, melee, unit_size, warnings_fail, json, game, mode, formats: extra });
+        }
+        Cmd::Size { project, attributes, list_locale_tables, json, game } => {
+            needs_map(&project, "size")?;
+            size::run(size::Options { project, attributes, list_locale_tables, json, game, formats: extra })?;
         }
         Cmd::Mcp => mcp::run()?,
         Cmd::ServeBackend { project, read_only } => rebuild::serve_stdio(&project, extra, read_only)?,

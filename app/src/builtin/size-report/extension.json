@@ -1,0 +1,10 @@
+{
+  "id": "w3.sizeReport",
+  "name": "Size Report",
+  "version": "0.1.0",
+  "description": "What the packed map weighs, file by file, largest first, with the imports nothing refers to marked unused. The same report as `w3proj size`.",
+  "contributes": {
+    "editors": [{ "id": "w3.sizeReportEditor", "when": "map", "title": "Size Report", "patterns": ["w3:sizereport"] }],
+    "commands": [{ "id": "w3.sizeReport.open", "when": "map", "title": "Size Report", "category": "Map" }]
+  }
+}
