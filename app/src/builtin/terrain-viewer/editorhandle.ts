@@ -137,16 +137,18 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
   let freeView: { before: { target: [number, number, number]; yaw: number; pitch: number; distance: number; fov: number } } | null = null;
   /** Names over the map from tool groups. */
   let labels: MapLabel[] = [];
-  const occupancy = () => {
-    occupancyPromise ??= (async () => {
-      const data = await pathing();
-      const kindOf = (id: string) => (sess.objects.ctx?.skins.get(id) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(id) ?? ""))?.kind;
-      const placed = [
-        ...(sess.dooFile?.list ?? []).map((entry) => ({ entry, kind: "w3d" })),
-        ...(sess.unitsFile?.list ?? []).map((entry) => ({ entry, kind: unitsEntryKind(entry, kindOf(entry.id)) })),
-      ];
-      return Occupancy.build(terrain, data, placed);
-    })();
+  const buildOccupancy = async (withoutDoodads: boolean) => {
+    const data = await pathing();
+    const kindOf = (id: string) => (sess.objects.ctx?.skins.get(id) ?? sess.objects.ctx?.skins.get(sess.objects.ctx.bases.get(id) ?? ""))?.kind;
+    const placed = [
+      ...(sess.dooFile?.list ?? []).filter((entry) => !withoutDoodads || kindOf(entry.id) === "w3b").map((entry) => ({ entry, kind: "w3d" })),
+      ...(sess.unitsFile?.list ?? []).map((entry) => ({ entry, kind: unitsEntryKind(entry, kindOf(entry.id)) })),
+    ];
+    return Occupancy.build(terrain, data, placed);
+  };
+  const occupancy = (withoutDoodads = false) => {
+    if (withoutDoodads) return buildOccupancy(true);
+    occupancyPromise ??= buildOccupancy(false);
     return occupancyPromise;
   };
   /** A split terrain's terrain.json as the default corner needs it (lib/terrain/defaultcorner.ts); null for a flat
@@ -440,7 +442,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
         const placed = (sess.dooFile?.list ?? []).filter((e) => isDestructable(e.id)).map((entry) => ({ entry, kind: "w3b" }));
         return Occupancy.mask(terrain, data, placed);
       })()),
-      occupancy: async () => {
+      occupancy: async (opts) => {
         const wrap = (occ: Occupancy): TerrainOccupancy => ({
           blocked: occ.blocked,
           scratch: () => wrap(occ.copy()),
@@ -453,7 +455,7 @@ export function createEditorHandle(sess: TerrainSession, dd: EditorHandleHost) {
           },
           mark: async (kind, id, x, y, angle) => { const fp = await occ.footprint(id, kind); if (fp) occ.mark(fp, x, y, angle); },
         });
-        return wrap(await occupancy());
+        return wrap(await occupancy(opts?.withoutDoodads === true));
       },
     },
     pushEdit: (e) => pushEdit(e),

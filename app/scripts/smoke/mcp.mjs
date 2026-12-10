@@ -1,8 +1,8 @@
 // The app smoke test's checks of the MCP server's tools.
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
-import { cpSync, FIXTURE, hash, heightKit, join, lit, mcpTool, mkdirSync, readFileSync, readMapFile, restoreWindow,
-  rmSync, settled, until, work, writeFileSync, writeMapFile } from "../app-smoke.mjs";
+import { cli, cpSync, FIXTURE, game, hash, heightKit, join, lit, mcpTool, mkdirSync, readFileSync, readMapFile, restoreWindow,
+  rmSync, settled, spawnSync, until, work, writeFileSync, writeMapFile } from "../app-smoke.mjs";
 
 /** The MCP panel's GUIDES list shows a guide another program put into the guides folder (outside the project: no file
  *  event tells) once the panel is shown again, and while it's showing, once the window gets the focus back. The guide
@@ -108,7 +108,7 @@ async function mcpLimits(page, found) {
       const out = { ...outside, y: dy };
       const two = JSON.parse(await k.tool("place_objects", { objects: [{ ...inside, y: dy }, out], ignoreRoom: true }));
       await settled(page);
-      if (two.placed !== 2 || two.skipped.length) fail(`place_objects across the camera bounds ${word}: ${lit(two)}`);
+      if (two.placed !== 2 || two.skipped) fail(`place_objects across the camera bounds ${word}: ${lit(two)}`);
       if (at(inside.x, dy) < 0 || at(out.x, dy) < 0) fail(`place_objects didn't place both sides of the camera bounds ${word}`);
       const spread = JSON.parse(await k.tool("scatter_objects", { ...beyond, seed: on ? 7 : 8 }));
       await settled(page);
@@ -180,7 +180,7 @@ async function mcpLimits(page, found) {
     }
     const offMap = JSON.parse(await k.tool("place_objects", { objects: [{ id: "LTlt", x: 1e6, y: 0 }, { id: "LTlt", x: 64, y: 64, variation: 0 }], ignoreRoom: true }));
     await settled(page);
-    if (offMap.placed !== 1 || !/off the map/.test(offMap.skipped?.[0]?.reason ?? "")) fail(`place_objects off the map with ignoreRoom (control: one in range): ${lit(offMap)}`);
+    if (offMap.placed !== 1 || !/off the map/.test(offMap.skippedByReason?.[0]?.reason ?? "")) fail(`place_objects off the map with ignoreRoom (control: one in range): ${lit(offMap)}`);
   } finally {
     await k.reset();
   }
@@ -515,4 +515,71 @@ async function mcpPlayerAndOpenGround(page, found) {
   }
 }
 
-export { mcpEditSwitch, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife };
+/** fill_forest with mix "clumps" puts the tree types in groups (read back from war3map.doo.json: the share of trees whose
+ *  nearest neighbour is of the same type is clearly above that of the per-tree mix, same seed and ground); place_objects
+ *  with overlap "allow" places a chain of rocks the default refuses in part, and answers with a count and a few examples
+ *  per reason. The map is saved, `w3proj check` finds no new problem, and the doodad file is read again. */
+async function mcpForestChain(page, found) {
+  try {
+  const fail = (what) => found.push(`MCP forest clumps and doodad chains: ${what}`);
+  const k = await heightKit(page, "ForestChain");
+  const json = (text) => JSON.parse(text);
+  const trees = () => k.doodads().filter((d) => d.id === "LTlt" || d.id === "LTbr");
+  /** The share of trees whose nearest other tree (within 192) is of the same type. */
+  const share = (list) => {
+    let same = 0, counted = 0;
+    for (const a of list) {
+      let best = 192 * 192 + 1, near = null;
+      for (const b of list) {
+        if (a === b) continue;
+        const d = (a.position[0] - b.position[0]) ** 2 + (a.position[1] - b.position[1]) ** 2;
+        if (d < best) { best = d; near = b; }
+      }
+      if (near) { counted++; if (near.id === a.id) same++; }
+    }
+    return counted ? same / counted : 0;
+  };
+  const refused = (name, args) => k.tool(name, args).then(() => null, (e) => e.message);
+  await k.tool("reserve_area", { name: "yard", left: -1000, bottom: -300, right: 1000, top: 300 });
+  const mix = { ids: ["LTlt", "LTlt", "LTlt", "LTbr"], ways: 0, seed: 11, targetCount: 700 };
+  const perTree = json(await k.tool("fill_forest", mix, { timeout: 300000 }));
+  const perTreeShare = share(trees());
+  await k.tool("undo_last_edit");
+  if (trees().length !== 0) fail(`undo_last_edit after the per-tree forest left ${trees().length} trees`);
+  const clumped = json(await k.tool("fill_forest", { ...mix, mix: "clumps", clumpSize: 768 }, { timeout: 300000 }));
+  const planted = trees(), clumpShare = share(planted);
+  const byType = { LTlt: planted.filter((d) => d.id === "LTlt").length, LTbr: planted.filter((d) => d.id === "LTbr").length };
+  if (clumped.planted !== planted.length || lit(clumped.byType) !== lit(Object.fromEntries(Object.entries(byType).filter(([, n]) => n > 0)))) fail(`fill_forest's counts ${lit({ planted: clumped.planted, byType: clumped.byType })} don't match the file: ${lit(byType)}`);
+  if (!(byType.LTbr > 0) || !(clumped.clumps >= 3)) fail(`clumps gave ${lit(byType)} in ${clumped.clumps} clumps`);
+  if (!(clumpShare > perTreeShare + 0.15)) fail(`the types' clustering is ${clumpShare.toFixed(2)} with clumps against ${perTreeShare.toFixed(2)} per tree (control): not clearly above`);
+  if (Math.abs(clumped.clustering - clumpShare) > 0.05 || Math.abs(perTree.clustering - perTreeShare) > 0.05) fail(`the answers' clustering (${perTree.clustering}, ${clumped.clustering}) differs from the file's (${perTreeShare.toFixed(3)}, ${clumpShare.toFixed(3)})`);
+  const bad = await refused("fill_forest", { ...mix, mix: "blobs" });
+  if (!bad || !/mix must be/.test(bad)) fail(`fill_forest with an unknown mix answered ${lit(bad)}`);
+  await k.tool("undo_last_edit");
+
+  // A chain of rocks, 96 apart (a rock's footprint is 128 wide): the default skips part of it, overlap allow places it all.
+  const chain = Array.from({ length: 10 }, (_, i) => ({ id: "LRrk", x: -432 + i * 96, y: -1500, facing: 0 }));
+  const rocks = () => k.doodads().filter((d) => d.id === "LRrk");
+  const plain = json(await k.tool("place_objects", { objects: chain, seed: 3 }));
+  if (!(plain.placed >= 1 && plain.placed < 10) || plain.skipped !== 10 - plain.placed || !Array.isArray(plain.skippedByReason) || plain.skippedByReason.length > 2
+    || plain.skippedByReason.some((g) => g.at.length > 3) || plain.skippedByReason.reduce((n, g) => n + g.count, 0) !== plain.skipped) fail(`the default chain answered ${lit(plain)}`);
+  await k.tool("undo_last_edit");
+  if (rocks().length !== 0) fail(`undo_last_edit after the default chain left ${rocks().length} rocks`);
+  const allowed = json(await k.tool("place_objects", { objects: chain, overlap: "allow", seed: 3 }));
+  if (allowed.placed !== 10 || allowed.skipped !== 0 || rocks().length !== 10) fail(`overlap allow answered ${lit(allowed)}; the file has ${rocks().length} rocks`);
+  // Not over a tree: a tree is no doodad (control), and nothing off the map.
+  await k.tool("place_objects", { objects: [{ id: "LTlt", x: 0, y: 1500 }], ignoreRoom: true });
+  const guarded = await refused("place_objects", { objects: [{ id: "LRrk", x: 0, y: 1500 }, { id: "LRrk", x: 1e6, y: 0 }], overlap: "allow" });
+  if (!guarded || !/LTlt stands there/.test(guarded) || !/off the map/.test(guarded)) fail(`overlap allow over a tree and off the map answered ${lit(guarded)}`);
+  await k.save();
+  const saved = rocks();
+  if (saved.length !== 10 || !saved.every((d) => Math.abs(d.position[1] + 1500) < 64)) fail(`the saved doodad file has ${saved.length} rocks: ${lit(saved.map((d) => d.position))}`);
+  const env = { ...process.env, ...(game ? { W3PROJ_GAME: game } : {}) };
+  const checked = spawnSync(cli, ["check", k.root, "--json", "--only=problems"], { encoding: "utf8", env, timeout: 300000 });
+  if (checked.status !== 0) fail(`w3proj check on the saved map: status ${checked.status} ${`${checked.stdout}${checked.stderr}`.slice(-400)}`);
+  } finally {
+    await restoreWindow(page);
+  }
+}
+
+export { mcpEditSwitch, mcpForestChain, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife };

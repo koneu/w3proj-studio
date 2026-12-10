@@ -80,3 +80,63 @@ export function forestPlan(g: Grid, o: {
   }
   return out;
 }
+
+/** Integer hash of a clump site's cell and the seed, as a number from 0 up to 1 (a cell's jitter and its type). */
+function siteHash(cx: number, cy: number, seed: number, salt: number): number {
+  let h = (Math.imul(cx | 0, 0x27d4eb2d) ^ Math.imul(cy | 0, 0x165667b1) ^ Math.imul((seed | 0) + salt, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/**
+ * The tree type of each spot when types come in clumps (fill_forest mix "clumps"): the spots are cut into Voronoi cells
+ * round sites, one jittered site in each square of `size` units, and each cell gets one type, drawn per site from the
+ * `types` weights (an id repeated is drawn more often). Deterministic for a seed; no state, so a spot's type doesn't
+ * depend on the other spots. `type[i]` is an index into `weights` (the draw), `clump[i]` the cell's number (cells are
+ * numbered in the order their first spot comes).
+ */
+export function clumpTypes(spots: readonly { x: number; y: number }[], weights: number, size: number, seed: number): { type: number[]; clump: number[]; clumps: number } {
+  const type: number[] = [], clump: number[] = [], numbered = new Map<string, number>();
+  const site = (cx: number, cy: number) => [(cx + 0.15 + 0.7 * siteHash(cx, cy, seed, 1)) * size, (cy + 0.15 + 0.7 * siteHash(cx, cy, seed, 2)) * size] as const;
+  for (const s of spots) {
+    const gx = Math.floor(s.x / size), gy = Math.floor(s.y / size);
+    let best = Infinity, bx = gx, by = gy;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const [sx, sy] = site(gx + dx, gy + dy), d = (sx - s.x) ** 2 + (sy - s.y) ** 2;
+      if (d < best) { best = d; bx = gx + dx; by = gy + dy; }
+    }
+    const key = `${bx},${by}`;
+    if (!numbered.has(key)) numbered.set(key, numbered.size);
+    clump.push(numbered.get(key)!);
+    type.push(Math.min(weights - 1, Math.floor(siteHash(bx, by, seed, 3) * weights)));
+  }
+  return { type, clump, clumps: numbered.size };
+}
+
+/**
+ * How much the types are in groups: the share of the points whose nearest other point (within `reach` units) is of the
+ * same type, over those that have one near. Types mixed per tree give about the sum of squares of their shares (for
+ * one accent in five: 0.68); in clumps it nears 1.
+ */
+export function sameTypeShare(points: readonly { x: number; y: number; type: string }[], reach = 192): number {
+  const cell = new Map<string, number[]>();
+  points.forEach((p, i) => {
+    const k = `${Math.floor(p.x / reach)},${Math.floor(p.y / reach)}`;
+    (cell.get(k) ?? cell.set(k, []).get(k)!).push(i);
+  });
+  let same = 0, counted = 0;
+  points.forEach((p, i) => {
+    const gx = Math.floor(p.x / reach), gy = Math.floor(p.y / reach);
+    let best = reach * reach + 1, near = -1;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) for (const j of cell.get(`${gx + dx},${gy + dy}`) ?? []) {
+      if (j === i) continue;
+      const d = (points[j].x - p.x) ** 2 + (points[j].y - p.y) ** 2;
+      if (d < best) { best = d; near = j; }
+    }
+    if (near < 0) return;
+    counted++;
+    if (points[near].type === p.type) same++;
+  });
+  return counted ? Math.round((same / counted) * 1000) / 1000 : 0;
+}

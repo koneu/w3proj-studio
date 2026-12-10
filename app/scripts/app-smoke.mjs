@@ -71,7 +71,7 @@ import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
   mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
   oldLocalFiles, packAttributes, packLocaleTables, packNoGameTables, playerSyncRefused, realMapSave, rebuildCli,
   startGoldPalette, stringsBeforeListing, stringsUnreadable, tabsBeforeListing, typedFieldSave } from "./smoke/map.mjs";
-import { mcpEditSwitch, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
+import { mcpEditSwitch, mcpForestChain, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
   modelViewerTileset, shadowTextureOrder, terrainModelTexture, textureSizes } from "./smoke/models.mjs";
 import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
@@ -1041,6 +1041,7 @@ async function run() {
         mapShapeTools,
         mapSizeUi,
         mcpEditSwitch,
+        mcpForestChain,
         mcpGuides,
         mcpLimits,
         mcpPlayerAndOpenGround,
@@ -1339,6 +1340,7 @@ const CHECKS = [
   [atmosphereTools, "sky and weather tools"],
   [meleeByHand, "melee by hand"],
   [mcpGuides, "MCP guides"],
+  [mcpForestChain, "MCP forest clumps and doodad chains"],
   [waterPathing, "water pathing"],
   [waterTools, "water tools"],
   [tileTemplate, "tile template"],

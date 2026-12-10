@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { forestPlan, joinEdges, type Anchor } from "./forestfill";
+import { clumpTypes, forestPlan, joinEdges, sameTypeShare, type Anchor } from "./forestfill";
 import { checkPath, type Grid } from "./pathcheck";
 
 /** A map of 128 x 128 cells round 0 (4096 across), with what `wall` blocks. */
@@ -69,4 +69,26 @@ test("with a twin both halves come out alike", () => {
   const lop = forestPlan(grid(), { anchors: [A, B], kept: kept([A, B]), inside: (_x, y) => y < 1500, ways: 384, spacing: 128, twin });
   assert.ok(lop.spots.some((s) => s.y < -1500), "the strip whose twin is past the map");
   assert.ok(lop.spots.every((s) => s.y < 1500));
+});
+
+test("clumpTypes: types by cell, the same for a seed, spread over the types, and far more grouped than a draw per tree", () => {
+  const spots: { x: number; y: number }[] = [];
+  for (let y = -1984; y < 2048; y += 128) for (let x = -1984; x < 2048; x += 128) spots.push({ x, y });
+  const a = clumpTypes(spots, 4, 640, 3), again = clumpTypes(spots, 4, 640, 3), other = clumpTypes(spots, 4, 640, 4);
+  assert.deepEqual(a, again);
+  assert.notDeepEqual(a.type, other.type);
+  assert.ok(a.clumps >= 15 && a.clumps <= 80, String(a.clumps));
+  assert.ok(new Set(a.type).size >= 3);
+  // A spot's type doesn't depend on which others are asked about.
+  assert.deepEqual(clumpTypes([spots[100]], 4, 640, 3).type, [a.type[100]]);
+  // Spots of one clump share their type.
+  const typeOfClump = new Map<number, number>();
+  a.clump.forEach((c, i) => { assert.equal(typeOfClump.get(c) ?? a.type[i], a.type[i]); typeOfClump.set(c, a.type[i]); });
+  const names = ["a", "b", "c", "d"];
+  const grouped = sameTypeShare(spots.map((s, i) => ({ ...s, type: names[a.type[i]] })));
+  let h = 12345;
+  const perTree = sameTypeShare(spots.map((s) => ({ ...s, type: names[((h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0) >>> 8) % 4] })));
+  assert.ok(grouped > perTree + 0.35, `${grouped} vs ${perTree}`);
+  assert.equal(sameTypeShare([{ x: 0, y: 0, type: "a" }]), 0);
+  assert.equal(sameTypeShare([{ x: 0, y: 0, type: "a" }, { x: 128, y: 0, type: "a" }, { x: 5000, y: 0, type: "b" }]), 1);
 });

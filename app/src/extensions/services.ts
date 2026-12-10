@@ -470,7 +470,9 @@ export interface TerrainObjects {
   insert(entries: PlacedEntry[]): void;
   remove(entries: PlacedEntry[]): void;
   /** Footprints against blocked ground and placed objects (rebuilt after edits). */
-  occupancy(): Promise<TerrainOccupancy>;
+  /** With `withoutDoodads` the doodads (not destructables, units or buildings) leave no footprint: place_objects
+   *  overlap "allow" checks a new doodad against everything else. */
+  occupancy(opts?: { withoutDoodads?: boolean }): Promise<TerrainOccupancy>;
   /** Where a unit type lands near a point: buildings go on the building grid, others stay. */
   buildingSpot(id: string, x: number, y: number): Promise<[number, number]>;
   /** Replace Doodads' and Replace Units' rule for room, for the entries of `list` (war3map.doo, or the units file for
