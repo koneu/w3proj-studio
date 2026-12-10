@@ -158,6 +158,83 @@ async function leakLint(page, found) {
   }
 }
 
+/** "Triggers: Insert Template…": the quick pick lists the built-in templates (a GUI and a script form each as it makes
+ *  sense), picking one adds it to the open map's triggers through the Trigger Editor; a GUI template (two triggers and
+ *  its variables) and a script template are both in the tree, the map check reports no error it didn't before, and one
+ *  undo takes one insert back (the two triggers and the variables of the dialog together, the timer on its own). */
+async function triggerTemplates(page, found) {
+  const fail = (what) => found.push(`trigger templates: ${what}`);
+  const k = await heightKit(page, "TriggerTemplates");
+  const live = () => page.evaluate(`(async () => {
+    const s = await w3.services.get("w3.triggers"), f = s.liveTriggers(), c = s.liveCustom();
+    return { triggers: f.items.filter((i) => i.type === 8).map((i) => i.name + (i.isCustom ? " (script)" : "")), variables: f.variables.map((v) => v.name + ":" + v.type),
+      texts: c ? c.texts.filter((t) => t).join(" ") : "" };
+  })()`);
+  const listed = () => page.evaluate(`[...document.querySelectorAll(".quick-input-item")].map((r) => (r.querySelector(".label")?.textContent ?? "") + " | " + (r.querySelector(".description")?.textContent ?? ""))`);
+  /** Opens the command's quick pick, returns what it lists, picks the entry that starts with `choice` and waits for the insert. */
+  const insert = async (choice) => {
+    await page.evaluate(`window.__tplDone = undefined; window.__tpl = w3.commands.execute("w3.triggers.insertTemplate").then((r) => { window.__tplDone = r ?? null; }, (e) => { window.__tplDone = "error: " + e; }); null`);
+    await until("the template list", async () => (await listed()).length > 0, 20000);
+    const shown = await listed();
+    const clicked = await page.evaluate(`(() => { const r = [...document.querySelectorAll(".quick-input-item")].find((x) => (x.querySelector(".label")?.textContent + " | " + x.querySelector(".description")?.textContent).startsWith(${lit(choice)})); if (!r) return false; r.click(); return true; })()`);
+    if (!clicked) { await page.evaluate(`document.querySelector(".quick-input-box")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`); return { shown, error: `no entry "${choice}"` }; }
+    await until("the insert", () => page.evaluate(`window.__tplDone !== undefined`), 20000);
+    const done = await page.evaluate(`window.__tplDone`);
+    return { shown, error: typeof done === "string" && done.startsWith("error") ? done : null };
+  };
+  const errors = () => page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((p) => p.filter((x) => x.severity === "error").map((x) => x.message))`);
+  try {
+    await page.evaluate(`w3.commands.execute("w3.triggers.open")`);
+    await until("the Trigger Editor", () => page.evaluate(`!!document.querySelector(".editor-pane:not([hidden]) .trig-toolbar")`), 60000);
+    const before = await live();
+    const errorsBefore = await errors();
+    // The GUI form: two triggers and three variables, as one step.
+    const gui = await insert("Dialog with Two Buttons | GUI trigger");
+    if (gui.error) return fail(gui.error);
+    for (const want of ["Repeating Timer with Hashtable Data | Script", "Unit Takes Damage | GUI trigger", "Unit Takes Damage | Script", "Dialog with Two Buttons | GUI trigger", "Periodic Pick of Units in a Region | GUI trigger"]) {
+      if (!gui.shown.includes(want)) fail(`the list lacks "${want}": ${lit(gui.shown)}`);
+    }
+    const afterGui = await live();
+    for (const name of ["Question Dialog Show", "Question Dialog Answer"]) if (!afterGui.triggers.includes(name)) fail(`the GUI template left no "${name}" in the tree: ${lit(afterGui.triggers)}`);
+    for (const v of ["QuestionDialog:dialog", "QuestionYes:button", "QuestionNo:button"]) if (!afterGui.variables.includes(v)) fail(`the GUI template made no variable ${v}: ${lit(afterGui.variables)}`);
+    const treeText = await page.evaluate(`document.querySelector(".trig-tree")?.textContent ?? ""`);
+    if (!treeText.includes("Question Dialog Show") || !treeText.includes("Question Dialog Answer")) fail("the tree doesn't show the inserted triggers");
+    // The script form (the map is JASS).
+    const script = await insert("Repeating Timer with Hashtable Data | Script");
+    if (script.error) return fail(script.error);
+    const afterScript = await live();
+    if (!afterScript.triggers.includes("Repeating Timer (script)") || !/function InitTrig_Repeating_Timer takes nothing returns nothing/.test(afterScript.texts) || !afterScript.variables.includes("TimerData:hashtable")) {
+      fail(`the script template left ${lit(afterScript)}`);
+    }
+    // One undo takes the script insert back, and only it; the second takes the dialog's two triggers and variables back.
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    await settled(page);
+    const undone = await live();
+    if (undone.triggers.includes("Repeating Timer (script)") || undone.variables.includes("TimerData:hashtable")) fail(`one undo left the script template: ${lit(undone)}`);
+    if (!undone.triggers.includes("Question Dialog Show") || !undone.triggers.includes("Question Dialog Answer")) fail(`one undo also took the dialog triggers: ${lit(undone)}`);
+    await page.evaluate(`w3.commands.execute("workbench.undo")`);
+    await settled(page);
+    const undone2 = await live();
+    if (JSON.stringify(undone2) !== JSON.stringify(before)) fail(`two undos didn't give the map's own triggers back: ${lit(undone2)} against ${lit(before)}`);
+    await page.evaluate(`w3.commands.execute("workbench.redo")`);
+    await page.evaluate(`w3.commands.execute("workbench.redo")`);
+    await settled(page);
+    const redone = await live();
+    if (!redone.triggers.includes("Repeating Timer (script)") || !redone.triggers.includes("Question Dialog Answer")) fail(`two redos left ${lit(redone)}`);
+    // Saved like any trigger, and the map check finds no error that wasn't there before.
+    await k.save();
+    const saved = await readTriggerTree(page);
+    const names = saved.file.items.filter((i) => i.type === 8).map((i) => i.name);
+    for (const name of ["Question Dialog Show", "Question Dialog Answer", "Repeating Timer"]) if (!names.includes(name)) fail(`the saved triggers lack "${name}": ${lit(names)}`);
+    const errorsAfter = await errors();
+    const added = errorsAfter.filter((m) => !errorsBefore.includes(m));
+    if (added.length) fail(`the map check reports new errors after the inserts: ${lit(added).slice(0, 600)}`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The parameter dialog's Value tab warns about an object code that nothing in the game or the map has, and keeps it all
  *  the same on a second OK (a quick OK shows the warning first); a game unit and the map's own unit pass at once. */
 async function triggerCodeWarning(page, found) {
@@ -1968,5 +2045,5 @@ async function keptScriptStarts(page, found) {
 }
 
 export { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
-  leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTree,
+  leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTemplates, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck };

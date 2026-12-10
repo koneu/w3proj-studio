@@ -149,6 +149,7 @@
   "ashenvaleCliffs": 6,
   "cliffLevelSpecials": 8,
   "leakLint": 30,
+  "triggerTemplates": 30,
   "unitAnimVariety": 8,
   "staleEditors": 8,
   "startDeleteUndo": 9,

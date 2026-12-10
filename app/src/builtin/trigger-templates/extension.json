@@ -1,0 +1,13 @@
+{
+  "id": "w3.triggerTemplates",
+  "name": "Trigger Templates",
+  "version": "0.1.0",
+  "description": "Ready-made triggers to insert into the open map: a repeating timer with hashtable data, a unit-takes-damage trigger, a dialog with two buttons, a periodic pick of units in a region. Each exists as a GUI trigger and/or as script (JASS or Lua). Other extensions add templates with registerTemplate of the service w3.triggers.",
+  "activationEvents": ["onCommand:w3.triggers.insertTemplate"],
+  "extensionDependencies": ["w3.triggerEditor"],
+  "contributes": {
+    "commands": [
+      { "id": "w3.triggers.insertTemplate", "when": "map", "title": "Insert Template…", "category": "Triggers" }
+    ]
+  }
+}
