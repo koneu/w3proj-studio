@@ -6,6 +6,7 @@ import { distanceToLine, inArea, type Area } from "../../lib/terrain/area";
 import { diagonalStepBlock, dryIfAbove, matchCliffTypes, MAX_CLIFF_TYPES, rampClick, toggleRamp } from "../../lib/terrain/cliffs";
 import { specialsAfterCliffs, type SpecialTexture } from "../../lib/terrain/specialfit";
 import { flattenWaterRim } from "../../lib/terrain/waterrim";
+import { shapeCorners, type ToolShape } from "../../lib/terrain/shapes";
 import { fillBasin, fillSurface, levelFor, nearestWaterLevel, shiftBody, spreadWater, waterBody } from "../../lib/terrain/watertools";
 import { defaultCliffToAdd, weDefaultCliffType, type CliffLook } from "./cliffs";
 import { groundLimitText } from "./limits";
@@ -129,23 +130,14 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
-/** How far a point is from the middle of an area: 0 there, 1 at its edge, more outside. */
-function reach(area: Area, shape: Shape, x: number, y: number) {
-  const dx = Math.abs(x - (area.left + area.right) / 2) / ((area.right - area.left) / 2);
-  const dy = Math.abs(y - (area.bottom + area.top) / 2) / ((area.top - area.bottom) / 2);
-  return shape === "ellipse" ? Math.hypot(dx, dy) : Math.max(dx, dy);
-}
+/** A tool's area as a shape: `area` itself when it is one (a polygon or a path, lib/terrain/shapes.ts), else the
+ *  rectangle with `shape`. */
+const asShape = (area: Area | ToolShape, shape: Shape): ToolShape => ("kind" in area ? area : { kind: shape, area });
 
-/** The corners of an area that aren't the map's unplayable boundary, with their reach. */
-function cornersIn(t: Terrain, area: Area, shape: Shape) {
-  const out: { i: number; r: number }[] = [];
-  for (let y = 0; y < t.height; y++) {
-    for (let x = 0; x < t.width; x++) {
-      const i = y * t.width + x, r = reach(area, shape, t.offsetX + x * TILE, t.offsetY + y * TILE);
-      if (r <= 1 && !t.corners[i].boundary) out.push({ i, r });
-    }
-  }
-  return out;
+/** The corners of an area that aren't the map's unplayable boundary, with their reach (0 in the middle, 1 at the
+ *  edge): the shared rasteriser (shapes.ts shapeCorners). */
+function cornersIn(t: Terrain, area: Area | ToolShape, shape: Shape) {
+  return shapeCorners(t, asShape(area, shape)).filter(({ i }) => !t.corners[i].boundary);
 }
 
 /** A cliff type of the game (CliffTypes.slk) and the ground tile it belongs to; with its model folder and texture,
@@ -648,7 +640,7 @@ function bumps(random: () => number, hashed?: number) {
 
 /** Makes ground uneven as real maps are, up to `amount` up or down, fading to nothing at the edge.
  *  Ramps and water stay: bumps there would break a way up or a ford's depth. The changed corners. */
-export function roughenCorners(t: Terrain, area: Area, shape: Shape, amount: number, random: () => number, symmetricSeed?: number) {
+export function roughenCorners(t: Terrain, area: Area | ToolShape, shape: Shape, amount: number, random: () => number, symmetricSeed?: number) {
   const bump = bumps(random, symmetricSeed), changed: number[] = [];
   // Symmetric: a corner and its twin (the map turned half round) get the same bump, whichever half is roughened.
   const noise = symmetricSeed === undefined ? bump : (x: number, y: number) => (bump(x, y) + bump(t.width - 1 - x, t.height - 1 - y)) * Math.SQRT1_2;
@@ -663,15 +655,51 @@ export function roughenCorners(t: Terrain, area: Area, shape: Shape, amount: num
   return changed;
 }
 
+/** How smooth works: `strength` (0 to 1) is the share of the way to the neighbours' average a corner goes in one pass
+ *  (times the fade towards the edge), `passes` how often that is done, each from the heights the last one left. */
+export interface SmoothOptions { strength?: number; passes?: number }
+
 /** Reshapes the ground, strongest in the middle and fading to nothing at the edge, so it makes no
- *  steps. flatten goes towards `amount`, or the area's average; smooth stays within a cliff level. */
-export function sculptCorners(t: Terrain, area: Area, shape: Shape, mode: SculptMode, amount: number | undefined, hardEdge = false) {
+ *  steps. flatten goes towards `amount`, or the area's average; smooth stays within a cliff level. `area` may be a
+ *  polygon or path (shapes.ts), which `shape` then doesn't change. */
+export function sculptCorners(t: Terrain, area: Area | ToolShape, shape: Shape, mode: SculptMode, amount: number | undefined, hardEdge = false, smooth: SmoothOptions = {}) {
   if (hardEdge && mode !== "flatten") throw new Error("hardEdge is for flatten: the other modes always fade out at the edge.");
+  const strength = smooth.strength ?? 1, passes = smooth.passes ?? 1;
+  if (!(strength >= 0 && strength <= 1)) throw new Error("strength must be from 0 to 1.");
+  if (!(Number.isInteger(passes) && passes >= 1 && passes <= MAX_SMOOTH_PASSES)) throw new Error(`passes must be a whole number from 1 to ${MAX_SMOOTH_PASSES}.`);
+  if (mode !== "smooth" && (smooth.strength !== undefined || smooth.passes !== undefined)) throw new Error("strength and passes are for smooth.");
   const inside = cornersIn(t, area, shape);
   // hardEdge: every corner of the area goes all the way, with no fade ring, so the edge is a step.
   const fade = (r: number) => hardEdge ? 1 : 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, r));
+  if (mode === "smooth") {
+    // Changed: what differs after all passes from before them.
+    const raw = inside.map(({ i }) => t.corners[i].rawHeight);
+    for (let n = 0; n < passes; n++) smoothPass(t, inside, (r) => fade(r) * strength);
+    return inside.filter(({ i }, k) => t.corners[i].rawHeight !== raw[k]).map(({ i }) => i);
+  }
   const heights = t.corners.map(groundHeight);
   const level = amount ?? inside.reduce((sum, { i }) => sum + heights[i], 0) / Math.max(1, inside.length);
+  const next = inside.map(({ i, r }) => {
+    const g = heights[i], w = fade(r);
+    return mode === "raise" ? g + (amount ?? 64) * w : mode === "lower" ? g - (amount ?? 64) * w : g + (level - g) * w;
+  });
+  refuseGroundPast(next);
+  const changed: number[] = [];
+  for (const [k, { i }] of inside.entries()) {
+    const before = t.corners[i].rawHeight;
+    setGroundHeight(t.corners[i], next[k]);
+    if (t.corners[i].rawHeight !== before) changed.push(i);
+  }
+  return changed;
+}
+
+/** The most passes smooth takes in one call. */
+export const MAX_SMOOTH_PASSES = 50;
+
+/** One pass of smooth: each corner goes `weight(r)` of the way to the average of itself and its eight neighbours on its
+ *  own cliff level, all from the heights before the pass. */
+function smoothPass(t: Terrain, inside: readonly { i: number; r: number }[], weight: (r: number) => number) {
+  const heights = t.corners.map(groundHeight);
   const around = (i: number) => {
     const x = i % t.width, y = Math.floor(i / t.width);
     let sum = 0, n = 0;
@@ -685,11 +713,7 @@ export function sculptCorners(t: Terrain, area: Area, shape: Shape, mode: Sculpt
     }
     return sum / n;
   };
-  const next = inside.map(({ i, r }) => {
-    const g = heights[i], w = fade(r);
-    return mode === "raise" ? g + (amount ?? 64) * w : mode === "lower" ? g - (amount ?? 64) * w
-      : mode === "flatten" ? g + (level - g) * w : g + (around(i) - g) * w;
-  });
+  const next = inside.map(({ i, r }) => heights[i] + (around(i) - heights[i]) * weight(r));
   refuseGroundPast(next);
   const changed: number[] = [];
   for (const [k, { i }] of inside.entries()) {
