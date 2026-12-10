@@ -24,13 +24,13 @@ async function placeObjects(page, found) {
   try {
     const two = { objects: [{ id: "hbar", x: 1024, y: 1024, player: 1 }, { id: "hbar", x: 1024, y: 1024, player: 1 }] };
     const dry = JSON.parse(await tool("place_objects", { ...two, dryRun: true }));
-    if (dry.wouldPlace !== 1 || dry.skipped.length !== 1) fail(`a dry run of two barracks on one spot: ${lit(dry)}`);
+    if (dry.wouldPlace !== 1 || dry.skipped !== 1) fail(`a dry run of two barracks on one spot: ${lit(dry)}`);
     // The dry run's own marks stay out of the editor's map of what's taken.
     const again = JSON.parse(await tool("place_objects", { objects: [two.objects[0]], dryRun: true }));
     if (again.wouldPlace !== 1) fail(`a dry run left its objects in the way: ${lit(again)}`);
     if (!(flags() & 4)) fail("a new map isn't a melee map (control)");
     const real = JSON.parse(await tool("place_objects", two));
-    if (real.placed !== 1 || JSON.stringify(real.skipped) !== JSON.stringify(dry.skipped)) fail(`the real run refused other things than its dry run: ${lit(real)} vs ${lit(dry)}`);
+    if (real.placed !== 1 || JSON.stringify(real.skippedByReason) !== JSON.stringify(dry.skippedByReason)) fail(`the real run refused other things than its dry run: ${lit(real)} vs ${lit(dry)}`);
     if (flags() & 4) fail("a map with a player's unit placed is still a melee map");
     // One undo step takes the unit and the flag back.
     await tool("undo_last_edit");

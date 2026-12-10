@@ -87,7 +87,13 @@ Goals always win over numbers: fair starts, real choices, and units that get whe
 
 ## Choosing a kind of map
 
-Decide this first, since it decides everything after it:
+Decide this first, since it decides everything after it.
+
+If the user gave a style, a sample map or a theme, skip the random layout idea this guide ends with: it can
+contradict the request (a water map for a user who asked for forest). Describe the sample region's style in one
+call and build from that.
+
+<!-- tool names: fill in after merge -->
 
 | Kind | Shape | Examples |
 | --- | --- | --- |
@@ -97,6 +103,9 @@ Decide this first, since it decides everything after it:
 
 - Measured: playable size 84 × 84 to 108 × 88. Small is better; Blizzard finds smaller maps get played more.
 - Bases opposite each other, 10,000 to 12,000 apart in a straight line.
+- Before building one half, compare map_info's mirror centre with the middle of the playable area. If they differ,
+  a strip along one side has no twin, and what is built there stays unmatched. Fix the centre first, or build
+  inside the part that has twins.
 - Distances between each start and its mines, trees, shops and expansions must match. Rotating one half
   by 180° around the map's centre gives that, and (x, y) becomes (-x, -y) on a map centred on 0. Use mirror on
   place_objects, fill_rows, place_line and scatter_objects: it places both sides or neither. Without it, one

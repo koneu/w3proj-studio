@@ -31,7 +31,7 @@ async function unitProperties(page, found) {
     .then(() => "accepted", (e) => e.message);
   if (!/objects\[1\]: hfoo has no gold/.test(roomRefused)) fail(`place_objects with a footman's gold, room checked: ${roomRefused}`);
   const after = JSON.parse(await k.tool("place_objects", { objects: [{ id: "hkni", x: -768, y: -768, player: 1 }], dryRun: true }));
-  if (after?.wouldPlace !== 1 || after.skipped?.length) fail(`after a refused place_objects its knight's spot isn't free: ${lit(after)}`);
+  if (after?.wouldPlace !== 1 || after.skipped) fail(`after a refused place_objects its knight's spot isn't free: ${lit(after)}`);
   const units = k.read("war3mapUnits.doo.json"), info = k.read("war3map.w3i.json"), regions = k.read("war3map.w3r.json");
   if (!Array.isArray(info.itemTables)) return fail(`a new map's war3map.w3i has no item tables: ${Object.keys(info).join(", ")}`);
   units.subversion = 11;

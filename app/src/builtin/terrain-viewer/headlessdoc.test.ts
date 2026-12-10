@@ -70,10 +70,10 @@ function makeFixture(w3iText?: string, opts: { ownEditor?: () => unknown; openPa
       ["CLgr", "Lgrs"],
     ]),
     "TerrainArt\\Water.slk": slk([["waterID", "height"], ["LSha", "-0.7"]]),
-    "Doodads\\Doodads.slk": slk([["doodID", "pathTex"], ["LD00", "_"]]),
-    "Doodads\\DoodadSkins.txt": "[LD00]\r\nfile=Doodads\\Test\r\nminScale=0.8\r\nmaxScale=1.2\r\ncanPlaceRandScale=1\r\nnumVar=1\r\n",
-    "Units\\DestructableData.slk": slk([["DestructableID", "pathTex", "walkable"], ["LTlt", "PathTextures\\4x4Default.tga", "0"]]),
-    "Units\\DestructableSkin.txt": "[LTlt]\r\nfile=Doodads\\Tree\r\nminScale=0.8\r\nmaxScale=1.2\r\nnumVar=1\r\n",
+    "Doodads\\Doodads.slk": slk([["doodID", "pathTex"], ["LD00", "_"], ["LD01", "PathTextures\\4x4Default.tga"]]),
+    "Doodads\\DoodadSkins.txt": "[LD00]\r\nfile=Doodads\\Test\r\nminScale=0.8\r\nmaxScale=1.2\r\ncanPlaceRandScale=1\r\nnumVar=1\r\n[LD01]\r\nfile=Doodads\\Rock\r\nminScale=1\r\nmaxScale=1\r\nnumVar=1\r\n",
+    "Units\\DestructableData.slk": slk([["DestructableID", "pathTex", "walkable"], ["LTlt", "PathTextures\\4x4Default.tga", "0"], ["LTl2", "PathTextures\\4x4Default.tga", "0"]]),
+    "Units\\DestructableSkin.txt": "[LTlt]\r\nfile=Doodads\\Tree\r\nminScale=0.8\r\nmaxScale=1.2\r\nnumVar=1\r\n[LTl2]\r\nfile=Doodads\\Tree2\r\nminScale=0.8\r\nmaxScale=1.2\r\nnumVar=1\r\n",
     "Units\\UnitData.slk": "ID;P\nE",
     "Units\\UnitBalance.slk": "ID;P\nE",
     "Units\\UnitSkin.txt": "",
@@ -498,4 +498,46 @@ test("an object tool's open rules go through the terrain editor that replaced on
   const doo = JSON.parse(f.projectFiles.get("map/war3map.doo.json")!) as { doodads: Entry[] };
   assert.deepEqual(doo.doodads[0].position.slice(0, 2), [64, 64], `the stored doodad as the second editor's rules put it (rules by ${ruled.join(", ")})`);
   assert.deepEqual(ruled.slice(0, 2), ["first", "second"]);
+});
+
+test("place_objects overlap allow places a chain of doodads the default skips in part, and answers with a summary", async () => {
+  const chain = (n: number) => Array.from({ length: n }, (_, i) => ({ id: "LD01", x: -512 + i * 96, y: 0, facing: 0 }));
+  const skip = makeFixture();
+  const refused = await skip.call("place_objects", { kind: "doodads", objects: chain(8) }) as { placed: number; skipped: number; skippedByReason: { reason: string; count: number; at: number[][] }[] };
+  assert.ok(refused.placed < 8 && refused.skipped === 8 - refused.placed, JSON.stringify(refused));
+  assert.ok(refused.skippedByReason.length <= 2 && refused.skippedByReason.every((g) => g.at.length <= 3));
+  assert.equal(refused.skippedByReason.reduce((n, g) => n + g.count, 0), refused.skipped);
+  // overlap "skip" spelled out is the default.
+  const spelled = makeFixture();
+  assert.equal(((await spelled.call("place_objects", { kind: "doodads", objects: chain(8), overlap: "skip" })) as { placed: number }).placed, refused.placed);
+  const allow = makeFixture();
+  const dry = await allow.call("place_objects", { kind: "doodads", objects: chain(8), overlap: "allow", dryRun: true }) as { wouldPlace: number; skipped: number };
+  assert.deepEqual([dry.wouldPlace, dry.skipped], [8, 0]);
+  const placed = await allow.call("place_objects", { kind: "doodads", objects: chain(8), overlap: "allow" }) as { placed: number; skipped: number };
+  assert.deepEqual([placed.placed, placed.skipped], [8, 0]);
+  assert.equal(doodadsOf(allow).length, 8);
+  // Control: allow is for doodads over doodads only. A tree (destructable) stands in the way as before, a place off the map is refused.
+  await allow.call("place_objects", { objects: [{ id: "LTlt", x: 1024, y: 1024 }] });
+  const over = { kind: "doodads", overlap: "allow", objects: [{ id: "LD01", x: 1024, y: 1024 }, { id: "LD01", x: 99999, y: 0 }] };
+  await assert.rejects(allow.call("place_objects", over), /LTlt stands there.*off the map/);
+  // Control: with one free spot among them the call places that one and summarises the other two.
+  const some = await allow.call("place_objects", { ...over, objects: [...over.objects, { id: "LD01", x: 0, y: 800 }] }) as { placed: number; skipped: number };
+  assert.deepEqual([some.placed, some.skipped], [1, 2]);
+  await assert.rejects(allow.call("place_objects", { kind: "doodads", overlap: "some", objects: chain(1) }), /overlap must be/);
+});
+
+test("fill_forest mix clumps puts the types in groups, the same for a seed, with the counts", async () => {
+  const f = makeFixture();
+  const args = { ids: ["LTlt", "LTlt", "LTlt", "LTl2"], avoid: [{ left: 1500, bottom: 1500, right: 1800, top: 1800 }], ways: 0, seed: 7, dryRun: true };
+  type Answer = { wouldPlant: number; byType: Record<string, number>; clustering: number; clumps?: number; mix?: string };
+  const mixed = await f.call("fill_forest", args) as Answer;
+  const clumped = await f.call("fill_forest", { ...args, mix: "clumps", clumpSize: 512 }) as Answer;
+  assert.equal(mixed.clumps, undefined);
+  assert.ok(clumped.clumps! > 5 && clumped.mix === "clumps", JSON.stringify(clumped));
+  assert.equal(Object.values(clumped.byType).reduce((a, b) => a + b, 0), clumped.wouldPlant);
+  assert.ok(clumped.wouldPlant === mixed.wouldPlant && clumped.byType.LTl2 > 0, JSON.stringify(clumped));
+  assert.ok(clumped.clustering > mixed.clustering + 0.15, `${clumped.clustering} vs ${mixed.clustering}`);
+  assert.deepEqual(await f.call("fill_forest", { ...args, mix: "clumps", clumpSize: 512 }), clumped);
+  await assert.rejects(f.call("fill_forest", { ...args, clumpSize: 512 }), /clumpSize is for/);
+  await assert.rejects(f.call("fill_forest", { ...args, mix: "blobs" }), /mix must be/);
 });

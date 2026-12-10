@@ -36,7 +36,7 @@ import { jsonPathOf, mapStrings, projectOpening, readMapDoc, readMapDocStrict, r
 import { beyondPlayable, inArea, isBackdrop, isKeptClear, playableArea, readArea, type Area, type KeepClear } from "../../lib/terrain/area";
 import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, nearestObject, type Grid } from "./pathcheck";
 import { CAMP_SIGHT, campsOf } from "./meleecheck";
-import { forestPlan } from "./forestfill";
+import { clumpTypes, forestPlan, sameTypeShare } from "./forestfill";
 import { LAYOUT_LEGEND, layoutPicture } from "./layoutpicture";
 import { MOTIF_KINDS, MOTIF_NOTES, type MotifKind, type Motifs } from "./meleemotifs";
 import motifs from "./meleemotifs.json";
@@ -850,13 +850,20 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (!Array.isArray(ids) || !ids.length || !ids.every((i) => typeof i === "string" && i.length === 4)) throw new Error("ids must list tree types of four characters, like LTlt. list_objects with trees gives the tileset's.");
       await refusePartial("fill_forest");
       const thinning = thinningOf(args.targetCount, args.thin);
+      if (args.mix !== undefined && args.mix !== "per-tree" && args.mix !== "clumps") throw new Error('mix must be "per-tree" or "clumps".');
+      const clumped = args.mix === "clumps";
+      if (args.clumpSize !== undefined && !clumped) throw new Error('clumpSize is for mix "clumps".');
+      const clumpSize = givenNumber("clumpSize", args.clumpSize, { min: 256, max: 4096, fallback: 768 });
       const waysWide = args.ways === 0 ? 0 : givenNumber("ways", args.ways, { min: 192, max: 2000, fallback: 448 });
       const limit = givenNumber("limit", args.limit, { min: 1, max: 20000, whole: true, fallback: 8000 });
       const avoid = await readKeepClear(args.avoid);
       const seed = seedOf(args.seed), random = seededRandom(seed);
       let placed = 0, noRoom = 0, thinnedFrom: number | null = null, plan: ReturnType<typeof forestPlan> | null = null;
       const counts = new Map<string, number>();
+      const planted: { x: number; y: number; type: string }[] = [], clumpsUsed = new Set<number>();
       const report = () => ({
+        ...(clumped ? { mix: "clumps", clumps: clumpsUsed.size, clumpSize } : {}),
+        clustering: sameTypeShare(planted),
         ways: plan!.ways.map((w) => ({ from: w.from, to: w.to, length: w.length })),
         ...(plan!.unreached.length ? { unreached: plan!.unreached, unreachedNote: "No way on foot joins these reserved places to the others as the ground is (water or cliffs between): nothing was left free toward them. Build the crossing (set_ramp, set_water with mode shallow), reserve it, and fill again." } : {}),
         waysWide,
@@ -893,13 +900,17 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
           plan = { ...plan, spots: thinSpots(plan.spots, thinning, random, args.mirror === true ? (x, y) => twinOf(x, y, whole) : undefined) };
         }
         if (plan.spots.length > limit) throw new Error(`Nothing was planted: the forest would take ${plan.spots.length.toLocaleString("en-US")} trees, more than the limit of ${limit.toLocaleString("en-US")}. Reserve more, or raise limit (at most 20,000).`);
-        for (const asked of plan.spots) {
-          const { id, type } = types[Math.floor(random() * types.length)];
+        // Clumps: each spot's type from the cell it lies in (forestfill.ts clumpTypes), the same for a seed.
+        const byClump = clumped ? clumpTypes(plan.spots, types.length, clumpSize, seed) : null;
+        for (const [n, asked] of plan.spots.entries()) {
+          const { id, type } = types[byClump ? byClump.type[n] : Math.floor(random() * types.length)];
           const facing = type.fixedRot ?? random() * 360, angle = (facing * Math.PI) / 180;
           const spot = await handle.objects.placedSpot(type.kind, id, asked.x, asked.y, angle);
           if (!isBackdrop(type.kind, spot.x, spot.y, edge, whole) && !(await room.fits(type.kind, id, spot.x, spot.y, angle))) { noRoom++; continue; }
           placed++;
           counts.set(id, (counts.get(id) ?? 0) + 1);
+          planted.push({ x: spot.x, y: spot.y, type: id });
+          if (byClump) clumpsUsed.add(byClump.clump[n]);
           if (!f) continue;
           await room.mark(type.kind, id, spot.x, spot.y, angle);
           const entry = add(f, handle, id, spot.x, spot.y, undefined, { facing }, true, random);
@@ -1190,7 +1201,8 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const report = await placeObjects({ kind, objects, ignoreRoom, ignoreReserved, dryRun, ownPieces: step, mirror }, call, startedIn);
       return { spacing: step, facingOffset: turn, ...report };
     }),
-    tool("place_objects", placeWith(async ({ kind, objects, ignoreRoom, ignoreReserved, nearest, seed, ownPieces, mirror }, call) => {
+    tool("place_objects", placeWith(async ({ kind, objects, ignoreRoom, ignoreReserved, nearest, seed, ownPieces, mirror, overlap }, call) => {
+      if (overlap !== undefined && overlap !== "skip" && overlap !== "allow") throw new Error('overlap must be "skip" or "allow".');
       if (!Array.isArray(objects) || !objects.length || objects.length > 3000) throw new Error("objects must list 1 to 3000 things to place.");
       const wanted = objects as ({ id: unknown; x: unknown; y: unknown; player?: unknown; facing?: number; scale?: number; variation?: number; properties?: unknown } & UnitChoices)[];
       const { root } = requireMap(w3);
@@ -1278,6 +1290,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
         // A real run marks a copy too: the editor's map is dropped once the edit lands, and one refused after some
         // objects were marked (a property they can't have) must leave no footprints behind for the next call.
         const room = ignoreRoom === true ? null : (await handle.objects.occupancy()).scratch();
+        // overlap "allow": a doodad is checked against the ground, units, buildings and destructables, not against other
+        // doodads (the World Editor's Shift-place and paste do the same), and leaves no footprint for the next one.
+        const roomLoose = overlap === "allow" && key === "doodads" && room ? (await handle.objects.occupancy({ withoutDoodads: true })).scratch() : null;
+        const roomOf = (k: string) => (roomLoose && k === "w3d" ? roomLoose : room);
         let placed = 0;
         for (const [i, o] of wanted.entries()) {
           call.progress(place ? "Placing objects" : "Looking for room", i, wanted.length);
@@ -1295,7 +1311,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
           // A unit is snapped when placed (a building to its grid), a doodad to its own (doodadedit.ts): room is checked where it lands.
           const snap = (px: number, py: number) => key === "units" ? handle.objects.buildingSpot(id, px, py)
             : handle.objects.placedSpot(kindOf, id, px, py, angle).then((at) => [at.x, at.y] as const);
-          const fitsAt = (px: number, py: number, ang: number) => fitsSnapped(snap, (sx, sy) => room!.fits(kindOf, id, sx, sy, ang), px, py);
+          const fitsAt = (px: number, py: number, ang: number) => fitsSnapped(snap, (sx, sy) => roomOf(kindOf)!.fits(kindOf, id, sx, sy, ang), px, py);
           const area = keptOff(x, y);
           if (area || (room && !joins && !isBackdrop(kindOf, x, y, edge, whole) && !(await fitsAt(x, y, angle)))) {
             spot = null;
@@ -1326,17 +1342,18 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
           warnReserved(id, spot[0], spot[1]);
           if (paired) { noteReserved(twin[0], twin[1]); warnReserved(id, twin[0], twin[1]); }
           // A line's pieces touch each other on purpose.
-          if (ownPieces === undefined) await room?.mark(kindOf, id, ...await snap(spot[0], spot[1]), angle);
+          const marks = ownPieces === undefined && !(roomLoose && kindOf === "w3d");
+          if (marks) await room?.mark(kindOf, id, ...await snap(spot[0], spot[1]), angle);
           if (paired) {
             await place?.(o, i, twin[0], twin[1], twinFacing);
-            if (ownPieces === undefined) await room?.mark(kindOf, id, ...await snap(twin[0], twin[1]), twinAngle);
+            if (marks) await room?.mark(kindOf, id, ...await snap(twin[0], twin[1]), twinAngle);
           }
           placed += paired ? 2 : 1;
         }
         return placed;
       };
       let placed = 0;
-      const dry = async () => ({ wouldPlace: await plan(null), shifted, skipped, ...onReserved() });
+      const dry = async () => ({ wouldPlace: await plan(null), shifted, skipped: skipped.length, skippedByReason: groupSkipped(skipped), ...onReserved() });
       const put = async (f: PlacedFile) => {
         // The gold new units get, as the palette's (a map whose ability data can't be read: the game's).
         const startGold = key === "units" ? await loadStartGold(w3).catch(() => DEFAULT_START_GOLD) : DEFAULT_START_GOLD;
@@ -1351,9 +1368,9 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
           }
           giveProps(entry, i);
         });
-        if (!placed) throw new Error(`Nothing was placed: ${JSON.stringify(skipped.slice(0, 10))}`);
+        if (!placed) throw new Error(`Nothing was placed: ${JSON.stringify(groupSkipped(skipped))}`);
       };
-      return { key, dry, put, answer: () => ({ placed, shifted, skipped, ...onReserved() }) };
+      return { key, dry, put, answer: () => ({ placed, shifted, skipped: skipped.length, skippedByReason: groupSkipped(skipped), ...onReserved() }) };
     })),
     tool("scatter_objects", async (args, _call, startedIn) => {
       const ids = args.ids;

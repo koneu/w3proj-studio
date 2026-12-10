@@ -55,7 +55,7 @@ async function terrainWiring(page, found) {
   // editor waits for the reload that the save of the object data sets off.
   const made = (await json("create_object", { kind: "units", base: "hfoo" })).id;
   const first = await json("place_objects", { objects: [{ id: made, x: 0, y: 0, player: 1 }], ignoreRoom: true }).catch((e) => ({ error: e.message }));
-  if (first.placed !== 1 || first.skipped?.length) fail(`a unit made by create_object, placed at once: ${lit(first)}`);
+  if (first.placed !== 1 || first.skipped) fail(`a unit made by create_object, placed at once: ${lit(first)}`);
   // The dummy preset against the game's own tables: every field of it is a unit field there, and the unit is placeable.
   const dummy = await json("create_object", { kind: "units", base: "hfoo", preset: "dummy" }).catch((e) => ({ error: e.message }));
   if (dummy.set?.length !== 16) fail(`create_object's dummy preset set ${dummy.set?.length ?? 0} of its 16 fields: ${lit(dummy)}`);

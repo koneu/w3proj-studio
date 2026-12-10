@@ -308,10 +308,10 @@ export async function openHeadlessTerrainDoc(w3: W3Api, opts: HeadlessDocOptions
         const placed = (dooFile()?.list ?? []).filter((e) => isDestructable(e.id)).map((entry) => ({ entry, kind: "w3b" }));
         return Occupancy.mask(terrain, data, placed);
       })()),
-      occupancy: async () => {
+      occupancy: async (opts) => {
         const data = await roomData();
         const placed = [
-          ...(dooFile()?.list ?? []).map((entry) => ({ entry, kind: isDoodadType(entry.id) ? "w3d" : (skinById(entry.id)?.kind ?? "w3d") })),
+          ...(dooFile()?.list ?? []).filter((entry) => !opts?.withoutDoodads || skinById(entry.id)?.kind === "w3b").map((entry) => ({ entry, kind: isDoodadType(entry.id) ? "w3d" : (skinById(entry.id)?.kind ?? "w3d") })),
           ...(unitsFile()?.list ?? []).map((entry) => ({ entry, kind: unitRoomKind(entry) })),
         ];
         const wrap = (occ: Occupancy): TerrainOccupancy => ({

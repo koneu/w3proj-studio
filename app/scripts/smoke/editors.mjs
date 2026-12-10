@@ -399,7 +399,7 @@ async function aiDocTools(page, found) {
     await k.tool("reserve_area", { name: "base", left: -512, bottom: -512, right: 512, top: 512 });
     if (!existsSync(reservedFile) || json(readFileSync(reservedFile, "utf8"))[0]?.name !== "base") fail("reserve_area didn't write the area");
     const trees = json(await k.tool("place_objects", { objects: [{ id: "LTlt", x: 0, y: 0 }, { id: "LTlt", x: 1536, y: 1536 }] }));
-    if (trees.placed !== 1 || !/reserved area "base"/.test(trees.skipped?.[0]?.reason ?? "")) fail(`a tree on a reserved area: ${lit(trees)}`);
+    if (trees.placed !== 1 || !/reserved area "base"/.test(trees.skippedByReason?.[0]?.reason ?? "")) fail(`a tree on a reserved area: ${lit(trees)}`);
     const unit = json(await k.tool("place_objects", { objects: [{ id: "hfoo", x: 128, y: 128 }] }));
     if (unit.placed !== 1 || unit.onReserved?.[0]?.area !== "base") fail(`a unit on a reserved area: ${lit(unit)}`);
     await k.tool("undo_last_edit");

@@ -111,3 +111,17 @@ test("no MCP setting can come from a project: a map from someone else mustn't op
   assert.ok(settings.length >= 6);
   for (const [key, value] of settings) assert.equal(value.scope, "user", key);
 });
+
+test("the terrain guide has the faux cliff section, the melee guide the style and mirror notes", () => {
+  const file = (topic: string) => readFileSync(join(builtin, "mcp-server", "guides", `${topic}.md`), "utf8");
+  const terrain = GUIDES.terrain.text, melee = GUIDES.melee.text;
+  assert.match(terrain, /## Faux cliffs from height and rock tile/);
+  for (const part of [/the terrace tool/, /paint by slope/, /the rim blocker helper/, /never block|doesn't block ground units/, /stays walkable at any steepness/, /256 to 384/]) assert.match(terrain, part);
+  assert.match(melee, /skip the random layout idea/);
+  assert.match(melee, /map_info's mirror centre/);
+  assert.ok(tools.has("map_info"));
+  // The line for the tool names is in the source (the coordinator fills it in), never in what the AI reads.
+  assert.equal(file("terrain").split("<!-- tool names: fill in after merge -->").length - 1, 1);
+  assert.ok(file("melee").includes("<!-- tool names: fill in after merge -->"));
+  assert.ok(!terrain.includes("tool names: fill in") && !melee.includes("tool names: fill in"));
+});

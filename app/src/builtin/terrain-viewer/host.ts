@@ -219,7 +219,7 @@ export function createTerrainHost(w3: W3Api, ctx: ExtensionContext): TerrainHost
         pathing: () => roomRead().then(() => editor.handle.pathing()),
         objects: {
           ...objects,
-          occupancy: () => roomRead().then(() => objects.occupancy()),
+          occupancy: (opts) => roomRead().then(() => objects.occupancy(opts)),
           blockers: (objectsOnly) => roomRead().then(() => objects.blockers(objectsOnly)),
           sendBackCrowded: (list, copies, file) => roomRead().then(() => objects.sendBackCrowded(list, copies, file)),
         },
