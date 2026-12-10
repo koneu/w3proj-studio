@@ -797,7 +797,8 @@ The app reads the game's files straight from the CASC storage in `Data/`:
   (`uhpm` → "Hit Points Maximum (Base)") and the inherited value from the game tables;
   editing an inherited value creates the modification, ↺ resets it. Abilities and upgrades
   show one row per level. **+ New** picks the base object by name and suggests the next
-  free id (`hfoo` → `h000`); **Open Object Editor…** (F6) creates missing object files.
+  free id (`hfoo` → `h000`); the map's own custom objects are in that list too, and a new object based on one
+  starts as a copy of it; **Open Object Editor…** (F6) creates missing object files.
 - A change of the object data by another program (a Git pull) while the Object Editor has unsaved edits is merged in,
   at the window's focus and before a save: untouched objects reload, unsaved edits stay, and a save keeps both. An
   object changed on both sides is marked **changed outside** (fields changed apart are both kept; on a field both

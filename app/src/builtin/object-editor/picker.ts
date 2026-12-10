@@ -31,7 +31,7 @@ interface Entry {
 export function pickBaseObject(
   host: HTMLElement,
   kd: KindData,
-  opts: { title: string; pinned?: string; iconOf?: PickOptions["iconOf"]; editorTypes?: PickOptions["editorTypes"] },
+  opts: { title: string; pinned?: string; custom?: PickOptions["custom"]; iconOf?: PickOptions["iconOf"]; editorTypes?: PickOptions["editorTypes"] },
 ): Promise<string | undefined> {
   return pickObject(host, kd, opts).then((r) => (r && "id" in r ? r.id : undefined));
 }

@@ -23,7 +23,7 @@ import { idUsedElsewhere } from "./idclash";
 import { projectWithFiles, readMapDocStrict } from "../../lib/formats/mapdoc";
 import { exportAllObjectData, exportObjects, importObjectData } from "./w3ofiles";
 import { convertVersion, describeConversion, mergeSkin } from "./w3o";
-import { answerHolds, signature, summary, summaryTypes, writeInto, mergeObjects, copyOf, pastedObject, rawOnlySkin, type EditFile, type EditObject } from "./objectedit";
+import { answerHolds, signature, summary, summaryTypes, writeInto, mergeObjects, basedOnCustom, copyOf, pastedObject, rawOnlySkin, type EditFile, type EditObject } from "./objectedit";
 import { referencedBy, type Copied } from "../../lib/objects/copydeps";
 import { applyPlan, prepareCopy, settle, settleEditors, viewMap } from "./copyalong";
 import { editorSuffix, labelWithSuffix, type MapObject } from "./objectinfo";
@@ -692,7 +692,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         const renderDetail = () => detail.renderDetail();
         /** Asks for a game object; the selected object's base is offered first. */
         let waitingForData = false;
-        const pickBase = async (placeholder: string): Promise<string | undefined> => {
+        const pickBase = async (placeholder: string, custom?: { id: string; base: string; name: string; campaign?: boolean }[]): Promise<string | undefined> => {
           // Asked for right after opening, before the game data is there: the browser opens once it is (the load is
           // the one already running). Only game data that can't be read leaves a bare id to type.
           // A second click meanwhile opens no second browser.
@@ -707,7 +707,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const pinned = selected && k.baseIds.includes(selected.base) ? selected.base : undefined;
           // Types still loading: the browser opens now and uses them once they're there.
           const types = editorTypes ?? loadEditorTypes(w3).catch(() => null);
-          return pickBaseObject(el, k, { title: placeholder, pinned, iconOf: (id) => icons(k, kind, id), editorTypes: types });
+          return pickBaseObject(el, k, { title: placeholder, pinned, custom, iconOf: (id, base) => icons(k, kind, id, base), editorTypes: types });
         };
 
         /** Where an id is in use in the other object types ("a custom item of this map"), or null. */
@@ -740,8 +740,23 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         // Fails, saying why, when the ids in use can't be told (a campaign whose object data can't be read).
         const newObject = () => newObjectAsked().catch((e) => failed(e));
         const newObjectAsked = async () => {
-          const base = await pickBase(`New ${kindInfo?.singular ?? "object"} based on… (hold Shift to choose the id)`);
-          if (!base || base.length !== 4) return;
+          // The map's custom objects, and its campaign's that it doesn't have itself, are offered beside the game's:
+          // the new object is then a copy of that one (same game object underneath, same changes, own texts).
+          const own = new Set(file.custom.map((o) => o.id));
+          /** A campaign object's name: its texts are in the campaign's string table, not the map's. */
+          const campaignName = (o: Obj) => {
+            const m = modLists(o).flatMap((l) => l.mods).find((m) => /nam$/.test(m.field) && m.type === "string");
+            return m ? codec.show(stripColors(campaignStr(m.value) ?? (kd ? kd.westring(String(m.value)) : String(m.value)))) : "";
+          };
+          const theirs = ((campaign?.custom ?? []) as Obj[]).filter((o) => o.id && !own.has(o.id));
+          const offered = [
+            ...file.custom.filter((o) => o.id).map((o) => ({ id: o.id!, base: o.base, name: nameOf(o) || baseName(o) || o.id! })),
+            ...theirs.map((o) => ({ id: o.id!, base: o.base, name: campaignName(o) || baseName(o) || o.id!, campaign: true })),
+          ];
+          const picked = await pickBase(`New ${kindInfo?.singular ?? "object"} based on… (hold Shift to choose the id)`, offered);
+          if (!picked || picked.length !== 4) return;
+          const source = file.custom.find((o) => o.id === picked), campaignSource = source ? undefined : theirs.find((o) => o.id === picked);
+          const base = (source ?? campaignSource)?.base ?? picked;
           const askId = shiftHeld;
           const taken = takenIds();
           const free = await freeIdFor(base, taken);
@@ -756,7 +771,11 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             if (clash && (await w3.window.showWarning(`${typed} is already ${clash}. Use it anyway?`, "Use it", "Cancel")) !== "Use it") return;
             id = typed;
           }
-          const o: Obj = file.version >= 3 ? { base, id, mods: [] } : { base, id, end: id, mods: [] };
+          // A chapter's override of a campaign object holds only what the chapter changed: the campaign's fields go under it.
+          const under = source && campaignOf(source);
+          const from = source ? basedOnCustom(copyOf(source as EditObject, resolveStr), id, file.version, under && copyOf(under as EditObject, campaignStr))
+            : campaignSource ? basedOnCustom(copyOf(campaignSource as EditObject, campaignStr), id, file.version) : null;
+          const o: Obj = from ? from as Obj : file.version >= 3 ? { base, id, mods: [] } : { base, id, end: id, mods: [] };
           file.custom.push(o);
           select(o);
           filter = "";
@@ -786,7 +805,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
               h("div.obj-toolbar", {},
                 h("strong", {}, kindInfo?.label ?? kind),
                 h("div.obj-toolbar-buttons", {},
-                  h("button", { title: "Create a new custom object based on a game object", onclick: newObject }, "+ New"),
+                  h("button", { title: "Create a new custom object based on a game object or on one of the map's custom objects", onclick: newObject }, "+ New"),
                   h("button", { title: "Change a game object itself — affects every instance in the map", onclick: editStandard }, "Edit standard…"))),
               h("div.obj-toolbar-buttons", {},
                 h("button", { title: `Save this map's ${kindInfo?.label ?? kind} as a .${kind} file, which the World Editor can import too`, onclick: () => void exportFile().catch(failed) }, "Export…"),

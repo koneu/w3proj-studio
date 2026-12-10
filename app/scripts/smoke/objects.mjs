@@ -604,6 +604,33 @@ async function objectPickerSuffix(page, found) {
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
 
+/** "+ New" offers the map's custom objects beside the game's: a new unit based on a custom Footman is a copy of it
+ *  (the Footman underneath, the same hit points) under an id of its own. */
+async function objectNewFromCustom(page, found) {
+  const fail = (what) => found.push(`new object from a custom one: ${what}`);
+  try {
+    const k = await heightKit(page, "ObjNewFromCustom");
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "unam", value: "Gate Guard" }, { field: "uhpm", value: 777 }] });
+    await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
+    await until("the object list", () => page.evaluate(`!!document.querySelector("input.obj-search")`), 30000);
+    await page.evaluate(`[...document.querySelectorAll(".obj-toolbar-buttons button")].find((x) => x.textContent === "+ New").click()`);
+    await until("the picker", () => page.evaluate(`document.querySelectorAll(".picker-rows > *").length > 20`), 30000);
+    await k.hands.click("input.picker-search");
+    await k.hands.type("gate guard");
+    const row = `[...document.querySelectorAll(".picker-rows > .picker-row")].find((r) => r.querySelector("code")?.textContent === ${lit(unit)})`;
+    if (!(await soon(() => page.evaluate(`!!${row}`), 5000))) return fail(`the browser doesn't list the custom unit ${unit}`);
+    await page.evaluate(`${row}.click()`);
+    await until("the picker closed", () => page.evaluate(`!document.querySelector(".picker-rows")`), 5000);
+    await k.save();
+    const units = ["war3map.w3u.json", "war3mapSkin.w3u.json"].flatMap((n) => { try { return k.read(n).custom; } catch { return []; } });
+    const made = units.filter((o) => o.id !== unit);
+    const hp = (o) => (o.mods ?? o.sets?.flatMap((x) => x.mods) ?? []).find((m) => m.field === "uhpm")?.value;
+    if (!made.length) return fail(`no second unit was saved (${lit(units.map((o) => o.id))})`);
+    if (!made.some((o) => o.base === "hfoo" && hp(o) === 777)) fail(`the new unit isn't a copy: ${lit(made.map((o) => [o.id, o.base, hp(o)]))}`);
+  } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
 /** The colour tools under the Object Editor's text fields: on a name kept in war3map.wts (the TRIGSTR id stays, the table
  *  holds the tags) and on a plain tooltip (the object file holds them); the workbench undo takes each colour back. */
 async function objectEditorColorTools(page, found) {
@@ -2762,5 +2789,5 @@ async function objectEditorWtsTwoTabs(page, found) {
 export { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
-  objectFieldFocus, objectManagerSkin, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
+  objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
   techtreeRandomLevels, unitEditRederives, unitProperties };

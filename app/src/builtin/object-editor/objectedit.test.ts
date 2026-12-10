@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FieldMeta } from "../../lib/objects/metadata";
-import { autoFill, autoFillText, clampsToZero, mergeObjects, addCustomObject, copyOf, fieldLevel, fieldValue, negativeRefused, rangeRefused, objectToEdit, pastedObject, removeObject, setObjectField, answerHolds, assertPlanFits, describeUse, rawOnlySkin, signature, kindsOf, summary, summaryTypes, withoutSkinEntries, writeInto, type EditFile, type EditObject } from "./objectedit";
+import { autoFill, autoFillText, clampsToZero, mergeObjects, addCustomObject, basedOnCustom, copyOf, fieldLevel, fieldValue, negativeRefused, rangeRefused, objectToEdit, pastedObject, removeObject, setObjectField, answerHolds, assertPlanFits, describeUse, rawOnlySkin, signature, kindsOf, summary, summaryTypes, withoutSkinEntries, writeInto, type EditFile, type EditObject } from "./objectedit";
 import type { Plan, PlanItem } from "../../lib/objects/copydeps";
 
 const field = (id: string, valueType: string, repeat = 0, data = 0) => ({ id, label: id.toUpperCase(), valueType, repeat, data }) as FieldMeta;
@@ -286,4 +286,26 @@ test("the overwrite prompt names the use of an id, and says when the placements 
   assert.equal(describeUse("B001", { objects: 1, placed: 0 }), "B001: 1 object, 0 placed");
   assert.equal(describeUse("B001", { objects: 2, placed: 3 }), "B001: 2 objects, 3 placed");
   assert.equal(describeUse("B001", { objects: 0, placed: null }), "B001: 0 objects, an unknown number of placed");
+});
+
+test("a new object based on a custom one has that one's changes under its own id, and changing it leaves the other alone", () => {
+  const source: EditObject = { base: "hfoo", id: "h000", mods: [{ field: "unam", type: "string", value: "TRIGSTR_001" }, { field: "uhpm", type: "int", value: 900 }] } as EditObject;
+  const made = basedOnCustom(copyOf(source, (v) => (v === "TRIGSTR_001" ? "Guard" : null)), "h001", 3);
+  assert.equal(made.id, "h001");
+  assert.equal(made.base, "hfoo");
+  assert.deepEqual(made.mods?.map((m) => [m.field, m.value]), [["unam", "Guard"], ["uhpm", 900]], "the name is its own text, not the other's string");
+  made.mods![1].value = 5;
+  assert.equal(source.mods![1].value, 900);
+  assert.equal(basedOnCustom(source, "h001", 2).end, "h001", "the older layout names the id twice");
+});
+
+test("a new object based on a chapter's override of a campaign object has the campaign's fields too", () => {
+  const campaign: EditObject = { base: "hfoo", id: "h000", mods: [{ field: "unam", type: "string", value: "Captain" }, { field: "uhpm", type: "int", value: 900 }] } as EditObject;
+  const override: EditObject = { base: "hfoo", id: "h000", mods: [{ field: "uhpm", type: "int", value: 1200 }, { field: "udef", type: "int", value: 4 }] } as EditObject;
+  const made = basedOnCustom(override, "h001", 3, campaign);
+  assert.deepEqual(made.mods?.map((m) => [m.field, m.value]), [["unam", "Captain"], ["uhpm", 1200], ["udef", 4]]);
+  assert.equal(campaign.mods![1].value, 900);
+  const sets: EditObject = { base: "hfoo", id: "h000", sets: [{ flag: 1, mods: [{ field: "uhpm", type: "int", value: 1200 }] }] } as EditObject;
+  const withSets = basedOnCustom(sets, "h001", 3, { base: "hfoo", id: "h000", sets: [{ flag: 0, mods: campaign.mods! }] } as EditObject);
+  assert.deepEqual(withSets.sets?.map((x) => [x.flag, x.mods.map((m) => m.value)]), [[0, ["Captain", 1200]]]);
 });

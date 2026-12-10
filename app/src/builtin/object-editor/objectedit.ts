@@ -129,6 +129,34 @@ export function pastedObject(copied: EditObject, id: string, version: number): E
   return o;
 }
 
+/** A new custom object that starts as a copy of a custom one: the same game object underneath and the same
+ *  changes, with texts of its own (`source` as copyOf gives it). `under` is the campaign's object that `source`
+ *  overrides, also as copyOf gives it: an override holds only the fields the chapter changed, so the campaign's come
+ *  first and the override's go over them. */
+export function basedOnCustom(source: EditObject, id: string, version: number, under?: EditObject): EditObject {
+  if (!under) return pastedObject(source, id, version);
+  const o = pastedObject(under, id, version);
+  const same = (a: EditMod, b: EditMod) => a.field === b.field && (a.level ?? 0) === (b.level ?? 0);
+  const put = (mods: EditMod[], m: EditMod) => {
+    const at = mods.findIndex((x) => same(x, m));
+    if (at >= 0) mods[at] = structuredClone(m); else mods.push(structuredClone(m));
+  };
+  if (source.sets) {
+    // Sets of the same flag are one list; a field set in another set of the campaign's is replaced there.
+    o.sets ??= [{ flag: 0, mods: o.mods ?? [] }];
+    delete o.mods;
+    for (const set of source.sets) {
+      for (const m of set.mods) {
+        const holds = o.sets.find((x) => x.mods.some((y) => same(y, m))) ?? o.sets.find((x) => x.flag === set.flag);
+        if (holds) put(holds.mods, m); else o.sets.push({ flag: set.flag, mods: [structuredClone(m)] });
+      }
+    }
+  } else {
+    for (const m of source.mods ?? []) put(lists(o).find((l) => l.some((x) => same(x, m))) ?? lists(o)[0], m);
+  }
+  return o;
+}
+
 /** Removes a custom object, or a game object's changes. False if the map has neither. */
 export function removeObject(file: EditFile, id: string): boolean {
   for (const [list, match] of [[file.custom, (o: EditObject) => o.id === id], [file.original, (o: EditObject) => o.base === id]] as const) {
