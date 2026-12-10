@@ -3,9 +3,10 @@
 
 import { cli, closeTerrainSettings, countFrames, existsSync, fixtureTriggerData, framesDrawn, game, Hands, hash,
   heightKit, join, limits, lit, mapFileExists, mapFileThere, mapPicture, mcpTool, meanColour, mkdirSync, NEW_MAPS,
-  openTerrainSettings, pixelsApart, plainGridView, readFileSync, readMapFile, readMapJson, readTriggerTree,
-  resetViewSettings, resolve, restoreWindow, retype, rmSync, run, settled, settledMapPicture, sleep, soon, spawnSync,
-  unfold, until, work, writeFileSync } from "../app-smoke.mjs";
+  openTerrainSettings, pixelsApart, plainGridView, readDiskFile, readFileSync, readMapFile, readMapJson, readTriggerTree,
+  relative, resetViewSettings, resolve, restoreWindow, retype, rmSync, run, settled, settledMapPicture, sleep, soon, spawnSync,
+  unfold, until, walk, work, writeFileSync } from "../app-smoke.mjs";
+import { utimesSync } from "node:fs";
 import { processesBelow } from "../webdriver.mjs";
 import { constants as zlibConstants, crc32, deflateSync } from "node:zlib";
 
@@ -3068,5 +3069,108 @@ async function replayLayer(page, found) {
   }
 }
 
+/** Test Map: Record Unit Paths (lib/script/recorder.ts) and Replay: Open Recorded Test… (lib/recording.ts). (a) With the
+ *  setting on, Test Map (its game path a program that isn't there, so it stops at the launch) packs the test copy into
+ *  build/test/ with the recorder in its script, and the release output not at all; the project's files, a pack and a
+ *  release carry no `w3ps_rec_`. (b) A made-up recording in the recorder's format, under the map key and run the test
+ *  copy's recorder names, in a folder standing in for CustomMapData (beside an older run and a chunk left from an
+ *  earlier game, both passed over): the paths, a death's cross and the legend's sentence; the scrubber moved as a
+ *  person does shows less. No game is started. */
+async function testRecorder(page, found) {
+  const fail = (what) => found.push(`test recorder: ${what}`);
+  const k = await heightKit(page, "TestRecorder");
+  const gamePath = await page.evaluate(`w3.settings.inspect("game.path").user ?? null`);
+  try {
+    const state = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`));
+    const legend = () => page.evaluate(`(() => { const l = document.querySelector(".replay-legend"); return l && !l.hidden ? { text: l.textContent, rows: [...l.querySelectorAll(".replay-recorded")].map((r) => r.textContent), time: l.querySelector(".replay-time span")?.textContent, heat: !l.querySelector(".replay-heat").hidden } : null; })()`);
+    await until("the terrain view", async () => (await state()) !== null, 20000);
+    if ((await state()).gameView) await k.run("w3.terrain.toggleGameView");
+    const output = resolve(k.root, await page.evaluate(`w3.workspace.project().default_output`));
+    const testCopy = join(k.root, "build", "test", output.split(/[\\/]/).pop());
+    rmSync(output, { force: true });
+    rmSync(join(k.root, "build", "test"), { recursive: true, force: true });
+    const scriptOf = (map) => {
+      for (const name of ["war3map.j", "war3map.lua"]) {
+        const r = spawnSync(cli, ["cat", map, name], { maxBuffer: 1 << 28 });
+        if (r.status === 0) return { name, text: r.stdout.toString("latin1") };
+      }
+      return null;
+    };
+
+    // (a) The command palette's toggle turns the setting on; Test Map stops at the launch (no game there).
+    await page.evaluate(`w3.settings.set("game.path", ${lit(join(work, "no-game", "test-recorder", "Warcraft III.exe"))})`);
+    const on = await page.evaluate(`w3.commands.execute("w3.project.toggleRecordUnits")`);
+    if (on !== true || (await page.evaluate(`w3.settings.get("testMap.recordUnits")`)) !== true) fail(`Record Unit Paths (On/Off) answered ${lit(on)}, the setting is ${lit(await page.evaluate(`w3.settings.get("testMap.recordUnits")`))}`);
+    const launched = await k.run("w3.project.testMap");
+    if (!/not found/.test(launched ?? "")) fail(`Test Map without a game answered ${lit(launched)}, not that the game isn't found`);
+    await settled(page);
+    const test = existsSync(testCopy) ? scriptOf(testCopy) : null;
+    if (!test) return fail(`no test copy with a script at ${testCopy}`);
+    const head = /Preload\("w3ps 1 (\w+) (\w+) "/.exec(test.text);
+    if (!test.text.includes(test.name === "war3map.j" ? "call w3ps_rec_Init()" : "w3ps_rec_init()") || !head) return fail(`the test copy's ${test.name} has no recorder: ${lit(test.text.slice(-400))}`);
+    if (existsSync(output)) fail("Test Map with the recorder packed the release output too");
+    const inProject = walk(k.root).filter((p) => !p.startsWith(join(k.root, "build", "test")) && readDiskFile(p).includes("w3ps_rec_"));
+    if (inProject.length) fail(`the project's files hold the recorder: ${lit(inProject.map((p) => relative(k.root, p)))}`);
+    // A normal pack and a release, the setting still on: no recorder.
+    await page.evaluate(`void w3.commands.execute("w3.project.pack")`);
+    await until("the pack", () => existsSync(output), 30000).catch(() => fail("Pack wrote no release output"));
+    await settled(page);
+    const packed = existsSync(output) ? scriptOf(output) : null;
+    if (!packed || packed.text.includes("w3ps_rec_")) fail(`the pack's script: ${packed ? "holds the recorder" : "missing"}`);
+    rmSync(output, { force: true });
+    const released = JSON.parse(await page.evaluate(`w3.commands.execute("w3.project.release").then((r) => JSON.stringify(r), (e) => JSON.stringify({ threw: String(e) }))`));
+    await settled(page);
+    if (released.refused || released.threw || !released.output) fail(`Release: ${lit(released)}`);
+    else {
+      const rel = scriptOf(released.output);
+      if (!rel || rel.text.includes("w3ps_rec_")) fail(`the release's script: ${rel ? "holds the recorder" : "missing"}`);
+    }
+
+    // (b) A recording under the test copy's key and run, in a stand-in for CustomMapData\w3proj-studio.
+    const [, key, run] = head;
+    const folder = join(k.root, "build", "fake-CustomMapData", "w3proj-studio");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    const chunk = (n, at, records) => ["function PreloadFiles takes nothing returns nothing", "", "\tcall PreloadStart()",
+      ...[`w3ps 1 ${key} ${run} ${n} 2000 ${at}`, "c 0 1", ...records].map((r) => `\tcall Preload( "${r}" )`), "\tcall PreloadEnd( 0.0 )", "", "endfunction", ""].join("\r\n");
+    const hfoo = 1751543663, now = Date.now() / 1000;
+    const put = (name, text, ageS) => { const p = join(folder, name); writeFileSync(p, text); utimesSync(p, now - ageS, now - ageS); };
+    put(`${key}-${run}-0.txt`, chunk(0, 0, [`p 2000 1048577 0 ${hfoo} -1024 -1024`, `p 4000 1048577 0 ${hfoo} -512 -1024`, `p 2000 1048578 1 ${hfoo} 512 512`, `d 5000 1048578 1 ${hfoo} 1048577 512 512`, `p 6000 1048577 0 ${hfoo} 0 -1024`]), 60);
+    put(`${key}-${run}-1.txt`, chunk(1, 10000, [`p 12000 1048577 0 ${hfoo} 512 -1024`]), 50);
+    // Left from an earlier, longer game of the same test copy (older than chunk 0), and an older run: both passed over.
+    put(`${key}-${run}-2.txt`, chunk(2, 20000, [`p 22000 1048599 0 ${hfoo} 0 0`]), 3600);
+    put(`${key}-0old-0.txt`, chunk(0, 0, [`p 2000 1048600 0 ${hfoo} 0 0`]).replaceAll(` ${run} `, " 0old "), 7200);
+    const shown = await page.evaluate(`w3.commands.execute("w3.terrain.replayOpenRecorded", ${lit(folder)}).then((v) => v, (e) => "error: " + String(e))`);
+    if (shown !== true) return fail(`Replay: Open Recorded Test… answered ${lit(shown)}`);
+    let s;
+    await until("the recording drawn", async () => (s = await state()).replayOrders && s.replay.recorded?.drawn.segments > 0 && (await legend()) !== null, 20000)
+      .catch(async () => fail(`after opening: ${lit(s?.replay)}, legend ${lit(await legend())}`));
+    const rec = s?.replay.recorded;
+    if (!rec || rec.tracks !== 2 || rec.deaths !== 1 || rec.chunks !== 2 || rec.endMs !== 12000) fail(`the recording read: ${lit(rec)} (2 tracks, 1 death, 2 chunks, to 0:12)`);
+    if (lit(rec?.drawn) !== lit({ units: { 0: 1, 1: 1 }, deaths: { 1: 1 }, segments: 4 })) fail(`drawn at the end: ${lit(rec?.drawn)} (unit 1's three steps and unit 2's last point to its death; a cross)`);
+    let lg = await legend();
+    if (!lg?.text.includes("Recorded unit positions (every 2 s) and deaths.")) fail(`the legend's sentence: ${lit(lg?.text)}`);
+    if (lit(lg?.rows) !== lit(["Player 11 unit, 0 deaths", "Player 21 unit, 1 death"])) fail(`the legend's rows: ${lit(lg?.rows)}`);
+    if (lg?.time !== "0:12" || lg?.heat) fail(`the legend at the end: time ${lit(lg?.time)}, heat map box shown ${lg?.heat} (no replay: no heat map)`);
+    if (!(s.replay.painted > 0)) fail("nothing painted");
+    // The scrubber to 0:04, as a person drags it: one step of unit 1, no death yet.
+    await page.evaluate(`(() => { const r = document.querySelector(".replay-legend input[type=range]"); r.value = "4000"; r.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await until("the scrubber's effect", async () => lit((s = await state()).replay.recorded?.drawn) === lit({ units: { 0: 1, 1: 1 }, deaths: {}, segments: 1 }), 10000)
+      .catch(() => fail(`at 0:04 drawn ${lit(s?.replay.recorded?.drawn)}, not one segment and no death`));
+    lg = await legend();
+    if (lg?.time !== "0:04" || lit(lg?.rows) !== lit(["Player 11 unit, 0 deaths", "Player 21 unit, 0 deaths"])) fail(`at 0:04 the legend: ${lit(lg)}`);
+    // A folder without a recording of this map: said, nothing shown.
+    const empty = join(k.root, "build", "fake-empty");
+    mkdirSync(empty, { recursive: true });
+    const none = await page.evaluate(`w3.commands.execute("w3.terrain.replayOpenRecorded", ${lit(empty)}).then((v) => v, (e) => "error: " + String(e))`);
+    if (none !== false) fail(`an empty folder answered ${lit(none)}`);
+  } finally {
+    await page.evaluate(`w3.settings.set("testMap.recordUnits", undefined, "user")`).catch(() => {});
+    await page.evaluate(`w3.settings.set("game.path", ${gamePath === null ? "undefined" : lit(gamePath)}, "user")`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 export { analysisLayers, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
-  replayLayer, terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes };
+  replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, toggleGroups, toolbarNarrow, viewCommands, viewModes };
