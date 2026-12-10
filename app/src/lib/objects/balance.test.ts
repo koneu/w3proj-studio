@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { averageDamage, balanceRow, damageTaken, parseDefenseOrder, readBalanceConstants, sortRows, type UnitInput } from "./balance";
+import { attributeAt, averageDamage, balanceRow, damageTaken, parseDefenseOrder, readBalanceConstants, sortRows, type UnitInput } from "./balance";
 
 const close = (a: number | null, b: number, digits: number) => assert.ok(a !== null && Math.abs(a - b) < 10 ** -digits, `${a} is not ${b}`);
 const order = ["small", "medium", "large", "fort", "normal", "hero", "divine", "none"];
@@ -84,4 +84,45 @@ test("sorts by a column, empty values last either way", () => {
   assert.deepEqual(sortRows(rows, "dps1", false).map((r) => r.id), ["b", "c", "a"]);
   assert.deepEqual(sortRows(rows, "dps1", true).map((r) => r.id), ["b", "c", "a"]);
   assert.deepEqual(sortRows(rows, "name", false).map((r) => r.id), ["a", "b", "c"]);
+});
+
+// A hero's fields and the constants as typed here (not read from the game): 100 base hit points, armour 2 (hero), attack
+// 2d6 + 0 over 2 s, primary strength; attributes 20 / 10 / 15 at level 1, gaining 2.5 / 1.5 / 1.
+const HERO_CONSTS = ["[Misc]", "StrHitPointBonus=25", "AgiDefenseBonus=0.30", "AgiDefenseBase=-2", "AgiAttackSpeedBonus=0.02", "StrAttackBonus=1.0", "MaxHeroLevel=10"].join("\n");
+const hero: UnitInput = {
+  id: "Hxxx", name: "Probe Hero", custom: true, hp: 100, armor: 2, armorType: "hero", gold: 400, lumber: 100, attacksOn: 1,
+  attacks: [{ base: 0, dice: 2, sides: 6, cooldown: 2, type: "hero" }, none],
+  hero: { primary: "str", str: 20, agi: 10, int: 15, strPlus: 2.5, agiPlus: 1.5, intPlus: 1 },
+};
+
+test("a hero at level 1 and level 5 matches the hand calculation", () => {
+  const c = readBalanceConstants(null, null, [GAME, HERO_CONSTS], order);
+  assert.equal(c.hero.maxLevel, 10);
+  const r1 = balanceRow(hero, c, 1);
+  assert.equal(r1.hero, true);
+  // level 1: strength 20 -> hit points 100 + 20 * 25 = 600; agility 10 -> armour 2 + 10 * 0.3 - 2 = 3
+  assert.equal(r1.hp, 600);
+  close(r1.armor, 3, 10);
+  // damage 7 + 20 (strength is primary) = 27; cooldown 2 / (1 + 10 * 0.02) = 2 / 1.2; DPS 27 * 1.2 / 2 = 16.2
+  close(r1.dps[0], 16.2, 10);
+  close(r1.hpArmor, 600 * 1.18, 10);
+  // level 5: strength 20 + 4 * 2.5 = 30, agility 10 + 4 * 1.5 = 16, floors included -> hp 100 + 750 = 850, armour 2 + 4.8 - 2 = 4.8
+  const r5 = balanceRow(hero, c, 5);
+  assert.equal(r5.hp, 850);
+  close(r5.armor, 4.8, 10);
+  // damage 7 + 30 = 37; speed 1 + 16 * 0.02 = 1.32; DPS 37 * 1.32 / 2 = 24.42
+  close(r5.dps[0], 24.42, 10);
+  close(r5.costPerDps, 500 / 24.42, 10);
+});
+
+test("hero attributes are floored and at least 1; the primary attribute picks the damage bonus", () => {
+  assert.equal(attributeAt(13, 1.5, 2), 14);
+  assert.equal(attributeAt(13, 1.5, 3), 16);
+  assert.equal(attributeAt(0, 0, 4), 1);
+  const c = readBalanceConstants("[Misc]\nAgiAttackBonus=2", null, [GAME, HERO_CONSTS], order);
+  // agility primary at level 1: agility 10 * 2 = 20 damage (the map's AgiAttackBonus), not strength's
+  const r = balanceRow({ ...hero, hero: { ...hero.hero!, primary: "agi" } }, c, 1);
+  close(r.dps[0], (7 + 20) * 1.2 / 2, 10);
+  // a unit that isn't a hero ignores the level
+  assert.equal(balanceRow(footman, c, 5).hp, 420);
 });

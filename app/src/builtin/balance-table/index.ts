@@ -8,7 +8,7 @@ import { findCampaign, readCampaignMisc } from "../../lib/objects/campaign";
 import { GAME_CONSTANT_FILES, MAP_CONSTANTS } from "../../lib/objects/constlimits";
 import {
   balanceRow, parseDefenseOrder, readBalanceConstants, sortRows,
-  type AttackInput, type BalanceConstants, type BalanceRow, type SortKey, type UnitInput,
+  type AttackInput, type BalanceConstants, type SortKey, type UnitInput,
 } from "../../lib/objects/balance";
 import { loadKind, type KindData } from "../../lib/objects/metadata";
 import { h } from "../../workbench/dom";
@@ -22,7 +22,7 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The number a field value stands for ("-", "_" and empty are 0). */
 const num = (v: unknown) => { const n = typeof v === "number" ? v : Number(String(v ?? "").trim()); return Number.isFinite(n) ? n : 0; };
 
-interface Loaded { rows: BalanceRow[]; constants: BalanceConstants; heroes: number; total: number }
+interface Loaded { units: UnitInput[]; constants: BalanceConstants; heroes: number; total: number }
 
 export function activate(w3: W3Api, ctx: ExtensionContext) {
   ctx.subscriptions.push(
@@ -31,7 +31,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       resolve(el) {
         const root = h("div.settings.bal");
         el.append(root);
-        let showAll = false, sortKey: SortKey | null = null, descending = false;
+        let showAll = false, level = 1, sortKey: SortKey | null = null, descending = false;
         let loaded: Loaded | null = null, error = "", loading = true, token = 0, closed = false;
         let objects: ObjectsService | null = null;
         const subs: { dispose(): void }[] = [];
@@ -67,10 +67,22 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             h("h1", {}, "Balance Table"),
             h("label.bal-switch", { title: "Custom and changed units, or every unit of the game and the map" },
               h("input", { type: "checkbox", checked: showAll, onchange: (e: Event) => { showAll = (e.target as HTMLInputElement).checked; loading = true; void load(); } }),
-              " All units"));
+              " All units"),
+            h("label.bal-switch", { title: "The hero level the heroes' rows are worked out at (1 to the map's highest hero level)" },
+              " Hero level ",
+              h("input.bal-level", {
+                type: "number", min: 1, max: loaded?.constants.hero.maxLevel ?? 10, step: 1, value: String(level), style: "width:4em",
+                onchange: (e: Event) => {
+                  const max = loaded?.constants.hero.maxLevel ?? 10, n = Math.floor(Number((e.target as HTMLInputElement).value));
+                  level = Number.isFinite(n) ? Math.min(max, Math.max(1, n)) : 1;
+                  render();
+                },
+              })));
           if (!loaded) { root.replaceChildren(toolbar, h("div.muted.bal-note", {}, error || (loading ? "Reading the units…" : ""))); return; }
           const { constants, heroes } = loaded;
-          const rows = sortKey ? sortRows(loaded.rows, sortKey, descending) : loaded.rows;
+          level = Math.min(level, constants.hero.maxLevel);
+          const all = loaded.units.map((u) => balanceRow(u, constants, level));
+          const rows = sortKey ? sortRows(all, sortKey, descending) : all;
           const types = [...constants.damageBonus.keys()];
           const head = h("tr", {},
             header("Name", "name", undefined, false), header("Id", "id", undefined, false),
@@ -82,7 +94,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             header("Cost / DPS", "costPerDps", "Cost (gold + lumber) per point of DPS, both attacks added"),
             header("Cost / 100 HP", "costPer100Hp", "Cost (gold + lumber) per 100 hit points against armour alone"));
           const body = rows.map((r) => h("tr.bal-row", { "data-id": r.id, title: `Open ${r.name} in the Object Editor`, onclick: () => { void w3.commands.execute("w3.objectEditor.open", "w3u", r.id).catch((e) => w3.window.showError(String(e))); } },
-            h("td.bal-name", {}, r.custom ? h("b", {}, r.name) : r.name), h("td", {}, h("code", {}, r.id)),
+            h("td.bal-name", {}, r.custom ? h("b", {}, r.name) : r.name, r.hero ? h("span.bal-hero", { title: `Hero, shown at level ${r.level} without items or abilities`, style: "margin-left:.5em;opacity:.7" }, `Hero L${r.level}`) : ""), h("td", {}, h("code", {}, r.id)),
             h("td.num", { title: r.dps[0] === null ? "" : `${r.attackType[0]} attack` }, fmt(r.dps[0])), h("td.num", { title: r.dps[1] === null ? "" : `${r.attackType[1]} attack` }, fmt(r.dps[1])),
             h("td.num", {}, fmt(r.hp, 0)), h("td.num", {}, fmt(r.armor)), h("td", {}, r.armorType),
             ...r.ehp.map((e) => h("td.num", {}, fmt(e, 0))), h("td.num", {}, fmt(r.hpArmor, 0)),
@@ -92,7 +104,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
             toolbar,
             h("div.muted.bal-note", {},
               `${rows.length} unit${rows.length === 1 ? "" : "s"}${showAll ? "" : " (custom and changed)"}.`,
-              heroes ? ` ${heroes} hero${heroes === 1 ? "" : "es"} left out: their hit points and damage depend on attributes and level.` : "",
+              heroes ? ` Heroes are shown at level ${level} without items or abilities: attributes at that level give their hit points, armour, attack speed and damage.` : "",
               " Base values: no upgrades, auras or items. Cost = gold + lumber. DPS = average damage over the cooldown, enabled attacks only."),
             rows.length ? h("table.bal-table", {}, h("thead", {}, head), h("tbody", {}, body)) : h("div.muted.bal-none", {}, showAll ? "No units." : "The map has no custom or changed units. Tick “All units” to see every unit."));
         };
@@ -118,12 +130,13 @@ async function build(w3: W3Api, svc: ObjectsService, showAll: boolean): Promise<
   if (showAll) for (const id of kd.baseIds) entries.set(id, { entry: null, base: id, custom: false });
   for (const o of original) { const id = o.id ?? o.base; if (id) entries.set(id, { entry: o, base: id, custom: false }); }
   for (const o of custom) if (o.id) entries.set(o.id, { entry: o, base: o.base, custom: true });
-  const rows: BalanceRow[] = [];
+  const units: UnitInput[] = [];
   let heroes = 0;
   for (const [id, { entry, base, custom: isCustom }] of entries) {
     const field = (code: string) => valueOf(kd, entry, base, code);
     const primary = String(field("upra") ?? "").trim();
-    if (primary !== "" && primary !== "_" && primary !== "-") { heroes++; continue; }
+    const primaryKey = /^(str|agi|int)/i.exec(primary)?.[1].toLowerCase() as "str" | "agi" | "int" | undefined;
+    if (primary !== "" && primary !== "_" && primary !== "-") heroes++;
     const attack = (n: 1 | 2): AttackInput => ({ base: num(field(`ua${n}b`)), dice: num(field(`ua${n}d`)), sides: num(field(`ua${n}s`)), cooldown: num(field(`ua${n}c`)), type: String(field(`ua${n}t`) ?? "").trim().toLowerCase() });
     const name = isCustom || entry ? (live?.names.get(id) ?? (await svc.name(id, ["w3u"]).catch(() => undefined))) : kd.names.get(id);
     const input: UnitInput = {
@@ -131,9 +144,12 @@ async function build(w3: W3Api, svc: ObjectsService, showAll: boolean): Promise<
       hp: num(field("uhpm")), armor: num(field("udef")), armorType: String(field("udty") ?? "").trim().toLowerCase(),
       gold: num(field("ugol")), lumber: num(field("ulum")), attacksOn: num(field("uaen")), attacks: [attack(1), attack(2)],
     };
-    rows.push(balanceRow(input, constants));
+    if (primary !== "" && primary !== "_" && primary !== "-") {
+      input.hero = { primary: primaryKey ?? "str", str: num(field("ustr")), agi: num(field("uagi")), int: num(field("uint")), strPlus: num(field("ustp")), agiPlus: num(field("uagp")), intPlus: num(field("uinp")) };
+    }
+    units.push(input);
   }
-  return { rows, constants, heroes, total: entries.size };
+  return { units, constants, heroes, total: entries.size };
 }
 
 /** A field's value: the object's own modification (the last one), else what its base object has. */

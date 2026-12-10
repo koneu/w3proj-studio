@@ -8,7 +8,13 @@
 //   it is 2 - (1 - c)^(-A) (the game's rule: negative armour adds damage, less and less per point).
 // - Effective hit points against an attack type: hit points / (DamageBonus<type>[armour type] * damage taken by armour).
 //   A factor of 0 means the attack can't hurt: no number.
-// - A unit's numbers are its base ones: no upgrades, auras, attributes or items.
+// - A unit's numbers are its base ones: no upgrades, auras or items. A hero's are worked out at a level from its attributes:
+//   attribute at level L = max(1, floor(start + gain * (L - 1))) (the rule the terrain viewer's hero panel uses for "Use Default
+//   Attributes", checked against the World Editor; the game's files don't state a rounding, so the total is floored);
+//   hit points = base + strength * StrHitPointBonus; armour = base + agility * AgiDefenseBonus + AgiDefenseBase;
+//   cooldown = cooldown / (1 + agility * AgiAttackSpeedBonus) (the game's attack speed rises by that share; no cap is in the
+//   constants); damage per hit = base + dice average + primary attribute * <Str|Agi|Int>AttackBonus (StrAttackBonus when the
+//   game's files only have that one, as they do).
 
 import { parseIni } from "../formats/text";
 
@@ -23,6 +29,20 @@ export interface BalanceConstants {
   defenseOrder: readonly string[];
   /** Attack type (lower case) to its factors, one per armour type; the attack types in the game's order. */
   damageBonus: ReadonlyMap<string, readonly number[]>;
+  hero: HeroConstants;
+}
+
+/** The hero constants (Gameplay Constants): what a point of an attribute gives, and the highest hero level. */
+export interface HeroConstants {
+  maxLevel: number;
+  /** StrHitPointBonus: hit points per point of strength. */
+  hpPerStr: number;
+  /** AgiDefenseBonus and AgiDefenseBase: armour per point of agility, and the armour added once. */
+  armorPerAgi: number; armorBase: number;
+  /** AgiAttackSpeedBonus: the attack speed share a point of agility adds. */
+  speedPerAgi: number;
+  /** <Str|Agi|Int>AttackBonus: damage per point of the primary attribute. */
+  damagePerPrimary: { str: number; agi: number; int: number };
 }
 
 /** The armour types' order from UI\UnitEditorData.txt's [defenseTypeInt] ("01=0,WESTRING_UE_DEFENSETYPE_SMALL": the number
@@ -80,8 +100,18 @@ export function readBalanceConstants(map: string | null, campaign: string | null
       if (v) { damageBonus.set(name, v); break; }
     }
   }
-  return { armorConstant, defenseOrder, damageBonus };
+  const get = (name: string, or: number) => { for (const l of layers) { const v = numberOf(l?.get(name.toLowerCase())); if (v !== undefined) return v; } return or; };
+  const strDamage = get("StrAttackBonus", 1);
+  const hero: HeroConstants = {
+    maxLevel: Math.max(1, Math.floor(get("MaxHeroLevel", 10))), hpPerStr: get("StrHitPointBonus", 25),
+    armorPerAgi: get("AgiDefenseBonus", 0.3), armorBase: get("AgiDefenseBase", -2), speedPerAgi: get("AgiAttackSpeedBonus", 0.02),
+    damagePerPrimary: { str: strDamage, agi: get("AgiAttackBonus", strDamage), int: get("IntAttackBonus", strDamage) },
+  };
+  return { armorConstant, defenseOrder, damageBonus, hero };
 }
+
+/** A hero attribute at a level: the start plus the gain for each level after the first, floored, at least 1. */
+export const attributeAt = (start: number, gain: number, level: number) => Math.max(1, Math.floor(start + gain * (level - 1)));
 
 /** The share of damage that gets through `armor`. */
 export function damageTaken(armor: number, constant: number): number {
@@ -99,10 +129,14 @@ export interface UnitInput {
   /** "Attacks Enabled" bits: 1 attack 1, 2 attack 2. */
   attacksOn: number;
   attacks: readonly [AttackInput, AttackInput];
+  /** Heroes: the primary attribute and the attributes at level 1 and per level. */
+  hero?: { primary: "str" | "agi" | "int"; str: number; agi: number; int: number; strPlus: number; agiPlus: number; intPlus: number };
 }
 
 export interface BalanceRow {
   id: string; name: string; custom: boolean;
+  /** A hero: its numbers are at `level`, from its attributes. */
+  hero: boolean; level: number;
   /** Damage per second of attack 1 and 2; null when the attack is off or has no cooldown. */
   dps: [number | null, number | null];
   attackType: [string, string];
@@ -122,20 +156,29 @@ export interface BalanceRow {
 
 const finite = (n: number | null): n is number => n !== null && Number.isFinite(n);
 
-export function balanceRow(u: UnitInput, c: BalanceConstants): BalanceRow {
-  const dps = u.attacks.map((a, i) => ((u.attacksOn >> i) & 1 && a.cooldown > 0 ? averageDamage(a.base, a.dice, a.sides) / a.cooldown : null)) as [number | null, number | null];
-  const taken = damageTaken(u.armor, c.armorConstant);
+export function balanceRow(u: UnitInput, c: BalanceConstants, level = 1): BalanceRow {
+  let hp = u.hp, armor = u.armor, bonus = 0, speed = 1;
+  if (u.hero) {
+    const h = u.hero, k = c.hero;
+    const str = attributeAt(h.str, h.strPlus, level), agi = attributeAt(h.agi, h.agiPlus, level), int = attributeAt(h.int, h.intPlus, level);
+    hp += str * k.hpPerStr;
+    armor += agi * k.armorPerAgi + k.armorBase;
+    speed = 1 + agi * k.speedPerAgi;
+    bonus = { str, agi, int }[h.primary] * k.damagePerPrimary[h.primary];
+  }
+  const dps = u.attacks.map((a, i) => ((u.attacksOn >> i) & 1 && a.cooldown > 0 ? (averageDamage(a.base, a.dice, a.sides) + bonus) / (a.cooldown / speed) : null)) as [number | null, number | null];
+  const taken = damageTaken(armor, c.armorConstant);
   const at = c.defenseOrder.indexOf(u.armorType.toLowerCase());
   const ehp = [...c.damageBonus.values()].map((factors) => {
     const f = at >= 0 ? factors[at] : undefined;
-    return f !== undefined && f > 0 && taken > 0 ? u.hp / (f * taken) : null;
+    return f !== undefined && f > 0 && taken > 0 ? hp / (f * taken) : null;
   });
-  const hpArmor = taken > 0 ? u.hp / taken : u.hp;
+  const hpArmor = taken > 0 ? hp / taken : hp;
   const total = dps.reduce<number>((s, d) => s + (d ?? 0), 0);
   const cost = u.gold + u.lumber;
   return {
-    id: u.id, name: u.name, custom: u.custom, dps, attackType: [u.attacks[0].type, u.attacks[1].type],
-    hp: u.hp, armor: u.armor, armorType: u.armorType, ehp, hpArmor, gold: u.gold, lumber: u.lumber, cost,
+    id: u.id, name: u.name, custom: u.custom, hero: !!u.hero, level: u.hero ? level : 0, dps, attackType: [u.attacks[0].type, u.attacks[1].type],
+    hp, armor, armorType: u.armorType, ehp, hpArmor, gold: u.gold, lumber: u.lumber, cost,
     costPerDps: total > 0 ? cost / total : null,
     costPer100Hp: hpArmor > 0 ? (cost / hpArmor) * 100 : null,
   };
