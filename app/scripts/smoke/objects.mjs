@@ -622,6 +622,9 @@ async function objectNewFromCustom(page, found) {
     if (!(await soon(() => page.evaluate(`!!${row}`), 5000))) return fail(`the browser doesn't list the custom unit ${unit}`);
     await page.evaluate(`${row}.click()`);
     await until("the picker closed", () => page.evaluate(`!document.querySelector(".picker-rows")`), 5000);
+    // The id is looked for among the other kinds of object first: the new unit comes a moment after the browser closed.
+    const shown = () => page.evaluate(`(document.querySelector(".obj-detail")?.textContent ?? "").match(/(\\w{4}) \\(based on/)?.[1] ?? null`);
+    if (!(await soon(async () => { const id = await shown(); return id !== null && id !== unit; }, 15000))) return fail(`the editor shows ${lit(await shown())} after choosing ${unit}, not a new unit`);
     await k.save();
     const units = ["war3map.w3u.json", "war3mapSkin.w3u.json"].flatMap((n) => { try { return k.read(n).custom; } catch { return []; } });
     const made = units.filter((o) => o.id !== unit);
