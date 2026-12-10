@@ -45,6 +45,7 @@ export type AppCommand =
   | "game_resolve"
   | "game_resolve_many"
   | "game_test_map"
+  | "git_flat_at"
   | "git_show"
   | "git_size"
   | "git_status"

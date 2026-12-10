@@ -177,6 +177,7 @@ pub fn run() {
             scoped::git_status,
             scoped::git_show,
             scoped::git_size,
+            scoped::git_flat_at,
             commands::launch::tool_temp_dir,
             scoped::tool_temp_remove,
             commands::launch::watched_maps,

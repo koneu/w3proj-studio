@@ -1059,7 +1059,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     greyTip, FORCED_NOTE, showLightRanges, showDropRings, showAcquireRings, setCameraCorners, drawTabShapes,
     viewSelection, selectInPalette, keyTitle, gameViewBox, toggleGroup, terrainSelect, layerToggle, toggle,
     switchBox, gridSelect, layerBusy, viewEntireMap, withKey, applyView, groundUnder, maxDistance, zoomView,
-    settleLayers, regionsNow, viewCommands, stopCampSetting, shownNow, subterrainLabels, disposeLayers, analysisLegend, replayLegend,
+    settleLayers, regionsNow, viewCommands, stopCampSetting, shownNow, subterrainLabels, disposeLayers, analysisLegend, diffLegend, replayLegend,
   } = createViewControl(session, {
     lightOn, gameViewOn,
     markerBoxes, isFreeView, viewClipping, clipChanged, selectedEntries, fileOf,
@@ -1134,7 +1134,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
         // One line, cut off where the room ends; the whole text is its tooltip.
         h("span.muted.terrain-view-hint", { onmouseenter: (e: Event) => { const el = e.currentTarget as HTMLElement; el.title = el.textContent ?? ""; } }, dragHint, cameraHint)),
       ...(editable ? [tabsEl, groupBar] : lockedText ? [h("div.terrain-locked", { role: "status" }, lockedText)] : []),
-      h("div.model-stage", {}, canvas, labelLayer, analysisLegend, replayLegend, gameBadge, fpsBadge, partialBadge, minimapPanel.el, glLoss.element)),
+      h("div.model-stage", {}, canvas, labelLayer, analysisLegend, diffLegend, replayLegend, gameBadge, fpsBadge, partialBadge, minimapPanel.el, glLoss.element)),
     side));
   // Keys bound under terrainFocus are the map's while it has the keyboard (Ctrl+R: Regions, not Reload Window): the
   // workbench leaves them to the keydown handler below.

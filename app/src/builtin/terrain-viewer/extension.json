@@ -111,6 +111,8 @@
       { "id": "w3.terrain.toggleDoodadDensity", "when": "terrain", "title": "Toggle Doodad Density Analysis", "category": "Terrain" },
       { "id": "w3.terrain.toggleBlockedPathing", "when": "terrain", "title": "Toggle Blocked Pathing Analysis", "category": "Terrain" },
       { "id": "w3.terrain.toggleStartDistance", "when": "terrain", "title": "Toggle Start Distance Analysis", "category": "Terrain" },
+      { "id": "w3.terrain.compareWithCommit", "when": "terrain", "title": "Compare with Commit…", "category": "Terrain" },
+      { "id": "w3.terrain.stopComparing", "when": "terrain", "title": "Stop Comparing", "category": "Terrain" },
       { "id": "w3.terrain.toggleReplayOrders", "when": "terrain", "title": "Toggle Replay Orders", "category": "Terrain" },
       { "id": "w3.terrain.replayOpen", "when": "map", "title": "Open…", "category": "Replay" },
       { "id": "w3.terrain.toggleFogEffects", "when": "terrain", "title": "Toggle Fog Effects", "category": "Terrain" },

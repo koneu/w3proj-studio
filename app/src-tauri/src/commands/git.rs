@@ -133,6 +133,97 @@ pub(crate) async fn git_size(root: String, path: String, rev: Option<String>) ->
     .map_err(err)?
 }
 
+/// The terrain and the placed units and doodads of a commit, as the flat files the app reads (`map/war3map.w3e.txt`,
+/// `war3map.doo.json`, `war3mapUnits.doo.json`): a split terrain (`map/terrain/`) assembled from its subterrains in
+/// memory, as `w3proj terrain merge` would. Read-only; nothing is written to the project.
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct FlatAt {
+    terrain: Option<String>,
+    doodads: Option<String>,
+    units: Option<String>,
+    split: bool,
+}
+
+/// What `rev` holds of the project's map: None when the commit has no `map/` folder at all (the map didn't exist yet).
+/// A terrain that is only there as a binary `war3map.w3e` gives `terrain: None`; a layout that can't be assembled is
+/// an error naming why.
+pub(crate) async fn git_flat_at(root: String, rev: String) -> CmdResult<Option<FlatAt>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if rev.is_empty() || rev.starts_with('-') {
+            return Err(format!("{rev}: not a revision"));
+        }
+        let commit = format!("{rev}^{{commit}}");
+        if git(&root, &["cat-file", "-e", &commit]).is_err() {
+            return Err(format!("{rev}: not a commit"));
+        }
+        let listed = git(&root, &["ls-tree", "-r", "-z", "--name-only", &rev, "--", "map/"])?;
+        let names: Vec<String> = String::from_utf8_lossy(&listed).split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let read = |name: &str| git(&root, &["show", &format!("{rev}:./{name}")]);
+        let split = names.iter().any(|n| n == "map/terrain/terrain.json");
+        let mut files = std::collections::BTreeMap::new();
+        for name in &names {
+            let Some(inside) = name.strip_prefix("map/") else { continue };
+            let wanted = if split {
+                inside.starts_with("terrain/") && !inside.ends_with("/pathing.txt")
+            } else {
+                matches!(inside, "war3map.w3e.txt" | "war3map.doo.json" | "war3mapUnits.doo.json")
+            };
+            if wanted {
+                files.insert(inside.to_string(), read(name)?);
+            }
+        }
+        if split {
+            w3proj::terrain_layout::flatten(&mut files).map_err(|e| format!("the terrain of {rev} can't be put together: {e}"))?;
+        }
+        let mut text = |name: &str| files.remove(name).map(|b| String::from_utf8(b).map_err(|_| format!("map/{name} of {rev} isn't text")));
+        Ok(Some(FlatAt {
+            terrain: text("war3map.w3e.txt").transpose()?,
+            doodads: text("war3map.doo.json").transpose()?,
+            units: text("war3mapUnits.doo.json").transpose()?,
+            split,
+        }))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[cfg(test)]
+mod flat_at_tests {
+    use super::*;
+    use std::process::Command;
+
+    /// A flat project's three files and a split one's (one subterrain written by `w3proj terrain split`'s own
+    /// writer) come back as the flat files; a commit before the map existed gives None; a bad revision an error.
+    #[test]
+    fn a_commit_s_map_files_come_back_flat() {
+        let dir = std::env::temp_dir().join(format!("w3proj-flat-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("map")).unwrap();
+        let git = |args: &[&str]| {
+            let o = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(&dir).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("readme.txt"), b"x").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "empty"]);
+        std::fs::write(dir.join("map/war3map.w3e.txt"), b"terrain text").unwrap();
+        std::fs::write(dir.join("map/war3mapUnits.doo.json"), b"{\"units\":[]}").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "flat"]);
+        let root = dir.to_string_lossy().into_owned();
+        let at = |rev: &str| tauri::async_runtime::block_on(git_flat_at(root.clone(), rev.into()));
+        assert_eq!(at("HEAD~1"), Ok(None));
+        assert_eq!(at("HEAD"), Ok(Some(FlatAt { terrain: Some("terrain text".into()), doodads: None, units: Some("{\"units\":[]}".into()), split: false })));
+        assert!(at("--output=x").is_err());
+        assert!(at("nonsense").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod shown_text_tests {
     use super::shown_text;

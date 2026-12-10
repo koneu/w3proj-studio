@@ -28,6 +28,8 @@ import { setSwitch } from "./switches";
 import { type CornerArea } from "../../lib/terrain/fragment";
 import { type TerrainToolGroupInstance, type TerrainEditorHandle } from "../../extensions/services";
 import { ANALYSIS_LAYERS, createAnalysis } from "./analysislayer";
+import { createMapDiff } from "./mapdifflayer";
+import { commitOf, readBase } from "./mapdiffsource";
 import { createReplayLayer } from "./replaylayer";
 import { type WalkSource } from "./meleefacts";
 import { type ViewShadows } from "./viewshadows";
@@ -199,12 +201,14 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     walk: (): WalkSource => ({ terrain: handle.terrain, pathing: () => handle.pathing(), blockers: (o) => handle.objects.blockers(o), list: () => handle.objects.list() as unknown as Placed[], baseOf: (id) => handle.objects.baseOf(id) }),
     pathing: () => handle.pathing(),
   });
+  /** The map comparison (mapdifflayer.ts): the legend, the tinted tiles and the marks of added, removed and moved objects. */
+  const mapDiff = createMapDiff({ terrain, doodads: () => sess.dooFile?.list ?? [], units: () => sess.unitsFile?.list ?? [] });
   /** The Replay layer (replaylayer.ts): a replay's orders; its scrubber and heat map box draw the layers again. */
   const replay = createReplayLayer({ refresh: () => { if (groundLayersOn().replayOrders) void refreshLayers(); } });
   let analysisLabels: { x: number; y: number; el: HTMLElement }[] = [];
-  /** The marks of the Analysis layer (mines, camps) are made again, in the label layer with the others. */
+  /** The marks of the Analysis layer (mines, camps) and of the comparison are made again, in the label layer with the others. */
   const setAnalysisLabels = () => {
-    analysisLabels = analysis.labels();
+    analysisLabels = [...analysis.labels(), ...mapDiff.labels()];
     labelLayer.replaceChildren(...[...d.labels(), ...closedLabels, ...subterrainLabels, ...analysisLabels].map((l) => l.el));
   };
   // The layers share one picture over the ground; it is made again after edits and saves, once they stop.
@@ -224,13 +228,16 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       if (!on.cameras) renderer.setShapes("cameras", null);
       if (!on.regions) renderer.setRegionOutlines(null);
       const analysisKind = ANALYSIS_LAYERS.find((k) => on[k]);
-      if (!analysisKind && (analysisLabels.length || !analysis.legend.hidden)) { analysis.off(); setAnalysisLabels(); }
+      if (!analysisKind && !analysis.legend.hidden) { analysis.off(); setAnalysisLabels(); }
       if (!on.replayOrders && !replay.legend.hidden) replay.off();
-      if (!anyGroundLayer(on)) { renderer.setViewLayer(null); redraw(); return []; }
+      const comparing = mapDiff.active();
+      if (!anyGroundLayer(on) && !comparing) { renderer.setViewLayer(null); redraw(); return []; }
       const W = (terrain.width - 1) * 4, H = (terrain.height - 1) * 4;
       // Heights are quick; the pathing of a big map and the files take a while, and are added when they arrive.
       // Bottom to top: regions, ground pathing, heights (or the replay's orders: one scale layer at a time), naval pathing.
-      const parts: (Uint8Array | null)[] = [null, null, on.heights ? heightColors(terrain).rgba : on.replayOrders ? replay.picture(terrain.offsetX, terrain.offsetY, W, H) : null, null];
+      const parts: (Uint8Array | null)[] = [null, null, on.heights ? heightColors(terrain).rgba : on.replayOrders ? replay.picture(terrain.offsetX, terrain.offsetY, W, H) : null, null, null];
+      // The comparison is worked out at once (the old state is read when it starts) and goes over the other layers.
+      if (comparing) { parts[4] = mapDiff.picture(); setAnalysisLabels(); }
       // The editor blends the layers in linear light in HD and in plain sRGB in SD (viewcmds.ts SD_LAYER_ALPHA). HD:
       // Regions, Pathing - Ground and the naval view over the picture, water too, the naval view over the regions
       // (we-drive 2026-11-19, branch we-compare-18, ws-L.w3x: its brown over the border's water and over a yellow
@@ -242,11 +249,11 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
         if (!latest()) return;
         const edge = { tiles: renderer.edgeTiles(), tilesX: terrain.width - 1 };
         if (linear) {
-          const rgba = composeLayers([parts[0], parts[1], parts[3]], true);
+          const rgba = composeLayers([parts[0], parts[1], parts[3], parts[4]], true);
           if (rgba) renderer.setViewLayer(rgba, W, H, null, true); else renderer.setViewLayer(null);
         } else {
           const path = parts[1] ? splitEdge(parts[1], edge) : null;
-          const rgba = composeLayers([path?.inside ?? null, parts[2], parts[3]]);
+          const rgba = composeLayers([path?.inside ?? null, parts[2], parts[3], parts[4]]);
           const over = composeLayers([path?.over ?? null, parts[0]]);
           if (rgba || over) renderer.setViewLayer(rgba ?? new Uint8Array(W * H * 4), W, H, over); else renderer.setViewLayer(null);
         }
@@ -295,7 +302,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     showCameraBounds(true);
     showSubterrains(true);
     d.minimapPanelSoon();
-    if (!anyGroundLayer(shown)) return;
+    if (!anyGroundLayer(shown) && !mapDiff.active()) return;
     clearTimeout(layerTimer);
     layersDue = true;
     layerTimer = setTimeout(() => { layersDue = false; void refreshLayers(); }, 400);
@@ -485,8 +492,38 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     if (!sess.disposed) applyView();
     return on;
   };
+  /** Which comparison is the latest asked for; a read that comes back after another started, or after Stop, is dropped. */
+  let compareSeq = 0;
+  /** Compare with Commit: reads the map as `rev` holds it and draws what differs (null: done, else why not). */
+  const compareWithCommit = async (rev: string): Promise<string | null> => {
+    if (!sess.projectObjects) return "Only a project's own terrain can be compared with a commit of its repository.";
+    if (sess.partial) return "Some subterrains are closed (Open Subterrains…): open them all to compare the whole map.";
+    const seq = ++compareSeq;
+    const current = () => seq === compareSeq && !sess.disposed;
+    const commit = await commitOf(w3, rev);
+    if (!current()) return null;
+    if ("message" in commit) return commit.message;
+    // The placed objects load after the terrain: their lists are what the comparison counts.
+    await d.ready();
+    if (!current()) return null;
+    const base = await readBase(w3, commit, current);
+    if (!current()) return null;
+    if ("message" in base) return base.message || null;
+    mapDiff.start(base);
+    await (layersRunning = refreshLayersNow());
+    return null;
+  };
+  /** Stop Comparing: the tint, marks and legend go. */
+  const stopComparing = () => {
+    compareSeq++;
+    if (!mapDiff.active()) return;
+    mapDiff.stop();
+    setAnalysisLabels();
+    void refreshLayers();
+  };
   const viewCommands: ViewCommands = {
     ready: () => d.ready(),
+    compareWithCommit, stopComparing,
     viewSelection, viewEntireMap, selectInPalette, viewInObjectManager, toggleLayer, cycleRandomGroups, toggleGameView,
     keyCommand: (id) => !sess.glDead && KEY_COMMANDS.has(id) && (earlyKeys([id], false) || tabKeys([id]) || d.lateKeys([id], false)),
     listCommand: (cmd) => {
@@ -538,7 +575,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     cycleTerrain: () => refusedInGameView() ?? (setTerrain(nextTerrainLook(viewState.terrain)), viewState.terrain),
     toggleGrid: (size) => refusedInGameView() ?? (setGrid(toggleGrid(viewState.grid, size)), viewState.grid),
     cycleGrid: () => refusedInGameView() ?? (setGrid(nextGrid(viewState.grid)), viewState.grid),
-    state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, analysis: analysis.state(), replay: replay.state(), camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: d.minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14], variant: b.gpu.variant ?? 0, phase: i.phase ?? 0 }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
+    state: () => ({ ...viewState, ...byTabNow(), gameView: gameViewOn(), light: { terrain: renderer.terrainLight, unit: renderer.unitLight }, shown: { ...shown, ...byTabNow() }, analysis: analysis.state(), mapDiff: mapDiff.state(), replay: replay.state(), camera: { target: [...renderer.target] as [number, number, number], distance: renderer.distance, yaw: renderer.yaw, pitch: renderer.pitch, fov: renderer.fov, aspect: canvas.clientWidth / Math.max(1, canvas.clientHeight), farZ: renderer.farZ, roll: renderer.roll, nearZ: renderer.nearZ }, sunShadows: { ...renderer.sunShadowState }, shadowImages: viewShadows.stampCount, shadowsDrawn: renderer.showShadows, minimap: d.minimapPanel.state(), unitModels: renderer.batches.filter((b) => b.group === "units").flatMap((b) => b.instances.map((i) => ({ model: i.pick?.model ?? b.gpu.model.name, picked: !!i.pick, x: i.world[12], y: i.world[13], z: i.world[14], variant: b.gpu.variant ?? 0, phase: i.phase ?? 0 }))), shapes: renderer.shapeCounts(), rings: renderer.ringCounts(), selection: selectedEntries().map((p) => ({ id: p.id, position: [...p.position] })),
       foliageDrawn: foliageState(), popcornDrawn: { ...renderer.popcornDrawn }, weatherDrawn: { ...renderer.weatherDrawn }, groundLights: { ...renderer.groundLights } }),
   };
   const setTerrain = (t: TerrainLook) => { viewState.terrain = t; applyView(); };
@@ -565,11 +602,13 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
     subterrainLabels: () => [...subterrainLabels, ...analysisLabels],
     /** The Analysis legend, for the view's stage. */
     analysisLegend: analysis.legend,
+    /** The map comparison's legend, for the view's stage. */
+    diffLegend: mapDiff.legend,
     /** The Replay layer's legend (its scrubber and heat map box), for the view's stage. */
     replayLegend: replay.legend,
     /** What is drawn now (the choice, or game view's). */
     shownNow: () => shown,
     /** The editor closed: a layer picture still due, or being made, isn't drawn any more. */
-    disposeLayers: () => { clearTimeout(layerTimer); clearInterval(lightsPulseTimer); layerSeq++; replay.dispose(); },
+    disposeLayers: () => { compareSeq++; clearTimeout(layerTimer); clearInterval(lightsPulseTimer); layerSeq++; replay.dispose(); },
   };
 }

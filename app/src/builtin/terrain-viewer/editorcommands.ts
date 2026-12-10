@@ -15,6 +15,7 @@ import { ITEM_DROPS_DOC } from "./dropstab";
 import { projectTerrain } from "./editorshare";
 import { mapKey, type ReplayData } from "./replaylayer";
 import type { TerrainHost } from "./host";
+import { recentCommits } from "./mapdiffsource";
 
 const GRIDS = ["none", "small", "medium", "large"];
 /** What a View item's toggle answered, as what to tell the person: nothing when it was done (a state, or one of
@@ -125,6 +126,36 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       if (w3.workspace.project()?.root !== root || toolGroups.editors.get(projectTerrain(w3) ?? "")?.viewCommands !== view) return;
       const why = view.deletePlaced({ id: typeof ref?.id === "string" ? ref.id : undefined, editorId: typeof ref?.editorId === "number" ? ref.editorId : undefined, x, y });
       if (why) throw new Error(why);
+    }),
+    // Terrain: Compare with Commit…: the commit is picked from the recent ones that changed the map (given: a revision, for
+    // scripts and tests). The view tints what differs from it and marks the objects; nothing is written.
+    w3.commands.register("w3.terrain.compareWithCommit", async (given?: unknown) => {
+      const path = w3.editors.activePath();
+      const view = path ? toolGroups.editors.get(path)?.viewCommands : undefined;
+      if (!path || !view) throw new Error("Switch to a terrain editor first.");
+      refuseLostView(path);
+      let rev = typeof given === "string" && given.trim() ? given.trim() : undefined;
+      if (!rev) {
+        const listed = await recentCommits(w3);
+        if ("message" in listed) { void w3.window.showInfo(listed.message); return; }
+        if (!listed.commits.length) { void w3.window.showInfo("This repository has no commits that changed the map yet."); return; }
+        const picked = await w3.window.quickPick<string>([
+          { label: "Last commit (HEAD)", description: listed.commits[0].short, detail: listed.commits[0].subject, value: "HEAD" },
+          ...listed.commits.map((c) => ({ label: `${c.short} ${c.subject}`, description: `${c.date} ${c.author}`, value: c.hash })),
+        ], { placeholder: "Compare the map with the state of a commit" });
+        if (!picked?.value) return;
+        rev = picked.value;
+      }
+      // Another tab may have come to the front, or this one closed, while the commit was picked.
+      if (toolGroups.editors.get(path)?.viewCommands !== view) return;
+      const why = await view.compareWithCommit(rev);
+      if (why) void w3.window.showInfo(why);
+    }),
+    w3.commands.register("w3.terrain.stopComparing", () => {
+      const path = w3.editors.activePath();
+      const view = path ? toolGroups.editors.get(path)?.viewCommands : undefined;
+      if (!view) throw new Error("Switch to a terrain editor first.");
+      view.stopComparing();
     }),
     // The View commands act on the terrain editor in front: another tab's would change what no one sees.
     ...viewCommandList.map(([id, run]) => w3.commands.register(id, async () => {

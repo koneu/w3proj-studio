@@ -717,6 +717,9 @@ async function balanceTable(page, found) {
     if (!(await soon(async () => { const l = await ids(); return l.indexOf(unit) >= 0 && l.indexOf(unit) < l.indexOf(other) && (await page.evaluate(`!!document.querySelector('.bal-sort[data-sort="hp"]').textContent.includes("▼")`)); }, 5000))) fail(`sorted by hit points (first click) lists ${lit(await ids())}`);
     await click("hp");
     if (!(await soon(async () => { const l = await ids(); return l.indexOf(other) >= 0 && l.indexOf(other) < l.indexOf(unit); }, 5000))) fail(`sorted by hit points (second click) lists ${lit(await ids())}`);
+    // A change made with no Object Editor open (an AI tool, another program) reaches the open table.
+    await k.tool("set_object_fields", { kind: "units", id: other, changes: [{ field: "uhpm", value: 61 }] });
+    if (!(await soon(async () => (await cells(other))[at("Hit points")] === "61", 15000))) fail(`after a tool changed ${other}'s hit points to 61 the open table shows ${lit((await cells(other))[at("Hit points")])}`);
     // A click on the row opens the unit in the Object Editor.
     await page.evaluate(`document.querySelector('.bal-row[data-id="${unit}"]').click()`);
     if (!(await soon(() => page.evaluate(`!!document.querySelector("input.obj-search") && (document.querySelector(".obj-detail")?.textContent ?? "").includes(${lit(unit)})`), 30000))) fail(`the click on ${unit} didn't show it in the Object Editor`);
