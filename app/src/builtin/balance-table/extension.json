@@ -1,0 +1,11 @@
+{
+  "id": "w3.balanceTable",
+  "name": "Balance Table",
+  "version": "0.1.0",
+  "description": "The map's units side by side: damage per second of both attacks, hit points, armour, effective hit points against each attack type, cost and cost per point of DPS or per 100 hit points, worked out from the object data and the map's Gameplay Constants. Sort by a column; a click on a row opens the unit in the Object Editor.",
+  "extensionDependencies": ["w3.objectEditor"],
+  "contributes": {
+    "editors": [{ "id": "w3.balanceTable", "title": "Balance Table", "patterns": ["w3:balance-table"] }],
+    "commands": [{ "id": "w3.balanceTable.open", "when": "map", "title": "Balance Table: Open", "category": "Module" }]
+  }
+}

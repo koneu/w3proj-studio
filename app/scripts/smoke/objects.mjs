@@ -634,6 +634,42 @@ async function objectNewFromCustom(page, found) {
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
 
+/** The Balance Table: a custom unit with set hit points and damage has a row with the numbers worked out from its fields,
+ *  a header click sorts, and a click on the row opens the unit in the Object Editor. */
+async function balanceTable(page, found) {
+  const fail = (what) => found.push(`balance table: ${what}`);
+  try {
+    const k = await heightKit(page, "BalanceTable");
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    const other = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    // 100 + 2d4 damage (average 105) over a cooldown of 2 s: 52.5 a second; 500 hit points; armour 4: 500 * 1.24 = 620.
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "unam", value: "Balance Probe" }, { field: "uhpm", value: 500 }, { field: "ua1b", value: 100 }, { field: "ua1d", value: 2 }, { field: "ua1s", value: 4 }, { field: "ua1c", value: 2 }, { field: "udef", value: 4 }, { field: "ugol", value: 100 }, { field: "ulum", value: 20 }] });
+    await k.tool("set_object_fields", { kind: "units", id: other, changes: [{ field: "unam", value: "Balance Weakling" }, { field: "uhpm", value: 50 }] });
+    await k.save();
+    await page.evaluate(`void w3.commands.execute("w3.balanceTable.open")`);
+    const cells = (id) => page.evaluate(`[...(document.querySelector('.bal-row[data-id="${id}"]')?.children ?? [])].map((c) => c.textContent)`);
+    if (!(await soon(async () => (await cells(unit)).length > 0, 30000))) return fail(`no row for ${unit}`);
+    const heads = await page.evaluate(`[...document.querySelectorAll(".bal-table thead th")].map((c) => c.textContent.replace(/ [▲▼]$/, ""))`);
+    const at = (name) => heads.indexOf(name);
+    const row = await cells(unit);
+    const want = { "Name": "Balance Probe", "DPS 1": "52.5", "Hit points": "500", "Armour": "4", "HP vs armour": "620", "Gold": "100", "Lumber": "20", "Cost": "120" };
+    for (const [col, value] of Object.entries(want)) if (at(col) < 0 || row[at(col)] !== value) fail(`${col} is ${lit(row[at(col)])}, not ${value}`);
+    if (row[at("DPS 2")] !== "–") fail(`DPS 2 is ${lit(row[at("DPS 2")])} for a unit with one attack`);
+    // 120 / 52.5 = 2.29 a point of DPS; 120 / 620 * 100 = 19.35 per 100 hit points.
+    if (row[at("Cost / DPS")] !== "2.29" || row[at("Cost / 100 HP")] !== "19.35") fail(`cost per DPS ${lit(row[at("Cost / DPS")])}, per 100 HP ${lit(row[at("Cost / 100 HP")])}`);
+    // Sorting: a number column's first click puts the largest first (▼), a second click turns it round.
+    const ids = () => page.evaluate(`[...document.querySelectorAll(".bal-row")].map((r) => r.dataset.id)`);
+    const click = (key) => page.evaluate(`document.querySelector('.bal-sort[data-sort="${key}"]').click()`);
+    await click("hp");
+    if (!(await soon(async () => { const l = await ids(); return l.indexOf(unit) >= 0 && l.indexOf(unit) < l.indexOf(other) && (await page.evaluate(`!!document.querySelector('.bal-sort[data-sort="hp"]').textContent.includes("▼")`)); }, 5000))) fail(`sorted by hit points (first click) lists ${lit(await ids())}`);
+    await click("hp");
+    if (!(await soon(async () => { const l = await ids(); return l.indexOf(other) >= 0 && l.indexOf(other) < l.indexOf(unit); }, 5000))) fail(`sorted by hit points (second click) lists ${lit(await ids())}`);
+    // A click on the row opens the unit in the Object Editor.
+    await page.evaluate(`document.querySelector('.bal-row[data-id="${unit}"]').click()`);
+    if (!(await soon(() => page.evaluate(`!!document.querySelector("input.obj-search") && (document.querySelector(".obj-detail")?.textContent ?? "").includes(${lit(unit)})`), 30000))) fail(`the click on ${unit} didn't show it in the Object Editor`);
+  } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
 /** The colour tools under the Object Editor's text fields: on a name kept in war3map.wts (the TRIGSTR id stays, the table
  *  holds the tags) and on a plain tooltip (the object file holds them); the workbench undo takes each colour back. */
 async function objectEditorColorTools(page, found) {
@@ -2792,5 +2828,5 @@ async function objectEditorWtsTwoTabs(page, found) {
 export { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
-  objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
+  balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
   techtreeRandomLevels, unitEditRederives, unitProperties };

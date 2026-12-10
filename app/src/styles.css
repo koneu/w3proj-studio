@@ -1244,3 +1244,14 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .snd-player .snd-controls { display: flex; align-items: center; gap: 8px; }
 .snd-player .snd-seek { flex: 1; min-width: 80px; }
 .snd-player .snd-pos { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Balance Table (builtin/balance-table) */
+.settings.bal { max-width: none; }
+.bal-toolbar { display: flex; align-items: baseline; gap: 16px; }
+.bal-note { margin: 6px 0 10px; }
+.bal-table { border-collapse: collapse; font-size: 12px; }
+.bal-table th, .bal-table td { padding: 3px 8px; white-space: nowrap; text-align: left; }
+.bal-table th.num, .bal-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.bal-table thead th { position: sticky; top: 0; background: var(--bg, inherit); }
+.bal-row { cursor: pointer; }
+.bal-row:hover { background: var(--hover, rgba(128, 128, 128, 0.15)); }
