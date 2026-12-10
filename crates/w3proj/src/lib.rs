@@ -17,6 +17,7 @@ pub mod objdata;
 pub mod object_layout;
 pub mod paths;
 pub mod project;
+pub mod replay;
 pub mod terrain_ids;
 pub mod terrain_layout;
 pub mod terrain_objects;

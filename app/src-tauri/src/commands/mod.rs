@@ -9,6 +9,7 @@ pub(crate) mod launch;
 pub(crate) mod memory;
 pub(crate) mod objects;
 pub(crate) mod project;
+pub(crate) mod replay;
 pub(crate) mod terrain;
 pub(crate) mod triggers;
 

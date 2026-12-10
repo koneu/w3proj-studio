@@ -113,6 +113,8 @@
       { "id": "w3.terrain.toggleStartDistance", "when": "terrain", "title": "Toggle Start Distance Analysis", "category": "Terrain" },
       { "id": "w3.terrain.compareWithCommit", "when": "terrain", "title": "Compare with Commit…", "category": "Terrain" },
       { "id": "w3.terrain.stopComparing", "when": "terrain", "title": "Stop Comparing", "category": "Terrain" },
+      { "id": "w3.terrain.toggleReplayOrders", "when": "terrain", "title": "Toggle Replay Orders", "category": "Terrain" },
+      { "id": "w3.terrain.replayOpen", "when": "map", "title": "Open…", "category": "Replay" },
       { "id": "w3.terrain.toggleFogEffects", "when": "terrain", "title": "Toggle Fog Effects", "category": "Terrain" },
       { "id": "w3.terrain.toggleCliffs", "when": "terrain", "title": "Toggle Cliff Display", "category": "Terrain" },
       { "id": "w3.terrain.toggleFoliage", "when": "terrain", "title": "Toggle Foliage Display", "category": "Terrain" },

@@ -7,6 +7,7 @@ import { cli, closeTerrainSettings, countFrames, existsSync, fixtureTriggerData,
   resetViewSettings, resolve, restoreWindow, retype, rmSync, run, settled, settledMapPicture, sleep, soon, spawnSync,
   unfold, until, work, writeFileSync } from "../app-smoke.mjs";
 import { processesBelow } from "../webdriver.mjs";
+import { constants as zlibConstants, crc32, deflateSync } from "node:zlib";
 
 /** set_sky and set_weather: the w3i and w3r after a save, one undo step each, names refused with the choices. */
 async function atmosphereTools(page, found) {
@@ -2950,5 +2951,122 @@ async function mapDiff(page, found) {
   }
 }
 
+/** A made-up replay of the current game (replay version 10200, build 7003) recorded on `mapPath`, in the layout
+ *  crates/w3proj/src/replay.rs reads (its `write` module makes the same in Rust): two players, Red#1 (player 1, colour 0)
+ *  and Blue#2 (player 2, colour 1); `orders` are [timeMs, player, x, y] moves, each player's to one selection. */
+function madeUpReplay(mapPath, orders, lengthMs) {
+  const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v); return b; };
+  const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; };
+  const f32 = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v); return b; };
+  const cstr = (s) => Buffer.concat([Buffer.from(s, "utf8"), Buffer.from([0])]);
+  // The settings string: per 7 bytes a mask byte, an even byte stored one more (its bit clear), so none is zero.
+  const encode = (s) => {
+    const out = [];
+    for (let i = 0; i < s.length; i += 7) {
+      let mask = 1;
+      const enc = [...s.subarray(i, i + 7)].map((c, k) => { if (c % 2 === 0) return (c + 1) & 255; mask |= 1 << (k + 1); return c; });
+      out.push(mask, ...enc);
+    }
+    return Buffer.from(out);
+  };
+  const settings = Buffer.concat([Buffer.from([2, 0x48, 6, 0, 0, 0x34, 0, 0x34, 0, 0x11, 0x22, 0x33, 0x44]), cstr(mapPath), cstr("Tester")]);
+  const start = Buffer.from([2, 1, 100, 2, 0, 0, 0, 1, 1, 100, 2, 100, 2, 0, 1, 1, 2, 1, 100, 1, 2, 3, 4, 0, 2]);
+  const parts = [Buffer.from([0x10, 1, 0, 0]), Buffer.from([0x00, 1]), cstr("Red#1"), Buffer.from([0]), cstr("Test Game"), Buffer.from([0]),
+    encode(settings), Buffer.from([0]), u32(2), u32(0x00412001), u32(0), Buffer.from([0x16, 2]), cstr("Blue#2"), Buffer.from([0]), u32(0),
+    Buffer.from([0x19]), u16(start.length), start, Buffer.from([0x1A, 1, 0, 0, 0, 0x1B, 1, 0, 0, 0, 0x1C, 1, 0, 0, 0])];
+  const slot = (ms, commands) => {
+    const body = Buffer.concat([u16(ms), ...commands.flatMap(([p, a]) => [Buffer.from([p]), u16(a.length), a])]);
+    return Buffer.concat([Buffer.from([0x1F]), u16(body.length), body]);
+  };
+  let now = 0;
+  const selected = new Set();
+  for (const [t, p, x, y] of [...orders].sort((a, b) => a[0] - b[0])) {
+    // The player's selection, once: one unit (object id p, p).
+    const select = selected.has(p) ? [] : [Buffer.from([0x16, 1]), u16(1), u32(p), u32(p)];
+    selected.add(p);
+    const move = Buffer.concat([...select, Buffer.from([0x11, 0, 0]), u32(0x000D0012), Buffer.alloc(8, 0xff), f32(x), f32(y)]);
+    parts.push(slot(t - now, [[p, move]]));
+    now = t;
+  }
+  parts.push(slot(lengthMs - now, []));
+  const data = Buffer.concat(parts);
+  const fold = (v) => ((v ^ (v >>> 16)) & 0xffff) >>> 0;
+  const blocks = [];
+  for (let at = 0; at < data.length; at += 8192) {
+    const chunk = Buffer.alloc(8192);
+    data.copy(chunk, 0, at, Math.min(data.length, at + 8192));
+    // Flushed, not finished, as the game writes its blocks.
+    const comp = deflateSync(chunk, { finishFlush: zlibConstants.Z_SYNC_FLUSH });
+    const head = Buffer.concat([u32(comp.length), u32(8192), u32(0)]);
+    head.writeUInt32LE((fold(crc32(head)) | (fold(crc32(comp)) << 16)) >>> 0, 8);
+    blocks.push(head, comp);
+  }
+  const body = Buffer.concat(blocks);
+  const header = Buffer.concat([Buffer.from("Warcraft III recorded game", "latin1"), Buffer.from([0x1A, 0]), u32(68), u32(68 + body.length), u32(1),
+    u32(data.length), u32(blocks.length / 2), Buffer.from("PX3W", "latin1"), u32(10200), u16(7003), u16(0x8000), u32(lengthMs), u32(0)]);
+  header.writeUInt32LE(crc32(header) >>> 0, 64);
+  return Buffer.concat([header, body]);
+}
+
+/** Replay: Open… (replaylayer.ts, the backend's replay_read): a made-up replay recorded on another map is asked about
+ *  first and, refused, shows nothing; one of this map shows each player's order points in their colour, with the legend's
+ *  plain words that orders aren't unit positions, a line between a player's orders to the same units, and an order off
+ *  the map left out; the scrubber moved as a person does shows the orders up to its time only; the heat map box draws
+ *  the heat map with a scale; the toolbar's box turns the layer off. View state only. */
+async function replayLayer(page, found) {
+  const fail = (what) => found.push(`replay layer: ${what}`);
+  const k = await heightKit(page, "ReplayLayer");
+  try {
+    const state = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`));
+    const legend = () => page.evaluate(`(() => { const l = document.querySelector(".replay-legend"); return l && !l.hidden ? { text: l.textContent, rows: [...l.querySelectorAll(".replay-player")].map((r) => r.textContent), time: l.querySelector(".replay-time span")?.textContent, scale: !l.querySelector(".terrain-legend-scale").hidden } : null; })()`);
+    await until("the terrain view", async () => (await state()) !== null, 20000);
+    if ((await state()).gameView) await k.run("w3.terrain.toggleGameView");
+    const output = await page.evaluate(`w3.workspace.project().default_output`);
+    const mapFile = output.split(/[\\/]/).pop();
+    const orders = [[1000, 1, -1024, -512], [2000, 1, -512, 0], [6000, 1, 0, 512], [3000, 2, 1024, 1024], [8000, 2, 512, -1024], [9000, 2, 60000, 0]];
+    const ours = join(k.root, "made-up.w3g"), other = join(k.root, "other-map.w3g");
+    writeFileSync(ours, madeUpReplay(`Maps/Test/${mapFile}`, orders, 10000));
+    writeFileSync(other, madeUpReplay("Maps/Other/SomewhereElse.w3x", orders, 10000));
+    const open = (path) => page.evaluate(`w3.commands.execute("w3.terrain.replayOpen", ${lit(path)}).then((v) => v, (e) => "error: " + String(e))`);
+    // Another map: asked, and No shows nothing.
+    await page.evaluate(`(() => { window.__replayAsked = null; w3.window.confirm = async (m) => { window.__replayAsked = m; return false; }; })()`);
+    const refused = await open(other);
+    const asked = await page.evaluate(`window.__replayAsked`);
+    if (refused !== false || !/SomewhereElse\.w3x/.test(asked ?? "") || !(asked ?? "").includes(mapFile)) fail(`a replay of another map: answered ${lit(refused)}, asked ${lit(asked)}`);
+    if ((await state()).replay.loaded || (await legend())) fail("a replay of another map refused still shows");
+    // This map: no question, the orders drawn.
+    await page.evaluate(`(() => { window.__replayAsked = null; w3.window.confirm = async (m) => { window.__replayAsked = m; return true; }; })()`);
+    const shown = await open(ours);
+    if (shown !== true) return fail(`Replay: Open… on this map's replay answered ${lit(shown)}`);
+    if (await page.evaluate(`window.__replayAsked`)) fail(`a replay of this map asked ${lit(await page.evaluate(`window.__replayAsked`))}`);
+    const drawn = (s) => Object.fromEntries(s.replay.players.map((p) => [p.name, p.drawn]));
+    let s;
+    await until("the replay's orders drawn", async () => (s = await state()).replayOrders && s.replay.painted > 0 && (await legend()) !== null, 20000)
+      .catch(async () => fail(`after opening: state ${lit(s?.replay)}, legend ${lit(await legend())}`));
+    let lg = await legend();
+    if (!lg?.text.includes("Orders given, not unit positions: a replay does not store where units were or died.")) fail(`the legend's note: ${lit(lg?.text)}`);
+    if (lit(drawn(s)) !== lit({ "Red#1": 3, "Blue#2": 2 })) fail(`order points drawn per player: ${lit(drawn(s))} (Red 3, Blue 2: Blue's third is off the map)`);
+    if (lit(lg?.rows) !== lit(["Red#13 / 3", "Blue#22 / 3"])) fail(`the legend's rows: ${lit(lg?.rows)}`);
+    if (s.replay.lines !== 3) fail(`${s.replay.lines} lines between a player's orders to the same units, not 3`);
+    if (lg?.time !== "0:10" || lg?.scale) fail(`the legend at the start: ${lit(lg)}`);
+    // The scrubber to 0:04, as a person drags it: the orders up to then only.
+    await page.evaluate(`(() => { const r = document.querySelector(".replay-legend input[type=range]"); r.value = "4000"; r.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await until("the scrubber's effect", async () => lit(drawn(s = await state())) === lit({ "Red#1": 2, "Blue#2": 1 }), 10000)
+      .catch(() => fail(`at 0:04 the drawn points are ${lit(drawn(s))}, not Red 2, Blue 1`));
+    lg = await legend();
+    if (lg?.time !== "0:04" || s.replay.lines !== 1) fail(`at 0:04: legend ${lit(lg)}, ${s.replay.lines} lines`);
+    // The heat map, clicked on: its scale shows, the picture is drawn.
+    await page.evaluate(`document.querySelector(".replay-heat input").click()`);
+    await until("the heat map", async () => (s = await state()).replay.heat && s.replay.painted > 0 && (await legend())?.scale, 10000)
+      .catch(async () => fail(`the heat map: ${lit(s?.replay)}, legend ${lit(await legend())}`));
+    // Off from the toolbar's box: the legend goes.
+    await page.evaluate(`[...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === "Replay orders").querySelector("input").click()`);
+    await until("the layer off", async () => (await legend()) === null && !(await state()).replayOrders, 10000).catch(() => fail("the Replay orders box left the legend up"));
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 export { analysisLayers, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
-  terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes };
+  replayLayer, terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes };

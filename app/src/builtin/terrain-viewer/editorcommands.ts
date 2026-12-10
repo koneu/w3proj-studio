@@ -13,6 +13,7 @@ import { askResetHeight, randomSettings, type ResetHeightRequest } from "./reset
 import { askReplace, replaceTitle, type ReplaceRequest } from "./replace";
 import { ITEM_DROPS_DOC } from "./dropstab";
 import { projectTerrain } from "./editorshare";
+import { mapKey, type ReplayData } from "./replaylayer";
 import type { TerrainHost } from "./host";
 import { recentCommits } from "./mapdiffsource";
 
@@ -49,6 +50,7 @@ const viewCommandList: [string, (v: ViewCommands) => string | null | Promise<str
   ["w3.terrain.toggleDoodadDensity", (v) => why(v.toggleLayer("analysisDensity"))],
   ["w3.terrain.toggleBlockedPathing", (v) => why(v.toggleLayer("analysisBlocked"))],
   ["w3.terrain.toggleStartDistance", (v) => why(v.toggleLayer("analysisDistance"))],
+  ["w3.terrain.toggleReplayOrders", (v) => why(v.toggleLayer("replayOrders"))],
   ["w3.terrain.toggleCliffs", (v) => why(v.toggleLayer("cliffs"))],
   ["w3.terrain.toggleFoliage", (v) => why(v.toggleLayer("foliage"))],
   ["w3.terrain.toggleEffects", (v) => why(v.toggleLayer("effects"))],
@@ -164,6 +166,40 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       const why = await run(view);
       if (why) void w3.window.showInfo(why);
     })),
+    // Replay: Open… (palette): a replay's orders on the Replay layer of the terrain editor in front, the project's terrain
+    // opened first when none is. `given`: the replay's path (scripts and tests), else the file dialog. A replay recorded
+    // on a map of another name is said first and shown only if the person goes on. True when shown.
+    w3.commands.register("w3.terrain.replayOpen", async (given?: unknown) => {
+      const project = w3.workspace.project();
+      if (!project) throw new Error("Open or import a project first.");
+      const path = typeof given === "string" && given ? given : await w3.window.pickFile({ title: "Open a replay", filters: [{ name: "Replays (.w3g)", extensions: ["w3g"] }] });
+      if (!path) return false;
+      const data = await w3.backend.invoke<ReplayData>("replay_read", { path });
+      // Another project opened during the read or the question: the replay isn't shown in it.
+      const same = () => w3.workspace.project()?.root === project.root;
+      if (!same()) return false;
+      const theirs = mapKey(data.mapPath), ours = mapKey(project.default_output);
+      if (theirs && ours && theirs !== ours) {
+        const go = await w3.window.confirm(`This replay was recorded on ${data.mapPath.split(/[\\/]/).pop()}, and the open map is ${project.default_output.split(/[\\/]/).pop()}: its orders may not fit this map. Show them anyway?`, "Show", 60_000);
+        if (!go || !same()) return false;
+      }
+      const terrainPath = projectTerrain(w3);
+      if (!terrainPath) throw new Error("This project has no war3map.w3e.");
+      let active = w3.editors.activePath();
+      if (!active || !toolGroups.editors.get(active)) {
+        await w3.editors.open(terrainPath, "w3.terrainViewer");
+        await liveEditor("read");
+        if (!same()) return false;
+        active = w3.editors.activePath();
+      }
+      const view = active ? toolGroups.editors.get(active)?.viewCommands : undefined;
+      if (!view) throw new Error("Switch to a terrain editor first.");
+      await view.ready();
+      const no = view.openReplay(data, path);
+      if (no) throw new Error(no);
+      for (const w of data.warnings) void w3.window.showInfo(w);
+      return true;
+    }),
     // So do the view's key commands, run otherwise than by their keys in the view.
     ...[...KEY_COMMANDS].map((id) => w3.commands.register(id, () => {
       const path = w3.editors.activePath();

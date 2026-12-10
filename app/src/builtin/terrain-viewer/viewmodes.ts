@@ -41,6 +41,8 @@ export interface ViewSet {
   analysisDensity: boolean;
   analysisBlocked: boolean;
   analysisDistance: boolean;
+  /** The Replay layer (replaylayer.ts): the orders of a replay opened with Replay: Open…, per player. View state only. */
+  replayOrders: boolean;
   lightRanges: boolean;
   /** View > Camera Bounds (B): a line round the map's camera bounds. */
   cameraBounds: boolean;
@@ -55,7 +57,7 @@ export interface ViewSet {
 }
 
 /** The layers that are a picture laid over the ground (built per pathing cell, see refreshLayers). */
-export const GROUND_LAYERS = ["naval", "heights", "cameras", "pathing", "regions", "analysisDensity", "analysisBlocked", "analysisDistance"] as const;
+export const GROUND_LAYERS = ["naval", "heights", "cameras", "pathing", "regions", "analysisDensity", "analysisBlocked", "analysisDistance", "replayOrders"] as const;
 export type GroundLayer = (typeof GROUND_LAYERS)[number];
 /** The layers a View command switches on and off. */
 export type ToggleLayer = GroundLayer | "lightRanges" | "cameraBounds" | "foliage" | "doodads" | "units" | "blight" | "info" | "effects" | "cliffs" | "subterrains" | "acquireRanges";
@@ -83,7 +85,7 @@ export function shownView(set: ViewSet, gameView: boolean): Shown {
     terrain: "textured", foliage: true, doodads: true, units: true, water: true, blight: true, cliffs: true, effects: true, weather: true,
     lighting: true, fog: true,
     grid: "none", naval: false, heights: false, cameras: false, pathing: false, regions: false, lightRanges: false,
-    analysisDensity: false, analysisBlocked: false, analysisDistance: false,
+    analysisDensity: false, analysisBlocked: false, analysisDistance: false, replayOrders: false,
     cameraBounds: false, info: false, starts: false, subterrains: false, acquireRanges: false,
   };
 }
@@ -448,9 +450,9 @@ export function pathingSwitch(layer: string): { naval?: false; pathing?: false }
   return layer === "naval" ? { pathing: false } : layer === "pathing" ? { naval: false } : {};
 }
 
-/** The Analysis layers (doodad density, blocked pathing, walking distance) and the height map each colour the ground
- *  by a scale of their own, so one shows at a time: the one just turned on switches the others off. */
-export const SCALE_LAYERS = ["heights", "analysisDensity", "analysisBlocked", "analysisDistance"] as const;
+/** The Analysis layers (doodad density, blocked pathing, walking distance), the Replay layer and the height map each
+ *  colour the ground by a scale of their own, so one shows at a time: the one just turned on switches the others off. */
+export const SCALE_LAYERS = ["heights", "analysisDensity", "analysisBlocked", "analysisDistance", "replayOrders"] as const;
 export function scaleSwitch(layer: string): Partial<Record<(typeof SCALE_LAYERS)[number], false>> {
   return (SCALE_LAYERS as readonly string[]).includes(layer) ? Object.fromEntries(SCALE_LAYERS.filter((l) => l !== layer).map((l) => [l, false])) : {};
 }

@@ -8,7 +8,7 @@
 //!   `may_make_project`), project_create_files (dir), derived_*, script_*, terrain_* (terrain_convert_on_open: a project folder, let in as
 //!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
 //!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
-//!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust, workspace_trust_set. The commands that
+//!   game_test_map (map, root), project_watch, extensions_scan, workspace_trust, workspace_trust_set, replay_read. The commands that
 //!   write, delete or replace a file (fs_write_*, fs_copy's target, fs_delete, fs_rename, codec_write, objects_export,
 //!   w3o_export) never touch the user's settings.json or the trust answers (`Scope::check_write`): settings.json is
 //!   written by `settings_write`, which asks before a program or game folder the user didn't pick takes effect, and a
@@ -568,6 +568,13 @@ pub fn fs_write_bytes(scope: State<'_, Scope>, request: tauri::ipc::Request<'_>)
 pub fn fs_read_bytes(scope: State<'_, Scope>, path: String) -> CmdResult<tauri::ipc::Response> {
     let path = scope.check(&path)?;
     super::fs_read_bytes(path)
+}
+
+/// A replay picked in the dialog (or inside the project): read as the Replay layer takes it (commands/replay.rs).
+#[tauri::command]
+pub async fn replay_read(scope: State<'_, Scope>, path: String) -> CmdResult<Value> {
+    let path = scope.check(&path)?;
+    super::replay_read(path).await
 }
 
 // The commands that take the project's root: the root must be in the scope; each keeps its own check that the path is

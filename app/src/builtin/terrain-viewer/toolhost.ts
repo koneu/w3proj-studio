@@ -3,6 +3,7 @@ import type { ReplaceTypes } from "./replace";
 import type { RandomHeights } from "../../lib/terrain/wholemap";
 import type { Shown, TerrainLook, ToggleLayer, ViewSet } from "./viewmodes";
 import type { MinimapPanel } from "./minimappanel";
+import type { ReplayData } from "./replaylayer";
 // The "w3.terrain" service: tool groups other extensions add to the terrain
 // editor (see extensions/services.ts). Open editors follow registrations.
 // Also picks a point on the map for other modules (trigger parameters).
@@ -25,6 +26,11 @@ export interface ViewCommands {
   /** A View item (Pathing - Naval and Ground, Height Map, Camera Objects, Camera Bounds, Regions, Light Ranges,
    *  Doodads, Units, Water, Blight): flips it and returns whether it's on now. In game view nothing changes, and the answer is why. */
   toggleLayer(layer: ToggleLayer | "water"): boolean | string;
+  /** Replay: Open…'s replay (as the backend's replay_read reads it, from `from`) shown on the Replay layer, which turns
+   *  on. Null when done, else why not (game view). */
+  openReplay(data: ReplayData, from: string): string | null;
+  /** The Replay layer's scrubber (orders up to `upToMs`) and heat map box, as a person sets them. */
+  setReplay(opts: { upToMs?: number; heat?: boolean }): void;
   /** Lighting, Weather and Fog Effects, which are settings: as toggleLayer. */
   toggleSetting(which: "lighting" | "weather" | "fog"): Promise<boolean | string>;
   /** View > Terrain: textured, wireframe, hidden, and round again. Returns what it is now, or why not (game view). */
