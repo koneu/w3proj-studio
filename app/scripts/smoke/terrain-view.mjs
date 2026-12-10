@@ -1785,9 +1785,10 @@ async function toggleGroups(page, found) {
       View: ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Animate", "Lighting", "Fog", "Weather", "Shadows", "Boundary", "Minimap"],
       // Subterrains: every new map is split (one subterrain main).
       Overlays: ["Height map", "Ground pathing", "Naval pathing", "Regions", "Camera objects", "Light ranges", "Camera bounds", "Info", "Acquire ranges", "Subterrains"],
+      Analysis: ["Doodad density", "Blocked pathing", "Start distance"],
       Behaviour: ["Water limits", "Keep pasted height", "Reset fixed heights", "Enforce camera bounds"],
     };
-    const SELECTS = { View: 3, Overlays: 1, Behaviour: 0 };
+    const SELECTS = { View: 3, Overlays: 1, Analysis: 0, Behaviour: 0 };
     if (JSON.stringify(Object.keys(groups)) !== JSON.stringify(Object.keys(WANT))) fail(`groups ${lit(Object.keys(groups))}`);
     for (const [g, want] of Object.entries(WANT)) {
       const has = groups[g];
@@ -1820,6 +1821,7 @@ async function toggleGroups(page, found) {
       Animate: "toggleAnimate", Lighting: "toggleLighting", Fog: "toggleFogEffects", Weather: "toggleWeather", Shadows: "toggleShadows", Boundary: "toggleBoundary", Minimap: "toggleMinimap",
       "Height map": "toggleHeightMap", "Ground pathing": "toggleGroundPathing", "Naval pathing": "toggleNavalPathing", Regions: "toggleRegions", "Camera objects": "toggleCameraObjects",
       "Light ranges": "toggleLightRanges", "Camera bounds": "toggleCameraBounds", Info: "toggleInfoDisplay", "Acquire ranges": "toggleAcquireRanges", Subterrains: "toggleSubterrains",
+      "Doodad density": "toggleDoodadDensity", "Blocked pathing": "toggleBlockedPathing", "Start distance": "toggleStartDistance",
       "Water limits": "toggleEnforceWaterLimits", "Keep pasted height": "togglePreserveCopiedHeight", "Reset fixed heights": "toggleResetFixedHeights", "Enforce camera bounds": "toggleEnforceCameraBounds",
     };
     for (const [label, cmd] of Object.entries(COMMANDS)) {
@@ -1854,7 +1856,7 @@ async function toggleGroups(page, found) {
     await until("Fog unchecked", async () => !(await box("Fog")).checked, 5000);
     await run("w3.terrain.toggleGameView");
     await until("game view on", async () => (await state()).gameView, 5000);
-    const GREYED = ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Lighting", "Fog", "Weather", "Shadows", ...WANT.Overlays];
+    const GREYED = ["Foliage", "Doodads", "Units", "Water", "Blight", "Cliffs", "Effects", "Lighting", "Fog", "Weather", "Shadows", ...WANT.Overlays, ...WANT.Analysis];
     for (const label of Object.values(WANT).flat()) {
       const b = await box(label);
       const grey = GREYED.includes(label);
@@ -2767,5 +2769,80 @@ async function groundLights(page, found) {
   }
 }
 
-export { atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
+/** The Analysis layers (analysis.ts): each is switched on from the toolbar's Analysis group (and by its command),
+ *  shows a legend with the scale's numbers and has drawn something; a doodad placed changes the density's scale; the
+ *  distance layer says so without start locations and, with them, marks the gold mine's gold and the camp's level;
+ *  switching off hides the legend. View state only: saving afterwards leaves the doodad file as the placing made it. */
+async function analysisLayers(page, found) {
+  const fail = (what) => found.push(`analysis layers: ${what}`);
+  const k = await heightKit(page, "AnalysisLayers");
+  try {
+    const state = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`));
+    const legend = () => page.evaluate(`(() => { const l = document.querySelector(".terrain-legend"); return l && !l.hidden ? { text: l.textContent, scale: [...l.querySelectorAll(".terrain-legend-scale span")].map((s) => s.textContent) } : null; })()`);
+    const box = (label) => page.evaluate(`(() => { const i = [...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === ${lit(label)})?.querySelector("input"); return i ? { checked: i.checked, disabled: i.disabled } : null; })()`);
+    const marks = () => page.evaluate(`[...document.querySelectorAll(".terrain-label.analysis-mark")].map((e) => e.className.includes("mine") ? "mine " + e.textContent : "camp " + e.textContent)`);
+    await until("the terrain view's toolbar", async () => (await state()) !== null && (await box("Doodad density")) !== null, 20000);
+    if ((await state()).gameView) await k.run("w3.terrain.toggleGameView");
+    const LAYERS = [["Doodad density", "toggleDoodadDensity", "analysisDensity"], ["Blocked pathing", "toggleBlockedPathing", "analysisBlocked"], ["Start distance", "toggleStartDistance", "analysisDistance"]];
+    if (await legend()) fail("a legend shows with no layer on");
+    // The control: the box is what turns a layer on (a click, as a person does), the command does the same.
+    const on = async (label, cmd, layer, how) => {
+      if (how === "click") await page.evaluate(`[...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === ${lit(label)}).querySelector("input").click()`);
+      else { const err = await k.run(`w3.terrain.${cmd}`); if (err) fail(`${cmd}: ${err}`); }
+      let s;
+      await until(`${label} drawn`, async () => (s = await state())?.analysis.layer === layer && (await legend()) !== null, 30000).catch(async () => fail(`${label}: the state says ${lit(s?.analysis)} and the legend ${lit(await legend())}`));
+      return s;
+    };
+    const off = async (label) => {
+      await page.evaluate(`[...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === ${lit(label)}).querySelector("input").click()`);
+      await until(`${label} off`, async () => (await legend()) === null && (await state()).analysis.layer === null, 10000).catch(async () => fail(`${label} turned off still shows ${lit(await legend())}`));
+    };
+    // Density: the doodads the new map has, then three trees in one block more.
+    let s = await on("Doodad density", "toggleDoodadDensity", "analysisDensity", "click");
+    const before = s.analysis, lg = await legend();
+    if (!/Doodad density/.test(lg?.text ?? "") || lg.scale[0] !== "0" || lg.scale[1] !== before.hi) fail(`the density legend: ${lit(lg)} for ${lit(before)}`);
+    if ((await state()).analysisDensity !== true || !(await box("Doodad density")).checked) fail("the density box and the state disagree");
+    await k.tool("place_objects", { objects: [{ id: "LTlt", x: 0, y: 0 }, { id: "LTlt", x: 16, y: 16 }, { id: "LTlt", x: 32, y: 32 }, { id: "LTlt", x: 48, y: 48 }, { id: "LTlt", x: 64, y: 64 }, { id: "LTlt", x: 80, y: 80 }], ignoreRoom: true });
+    let after;
+    await until("the density's scale after placing", async () => (after = (await state()).analysis).hi !== before.hi, 20000)
+      .catch(() => fail(`placing six trees in one block left the scale at ${before.hi} (${lit(after)})`));
+    if (!(Number(after?.hi) >= 6) || !(after?.painted > 0)) fail(`after six trees in a block: scale ${after?.hi}, ${after?.painted} cells painted`);
+    // Blocked pathing: the whole scale in percent, the picture drawn.
+    s = await on("Blocked pathing", "toggleBlockedPathing", "analysisBlocked", "command");
+    const lb = await legend();
+    if (!/Blocked pathing/.test(lb?.text ?? "") || lb.scale.join("|") !== "0 %|100 %" || !(s.analysis.painted > 0)) fail(`the blocked legend ${lit(lb)}, painted ${s.analysis.painted}`);
+    if ((await state()).analysisDensity) fail("blocked pathing on left the density on (one scale at a time)");
+    // Start distance with the start location, a mine and a camp.
+    const start = k.units().find((u) => u.id === "sloc");
+    if (!start) return fail("the new map has no start location");
+    const [sx, sy] = start.position;
+    await k.tool("place_objects", { objects: [{ id: "ngol", x: sx + 640, y: sy, player: 28 }, { id: "hfoo", x: sx + 1600, y: sy + 640, player: 25 }, { id: "hfoo", x: sx + 1664, y: sy + 640, player: 25 }], ignoreRoom: true });
+    s = await on("Start distance", "toggleStartDistance", "analysisDistance", "click");
+    await until("the distance's marks", async () => (await marks()).length >= 2, 20000).catch(() => {});
+    const ld = await legend(), ms = await marks();
+    if (!/Walking distance/.test(ld?.text ?? "") || ld.scale[0] !== "0" || !(Number(ld.scale[1]) > 1000) || !((await state()).analysis.painted > 1000)) fail(`the distance legend ${lit(ld)}, state ${lit((await state()).analysis)}`);
+    if (!ms.includes("mine 12500") || !ms.some((m) => /^camp L\d+$/.test(m))) fail(`the marks: ${lit(ms)}`);
+    // The layers follow edits: without the start location (removed, then the removal undone) the legend says so, then the distance is back.
+    const far = Number(ld.scale[1]);
+    await k.tool("remove_objects", { ids: ["sloc"] });
+    await until("the layer without a start", async () => /no start locations/.test((await legend())?.text ?? ""), 20000).catch(async () => fail(`without a start location the legend says ${lit(await legend())}`));
+    if ((await marks()).length || (await state()).analysis.painted !== 0) fail(`without a start location the layer drew ${lit((await state()).analysis)}`);
+    await k.tool("undo_last_edit");
+    await until("the distance back with the start", async () => Number((await legend())?.scale?.[1]) > 0, 20000).catch(async () => fail(`undoing the removal didn't bring the distance back: ${lit(await legend())}`));
+    if (Math.abs(Number((await legend())?.scale?.[1]) - far) > 1) fail(`after the undo the far end is ${(await legend())?.scale?.[1]}, not ${far}`);
+    await off("Start distance");
+    if ((await marks()).length) fail("the marks stay with the layer off");
+    // Off costs nothing: no layer, no analysis state, and the pathing layers are unaffected.
+    for (const [label, , layer] of LAYERS) if ((await state())[layer] || (await box(label)).checked) fail(`${label} still on at the end`);
+    // View state only: saving writes no analysis into the map's files.
+    await k.save();
+    const files = await page.evaluate(`w3.workspace.files().map((f) => f.path).filter((p) => /analysis|legend/i.test(p))`);
+    if (files.length) fail(`the project holds ${lit(files)}`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+export { analysisLayers, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   terrainSelectCameras, terrainTabKeys, toggleGroups, toolbarNarrow, viewCommands, viewModes };
