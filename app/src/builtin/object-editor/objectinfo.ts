@@ -159,8 +159,8 @@ export function gameObjectList(kind: Pick<KindData, "baseIds" | "names" | "facet
 }
 
 /** One line for a list entry: id, name, and whether it blocks pathing ("blocks", "open"; nothing when unknown). */
-export function compactLine(o: { id: string; name: string; takesRoom?: boolean }): string {
-  return `${o.id} ${o.name}${o.takesRoom === undefined ? "" : o.takesRoom ? " blocks" : " open"}`;
+export function compactLine(o: { id: string; name: string; takesRoom?: boolean; creepLevel?: number }): string {
+  return `${o.id} ${o.name}${o.takesRoom === undefined ? "" : o.takesRoom ? " blocks" : " open"}${o.creepLevel === undefined ? "" : ` L${o.creepLevel}`}`;
 }
 
 /** One line per object the map adds or changes. */

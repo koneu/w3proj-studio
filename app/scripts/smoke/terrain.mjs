@@ -1465,6 +1465,67 @@ async function mapShapeTools(page, found) {
   } catch (e) { fail(e.message); } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
 
+/** The reading tools an AI copies a region's style with (MCP): describe_style names the terraces, the rock painted on the
+ *  slopes, a chain of alternating doodads with its spacing and a clumped accent tree in one short answer; map_info names
+ *  where the mirror tools turn the map and warns when the playable area's middle is elsewhere; list_objects with compact
+ *  keeps a creep's level; find_pockets says which narrow pockets it leaves out (the gaps between trees); new_map's
+ *  `centred` makes the playable area's middle the map's middle. */
+async function mcpDescribeStyle(page, found) {
+  const fail = (what) => found.push(`describe_style: ${what}`);
+  try {
+    const k = await heightKit(page, "DescribeStyle");
+    const json = (r) => (typeof r === "string" ? JSON.parse(r) : r);
+    // Two terraces (256 and 512) with hard steps, rock painted on the steps only.
+    await k.tool("sculpt_terrain", { mode: "flatten", amount: 256, hardEdge: true, shape: "box", left: -1400, bottom: -1400, right: 1400, top: 1400 });
+    await k.tool("sculpt_terrain", { mode: "flatten", amount: 512, hardEdge: true, shape: "box", left: -600, bottom: -600, right: 600, top: 600 });
+    const paint = (tile, r) => k.tool("paint_terrain", { tile, shape: "box", edge: 0, left: -r, bottom: -r, right: r, top: r });
+    await paint("Lrok", 1500); await paint("Ldrt", 1200); await paint("Lrok", 700); await paint("Ldrt", 450);
+    // A chain of one type alternating with two others, 130 apart; random trees with a clumped minority type.
+    const chain = Array.from({ length: 12 }, (_, i) => ({ id: i % 2 ? (i % 4 === 1 ? "LPwb" : "ZPfw") : "LTbr", x: -1200 + i * 130, y: -1460 }));
+    await k.tool("place_objects", { kind: "doodads", objects: chain, ignoreRoom: true });
+    const trees = json(await k.tool("list_objects", { kind: "destructables", scope: "game", trees: true, compact: true, limit: 60 })).items?.map((l) => l.split(" ")[0]) ?? [];
+    // Summer has one tree type of its own (LTlt): the accent is another tileset's, which a map may place all the same.
+    const main = "LTlt", accent = trees.find((id) => id !== main);
+    if (!trees.includes(main) || !accent) fail(`no two trees from list_objects: ${lit(trees.slice(0, 8))}`);
+    await k.tool("scatter_objects", { ids: [main], left: -1450, bottom: -1000, right: 1450, top: 1450, density: 0.2, seed: 5 });
+    const clumps = [[-1000, 1000], [-1000, 300], [-300, 1100]].flatMap(([x, y]) => Array.from({ length: 6 }, (_, i) => ({ id: accent, x: x + (i % 3) * 70, y: y + Math.floor(i / 3) * 70 })));
+    await k.tool("place_objects", { kind: "doodads", objects: clumps, ignoreRoom: true });
+    await k.save();
+
+    const raw = await k.tool("describe_style", { left: -1536, bottom: -1536, right: 1536, top: 1536 });
+    const style = json(raw);
+    const size = typeof raw === "string" ? raw.length : JSON.stringify(raw).length;
+    if (size > 5000) fail(`describe_style's answer is ${size} bytes`);
+    if (!/Lrok lies on the slopes/.test(style.tiles?.finding ?? "")) fail(`the rock on the slopes: ${lit(style.tiles)}`);
+    if (!/^Height slopes make the relief/.test(style.ground?.relief ?? "")) fail(`the relief: ${lit(style.ground?.relief)}`);
+    if (!Array.isArray(style.ground?.terraces) || style.ground.terraces.length !== 3) fail(`terraces: ${lit(style.ground?.terraces)}`);
+    const link = (style.doodads?.chains ?? [])[0];
+    if (!link || !/^LTbr alternating with /.test(link.what) || link.spacing < 120 || link.spacing > 140 || link.objects < 10) fail(`the chain: ${lit(style.doodads?.chains)}`);
+    if (style.trees?.accent?.id !== accent || style.trees.accent.pattern !== "clumped") fail(`the accent tree ${accent}: ${lit(style.trees?.accent)}`);
+
+    // A flat region says there is nothing to copy, instead of inventing a pattern.
+    const flat = json(await k.tool("describe_style", { left: 2000, bottom: 2000, right: 3000, top: 3000 }));
+    if (flat.tiles?.finding !== "No tile prefers steep ground." || flat.doodads?.chains !== "no clear chain" || flat.ground?.terraces !== "no clear terraces") fail(`a flat region: ${lit(flat)}`);
+
+    // map_info: the new map's margins put the playable middle 256 south of where the mirror tools turn.
+    const info = json(await k.tool("map_info"));
+    if (lit(info.mirror?.mirrorsAround) !== "[0,0]" || lit(info.mirror?.playableCentre) !== "[0,-256]" || !/not the point the mirror tools turn around/.test(info.mirror?.warning ?? "")) fail(`map_info's mirror centre: ${lit(info.mirror)}`);
+    const centred = json(await k.tool("new_map", { name: "DescribeCentred", folder: join(dirname(k.root), "centred"), width: 64, height: 64, centred: true, dryRun: true }));
+    if (centred.centred !== true || centred.playableWidth !== 52 || centred.playableHeight !== 52) fail(`new_map centred: ${lit(centred)}`);
+
+    // list_objects, compact: a creep keeps its level.
+    const creeps = json(await k.tool("list_objects", { kind: "units", scope: "game", creeps: true, tileset: "map", compact: true, limit: 20 })).items ?? [];
+    if (creeps.length < 5 || creeps.some((l) => !/ L\d+$/.test(l))) fail(`compact creeps: ${lit(creeps.slice(0, 4))}`);
+
+    // find_pockets: the filter is stated, and what it leaves out is counted.
+    const all = json(await k.tool("find_pockets", { minWidth: 0 }));
+    const pockets = json(await k.tool("find_pockets", {}));
+    if ("leftOutNarrow" in all) fail("find_pockets with minWidth 0 reports a filter");
+    if (pockets.minWidth !== 128 || typeof pockets.leftOutNarrow !== "number" || pockets.pockets.length + pockets.leftOutNarrow !== all.pockets.length) fail(`find_pockets: ${lit({ minWidth: pockets.minWidth, out: pockets.leftOutNarrow, kept: pockets.pockets.length, all: all.pockets.length })}`);
+    await k.verify(fail);
+  } catch (e) { fail(e.message); } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
 /** The Select tab's Area panel, Level +1 and Level −1: a block dragged out on a new map moves by a cliff level, as the
  *  World Editor's Adjust Cliff Levels moves the whole map: only the block's layers change (the ground over them, the
  *  water and everything else as it was), each press one undo step, +1 then −1 gives the file back byte for byte, and
@@ -3887,7 +3948,7 @@ async function waterTools(page, found) {
   }
 }
 
-export { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools,
+export { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPreserve, heightsUniform, liveWatch, mapShapeTools, mcpDescribeStyle,
   pasteWaitsForSizes, pathingImport, prefabs, pathingSquare, resizeDooV13, resizeLimits, resizeRefusedShadows, resizeUndo,
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,

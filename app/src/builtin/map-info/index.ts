@@ -14,6 +14,7 @@ import { jsonPathOf, mapStrings, projectWithFiles, readMapDoc, requireMap, strin
 import { addLocaleStrings, isLocaleWts } from "../../lib/formats/localewts";
 import { SCRIPT_FILES } from "../../lib/script/guard";
 import { playableArea } from "../../lib/terrain/area";
+import { mirrorCentre } from "../../lib/terrain/mirrorcentre";
 import { MCP_EDITS_SERVICE, type McpEditsService } from "../../extensions/services";
 import { mapTextEdit } from "./textedit";
 import { infoAsSaved } from "./save";
@@ -201,7 +202,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const facts = await terrainFacts(w3).catch(() => null);
     return {
       ...mapSummary(info, await mapStrings(w3)),
-      ...(facts ? { terrainTileset: facts.tileset, playable: playableArea(info as { cameraComplements?: number[] }, facts) } : {}),
+      ...(facts ? { terrainTileset: facts.tileset, playable: playableArea(info as { cameraComplements?: number[] }, facts), mirror: mirrorCentre(info as { cameraComplements?: number[] }, facts) } : {}),
       ...(facts && facts.tileset !== info.tileset ? { tilesetNote: "The terrain's tileset differs from the one in the map's properties. The terrain's is what shows on the ground." } : {}),
     };
   }));

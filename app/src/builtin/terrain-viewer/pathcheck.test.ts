@@ -99,7 +99,7 @@ test("a fenced-in field is a pocket; open ground isn't", () => {
     const wall = y === 10 || y === 20;
     return `${row.slice(0, 10)}${wall ? "#".repeat(11) : `#${".".repeat(9)}#`}${row.slice(21)}`;
   });
-  const got = findPockets(grid(rows), 16, null);
+  const got = findPockets(grid(rows), 16, null, 4);
   assert.equal(got.pockets.length, 1);
   assert.equal(got.pockets[0].cells, 64, "lower left corners of a 2-cell square in 9 x 9");
   assert.deepEqual(got.pockets[0].box, { left: 11 * 32, right: 20 * 32, bottom: 11 * 32, top: 20 * 32 });
@@ -117,6 +117,29 @@ test("tiny gaps and pockets elsewhere stay out", () => {
   assert.equal(findPockets(grid(rows), 16, null, 16).pockets.length, 0);
   assert.equal(findPockets(grid(rows), 16, null, 3).pockets.length, 1);
   assert.equal(findPockets(grid(rows), 16, { left: 800, bottom: 800, right: 1000, top: 1000 }, 3).pockets.length, 0);
+});
+
+test("gaps between canopy trees are no pockets: a pocket needs a free square of minWidth", () => {
+  // Posts 5 cells apart with a 1-cell footprint (a canopy: the footprint is smaller than the spacing) fence off a
+  // 4 x 4 gap every 5 cells; a 12 x 12 field is fenced in as well.
+  const rows = open(60, 40).map((row, y) => {
+    const chars = [...row];
+    for (let x = 0; x < 60; x++) {
+      const forest = x < 28 && y > 3 && y < 36;
+      if (forest && (x % 5 === 0 || y % 5 === 0)) chars[x] = "#";
+      const ring = x >= 38 && x <= 51 && y >= 10 && y <= 23 && (x === 38 || x === 51 || y === 10 || y === 23);
+      if (ring) chars[x] = "#";
+    }
+    return chars.join("");
+  });
+  const all = findPockets(grid(rows), 16, null, 4);
+  assert.ok(all.pockets.length > 3, "the gaps are walkable ground the main part can't reach");
+  const got = findPockets(grid(rows), 16, null, 4, 160);
+  assert.equal(got.pockets.length, 1, "only the fenced field is left");
+  assert.equal(got.minWidth, 160);
+  assert.equal(got.leftOutNarrow, all.pockets.length - 1);
+  assert.equal(got.pockets[0].box.left, 39 * 32);
+  assert.equal("minWidth" in findPockets(grid(rows), 16, null), false, "without the filter the answer is as before");
 });
 
 test("a route stays in its corridor, and fails where it would have to leave", () => {

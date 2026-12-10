@@ -206,4 +206,6 @@ test("a compact list entry is one line: id, name, whether it blocks", () => {
   assert.equal(compactLine({ id: "LT00", name: "Bridge", takesRoom: true }), "LT00 Bridge blocks");
   assert.equal(compactLine({ id: "LT01", name: "Flower", takesRoom: false }), "LT01 Flower open");
   assert.equal(compactLine({ id: "LT02", name: "Odd" }), "LT02 Odd");
+  // A creep keeps its level, so a camp is picked without knowing levels by heart.
+  assert.equal(compactLine({ id: "nwlt", name: "Wolf", creepLevel: 3 }), "nwlt Wolf L3");
 });

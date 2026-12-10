@@ -106,14 +106,17 @@ function nearestOpen(c: Uint16Array, w: number, h: number, cell: number): number
 
 /** Walkable ground a unit of this size can't reach from the map's biggest connected part: a sealed
  *  gate, a pasture cut in two. With `within`, only pockets touching that area. Smaller pockets than
- *  `smallest` cells are left out: the gaps between trees would drown out the rest. */
-export function findPockets(g: Grid, unitSize: number, within: Area | null, smallest = 16) {
+ *  `smallest` cells are left out: the gaps between trees would drown out the rest. So are pockets that hold no free
+ *  square `minWidth` world units wide (the default 0 keeps all): between canopy trees, whose footprint is smaller than
+ *  the spacing, the gaps are real walkable cells nothing can use, and they would drown out the pockets that matter.
+ *  `leftOutNarrow` counts those left out for that. */
+export function findPockets(g: Grid, unitSize: number, within: Area | null, smallest = 16, minWidth = 0) {
   const { width: w, height: h } = g, c = fit(g), room = roomFor(unitSize);
   const label = new Int32Array(w * h).fill(-1), stack = new Int32Array(w * h);
-  const parts: { cells: number; left: number; right: number; bottom: number; top: number; sample: number }[] = [];
+  const parts: { cells: number; left: number; right: number; bottom: number; top: number; sample: number; widest: number }[] = [];
   for (let start = 0; start < w * h; start++) {
     if (label[start] !== -1 || c[start] < room) continue;
-    const id = parts.length, part = { cells: 0, left: w, right: 0, bottom: h, top: 0, sample: start };
+    const id = parts.length, part = { cells: 0, left: w, right: 0, bottom: h, top: 0, sample: start, widest: 0 };
     parts.push(part);
     let n = 0;
     stack[n++] = start;
@@ -121,6 +124,7 @@ export function findPockets(g: Grid, unitSize: number, within: Area | null, smal
     while (n) {
       const i = stack[--n], x = i % w, y = Math.floor(i / w);
       part.cells++;
+      part.widest = Math.max(part.widest, c[i]);
       part.left = Math.min(part.left, x); part.right = Math.max(part.right, x);
       part.bottom = Math.min(part.bottom, y); part.top = Math.max(part.top, y);
       for (const o of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
@@ -133,12 +137,16 @@ export function findPockets(g: Grid, unitSize: number, within: Area | null, smal
   const worldBox = (p: typeof parts[number]) => ({
     left: g.offsetX + p.left * CELL, right: g.offsetX + (p.right + room) * CELL, bottom: g.offsetY + p.bottom * CELL, top: g.offsetY + (p.top + room) * CELL,
   });
+  const needSide = Math.ceil(minWidth / CELL);
+  let leftOutNarrow = 0;
   const pockets = parts
     .filter((p) => p !== main && p.cells >= smallest)
     .filter((p) => { const b = worldBox(p); return !within || (b.left < within.right && b.right > within.left && b.bottom < within.top && b.top > within.bottom); })
+    .filter((p) => { if (p.widest >= needSide) return true; leftOutNarrow++; return false; })
     .sort((a, b) => b.cells - a.cells);
   return {
     unitSize, mainGround: main?.cells ?? 0,
+    ...(needSide > 1 ? { minWidth, leftOutNarrow } : {}),
     ...(main ? { mainAt: [g.offsetX + (main.sample % w + 0.5) * CELL, g.offsetY + (Math.floor(main.sample / w) + 0.5) * CELL] as [number, number] } : {}),
     pockets: pockets.slice(0, 50).map((p) => ({ cells: p.cells, box: worldBox(p), somewhereInside: [g.offsetX + (p.sample % w + 0.5) * CELL, g.offsetY + (Math.floor(p.sample / w) + 0.5) * CELL] as [number, number] })),
     ...(pockets.length > 50 ? { morePockets: pockets.length - 50 } : {}),
