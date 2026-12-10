@@ -1244,3 +1244,4 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .snd-player .snd-controls { display: flex; align-items: center; gap: 8px; }
 .snd-player .snd-seek { flex: 1; min-width: 80px; }
 .snd-player .snd-pos { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.color-tools-preview .tooltip-unresolved { text-decoration: underline wavy var(--warning, #cca700); text-underline-offset: 2px; }

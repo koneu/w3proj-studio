@@ -3,6 +3,7 @@
 // game shows it. The field itself stays plain text; the tags stay visible in it.
 
 import { insertBreak, type BreakForm, PLAYER_COLORS, plainText, removeColor, renderColorTags, wrapColor, type Edit } from "../lib/text/colortags";
+import { parseTooltip, renderTooltip, type TooltipResolver } from "../lib/text/tooltip";
 import { contextColor, type TextContext } from "../lib/text/colorcontext";
 import { h } from "../workbench/dom";
 
@@ -16,6 +17,9 @@ export interface ColorToolsOptions {
   /** The line break this field stores: `|n` (string table, object data; the default) or a real line break (texts the
    *  info file holds directly). A real break can't go in a one-line box, so the button is off there. */
   lineBreak?: BreakForm;
+  /** The values of the field references the game's tooltips hold (`<A000,DataA1>`): the preview shows them in place.
+   *  `watch` gets a function to call when what the resolver knows has changed (a table read in the background). */
+  refs?: { resolve: TooltipResolver; watch?: (repaint: () => void) => void };
 }
 
 /** Replaces the text of `field` with `next` as one editing step the field's own undo knows (the changed middle part
@@ -103,12 +107,16 @@ export function withColorTools(field: HTMLInputElement | HTMLTextAreaElement, op
 
   const preview = h("div.color-tools-preview", { title: "Preview as the game shows it" });
   const paint = () => {
-    const tagged = /\|[cCrRnN]/.test(field.value) || /[\r\n]/.test(field.value);
+    const refs = opts.refs && /<[A-Za-z0-9]{4},/.test(field.value);
+    const tagged = refs || /\|[cCrRnN]/.test(field.value) || /[\r\n]/.test(field.value);
     preview.hidden = !tagged;
-    if (tagged) renderColorTags(field.value, preview, opts.defaultColor ?? (opts.context ? contextColor(opts.context) : "FFFFFF"));
+    const base = opts.defaultColor ?? (opts.context ? contextColor(opts.context) : "FFFFFF");
+    if (refs) renderTooltip(parseTooltip(field.value, opts.refs!.resolve), preview, base);
+    else if (tagged) renderColorTags(field.value, preview, base);
     preview.setAttribute("aria-label", plainText(field.value));
   };
   field.addEventListener("input", paint);
+  opts.refs?.watch?.(paint);
   paint();
   const root = h("div.color-tools", {}, field, bar, preview);
   return root;

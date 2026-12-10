@@ -16,7 +16,12 @@ import { PATH_KIND, pickChoice, pickFile, pickLabel, type FileKind } from "./fil
 import { boolNote, boxValue, mixedPlaceholder, mixedShown, parseValue, valueClass } from "./fieldtable";
 import { clampsToZero, NEGATIVE_REALS_SETTING, stringRefused, valueRefused } from "./objectedit";
 import { soundLabels, stripColors } from "./service";
+import { tooltipRefs } from "./tooltiprefs";
 import type { EditorState } from "./editorstate";
+
+/** The resolver of the field references in the tab's texts, made once per tab. */
+const refs = new WeakMap<EditorState, ReturnType<typeof tooltipRefs>>();
+const refsOf = (st: EditorState) => { let r = refs.get(st); if (!r) refs.set(st, (r = tooltipRefs(st))); return r; };
 
 /** Icons and textures as a thumbnail; models with a button opening the model viewer. */
 export function artPreview(st: EditorState, metaType: string, value: string): HTMLElement | null {
@@ -132,7 +137,7 @@ export function valueEditor(st: EditorState, type: ValueType, metaType: string, 
         wts.set(ref, typed); st.markDirty([]); st.renderDetail();
       },
     });
-    return h("div.obj-value-cell", {}, withColorTools(input, { commit: true, context }), h("div.obj-resolved", {}, h("code", {}, `TRIGSTR_${ref}`), " · map string"));
+    return h("div.obj-value-cell", {}, withColorTools(input, { commit: true, context, refs: refsOf(st) }), h("div.obj-resolved", {}, h("code", {}, `TRIGSTR_${ref}`), " · map string"));
   }
   // Object codes and lists of them: the object browser; the value types of UnitEditorData:
   // a choice, a list or flags.
@@ -175,7 +180,7 @@ export function valueEditor(st: EditorState, type: ValueType, metaType: string, 
       onCommit(v);
     },
   });
-  return h("div.obj-value-cell", {}, type === "string" && metaType === "string" && !mixed ? withColorTools(input, { commit: true, context }) : input, resolved ? h("div.obj-resolved", {}, codec.show(stripColors(resolved))) : null,
+  return h("div.obj-value-cell", {}, type === "string" && metaType === "string" && !mixed ? withColorTools(input, { commit: true, context, refs: refsOf(st) }) : input, resolved ? h("div.obj-resolved", {}, codec.show(stripColors(resolved))) : null,
     browseButton(st, metaType, mixed ? "" : String(current), onCommit, mixed ? each : undefined), labelButton(st, metaType, mixed ? "" : String(current), onCommit), choiceButton(st, metaType, mixed ? "" : String(current), onCommit),
     mixed ? null : playButton(st, metaType, String(current)),
     mixed ? null : artPreview(st, metaType, String(current)));

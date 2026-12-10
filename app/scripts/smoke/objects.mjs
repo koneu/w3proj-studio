@@ -634,6 +634,42 @@ async function objectNewFromCustom(page, found) {
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
 
+/** The preview under a tooltip shows the colour, the line break and a field reference of another object (an ability's
+ *  cooldown) as the game does, follows typing without a save, and keeps an unknown reference as written, marked. */
+async function objectTooltipPreview(page, found) {
+  const fail = (what) => found.push(`tooltip preview: ${what}`);
+  try {
+    const k = await heightKit(page, "ObjTooltip");
+    const ability = JSON.parse(await k.tool("create_object", { kind: "abilities", base: "AHhb" })).id;
+    await k.tool("set_object_fields", { kind: "abilities", id: ability, changes: [{ field: "acdn", level: 1, value: 12.5 }, { field: "Hhb1", level: 1, value: 0.25 }] });
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    const text = `|cffFF0303Heal|r <${ability},Cool1> s|nSlow <${ability},DataA1,%>% <${ability},Nope1>`;
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "utip", value: text }] });
+    await page.evaluate(`void w3.commands.execute("w3.objectEditor.open", "w3u", ${lit(unit)})`);
+    const cell = ".obj-table .obj-value-cell";
+    await until("the unit's fields", () => page.evaluate(`!!document.querySelector("input.obj-field-search") && document.querySelectorAll(${lit(cell)}).length >= 1`), 30000);
+    await retype(k.hands, "input.obj-field-search", "utip");
+    const box = `[...document.querySelectorAll(".obj-table tr")].find((r) => r.querySelector("code")?.textContent === "utip")?.querySelector("input:not(.color-tools-picker)")`;
+    await until("the utip field", () => page.evaluate(`!!${box}`), 5000);
+    // The lines of the preview as text, the colours of its first line's runs and the runs marked as unresolved.
+    const read = () => page.evaluate(`(() => { const p = ${box}.closest(".color-tools").querySelector(".color-tools-preview"); if (!p || p.hidden) return null;
+      const lines = [[]]; for (const n of p.childNodes) { if (n.nodeName === "BR") lines.push([]); else lines.at(-1).push(n); }
+      return { lines: lines.map((l) => l.map((n) => n.textContent).join("")), colors: lines[0].map((n) => n.style.color), marked: [...p.querySelectorAll(".tooltip-unresolved")].map((n) => n.textContent) }; })()`);
+    const want = ["Heal 12.5 s", `Slow 25% <${ability},Nope1>`];
+    let got = null;
+    // The ability's value comes a moment after the editor opened (its kind's tables are read in the background).
+    await soon(async () => { got = await read(); return !!got && got.lines[0] === want[0]; }, 15000);
+    if (!got) return fail("no preview under the tooltip");
+    if (JSON.stringify(got.lines) !== JSON.stringify(want)) fail(`the preview shows ${lit(got.lines)}, not ${lit(want)}`);
+    if (got.colors[0] !== "rgb(255, 3, 3)" || got.colors.slice(1).some((c) => c !== "rgb(255, 255, 255)")) fail(`the colours of the first line: ${lit(got.colors)}`);
+    if (JSON.stringify(got.marked) !== JSON.stringify([`<${ability},Nope1>`])) fail(`marked as unresolved: ${lit(got.marked)}`);
+    // Typing changes it without a save or a change event: a reference to the cooldown as a percentage.
+    await page.evaluate(`(() => { const e = ${box}; e.focus(); e.setSelectionRange(e.value.length, e.value.length); })()`);
+    await k.hands.type(` <${ability},Cool1,%>`);
+    if (!(await soon(async () => ((await read())?.lines[1] ?? "").endsWith(" 1250"), 5000))) fail(`after typing the second line is ${lit((await read())?.lines[1])}, not ending in 1250`);
+  } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
 /** The colour tools under the Object Editor's text fields: on a name kept in war3map.wts (the TRIGSTR id stays, the table
  *  holds the tags) and on a plain tooltip (the object file holds them); the workbench undo takes each colour back. */
 async function objectEditorColorTools(page, found) {
@@ -2792,5 +2828,5 @@ async function objectEditorWtsTwoTabs(page, found) {
 export { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
-  objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectValueRange,
+  objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
   techtreeRandomLevels, unitEditRederives, unitProperties };
