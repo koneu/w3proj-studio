@@ -682,6 +682,13 @@ async function balanceTable(page, found) {
     await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "unam", value: "Balance Probe" }, { field: "uhpm", value: 500 }, { field: "ua1b", value: 100 }, { field: "ua1d", value: 2 }, { field: "ua1s", value: 4 }, { field: "ua1c", value: 2 }, { field: "udef", value: 4 }, { field: "ugol", value: 100 }, { field: "ulum", value: 20 }] });
     await k.tool("set_object_fields", { kind: "units", id: other, changes: [{ field: "unam", value: "Balance Weakling" }, { field: "uhpm", value: 50 }] });
     await k.save();
+    // A custom hero (base Paladin) at level 1: strength 20 gives 100 + 20 * 25 = 600 hit points, agility 10 gives armour 2 + 10 * 0.3 - 2 = 3,
+    // damage 7 + 20 (strength is the primary attribute) over a cooldown of 2 / 1.2 s: 16.2 a second. At level 5 (30 strength, 16 agility):
+    // 850 hit points, armour 4.8, 37 * 1.32 / 2 = 24.42 a second. The constants are the game's (25, 0.3, -2, 0.02, 1.0), the mini map has no own.
+    const hero = JSON.parse(await k.tool("create_object", { kind: "units", base: "Hpal" })).id;
+    const set = await k.tool("set_object_fields", { kind: "units", id: hero, changes: [{ field: "unam", value: "Balance Hero" }, { field: "ustr", value: 20 }, { field: "ustp", value: 2.5 }, { field: "uagi", value: 10 }, { field: "uagp", value: 1.5 }, { field: "uint", value: 15 }, { field: "uinp", value: 1 }, { field: "uhpm", value: 100 }, { field: "udef", value: 2 }, { field: "ua1b", value: 0 }, { field: "ua1d", value: 2 }, { field: "ua1s", value: 6 }, { field: "ua1c", value: 2 }] });
+    if (!/^Changed/.test(String(set))) fail(`setting the hero's fields: ${lit(set)}`);
+    await k.save();
     await page.evaluate(`void w3.commands.execute("w3.balanceTable.open")`);
     const cells = (id) => page.evaluate(`[...(document.querySelector('.bal-row[data-id="${id}"]')?.children ?? [])].map((c) => c.textContent)`);
     if (!(await soon(async () => (await cells(unit)).length > 0, 30000))) return fail(`no row for ${unit}`);
@@ -693,6 +700,16 @@ async function balanceTable(page, found) {
     if (row[at("DPS 2")] !== "–") fail(`DPS 2 is ${lit(row[at("DPS 2")])} for a unit with one attack`);
     // 120 / 52.5 = 2.29 a point of DPS; 120 / 620 * 100 = 19.35 per 100 hit points.
     if (row[at("Cost / DPS")] !== "2.29" || row[at("Cost / 100 HP")] !== "19.35") fail(`cost per DPS ${lit(row[at("Cost / DPS")])}, per 100 HP ${lit(row[at("Cost / 100 HP")])}`);
+    const heroWant = (hp, armor, dps) => ({ "Hit points": hp, "Armour": armor, "DPS 1": dps });
+    const heroCheck = async (level, want) => {
+      let got = {};
+      const ok = await soon(async () => { const r = await cells(hero); got = Object.fromEntries(Object.keys(want).map((col) => [col, r[at(col)]])); return r.length > 0 && JSON.stringify(got) === JSON.stringify(want) && (r[0] ?? "").includes(`Hero L${level}`); }, 15000);
+      if (!ok) fail(`hero at level ${level}: ${lit(got)}, not ${lit(want)}`);
+    };
+    await heroCheck(1, heroWant("600", "3", "16.2"));
+    await page.evaluate(`(() => { const e = document.querySelector("input.bal-level"); e.value = "5"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await heroCheck(5, heroWant("850", "4.8", "24.4"));
+    await page.evaluate(`(() => { const e = document.querySelector("input.bal-level"); e.value = "1"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     // Sorting: a number column's first click puts the largest first (▼), a second click turns it round.
     const ids = () => page.evaluate(`[...document.querySelectorAll(".bal-row")].map((r) => r.dataset.id)`);
     const click = (key) => page.evaluate(`document.querySelector('.bal-sort[data-sort="${key}"]').click()`);
