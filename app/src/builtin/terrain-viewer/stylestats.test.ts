@@ -13,9 +13,9 @@ test("the slope of a corner is its biggest height difference to a neighbour", ()
   const g = grid(3, 3, (x, y) => (x === 1 && y === 1 ? 100 : 0));
   assert.deepEqual(cornerSlope(g, 1, 1), { slope: 100, cliff: false });
   assert.deepEqual(cornerSlope(g, 0, 1), { slope: 100, cliff: false });
-  assert.equal(cornerSlope(g, 0, 0).slope, 0, "diagonal neighbours don't count");
+  assert.ok(Math.abs(cornerSlope(g, 0, 0).slope - 100 / Math.SQRT2) < 1e-9, "a diagonal neighbour counts, over its longer way (as paint_slopes counts)");
   const stepped = grid(3, 1, (x) => (x === 2 ? 128 : 0), (x) => (x === 2 ? 3 : 2));
-  assert.deepEqual(cornerSlope(stepped, 1, 0), { slope: 128, cliff: true });
+  assert.deepEqual(cornerSlope(stepped, 1, 0), { slope: 0, cliff: true }, "a step to another cliff level is a cliff, not a slope");
 });
 
 test("a flat map has no steep corners and no terraces", () => {

@@ -77,19 +77,18 @@ cliffs. Look at each stage with terrain_screenshot before the next, using view a
 A faux cliff is a step in the ground (a raised area with a steep slope band along its edge) painted with a rock
 tile, instead of a real cliff level. Prefer it where the edge should look like rock but doesn't have to stop
 anyone: a low terrace, a hill's shoulder, a ridge behind a base. Use real cliffs (set_cliff_level) for what must
-block, and for plateaus that are more than one level high. Use the terrace tool to make one in a single call.
+block, and for plateaus that are more than one level high. Use the terrace tool, make_terrace, to make one in a single call.
 
 Starting values; one cell is 128 and a cliff level is 128 high:
 - Step height 64 to 128, half a level to one. More than about 192 looks like a broken cliff.
 - Slope band 256 to 384 wide (2 to 3 cells). A band of one cell looks like a crease.
-- Paint the rock tile on the slope band (paint by slope does this by steepness), a contrasting tile on top, such as grass or dirt over rock, and keep the foot in the ground's own tile.
+- Paint the rock tile on the slope band (paint by slope, paint_slopes, does this by steepness), a contrasting tile on top, such as grass or dirt over rock, and keep the foot in the ground's own tile.
 - Keep the levels consistent: the same step height along one edge and on twin edges, or the edge looks like a mistake.
 - Leave ramps open where units must pass, and make them at least 256 wide (2 cells) so the largest ground units pass two abreast; leave the band unpainted there so it reads as a way.
 - The slope doesn't block ground units, ever: they walk straight up it. Where a rim must block, add pathing
-  blockers along it (the rim blocker helper), then run check_path across it, both ways, to see that it holds
+  blockers along it (the rim blocker helper, line_rim_blockers), then run check_path across it, both ways, to see that it holds
   and that the ramps are open.
 
-<!-- tool names: fill in after merge -->
 
 ## Tiles
 

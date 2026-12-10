@@ -120,8 +120,7 @@ test("the terrain guide has the faux cliff section, the melee guide the style an
   assert.match(melee, /skip the random layout idea/);
   assert.match(melee, /map_info's mirror centre/);
   assert.ok(tools.has("map_info"));
-  // The line for the tool names is in the source (the coordinator fills it in), never in what the AI reads.
-  assert.equal(file("terrain").split("<!-- tool names: fill in after merge -->").length - 1, 1);
-  assert.ok(file("melee").includes("<!-- tool names: fill in after merge -->"));
-  assert.ok(!terrain.includes("tool names: fill in") && !melee.includes("tool names: fill in"));
+  // The tools are named, and they exist.
+  for (const name of ["make_terrace", "paint_slopes", "line_rim_blockers"]) { assert.ok(terrain.includes(name), name); assert.ok(tools.has(name), name); }
+  assert.ok(melee.includes("describe_style") && tools.has("describe_style"));
 });

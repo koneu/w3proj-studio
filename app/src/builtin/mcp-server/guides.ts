@@ -61,7 +61,7 @@ export const layoutIdea = (random: () => number) => {
 ## The idea for this map
 
 Use this one only when the user gave no style, sample map or theme, picked by chance so that maps differ. When they
-did, skip it: describe the sample region's style first (one call) and build from that.
+did, skip it: describe the sample region's style first (describe_style, one call) and build from that.
 
 ${LAYOUT_IDEAS[at]}
 

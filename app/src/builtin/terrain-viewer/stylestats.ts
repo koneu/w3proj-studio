@@ -2,6 +2,7 @@
 // and which on flat ground, the water. Pure functions over the terrain's corners (describe_style, stylereport.ts).
 
 import { inArea, type Area } from "../../lib/terrain/area";
+import { cornerSlope as sharedSlope } from "../../lib/terrain/slope";
 
 /** The corner data these read: a Terrain's, or a hand-made table in a test. */
 export interface StyleCorner { height: number; layer: number; texture: number; hasWater?: boolean; water?: number }
@@ -16,25 +17,24 @@ export const STEEP = [48, 96] as const;
 export const FLAT = 16;
 
 export interface CornerSlope {
-  /** The biggest height difference to one of the four neighbours. */
+  /** The steepest step to a neighbour on the same cliff level, per tile (lib/terrain/slope.ts). */
   slope: number;
   /** A neighbour on another cliff level: a real cliff edge, not a slope of the ground. */
   cliff: boolean;
 }
 
-/** The slope at corner (x, y): the biggest height difference to its four neighbour corners per cell (a tile, 128
- *  units). reconcile with lib/terrain/slope.ts */
+/** The slope at corner (x, y), as every tool counts it (lib/terrain/slope.ts: the steepest step to one of the eight
+ *  neighbours on the same cliff level, per tile), so that a number read here can be given to paint_slopes or
+ *  line_rim_blockers. `cliff`: a side neighbour is on another cliff level. */
 export function cornerSlope(t: StyleGrid, x: number, y: number): CornerSlope {
   const here = t.corners[y * t.width + x];
-  let slope = 0, cliff = false;
+  let cliff = false;
   for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
     const nx = x + dx, ny = y + dy;
     if (nx < 0 || ny < 0 || nx >= t.width || ny >= t.height) continue;
-    const n = t.corners[ny * t.width + nx];
-    slope = Math.max(slope, Math.abs(n.height - here.height));
-    if (n.layer !== here.layer) cliff = true;
+    if (t.corners[ny * t.width + nx].layer !== here.layer) cliff = true;
   }
-  return { slope, cliff };
+  return { slope: sharedSlope(t, x, y), cliff };
 }
 
 const median = (v: readonly number[]) => {

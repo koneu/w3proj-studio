@@ -90,10 +90,8 @@ Goals always win over numbers: fair starts, real choices, and units that get whe
 Decide this first, since it decides everything after it.
 
 If the user gave a style, a sample map or a theme, skip the random layout idea this guide ends with: it can
-contradict the request (a water map for a user who asked for forest). Describe the sample region's style in one
-call and build from that.
+contradict the request (a water map for a user who asked for forest). Describe the sample region's style in one call (describe_style) and build from that.
 
-<!-- tool names: fill in after merge -->
 
 | Kind | Shape | Examples |
 | --- | --- | --- |
