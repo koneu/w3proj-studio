@@ -12,6 +12,7 @@
       { "id": "w3.project.importMapFolder", "menu": "File:2:2.5", "title": "Import Map Folder as New Project…", "category": "Project" },
       { "id": "w3.project.syncFromMap", "when": "map", "menu": "File:4:5", "title": "Sync Project from .w3x…", "category": "Project" },
       { "id": "w3.project.pack", "when": "map", "menu": "File:4:2", "title": "Pack Release .w3x", "category": "Project", "keybinding": "ctrl+shift+b" },
+      { "id": "w3.project.release", "when": "map", "menu": "File:4:2.5", "title": "Release (Check, Size Report, Pack)", "category": "Project" },
       { "id": "w3.project.packToGame", "when": "map", "menu": "File:4:3.5", "title": "Pack into Warcraft III's Maps Folder", "category": "Project" },
       { "id": "w3.project.packAs", "when": "map", "menu": "File:4:3", "title": "Pack Release .w3x As…", "category": "Project" },
       { "id": "w3.project.openInWorldEditor", "when": "map", "menu": "File:4:4", "title": "Open in World Editor", "category": "Project", "keybinding": "f5" },

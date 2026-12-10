@@ -144,19 +144,25 @@ pub fn lines(report: &Value) -> Vec<String> {
     out
 }
 
-pub fn run(o: Options) -> Result<ExitCode> {
+/// The check's report (what `run` prints), for `w3proj release` too.
+pub fn report(o: &Options) -> Result<Value> {
     let info = backend::open_project(&o.project.to_string_lossy())
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("opening {}", o.project.display()))?;
     // The checks (check_melee, check_path, the Problems view's) are of the whole map: every subterrain open, whatever
     // build/open-subterrains.json says (W3PROJ_OPEN_SUBTERRAINS is overridden too).
     w3proj::terrain_open::set_override(Some(w3proj::terrain_open::Choice::All));
-    let job = job(&o, &info.root)?;
+    let job = job(o, &info.root)?;
     let server = Server { root: PathBuf::from(&info.root), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: true, jasshelper: None };
     let report = run_host(&job, &server)?;
     if let Some(e) = report.get("error").and_then(Value::as_str) {
         bail!("the check stopped: {e}");
     }
+    Ok(report)
+}
+
+pub fn run(o: Options) -> Result<ExitCode> {
+    let report = report(&o)?;
     if o.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {

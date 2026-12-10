@@ -65,7 +65,7 @@ import { addPathReady, aiAllBut, aiDocTools, aiNumbersRefused, aiTestRun, lightN
 import { filesProject, soundFilePlayer } from "./smoke/files-project.mjs";
 import { aiClientSetup, fastGameTransfer, gameReadsOnce, testMapWithoutGame, worldEditorReal, worldEditorSync } from "./smoke/game.mjs";
 import { artModeReload, groundTextureReload, importArtReload, importedBlightWaterReload, importListCleanup,
-  importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder, sizeReport } from "./smoke/imports.mjs";
+  importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder, releaseCommand, sizeReport } from "./smoke/imports.mjs";
 import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePageTextEditor, dataSafety,
   derivedAfterDeletes, derivedSaveQueue, derivedSaveTaken, editDuringSave, fileCommandsOffMain, inOrderOffMain,
   mapInfoColorTools, mapInfoUndoKept, mapNumberTyping, mapPropertiesPriorities, mapSizeUi, moduleFunctions, moveTextsToTable, newMaps,
@@ -1097,6 +1097,7 @@ async function run() {
         problemsMeleeSetting,
         realMapSave,
         rebuildCli,
+        releaseCommand,
         replaceUndoLife,
         resizeDooV13,
         resizeLimits,
@@ -1541,6 +1542,7 @@ const CHECKS = [
   [windowResizeEdges, "window resize edges"],
   [importListWriteFail, "import list write failure"],
   [sizeReport, "size report"],
+  [releaseCommand, "release command"],
   [startGoldPalette, "start gold by the palette"],
   [floatingDoodads, "floating doodads"],
   [foliage, "foliage"],

@@ -2,7 +2,7 @@
 // app-smoke.mjs runs them: its runner, shared helpers, --only map and CHECKS table are there.
 
 import { chmodSync, cli, dirname, existsSync, game, gamePath, heightKit, installArgs, join, lit, mainCheckout,
-  mapPicture, mkdirSync, pixelsApart, readFileSync, readMapFile, repo, restoreWindow, rmSync, settled, soon,
+  mapPicture, mkdirSync, pixelsApart, readdirSync, readFileSync, readMapFile, repo, restoreWindow, rmSync, settled, soon,
   spawnSync, statSync, until, work, writeFileSync } from "../app-smoke.mjs";
 
 /** Another graphics mode opens the terrain editor again with that mode's art, camera kept: the Ogre Mauler (nogm), whose
@@ -974,5 +974,45 @@ async function sizeReport(page, found) {
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
 
+/** Map: Release (w3.project.release) runs the map check, the size report and the pack in a row. A clean project is packed
+ *  (the command resolves with the map and its size, a notification says where; the file is there); one with an
+ *  error-level problem is refused with it named, a notification with a Show Problems button, and no map file written. */
+async function releaseCommand(page, found) {
+  const fail = (what) => found.push(`release: ${what}`);
+  const toast = () => page.evaluate(`[...document.querySelectorAll(".toast")].map((t) => ({ text: t.querySelector(".toast-body")?.textContent ?? "", buttons: [...t.querySelectorAll("button:not(.toast-close)")].map((b) => b.textContent) }))`);
+  try {
+    const k = await heightKit(page, "ReleaseCmd");
+    await k.save();
+    const target = join(k.root, "build");
+    const maps = () => (existsSync(target) ? readdirSync(target).filter((n) => /\.w3[xm]$/i.test(n)) : []);
+    // A stray file the import list doesn't name: a warning, which the release shows and counts without stopping.
+    const imported = join(k.root, "map", "war3mapImported");
+    mkdirSync(imported, { recursive: true });
+    writeFileSync(join(imported, "releasestray.txt"), "made-up import ".repeat(20));
+    await page.evaluate(`w3.workspace.refresh().then(() => w3.workspace.filesReady())`);
+    const before = maps();
+    const ok = JSON.parse(await page.evaluate(`w3.commands.execute("w3.project.release").then((r) => JSON.stringify(r), (e) => JSON.stringify({ threw: String(e) }))`));
+    if (ok.threw) return fail(`the clean project's release threw: ${ok.threw}`);
+    if (ok.refused || !ok.output || !existsSync(ok.output)) return fail(`a clean project wasn't packed: ${lit(ok)}`);
+    if (statSync(ok.output).size !== ok.bytes) fail(`the size said (${ok.bytes}) isn't the map's (${statSync(ok.output).size})`);
+    if (!(ok.unusedImports >= 1)) fail(`the unused import wasn't counted: ${lit(ok)}`);
+    await until("the notification of the release", async () => (await toast()).some((t) => t.text.includes(ok.output)), 15000).catch(() => fail("no notification says where the map is"));
+    if (maps().length <= before.length && !before.includes(ok.output.split(/[\\/]/).pop())) fail("no map file appeared in build/");
+    await page.evaluate(`document.querySelectorAll(".toast-close").forEach((b) => b.click())`);
+
+    // An error-level problem: the stray file's check turned to "error" by the project's [checks.severity].
+    const toml = join(k.root, "w3proj.toml");
+    writeFileSync(toml, `${readFileSync(toml, "utf8")}\n[checks.severity]\nunlistedImports = "error"\n`);
+    await page.evaluate(`w3.workspace.refresh().then(() => w3.workspace.filesReady())`);
+    rmSync(ok.output, { force: true });
+    const refused = JSON.parse(await page.evaluate(`w3.commands.execute("w3.project.release").then((r) => JSON.stringify(r), (e) => JSON.stringify({ threw: String(e) }))`));
+    if (refused.threw) return fail(`the refused release threw: ${refused.threw}`);
+    if (!refused.refused || !(refused.errors >= 1) || !/unlistedImports/.test(refused.first ?? "")) return fail(`an error-level problem wasn't a refusal naming it: ${lit(refused)}`);
+    if (existsSync(ok.output)) fail("a refused release wrote the map");
+    if (maps().some((n) => !before.includes(n))) fail(`a refused release left a map in build/: ${lit(maps())}`);
+    await until("the refusal's notification", async () => (await toast()).some((t) => /Release stopped/.test(t.text) && t.text.includes("unlistedImports") && t.buttons.includes("Show Problems")), 15000).catch(async () => fail(`no notification names the problem with a Show Problems button: ${lit(await toast())}`));
+  } finally { await page.evaluate(`document.querySelectorAll(".toast-close").forEach((b) => b.click())`).catch(() => {}); await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
 export { artModeReload, groundTextureReload, importArtReload, importedBlightWaterReload, importListCleanup,
-  importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder, sizeReport };
+  importListWriteFail, importPathTab, importSortImages, importTextureMove, importWarnings, importWriteOrder, releaseCommand, sizeReport };

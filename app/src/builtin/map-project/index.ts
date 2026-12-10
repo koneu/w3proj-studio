@@ -6,6 +6,8 @@ import { checkOpenedProject, offerStrayMoves } from "./strays";
 import { dropUnusedStrings } from "./prunestrings";
 import { namesToStringTable } from "./namestrings";
 import { blocksPacking, countProblems } from "../../lib/problemcount";
+import { releaseRefusal, type ReleaseResult } from "../../lib/release";
+import { sizeReport } from "../../lib/sizereport";
 import { loadOpenState } from "../../lib/terrain/openset";
 import { staleScriptReason, type ScriptState } from "../../lib/script/guard";
 import { deleteQuestion, wouldDelete } from "../../lib/syncdeletes";
@@ -155,8 +157,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   };
 
   /** `check`: run the Problems checks first and ask before packing a map with errors. */
-  const pack = async (output: string | null, check = false): Promise<PackReport | null> => {
-    if (!(await prepare(check))) return null;
+  const pack = async (output: string | null, check = false, prepared = false): Promise<PackReport | null> => {
+    if (!prepared && !(await prepare(check))) return null;
     // Setting pack.attributes: an (attributes) as `w3proj pack --attributes` writes it. Off, the call is as it always was.
     const attributes = w3.settings.get<boolean>("pack.attributes") === true;
     // Setting pack.listLocaleTables: the packed import list names the languages' string tables (`w3proj pack
@@ -168,6 +170,43 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     for (const w of r.warnings ?? []) out.append(`warning: ${w}`);
     out.append(`packed ${r.files} files, ${r.bytes} bytes → ${r.output}${attributes ? " (with an (attributes), setting pack.attributes)" : ""}`);
     return r;
+  };
+  /** The release step (w3proj release, crates/cli release.rs): what a pack does to the project first, then the map check
+   *  (the Problems checks), then the size report, then the pack. An error stops it before anything is packed. Resolves
+   *  with the refusal (the problems named), or the packed map. */
+  const release = async (): Promise<ReleaseResult> => {
+    const dir = mapRoot("release");
+    // Every editor saved and the project prepared the way a pack does, so the check sees what is packed.
+    await prepare(false);
+    const problems = await w3.services.get<ProblemsService>(PROBLEMS_SERVICE);
+    const checked = await w3.window.withProgress("Checking for problems", () => problems.runChecked());
+    // Results that weren't the open project's (it changed during the run) are no check of what is packed.
+    if (!checked.checks.length && !checked.disabled.length) throw new Error("The check's results weren't the open project's; nothing was packed.");
+    const refusal = releaseRefusal(checked);
+    for (const l of refusal.lines) out.append(l);
+    out.append(refusal.summary);
+    if (refusal.errors > 0) {
+      out.append(`release stopped: ${refusal.errors} error${refusal.errors === 1 ? "" : "s"} in the check, nothing was packed`);
+      out.show();
+      void w3.window.showError(`Release stopped: ${refusal.errors} error${refusal.errors === 1 ? "" : "s"} in the check, nothing was packed. ${refusal.first}`, "Show Problems").then((c) => c === "Show Problems" ? w3.commands.execute("w3.problems.show") : undefined);
+      return { refused: true, errors: refusal.errors, warnings: refusal.warnings, first: refusal.first };
+    }
+    if (w3.workspace.project()?.root !== dir) throw new Error("The project changed while the release was checked; nothing was packed.");
+    const attributes = w3.settings.get<boolean>("pack.attributes") === true;
+    const listLocaleTables = w3.settings.get<boolean>("pack.listLocaleTables") === true;
+    const sized = await w3.window.withProgress("Size report", () => sizeReport(w3, { attributes, listLocaleTables }));
+    if (w3.workspace.project()?.root !== dir) throw new Error("The project changed while the release was checked; nothing was packed.");
+    const unused = sized.rows.filter((r) => r.unused);
+    for (const r of unused) out.append(`warning: unused import ${r.name} (${r.packed} bytes packed)`);
+    const r = await pack(null, false, true);
+    if (!r) throw new Error("Not packed.");
+    out.append(`released: ${r.output} (${r.bytes} bytes)`);
+    out.show();
+    const extra = refusal.warnings + unused.length;
+    // Not awaited: the notification stays until it is dismissed, the command is done now.
+    void w3.window.showInfo(`Released ${r.output} (${r.bytes} bytes)${extra ? `; ${extra} warning${extra === 1 ? "" : "s"} (see the Project output)` : ""}`, "Reveal")
+      .then((c) => c === "Reveal" ? w3.backend.invoke("reveal_in_explorer", { path: r.output }) : undefined);
+    return { refused: false, errors: 0, warnings: refusal.warnings, unusedImports: unused.length, output: r.output, bytes: r.bytes };
   };
   /** What a pack does to the project before the backend packs it: every editor saved, the script, the terrain's derived
    *  files and the destructables' flags settled, the World Editor's save's string rules applied. False: not to be
@@ -451,6 +490,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const c = await w3.window.showInfo(`Packed ${r.files} files → ${r.output}`, "Reveal");
       if (c === "Reveal") await w3.backend.invoke("reveal_in_explorer", { path: r.output });
     }),
+
+    w3.commands.register("w3.project.release", release),
 
     w3.commands.register("w3.project.packAs", async () => {
       const p = w3.workspace.project();

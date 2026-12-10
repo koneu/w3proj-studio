@@ -16,6 +16,7 @@ macro_rules! print {
 // After the macros: its reports end quietly on a closed pipe too.
 mod rebuild;
 mod check;
+mod release;
 mod size;
 mod gamedata;
 mod seams;
@@ -700,6 +701,31 @@ enum Cmd {
         #[arg(long, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
         game: String,
     },
+    /// The release step as one command: the map check, the size report, then the pack.
+    ///
+    /// Runs everything `w3proj check` runs (the Problems checks, check_melee on a melee map) and stops with the
+    /// problems, writing no map, when one has severity error (warnings and infos are shown and counted, they don't
+    /// stop it). Then the size report: imports nothing refers to are listed as warnings, not a stop. Then the pack, as
+    /// `w3proj pack` does it (its default options; the project's files are prepared first as `pack` does, before the
+    /// check, so the check sees what is packed). Says where the packed map is and how big. Exits 1 on a refusal.
+    Release {
+        project: PathBuf,
+        /// Output map; defaults to [pack].output or build/<folder>.w3x.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// As `pack --attributes`.
+        #[arg(long)]
+        attributes: bool,
+        /// As `pack --list-locale-tables`.
+        #[arg(long)]
+        list_locale_tables: bool,
+        /// Game install folder, as for `check` and `pack` ("none" to skip).
+        #[arg(long, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
+        game: String,
+        /// Art set (sd, hd or de) for the checks, as `check --mode`.
+        #[arg(long)]
+        mode: Option<String>,
+    },
     /// Check that maps survive unpack → pack unchanged (in memory), and warn about TRIGSTR
     /// references their war3map.wts lacks. A file that can't be read as a map fails.
     Verify {
@@ -1000,6 +1026,75 @@ fn main() -> ExitCode {
 }
 
 /// Extra format definition folders from W3PROJ_FORMATS (separated by ';').
+/// What `w3proj pack` does to the project before it writes the map: the derived files checked, the placed objects as the
+/// app's Pack Map leaves them, the seams checked, the map script made again. `w3proj release` runs it before its check.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pack_prepare(project: &std::path::Path, force_stale: bool, allow_terrain_only_derived: bool, allow_seam_issues: bool, keep_script: bool, keep_objects: bool, game: &str, extra: &[PathBuf]) -> Result<()> {
+    check_derived(project, force_stale, allow_terrain_only_derived, game, extra)?;
+    // The placed objects as the app's Pack Map leaves them, before the script reads them (without the game: said
+    // to be left as they are).
+    if !keep_objects {
+        for (at, dir) in packed_projects(project) {
+            rebuild::prepare_for_pack(&dir, &at, game, extra)?;
+        }
+    }
+    seams::check_for_pack(&packed_projects(project), allow_seam_issues, extra)?;
+    // The script Studio wrote last, made again from the files now there (the pack works out war3map.w3i's ally
+    // priorities as the generator does, so the two agree); one that isn't Studio's goes in as it is, and
+    // allies.rs's check of it warns when its priorities aren't those.
+    if !keep_script && game != "none" {
+        for (at, dir) in packed_projects(project) {
+            match rebuild::script_for_pack(&dir, &at, game, extra) {
+                rebuild::PackScript::NotMade(why) => eprintln!(
+                    "warning: {at}map script not made again ({why}): packed as the project has it, so it may not follow \
+                     the players, start locations and ally priorities of war3map.w3i (--keep-script packs it as it is without trying)"
+                ),
+                rebuild::PackScript::NoneMade(why) => eprintln!("warning: {at}the map has no script and none could be made ({why})"),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The pack itself, and what it says; returns the map written and its size in bytes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pack_write(project: &std::path::Path, output: Option<&std::path::Path>, keep_unused_strings: bool, attributes: bool, list_locale_tables: bool, allow_stale_script: bool, game: &str, trigger_data: &Option<PathBuf>, extra: &[PathBuf]) -> Result<(PathBuf, u64)> {
+    check_script(project, allow_stale_script)?;
+    // The game's TriggerData (read only for a project with map/triggers/) checks the GUI functions.
+    let codecs = with_trigger_data(Registry::for_project(project, extra)?, &lazy_game(game), trigger_data);
+    let options = w3proj::PackOptions { prune: !keep_unused_strings, attributes, list_locale_tables };
+    let r = w3proj::pack_with(project, output, &codecs, options)
+        .with_context(|| format!("packing {}", project.display()))?;
+    if let Some(s) = &r.strings {
+        let list = |v: &[w3proj::wts::StringNum]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+        let say = |at: &str, s: &w3proj::wts::PruneOutcome| {
+            let table = s.table.as_deref().unwrap_or("war3map.wts");
+            if let Some(why) = &s.kept {
+                println!("{at}unused strings kept in {table}: {why}");
+            }
+            if !s.restored.is_empty() {
+                println!("{at}restored {} string(s) an earlier pack dropped and the map refers to again: {}", s.restored.len(), list(&s.restored));
+            }
+            if !s.dropped.is_empty() {
+                println!("{at}left {} unused string(s) out of {table}: {}", s.dropped.len(), list(&s.dropped));
+            }
+        };
+        say("", s);
+        for (dir, c) in &s.chapters {
+            say(&format!("maps/{dir}: "), c);
+        }
+    }
+    for t in &r.listed_locale_tables {
+        println!("listed a language's string table in the packed import list: {t}");
+    }
+    for w in &r.warnings {
+        eprintln!("warning: {w}");
+    }
+    println!("{} files, {} bytes → {}", r.files, r.bytes, r.output.display());
+    Ok((r.output.clone(), r.bytes as u64))
+}
+
 fn extra_format_dirs() -> Vec<PathBuf> {
     std::env::var("W3PROJ_FORMATS")
         .map(|v| v.split(';').filter(|s| !s.is_empty()).map(PathBuf::from).collect())
@@ -1090,62 +1185,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Pack { project, output, keep_unused_strings, attributes, list_locale_tables, force_stale, allow_terrain_only_derived, allow_seam_issues, allow_stale_script, keep_script, keep_objects, game, trigger_data } => {
             needs_map(&project, "pack")?;
             check_trigger_data(&trigger_data)?;
-            check_derived(&project, force_stale, allow_terrain_only_derived, &game, &extra)?;
-            // The placed objects as the app's Pack Map leaves them, before the script reads them (without the game: said
-            // to be left as they are).
-            if !keep_objects {
-                for (at, dir) in packed_projects(&project) {
-                    rebuild::prepare_for_pack(&dir, &at, &game, &extra)?;
-                }
-            }
-            seams::check_for_pack(&packed_projects(&project), allow_seam_issues, &extra)?;
-            // The script Studio wrote last, made again from the files now there (the pack works out war3map.w3i's ally
-            // priorities as the generator does, so the two agree); one that isn't Studio's goes in as it is, and
-            // allies.rs's check of it warns when its priorities aren't those.
-            if !keep_script && game != "none" {
-                for (at, dir) in packed_projects(&project) {
-                    match rebuild::script_for_pack(&dir, &at, &game, &extra) {
-                        rebuild::PackScript::NotMade(why) => eprintln!(
-                            "warning: {at}map script not made again ({why}): packed as the project has it, so it may not follow \
-                             the players, start locations and ally priorities of war3map.w3i (--keep-script packs it as it is without trying)"
-                        ),
-                        rebuild::PackScript::NoneMade(why) => eprintln!("warning: {at}the map has no script and none could be made ({why})"),
-                        _ => {}
-                    }
-                }
-            }
-            check_script(&project, allow_stale_script)?;
-            // The game's TriggerData (read only for a project with map/triggers/) checks the GUI functions.
-            let codecs = with_trigger_data(Registry::for_project(&project, &extra)?, &lazy_game(&game), &trigger_data);
-            let options = w3proj::PackOptions { prune: !keep_unused_strings, attributes, list_locale_tables };
-            let r = w3proj::pack_with(&project, output.as_deref(), &codecs, options)
-                .with_context(|| format!("packing {}", project.display()))?;
-            if let Some(s) = &r.strings {
-                let list = |v: &[w3proj::wts::StringNum]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-                let say = |at: &str, s: &w3proj::wts::PruneOutcome| {
-                    let table = s.table.as_deref().unwrap_or("war3map.wts");
-                    if let Some(why) = &s.kept {
-                        println!("{at}unused strings kept in {table}: {why}");
-                    }
-                    if !s.restored.is_empty() {
-                        println!("{at}restored {} string(s) an earlier pack dropped and the map refers to again: {}", s.restored.len(), list(&s.restored));
-                    }
-                    if !s.dropped.is_empty() {
-                        println!("{at}left {} unused string(s) out of {table}: {}", s.dropped.len(), list(&s.dropped));
-                    }
-                };
-                say("", s);
-                for (dir, c) in &s.chapters {
-                    say(&format!("maps/{dir}: "), c);
-                }
-            }
-            for t in &r.listed_locale_tables {
-                println!("listed a language's string table in the packed import list: {t}");
-            }
-            for w in &r.warnings {
-                eprintln!("warning: {w}");
-            }
-            println!("{} files, {} bytes → {}", r.files, r.bytes, r.output.display());
+            pack_prepare(&project, force_stale, allow_terrain_only_derived, allow_seam_issues, keep_script, keep_objects, &game, &extra)?;
+            pack_write(&project, output.as_deref(), keep_unused_strings, attributes, list_locale_tables, allow_stale_script, &game, &trigger_data, &extra)?;
         }
         Cmd::Verify { maps, baseline, update_baseline, quiet, warnings_fail, game, trigger_data } => {
             check_trigger_data(&trigger_data)?;
@@ -1284,6 +1325,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Size { project, attributes, list_locale_tables, json, game } => {
             needs_map(&project, "size")?;
             size::run(size::Options { project, attributes, list_locale_tables, json, game, formats: extra })?;
+        }
+        Cmd::Release { project, output, attributes, list_locale_tables, game, mode } => {
+            needs_map(&project, "release")?;
+            return release::run(release::Options { project, output, attributes, list_locale_tables, game, mode, formats: extra });
         }
         Cmd::Mcp => mcp::run()?,
         Cmd::ServeBackend { project, read_only } => rebuild::serve_stdio(&project, extra, read_only)?,

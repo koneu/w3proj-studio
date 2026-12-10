@@ -668,6 +668,11 @@ w3proj size MyMap/                  # what the packed map weighs, file by file, 
                                     # --attributes / --list-locale-tables as pack, --json, --game none to skip the
                                     # game (needed to tell an import that replaces a game file). Also the app's
                                     # "Map: Size Report" tab
+w3proj release MyMap/               # the release step in a row: the map check (all `check` runs), the size report,
+                                    # then the pack (`pack` with its defaults; -o, --attributes, --list-locale-tables,
+                                    # --game, --mode). An error-level problem stops it before anything is packed (no
+                                    # map file written, exit 1); warnings and unused imports are listed, not a stop.
+                                    # Ends with where the map is and its size. Also the app's "Project: Release"
 w3proj verify *.w3x                 # unpack→pack in memory, compare every file; a file that can't be read
                                     # as a map (no war3map.w3i / war3campaign.w3f) fails; TRIGSTR references
                                     # war3map.wts lacks are listed as warnings (exit 0; --warnings-fail: exit 1)

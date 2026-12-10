@@ -61,17 +61,23 @@ pub fn lines(report: &Value) -> Vec<String> {
     out
 }
 
-pub fn run(o: Options) -> Result<()> {
+/// The size report (what `run` prints), for `w3proj release` too.
+pub fn report(o: &Options) -> Result<Value> {
     let info = backend::open_project(&o.project.to_string_lossy())
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("opening {}", o.project.display()))?;
     // The whole map, as the pack packs it.
     w3proj::terrain_open::set_override(Some(w3proj::terrain_open::Choice::All));
     let server = Server { root: PathBuf::from(&info.root), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: true, jasshelper: None };
-    let report = run_host(&job(&o, &info.root), &server)?;
+    let report = run_host(&job(o, &info.root), &server)?;
     if let Some(e) = report.get("error").and_then(Value::as_str) {
         bail!("{e}");
     }
+    Ok(report)
+}
+
+pub fn run(o: Options) -> Result<()> {
+    let report = report(&o)?;
     if o.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
