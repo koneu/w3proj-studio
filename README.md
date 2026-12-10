@@ -679,6 +679,11 @@ w3proj verify *.w3x                 # unpack→pack in memory, compare every fil
 w3proj ls MyMap.w3x                 # sizes, stored sizes, flags, table sizes
 w3proj cat MyMap.w3x war3map.j
 w3proj formats [--project MyMap/] [--show w3i]   # format definitions in use
+w3proj replay LastReplay.w3g [--json]   # a replay of the current game (replay version 10100 and newer; older builds
+                                    # are refused naming their version): version and build, length, map path,
+                                    # players (name, race, team, slot), actions and orders per player, chat with
+                                    # times, and how much of it was read. --json: everything, each order's point too.
+                                    # A replay holds orders, not where units were. The app's "Replay: Open…" draws them
 
 # the installed game's own data (default install: C:\Program Files (x86)\Warcraft III)
 w3proj game info                               # build, locale, layer order

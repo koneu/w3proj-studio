@@ -22,6 +22,7 @@ mod gamedata;
 mod seams;
 mod mergehook;
 mod triggers;
+mod replay;
 
 /// Set once the reader of stdout has closed the pipe: the output is dropped from then on, but the
 /// command still finishes its work (writes, exit code) as if nothing happened.
@@ -804,6 +805,15 @@ enum Cmd {
     /// W3Proj Studio reads it (war3map.w3e.txt and the placed objects' files assembled from map/terrain/, pathing,
     /// shadows and the minimap from build/derived/).
     Cat { map: PathBuf, file: String },
+    /// Summarize a replay (.w3g) of the current game: version and build, length, map path, players (name, race,
+    /// team, slot), actions and orders per player, chat with times, and how much of it could be read. A replay holds
+    /// the players' actions, not where units were: orders are what was asked for.
+    Replay {
+        file: PathBuf,
+        /// Print everything read (orders with their points included) as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List the format definitions in use (built-in, W3PROJ_FORMATS, project).
     Formats {
         /// Include the project's .w3proj/formats overrides.
@@ -1551,6 +1561,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             }
         }
+        Cmd::Replay { file, json } => return replay::run(&file, json),
         Cmd::Cat { map, file } => {
             let bytes = if map.join(w3proj::project::MANIFEST).is_file() {
                 let path = file.split(['/', '\\']).fold(map.join(w3proj::project::MAP_DIR), |p, c| p.join(c));
