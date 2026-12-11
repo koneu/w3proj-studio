@@ -21,7 +21,7 @@ import type { EditorState } from "./editorstate";
 
 /** The resolver of the field references in the tab's texts, made once per tab. */
 const refs = new WeakMap<EditorState, ReturnType<typeof tooltipRefs>>();
-const refsOf = (st: EditorState) => { let r = refs.get(st); if (!r) refs.set(st, (r = tooltipRefs(st))); return r; };
+export const refsOf = (st: EditorState) => { let r = refs.get(st); if (!r) refs.set(st, (r = tooltipRefs(st))); return r; };
 
 /** Icons and textures as a thumbnail; models with a button opening the model viewer. */
 export function artPreview(st: EditorState, metaType: string, value: string): HTMLElement | null {

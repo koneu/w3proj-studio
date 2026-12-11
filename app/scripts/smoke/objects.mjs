@@ -670,6 +670,57 @@ async function objectTooltipPreview(page, found) {
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
 
+/** The command card of a unit in the Object Editor: two custom abilities put on one position with one hotkey show both
+ *  marks (and the card's tooltip of a button), a click on a button opens that ability, a changed position there takes
+ *  the position mark off the card of the unit without a reload. */
+async function commandCard(page, found) {
+  const fail = (what) => found.push(`command card: ${what}`);
+  const k = await heightKit(page, "CommandCard");
+  try {
+    const make = async (name) => {
+      const id = JSON.parse(await k.tool("create_object", { kind: "abilities", base: "AHhb" })).id;
+      await k.tool("set_object_fields", { kind: "abilities", id, changes: [{ field: "anam", value: name }, { field: "abpx", value: 1 }, { field: "abpy", value: 1 }, { field: "ahky", value: "Q" }, { field: "atp1", level: 1, value: `|cffFF0303${name}|r (Q)` }] });
+      return id;
+    };
+    const first = await make("Card One"), second = await make("Card Two");
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "unam", value: "Card Unit" }, { field: "uabi", value: `Aatk,Amov,${first},${second}` }] });
+    await k.save();
+    await page.evaluate(`w3.editors.closeAll()`);
+    const card = (js) => page.evaluate(`(() => { const g = document.querySelector(".obj-card-grid"); return ${js}; })()`);
+    const kinds = () => card(`[...document.querySelectorAll(".obj-card-findings [data-finding]")].map((l) => l.dataset.finding).sort()`);
+    const open = (kind, id) => page.evaluate(`void w3.commands.execute("w3.objectEditor.open", ${lit(kind)}, ${lit(id)})`);
+    await open("w3u", unit);
+    if (!(await soon(async () => (await kinds())?.length > 0, 30000))) return fail(`no findings on the card of a unit with two abilities on one position: ${lit(await kinds())}`);
+    const got = await kinds();
+    if (JSON.stringify(got) !== JSON.stringify(["clash", "hotkey"])) fail(`the findings are ${lit(got)}, not clash and hotkey`);
+    const at = (x, y) => card(`g.querySelector('[data-pos="${x},${y}"]')?.dataset.ref ?? null`);
+    const standard = await card(`[...g.querySelectorAll(".obj-card-btn")].filter((b) => b.dataset.ref === "").map((b) => b.dataset.pos).sort().join(" ")`);
+    if (standard !== "0,0 0,1 1,0 2,0 3,0") fail(`the standard buttons stand at ${lit(standard)}`);
+    if ((await at(1, 1)) !== `w3a:${first}`) fail(`the button at 1,1 is ${lit(await at(1, 1))}, not the first ability's (the game shows one of the two)`);
+    const marked = await card(`g.querySelector('[data-pos="1,1"]').className.includes("problem-clash")`);
+    if (!marked) fail("the shown button has no clash mark");
+    // The tooltip of the button under the mouse: its name line with the colour code drawn, the hotkey.
+    await page.evaluate(`document.querySelector('.obj-card-btn[data-pos="1,1"]').dispatchEvent(new MouseEvent("mouseenter"))`);
+    const tip = await page.evaluate(`(() => { const t = document.querySelector(".obj-card-tip"); return { name: t.querySelector(".obj-card-tip-name")?.textContent, color: t.querySelector(".obj-card-tip-name span")?.style.color, meta: t.querySelector(".obj-card-tip-meta")?.textContent }; })()`);
+    if (tip.name !== "Card One (Q)" || tip.color !== "rgb(255, 3, 3)" || !/Hotkey: Q/.test(tip.meta ?? "")) fail(`the tooltip is ${lit(tip)}`);
+    // A click opens the ability in its editor, where its position is changed (as typed).
+    await page.evaluate(`document.querySelector('.obj-card-btn[data-pos="1,1"]').click()`);
+    const row = (field) => `[...document.querySelectorAll(".obj-table tr")].find((r) => r.querySelector("td code")?.textContent === ${lit(field)})?.querySelector("input")`;
+    if (!(await soon(async () => (await page.evaluate(`w3.editors.activePath()`)) === "map/war3map.w3a.json" && (await page.evaluate(`!!(${row("abpx")})`)), 30000))) return fail(`the click didn't open the ability: ${lit(await page.evaluate(`w3.editors.activePath()`))}`);
+    if (!(await soon(() => page.evaluate(`[...document.querySelectorAll(".obj-detail-header code")].find((c) => c.offsetParent)?.textContent.startsWith(${lit(first)})`), 15000))) fail(`the ability editor shows ${lit(await page.evaluate(`[...document.querySelectorAll(".obj-detail-header")].find((c) => c.offsetParent)?.textContent`))}, not ${first}`);
+    await page.evaluate(`(() => { const i = ${row("abpx")}; i.focus(); i.value = "2"; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await open("w3u", unit);
+    if (!(await soon(async () => JSON.stringify(await kinds()) === JSON.stringify(["hotkey"]), 30000))) fail(`after the position change the findings are ${lit(await kinds())}, not just the hotkey`);
+    if ((await at(2, 1)) !== `w3a:${first}` || (await at(1, 1)) !== `w3a:${second}`) fail(`after the change the buttons are ${lit([await at(2, 1), await at(1, 1)])}`);
+  } finally {
+    await page.evaluate(`w3.editors.saveAll()`).catch(() => {});
+    await settled(page).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 /** The Balance Table: a custom unit with set hit points and damage has a row with the numbers worked out from its fields,
  *  a header click sorts, and a click on the row opens the unit in the Object Editor. */
 async function balanceTable(page, found) {
@@ -2978,7 +3029,7 @@ async function findUsages(page, found) {
   }
 }
 
-export { destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
+export { commandCard, destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,

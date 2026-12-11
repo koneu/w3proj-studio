@@ -74,7 +74,7 @@ import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
 import { mcpEditSwitch, mcpForestChain, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
   modelViewerTileset, shadowTextureOrder, terrainModelTexture, textureSizes } from "./smoke/models.mjs";
-import { destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
+import { commandCard, destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
@@ -968,6 +968,7 @@ async function run() {
         codePageOtherEditors,
         codePageStrings,
         codePageTextEditor,
+        commandCard,
         configSafety,
         contextLoss,
         dataSafety,
@@ -1409,6 +1410,7 @@ const CHECKS = [
   [objectPickerSuffix, "object picker suffix"],
   [objectNewFromCustom, "new object from a custom one"],
   [objectTooltipPreview, "tooltip preview"],
+  [commandCard, "command card"],
   [balanceTable, "balance table"],
   [triggerParamColorTools, "trigger parameter colour tools"],
   [explorerDrag, "explorer drag"],
