@@ -17,6 +17,8 @@ export const TEST_MAP_SETTINGS = {
   /** Record Unit Paths: Test Map packs a test copy with the unit recorder (lib/script/recorder.ts). */
   recordUnits: "testMap.recordUnits",
   recordInterval: "testMap.recordInterval",
+  /** Trace Triggers: the test copy's script also records which trigger fired when (lib/script/recorder.ts, trace). */
+  traceTriggers: "testMap.traceTriggers",
 } as const;
 
 /** Where Test Map packs the test copy with the recorder: build/test/ under the project, under the release output's

@@ -3,8 +3,15 @@
 // lines are made here and there from the same constants. The files come from the game's folder, where anything can
 // be: every line is checked, sizes and counts are capped, and what isn't a record of this format is passed over.
 
-/** The format's version, the second word of each file's first record. */
-export const RECORDING_VERSION = 1;
+/** The format's version the recorder writes, the second word of each file's first record. Version 2 added the trigger
+ *  trace's `g` records; the reader takes 1 (unit records only) and 2. */
+export const RECORDING_VERSION = 2;
+/** The oldest version the reader takes. */
+const OLDEST_VERSION = 1;
+/** The longest trigger name in a `g` record (the recorder cuts names there). */
+export const MAX_TRIGGER_NAME = 60;
+/** The most trigger records the reader keeps (a trigger a tick, for a game of hours). */
+const MAX_TRIGGER_RECORDS = 200_000;
 /** The folder under CustomMapData the recorder writes into. */
 export const RECORDING_FOLDER = "w3proj-studio";
 /** The most chunk files of one run the recorder writes and the reader takes. */
@@ -36,6 +43,11 @@ export interface RecPoint { t: number; x: number; y: number; owner: number }
 export interface RecDeath { t: number; unit: number; owner: number; type: number; killer: number; x: number; y: number }
 /** One unit's recorded positions, in time order; a unit whose type changes (or whose number the game gives a new unit
  *  after a death) starts another track. */
+/** The trigger trace's record: a trigger that fired since the recorder's last tick. `t`: the first firing's game time;
+ *  `fires`: how often it fired in that tick (repeats are folded: a trigger on a 0.01 s timer is one record a tick);
+ *  `passes`: how often its conditions passed and its actions ran. `name`: the trigger's script name (the trigger
+ *  editor's name with other characters than a-z, 0-9 and _ as _). */
+export interface RecTrigger { t: number; name: string; fires: number; passes: number }
 export interface RecTrack { unit: number; type: number; points: RecPoint[]; death?: RecDeath }
 export interface Recording {
   key: string; run: string;
@@ -47,6 +59,10 @@ export interface Recording {
   colors: number[];
   tracks: RecTrack[];
   deaths: RecDeath[];
+  /** The trigger trace (version 2, with the trigger trace on), in time order; empty otherwise. */
+  triggers: RecTrigger[];
+  /** The format version of the files (the highest of them); 0 when none was read. */
+  version: number;
   /** Chunk files read. */
   chunks: number;
   /** Record lines that weren't one of this format's (or out of range), passed over. */
@@ -117,19 +133,19 @@ const int = (s: string | undefined) => (s !== undefined && INT.test(s) ? Number(
 /** Game coordinates beyond any map's (a map is at most 480 tiles of 128 across, centred near 0). */
 const COORD = 1 << 20;
 
-interface ChunkRead { header: { chunk: number; intervalMs: number } | null; colors: number[] | null; points: { t: number; unit: number; owner: number; type: number; x: number; y: number }[]; deaths: RecDeath[]; skipped: number }
+interface ChunkRead { header: { chunk: number; intervalMs: number; version: number } | null; triggers: RecTrigger[]; colors: number[] | null; points: { t: number; unit: number; owner: number; type: number; x: number; y: number }[]; deaths: RecDeath[]; skipped: number }
 
 /** One chunk file's records. Its header must name `key`, `run` and `chunk`, else the file counts as none (null). */
 export function readChunk(text: string, key: string, run: string, chunk: number): ChunkRead | null {
   const strings = preloadStrings(text);
-  const out: ChunkRead = { header: null, colors: null, points: [], deaths: [], skipped: 0 };
+  const out: ChunkRead = { header: null, colors: null, points: [], deaths: [], triggers: [], skipped: 0 };
   for (const s of strings) {
     if (s.length > MAX_RECORD) { out.skipped++; continue; }
     const w = s.split(" ");
     if (w[0] === "w3ps") {
-      if (out.header || int(w[1]) !== RECORDING_VERSION || w[2] !== key || w[3] !== run || int(w[4]) !== chunk) return null;
+      if (out.header || !(int(w[1]) >= OLDEST_VERSION && int(w[1]) <= RECORDING_VERSION) || w[2] !== key || w[3] !== run || int(w[4]) !== chunk) return null;
       const interval = int(w[5]);
-      out.header = { chunk, intervalMs: interval > 0 && interval <= 3_600_000 ? interval : 0 };
+      out.header = { chunk, intervalMs: interval > 0 && interval <= 3_600_000 ? interval : 0, version: int(w[1]) };
       continue;
     }
     if (!out.header) { out.skipped++; continue; }
@@ -144,6 +160,10 @@ export function readChunk(text: string, key: string, run: string, chunk: number)
       const [t, unit, owner, type, killer, x, y] = w.slice(1).map(int);
       if (t >= 0 && unit > 0 && owner >= 0 && owner < 32 && Number.isFinite(type) && killer >= 0 && Math.abs(x) < COORD && Math.abs(y) < COORD) out.deaths.push({ t, unit, owner, type, killer, x, y });
       else out.skipped++;
+    } else if (w[0] === "g" && w.length === 5 && out.header.version >= 2) {
+      const t = int(w[1]), fires = int(w[3]), passes = int(w[4]);
+      if (t >= 0 && /^\w{1,60}$/.test(w[2]) && fires >= 1 && passes >= 0 && passes <= fires) out.triggers.push({ t, name: w[2], fires, passes });
+      else out.skipped++;
     } else out.skipped++;
   }
   return out.header ? out : null;
@@ -152,7 +172,7 @@ export function readChunk(text: string, key: string, run: string, chunk: number)
 /** The run's chunks (texts in chunk order, from 0) as tracks and deaths. A chunk whose header isn't its own ends the
  *  run there (`stopped`). */
 export function readRecording(texts: readonly string[], key: string, run: string): Recording {
-  const rec: Recording = { key, run, intervalMs: 0, endMs: 0, colors: [], tracks: [], deaths: [], chunks: 0, skipped: 0 };
+  const rec: Recording = { key, run, intervalMs: 0, endMs: 0, colors: [], tracks: [], deaths: [], triggers: [], version: 0, chunks: 0, skipped: 0 };
   const current = new Map<number, RecTrack>();
   for (let n = 0; n < texts.length; n++) {
     const c = readChunk(texts[n], key, run, n);
@@ -160,6 +180,12 @@ export function readRecording(texts: readonly string[], key: string, run: string
     rec.chunks++;
     rec.skipped += c.skipped;
     if (!rec.intervalMs) rec.intervalMs = c.header!.intervalMs;
+    rec.version = Math.max(rec.version, c.header!.version);
+    for (const g of c.triggers) {
+      if (rec.triggers.length >= MAX_TRIGGER_RECORDS) { rec.skipped++; continue; }
+      rec.triggers.push(g);
+      rec.endMs = Math.max(rec.endMs, g.t);
+    }
     if (c.colors) rec.colors = c.colors;
     // Points and deaths of one chunk in time order (a death between two ticks lands between their points).
     const events = [...c.points.map((p) => ({ t: p.t, p, d: null as RecDeath | null })), ...c.deaths.map((d) => ({ t: d.t, p: null, d }))].sort((a, b) => a.t - b.t);
@@ -189,6 +215,7 @@ export function readRecording(texts: readonly string[], key: string, run: string
       }
     }
   }
+  rec.triggers.sort((a, b) => a.t - b.t);
   return rec;
 }
 

@@ -204,7 +204,10 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
   /** The map comparison (mapdifflayer.ts): the legend, the tinted tiles and the marks of added, removed and moved objects. */
   const mapDiff = createMapDiff({ terrain, doodads: () => sess.dooFile?.list ?? [], units: () => sess.unitsFile?.list ?? [] });
   /** The Replay layer (replaylayer.ts): a replay's orders; its scrubber and heat map box draw the layers again. */
-  const replay = createReplayLayer({ refresh: () => { if (groundLayersOn().replayOrders) void refreshLayers(); } });
+  const replay = createReplayLayer({
+    refresh: () => { if (groundLayersOn().replayOrders) void refreshLayers(); },
+    openTrigger: (name) => { void w3.commands.execute("w3.triggers.revealScriptName", name).catch((e) => void w3.window.showInfo(`Couldn't open the trigger ${name}: ${String(e)}`)); },
+  });
   let analysisLabels: { x: number; y: number; el: HTMLElement }[] = [];
   /** The marks of the Analysis layer (mines, camps) and of the comparison are made again, in the label layer with the others. */
   const setAnalysisLabels = () => {

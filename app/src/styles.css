@@ -513,6 +513,12 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .replay-controls input[type="range"] { flex: 1; min-width: 0; }
 .replay-player { display: flex; align-items: center; gap: 6px; }
 .replay-swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; border: 1px solid rgba(255, 255, 255, 0.6); }
+.replay-trace-list { max-height: 160px; overflow-y: auto; margin-top: 2px; }
+.replay-trace-entry { display: flex; align-items: center; gap: 6px; width: 100%; padding: 1px 2px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.replay-trace-entry:hover, .replay-trace-entry:focus-visible { background: rgba(255, 255, 255, 0.15); }
+.replay-trace-entry.later { opacity: 0.4; }
+.replay-trace-entry.fired .replay-trace-time { color: #ffd21f; }
+.replay-trace-time { font-variant-numeric: tabular-nums; flex: none; }
 .replay-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .replay-count { color: #ccc; font-variant-numeric: tabular-nums; }
 /* The map comparison's legend sits at the bottom right, clear of the Analysis legend at the top. */

@@ -49,6 +49,7 @@
       { "id": "w3.triggers.cutItem", "when": "map", "title": "Trigger Editor: Cut Selected Items", "category": "Triggers" },
       { "id": "w3.triggers.pasteItem", "when": "map", "title": "Trigger Editor: Paste Items", "category": "Triggers" },
       { "id": "w3.triggers.rename", "when": "map", "title": "Trigger Editor: Rename", "category": "Triggers" },
+      { "id": "w3.triggers.revealScriptName", "when": "map", "title": "Trigger Editor: Go to Trigger by Script Name", "category": "Module", "hidden": true },
       { "id": "w3.triggers.reveal", "when": "map", "title": "Trigger Editor: Go to Trigger", "category": "Module", "hidden": true },
       { "id": "w3.triggers.itemAction", "when": "map", "title": "Trigger Editor: Rename or Delete a Trigger or Variable", "category": "Module", "hidden": true },
       { "id": "w3.triggers.renameGlobals", "when": "map", "title": "Trigger Editor: Rename References", "category": "Module", "hidden": true }

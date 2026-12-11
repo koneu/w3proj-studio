@@ -57,6 +57,17 @@ export function recordedNote(intervalMs: number, withReplay: boolean): string {
  *  the deaths marked, and the line segments drawn. */
 export interface RecordedDrawn { units: Record<number, number>; deaths: Record<number, number>; segments: number }
 
+/** The most trigger entries the timeline lists (the first ones in time); the rest are counted. */
+export const MAX_TIMELINE = 500;
+
+/** The trace's note, word for word (app-smoke reads it): what the timeline lists and how repeats were folded. */
+export function traceNote(rec: Recording): string {
+  const folded = rec.triggers.filter((g) => g.fires > 1).length;
+  const s = Math.round(rec.intervalMs / 100) / 10;
+  const listed = Math.min(rec.triggers.length, MAX_TIMELINE);
+  return `Trigger trace: ${rec.triggers.length} entr${rec.triggers.length === 1 ? "y" : "ies"}${rec.triggers.length > listed ? `, the first ${listed} listed` : ""}. A trigger that fires again within one ${s} s tick is one entry with its count (×n)${folded ? `; ${folded} entr${folded === 1 ? "y is" : "ies are"} folded so` : ""}.`;
+}
+
 export interface ReplayPicture {
   rgba: Uint8Array;
   /** Pixels coloured. */
@@ -182,6 +193,9 @@ export interface ReplayState {
   loaded: boolean; source: string | null; title: string; note: string; upToMs: number; endMs: number; heat: boolean;
   players: { id: number; name: string; color: number; drawn: number; orders: number }[]; painted: number; lines: number; coverage: string | null;
   /** The recording shown (Replay: Open Recorded Test…), null without one. */
+  /** The trigger trace's timeline: entries listed, how many fired up to the scrubber's time, the entries folded
+   *  (fires above 1), and the whole count; null without trace records. */
+  trace: null | { entries: number; listed: number; fired: number; folded: number; note: string };
   recorded: null | {
     source: string; key: string; run: string; intervalMs: number; endMs: number; chunks: number; tracks: number; deaths: number;
     /** Drawn up to the scrubber's time: units per owner, deaths per owner, path segments. */
@@ -189,7 +203,7 @@ export interface ReplayState {
   };
 }
 
-export function createReplayLayer(host: { refresh: () => void }) {
+export function createReplayLayer(host: { refresh: () => void; /** A trigger entry clicked: its script name. */ openTrigger?: (name: string) => void }) {
   const title = h("div.terrain-legend-title");
   const rows = h("div.replay-players");
   const timeLabel = h("span");
@@ -204,7 +218,36 @@ export function createReplayLayer(host: { refresh: () => void }) {
   const controls = h("div.replay-controls", {},
     h("label.replay-time", {}, "Up to ", timeLabel, slider),
     heatLabel);
-  const legend = h("div.terrain-legend.replay-legend", { hidden: true, role: "group", "aria-label": "Replay legend" }, title, controls, rows, bar, scale, coverage, note);
+  const traceBox = h("div.replay-trace", { hidden: true });
+  const traceList = h("div.replay-trace-list", { role: "list", "aria-label": "Trigger trace" });
+  const legend = h("div.terrain-legend.replay-legend", { hidden: true, role: "group", "aria-label": "Replay legend" }, title, controls, rows, bar, scale, traceBox, coverage, note);
+  let traceRows: { el: HTMLElement; t: number }[] = [];
+  let traceFired = 0;
+  /** The timeline: one button per trace entry (the first MAX_TIMELINE), made when a recording loads. */
+  const buildTrace = (r: Recording | null) => {
+    traceRows = [];
+    if (!r || !r.triggers.length) { traceBox.hidden = true; traceBox.replaceChildren(); return; }
+    for (const g of r.triggers.slice(0, MAX_TIMELINE)) {
+      const el = h("button.replay-trace-entry", { type: "button", role: "listitem", "data-trigger": g.name, title: `Open ${g.name} in the trigger editor` },
+        h("span.replay-trace-time", {}, clock(g.t)), h("span.replay-name", {}, g.name),
+        h("span.replay-count", {}, `${g.fires > 1 ? `×${g.fires}` : ""}${g.passes < g.fires ? ` ${g.passes} passed` : ""}`.trim()));
+      el.addEventListener("click", () => host.openTrigger?.(g.name));
+      traceRows.push({ el, t: g.t });
+    }
+    traceList.replaceChildren(...traceRows.map((x) => x.el));
+    traceBox.replaceChildren(h("div.terrain-legend-note", {}, traceNote(r)), traceList);
+    traceBox.hidden = false;
+  };
+  /** The entries fired up to the scrubber's time are marked, the later ones dimmed. */
+  const markTrace = () => {
+    traceFired = 0;
+    for (const x of traceRows) {
+      const fired = x.t <= upTo;
+      if (fired) traceFired++;
+      x.el.classList.toggle("fired", fired);
+      x.el.classList.toggle("later", !fired);
+    }
+  };
   let data: ReplayData | null = null, source: string | null = null;
   let rec: Recording | null = null, recSource: string | null = null;
   let last: ReplayPicture | null = null;
@@ -213,6 +256,7 @@ export function createReplayLayer(host: { refresh: () => void }) {
   const changed = () => {
     upTo = Number(slider.value);
     timeLabel.textContent = clock(upTo);
+    markTrace();
     if (frame) return;
     frame = requestAnimationFrame(() => { frame = 0; host.refresh(); });
   };
@@ -264,6 +308,8 @@ export function createReplayLayer(host: { refresh: () => void }) {
     if (!data) heatBox.checked = false;
     slider.setAttribute("aria-label", rec ? "Show paths and orders up to this time" : "Show orders up to this time");
     showRows(null);
+    buildTrace(rec);
+    markTrace();
   };
 
   return {
@@ -298,6 +344,7 @@ export function createReplayLayer(host: { refresh: () => void }) {
       lo.textContent = "0";
       hi.textContent = `${last.max} orders per ${CELL * BLOCK} x ${CELL * BLOCK}`;
       showRows(last);
+      markTrace();
       return last.painted ? last.rgba : null;
     },
     /** The layer is off: the legend goes (the replay stays, for when it is turned on again). */
@@ -308,6 +355,7 @@ export function createReplayLayer(host: { refresh: () => void }) {
       if (opts.heat !== undefined) heatBox.checked = opts.heat;
       upTo = Number(slider.value);
       timeLabel.textContent = clock(upTo);
+      markTrace();
       host.refresh();
     },
     dispose() { if (frame) cancelAnimationFrame(frame); frame = 0; data = null; rec = null; },
@@ -315,6 +363,7 @@ export function createReplayLayer(host: { refresh: () => void }) {
       loaded: !!data, source, title: title.textContent ?? "", note: note.textContent ?? "", upToMs: upTo, endMs: Number(slider.max), heat: heatBox.checked,
       players: (data?.players ?? []).map((p) => ({ id: p.id, name: p.name, color: p.color, drawn: last?.drawn[p.id] ?? 0, orders: p.orders })),
       painted: last?.painted ?? 0, lines: last?.lines ?? 0, coverage: data ? coverageText(data) : null,
+      trace: rec?.triggers.length ? { entries: rec.triggers.length, listed: traceRows.length, fired: traceFired, folded: rec.triggers.filter((g) => g.fires > 1).length, note: traceNote(rec) } : null,
       recorded: rec ? {
         source: recSource ?? "", key: rec.key, run: rec.run, intervalMs: rec.intervalMs, endMs: rec.endMs, chunks: rec.chunks, tracks: rec.tracks.length, deaths: rec.deaths.length,
         drawn: last?.recorded ?? { units: {}, deaths: {}, segments: 0 },

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readRecording, type Recording } from "../../lib/recording";
-import { clock, mapKey, playerRgb, recordedNote, replayEnd, replayPicture, type ReplayData, type ReplayOrder } from "./replaylayer";
+import { clock, mapKey, MAX_TIMELINE, playerRgb, recordedNote, replayEnd, replayPicture, traceNote, type ReplayData, type ReplayOrder } from "./replaylayer";
 
 const order = (timeMs: number, player: number, x: number, y: number, selection = 1, kind = "move"): ReplayOrder =>
   ({ timeMs, player, kind, orderId: 851986, x, y, onObject: false, selection });
@@ -124,4 +124,13 @@ test("map names compare without folders, case or extension; times read as the CL
   assert.equal(mapKey("build/WorldEditTestMap.W3M"), "worldedittestmap");
   assert.equal(mapKey(undefined), "");
   assert.deepEqual([clock(0), clock(65_400), clock(3_725_000)], ["0:00", "1:05", "1:02:05"]);
+});
+
+test("the trace note says what the timeline lists and that repeats within a tick are folded, with how many entries are", () => {
+  const rec = readRecording([["w3ps 2 m r 0 2000 0", "g 10 A 200 200", "g 20 B 1 1", "g 2010 A 150 150"].map((r) => `\tcall Preload( "${r}" )`).join("\n")], "m", "r");
+  assert.equal(traceNote(rec), "Trigger trace: 3 entries. A trigger that fires again within one 2 s tick is one entry with its count (×n); 2 entries are folded so.");
+  const one = readRecording([["w3ps 2 m r 0 500 0", "g 10 A 1 1"].map((r) => `\tcall Preload( "${r}" )`).join("\n")], "m", "r");
+  assert.equal(traceNote(one), "Trigger trace: 1 entry. A trigger that fires again within one 0.5 s tick is one entry with its count (×n).");
+  const many = { ...rec, triggers: Array.from({ length: MAX_TIMELINE + 5 }, (_, i) => ({ t: i, name: "A", fires: 1, passes: 1 })) };
+  assert.match(traceNote(many), new RegExp(`${MAX_TIMELINE + 5} entries, the first ${MAX_TIMELINE} listed`));
 });

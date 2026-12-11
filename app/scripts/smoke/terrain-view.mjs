@@ -6,6 +6,7 @@ import { cli, closeTerrainSettings, countFrames, existsSync, fixtureTriggerData,
   openTerrainSettings, pixelsApart, plainGridView, readDiskFile, readFileSync, readMapFile, readMapJson, readTriggerTree,
   relative, resetViewSettings, resolve, restoreWindow, retype, rmSync, run, settled, settledMapPicture, sleep, soon, spawnSync,
   unfold, until, walk, work, writeFileSync } from "../app-smoke.mjs";
+import { createHash } from "node:crypto";
 import { utimesSync } from "node:fs";
 import { processesBelow } from "../webdriver.mjs";
 import { constants as zlibConstants, crc32, deflateSync } from "node:zlib";
@@ -3106,7 +3107,7 @@ async function testRecorder(page, found) {
     await settled(page);
     const test = existsSync(testCopy) ? scriptOf(testCopy) : null;
     if (!test) return fail(`no test copy with a script at ${testCopy}`);
-    const head = /Preload\("w3ps 1 (\w+) (\w+) "/.exec(test.text);
+    const head = /Preload\("w3ps 2 (\w+) (\w+) "/.exec(test.text);
     if (!test.text.includes(test.name === "war3map.j" ? "call w3ps_rec_Init()" : "w3ps_rec_init()") || !head) return fail(`the test copy's ${test.name} has no recorder: ${lit(test.text.slice(-400))}`);
     if (existsSync(output)) fail("Test Map with the recorder packed the release output too");
     const inProject = walk(k.root).filter((p) => !p.startsWith(join(k.root, "build", "test")) && readDiskFile(p).includes("w3ps_rec_"));
@@ -3172,5 +3173,108 @@ async function testRecorder(page, found) {
   }
 }
 
+/** Test Map: Trace Triggers. A test copy packed with the trace (alone, then with Record Unit Paths): the trigger calls of its
+ *  script go through the trace's helpers, the project's own files and a pack and release don't change or hold them; a
+ *  recording written here (version 2, with folded g records) is listed on a timeline under the Replay legend, the scrubber
+ *  marks the entries fired up to its time, and a click on an entry opens that trigger in the trigger editor. */
+async function testTrace(page, found) {
+  const fail = (what) => found.push(`test trace: ${what}`);
+  const k = await heightKit(page, "TestTrace");
+  const gamePath = await page.evaluate(`w3.settings.inspect("game.path").user ?? null`);
+  try {
+    const state = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`));
+    const entries = () => page.evaluate(`[...document.querySelectorAll(".replay-legend .replay-trace-entry")].map((e) => ({ name: e.dataset.trigger, text: e.textContent, fired: e.classList.contains("fired"), later: e.classList.contains("later") }))`);
+    await until("the terrain view", async () => (await state()) !== null, 20000);
+    if ((await state()).gameView) await k.run("w3.terrain.toggleGameView");
+    const output = resolve(k.root, await page.evaluate(`w3.workspace.project().default_output`));
+    const testCopy = join(k.root, "build", "test", output.split(/[\\/]/).pop());
+    rmSync(output, { force: true });
+    rmSync(join(k.root, "build", "test"), { recursive: true, force: true });
+    const scriptOf = (map) => {
+      for (const name of ["war3map.j", "war3map.lua"]) {
+        const r = spawnSync(cli, ["cat", map, name], { maxBuffer: 1 << 28 });
+        if (r.status === 0) return { name, text: r.stdout.toString("latin1") };
+      }
+      return null;
+    };
+    const projectFiles = () => walk(k.root).filter((p) => !p.startsWith(join(k.root, "build"))).sort().map((p) => `${relative(k.root, p)} ${createHash("sha256").update(readFileSync(p)).digest("hex")}`);
+    const before = projectFiles();
+    await page.evaluate(`w3.settings.set("game.path", ${lit(join(work, "no-game", "test-trace", "Warcraft III.exe"))})`);
+
+    // (a) The trace alone: the toggle command, then Test Map (it stops at the launch: no game there).
+    const on = await page.evaluate(`w3.commands.execute("w3.project.toggleTraceTriggers")`);
+    if (on !== true || (await page.evaluate(`w3.settings.get("testMap.traceTriggers")`)) !== true) fail(`Trace Triggers (On/Off) answered ${lit(on)}`);
+    const launched = await k.run("w3.project.testMap");
+    if (!/not found/.test(launched ?? "")) fail(`Test Map without a game answered ${lit(launched)}, not that the game isn't found`);
+    await settled(page);
+    const test = existsSync(testCopy) ? scriptOf(testCopy) : null;
+    if (!test) return fail(`no test copy with a script at ${testCopy}`);
+    const jass = test.name === "war3map.j";
+    const head = /Preload\("w3ps 2 (\w+) (\w+) "/.exec(test.text);
+    if (!head) return fail(`the test copy's ${test.name} has no recorder header: ${lit(test.text.slice(-300))}`);
+    const routed = jass ? /call w3ps_trc_(?:Action|Cond)\("\w+", /.test(test.text) : /\bw3ps_trc_(?:Action|Cond)\("\w+", /.test(test.text);
+    if (!routed || !test.text.includes(jass ? "function w3ps_trc_Flush" : "function w3ps_trc_Action")) fail(`the test copy's trigger calls don't go through the trace: ${lit(test.text.slice(0, 300))}`);
+    if (/call TriggerAdd(?:Action|Condition)\(gg_trg_/.test(test.text)) fail("the test copy still has a direct TriggerAdd… call on a GUI trigger");
+    if (/w3ps_rec_Batch|w3ps_rec_Death|GroupEnumUnitsOfPlayer\(w3ps/.test(test.text)) fail("the trace alone has the unit recorder in it");
+    // (b) With Record Unit Paths too: both in one script.
+    await page.evaluate(`w3.settings.set("testMap.recordUnits", true, "user")`);
+    await k.run("w3.project.testMap");
+    await settled(page);
+    const both = existsSync(testCopy) ? scriptOf(testCopy) : null;
+    if (!both || !both.text.includes("w3ps_trc_Action") || !both.text.includes(jass ? "w3ps_rec_Batch" : "EVENT_PLAYER_UNIT_DEATH")) fail("with both on, the test copy doesn't hold the trace and the unit recorder");
+    if (existsSync(output)) fail("Test Map with the trace packed the release output too");
+    // The project's own files, a normal pack and a release: unchanged, without any of it.
+    const after = projectFiles();
+    if (lit(after) !== lit(before)) fail(`the project's files changed: ${lit(after.filter((f) => !before.includes(f)))}`);
+    if (walk(k.root).filter((p) => !p.startsWith(join(k.root, "build", "test")) && /w3ps_(?:rec|trc)_/.test(readDiskFile(p).toString("latin1"))).length) fail("the project's files hold the trace");
+    await page.evaluate(`void w3.commands.execute("w3.project.pack")`);
+    await until("the pack", () => existsSync(output), 30000).catch(() => fail("Pack wrote no release output"));
+    await settled(page);
+    const packed = existsSync(output) ? scriptOf(output) : null;
+    if (!packed || /w3ps_(?:rec|trc)_/.test(packed.text)) fail(`the pack's script: ${packed ? "holds the trace" : "missing"}`);
+    if (packed && test.text.replace(/w3ps_trc_(?:Action|Cond)\("\w+", /g, "").length < packed.text.length) fail("the test copy's script is shorter than the map's own");
+
+    // (c) A recording with trace records, as the game would write it: Melee Initialization once, a 0.01 s trigger folded to
+    // 200 firings in each of two ticks, and a trigger the map's script makes itself.
+    const [, key, run] = head;
+    const folder = join(k.root, "build", "fake-CustomMapData", "w3proj-studio");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    const records = ["w3ps 2 " + key + " " + run + " 0 2000 0", "c 0 1", "p 2000 1048577 0 1751543663 -1024 -1024", "p 8000 1048577 0 1751543663 512 -1024",
+      "g 1000 Melee_Initialization 1 1", "g 2010 Periodic_Thing 200 200", "g 4010 Periodic_Thing 200 150", "g 6000 Made_In_Script 1 0"];
+    writeFileSync(join(folder, `${key}-${run}-0.txt`), ["function PreloadFiles takes nothing returns nothing", "", "\tcall PreloadStart()", ...records.map((r) => `\tcall Preload( "${r}" )`), "\tcall PreloadEnd( 0.0 )", "", "endfunction", ""].join("\r\n"));
+    const shown = await page.evaluate(`w3.commands.execute("w3.terrain.replayOpenRecorded", ${lit(folder)}).then((v) => v, (e) => "error: " + String(e))`);
+    if (shown !== true) return fail(`Replay: Open Recorded Test… answered ${lit(shown)}`);
+    let s;
+    await until("the timeline", async () => (s = await state()).replay.trace?.entries === 4 && (await entries()).length === 4, 20000)
+      .catch(async () => fail(`after opening: ${lit(s?.replay)}, entries ${lit(await entries())}`));
+    const tr = s?.replay.trace;
+    if (!tr || tr.entries !== 4 || tr.listed !== 4 || tr.fired !== 4 || tr.folded !== 2) fail(`the trace: ${lit(tr)} (4 entries, all fired at the end, 2 folded)`);
+    if (!tr?.note.includes("folded") || !tr.note.includes("(×n)")) fail(`the note says nothing of folded repeats: ${lit(tr?.note)}`);
+    const list = await entries();
+    if (lit(list.map((e) => e.name)) !== lit(["Melee_Initialization", "Periodic_Thing", "Periodic_Thing", "Made_In_Script"])) fail(`the timeline: ${lit(list)}`);
+    if (!list[1]?.text.includes("×200") || !list[2]?.text.includes("×200 150 passed") || !list[1].text.includes("0:02")) fail(`an entry's text: ${lit(list[1])}, ${lit(list[2])}`);
+    if (list.some((e) => !e.fired || e.later)) fail("at the end of the recording not every entry is marked fired");
+    // The scrubber to 0:03: the first two entries are marked, the others dimmed.
+    await page.evaluate(`(() => { const r = document.querySelector(".replay-legend input[type=range]"); r.value = "3000"; r.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await until("the scrubber's marks", async () => lit((await entries()).map((e) => e.fired)) === lit([true, true, false, false]), 10000)
+      .catch(async () => fail(`at 0:03 the marks: ${lit(await entries())}`));
+    if ((await state()).replay.trace?.fired !== 2) fail(`at 0:03 the state says ${lit((await state()).replay.trace)}, not 2 fired`);
+    // A trigger the editor doesn't have by that script name: said, nothing opened.
+    const none = await page.evaluate(`w3.commands.execute("w3.triggers.revealScriptName", "Made_In_Script").then((v) => v, (e) => "error: " + String(e))`);
+    if (none !== false) fail(`a script name without a trigger answered ${lit(none)}`);
+    // A click on the first entry opens that trigger in the trigger editor.
+    await page.evaluate(`document.querySelector('.replay-legend .replay-trace-entry[data-trigger="Melee_Initialization"]').click()`);
+    await until("the trigger editor on the trigger", () => page.evaluate(`document.querySelector("input.trig-name")?.value === "Melee Initialization"`), 20000)
+      .catch(async () => fail(`the click didn't open Melee Initialization: the active editor is ${lit(await page.evaluate(`w3.editors.activePath()`))}`));
+  } finally {
+    await page.evaluate(`w3.settings.set("testMap.traceTriggers", undefined, "user")`).catch(() => {});
+    await page.evaluate(`w3.settings.set("testMap.recordUnits", undefined, "user")`).catch(() => {});
+    await page.evaluate(`w3.settings.set("game.path", ${gamePath === null ? "undefined" : lit(gamePath)}, "user")`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
 export { analysisLayers, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
-  replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, toggleGroups, toolbarNarrow, viewCommands, viewModes };
+  replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes };
