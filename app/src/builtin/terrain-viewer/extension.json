@@ -123,6 +123,7 @@
       { "id": "w3.terrain.stopComparing", "when": "terrain", "title": "Stop Comparing", "category": "Terrain" },
       { "id": "w3.terrain.toggleReplayOrders", "when": "terrain", "title": "Toggle Replay Orders", "category": "Terrain" },
       { "id": "w3.terrain.replayOpen", "when": "map", "title": "Open…", "category": "Replay" },
+      { "id": "w3.terrain.replayOpenFolder", "when": "map", "title": "Open Folder…", "category": "Replay" },
       { "id": "w3.terrain.replayOpenRecorded", "when": "map", "title": "Open Recorded Test…", "category": "Replay" },
       { "id": "w3.terrain.toggleFogEffects", "when": "terrain", "title": "Toggle Fog Effects", "category": "Terrain" },
       { "id": "w3.terrain.toggleCliffs", "when": "terrain", "title": "Toggle Cliff Display", "category": "Terrain" },

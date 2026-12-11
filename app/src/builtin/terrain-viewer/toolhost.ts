@@ -5,6 +5,7 @@ import type { Shown, TerrainLook, ToggleLayer, ViewSet } from "./viewmodes";
 import type { MinimapPanel } from "./minimappanel";
 import type { Recording } from "../../lib/recording";
 import type { ReplayData } from "./replaylayer";
+import type { FolderReport } from "./replayfolder";
 // The "w3.terrain" service: tool groups other extensions add to the terrain
 // editor (see extensions/services.ts). Open editors follow registrations.
 // Also picks a point on the map for other modules (trigger parameters).
@@ -31,6 +32,13 @@ export interface ViewCommands {
   /** Replay: Open…'s replay (as the backend's replay_read reads it, from `from`) shown on the Replay layer, which turns
    *  on. Null when done, else why not (game view). */
   openReplay(data: ReplayData, from: string): string | null;
+  /** Replay: Open Folder…: the Replay layer turns on and its legend says a folder is being read (`progress` says how far,
+   *  its Cancel calls `onCancel`). Null when done, else why not (game view). `endReplayFolder` ends the reading's line. */
+  beginReplayFolder(from: string, onCancel: () => void): string | null;
+  progressReplayFolder(done: number, total: number): void;
+  endReplayFolder(): void;
+  /** The folder's replays read: all their orders as a heat map and the report in the legend. As openReplay. */
+  openReplayFolder(merged: ReplayData, report: FolderReport, from: string): string | null;
   /** Replay: Open Recorded Test…'s recording (lib/recording.ts, from the folder `from`) shown on the Replay layer, with a
    *  replay opened before: unit paths and deaths. As openReplay. */
   openRecording(rec: Recording, from: string): string | null;
