@@ -664,6 +664,11 @@ w3proj rebuild MyMap/               # pathing, shadows, minimap (when terrain or
 w3proj check MyMap/                 # the Problems view's checks (honouring .w3proj/problems-ignore.json) and
                                     # check_melee on melee-flag maps; --only=problems,melee,path,
                                     # --path x1,y1:x2,y2 (check_path), --json, --warnings-fail; exit 1 on errors
+w3proj fairness MyMap/              # the start locations side by side: walks to the own mine, the nearest expansion and each
+                                    # creep camp (matched by rank, with the camp's total level), trees within a walk,
+                                    # free building room; differences beyond --tolerance (percent) are marked *;
+                                    # --walk-range, --radius, --json. Also the app's "Fairness Report per Start" tab
+                                    # and the MCP tool fairness_report
 w3proj size MyMap/                  # what the packed map weighs, file by file, largest first (packed bytes, share,
                                     # archive path); imports nothing names are marked `unused`; the archive's
                                     # overhead and the total (= the size of the map `pack` writes) end it;

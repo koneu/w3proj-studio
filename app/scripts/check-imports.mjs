@@ -40,6 +40,8 @@ const HEADLESS_API = new Map([
   ["builtin/terrain-viewer/halosnap", "halo snaps for the check"],
   ["builtin/terrain-viewer/openrules", "open rules applied before a pack"],
   ["builtin/terrain-viewer/pathcheck", "unit size default for the path check"],
+  ["builtin/terrain-viewer/fairnesstool", "the fairness report of the saved map (w3proj fairness)"],
+  ["builtin/terrain-viewer/fairness", "the fairness report's table type (w3proj fairness)"],
 ]);
 const HEADLESS_WORKBENCH = new Set(["workbench/game", "workbench/backend", "workbench/trackedinvoke", "workbench/workspace"]);
 

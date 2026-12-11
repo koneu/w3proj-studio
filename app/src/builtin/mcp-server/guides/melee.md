@@ -283,8 +283,9 @@ one player a worse deal to keep a number. Numbers outside the measured ranges ne
 - check_route along the main routes, then compare with list_placed: nothing hostile within 800 of a
   route unless meant.
 - find_pockets: no walkable ground cut off by accident.
-- Measure from each start: nearest camp, mine distance, nearest tree, trees within 1,000. They must match
-  and sit in the ranges above.
+- fairness_report: all starts side by side, with walks to the own mine, the nearest expansion and each camp (matched by
+  rank, with the camp's total level), trees within a walk and free building room; it marks what differs beyond its
+  tolerance. Then check what it measures, not the layout, against the ranges above.
 - list_problems and build_script.
 - terrain_screenshot of the whole map with overlay pathing, then close-ups of the bases.
 - Say plainly what wasn't tested. Passing checks means it can be played, not that it's good: symmetric and fair

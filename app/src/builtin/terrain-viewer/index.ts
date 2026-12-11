@@ -12,6 +12,7 @@ import { clearTileColors } from "./minimapgen";
 import { clearShadowMeshes } from "./shadowmap";
 import { importScope } from "./filewatch";
 import { itemDropsEditor } from "./dropstab";
+import { fairnessEditor, FAIRNESS_DOC } from "./fairnesstab";
 import { registerMcpTools } from "./mcptools";
 import { createTerrainHost } from "./host";
 import { registerProjectCommands } from "./projectcommands";
@@ -52,6 +53,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
         openTerrain: () => w3.commands.execute("w3.terrain.open").then(() => undefined),
       }),
     }),
+
+    // The Fairness Report tab: the starts side by side (fairnesstab.ts).
+    w3.commands.register("w3.terrain.fairness", () => w3.editors.open(FAIRNESS_DOC)),
+    w3.editors.registerProvider("w3.fairness", { resolve: (el) => fairnessEditor(w3, el, terrainDoc) }),
 
     // A map resize makes the editor again inside its tab (inplace.ts): the tab and its instance stay.
     w3.editors.registerProvider("w3.terrainViewer", inPlaceProvider(host.inPlace, {

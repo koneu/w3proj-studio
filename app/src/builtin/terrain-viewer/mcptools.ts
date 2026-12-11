@@ -38,6 +38,7 @@ import { DEFAULT_UNIT_SIZE, checkRoute, findPockets, nearestObject, type Grid } 
 import { CAMP_SIGHT, campsOf } from "./meleecheck";
 import { clumpTypes, forestPlan, sameTypeShare } from "./forestfill";
 import { describeStyleTool } from "./styletool";
+import { fairnessSettings, fairnessTool } from "./fairnesstool";
 import { LAYOUT_LEGEND, layoutPicture } from "./layoutpicture";
 import { MOTIF_KINDS, MOTIF_NOTES, type MotifKind, type Motifs } from "./meleemotifs";
 import motifs from "./meleemotifs.json";
@@ -105,6 +106,15 @@ export interface McpToolsHost {
   rebuildSoon(from: () => RebuildFrom): void;
   rebuilding: { run<R>(job: () => Promise<R>): Promise<R>; runWithin<R>(job: () => Promise<R>, ms: number): Promise<{ ran: true; value: R } | { ran: false; later: Promise<R> }> };
 }
+
+/** A terrain document's ground and objects, as check_melee, check_path and the fairness report read them (meleefacts.ts). */
+export const docWalkSource = (doc: Pick<McpTerrainDoc, "terrain" | "pathing" | "objects">): WalkSource => ({
+  terrain: doc.terrain,
+  pathing: () => doc.pathing(),
+  blockers: (objectsOnly) => doc.objects.blockers(objectsOnly),
+  list: () => doc.objects.list() as unknown as Placed[],
+  baseOf: (id) => doc.objects.baseOf(id),
+});
 
 export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   const { liveEditor, terrainDoc, ownEditor, editorOf, refuseLostView, rebuildSoon, rebuilding } = host;
@@ -387,13 +397,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   };
 
   /** The terrain document's ground and objects, as check_melee and check_path read them (meleefacts.ts). */
-  const walkSource = (doc: Pick<McpTerrainDoc, "terrain" | "pathing" | "objects">): WalkSource => ({
-    terrain: doc.terrain,
-    pathing: () => doc.pathing(),
-    blockers: (objectsOnly) => doc.objects.blockers(objectsOnly),
-    list: () => doc.objects.list() as unknown as Placed[],
-    baseOf: (id) => doc.objects.baseOf(id),
-  });
+  const walkSource = docWalkSource;
 
   /** What stands by the tight or stuck place of a report: usually the reason. */
   const withNeighbour = <T extends { narrowest?: { at: [number, number] }; stuckAt?: [number, number] }>(doc: Pick<McpTerrainDoc, "terrain" | "pathing" | "objects">, report: T) =>
@@ -1331,6 +1335,10 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       };
     }),
     w3.mcp.registerTool("describe_style", describeStyleTool(w3, terrainDoc, walkSource)),
+    w3.mcp.registerTool("fairness_report", async (args) => {
+      await refusePartial("fairness_report");
+      return fairnessTool(w3, terrainDoc, walkSource, () => fairnessSettings(w3))(args);
+    }),
     tool("place_line", async ({ kind, id, from, to, spacing, facingOffset, ignoreRoom, ignoreReserved, dryRun, mirror }, call, startedIn) => {
       if (typeof id !== "string" || id.length !== 4) throw new Error("id must be four characters, like LTlt.");
       const [start, end] = [await readPlace(from, "from"), await readPlace(to, "to")];

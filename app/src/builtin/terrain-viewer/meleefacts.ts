@@ -80,10 +80,16 @@ export type Movement = "walk" | "float";
  *  and manual pathing overrides), and the placed objects that stand in the way. Using objects-only blockers avoids
  *  re-blocking bridges and stairs that Occupancy.build doesn't know about. */
 export async function walkGrid(src: WalkSource, movement: Movement = "walk"): Promise<Grid> {
+  return (await groundOf(src, movement)).grid;
+}
+
+/** The walk grid with the pathing cells it was made from (their flags, for what else a cell says: no-build) and what stands in the way. */
+export async function groundOf(src: WalkSource, movement: Movement = "walk"): Promise<{ grid: Grid; cells: Uint8Array; blockers: Uint8Array }> {
   const [pathing, blockers] = await Promise.all([src.pathing(), src.blockers(true)]);
   const t = src.terrain;
   const painted = (i: number) => onBoundary(t, t.offsetX + ((i % pathing.width) + 0.5) * 32, t.offsetY + (Math.floor(i / pathing.width) + 0.5) * 32);
-  return { blocked: pathing.cells.map((c, i) => (c & (movement === "float" ? NO_WATER : NO_WALK) || blockers[i] || painted(i) ? 1 : 0)), width: pathing.width, height: pathing.height, offsetX: t.offsetX, offsetY: t.offsetY };
+  const grid = { blocked: pathing.cells.map((c, i) => (c & (movement === "float" ? NO_WATER : NO_WALK) || blockers[i] || painted(i) ? 1 : 0)), width: pathing.width, height: pathing.height, offsetX: t.offsetX, offsetY: t.offsetY };
+  return { grid, cells: pathing.cells, blockers };
 }
 
 /** What stands by the tight or stuck place of a report: usually the reason. */
