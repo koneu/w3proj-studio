@@ -1141,11 +1141,25 @@ impl GameCmd {
 /// "the map has problems" from "the check didn't run".
 const EXIT_ERROR: u8 = 2;
 
+/// The stack the commands run on. `run` is one long match whose frame holds every command's locals in a debug build:
+/// with the commands of 2026-12-11 it outgrew the 1 MB a Windows program's first thread gets (Linux gives 8 MB, so
+/// only Windows overflowed), hence a thread of our own size on every platform.
+const STACK: usize = 32 << 20;
+
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let work = std::thread::Builder::new().stack_size(STACK).spawn(|| match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");
+            ExitCode::from(EXIT_ERROR)
+        }
+    });
+    match work.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        // A panic has printed its message already.
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(e) => {
+            eprintln!("error: the command's thread didn't start: {e}");
             ExitCode::from(EXIT_ERROR)
         }
     }
