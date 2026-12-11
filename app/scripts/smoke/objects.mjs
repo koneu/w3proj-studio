@@ -2930,7 +2930,9 @@ async function findUsages(page, found) {
 
     // ---- The view lists them, and an entry opens its place. ----
     await run("w3.usages.findFor", { kind: "object", id: unit });
-    const rows = await until("the Usages view's rows", async () => (await page.evaluate(`document.querySelectorAll(".usage-row").length`)) >= 3, 10000).then(() => true, () => false);
+    // The trigger's text and the placed units (a trigger folder's script file isn't listed again beside its trigger).
+    const rows = await until("the Usages view's rows", () => page.evaluate(`(() => { const r = [...document.querySelectorAll(".usage-row")];
+      return r.some((x) => x.textContent.includes("Trigger Usage Script")) && r.some((x) => x.querySelector(".tree-icon")) && !r.some((x) => /Usage_Script\\.j/.test(x.textContent)); })()`), 10000).then(() => true, () => false);
     if (!rows) fail("the Usages view shows no rows");
     else {
       await page.evaluate(`[...document.querySelectorAll(".usage-row")].find((r) => r.textContent.includes("Trigger Usage Script"))?.click()`);
