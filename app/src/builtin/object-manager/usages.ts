@@ -5,6 +5,7 @@
 
 import type { Disposable, W3Api } from "../../extensions/api";
 import { projectPath } from "../../lib/imports";
+import { isTriggerLayoutPath } from "../../lib/triggers/project";
 import {
   CATEGORIES, fileUsages, findUsages, unusedImportsReport, usageSummary,
   type Place, type Subject, type Usage, type UsageSources,
@@ -54,14 +55,15 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
     // The map script of a map with GUI triggers is written from them: its lines are the triggers' own, found there.
     const generated = (p: string) => !!c.triggers && /^map\/war3map\.(j|lua)$/i.test(p);
     for (const f of w3.workspace.files()) {
-      if (!SCRIPT.test(f.path) || /^build\//i.test(f.path) || generated(f.path)) continue;
+      // The trigger folders' script files are the triggers' custom texts, searched as those (not twice).
+      if (!SCRIPT.test(f.path) || /^build\//i.test(f.path) || generated(f.path) || isTriggerLayoutPath(f.path)) continue;
       try { scripts.push({ path: f.path, text: await w3.workspace.readText(f.path), generated: false }); } catch { unreadable.push(f.path); }
     }
     if (rootNow() !== root) throw new Error("The project changed while the usages were searched.");
     const s: UsageSources = {
       triggers: c.triggers, custom: c.customText ?? null, scripts, kinds: c.objects as UsageSources["kinds"],
       units: c.units as unknown as UsageSources["units"], doodads: c.doodads as unknown as UsageSources["doodads"],
-      itemTables: c.itemTables, nameOf: c.nameOf,
+      itemTables: c.itemTables, mapInfo: c.mapInfo, nameOf: c.nameOf,
     };
     return { c, s, unreadable };
   };

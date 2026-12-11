@@ -285,6 +285,8 @@ export interface MapContents {
   uses?: Uses;
   /** The map info's item tables (war3map.w3i), as the file holds them; absent: none known. */
   itemTables?: unknown;
+  /** The map info as war3map.w3i holds it (availability, random groups: lib/usages.ts mapInfoUsages); absent: none known. */
+  mapInfo?: unknown;
   /** The custom script texts of the triggers (header and one per custom-text trigger), as the open Trigger Editor holds
    *  them, else the saved file's; null without. */
   customText?: { header: string | null; texts: (string | null)[] } | null;

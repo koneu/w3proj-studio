@@ -514,6 +514,7 @@ export async function contents(w3: W3Api, live: LiveSources, saved: Map<string, 
     cameras: (lists?.cameras as MapContents["cameras"] | null | undefined) ?? savedCameras?.cameras ?? [],
     sounds, triggers, imports: importPaths, objects: objectData,
     itemTables: (w3i as { itemTables?: unknown } | null | undefined)?.itemTables,
+    mapInfo: w3i,
     customText: liveCustom ?? savedRead?.custom ?? null,
     // Item drops of placed objects and the map's item tables and techtree name ids too.
     texts,

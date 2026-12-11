@@ -78,7 +78,7 @@ import { destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTable
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
-  techtreeRandomLevels, unitEditRederives, unitProperties } from "./smoke/objects.mjs";
+  renameAcrossMap, techtreeRandomLevels, unitEditRederives, unitProperties } from "./smoke/objects.mjs";
 import { campTint, cliffLevelSpecials, unitAnimVariety, doodadRulesEdit, doodadSnapOnLoad, doodadTilt, doodadUndoShadows, floatingDoodads, flyingHeights,
   foliage, meleeByHand, mineStartGrid, objectsWhileOpening, placeObjects, playerStarts, popcornFx, specialDoodads,
   startDeleteUndo, startPreviewFollow } from "./smoke/placement.mjs";
@@ -1107,6 +1107,7 @@ async function run() {
         realMapSave,
         rebuildCli,
         releaseCommand,
+        renameAcrossMap,
         replaceUndoLife,
         replayFolder,
         replayLayer,
@@ -1500,6 +1501,7 @@ const CHECKS = [
   [importWarnings, "import warnings"],
   [objectManagerLive, "object manager live"],
   [findUsages, "find usages"],
+  [renameAcrossMap, "rename across the map"],
   [objectEditorRawSkin, "object editor raw skin"],
   [objectManagerSkin, "object manager skin"],
   [objectFieldFocus, "object field focus"],

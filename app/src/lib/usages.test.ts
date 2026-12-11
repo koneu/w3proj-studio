@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  blankGenerated, customTextUsages, dropUsages, fileUsages, findUsages, objectFieldUsages, objectPathUsages, placedUsages, scriptUsages,
+  blankGenerated, customTextUsages, dropUsages, fileUsages, findUsages, mapInfoUsages, objectFieldUsages, objectPathUsages, placedUsages, scriptUsages,
   triggerUsages, unusedImportsReport, usageSummary, type ObjectKind, type UsageSources,
 } from "./usages";
 import type { Eca, Param, TriggerFile, TriggerItem } from "./triggers/wtg";
@@ -99,6 +99,20 @@ test("placedUsages: one entry per type counted with the placed objects under it;
   assert.equal(placedUsages(units, [], "I001", nameOf)[0].detail, "1 placed");
   assert.equal(placedUsages(units, [], "I001", nameOf)[0].children?.[0].detail, "carries it");
   assert.equal(placedUsages(units, [], "zzzz", nameOf).length, 0);
+});
+
+test("the search also finds a placed object's skin and random picks, the map info's lists and placed objects' globals", () => {
+  const units = [{ id: "hfoo", position: [0, 0, 0], skinId: "h001" }, { id: "Hpal", position: [1, 1, 0], randomUnits: [{ id: "h001" }] }, { id: "hpea", position: [2, 2, 0], randomId: "h001" }];
+  assert.deepEqual(placedUsages(units, [], "h001", nameOf).map((u) => [u.label, u.count]), [["With its look: Footman (h001)", 1], ["As a random pick: Footman (h001)", 2]]);
+  const info = { techs: [{ id: "h001" }, { id: "h002" }], upgrades: [{ id: "h001" }], unitTables: [{ number: 3, name: "G", lines: [{ ids: ["h001", "h001"] }, { ids: ["hfoo"] }] }] };
+  assert.deepEqual(mapInfoUsages(info, "h001").map((u) => [u.category, u.label, u.count]), [
+    ["Map info", "Techtree availability", 1], ["Map info", "Upgrade availability", 1], ["Map info", "Random group G (3)", 2]]);
+  assert.deepEqual(mapInfoUsages(info, "hpea"), []);
+  assert.deepEqual(mapInfoUsages("garbage", "h001"), []);
+  // gg_unit_h001_0003 names a placed h001: a use in GUI (a variable parameter) and in script; gg_unit_h0012_0003 isn't.
+  const file = fileOf([trigger("G", [eca([param(1, "gg_unit_h001_0003"), param(1, "gg_unit_h0012_0003")])])]);
+  assert.equal(triggerUsages(file, { kind: "object", id: "h001" })[0]?.count, 1);
+  assert.equal(scriptUsages("map/a.j", "call KillUnit(gg_unit_h001_0003)\ncall KillUnit(xgg_unit_h001_0003)", { kind: "object", id: "h001" }).length, 1);
 });
 
 test("fileUsages and findUsages: the file search's answer and every kind in the view's order", () => {

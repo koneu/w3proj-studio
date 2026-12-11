@@ -12,6 +12,7 @@ const trigger = (name: string, ecas: Eca[], extra: Partial<TriggerItem> = {}): T
 const OBJ: RenameSubject = { kind: "object", id: "h001" };
 const VAR: RenameSubject = { kind: "variable", name: "Score" };
 const NEW_ID = "h009", NEW_NAME = "Points";
+const SUBJECTS: readonly RenameSubject[] = [OBJ, VAR];
 
 /** A made-up map where the unit h001 and the variable Score are referred to in every kind of place, in code only. */
 function fixture(): UsageSources {
@@ -68,18 +69,19 @@ const placesOf = (list: Usage[], from = "", to = "") => list.map((u) => `${u.cat
 
 test("every kind of reference the search knows has a reference in the fixture (a new kind needs one, and a rewrite)", () => {
   for (const k of REF_KINDS) {
-    for (const subject of [OBJ, VAR]) {
+    for (const subject of SUBJECTS) {
       if (k.subjects.includes(subject.kind)) assert.ok(k.find(subject, fixture()).length > 0, `${k.id} finds nothing for the ${subject.kind}: add a reference of that kind to the fixture`);
     }
     assert.equal(typeof k.rewrite, "function", `${k.id} has no rewrite`);
   }
   // The search is the kinds' finds and nothing else, so the rename (which runs each kind's rewrite) misses none.
-  for (const subject of [OBJ, VAR]) {
+  for (const subject of SUBJECTS) {
     assert.deepEqual(placesOf(findUsages(subject, fixture())), placesOf(refKindsFor(subject).flatMap((k) => k.find(subject, fixture()))));
   }
 });
 
-for (const [subject, to] of [[OBJ, NEW_ID], [VAR, NEW_NAME]] as const) {
+const CASES: [RenameSubject, string][] = [[OBJ, NEW_ID], [VAR, NEW_NAME]];
+for (const [subject, to] of CASES) {
   for (const kind of refKindsFor(subject)) {
     test(`rename of the ${subject.kind}, ${kind.id}: the old ${subject.kind === "object" ? "id" : "name"} is found nowhere after, the new one in the same places`, () => {
       const before = kind.find(subject, fixture());
