@@ -992,6 +992,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
       return items.filter((it) => fieldsFor(it.entry, it.facts).includes("drops")).map((it) => ({ ...it, kind: it.facts.kind }));
     },
     tables: () => loadMapLists().then((l) => ({ list: l.tables, live: !!l.tablesLive })),
+    starts: () => (unitsFile?.list ?? []).filter((e) => e.id === "sloc").map((e) => [e.position[0], e.position[1]] as [number, number]),
     save: async () => {
       if (disposed) return;
       // The tab shows Map Properties' item tables with their unsaved changes: one Ctrl+S saves those too. Decided

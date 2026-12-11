@@ -230,6 +230,7 @@ item changes per game and stays within what the game allows. Never hand-pick a s
 
 Powerups exist at levels 1 and 2 only. Give the best drop to the camp's strongest creep, so nobody can
 snipe it from a weak one and run. Spread two drops over two creeps, so players finish the fight.
+list_drops lists them all and marks what breaks this table (see the checklist at the end).
 
 ## Paths
 
@@ -286,6 +287,11 @@ one player a worse deal to keep a number. Numbers outside the measured ranges ne
 - fairness_report: all starts side by side, with walks to the own mine, the nearest expansion and each camp (matched by
   rank, with the camp's total level), trees within a walk and free building room; it marks what differs beyond its
   tolerance. Then check what it measures, not the layout, against the ranges above.
+- list_drops: every drop as a row (who, camp, set, item or random class and level, chance) with the expected items and gold
+  per camp and for the map, and these marks: a drop on a non-hostile unit, a fixed item on a creep, a drop level more than 1
+  from the table above for the camp's total level, a power-up above level 2, a camp with no drop, a set not adding up to
+  100, and mirrored camps (the same rank of distance from each start) that drop differently. The marks are given only on a
+  melee map; the answer lists the rules it applied.
 - list_problems and build_script.
 - terrain_screenshot of the whole map with overlay pathing, then close-ups of the bases.
 - Say plainly what wasn't tested. Passing checks means it can be played, not that it's good: symmetric and fair

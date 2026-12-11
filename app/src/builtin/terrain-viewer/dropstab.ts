@@ -32,6 +32,8 @@ export interface DropsSource {
   /** The map's item tables with their contents: `live` those of the open Map Properties editor (unsaved changes
    *  included), else as saved; `list` null when war3map.w3i couldn't be read. */
   tables(): Promise<{ list: ItemTableInfo[] | null; live: boolean }>;
+  /** The start locations placed, now (the Drop Tables overview's mirrored camps). */
+  starts(): [number, number][];
   /** Saves the terrain editor (its tab's Save, as Ctrl+S there): the placed objects' drops changed here with the rest;
    *  and Map Properties when the tab shows its item tables with unsaved changes. */
   save(): Promise<void>;
