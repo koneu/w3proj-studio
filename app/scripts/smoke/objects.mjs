@@ -754,7 +754,7 @@ async function balanceTable(page, found) {
     const heroWant = (hp, armor, dps) => ({ "Hit points": hp, "Armour": armor, "DPS 1": dps });
     const heroCheck = async (level, want) => {
       let got = {};
-      const ok = await soon(async () => { const r = await cells(hero); got = Object.fromEntries(Object.keys(want).map((col) => [col, r[at(col)]])); return r.length > 0 && JSON.stringify(got) === JSON.stringify(want) && (r[0] ?? "").includes(`Hero L${level}`); }, 15000);
+      const ok = await soon(async () => { const r = await cells(hero); got = Object.fromEntries(Object.keys(want).map((col) => [col, r[at(col)]])); return r.length > 0 && JSON.stringify(got) === JSON.stringify(want) && (r[at("Name")] ?? "").includes(`Hero L${level}`); }, 15000);
       if (!ok) fail(`hero at level ${level}: ${lit(got)}, not ${lit(want)}`);
     };
     await heroCheck(1, heroWant("600", "3", "16.2"));
@@ -825,6 +825,61 @@ async function techTree(page, found) {
     // A double-click opens the unit in the Object Editor.
     await page.evaluate(`document.querySelector('.tt-node[data-id="${unit}"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
     if (!(await soon(() => page.evaluate(`!!document.querySelector("input.obj-search") && (document.querySelector(".obj-detail")?.textContent ?? "").includes(${lit(unit)})`), 30000))) fail(`the double-click on ${unit} didn't show it in the Object Editor`);
+    await k.save();
+  } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
+/** The Balance Table's Fight calculator: two custom units ticked in the table are compared in a panel; the numbers are worked
+ *  out by hand here (the footman's own large armour type, the game's Normal-against-Large factor 1 and DefenseArmor 0.06), an edit to
+ *  one unit's damage reaches the open panel, and an attack that can't target the other says so. The two DPS and EHP columns are switched on. */
+async function balanceFight(page, found) {
+  const fail = (what) => found.push(`balance fight calculator: ${what}`);
+  try {
+    const k = await heightKit(page, "BalanceFight");
+    const a = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    const b = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    // A: 50 damage (no dice), cooldown 2, 500 hit points, armour 0, 100 gold, 2 food. B: 30 damage, cooldown 1.5, 400 hit points, armour 4.
+    const plain = (name, hp, armor, damage, cooldown) => [{ field: "unam", value: name }, { field: "uhpm", value: hp }, { field: "udef", value: armor }, { field: "ua1b", value: damage }, { field: "ua1d", value: 0 }, { field: "ua1s", value: 0 }, { field: "ua1c", value: cooldown }];
+    await k.tool("set_object_fields", { kind: "units", id: a, changes: [...plain("Fight A", 500, 0, 50, 2), { field: "ugol", value: 100 }, { field: "ulum", value: 0 }, { field: "ufoo", value: 2 }] });
+    await k.tool("set_object_fields", { kind: "units", id: b, changes: plain("Fight B", 400, 4, 30, 1.5) });
+    await k.save();
+    await page.evaluate(`void w3.commands.execute("w3.balanceTable.open")`);
+    const row = (id) => `document.querySelector('.bal-row[data-id="${id}"]')`;
+    if (!(await soon(() => page.evaluate(`!!${row(a)} && !!${row(b)}`), 30000))) return fail("no rows for the two units");
+    if (await page.evaluate(`!!document.querySelector(".bal-fight")`)) fail("a panel shows with nothing ticked");
+    await page.evaluate(`${row(a)}.querySelector("input.bal-pick").click()`);
+    await page.evaluate(`${row(b)}.querySelector("input.bal-pick").click()`);
+    const dir = (from, to) => `document.querySelector('.bal-dir[data-dir="${from}>${to}"]')`;
+    const cell = (from, to, key) => page.evaluate(`${dir(from, to)}?.querySelector('[data-k="${key}"]')?.textContent ?? null`);
+    // A hits B: 50 / (1 + 0.06 * 4) = 40.32 a hit, 400 / 40.32 = 9.92: 10 hits, 9 cooldowns of 2 s = 18 s, 20.16 a second, per gold 0.202, per food 10.08.
+    const want = (from, to, pairs) => soon(async () => { for (const [key, value] of pairs) if ((await cell(from, to, key)) !== value) return false; return true; }, 15000);
+    const show = async (from, to) => JSON.stringify(await Promise.all(["Damage per hit", "Hits to kill", "Time to kill", "Damage per second", "DPS per cost", "DPS per food"].map((key) => cell(from, to, key))));
+    const ab = [["Damage per hit", "40.32"], ["Hits to kill", "10"], ["Time to kill", "18 s"], ["Damage per second", "20.16"], ["DPS per cost", "0.202"], ["DPS per food", "10.08"]];
+    if (!(await want(a, b, ab))) fail(`A against B shows ${await show(a, b)}`);
+    // B hits A: armour 0: 30 a hit, 500 / 30 = 16.67: 17 hits, 16 cooldowns of 1.5 s = 24 s, 20 a second; B costs the footman's own (nothing set here, so its numbers are the game's: not checked).
+    const ba = [["Damage per hit", "30"], ["Hits to kill", "17"], ["Time to kill", "24 s"], ["Damage per second", "20"]];
+    if (!(await want(b, a, ba))) fail(`B against A shows ${await show(b, a)}`);
+    // An edit through the tool (no Object Editor open) reaches the open panel: A's damage 100 gives 80.65 a hit, 5 hits, 8 s, 40.32 a second.
+    await k.tool("set_object_fields", { kind: "units", id: a, changes: [{ field: "ua1b", value: 100 }] });
+    if (!(await want(a, b, [["Damage per hit", "80.65"], ["Hits to kill", "5"], ["Time to kill", "8 s"], ["Damage per second", "40.32"]]))) fail(`after A's damage was set to 100: ${await show(a, b)}`);
+    // Two more columns: the best attack's DPS and the effective hit points against Normal: B 400 * 1.24 = 496 (factor 1), A 500.
+    await page.evaluate(`(() => { const e = document.querySelector("input.bal-extra"); e.click(); })()`);
+    const heads = () => page.evaluate(`[...document.querySelectorAll(".bal-table thead th")].map((c) => c.textContent.replace(/ [▲▼]$/, ""))`);
+    const cells = (id) => page.evaluate(`[...${row(id)}.children].map((c) => c.textContent)`);
+    if (!(await soon(async () => (await heads()).includes("DPS") && (await heads()).includes("EHP vs Normal"), 5000))) return fail(`the extra columns' headers: ${lit(await heads())}`);
+    const hs = await heads(), ehpAt = hs.indexOf("EHP vs Normal"), dpsAt = hs.indexOf("DPS");
+    const rb = await cells(b), ra = await cells(a);
+    if (rb[ehpAt] !== "496" || rb[dpsAt] !== "20" || ra[ehpAt] !== "500" || ra[dpsAt] !== "50") fail(`extra columns: B ${lit([rb[dpsAt], rb[ehpAt]])}, A ${lit([ra[dpsAt], ra[ehpAt]])}, not 20 / 496 and 50 / 500`);
+    // A's attack no longer may target ground units: the panel says it can't attack, B's direction stays.
+    await k.tool("set_object_fields", { kind: "units", id: a, changes: [{ field: "ua1g", value: "air" }] });
+    if (!(await soon(() => page.evaluate(`/can't attack/.test(${dir(a, b)}?.textContent ?? "")`), 15000))) fail(`with A's attack on air targets only: ${lit(await page.evaluate(`${dir(a, b)}?.textContent ?? null`))}`);
+    if ((await cell(b, a, "Hits to kill")) !== "17") fail(`B against A changed to ${lit(await cell(b, a, "Hits to kill"))} when A's targets changed`);
+    // A third tick replaces the first: only two stay compared.
+    const third = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo" })).id;
+    await k.save();
+    if (!(await soon(() => page.evaluate(`!!${row(third)}`), 15000))) return fail("no row for a third unit");
+    await page.evaluate(`${row(third)}.querySelector("input.bal-pick").click()`);
+    if (!(await soon(() => page.evaluate(`document.querySelectorAll(".bal-pick:checked").length === 2 && !${row(a)}.querySelector(".bal-pick").checked`), 5000))) fail("a third tick didn't replace the first");
     await k.save();
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
@@ -3084,5 +3139,5 @@ async function findUsages(page, found) {
 export { commandCard, destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
-  balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
+  balanceFight, balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
   techTree, techtreeRandomLevels, unitEditRederives, unitProperties };

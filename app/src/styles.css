@@ -1371,3 +1371,10 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .obj-card-tip-meta { color: #ffcc00; margin-bottom: 4px; }
 .obj-card-findings { margin: 8px 0 0; padding-left: 18px; font-size: 12px; }
 .obj-card-findings li.other { opacity: 0.7; }
+.bal-fight { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0 0 12px; font-size: 12px; }
+.bal-fight h3 { margin: 0 0 4px; font-size: 13px; }
+.bal-fight .bal-left-out { flex-basis: 100%; }
+.bal-fight-table { border-collapse: collapse; margin-bottom: 6px; }
+.bal-fight-table caption { text-align: left; opacity: 0.7; }
+.bal-fight-table th, .bal-fight-table td { padding: 1px 8px 1px 0; text-align: left; font-weight: normal; }
+.bal-fight-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
