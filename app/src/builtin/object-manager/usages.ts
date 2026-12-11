@@ -6,7 +6,7 @@
 import type { Disposable, W3Api } from "../../extensions/api";
 import { projectPath } from "../../lib/imports";
 import {
-  CATEGORIES, fileUsages, findUsages, unusedImportsReport, usageSummary,
+  CATEGORIES, fileUsages, findUsages, placedUsages, triggerUsages, unusedImportsReport, usageSummary,
   type Place, type Subject, type Usage, type UsageSources,
 } from "../../lib/usages";
 import { h, formatBytes } from "../../workbench/dom";
@@ -195,6 +195,13 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
       if (s) return find(s);
     }),
     w3.commands.register("w3.usages.findFor", (subject: unknown) => find(asSubject(subject)).catch((e) => { fail(e); throw e; })),
+    // Which of the objects stand on the map or are named by a GUI trigger (the Tech Tree's orphan check); the ids in the list that do.
+    w3.commands.register("w3.usages.placed", async (ids: unknown) => {
+      if (!Array.isArray(ids) || ids.some((i) => typeof i !== "string")) throw new Error("w3.usages.placed takes a list of object ids.");
+      const c = await gather();
+      const units = c.units as unknown as UsageSources["units"], doodads = c.doodads as unknown as UsageSources["doodads"];
+      return (ids as string[]).filter((id) => placedUsages(units, doodads, id, c.nameOf).some((u) => u.label.startsWith("Placed:")) || triggerUsages(c.triggers, { kind: "object", id }).length > 0);
+    }),
     w3.commands.register("w3.usages.confirmDelete", confirmDelete),
     w3.commands.register("w3.usages.unusedImports", unusedImports),
     w3.commands.register("w3.usages.shown", () => (shown ? JSON.parse(JSON.stringify(shown)) : null)),

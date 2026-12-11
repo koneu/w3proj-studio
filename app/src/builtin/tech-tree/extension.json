@@ -1,0 +1,14 @@
+{
+  "id": "w3.techTree",
+  "name": "Tech Tree",
+  "version": "0.1.0",
+  "description": "A race's tech tree, the map's custom objects, or what one unit, building or upgrade needs and enables, as a graph: builds, trains, researches, upgrades to, requires and sells, laid out in layers by requirement depth. Marks requirements naming nothing, requirement cycles and custom units nothing makes available. A double-click opens the object in the Object Editor.",
+  "extensionDependencies": ["w3.objectEditor", "w3.objectManager"],
+  "contributes": {
+    "editors": [{ "id": "w3.techTree", "title": "Tech Tree", "patterns": ["w3:tech-tree"] }],
+    "commands": [
+      { "id": "w3.techTree.show", "when": "map", "title": "Tech Tree: Show…", "category": "Module" },
+      { "id": "w3.techTree.scope", "when": "map", "title": "Tech Tree: What the Tab Shows", "category": "Module", "hidden": true }
+    ]
+  }
+}

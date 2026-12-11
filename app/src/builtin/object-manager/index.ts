@@ -256,6 +256,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const t = n.target;
     const subject = t?.kind === "object" ? { kind: "object", id: t.id } : t?.kind === "variables" && t.name ? { kind: "variable", name: t.name } : t?.kind === "imports" && t.path ? { kind: "import", path: t.path } : null;
     if (subject) items.push({ label: "Find Usages", run: run(() => w3.commands.execute("w3.usages.findFor", subject)) });
+    if (t?.kind === "object" && (t.ext === "w3u" || t.ext === "w3q")) items.push({ label: "Show in Tech Tree", run: run(() => w3.commands.execute("w3.techTree.show", { kind: "object", id: t.id })) });
     if (a.play) items.push("-", { label: "Play Sound", run: run(() => act(n, "play", rowsRoot)) });
     return items;
   };

@@ -726,6 +726,58 @@ async function balanceTable(page, found) {
   } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
 }
 
+/** The tech tree: a custom building training a custom unit that requires a custom upgrade, shown as a graph (nodes, edge
+ *  kinds, a layer per requirement depth, the custom marks, an orphan, a missing requirement), following an edit of the
+ *  requirement, a double-click opening the object in the Object Editor. */
+async function techTree(page, found) {
+  const fail = (what) => found.push(`tech tree: ${what}`);
+  try {
+    const k = await heightKit(page, "TechTree");
+    const make = async (kind, base, fields) => {
+      const id = JSON.parse(await k.tool("create_object", { kind, base })).id;
+      await k.tool("set_object_fields", { kind, id, changes: fields });
+      return id;
+    };
+    const rax = await make("units", "hbar", [{ field: "unam", value: "Tree Barracks" }]);
+    const unit = await make("units", "hfoo", [{ field: "unam", value: "Tree Footman" }, { field: "ugol", value: 120 }]);
+    const up = await make("upgrades", "Rhme", [{ field: "gnam", value: "Tree Upgrade" }]);
+    await k.tool("set_object_fields", { kind: "units", id: rax, changes: [{ field: "utra", value: unit }, { field: "ures", value: up }, { field: "uupt", value: "hbar" }] });
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "ureq", value: up }, { field: "urqa", value: "1" }] });
+    await k.save();
+    const graph = () => page.evaluate(`(() => ({
+      nodes: [...document.querySelectorAll(".tt-node")].map((n) => ({ id: n.dataset.id, kind: n.dataset.kind, custom: n.dataset.custom, layer: Number(n.dataset.layer), problem: n.classList.contains("problem"), box: n.getBoundingClientRect().toJSON() })),
+      edges: [...document.querySelectorAll(".tt-edge")].map((e) => e.dataset.from + ">" + e.dataset.to + ":" + e.dataset.kind),
+      findings: [...document.querySelectorAll(".tt-finding")].map((f) => f.dataset.kind + ": " + f.textContent),
+      legend: [...document.querySelectorAll(".tt-legend")].map((l) => l.dataset.kind),
+    }))()`);
+    await page.evaluate(`void w3.commands.execute("w3.techTree.show", { kind: "custom" })`);
+    let g = { nodes: [], edges: [], findings: [], legend: [] };
+    const has = (edge) => g.edges.includes(edge);
+    const node = (id) => g.nodes.find((n) => n.id === id);
+    if (!(await soon(async () => { g = await graph(); return has(`${rax}>${unit}:trains`); }, 30000))) return fail(`no trains edge in ${lit(g)}`);
+    for (const e of [`${rax}>${up}:researches`, `${up}>${unit}:requires`, `${rax}>hbar:upgrades`]) if (!has(e)) fail(`no edge ${e} in ${lit(g.edges)}`);
+    if (node(unit)?.custom !== "1" || node("hbar")?.custom !== "0") fail(`custom marks: ${lit([node(unit), node("hbar")])}`);
+    if (!(node(rax)?.layer < node(unit)?.layer && node(up)?.layer < node(unit)?.layer)) fail(`layers: building ${node(rax)?.layer}, upgrade ${node(up)?.layer}, unit ${node(unit)?.layer}`);
+    const overlap = g.nodes.some((a) => g.nodes.some((b) => a !== b && a.box.left < b.box.right - 1 && b.box.left < a.box.right - 1 && a.box.top < b.box.bottom - 1 && b.box.top < a.box.bottom - 1));
+    if (overlap) fail("two nodes overlap");
+    if (g.legend.length !== 7) fail(`legend: ${lit(g.legend)}`);
+    if (!g.findings.some((f) => f.startsWith("orphan") && f.includes(rax))) fail(`no orphan finding for the building nothing builds: ${lit(g.findings)}`);
+    // The tree of one object: what it needs, transitively.
+    await page.evaluate(`void w3.commands.execute("w3.techTree.show", { kind: "object", id: ${lit(unit)} })`);
+    if (!(await soon(async () => { g = await graph(); return g.nodes.some((n) => n.id === unit) && g.nodes.length < 8; }, 15000))) fail(`the tree of ${unit}: ${lit(g.nodes.map((n) => n.id))}`);
+    for (const id of [rax, up]) if (!node(id)) fail(`the tree of ${unit} lacks what it needs, ${id}`);
+    // Edit the requirement: the open graph follows (a missing id first, then a standard building).
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "ureq", value: "Zzzz" }] });
+    if (!(await soon(async () => { g = await graph(); return has(`Zzzz>${unit}:requires`) && g.findings.some((f) => f.startsWith("missing")); }, 20000))) fail(`a requirement naming nothing: ${lit(g)}`);
+    await k.tool("set_object_fields", { kind: "units", id: unit, changes: [{ field: "ureq", value: "hbar" }] });
+    if (!(await soon(async () => { g = await graph(); return has(`hbar>${unit}:requires`) && !has(`${up}>${unit}:requires`) && !g.findings.some((f) => f.startsWith("missing")); }, 20000))) fail(`after the requirement became hbar: ${lit(g.edges)}`);
+    // A double-click opens the unit in the Object Editor.
+    await page.evaluate(`document.querySelector('.tt-node[data-id="${unit}"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+    if (!(await soon(() => page.evaluate(`!!document.querySelector("input.obj-search") && (document.querySelector(".obj-detail")?.textContent ?? "").includes(${lit(unit)})`), 30000))) fail(`the double-click on ${unit} didn't show it in the Object Editor`);
+    await k.save();
+  } finally { await page.evaluate(`w3.editors.closeAll()`).catch(() => {}); await restoreWindow(page); }
+}
+
 /** The colour tools under the Object Editor's text fields: on a name kept in war3map.wts (the TRIGSTR id stays, the table
  *  holds the tags) and on a plain tooltip (the object file holds them); the workbench undo takes each colour back. */
 async function objectEditorColorTools(page, found) {
@@ -2982,4 +3034,4 @@ export { destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTable
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
-  techtreeRandomLevels, unitEditRederives, unitProperties };
+  techTree, techtreeRandomLevels, unitEditRederives, unitProperties };
