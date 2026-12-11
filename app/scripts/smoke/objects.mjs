@@ -2881,7 +2881,100 @@ async function objectEditorWtsTwoTabs(page, found) {
   }
 }
 
-export { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
+/** Find usages and safe delete: the command lists what refers to an object, a variable and an import (a trigger's script,
+ *  another object's field, placed objects), an entry of the Usages view opens its place, and deleting something still used
+ *  asks first, naming the uses, while an unused one goes without the question; the unused imports are reported. */
+async function findUsages(page, found) {
+  try {
+  const fail = (what) => found.push(`find usages: ${what}`);
+  const k = await heightKit(page, "FindUse");
+  const run = (id, ...args) => page.evaluate(`w3.commands.execute(${lit(id)}, ...${lit(args)}).then((r) => ({ r }), (e) => ({ e: String(e) }))`);
+  await page.evaluate(`(() => { window.__fuKept = { ask: w3.window.askDelete }; window.__fuAsked = []; window.__fuAnswer = false;
+    w3.window.askDelete = async (m) => { window.__fuAsked.push(m); return window.__fuAnswer; }; })()`);
+  const answer = (v) => page.evaluate(`window.__fuAnswer = ${v}`);
+  const questions = () => page.evaluate(`window.__fuAsked.splice(0)`);
+  try {
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Usage Target" })).id;
+    const spell = JSON.parse(await k.tool("create_object", { kind: "abilities", base: "AHhb", name: "Usage Spell" })).id;
+    const user = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Usage Caster" })).id;
+    await k.tool("set_object_fields", { kind: "units", id: user, changes: [{ field: "uabi", value: spell }] });
+    await k.tool("place_objects", { objects: [{ id: unit, x: 0, y: 0 }, { id: unit, x: 256, y: 0 }], ignoreRoom: true });
+    await k.tool("create_script_trigger", { name: "Usage Script", script: `function Trig_Usage_Script_Actions takes nothing returns nothing\n    call CreateUnit(Player(0), '${unit}', 0, 0, 0)\n    set udg_UsageVar = 1\nendfunction\n` });
+    await k.tool("add_trigger_variable", { name: "UsageVar", type: "integer" });
+    await k.tool("add_trigger_variable", { name: "UsageFree", type: "integer" });
+    await page.evaluate(`(async () => {
+      await w3.workspace.writeText("map/war3map.imp.json", ${lit(JSON.stringify({ format: "w3proj.imports/1", version: 1, files: [{ flags: 13, path: "war3mapImported\\usage_free.blp" }, { flags: 13, path: "war3mapImported\\usage_used.blp" }] }))});
+      await w3.workspace.writeBytes("map/war3mapImported/usage_free.blp", new Uint8Array(11));
+      await w3.workspace.writeBytes("map/war3mapImported/usage_used.blp", new Uint8Array(5));
+      await w3.workspace.refresh();
+    })()`);
+    await k.tool("set_object_fields", { kind: "units", id: user, changes: [{ field: "uico", value: "war3mapImported\\usage_used.blp" }] });
+    await k.save();
+
+    // ---- The search: the unit is in a trigger's script and placed twice; the ability is a field of another unit. ----
+    const unitUsages = (await run("w3.usages.findFor", { kind: "object", id: unit }));
+    if (unitUsages.e) fail(`find usages of the unit: ${unitUsages.e}`);
+    else {
+      const u = unitUsages.r;
+      const placed = u.find((x) => x.category === "Placed objects");
+      if (placed?.count !== 2 || placed.children?.length !== 2) fail(`the placed unit isn't counted twice with two places: ${lit(placed)}`);
+      if (!u.some((x) => x.category === "Triggers" && x.label === "Trigger Usage Script")) fail(`the trigger's script isn't listed: ${lit(u.map((x) => x.label))}`);
+    }
+    const spellUsages = (await run("w3.usages.findFor", { kind: "object", id: spell })).r ?? [];
+    if (!spellUsages.some((x) => x.category === "Object fields" && x.place?.id === user && x.place?.field === "uabi")) fail(`the ability list of the other unit isn't listed: ${lit(spellUsages)}`);
+    const varUsages = (await run("w3.usages.findFor", { kind: "variable", name: "UsageVar" })).r ?? [];
+    if (!varUsages.some((x) => x.label === "Trigger Usage Script")) fail(`the variable's script use isn't listed: ${lit(varUsages)}`);
+    const importUsages = (await run("w3.usages.findFor", { kind: "import", path: "war3mapImported\\usage_used.blp" })).r ?? [];
+    if (!importUsages.some((x) => x.category === "Object fields" && x.place?.id === user)) fail(`the unit naming the import isn't listed: ${lit(importUsages)}`);
+    if ((await run("w3.usages.findFor", { kind: "variable", name: "UsageFree" })).r?.length !== 0) fail("an unused variable lists uses");
+
+    // ---- The view lists them, and an entry opens its place. ----
+    await run("w3.usages.findFor", { kind: "object", id: unit });
+    const rows = await until("the Usages view's rows", async () => (await page.evaluate(`document.querySelectorAll(".usage-row").length`)) >= 3, 10000).then(() => true, () => false);
+    if (!rows) fail("the Usages view shows no rows");
+    else {
+      await page.evaluate(`[...document.querySelectorAll(".usage-row")].find((r) => r.textContent.includes("Trigger Usage Script"))?.click()`);
+      await until("the trigger opened", () => page.evaluate(`/trig/i.test(w3.editors.activePath() ?? "")`), 15000).catch(() => fail(`clicking the trigger entry didn't open the trigger editor`));
+      await run("w3.usages.findFor", { kind: "object", id: unit });
+      await until("the usages again", () => page.evaluate(`document.querySelectorAll(".usage-row .tree-icon").length > 0`), 10000).catch(() => {});
+      await page.evaluate(`document.querySelector(".usage-row .tree-icon")?.click()`);
+      await page.evaluate(`(async () => { await new Promise((r) => setTimeout(r, 200)); [...document.querySelectorAll(".usage-child")][0]?.click(); })()`);
+      await until("the terrain editor at the placed unit", () => page.evaluate(`w3.editors.activePath() === "map/war3map.w3e.txt"`), 15000).catch(() => fail("clicking a placed unit entry didn't open the terrain editor"));
+    }
+
+    // ---- Delete: a used ability asks and names the unit; no leaves it, yes deletes it; an unused variable isn't asked about. ----
+    await questions();
+    await answer(false);
+    const refused = await run("w3.objectEditor.objectAction", "w3a", spell, "delete");
+    const q1 = await questions();
+    if (!q1.length || !q1[0].includes("Usage Caster") || !/used 1 time/.test(q1[0])) fail(`deleting the used ability asked ${lit(q1)}`);
+    if (refused.e || refused.r !== false) fail(`a refused delete returned ${lit(refused)}`);
+    const stillThere = (await run("w3.usages.findFor", { kind: "object", id: spell })).r ?? [];
+    if (!stillThere.length) fail("the ability's use is gone after a refused delete");
+    await answer(true);
+    const done = await run("w3.objectEditor.objectAction", "w3a", spell, "delete");
+    if (done.e || done.r !== true) fail(`the confirmed delete returned ${lit(done)}`);
+    await questions();
+    const verdict = (subject) => run("w3.usages.confirmDelete", [subject]);
+    if ((await verdict({ kind: "variable", name: "UsageFree" })).r !== "unused" || (await questions()).length) fail("an unused variable was asked about");
+    await answer(false);
+    if ((await verdict({ kind: "variable", name: "UsageVar" })).r !== "no" || !/UsageVar is used/.test((await questions())[0] ?? "")) fail("a used variable wasn't asked about");
+    if ((await verdict({ kind: "import", path: "war3mapImported\\usage_used.blp" })).r !== "no" || !/Usage Caster/.test((await questions())[0] ?? "")) fail("a used import wasn't asked about with the unit named");
+    if ((await verdict({ kind: "import", path: "war3mapImported\\usage_free.blp" })).r !== "unused") fail("an unused import was asked about");
+
+    // ---- The report: the one nothing refers to, with its size and the total. ----
+    const report = (await run("w3.usages.unusedImports")).r;
+    const free = report?.rows?.find((r) => /usage_free/.test(r.path));
+    if (!free || free.size !== 11 || report.rows.some((r) => /usage_used/.test(r.path)) || report.total < 11) fail(`the unused imports report: ${lit(report)}`);
+  } finally {
+    await page.evaluate(`(() => { if (window.__fuKept) w3.window.askDelete = window.__fuKept.ask; })()`);
+  }
+  } catch (e) { found.push(`find usages: ${e.message}`); } finally {
+    await restoreWindow(page);
+  }
+}
+
+export { destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,

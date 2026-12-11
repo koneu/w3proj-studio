@@ -34,6 +34,7 @@ import { readMapDocStrict } from "../../lib/formats/mapdoc";
 import { addImport, describeImports, emptyImports, importTarget, removeImport, type ToolImportsDoc } from "./tools";
 import { cleanedList, cleanupIsEmpty, cleanupSummary, entriesWithoutFile, entryGameNames, importCleanup, type ImportCleanup } from "../../lib/importcleanup";
 import { PreviewPlayer, soundFromBytes } from "../../lib/audio/preview";
+import { askIfUsed } from "../../lib/usageguard";
 
 /** The import list: the map's, or in a campaign project the campaign's. */
 const lists = (campaign: boolean) => {
@@ -218,6 +219,12 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await w3.commands.execute("w3.imports.open");
       if (!openView?.isListOf(w3.workspace.project()?.root)) throw new Error("The Import Manager can't change this project's list.");
       return openView.moveFilesOf(pairs);
+    }),
+    // Where the project's files refer to imports (references.ts findPathRefsOf), for Find Usages and the question before
+    // a delete: `items` are { from: archive path, skip: the file's own project path }, one answer each.
+    w3.commands.register("w3.imports.findRefs", (items: unknown) => {
+      if (!Array.isArray(items) || items.some((i) => typeof i?.from !== "string" || typeof i?.skip !== "string")) throw new Error("w3.imports.findRefs takes a list of { from, skip }.");
+      return findPathRefsOf(w3, items);
     }),
     w3.commands.register("w3.imports.removePath", async (path: string) => {
       if (typeof path !== "string" || !path) throw new Error("Name the import to remove.");
@@ -806,6 +813,9 @@ class ImportView {
       let entries = chosen ? chosen.flatMap((s) => rows[0][s] ?? []) : rows.flatMap(rowEntries);
       const picked = chosen ?? versions;
       const what = versions.length > 1 ? (picked.length === 1 ? `the ${SIDE_NAME[picked[0]]} version of ${rows[0].path}` : `${rows[0].path} (its ${picked.slice(0, -1).map((s) => SIDE_NAME[s]).join(", ")} and ${SIDE_NAME[picked[picked.length - 1]]} versions)`) : entries.length === 1 ? entries[0].path : `${entries.length.toLocaleString()} entries`;
+      // Entries something still refers to: the question names where (Usages), then the one below goes on as before.
+      if (!only && (await askIfUsed(this.w3, entries.filter((e) => e.path).map((e) => ({ kind: "import" as const, path: e.path })))) === "no") return;
+      if (this.disposed || this.w3.workspace.project()?.root !== this.root) return;
       const asked = [...new Set(entries.flatMap((e) => this.fileOf(e)?.path ?? []))];
       let withFiles = false;
       if (!asked.length) {

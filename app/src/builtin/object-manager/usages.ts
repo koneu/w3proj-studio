@@ -1,0 +1,203 @@
+// Find usages and safe delete: the Usages view (a result list under the Object Manager, as a search's results), the
+// commands that fill it (palette: w3.usages.find; menus: Find Usages of the Object Manager and the Object Editor) and the
+// question before deleting something that is still used (w3.usages.confirmDelete, asked by the Object Editor, the
+// variables table and the Import Manager through lib/usageguard.ts). The search itself is lib/usages.ts.
+
+import type { Disposable, W3Api } from "../../extensions/api";
+import { projectPath } from "../../lib/imports";
+import {
+  CATEGORIES, fileUsages, findUsages, unusedImportsReport, usageSummary,
+  type Place, type Subject, type Usage, type UsageSources,
+} from "../../lib/usages";
+import { h, formatBytes } from "../../workbench/dom";
+import type { MapContents } from "./data";
+import type { DeleteVerdict } from "../../lib/usageguard";
+
+const VIEW = "w3.objectManager.usages";
+const SCRIPT = /\.(j|lua)$/i;
+
+/** What the view shows: the usages of a subject, or the report of unused imports. */
+type Shown =
+  | { kind: "usages"; subject: Subject; title: string; usages: Usage[]; unreadable: string[] }
+  | { kind: "unused"; rows: { path: string; size: number }[]; total: number; unknown: boolean };
+
+const subjectName = (s: Subject, c: MapContents) => (s.kind === "object" ? `${c.nameOf(s.id)} (${s.id})` : s.kind === "variable" ? `Variable ${s.name}` : s.path);
+
+/** The place's editor, brought to it. */
+export function openPlace(w3: W3Api, p: Place): Promise<unknown> {
+  switch (p.kind) {
+    case "trigger": return p.name ? w3.commands.execute("w3.triggers.reveal", p.name) : w3.commands.execute("w3.triggers.open");
+    case "script": return w3.commands.execute("w3.text.revealLine", p.path, p.line);
+    case "object": return w3.commands.execute("w3.objectEditor.open", p.ext, p.id);
+    case "point": return w3.commands.execute("w3.terrain.showPoint", p.x, p.y, p.id !== undefined ? { id: p.id, editorId: p.editorId } : undefined);
+    case "file": return w3.editors.open(p.path);
+    case "info": return w3.commands.execute("w3.mapInfo.open");
+  }
+}
+
+export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): Disposable {
+  const fail = (e: unknown) => { void w3.window.showError(String((e as Error)?.message ?? e)); };
+  let shown: Shown | null = null;
+  const open = new Set<string>();
+  const rootNow = () => w3.workspace.project()?.root ?? null;
+
+  /** The sources of a search: the map's contents (open editors' unsaved changes included) and the project's script
+   *  files. A script that can't be read is listed in `unreadable`, never taken as empty. */
+  const sources = async (): Promise<{ c: MapContents; s: UsageSources; unreadable: string[] }> => {
+    const root = rootNow();
+    const c = await gather();
+    const unreadable: string[] = [];
+    const scripts: UsageSources["scripts"] = [];
+    // The map script of a map with GUI triggers is written from them: its lines are the triggers' own, found there.
+    const generated = (p: string) => !!c.triggers && /^map\/war3map\.(j|lua)$/i.test(p);
+    for (const f of w3.workspace.files()) {
+      if (!SCRIPT.test(f.path) || /^build\//i.test(f.path) || generated(f.path)) continue;
+      try { scripts.push({ path: f.path, text: await w3.workspace.readText(f.path), generated: false }); } catch { unreadable.push(f.path); }
+    }
+    if (rootNow() !== root) throw new Error("The project changed while the usages were searched.");
+    const s: UsageSources = {
+      triggers: c.triggers, custom: c.customText ?? null, scripts, kinds: c.objects as UsageSources["kinds"],
+      units: c.units as unknown as UsageSources["units"], doodads: c.doodads as unknown as UsageSources["doodads"],
+      itemTables: c.itemTables, nameOf: c.nameOf,
+    };
+    return { c, s, unreadable };
+  };
+
+  /** The usages of each subject, same order. Imports are looked for in one pass over the project's files. */
+  const search = async (subjects: Subject[]): Promise<{ results: { subject: Subject; name: string; usages: Usage[] }[]; unreadable: string[] }> => {
+    const root = rootNow();
+    const { c, s, unreadable } = await sources();
+    const imports = subjects.filter((x): x is Extract<Subject, { kind: "import" }> => x.kind === "import");
+    const refs = imports.length ? await w3.commands.execute<Parameters<typeof fileUsages>[0][]>("w3.imports.findRefs", imports.map((i) => ({ from: i.path, skip: projectPath(i.path) }))) : [];
+    if (rootNow() !== root) throw new Error("The project changed while the usages were searched.");
+    const results = subjects.map((subject) => ({
+      subject, name: subjectName(subject, c),
+      usages: findUsages(subject, subject.kind === "import" ? { ...s, files: refs[imports.indexOf(subject)] } : s),
+    }));
+    return { results, unreadable };
+  };
+
+  const show = (what: Shown) => {
+    shown = what;
+    open.clear();
+    w3.views.refresh(VIEW);
+    return w3.views.show("objectManager");
+  };
+
+  const asSubject = (v: unknown): Subject => {
+    const s = v as Partial<Subject> | null;
+    if (s?.kind === "object" && typeof s.id === "string" && s.id) return { kind: "object", id: s.id };
+    if (s?.kind === "variable" && typeof s.name === "string" && s.name) return { kind: "variable", name: s.name };
+    if (s?.kind === "import" && typeof s.path === "string" && s.path) return { kind: "import", path: s.path };
+    throw new Error("A subject is { kind: \"object\", id }, { kind: \"variable\", name } or { kind: \"import\", path }.");
+  };
+
+  const find = async (subject: Subject): Promise<Usage[]> => {
+    const { results, unreadable } = await w3.window.withProgress("Finding usages…", () => search([subject]));
+    const r = results[0];
+    await show({ kind: "usages", subject, title: r.name, usages: r.usages, unreadable });
+    return r.usages;
+  };
+
+  const pick = async (): Promise<Subject | undefined> => {
+    const c = await gather();
+    const items: { label: string; description?: string; value: Subject }[] = [
+      ...c.custom.flatMap((k) => k.ids.map((o) => ({ label: c.nameOf(o.id), description: `${k.label} ${o.id}`, value: { kind: "object", id: o.id } as Subject }))),
+      ...(c.triggers?.variables ?? []).map((v) => ({ label: v.name, description: "Variable", value: { kind: "variable", name: v.name } as Subject })),
+      ...c.imports.map((p) => ({ label: p, description: "Import", value: { kind: "import", path: p } as Subject })),
+    ];
+    const typed = { label: "Another object id…", description: "Enter an id such as hfoo or A000", value: { kind: "object", id: "" } as Subject };
+    const chosen = await w3.window.quickPick([typed, ...items], { placeholder: "Find usages of an object, variable or import" });
+    if (!chosen) return undefined;
+    if (chosen.value && chosen.value.kind === "object" && !chosen.value.id) {
+      const id = (await w3.window.inputBox({ prompt: "Object id (four characters)", placeholder: "hfoo" }))?.trim();
+      return id ? { kind: "object", id } : undefined;
+    }
+    return chosen.value;
+  };
+
+  /** The question before a delete: "unused" when nothing refers to the subjects (other than themselves). */
+  const confirmDelete = async (raw: unknown): Promise<DeleteVerdict> => {
+    if (!Array.isArray(raw)) throw new Error("w3.usages.confirmDelete takes a list of subjects.");
+    const subjects = raw.map(asSubject);
+    if (!subjects.length) return "unused";
+    let found: Awaited<ReturnType<typeof search>>;
+    try {
+      found = await search(subjects);
+    } catch (e) {
+      const ok = await w3.window.askDelete(`Couldn't check where ${subjects.length === 1 ? "it is" : "they are"} used (${String((e as Error)?.message ?? e)}). Delete anyway?`, "Delete");
+      return ok ? "yes" : "no";
+    }
+    // Objects deleted together may refer to each other.
+    const going = new Set(subjects.flatMap((s) => (s.kind === "object" ? [s.id] : [])));
+    const used = found.results
+      .map((r) => ({ ...r, usages: r.usages.filter((u) => !(u.place.kind === "object" && going.has(u.place.id))) }))
+      .filter((r) => r.usages.length);
+    if (!used.length) return "unused";
+    const text = used.slice(0, 3).map((r) => usageSummary(r.name, r.usages, 4)).join(" ")
+      + (used.length > 3 ? ` ${used.length - 3} more of them are used too.` : "")
+      + (found.unreadable.length ? ` ${found.unreadable.length} script file${found.unreadable.length === 1 ? "" : "s"} couldn't be read, so there may be more.` : "")
+      + " Delete anyway?";
+    // The list stays for after the question (find usages shows it where the uses are).
+    if (used.length === 1) void show({ kind: "usages", subject: used[0].subject, title: used[0].name, usages: used[0].usages, unreadable: found.unreadable });
+    return (await w3.window.askDelete(text, "Delete")) ? "yes" : "no";
+  };
+
+  const unusedImports = async () => {
+    const c = await gather();
+    const sizes = new Map(w3.workspace.files().map((f) => [f.path.toLowerCase(), f.size]));
+    const used = c.uses?.imports ?? null;
+    const report = used ? unusedImportsReport(c.imports, used, (p) => sizes.get(projectPath(p).toLowerCase()) ?? 0) : { rows: [], total: 0 };
+    await show({ kind: "unused", ...report, unknown: !used });
+    return { ...report, unknown: !used };
+  };
+
+  const row = (label: string, detail: string | undefined, place: Place | null, extra?: { toggle?: () => void; open?: boolean; indent?: boolean; go?: () => void }) =>
+    h(`div.tree-row.usage-row${place || extra?.go ? ".clickable" : ""}${extra?.indent ? ".usage-child" : ""}`, {
+      title: detail ? `${label}\n${detail}` : label,
+      style: extra?.indent ? { paddingLeft: "28px" } : {},
+      onclick: () => { if (extra?.go) extra.go(); else if (place) void openPlace(w3, place).catch((e) => w3.window.showError(String((e as Error)?.message ?? e))); },
+    }, extra?.toggle ? h("span.tree-icon", { onclick: (e: MouseEvent) => { e.stopPropagation(); extra.toggle!(); } }, extra.open ? "▾" : "▸") : null,
+    h("span.tree-label", {}, label), detail ? h("small.muted", {}, ` ${detail}`) : null);
+
+  const render = (el: HTMLElement) => {
+    if (!w3.workspace.project()) { el.append(h("div.view-empty", {}, "Open a project to find usages.")); return; }
+    if (!shown) { el.append(h("div.view-empty", {}, "Find Usages (the command palette, or a custom object's, variable's or import's menu) lists every place that refers to it.")); return; }
+    if (shown.kind === "unused") {
+      el.append(h("div.camp-side-head", {}, `Unused imports: ${shown.rows.length}, ${formatBytes(shown.total)} in all`));
+      if (shown.unknown) el.append(h("div.view-empty", {}, "Which imports are used couldn't be told (a file or script couldn't be read): none is called unused."));
+      else if (!shown.rows.length) el.append(h("div.view-empty", {}, "Every import is referred to."));
+      // Rows open the Import Manager (the list the import is removed in).
+      for (const r of shown.rows) el.append(row(r.path, formatBytes(r.size), null, { go: () => void w3.commands.execute("w3.imports.open").catch(fail) }));
+      return;
+    }
+    const { usages, title, unreadable } = shown;
+    const total = usages.reduce((n, u) => n + u.count, 0);
+    el.append(h("div.camp-side-head", {}, `${title}: ${total ? `${total} use${total === 1 ? "" : "s"} in ${usages.length} place${usages.length === 1 ? "" : "s"}` : "not used anywhere"}`));
+    if (unreadable.length) el.append(h("div.view-empty", {}, `Couldn't read ${unreadable.join(", ")}: uses there are missing.`));
+    for (const cat of CATEGORIES) {
+      const list = usages.filter((u) => u.category === cat);
+      if (!list.length) continue;
+      el.append(h("div.camp-side-head.usage-category", {}, `${cat} (${list.length})`));
+      list.forEach((u, i) => {
+        const key = `${cat}:${i}`;
+        el.append(row(u.label, u.detail, u.place, u.children ? { open: open.has(key), toggle: () => { if (open.has(key)) open.delete(key); else open.add(key); w3.views.refresh(VIEW); } } : {}));
+        if (u.children && open.has(key)) for (const ch of u.children) el.append(row(ch.label, ch.detail, ch.place, { indent: true }));
+      });
+    }
+  };
+
+    const subs: Disposable[] = [
+    w3.views.register(VIEW, { render: (el) => { render(el as unknown as HTMLElement); } }),
+    // Palette: pick what to look for. Others (menus, tools, smoke) give the subject.
+    w3.commands.register("w3.usages.find", async (subject?: unknown) => {
+      const s = subject ? asSubject(subject) : await pick();
+      if (s) return find(s);
+    }),
+    w3.commands.register("w3.usages.findFor", (subject: unknown) => find(asSubject(subject)).catch((e) => { fail(e); throw e; })),
+    w3.commands.register("w3.usages.confirmDelete", confirmDelete),
+    w3.commands.register("w3.usages.unusedImports", unusedImports),
+    w3.commands.register("w3.usages.shown", () => (shown ? JSON.parse(JSON.stringify(shown)) : null)),
+  ];
+  return { dispose: () => { for (const s of subs) s.dispose(); } };
+}

@@ -28,6 +28,7 @@ import { usedImports } from "../../lib/importrefs";
 import { readTogether } from "../../lib/together";
 import { requireMap } from "../../lib/formats/mapdoc";
 import { isFilesProject } from "../../lib/projectkind";
+import { registerUsages } from "./usages";
 
 const VIEW = "w3.objectManager.tree";
 /** The editors whose unsaved state the rows follow (by editor id). */
@@ -38,7 +39,7 @@ const REBUILD_DELAY = 1000;
 const FILTER_DELAY = 150;
 
 /** The open editors the rows take their entries from (unsaved changes included); null: the saved files. */
-interface LiveSources { terrain: TerrainService | null; triggers: TriggersService | null; sounds: SoundsService | null; objects: ObjectsService | null; imports: ImportsService | null; info: MapInfoService | null }
+export interface LiveSources { terrain: TerrainService | null; triggers: TriggersService | null; sounds: SoundsService | null; objects: ObjectsService | null; imports: ImportsService | null; info: MapInfoService | null }
 /** What "Unused only" lists (the filter's tooltip); each row says it again in its own "unused" mark. */
 const UNUSED_FILTER = [
   "Custom objects no placed object, trigger or script uses, and no object that is used itself.",
@@ -252,12 +253,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const imp = n.target?.kind === "imports";
     if (a.rename) items.push({ label: imp ? "Change Import Path…" : "Rename Object…", run: run(() => act(n, "rename", rowsRoot)) });
     if (a.remove) items.push({ label: imp ? "Remove Import" : "Delete Object", run: run(() => act(n, "delete", rowsRoot)) });
+    const t = n.target;
+    const subject = t?.kind === "object" ? { kind: "object", id: t.id } : t?.kind === "variables" && t.name ? { kind: "variable", name: t.name } : t?.kind === "imports" && t.path ? { kind: "import", path: t.path } : null;
+    if (subject) items.push({ label: "Find Usages", run: run(() => w3.commands.execute("w3.usages.findFor", subject)) });
     if (a.play) items.push("-", { label: "Play Sound", run: run(() => act(n, "play", rowsRoot)) });
     return items;
   };
 
   ctx.subscriptions.push(
     w3.commands.register("w3.objectManager.refresh", () => load(true)),
+    registerUsages(w3, () => contents(w3, live, saved)),
     // Part of the workbench's settled(): the menu's commands ended, a rebuild still due after an edit done now, and the
     // builds running (with the one a change during a build starts) ended.
     w3.commands.register("w3.objectManager.settle", async () => {
@@ -410,7 +415,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
 /** Reads the map's contents and the game's object data for names and kinds: what an open editor holds (`live`, unsaved
  *  changes included) where one is open, else the saved files (JSON forms; parsed ones kept in `saved` until it's
  *  replaced, which happens when something is saved or changes on disk). */
-async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise<unknown>>): Promise<MapContents> {
+export async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise<unknown>>): Promise<MapContents> {
   const root = requireMap(w3).root;
   const cached = <T>(key: string, read: () => Promise<T>): Promise<T> => {
     let p = saved.get(key) as Promise<T> | undefined;
@@ -502,6 +507,8 @@ async function contents(w3: W3Api, live: LiveSources, saved: Map<string, Promise
     regions: (lists?.regions as MapContents["regions"] | null | undefined) ?? savedRegions?.regions ?? [],
     cameras: (lists?.cameras as MapContents["cameras"] | null | undefined) ?? savedCameras?.cameras ?? [],
     sounds, triggers, imports: importPaths, objects: objectData,
+    itemTables: (w3i as { itemTables?: unknown } | null | undefined)?.itemTables,
+    customText: liveCustom ?? savedRead?.custom ?? null,
     // Item drops of placed objects and the map's item tables and techtree name ids too.
     texts,
     uses: { words, imports: importPaths.length ? importsUsed : new Set() },

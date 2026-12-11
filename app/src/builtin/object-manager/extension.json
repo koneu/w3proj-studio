@@ -7,8 +7,16 @@
   "extensionDependencies": ["w3.objectEditor"],
   "contributes": {
     "viewContainers": [{ "id": "objectManager", "when": "map", "title": "Object Manager", "icon": "☰", "order": 6 }],
-    "views": [{ "id": "w3.objectManager.tree", "title": "Object Manager", "container": "objectManager" }],
+    "views": [
+      { "id": "w3.objectManager.tree", "title": "Object Manager", "container": "objectManager" },
+      { "id": "w3.objectManager.usages", "title": "Usages", "container": "objectManager" }
+    ],
     "commands": [
+      { "id": "w3.usages.find", "when": "map", "title": "Find Usages…", "category": "Usages" },
+      { "id": "w3.usages.unusedImports", "when": "map", "title": "Report Unused Imports", "category": "Usages" },
+      { "id": "w3.usages.findFor", "when": "map", "title": "Find Usages of a Subject", "category": "Usages", "hidden": true },
+      { "id": "w3.usages.confirmDelete", "when": "map", "title": "Ask Before Deleting Used Things", "category": "Usages", "hidden": true },
+      { "id": "w3.usages.shown", "when": "map", "title": "Usages: What the View Shows", "category": "Usages", "hidden": true },
       { "id": "w3.objectManager.refresh", "when": "map", "title": "Object Manager: Refresh", "category": "Module" },
       { "id": "w3.objectManager.summary", "when": "map", "title": "Object Manager: Map Summary", "category": "Module", "hidden": true },
       { "id": "w3.objectManager.reveal", "when": "map", "title": "Object Manager: Show a Placed Object", "category": "Module", "hidden": true }

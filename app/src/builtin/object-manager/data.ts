@@ -283,6 +283,11 @@ export interface MapContents {
   texts: string[];
   /** What variables, regions, cameras and imports are checked against (see `Uses`); absent: none is called unused. */
   uses?: Uses;
+  /** The map info's item tables (war3map.w3i), as the file holds them; absent: none known. */
+  itemTables?: unknown;
+  /** The custom script texts of the triggers (header and one per custom-text trigger), as the open Trigger Editor holds
+   *  them, else the saved file's; null without. */
+  customText?: { header: string | null; texts: (string | null)[] } | null;
   /** Map Properties' name (its text), playable size and tileset, for the summary; null without war3map.w3i. */
   info?: { name: string; playableWidth: number; playableHeight: number; tileset: string } | null;
 }
