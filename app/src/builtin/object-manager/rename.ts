@@ -39,7 +39,8 @@ export interface RenameEnv {
   nameOf(id: string): string;
 }
 
-/** A map file as JSON: its project form, changed in place, or a raw file read through its codec (never written). */
+/** A map file as JSON: its project form, changed in place, or a raw file read through its codec (never written).
+ *  `was`: the text as read (the project form's file, or the raw file's decoded JSON). */
 interface Doc { path: string; json: unknown; splice: SpliceDoc | null; was: string }
 
 /** What a rename would do: the references (by kind, for the preview), what it leaves, the files it writes; or why it
@@ -49,6 +50,8 @@ export interface RenamePlan {
   usages: Usage[];
   left: Usage[];
   writes: { path: string; text: string | null }[];
+  /** The files that change as the user knows them: an object kind's flat file for the object folders' files written. */
+  shown: string[];
   key: string;
 }
 
@@ -75,7 +78,7 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
       if (text === null) return null;
       let splice: SpliceDoc;
       try { splice = spliceJson(text); } catch (e) { throw new Error(`Not changed: ${json} is there but isn't readable JSON (${(e as Error).message}), so the references in it can't be told.`); }
-      return { path: json, json: splice.doc, splice, was: "" };
+      return { path: json, json: splice.doc, splice, was: text };
     }
     const raw = listed(`map/${name}`);
     if (!raw) return null;
@@ -196,22 +199,30 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
   // What it writes. A file that can't take the change refuses all of it: never half a rename.
   const writes: RenamePlan["writes"] = [];
   const cant = (path: string, why: string) => new Error(`Not changed: ${path} ${why}, so ${subject.kind === "object" ? `${subject.id} can't get its new id` : `${subject.name} can't be renamed`} everywhere.`);
+  /** Paths as the user knows them (an object kind's flat file rather than the object folders' files it comes to). */
+  const shown: string[] = [];
+  const folders = await objectFolders(read, listed, cant);
   for (const d of docs) {
     if (d.splice) {
       let text: string | null;
       try { text = d.splice.text(); } catch (e) { throw cant(d.path, `can't be changed in place (${(e as Error).message})`); }
-      if (text !== null) writes.push({ path: d.path, text });
+      if (text === null) continue;
+      shown.push(d.path);
+      if (!(await folders.take(d))) writes.push({ path: d.path, text });
     } else if (JSON.stringify(d.json) !== d.was) throw cant(d.path, "is kept raw in this project and refers to it");
   }
+  writes.push(...await folders.writes());
   if (JSON.stringify([triggers, custom]) !== triggersWere) {
     if (!layout) throw cant(wtg ?? WTG_RAW, `is kept raw in this project${custom ? ` (with ${WCT_RAW})` : ""} and refers to it`);
     const plan = await w3.workspace.planTriggers({ file: triggers!, custom: custom!, stored: layout.stored });
     writes.push(...plan.write, ...plan.delete.map((path) => ({ path, text: null })));
+    shown.push(...plan.write.map((w) => w.path), ...plan.delete);
   }
   for (const f of scripts) {
     if (f.text === scriptsWere.get(f.path)) continue;
     if (!/^map\//i.test(f.path)) throw cant(f.path, "is outside map/ (where this changes files) and refers to it");
     writes.push({ path: f.path, text: f.text });
+    shown.push(f.path);
   }
   stillHere();
 
@@ -227,7 +238,132 @@ export async function planRename(w3: W3Api, read: (path: string) => Promise<stri
   stillHere();
 
   const key = JSON.stringify({ u: usages.map((u) => [u.label, u.count]), l: left.map((u) => [u.label, u.count]), w: writes.map((w) => w.path) });
-  return { title, usages, left, writes, key };
+  return { title, usages, left, writes, shown, key };
+}
+
+/** Each object kind's folder under map/objects/ (object_layout.rs KINDS). */
+const KIND_FOLDERS: Record<string, string> = { w3u: "units", w3t: "items", w3b: "destructables", w3d: "doodads", w3a: "abilities", w3h: "buffs", w3q: "upgrades" };
+/** An object file's halves, by the flat file's half (0: war3map.*, 1: war3mapSkin.*). */
+const HALF_KEYS = ["data", "skin"] as const;
+const TABLES = ["original", "custom"] as const;
+
+/** The name of an object's file in the object folders (object_layout.rs file_stem): the id, with `~` and a hex digit
+ *  marking its upper-case letters; null for an id named in hex there (not four letters or digits, or a device name),
+ *  which this doesn't work out. */
+export function objectFileStem(id: string): string | null {
+  if (!/^[A-Za-z0-9]{4}$/.test(id)) return null;
+  let mask = 0;
+  for (const c of id) mask = (mask << 1) | (c >= "A" && c <= "Z" ? 1 : 0);
+  if (mask) return `${id}~${mask.toString(16)}`;
+  return /^(com|lpt)[0-9]$/.test(id) ? null : id;
+}
+
+type FlatObject = Record<string, unknown> & { base?: unknown; id?: unknown };
+
+/**
+ * Where the project keeps object kinds as one file per object (map/objects/, object_layout.rs), the flat files the
+ * app reads (`map/war3map.w3u.json`) are made from those, and a write of a flat file is cut into them again, one half
+ * at a time: an object whose id changes would lose its place in `order.txt` that way (its old file goes with the
+ * second half, and a new one isn't listed), and an undo couldn't put it back. So the change of such a kind is written
+ * into the object folders' own files instead: each changed object's file changed in place (its new id in a file of
+ * that name), its line in `order.txt` naming the new file. Plain files: undo puts them back byte for byte.
+ */
+async function objectFolders(read: (path: string) => Promise<string | null>, listed: (p: string) => string | undefined, cant: (path: string, why: string) => Error) {
+  const rootPath = listed("map/objects/objects.json");
+  let kinds: Record<string, unknown> = {};
+  if (rootPath) {
+    const text = await read(rootPath);
+    try { kinds = (JSON.parse(text ?? "") as { files?: Record<string, unknown> }).files ?? {}; } catch { throw cant(rootPath, "is there but isn't readable JSON"); }
+  }
+  /** The object files changed, by their path now. */
+  const changed = new Map<string, { path: string; splice: SpliceDoc; was: string; to: string; order: string }>();
+  return {
+    /** Takes a changed flat object file into the object folders' files; false when its kind isn't kept there. */
+    async take(d: Doc): Promise<boolean> {
+      const m = /^map\/war3map(skin)?\.(w3[utbdahq])\.json$/i.exec(d.path);
+      const folder = m && KIND_FOLDERS[m[2].toLowerCase()];
+      const half = m?.[1] ? 1 : 0;
+      const halves = folder ? kinds[folder] as Record<string, unknown> | undefined : undefined;
+      if (!folder || halves?.[HALF_KEYS[half]] === undefined) return false;
+      const was = JSON.parse(d.was) as Record<string, FlatObject[]>, now = d.json as Record<string, FlatObject[]>;
+      for (const [t, table] of TABLES.entries()) {
+        const a = was[table] ?? [], b = now[table] ?? [];
+        if (a.length !== b.length) throw cant(d.path, "would change its list of objects");
+        for (let k = 0; k < a.length; k++) {
+          if (JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
+          const key = String(t ? a[k].id : a[k].base), next = String(t ? b[k].id : b[k].base);
+          const stem = objectFileStem(key), nextStem = objectFileStem(next);
+          if (!stem || !nextStem || a[k].base !== b[k].base || (!t && a[k].id !== b[k].id)) throw cant(d.path, `has ${key}, whose file in map/objects/ this can't work out`);
+          const dir = `map/objects/${folder}/${table}`;
+          let o = changed.get(`${dir}/${stem}.json`.toLowerCase());
+          if (!o) {
+            const path = listed(`${dir}/${stem}.json`);
+            const text = path ? await read(path) : null;
+            if (!path || text === null) throw cant(`${dir}/${stem}.json`, `isn't there (the file of ${key})`);
+            let splice: SpliceDoc;
+            try { splice = spliceJson(text); } catch (e) { throw cant(path, `is there but isn't readable JSON (${(e as Error).message})`); }
+            if ((t ? (splice.doc as FlatObject)?.id : (splice.doc as FlatObject)?.base) !== key) throw cant(path, `isn't the file of ${key}`);
+            o = { path, splice, was: text, to: path, order: `${dir}/order.txt` };
+            changed.set(path.toLowerCase(), o);
+          }
+          const doc = o.splice.doc as Record<string, unknown>;
+          const mismatch = () => cant(o.path, `doesn't hold what ${d.path} says ${key} has`);
+          if (t && key !== next) { doc.id = next; o.to = `${dir}/${nextStem}.json`; }
+          for (const f of Object.keys(a[k])) {
+            if (f !== "base" && f !== "id") carryStrings(doc[HALF_KEYS[half]], f, a[k][f], b[k][f], mismatch);
+          }
+        }
+      }
+      return true;
+    },
+    /** The object folders' files to write: each changed object's (under its new name, the old one deleted) and the
+     *  `order.txt` lines naming renamed ones. */
+    async writes(): Promise<{ path: string; text: string | null }[]> {
+      const out: { path: string; text: string | null }[] = [];
+      const orders = new Map<string, Map<string, string>>();
+      for (const o of changed.values()) {
+        let text: string | null;
+        try { text = o.splice.text(); } catch (e) { throw cant(o.path, `can't be changed in place (${(e as Error).message})`); }
+        if (o.to === o.path) { if (text !== null) out.push({ path: o.path, text }); continue; }
+        if (listed(o.to)) throw cant(o.to, "is there already");
+        out.push({ path: o.path, text: null }, { path: o.to, text: text ?? o.was });
+        const stem = (p: string) => p.slice(p.lastIndexOf("/") + 1, -".json".length);
+        if (!orders.has(o.order)) orders.set(o.order, new Map());
+        orders.get(o.order)!.set(stem(o.path), stem(o.to));
+      }
+      for (const [order, renamed] of orders) {
+        const path = listed(order);
+        // None: the default order (by id), which the new id gives a place of its own in.
+        if (!path) continue;
+        const text = await read(path);
+        if (text === null) continue;
+        const lines = text.split("\n").map((line) => {
+          const cr = line.endsWith("\r") ? "\r" : "";
+          const name = renamed.get((cr ? line.slice(0, -1) : line).trim());
+          return name === undefined ? line : `${name}${cr}`;
+        });
+        const next = lines.join("\n");
+        if (next !== text) out.push({ path, text: next });
+      }
+      return out;
+    },
+  };
+}
+
+/** Puts the strings that differ between `before` and `after` (`into[key]` as the flat file had it, and as the rename
+ *  left it) into `into[key]`, which must hold the same; anything else changed fails through `mismatch`. */
+function carryStrings(into: unknown, key: string | number, before: unknown, after: unknown, mismatch: () => Error): void {
+  if (before === after) return;
+  const node = into as Record<string | number, unknown> | undefined;
+  if (typeof before === "string" && typeof after === "string") {
+    if (node?.[key] !== before) throw mismatch();
+    node[key] = after;
+    return;
+  }
+  if (!before || !after || typeof before !== "object" || typeof after !== "object" || Array.isArray(before) !== Array.isArray(after)) throw mismatch();
+  const b = before as Record<string, unknown>, a = after as Record<string, unknown>;
+  if (Object.keys(b).length !== Object.keys(a).length) throw mismatch();
+  for (const k of Object.keys(b)) carryStrings(node?.[key], Array.isArray(b) ? Number(k) : k, b[k], a[k], mismatch);
 }
 
 /** The environment of a rename from the game's object data (which fields hold ids, the game's ids) and the campaign's
@@ -312,7 +448,7 @@ export function registerRename(w3: W3Api, preview: (p: RenamePreview | null) => 
       if (w3.workspace.project()?.root !== root) throw new Error("Not changed: another project was opened meanwhile.");
       await preview({ title: `${plan.title} (preview)`, usages: plan.usages, left: plan.left });
       const n = count(plan.usages), stays = count(plan.left);
-      const text = `${plan.title}: ${plural(n, "reference")} in ${plural(plan.usages.length, "place")} change, in ${plural(plan.writes.length, "file")} (the Usages view lists them)`
+      const text = `${plan.title}: ${plural(n, "reference")} in ${plural(plan.usages.length, "place")} change, in ${plural(plan.shown.length, "file")} (the Usages view lists them)`
         + (stays ? `; ${plural(stays, "mention")} as text (in a string, a comment, a tooltip) ${stays === 1 ? "stays" : "stay"} as ${stays === 1 ? "it is" : "they are"}` : "")
         + ". Change it?";
       const answer = await w3.window.showWarning(text, "Change", "Cancel");
@@ -339,7 +475,7 @@ export function registerRename(w3: W3Api, preview: (p: RenamePreview | null) => 
         // Worked out again from the files as they are now: what was previewed must still be what happens.
         const now = await planRename(w3, read, subject, to, env);
         if (now.key !== plan.key) throw new Error("Not changed: the map changed after the preview. Run it again to see what changes now.");
-        written = now.writes.map((w) => w.path);
+        written = now.shown;
         return now.writes;
       }, async () => { await reopen(); });
       if (id === null) { void w3.window.showInfo("Nothing to change."); return { references: 0, places: 0, files: [], left: count(plan.left) }; }

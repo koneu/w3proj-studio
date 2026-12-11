@@ -14,7 +14,7 @@ import { rustBackend } from "./rustbackend";
 import { fixturePath, repoPath } from "../lib/testhelpers/testutil";
 import { readTextFile, writeTextFile } from "../lib/formats/wts";
 import { EditLog } from "../builtin/mcp-server/edits";
-import { planRename, type RenameEnv } from "../builtin/object-manager/rename";
+import { objectFileStem, planRename, type RenameEnv } from "../builtin/object-manager/rename";
 
 const cache = join(repoPath("app", "node_modules"), ".cache", "w3-rename-test");
 mkdirSync(cache, { recursive: true });
@@ -76,7 +76,8 @@ async function open(root: string): Promise<{ w3: W3Api; log: EditLog }> {
   const w3 = h.w3;
   const log = new EditLog({
     read: (p) => readTextFile(w3.workspace, p).catch(() => null),
-    write: async (p, text) => { if (text === null) await w3.workspace.delete(p); else await writeTextFile(w3.workspace, p, text); await w3.workspace.refresh(); },
+    // The headless backend has no delete (the app's does): the file goes from the disk.
+    write: async (p, text) => { if (text === null) rmSync(join(root, p)); else await writeTextFile(w3.workspace, p, text); await w3.workspace.refresh(); },
     unsaved: () => [],
     checkpoint: async () => {},
     log: () => {},
@@ -125,6 +126,41 @@ test("Change Object Id h001 → h009: every kind of reference in its file, the r
 
   assert.equal(await log.undo(id!), "Change Object Id h001 to h009");
   assert.deepEqual(hashes(root), before, "undo puts every file back byte for byte");
+});
+
+test("Change Object Id in a project with the object folders: the object's file renamed, its place in order.txt kept; undo puts every file back", async () => {
+  const root = project("folders");
+  // The units as one file per object (map/objects/, object_layout.rs), in an order of their own, h001 with both halves.
+  rmSync(join(root, "map/war3map.w3u.json"));
+  const dir = join(root, "map/objects/units/custom");
+  mkdirSync(dir, { recursive: true });
+  put(root, "map/objects/objects.json", { format: "w3proj.objectfolders/1", files: { units: { data: 3, skin: 3 } } });
+  put(root, "map/objects/units/custom/h001.json", { id: "h001", base: "hfoo", data: { mods: [{ field: "umvs", type: "int", value: 300 }] }, skin: { mods: [{ field: "unam", type: "string", value: "Made Up" }] } });
+  put(root, "map/objects/units/custom/h002.json", { id: "h002", base: "hfoo", data: { mods: [{ field: "utra", type: "string", value: "h001,hfoo" }] }, skin: { mods: [{ field: "utub", type: "string", value: "Trains h001" }] } });
+  put(root, "map/objects/units/custom/h003.json", { id: "h003", base: "hfoo", data: { mods: [] } });
+  writeFileSync(join(dir, "order.txt"), "h003\nh001\nh002\n");
+  const { w3, log } = await open(root);
+  const before = hashes(root);
+  const disk = (p: string) => readTextFile(w3.workspace, p).catch(() => null);
+  const preview = await planRename(w3, disk, { kind: "object", id: "h001" }, "h009", env);
+  assert.deepEqual(preview.writes.map((w) => w.path).filter((p) => p.startsWith("map/objects/")).sort(), [
+    "map/objects/units/custom/h001.json", "map/objects/units/custom/h002.json", "map/objects/units/custom/h009.json", "map/objects/units/custom/order.txt"]);
+  const was1 = readFileSync(join(dir, "h001.json"), "utf8"), was2 = readFileSync(join(dir, "h002.json"), "utf8");
+  const id = await log.editRecord("Change Object Id h001 to h009", async (read) => (await planRename(w3, read, { kind: "object", id: "h001" }, "h009", env)).writes);
+  assert.notEqual(id, null);
+  assert.equal(readFileSync(join(dir, "order.txt"), "utf8"), "h003\nh009\nh002\n");
+  assert.deepEqual(readdirSync(dir).sort(), ["h002.json", "h003.json", "h009.json", "order.txt"]);
+  assert.equal(readFileSync(join(dir, "h009.json"), "utf8"), was1.replace(`"id": "h001"`, `"id": "h009"`));
+  assert.equal(readFileSync(join(dir, "h002.json"), "utf8"), was2.replace(`"value": "h001,hfoo"`, `"value": "h009,hfoo"`));
+  // The map's units as the editor reads them: the same order, the new id in its place.
+  const flat = JSON.parse((await disk("map/war3map.w3u.json"))!) as { custom: { id: string }[] };
+  assert.deepEqual(flat.custom.map((o) => o.id), ["h003", "h009", "h002"]);
+  assert.equal(await log.undo(id!), "Change Object Id h001 to h009");
+  assert.deepEqual(hashes(root), before, "undo puts every file back byte for byte");
+});
+
+test("an object's file name in the object folders, as object_layout.rs file_stem gives it", () => {
+  assert.deepEqual(["h001", "H000", "AFfs", "ABCD", "com1", "h0_1"].map(objectFileStem), ["h001", "H000~8", "AFfs~c", "ABCD~f", null, null]);
 });
 
 test("Rename Variable fooCount → fooTotal: GUI index, custom text, script file; undo puts every file back", async () => {
