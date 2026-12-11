@@ -22,6 +22,7 @@ mod fairness;
 mod size;
 mod gamedata;
 mod seams;
+mod mergefile;
 mod mergehook;
 mod triggers;
 mod replay;
@@ -849,6 +850,50 @@ enum Cmd {
         #[arg(long, requires = "check")]
         json: bool,
     },
+    /// Set up git to merge a project's map files by entry (object data per object and field, placed objects per
+    /// creation number, strings per number, triggers per trigger and variable, …) instead of by text line: writes
+    /// the `merge=w3proj` lines into the project's .gitattributes and the driver (this program's `merge-file`) into
+    /// the repository's own config. Commit .gitattributes; every clone runs this once for its config. --remove takes
+    /// both out again.
+    #[command(name = "git-setup")]
+    GitSetup {
+        project: PathBuf,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// The merge driver git runs (`merge-file %O %A %B %P`, set up by `w3proj git-setup`): merges BASE, OURS and
+    /// THEIRS of the project file PATH by entry and writes the result over OURS. A conflict (one entry changed
+    /// differently on both sides, or deleted on one and changed on the other) keeps ours' entry, so the file stays
+    /// valid; the driver then exits 1 and lists the open conflicts in the project's build/merge-conflicts.json, which
+    /// W3Proj Studio's Problems view and `w3proj merge-conflicts` settle. A placed object or string both sides added
+    /// under one number: the merged branch's gets a free one (the driver exits 1 too, so its references can follow:
+    /// `w3proj merge-conflicts --references`). Files it doesn't merge by entry, and sides it can't read, get git's own
+    /// text merge (`git merge-file`).
+    #[command(name = "merge-file")]
+    MergeFile { base: PathBuf, ours: PathBuf, theirs: PathBuf, path: String },
+    /// The open conflicts the merge driver left in a project (build/merge-conflicts.json), one per line, and settling
+    /// them: --settle FILE#ID (or FILE for all of its conflicts) with --theirs or --ours; --references points what
+    /// refers to renumbered entries at their new numbers (while git's merge is stopped); --forget FILE takes a file
+    /// settled by hand out of the list. --stage runs `git add` for the files with nothing left open. Exit 1 while
+    /// anything is open.
+    #[command(name = "merge-conflicts")]
+    MergeConflicts {
+        project: PathBuf,
+        #[arg(long)]
+        settle: Vec<String>,
+        #[arg(long, conflicts_with = "ours")]
+        theirs: bool,
+        #[arg(long)]
+        ours: bool,
+        #[arg(long)]
+        references: bool,
+        #[arg(long)]
+        forget: Vec<String>,
+        #[arg(long)]
+        stage: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// MCP server over stdin and stdout: AI clients start this to use the running W3Proj Studio.
     Mcp,
     /// The app's backend commands over stdin and stdout, framed as `w3proj rebuild` answers them: for the app's
@@ -1436,6 +1481,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Terrain { cmd: TerrainCmd::Seams { project, json } } => return seams::run(&project, json, &extra),
         Cmd::Terrain { cmd: TerrainCmd::MergeHook { project, remove } } => return mergehook::run(&project, remove),
+        Cmd::GitSetup { project, remove } => return mergefile::setup(&project, remove),
+        Cmd::MergeFile { base, ours, theirs, path } => return mergefile::run(&base, &ours, &theirs, &path),
+        Cmd::MergeConflicts { project, settle, theirs, ours, references, forget, stage, json } => {
+            return mergefile::conflicts(&project, &mergefile::Asked { settle, theirs, ours, references, forget, stage, json });
+        }
         Cmd::Terrain { cmd: TerrainCmd::FixIds { project, renumber, delete_copies, ranges, apply, json } } => {
             let mode = if renumber { Some("renumber") } else if delete_copies { Some("deleteCopies") } else if ranges { Some("ranges") } else { None };
             let root = project.to_string_lossy().into_owned();

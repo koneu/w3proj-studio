@@ -22,6 +22,8 @@
       { "id": "w3.scm.renameBranch", "title": "Rename Branch…", "category": "Git" },
       { "id": "w3.scm.resolve", "title": "Resolve Conflicts in Merge Editor", "category": "Source Control" },
       { "id": "w3.scm.merge", "title": "Merge Branch…", "category": "Source Control" },
+      { "id": "w3.scm.setUpGitMerge", "when": "map", "title": "Set Up Git Merge", "category": "Project" },
+      { "id": "w3.scm.removeGitMerge", "when": "map", "title": "Remove Git Merge", "category": "Project" },
       { "id": "w3.scm.mergeAbort", "title": "Abort Merge", "category": "Source Control" },
       { "id": "w3.scm.addRemote", "title": "Add Remote…", "category": "Source Control" },
       { "id": "w3.scm.push", "title": "Push", "category": "Source Control" },

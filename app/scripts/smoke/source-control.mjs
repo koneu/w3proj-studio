@@ -198,6 +198,93 @@ async function sourceControlMergeProject(page, found) {
   }
 }
 
+/** The merge driver for unpacked maps: Project: Set Up Git Merge writes the .gitattributes block and the repository's
+ *  driver line (Studio's own git still runs there); a real conflict on one object field (the scratch merge run with
+ *  the CLI as driver) leaves the object file valid with the current value and lists the entry in the Problems view
+ *  ("Merge Conflicts"); its Take Incoming button writes the incoming value, build/merge-conflicts.json goes, and the
+ *  question's Stage Files adds the file, so the merge commits. The field only the merged branch added is merged in
+ *  without a conflict. */
+async function mergeConflictList(page, found) {
+  try {
+  const fail = (what) => found.push(`merge conflict list: ${what}`);
+  const folder = join(work, "scm-merge-driver");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  await page.evaluate(`(() => {
+    w3.window.confirm = async () => true;
+    window.__mdInfos = [];
+    w3.window.showInfo = async (m, ...actions) => { window.__mdInfos.push(String(m)); return actions.includes("Stage Files") ? "Stage Files" : undefined; };
+  })()`);
+  const tool = mcpTool(page);
+  await tool("new_map", { name: "ScmMergeDriver", width: 64, height: 64, folder });
+  const id = JSON.parse(await tool("create_object", { kind: "units", base: "hfoo", name: "Driver Unit" })).id;
+  await tool("set_object_fields", { kind: "units", id, changes: [{ field: "uhpm", value: 400 }] });
+  const root = await page.evaluate(`w3.workspace.project().root`);
+  const unitFile = join(root, "map", "objects", "units", "custom", `${id}.json`);
+  const sideFile = join(root, "build", "merge-conflicts.json");
+  await until("the object on disk", async () => existsSync(unitFile) && /"uhpm"/.test(readFileSync(unitFile, "utf8")), 20000);
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", ...args], { cwd: root, encoding: "utf8", env });
+  if (git("init", "-q", "-b", "main").status !== 0) return fail("git init failed");
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+
+  const setup = await page.evaluate(`w3.commands.execute("w3.scm.setUpGitMerge", { quiet: true }).then((r) => r, (e) => ({ error: String(e) }))`);
+  if (setup?.action !== "installed") return fail(`Set Up Git Merge answered ${lit(setup)}`);
+  const attributes = readFileSync(join(root, ".gitattributes"), "utf8");
+  if (!attributes.includes("map/objects/*/*/*.json merge=w3proj")) fail(`.gitattributes has no merge driver line: ${lit(attributes.slice(-400))}`);
+  const driver = git("config", "--get", "merge.w3proj.driver").stdout.trim();
+  if (!/ merge-file %O %A %B %P$/.test(driver)) fail(`the repository's driver line is ${lit(driver)}`);
+  // Studio's own git still runs in the repository whose config now names the driver.
+  const status = await page.evaluate(`w3.backend.invoke("git_status", { root: ${lit(root)} }).then(() => null, (e) => String(e))`);
+  if (status) fail(`Studio's git refuses the set-up repository: ${status}`);
+  git("add", "-A");
+  git("commit", "-q", "-m", "merge driver");
+
+  const edit = (from, to) => writeFileSync(unitFile, readFileSync(unitFile, "utf8").replace(from, to));
+  git("switch", "-q", "-c", "other");
+  edit('"value": 400}', '"value": 650},\n      {"field": "umvs", "type": "int", "value": 300}');
+  git("commit", "-q", "-am", "theirs");
+  git("switch", "-q", "main");
+  edit('"value": 400}', '"value": 500}');
+  git("commit", "-q", "-am", "ours");
+  // The merge with this build's CLI as the driver (the app's bridge may not be next to a development build).
+  const merged = git("-c", `merge.w3proj.driver='${cli.replace(/\\/g, "/")}' merge-file %O %A %B %P`, "merge", "--no-edit", "other");
+  if (merged.status === 0) return fail("the scratch merge had no conflict");
+  let unit;
+  try { unit = JSON.parse(readFileSync(unitFile, "utf8")); } catch (e) { return fail(`the conflicted object file doesn't parse: ${e.message}`); }
+  const mod = (u, field) => u.data?.mods?.find((m) => m.field === field)?.value;
+  if (mod(unit, "uhpm") !== 500 || mod(unit, "umvs") !== 300) fail(`the conflicted object holds ${lit(unit.data)}, not the current 500 and the incoming field umvs`);
+  if (!existsSync(sideFile)) return fail(`the driver wrote no build/merge-conflicts.json: ${(merged.stdout + merged.stderr).slice(-300)}`);
+
+  await page.evaluate(`w3.workspace.refresh()`);
+  await page.evaluate(`w3.commands.execute("w3.problems.show")`);
+  const listed = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((p) => p.filter((x) => x.about?.includes("#data/mods/uhpm")).map((x) => x.message + " | " + x.location))`);
+  if (listed.length !== 1 || !/field uhpm/.test(listed[0])) return fail(`the Problems view lists ${lit(listed)} for the conflict`);
+  const row = `[...document.querySelectorAll(".problem-row")].find((r) => r.textContent.includes("field uhpm"))`;
+  await until("the conflict's row", () => page.evaluate(`!!${row}`), 15000).catch(() => fail("the Problems view shows no row for the conflict"));
+  const clicked = await page.evaluate(`(() => { const b = [...(${row})?.querySelectorAll(".problem-fix") ?? []].find((x) => x.textContent === "Take Incoming"); b?.click(); return !!b; })()`);
+  if (!clicked) return fail("the conflict's row has no Take Incoming button");
+  await until("the incoming value written", () => { try { return mod(JSON.parse(readFileSync(unitFile, "utf8")), "uhpm") === 650; } catch { return false; } }, 20000)
+    .catch(() => fail(`Take Incoming left ${lit(readFileSync(unitFile, "utf8"))}`));
+  await until("the side file gone", () => !existsSync(sideFile), 10000).catch(() => fail("build/merge-conflicts.json is still there with nothing open"));
+  const unmerged = () => git("ls-files", "-u").stdout.trim();
+  await until("the file staged", () => unmerged() === "", 15000).catch(async () => fail(`Stage Files left ${lit(unmerged())} (asked: ${lit(await page.evaluate("window.__mdInfos"))})`));
+  const infos = await page.evaluate(`window.__mdInfos`);
+  if (!infos.some((m) => /Merge conflicts settled: git add map\/objects\/units\/custom\//.test(m))) fail(`no notice told to git add the file: ${lit(infos)}`);
+  if (git("commit", "-q", "--no-edit").status !== 0) fail("the merge doesn't commit after the conflict was settled");
+  unit = JSON.parse(readFileSync(unitFile, "utf8"));
+  if (mod(unit, "uhpm") !== 650 || mod(unit, "umvs") !== 300) fail(`the merged object holds ${lit(unit.data)}`);
+  // Nothing of the merge is left in the list.
+  const left = await page.evaluate(`w3.services.get("w3.problems").then((s) => s.run()).then((p) => p.filter((x) => x.about?.includes("#data/mods/")).length)`);
+  if (left) fail(`${left} merge conflicts are still listed`);
+  await page.evaluate(`w3.editors.saveAll()`);
+  } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page).catch(() => {});
+  }
+}
+
 /** "Install Merge Hook" and "Remove Merge Hook" in the command palette (category Source Control) of a project in a git
  *  repository: picked there, Install writes .git/hooks/post-merge and a notice shows the hook's path; Remove takes it away. */
 async function mergeHookPalette(page, found) {
@@ -619,4 +706,4 @@ async function sourceControlCancel(page, found) {
   }
 }
 
-export { checkpointsView, mergeHookPalette, sourceControlCancel, sourceControlHistory, sourceControlMerge, sourceControlMergeProject };
+export { checkpointsView, mergeConflictList, mergeHookPalette, sourceControlCancel, sourceControlHistory, sourceControlMerge, sourceControlMergeProject };

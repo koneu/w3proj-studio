@@ -376,6 +376,19 @@ already there (Git LFS writes one for a project with LFS rules) keeps all its te
 after its `#!` line and both run. One that isn't an sh script is left alone (the line to add to it is printed).
 `--remove` takes out only this hook's block.
 
+To let git merge the unpacked map by entry instead of by line, set up the merge driver once per clone:
+`w3proj git-setup MyMap/` (or **Project: Set Up Git Merge** in the app) writes a marked block of `merge=w3proj` lines into
+`.gitattributes` and the driver line `w3proj merge-file %O %A %B %P` into the repository's local config. Object files
+then merge per field, placed units, doodads and regions per creation number, triggers, variables, strings, cameras,
+sounds and map info per entry; different changes on two branches merge without a conflict. A number both branches
+added (a unit's creation number, a TRIGSTR id) is renumbered on the merged side and the merge stops so
+`w3proj merge-conflicts MyMap/ --references --stage` can rewrite the references to it (`gg_unit_hfoo_0042`, `TRIGSTR_042`).
+A real conflict (both changed the same entry, one deleted what the other changed, both added the same object id)
+leaves a valid file with this branch's version and lists the entry in `build/merge-conflicts.json`: the Problems view
+shows each with Take Current / Take Incoming, `w3proj merge-conflicts MyMap/ --settle FILE#ID --theirs` does the same;
+when none is left the file goes and the settled files can be staged (Stage Files, `--stage`). Files the driver
+doesn't know (and a file it can't read) are merged as git would.
+
 **New Subterrain…**, **Resize Subterrain…**, **Rename Subterrain…** and **Join Subterrains…** (palette, the
 Subterrains view; `w3proj terrain relayout --rect NAME[=OLD+OLD]:x,y,w,h …`) change the rectangles without changing the
 map: terrain, objects (by position), regions and pathing overrides are cut into the new ones. A rectangle placed over
@@ -655,6 +668,9 @@ w3proj terrain seams MyMap/         # a split terrain's seams checked with the b
 w3proj terrain relayout MyMap/ --rect south=sw+se:0,0,129,64 --rect nw:0,64,64,65 --rect ne:64,64,65,65
                                     # new set of subterrains (joined, renamed, resized, new); the map stays the same
 w3proj terrain merge-hook MyMap/    # opt-in git post-merge hook: `terrain seams` after merges of two subterrains, `triggers --check` after merges of map/triggers/
+w3proj git-setup MyMap/             # git merges the unpacked map by entry (merge driver; --remove takes it out)
+w3proj merge-conflicts MyMap/       # the entries a merge left in conflict; --settle FILE[#ID] --theirs|--ours,
+                                    # --references (renumbered units/strings), --stage; exit 1 while any is open
 w3proj terrain fix-ids MyMap/ --renumber   # creation numbers found twice (flat or split): the plan; --apply writes
                                     # it; --delete-copies removes exact copies only (those that differ stay)
 w3proj rebuild MyMap/               # pathing, shadows, minimap (when terrain or doodads changed) and the

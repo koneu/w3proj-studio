@@ -30,6 +30,7 @@ use commands::git::*;
 use commands::launch::*;
 use commands::objects::*;
 use commands::project::*;
+use commands::merge::*;
 use commands::recording::*;
 use commands::replay::*;
 use commands::terrain::*;
@@ -116,6 +117,12 @@ pub fn run() {
             scoped::terrain_create,
             scoped::terrain_convert_on_open,
             scoped::terrain_merge_hook,
+            scoped::merge_setup,
+            scoped::merge_conflicts,
+            scoped::merge_settle,
+            scoped::merge_forget,
+            scoped::merge_references,
+            scoped::merge_stage,
             scoped::terrain_relayout,
             scoped::terrain_relayout_undo,
             scoped::terrain_relayout_preview,

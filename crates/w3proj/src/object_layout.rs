@@ -419,6 +419,28 @@ fn object_text(t: usize, o: &Obj) -> Vec<u8> {
     format!("{{\n{}\n}}\n", lines.join(",\n")).into_bytes()
 }
 
+/// An object file (`path` relative to `map/`: `objects/<kind>/<table>/<name>.json`) read as pack reads it and written
+/// again in its own form (one change per line): what the merge driver (`crate::merge`) writes. Errs, naming the file,
+/// on what pack would refuse (but a half `objects.json` doesn't list: that is the root file's business).
+pub(crate) fn canonical_object(path: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let (kind, t) = match parts.as_slice() {
+        [dir, folder, table, _] if dir.eq_ignore_ascii_case(DIR) => {
+            let kind = KINDS.iter().find(|k| k.folder == *folder).copied().ok_or_else(|| bad(format!("map/{path} isn't in a kind's folder")))?;
+            let t = TABLES.iter().position(|x| x == table).ok_or_else(|| bad(format!("map/{path} isn't in original/ or custom/")))?;
+            (kind, t)
+        }
+        _ => return Err(bad(format!("map/{path} isn't an object file"))),
+    };
+    let (_, obj) = parse_object(path, bytes, t, kind, Prefix::Map, [Some(3), Some(3)])?;
+    Ok(object_text(t, &obj))
+}
+
+/// `objects.json` read as pack reads it and written again in its own form (`crate::merge`).
+pub(crate) fn canonical_root(bytes: &[u8]) -> Result<Vec<u8>> {
+    Ok(root_text(&parse_root(bytes)?))
+}
+
 fn order_text(names: &[String]) -> Vec<u8> {
     let mut s = names.join("\n");
     s.push('\n');

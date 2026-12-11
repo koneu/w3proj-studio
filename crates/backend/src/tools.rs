@@ -130,6 +130,10 @@ fn refused_key(key: &str, value: &str) -> bool {
     if LFS_FILTER.iter().any(|(lk, lv)| *lk == k && *lv == value.trim()) {
         return false;
     }
+    // The map merge driver as `w3proj git-setup` writes it, naming the w3proj next to this program or from PATH.
+    if k == format!("merge.{}.driver", crate::mergedriver::NAME) && crate::mergedriver::trusted_driver(value) {
+        return false;
+    }
     // Another config file read along with this one (include.path, includeIf.<condition>.path): what it says isn't
     // checked here; a filter of any name; a pager per command; a working tree elsewhere (restore, checkout write there).
     if matches!(section, "include" | "includeif" | "filter" | "pager") && last != "required" {
@@ -1069,6 +1073,16 @@ local\0core.fsmonitor\ntrue\0local\0core.hookspath\nh\0local\0include.path\nz\0l
         );
         assert!(refused_config(b"").is_empty());
         assert!(refused_config(b"local").is_empty(), "cut short");
+    }
+
+    /// The map merge driver's line as `w3proj git-setup` writes it is let through; any other program under its name
+    /// is refused.
+    #[test]
+    fn the_map_merge_driver_is_let_through() {
+        let listing = |v: &str| format!("local\0merge.w3proj.driver\n{v}\0").into_bytes();
+        assert!(refused_config(&listing(&crate::mergedriver::driver_line("w3proj"))).is_empty());
+        assert_eq!(refused_config(&listing(&crate::mergedriver::driver_line("/tmp/x/w3proj"))), ["merge.w3proj.driver"]);
+        assert_eq!(refused_config(&listing("sh -c evil")), ["merge.w3proj.driver"]);
     }
 }
 

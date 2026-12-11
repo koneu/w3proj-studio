@@ -4,7 +4,7 @@
 //! Every command that takes a path, and how it is held (the test `every_command_that_takes_a_path_is_checked` keeps
 //! this list whole):
 //! - checked here, each path argument: the fs_* and codec_* commands, project_files/_partial/folders/strays/fix_stray,
-//!   project_pack (root and output), pack_sizes (root), project_unpack (map, replaces; dir by `may_make_project`), project_create (dir by
+//!   project_pack (root and output), pack_sizes (root), merge_* (root), project_unpack (map, replaces; dir by `may_make_project`), project_create (dir by
 //!   `may_make_project`), project_create_files (dir), derived_*, script_*, terrain_* (terrain_convert_on_open: a project folder, let in as
 //!   project_open does), triggers_*, objects_check, objects_export/import, w3o_export/import, formats_list,
 //!   format_customize, reveal_in_explorer, fs_stat_hashed, git_status/show/size, tool_run (cwd), world_editor_open and
@@ -305,6 +305,42 @@ pub async fn terrain_convert_on_open(scope: State<'_, Scope>, path: String) -> C
 pub async fn terrain_merge_hook(scope: State<'_, Scope>, root: String, remove: bool) -> CmdResult<Value> {
     scope.check(&root)?;
     super::terrain_merge_hook(root, remove).await
+}
+
+#[tauri::command]
+pub async fn merge_setup(scope: State<'_, Scope>, root: String, remove: bool) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::merge_setup(root, remove).await
+}
+
+#[tauri::command]
+pub async fn merge_conflicts(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::merge_conflicts(root).await
+}
+
+#[tauri::command]
+pub async fn merge_settle(scope: State<'_, Scope>, root: String, file: String, ids: Vec<String>, choice: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::merge_settle(root, file, ids, choice).await
+}
+
+#[tauri::command]
+pub async fn merge_forget(scope: State<'_, Scope>, root: String, file: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::merge_forget(root, file).await
+}
+
+#[tauri::command]
+pub async fn merge_references(scope: State<'_, Scope>, root: String) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::merge_references(root).await
+}
+
+#[tauri::command]
+pub async fn merge_stage(scope: State<'_, Scope>, root: String, files: Vec<String>) -> CmdResult<Value> {
+    scope.check(&root)?;
+    super::merge_stage(root, files).await
 }
 
 #[tauri::command]
