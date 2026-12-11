@@ -2,6 +2,7 @@
 // a tool passes what it read, and `random` so that tests can repeat a result.
 
 import { NO_BUILD, NO_WALK, NO_WATER } from "../../lib/terrain/pathing";
+import { addNoise, erode } from "../../lib/terrain/heightmap";
 import { distanceToLine, inArea, type Area } from "../../lib/terrain/area";
 import { diagonalStepBlock, dryIfAbove, matchCliffTypes, MAX_CLIFF_TYPES, rampClick, toggleRamp } from "../../lib/terrain/cliffs";
 import { specialsAfterCliffs, type SpecialTexture } from "../../lib/terrain/specialfit";
@@ -692,6 +693,23 @@ export function sculptCorners(t: Terrain, area: Area | ToolShape, shape: Shape, 
   }
   return changed;
 }
+
+/** sculpt_terrain's noise: smooth noise (lib/terrain/heightmap.ts smoothNoise) of `seed` and `scale` (corners per hill)
+ *  added to the shape's ground, up to `amount` world units up or down, fading to nothing at the edge. A height past the
+ *  stored word stops at its end, as a brush's. The same seed, scale and shape give the same ground. The changed corners. */
+export function noiseCorners(t: Terrain, area: Area | ToolShape, shape: Shape, amount: number, seed: number, scale: number) {
+  const inside = cornersIn(t, area, shape), fade = new Map(inside.map(({ i, r }) => [i, 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, r))] as const));
+  return addNoise(t, inside.map(({ i }) => i), seed, scale, amount * 4, (i) => fade.get(i) ?? 0);
+}
+
+/** sculpt_terrain's erode: thermal erosion (lib/terrain/heightmap.ts erode) over the shape's corners, `passes` times, with
+ *  steps over `talus` world units per corner worn down. The total height stays. The changed corners. */
+export function erodeCorners(t: Terrain, area: Area | ToolShape, shape: Shape, passes: number, talus: number) {
+  return erode(t, cornersIn(t, area, shape).map(({ i }) => i), passes, Math.round(talus * 4));
+}
+
+/** The most passes erode takes in one call. */
+export const MAX_ERODE_PASSES = 200;
 
 /** The most passes smooth takes in one call. */
 export const MAX_SMOOTH_PASSES = 50;

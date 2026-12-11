@@ -1,6 +1,8 @@
 import type { PlacedRef } from "../../lib/terrain/pickmatch";
 import type { ReplaceTypes } from "./replace";
 import type { RandomHeights } from "../../lib/terrain/wholemap";
+import type { HeightExport, HeightImage, HeightPlace, ImportOptions, ImportResult } from "../../lib/terrain/heightmap";
+import type { ToolShape } from "../../lib/terrain/shapes";
 import type { Shown, TerrainLook, ToggleLayer, ViewSet } from "./viewmodes";
 import type { MinimapPanel } from "./minimappanel";
 import type { Recording } from "../../lib/recording";
@@ -116,6 +118,18 @@ export interface WholeMapGround {
   range(): { min: number; max: number };
 }
 
+/** Height maps on one open terrain editor (lib/terrain/heightmap.ts): the corners of an area, the picture of their
+ *  heights, and an import as one undo step. */
+export interface HeightMapGround {
+  /** The corners of a shape (null: the whole map) as a place; null when the shape holds no corner of the map. */
+  place(shape: ToolShape | null): HeightPlace | null;
+  /** The 16-bit picture of the place's ground heights (`cliffs`: the cliff levels' part in them). */
+  export(place: HeightPlace, cliffs: boolean): Promise<{ png: Uint8Array; info: HeightExport }>;
+  /** Sets the place's heights from a picture: how many corners changed and were cut off at the stored word's ends, or
+   *  why it was refused (nothing changed then). One undo step. */
+  import(place: HeightPlace, img: Pick<HeightImage, "width" | "height" | "grey">, options: ImportOptions): ImportResult | string;
+}
+
 type Point = { x: number; y: number; object?: unknown };
 type PickObjects = { file: "units" | "doodads"; accept(entry: unknown): boolean; radius?: number };
 
@@ -124,6 +138,7 @@ export interface RegisteredTerrainEditor {
   look: (x: number, y: number, ref?: PlacedRef) => void;
   resetVariations: () => boolean;
   wholeMapGround: WholeMapGround;
+  heightMap: HeightMapGround;
   settleView: () => Promise<void>;
   viewCommands: ViewCommands;
   heightCommands: HeightCommands;

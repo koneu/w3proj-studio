@@ -20,6 +20,7 @@ import { loadRecordedTest, recordingsFolder } from "./recordedtest";
 import { recordingKey } from "../../lib/recording";
 import type { TerrainHost } from "./host";
 import { recentCommits } from "./mapdiffsource";
+import { registerHeightMapCommands } from "./heightmapcmds";
 
 const GRIDS = ["none", "small", "medium", "large"];
 /** What a View item's toggle answered, as what to tell the person: nothing when it was done (a state, or one of
@@ -349,6 +350,7 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       if (typeof r === "string") void w3.window.showWarning(r);
       else if (r === 0) void w3.window.showInfo(random ? "Nothing changed: the variation is 0 and the smoothing had nothing to smooth." : "The ground is flat over its cliff levels already.");
     }),
+    ...registerHeightMapCommands(w3, host),
     w3.commands.register("w3.terrain.adjustCliffLevels", async (given?: number) => {
       const path = w3.editors.activePath();
       const ground = path ? toolGroups.editors.get(path)?.wholeMapGround : undefined;

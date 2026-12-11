@@ -810,3 +810,25 @@ test("fill_basin, water_level and set_water spread make a lake in a lowered pit 
   assert.ok(dryField.corners.some((c) => c.hasWater) && dryField.corners.every((c) => !c.hasWater || c.water > c.height));
   assert.throws(() => aitools.checkWaterArgs({ mode: "lake", surface: 3, left: 0, bottom: 0, right: 1, top: 1 }), /for mode spread/);
 });
+
+test("noise adds seeded smooth noise inside the shape, fading to nothing at its edge; erode wears a hill down and keeps the total", () => {
+  const a = field(), b = field(), c = field();
+  const done = aitools.noiseCorners(a, hill, "ellipse", 20, 5, 4);
+  aitools.noiseCorners(b, hill, "ellipse", 20, 5, 4);
+  aitools.noiseCorners(c, hill, "ellipse", 20, 6, 4);
+  assert.deepEqual(a.corners.map((k) => k.rawHeight), b.corners.map((k) => k.rawHeight), "the same seed, the same ground");
+  assert.notDeepEqual(a.corners.map((k) => k.rawHeight), c.corners.map((k) => k.rawHeight));
+  assert.ok(done.length > 100 && a.corners.every((k) => Math.abs(groundHeight(k)) <= 20));
+  assert.equal(at(a, 0, 0), 0, "nothing at the shape's corner");
+  assert.equal(at(a, 0, 8), 0, "nothing on its edge");
+  // A box round part of the map: nothing outside it moves.
+  const part = field();
+  aitools.noiseCorners(part, { left: 512, bottom: 512, right: 1536, top: 1536 }, "box", 20, 5, 4);
+  assert.ok(part.corners.every((k, i) => (i % 17 >= 4 && i % 17 <= 12 && Math.floor(i / 17) >= 4 && Math.floor(i / 17) <= 12) || k.rawHeight === 0x2000));
+  const hillT = field();
+  sculptCorners(hillT, hill, "ellipse", "raise", 200);
+  const sum = () => hillT.corners.reduce((n, k) => n + k.rawHeight, 0), total = sum(), top = at(hillT, 8, 8);
+  const eroded = aitools.erodeCorners(hillT, hill, "ellipse", 10, 8);
+  assert.ok(eroded.length > 50 && at(hillT, 8, 8) < top);
+  assert.equal(sum(), total);
+});

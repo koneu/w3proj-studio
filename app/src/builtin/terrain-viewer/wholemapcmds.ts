@@ -12,7 +12,10 @@ import type { Placed } from "./objectskins";
 import { replaceCorners, swapsOf, type ReplaceTypes } from "./replace";
 import type { TerrainSession } from "./session";
 import { cliffTypeUse } from "./tilecleanup";
-import type { WholeMapGround } from "./toolhost";
+import type { HeightMapGround, WholeMapGround } from "./toolhost";
+import { exportHeightMap, importHeights, placeOf, wholePlace } from "../../lib/terrain/heightmap";
+import { OPEN as OPEN_CORNER } from "../../lib/terrain/openset";
+import { shapeCorners } from "../../lib/terrain/shapes";
 
 export interface WholeMapDeps {
   /** One terrain undo step (history.ts); false when the water would go past the game's limits. */
@@ -52,6 +55,28 @@ export function createWholeMapCommands(session: TerrainSession, deps: WholeMapDe
     resetHeightField: (random) => wholeGround((log) => random ? randomizeHeightField(terrain, random, log) : resetHeightField(terrain, log)),
     adjustCliffLevels: (by) => wholeGround((log) => adjustCliffLevels(terrain, by, log)),
     range: () => cliffShiftRange(terrain),
+  };
+  // Export and Import Height Map (lib/terrain/heightmap.ts). An import is one undo step through the same commit as a
+  // brush stroke's; only ground words change, and the closed subterrains of a partial load stay as they are.
+  const heightMapCmds: HeightMapGround = {
+    place: (shape) => shape ? placeOf(terrain, shapeCorners(terrain, shape).map((c) => c.i)) : wholePlace(terrain),
+    export: (place, cliffs) => exportHeightMap(terrain, place, cliffs),
+    import: (place, img, options) => {
+      if (!session.editable) throw new Error("This terrain is read-only.");
+      if (session.glDead) throw new Error(VIEW_LOST);
+      const open = session.partial ? { rect: place.rect, mask: new Set([...(place.mask ?? allIn(place.rect))].filter((i) => session.partial!.corners[i] === OPEN_CORNER)) } : place;
+      if (open.mask && !open.mask.size) return "Not done: that area is in subterrains that are closed.";
+      const log = new CornerUndo();
+      const r = importHeights(terrain, open, img, options, (i) => log.touch(terrain, i));
+      if (!r.changed.length) return r;
+      return commitTerrain({ ...log.step(terrain), cliffs: true }) ? r : "Not done: the water would go past the game's limits.";
+    },
+  };
+  /** Every corner index of a rectangle. */
+  const allIn = (r: { x0: number; y0: number; x1: number; y1: number }) => {
+    const out: number[] = [];
+    for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) out.push(y * terrain.width + x);
+    return out;
   };
   // ---- Replace Cliff Type, Tiles, Doodads, Units (commands; the dialog is in replace.ts) -------------------
   const replaceTypes: ReplaceTypes = {
@@ -132,5 +157,5 @@ export function createWholeMapCommands(session: TerrainSession, deps: WholeMapDe
   const replacePool = (kind: "doodads" | "units") => kind === "doodads"
     ? { list: session.dooFile?.list ?? [], fits: (_p: Placed) => true }
     : { list: session.unitsFile?.list ?? [], fits: (p: Placed) => p.id !== "sloc" && (handle.objects.type(p.id)?.kind ?? "w3u") === "w3u" };
-  return { resetGround, wholeGroundCmds, replaceTypes };
+  return { resetGround, wholeGroundCmds, heightMapCmds, replaceTypes };
 }

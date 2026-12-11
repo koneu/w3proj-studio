@@ -1,13 +1,14 @@
-// Terrain brushes: height (raise, lower, plateau, smooth, noise) and ground texture
+// Terrain brushes: height (raise, lower, plateau, smooth, noise, hills, erode) and ground texture
 // painting, applied to the corners inside a round or square brush, with undo.
 
 import { cliffSlope, cliffTypeStencil, dropBrokenRamps, dryAboveWater, matchCliffTypes } from "../../lib/terrain/cliffs";
 import { liftToFloor, waterBasin } from "../../lib/terrain/waterrim";
+import { addNoise, erode } from "../../lib/terrain/heightmap";
 import { rampLift, randomVariation, setLayer, setWaterLevel, waterLevelAt, waterOffsetOf, WATER_OFFSET, type Corner, type Terrain } from "../../lib/terrain/w3e";
 
 export { cliffSlope, matchCliffTypes, rampClick } from "../../lib/terrain/cliffs";
 
-export type HeightTool = "raise" | "lower" | "plateau" | "smooth" | "noise";
+export type HeightTool = "raise" | "lower" | "plateau" | "smooth" | "noise" | "hills" | "erode";
 /** Cliff layer up/down by one or two, level (the start's layer); water: shallow (one layer
  *  down), deep (two), dry. */
 export type LayerTool = "cliffUp" | "cliffUp2" | "cliffDown" | "cliffDown2" | "cliffLevel" | "shallow" | "deep" | "dry";
@@ -302,6 +303,35 @@ function noise(t: Terrain, b: Brush, stroke: Stroke, random: () => number, stren
   return changed;
 }
 
+/** What a Hills stamp adds at most, in stored words, at 100% strength: 4 steps of RAISE_PER_SIZE (about 25 world units). */
+export const HILLS_AMOUNT = 4 * RAISE_PER_SIZE;
+/** The Hills brush's own settings (the palette's): the noise's seed and its scale in corners. */
+export interface HillsOptions { seed: number; scale: number }
+export const HILLS_DEFAULTS: Readonly<HillsOptions> = Object.freeze({ seed: 1, scale: 6 });
+/** The talus the Erode brush works to, in stored words per corner (8 world units: slopes steeper than about 4° over a tile's length). */
+export const ERODE_TALUS = 32;
+
+/** One Hills stamp (Studio's own brush, not the World Editor's): smooth noise of the seed (lib/terrain/heightmap.ts
+ *  smoothNoise) added to the disc's corners, up to HILLS_AMOUNT words times the strength, fading to nothing at the rim.
+ *  The noise belongs to the place, not the stroke: the same seed over the same ground gives the same result, and a
+ *  stamp over ground a stamp has been over adds the same bump again. */
+function hills(t: Terrain, b: Brush, stroke: Stroke, strength: number, o: HillsOptions): boolean {
+  const cx = Math.round((b.x - t.offsetX) / 128), cy = Math.round((b.y - t.offsetY) / 128), R = b.radius;
+  const fade = (i: number) => {
+    if (R <= 0 || b.square) return 1;
+    const d = Math.hypot((i % t.width) - cx, Math.floor(i / t.width) - cy);
+    return 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, d / (R + 1)));
+  };
+  return addNoise(t, discCorners(t, b), o.seed, o.scale, HILLS_AMOUNT * strength, fade, (i) => stroke.touch(t, i)).length > 0;
+}
+
+/** One Erode stamp (Studio's own brush): thermal erosion (lib/terrain/heightmap.ts erode) over the disc's corners, 1 pass
+ *  per 50% of strength, at least one: material moves from a corner to its lower neighbours on the same cliff level where
+ *  the step is steeper than ERODE_TALUS, so peaks go down and hollows fill, and the sum of the heights stays. */
+function erodeStamp(t: Terrain, b: Brush, stroke: Stroke, strength: number): boolean {
+  return erode(t, discCorners(t, b), Math.max(1, Math.round(strength * 2)), ERODE_TALUS, (i) => stroke.touch(t, i)).length > 0;
+}
+
 /** Sets a corner's stored ground word, recording it for undo; whether it changed. */
 function setRaw(t: Terrain, i: number, raw: number, stroke: Stroke): boolean {
   const c = t.corners[i];
@@ -356,12 +386,14 @@ function smooth(t: Terrain, b: Brush, stroke: Stroke, strength: number): boolean
 
 /** One application of a height brush. `amount` is the stored ground word to level to (plateau), or ignored (raise and
  *  lower: raiseLower; smooth; noise, which takes its steps from `random`). `strength`: Studio's slider, 1 the World
- *  Editor's stamp: Raise, Lower and Noise move that many times as far; Plateau and Smooth go that part of the way to
+ *  Editor's stamp: Raise, Lower, Noise and Hills move that many times as far (Erode makes one pass per 50%); Plateau and Smooth go that part of the way to
  *  their result (1 and more: all of it). Returns whether anything changed. */
-export function applyHeight(t: Terrain, b: Brush, tool: HeightTool, amount: number, stroke: Stroke, random: () => number = Math.random, strength = 1): boolean {
+export function applyHeight(t: Terrain, b: Brush, tool: HeightTool, amount: number, stroke: Stroke, random: () => number = Math.random, strength = 1, hillsOptions: HillsOptions = HILLS_DEFAULTS): boolean {
   if (tool === "raise" || tool === "lower") return raiseLower(t, b, tool === "raise", stroke, strength);
   if (tool === "plateau") return plateau(t, b, amount, stroke, strength);
   if (tool === "smooth") return smooth(t, b, stroke, strength);
+  if (tool === "hills") return hills(t, b, stroke, strength, hillsOptions);
+  if (tool === "erode") return erodeStamp(t, b, stroke, strength);
   return noise(t, b, stroke, random, strength);
 }
 
