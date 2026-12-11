@@ -4,11 +4,10 @@
 
 import type { W3Api } from "../../extensions/api";
 import { errorText } from "../../lib/oserror";
-import { splitOwners } from "../../lib/terrain/owner";
 import { parseW3e } from "../../lib/terrain/w3e";
 import { w3eFromText } from "../../lib/terrain/w3etext";
 import type { DiffBase } from "./mapdifflayer";
-import type { PlacedFacts } from "./mapdiff";
+import { placed, type FlatAt } from "./mapdiffparse";
 
 /** A commit as the pick and the legend name it. */
 export interface Commit { hash: string; short: string; author: string; date: string; subject: string }
@@ -20,8 +19,7 @@ const parseLog = (out: string): Commit[] => out.split("\n").filter(Boolean).map(
   return { hash, short, author, date, subject: subject.join("\x1f") };
 }).filter((c) => c.hash);
 
-/** What git_flat_at answers (app/src-tauri/src/commands/git.rs FlatAt). */
-export interface FlatAt { terrain: string | null; doodads: string | null; units: string | null; split: boolean }
+export type { FlatAt };
 
 export const NOT_A_REPOSITORY = "This project isn't in a git repository, so there is no earlier state to compare with.";
 
@@ -82,13 +80,4 @@ export async function readBase(w3: W3Api, commit: Commit, current: () => boolean
   } catch (e) {
     return { message: `The map of ${commit.short} can't be read: ${errorText(e)}` };
   }
-}
-
-/** The entries of a placed-objects file (none: no file), read as the editor reads them. */
-function placed(text: string | null, key: "doodads" | "units"): PlacedFacts[] {
-  if (text === null) return [];
-  const list = (JSON.parse(text) as Record<string, unknown>)[key] ?? [];
-  if (!Array.isArray(list)) throw new Error(`its ${key} aren't a list`);
-  splitOwners(list as { player?: number; playerFlags?: number }[]);
-  return list as PlacedFacts[];
 }

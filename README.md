@@ -669,6 +669,12 @@ w3proj fairness MyMap/              # the start locations side by side: walks to
                                     # free building room; differences beyond --tolerance (percent) are marked *;
                                     # --walk-range, --radius, --json. Also the app's "Fairness Report per Start" tab
                                     # and the MCP tool fairness_report
+w3proj diff-images MyMap/ --out pics   # a map before and after as pictures from above: pics/before.png,
+                                    # after.png and diff.png (changed ground/height/cliff/water tiles tinted;
+                                    # added, removed and moved objects marked green, red and yellow) and
+                                    # summary.json (counts, legend colours); --from <commit> (default HEAD),
+                                    # --to <commit> (default the working tree), --size <longest side, 1024>,
+                                    # --json; no window or GPU, the same comparison as Compare with Commit
 w3proj size MyMap/                  # what the packed map weighs, file by file, largest first (packed bytes, share,
                                     # archive path); imports nothing names are marked `unused`; the archive's
                                     # overhead and the total (= the size of the map `pack` writes) end it;
@@ -741,6 +747,28 @@ off (`off` also with `--only=melee`; it wins over the manifest). The project can
 "off" | "auto"` under `[checks]` in `w3proj.toml` (auto, the default, is the Melee flag as above; `--only=melee` and
 `--melee` win over it). In auto mode only `w3proj check` follows the Melee flag: an explicit MCP `check_melee` still runs
 on any map unless `melee = "off"`. The Problems view has the same three choices ("Melee checks"). It writes nothing: its backend refuses every write.
+
+`w3proj diff-images` draws what a change did to the map for a pull request: the unpacked project's map in a git
+commit (`--from`, default `HEAD`) and in another (`--to`, default the working tree) as `before.png`, `after.png` and
+`diff.png` of the map from above, the longest side `--size` pixels (default 1024), and `summary.json` with the counts
+and the legend's colours. The ground is drawn as the minimap draws it (the game's terrain textures when `W3PROJ_GAME`
+or `--game` finds the game, else a fixed palette, which a runner without the game gets: the same on both sides, so the
+tints still show) with height shading and objects as dots; `diff.png` tints the tiles whose ground tile, height,
+cliffs or water changed and marks added (green), removed (red) and moved or changed (yellow) objects. It is the
+comparison of the terrain view's "Compare with Commit". A commit without the map or a project outside git exits 1
+with the reason; when nothing differs it prints `no differences` and exits 0 (the three pictures are equal). A GitHub
+Actions step that shows it on a pull request (`w3proj` on the runner's path, `fetch-depth: 0` so the base commit is
+there; the pictures are uploaded as an artifact, which the pull request's checks page links):
+
+```yaml
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Draw what the pull request changed in the map
+        run: |
+          w3proj diff-images . --from "${{ github.event.pull_request.base.sha }}" --to "${{ github.event.pull_request.head.sha }}" --out map-diff --size 1024
+      - uses: actions/upload-artifact@v4
+        with: { name: map-diff, path: map-diff }
+```
 
 Checks can be switched off per project in a `[checks]` section of `w3proj.toml` (the Problems view and `w3proj check`
 both read it; Rust leaves it alone when it rewrites the manifest):
