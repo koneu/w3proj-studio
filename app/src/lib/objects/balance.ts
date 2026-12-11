@@ -122,13 +122,16 @@ export function damageTaken(armor: number, constant: number): number {
 /** An attack's average damage per hit. */
 export const averageDamage = (base: number, dice: number, sides: number) => base + (dice * (sides + 1)) / 2;
 
-export interface AttackInput { base: number; dice: number; sides: number; cooldown: number; type: string }
+/** `targets`: the attack's "Targets Allowed" (ground, air, structure, …); absent when not read (then every target counts). */
+export interface AttackInput { base: number; dice: number; sides: number; cooldown: number; type: string; targets?: readonly string[] }
 export interface UnitInput {
   id: string; name: string; custom: boolean;
   hp: number; armor: number; armorType: string; gold: number; lumber: number;
   /** "Attacks Enabled" bits: 1 attack 1, 2 attack 2. */
   attacksOn: number;
   attacks: readonly [AttackInput, AttackInput];
+  /** Food used (Fight calculator); the "Targeted as" classes (ground, air, structure, ward, …). Absent when not read. */
+  food?: number; classes?: readonly string[];
   /** Heroes: the primary attribute and the attributes at level 1 and per level. */
   hero?: { primary: "str" | "agi" | "int"; str: number; agi: number; int: number; strPlus: number; agiPlus: number; intPlus: number };
 }
@@ -139,6 +142,8 @@ export interface BalanceRow {
   hero: boolean; level: number;
   /** Damage per second of attack 1 and 2; null when the attack is off or has no cooldown. */
   dps: [number | null, number | null];
+  /** The higher of the two (the unit uses one attack at a time); null without any. */
+  dpsBest: number | null;
   attackType: [string, string];
   hp: number; armor: number; armorType: string;
   /** Effective hit points by attack type (the constants' order); null when the armour type is unknown or takes no damage. */
@@ -156,7 +161,8 @@ export interface BalanceRow {
 
 const finite = (n: number | null): n is number => n !== null && Number.isFinite(n);
 
-export function balanceRow(u: UnitInput, c: BalanceConstants, level = 1): BalanceRow {
+/** A unit's hit points, armour, damage bonus and attack speed factor at a hero level (a unit that isn't a hero: its own fields). */
+export function resolveUnit(u: UnitInput, c: BalanceConstants, level = 1): { hp: number; armor: number; bonus: number; speed: number } {
   let hp = u.hp, armor = u.armor, bonus = 0, speed = 1;
   if (u.hero) {
     const h = u.hero, k = c.hero;
@@ -166,6 +172,11 @@ export function balanceRow(u: UnitInput, c: BalanceConstants, level = 1): Balanc
     speed = 1 + agi * k.speedPerAgi;
     bonus = { str, agi, int }[h.primary] * k.damagePerPrimary[h.primary];
   }
+  return { hp, armor, bonus, speed };
+}
+
+export function balanceRow(u: UnitInput, c: BalanceConstants, level = 1): BalanceRow {
+  const { hp, armor, bonus, speed } = resolveUnit(u, c, level);
   const dps = u.attacks.map((a, i) => ((u.attacksOn >> i) & 1 && a.cooldown > 0 ? (averageDamage(a.base, a.dice, a.sides) + bonus) / (a.cooldown / speed) : null)) as [number | null, number | null];
   const taken = damageTaken(armor, c.armorConstant);
   const at = c.defenseOrder.indexOf(u.armorType.toLowerCase());
@@ -177,7 +188,7 @@ export function balanceRow(u: UnitInput, c: BalanceConstants, level = 1): Balanc
   const total = dps.reduce<number>((s, d) => s + (d ?? 0), 0);
   const cost = u.gold + u.lumber;
   return {
-    id: u.id, name: u.name, custom: u.custom, hero: !!u.hero, level: u.hero ? level : 0, dps, attackType: [u.attacks[0].type, u.attacks[1].type],
+    id: u.id, name: u.name, custom: u.custom, hero: !!u.hero, level: u.hero ? level : 0, dps, dpsBest: dps.some((d) => d !== null) ? Math.max(...dps.map((d) => d ?? 0)) : null, attackType: [u.attacks[0].type, u.attacks[1].type],
     hp, armor, armorType: u.armorType, ehp, hpArmor, gold: u.gold, lumber: u.lumber, cost,
     costPerDps: total > 0 ? cost / total : null,
     costPer100Hp: hpArmor > 0 ? (cost / hpArmor) * 100 : null,
@@ -185,7 +196,7 @@ export function balanceRow(u: UnitInput, c: BalanceConstants, level = 1): Balanc
 }
 
 /** A column's value of a row: a number, text, or null (empty, sorted last whichever way). */
-export type SortKey = "name" | "id" | "hp" | "armor" | "armorType" | "dps1" | "dps2" | "hpArmor" | "gold" | "lumber" | "cost" | "costPerDps" | "costPer100Hp" | `ehp${number}`;
+export type SortKey = "name" | "id" | "hp" | "armor" | "armorType" | "dps1" | "dps2" | "dpsBest" | "hpArmor" | "gold" | "lumber" | "cost" | "costPerDps" | "costPer100Hp" | `ehp${number}`;
 export function sortValue(r: BalanceRow, key: SortKey): number | string | null {
   switch (key) {
     case "name": return r.name.toLowerCase();
@@ -193,6 +204,7 @@ export function sortValue(r: BalanceRow, key: SortKey): number | string | null {
     case "armorType": return r.armorType.toLowerCase();
     case "dps1": return r.dps[0];
     case "dps2": return r.dps[1];
+    case "dpsBest": return r.dpsBest;
     default: {
       if (key.startsWith("ehp")) return r.ehp[Number(key.slice(3))] ?? null;
       return r[key as "hp"];
