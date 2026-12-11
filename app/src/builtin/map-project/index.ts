@@ -392,7 +392,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     await needStartLocation();
     const maps = await w3.backend.invoke<string>("game_maps_folder", { install: installDir() });
     const name = p.default_output.split(/[\\/]/).pop() || `${baseName(p.root)}.w3x`;
-    // From Test Map with Record Unit Paths on: the test copy, recorder and all.
+    // From Test Map with Record Unit Paths or Trace Triggers on: the test copy, recorder and all.
     const target = joinPath(maps, "w3proj", name);
     const r = recorded === true ? await packTestCopy(target) : await pack(target, true);
     if (!r) return;
@@ -410,13 +410,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     const p = w3.workspace.project();
     if (!p || p.root !== dir) throw new Error("The project changed while the test copy was made; nothing was packed.");
     const script = await w3.backend.invoke<{ name: string; text: string; token: string } | null>("project_script", { root: dir });
-    if (!script) throw new Error("This map has no war3map.j or war3map.lua to add the unit recorder to. Turn off Test Map: Record Unit Paths to test it without.");
+    if (!script) throw new Error("This map has no war3map.j or war3map.lua to add the test recorder to. Turn off Test Map: Record Unit Paths and Trace Triggers to test it without.");
     if (w3.workspace.project()?.root !== dir) throw new Error("The project changed while the test copy was made; nothing was packed.");
     const key = recordingKey(p.default_output), run = recordingRun(Date.now());
     const intervalMs = recordIntervalMs(w3.settings.get<number>(TEST_MAP_SETTINGS.recordInterval, 2));
-    const text = withRecorder(script.name, script.text, { key, run, intervalMs });
+    const units = w3.settings.get<boolean>(TEST_MAP_SETTINGS.recordUnits) === true;
+    const trace = w3.settings.get<boolean>(TEST_MAP_SETTINGS.traceTriggers) === true;
+    const text = withRecorder(script.name, script.text, { key, run, intervalMs, units: units || !trace, trace });
     const r = await pack(output ?? testCopyPath(dir, p.default_output), false, true, { name: script.name, token: script.token, text });
-    if (r) out.append(`packed the test copy with the unit recorder (every ${intervalMs / 1000} s) → ${r.output}; the game writes CustomMapData\\${RECORDING_FOLDER}\\${chunkName(key, run, 0)} and on (Replay: Open Recorded Test… shows them)`);
+    if (r) out.append(`packed the test copy with the ${[units || !trace ? "unit recorder" : "", trace ? "trigger trace" : ""].filter(Boolean).join(" and ")} (every ${intervalMs / 1000} s) → ${r.output}; the game writes CustomMapData\\${RECORDING_FOLDER}\\${chunkName(key, run, 0)} and on (Replay: Open Recorded Test… shows them)`);
     return r;
   };
 
@@ -555,7 +557,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       await needStartLocation();
       // The options are read before packing, so a wrong one stops before anything is written.
       const args = testMapArgs(testMapOptions(w3.settings));
-      const record = w3.settings.get<boolean>(TEST_MAP_SETTINGS.recordUnits) === true;
+      const record = w3.settings.get<boolean>(TEST_MAP_SETTINGS.recordUnits) === true || w3.settings.get<boolean>(TEST_MAP_SETTINGS.traceTriggers) === true;
       const r = record ? await packTestCopy() : await pack(null, true);
       if (!r) return;
       await w3.backend.invoke("game_test_map", { exe: program("game.path", "Warcraft III.exe"), map: r.output, args });
@@ -576,6 +578,16 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       void w3.window.showInfo(on
         ? `Test Map records unit paths: it packs a test copy (build/test/) with a recorder in its script; after the game, Replay: Open Recorded Test… shows them. Pack and Release stay without it.`
         : "Test Map no longer records unit paths: it packs the release output as before.");
+      return on;
+    }),
+
+    // Test Map: Trace Triggers (On/Off): the setting testMap.traceTriggers flipped; can be on with Record Unit Paths.
+    w3.commands.register("w3.project.toggleTraceTriggers", async () => {
+      const on = w3.settings.get<boolean>(TEST_MAP_SETTINGS.traceTriggers) !== true;
+      await w3.settings.set(TEST_MAP_SETTINGS.traceTriggers, on, "user");
+      void w3.window.showInfo(on
+        ? `Test Map traces triggers: it packs a test copy (build/test/) whose script records which trigger fired when; after the game, Replay: Open Recorded Test… lists them on a timeline. Pack and Release stay without it.`
+        : "Test Map no longer traces triggers.");
       return on;
     }),
 

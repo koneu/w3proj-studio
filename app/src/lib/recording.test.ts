@@ -50,7 +50,7 @@ test("only call Preload( \"…\" ) lines are records: the function around them, 
 
 test("a chunk whose header isn't its own (another map, run, chunk or version) counts as none; records before a header are skipped", () => {
   assert.ok(readChunk(file([head(0)]), "m", "run1", 0));
-  for (const h of ["w3ps 1 x run1 0 2000 0", "w3ps 1 m run2 0 2000 0", "w3ps 1 m run1 1 2000 0", "w3ps 2 m run1 0 2000 0"]) assert.equal(readChunk(file([h]), "m", "run1", 0), null, h);
+  for (const h of ["w3ps 1 x run1 0 2000 0", "w3ps 1 m run2 0 2000 0", "w3ps 1 m run1 1 2000 0", "w3ps 3 m run1 0 2000 0"]) assert.equal(readChunk(file([h]), "m", "run1", 0), null, h);
   assert.equal(readChunk(file(["p 1 2 0 3 0 0"]), "m", "run1", 0), null, "no header");
   const c = readChunk(file(["p 1 2 0 3 0 0", head(0), "w3ps 1 m run1 0 2000 0"]), "m", "run1", 0);
   assert.equal(c, null, "a second header in one file");
@@ -121,4 +121,39 @@ test("names: the map key, run ids and type ids", () => {
   assert.equal(recordingRun(1_800_000_000_000), (1_800_000_000_000).toString(36));
   assert.equal(typeText(0x68666f6f), "hfoo");
   assert.equal(typeText(5), "5");
+});
+
+test("version 2 adds the trigger trace's g records; a version 1 file still opens, its g lines are not records", () => {
+  const v2 = (n: number, ...r: string[]) => file([`w3ps 2 m run1 ${n} 2000 0`, "c 0 1", ...r]);
+  const rec = readRecording([
+    v2(0, "p 2000 7 0 5 1 1", "g 10 Start 200 200", "g 1500 Other_Trigger 1 0", "g 5 Late 3 2"),
+    v2(1, "g 2010 Start 200 150"),
+  ], "m", "run1");
+  assert.equal(rec.version, 2);
+  assert.deepEqual(rec.triggers, [
+    { t: 5, name: "Late", fires: 3, passes: 2 }, { t: 10, name: "Start", fires: 200, passes: 200 },
+    { t: 1500, name: "Other_Trigger", fires: 1, passes: 0 }, { t: 2010, name: "Start", fires: 200, passes: 150 },
+  ]);
+  assert.equal(rec.endMs, 2010, "a trigger record moves the recording's end");
+  assert.equal(rec.skipped, 0);
+  // Version 1: the same file with its old header reads, the g line isn't known there.
+  const old = readRecording([file([head(0), "p 2000 7 0 5 1 1", "g 10 Start 2 2"])], "m", "run1");
+  assert.equal(old.version, 1);
+  assert.deepEqual(old.triggers, []);
+  assert.equal(old.tracks.length, 1);
+  assert.equal(old.skipped, 1);
+  // A mix of versions across chunks reads; the highest is reported.
+  assert.equal(readRecording([file([head(0)]), v2(1, "g 3 A 1 1")], "m", "run1").version, 2);
+});
+
+test("hostile g records are passed over: bad numbers, names, counts; and a flood is capped", () => {
+  const bad = ["g", "g 1 A 1", "g -1 A 1 1", "g 1 A 0 0", "g 1 A 1 2", "g 1 A b 1", "g 1 a-b 1 1", `g 1 ${"n".repeat(61)} 1 1`, "g 1  1 1", "g 1 A 1 1 1", "g 99999999999999 A 1 1", "g 1 A 1 -1", "g 1.5 A 1 1"];
+  const rec = readRecording([file(["w3ps 2 m run1 0 2000 0", ...bad, "g 1 Fine 1 1"])], "m", "run1");
+  assert.deepEqual(rec.triggers.map((t) => t.name), ["Fine"]);
+  assert.equal(rec.skipped, bad.length);
+  const rnd = mulberry32(7);
+  const chars = ["g", " ", "1", "-", "A", "_", "9", "x"];
+  const lines = Array.from({ length: 3000 }, () => Array.from({ length: Math.floor(rnd() * 20) }, () => chars[Math.floor(rnd() * chars.length)]).join(""));
+  const fuzz = readRecording([file(["w3ps 2 m run1 0 2000 0", ...lines])], "m", "run1");
+  for (const t of fuzz.triggers) assert.ok(t.fires >= 1 && t.passes <= t.fires && /^\w{1,60}$/.test(t.name) && t.t >= 0);
 });

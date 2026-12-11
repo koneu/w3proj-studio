@@ -90,7 +90,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
 import { terraceTools } from "./smoke/terrain-shapes.mjs";
 import { analysisLayers, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
-  replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
+  replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTemplates, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
@@ -1149,6 +1149,7 @@ async function run() {
         terrainWiring,
         testMapWithoutGame,
         testRecorder,
+        testTrace,
         textEditorCrlfReload,
         textEditorOwnCommon,
         textEditorTabs,
@@ -1420,6 +1421,7 @@ const CHECKS = [
   [mapDiff, "map diff"],
   [replayLayer, "replay layer"],
   [testRecorder, "test recorder"],
+  [testTrace, "test trace"],
   [triggerTemplates, "trigger templates"],
   [triggerCodeWarning, "trigger code warning"],
   [triggerValueLimits, "trigger value limits"],

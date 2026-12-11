@@ -280,6 +280,19 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
       const it = openView ? findRevealed(openView.file, name, at) : undefined;
       if (it) openView!.revealItem(it, at);
     }),
+    // A trigger by its script name (the `gg_trg_<name>` part, cut to 60 characters): what a test run's trigger trace
+    // records. The same as w3.triggers.reveal of the trigger's name; false, said, when no trigger has that script name.
+    w3.commands.register("w3.triggers.revealScriptName", async (scriptName: unknown) => {
+      if (typeof scriptName !== "string" || !scriptName) throw new Error("revealScriptName takes a trigger's script name.");
+      const file = openView?.file ?? (await projectTriggers(w3))?.file;
+      const found = file?.items.find((i): i is Extract<Item, { ecas: unknown }> => "ecas" in i && i.type !== 16 && i.type !== 32 && ident(i.name).slice(0, 60) === scriptName);
+      if (!found) {
+        void w3.window.showInfo(`No trigger in the trigger editor has the script name ${scriptName}: it may be a trigger the map's script makes itself.`);
+        return false;
+      }
+      await w3.commands.execute("w3.triggers.reveal", found.name, { id: found.id });
+      return true;
+    }),
     // Renamed regions, cameras and the like (`kind` "rct", "cam"; `pairs` [old name, new name]) in the
     // triggers: GUI parameters always, script text after a question. In the open Trigger Editor as one undo
     // step (saved at once if it had nothing unsaved), else in the files. What changed; null without triggers.

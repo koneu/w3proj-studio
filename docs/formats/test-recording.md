@@ -11,6 +11,9 @@ Code: `app/src/lib/script/recorder.ts` (the recorder, JASS and Lua), `app/src/li
 (`pack_with_script`: the script replaced in one packed map, refused when the project's script changed since it was read
 and, in the app's backend, for the release output).
 
+A second setting, `testMap.traceTriggers` (command "Test Map: Trace Triggers (On/Off)"), adds the **trigger trace** to the
+test copy: which trigger fired at which game time. It works with or without the unit paths and uses the same files.
+
 ## Where the recorder goes, and where it never goes
 
 - Only the test copy gets it: the backend's `project_pack` takes the replaced script for an output other than the
@@ -45,22 +48,46 @@ The game writes each `Preload` string as a line `call Preload( "…" )` inside a
 `PreloadStart()` before and `PreloadEnd( … )` after; this shape is what the game is generally known to write, it was
 not seen on this machine). The reader takes only lines of exactly that form and passes over every other line.
 
-## Records (version 1)
+## The trigger trace (version 2)
+
+With the setting on, the test copy's script is changed in two ways (the project's script never is): every
+`call TriggerAddAction(t, …)` / `call TriggerAddCondition(t, …)` of the map script (JASS; a `set x = TriggerAddAction(…)`
+is left alone) or call of those natives (Lua, anonymous functions too; comment lines are skipped) becomes
+`w3ps_trc_Action("<name>", t, …)` / `w3ps_trc_Cond("<name>", t, …)`, and the recorder gets the helpers. A helper puts a
+condition of its own (counts a firing, returns true) and an action of its own (counts a pass) FIRST on the trigger the
+first time it sees it, then adds the map's. GUI triggers and custom-script triggers are the same thing to it, in JASS and
+Lua. At most 1,000 triggers are traced; later ones run as before.
+`<name>`: the `gg_trg_<name>` the call names, else the `InitTrig_<name>` function it is in, else the function it adds
+(`Trig_<name>_Actions`), else the enclosing function; characters other than `a-z0-9_` as `_`, at most 60. The trigger
+editor's name matches it by `ident(name)` (the click on an entry: `w3.triggers.revealScriptName`).
+The JASS helpers go before the script's first function (init functions call them); the unit recorder's too.
+
+Folding: nothing is written when a trigger fires. Each tick (the recorder's interval) writes one `g` record per trigger
+that fired since the last tick, with the time of its first firing, how often it fired and how often its actions ran
+(its conditions passed). A trigger on a 0.01 s timer is one record per tick (`fires` ~200 at 2 s), never one per run. A
+firing a game ends in the middle of a tick is lost, as the unit records of a chunk are. The view lists the first 500
+entries and says how many are folded.
+
+## Records (version 1; version 2 adds `g`)
 
 One per `Preload` string, words separated by one space, all numbers decimal integers. Each line stays under 200
 characters (the game cuts longer `Preload` strings); the longest is about 80.
 
 | record | words | meaning |
 |---|---|---|
-| header | `w3ps 1 <key> <run> <n> <intervalMs> <t>` | each file's first record: format version 1, the file's own key, run and chunk (a file whose header doesn't name itself is not this run's), the tick, the game time it was opened at |
+| header | `w3ps <version> <key> <run> <n> <intervalMs> <t>` | each file's first record: format version (2; 1 is read too), the file's own key, run and chunk (a file whose header doesn't name itself is not this run's), the tick, the game time it was opened at |
 | colours | `c <c0> <c1> … <c27>` | each player's colour (`GetHandleId(GetPlayerColor(Player(i)))`), player 0 first; once per file |
 | position | `p <t> <unit> <owner> <type> <x> <y>` | at tick time `t`, a unit that is new, has moved 32 or more (x plus y) since its last record, or changed owner or type |
+| trigger (v2) | `g <t> <name> <fires> <passes>` | the trigger `name` fired `fires` times since the last tick (`t` = the first one's time); its conditions passed and actions ran `passes` times (`passes` <= `fires`) |
 | death | `d <t> <unit> <owner> <type> <killer> <x> <y>` | as the unit died; `killer` 0 when none is known |
 
 - `t`: game time in milliseconds (a timer started when the map loads, `TimerGetElapsed`).
 - `unit`, `killer`: the unit's handle id (`GetHandleId`), the recorder's number for it.
 - `owner`: the player number from 0 (`GetPlayerId`). `type`: the unit type's integer (`'hfoo'` = 1751543663).
 - `x`, `y`: map coordinates, cut to integers.
+
+Version: the header's second word. The recorder writes 2. The reader takes 1 and 2: a version 1 file is unit records only
+(a `g` line in it is not a record), a version 3 file isn't read.
 
 Tracks: a unit's position and death records in time order; a death ends its track, and a position of the same unit
 number with another type, or after its death, starts a new one (the game gives a number to a new unit once the old one

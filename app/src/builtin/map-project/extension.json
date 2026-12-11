@@ -18,6 +18,7 @@
       { "id": "w3.project.openInWorldEditor", "when": "map", "menu": "File:4:4", "title": "Open in World Editor", "category": "Project", "keybinding": "f5" },
       { "id": "w3.project.testMap", "when": "map", "menu": "File:4:1", "title": "Test Map in Warcraft III", "category": "Project", "keybinding": "ctrl+f5" },
       { "id": "w3.project.toggleRecordUnits", "when": "map", "title": "Record Unit Paths (On/Off)", "category": "Test Map" },
+      { "id": "w3.project.toggleTraceTriggers", "when": "map", "title": "Trace Triggers (On/Off)", "category": "Test Map" },
       { "id": "w3.project.launchMap", "title": "Start the Game with a Map", "category": "Project", "hidden": true },
       { "id": "w3.project.reveal", "when": "project", "menu": "Tools:4:1", "title": "Reveal Project in File Explorer", "category": "Project" },
       { "id": "w3.project.showManifest", "title": "Open Project Manifest", "category": "Project" },
@@ -36,6 +37,7 @@
         "testMap.fixedSeed": { "type": "boolean", "scope": "user", "default": true, "description": "Use Fixed Random Seed: every test plays the same random numbers (-fixedseed 1)." },
         "testMap.noFocusPause": { "type": "boolean", "scope": "user", "default": false, "description": "Use No Window Focus Pause: the game keeps running while its window isn't in front (-nowfpause)." },
         "testMap.recordUnits": { "type": "boolean", "scope": "user", "default": false, "description": "Record Unit Paths: Test Map packs a test copy (build/test/) whose script has a recorder added that writes where units are and where they die into the game's CustomMapData folder; Replay: Open Recorded Test… shows them on the terrain view's Replay layer. The project, Pack and Release never get the recorder. Off: Test Map packs the release output as before." },
+        "testMap.traceTriggers": { "type": "boolean", "scope": "user", "default": false, "description": "Trace Triggers: Test Map packs a test copy (build/test/) whose script records which trigger fired when (GUI and custom-script triggers, JASS and Lua) into the game's CustomMapData folder, folded to one record per trigger per interval; Replay: Open Recorded Test… lists them on a timeline. Works with or without Record Unit Paths. The project, Pack and Release never get it." },
         "testMap.recordInterval": { "type": "number", "scope": "user", "default": 2, "minimum": 0.5, "maximum": 60, "description": "Seconds of game time between two of the recorder's looks at every unit (Record Unit Paths): shorter gives finer paths and bigger files." }
       }
     }
