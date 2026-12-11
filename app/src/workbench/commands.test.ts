@@ -108,7 +108,8 @@ test("the built-in map extensions mark what needs a map: pack, the map's editors
   for (const dir of ["model-viewer", "image-viewer", "hex-viewer", "text-editor", "source-control", "explorer"]) {
     const c = manifest(dir).contributes;
     for (const e of c.editors ?? []) assert.notEqual(e.when, "map", `${dir}: ${e.id}`);
-    for (const cmd of c.commands ?? []) assert.notEqual(cmd.when, "map", `${dir}: ${cmd.id}`);
+    // But for the map merge driver's set-up, which is about a map project's files.
+    for (const cmd of c.commands ?? []) if (!/^w3\.scm\.(setUp|remove)GitMerge$/.test(cmd.id)) assert.notEqual(cmd.when, "map", `${dir}: ${cmd.id}`);
   }
   assert.equal(manifest("terrain-viewer").contributes.editors!.find((e) => e.id === "w3.terrainViewer")?.when, "map");
 });
