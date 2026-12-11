@@ -49,6 +49,13 @@ cliffs. Look at each stage with terrain_screenshot before the next, using view a
 - Start with sculpt_terrain mode roughen on the whole map, then add hills with raise and lower in different
   sizes, and smooth where units walk. One big hill over an area looks like a blister. Raise under trees and
   beside cliffs.
+- sculpt_terrain also has mode noise (smooth seeded hills of a scale in corners, the same seed gives the same ground)
+  and mode erode (thermal erosion: peaks wear down, hollows fill, the total height stays). Use erode after raise and
+  noise to soften them.
+- export_height_map writes the ground heights of the map or an area as a 16-bit greyscale PNG in the project (the
+  lowest and highest height are stored in the file); import_height_map reads such a picture, or any 8 or 16 bit grey
+  or colour PNG, as ground heights (min and max name black and white, mode replace or add), as one edit. Use them to
+  start from a drawn height map or to hand the heights to an image editor and back.
 - A slope made by sculpting or raising stays walkable at any steepness: only cliffs, deep water and objects
   stop ground units. Make the ground steep to look like a wall, and units still walk up it.
 - Rock tiles want raised ground, because rock isn't flat. Dirt suits low ground, grass normal ground, rock

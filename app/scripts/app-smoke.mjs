@@ -88,7 +88,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   resizeUndoQuiet, resizeUnreadable, shadowLeftOut, subterrains, terrainLayoutEditor, terrainSettingsEdit,
   terrainWiring, tileCleanup, tilesetUnreadable, tilesInPlace, tileTemplate, turtleCliffSave, verify3Steps,
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
-import { terraceTools } from "./smoke/terrain-shapes.mjs";
+import { heightMapTools, terraceTools } from "./smoke/terrain-shapes.mjs";
 import { analysisLayers, fairnessReport, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   replayFolder, replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
@@ -1009,6 +1009,7 @@ async function run() {
         groundLights,
         groundTextureReload,
         hdWeather,
+        heightMapTools,
         heightsLimits,
         heightsPreserve,
         heightsUniform,
@@ -1353,6 +1354,7 @@ const CHECKS = [
   [waterPathing, "water pathing"],
   [waterTools, "water tools"],
   [terraceTools, "terrace tools"],
+  [heightMapTools, "height map tools"],
   [tileTemplate, "tile template"],
   [terrainSettingsEdit, "terrain settings edit"],
   [tilesetUnreadable, "tileset unreadable"],

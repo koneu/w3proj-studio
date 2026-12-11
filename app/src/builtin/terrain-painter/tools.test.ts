@@ -760,3 +760,49 @@ test("a cliff stroke keeps the corners under their surface wet and the dry ones 
   assert.equal(d.corners.filter((c) => c.hasWater).length, 0);
   assert.equal(s.corners().some((i) => d.corners[i].hasWater !== false), false);
 });
+
+test("Hills adds seeded smooth noise on the disc, fading at the rim: the same seed and stroke give the same ground, one undo step", () => {
+  const brush = { ...centre(flatMap()), radius: 5 };
+  const run = (seed: number, scale = 6, strength = 1) => {
+    const t = flatMap(), s = new Stroke("hills");
+    applyHeight(t, brush, "hills", 0, s, Math.random, strength, { seed, scale });
+    return { t, s };
+  };
+  const { t, s } = run(3), raws = t.corners.map((c) => c.rawHeight);
+  assert.deepEqual(run(3).t.corners.map((c) => c.rawHeight), raws, "the same seed gives the same ground");
+  assert.notDeepEqual(run(4).t.corners.map((c) => c.rawHeight), raws, "another seed another ground");
+  assert.notDeepEqual(run(3, 2).t.corners.map((c) => c.rawHeight), raws, "another scale another ground");
+  const inside = new Set(s.corners());
+  assert.ok(inside.size > 30 && inside.size <= 81, `${inside.size} corners changed`);
+  assert.ok(t.corners.every((c, i) => inside.has(i) || c.rawHeight === 0x2000), "nothing outside the brush moves");
+  assert.ok(raws.some((v) => v > 0x2000) && raws.some((v) => v < 0x2000), "up and down");
+  assert.ok(Math.max(...raws.map((v) => Math.abs(v - 0x2000))) <= painterTools.HILLS_AMOUNT, "at most the amount");
+  const half = run(3, 6, 0.5).t.corners.map((c) => Math.abs(c.rawHeight - 0x2000));
+  assert.ok(Math.max(...half) < Math.max(...raws.map((v) => Math.abs(v - 0x2000))), "less strength, lower hills");
+  assert.equal(s.finish(t), true);
+  s.undo(t);
+  assert.ok(t.corners.every((c) => c.rawHeight === 0x2000), "undo takes the whole stroke back");
+  s.redo(t);
+  assert.deepEqual(t.corners.map((c) => c.rawHeight), raws);
+});
+
+test("Erode wears a spike down inside the brush, keeps the sum, and undoes as one stroke", () => {
+  const t = flatMap(), c = centre(t), spike = 16 * t.width + 16;
+  setGroundHeight(t.corners[spike], 400);
+  const outside = 16 * t.width + 22;
+  setGroundHeight(t.corners[outside], 300);
+  const sum = () => t.corners.reduce((n, k) => n + k.rawHeight, 0), total = sum();
+  const s = new Stroke("erode");
+  assert.equal(applyHeight(t, { ...c, radius: 3 }, "erode", 0, s, Math.random, 1), true);
+  assert.ok(t.corners[spike].rawHeight < 0x2000 + 1600, "the peak is lower");
+  assert.ok(t.corners[spike + 1].rawHeight > 0x2000, "its neighbour got some");
+  assert.equal(t.corners[outside].rawHeight, 0x2000 + 1200, "outside the brush nothing moves");
+  assert.equal(sum(), total);
+  assert.equal(s.finish(t), true);
+  s.undo(t);
+  assert.equal(t.corners[spike].rawHeight, 0x2000 + 1600);
+  assert.equal(t.corners[spike + 1].rawHeight, 0x2000);
+  // Flat ground: nothing to do.
+  const f = flatMap();
+  assert.equal(applyHeight(f, { ...c, radius: 3 }, "erode", 0, new Stroke("erode"), Math.random, 1), false);
+});

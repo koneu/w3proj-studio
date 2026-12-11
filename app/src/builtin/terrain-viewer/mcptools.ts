@@ -69,7 +69,9 @@ import { PARTIAL_PALETTE, projectTerrain, type OpenedEditor, type RebuildFrom } 
 import type { McpTerrainDoc } from "./headlessdoc";
 import { inShape, pointList, shapeBounds, shapeCorners, shapeName, shapeOf, withTwinShape, type ToolShape } from "../../lib/terrain/shapes";
 import { SLOPE_UNIT } from "../../lib/terrain/slope";
-import { MAX_SMOOTH_PASSES } from "./aitools";
+import { erodeCorners, MAX_ERODE_PASSES, MAX_SMOOTH_PASSES, noiseCorners } from "./aitools";
+import { defaultRange, exportHeightMap, importHeights, placeOf, readHeightMap, wholePlace, type HeightPlace } from "../../lib/terrain/heightmap";
+import { projectPath } from "../../extensions/mcp";
 import { groundHeight } from "../../lib/terrain/w3e";
 import { bandsOf, groundHeights, heightReport, lineSpots as rimLineSpots, makeTerrace, paintSlopes, rimSpots, twinTerrace, type RimPlan, type TerraceCounts } from "./shapetools";
 
@@ -407,6 +409,22 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
   const playable = async () => {
     const [info, facts] = await Promise.all([readMapDoc<{ cameraComplements?: number[] }>(w3, "map/war3map.w3i.json"), terrainFacts(w3)]);
     return info && facts ? playableArea(info, facts) : null;
+  };
+
+  /** The shape of a height map's area: a region or rectangle is the rectangle of corners, not the ellipse the other ground
+   *  tools default to (a picture is a rectangle). */
+  const heightMapShape = (args: Record<string, unknown>, area: Area | null) => {
+    const s = shapeOf(args, area);
+    return s && s.kind === "ellipse" && args.shape !== "ellipse" ? { kind: "box" as const, area: s.area } : s;
+  };
+  /** A height map's file in the project: a .png outside map/ and .w3proj/ (the map's own files are only changed by the
+   *  edit tools, and a height map is the person's to keep). */
+  const heightMapFile = (path: unknown, tool: string): string => {
+    if (typeof path !== "string") throw new Error(`${tool} needs path: a .png file in the project, like heightmap.png.`);
+    const p = projectPath(path), lower = p.toLowerCase();
+    if (!lower.endsWith(".png")) throw new Error("path must end in .png.");
+    if (lower.startsWith("map/") || lower.startsWith(".w3proj/") || /^maps\/[^/]+\/(map|\.w3proj)\//.test(lower)) throw new Error("path can't be inside map/ or .w3proj/: use a place of your own in the project, like heightmaps/hills.png.");
+    return p;
   };
 
   /** The area a ground tool takes when none is given: the playable map (the whole map when the map info can't be
@@ -1091,7 +1109,7 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
     }),
     tool("sculpt_terrain", async (args, _call, startedIn) => {
       const { mode, amount } = args;
-      if (mode !== "raise" && mode !== "lower" && mode !== "flatten" && mode !== "smooth" && mode !== "roughen") throw new Error("mode must be raise, lower, flatten, smooth or roughen.");
+      if (mode !== "raise" && mode !== "lower" && mode !== "flatten" && mode !== "smooth" && mode !== "roughen" && mode !== "noise" && mode !== "erode") throw new Error("mode must be raise, lower, flatten, smooth, roughen, noise or erode.");
       if (amount !== undefined && (typeof amount !== "number" || !Number.isFinite(amount))) throw new Error("amount must be a number.");
       if (typeof amount === "number" && mode !== "flatten" && (amount <= 0 || amount > 1000)) throw new Error("amount must be above 0, at most 1000.");
       // A polygon or path (points), a region or rectangle as a box or ellipse, else the whole playable map as a box.
@@ -1099,10 +1117,26 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       const whole = given ? {} : { area: place.kind === "box" ? place.area : null };
       const smooth = {
         strength: args.strength === undefined ? undefined : givenNumber("strength", args.strength, { min: 0, max: 1, fallback: 1 }),
-        passes: args.passes === undefined ? undefined : givenNumber("passes", args.passes, { min: 1, max: MAX_SMOOTH_PASSES, whole: true, fallback: 1 }),
+        passes: args.passes === undefined ? undefined : givenNumber("passes", args.passes, { min: 1, max: mode === "erode" ? MAX_ERODE_PASSES : MAX_SMOOTH_PASSES, whole: true, fallback: 1 }),
       };
-      if (mode !== "smooth" && (smooth.strength !== undefined || smooth.passes !== undefined)) throw new Error("strength and passes are for smooth.");
+      if (mode !== "smooth" && (smooth.strength !== undefined || (smooth.passes !== undefined && mode !== "erode"))) throw new Error("strength and passes are for smooth (passes also for erode).");
+      if (args.symmetric !== undefined && mode !== "roughen") throw new Error("symmetric is for roughen. The other modes take mirror, which gives both halves the same shape.");
+      if (args.scale !== undefined && mode !== "noise") throw new Error("scale is for noise.");
+      if (args.talus !== undefined && mode !== "erode") throw new Error("talus is for erode.");
       const measured = measuring();
+      if (mode === "noise") {
+        // Smooth noise: hills about `scale` corners wide, up to `amount` world units (default 24) up or down.
+        const scale = givenNumber("scale", args.scale, { min: 1, max: 64, fallback: 6 }), seed = seedOf(args.seed);
+        const done = await editGround(startedIn, `Noise on ground in ${shapeName(place)}`, measured.change(withTwinShape(args.mirror, place, (t, s) => noiseCorners(t, s, "ellipse", typeof amount === "number" ? amount : 24, seed, scale))));
+        return { seed, scale, ...done, ...measured.report(), ...whole };
+      }
+      if (mode === "erode") {
+        // Thermal erosion: steps over `talus` world units (default 8) per corner are worn down, `passes` times (default 10).
+        const passes = givenNumber("passes", args.passes, { min: 1, max: MAX_ERODE_PASSES, whole: true, fallback: 10 }), talus = givenNumber("talus", args.talus, { min: 0, max: 1000, fallback: 8 });
+        if (amount !== undefined) throw new Error("amount isn't for erode: it wears down steps over talus.");
+        const done = await editGround(startedIn, `Erode ground in ${shapeName(place)}`, measured.change(withTwinShape(args.mirror, place, (t, s) => erodeCorners(t, s, "ellipse", passes, talus))));
+        return { passes, talus, ...done, ...measured.report(), ...whole };
+      }
       if (mode === "roughen") {
         const seed = seedOf(args.seed), random = seededRandom(seed);
         // symmetric: both halves get the same bump at mirrored corners (the noise is of a place and the seed, so the twin's
@@ -1115,6 +1149,39 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       if (args.hardEdge !== undefined && typeof args.hardEdge !== "boolean") throw new Error("hardEdge must be true or false.");
       const done = await editGround(startedIn, `${mode[0].toUpperCase()}${mode.slice(1)} ground in ${shapeName(place)}`, measured.change(withTwinShape(args.mirror, place, (t, s) => sculptCorners(t, s, "ellipse", mode, typeof amount === "number" ? amount : undefined, args.hardEdge === true, smooth))));
       return { ...done, ...measured.report(), ...whole };
+    }),
+    tool("export_height_map", async (args) => {
+      const file = heightMapFile(args.path, "export_height_map");
+      if (w3.workspace.files().some((f) => f.path.toLowerCase() === file.toLowerCase()) && args.overwrite !== true) throw new Error(`${file} exists: give overwrite true, or another path.`);
+      if (args.cliffs !== undefined && typeof args.cliffs !== "boolean") throw new Error("cliffs must be true or false.");
+      const shape = heightMapShape(args, await readArea(w3, args));
+      const t = (await terrainDoc("read")).terrain;
+      const place = shape ? placeOf(t, shapeCorners(t, shape).map((c) => c.i)) : wholePlace(t);
+      if (!place) throw new Error("That shape has no corner in the map.");
+      const { png, info } = await exportHeightMap(t, place, args.cliffs === true);
+      await w3.workspace.writeBytes(file, png);
+      return { path: file, width: info.width, height: info.height, lowest: info.min / 4, highest: info.max / 4, cliffs: info.cliffs, note: "Row 0 of the picture is the north. Black is the lowest height and white the highest; both are in the file, so import_height_map gives the same heights back." };
+    }),
+    tool("import_height_map", async (args, _call, startedIn) => {
+      const file = heightMapFile(args.path, "import_height_map");
+      if (args.mode !== undefined && args.mode !== "replace" && args.mode !== "add") throw new Error('mode must be "replace" or "add".');
+      if (args.cliffs !== undefined && typeof args.cliffs !== "boolean") throw new Error("cliffs must be true or false.");
+      const img = await readHeightMap(await w3.workspace.readBytes(file));
+      const start = defaultRange(img);
+      const min = givenNumber("min", args.min, { min: -100_000, max: 100_000, fallback: start.min }), max = givenNumber("max", args.max, { min: -100_000, max: 100_000, fallback: start.max });
+      if (min > max) throw new Error("min is the height of black: it can't be above max.");
+      const shape = heightMapShape(args, await readArea(w3, args));
+      const options = { min, max, mode: args.mode === "add" ? "add" as const : "replace" as const, cliffs: args.cliffs ?? start.cliffs };
+      let clamped = 0, place: HeightPlace | null = null;
+      const measured = measuring();
+      const done = await editGround(startedIn, `Import height map ${file}`, measured.change((t) => {
+        place = shape ? placeOf(t, shapeCorners(t, shape).map((c) => c.i)) : wholePlace(t);
+        if (!place) throw new Error("That shape has no corner in the map.");
+        const r = importHeights(t, place, img, options);
+        clamped = r.clamped;
+        return r.changed;
+      }));
+      return { path: file, picture: `${img.width}x${img.height}, ${img.bits} bit${img.range ? ", with its own range" : ""}`, ...options, clamped, ...done, ...measured.report() };
     }),
     tool("make_terrace", async (args, _call, startedIn) => {
       const s = shapeOf(args, await readArea(w3, args));

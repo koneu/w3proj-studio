@@ -1047,7 +1047,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     return true;
   }
   // Reset Texture Variations, Reset Height Field, Adjust Cliff Levels and the Replace commands (wholemapcmds.ts).
-  const { resetGround, wholeGroundCmds, replaceTypes } = createWholeMapCommands(session, {
+  const { resetGround, wholeGroundCmds, heightMapCmds, replaceTypes } = createWholeMapCommands(session, {
     commitTerrain, readTileNames, handle, ownReady, tryEnsureTile, selectedEntries, replaceEntries, keysToMap,
   });
   if (toolGroups.pendingLook) { const [px, py, pref] = toolGroups.pendingLook; toolGroups.pendingLook = null; requestAnimationFrame(() => look(px, py, pref)); }
@@ -1249,7 +1249,7 @@ export function createTerrainEditor(host: TerrainHost, el: HTMLElement, doc: Edi
     if (drawing()) await frame();
   };
   const stopEditorReg = toolGroups.registerEditor(doc.path, {
-    look, resetVariations: resetGround, wholeMapGround: wholeGroundCmds, settleView,
+    look, resetVariations: resetGround, wholeMapGround: wholeGroundCmds, heightMap: heightMapCmds, settleView,
     viewCommands, heightCommands, replaceTypes,
     prefabs: { selection: selectionToSave, place: placePrefab, tileNames: readTileNames },
     ...(editable && projectObjects ? { dropSource } : {}),

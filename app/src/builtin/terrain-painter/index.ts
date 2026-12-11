@@ -12,7 +12,7 @@ import { HEIGHT_TICK, strokePoints } from "../../lib/terrain/strokepath";
 import { h } from "../../workbench/dom";
 import { SETTINGS_DOC, settingsEditor } from "./settings";
 import { toolIcon } from "./toolicons";
-import { applyHeight, applyLayer, paintBlight, paintBoundary, paintTexture, retypeCliffs, Stroke, layerTarget, rampClick, brushCorners, brushOf, brushReach, takesShape, topRefusal, type Brush, type HeightTool, type LayerTarget, type LayerTool } from "./tools";
+import { applyHeight, applyLayer, HILLS_DEFAULTS, paintBlight, paintBoundary, paintTexture, retypeCliffs, Stroke, layerTarget, rampClick, brushCorners, brushOf, brushReach, takesShape, topRefusal, type Brush, type HeightTool, type LayerTarget, type LayerTool } from "./tools";
 import { basin, FILL_LIMIT, fillBasin, fillSurface, groundOf, levelFor, levelOf, nearestWaterLevel, shiftBody, spreadWater, surfaceOf, waterBody, type WaterResult } from "../../lib/terrain/watertools";
 
 /** The Water tools (water without cliffs, lib/terrain/watertools.ts); Dry is a layer tool and sits with them. */
@@ -57,11 +57,13 @@ const SECTIONS: [string, [Tool, string, string][]][] = [
     ["raise", "Raise", "Raise the ground: a step per click, as the World Editor's (6.4 a Size at the centre), and more while the pointer moves; holding still adds nothing"], ["lower", "Lower", "Lower the ground: a step per click, as the World Editor's, and more while the pointer moves"],
     ["plateau", "Plateau", "Level to the height where the stroke starts"], ["smooth", "Smooth", "Smooth bumps: a step per click, and more while the pointer moves"],
     ["noise", "Noise", "Roughen the ground (the World Editor's spiky tool): every corner under the brush goes up or down by a random whole step of 0 to 10 times 25.6 stored units, once per click or step of the drag"],
+    ["hills", "Hills", "Smooth noise (Studio's own): adds soft hills and dips of the Scale given, from the Seed given (the same seed over the same ground gives the same hills), fading out at the brush's rim; once per click or step of the drag. Strength sets how high"],
+    ["erode", "Erode", "Thermal erosion (Studio's own): material moves from every corner to its lower neighbours where the step is steeper than 8 world units, so peaks wear down and hollows fill, and the total height stays; one pass per 50% Strength"],
   ]],
 ];
 
 const BRUSH_COLORS: Record<Tool, [number, number, number]> = {
-  raise: [120, 220, 255], lower: [255, 150, 90], plateau: [255, 230, 120], smooth: [190, 160, 255], noise: [160, 230, 190], paint: [140, 255, 140],
+  raise: [120, 220, 255], lower: [255, 150, 90], plateau: [255, 230, 120], smooth: [190, 160, 255], noise: [160, 230, 190], hills: [150, 210, 140], erode: [210, 180, 140], paint: [140, 255, 140],
   cliffUp: [255, 200, 120], cliffUp2: [255, 180, 90], cliffLevel: [240, 220, 160], cliffDown: [220, 140, 80], cliffDown2: [200, 110, 60], shallow: [110, 190, 255], deep: [60, 120, 255], dry: [210, 190, 150],
   spread: [90, 200, 255], fill: [70, 160, 255], waterUp: [130, 210, 255], waterDown: [60, 110, 200],
   ramp: [255, 170, 220], blight: [170, 120, 200], unblight: [200, 220, 160], boundary: [120, 120, 130], unboundary: [220, 220, 230],
@@ -182,7 +184,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       ? paintBoundary(terrain, brush, tool === "boundary", stroke.s)
       : isLayerTool(tool)
       ? applyLayer(terrain, brush, tool, stroke.layer, stroke.s, enforceWater())
-      : applyHeight(terrain, brush, tool as HeightTool, tool === "plateau" ? stroke.target : 0, stroke.s, Math.random, strength / 100);
+      : applyHeight(terrain, brush, tool as HeightTool, tool === "plateau" ? stroke.target : 0, stroke.s, Math.random, strength / 100, hillsOptions);
     return done || painted;
   };
   /** A Water tool's stamp (lib/terrain/watertools.ts): a click tool acts once per stroke, the brush tools on each stamp. */
@@ -355,7 +357,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
   const paintTooBox = h("input", { type: "checkbox", onchange: () => { paintToo = paintTooBox.checked; setTool(tool); } }) as HTMLInputElement;
   const paintTooWrap = h("label.terrain-tool-opt.painter-paint-too", { title: "Each stamp paints the chosen ground tile too, as the World Editor's Apply Texture beside Apply Cliff (one undo step)" }, paintTooBox, "Paint texture too");
   /** The height tools: Studio's strength slider is theirs. */
-  const isHeightTool = (t: Tool) => t === "raise" || t === "lower" || t === "plateau" || t === "smooth" || t === "noise";
+  const isHeightTool = (t: Tool) => t === "raise" || t === "lower" || t === "plateau" || t === "smooth" || t === "noise" || t === "hills" || t === "erode";
   const savedStrength = w3.settings.get<number>("terrain.brush.strength");
   let strength = typeof savedStrength === "number" && savedStrength >= 10 && savedStrength <= 200 ? Math.round(savedStrength) : 100;
   const strengthValue = h("span.painter-strength-value", {}, `${strength}%`);
@@ -364,6 +366,19 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     onchange: () => { void w3.settings.set("terrain.brush.strength", strength); ed.focus(); } }) as HTMLInputElement;
   const strengthWrap = h("label.terrain-tool-opt.painter-strength", { title: "How strong a stamp is. 100%: the World Editor's. Raise, Lower and Noise move up to twice as far; Plateau and Smooth go this part of the way (100% and more: all of it)" },
     "Strength ", strengthSlider, " ", strengthValue);
+  // Hills' options: the noise's seed and scale (corners per hill), kept as settings.
+  const savedSeed = w3.settings.get<number>("terrain.brush.hillsSeed"), savedScale = w3.settings.get<number>("terrain.brush.hillsScale");
+  const hillsOptions = { seed: Number.isInteger(savedSeed) ? savedSeed! : HILLS_DEFAULTS.seed, scale: typeof savedScale === "number" && savedScale >= 1 && savedScale <= 64 ? savedScale : HILLS_DEFAULTS.scale };
+  const hillsNum = (key: "seed" | "scale", title: string, min: string, max: string, step: string) => h(`input.painter-hills-${key}`, { type: "number", min, max, step, value: String(hillsOptions[key]), title, style: { width: "5em", font: "inherit" },
+    onchange: (e: Event) => {
+      const v = Number((e.target as HTMLInputElement).value), fits = Number.isFinite(v) && v >= Number(min) && v <= Number(max) && (key === "scale" || Number.isInteger(v));
+      if (fits) { hillsOptions[key] = v; void w3.settings.set(key === "seed" ? "terrain.brush.hillsSeed" : "terrain.brush.hillsScale", v); }
+      else (e.target as HTMLInputElement).value = String(hillsOptions[key]);
+      ed.focus();
+    } }) as HTMLInputElement;
+  const hillsWrap = h("span.terrain-tool-opt.painter-hills", {},
+    h("label", {}, "Scale ", hillsNum("scale", "How wide a hill is, in corners (1 to 64)", "1", "64", "any")), " ",
+    h("label", {}, "Seed ", hillsNum("seed", "The noise's seed, a whole number: the same seed over the same ground gives the same hills", "-1000000000", "1000000000", "1")));
   // The Water tools' options. A changed value shows Fill's area again where the pointer is.
   const waterNum = (value: string, title: string, step = "any") => h("input.painter-water-num", { type: "number", step, value, title, style: { width: "5.5em", font: "inherit" },
     onchange: () => { if (previewAt >= 0) previewAt = -2; ed.focus(); } }) as HTMLInputElement;
@@ -426,6 +441,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
     waterInfo.hidden = t !== "fill";
     showFill(-1);
     strengthWrap.hidden = !isHeightTool(t);
+    hillsWrap.hidden = t !== "hills";
     for (const [k, b] of buttons) b.classList.toggle("active", k === t);
     paintTooWrap.hidden = !cliffPaints(t);
     texWrap.hidden = !(t === "paint" || (paintToo && cliffPaints(t)));
@@ -452,7 +468,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
       sizeInput),
     h("label.terrain-tool-opt", { title: "Brush shape (not for Raise, Lower and ramps: they stay round, as the World Editor's)" }, "Shape ",
       shapeSelect),
-    strengthWrap, cliffWrap, paintTooWrap, texWrap, surfaceWrap, depthWrap, stepWrap, limitWrap, aboveWrap, brushAreaWrap, waterInfo),
+    strengthWrap, hillsWrap, cliffWrap, paintTooWrap, texWrap, surfaceWrap, depthWrap, stepWrap, limitWrap, aboveWrap, brushAreaWrap, waterInfo),
   );
   setTool("paint");
   editorsSet.add(ed);
@@ -526,7 +542,7 @@ function painter(w3: W3Api, ed: TerrainEditorHandle): TerrainToolGroupInstance {
         const target: LayerTarget = layer ?? { layer: c?.layer ?? 2 };
         if (claim) target.cliffType = claim.type >= 0 ? claim.type : undefined;
         stroke = { s: new Stroke(tool), target: c ? c.rawHeight : 0x2000, layer: target, last: performance.now(), px: [p.event.clientX, p.event.clientY], takeBack: claim?.takeBack, paints, paintOnly };
-        if (tool === "raise" || tool === "lower" || tool === "smooth" || tool === "noise") startHeight(g, [p.event.clientX, p.event.clientY]);
+        if (tool === "raise" || tool === "lower" || tool === "smooth" || tool === "noise" || tool === "hills" || tool === "erode") startHeight(g, [p.event.clientX, p.event.clientY]);
         else applyAt(g);
         // Let go while the tile loaded: the click paints its one dab, a complete stroke (one undo step).
         if (press.released) endStroke();
