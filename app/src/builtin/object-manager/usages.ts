@@ -5,6 +5,7 @@
 
 import type { Disposable, W3Api } from "../../extensions/api";
 import { projectPath } from "../../lib/imports";
+import { isTriggerLayoutPath } from "../../lib/triggers/project";
 import {
   CATEGORIES, fileUsages, findUsages, placedUsages, triggerUsages, unusedImportsReport, usageSummary,
   type Place, type Subject, type Usage, type UsageSources,
@@ -12,13 +13,16 @@ import {
 import { h, formatBytes } from "../../workbench/dom";
 import type { MapContents } from "./data";
 import type { DeleteVerdict } from "../../lib/usageguard";
+import type { RenamePreview } from "./rename";
 
 const VIEW = "w3.objectManager.usages";
 const SCRIPT = /\.(j|lua)$/i;
 
 /** What the view shows: the usages of a subject, or the report of unused imports. */
 type Shown =
-  | { kind: "usages"; subject: Subject; title: string; usages: Usage[]; unreadable: string[] }
+  | { kind: "usages"; subject: Subject | null; title: string; usages: Usage[]; unreadable: string[];
+      /** A rename's preview (rename.ts): what stays as it is (the subject only mentioned as text). */
+      left?: Usage[] }
   | { kind: "unused"; rows: { path: string; size: number }[]; total: number; unknown: boolean };
 
 const subjectName = (s: Subject, c: MapContents) => (s.kind === "object" ? `${c.nameOf(s.id)} (${s.id})` : s.kind === "variable" ? `Variable ${s.name}` : s.path);
@@ -35,7 +39,7 @@ export function openPlace(w3: W3Api, p: Place): Promise<unknown> {
   }
 }
 
-export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): Disposable {
+export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): Disposable & { preview(p: RenamePreview | null): Promise<void> } {
   const fail = (e: unknown) => { void w3.window.showError(String((e as Error)?.message ?? e)); };
   let shown: Shown | null = null;
   const open = new Set<string>();
@@ -51,14 +55,15 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
     // The map script of a map with GUI triggers is written from them: its lines are the triggers' own, found there.
     const generated = (p: string) => !!c.triggers && /^map\/war3map\.(j|lua)$/i.test(p);
     for (const f of w3.workspace.files()) {
-      if (!SCRIPT.test(f.path) || /^build\//i.test(f.path) || generated(f.path)) continue;
+      // The trigger folders' script files are the triggers' custom texts, searched as those (not twice).
+      if (!SCRIPT.test(f.path) || /^build\//i.test(f.path) || generated(f.path) || isTriggerLayoutPath(f.path)) continue;
       try { scripts.push({ path: f.path, text: await w3.workspace.readText(f.path), generated: false }); } catch { unreadable.push(f.path); }
     }
     if (rootNow() !== root) throw new Error("The project changed while the usages were searched.");
     const s: UsageSources = {
       triggers: c.triggers, custom: c.customText ?? null, scripts, kinds: c.objects as UsageSources["kinds"],
       units: c.units as unknown as UsageSources["units"], doodads: c.doodads as unknown as UsageSources["doodads"],
-      itemTables: c.itemTables, nameOf: c.nameOf,
+      itemTables: c.itemTables, mapInfo: c.mapInfo, nameOf: c.nameOf,
     };
     return { c, s, unreadable };
   };
@@ -171,19 +176,27 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
       for (const r of shown.rows) el.append(row(r.path, formatBytes(r.size), null, { go: () => void w3.commands.execute("w3.imports.open").catch(fail) }));
       return;
     }
-    const { usages, title, unreadable } = shown;
+    const { usages, title, unreadable, left } = shown;
     const total = usages.reduce((n, u) => n + u.count, 0);
     el.append(h("div.camp-side-head", {}, `${title}: ${total ? `${total} use${total === 1 ? "" : "s"} in ${usages.length} place${usages.length === 1 ? "" : "s"}` : "not used anywhere"}`));
     if (unreadable.length) el.append(h("div.view-empty", {}, `Couldn't read ${unreadable.join(", ")}: uses there are missing.`));
-    for (const cat of CATEGORIES) {
-      const list = usages.filter((u) => u.category === cat);
-      if (!list.length) continue;
-      el.append(h("div.camp-side-head.usage-category", {}, `${cat} (${list.length})`));
-      list.forEach((u, i) => {
-        const key = `${cat}:${i}`;
-        el.append(row(u.label, u.detail, u.place, u.children ? { open: open.has(key), toggle: () => { if (open.has(key)) open.delete(key); else open.add(key); w3.views.refresh(VIEW); } } : {}));
-        if (u.children && open.has(key)) for (const ch of u.children) el.append(row(ch.label, ch.detail, ch.place, { indent: true }));
-      });
+    const listed = (list: readonly Usage[], prefix: string, heading: (cat: string, n: number) => string) => {
+      for (const cat of CATEGORIES) {
+        const these = list.filter((u) => u.category === cat);
+        if (!these.length) continue;
+        el.append(h("div.camp-side-head.usage-category", {}, heading(cat, these.length)));
+        these.forEach((u, i) => {
+          const key = `${prefix}${cat}:${i}`;
+          el.append(row(u.label, u.detail, u.place, u.children ? { open: open.has(key), toggle: () => { if (open.has(key)) open.delete(key); else open.add(key); w3.views.refresh(VIEW); } } : {}));
+          if (u.children && open.has(key)) for (const ch of u.children) el.append(row(ch.label, ch.detail, ch.place, { indent: true }));
+        });
+      }
+    };
+    listed(usages, "", (cat, n) => `${cat} (${n})`);
+    if (left?.length) {
+      const n = left.reduce((s, u) => s + u.count, 0);
+      el.append(h("div.camp-side-head.usage-left", {}, `Not changed: ${n} mention${n === 1 ? "" : "s"} as text`));
+      listed(left, "left:", (cat, k) => `${cat}, not changed (${k})`);
     }
   };
 
@@ -206,5 +219,9 @@ export function registerUsages(w3: W3Api, gather: () => Promise<MapContents>): D
     w3.commands.register("w3.usages.unusedImports", unusedImports),
     w3.commands.register("w3.usages.shown", () => (shown ? JSON.parse(JSON.stringify(shown)) : null)),
   ];
-  return { dispose: () => { for (const s of subs) s.dispose(); } };
+  return {
+    dispose: () => { for (const s of subs) s.dispose(); },
+    // A rename's preview and result (rename.ts): the references, and what stays.
+    preview: async (p) => { await show(p ? { kind: "usages", subject: null, title: p.title, usages: p.usages, unreadable: [], left: p.left } : { kind: "usages", subject: null, title: "", usages: [], unreadable: [] }); },
+  };
 }

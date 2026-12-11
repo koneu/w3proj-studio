@@ -3185,7 +3185,9 @@ async function findUsages(page, found) {
 
     // ---- The view lists them, and an entry opens its place. ----
     await run("w3.usages.findFor", { kind: "object", id: unit });
-    const rows = await until("the Usages view's rows", async () => (await page.evaluate(`document.querySelectorAll(".usage-row").length`)) >= 3, 10000).then(() => true, () => false);
+    // The trigger's text and the placed units (a trigger folder's script file isn't listed again beside its trigger).
+    const rows = await until("the Usages view's rows", () => page.evaluate(`(() => { const r = [...document.querySelectorAll(".usage-row")];
+      return r.some((x) => x.textContent.includes("Trigger Usage Script")) && r.some((x) => x.querySelector(".tree-icon")) && !r.some((x) => /Usage_Script\\.j/.test(x.textContent)); })()`), 10000).then(() => true, () => false);
     if (!rows) fail("the Usages view shows no rows");
     else {
       await page.evaluate(`[...document.querySelectorAll(".usage-row")].find((r) => r.textContent.includes("Trigger Usage Script"))?.click()`);
@@ -3233,8 +3235,121 @@ async function findUsages(page, found) {
   }
 }
 
-export { dropOverview, commandCard, destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
+/** Rename across the map: Change Object Id gives a custom unit a new id and every reference follows (a trigger's custom
+ *  text and the script header, a script file, another unit's trained list, the placed units), a mention in a comment and
+ *  a tooltip stays and is listed as not changed; Rename Variable does the same for a variable; refused ones say why and
+ *  write nothing (a taken id, a hero's case, a taken name, an editor with unsaved changes); the problems are those of
+ *  before; undoing both puts every file of map/ back byte for byte. */
+async function renameAcrossMap(page, found) {
+  const fail = (what) => found.push(`rename across the map: ${what}`);
+  try {
+    const k = await heightKit(page, "RenameRefs");
+    const run = (id, ...args) => page.evaluate(`w3.commands.execute(${lit(id)}, ...${lit(args)}).then((r) => ({ r }), (e) => ({ e: String(e?.message ?? e) }))`);
+    const mapFiles = () => new Map(walk(join(k.root, "map")).map((p) => [relative(k.root, p).replace(/\\/g, "/"), hash(p)]));
+    const text = (rel) => readFileSync(join(k.root, rel), "utf8");
+    await page.evaluate(`(() => { window.__rnAsked = []; window.__rnAnswer = "Change";
+      w3.window.showWarning = async (m, ...a) => { window.__rnAsked.push(m); return a.includes("Change") ? window.__rnAnswer : undefined; };
+      w3.window.showInfo = async () => undefined; })()`);
+    const asked = () => page.evaluate(`window.__rnAsked.splice(0)`);
+
+    const unit = JSON.parse(await k.tool("create_object", { kind: "units", base: "hfoo", name: "Rename Target" })).id;
+    const barracks = JSON.parse(await k.tool("create_object", { kind: "units", base: "hbar", name: "Rename Barracks" })).id;
+    await k.tool("set_object_fields", { kind: "units", id: barracks, changes: [{ field: "utra", value: `${unit},hfoo` }, { field: "utub", value: `Trains ${unit}` }] });
+    await k.tool("place_objects", { objects: [{ id: unit, x: 0, y: 0 }, { id: unit, x: 256, y: 0 }], ignoreRoom: true });
+    await k.tool("add_trigger_variable", { name: "RenVar", type: "integer" });
+    await k.tool("add_trigger_variable", { name: "RenOther", type: "integer" });
+    await k.tool("create_script_trigger", { name: "Rename Script", script: `function Trig_Rename_Script_Actions takes nothing returns nothing\n    call CreateUnit(Player(0), '${unit}', 0, 0, 0)\n    set udg_RenVar = udg_RenVar + 1 // '${unit}' and udg_RenVar\nendfunction\n` });
+    await k.tool("set_script_header", { script: `function RenameHeader takes nothing returns integer\n    return '${unit}'\nendfunction\n` });
+    await page.evaluate(`(async () => { await w3.workspace.writeText("map/renamelib.j", ${lit(`function RenameLib takes nothing returns nothing\n    call CreateUnit(Player(0), '${unit}', 64, 0, 0)\n    set udg_RenVar = 2\nendfunction\n`)}); await w3.workspace.refresh(); })()`);
+    await k.save();
+    const problems = async () => JSON.parse(await k.tool("list_problems")).map((p) => `${p.severity} ${p.location ?? ""} ${p.message}`).filter((p) => !/renamelib/.test(p)).sort();
+    const problemsBefore = await problems();
+    const before = mapFiles();
+
+    // ---- Refused: nothing is written, the reason is said. ----
+    const refusals = [
+      [["w3.usages.changeObjectId", unit, "hfoo"], /taken: it's the id of the game's/],
+      [["w3.usages.changeObjectId", unit, barracks], /taken: the map's unit/],
+      [["w3.usages.changeObjectId", unit, "Hzz8"], /Only a hero's id starts with a capital/],
+      [["w3.usages.changeObjectId", unit, "hz-8"], /isn't an object id/],
+      [["w3.usages.renameVariable", "RenVar", "renother"], /There already is a variable RenOther/],
+      [["w3.usages.renameVariable", "RenVar", "9bad"], /isn't a variable name/],
+    ];
+    for (const [args, want] of refusals) {
+      const r = await run(...args);
+      if (!want.test(r.e ?? "")) fail(`${lit(args)} wasn't refused with ${want}: ${lit(r)}`);
+    }
+    // An editor with unsaved changes: refused, naming its file, rather than written behind its back.
+    await run("w3.objectEditor.objectAction", "w3u", barracks, "rename", "Renamed Barracks");
+    const dirty = await page.evaluate(`w3.editors.unsavedPaths()`);
+    if (!dirty.length) fail("renaming the barracks left no editor unsaved (control)");
+    const busy = await run("w3.usages.changeObjectId", unit, "hzz9");
+    if (!busy.e || !dirty.every((p) => busy.e.includes(p))) fail(`a rename with ${lit(dirty)} unsaved wasn't refused naming them: ${lit(busy)}`);
+    for (const p of dirty) await page.evaluate(`w3.editors.close(${lit(p)})`);
+    await settled(page);
+    if (lit([...mapFiles()]) !== lit([...before])) fail("a refused rename changed files in map/");
+    await asked();
+
+    // ---- Change Object Id: the preview asks, then every reference follows. ----
+    const changed = await run("w3.usages.changeObjectId", unit, "hzz9");
+    await settled(page);
+    const q = await asked();
+    if (changed.e || !changed.r?.references) fail(`Change Object Id: ${lit(changed)}`);
+    if (q.length !== 1 || !/Change Object Id .* to hzz9: \d+ references in \d+ places change/.test(q[0]) || !/mentions? as text/.test(q[0])) fail(`the preview's question: ${lit(q)}`);
+    const shown = (await run("w3.usages.shown")).r;
+    const cats = new Set((shown?.usages ?? []).map((u) => u.category));
+    for (const c of ["Triggers", "Scripts", "Object fields", "Placed objects"]) if (!cats.has(c)) fail(`the Usages view's list lacks ${c}: ${lit([...cats])}`);
+    if (!(shown?.left ?? []).some((u) => u.category === "Object fields") || !(shown?.left ?? []).some((u) => u.category === "Triggers")) fail(`the tooltip and the comment aren't listed as not changed: ${lit(shown?.left)}`);
+    const w3u = k.read("war3map.w3u.json");
+    const ids = w3u.custom.map((o) => o.id);
+    if (!ids.includes("hzz9") || ids.includes(unit)) fail(`war3map.w3u.json's custom ids: ${lit(ids)}`);
+    // The names and tooltips are in the Skin half (a new map's object folders keep both halves).
+    let skin = { custom: [] };
+    try { skin = k.read("war3mapSkin.w3u.json"); } catch { /* none */ }
+    const modsOf = (o) => [...(o?.mods ?? []), ...(o?.sets ?? []).flatMap((s) => s.mods ?? [])];
+    const mods = [...modsOf(w3u.custom.find((o) => o.id === barracks)), ...modsOf(skin.custom.find((o) => o.id === barracks))];
+    if (mods.find((m) => m.field === "utra")?.value !== "hzz9,hfoo") fail(`the barracks' trained list: ${lit(mods.find((m) => m.field === "utra"))}`);
+    if (!/^Trains /.test(String(mods.find((m) => m.field === "utub")?.value)) || String(mods.find((m) => m.field === "utub")?.value).includes("hzz9")) fail(`the tooltip changed: ${lit(mods.find((m) => m.field === "utub"))}`);
+    const placed = k.units().filter((u) => u.id === "hzz9" || u.id === unit).map((u) => u.id);
+    if (lit(placed) !== lit(["hzz9", "hzz9"])) fail(`placed units: ${lit(placed)}`);
+    const t = await k.triggers();
+    const scriptText = t.custom.texts.find((x) => x?.includes("Trig_Rename_Script_Actions")) ?? "";
+    if (!scriptText.includes("CreateUnit(Player(0), 'hzz9'") || !scriptText.includes(`// '${unit}' and udg_RenVar`)) fail(`the trigger's text: ${lit(scriptText)}`);
+    if (!String(t.custom.header).includes("return 'hzz9'")) fail(`the header: ${lit(t.custom.header)}`);
+    if (!text("map/renamelib.j").includes("'hzz9', 64")) fail(`map/renamelib.j: ${lit(text("map/renamelib.j"))}`);
+    const again = (await run("w3.usages.findFor", { kind: "object", id: unit })).r ?? [];
+    if (again.some((u) => u.category !== "Triggers" && u.category !== "Object fields")) fail(`the old id is still found: ${lit(again.map((u) => u.label))}`);
+
+    // ---- Rename Variable: GUI-less here; custom text and a script file follow, a comment stays. ----
+    const renamed = await run("w3.usages.renameVariable", "RenVar", "RenScore");
+    await settled(page);
+    await asked();
+    if (renamed.e || !renamed.r?.references) fail(`Rename Variable: ${lit(renamed)}`);
+    const t2 = await k.triggers();
+    if (!t2.file.variables.some((v) => v.name === "RenScore") || t2.file.variables.some((v) => v.name === "RenVar")) fail(`the variables: ${lit(t2.file.variables.map((v) => v.name))}`);
+    const text2 = t2.custom.texts.find((x) => x?.includes("Trig_Rename_Script_Actions")) ?? "";
+    if (!text2.includes(`set udg_RenScore = udg_RenScore + 1 // '${unit}' and udg_RenVar`)) fail(`the trigger's text after the variable: ${lit(text2)}`);
+    if (!text("map/renamelib.j").includes("set udg_RenScore = 2")) fail(`map/renamelib.j after the variable: ${lit(text("map/renamelib.j"))}`);
+    // The map script still compiles: no problem that wasn't there before.
+    const problemsAfter = await problems();
+    const fresh = problemsAfter.filter((p) => !problemsBefore.includes(p));
+    if (fresh.length) fail(`new problems after the renames: ${lit(fresh)}`);
+
+    // ---- Undo, newest first: every file of map/ back byte for byte. ----
+    for (let i = 0; i < 2; i++) { await run("w3.mcp.undo"); await settled(page); }
+    const after = mapFiles();
+    const differ = [...new Set([...before.keys(), ...after.keys()])].filter((p) => before.get(p) !== after.get(p));
+    if (differ.length) fail(`after undoing both, these files of map/ differ from before: ${lit(differ)}`);
+  } catch (e) { found.push(`rename across the map: ${e.message}`); } finally {
+    await page.evaluate(`w3.editors.saveAll()`).catch(() => {});
+    await settled(page).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+export { dropOverview, commandCard, balanceFight, techTree, destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
-  balanceFight, balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
-  techTree, techtreeRandomLevels, unitEditRederives, unitProperties };
+  balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
+  renameAcrossMap, techtreeRandomLevels, unitEditRederives, unitProperties };
