@@ -3,9 +3,8 @@
 // and moved objects. Made again after edits like the Analysis layers. View state only: nothing here is saved.
 
 import type { Terrain } from "../../lib/terrain/w3e";
-import { doodadNumber } from "../../lib/terrain/dooversion";
 import { h } from "../../workbench/dom";
-import { CHANGE_KINDS, CHANGE_RGB, diffObjects, diffTerrain, paintDiff, type ChangeKind, type ObjectDiff, type PlacedFacts, type TerrainDiff } from "./mapdiff";
+import { CHANGE_KINDS, CHANGE_RGB, MARK_RGB, diffPlaced, diffTerrain, paintDiff, type ChangeKind, type MarkKind, type ObjectDiff, type PlacedFacts, type TerrainDiff } from "./mapdiff";
 
 /** The old state a comparison is made against. */
 export interface DiffBase {
@@ -25,8 +24,7 @@ export interface DiffHost {
   units(): readonly PlacedFacts[];
 }
 
-const MARK_KINDS = ["added", "removed", "moved"] as const;
-type MarkKind = (typeof MARK_KINDS)[number];
+const MARK_KINDS = ["added", "removed", "moved"] as const satisfies readonly MarkKind[];
 const MARK_TEXT: Record<MarkKind, string> = { added: "+", removed: "×", moved: "↔" };
 const MARK_TITLE: Record<MarkKind, string> = { added: "Added", removed: "Removed", moved: "Moved or changed" };
 /** More marks than this aren't made (the counts still say how many): a map with thousands changed would drown the view. */
@@ -49,8 +47,8 @@ const NO_CELLS = { height: 0, tile: 0, cliff: 0, water: 0, mixed: 0, total: 0 };
 const noState = (): DiffState => ({ active: false, hash: null, short: null, subject: null, cells: { ...NO_CELLS }, objects: { added: 0, removed: 0, moved: 0 }, note: null, marks: [] });
 
 const KIND_TEXT: Record<ChangeKind | "mixed", string> = { height: "Height", tile: "Ground tile", cliff: "Cliff level or type", water: "Water", mixed: "More than one kind" };
-const MARK_COLOUR: Record<MarkKind, string> = { added: "#3ddc4a", removed: "#ff4d4d", moved: "#ffd21f" };
 const rgb = (c: readonly number[]) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+const MARK_COLOUR: Record<MarkKind, string> = { added: rgb(MARK_RGB.added), removed: rgb(MARK_RGB.removed), moved: rgb(MARK_RGB.moved) };
 
 export function createMapDiff(host: DiffHost) {
   const title = h("div.terrain-legend-title");
@@ -70,8 +68,7 @@ export function createMapDiff(host: DiffHost) {
     if (!base) return { rgba: null };
     const now = host.terrain;
     const t = diffTerrain(base.terrain, now);
-    const units = diffObjects(base.units, host.units(), (e) => (e as { editorId?: unknown }).editorId);
-    const doodads = diffObjects(base.doodads, host.doodads(), (e) => doodadNumber(e as unknown as Record<string, unknown>));
+    const { units, doodads } = diffPlaced(base, { units: host.units(), doodads: host.doodads() });
     const terrain: TerrainDiff | null = "error" in t ? null : t;
     const found: { kind: MarkKind; e: PlacedFacts; unit: boolean; was?: PlacedFacts }[] = [];
     const take = (d: ObjectDiff<PlacedFacts>, unit: boolean) => {

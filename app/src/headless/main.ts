@@ -10,6 +10,7 @@ import { gamedata, type GameDataJob } from "./gamedata";
 import { size, type SizeJob } from "./size";
 import { fairness, type FairnessJob } from "./fairness";
 import { replayFolder, type ReplayFolderJob } from "./replayfolder";
+import { diffImages, type DiffImagesJob } from "./diffimages";
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -23,4 +24,5 @@ else if (job.task === "gamedata") gamedata(job as unknown as GameDataJob).then(f
 else if (job.task === "size") size(job as unknown as SizeJob).then(finish, (e) => finish({ error: text(e) }));
 else if (job.task === "fairness") fairness(job as unknown as FairnessJob).then(finish, (e) => finish({ error: text(e) }));
 else if (job.task === "replayFolder") replayFolder(job as unknown as ReplayFolderJob).then(finish, (e) => finish({ error: text(e) }));
+else if (job.task === "diffImages") diffImages(job as unknown as DiffImagesJob).then(finish, (e) => finish({ error: text(e) }));
 else void finish({ error: `the headless host has no task ${JSON.stringify(job.task)}` });

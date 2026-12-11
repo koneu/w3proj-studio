@@ -2,6 +2,7 @@
 // holds it now. Pure: old and new terrain give one change mask per tile, old and new placed objects give the lists of
 // added, removed and moved or changed ones. mapdifflayer.ts reads the old state and draws this.
 
+import { doodadNumber } from "../../lib/terrain/dooversion";
 import type { Corner, Terrain } from "../../lib/terrain/w3e";
 
 /** The kinds of change a terrain tile can have, as bits of its mask. */
@@ -172,4 +173,21 @@ export function diffObjects<T extends PlacedFacts>(was: readonly T[], now: reado
   }
   for (const e of was) if (!usedWas.has(e)) out.removed.push(e);
   return out;
+}
+
+/** The marks of added, removed and moved or changed objects (RGB; the legend of the view and of `w3proj diff-images`). */
+export const MARK_RGB = { added: [61, 220, 74], removed: [255, 77, 77], moved: [255, 210, 31] } as const satisfies Record<string, readonly [number, number, number]>;
+export type MarkKind = keyof typeof MARK_RGB;
+
+/** What the whole-map comparison reads of a map's two placed-object files: the units and items, and the doodads and
+ *  destructables. */
+export interface PlacedLists<T extends PlacedFacts = PlacedFacts> { units: readonly T[]; doodads: readonly T[] }
+
+/** Both kinds of placed object compared: units by their editor id, doodads by their creation number (what the terrain
+ *  view's Compare with Commit and `w3proj diff-images` both ask). */
+export function diffPlaced<T extends PlacedFacts>(was: PlacedLists<T>, now: PlacedLists<T>): { units: ObjectDiff<T>; doodads: ObjectDiff<T> } {
+  return {
+    units: diffObjects(was.units, now.units, (e) => (e as { editorId?: unknown }).editorId),
+    doodads: diffObjects(was.doodads, now.doodads, (e) => doodadNumber(e as unknown as Record<string, unknown>)),
+  };
 }

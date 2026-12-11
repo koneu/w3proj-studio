@@ -17,6 +17,7 @@ macro_rules! print {
 mod rebuild;
 mod check;
 mod release;
+mod diff_images;
 mod fairness;
 mod size;
 mod gamedata;
@@ -706,6 +707,37 @@ enum Cmd {
         #[arg(long, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
         game: String,
     },
+    /// A map before and after as pictures: three PNGs from above, the second with the differences marked.
+    ///
+    /// Compares the unpacked project's map in git commit --from (default HEAD) with --to (a commit; default the working
+    /// tree, the saved files) and writes before.png, after.png and diff.png into --out, the longest side --size pixels
+    /// (default 1024), plus summary.json. The ground is drawn as the minimap draws it, with height shading; objects are
+    /// dots. In diff.png tiles whose ground, height, cliffs or water changed are tinted (orange height, blue ground
+    /// tile, red cliff, cyan water, magenta more than one) and objects are marked green (added), red (removed) and yellow
+    /// (moved or changed); the colours are in summary.json and the counts are printed (--json: as JSON). The same
+    /// comparison as the terrain view's Compare with Commit. Without the game folder the ground is a fixed palette.
+    /// Needs a git repository with the map in the commit; runs the app's own code in Node.js, no window or GPU needed.
+    DiffImages {
+        project: PathBuf,
+        /// The older commit (default HEAD).
+        #[arg(long)]
+        from: Option<String>,
+        /// The newer commit (default: the working tree, what is saved on disk).
+        #[arg(long)]
+        to: Option<String>,
+        /// Folder the pictures are written to (made when it isn't there).
+        #[arg(long)]
+        out: PathBuf,
+        /// The pictures' longest side in pixels.
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        /// The summary as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Game install folder: its ground textures.
+        #[arg(long, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
+        game: String,
+    },
     /// What the packed map weighs, file by file, largest first, with the imports nothing refers to marked unused.
     ///
     /// One line per file (packed bytes, share of the total, archive path, `unused` or a note: "loaded by name",
@@ -1374,6 +1406,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Fairness { project, tolerance, walk_range, radius, json, game } => {
             needs_map(&project, "fairness")?;
             fairness::run(fairness::Options { project, tolerance, walk_range, radius, json, game, formats: extra })?;
+        }
+        Cmd::DiffImages { project, from, to, out, size, json, game } => {
+            needs_map(&project, "diff-images")?;
+            diff_images::run(diff_images::Options { project, from, to, out, size, json, game, formats: extra })?;
         }
         Cmd::Size { project, attributes, list_locale_tables, json, game } => {
             needs_map(&project, "size")?;

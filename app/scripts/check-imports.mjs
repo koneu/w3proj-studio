@@ -43,6 +43,10 @@ const HEADLESS_API = new Map([
   ["builtin/terrain-viewer/fairnesstool", "the fairness report of the saved map (w3proj fairness)"],
   ["builtin/terrain-viewer/fairness", "the fairness report's table type (w3proj fairness)"],
   ["builtin/terrain-viewer/replayfolder", "the replays of a folder counted for the map (w3proj replay <folder>)"],
+  ["builtin/terrain-viewer/mapdiff", "the map comparison (w3proj diff-images)"],
+  ["builtin/terrain-viewer/mapdiffparse", "a commit's map files parsed (w3proj diff-images)"],
+  ["builtin/terrain-viewer/diffpicture", "the map from above, drawn in software (w3proj diff-images)"],
+  ["builtin/terrain-viewer/minimapgen", "the minimap's ground colours (w3proj diff-images)"],
 ]);
 const HEADLESS_WORKBENCH = new Set(["workbench/game", "workbench/backend", "workbench/trackedinvoke", "workbench/workspace"]);
 
