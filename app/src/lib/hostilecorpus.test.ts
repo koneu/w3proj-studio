@@ -86,6 +86,7 @@ const PAIRS: Record<string, Format[] | string> = {
   "app/src/lib/terrain/seams.ts crates/cli/src/seams.rs": "a check over terrain already read, no bytes read",
   "app/src/lib/ai/wai.ts crates/w3proj/src/w3o.rs": "w3o.rs only borrows wai.ts's way of writing; Rust has no war3map.wai parser",
   "app/src/headless/check.ts crates/cli/src/check.rs": "the CLI's check runs the TypeScript itself",
+  "app/src/builtin/terrain-viewer/fairness.ts crates/cli/src/fairness.rs": "the CLI's fairness runs the TypeScript itself, no bytes read",
   "app/src/lib/sizereport.ts crates/cli/src/size.rs": "the CLI's size report runs the TypeScript itself over sizes the pack code counted; parses nothing",
   "app/src/builtin/map-project/index.ts crates/cli/src/release.rs": "the Release command names the CLI command it mirrors; parses nothing",
   "app/src/lib/release.ts crates/cli/src/release.rs": "the release command only reads the Problems checks' answers and runs check, size and pack in a row; parses nothing",

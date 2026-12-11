@@ -2970,6 +2970,10 @@ async function findUsages(page, found) {
     await page.evaluate(`(() => { if (window.__fuKept) w3.window.askDelete = window.__fuKept.ask; })()`);
   }
   } catch (e) { found.push(`find usages: ${e.message}`); } finally {
+    // The deletes above leave the object files changed: saved, so the next check's new map isn't refused.
+    await page.evaluate(`w3.editors.saveAll()`).catch(() => {});
+    await settled(page);
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
 }
