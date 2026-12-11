@@ -1313,3 +1313,38 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .bal-table thead th { position: sticky; top: 0; background: var(--bg, inherit); }
 .bal-row { cursor: pointer; }
 .bal-row:hover { background: var(--hover, rgba(128, 128, 128, 0.15)); }
+
+/* Tech Tree (builtin/tech-tree) */
+.tt { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.tt-toolbar { display: flex; align-items: center; gap: 12px; padding: 6px 10px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+.tt-toolbar h1 { font-size: 15px; margin: 0; }
+.tt-body { display: flex; flex: 1; min-height: 0; }
+.tt-area { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.tt-svg { width: 100%; height: 100%; display: block; cursor: grab; outline: none; user-select: none; }
+.tt-side { width: 300px; overflow: auto; padding: 8px 10px; border-left: 1px solid var(--border); font-size: 12px; }
+.tt-title { font-weight: 600; font-size: 14px; }
+.tt-head { margin: 12px 0 4px; font-weight: 600; }
+.tt-actions { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.tt-finding { cursor: pointer; padding: 3px 0; color: var(--accent); }
+.tt-legend { display: flex; align-items: center; gap: 4px; padding: 1px 0; }
+.tt-legend-line { flex: none; }
+.tt-note { fill: var(--fg-muted); }
+.tt-node { cursor: pointer; outline: none; }
+.tt-node rect { fill: #2a2d33; stroke: #6a6f78; stroke-width: 1.2; }
+.tt-node.tt-building rect { fill: #2c3340; }
+.tt-node.tt-hero rect { fill: #3a3326; }
+.tt-node.tt-upgrade rect { fill: #2e2a3a; }
+.tt-node.tt-item rect, .tt-node.tt-ability rect { fill: #26332e; }
+.tt-node.tt-missing rect { fill: #3a2426; }
+.tt-node.custom rect { stroke: var(--accent); stroke-width: 3; }
+.tt-node.changed rect { stroke: var(--accent); stroke-dasharray: 5 3; }
+.tt-node.problem rect { stroke: #e06c75; stroke-width: 3; }
+.tt-node.sel rect { stroke: #fff; stroke-width: 3; }
+.tt-node.hit rect { stroke: #4cc38a; stroke-width: 3.5; }
+.tt-node.dim { opacity: 0.25; }
+.tt-node:focus rect { stroke: #fff; }
+.tt-name { fill: var(--fg); font-size: 13px; font-weight: 600; }
+.tt-sub { fill: var(--fg-muted); font-size: 10.5px; }
+.tt-badge { fill: var(--accent); font-size: 9px; }
+.tt-edge-level { fill: var(--fg-muted); font-size: 10px; }
+.tt-edge { pointer-events: stroke; }
