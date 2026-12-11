@@ -2136,7 +2136,8 @@ async function keybindings(page, found) {
     const wanted = [{ key: "g", command: "-w3.terrain.cycleGrid", when: "terrainFocus" }, { key: "j", command: "w3.terrain.cycleGrid", when: "terrainFocus" }];
     await until("keybindings.json", () => JSON.stringify(rules()) === JSON.stringify(wanted), 5000)
       .catch(() => fail(`keybindings.json after J: ${lit(rules())}`));
-    if ((await page.evaluate(`document.querySelector(${lit(row)})?.dataset.key`)) !== "j") fail("the row doesn't show J");
+    // The list is drawn again after the file is read back: waited for, not read right after the write.
+    await until("the row with J", () => page.evaluate(`document.querySelector(${lit(row)})?.dataset.key === "j"`), 5000).catch(() => fail("the row doesn't show J"));
 
     // In the map: J goes round the grids, G does nothing; the tooltip names J.
     await backToMap();
