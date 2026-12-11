@@ -8,7 +8,8 @@
 import type { MergeView } from "@codemirror/merge";
 import { addPage, addRemoteArgs, isMergeLine, mergeArgs, pushArgs, revertArgs, switchArgs,takeVersionArgs, BRANCH_FORMAT, branchProblem, chunks, commitPaths, deleteBranchArgs, diffTarget, discardPlan, lfsSize, logArgs, noFilter, notFullyMerged, PAGE, readSize, parseBranches, parseCounts, parseFilter, parseLog, parseNameStatus, renameBranchArgs, takeSide, type Branch, type Side, type Change, type Commit, type CommitFile } from "./git";
 import type { ExtensionContext, W3Api } from "../../extensions/api";
-import { OBJECTS_SERVICE, type ObjectsService } from "../../extensions/services";
+import { OBJECTS_SERVICE, PROBLEMS_SERVICE, type ObjectsService, type ProblemsService } from "../../extensions/services";
+import { mergeConflictsCheck, setUpGitMerge } from "./mergedriver";
 import { isFullPath } from "../../lib/paths";
 import { isLosslessPath, readTextFile } from "../../lib/formats/wts";
 import { textCodec } from "../../lib/formats/codepage";
@@ -52,6 +53,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   let searchTimer: ReturnType<typeof setTimeout> | undefined, searchedIn: string | null | undefined;
   const item = w3.statusBar.add({ id: "w3.scm.status", text: "", command: "w3.scm.show", align: "left", priority: 50 });
   ctx.subscriptions.push(item);
+  // The merge driver's open conflicts (build/merge-conflicts.json) as a group of the Problems view.
+  void w3.services.get<ProblemsService>(PROBLEMS_SERVICE).then((p) => { ctx.subscriptions.push(p.registerCheck(mergeConflictsCheck(w3))); }).catch(() => {});
 
   const root = () => w3.workspace.project()?.root ?? null;
   /** What git ended for: the user cancelled the push, pull or merge (no error to show). */
@@ -515,6 +518,8 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     w3.commands.register("w3.scm.push", async () => { await refresh(); await push(); }),
     w3.commands.register("w3.scm.pull", async () => { await refresh(); await pull(); }),
     w3.commands.register("w3.scm.cancelTransfer", () => cancelTransfer()),
+    w3.commands.register("w3.scm.setUpGitMerge", (arg?: { quiet?: boolean }) => setUpGitMerge(w3, arg)),
+    w3.commands.register("w3.scm.removeGitMerge", (arg?: { quiet?: boolean }) => setUpGitMerge(w3, { ...arg, remove: true })),
 
     w3.views.register("w3.scm.changes", {
       actions: [{ icon: "↻", title: "Refresh", command: "w3.scm.refresh" }],
