@@ -619,6 +619,19 @@ input[type="color"] { width: 44px; height: 26px; padding: 0 2px; background: var
 .size-overhead { font-style: italic; }
 .size-total { font-weight: 600; border-top: 1px solid var(--border); }
 .size-badge { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--warning, #d7ba7d); color: #000; }
+/* Fairness Report (builtin/terrain-viewer/fairnesstab.ts) */
+.settings.fair-report { max-width: 1400px; }
+.fair-status { flex: 1; align-self: center; }
+.fair-table { margin-top: 8px; }
+.fair-row { display: grid; column-gap: 10px; padding: 3px 8px; align-items: baseline; }
+.fair-row:hover { background: var(--bg-2); }
+.fair-head { font-weight: 600; border-bottom: 1px solid var(--border); }
+.fair-cell { text-align: right; font-family: var(--mono); font-size: 12px; background: none; border: 0; color: inherit; padding: 0; }
+button.fair-cell { cursor: pointer; }
+button.fair-cell:hover { text-decoration: underline; }
+.fair-label, .fair-row > .fair-cell:first-child { text-align: left; font-family: inherit; font-size: inherit; }
+.fair-marked { background: var(--warning, #d7ba7d); color: #000; border-radius: 3px; padding: 0 4px; }
+.fair-note { margin-top: 8px; font-size: 12px; }
 /* Keyboard Shortcuts (builtin/keybindings-editor) */
 .settings.kb { max-width: 1200px; }
 .kb-search-line { display: flex; gap: 6px; }

@@ -122,4 +122,5 @@ test("the terrain guide has the faux cliff section, the melee guide the style an
   // The tools are named, and they exist.
   for (const name of ["make_terrace", "paint_slopes", "line_rim_blockers"]) { assert.ok(terrain.includes(name), name); assert.ok(tools.has(name), name); }
   assert.ok(melee.includes("describe_style") && tools.has("describe_style"));
+  assert.ok(melee.includes("fairness_report") && tools.has("fairness_report"));
 });

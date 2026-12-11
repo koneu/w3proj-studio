@@ -74,6 +74,18 @@ export interface CheckReport {
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const at = (p: readonly number[]) => `${Math.round(p[0])}, ${Math.round(p[1])}`;
 
+/** The saved project's ground and objects, read once by the checks that walk it (check_melee, check_path, the fairness report); the Pathing tool's overrides apply as in the app. */
+export async function savedGround(h: ReturnType<typeof headless>): Promise<WalkSource> {
+  const { w3 } = h;
+  const groups: TerrainToolGroup[] = [];
+  w3.services.provide(TERRAIN_SERVICE, { registerToolGroup: (g: TerrainToolGroup) => { groups.push(g); return { dispose() {} }; } });
+  await h.activate(pathingManifest.id, pathingExtension);
+  await Promise.resolve();
+  const terrain = terrainPath(w3.workspace.files().map((f) => f.path));
+  const { bases } = await mapObjectData(w3);
+  return projectWalkSource(w3, { read: (p) => readFile(w3, { path: terrain ?? "map/war3map.w3e" }, p), baseOf: (id) => bases.get(id), groups });
+}
+
 export async function check(job: CheckJob): Promise<CheckReport> {
   const asked = job.only ? new Set(job.only) : null;
   for (const s of asked ?? []) if (!SECTIONS.includes(s)) throw new Error(`no section ${JSON.stringify(s)} (problems, melee, path)`);
@@ -111,15 +123,7 @@ export async function check(job: CheckJob): Promise<CheckReport> {
   const wantPath = !!job.path && (!asked || asked.has("path"));
   let source: Promise<WalkSource> | null = null;
   /** The saved map's ground and objects, read once for both; the Pathing tool's overrides apply as in the app. */
-  const ground = () => (source ??= (async () => {
-    const groups: TerrainToolGroup[] = [];
-    w3.services.provide(TERRAIN_SERVICE, { registerToolGroup: (g: TerrainToolGroup) => { groups.push(g); return { dispose() {} }; } });
-    await h.activate(pathingManifest.id, pathingExtension);
-    await Promise.resolve();
-    const terrain = terrainPath(w3.workspace.files().map((f) => f.path));
-    const { bases } = await mapObjectData(w3);
-    return projectWalkSource(w3, { read: (p) => readFile(w3, { path: terrain ?? "map/war3map.w3e" }, p), baseOf: (id) => bases.get(id), groups });
-  })());
+  const ground = () => (source ??= savedGround(h));
 
   if (wantMelee) {
     let skip: string | null = null;

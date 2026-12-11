@@ -17,6 +17,7 @@ macro_rules! print {
 mod rebuild;
 mod check;
 mod release;
+mod fairness;
 mod size;
 mod gamedata;
 mod seams;
@@ -679,6 +680,32 @@ enum Cmd {
         #[arg(long)]
         mode: Option<String>,
     },
+    /// The start locations side by side: walks to the mines and camps, lumber near, room to build, differences marked.
+    ///
+    /// One column per start, one row per measure: walking distance to the own gold mine and to the nearest expansion
+    /// mine, to each creep camp (camps matched between starts by rank of distance, with their total creep level), the
+    /// trees within a walk of --walk-range (default the setting terrain.fairness.walkRange, 1500), and the free buildable
+    /// cells within --radius straight (terrain.fairness.radius, 900). A measure that differs between starts by more than
+    /// --tolerance percent (terrain.fairness.tolerance, 15) is marked. A map with one start, no mines or no camps says so.
+    /// Runs the app's own code in Node.js (22 or newer; W3PROJ_NODE names another node), as `check` does; writes nothing.
+    Fairness {
+        project: PathBuf,
+        /// Percent a measure may differ between starts before it is marked.
+        #[arg(long)]
+        tolerance: Option<f64>,
+        /// Lumber: trees within this walking distance of a start, world units.
+        #[arg(long)]
+        walk_range: Option<f64>,
+        /// Room: buildable cells within this straight distance of a start, world units.
+        #[arg(long)]
+        radius: Option<f64>,
+        /// The report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Game install folder: its tables (unit levels, trees) and models.
+        #[arg(long, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
+        game: String,
+    },
     /// What the packed map weighs, file by file, largest first, with the imports nothing refers to marked unused.
     ///
     /// One line per file (packed bytes, share of the total, archive path, `unused` or a note: "loaded by name",
@@ -1331,6 +1358,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Check { project, only, path, melee, unit_size, warnings_fail, json, game, mode } => {
             needs_map(&project, "check")?;
             return check::run(check::Options { project, only, path, melee, unit_size, warnings_fail, json, game, mode, formats: extra });
+        }
+        Cmd::Fairness { project, tolerance, walk_range, radius, json, game } => {
+            needs_map(&project, "fairness")?;
+            fairness::run(fairness::Options { project, tolerance, walk_range, radius, json, game, formats: extra })?;
         }
         Cmd::Size { project, attributes, list_locale_tables, json, game } => {
             needs_map(&project, "size")?;

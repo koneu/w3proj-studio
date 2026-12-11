@@ -3276,5 +3276,69 @@ async function testTrace(page, found) {
   }
 }
 
-export { analysisLayers, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
+/** The Fairness Report per Start command (fairnesstab.ts): two start locations, a mine at each and a camp of two creeps
+ *  against one of three: the tab has a column per start and a row per measure, marks what differs beyond the tolerance
+ *  (15 %, stated in the view, and the setting changes it), and a click on a cell moves the terrain camera to its spot.
+ *  The MCP tool gives the same numbers; with no start location both answer plainly. */
+async function fairnessReport(page, found) {
+  const fail = (what) => found.push(`fairness report: ${what}`);
+  const k = await heightKit(page, "FairnessReport");
+  try {
+    const json = (r) => (typeof r === "string" ? JSON.parse(r) : r);
+    const start = k.units().find((u) => u.id === "sloc");
+    if (!start) return fail("the new map has no start location");
+    const [sx, sy] = start.position;
+    await k.tool("place_objects", { objects: [
+      { id: "sloc", x: sx + 2000, y: sy, player: 1 },
+      { id: "ngol", x: sx + 500, y: sy, player: 28 }, { id: "ngol", x: sx + 1500, y: sy, player: 28 },
+      { id: "hfoo", x: sx + 300, y: sy + 900, player: 25 }, { id: "hfoo", x: sx + 364, y: sy + 900, player: 25 },
+      { id: "hfoo", x: sx + 1700, y: sy + 900, player: 25 }, { id: "hfoo", x: sx + 1764, y: sy + 900, player: 25 }, { id: "hfoo", x: sx + 1828, y: sy + 900, player: 25 },
+    ], ignoreRoom: true });
+    const tool = json(await k.tool("fairness_report", {}));
+    if (tool.starts?.length !== 2 || tool.tolerance !== 15 || !(tool.differing >= 1)) return fail(`the MCP tool: ${lit({ starts: tool.starts, tolerance: tool.tolerance, differing: tool.differing, notes: tool.notes })}`);
+    const level = tool.rows.find((r) => r.id === "camp.1.level");
+    if (!level?.differs || !level.cells.every((c) => c.marked)) fail(`the camp levels aren't marked in the tool's answer: ${lit(level)}`);
+
+    const err = await k.run("w3.terrain.fairness");
+    if (err) return fail(`the command: ${err}`);
+    await until("the report's rows", () => page.evaluate(`document.querySelectorAll(".fair-row").length > 3`), 60000);
+    const table = () => page.evaluate(`({ starts: document.querySelectorAll(".fair-head .fair-start").length, rows: [...document.querySelectorAll(".fair-row:not(.fair-head)")].map((r) => ({ label: r.querySelector(".fair-label").textContent, differs: r.classList.contains("fair-differs"), cells: [...r.querySelectorAll(".fair-cell:not(.fair-label)")].map((c) => ({ text: c.textContent, marked: c.classList.contains("fair-marked") })) })), note: document.querySelector(".fair-tolerance")?.textContent ?? "", status: document.querySelector(".fair-status")?.textContent ?? "" })`);
+    let t = await table();
+    if (t.starts !== 2) fail(`columns: ${t.starts} start headers`);
+    const camp = t.rows.find((r) => /^Camp 1: total creep level/.test(r.label));
+    if (!camp?.differs || camp.cells.length !== 2 || !camp.cells.every((c) => c.marked)) fail(`the camp level row: ${lit(camp)}`);
+    if (!/more than 15 %/.test(t.note) || !/terrain\.fairness\.tolerance/.test(t.note)) fail(`the tolerance isn't stated: ${t.note}`);
+    if (JSON.stringify(t.rows.map((r) => r.label)) !== JSON.stringify(tool.rows.map((r) => r.differs ? `${r.label} (differs)` : r.label))) fail(`the view's rows aren't the tool's: ${lit(t.rows.map((r) => r.label))}`);
+    // The setting is the tolerance: at 80 % the 3 against 2 creeps no longer differ, and the view says 80.
+    await page.evaluate(`w3.settings.set("terrain.fairness.tolerance", 80)`);
+    await page.evaluate(`[...document.querySelectorAll(".fair-report button")].find((b) => b.textContent === "Refresh").click()`);
+    await until("the report at 80 %", async () => /more than 80 %/.test((await table()).note), 60000);
+    t = await table();
+    if (t.rows.find((r) => /^Camp 1: total creep level/.test(r.label))?.differs) fail("the camp level still differs at a tolerance of 80 %");
+    await page.evaluate(`w3.settings.set("terrain.fairness.tolerance", 15)`);
+    await page.evaluate(`[...document.querySelectorAll(".fair-report button")].find((b) => b.textContent === "Refresh").click()`);
+    await until("the report at 15 % again", async () => /more than 15 %/.test((await table()).note), 60000);
+
+    // A click on the second start's camp cell shows the camp on the terrain: the camera target goes there.
+    const at = level.cells[1].at;
+    const target = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state()?.camera?.target ?? null)()`);
+    const before = await target();
+    const row = await page.evaluate(`(() => { const r = [...document.querySelectorAll(".fair-row:not(.fair-head)")].find((r) => /^Camp 1: total creep level/.test(r.querySelector(".fair-label").textContent)); r.querySelectorAll("button.fair-cell")[1].click(); return true; })()`);
+    if (!row) return fail("no cell to click");
+    let now;
+    await until("the camera at the camp", async () => (now = await target()) !== null && Math.hypot(now[0] - at[0], now[1] - at[1]) < 2, 20000)
+      .catch(() => fail(`a click on the camp cell left the camera at ${lit(now)} (it was ${lit(before)}), the camp is at ${lit(at)}`));
+
+    // No start location: the tool answers plainly (the view says the same in its status line).
+    await k.tool("remove_objects", { ids: ["sloc"] });
+    const none = json(await k.tool("fairness_report", {}));
+    if (none.rows?.length !== 0 || !/no start locations/.test(none.notes?.[0] ?? "")) fail(`without start locations: ${lit(none)}`);
+  } catch (e) { fail(e.message); } finally {
+    await page.evaluate(`w3.settings.set("terrain.fairness.tolerance", 15)`).catch(() => {});
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+export { analysisLayers, fairnessReport, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes };
