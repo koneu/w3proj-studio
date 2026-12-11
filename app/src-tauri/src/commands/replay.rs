@@ -17,6 +17,16 @@ pub(crate) async fn replay_read(path: String) -> CmdResult<Value> {
     .await
 }
 
+/// The `.w3g` files directly in `folder` (names), for "Replay: Open Folder…" (w3proj::replay::folder_list).
+pub(crate) async fn replay_folder_list(folder: String) -> CmdResult<Vec<String>> {
+    crate::blocking(move || w3proj::replay::folder_list(Path::new(&folder))).await
+}
+
+/// One file of such a folder: `{replay}` or `{skipped: {kind, message}}` (w3proj::replay::folder_read).
+pub(crate) async fn replay_folder_read(path: String) -> CmdResult<Value> {
+    crate::blocking(move || Ok(w3proj::replay::folder_read(Path::new(&path)))).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

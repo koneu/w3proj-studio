@@ -78,6 +78,8 @@ export type AppCommand =
   | "project_watch"
   | "recording_read"
   | "recordings_list"
+  | "replay_folder_list"
+  | "replay_folder_read"
   | "replay_read"
   | "reveal_in_explorer"
   | "script_record"

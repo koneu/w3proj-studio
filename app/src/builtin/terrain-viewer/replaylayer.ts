@@ -9,33 +9,14 @@ import type { Recording } from "../../lib/recording";
 import { PLAYER_COLORS } from "../../lib/text/colortags";
 import { h } from "../../workbench/dom";
 import { BLOCK, CELL, paintGrid, rampGradient } from "./analysis";
+import type { FolderReport } from "./replayfolder";
+import { clock, mapKey, type ReplayData, type ReplayOrder, type ReplayPlayer } from "./replaydata";
 
-export interface ReplayOrder { timeMs: number; player: number; kind: string; orderId: number; unit?: string; x: number; y: number; onObject: boolean; selection: number }
-export interface ReplayPlayer { id: number; name: string; slot: number; team: number; color: number; race: string; computer: boolean; observer: boolean; clan?: string; actions: number; orders: number; leftMs?: number }
-export interface ReplayData {
-  version: number; build: number; multiplayer: boolean; lengthMs: number; gameName: string; mapPath: string; creator: string;
-  players: ReplayPlayer[]; orders: ReplayOrder[];
-  chat: { timeMs: number; player: number; to: string; text: string }[];
-  coverage: { dataBytes: number; parsedBytes: number; unparsedBytes: number; cutBlocks: number; wholeBlocks: number; unknownActions: Record<string, number>; trustedMs: number; stopped?: string };
-  warnings: string[];
-}
+export { clock, mapKey };
+export type { ReplayData, ReplayOrder, ReplayPlayer };
 
 /** What the legend says about what a replay is, word for word (app-smoke reads it). */
 export const REPLAY_NOTE = "Orders given, not unit positions: a replay does not store where units were or died.";
-
-/** A time as m:ss (h:mm:ss past an hour), as `w3proj replay` prints it. */
-export function clock(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const mm = String(Math.floor(s / 60) % 60).padStart(2, "0"), ss = String(s % 60).padStart(2, "0");
-  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm}:${ss}` : `${Math.floor(s / 60)}:${ss}`;
-}
-
-/** The map file's name in a path of either slash, lower case and without .w3x/.w3m: what a replay's map path and the
- *  project's map are compared by (the folders differ: the game saw the map where it was tested). */
-export function mapKey(path: string | undefined | null): string {
-  const name = (path ?? "").split(/[\\/]/).pop() ?? "";
-  return name.replace(/\.w3[xm]$/i, "").toLowerCase();
-}
 
 /** The player colour as [r, g, b]; past the 24, neutral's. */
 export function playerRgb(color: number): [number, number, number] {
@@ -195,6 +176,8 @@ export interface ReplayState {
   /** The recording shown (Replay: Open Recorded Test…), null without one. */
   /** The trigger trace's timeline: entries listed, how many fired up to the scrubber's time, the entries folded
    *  (fires above 1), and the whole count; null without trace records. */
+  /** A folder of replays shown (Replay: Open Folder…), null without one; and the reading's line while a folder is read. */
+  folder: FolderState | null; reading: string | null;
   trace: null | { entries: number; listed: number; fired: number; folded: number; note: string };
   recorded: null | {
     source: string; key: string; run: string; intervalMs: number; endMs: number; chunks: number; tracks: number; deaths: number;
@@ -203,7 +186,15 @@ export interface ReplayState {
   };
 }
 
-export function createReplayLayer(host: { refresh: () => void; /** A trigger entry clicked: its script name. */ openTrigger?: (name: string) => void }) {
+/** What the legend of a folder's replays says it reads: the numbers of the report as the app-smoke check reads them. */
+export interface FolderState {
+  from: string; summary: string; replays: number; skipped: number; radius: number;
+  expansions: { index: number; taken: number; medianText: string }[];
+  starts: { index: number; openings: { rank: number; name: string; medianText: string }[] }[];
+}
+
+export function createReplayLayer(host: { refresh: () => void; /** A trigger entry clicked: its script name. */ openTrigger?: (name: string) => void;
+  /** An expansion's row clicked: the place on the terrain. */ showPoint?: (x: number, y: number) => void }) {
   const title = h("div.terrain-legend-title");
   const rows = h("div.replay-players");
   const timeLabel = h("span");
@@ -220,7 +211,33 @@ export function createReplayLayer(host: { refresh: () => void; /** A trigger ent
     heatLabel);
   const traceBox = h("div.replay-trace", { hidden: true });
   const traceList = h("div.replay-trace-list", { role: "list", "aria-label": "Trigger trace" });
-  const legend = h("div.terrain-legend.replay-legend", { hidden: true, role: "group", "aria-label": "Replay legend" }, title, controls, rows, bar, scale, traceBox, coverage, note);
+  // A folder of replays: while it is read, how far and a Cancel; after it, the report's rows (replayfolder.ts).
+  const readingText = h("span.replay-reading-text");
+  const cancelButton = h("button.replay-cancel", { type: "button" }, "Cancel") as HTMLButtonElement;
+  const reading = h("div.replay-reading", { hidden: true, role: "status" }, readingText, " ", cancelButton);
+  const folderBox = h("div.replay-folder", { hidden: true });
+  const legend = h("div.terrain-legend.replay-legend", { hidden: true, role: "group", "aria-label": "Replay legend" }, title, reading, controls, rows, folderBox, bar, scale, traceBox, coverage, note);
+  let folder: { report: FolderReport; from: string } | null = null;
+  let cancelReading: (() => void) | null = null;
+  cancelButton.addEventListener("click", () => { cancelReading?.(); cancelButton.disabled = true; readingText.textContent = "Stopping…"; });
+  const buildFolder = () => {
+    if (!folder) { folderBox.hidden = true; folderBox.replaceChildren(); return; }
+    const r = folder.report;
+    const mines = r.expansions.map((e) => {
+      const el = h("button.replay-expansion", { type: "button", "data-mine": String(e.index), title: `Show the mine at ${e.x}, ${e.y} (${e.gold} gold) on the terrain` },
+        h("span.replay-name", {}, `Mine ${e.index} (${e.gold} gold)`), h("span.replay-count", {}, `${e.taken} of ${r.replays}, median ${e.medianText}`));
+      el.addEventListener("click", () => host.showPoint?.(e.x, e.y));
+      return el;
+    });
+    const starts = r.starts.filter((s) => s.openings.length).map((s) => h("div.replay-opening", { "data-start": String(s.index) },
+      h("div.replay-name", {}, `Start ${s.index} (player ${s.player + 1}), first buildings in ${s.replays} replay${s.replays === 1 ? "" : "s"}`),
+      ...s.openings.map((o) => h("div.replay-count", {}, `${o.rank}. ${o.name}: median ${o.medianText} (${o.count})`))));
+    folderBox.replaceChildren(
+      h("div.terrain-legend-note.replay-summary", {}, r.summary),
+      ...(mines.length ? [h("div.terrain-legend-note", {}, `Expansion mines: a town hall ordered within ${r.radius} of the mine`), ...mines] : []),
+      ...starts);
+    folderBox.hidden = false;
+  };
   let traceRows: { el: HTMLElement; t: number }[] = [];
   let traceFired = 0;
   /** The timeline: one button per trace entry (the first MAX_TIMELINE), made when a recording loads. */
@@ -299,7 +316,7 @@ export function createReplayLayer(host: { refresh: () => void; /** A trigger ent
     const file = data ? data.mapPath.split(/[\\/]/).pop() || data.mapPath : "";
     const replayTitle = data ? `Replay: ${file}, ${clock(data.lengthMs)}, version ${data.version} build ${data.build}` : "";
     const recTitle = rec ? `recorded test ${clock(rec.endMs)}, ${rec.tracks.length} unit track${rec.tracks.length === 1 ? "" : "s"}, ${rec.deaths.length} death${rec.deaths.length === 1 ? "" : "s"}` : "";
-    title.textContent = replayTitle && recTitle ? `${replayTitle}; ${recTitle}` : replayTitle || `Replay: ${recTitle}`;
+    title.textContent = folder ? `Replays: ${folder.from.split(/[\\/]/).filter(Boolean).pop() ?? folder.from}, ${folder.report.replays} read` : replayTitle && recTitle ? `${replayTitle}; ${recTitle}` : replayTitle || `Replay: ${recTitle}`;
     note.textContent = rec ? recordedNote(rec.intervalMs, !!data) : REPLAY_NOTE;
     coverage.textContent = [data ? coverageText(data) : null, rec ? recordedCoverage(rec) : null].filter(Boolean).join(" ");
     coverage.hidden = !coverage.textContent;
@@ -308,6 +325,7 @@ export function createReplayLayer(host: { refresh: () => void; /** A trigger ent
     if (!data) heatBox.checked = false;
     slider.setAttribute("aria-label", rec ? "Show paths and orders up to this time" : "Show orders up to this time");
     showRows(null);
+    buildFolder();
     buildTrace(rec);
     markTrace();
   };
@@ -316,9 +334,26 @@ export function createReplayLayer(host: { refresh: () => void; /** A trigger ent
     legend,
     /** A replay to show (the layer's previous one goes, a recording stays); the scrubber starts at the end. */
     load(r: ReplayData, from: string) {
-      data = r; source = from;
+      data = r; source = from; folder = null;
       loaded();
     },
+    /** A folder's replays read (replayfolder.ts): all their orders as one heat map (turned on), the report's rows in the
+     *  legend. The layer's previous replay goes, a recording stays. */
+    loadFolder(merged: ReplayData, report: FolderReport, from: string) {
+      folder = { report, from };
+      data = merged; source = from;
+      loaded();
+      heatBox.checked = true;
+    },
+    /** A folder is being read: the legend says how far (progress) and Cancel calls `onCancel`. Ends with `endReading`. */
+    beginReading(from: string, onCancel: () => void) {
+      cancelReading = onCancel;
+      cancelButton.disabled = false;
+      readingText.textContent = `Reading replays in ${from}…`;
+      reading.hidden = false;
+    },
+    progress(done: number, total: number) { if (!cancelButton.disabled) readingText.textContent = `Reading replays: ${done} of ${total}`; },
+    endReading() { cancelReading = null; reading.hidden = true; },
     /** A recording of a test game to show (the layer's previous one goes, a replay stays); the scrubber starts at the end. */
     loadRecording(r: Recording, from: string) {
       rec = r; recSource = from;
@@ -327,6 +362,15 @@ export function createReplayLayer(host: { refresh: () => void; /** A trigger ent
     /** The layer's picture (W x H pixels, one per pathing cell) and the legend to go with it. */
     picture(offsetX: number, offsetY: number, W: number, H: number): Uint8Array | null {
       legend.hidden = false;
+      if (!data && !rec && cancelReading) {
+        title.textContent = "Replays";
+        controls.hidden = true;
+        coverage.hidden = true;
+        rows.replaceChildren();
+        bar.hidden = scale.hidden = true;
+        last = null;
+        return null;
+      }
       if (!data && !rec) {
         title.textContent = "Replay";
         controls.hidden = true;
@@ -358,11 +402,15 @@ export function createReplayLayer(host: { refresh: () => void; /** A trigger ent
       markTrace();
       host.refresh();
     },
-    dispose() { if (frame) cancelAnimationFrame(frame); frame = 0; data = null; rec = null; },
+    dispose() { if (frame) cancelAnimationFrame(frame); frame = 0; data = null; rec = null; folder = null; cancelReading?.(); cancelReading = null; },
     state: (): ReplayState => ({
       loaded: !!data, source, title: title.textContent ?? "", note: note.textContent ?? "", upToMs: upTo, endMs: Number(slider.max), heat: heatBox.checked,
       players: (data?.players ?? []).map((p) => ({ id: p.id, name: p.name, color: p.color, drawn: last?.drawn[p.id] ?? 0, orders: p.orders })),
       painted: last?.painted ?? 0, lines: last?.lines ?? 0, coverage: data ? coverageText(data) : null,
+      folder: folder ? { from: folder.from, summary: folder.report.summary, replays: folder.report.replays, skipped: folder.report.skipped.length, radius: folder.report.radius,
+        expansions: folder.report.expansions.map((e) => ({ index: e.index, taken: e.taken, medianText: e.medianText })),
+        starts: folder.report.starts.map((s) => ({ index: s.index, openings: s.openings.map((o) => ({ rank: o.rank, name: o.name, medianText: o.medianText })) })) } : null,
+      reading: cancelReading ? readingText.textContent ?? "" : null,
       trace: rec?.triggers.length ? { entries: rec.triggers.length, listed: traceRows.length, fired: traceFired, folded: rec.triggers.filter((g) => g.fires > 1).length, note: traceNote(rec) } : null,
       recorded: rec ? {
         source: recSource ?? "", key: rec.key, run: rec.run, intervalMs: rec.intervalMs, endMs: rec.endMs, chunks: rec.chunks, tracks: rec.tracks.length, deaths: rec.deaths.length,

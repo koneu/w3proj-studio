@@ -835,11 +835,23 @@ enum Cmd {
     /// Summarize a replay (.w3g) of the current game: version and build, length, map path, players (name, race,
     /// team, slot), actions and orders per player, chat with times, and how much of it could be read. A replay holds
     /// the players' actions, not where units were: orders are what was asked for.
+    ///
+    /// Given a folder instead of a file: every replay in it that was played on the map of --map PROJECT (the others are
+    /// skipped and counted: another map, unreadable, an older version), and per expansion gold mine in how many of them
+    /// a town hall was ordered near it with the median time, and per start the median times of its first buildings. The
+    /// same numbers as the terrain view's "Replay: Open Folder…" (the app's own code runs in Node.js, as `fairness` does).
     Replay {
+        /// A replay (.w3g) or a folder of them.
         file: PathBuf,
-        /// Print everything read (orders with their points included) as JSON.
+        /// A folder of replays: the project (folder) whose map they were played on.
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// Print everything read (a replay's orders with their points; a folder's report) as JSON.
         #[arg(long)]
         json: bool,
+        /// A folder of replays: the game install folder (names its tables and files).
+        #[arg(long, env = "W3PROJ_GAME", default_value = DEFAULT_INSTALL)]
+        game: String,
     },
     /// List the format definitions in use (built-in, W3PROJ_FORMATS, project).
     Formats {
@@ -1592,7 +1604,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             }
         }
-        Cmd::Replay { file, json } => return replay::run(&file, json),
+        Cmd::Replay { file, map, json, game } => {
+            if file.is_dir() {
+                let Some(map) = map else { anyhow::bail!("{} is a folder: --map <project> names the map its replays were played on", file.display()) };
+                needs_map(&map, "replay")?;
+                replay::run_folder(replay::FolderOptions { folder: file, project: map, json, game, formats: extra })?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            return replay::run(&file, json);
+        }
         Cmd::Cat { map, file } => {
             let bytes = if map.join(w3proj::project::MANIFEST).is_file() {
                 let path = file.split(['/', '\\']).fold(map.join(w3proj::project::MAP_DIR), |p, c| p.join(c));

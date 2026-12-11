@@ -13,7 +13,8 @@ import { askResetHeight, randomSettings, type ResetHeightRequest } from "./reset
 import { askReplace, replaceTitle, type ReplaceRequest } from "./replace";
 import { ITEM_DROPS_DOC } from "./dropstab";
 import { projectTerrain } from "./editorshare";
-import { mapKey, type ReplayData } from "./replaylayer";
+import { mapKey, type ReplayData } from "./replaydata";
+import { folderReport, mergedOrders } from "./replayfolder";
 import { loadRecordedTest, recordingsFolder } from "./recordedtest";
 import { recordingKey } from "../../lib/recording";
 import type { TerrainHost } from "./host";
@@ -207,6 +208,34 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
       const no = view.openReplay(data, path);
       if (no) throw new Error(no);
       for (const w of data.warnings) void w3.window.showInfo(w);
+      return true;
+    }),
+    // Replay: Open Folder… (palette): every replay in a folder that was played on the open map, as one heat map of all their
+    // orders and, in the legend, the expansions taken and the starts' first buildings (replayfolder.ts; `w3proj replay
+    // <folder>` prints the same). The others are skipped and counted. The legend says how far the reading is and has a
+    // Cancel; what was read until then is shown. `given`: the folder (scripts and tests), else the folder dialog.
+    // True when shown.
+    w3.commands.register("w3.terrain.replayOpenFolder", async (given?: unknown) => {
+      const project = w3.workspace.project();
+      if (!project) throw new Error("Open or import a project first.");
+      const same = () => w3.workspace.project()?.root === project.root;
+      const folder = typeof given === "string" && given ? given : await w3.window.pickFolder({ title: "Open a folder of replays" });
+      if (!folder || !same()) return false;
+      const view = await frontView(same);
+      if (!view) return false;
+      let stop = false;
+      const no = view.beginReplayFolder(folder, () => { stop = true; });
+      if (no) throw new Error(no);
+      let done;
+      try {
+        done = await folderReport(w3, folder, { progress: (d, t) => view.progressReplayFolder(d, t), cancelled: () => stop });
+      } finally {
+        view.endReplayFolder();
+      }
+      if (!same()) return false;
+      const shown = view.openReplayFolder(mergedOrders(done.read), done.report, folder);
+      if (shown) throw new Error(shown);
+      void w3.window.showInfo(done.report.summary);
       return true;
     }),
     // Replay: Open Recorded Test… (palette): the newest recording Test Map's recorder (setting testMap.recordUnits)

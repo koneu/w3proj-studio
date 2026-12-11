@@ -834,6 +834,50 @@ pub fn parse(b: &[u8]) -> Result<Replay, ReplayError> {
     })
 }
 
+/// The most replay files one folder reading lists, and the biggest file it reads (a longer game is a few MB).
+pub const FOLDER_MAX_FILES: usize = 5000;
+pub const FOLDER_MAX_BYTES: u64 = 256 << 20;
+
+/// The `.w3g` files directly in `dir` (not below it), by name. The one listing the app's "Replay: Open Folder…" and
+/// `w3proj replay <folder>` both read through (the TypeScript in app/src/builtin/terrain-viewer/replayfolder.ts).
+pub fn folder_list(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.to_ascii_lowercase().ends_with(".w3g") || !entry.metadata().map(|m| m.is_file()).unwrap_or(false) {
+            continue;
+        }
+        names.push(name);
+        if names.len() >= FOLDER_MAX_FILES {
+            break;
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// One file of a folder: `{"replay": <the replay>}`, or `{"skipped": {"kind": "older" | "unreadable", "message"}}` for
+/// what isn't read (a build older than the game's now, or a file that isn't a replay, is damaged, too big or can't be
+/// opened). Never an error: a folder read goes on past a file it can't read.
+pub fn folder_read(path: &std::path::Path) -> serde_json::Value {
+    let skipped = |kind: &str, message: String| serde_json::json!({ "skipped": { "kind": kind, "message": message } });
+    let bytes = match std::fs::metadata(path) {
+        Ok(m) if m.len() > FOLDER_MAX_BYTES => return skipped("unreadable", format!("the file is {} MiB, above the {} MiB read", m.len() >> 20, FOLDER_MAX_BYTES >> 20)),
+        Ok(_) => std::fs::read(path),
+        Err(e) => Err(e),
+    };
+    match bytes {
+        Err(e) => skipped("unreadable", e.to_string()),
+        Ok(b) => match parse(&b) {
+            Ok(r) => serde_json::json!({ "replay": r }),
+            Err(ReplayError::Unsupported(m)) => skipped("older", m),
+            Err(ReplayError::Format(m)) => skipped("unreadable", m),
+        },
+    }
+}
+
 /// A time as m:ss (h:mm:ss past an hour).
 pub fn clock(ms: u32) -> String {
     let s = ms / 1000;
@@ -1192,5 +1236,29 @@ mod tests {
         assert_eq!(r.orders[399].x, 399.0);
         assert_eq!(r.coverage.unparsed_bytes, 0);
         assert!(u32::from_le_bytes(b[0x2c..0x30].try_into().unwrap()) >= 2, "the data spans several blocks");
+    }
+
+    #[test]
+    fn a_folder_lists_its_replays_and_reads_each_or_says_why_not() {
+        let dir = std::env::temp_dir().join(format!("w3proj-replay-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub.w3g")).unwrap();
+        std::fs::write(dir.join("b.W3G"), sample(MAP)).unwrap();
+        std::fs::write(dir.join("a.w3g"), b"not a replay").unwrap();
+        let mut old = sample(MAP);
+        old[0x34..0x38].copy_from_slice(&10036u32.to_le_bytes());
+        std::fs::write(dir.join("c.w3g"), old).unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        assert_eq!(folder_list(&dir).unwrap(), vec!["a.w3g", "b.W3G", "c.w3g"], "files only, the .w3g ones, by name");
+        assert!(folder_list(&dir.join("missing")).is_err());
+        assert_eq!(folder_read(&dir.join("b.W3G"))["replay"]["mapPath"], MAP);
+        let a = folder_read(&dir.join("a.w3g"));
+        assert_eq!(a["skipped"]["kind"], "unreadable");
+        assert!(a["skipped"]["message"].as_str().unwrap().contains("not a Warcraft III replay"));
+        let c = folder_read(&dir.join("c.w3g"));
+        assert_eq!(c["skipped"]["kind"], "older");
+        assert!(c["skipped"]["message"].as_str().unwrap().contains("10036"), "{c}");
+        assert_eq!(folder_read(&dir.join("gone.w3g"))["skipped"]["kind"], "unreadable");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

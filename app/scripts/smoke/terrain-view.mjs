@@ -2955,7 +2955,8 @@ async function mapDiff(page, found) {
 
 /** A made-up replay of the current game (replay version 10200, build 7003) recorded on `mapPath`, in the layout
  *  crates/w3proj/src/replay.rs reads (its `write` module makes the same in Rust): two players, Red#1 (player 1, colour 0)
- *  and Blue#2 (player 2, colour 1); `orders` are [timeMs, player, x, y] moves, each player's to one selection. */
+ *  and Blue#2 (player 2, colour 1); `orders` are [timeMs, player, x, y] moves, each player's to one selection, or with
+ *  a fifth entry (a unit code like "hbar") orders to build it there. */
 function madeUpReplay(mapPath, orders, lengthMs) {
   const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v); return b; };
   const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; };
@@ -2982,11 +2983,11 @@ function madeUpReplay(mapPath, orders, lengthMs) {
   };
   let now = 0;
   const selected = new Set();
-  for (const [t, p, x, y] of [...orders].sort((a, b) => a[0] - b[0])) {
+  for (const [t, p, x, y, unit] of [...orders].sort((a, b) => a[0] - b[0])) {
     // The player's selection, once: one unit (object id p, p).
     const select = selected.has(p) ? [] : [Buffer.from([0x16, 1]), u16(1), u32(p), u32(p)];
     selected.add(p);
-    const move = Buffer.concat([...select, Buffer.from([0x11, 0, 0]), u32(0x000D0012), Buffer.alloc(8, 0xff), f32(x), f32(y)]);
+    const move = Buffer.concat([...select, Buffer.from([0x11, 0, 0]), u32(unit ? Buffer.from(unit, "latin1").readUInt32BE() : 0x000D0012), Buffer.alloc(8, 0xff), f32(x), f32(y)]);
     parts.push(slot(t - now, [[p, move]]));
     now = t;
   }
@@ -3065,6 +3066,98 @@ async function replayLayer(page, found) {
     await page.evaluate(`[...document.querySelectorAll(".model-toggle")].find((l) => l.textContent.trim() === "Replay orders").querySelector("input").click()`);
     await until("the layer off", async () => (await legend()) === null && !(await state()).replayOrders, 10000).catch(() => fail("the Replay orders box left the legend up"));
   } finally {
+    await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
+    await restoreWindow(page);
+  }
+}
+
+/** Replay: Open Folder… (replayfolder.ts, the backend's replay_folder_list / replay_folder_read): a folder the check writes
+ *  itself, of three made-up replays of this map, one of another map and one that isn't a replay, beside a map with two
+ *  starts, their own mines and two expansion mines. The legend says three read and two skipped, the expansion mine two
+ *  replays took has its count and median, the starts' first buildings are named, the heat map is on, and a click on the
+ *  expansion's row puts the camera on the mine. An empty folder answers plainly. A read of many files slowed down is
+ *  cancelled from the legend's button as a person would, and what was read is shown. The map is saved, the editors
+ *  closed and the stubs restored at the end. */
+async function replayFolder(page, found) {
+  const fail = (what) => found.push(`replay folder: ${what}`);
+  const k = await heightKit(page, "ReplayFolder");
+  await page.evaluate(`window.__realInvoke = w3.backend.invoke`);
+  try {
+    const state = async () => (await page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state() ?? null)()`));
+    await until("the terrain view", async () => (await state()) !== null, 20000);
+    if ((await state()).gameView) await k.run("w3.terrain.toggleGameView");
+    const start = k.units().find((u) => u.id === "sloc");
+    if (!start) return fail("the new map has no start location");
+    const [sx, sy] = start.position;
+    await k.tool("place_objects", { objects: [
+      { id: "sloc", x: sx + 2000, y: sy, player: 2 },
+      { id: "ngol", x: sx + 500, y: sy, player: 28 }, { id: "ngol", x: sx + 1500, y: sy, player: 28 },
+      { id: "ngol", x: sx + 1000, y: sy + 1800, player: 28 }, { id: "ngol", x: sx + 1000, y: sy - 1800, player: 28 },
+    ], ignoreRoom: true });
+    await k.save();
+    const output = await page.evaluate(`w3.workspace.project().default_output`);
+    const mapFile = output.split(/[\\/]/).pop();
+    const folder = join(k.root, "replays");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    const ours = `Maps/Test/${mapFile}`;
+    writeFileSync(join(folder, "a.w3g"), madeUpReplay(ours, [[3000, 1, sx, sy, null], [5000, 1, sx - 100, sy + 100, "hbar"], [30000, 1, sx + 1000, sy + 1900, "htow"], [8000, 2, sx + 2100, sy, "hhou"]], 60000));
+    writeFileSync(join(folder, "b.w3g"), madeUpReplay(ours, [[12000, 1, sx, sy + 200, "hhou"], [50000, 2, sx + 1000, sy + 1700, "ogre"]], 60000));
+    writeFileSync(join(folder, "c.w3g"), madeUpReplay(ours, [[20000, 1, sx, sy + 300, "hbar"]], 60000));
+    writeFileSync(join(folder, "other.w3g"), madeUpReplay("Maps/Other/SomewhereElse.w3x", [[1000, 1, sx, sy, "htow"]], 60000));
+    writeFileSync(join(folder, "junk.w3g"), "not a replay");
+    const open = (path) => page.evaluate(`w3.commands.execute("w3.terrain.replayOpenFolder", ${lit(path)}).then((v) => v, (e) => "error: " + String(e))`);
+    const shown = await open(folder);
+    if (shown !== true) return fail(`Replay: Open Folder… answered ${lit(shown)}`);
+    let s;
+    await until("the folder's heat map", async () => (s = await state()).replayOrders && s.replay.folder && s.replay.painted > 0, 20000)
+      .catch(() => fail(`after opening: ${lit(s?.replay)}`));
+    const f = s?.replay.folder;
+    if (!f) return fail("no folder in the layer's state");
+    if (f.replays !== 3 || f.skipped !== 2 || !/^3 replays of .* read, 2 skipped: 1 of another map, 1 unreadable\.$/.test(f.summary)) fail(`the summary: ${lit(f)}`);
+    if (!s.replay.heat) fail("the heat map isn't on");
+    const mine = f.expansions.find((e) => e.taken === 2);
+    if (f.expansions.length !== 2 || !mine || mine.medianText !== "0:40" || f.expansions.some((e) => e.taken === 0) === false) fail(`the expansions: ${lit(f.expansions)} (two mines, one taken in 2 replays with median 0:40, one never)`);
+    const one = f.starts[0]?.openings ?? [];
+    if (one[0]?.name !== "Barracks" || one[0]?.medianText !== "0:12" || one.length !== 1) fail(`start 1 first buildings: ${lit(f.starts)}, the starts are ${lit(k.units().filter((u) => u.id === "sloc").map((u) => [u.player, u.position]))}`);
+    if (f.starts[1]?.openings?.[0]?.name !== "Farm") fail(`start 2's first building: ${lit(f.starts[1])}, the starts are ${lit(k.units().filter((u) => u.id === "sloc").map((u) => [u.player, u.position]))}`);
+    const legend = await page.evaluate(`(() => { const l = document.querySelector(".replay-legend"); return l && !l.hidden ? { text: l.textContent, rows: [...l.querySelectorAll(".replay-expansion")].map((r) => r.textContent), reading: !l.querySelector(".replay-reading").hidden } : null; })()`);
+    if (!legend || legend.rows.length !== 2 || !legend.rows.some((r) => r.includes("2 of 3, median 0:40")) || !legend.text.includes("Orders given, not unit positions") || legend.reading) fail(`the legend: ${lit(legend)}`);
+    // A click on the expansion's row shows it on the terrain.
+    const at = [sx + 1000, sy + 1800];
+    const index = f.expansions.indexOf(mine) + 1;
+    const target = () => page.evaluate(`(async () => (await w3.services.get("w3.terrain")).editors.get(w3.editors.activePath())?.viewCommands?.state()?.camera?.target ?? null)()`);
+    // The camera is somewhere else first: the other mine's row, then this one's.
+    await page.evaluate(`document.querySelector('.replay-expansion[data-mine="${index === 1 ? 2 : 1}"]').click()`);
+    await settled(page);
+    await page.evaluate(`document.querySelector('.replay-expansion[data-mine="${index}"]').click()`);
+    let now;
+    await until("the camera at the mine", async () => (now = await target()) !== null && Math.hypot(now[0] - at[0], now[1] - at[1]) < 64, 20000)
+      .catch(() => fail(`a click on the expansion's row left the camera at ${lit(now)}, the mine is at ${lit(at)}`));
+
+    // An empty folder answers plainly.
+    const empty = join(k.root, "no-replays");
+    mkdirSync(empty, { recursive: true });
+    if ((await open(empty)) !== true) fail("an empty folder wasn't answered");
+    await until("the empty folder's words", async () => /^The folder holds no replay/.test((s = await state()).replay.folder?.summary ?? ""), 10000).catch(() => fail(`an empty folder: ${lit(s?.replay.folder)}`));
+
+    // Many files, each read slowed down: the legend says how far, Cancel stops it, and what was read is shown.
+    const many = join(k.root, "many-replays");
+    mkdirSync(many, { recursive: true });
+    for (let i = 0; i < 20; i++) writeFileSync(join(many, `r${String(i).padStart(2, "0")}.w3g`), madeUpReplay(ours, [[5000, 1, sx, sy, "hbar"]], 20000));
+    await page.evaluate(`(() => { const real = window.__realInvoke; w3.backend.invoke = async (c, a) => { if (c === "replay_folder_read") await new Promise((r) => setTimeout(r, 150)); return real.call(w3.backend, c, a); }; })()`);
+    const pending = page.evaluate(`w3.commands.execute("w3.terrain.replayOpenFolder", ${lit(many)}).then((v) => v, (e) => "error: " + String(e))`);
+    let line = "";
+    await until("the reading's progress", async () => /Reading replays: [1-9]\d* of 20/.test(line = (await state())?.replay.reading ?? ""), 20000).catch(() => fail(`progress line: ${lit(line)}`));
+    await page.evaluate(`document.querySelector(".replay-cancel").click()`);
+    const cut = await pending;
+    await page.evaluate(`w3.backend.invoke = window.__realInvoke`);
+    await until("the cut reading shown", async () => (s = await state()).replay.folder?.from === many && s.replay.reading === null, 20000).catch(() => fail(`after Cancel: ${lit(s?.replay)}`));
+    const part = s?.replay.folder;
+    if (cut !== true || !part || part.replays < 1 || part.replays >= 20 || !/stopped early/.test(part.summary)) fail(`a cancelled read answered ${lit(cut)}, shows ${lit(part)}`);
+  } catch (e) { fail(e.message); } finally {
+    await page.evaluate(`(() => { if (window.__realInvoke) w3.backend.invoke = window.__realInvoke; window.__realInvoke = undefined; })()`).catch(() => {});
+    await k.save().catch(() => {});
     await page.evaluate(`w3.editors.closeAll()`).catch(() => {});
     await restoreWindow(page);
   }
@@ -3340,5 +3433,5 @@ async function fairnessReport(page, found) {
   }
 }
 
-export { analysisLayers, fairnessReport, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
+export { analysisLayers, fairnessReport, replayFolder, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
   replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes };

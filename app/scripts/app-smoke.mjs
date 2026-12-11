@@ -90,7 +90,7 @@ import { areaLevels, areaReplaceCt0, ashenvaleCliffs, cliffTypeList, heightsPres
   waterPathing, waterTools, wholeMapGround } from "./smoke/terrain.mjs";
 import { terraceTools } from "./smoke/terrain-shapes.mjs";
 import { analysisLayers, fairnessReport, mapDiff, atmosphereTools, byHand, cameraEditing, cameraMouseDrags, fogOverSkyAndParticles, fpsOverlay, gridDefault, groundLights, hdWeather, heightsLimits,
-  replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
+  replayFolder, replayLayer, terrainSelectCameras, terrainTabKeys, testRecorder, testTrace, toggleGroups, toolbarNarrow, viewCommands, viewModes } from "./smoke/terrain-view.mjs";
 import { jassLiveNames, keptScriptStarts, luaGuiTriggers, luaNames, scriptGenerated, scriptGuard, scriptQuestionsOnSwitch,
   leakLint, triggerCodeWarning, triggerFolders, triggerMultiSelect, triggerParamColorTools, triggersAndAi, triggerTemplates, triggerTree,
   triggerValueLimits, triggerViewsFreed, vjassCheck } from "./smoke/triggers.mjs";
@@ -1107,6 +1107,7 @@ async function run() {
         rebuildCli,
         releaseCommand,
         replaceUndoLife,
+        replayFolder,
         replayLayer,
         resizeDooV13,
         resizeLimits,
@@ -1421,6 +1422,7 @@ const CHECKS = [
   [analysisLayers, "analysis layers"],
   [fairnessReport, "fairness report per start"],
   [mapDiff, "map diff"],
+  [replayFolder, "replay folder"],
   [replayLayer, "replay layer"],
   [testRecorder, "test recorder"],
   [testTrace, "test trace"],

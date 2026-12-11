@@ -67,3 +67,116 @@ fn print_summary(r: &Replay) {
     }
     println!("A replay holds the orders players gave, not where units were, fought or died.");
 }
+
+pub struct FolderOptions {
+    pub folder: std::path::PathBuf,
+    pub project: std::path::PathBuf,
+    pub json: bool,
+    pub game: String,
+    pub formats: Vec<std::path::PathBuf>,
+}
+
+/// The job for the app's own code (app/src/headless/replayfolder.ts).
+fn folder_job(o: &FolderOptions, root: &str) -> serde_json::Value {
+    serde_json::json!({ "task": "replayFolder", "root": root, "folder": o.folder.to_string_lossy(), "settings": { "game.installDir": o.game } })
+}
+
+/// A folder's replays counted for a project's map, by the app's own code in Node: what "Replay: Open Folder…" shows.
+pub fn folder_report(o: &FolderOptions) -> Result<serde_json::Value> {
+    use crate::rebuild::{run_host, Server};
+    let info = backend::open_project(&o.project.to_string_lossy()).map_err(anyhow::Error::msg).with_context(|| format!("opening {}", o.project.display()))?;
+    let server = Server { root: std::path::PathBuf::from(&info.root), formats: o.formats.clone(), game: backend::GameCache::default(), read_only: true, jasshelper: None };
+    let report = run_host(&folder_job(o, &info.root), &server)?;
+    if let Some(e) = report.get("error").and_then(serde_json::Value::as_str) {
+        anyhow::bail!("reading the replays stopped: {e}");
+    }
+    Ok(report)
+}
+
+pub fn run_folder(o: FolderOptions) -> Result<()> {
+    let report = folder_report(&o)?;
+    if o.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        for l in folder_lines(&report) {
+            println!("{l}");
+        }
+    }
+    Ok(())
+}
+
+/// The report as lines: what was read and skipped, one row per expansion mine, each start's first buildings, the notes.
+pub fn folder_lines(report: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    let text = |v: &Value| v.as_str().unwrap_or("?").to_string();
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut out = vec![text(&report["summary"])];
+    for s in list(&report["skipped"]) {
+        out.push(format!("  skipped {}: {} ({})", text(&s["file"]), text(&s["kind"]), text(&s["message"])));
+    }
+    let replays = report["replays"].as_u64().unwrap_or(0);
+    if replays == 0 {
+        return out;
+    }
+    let expansions = list(&report["expansions"]);
+    if !expansions.is_empty() {
+        out.push(format!("Expansion mines (taken: a town hall ordered within {} of the mine):", report["radius"]));
+        out.push(format!("  {:<4} {:<14} {:>6}  {:>9}  {:>6}", "Mine", "At", "Gold", "Taken", "Median"));
+        for e in &expansions {
+            out.push(format!(
+                "  {:<4} {:<14} {:>6}  {:>9}  {:>6}",
+                e["index"],
+                format!("{}, {}", e["x"], e["y"]),
+                e["gold"],
+                format!("{} of {}", e["taken"], replays),
+                text(&e["medianText"])
+            ));
+        }
+    }
+    for s in list(&report["starts"]) {
+        out.push(format!("Start {} (player {}) at {}, {}: first buildings in {} replays", s["index"], s["player"].as_i64().unwrap_or(0) + 1, s["x"], s["y"], s["replays"]));
+        for o in list(&s["openings"]) {
+            out.push(format!("  {}. {:<20} {:>6}  in {} replays", o["rank"], format!("{} ({})", text(&o["name"]), text(&o["unit"])), text(&o["medianText"]), o["count"]));
+        }
+    }
+    for n in list(&report["notes"]) {
+        out.push(format!("note: {}", text(&n)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_folder_report_is_a_table_of_the_numbers() {
+        let r = json!({
+            "summary": "3 replays of m read, 1 skipped: 1 unreadable.", "replays": 3, "radius": 700,
+            "skipped": [{ "file": "x.w3g", "kind": "unreadable", "message": "not a Warcraft III replay" }],
+            "expansions": [{ "index": 1, "x": 100, "y": -200, "gold": 12500, "taken": 2, "medianText": "4:12" }, { "index": 2, "x": 5, "y": 6, "gold": 5000, "taken": 0, "medianText": "-" }],
+            "starts": [{ "index": 1, "player": 0, "x": 1, "y": 2, "replays": 3, "openings": [{ "rank": 1, "unit": "hbar", "name": "Barracks", "count": 3, "medianText": "1:02" }] }],
+            "notes": ["a note"],
+        });
+        let l = folder_lines(&r);
+        assert_eq!(l[0], "3 replays of m read, 1 skipped: 1 unreadable.");
+        assert_eq!(l[1], "  skipped x.w3g: unreadable (not a Warcraft III replay)");
+        assert!(l[2].contains("within 700 of the mine"));
+        assert!(l[4].contains("100, -200") && l[4].contains("2 of 3") && l[4].ends_with("4:12"), "{}", l[4]);
+        assert!(l[5].contains("0 of 3") && l[5].ends_with("-"), "{}", l[5]);
+        assert!(l[6].starts_with("Start 1 (player 1) at 1, 2"), "{}", l[6]);
+        assert!(l[7].contains("Barracks (hbar)") && l[7].contains("1:02") && l[7].contains("in 3 replays"), "{}", l[7]);
+        assert_eq!(l[8], "note: a note");
+        // Nothing of this map: only what was said.
+        let none = json!({ "summary": "The folder holds no replay (.w3g file).", "replays": 0, "skipped": [] });
+        assert_eq!(folder_lines(&none), vec!["The folder holds no replay (.w3g file)."]);
+    }
+
+    #[test]
+    fn the_job_names_the_folder_and_the_game() {
+        let o = FolderOptions { folder: "/r".into(), project: "/p".into(), json: false, game: "g".into(), formats: Vec::new() };
+        let j = folder_job(&o, "/p");
+        assert_eq!((j["task"].as_str(), j["folder"].as_str(), j["settings"]["game.installDir"].as_str()), (Some("replayFolder"), Some("/r"), Some("g")));
+    }
+}

@@ -881,6 +881,9 @@ impl Server {
             // Text answers go as their bytes, as the app sends them (app/src-tauri/src/commands/fs.rs).
             "fs_read_text" => Ok(Answer::Bytes(backend::read_text(Path::new(path()?))?.into_bytes())),
             "fs_read_bytes" => Ok(Answer::Bytes(backend::read_bytes(Path::new(path()?))?)),
+            // The replays of a folder (w3proj replay <folder>), as the app's commands of these names answer them.
+            "replay_folder_list" => to_json(w3proj::replay::folder_list(Path::new(arg(args, "folder")?))?),
+            "replay_folder_read" => to_json(w3proj::replay::folder_read(Path::new(path()?))),
             "fs_list_tree" => to_json(backend::list_tree(Path::new(path()?))?),
             "fs_write_text" => {
                 let text = arg(args, "text")?;

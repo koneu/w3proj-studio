@@ -206,6 +206,7 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
   /** The Replay layer (replaylayer.ts): a replay's orders; its scrubber and heat map box draw the layers again. */
   const replay = createReplayLayer({
     refresh: () => { if (groundLayersOn().replayOrders) void refreshLayers(); },
+    showPoint: (x, y) => { void w3.commands.execute("w3.terrain.showPoint", x, y).catch((e) => void w3.window.showInfo(`Couldn't show ${x}, ${y}: ${String(e)}`)); },
     openTrigger: (name) => { void w3.commands.execute("w3.triggers.revealScriptName", name).catch((e) => void w3.window.showInfo(`Couldn't open the trigger ${name}: ${String(e)}`)); },
   });
   let analysisLabels: { x: number; y: number; el: HTMLElement }[] = [];
@@ -569,6 +570,28 @@ export function createViewControl(sess: TerrainSession, d: ViewControlHost) {
       const no = refusedInGameView();
       if (no) return no;
       replay.load(data, from);
+      viewState.replayOrders = true;
+      Object.assign(viewState, scaleSwitch("replayOrders"));
+      applyView();
+      return null;
+    },
+    beginReplayFolder: (from, onCancel) => {
+      if (sess.disposed) return "The terrain editor was closed.";
+      const no = refusedInGameView();
+      if (no) return no;
+      replay.beginReading(from, onCancel);
+      viewState.replayOrders = true;
+      Object.assign(viewState, scaleSwitch("replayOrders"));
+      applyView();
+      return null;
+    },
+    progressReplayFolder: (done, total) => replay.progress(done, total),
+    endReplayFolder: () => replay.endReading(),
+    openReplayFolder: (merged, report, from) => {
+      if (sess.disposed) return "The terrain editor was closed.";
+      const no = refusedInGameView();
+      if (no) return no;
+      replay.loadFolder(merged, report, from);
       viewState.replayOrders = true;
       Object.assign(viewState, scaleSwitch("replayOrders"));
       applyView();
