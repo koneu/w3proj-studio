@@ -74,7 +74,7 @@ import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
 import { mcpEditSwitch, mcpForestChain, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
   modelViewerTileset, shadowTextureOrder, terrainModelTexture, textureSizes } from "./smoke/models.mjs";
-import { destructableFlags, dropChancesRefused, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
+import { destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
@@ -994,6 +994,7 @@ async function run() {
         fileCommandsOffMain,
         fileScope,
         filesProject,
+        findUsages,
         flatProjectOpens,
         floatingDoodads,
         flyingHeights,
@@ -1490,6 +1491,7 @@ const CHECKS = [
   [pageCrash, "page crash"],
   [importWarnings, "import warnings"],
   [objectManagerLive, "object manager live"],
+  [findUsages, "find usages"],
   [objectEditorRawSkin, "object editor raw skin"],
   [objectManagerSkin, "object manager skin"],
   [objectFieldFocus, "object field focus"],

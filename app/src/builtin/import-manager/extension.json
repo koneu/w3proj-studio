@@ -19,6 +19,7 @@
       { "id": "w3.imports.cleanUp", "when": "map", "title": "Import Manager: Clean Up Import List…", "category": "Module" },
       { "id": "w3.imports.selectAll", "when": "map", "title": "Import Manager: Select All", "category": "Module" },
       { "id": "w3.imports.removeSelected", "when": "map", "title": "Import Manager: Remove Selected from Import List", "category": "Module" },
+      { "id": "w3.imports.findRefs", "when": "map", "title": "Import Manager: Find Files Referring to Imports", "category": "Module", "hidden": true },
       { "id": "w3.imports.add", "when": "map", "title": "Import Manager: Add to Import List", "category": "Module", "hidden": true }
     ],
     "keybindings": [

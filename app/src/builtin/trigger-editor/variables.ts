@@ -10,6 +10,7 @@ import { filterTriggerTyping, typedInitialValue, typedTriggerNumber } from "../.
 import type { TriggerData } from "../../lib/triggers/triggerdata";
 import type { Item, Param, TriggerFile, Variable } from "../../lib/triggers/wtg";
 import { h } from "../../workbench/dom";
+import { askIfUsed, type DeleteVerdict } from "../../lib/usageguard";
 
 const VARIABLE = 1;
 /** Base types whose initial value is typed in. */
@@ -120,9 +121,12 @@ export function newVariable(host: VariableHost): void {
 }
 
 /** Deletes `v`, after asking when triggers use it (their parameters become unset). */
-export async function deleteVariable(w3: W3Api, host: VariableHost, v: Variable, opts: { cut?: boolean } = {}): Promise<void> {
+export async function deleteVariable(w3: W3Api, host: VariableHost, v: Variable, opts: { cut?: boolean; asked?: DeleteVerdict } = {}): Promise<void> {
   const ed = host.handle;
-  const uses = variableParams(ed.file, v.name).length;
+  // Used in script text or a custom text too: the question names every place (Usages), and replaces the plain one.
+  const where = opts.cut ? "unused" : opts.asked ?? await askIfUsed(w3, [{ kind: "variable", name: v.name }]);
+  if (where === "no") return;
+  const uses = where === "yes" ? 0 : variableParams(ed.file, v.name).length;
   // Cut keeps the uses: they refer to the variable again once it's pasted (under its name).
   if (uses) {
     const c = opts.cut

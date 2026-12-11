@@ -7,6 +7,7 @@
 
 import type { ExtensionContext, MenuItem, W3Api } from "../../extensions/api";
 import { CODE_EDITOR_SERVICE, JASS_ENV_SERVICE, type JassEnvService, OBJECTS_SERVICE, TRIGGERS_SERVICE, type CodeEditorService, type FollowedRenames, type ObjectsService, type TriggerEditorHandle, type TriggerKind, type TriggerLocation, type TriggerTemplate, type TriggersService } from "../../extensions/services";
+import { askIfUsed } from "../../lib/usageguard";
 import { textCodec, UnencodableError, type TextCodec } from "../../lib/formats/codepage";
 import { checkStringIds, compactStringIds, readWts, renumberStringRefs, StringTable } from "../../lib/formats/wts";
 import { adjustStringTables, isLocaleWts, localeOnlyNumbers } from "../../lib/formats/localewts";
@@ -992,9 +993,11 @@ class TriggerView {
     if (!v) throw new Error(`There's no variable "${name}".`);
     if (action === "rename") return renameVariable(this.w3, this.vars, v, to);
     // A used variable is asked about by deleteVariable itself (it clears the uses).
-    if (!variableParams(this.file, v.name).length && !(await this.w3.window.askDelete(`Delete the variable ${name}?`, "Delete"))) return false;
+    const where = await askIfUsed(this.w3, [{ kind: "variable", name }]);
+    if (where === "no") return false;
+    if (where === "unused" && !variableParams(this.file, v.name).length && !(await this.w3.window.askDelete(`Delete the variable ${name}?`, "Delete"))) return false;
     if (this.disposed || !this.file.variables.includes(v)) return false;
-    await deleteVariable(this.w3, this.vars, v);
+    await deleteVariable(this.w3, this.vars, v, { asked: where });
     const gone = !this.file.variables.some((x) => x.id === v.id && x.name === v.name);
     if (gone) { this.selected = { kind: "variables" }; this.renderTree(); this.renderDetail(); }
     return gone;

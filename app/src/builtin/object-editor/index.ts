@@ -5,6 +5,7 @@ import { startOpenReads } from "./openreads";
 import { GAME_CONSTANT_FILES, MAP_CONSTANTS, readGameplayLimits, type GameplayLimits } from "../../lib/objects/constlimits";
 import { OBJECTS_SERVICE, type LiveObjectData } from "../../extensions/services";
 import { Listeners } from "../../lib/listeners";
+import { askIfUsed } from "../../lib/usageguard";
 import { h } from "../../workbench/dom";
 import { restoreScroll } from "../../lib/scrollrestore";
 import { loadKind, nextFreeId, type FieldMeta, type KindData } from "../../lib/objects/metadata";
@@ -545,6 +546,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const many = selection.size > 1;
           w3.window.showContextMenu({ x: e.clientX, y: e.clientY }, [
             ...listMenu(),
+            ...(many ? [] : [{ label: "Find Usages", run: () => void w3.commands.execute("w3.usages.findFor", { kind: "object", id: o.id || o.base }).catch(failed) }]),
             { label: many ? `Copy ${selection.size} objects` : "Copy", shortcut: "Ctrl+C", run: copySelection },
             { label: many ? `Export ${selection.size} objects…` : "Export Object…", run: () => void exportSelection().catch(failed) },
             "-",
@@ -627,7 +629,10 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
           const objs = [...selection].filter((o) => !isUntouched(o));
           if (!objs.length) return;
           const what = objs.length === 1 ? (objs[0].id || objs[0].base) : `${objs.length} objects`;
-          if (!(await w3.window.askDelete(`Remove ${what} and all their modifications?`, "Remove"))) return;
+          // A custom object something still uses: the question names where (Usages) and replaces the plain one.
+          const used = await askIfUsed(w3, objs.filter((o) => o.id).map((o) => ({ kind: "object" as const, id: o.id as string })));
+          if (used === "no") return;
+          if (used === "unused" && !(await w3.window.askDelete(`Remove ${what} and all their modifications?`, "Remove"))) return;
           // What the question named, whatever is selected by now.
           const going = new Set(objs);
           file.custom = file.custom.filter((o) => !going.has(o));
