@@ -74,7 +74,7 @@ import { cliCheck, codePageChoice, codePageOtherEditors, codePageStrings, codePa
 import { mcpEditSwitch, mcpForestChain, mcpGuides, mcpLimits, mcpPlayerAndOpenGround, mcpReplaceSnap, mcpReplaceUnitsRoom, mcpStartMove, replaceUndoLife } from "./smoke/mcp.mjs";
 import { classicRefusal, contextLoss, drawCalls, glContextRestore, graphicsModes, modelViewerTextures,
   modelViewerTileset, shadowTextureOrder, terrainModelTexture, textureSizes } from "./smoke/models.mjs";
-import { destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
+import { destructableFlags, dropChancesRefused, dropOverview, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,
@@ -981,6 +981,7 @@ async function run() {
         doodadUndoShadows,
         drawCalls,
         dropChancesRefused,
+        dropOverview,
         earlyPageErrors,
         editDuringSave,
         editorExtras,
@@ -1434,6 +1435,7 @@ const CHECKS = [
   [triggerViewsFreed, "trigger views freed"],
   [mapInfoUndoKept, "Map Properties undo"],
   [itemDrops, "item drops"],
+  [dropOverview, "drop overview"],
   [campTint, "camp tint"],
   [cliffLevelSpecials, "cliff level specials"],
   [ashenvaleCliffs, "Ashenvale cliffs"],

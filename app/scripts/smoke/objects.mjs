@@ -2194,6 +2194,103 @@ async function dropChancesRefused(page, found) {
   } catch (e) { found.push(`drops chances: ${e.message}`); } finally { await restoreWindow(page); }
 }
 
+/** The Drop Tables overview (Drop Tables: Show Overview, MCP list_drops): two placed creeps with drops, the rows and a
+ *  melee mark in the tab, a click on a row showing the unit in the terrain editor, a chance edited in place (saved into
+ *  the units file, set-total mark, refused as the drops editor refuses it) and undone, and list_drops giving the same rows. */
+async function dropOverview(page, found) {
+  try {
+  const fail = (what) => found.push(`drop overview: ${what}`);
+  const k = await heightKit(page, "DropOverview");
+  const TXT = "map/war3map.w3e.txt", TAB = "w3:drop-overview";
+  // One camp of two forest trolls (level 6 together): the guide gives such a camp level 1 items, so the second troll's
+  // level 4 permanent is far from it, the first one's level 1 isn't.
+  await k.tool("place_objects", { objects: [
+    { id: "nftt", x: 0, y: 0, player: 25, drops: [{ level: 1, kind: "permanent" }] },
+    { id: "nftt", x: 192, y: 0, player: 25, drops: [{ level: 4, kind: "permanent" }] },
+  ], ignoreRoom: true });
+  await k.save();
+  const troll = (x) => k.units().find((u) => u.id === "nftt" && u.position[0] === x);
+  const first = JSON.stringify(troll(0)?.itemSets);
+  if (!/YiI1/.test(first) || !/YiI4/.test(JSON.stringify(troll(192)?.itemSets))) return fail(`the drops weren't placed: ${first} ${JSON.stringify(troll(192)?.itemSets)}`);
+  await page.evaluate(`w3.commands.execute("w3.terrain.dropOverview")`);
+  await until("the overview tab", async () => (await page.evaluate(`w3.editors.activePath()`)) === TAB, 20000);
+  const O = (sel) => `.dov ${sel}`;
+  const has = (sel) => page.evaluate(`!!document.querySelector(${lit(sel)})`);
+  const text = (sel) => page.evaluate(`document.querySelector(${lit(sel)})?.textContent ?? null`);
+  const rows = () => page.evaluate(`[...document.querySelectorAll(".dov .dov-row")].map((r) => ({ key: r.dataset.key, text: r.textContent, marks: [...r.querySelectorAll(".dov-mark")].map((m) => m.dataset.rule) }))`);
+  await until("the rows", async () => (await rows()).length === 2, 20000).catch(async () => fail(`the overview has ${(await rows()).length} rows, not 2`));
+  const dirty = () => page.evaluate(`w3.editors.isDirty(${lit(TXT)})`);
+  const got = await rows();
+  if (!/Camp 1/.test(got[0]?.text ?? "") || !/any Permanent level 1/.test(got[0]?.text ?? "") || !/Neutral Hostile/.test(got[0]?.text ?? "")) fail(`the first row: ${got[0]?.text}`);
+  if (!/any Permanent level 4/.test(got[1]?.text ?? "")) fail(`the second row: ${got[1]?.text}`);
+  const rules = await text(O("[data-prop=\"rules\"]")) ?? "";
+  if (!/Melee rules applied/.test(rules)) fail(`the view doesn't say it applied the melee rules (a new map has the melee flag): ${rules}`);
+  if (JSON.stringify(got.map((r) => r.marks)) !== JSON.stringify([[], ["drop level"]])) fail(`the marks: ${JSON.stringify(got.map((r) => r.marks))}`);
+  if (!/Camp 1.*level 6.*2 creeps.*items expected/.test(await text(O(".dov-group")) ?? "")) fail(`the camp's summary: ${await text(O(".dov-group"))}`);
+  if (!/The map: 1 creep camp.*2 droppers.*2 items expected/.test(await text(O("[data-prop=\"map-summary\"]")) ?? "")) fail(`the map's summary: ${await text(O("[data-prop=\"map-summary\"]"))}`);
+  if (await dirty()) fail("showing the overview made the map changed");
+
+  // Sorted by chance (control: the order flips), filtered by item.
+  await page.evaluate(`document.querySelector('.dov [data-sort="item"]').click()`);
+  await page.evaluate(`document.querySelector('.dov [data-sort="item"]').click()`);
+  await soon(async () => /level 4/.test((await rows())[0]?.text ?? ""), 5000);
+  if (!/level 4/.test((await rows())[0]?.text ?? "")) fail(`sorted by item, descending, the first row is ${(await rows())[0]?.text}`);
+  await page.evaluate(`(() => { const i = document.querySelector('.dov [data-prop="filter-item"]'); i.value = "level 1"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await soon(async () => (await rows()).length === 1, 5000);
+  if ((await rows()).length !== 1) fail(`filtered by "level 1": ${(await rows()).length} rows`);
+  await page.evaluate(`document.querySelector('.dov [data-prop="clear-filters"]').click()`);
+  await soon(async () => (await rows()).length === 2, 5000);
+
+  // A click on a row shows the unit in the terrain editor.
+  await page.evaluate(`document.querySelector('.dov .dov-row[data-key] td[data-col="who"]').click()`);
+  await until("the terrain editor", async () => (await page.evaluate(`w3.editors.activePath()`)) === TXT, 20000).catch(() => fail("a click on a row didn't show the unit in the terrain editor"));
+  await until("the unit selected", () => has(".terrain-drops"), 20000).catch(() => fail("a click on a row didn't select the unit (no drops block)"));
+  await page.evaluate(`w3.editors.open(${lit(TAB)}, "w3.dropOverview")`);
+  await until("the overview again", async () => (await rows()).length === 2, 20000);
+
+  // The chance edited in place: refused as the drops editor refuses it (not a whole number: nothing changes), then 60.
+  const chance = `document.querySelector('.dov .dov-row [data-prop^="chance-"]')`;
+  const unitsBefore = JSON.stringify(k.units());
+  await k.clearToasts();
+  await typeInto(page, chance, "33.5");
+  await settled(page);
+  if (!/Not changed: A chance must be a whole number from 1 to 100/.test(await k.toasts())) fail(`a chance typed as 33.5 said "${await k.toasts()}"`);
+  await k.save();
+  if (JSON.stringify(k.units()) !== unitsBefore || await dirty()) fail("the refused chance changed the map");
+  await typeInto(page, chance, "60");
+  await settled(page);
+  if (!(await dirty())) fail("a chance typed in the overview didn't change the terrain");
+  await until("the new chance and its mark", async () => (await rows())[0]?.marks.includes("set total"), 10000).catch(async () => fail(`after 60 the first row is ${JSON.stringify((await rows())[0])} (set total mark expected)`));
+  await k.save();
+  const saved = troll(0)?.itemSets;
+  if (JSON.stringify(saved) !== JSON.stringify([[{ id: "YiI1", chance: 60 }]])) fail(`the unit's own drops after the edit: ${JSON.stringify(saved)}`);
+  // The unit's own drop dialog (the Item Drops tab) shows the change too.
+  await page.evaluate(`w3.commands.execute("w3.terrain.itemDrops")`);
+  await until("the Item Drops tab", async () => (await page.evaluate(`w3.editors.activePath()`)) === "w3:item-drops", 20000);
+  await page.evaluate(`document.querySelector('.drops-tab [data-entry="nftt@0,0"] .drops-obj-name').click()`);
+  await until("the chance in the unit's drops", async () => (await page.evaluate(`document.querySelector('.drops-tab [data-prop="chance-0-0"]')?.value`)) === "60", 10000)
+    .catch(async () => fail(`the unit's drops show ${await page.evaluate(`document.querySelector('.drops-tab [data-prop="chance-0-0"]')?.value`)}, not 60`));
+  // Undo (Ctrl+Z of the editor): the chance is back, in the file and in the overview.
+  await page.evaluate(`w3.commands.execute("workbench.undo")`);
+  await settled(page);
+  await k.save();
+  if (troll(0)?.itemSets?.[0]?.[0]?.chance !== 100) fail(`one undo left ${JSON.stringify(troll(0)?.itemSets)}`);
+  await page.evaluate(`w3.editors.open(${lit(TAB)}, "w3.dropOverview")`);
+  await until("the overview after the undo", async () => (await rows())[0]?.marks.length === 0 && (await page.evaluate(`${chance}?.value`)) === "100", 10000)
+    .catch(async () => fail(`after the undo the overview shows ${JSON.stringify((await rows())[0])}`));
+
+  // list_drops: the same rows and marks.
+  const tool = await k.tool("list_drops", {});
+  const listed = typeof tool === "string" ? JSON.parse(tool) : tool;
+  const onTab = await rows();
+  if (listed.rows?.length !== onTab.length || listed.rows?.[1]?.marks?.[0]?.rule !== "drop level" || !listed.rulesApplied?.length) fail(`list_drops: ${JSON.stringify(listed).slice(0, 400)}`);
+  const only = await k.tool("list_drops", { onlyMarked: true });
+  if ((typeof only === "string" ? JSON.parse(only) : only).rows?.length !== 1) fail(`list_drops onlyMarked: ${JSON.stringify(only).slice(0, 300)}`);
+  await k.save();
+  await page.evaluate(`w3.editors.closeAll()`);
+  } catch (e) { found.push(`drop overview: ${e.message}`); } finally { await restoreWindow(page); }
+}
+
 /** The Object Manager follows the open editors, unsaved changes included: a placed unit deleted in the terrain editor, a
  *  custom object, a trigger, a variable and a sound renamed or deleted (through the Object Manager's own menu and through
  *  the editors' commands), with undo and redo, and back to the saved files when the editor closes without saving. While
@@ -2978,7 +3075,7 @@ async function findUsages(page, found) {
   }
 }
 
-export { destructableFlags, dropChancesRefused, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
+export { destructableFlags, dropChancesRefused, dropOverview, findUsages, itemDrops, itemTablesAccess, objectChoiceLists, objectCopy,
   objectEditorColorTools, objectEditorMerge, objectEditorMultiLists, objectEditorRawSkin, objectEditorWtsTwoTabs,
   objectEditorWtsWriteFail, objectFilePicker, objectLayout, objectListKept, objectListSuffix, objectManagerLive,
   balanceTable, objectFieldFocus, objectManagerSkin, objectNewFromCustom, objectOneFile, objectPickerSuffix, objectPreview, objectStandardList, objectTooltipPreview, objectValueRange,

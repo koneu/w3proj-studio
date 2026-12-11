@@ -39,6 +39,8 @@ import { CAMP_SIGHT, campsOf } from "./meleecheck";
 import { clumpTypes, forestPlan, sameTypeShare } from "./forestfill";
 import { describeStyleTool } from "./styletool";
 import { fairnessSettings, fairnessTool } from "./fairnesstool";
+import { loadOverview } from "./dropoverviewdata";
+import type { DropsSource } from "./dropstab";
 import { LAYOUT_LEGEND, layoutPicture } from "./layoutpicture";
 import { MOTIF_KINDS, MOTIF_NOTES, type MotifKind, type Motifs } from "./meleemotifs";
 import motifs from "./meleemotifs.json";
@@ -93,6 +95,8 @@ const REOPEN_WAIT_MS = 5000;
 
 /** What the tools share with the editors the extension keeps. */
 export interface McpToolsHost {
+  /** The drop source of the project's open terrain editor (the Drop Tables overview's), if it has one. */
+  dropSource?(): DropsSource | null;
   /** The editor of the project's terrain, opened if need be. For an edit (the default) it is refused while its 3D view is lost. */
   liveEditor(use?: "edit" | "read", path?: string): Promise<OpenedEditor>;
   /** The open terrain editor when present, else a headless document read from the project's files. */
@@ -1335,6 +1339,21 @@ export function registerMcpTools(w3: W3Api, host: McpToolsHost) {
       };
     }),
     w3.mcp.registerTool("describe_style", describeStyleTool(w3, terrainDoc, walkSource)),
+    w3.mcp.registerTool("list_drops", async ({ onlyMarked }) => {
+      if (onlyMarked !== undefined && typeof onlyMarked !== "boolean") throw new Error("onlyMarked must be true or false.");
+      const root = w3.workspace.project()?.root;
+      await liveEditor("read");
+      const src = host.dropSource?.() ?? null;
+      if (!src || w3.workspace.project()?.root !== root) throw new Error("list_drops: the project's terrain editor holds no placed objects whose drops can be read (is the map's unit file readable?).");
+      const { overview: ov } = await loadOverview(w3, src);
+      const rows = onlyMarked ? ov.rows.filter((r) => r.marks.length) : ov.rows;
+      return {
+        melee: ov.melee, rulesApplied: ov.marked ? ov.rules : [], total: ov.total, notes: ov.notes,
+        groups: onlyMarked ? ov.groups.filter((g) => g.marks.length) : ov.groups,
+        rows: rows.map(({ key, ...r }) => r),
+        note: "Rows of one creep camp share its group; chances are percent; random items read \"any <class> level <n>\". Expected gold counts items whose cost is known (a random item at the mean cost of the items it can be).",
+      };
+    }),
     w3.mcp.registerTool("fairness_report", async (args) => {
       await refusePartial("fairness_report");
       return fairnessTool(w3, terrainDoc, walkSource, () => fairnessSettings(w3))(args);

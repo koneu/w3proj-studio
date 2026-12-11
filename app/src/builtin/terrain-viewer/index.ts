@@ -12,6 +12,7 @@ import { clearTileColors } from "./minimapgen";
 import { clearShadowMeshes } from "./shadowmap";
 import { importScope } from "./filewatch";
 import { itemDropsEditor } from "./dropstab";
+import { dropOverviewEditor } from "./dropoverviewtab";
 import { fairnessEditor, FAIRNESS_DOC } from "./fairnesstab";
 import { registerMcpTools } from "./mcptools";
 import { createTerrainHost } from "./host";
@@ -26,7 +27,7 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
   const host = createTerrainHost(w3, ctx);
   const { toolGroups, liveEditor, terrainDoc, ownEditor, editorOf, refuseLostView, rebuildSoon, rebuilding } = host;
   ctx.subscriptions.push(...registerProjectCommands(w3, host));
-  ctx.subscriptions.push(...registerMcpTools(w3, { liveEditor, terrainDoc, ownEditor, editorOf, refuseLostView, rebuildSoon, rebuilding }));
+  ctx.subscriptions.push(...registerMcpTools(w3, { dropSource: () => toolGroups.editors.get(projectTerrain(w3) ?? "")?.dropSource ?? null, liveEditor, terrainDoc, ownEditor, editorOf, refuseLostView, rebuildSoon, rebuilding }));
   ctx.subscriptions.push(
     w3.services.provide(TERRAIN_SERVICE, toolGroups),
     ...registerEditorCommands(w3, host),
@@ -48,6 +49,15 @@ export function activate(w3: W3Api, ctx: ExtensionContext) {
     // The Item Drops tab: the drops of the objects the project's terrain editor holds (dropstab.ts).
     w3.editors.registerProvider("w3.itemDrops", {
       resolve: (el) => itemDropsEditor(w3, el, {
+        registry: toolGroups,
+        terrainPath: () => projectTerrain(w3),
+        openTerrain: () => w3.commands.execute("w3.terrain.open").then(() => undefined),
+      }),
+    }),
+
+    // The Drop Tables overview tab: every drop of creeps, objects and item tables in one table (dropoverviewtab.ts).
+    w3.editors.registerProvider("w3.dropOverview", {
+      resolve: (el) => dropOverviewEditor(w3, el, {
         registry: toolGroups,
         terrainPath: () => projectTerrain(w3),
         openTerrain: () => w3.commands.execute("w3.terrain.open").then(() => undefined),

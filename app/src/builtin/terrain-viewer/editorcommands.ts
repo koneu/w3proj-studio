@@ -12,6 +12,7 @@ import { AREA_COMMAND, FACE_COMMAND, HELD_COMMANDS, KEY_COMMANDS } from "./selec
 import { askResetHeight, randomSettings, type ResetHeightRequest } from "./resetheight";
 import { askReplace, replaceTitle, type ReplaceRequest } from "./replace";
 import { ITEM_DROPS_DOC } from "./dropstab";
+import { DROP_OVERVIEW_DOC } from "./dropoverviewtab";
 import { projectTerrain } from "./editorshare";
 import { mapKey, type ReplayData } from "./replaydata";
 import { folderReport, mergedOrders } from "./replayfolder";
@@ -418,6 +419,14 @@ export function registerEditorCommands(w3: W3Api, host: TerrainHost): Disposable
         }
       }
       await w3.editors.open(ITEM_DROPS_DOC, "w3.itemDrops");
+    }),
+    // Opens the Drop Tables overview, with the terrain editor its drops are in.
+    w3.commands.register("w3.terrain.dropOverview", async () => {
+      if (!w3.workspace.project()) throw new Error("Open or import a project first.");
+      const root = w3.workspace.project()?.root;
+      if (!toolGroups.editors.get(projectTerrain(w3) ?? "")?.dropSource) await w3.commands.execute("w3.terrain.open");
+      if (w3.workspace.project()?.root !== root) return;
+      await w3.editors.open(DROP_OVERVIEW_DOC, "w3.dropOverview");
     }),
   ];
 }
