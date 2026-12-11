@@ -10,7 +10,7 @@ import { findMod } from "./fieldtable";
 import type { Obj } from "./objectlist";
 import { KINDS } from "./shared";
 
-interface Data { custom: readonly Obj[]; original: readonly Obj[] }
+export interface Data { custom: readonly Obj[]; original: readonly Obj[] }
 
 /** The value `ref` names in `data`, or undefined. `kd` is the game's data of the kind the data belongs to. */
 export function referencedValue(ref: TooltipRef, data: Data, kd: KindData, str: (v: unknown) => string | null): number | string | undefined {
@@ -93,6 +93,10 @@ export function tooltipRefs(st: EditorState) {
   };
   return {
     resolve,
+    /** A kind's object data as the editors hold it now (else the saved file), and its game data: undefined while they
+     *  are being read (`watch` says when they arrived). */
+    dataOf,
+    kdOf,
     watch: (repaint: () => void) => { watchers.add(new WeakRef(repaint)); },
   };
 }

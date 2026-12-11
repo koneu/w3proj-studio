@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { formatNumber, parseTooltip, type TooltipRef } from "./tooltip";
+import { formatNumber, parseTooltip, renderTooltip, type TooltipRef } from "./tooltip";
 
 const none = () => undefined;
 const texts = (lines: ReturnType<typeof parseTooltip>) => lines.map((l) => l.map((r) => r.text).join(""));
@@ -56,5 +56,27 @@ describe("formatNumber", () => {
     assert.equal(formatNumber(100), "100");
     assert.equal(formatNumber(0.1 * 3), "0.3");
     assert.equal(formatNumber(-0.00001), "0");
+  });
+});
+
+// A minimal stand-in for the DOM: the renderer only creates elements and appends them.
+class FakeEl {
+  children: FakeEl[] = [];
+  style: Record<string, string> = {};
+  className = "";
+  textContent = "";
+  constructor(readonly tag: string, readonly ownerDocument: { createElement(t: string): FakeEl }) {}
+  append(c: FakeEl) { this.children.push(c); }
+  replaceChildren() { this.children = []; }
+}
+const fakeDoc = { createElement: (t: string): FakeEl => new FakeEl(t, fakeDoc) };
+
+describe("renderTooltip", () => {
+  it("draws nested and unclosed colours, |n as a break, and the text as text", () => {
+    const el = fakeDoc.createElement("div");
+    renderTooltip(parseTooltip("<b>x</b>|cffFF0000a|cff00FF00b|rc|nd|cff112233e", none), el as unknown as HTMLElement, "FFFFFF");
+    assert.deepEqual(el.children.map((c) => c.tag), ["span", "span", "span", "span", "br", "span", "span"]);
+    assert.deepEqual(el.children.map((c) => c.textContent), ["<b>x</b>", "a", "b", "c", "", "d", "e"]);
+    assert.deepEqual(el.children.map((c) => c.style.color), ["#FFFFFF", "#FF0000", "#00FF00", "#FFFFFF", undefined, "#FFFFFF", "#112233"]);
   });
 });

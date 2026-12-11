@@ -13,9 +13,10 @@ import type { FieldMeta } from "../../lib/objects/metadata";
 import type { ObjectConflict } from "./merge";
 import { modLists, objectKey, orderedSelection, type Mod, type Obj } from "./objectlist";
 import { ABILITY_ART, abilityArt, freshPicks, modelAt, modelList, previewTeam, previewTextures, syncPicks } from "./previewart";
-import { stripColors } from "./service";
+import { imageLoader, LIST_ICON_SIZE, stripColors } from "./service";
 import { MODEL_FIELD } from "./shared";
-import { valueEditor } from "./valueeditor";
+import { refsOf, valueEditor } from "./valueeditor";
+import { commandCardSection, freshCardUi } from "./commandcardview";
 import type { EditorState } from "./editorstate";
 
 /** What the detail view asks of the rest of the editor. */
@@ -79,6 +80,9 @@ export function createDetail(st: EditorState, actions: DetailActions) {
       detailEl.focus({ preventScroll: true });
     }
   };
+  // The unit's command card (a section above the fields), with what the user chose to look at in it.
+  const cardUi = freshCardUi();
+  const cardIcon = imageLoader(w3, LIST_ICON_SIZE);
   // A live view of the selected object's model (units, items, doodads, destructables).
   const preview = MODEL_FIELD[kind] || kind === "w3a" ? new ModelPreview(w3) : null;
   // What the user chose to look at: a player colour, a replaceable texture (destructables), an ability's art field.
@@ -249,6 +253,7 @@ export function createDetail(st: EditorState, actions: DetailActions) {
         outsideToggle(st, `Outside limits${overCount ? ` (${overCount})` : ""}`),
         LEVEL_FIELD[kind] ? h("span.muted", {}, levelsNote(levelCount(st, o))) : null,
       ) : null,
+      kd ? commandCardSection(st, refsOf(st), cardUi, o, cardIcon) : null,
       preview && kd ? h("div.obj-detail-body", {}, h("div.obj-preview-box", {}, (showPreview(o), preview.el), previewControls(o)), fields) : fields,
     ];
     detailEl.replaceChildren(...parts.filter((p): p is HTMLElement => p !== null));

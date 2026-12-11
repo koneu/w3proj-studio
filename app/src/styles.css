@@ -1157,7 +1157,7 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .problem-icon { flex-shrink: 0; width: 12px; }
 .problem-row.error .problem-icon { color: var(--error); }
 .problem-row.warning .problem-icon { color: var(--warning); }
-.problem-row.info .problem-icon { color: var(--accent, #3794ff); }
+.problem-row.info .problem-icon { color: var(--accent-2); }
 .problem-row.ignored { opacity: 0.6; }
 
 /* Source Control */
@@ -1201,7 +1201,7 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .merge-conflict-body { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .merge-text { margin: 0; max-height: 120px; overflow: auto; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
 .merge-resolved { opacity: 0.75; }
-.merge-conflict button.active { outline: 1px solid var(--accent, #3794ff); }
+.merge-conflict button.active { outline: 1px solid var(--accent-2); }
 .diff-objects { max-height: 35%; overflow: auto; border-bottom: 1px solid var(--border); padding: 4px 12px; }
 .diff-objects:empty { display: none; }
 .diff-objects-head { font-weight: bold; padding: 2px 0 4px; }
@@ -1348,3 +1348,26 @@ textarea.newmap-input { resize: vertical; font: inherit; }
 .tt-badge { fill: var(--accent); font-size: 9px; }
 .tt-edge-level { fill: var(--fg-muted); font-size: 10px; }
 .tt-edge { pointer-events: stroke; }
+/* The Object Editor's command card: a 4 x 3 grid of the unit's buttons, the tooltip of one, the findings. */
+.obj-card { margin: 4px 0 10px; }
+.obj-card > summary { cursor: pointer; font-weight: 600; }
+.obj-card-count { color: var(--warning); font-weight: 400; }
+.obj-card-toolbar { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 6px 0; }
+.obj-card-tabs { display: flex; gap: 4px; }
+.obj-card-tabs button.active { background: var(--bg-3); border-color: var(--accent-2); }
+.obj-card-row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-start; }
+.obj-card-grid { display: grid; grid-template-columns: repeat(4, 48px); grid-template-rows: repeat(3, 48px); gap: 3px; padding: 4px; background: #0b0d10; border: 1px solid var(--border); }
+.obj-card-cell { width: 48px; height: 48px; padding: 0; position: relative; box-sizing: border-box; }
+.obj-card-cell.empty { border: 1px dashed var(--border); opacity: 0.4; }
+.obj-card-btn { background: #1a1d22; border: 1px solid #555; cursor: pointer; }
+.obj-card-btn img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.obj-card-btn img.none { visibility: hidden; }
+.obj-card-btn.selected { outline: 2px solid var(--accent-2); }
+.obj-card-btn[class*="problem-"] { border-color: #e5534b; }
+.obj-card-mark { position: absolute; right: 1px; top: 1px; background: #e5534b; color: #fff; font-size: 11px; line-height: 13px; width: 13px; text-align: center; border-radius: 7px; }
+.obj-card-key { position: absolute; right: 2px; bottom: 0; color: #ffcc00; font-size: 11px; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+.obj-card-tip { min-width: 220px; max-width: 420px; flex: 1; background: #10131a; border: 1px solid var(--border); padding: 6px 8px; font-size: 12px; }
+.obj-card-tip-name { font-weight: 600; margin-bottom: 2px; }
+.obj-card-tip-meta { color: #ffcc00; margin-bottom: 4px; }
+.obj-card-findings { margin: 8px 0 0; padding-left: 18px; font-size: 12px; }
+.obj-card-findings li.other { opacity: 0.7; }
