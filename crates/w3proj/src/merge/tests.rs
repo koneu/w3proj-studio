@@ -279,6 +279,15 @@ fn strings_by_number() {
     assert_eq!(ids(&m), ["strings/2"]);
     // A number given twice: git's text merge.
     assert!(run_with(path, &base, &format!("{base}{}", s(1, "x")), &base.replace("Other", "O"), &[]).is_none());
+    // A byte order mark before the first string stays right before it, with CRLF lines and in a conflict too.
+    let bom = |t: &str| format!("\u{feff}{}", t.replace('\n', "\r\n"));
+    let m = run(path, &bom(&base), &bom(&format!("{}{}", s(1, "Ours"), s(2, "Other"))), &bom(&format!("{}{}", s(1, "Made Up"), s(2, "Theirs"))));
+    assert!(m.conflicts.is_empty());
+    assert_eq!(text(&m), bom(&format!("{}{}", s(1, "Ours"), s(2, "Theirs"))));
+    let ours = bom(&format!("{}{}", s(1, "A"), s(2, "Other")));
+    let m = run(path, &bom(&base), &ours, &bom(&format!("{}{}", s(1, "B"), s(2, "Changed"))));
+    assert_eq!(ids(&m), ["strings/1"]);
+    assert_eq!(text(&m), ours.replace("Other", "Changed"));
 }
 
 // ---- triggers ----

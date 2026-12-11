@@ -564,9 +564,10 @@ fn strings(ctx: &mut Ctx, base: &[u8], ours: &[u8], theirs: &[u8], renum: &mut R
     let mut out = head.and_then(|h| h.as_str().map(str::to_string)).unwrap_or_default();
     let eol = if std::str::from_utf8(ours).ok()?.contains("\r\n") { "\r\n" } else { "\n" };
     let mut want = BTreeMap::new();
-    for p in &merged {
+    for (i, p) in merged.iter().enumerate() {
         // A piece is read up to its closing brace; one put after another that has no line break at its end gets one.
-        if !out.is_empty() && !out.ends_with('\n') {
+        // Not the first: what comes before it (a byte order mark) is followed by it as it was read.
+        if i > 0 && !out.ends_with('\n') {
             out.push_str(eol);
         }
         out.push_str(p.as_str()?);
